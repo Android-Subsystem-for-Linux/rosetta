@@ -49,7 +49,7 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧 `DisplayInputBridge` 支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式，由 `LinuxInputCodec` 批量编码为标准 `input_event` 包经 `DisplayRole.sendInputEvents` 投递。
+Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`librosetta_activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `IDisplay.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为标准 `IME` 预编辑/提交/退格/回车事件经 `AgentBridge` 送达 `asl-guest-agent`。
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 
@@ -67,7 +67,7 @@ Android 侧 `DisplayInputBridge` 支持 **多点直触（默认）**、**触控�
 使用随包提供的统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动任意原生桌面，脚本自动完成：
 
 1. 启动容器内独立 `dbus-daemon --system` 与 `asl-guest-agent --session-broker` 并等待 `org.freedesktop.login1` 就绪；
-2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等）；
+2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env` 物理挖孔/圆角安全区：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
 3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）或 GNOME Shell 扩展/IBus 输入源，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。
 
 常用启动方式示例（容器需带 `--label dev.rosetta.display=true`）：
@@ -84,3 +84,20 @@ Android 侧 `DisplayInputBridge` 支持 **多点直触（默认）**、**触控�
 /mnt/asl/opt/graphics/bin/asl-desktop-session kwin_wayland --drm --xwayland --exit-with-session=qterminal
 /mnt/asl/opt/graphics/bin/asl-desktop-session gnome-shell --wayland --display-server
 ```
+
+## 现成 Phosh 桌面参考镜像
+
+仓库随附基于未修改 Debian Trixie ARM64 的开箱即用 Phosh 桌面定义 [`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)（内置 `phoc`、`phosh-core`、`xwayland`、`gnome-console`、`gnome-text-editor`、`gnome-calculator`、`nautilus`、中文/Emoji 字体及默认启动脚本 `/usr/local/bin/start-phosh-desktop`，已声明 `dev.rosetta.display=true` 与 `dev.rosetta.audio=true` 标签），便于在任意设备上快速构建并验收：
+
+```sh
+# 1. 启动主机 Docker 隧道
+bazel-bin/devtools/cli/devtools --device "$DEVICE_SERIAL" docker &
+
+# 2. 直接在目标设备上构建 Phosh 桌面镜像
+docker --context rosetta build -t rosetta-phosh:trixie tests/desktop/phosh
+
+# 3. 启动容器（默认入口自动拉起 Phosh 桌面）
+docker --context rosetta run -d --name rosetta-desktop rosetta-phosh:trixie
+```
+
+启动后在手机 App 容器列表中点击「打开显示」即可进入全屏 Phosh 桌面。

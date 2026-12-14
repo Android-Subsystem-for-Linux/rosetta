@@ -1,8 +1,5 @@
 package com.github.rosetta.app.display
 
-import android.annotation.SuppressLint
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -44,38 +41,47 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.Insets
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
-import com.github.rosetta.app.display.DisplayImeInput.bind
 import com.github.rosetta.app.display.controls.DisplayConnectionOverlay
 import com.github.rosetta.app.display.controls.DisplayControlHub
 import com.github.rosetta.app.display.controls.DisplayExtraKeysBar
 import com.github.rosetta.app.display.controls.DisplayFloatingHandle
 import com.github.rosetta.app.display.controls.DisplayGestureFeedbackLayer
+import com.github.rosetta.app.display.controls.DisplayQuickBar
 import com.github.rosetta.app.display.controls.DisplaySettingsSheet
 import com.github.rosetta.app.display.controls.DisplayShortcutsSheet
 import com.github.rosetta.app.display.controls.DisplayVirtualMousePod
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
-import com.github.rosetta.sys.display.DisplayInputBridge
-import com.github.rosetta.sys.display.DisplayInputConnection
+import com.github.rosetta.sys.display.activity.SafeInsets
+import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Root Compose tree for [DisplayController], embedding [SurfaceView] via [AndroidView] and layering
- * the remote-desktop controls, Compose IME input session, and gesture feedback above it.
+ * Transparent Compose remote-control HUD layered directly above Jetpack `GameActivity`'s
+ * `mSurfaceView`. Unconsumed touches pass straight through to `mSurfaceView` -> Rust `InputEngine`.
  */
 internal object DisplayScreen {
     @Composable
     fun Route(
         activity: ComponentActivity,
+        surfaceFlow: StateFlow<DisplayController.SurfaceSlot?>,
         target: MainViewModel.DisplayTarget,
         model: MainViewModel,
+        onReadyToReveal: () -> Unit,
+        onRequestExit: () -> Unit,
         onController: (DisplayController?) -> Unit,
     ) {
         val controller = remember(activity, target) {
-            DisplayController(activity, model.displayPreferences, target, model::closeDisplay)
+            DisplayController(
+                activity = activity,
+                surfaceFlow = surfaceFlow,
+                prefs = model.displayPreferences,
+                target = target,
+                onReadyToReveal = onReadyToReveal,
+                onRequestExit = onRequestExit,
+            )
         }
         DisposableEffect(controller) {
             onController(controller)
@@ -89,17 +95,14 @@ internal object DisplayScreen {
         controller.Content()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     @Composable
     fun Content(
         dark: Boolean,
         oled: Boolean,
-        surfaceCallback: SurfaceHolder.Callback,
-        inputBridge: DisplayInputBridge,
-        imeSink: DisplayInputConnection.Sink,
         state: DisplayUiState,
         zoomState: FloatState,
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
+        onCutoutInsetsChanged: (SafeInsets) -> Unit,
         actions: DisplayUiState.Actions,
     ) {
         RosettaTheme(dark = dark, oled = oled) {
@@ -114,10 +117,17 @@ internal object DisplayScreen {
                 cutout.getRight(density, layoutDirection),
                 cutout.getBottom(density),
             )
+            LaunchedEffect(cutoutInsets) {
+                onCutoutInsetsChanged(
+                    SafeInsets(
+                        top = cutoutInsets.top,
+                        bottom = cutoutInsets.bottom,
+                        left = cutoutInsets.left,
+                        right = cutoutInsets.right,
+                    ),
+                )
+            }
             val imeBottomPx = WindowInsets.ime.getBottom(density)
-            val imeVisible = imeBottomPx > 0
-            LaunchedEffect(imeVisible) { actions.onImeVisibilityChanged(imeVisible) }
-
             val safeInsets = Insets.of(
                 cutoutInsets.left,
                 cutoutInsets.top,
@@ -131,43 +141,11 @@ internal object DisplayScreen {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(tokens.canvasBackdrop)
-                    .bind(
-                        active = state.keyboardOpen,
-                        contentPurpose = state.displayState.imeContentPurpose,
-                        sink = imeSink,
-                    )
                     .onSizeChanged {
                         rootWidth = it.width
                         rootHeight = it.height
                     },
             ) {
-                AndroidView(
-                    factory = { context ->
-                        SurfaceView(context).apply {
-                            // Keep Android view focus on AndroidComposeView so PlatformTextInputModifierNode
-                            // serves DisplayInputConnection instead of SurfaceView's empty fallback.
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                            holder.addCallback(surfaceCallback)
-                            setOnTouchListener { _, event -> inputBridge.onTouchEvent(event) }
-                            setOnGenericMotionListener { _, event ->
-                                inputBridge.onGenericMotionEvent(event)
-                            }
-                            setOnCapturedPointerListener { _, event ->
-                                inputBridge.onCapturedPointerEvent(event)
-                            }
-                        }
-                    },
-                    onRelease = { view ->
-                        view.holder.removeCallback(surfaceCallback)
-                        view.setOnTouchListener(null)
-                        view.setOnGenericMotionListener(null)
-                        view.setOnCapturedPointerListener(null)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-
                 if (state.isConnectedAndReady && !state.displayState.kmsActive) {
                     Box(
                         modifier = Modifier
@@ -195,6 +173,7 @@ internal object DisplayScreen {
                 DisplayGestureFeedbackLayer.Content(
                     activePanel = state.activePanel,
                     dragLocked = state.dragLocked,
+                    oneShotRightClick = state.oneShotRightClick,
                     toast = state.toast,
                     cutoutInsets = cutoutInsets,
                     safeInsets = safeInsets,
@@ -202,6 +181,7 @@ internal object DisplayScreen {
                     touchVisualState = touchVisualState,
                     onResetZoom = actions::onResetZoom,
                     onReleaseDragLock = actions::onReleaseDragLock,
+                    onCancelOneShotRightClick = actions::onCancelOneShotRightClick,
                 )
 
                 val imeActive = state.keyboardOpen || imeBottomPx > 0
@@ -231,8 +211,10 @@ internal object DisplayScreen {
                         dockedRight = state.prefs.orbOnRight,
                         yFraction = state.prefs.orbYFraction,
                         edgePeekEnabled = state.prefs.edgePeekHandle,
-                        hasActiveIndicator = state.dragLocked || state.stickyModifiers.isNotEmpty(),
-                        onTap = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
+                        hasActiveIndicator = state.dragLocked ||
+                            state.oneShotRightClick ||
+                            state.stickyModifiers.isNotEmpty(),
+                        onTap = { actions.onOpenPanel(DisplayUiState.ActivePanel.QUICK_BAR) },
                         onPositionSettled = actions::onOrbPositionChanged,
                     )
                 }
@@ -282,10 +264,11 @@ internal object DisplayScreen {
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
-        val panelOpen = state.activePanel != DisplayUiState.ActivePanel.NONE
-        var renderedPanel by remember { mutableStateOf(DisplayUiState.ActivePanel.HUB) }
-        if (panelOpen) {
-            renderedPanel = state.activePanel
+        val isQuickBar = state.activePanel == DisplayUiState.ActivePanel.QUICK_BAR
+        val isSheet = state.activePanel != DisplayUiState.ActivePanel.NONE && !isQuickBar
+        var renderedSheet by remember { mutableStateOf(DisplayUiState.ActivePanel.HUB) }
+        if (isSheet) {
+            renderedSheet = state.activePanel
         }
 
         val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
@@ -293,8 +276,35 @@ internal object DisplayScreen {
         val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
         val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
 
+        if (isQuickBar) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                    ),
+            )
+        }
+
         AnimatedVisibility(
-            visible = panelOpen,
+            visible = isQuickBar,
+            enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.92f),
+            exit = fadeOut(tween(110)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                DisplayQuickBar.Content(state = state, actions = actions)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isSheet,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(150)),
         ) {
@@ -311,7 +321,7 @@ internal object DisplayScreen {
         }
 
         AnimatedVisibility(
-            visible = panelOpen,
+            visible = isSheet,
             enter = slideInVertically(
                 animationSpec = spring(dampingRatio = 0.86f, stiffness = 540f),
                 initialOffsetY = { it / 3 },
@@ -328,7 +338,7 @@ internal object DisplayScreen {
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 AnimatedContent(
-                    targetState = renderedPanel,
+                    targetState = renderedSheet,
                     transitionSpec = {
                         (
                             fadeIn(
@@ -357,7 +367,9 @@ internal object DisplayScreen {
                             actions = actions,
                         )
 
-                        DisplayUiState.ActivePanel.NONE -> Unit
+                        DisplayUiState.ActivePanel.NONE,
+                        DisplayUiState.ActivePanel.QUICK_BAR,
+                        -> Unit
                     }
                 }
             }

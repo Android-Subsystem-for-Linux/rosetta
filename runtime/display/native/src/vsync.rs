@@ -295,13 +295,22 @@ fn vsync_thread_main(
         }
         drain_evictions(&mut state);
 
-        let has_work = shared
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-            || shared.vblank_requested.load(Ordering::Acquire);
-        if has_work && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
+        // `ASurfaceControl` transactions are latched atomically by SurfaceFlinger at the next
+        // hardware VSYNC; applying immediately avoids an extra 0..1 VSYNC client queueing delay.
+        if state.presenter.tier() == PresenterTier::SurfaceControl
+            && let Some(scene) = take_pending_scene(shared)
+        {
+            present_scene(&mut state, scene, monotonic_time_ns());
+        }
+
+        let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
+            || (state.presenter.tier() != PresenterTier::SurfaceControl
+                && shared
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some());
+        if need_choreographer && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
             // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
             // until after this thread exits (no further `poll_once` runs after break).
             unsafe {
@@ -440,16 +449,21 @@ unsafe extern "C" fn choreographer_frame_callback(
         (state.shared.on_vblank)(vsync_ts);
     }
 
-    let Some(scene) = state
-        .shared
+    let Some(scene) = take_pending_scene(&state.shared) else {
+        return;
+    };
+    present_scene(state, scene, vsync_ts);
+}
+
+fn take_pending_scene(shared: &SharedState) -> Option<PendingScene> {
+    shared
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
-    else {
-        return;
-    };
+}
 
+fn present_scene(state: &mut ThreadState, scene: PendingScene, vsync_ts: u64) {
     if state.window.is_none() || state.width <= 0 || state.height <= 0 {
         (state.shared.on_frame_result)(FrameResult::Discarded {
             seq: scene.frame_seq,

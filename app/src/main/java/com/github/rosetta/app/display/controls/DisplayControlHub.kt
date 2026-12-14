@@ -41,7 +41,7 @@ import com.github.rosetta.app.display.DisplayUiState
 import com.github.rosetta.app.preferences.DisplayPreferences
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
-import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.activity.TouchMode
 
 /**
  * Thumb-reachable remote-desktop control hub anchored to the bottom safe area:
@@ -50,17 +50,17 @@ import com.github.rosetta.sys.display.DisplayInputBridge
 internal object DisplayControlHub {
     private val MODES = listOf(
         Triple(
-            DisplayInputBridge.TouchMode.TOUCHPAD,
+            TouchMode.TOUCHPAD,
             DisplayIcons.Trackpad,
             R.string.display_mode_pad,
         ),
         Triple(
-            DisplayInputBridge.TouchMode.TOUCH_POINTER,
+            TouchMode.TOUCH_POINTER,
             DisplayIcons.TouchPointer,
             R.string.display_mode_pointer,
         ),
         Triple(
-            DisplayInputBridge.TouchMode.MULTITOUCH,
+            TouchMode.MULTITOUCH,
             DisplayIcons.Multitouch,
             R.string.display_mode_multitouch,
         ),
@@ -190,10 +190,7 @@ internal object DisplayControlHub {
     }
 
     @Composable
-    private fun ModeSwitcher(
-        current: DisplayInputBridge.TouchMode,
-        onSelect: (DisplayInputBridge.TouchMode) -> Unit,
-    ) {
+    private fun ModeSwitcher(current: TouchMode, onSelect: (TouchMode) -> Unit) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
         Row(

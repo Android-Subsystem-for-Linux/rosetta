@@ -111,13 +111,19 @@ pub struct GpuDeviceInfo {
     pub version: String,
 }
 
-/// Async presentation outcome returned by `VsyncPresenter` (or a host test backend) to `WaylandServer`.
+/// Async presentation outcome returned by `VsyncPresenter` (or a host test backend) to `KmsServer`.
 #[derive(Debug)]
 pub enum FrameResult {
-    /// Transaction submitted to SurfaceFlinger at VSYNC; release frame callbacks so clients
-    /// can begin rendering the next frame without missing a VSYNC while `OnComplete` is pending.
+    /// Transaction dispatched to SurfaceFlinger; `OnCommit`/`OnComplete` still pending.
     Submitted {
         seq: u64,
+    },
+    /// SurfaceFlinger latched the transaction for the next hardware VSYNC (`ASurfaceTransaction_OnCommit`,
+    /// API 31+). Safe to release the guest compositor's page-flip event so frame N+1 can begin rendering
+    /// without overwriting frame N; previous buffer references remain pinned until `Presented`.
+    Committed {
+        seq: u64,
+        vsync_time_ns: u64,
     },
     Presented {
         seq: u64,

@@ -8,6 +8,7 @@ data class DisplayState(
     val ready: Boolean = false,
     val kmsActive: Boolean = false,
     val surfaceAttached: Boolean = false,
+    val firstFramePresented: Boolean = false,
     val width: Int = 0,
     val height: Int = 0,
     val refreshMhz: Int = 60_000,

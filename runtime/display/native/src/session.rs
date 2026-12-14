@@ -112,6 +112,9 @@ pub enum NativeDisplayEvent {
     KmsActive {
         active: bool,
     },
+    SurfacePresented {
+        presented: bool,
+    },
     Clipboard {
         mime_type: String,
         data: Vec<u8>,
@@ -142,6 +145,12 @@ impl KmsEvents for KmsEventChannel {
 
     fn on_kms_active(&self, active: bool) {
         let _ = self.0.send(NativeDisplayEvent::KmsActive { active });
+    }
+
+    fn on_surface_presented(&self, presented: bool) {
+        let _ = self
+            .0
+            .send(NativeDisplayEvent::SurfacePresented { presented });
     }
 
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
@@ -265,9 +274,10 @@ impl DisplayBackend for AndroidDisplayBackend {
 }
 
 struct RunningSession {
+    socket_dir: PathBuf,
     kms: RwLock<Option<KmsServer>>,
     input: RwLock<Option<InputHub>>,
-    agent: RwLock<Option<AgentBridge>>,
+    agent: RwLock<Option<Arc<AgentBridge>>>,
     presenter: Arc<VsyncPresenter>,
     kumquat: Mutex<Option<KumquatServer>>,
     resolver_owner: Mutex<Option<usize>>,
@@ -493,14 +503,33 @@ fn start_display_stack(
     )
     .map_err(DisplayError::msg)?;
 
-    let input = InputHub::start(dir.join("input"), &rt_handle).map_err(DisplayError::msg)?;
+    let agent = Arc::new(
+        AgentBridge::start(dir.join("s").join("agent"), events, &rt_handle)
+            .map_err(DisplayError::msg)?,
+    );
+    let agent_for_ime = Arc::clone(&agent);
+    let input = InputHub::start(
+        dir.join("input"),
+        Arc::new(
+            move |preedit, commit, clear_preedit, del_before, del_after| {
+                agent_for_ime.send_ime_commit(
+                    preedit,
+                    commit,
+                    clear_preedit,
+                    del_before,
+                    del_after,
+                );
+            },
+        ),
+        &rt_handle,
+    )
+    .map_err(DisplayError::msg)?;
     input.update_geometry_mm(touch_w_mm, touch_h_mm);
-    let agent = AgentBridge::start(dir.join("s").join("agent"), events, &rt_handle)
-        .map_err(DisplayError::msg)?;
 
     Ok((
         resolved_info,
         RunningSession {
+            socket_dir: dir,
             kms: RwLock::new(Some(kms)),
             input: RwLock::new(Some(input)),
             agent: RwLock::new(Some(agent)),
@@ -730,36 +759,50 @@ impl NativeDisplaySession {
         running.presenter.detach_window_async().await;
     }
 
-    pub fn send_input_events(&self, events: Vec<u8>) {
-        if let Some(running) = self.running() {
-            running.with_input(|input| input.send_packet(events));
+    /// Opens a direct `SOCK_SEQPACKET` channel FD for `:app`'s native `GameActivity` input engine.
+    pub fn open_input_channel(&self) -> Result<i32, DisplayError> {
+        let Some(running) = self.running() else {
+            return Err(DisplayError::msg("display session is closed"));
+        };
+        let guard = running
+            .input
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(input) = guard.as_ref() else {
+            return Err(DisplayError::msg("display input hub is stopped"));
+        };
+        let fd = input.open_channel().map_err(DisplayError::msg)?;
+        Ok(fd.into_raw_fd())
+    }
+
+    /// Publishes physical safe-area insets (cutout / system gesture bars) into `<dir>/s/safe-insets.env`
+    /// so guest desktop session scripts can adapt shell chrome without reducing DRM scanout resolution.
+    pub fn update_safe_insets(&self, top_px: i32, bottom_px: i32, left_px: i32, right_px: i32) {
+        let Some(running) = self.running() else {
+            return;
+        };
+        let dir = running.socket_dir.join("s");
+        let _ = std::fs::create_dir_all(&dir);
+        let top = top_px.max(0);
+        let bottom = bottom_px.max(0);
+        let left = left_px.max(0);
+        let right = right_px.max(0);
+        let content = format!(
+            "ASL_DISPLAY_SAFE_TOP_PX={top}\n\
+             ASL_DISPLAY_SAFE_BOTTOM_PX={bottom}\n\
+             ASL_DISPLAY_SAFE_LEFT_PX={left}\n\
+             ASL_DISPLAY_SAFE_RIGHT_PX={right}\n"
+        );
+        let tmp = dir.join(".safe-insets.env.tmp");
+        let dst = dir.join("safe-insets.env");
+        if std::fs::write(&tmp, content).is_ok() {
+            let _ = std::fs::rename(&tmp, &dst);
         }
     }
 
     pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
         if let Some(running) = self.running() {
             running.with_agent(|agent| agent.set_clipboard(mime_type, data));
-        }
-    }
-
-    pub fn send_ime_commit(
-        &self,
-        preedit_text: String,
-        commit_text: String,
-        clear_preedit: bool,
-        delete_before: i32,
-        delete_after: i32,
-    ) {
-        if let Some(running) = self.running() {
-            running.with_agent(|agent| {
-                agent.send_ime_commit(
-                    preedit_text,
-                    commit_text,
-                    clear_preedit,
-                    delete_before,
-                    delete_after,
-                );
-            });
         }
     }
 

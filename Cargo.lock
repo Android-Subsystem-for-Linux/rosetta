@@ -1250,6 +1250,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rosetta-activity"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "bindgen",
+ "libc",
+ "log",
+ "ndk-sys",
+ "rustix",
+ "uniffi",
+]
+
+[[package]]
 name = "rosetta-audio"
 version = "0.1.0"
 dependencies = [

@@ -2,25 +2,27 @@
 
 [文档目录](../README.md) · [图形与媒体架构](../subsystems/media/architecture.md) · [桌面会话与输入桥接](../subsystems/media/wayland.md) · [渲染栈](../subsystems/media/rendering.md) · [硬件视频解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**本页汇总现行独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D 帧率、硬件视频解码与离屏 GPU 相对原生对照结果。**
+**本页汇总现行独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
 
-核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta_release.apk`）：
+核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta-release.apk`）：
 
-- **三大未修改原生 Linux 桌面全部实机跑通（零 `LD_PRELOAD` / 零私有协议）**：Phosh（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland`）、Plasma Mobile / KWin 6（`kwin_wayland` 6.3.6 + `Xwayland`）与 GNOME Shell 48.7 / Mutter 16 均在 `/dev/dri/card0` 上开启 Atomic Mode Setting 与硬件 EGL/GLES2 渲染，经 `ASurfaceControl` 命中 SurfaceFlinger HWC `DEVICE`（`RosettaLayer-0`）零拷贝直扫。
-- **动态横竖屏热插拔与 1:1 触控**：旋转设备后宿主经 `DisplayChanged` + `link-status = Bad` + `NETLINK_KOBJECT_UEVENT`（内核组 1 + `libudev` 组 2）触发客体合成器重探 EDID/模式并原子切换至 `2400×1080`，端到端耗时约 **220 ms**；Phosh 与 KWin 6 均完成无重启横竖屏切换。
-- **原生 Android 输入法与双向剪贴板**：实测小米搜狗输入法中文输入（`你好`）、UTF-16→UTF-8 中日韩退格（`delete_surrounding_text`）、彩色 Emoji（`🎉`）及 Guest↔Host 双向剪贴板均在 GTK4 应用（`gnome-text-editor`）与 Xwayland（纯 Rust XIM `@server=asl`）上生效；`asl-guest-agent` 静置 CPU 为 **0.00%**（5 秒采样 0 tick）。
-- **实屏 2D `wl_shm` 吞吐（经 32 MiB 共享环形暂存区）**：在 `phoc` 完整合成器下，`1080×1920` 全帧 **31.52 FPS**（p50 28.06 ms），`1080×2400` 全帧 **31.01 FPS**（p50 29.33 ms），`1080×2400` 局部脏区 `256×256` **36.79 FPS**（p50 23.63 ms）。
+- **三大未修改原生 Linux 桌面全部实机跑通（零 `LD_PRELOAD` / 零私有协议）**：Phosh（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland`）、Plasma Mobile / KWin 6（`kwin_wayland` 6.3.6 + `Xwayland`）与 GNOME Shell 48.7 / Mutter 16 均在 `/dev/dri/card0` 上开启 Atomic Mode Setting 与硬件 EGL/GLES2 渲染，经 `ASurfaceControl` 命中 SurfaceFlinger HWC `DEVICE`（`RosettaLayer-0`）全屏物理像素（`1080×2400`）零拷贝直扫。
+- **动态横竖屏热插拔与全面屏适配**：旋转设备后宿主经 `DisplayChanged` + `link-status = Bad` + `NETLINK_KOBJECT_UEVENT`（内核组 1 + `libudev` 组 2）触发客体合成器重探 EDID/模式并原子切换至 `2400×1080`（~220 ms）；挖孔与圆角物理安全区经 `/mnt/asl/run/display/safe-insets.env` 透传给客体会话，Phosh 顶栏自动避让挖孔、折叠底栏透明贴边无黑底；显示页进出无缝转场（5× 连续进出零闪断/零崩溃）。
+- **`GameActivity` 原生输入与双向剪贴板**：`MainActivity`（Jetpack `GameActivity` 4.4.2）+ Rust `librosetta_activity.so` 经 `SOCK_SEQPACKET` 直送 `evdev` 与 `GameTextInput` 事件，实测中文输入法提交（`你好`）、退格（GTK4 与 VTE 终端均生效）、回车、彩色 Emoji（`🎉`）与 Guest↔Host 双向剪贴板全部工作；`asl-guest-agent` 静置 CPU 为 **0.00%**。
+- **实屏 2D `wl_shm` 吞吐（`OnCommit` 流水线化 + 32 MiB 共享纹理环）**：在 `phoc` 完整合成器下，`1080×1920` 全帧 **70.47 FPS**（p50 13.29 ms），`1080×2400` 全帧 **68.17 FPS**（p50 13.94 ms），`1080×2400` 局部脏区 `256×256` **92.25 FPS**（p50 9.15 ms，SurfaceFlinger 连续 10 帧稳定 **120.0 Hz / 8.33 ms**）。
+- **实屏 3D 与 Vulkan 零泄漏**：`glmark2-es2-wayland --fullscreen` 连续跑分 **101–102**（`texture` 最高 **110 FPS**），MobileGlues 桌面 GL 4.0 `glmark2-wayland --fullscreen` 跑分 **102**（`texture` **110 FPS**），`vkcube --wsi wayland` **50.6 FPS**；5× 全屏 + 3× 窗口连续 `glmark2` 压测中，显示 Worker 与 `SurfaceFlinger` 的 `EGL mtrack` 均为 **+0 KiB**（零泄漏、零 `dmabuf` 失败）。
+- **常驻显示 Worker 开销**：冷态静置 **81.5 MiB Total PSS**（Native Heap 15.6 MiB），应用热态静置 **137.6 MiB Total PSS**（Native Heap 12.8 MiB），5 秒静置 CPU **0.40%**。
 - **硬件视频解码逐比特精确**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降低 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
 
 ---
 
 ## 1. 独占虚拟 DRM/KMS 桌面实机验收（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta_release.apk`（ARM64 8 核，全量 `opt` + R8），容器基于未修改 Debian Trixie ARM64，经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta-release.apk`（ARM64 8 核，全量 `opt` + R8），容器基于未修改 Debian Trixie ARM64（Phosh 参考镜像见 [`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)），经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
 
 | 桌面环境与组件 | 渲染与显示栈 | 实机验收项目与结果 |
 | --- | --- | --- |
-| **Phosh**（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland` + `/usr/libexec/phosh --unlocked`） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2 + HWC `DEVICE` 直扫（`RosettaLayer-0`） | **PASS**：1080×2400 @ 120 Hz 首帧直出、竖屏↔横屏热插拔（~220 ms，`ROT_90` `2400×1080`）、1:1 触控启动 GTK4 `gnome-text-editor`、小米搜狗中文输入/退格/Emoji、Guest↔Host 剪贴板即时同步、断连重连保活、`Xwayland` + 纯 Rust XIM（`xterm`）、`asl-guest-agent` 空闲 **0.00% CPU** |
+| **Phosh**（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland` + `/usr/libexec/phosh --unlocked`） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2 + HWC `DEVICE` 直扫（`RosettaLayer-0`，`0 0 1080 2400`） | **PASS**：1080×2400 @ 120 Hz 首帧直出、全面屏挖孔安全区与透明折叠底栏适配、5× 显示页进出转场无闪烁零崩溃、竖屏↔横屏热插拔（~220 ms，`ROT_90` `2400×1080`）、`GameActivity` 原生多点直触/触控板/指针与返回手势拦截、`GameTextInput` 中文提交/退格/回车（GTK4 与 `kgx` 终端均生效）、Guest↔Host 剪贴板即时同步、断连重连保活、`Xwayland` + 纯 Rust XIM（`xterm`）、`asl-guest-agent` 空闲 **0.00% CPU** |
 | **Plasma Mobile / KWin 6**（`kwin_wayland` 6.3.6 + `Xwayland :0` + `qterminal`） | Atomic KMS + `KWIN_COMPOSE=O2ES` 硬件 EGL/GLES2 + MobileGlues 标准 GLX 1.4 桩（零 `LD_PRELOAD`）+ HWC `DEVICE` 直扫 | **PASS**：自动拉起 `asl-guest-agent --kwin-im`（`asl-ime.desktop`）、`Xwayland :0` 与 `qterminal` 正常渲染、竖屏↔横屏 DRM 热插拔（`Bad link status` 触发原子模式切换） |
 | **GNOME Shell 48.7 / Mutter 16**（`gnome-shell --wayland --display-server` + `Xwayland` + `ibus` + `kgx`） | Atomic KMS（`/run/udev/tags/seat` 发现主内置面板）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 GNOME Console（`kgx`）、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 引擎自动装载 |
 
@@ -28,19 +30,33 @@
 
 ## 2. 独占 KMS 下实屏 2D `wl_shm` 帧率（Release APK）
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta_release.apk`，ARM64 8 核），在运行中的 `phoc` + `phosh` 桌面内运行 `wl_shm` 基准客户端，经 `phoc` 通过 32 MiB 共享环形暂存区上传纹理并原子提交至 `ASurfaceControl`（`RosettaLayer-0` HWC `DEVICE`）。
+条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核），在运行中的 `phoc` + `phosh` 桌面内运行纯 Python `wl_shm` Wayland 基准客户端，经 `phoc` 通过 32 MiB 共享环形暂存区上传纹理（`GL_EXT_read_format_bgra` 直通），由 `SurfaceControlPresenter`（API 31+ `ASurfaceTransaction_setOnCommit` 流水线化翻页回执 + `OnComplete` 硬件释放围栏）原子提交至 SurfaceFlinger（`RosettaLayer-0` HWC `DEVICE`）。
 
 | 负载 | 样本帧数 | 平均 FPS | 平均帧时 | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `1080×1920` 全帧脏区（`wl_shm`） | 180 | **31.52 FPS** | 31.69 ms | 28.06 ms | 59.92 ms |
-| `1080×2400` 全帧脏区（`wl_shm`） | 180 | **31.01 FPS** | 32.22 ms | 29.33 ms | 56.25 ms |
-| `1080×2400` 局部脏区 `256×256`（`wl_shm`） | 240 | **36.79 FPS** | 27.14 ms | 23.63 ms | 50.41 ms |
+| `1080×1920` 全帧脏区（`wl_shm`） | 179 | **70.47 FPS** | 14.19 ms | 13.29 ms | 20.58 ms |
+| `1080×2400` 全帧脏区（`wl_shm`） | 179 | **68.17 FPS** | 14.67 ms | 13.94 ms | 20.14 ms |
+| `1080×2400` 局部脏区 `256×256`（`wl_shm`） | 239 | **92.25 FPS** | 10.84 ms | 9.15 ms | 17.93 ms |
 
-说明：当前未为 `wl_shm` 客户端做直通宿主侧合成，所有 2D 客户端帧均先经客体合成器（`phoc`）写入 `glTexSubImage2D`（经 32 MiB 共享环形暂存区传至宿主 GLES 纹理），再由合成器渲染至主平面 `gbm_bo` 后经 DRM Atomic Commit 零拷贝直扫至 SurfaceFlinger；因此 2D 持续刷新帧率受限于客体合成器每帧纹理上传与主平面重绘，而硬件 3D / 视频应用则通过 `linux-dmabuf` 零拷贝句柄直接进入客体合成器与硬件 Overlay 平面。
+说明：在 `256×256` 局部脏区压测期间，`dumpsys SurfaceFlinger --latency RosettaLayer-0` 测得连续 10 帧间隔严格锁定 **8.33 ms（120.0 Hz）**。纯 2D `wl_shm` 持续全屏刷新的主要剩余开销在于每帧 10.4 MiB CPU→共享环拷贝与客体合成器重绘；硬件 3D 与视频应用则经 `zwp_linux_dmabuf_v1` 零拷贝直入合成器或主平面直扫。
 
 ---
 
-## 3. 硬件视频解码（V4L2 M2M / VA-API，Qualcomm Venus）
+## 3. 独占 KMS 下实屏 3D / Vulkan 帧率与常驻内存（Release APK）
+
+条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核，完整 Phosh 桌面内运行）；下表为当前版本的绝对实测成本（同机无原生 Linux 桌面对照）。
+
+| 负载 / 指标 | 实测结果 | 关键明细与内存稳定性 |
+| --- | ---: | --- |
+| **GLES2** `glmark2-es2-wayland --fullscreen`（5 轮连续） | **Score 101–102** | `build` **95–96 FPS** · `shading` **103–105 FPS** · `texture` **107–110 FPS**；零 `error 7` / `dmabuf` 失败 |
+| **桌面 GL 4.0** `glmark2-wayland --fullscreen`（MobileGlues 2.0.1） | **Score 102** | `build` **96 FPS** · `shading` **105 FPS** · `texture` **110 FPS** |
+| **Vulkan** `vkcube --wsi wayland --c 200`（`Virtio-GPU GFXStream (Adreno 619)`） | **50.6 FPS** | 200 帧耗时 3956 ms（`4× 540×1153` `zwp_linux_dmabuf_v1` 交换链）；`EGL mtrack` / `Graphics` **+0 KiB** |
+| **8× 连续 GLES 泄漏压测**（5× 全屏 + 3× 窗口 `glmark2-es2-wayland`） | **+0 KiB** | `worker5` `EGL mtrack` 稳定 `40,856 → 40,856 KiB`；`SurfaceFlinger` `EGL mtrack` 稳定 `62,016 → 62,016 KiB` |
+| **显示 Worker（`:worker5`）静置开销** | **81.5 / 137.6 MiB PSS** | 冷态静置 Total PSS **81.5 MiB**（Native Heap **15.6 MiB**，EGL mtrack 39.9 MiB）；多应用热态静置 **137.6 MiB**（Native Heap **12.8 MiB**），5 s 静置 CPU **0.40%**（2 jiffies / 5 s） |
+
+---
+
+## 4. 硬件视频解码（V4L2 M2M / VA-API，Qualcomm Venus）
 
 条件：22101317C（Android 14 / API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），历史基线 `867d03a8`（V4L2 M2M 与 VA-API 路径未变动），`rosetta_debug.apk`，ARM64 8 核，1920×1080 60 fps 码流（H.264 Main/High 含 B 帧、HEVC Main、VP9 Profile 0）。
 
@@ -54,7 +70,7 @@
 
 ---
 
-## 4. 离屏绘制与上传（相对 Android 原生 GLES 对照）
+## 5. 离屏绘制与上传（相对 Android 原生 GLES 对照）
 
 条件：荣耀 YAL-AL10（Kirin 980 / Mali-G76 r18p0，Android 10 / API 29），ARM64 release，全 8 核（`0xff`），`gfxstream` `5c921810` + `MobileGlues` `97558a69`。同源编译原生 Android GLES、客体 gfxstream GLES 与 MobileGlues 桌面 GL，每轮预热 12 批、测 72 批，三轮轮换取 p50 / p95 中位数（ms）。
 
@@ -74,6 +90,6 @@
 
 | 未覆盖项 | 当前边界 |
 | --- | --- |
-| 独占 KMS 下 3D 合成、Vulkan 与多 Overlay 平面帧率 | 本轮 Release APK 实屏已覆盖三大桌面启动/交互与 2D `wl_shm` 吞吐；独占 KMS 路径下 `glmark2` / `vkcube` / 硬件视频叠加平面（`plane[1..2]`）与常驻 PSS/CPU 矩阵尚未补齐系统化基线 |
+| 多硬件 Overlay 平面（视频叠加）实屏矩阵 | 已验证主平面 `RosettaLayer-0` 全屏直扫与 2D/3D/Vulkan 吞吐；并发多平面硬件视频叠加（`plane[1..2]`）在独占 KMS 下的端到端帧率与功耗矩阵尚未补齐 |
 | GNOME Shell 48 横屏热插拔与 IBus 端到端汉字提交 | GNOME Shell 48 竖屏主路径、触控应用网格与 GTK4 Console 已实机验证；横屏热插拔重探行为及 IBus `asl-ime` 汉字提交尚未完成实机收口 |
 | Mesa Zink 与 Box64 x64 3D 基线 | 22101317C（Adreno 619）原厂 Vulkan 1.1.128 不满足 Zink（`zink_capable=false`）；换装 Turnip 后的 GL 4.6 对照及 Box64 x64 图形应用端到端帧率尚未建立独立基线 |

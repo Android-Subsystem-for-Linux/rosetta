@@ -33,6 +33,7 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/vaapi:rust_srcs",
     "//guest/xta64:rust_srcs",
     "//runtime/audio/native:rust_srcs",
+    "//runtime/display/activity-native:rust_srcs",
     "//runtime/display/native:rust_srcs",
     "//runtime/core/shim:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",

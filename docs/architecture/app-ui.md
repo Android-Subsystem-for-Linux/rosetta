@@ -8,33 +8,40 @@
 
 ## 界面结构与设计一致性
 
-`MainActivity` 是唯一的应用 Activity，负责安装启动画面、设置窗口和分发系统输入。它通过 `collectAsStateWithLifecycle` 观察 `MainViewModel` 的页面状态。显示目标的容器 ID、名称和主题存进 `SavedStateHandle`，重建界面时按目标重新连接。窗口、Surface、Binder 连接和 WebView 各自由对应的界面或进程组件持有。
+`MainActivity` 继承自 Jetpack `GameActivity`（4.4.2），是唯一的应用 Activity，负责安装启动画面、初始化原生 Rust 输入与输入法引擎（`librosetta_activity.so`），并通过 `collectAsStateWithLifecycle` 观察 `MainViewModel` 的页面状态。显示目标的容器 ID、名称和主题存进 `SavedStateHandle`，重建界面时按目标重新连接。Activity 根视图采用常驻三层栈：
+
+1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，直接喂入 `librosetta_activity.so` 的 `ALooper` 线程；
+2. **中层（`dashboardContainer`）**：永久挂载进程级 `DashboardHost` WebView，切入显示页时仅置为 `View.INVISIBLE` 而不从视图树卸载，彻底避免切回仪表盘时重载页面或丢失滚动位置；
+3. **顶层（透明 `ComposeView`）**：托管冷启动/恢复覆盖层、显示页悬浮快捷条与设置抽屉，以及与冷启动视觉一致的 `DisplayTransitionOverlay`。
 
 ```mermaid
 flowchart LR
-    VM["MainViewModel<br/>显示目标"] -->|无目标| D["DashboardScreen"]
-    D -->|openDisplay| VM
-    VM -->|有目标且启动完成| S["DisplayScreen"]
-    S -->|退出显示| VM
+    VM["MainViewModel<br/>显示目标"] -->|无目标| D["DashboardScreen<br/>常驻 WebView"]
+    D -->|startEnterDisplay + 截帧遮罩| VM
+    VM -->|有目标且首帧锁存| S["DisplayScreen<br/>GameActivity SurfaceView + Rust 输入"]
+    S -->|退出显示 + 缩略淡出| VM
     D --> H["DashboardHost<br/>进程级 WebView"]
-    S --> C["DisplayController<br/>输入、剪贴板和显示会话"]
+    S --> C["DisplayController<br/>会话、剪贴板、安全区与悬浮 HUD"]
+    S --> N["librosetta_activity.so<br/>GameActivity 触控/手势/GameTextInput → SOCK_SEQPACKET"]
 ```
 
-| Kotlin 包 | 职责 |
+| Kotlin / Rust 模块 | 职责 |
 |---|---|
-| `app`、`app.di` | 进程与 Activity 入口、页面状态、依赖注入 |
+| `app`、`app.di` | 进程与 `MainActivity : GameActivity()` 入口、三层视图栈、页面状态、依赖注入 |
 | `app.arcane` | 容器引导、登录凭据和 Docker API 通信 |
 | `app.dashboard`、`app.dashboard.launch` | 仪表盘、网页桥、启动任务、启动与恢复覆盖层 |
-| `app.display`、`app.display.controls` | 显示会话、输入、远控面板和浮动控件 |
+| `app.display`、`app.display.controls` | 显示会话控制、`DisplayTransitionOverlay`、单行悬浮快捷条与触控设置抽屉 |
+| `runtime/display/activity-native` | `librosetta_activity.so`：原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发 |
 | `app.preferences`、`app.ui.theme` | DataStore 偏好与共享 Compose 主题 |
 
-切换到显示页时，仪表盘解除 WebView 与视图树的关联，浏览历史保留在进程内。退出显示页会解除 Surface 和服务绑定、停止剪贴板同步、释放按键、取消页面协程，恢复屏幕方向和系统栏。返回键优先关闭面板、键盘，再按连接状态退出显示，回到仪表盘后交给网页历史处理。
+进入显示页时，`MainActivity` 先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层，后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出并在中段隐去系统栏；退出显示页时同样冻结实时桌面、以 240 ms 缩放圆角淡出（中段恢复系统栏），随即露出已保活的仪表盘。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。
 
 - **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，经 Compose `AndroidView(FrameLayout)` 轻量附着），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并支持切换到 `DisplayScreen`）。
-- **全屏显示界面（`DisplayScreen`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，以 `SurfaceView` 将宿主 `ANativeWindow` 交给 `ASurfaceControl`（Tier 1）呈现，提供：
-  - 1.0×–4.0× 视口缩放与双指平移（直接下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
-  - 多点直触（默认）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠/10 点触控事件下发、软键盘与双向原生 Android IME（经 `AgentBridge` + `asl-guest-agent` 接入 Wayland `input-method-v2`/`v1`、IBus 与 Xwayland XIM `@im=asl`，支持中文/Emoji 预编辑与 UTF-16→UTF-8 删字）、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）。
+- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并支持无缝切入 `DisplayScreen`）。
+- **全屏显示界面（`DisplayScreen`）**：通过 `IDisplay` 绑定目标容器的 `DisplayRole`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，同时通过 `updateSafeInsets` 将挖孔/圆角物理安全区同步至 `/mnt/asl/run/display/safe-insets.env`，提供：
+  - 1.0×–4.0× 视口缩放与双指平移（在 Rust 原生手势引擎内直接计算并下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
+  - 多点直触（默认，直触长按右键默认关闭以避免与 Linux 桌面长按拖拽/选字冲突，日常右键由快捷条单次「右键」触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生 Android 中文/Emoji 输入法与终端退格/回车、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）；
+  - 可吸附贴边、静止自动半透明收折的单行悬浮快捷条（键盘、单次右键、常用键/组合键、模式与设置抽屉、退出显示）。
 - **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。通知权限提示只在仪表盘可交互且处于前台时计时，由 Compose 的 Activity Result 接口请求。
 - **配置持久化**：全部界面与显示偏好经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 

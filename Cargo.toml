@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "runtime/audio/native",
+    "runtime/display/activity-native",
     "runtime/display/native",
     "runtime/core/shim",
     "contracts/shim-abi",

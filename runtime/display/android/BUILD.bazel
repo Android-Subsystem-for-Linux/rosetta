@@ -13,6 +13,12 @@ uniffi_android_library(
     src_dir = "//runtime/display/native:uniffi_kotlin",
 )
 
+uniffi_android_library(
+    name = "activity_uniffi",
+    custom_package = "com.github.rosetta.sys.display.activity.bindings",
+    src_dir = "//runtime/display/activity-native:uniffi_kotlin",
+)
+
 kt_android_module(
     name = "display",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
@@ -67,9 +73,7 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("display_input_bridge_test", "DisplayInputBridgeTest"),
         ("display_role_config_test", "DisplayRoleConfigTest"),
-        ("linux_input_codec_test", "LinuxInputCodecTest"),
     ]
 ]
 

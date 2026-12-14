@@ -1,0 +1,34 @@
+[package]
+name = "rosetta-activity"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "rosetta_activity"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["android-activity-runtime"]
+android-activity-runtime = [
+    "dep:android_logger",
+    "dep:bindgen",
+    "dep:ndk-sys",
+    "dep:uniffi",
+]
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "net", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false, optional = true }
+ndk-sys = { version = "0.6", optional = true }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"], optional = true }
+
+[build-dependencies]
+bindgen = { version = "0.73", optional = true }

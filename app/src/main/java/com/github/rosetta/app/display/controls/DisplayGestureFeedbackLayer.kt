@@ -44,7 +44,7 @@ import com.github.rosetta.app.R
 import com.github.rosetta.app.display.DisplayUiState
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
-import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.activity.TouchVisual
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -65,6 +65,7 @@ internal object DisplayGestureFeedbackLayer {
     fun Content(
         activePanel: DisplayUiState.ActivePanel,
         dragLocked: Boolean,
+        oneShotRightClick: Boolean,
         toast: DisplayUiState.ToastMessage?,
         cutoutInsets: Insets,
         safeInsets: Insets,
@@ -72,6 +73,7 @@ internal object DisplayGestureFeedbackLayer {
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
         onResetZoom: () -> Unit,
         onReleaseDragLock: () -> Unit,
+        onCancelOneShotRightClick: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
@@ -91,9 +93,11 @@ internal object DisplayGestureFeedbackLayer {
             if (activePanel == DisplayUiState.ActivePanel.NONE) {
                 MicroHud(
                     dragLocked = dragLocked,
+                    oneShotRightClick = oneShotRightClick,
                     zoomState = zoomState,
                     onResetZoom = onResetZoom,
                     onReleaseDragLock = onReleaseDragLock,
+                    onCancelOneShotRightClick = onCancelOneShotRightClick,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = topPad, start = 12.dp, end = endPad),
@@ -143,7 +147,7 @@ internal object DisplayGestureFeedbackLayer {
         LaunchedEffect(event?.id) {
             val ev = event ?: return@LaunchedEffect
             when (ev.kind) {
-                DisplayInputBridge.TouchVisual.LONG_PRESS_START -> {
+                TouchVisual.LONG_PRESS_START -> {
                     chargePos = Offset(ev.x, ev.y)
                     chargeProgress.snapTo(0f)
                     delay(LONG_PRESS_REVEAL_DELAY_MS)
@@ -156,12 +160,12 @@ internal object DisplayGestureFeedbackLayer {
                     )
                 }
 
-                DisplayInputBridge.TouchVisual.LONG_PRESS_CANCEL -> {
+                TouchVisual.LONG_PRESS_CANCEL -> {
                     chargeProgress.snapTo(0f)
                     chargePos = null
                 }
 
-                DisplayInputBridge.TouchVisual.TAP -> {
+                TouchVisual.TAP -> {
                     chargeProgress.snapTo(0f)
                     chargePos = null
                     ripplePos = Offset(ev.x, ev.y)
@@ -171,7 +175,7 @@ internal object DisplayGestureFeedbackLayer {
                     ripplePos = null
                 }
 
-                DisplayInputBridge.TouchVisual.RIGHT_CLICK -> {
+                TouchVisual.RIGHT_CLICK -> {
                     chargeProgress.snapTo(0f)
                     chargePos = null
                     ripplePos = Offset(ev.x, ev.y)
@@ -233,19 +237,45 @@ internal object DisplayGestureFeedbackLayer {
     @Composable
     private fun MicroHud(
         dragLocked: Boolean,
+        oneShotRightClick: Boolean,
         zoomState: FloatState,
         onResetZoom: () -> Unit,
         onReleaseDragLock: () -> Unit,
+        onCancelOneShotRightClick: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
         val zoom = zoomState.floatValue
-        if (!dragLocked && zoom <= 1.02f) return
+        if (!dragLocked && !oneShotRightClick && zoom <= 1.02f) return
         Row(
             modifier = modifier,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (oneShotRightClick) {
+                Row(
+                    modifier = Modifier
+                        .clip(PillShape)
+                        .background(tokens.primary)
+                        .clickable(onClick = onCancelOneShotRightClick)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = DisplayIcons.TouchPointer,
+                        contentDescription = null,
+                        tint = tokens.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.display_one_shot_right_banner),
+                        color = tokens.onPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             if (dragLocked) {
                 Row(
                     modifier = Modifier

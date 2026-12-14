@@ -1,6 +1,6 @@
 //! KMS server framebuffer table, atomic commit preparation, and flip lifecycle state machine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use super::protocol::*;
 use super::seqpacket::send_packet;
 use super::server::{ControlMsg, KmsDisplayConfig, KmsEvents};
 
-const DUMB_RING_SLOTS: usize = 3;
+const DUMB_RING_SLOTS: usize = 4;
 
 struct OwnedBackendBuffer {
     backend: Arc<dyn DisplayBackend>,
@@ -135,10 +135,15 @@ pub(super) struct ServerState {
     generation: u32,
     pub(super) attached: bool,
     kms_active: bool,
+    surface_presented: bool,
+    attach_min_seq: u64,
+    redraw_pending_since_attach: bool,
     next_frame_seq: u64,
     vblank_seq: u64,
     fbs: HashMap<u32, KmsFb>,
     current_displayed: Vec<Arc<OwnedBackendBuffer>>,
+    /// Displaced buffers whose `OnCommit` fired before `OnComplete` released HWC references.
+    pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
     last_active_planes: Vec<SavedPlaneSpec>,
     in_flight: Option<InFlightCommit>,
     pub(super) pending_vblank_wait: bool,
@@ -161,10 +166,14 @@ impl ServerState {
             generation: 1,
             attached: false,
             kms_active: false,
+            surface_presented: false,
+            attach_min_seq: 1,
+            redraw_pending_since_attach: false,
             next_frame_seq: 1,
             vblank_seq: 0,
             fbs: HashMap::new(),
             current_displayed: Vec::new(),
+            pending_release: VecDeque::new(),
             last_active_planes: Vec::new(),
             in_flight: None,
             pending_vblank_wait: false,
@@ -198,13 +207,23 @@ impl ServerState {
         }
     }
 
+    fn set_surface_presented(&mut self, presented: bool) {
+        if self.surface_presented != presented {
+            self.surface_presented = presented;
+            self.events.on_surface_presented(presented);
+        }
+    }
+
     pub(super) fn reset_client_state(&mut self) {
         self.fbs.clear();
         self.current_displayed.clear();
+        self.pending_release.clear();
         self.last_active_planes.clear();
         self.in_flight = None;
         self.pending_vblank_wait = false;
         self.paced_completion = None;
+        self.redraw_pending_since_attach = false;
+        self.set_surface_presented(false);
         self.set_kms_active(false);
     }
 
@@ -221,7 +240,7 @@ impl ServerState {
                     memfd: fds.remove(0),
                     pitch: req.pitch,
                     offset: req.offset,
-                    ring: [None, None, None],
+                    ring: std::array::from_fn(|_| None),
                     next_slot: 0,
                 }
             }
@@ -266,6 +285,11 @@ impl ServerState {
             .current_displayed
             .iter()
             .map(|b| b.cb_handle)
+            .chain(
+                self.pending_release
+                    .iter()
+                    .flat_map(|(_, bufs)| bufs.iter().map(|b| b.cb_handle)),
+            )
             .chain(
                 self.in_flight
                     .iter()
@@ -478,10 +502,11 @@ impl ServerState {
         self.backend.submit_scene(seq, commit.layers);
     }
 
-    pub(super) fn resubmit_for_redraw(&self) {
+    pub(super) fn resubmit_for_redraw(&mut self) {
         if !self.attached || self.in_flight.is_some() || self.last_active_planes.is_empty() {
             return;
         }
+        self.redraw_pending_since_attach = true;
         let layers = self
             .last_active_planes
             .iter()
@@ -511,6 +536,64 @@ impl ServerState {
             .reset(Instant::now() + self.config.frame_period());
     }
 
+    fn complete_in_flight(
+        &mut self,
+        seq: u64,
+        vsync_time_ns: u64,
+        present_fence: Option<&OwnedFd>,
+        pin_replaced_until_presented: bool,
+        conn: Option<&AsyncFd<OwnedFd>>,
+    ) {
+        let Some(in_flight) = self.in_flight.take() else {
+            return;
+        };
+        if in_flight.seq != seq {
+            self.in_flight = Some(in_flight);
+            return;
+        }
+        let displaced = std::mem::replace(&mut self.current_displayed, in_flight.buffers);
+        if pin_replaced_until_presented && !displaced.is_empty() {
+            self.pending_release.push_back((seq, displaced));
+        }
+        self.last_active_planes = in_flight.saved_planes;
+        self.vblank_seq = self.vblank_seq.wrapping_add(1);
+        if let Some(c) = conn {
+            let pkt = encode_event_flip_complete(
+                in_flight.commit_id,
+                self.vblank_seq,
+                vsync_time_ns as i64,
+            );
+            let fds: Vec<_> = present_fence.into_iter().map(OwnedFd::as_fd).collect();
+            let _ = send_packet(c.get_ref().as_fd(), &pkt, &fds);
+            if self.pending_vblank_wait {
+                self.pending_vblank_wait = false;
+                let vb = encode_event_vblank(self.vblank_seq, vsync_time_ns as i64);
+                let _ = send_packet(c.get_ref().as_fd(), &vb, &[]);
+            }
+        }
+    }
+
+    fn drain_pending_release(&mut self, up_to_seq: u64) {
+        while self
+            .pending_release
+            .front()
+            .is_some_and(|(s, _)| *s <= up_to_seq)
+        {
+            self.pending_release.pop_front();
+        }
+    }
+
+    fn maybe_mark_surface_presented(&mut self, seq: u64) {
+        if !self.attached || self.surface_presented {
+            return;
+        }
+        let is_redraw = seq == 0 && self.redraw_pending_since_attach;
+        let is_new_frame = seq != 0 && seq >= self.attach_min_seq;
+        if is_redraw || is_new_frame {
+            self.set_surface_presented(true);
+        }
+    }
+
     pub(super) fn handle_frame_result(
         &mut self,
         res: FrameResult,
@@ -519,44 +602,35 @@ impl ServerState {
     ) {
         match res {
             FrameResult::Submitted { .. } => {}
+            FrameResult::Committed { seq, vsync_time_ns } => {
+                self.maybe_mark_surface_presented(seq);
+                if seq != 0 {
+                    self.complete_in_flight(seq, vsync_time_ns, None, true, conn);
+                }
+            }
             FrameResult::Presented {
                 seq,
                 vsync_time_ns,
                 present_fence,
                 ..
             } => {
-                if seq == 0 {
-                    return;
-                }
-                let Some(in_flight) = self.in_flight.take() else {
-                    return;
-                };
-                if in_flight.seq != seq {
-                    self.in_flight = Some(in_flight);
-                    return;
-                }
-                self.current_displayed = in_flight.buffers;
-                self.last_active_planes = in_flight.saved_planes;
-                self.vblank_seq = self.vblank_seq.wrapping_add(1);
-                if let Some(c) = conn {
-                    let pkt = encode_event_flip_complete(
-                        in_flight.commit_id,
-                        self.vblank_seq,
-                        vsync_time_ns as i64,
+                self.maybe_mark_surface_presented(seq);
+                if seq != 0 {
+                    self.drain_pending_release(seq);
+                    self.complete_in_flight(
+                        seq,
+                        vsync_time_ns,
+                        present_fence.as_ref(),
+                        false,
+                        conn,
                     );
-                    let fds: Vec<_> = present_fence.iter().map(OwnedFd::as_fd).collect();
-                    let _ = send_packet(c.get_ref().as_fd(), &pkt, &fds);
-                    if self.pending_vblank_wait {
-                        self.pending_vblank_wait = false;
-                        let vb = encode_event_vblank(self.vblank_seq, vsync_time_ns as i64);
-                        let _ = send_packet(c.get_ref().as_fd(), &vb, &[]);
-                    }
                 }
             }
             FrameResult::Discarded { seq } => {
                 if seq == 0 {
                     return;
                 }
+                self.drain_pending_release(seq);
                 let Some(in_flight) = self.in_flight.take() else {
                     return;
                 };
@@ -603,6 +677,7 @@ impl ServerState {
     }
 
     pub(super) fn handle_control(&mut self, msg: ControlMsg, conn: Option<&AsyncFd<OwnedFd>>) {
+        let mut trigger_redraw = false;
         let changed = match msg {
             ControlMsg::Configure { config, attached } => {
                 let diff = self.config.width != config.width
@@ -612,6 +687,12 @@ impl ServerState {
                     || self.attached != attached;
                 self.config = config;
                 self.attached = attached;
+                self.redraw_pending_since_attach = false;
+                self.set_surface_presented(false);
+                if attached {
+                    self.attach_min_seq = self.next_frame_seq;
+                    trigger_redraw = true;
+                }
                 diff
             }
             ControlMsg::UpdateScale(scale) => {
@@ -642,6 +723,12 @@ impl ServerState {
             ControlMsg::SetAttached(attached) => {
                 let diff = self.attached != attached;
                 self.attached = attached;
+                self.redraw_pending_since_attach = false;
+                self.set_surface_presented(false);
+                if attached {
+                    self.attach_min_seq = self.next_frame_seq;
+                    trigger_redraw = true;
+                }
                 diff
             }
         };
@@ -651,6 +738,9 @@ impl ServerState {
                 let pkt = encode_event_display_changed(&self.display_info());
                 let _ = send_packet(c.get_ref().as_fd(), &pkt, &[]);
             }
+        }
+        if trigger_redraw {
+            self.resubmit_for_redraw();
         }
     }
 }

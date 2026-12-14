@@ -17,6 +17,7 @@ import com.github.rosetta.sys.display.DisplaySockets
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.IDisplay
 import com.github.rosetta.sys.display.IDisplayListener
+import com.github.rosetta.sys.display.activity.SafeInsets
 import com.github.rosetta.sys.display.attachSurface
 import com.github.rosetta.sys.display.detachSurface
 import com.github.rosetta.worker.ISupervisor
@@ -34,7 +35,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Manages the [SupervisorService] binding, `display:<containerId>` endpoint discovery,
- * generation-guarded surface attach/detach, and [IDisplay] IPC dispatch for [DisplayController].
+ * generation-guarded surface attach/detach, `SOCK_SEQPACKET` input channel opening, and
+ * [IDisplay] control IPC for [DisplayController].
  */
 internal class DisplaySessionClient(
     private val context: Context,
@@ -44,7 +46,9 @@ internal class DisplaySessionClient(
     private val callbacks: Callbacks,
 ) {
     interface Callbacks {
-        fun onEndpointConnected()
+        fun onEndpointConnected(inputChannelFd: Int?)
+
+        fun onEndpointDisconnected()
 
         fun onStateChanged(state: DisplayState)
 
@@ -84,6 +88,7 @@ internal class DisplaySessionClient(
     private var lastWidth = 0
     private var lastHeight = 0
     private var currentScale = 2.0f
+    private var lastSafeInsets = SafeInsets(0, 0, 0, 0)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -128,16 +133,15 @@ internal class DisplaySessionClient(
         }
     }
 
-    fun onSurfaceCreated(surface: Surface) {
-        lastSurface = surface
-    }
-
-    fun onSurfaceChanged(surface: Surface, width: Int, height: Int): Boolean {
+    fun onSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
         val sizeChanged = width != lastWidth || height != lastHeight
+        val surfaceChanged = lastSurface !== surface || sizeChanged || activeGeneration < 0L
         lastSurface = surface
         lastWidth = width
         lastHeight = height
-        attachCurrentSurface()
+        if (surfaceChanged) {
+            attachCurrentSurface()
+        }
         return sizeChanged
     }
 
@@ -147,8 +151,6 @@ internal class DisplaySessionClient(
         lastSurface = null
         val target = endpoint ?: return
         if (gen >= 0L) {
-            // SurfaceHolder.Callback.surfaceDestroyed requires the consumer to stop using the
-            // Surface before returning; keep the wait bounded in case DisplayRole is unresponsive.
             runBlocking {
                 try {
                     withTimeoutOrNull(DETACH_TIMEOUT) {
@@ -170,6 +172,11 @@ internal class DisplaySessionClient(
     fun updateScale(scale: Float) {
         currentScale = scale
         send { it.updateScale(scale) }
+    }
+
+    fun updateSafeInsets(insets: SafeInsets) {
+        lastSafeInsets = insets
+        send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
     inline fun send(block: (IDisplay) -> Unit) {
@@ -216,8 +223,16 @@ internal class DisplaySessionClient(
             endpoint = found
             try {
                 found.registerListener(listener)
+                val pfd = runCatching { found.openInputChannel() }.getOrNull()
+                val fd = pfd?.detachFd()
+                found.updateSafeInsets(
+                    lastSafeInsets.top,
+                    lastSafeInsets.bottom,
+                    lastSafeInsets.left,
+                    lastSafeInsets.right,
+                )
                 callbacks.onStateChanged(found.state())
-                callbacks.onEndpointConnected()
+                callbacks.onEndpointConnected(fd)
                 callbacks.onUnavailable(false)
                 if (lastSurface != null && lastWidth > 0 && lastHeight > 0) {
                     attachCurrentSurface()
@@ -234,9 +249,7 @@ internal class DisplaySessionClient(
         val candidates = DisplaySockets.workerNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
-                val worker = runCatching {
-                    sup.find(name)
-                }.getOrNull()
+                val worker = runCatching { sup.find(name) }.getOrNull()
                 if (worker?.endpoint != null) {
                     return IDisplay.Stub.asInterface(worker.endpoint)
                 }
@@ -249,15 +262,14 @@ internal class DisplaySessionClient(
     private fun detachEndpoint() {
         val current = endpoint
         endpoint = null
+        callbacks.onEndpointDisconnected()
         if (current != null) {
             runCatching { current.unregisterListener(listener) }.onFailure {}
             val gen = activeGeneration
             activeGeneration = -1L
             if (gen >= 0L) {
                 scope.launch {
-                    runCatching {
-                        current.detachSurface(gen)
-                    }.onFailure {}
+                    runCatching { current.detachSurface(gen) }.onFailure {}
                 }
             }
         }

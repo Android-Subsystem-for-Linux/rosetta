@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use magma_gpu::util::{
     AsBorrowedDescriptor, EventSignaler, EventWaiter, Listener, MemoryMapping, WaitContext,
     WaitTimeout, create_event_pair,
@@ -462,13 +462,9 @@ impl GpuState {
             .remove(&fence_id);
     }
 
-    pub(crate) fn detach_and_maybe_unref(
-        &self,
-        ctx_id: u32,
-        resource_id: u32,
-    ) -> Result<(), String> {
+    pub(crate) fn detach_and_maybe_unref(&self, ctx_id: u32, resource_id: u32) {
         let mut st = self.lock_renderer();
-        detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, resource_id)
+        detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, resource_id);
     }
 
     pub(crate) fn cleanup_contexts(&self, contexts: &BTreeSet<u32>) {
@@ -485,7 +481,7 @@ impl GpuState {
                 })
                 .collect();
             for res_id in attached_ids {
-                let _ = detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, res_id);
+                detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, res_id);
             }
             GfxstreamRenderer::destroy_context(ctx_id);
         }
@@ -497,11 +493,17 @@ fn detach_and_maybe_unref_locked(
     registry: &GpuRegistry,
     ctx_id: u32,
     resource_id: u32,
-) -> Result<(), String> {
-    GfxstreamRenderer::ctx_detach_resource(ctx_id, resource_id);
+) {
     let Some(mut res) = st.resources.remove(&resource_id) else {
-        return Err(format!("unknown kumquat resource {resource_id}"));
+        // A short-lived producer may exit and unref a resource before a consumer
+        // detaches its imported dmabuf handle; ignore stale detaches so the
+        // consumer's kumquat connection remains healthy.
+        debug!(
+            "ignoring detach of already-released kumquat resource {resource_id} from ctx {ctx_id}"
+        );
+        return;
     };
+    GfxstreamRenderer::ctx_detach_resource(ctx_id, resource_id);
     res.attached_contexts.remove(&ctx_id);
     if res.attached_contexts.is_empty() {
         registry.remove_handle(resource_id);
@@ -512,5 +514,4 @@ fn detach_and_maybe_unref_locked(
     } else {
         st.resources.insert(resource_id, res);
     }
-    Ok(())
 }

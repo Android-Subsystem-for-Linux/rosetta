@@ -41,6 +41,34 @@ pub fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
+pub fn create_socketpair() -> Result<(OwnedFd, OwnedFd), String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::net::{SocketFlags, socketpair};
+        socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(|e| format!("socketpair(SEQPACKET): {e}"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use rustix::net::{SocketFlags, socketpair};
+        let (a, b) = socketpair(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::empty(),
+            None,
+        )
+        .map_err(|e| format!("socketpair(STREAM): {e}"))?;
+        configure_nonblock_cloexec(&a)?;
+        configure_nonblock_cloexec(&b)?;
+        Ok((a, b))
+    }
+}
+
 pub fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

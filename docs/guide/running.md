@@ -96,14 +96,18 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 # 2. 运行标准 Linux 容器（支持 linux/arm64 与 linux/amd64）
 docker --context rosetta run --rm alpine uname -m
 
-# 3. 启用图形显示（Wayland / GPU / 硬解视频）与音频（PulseAudio / Oboe）
+# 3. 启用图形显示（DRM/KMS / GPU / 硬解视频）与音频（PulseAudio / Oboe）
 docker --context rosetta run -d --name desktop \
   --label dev.rosetta.display=true \
   --label dev.rosetta.audio=true \
   ubuntu:24.04 sleep infinity
+
+# 4. 使用仓库内置 Phosh 移动桌面 Dockerfile 直接构建并运行开箱即用的图形桌面
+docker --context rosetta build -t rosetta-phosh:trixie tests/desktop/phosh
+docker --context rosetta run -d --name rosetta-desktop rosetta-phosh:trixie
 ```
 
-开启图形显示与音频的底层机制见[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+`tests/desktop/phosh/Dockerfile` 已内置 `dev.rosetta.display=true` / `dev.rosetta.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示」即可进入全屏 Phosh 桌面。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
 
 ## 3. 进阶：直接使用 `devtools runsc`
 

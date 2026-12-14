@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd};
 
+use log::debug;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
     AsBorrowedDescriptor, Error as MagmaError, EventSignaler, Handle as MagmaHandle,
@@ -156,7 +157,8 @@ impl ClientConnection {
                 let cmd: kumquat_gpu_protocol_ctx_resource = reader
                     .read_obj()
                     .map_err(|e| format!("kumquat ctx_detach: {e}"))?;
-                gpu.detach_and_maybe_unref(cmd.ctx_id, cmd.resource_id)
+                gpu.detach_and_maybe_unref(cmd.ctx_id, cmd.resource_id);
+                Ok(())
             }
             KUMQUAT_GPU_PROTOCOL_RESOURCE_CREATE_3D => {
                 let cmd: kumquat_gpu_protocol_resource_create_3d = reader
@@ -311,9 +313,11 @@ impl ClientConnection {
 
     fn handle_ctx_attach(gpu: &GpuState, ctx_id: u32, resource_id: u32) {
         let mut st = gpu.lock_renderer();
-        GfxstreamRenderer::ctx_attach_resource(ctx_id, resource_id);
         if let Some(res) = st.resources.get_mut(&resource_id) {
+            GfxstreamRenderer::ctx_attach_resource(ctx_id, resource_id);
             res.attached_contexts.insert(ctx_id);
+        } else {
+            debug!("ignoring attach of unknown kumquat resource {resource_id} to ctx {ctx_id}");
         }
     }
 

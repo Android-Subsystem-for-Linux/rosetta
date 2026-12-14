@@ -9,7 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.github.rosetta.app.di.ProcessScope
-import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.activity.TouchMode
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -44,15 +44,23 @@ class DisplayPreferences @Inject constructor(
         }
     }
 
+    enum class BackKeyAction {
+        ESC,
+        ALT_LEFT,
+        SUPER,
+    }
+
     @Immutable
     data class Snapshot(
         val scaleChoice: Float = SCALE_AUTO,
-        val touchMode: DisplayInputBridge.TouchMode = DisplayInputBridge.TouchMode.MULTITOUCH,
+        val touchMode: TouchMode = TouchMode.MULTITOUCH,
         val sensitivity: Float = 1.0f,
         val naturalScroll: Boolean = true,
         val showVirtualMouse: Boolean = false,
         val autoShowKeyboard: Boolean = true,
         val edgePeekHandle: Boolean = true,
+        val multitouchLongPress: Boolean = false,
+        val backKeyAction: BackKeyAction = BackKeyAction.ESC,
         val orientation: OrientationMode = OrientationMode.AUTO,
         val orbOnRight: Boolean = true,
         val orbYFraction: Float = DEFAULT_ORB_Y,
@@ -67,9 +75,7 @@ class DisplayPreferences @Inject constructor(
 
     fun setScaleChoice(value: Float) = update { it[KEY_SCALE] = value }
 
-    fun setTouchMode(value: DisplayInputBridge.TouchMode) = update {
-        it[KEY_TOUCH_MODE] = value.name
-    }
+    fun setTouchMode(value: TouchMode) = update { it[KEY_TOUCH_MODE] = value.name }
 
     fun setSensitivity(value: Float) = update {
         it[KEY_SENSITIVITY] = value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
@@ -82,6 +88,10 @@ class DisplayPreferences @Inject constructor(
     fun setAutoShowKeyboard(value: Boolean) = update { it[KEY_AUTO_KEYBOARD] = value }
 
     fun setEdgePeekHandle(value: Boolean) = update { it[KEY_EDGE_PEEK] = value }
+
+    fun setMultitouchLongPress(value: Boolean) = update { it[KEY_MT_LONG_PRESS] = value }
+
+    fun setBackKeyAction(value: BackKeyAction) = update { it[KEY_BACK_ACTION] = value.name }
 
     fun setOrientation(value: OrientationMode) = update { it[KEY_ORIENTATION] = value.name }
 
@@ -104,19 +114,21 @@ class DisplayPreferences @Inject constructor(
     private fun toSnapshot(prefs: Preferences): Snapshot = Snapshot(
         scaleChoice = prefs[KEY_SCALE] ?: SCALE_AUTO,
         touchMode = when (prefs[KEY_TOUCH_MODE]) {
-            DisplayInputBridge.TouchMode.TOUCHPAD.name ->
-                DisplayInputBridge.TouchMode.TOUCHPAD
-
-            DisplayInputBridge.TouchMode.TOUCH_POINTER.name ->
-                DisplayInputBridge.TouchMode.TOUCH_POINTER
-
-            else -> DisplayInputBridge.TouchMode.MULTITOUCH
+            TouchMode.TOUCHPAD.name -> TouchMode.TOUCHPAD
+            TouchMode.TOUCH_POINTER.name -> TouchMode.TOUCH_POINTER
+            else -> TouchMode.MULTITOUCH
         },
         sensitivity = (prefs[KEY_SENSITIVITY] ?: 1.0f).coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY),
         naturalScroll = prefs[KEY_NATURAL_SCROLL] ?: true,
         showVirtualMouse = prefs[KEY_VIRTUAL_MOUSE] ?: false,
         autoShowKeyboard = prefs[KEY_AUTO_KEYBOARD] ?: true,
         edgePeekHandle = prefs[KEY_EDGE_PEEK] ?: true,
+        multitouchLongPress = prefs[KEY_MT_LONG_PRESS] ?: false,
+        backKeyAction = when (prefs[KEY_BACK_ACTION]) {
+            BackKeyAction.ALT_LEFT.name -> BackKeyAction.ALT_LEFT
+            BackKeyAction.SUPER.name -> BackKeyAction.SUPER
+            else -> BackKeyAction.ESC
+        },
         orientation = when (prefs[KEY_ORIENTATION]) {
             OrientationMode.LANDSCAPE.name -> OrientationMode.LANDSCAPE
             OrientationMode.PORTRAIT.name -> OrientationMode.PORTRAIT
@@ -140,6 +152,8 @@ class DisplayPreferences @Inject constructor(
         private val KEY_VIRTUAL_MOUSE = booleanPreferencesKey("display_show_virtual_mouse")
         private val KEY_AUTO_KEYBOARD = booleanPreferencesKey("display_auto_show_keyboard")
         private val KEY_EDGE_PEEK = booleanPreferencesKey("display_edge_peek_handle")
+        private val KEY_MT_LONG_PRESS = booleanPreferencesKey("display_mt_long_press")
+        private val KEY_BACK_ACTION = stringPreferencesKey("display_back_key_action")
         private val KEY_ORIENTATION = stringPreferencesKey("display_orientation")
         private val KEY_ORB_RIGHT = booleanPreferencesKey("display_orb_on_right")
         private val KEY_ORB_Y = floatPreferencesKey("display_orb_y_fraction")

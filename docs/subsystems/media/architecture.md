@@ -56,7 +56,7 @@ flowchart TB
 
 | 呈现层级 | 适用范围 | 合成与扫描输出机制 | 同步与释放语义 |
 | --- | --- | --- | --- |
-| **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；虚拟 KMS 的 4 个 DRM 平面（`Primary` + 2×`Overlay` + `Cursor`）直接映射 HWC `DEVICE` 硬件 Overlay（3D、2D Dumb 与硬件解码视频帧均免 GPU 二次合成），透传 `FB_DAMAGE_CLIPS` 局部脏区（`ASurfaceTransaction_setDamageRegion`）与 HDR10 静态元数据 | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；`OnComplete` 回调返回真实 `latchTime` 与硬件 `previousReleaseFenceFd`，经 `KMS_EVENT_FLIP_COMPLETE` 触发客体 `DRM_EVENT_FLIP_COMPLETE` 与 `OUT_FENCE_PTR` 信号 |
+| **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；虚拟 KMS 的 4 个 DRM 平面（`Primary` + 2×`Overlay` + `Cursor`）直接映射 HWC `DEVICE` 硬件 Overlay（3D、2D Dumb 与硬件解码视频帧均免 GPU 二次合成），透传 `FB_DAMAGE_CLIPS` 局部脏区（`ASurfaceTransaction_setDamageRegion`）与 HDR10 静态元数据 | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；API 31+ 通过 `ASurfaceTransaction_setOnCommit` 在事务提交锁存后立即发出 `KMS_EVENT_FLIP_COMPLETE`（实现单 VSYNC 流水线化），同时将旧缓冲保留至 `OnComplete` 返回真实 `latchTime` 与硬件 `previousReleaseFenceFd` 再释放；API 29–30 在 `OnComplete` 完成翻页与释放 |
 | **Tier 2：`NativeEglPresenter`** | 超硬件 Overlay 能力、非 SurfaceFlinger 窗口（如 `SurfaceTexture`）或 `debug.rosetta.presenter=egl` 时降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`） | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
 
 可通过系统属性 `debug.rosetta.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无新 KMS 提交时自动停止请求 `AChoreographer` 回调，保持零空闲 VSYNC 唤醒。
@@ -67,7 +67,7 @@ flowchart TB
 
 1. **客户端渲染同步**：客体合成器（如 `phoc`、`kwin_wayland`、`mutter`）渲染到 `gbm_surface` 后，通过 `eglDupNativeFenceFDANDROID` 导出硬件 `sync_file` FD，附着在原子提交的 `IN_FENCE_FD` 属性上（或依赖 GEM 隐式写围栏）；
 2. **原子提交与 HWC 围栏直通**：Sentry 将 `IN_FENCE_FD` 解析为宿主 `sync_file` 或 `eventfd` 随 `KMS_OP_ATOMIC_COMMIT`（`SCM_RIGHTS`）交给 `KmsServer`，并同步签发 `OUT_FENCE_PTR` 对应的 `sync_file` FD 返回客体；真实 `sync_file` 直接透传至 `ASurfaceTransaction_setBuffer` 在 HWC 硬件侧等待，非 `sync_file` 等待对象由 `KmsServer` 异步等待后提交；
-3. **VSYNC 完成与释放反馈**：`SurfaceControlPresenter` 在 `OnComplete` 收到真实 `latchTime` 与 `previousReleaseFenceFd` 后回传 `KMS_EVENT_FLIP_COMPLETE`，Sentry 立即触发 `OUT_FENCE_PTR` 就绪并向 `/dev/dri/card0` 写入 `DRM_EVENT_FLIP_COMPLETE`（以及挂载的 `DRM_EVENT_VBLANK` / `DRM_EVENT_CRTC_SEQUENCE`）；
+3. **VSYNC 流水线完成与释放反馈**：API 31+ 上，`SurfaceControlPresenter` 在 `ASurfaceTransaction_setOnCommit` 触发即回传 `FrameResult::Committed`，`KmsServer` 立刻向客体发出 `KMS_EVENT_FLIP_COMPLETE`（触发 `DRM_EVENT_FLIP_COMPLETE` 与 `OUT_FENCE_PTR`）并将旧平面缓冲记入 `pending_release` 队列，待 `OnComplete` 回调携带真实硬件 `previousReleaseFenceFd` 到达后再释放引用，使客体合成器能在单个 VSYNC 周期内持续推进下一帧（API 29–30 回退至 `OnComplete` 单阶段完成）；附着窗口后的首帧锁存还会置位 `DisplayState.firstFramePresented`，供前端无缝转场精确对齐撤罩时机；
 4. **窗口分离回落**：当 Android `DisplayScreen` 离开前台（`attached=false`）时，`KmsServer` 按真实屏幕刷新周期驱动定时翻页回执，确保后台运行的桌面会话不卡死、重新打开 `DisplayScreen` 瞬时恢复画面。
 
 ## Kumquat 并发模型与 32 MiB 共享纹理上传环
@@ -76,7 +76,7 @@ flowchart TB
 
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径堆分配；
 - **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`。仅对内部 map 无锁的 `VirtioGpuFrontend`（`libgfxstream_backend.so`）加互斥锁保护；
-- **GLES 32 MiB 共享环形暂存区**：针对客体原生合成器把纯 2D `wl_shm` 窗口经 `glTexImage2D`/`glTexSubImage2D` 上传到 GLES 纹理的高频热路径，在 `3rdparty/gfxstream` 宿客体两侧构建 32 MiB 共享内存环形缓冲区（`glTexImage2DSharedData` / `glTexSubImage2DSharedData`），以零拷贝共享页替代 `virtio-gpu-pipe` 1 MiB 串行切片拷贝，并将消费序列号按单调原子推进与回绕同步，既消除大纹理回绕死锁，又保留标准 GLES 命令流顺序语义。
+- **GLES 32 MiB 共享环形暂存区与零拷贝 3D 资源**：针对客体原生合成器把纯 2D `wl_shm` 窗口经 `glTexImage2D`/`glTexSubImage2D` 上传到 GLES 纹理的高频热路径，在 `3rdparty/gfxstream` 宿客体两侧构建 32 MiB 共享内存环形缓冲区（`glTexImage2DSharedData` / `glTexSubImage2DSharedData`，支持 `GL_EXT_read_format_bgra` 直通），以零拷贝共享页替代 `virtio-gpu-pipe` 1 MiB 串行切片拷贝；同时 3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
 
 ## 关键架构边界与决策依据
 
@@ -105,7 +105,7 @@ flowchart TB
 | `<dir>/gpu` + `<dir>/kms` | `/dev/dri/card0`（`226:0`）与 `/dev/dri/renderD128`（`226:128`） | Sentry `virtgpu` 连接宿主 `KumquatServer` 与 `KmsServer` |
 | `<dir>/input` | `/dev/input/event0..3`（`13:64..67`） | Sentry `vinput` 连接宿主 `InputHub`（触控、键盘、相对鼠标、绝对指点） |
 | `<dir>/video` | `/dev/video0`（`81:0`，需宿主存在硬件解码器） | Sentry V4L2 M2M 连接宿主 `VideoServer` |
-| `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/agent` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（`agent.proto`） |
+| `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,safe-insets.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（`agent.proto`），以及宿主原子写入的挖孔/圆角物理安全区配置 |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽 |
 | APK `assets/mnt.erofs` 内 `opt/graphics/`（上游 `fsimpl/erofs` 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、`bin/asl-guest-agent`、`bin/asl-desktop-session`、KWin/IBus/GNOME Shell 扩展资产 |
@@ -116,4 +116,4 @@ flowchart TB
 - **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；`HOST_CAP_VIDEO_DECODE` 注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`。
 - **隔离保证**：未声明 `dev.rosetta.display=true` 的容器不暴露任何图形/输入/视频设备节点或环境变量。
 
-Android 侧由 `runtime/display/android` 提供 `DisplayRole`、`DisplayInputBridge`、`LinuxInputCodec`、`DisplayInputConnection` 与 `DisplayClipboardSync`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/rosetta/app/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控套件（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。
+Android 侧由 `runtime/display/android` 提供 `DisplayRole`（含 `IDisplay.openInputChannel()` 零拷贝输入套接字与 `updateSafeInsets()`）、`DisplayActivityBridge` 与 `DisplayClipboardSync`，由 `runtime/display/activity-native`（`librosetta_activity.so`）基于 Jetpack `GameActivity` 4.4.2 与 `GameTextInput` 在纯 Rust `ALooper` 线程中直接消费原生触控/按键/输入法事件并经 `SOCK_SEQPACKET` 投递给 `InputHub` 与 `AgentBridge`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/rosetta/app/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控悬浮条（详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。

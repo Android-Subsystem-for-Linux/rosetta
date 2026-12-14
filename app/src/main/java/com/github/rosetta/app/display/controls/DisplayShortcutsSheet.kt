@@ -38,9 +38,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.rosetta.app.R
 import com.github.rosetta.app.display.DisplayUiState
+import com.github.rosetta.app.display.EvdevKeys
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
-import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
  * Standalone PC shortcut & navigation pad usable without popping up the Android soft keyboard:
@@ -62,52 +62,52 @@ internal object DisplayShortcutsSheet {
         ComboSpec(
             R.string.display_shortcut_copy,
             "Ctrl+C",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_C),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_C),
         ),
         ComboSpec(
             R.string.display_action_paste,
             "Ctrl+V",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_V),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_V),
         ),
         ComboSpec(
             R.string.display_shortcut_cut,
             "Ctrl+X",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_X),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_X),
         ),
         ComboSpec(
             R.string.display_shortcut_undo,
             "Ctrl+Z",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_Z),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_Z),
         ),
         ComboSpec(
             R.string.display_shortcut_select_all,
             "Ctrl+A",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_A),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_A),
         ),
         ComboSpec(
             R.string.display_shortcut_save,
             "Ctrl+S",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_S),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_S),
         ),
         ComboSpec(
             R.string.display_shortcut_close_tab,
             "Ctrl+W",
-            intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_W),
+            intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_W),
         ),
         ComboSpec(
             R.string.display_shortcut_switch_win,
             "Alt+Tab",
-            intArrayOf(LinuxInputCodec.KEY_LEFTALT, LinuxInputCodec.KEY_TAB),
+            intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_TAB),
         ),
         ComboSpec(
             R.string.display_shortcut_close_win,
             "Alt+F4",
-            intArrayOf(LinuxInputCodec.KEY_LEFTALT, KEY_F4),
+            intArrayOf(EvdevKeys.KEY_LEFTALT, KEY_F4),
         ),
         ComboSpec(
             R.string.display_shortcut_overview,
             "Super",
-            intArrayOf(LinuxInputCodec.KEY_LEFTMETA),
+            intArrayOf(EvdevKeys.KEY_LEFTMETA),
         ),
     )
 
@@ -124,10 +124,10 @@ internal object DisplayShortcutsSheet {
     )
 
     private val MODIFIER_KEYS = listOf(
-        "Ctrl" to LinuxInputCodec.KEY_LEFTCTRL,
-        "Alt" to LinuxInputCodec.KEY_LEFTALT,
-        "Shift" to LinuxInputCodec.KEY_LEFTSHIFT,
-        "Win" to LinuxInputCodec.KEY_LEFTMETA,
+        "Ctrl" to EvdevKeys.KEY_LEFTCTRL,
+        "Alt" to EvdevKeys.KEY_LEFTALT,
+        "Shift" to EvdevKeys.KEY_LEFTSHIFT,
+        "Win" to EvdevKeys.KEY_LEFTMETA,
     )
 
     @Composable
@@ -341,19 +341,19 @@ internal object DisplayShortcutsSheet {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 PadKey("Esc", false, {
-                    actions.onSendKeyTap(LinuxInputCodec.KEY_ESC)
+                    actions.onSendKeyTap(EvdevKeys.KEY_ESC)
                 }, Modifier.weight(1f))
                 PadKey("Tab", false, {
-                    actions.onSendKeyTap(LinuxInputCodec.KEY_TAB)
+                    actions.onSendKeyTap(EvdevKeys.KEY_TAB)
                 }, Modifier.weight(1f))
                 PadKey("Bksp", false, {
-                    actions.onSendKeyTap(LinuxInputCodec.KEY_BACKSPACE)
+                    actions.onSendKeyTap(EvdevKeys.KEY_BACKSPACE)
                 }, Modifier.weight(1f))
                 PadKey("Del", false, {
-                    actions.onSendKeyTap(LinuxInputCodec.KEY_DELETE)
+                    actions.onSendKeyTap(EvdevKeys.KEY_DELETE)
                 }, Modifier.weight(1f))
                 PadKey("↵", false, {
-                    actions.onSendKeyTap(LinuxInputCodec.KEY_ENTER)
+                    actions.onSendKeyTap(EvdevKeys.KEY_ENTER)
                 }, Modifier.weight(1f))
             }
             Row(
@@ -367,18 +367,18 @@ internal object DisplayShortcutsSheet {
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PadKey("Home", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_HOME)
+                            actions.onSendKeyTap(EvdevKeys.KEY_HOME)
                         }, Modifier.weight(1f))
                         PadKey("PgUp", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_PAGEUP)
+                            actions.onSendKeyTap(EvdevKeys.KEY_PAGEUP)
                         }, Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PadKey("End", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_END)
+                            actions.onSendKeyTap(EvdevKeys.KEY_END)
                         }, Modifier.weight(1f))
                         PadKey("PgDn", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_PAGEDOWN)
+                            actions.onSendKeyTap(EvdevKeys.KEY_PAGEDOWN)
                         }, Modifier.weight(1f))
                     }
                 }
@@ -388,17 +388,17 @@ internal object DisplayShortcutsSheet {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     PadKey("↑", false, {
-                        actions.onSendKeyTap(LinuxInputCodec.KEY_UP)
+                        actions.onSendKeyTap(EvdevKeys.KEY_UP)
                     }, Modifier.width(56.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PadKey("←", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_LEFT)
+                            actions.onSendKeyTap(EvdevKeys.KEY_LEFT)
                         }, Modifier.weight(1f))
                         PadKey("↓", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_DOWN)
+                            actions.onSendKeyTap(EvdevKeys.KEY_DOWN)
                         }, Modifier.weight(1f))
                         PadKey("→", false, {
-                            actions.onSendKeyTap(LinuxInputCodec.KEY_RIGHT)
+                            actions.onSendKeyTap(EvdevKeys.KEY_RIGHT)
                         }, Modifier.weight(1f))
                     }
                 }

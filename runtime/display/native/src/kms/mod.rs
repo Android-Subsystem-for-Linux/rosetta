@@ -14,7 +14,7 @@ mod tests;
 
 pub use agent::AgentBridge;
 pub use input::{
-    INPUT_DEV_ABS_MOUSE, INPUT_DEV_GEOMETRY, INPUT_DEV_KEYBOARD, INPUT_DEV_REL_MOUSE,
-    INPUT_DEV_TOUCH, InputHub,
+    INPUT_DEV_ABS_MOUSE, INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD,
+    INPUT_DEV_REL_MOUSE, INPUT_DEV_TOUCH, ImeCommitFn, InputHub,
 };
 pub use server::{KmsDisplayConfig, KmsEvents, KmsReceivers, KmsSenders, KmsServer};

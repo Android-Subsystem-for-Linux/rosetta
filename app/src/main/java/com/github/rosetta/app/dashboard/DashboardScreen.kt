@@ -3,11 +3,9 @@ package com.github.rosetta.app.dashboard
 import android.content.res.Configuration
 import android.util.Log
 import android.view.accessibility.AccessibilityManager
-import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,9 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.splashscreen.SplashScreen
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
@@ -34,7 +33,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
-/** Owns the Activity's native overlays. The process-scoped host keeps the WebView and its history. */
+/**
+ * Owns the Activity's native Dashboard overlays (launch/restore/dialog) and system bar state.
+ * The WebView itself lives in a sibling native `FrameLayout` owned by `MainActivity` so Compose
+ * never wraps it in `AndroidView`'s touch-intercepting `pointerInteropFilter`.
+ */
 internal class DashboardScreen(
     private val activity: ComponentActivity,
     private val host: DashboardHost,
@@ -42,6 +45,12 @@ internal class DashboardScreen(
     private val prompts: DashboardPrompts,
     private val snapshot: DashboardSnapshot,
     splash: SplashScreen,
+    private val onRequestOpenDisplay: (
+        containerId: String,
+        containerName: String,
+        dark: Boolean,
+        oled: Boolean,
+    ) -> Unit,
 ) {
     private val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
     private val progress = model.launchState
@@ -63,29 +72,33 @@ internal class DashboardScreen(
         }
     }
 
+    fun restoreSystemBars() {
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        bars.show(WindowInsetsCompat.Type.systemBars())
+        updateBars(host.pageDark)
+    }
+
     @Composable
-    fun Content() {
-        val interactive = !launching && restoreScreen == null
+    fun Content(covered: Boolean = false) {
+        val interactive = !covered && !launching && restoreScreen == null
         ReportDrawnWhen { !launching }
         BackHandler(enabled = interactive && host.canGoBack, onBack = host::goBack)
-        DashboardViewport.Observe(activity, host, launchScreen, restoreScreen)
-        BindDashboard(interactive)
+        if (!covered) {
+            DashboardViewport.Observe(activity, host, launchScreen, restoreScreen)
+        }
+        BindDashboard(interactive, covered)
+        LaunchedEffect(interactive) { host.setInteractive(interactive) }
         val dark = if (launching) isSystemInDarkTheme() else host.pageDark
-        RosettaTheme(dark = dark, oled = !launching && host.pageOled) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(RosettaTheme.tokens.page)
-                    .semantics { testTagsAsResourceId = true },
-            ) {
-                AndroidView(
-                    factory = { FrameLayout(it).also(host::attachContainer) },
-                    update = { host.setInteractive(interactive) },
-                    onRelease = host::detachContainer,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                launchScreen?.Content()
-                restoreScreen?.Content()
+        if (!covered && (launchScreen != null || restoreScreen != null)) {
+            RosettaTheme(dark = dark, oled = !launching && host.pageOled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics { testTagsAsResourceId = true },
+                ) {
+                    launchScreen?.Content()
+                    restoreScreen?.Content()
+                }
             }
         }
         if (interactive) {
@@ -99,7 +112,7 @@ internal class DashboardScreen(
     }
 
     @Composable
-    private fun BindDashboard(interactive: Boolean) {
+    private fun BindDashboard(interactive: Boolean, covered: Boolean) {
         DisposableEffect(host) {
             host.attachUi(
                 DashboardHost.UiHost(
@@ -108,7 +121,7 @@ internal class DashboardScreen(
                     onPageFailed = ::onPageFailed,
                     onRestoring = ::cover,
                     onPainted = { restoreScreen?.reveal(::uncover) },
-                    onOpenDisplay = model::openDisplay,
+                    onOpenDisplay = onRequestOpenDisplay,
                 ),
             )
             onDispose {
@@ -126,8 +139,8 @@ internal class DashboardScreen(
                 onDispose { snapshot.detach(activity) }
             }
         }
-        LaunchedEffect(launching, host.pageDark) {
-            if (!launching) updateBars(host.pageDark)
+        LaunchedEffect(launching, host.pageDark, covered) {
+            if (!launching && !covered) updateBars(host.pageDark)
         }
         launchScreen?.let { screen ->
             LaunchedEffect(screen) { progress.stageLabel.collect(screen::stage) }

@@ -6,8 +6,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.res.stringResource
 import com.github.rosetta.app.R
 import com.github.rosetta.app.preferences.DisplayPreferences
-import com.github.rosetta.sys.display.DisplayInputBridge
 import com.github.rosetta.sys.display.DisplayState
+import com.github.rosetta.sys.display.activity.TouchMode
+import com.github.rosetta.sys.display.activity.TouchVisual
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -22,35 +23,33 @@ internal data class DisplayUiState(
     val prefs: DisplayPreferences.Snapshot = DisplayPreferences.Snapshot(),
     val displayDensity: Float = 2.0f,
     val dragLocked: Boolean = false,
+    val oneShotRightClick: Boolean = false,
     val keyboardOpen: Boolean = false,
     val imeVisible: Boolean = false,
     val stickyModifiers: Set<Int> = emptySet(),
     val toast: ToastMessage? = null,
 ) {
-    enum class ActivePanel { NONE, HUB, SHORTCUTS, SETTINGS }
+    enum class ActivePanel { NONE, QUICK_BAR, HUB, SHORTCUTS, SETTINGS }
 
     @Immutable
     data class ToastMessage(val id: Long, val text: String)
 
     @Immutable
-    data class TouchVisualEvent(
-        val id: Long,
-        val kind: DisplayInputBridge.TouchVisual,
-        val x: Float,
-        val y: Float,
-    )
+    data class TouchVisualEvent(val id: Long, val kind: TouchVisual, val x: Float, val y: Float)
 
     @Stable
     interface Actions {
         fun onOpenPanel(panel: ActivePanel)
 
-        fun onSelectTouchMode(mode: DisplayInputBridge.TouchMode)
+        fun onSelectTouchMode(mode: TouchMode)
 
         fun onToggleKeyboard()
 
         fun onHideKeyboard()
 
-        fun onImeVisibilityChanged(visible: Boolean)
+        fun onToggleOneShotRightClick()
+
+        fun onCancelOneShotRightClick()
 
         fun onToggleVirtualMouse()
 
@@ -81,6 +80,10 @@ internal data class DisplayUiState(
         fun onSetAutoShowKeyboard(enabled: Boolean)
 
         fun onSetEdgePeekHandle(enabled: Boolean)
+
+        fun onSetMultitouchLongPress(enabled: Boolean)
+
+        fun onSelectBackKeyAction(action: DisplayPreferences.BackKeyAction)
 
         fun onMouseButton(evdevButton: Int, pressed: Boolean)
 

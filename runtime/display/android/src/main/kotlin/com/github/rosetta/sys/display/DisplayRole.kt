@@ -2,6 +2,7 @@ package com.github.rosetta.sys.display
 
 import android.hardware.display.DisplayManager
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
@@ -91,6 +92,13 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
         override fun state(): DisplayState = stateRef.get()
 
+        override fun openInputChannel(): ParcelFileDescriptor = syncBinder {
+            val session = checkNotNull(nativeSession) {
+                "Display session unavailable for $containerId"
+            }
+            ParcelFileDescriptor.adoptFd(session.openInputChannel())
+        }
+
         override suspend fun attachSurface(
             surface: Surface,
             width: Int,
@@ -114,6 +122,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                         return@withLock
                     }
                     val nativeWindow = nativeWindowFromSurface(surface)
+                    updateState { copy(firstFramePresented = false) }
                     session.attachWindow(
                         nativeWindow,
                         width,
@@ -149,7 +158,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     return@withLock
                 }
                 nativeSession?.detachWindow()
-                updateState { copy(surfaceAttached = false) }
+                updateState { copy(surfaceAttached = false, firstFramePresented = false) }
             }
             return ParcelUnit
         }
@@ -165,32 +174,16 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
+        override fun updateSafeInsets(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int) {
+            nativeSession?.updateSafeInsets(topPx, bottomPx, leftPx, rightPx)
+        }
+
         override fun setViewport(zoom: Float, panX: Float, panY: Float) {
             nativeSession?.setViewport(zoom, panX, panY)
         }
 
-        override fun sendInputEvents(events: ByteArray) {
-            nativeSession?.sendInputEvents(events)
-        }
-
         override fun setClipboard(mimeType: String, data: ByteArray) {
             nativeSession?.setClipboard(mimeType, data)
-        }
-
-        override fun sendImeCommit(
-            preeditText: String,
-            commitText: String,
-            clearPreedit: Boolean,
-            deleteBefore: Int,
-            deleteAfter: Int,
-        ) {
-            nativeSession?.sendImeCommit(
-                preeditText,
-                commitText,
-                clearPreedit,
-                deleteBefore,
-                deleteAfter,
-            )
         }
 
         override fun registerListener(listener: IDisplayListener) {
@@ -225,6 +218,16 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         try {
             currentCoroutineContext().ensureActive()
             nativeSession = opened
+            val cutout = applicationContext
+                .getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)
+                ?.cutout
+            opened.updateSafeInsets(
+                cutout?.safeInsetTop ?: 0,
+                cutout?.safeInsetBottom ?: 0,
+                cutout?.safeInsetLeft ?: 0,
+                cutout?.safeInsetRight ?: 0,
+            )
             val info = opened.gpuInfo()
             updateState {
                 copy(
@@ -277,6 +280,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                 copy(
                     ready = event.ready,
                     kmsActive = if (event.ready) kmsActive else false,
+                    firstFramePresented = if (event.ready) firstFramePresented else false,
                     imeActive = if (event.ready) imeActive else false,
                     imeContentPurpose = if (event.ready) imeContentPurpose else 0,
                     idleInhibited = if (event.ready) idleInhibited else false,
@@ -285,6 +289,10 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
             is NativeDisplayEvent.KmsActive -> updateState {
                 copy(kmsActive = event.active)
+            }
+
+            is NativeDisplayEvent.SurfacePresented -> updateState {
+                copy(firstFramePresented = event.presented)
             }
 
             is NativeDisplayEvent.Clipboard -> broadcast {

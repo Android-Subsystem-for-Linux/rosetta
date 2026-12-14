@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import com.github.rosetta.app.R
+import com.github.rosetta.app.display.EvdevKeys
 import com.github.rosetta.app.ui.theme.RosettaTheme
-import com.github.rosetta.sys.display.LinuxInputCodec
 
 /**
  * Extra-keys toolbar docked flush above the Android soft keyboard:
@@ -55,33 +55,33 @@ internal object DisplayExtraKeysBar {
     private data class KeySpec(val label: String, val code: Int, val sticky: Boolean = false)
 
     private val PRIMARY_KEYS = listOf(
-        KeySpec("Esc", LinuxInputCodec.KEY_ESC),
-        KeySpec("Tab", LinuxInputCodec.KEY_TAB),
-        KeySpec("Ctrl", LinuxInputCodec.KEY_LEFTCTRL, sticky = true),
-        KeySpec("Alt", LinuxInputCodec.KEY_LEFTALT, sticky = true),
-        KeySpec("Shift", LinuxInputCodec.KEY_LEFTSHIFT, sticky = true),
-        KeySpec("Win", LinuxInputCodec.KEY_LEFTMETA, sticky = true),
-        KeySpec("←", LinuxInputCodec.KEY_LEFT),
-        KeySpec("↑", LinuxInputCodec.KEY_UP),
-        KeySpec("↓", LinuxInputCodec.KEY_DOWN),
-        KeySpec("→", LinuxInputCodec.KEY_RIGHT),
-        KeySpec("Home", LinuxInputCodec.KEY_HOME),
-        KeySpec("End", LinuxInputCodec.KEY_END),
-        KeySpec("PgUp", LinuxInputCodec.KEY_PAGEUP),
-        KeySpec("PgDn", LinuxInputCodec.KEY_PAGEDOWN),
-        KeySpec("Del", LinuxInputCodec.KEY_DELETE),
+        KeySpec("Esc", EvdevKeys.KEY_ESC),
+        KeySpec("Tab", EvdevKeys.KEY_TAB),
+        KeySpec("Ctrl", EvdevKeys.KEY_LEFTCTRL, sticky = true),
+        KeySpec("Alt", EvdevKeys.KEY_LEFTALT, sticky = true),
+        KeySpec("Shift", EvdevKeys.KEY_LEFTSHIFT, sticky = true),
+        KeySpec("Win", EvdevKeys.KEY_LEFTMETA, sticky = true),
+        KeySpec("←", EvdevKeys.KEY_LEFT),
+        KeySpec("↑", EvdevKeys.KEY_UP),
+        KeySpec("↓", EvdevKeys.KEY_DOWN),
+        KeySpec("→", EvdevKeys.KEY_RIGHT),
+        KeySpec("Home", EvdevKeys.KEY_HOME),
+        KeySpec("End", EvdevKeys.KEY_END),
+        KeySpec("PgUp", EvdevKeys.KEY_PAGEUP),
+        KeySpec("PgDn", EvdevKeys.KEY_PAGEDOWN),
+        KeySpec("Del", EvdevKeys.KEY_DELETE),
         KeySpec("Ins", KEY_INS),
     )
 
     private val QUICK_COMBOS = listOf(
-        "Ctrl+C" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_C),
-        "Ctrl+V" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_V),
-        "Ctrl+X" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_X),
-        "Ctrl+Z" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_Z),
-        "Ctrl+A" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_A),
-        "Ctrl+S" to intArrayOf(LinuxInputCodec.KEY_LEFTCTRL, KEY_S),
-        "Alt+Tab" to intArrayOf(LinuxInputCodec.KEY_LEFTALT, LinuxInputCodec.KEY_TAB),
-        "Alt+F4" to intArrayOf(LinuxInputCodec.KEY_LEFTALT, KEY_F4),
+        "Ctrl+C" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_C),
+        "Ctrl+V" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_V),
+        "Ctrl+X" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_X),
+        "Ctrl+Z" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_Z),
+        "Ctrl+A" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_A),
+        "Ctrl+S" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_S),
+        "Alt+Tab" to intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_TAB),
+        "Alt+F4" to intArrayOf(EvdevKeys.KEY_LEFTALT, KEY_F4),
     )
 
     private val FUNCTION_KEYS = listOf(

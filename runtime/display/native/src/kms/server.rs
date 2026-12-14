@@ -74,6 +74,7 @@ impl KmsDisplayConfig {
 pub trait KmsEvents: Send + Sync + 'static {
     fn on_ready(&self, ready: bool);
     fn on_kms_active(&self, active: bool);
+    fn on_surface_presented(&self, presented: bool);
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>);
     #[allow(clippy::too_many_arguments)]
     fn on_ime_state(

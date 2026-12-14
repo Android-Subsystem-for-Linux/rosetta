@@ -5,6 +5,7 @@
     "androidx.activity:activity-compose": -152059593,
     "androidx.activity:activity-ktx": -2026616198,
     "androidx.annotation:annotation": -1208456870,
+    "androidx.appcompat:appcompat": -854413138,
     "androidx.benchmark:benchmark-macro-junit4": 753126651,
     "androidx.compose.foundation:foundation": 1747938103,
     "androidx.compose.material3:material3": -833001713,
@@ -14,6 +15,7 @@
     "androidx.core:core-ktx": -1753722143,
     "androidx.core:core-splashscreen": -413729492,
     "androidx.datastore:datastore-preferences": 1499624286,
+    "androidx.games:games-activity": -1751265825,
     "androidx.lifecycle:lifecycle-common": 1655848716,
     "androidx.lifecycle:lifecycle-livedata": 487938615,
     "androidx.lifecycle:lifecycle-livedata-core": -844190981,
@@ -64,7 +66,8 @@
     "androidx.annotation:annotation": 1123121835,
     "androidx.annotation:annotation-experimental:aar": -341173134,
     "androidx.annotation:annotation-jvm": 1528969053,
-    "androidx.appcompat:appcompat-resources:aar": 133059524,
+    "androidx.appcompat:appcompat-resources:aar": -1811149382,
+    "androidx.appcompat:appcompat:aar": -1480944043,
     "androidx.arch.core:core-common": 419776189,
     "androidx.arch.core:core-runtime:aar": -1103137579,
     "androidx.autofill:autofill:aar": -48929404,
@@ -113,9 +116,10 @@
     "androidx.concurrent:concurrent-futures": 1344204483,
     "androidx.concurrent:concurrent-futures-ktx": 231325843,
     "androidx.core:core-ktx:aar": 1495937577,
-    "androidx.core:core-splashscreen:aar": 345126012,
+    "androidx.core:core-splashscreen:aar": 1397200677,
     "androidx.core:core-viewtree:aar": 538975121,
     "androidx.core:core:aar": -1079509615,
+    "androidx.cursoradapter:cursoradapter:aar": -1867935959,
     "androidx.customview:customview-poolingcontainer:aar": 1429331686,
     "androidx.customview:customview:aar": -1982506705,
     "androidx.datastore:datastore-android:aar": 1823228961,
@@ -130,8 +134,11 @@
     "androidx.datastore:datastore-preferences-proto": 1257922333,
     "androidx.datastore:datastore-preferences:aar": 1537418286,
     "androidx.datastore:datastore:aar": -1717245144,
+    "androidx.drawerlayout:drawerlayout:aar": 2105946513,
+    "androidx.emoji2:emoji2-views-helper:aar": -504673043,
     "androidx.emoji2:emoji2:aar": 749612211,
     "androidx.fragment:fragment:aar": -165232242,
+    "androidx.games:games-activity:aar": -665324657,
     "androidx.graphics:graphics-path:aar": -973737132,
     "androidx.graphics:graphics-shapes-desktop": -76842084,
     "androidx.graphics:graphics-shapes:aar": 1938527914,
@@ -160,6 +167,7 @@
     "androidx.navigationevent:navigationevent-compose:aar": 1254796137,
     "androidx.navigationevent:navigationevent:aar": -859669469,
     "androidx.profileinstaller:profileinstaller:aar": -1914942434,
+    "androidx.resourceinspection:resourceinspection-annotation": 1810912708,
     "androidx.room:room-common": 772886291,
     "androidx.room:room-common-jvm": 810540958,
     "androidx.room:room-runtime-android:aar": -544501902,
@@ -316,9 +324,15 @@
     },
     "androidx.appcompat:appcompat-resources:aar": {
       "shasums": {
-        "jar": "55b6778602680f3c288ce350a2c2d3dd158d97dbffc63476275826655582c388"
+        "jar": "3fe48cc3df409bed03063a4f5f5f9f8c51f1d63ea9e88d41e6489bf58495a5af"
       },
-      "version": "1.7.0"
+      "version": "1.8.0"
+    },
+    "androidx.appcompat:appcompat:aar": {
+      "shasums": {
+        "jar": "773f79306eb0ca2447af8752e923ce6269e201e7fe6b275cc76e2998ee87e838"
+      },
+      "version": "1.8.0"
     },
     "androidx.arch.core:core-common": {
       "shasums": {
@@ -626,6 +640,12 @@
       },
       "version": "1.19.1"
     },
+    "androidx.cursoradapter:cursoradapter:aar": {
+      "shasums": {
+        "jar": "a81c8fe78815fa47df5b749deb52727ad11f9397da58b16017f4eb2c11e28564"
+      },
+      "version": "1.0.0"
+    },
     "androidx.customview:customview-poolingcontainer:aar": {
       "shasums": {
         "jar": "3584102fc49bf399c56e3b7be4bfe12000c46112320cd8cf85cc0a8f93f3e752"
@@ -710,6 +730,18 @@
       },
       "version": "1.3.0"
     },
+    "androidx.drawerlayout:drawerlayout:aar": {
+      "shasums": {
+        "jar": "9402442cdc5a43cf62fb14f8cf98c63342d4d9d9b805c8033c6cf7e802749ac1"
+      },
+      "version": "1.0.0"
+    },
+    "androidx.emoji2:emoji2-views-helper:aar": {
+      "shasums": {
+        "jar": "351637d4ac71ddb3efb9ff25fe2017169311e10aeb3c73148883e132a57841cc"
+      },
+      "version": "1.7.0"
+    },
     "androidx.emoji2:emoji2:aar": {
       "shasums": {
         "jar": "121738bd60060c7bb3742f10c034edc93f2a38b6de8ca8648bc799eda65b1bbf"
@@ -721,6 +753,12 @@
         "jar": "bc3c2431dda42e94bb9511c587eae890d276e4aafe393a8da7b00169186dafde"
       },
       "version": "1.5.4"
+    },
+    "androidx.games:games-activity:aar": {
+      "shasums": {
+        "jar": "16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e"
+      },
+      "version": "4.4.2"
     },
     "androidx.graphics:graphics-path:aar": {
       "shasums": {
@@ -889,6 +927,12 @@
         "jar": "b519f9317ded1e2c1c2993038c0692e30da326ca99097d9331ff2d3a5861a428"
       },
       "version": "1.4.1"
+    },
+    "androidx.resourceinspection:resourceinspection-annotation": {
+      "shasums": {
+        "jar": "8cff870ec6fb31db48a52f4a792335b4bf8de07e03bd37823181526433ccd5cb"
+      },
+      "version": "1.0.1"
     },
     "androidx.room:room-common": {
       "shasums": {
@@ -1589,6 +1633,7 @@
   },
   "conflict_resolution": {
     "androidx.annotation:annotation-experimental:aar:1.3.0": "androidx.annotation:annotation-experimental:aar:1.5.0",
+    "androidx.appcompat:appcompat-resources:aar:1.7.0": "androidx.appcompat:appcompat-resources:aar:1.8.0",
     "androidx.collection:collection-ktx:1.4.2": "androidx.collection:collection-ktx:1.6.0",
     "androidx.collection:collection:1.5.0": "androidx.collection:collection:1.6.0",
     "androidx.compose.animation:animation-core:aar:1.2.1": "androidx.compose.animation:animation-core:aar:1.13.1",
@@ -1607,6 +1652,8 @@
     "androidx.compose.ui:ui-util:aar:1.10.0": "androidx.compose.ui:ui-util:aar:1.13.1",
     "androidx.compose.ui:ui:aar": "androidx.compose.ui:ui:aar:1.13.1",
     "androidx.concurrent:concurrent-futures:1.0.0": "androidx.concurrent:concurrent-futures:1.2.0",
+    "androidx.emoji2:emoji2-views-helper:aar:1.2.0": "androidx.emoji2:emoji2-views-helper:aar:1.7.0",
+    "androidx.emoji2:emoji2:aar:1.3.0": "androidx.emoji2:emoji2:aar:1.7.0",
     "androidx.lifecycle:lifecycle-common-java8:2.6.1": "androidx.lifecycle:lifecycle-common-java8:2.11.1",
     "androidx.lifecycle:lifecycle-runtime-compose:aar:2.10.0": "androidx.lifecycle:lifecycle-runtime-compose:aar:2.11.1",
     "androidx.navigationevent:navigationevent-compose:aar:1.0.0": "androidx.navigationevent:navigationevent-compose:aar:1.1.0",
@@ -1682,7 +1729,29 @@
       "androidx.collection:collection",
       "androidx.core:core:aar",
       "androidx.vectordrawable:vectordrawable-animated:aar",
-      "androidx.vectordrawable:vectordrawable:aar"
+      "androidx.vectordrawable:vectordrawable:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jspecify:jspecify"
+    ],
+    "androidx.appcompat:appcompat:aar": [
+      "androidx.activity:activity:aar",
+      "androidx.annotation:annotation",
+      "androidx.appcompat:appcompat-resources:aar",
+      "androidx.collection:collection",
+      "androidx.core:core-ktx:aar",
+      "androidx.core:core:aar",
+      "androidx.cursoradapter:cursoradapter:aar",
+      "androidx.drawerlayout:drawerlayout:aar",
+      "androidx.emoji2:emoji2-views-helper:aar",
+      "androidx.emoji2:emoji2:aar",
+      "androidx.fragment:fragment:aar",
+      "androidx.lifecycle:lifecycle-runtime:aar",
+      "androidx.lifecycle:lifecycle-viewmodel:aar",
+      "androidx.profileinstaller:profileinstaller:aar",
+      "androidx.resourceinspection:resourceinspection-annotation",
+      "androidx.savedstate:savedstate:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jspecify:jspecify"
     ],
     "androidx.arch.core:core-common": [
       "androidx.annotation:annotation"
@@ -2032,6 +2101,9 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-core",
       "org.jspecify:jspecify"
     ],
+    "androidx.cursoradapter:cursoradapter:aar": [
+      "androidx.annotation:annotation"
+    ],
     "androidx.customview:customview-poolingcontainer:aar": [
       "androidx.core:core-ktx:aar",
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -2092,6 +2164,18 @@
     ],
     "androidx.datastore:datastore:aar": [
       "androidx.datastore:datastore-android:aar"
+    ],
+    "androidx.drawerlayout:drawerlayout:aar": [
+      "androidx.annotation:annotation",
+      "androidx.core:core:aar",
+      "androidx.customview:customview:aar"
+    ],
+    "androidx.emoji2:emoji2-views-helper:aar": [
+      "androidx.collection:collection",
+      "androidx.core:core:aar",
+      "androidx.emoji2:emoji2:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jspecify:jspecify"
     ],
     "androidx.emoji2:emoji2:aar": [
       "androidx.annotation:annotation",
@@ -2270,6 +2354,9 @@
       "androidx.concurrent:concurrent-futures",
       "androidx.startup:startup-runtime:aar",
       "com.google.guava:listenablefuture"
+    ],
+    "androidx.resourceinspection:resourceinspection-annotation": [
+      "androidx.annotation:annotation"
     ],
     "androidx.room:room-common": [
       "androidx.room:room-common-jvm"
@@ -2732,7 +2819,14 @@
     "androidx.appcompat:appcompat-resources:aar": [
       "androidx.appcompat.content.res",
       "androidx.appcompat.graphics.drawable",
-      "androidx.appcompat.resources",
+      "androidx.appcompat.widget"
+    ],
+    "androidx.appcompat:appcompat:aar": [
+      "androidx.appcompat.app",
+      "androidx.appcompat.graphics.drawable",
+      "androidx.appcompat.text",
+      "androidx.appcompat.view",
+      "androidx.appcompat.view.menu",
       "androidx.appcompat.widget"
     ],
     "androidx.arch.core:core-common": [
@@ -2997,6 +3091,9 @@
       "androidx.core.view.insets",
       "androidx.core.widget"
     ],
+    "androidx.cursoradapter:cursoradapter:aar": [
+      "androidx.cursoradapter.widget"
+    ],
     "androidx.customview:customview-poolingcontainer:aar": [
       "androidx.customview.poolingcontainer"
     ],
@@ -3028,6 +3125,12 @@
     "androidx.datastore:datastore-preferences-proto": [
       "androidx.datastore.preferences"
     ],
+    "androidx.drawerlayout:drawerlayout:aar": [
+      "androidx.drawerlayout.widget"
+    ],
+    "androidx.emoji2:emoji2-views-helper:aar": [
+      "androidx.emoji2.viewsintegration"
+    ],
     "androidx.emoji2:emoji2:aar": [
       "androidx.emoji2.text",
       "androidx.emoji2.text.flatbuffer"
@@ -3035,6 +3138,10 @@
     "androidx.fragment:fragment:aar": [
       "androidx.fragment.app",
       "androidx.fragment.app.strictmode"
+    ],
+    "androidx.games:games-activity:aar": [
+      "com.google.androidgamesdk",
+      "com.google.androidgamesdk.gametextinput"
     ],
     "androidx.graphics:graphics-path:aar": [
       "androidx.graphics.path"
@@ -3087,6 +3194,9 @@
     ],
     "androidx.profileinstaller:profileinstaller:aar": [
       "androidx.profileinstaller"
+    ],
+    "androidx.resourceinspection:resourceinspection-annotation": [
+      "androidx.resourceinspection.annotation"
     ],
     "androidx.room:room-common-jvm": [
       "androidx.room"
@@ -5931,6 +6041,7 @@
       "androidx.annotation:annotation-experimental:aar",
       "androidx.annotation:annotation-jvm",
       "androidx.appcompat:appcompat-resources:aar",
+      "androidx.appcompat:appcompat:aar",
       "androidx.arch.core:core-common",
       "androidx.arch.core:core-runtime:aar",
       "androidx.autofill:autofill:aar",
@@ -5963,6 +6074,7 @@
       "androidx.core:core-splashscreen:aar",
       "androidx.core:core-viewtree:aar",
       "androidx.core:core:aar",
+      "androidx.cursoradapter:cursoradapter:aar",
       "androidx.customview:customview-poolingcontainer:aar",
       "androidx.customview:customview:aar",
       "androidx.datastore:datastore-android:aar",
@@ -5972,8 +6084,11 @@
       "androidx.datastore:datastore-preferences-core-android:aar",
       "androidx.datastore:datastore-preferences-external-protobuf",
       "androidx.datastore:datastore-preferences-proto",
+      "androidx.drawerlayout:drawerlayout:aar",
+      "androidx.emoji2:emoji2-views-helper:aar",
       "androidx.emoji2:emoji2:aar",
       "androidx.fragment:fragment:aar",
+      "androidx.games:games-activity:aar",
       "androidx.graphics:graphics-path:aar",
       "androidx.graphics:graphics-shapes-desktop",
       "androidx.interpolator:interpolator:aar",
@@ -5994,6 +6109,7 @@
       "androidx.navigationevent:navigationevent-android:aar",
       "androidx.navigationevent:navigationevent-compose-android:aar",
       "androidx.profileinstaller:profileinstaller:aar",
+      "androidx.resourceinspection:resourceinspection-annotation",
       "androidx.room:room-common-jvm",
       "androidx.room:room-runtime-android:aar",
       "androidx.savedstate:savedstate-android:aar",

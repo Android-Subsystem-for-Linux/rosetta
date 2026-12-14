@@ -1,0 +1,6 @@
+{
+    global:
+        JNI_OnLoad;
+        Java_com_google_androidgamesdk_GameActivity_initializeNativeCode;
+        GameActivity_onCreate;
+};

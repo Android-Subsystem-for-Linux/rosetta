@@ -47,10 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import com.github.rosetta.app.R
+import com.github.rosetta.app.display.EvdevKeys
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
 import com.github.rosetta.app.ui.theme.RosettaTheme.scaleOf
-import com.github.rosetta.sys.display.LinuxInputCodec
 import kotlin.math.roundToInt
 
 /**
@@ -181,7 +181,7 @@ internal object DisplayVirtualMousePod {
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_left),
-                evdevButton = LinuxInputCodec.BTN_LEFT,
+                evdevButton = EvdevKeys.BTN_LEFT,
                 onMouseButton = onMouseButton,
             )
 
@@ -216,14 +216,14 @@ internal object DisplayVirtualMousePod {
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_middle),
-                evdevButton = LinuxInputCodec.BTN_MIDDLE,
+                evdevButton = EvdevKeys.BTN_MIDDLE,
                 onMouseButton = onMouseButton,
                 minWidthDp = 34,
             )
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_right),
-                evdevButton = LinuxInputCodec.BTN_RIGHT,
+                evdevButton = EvdevKeys.BTN_RIGHT,
                 onMouseButton = onMouseButton,
             )
         }
@@ -288,7 +288,7 @@ internal object DisplayVirtualMousePod {
         var tickPhase by remember { mutableFloatStateOf(0f) }
         val latestNatural by rememberUpdatedState(naturalScroll)
         val latestOnScroll by rememberUpdatedState(onScroll)
-        val hiResPerPx = LinuxInputCodec.WHEEL_HI_RES_STEP /
+        val hiResPerPx = EvdevKeys.WHEEL_HI_RES_STEP /
             (SCROLL_DP_PER_NOTCH * density.density.coerceAtLeast(1f))
         val cd = stringResource(R.string.display_mouse_scroll_cd)
 

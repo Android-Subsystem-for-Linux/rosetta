@@ -158,13 +158,50 @@ while [ ! -f /run/asl/login1.ready ]; do
     sleep 0.05 2>/dev/null || sleep 1
 done
 
-# 3. For Plasma Mobile, preconfigure KWin to use asl-ime.desktop as its virtual keyboard.
+# 3. Desktop-specific bootstrap: Plasma Mobile OSK wiring & Phosh full-screen safe-area layout.
 if [ "${DESKTOP_KIND}" = "plasma" ]; then
     KWIN_CFG_DIR="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}"
     mkdir -p "${KWIN_CFG_DIR}"
     if [ ! -f "${KWIN_CFG_DIR}/kwinrc" ] || ! grep -q 'asl-ime\.desktop' "${KWIN_CFG_DIR}/kwinrc" 2>/dev/null; then
         printf '\n[Wayland]\nInputMethod=%s/applications/asl-ime.desktop\n' "${GRAPHICS_SHARE}" >> "${KWIN_CFG_DIR}/kwinrc"
     fi
+elif [ "${DESKTOP_KIND}" = "phosh" ]; then
+    SAFE_INSETS_ENV="/mnt/asl/run/display/safe-insets.env"
+    ASL_DISPLAY_SAFE_TOP_PX=0
+    if [ -r "${SAFE_INSETS_ENV}" ]; then
+        # shellcheck disable=SC1090
+        . "${SAFE_INSETS_ENV}" 2>/dev/null || true
+    fi
+    if [ "${ASL_DISPLAY_SAFE_TOP_PX:-0}" -gt 0 ] 2>/dev/null; then
+        # Enable PhoshLayoutManager cutout/corner avoidance on the virtual DRM connector so the
+        # clock shifts clear of punch-hole cutouts and indicators clear rounded display corners.
+        case ",${PHOSH_DEBUG:-}," in
+            *,fake-builtin,*) ;;
+            ,,) export PHOSH_DEBUG="fake-builtin" ;;
+            *) export PHOSH_DEBUG="${PHOSH_DEBUG},fake-builtin" ;;
+        esac
+        export GMOBILE_DT_COMPATIBLES="${GMOBILE_DT_COMPATIBLES:-xiaomi,joyeuse}"
+    fi
+    GTK3_CSS_DIR="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/gtk-3.0"
+    GTK3_CSS="${GTK3_CSS_DIR}/gtk.css"
+    mkdir -p "${GTK3_CSS_DIR}"
+    if [ -f "${GTK3_CSS}" ]; then
+        awk '
+            /\/\* asl-safe-insets-begin \*\// { skip=1; next }
+            /\/\* asl-safe-insets-end \*\// { skip=0; next }
+            !skip { print }
+        ' "${GTK3_CSS}" > "${GTK3_CSS}.tmp" && mv "${GTK3_CSS}.tmp" "${GTK3_CSS}"
+    fi
+    cat >> "${GTK3_CSS}" << 'EOF'
+/* asl-safe-insets-begin */
+phosh-home,
+phosh-home.p-solid,
+phosh-home .phosh-home-bar,
+phosh-home.p-solid .phosh-home-bar {
+  background-color: transparent;
+}
+/* asl-safe-insets-end */
+EOF
 fi
 
 # 4. Run the desktop compositor inside a session D-Bus along with asl-guest-agent.

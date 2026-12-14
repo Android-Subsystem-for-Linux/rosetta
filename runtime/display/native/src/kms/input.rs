@@ -1,8 +1,9 @@
 //! Host evdev input hub (`<socketDir>/input`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
-//! Forwards device-tagged 64-bit `struct input_event` batches from Kotlin `DisplayInputBridge`
-//! straight to Sentry's `/dev/input/event0..3` driver, and pushes touchscreen physical dimensions
-//! (`dev_idx == 0xFF`) on connect and display geometry changes.
+//! Accepts Sentry's `/dev/input/event0..3` client on `<socketDir>/input` and receives direct
+//! `SOCK_SEQPACKET` packets from `:app`'s native `GameActivity` input engine via
+//! `open_channel()` — forwarding evdev batches (`dev_idx 0..=3`) straight to Sentry with zero
+//! re-encoding and routing IME commits (`dev_idx == 0xFE`) directly to `AgentBridge`.
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -14,13 +15,21 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::seqpacket::{accept_nonblocking, bind_listener, send_packet};
+use super::seqpacket::{
+    accept_nonblocking, bind_listener, create_socketpair, recv_packet_async, send_packet,
+};
 
 pub const INPUT_DEV_TOUCH: u8 = 0;
 pub const INPUT_DEV_KEYBOARD: u8 = 1;
 pub const INPUT_DEV_REL_MOUSE: u8 = 2;
 pub const INPUT_DEV_ABS_MOUSE: u8 = 3;
+pub const INPUT_DEV_IME_COMMIT: u8 = 0xFE;
 pub const INPUT_DEV_GEOMETRY: u8 = 0xFF;
+
+const CHANNEL_BUF_BYTES: usize = 16 * 1024;
+const IME_HEADER_BYTES: usize = 20;
+
+pub type ImeCommitFn = Arc<dyn Fn(String, String, bool, i32, i32) + Send + Sync>;
 
 struct HubInner {
     active_conn: Option<OwnedFd>,
@@ -31,39 +40,55 @@ pub struct InputHub {
     socket_path: PathBuf,
     inner: Arc<Mutex<HubInner>>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
+    channel_tx: mpsc::UnboundedSender<OwnedFd>,
     stop_tx: watch::Sender<bool>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl InputHub {
-    pub fn start(socket_path: PathBuf, handle: &tokio::runtime::Handle) -> Result<Self, String> {
+    pub fn start(
+        socket_path: PathBuf,
+        on_ime_commit: ImeCommitFn,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<Self, String> {
         let listener = bind_listener(&socket_path)?;
         let inner = Arc::new(Mutex::new(HubInner {
             active_conn: None,
             geometry_mm: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (channel_tx, channel_rx) = mpsc::unbounded_channel::<OwnedFd>();
         let (stop_tx, stop_rx) = watch::channel(false);
 
         let inner_task = Arc::clone(&inner);
-        let task = handle.spawn(run_input_hub(listener, inner_task, rx, stop_rx));
+        let task = handle.spawn(run_input_hub(
+            listener,
+            inner_task,
+            on_ime_commit,
+            rx,
+            channel_rx,
+            stop_rx,
+        ));
         info!("InputHub listening on {}", socket_path.display());
 
         Ok(Self {
             socket_path,
             inner,
             tx,
+            channel_tx,
             stop_tx,
             task: Mutex::new(Some(task)),
         })
     }
 
-    /// Enqueues a pre-framed packet (`[dev_idx, count, 0, 0, input_event...]`) for Sentry `vinput`.
-    pub fn send_packet(&self, packet: Vec<u8>) {
-        if packet.len() < 4 {
-            return;
-        }
-        let _ = self.tx.send(packet);
+    /// Creates a `SOCK_SEQPACKET` pair, installs the server half in `InputHub` (replacing any
+    /// previous `:app` client), and returns the client FD for `:app`'s native `GameActivity`.
+    pub fn open_channel(&self) -> Result<OwnedFd, String> {
+        let (server_fd, client_fd) = create_socketpair()?;
+        self.channel_tx
+            .send(server_fd)
+            .map_err(|_| "InputHub is closed".to_string())?;
+        Ok(client_fd)
     }
 
     /// Updates touchscreen physical dimensions (mm) and pushes a geometry packet if connected.
@@ -112,10 +137,38 @@ pub fn encode_geometry_packet(width_mm: u32, height_mm: u32) -> Vec<u8> {
     pkt
 }
 
+/// Decodes a `dev_idx == 0xFE` IME commit packet sent over the direct `SOCK_SEQPACKET` channel.
+pub fn decode_ime_commit_packet(pkt: &[u8]) -> Option<(String, String, bool, i32, i32)> {
+    if pkt.len() < IME_HEADER_BYTES || pkt[0] != INPUT_DEV_IME_COMMIT {
+        return None;
+    }
+    let clear_preedit = (pkt[1] & 1) != 0;
+    let delete_before = i32::from_le_bytes(pkt[4..8].try_into().ok()?);
+    let delete_after = i32::from_le_bytes(pkt[8..12].try_into().ok()?);
+    let preedit_len = u32::from_le_bytes(pkt[12..16].try_into().ok()?) as usize;
+    let commit_len = u32::from_le_bytes(pkt[16..20].try_into().ok()?) as usize;
+    let payload_end = IME_HEADER_BYTES
+        .checked_add(preedit_len)?
+        .checked_add(commit_len)?;
+    if payload_end > pkt.len() {
+        return None;
+    }
+    let preedit_end = IME_HEADER_BYTES + preedit_len;
+    let preedit = std::str::from_utf8(&pkt[IME_HEADER_BYTES..preedit_end])
+        .ok()?
+        .to_owned();
+    let commit = std::str::from_utf8(&pkt[preedit_end..payload_end])
+        .ok()?
+        .to_owned();
+    Some((preedit, commit, clear_preedit, delete_before, delete_after))
+}
+
 async fn run_input_hub(
     listener: OwnedFd,
     inner: Arc<Mutex<HubInner>>,
+    on_ime_commit: ImeCommitFn,
     mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut channel_rx: mpsc::UnboundedReceiver<OwnedFd>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     // SAFETY: `listener` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
@@ -127,6 +180,8 @@ async fn run_input_hub(
                 return;
             }
         };
+
+    let mut channel_task: Option<JoinHandle<()>> = None;
 
     while !*stop_rx.borrow() {
         tokio::select! {
@@ -155,6 +210,18 @@ async fn run_input_hub(
                     Err(_would_block) => {}
                 }
             }
+            maybe_channel = channel_rx.recv() => {
+                let Some(server_fd) = maybe_channel else { break };
+                if let Some(prev) = channel_task.take() {
+                    prev.abort();
+                }
+                channel_task = Some(tokio::spawn(run_app_channel(
+                    server_fd,
+                    Arc::clone(&inner),
+                    Arc::clone(&on_ime_commit),
+                    stop_rx.clone(),
+                )));
+            }
             maybe_pkt = rx.recv() => {
                 let Some(pkt) = maybe_pkt else { break };
                 flush_packet(&inner, &pkt);
@@ -162,10 +229,47 @@ async fn run_input_hub(
         }
     }
 
+    if let Some(prev) = channel_task.take() {
+        prev.abort();
+    }
     inner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .active_conn = None;
+}
+
+async fn run_app_channel(
+    server_fd: OwnedFd,
+    inner: Arc<Mutex<HubInner>>,
+    on_ime_commit: ImeCommitFn,
+    mut stop_rx: watch::Receiver<bool>,
+) {
+    // SAFETY: `server_fd` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
+    let async_fd = match unsafe { AsyncFd::register_with_interest(server_fd, Interest::READABLE) } {
+        Ok(fd) => fd,
+        Err(err) => {
+            warn!("InputHub AsyncFd(app_channel) failed: {err}");
+            return;
+        }
+    };
+    let mut buf = vec![0u8; CHANNEL_BUF_BYTES];
+    while let Some((n, _fds)) = recv_packet_async(&async_fd, &mut stop_rx, &mut buf).await {
+        if n < 4 {
+            continue;
+        }
+        let pkt = &buf[..n];
+        if pkt[0] == INPUT_DEV_IME_COMMIT {
+            if let Some((preedit, commit, clear_preedit, del_before, del_after)) =
+                decode_ime_commit_packet(pkt)
+            {
+                on_ime_commit(preedit, commit, clear_preedit, del_before, del_after);
+            } else {
+                warn!("InputHub ignored malformed IME commit packet ({n} bytes)");
+            }
+        } else if pkt[0] <= INPUT_DEV_ABS_MOUSE {
+            flush_packet(&inner, pkt);
+        }
+    }
 }
 
 fn flush_packet(inner: &Mutex<HubInner>, pkt: &[u8]) {

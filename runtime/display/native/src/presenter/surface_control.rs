@@ -439,9 +439,19 @@ impl SurfaceControlPresenter {
             on_frame_result: Arc::clone(on_frame_result),
         });
         let raw_ctx = Box::into_raw(ctx).cast::<c_void>();
-        // SAFETY: `raw_ctx` transfers ownership to `on_surface_tx_complete`, which SurfaceFlinger
-        // invokes exactly once per applied transaction and reclaims via `Box::from_raw`.
+        // SAFETY: `raw_ctx` transfers ownership to `on_surface_tx_complete`, and optional
+        // `raw_commit_ctx` transfers ownership to `on_surface_tx_commit`; SurfaceFlinger invokes
+        // each registered callback exactly once per applied transaction.
         unsafe {
+            if let Some(set_on_commit) = api31_on_commit() {
+                let commit_ctx = Box::new(OnCommitContext {
+                    seq,
+                    fallback_time_ns,
+                    on_frame_result: Arc::clone(on_frame_result),
+                });
+                let raw_commit_ctx = Box::into_raw(commit_ctx).cast::<c_void>();
+                set_on_commit(tx, raw_commit_ctx, Some(on_surface_tx_commit));
+            }
             ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_surface_tx_complete));
             ASurfaceTransaction_apply(tx);
             ASurfaceTransaction_delete(tx);

@@ -46,7 +46,7 @@ import com.github.rosetta.app.display.DisplayUiState
 import com.github.rosetta.app.preferences.DisplayPreferences
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
-import com.github.rosetta.sys.display.DisplayInputBridge
+import com.github.rosetta.sys.display.activity.TouchMode
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -64,6 +64,8 @@ internal object DisplaySettingsSheet {
         R.string.display_gesture_scroll_k to R.string.display_gesture_scroll_v,
         R.string.display_gesture_zoom_k to R.string.display_gesture_zoom_v,
         R.string.display_gesture_ime_k to R.string.display_gesture_ime_v,
+        R.string.display_gesture_overview_k to R.string.display_gesture_overview_v,
+        R.string.display_gesture_switch_k to R.string.display_gesture_switch_v,
     )
 
     @Composable
@@ -269,24 +271,17 @@ internal object DisplaySettingsSheet {
     private fun InputSection(state: DisplayUiState, actions: DisplayUiState.Actions) {
         val tokens = RosettaTheme.tokens
         val modeDesc = when (state.prefs.touchMode) {
-            DisplayInputBridge.TouchMode.TOUCHPAD -> stringResource(R.string.display_mode_pad_desc)
-
-            DisplayInputBridge.TouchMode.TOUCH_POINTER ->
-                stringResource(R.string.display_mode_pointer_desc)
-
-            DisplayInputBridge.TouchMode.MULTITOUCH ->
-                stringResource(R.string.display_mode_multitouch_desc)
+            TouchMode.TOUCHPAD -> stringResource(R.string.display_mode_pad_desc)
+            TouchMode.TOUCH_POINTER -> stringResource(R.string.display_mode_pointer_desc)
+            TouchMode.MULTITOUCH -> stringResource(R.string.display_mode_multitouch_desc)
         }
         SectionCard(title = stringResource(R.string.display_section_input)) {
             FieldLabel(stringResource(R.string.display_input_label))
             SegmentedChoiceRow(
                 options = listOf(
-                    DisplayInputBridge.TouchMode.TOUCHPAD to
-                        stringResource(R.string.display_mode_pad),
-                    DisplayInputBridge.TouchMode.TOUCH_POINTER to
-                        stringResource(R.string.display_mode_pointer),
-                    DisplayInputBridge.TouchMode.MULTITOUCH to
-                        stringResource(R.string.display_mode_multitouch),
+                    TouchMode.TOUCHPAD to stringResource(R.string.display_mode_pad),
+                    TouchMode.TOUCH_POINTER to stringResource(R.string.display_mode_pointer),
+                    TouchMode.MULTITOUCH to stringResource(R.string.display_mode_multitouch),
                 ),
                 selected = state.prefs.touchMode,
                 onSelect = actions::onSelectTouchMode,
@@ -351,6 +346,28 @@ internal object DisplaySettingsSheet {
                 subtitle = stringResource(R.string.display_edge_peek_desc),
                 checked = state.prefs.edgePeekHandle,
                 onCheckedChange = actions::onSetEdgePeekHandle,
+            )
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            SwitchRow(
+                title = stringResource(R.string.display_mt_long_press),
+                subtitle = stringResource(R.string.display_mt_long_press_desc),
+                checked = state.prefs.multitouchLongPress,
+                onCheckedChange = actions::onSetMultitouchLongPress,
+            )
+            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            Spacer(Modifier.height(10.dp))
+            FieldLabel(stringResource(R.string.display_back_action_label))
+            SegmentedChoiceRow(
+                options = listOf(
+                    DisplayPreferences.BackKeyAction.ESC to
+                        stringResource(R.string.display_back_action_esc),
+                    DisplayPreferences.BackKeyAction.ALT_LEFT to
+                        stringResource(R.string.display_back_action_alt_left),
+                    DisplayPreferences.BackKeyAction.SUPER to
+                        stringResource(R.string.display_shortcut_overview),
+                ),
+                selected = state.prefs.backKeyAction,
+                onSelect = actions::onSelectBackKeyAction,
             )
         }
     }

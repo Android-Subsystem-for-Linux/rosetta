@@ -16,7 +16,7 @@ use crate::bridge::{DisplayBackend, FrameResult, RosettaComposeLayer, ShmSource,
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
 
 use super::agent::{AgentBridge, encode_frame, pb};
-use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_KEYBOARD, InputHub};
+use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
 use super::protocol::*;
 use super::seqpacket::{connect_client, recv_packet_blocking, send_packet};
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
@@ -45,6 +45,7 @@ impl Drop for TestDir {
 struct RecordedEvents {
     ready: AtomicBool,
     kms_active: AtomicBool,
+    surface_presented: AtomicBool,
     ime_active: AtomicBool,
     ime_purpose: AtomicU32,
     idle_inhibited: AtomicBool,
@@ -59,6 +60,10 @@ impl KmsEvents for RecordedEvents {
 
     fn on_kms_active(&self, active: bool) {
         self.kms_active.store(active, Ordering::Release);
+    }
+
+    fn on_surface_presented(&self, presented: bool) {
+        self.surface_presented.store(presented, Ordering::Release);
     }
 
     fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
@@ -304,6 +309,7 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
 
     let sock = client_task.await.expect("client task");
     assert!(events.kms_active.load(Ordering::Acquire));
+    assert!(events.surface_presented.load(Ordering::Acquire));
     assert_eq!(backend.uploaded_2d.lock().unwrap().len(), 1);
     assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
 
@@ -326,15 +332,203 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(backend.open_cbs.lock().unwrap().is_empty());
     assert!(!events.kms_active.load(Ordering::Acquire));
+    assert!(!events.surface_presented.load(Ordering::Acquire));
     server.stop();
 }
 
 #[tokio::test]
-async fn input_hub_delivers_geometry_and_evdev_packets() {
+async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
+    let dir = TestDir::new("kms-commit");
+    let kms_sock = dir.0.join("kms");
+    let events = Arc::new(RecordedEvents::default());
+    let (senders, receivers) = KmsServer::prepare_channels();
+    let frame_tx = senders.frame_result_sender();
+
+    struct DeferredBackend {
+        open_cbs: Mutex<HashMap<u32, usize>>,
+        seqs: Mutex<Vec<u64>>,
+    }
+    impl DisplayBackend for DeferredBackend {
+        fn create_2d_buffer(&self, _: i32, _: i32, _: u32) -> Option<u32> {
+            None
+        }
+        fn upload_2d_buffer(
+            &self,
+            _: u32,
+            _: PixelRect,
+            _: ShmSource<'_>,
+        ) -> Result<(), ShmUploadError> {
+            Ok(())
+        }
+        fn open_color_buffer(&self, cb_handle: u32) -> bool {
+            *self.open_cbs.lock().unwrap().entry(cb_handle).or_insert(0) += 1;
+            true
+        }
+        fn close_color_buffer(&self, cb_handle: u32) {
+            let mut map = self.open_cbs.lock().unwrap();
+            if let Some(rc) = map.get_mut(&cb_handle) {
+                *rc = rc.saturating_sub(1);
+                if *rc == 0 {
+                    map.remove(&cb_handle);
+                }
+            }
+        }
+        fn submit_scene(&self, seq: u64, _: Vec<RosettaComposeLayer>) {
+            self.seqs.lock().unwrap().push(seq);
+        }
+        fn request_vblank(&self) {}
+    }
+
+    let backend = Arc::new(DeferredBackend {
+        open_cbs: Mutex::new(HashMap::new()),
+        seqs: Mutex::new(Vec::new()),
+    });
+    let server = KmsServer::start(
+        kms_sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::clone(&events) as Arc<dyn KmsEvents>,
+        KmsDisplayConfig::default(),
+        &DmabufFormatSet::default(),
+        receivers,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start KmsServer");
+    server.set_attached(true);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let sock = tokio::task::spawn_blocking(move || connect_client(&kms_sock).expect("connect"))
+        .await
+        .unwrap();
+
+    let add_ext = |sock: &OwnedFd, req_id: u32, fb_id: u32, handle: u32| {
+        let mut body = [0u8; 40];
+        body[0..4].copy_from_slice(&fb_id.to_le_bytes());
+        body[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
+        body[8..12].copy_from_slice(&handle.to_le_bytes());
+        body[12..16].copy_from_slice(&1080u32.to_le_bytes());
+        body[16..20].copy_from_slice(&1920u32.to_le_bytes());
+        body[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        let (hdr, _) = send_rpc_and_recv(sock, KMS_OP_ADD_FB, req_id, &body, &[]);
+        assert_eq!(hdr.flags, 0);
+    };
+    let make_commit = |commit_id: u64, fb_id: u32| {
+        let mut c = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
+        c[0..8].copy_from_slice(&commit_id.to_le_bytes());
+        c[8..12].copy_from_slice(&1u32.to_le_bytes());
+        c[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
+        c[16..20].copy_from_slice(&1u32.to_le_bytes());
+        let p = KMS_WIRE_COMMIT_HDR;
+        c[p + 4..p + 8].copy_from_slice(&fb_id.to_le_bytes());
+        c[p + 16..p + 20].copy_from_slice(&(1080u32 << 16).to_le_bytes());
+        c[p + 20..p + 24].copy_from_slice(&(1920u32 << 16).to_le_bytes());
+        c[p + 32..p + 36].copy_from_slice(&1080u32.to_le_bytes());
+        c[p + 36..p + 40].copy_from_slice(&1920u32.to_le_bytes());
+        c[p + 48..p + 52].copy_from_slice(&0xffffu32.to_le_bytes());
+        c[p + 56..p + 60].copy_from_slice(&(-1i32).to_le_bytes());
+        c
+    };
+
+    let sock = tokio::task::spawn_blocking(move || {
+        add_ext(&sock, 1, 10, 0x1001);
+        add_ext(&sock, 2, 11, 0x1002);
+        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &make_commit(1, 10), &[]);
+        assert_eq!(hdr.flags, 0);
+        sock
+    })
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let seq1 = backend.seqs.lock().unwrap()[0];
+    frame_tx(FrameResult::Committed {
+        seq: seq1,
+        vsync_time_ns: 1000,
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(events.surface_presented.load(Ordering::Acquire));
+
+    // Commit frame 2 (fb 11) and immediately remove fb 10 before frame 2's Presented arrives.
+    let sock = tokio::task::spawn_blocking(move || {
+        let mut ev = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 1");
+        let (h, b) = decode_header(&ev[..n]).unwrap();
+        assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
+        assert_eq!(read_u64(b, 0), Some(1));
+
+        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &make_commit(2, 11), &[]);
+        assert_eq!(hdr.flags, 0);
+        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_RM_FB, 5, &10u32.to_le_bytes(), &[]);
+        assert_eq!(hdr.flags, 0);
+        sock
+    })
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let seq2 = backend.seqs.lock().unwrap()[1];
+    frame_tx(FrameResult::Committed {
+        seq: seq2,
+        vsync_time_ns: 2000,
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // Frame 2 committed: flip 2 event is delivered, while displaced buffer 0x1001 stays pinned.
+    let sock = tokio::task::spawn_blocking(move || {
+        let mut ev = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 2");
+        let (h, b) = decode_header(&ev[..n]).unwrap();
+        assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
+        assert_eq!(read_u64(b, 0), Some(2));
+        sock
+    })
+    .await
+    .unwrap();
+    assert!(backend.open_cbs.lock().unwrap().contains_key(&0x1001));
+
+    // Once OnComplete (Presented) arrives for seq2, displaced buffer 0x1001 is released.
+    frame_tx(FrameResult::Presented {
+        seq: seq2,
+        vsync_time_ns: 2500,
+        present_fence: None,
+        release_fences: HashMap::new(),
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!backend.open_cbs.lock().unwrap().contains_key(&0x1001));
+    assert!(backend.open_cbs.lock().unwrap().contains_key(&0x1002));
+    drop(sock);
+    server.stop();
+}
+
+#[tokio::test]
+async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct RecordedIme {
+        preedit: String,
+        commit: String,
+        clear_preedit: bool,
+        del_before: i32,
+        del_after: i32,
+    }
     let dir = TestDir::new("input");
     let sock_path = dir.0.join("input");
-    let hub = InputHub::start(sock_path.clone(), &tokio::runtime::Handle::current())
-        .expect("start InputHub");
+    let ime_log: Arc<Mutex<Vec<RecordedIme>>> = Arc::new(Mutex::new(Vec::new()));
+    let ime_log_cb = Arc::clone(&ime_log);
+    let hub = InputHub::start(
+        sock_path.clone(),
+        Arc::new(
+            move |preedit, commit, clear_preedit, del_before, del_after| {
+                ime_log_cb.lock().unwrap().push(RecordedIme {
+                    preedit,
+                    commit,
+                    clear_preedit,
+                    del_before,
+                    del_after,
+                });
+            },
+        ),
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start InputHub");
     hub.update_geometry_mm(69, 154);
 
     let reader = tokio::task::spawn_blocking(move || {
@@ -353,12 +547,38 @@ async fn input_hub_delivers_geometry_and_evdev_packets() {
     });
 
     tokio::time::sleep(Duration::from_millis(30)).await;
+    let client_fd = hub.open_channel().expect("open_channel");
     let mut key_pkt = vec![0u8; 28];
     key_pkt[0] = INPUT_DEV_KEYBOARD;
     key_pkt[1] = 1;
-    hub.send_packet(key_pkt);
+    send_packet(client_fd.as_fd(), &key_pkt, &[]).expect("send key pkt");
+
+    // Send IME commit packet over the same direct SOCK_SEQPACKET channel.
+    let preedit = "ni";
+    let commit = "你";
+    let mut ime_pkt = Vec::new();
+    ime_pkt.extend_from_slice(&[INPUT_DEV_IME_COMMIT, 1, 0, 0]);
+    ime_pkt.extend_from_slice(&1i32.to_le_bytes());
+    ime_pkt.extend_from_slice(&0i32.to_le_bytes());
+    ime_pkt.extend_from_slice(&(preedit.len() as u32).to_le_bytes());
+    ime_pkt.extend_from_slice(&(commit.len() as u32).to_le_bytes());
+    ime_pkt.extend_from_slice(preedit.as_bytes());
+    ime_pkt.extend_from_slice(commit.as_bytes());
+    send_packet(client_fd.as_fd(), &ime_pkt, &[]).expect("send ime pkt");
 
     reader.await.expect("input reader");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let got = ime_log.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![RecordedIme {
+            preedit: "ni".to_owned(),
+            commit: "你".to_owned(),
+            clear_preedit: true,
+            del_before: 1,
+            del_after: 0,
+        }]
+    );
     hub.stop();
 }
 

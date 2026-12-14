@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "com.github.rosetta.sys.display.activity"
+android = true
+android_cleaner = true

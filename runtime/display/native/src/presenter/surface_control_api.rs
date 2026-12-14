@@ -75,25 +75,40 @@ unsafe impl Send for Api31ColorBounds {}
 // SAFETY: Function pointers are immutable after `OnceLock` initialization.
 unsafe impl Sync for Api31ColorBounds {}
 
+pub(super) type OnCommitCallback = unsafe extern "C" fn(*mut c_void, *mut ASurfaceTransactionStats);
+pub(super) type SetOnCommitFn =
+    unsafe extern "C" fn(*mut ASurfaceTransaction, *mut c_void, Option<OnCommitCallback>);
+
+fn libandroid_handle() -> *mut c_void {
+    static HANDLE: OnceLock<usize> = OnceLock::new();
+    *HANDLE.get_or_init(|| {
+        // SAFETY: Opening system `libandroid.so` for process lifetime if not globally visible.
+        let lib =
+            unsafe { libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if lib.is_null() {
+            libc::RTLD_DEFAULT as usize
+        } else {
+            lib as usize
+        }
+    }) as *mut c_void
+}
+
 pub(super) fn api31_color_bounds() -> Option<&'static Api31ColorBounds> {
     static API31: OnceLock<Option<Api31ColorBounds>> = OnceLock::new();
     API31
         .get_or_init(|| {
-            // SAFETY: Opening system `libandroid.so` for process lifetime if not globally visible.
-            let lib = unsafe {
-                libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL)
-            };
-            let handle = if lib.is_null() {
-                libc::RTLD_DEFAULT
-            } else {
-                lib
-            };
+            let handle = libandroid_handle();
             Some(Api31ColorBounds {
                 tx_set_position: load_sym(handle, c"ASurfaceTransaction_setPosition")?,
                 tx_set_crop: load_sym(handle, c"ASurfaceTransaction_setCrop")?,
             })
         })
         .as_ref()
+}
+
+pub(super) fn api31_on_commit() -> Option<SetOnCommitFn> {
+    static ON_COMMIT: OnceLock<Option<SetOnCommitFn>> = OnceLock::new();
+    *ON_COMMIT.get_or_init(|| load_sym(libandroid_handle(), c"ASurfaceTransaction_setOnCommit"))
 }
 
 fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
@@ -105,6 +120,43 @@ fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
         // SAFETY: Caller guarantees `T` matches the exact C ABI signature of `name` in `surface_control.h`.
         Some(unsafe { std::mem::transmute_copy(&ptr) })
     }
+}
+
+pub(super) struct OnCommitContext {
+    pub(super) seq: u64,
+    pub(super) fallback_time_ns: u64,
+    pub(super) on_frame_result: FrameResultFn,
+}
+
+/// Callback invoked once by SurfaceFlinger when an applied `ASurfaceTransaction` is latched for
+/// presentation (API 31+, fires before `OnComplete`). Present and release fences are not valid here.
+///
+/// # Safety
+/// `context` must be a non-null pointer allocated via `Box::into_raw(Box<OnCommitContext>)`.
+pub(super) unsafe extern "C" fn on_surface_tx_commit(
+    context: *mut c_void,
+    stats: *mut ASurfaceTransactionStats,
+) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `context` was allocated by `Box::into_raw` and is invoked once by SurfaceFlinger.
+    let ctx = unsafe { Box::from_raw(context.cast::<OnCommitContext>()) };
+    let vsync_time_ns = if !stats.is_null() {
+        // SAFETY: `ASurfaceTransactionStats_getLatchTime` is valid during `OnCommit`.
+        let latch = unsafe { ASurfaceTransactionStats_getLatchTime(stats) };
+        if latch > 0 {
+            latch as u64
+        } else {
+            ctx.fallback_time_ns
+        }
+    } else {
+        ctx.fallback_time_ns
+    };
+    (ctx.on_frame_result)(FrameResult::Committed {
+        seq: ctx.seq,
+        vsync_time_ns,
+    });
 }
 
 pub(super) struct OnCompleteContext {
