@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,21 +37,17 @@ type packetTransport struct {
 	ctx  context.Context
 	peer string
 
-	mu        sync.Mutex
-	proc      *process
-	latest    *hostedhost.Snapshot
-	snapWake  chan struct{}
-	doneOnce  sync.Once
-	done      chan struct{}
-	watchDone chan struct{}
+	mu       sync.Mutex
+	proc     *process
+	doneOnce sync.Once
+	done     chan struct{}
 }
 
 func newPacketTransport(ctx context.Context, peer string) *packetTransport {
 	return &packetTransport{
-		ctx:      ctx,
-		peer:     peer,
-		snapWake: make(chan struct{}, 1),
-		done:     make(chan struct{}),
+		ctx:  ctx,
+		peer: peer,
+		done: make(chan struct{}),
 	}
 }
 
@@ -62,7 +57,7 @@ func (t *packetTransport) currentProcess() *process {
 	return t.proc
 }
 
-func (t *packetTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, error) {
+func (t *packetTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, int, int, error) {
 	var inherited []*os.File
 	defer func() {
 		for _, file := range inherited {
@@ -72,54 +67,32 @@ func (t *packetTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, e
 	for _, borrowed := range []int{memoryFD, killFD} {
 		fd, err := unix.FcntlInt(uintptr(borrowed), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
-			return nil, err
+			return nil, -1, -1, err
 		}
 		inherited = append(inherited, os.NewFile(uintptr(fd), "hosted-inherited"))
 	}
 	p, err := spawn(t.ctx, t.peer, inherited)
 	if err != nil {
-		return nil, err
+		return nil, -1, -1, err
 	}
-	watchDone := make(chan struct{})
 	t.mu.Lock()
 	t.proc = p
-	t.watchDone = watchDone
 	t.mu.Unlock()
-	go t.watchPressure(p, watchDone)
+	go func() {
+		<-p.done
+		t.Cancel()
+	}()
 
 	ready, fds, err := p.rpc.exchange(config, nil)
-	closeFDs(fds)
-	if err != nil || len(fds) != 0 {
-		if err == nil {
-			err = fmt.Errorf("unexpected Ready FD")
-		}
-		return nil, err
+	if err != nil {
+		closeFDs(fds)
+		return nil, -1, -1, err
 	}
-	return ready, nil
-}
-
-func (t *packetTransport) watchPressure(p *process, done chan struct{}) {
-	defer close(done)
-	defer t.Cancel()
-	var frame [12]byte
-	for {
-		n, err := p.pressure.Read(frame[:])
-		if err != nil || n != len(frame) {
-			return
-		}
-		snap := &hostedhost.Snapshot{
-			SoftLimit: binary.LittleEndian.Uint32(frame[0:4]),
-			OpenCount: binary.LittleEndian.Uint32(frame[4:8]),
-			Reserve:   binary.LittleEndian.Uint32(frame[8:12]),
-		}
-		t.mu.Lock()
-		t.latest = snap
-		t.mu.Unlock()
-		select {
-		case t.snapWake <- struct{}{}:
-		default:
-		}
+	if len(fds) != 2 {
+		closeFDs(fds)
+		return nil, -1, -1, fmt.Errorf("expected 2 procfs FDs in attach reply, got %d", len(fds))
 	}
+	return ready, fds[0], fds[1], nil
 }
 
 func (t *packetTransport) CreateThread(sysmsgID uint32, interruptFD int) (int32, error) {
@@ -192,16 +165,6 @@ func (t *packetTransport) SetProcessName(name []byte) error {
 	return err
 }
 
-func (t *packetTransport) SnapshotChanged() <-chan struct{} { return t.snapWake }
-
-func (t *packetTransport) TakeSnapshot() *hostedhost.Snapshot {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	snap := t.latest
-	t.latest = nil
-	return snap
-}
-
 func (t *packetTransport) Done() <-chan struct{} { return t.done }
 
 func (t *packetTransport) Cancel() { t.doneOnce.Do(func() { close(t.done) }) }
@@ -210,13 +173,8 @@ func (t *packetTransport) Close() {
 	t.Cancel()
 	t.mu.Lock()
 	p := t.proc
-	watchDone := t.watchDone
 	t.mu.Unlock()
 	if p != nil {
 		_ = p.rpc.file.Close()
-		_ = p.pressure.Close()
-	}
-	if watchDone != nil {
-		<-watchDone
 	}
 }

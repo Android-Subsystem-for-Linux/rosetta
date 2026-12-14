@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [原生绑定](native-bindings.md) · [Executor 通道](executor-channel.md) · [进程树架构](../workers/architecture.md) · [术语表](../../guide/glossary.md)
 
-**Binder 只承载低频的管理、引导与控制面：Worker 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `IExecutorObserver.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走原 systrap 共享内存，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
+**Binder 只承载低频的管理、引导与控制面：Worker 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走原 systrap 共享内存，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
 
 ---
 
@@ -35,7 +35,7 @@ flowchart TB
 | `SentryListener` | `SentryRole` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
 | `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryRole` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
 | `EngineControl` | App / 测试 → `EngineRole` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
-| `IExecutor` / `IExecutorObserver`（NDK Binder） | Sentry Go ↔ Executor Rust | 单源 `IExecutor.aidl` / `IExecutorObserver.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：正向承载 `attach`、`createThread`、`startThread`、`filesUpdated`、`setProcessName`（`oneway`），反向承载 `onFdSnapshot`（`oneway`）；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
+| `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`startThread`、`filesUpdated` 与 `setProcessName`（`oneway`）；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 | `DisplayControl` / `DisplaySessionListener` | App / Engine ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、剪贴板与回调事件 |
 | `AudioControl` | App / Engine → `AudioRole` | 同步 `socketPath()` |
 

@@ -57,7 +57,6 @@ func (s *session) close() []childResult {
 			continue
 		}
 		_ = p.rpc.file.Close()
-		_ = p.pressure.Close()
 		<-p.done
 		results = append(results, childResult{PID: p.command.Process.Pid, Exit: fmt.Sprint(p.err)})
 	}

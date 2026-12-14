@@ -1,51 +1,27 @@
 use super::transport::Transport;
 use prost::Message;
-use rustix::net::SendFlags;
 use shim::bootstrap::{Bootstrap, FilesUpdate};
 use shim::runtime::files::Update;
-use shim::runtime::hosted::Executor;
-use shim::runtime::pressure::{PressureSink, Snapshot};
+use shim::runtime::hosted::{Attached, Executor};
 use std::{
     io,
-    os::fd::{FromRawFd, IntoRawFd, OwnedFd},
-    sync::Arc,
+    os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd},
 };
-
-struct PacketPressureSink(OwnedFd);
-
-impl PressureSink for PacketPressureSink {
-    fn on_snapshot(&self, snapshot: Snapshot, reserve: u32) -> io::Result<()> {
-        let mut frame = [0u8; 12];
-        frame[0..4].copy_from_slice(&snapshot.soft_limit.to_le_bytes());
-        frame[4..8].copy_from_slice(&snapshot.open_count.to_le_bytes());
-        frame[8..12].copy_from_slice(&reserve.to_le_bytes());
-        let sent = rustix::net::send(&self.0, &frame, SendFlags::NOSIGNAL)?;
-        if sent != frame.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "short hosted pressure packet",
-            ));
-        }
-        Ok(())
-    }
-}
 
 pub(super) fn run() -> io::Result<()> {
     if std::env::args().nth(1).is_some() {
         return Err(io::Error::other("unexpected peer argument"));
     }
-    // 仅此测试进程约定 ExtraFiles 为 memory(3)/kill(4)/rpc(5)/pressure(6) 四个已交付 FD。
-    // SAFETY: 测试驱动按固定顺序通过 ExtraFiles 移交四个独立打开的 FD 唯一所有权。
+    // 仅此测试进程约定 ExtraFiles 为 memory(3)/kill(4)/rpc(5) 三个已交付 FD。
+    // SAFETY: 测试驱动按固定顺序通过 ExtraFiles 移交三个独立打开的 FD 唯一所有权。
     let memory = unsafe { OwnedFd::from_raw_fd(3) };
     // SAFETY: 同上。
     let kill = unsafe { OwnedFd::from_raw_fd(4) };
     // SAFETY: 同上。
     let transport = Transport(unsafe { OwnedFd::from_raw_fd(5) });
-    // SAFETY: 同上。
-    let pressure = unsafe { OwnedFd::from_raw_fd(6) };
 
     // ExtraFiles 为跨 exec 交付而清除 CLOEXEC；接收后恢复正常 FD 契约。
-    for fd in [&memory, &kill, &transport.0, &pressure] {
+    for fd in [&memory, &kill, &transport.0] {
         rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
     }
 
@@ -61,21 +37,24 @@ pub(super) fn run() -> io::Result<()> {
         "hosted Bootstrap: {:?}",
         Bootstrap::decode(config.as_slice())
     );
-    let sink: Arc<dyn PressureSink> = Arc::new(PacketPressureSink(pressure));
-    let executor = match Executor::new(
-        &config,
-        memory.into_raw_fd(),
-        kill.into_raw_fd(),
-        sink,
-        None,
-    ) {
-        Ok(executor) => executor,
+    let Attached {
+        executor,
+        proc_fd_dir,
+        proc_limits_file,
+    } = match Executor::open(&config, memory.into_raw_fd(), kill.into_raw_fd(), None) {
+        Ok(attached) => attached,
         Err(error) => {
             transport.reply(Err(io::Error::other(error)))?;
             return Ok(());
         }
     };
-    transport.reply(Ok(executor.ready()))?;
+    transport.reply_with_fds(
+        Ok(executor.ready()),
+        &[proc_fd_dir.as_fd(), proc_limits_file.as_fd()],
+    )?;
+    // 移交后立即关闭执行端本地副本，避免常驻占用。
+    drop(proc_fd_dir);
+    drop(proc_limits_file);
     while let Some((bytes, mut fds)) = transport.receive()? {
         let result = dispatch(&executor, &bytes, &mut fds);
         transport.reply(result)?;

@@ -5,7 +5,7 @@ mod queue;
 mod syscall;
 
 use super::*;
-use crate::runtime::pressure::{PressureSink, Snapshot};
+use crate::runtime::hosted::Attached;
 
 pub(super) struct Fixture {
     // 先停/释放 Executor，再释放 kill writer，避免正常关闭变成基础设施故障。
@@ -16,14 +16,6 @@ pub(super) struct Fixture {
     pub ready: Ready,
     pub interrupt: Option<OwnedFd>,
     pub kill: OwnedFd,
-}
-
-struct NoopPressureSink;
-
-impl PressureSink for NoopPressureSink {
-    fn on_snapshot(&self, _snapshot: Snapshot, _reserve: u32) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 impl Fixture {
@@ -56,18 +48,31 @@ impl Fixture {
         let spinning = queue + Q_BYTES;
         let contexts = config.context_region();
         let (kill, writer) = Memory::pipe();
-        let sink: Arc<dyn PressureSink> = Arc::new(NoopPressureSink);
         let memory_dup = rustix::io::fcntl_dupfd_cloexec(&memory.fd, 0)
             .unwrap()
             .into_raw_fd();
-        let executor = Executor::new(
+        let Attached {
+            executor,
+            proc_fd_dir,
+            proc_limits_file,
+        } = Executor::open(
             &config.encode_to_vec(),
             memory_dup,
             kill.into_raw_fd(),
-            sink,
             None,
         )
         .unwrap();
+        let fd_stat = rustix::fs::fstat(&proc_fd_dir).unwrap();
+        assert_eq!(fd_stat.st_mode & libc::S_IFMT, libc::S_IFDIR);
+        let mut limits_buf = [0u8; 4096];
+        let n = rustix::io::read(&proc_limits_file, &mut limits_buf).unwrap();
+        assert!(
+            std::str::from_utf8(&limits_buf[..n])
+                .unwrap()
+                .contains("Max open files")
+        );
+        drop(proc_fd_dir);
+        drop(proc_limits_file);
         // 尚未读取 Ready，已能通过真正的双页协议执行映射命令。
         Self::raw_map(&memory, FIRST, PAGE, RX, 3, CODE_FILE, false);
         let ready = Ready::decode(executor.ready().as_slice()).unwrap();
@@ -77,9 +82,6 @@ impl Fixture {
             ready.capacity,
             if minimum == 0 { 336 << 30 } else { minimum }
         );
-        assert!(ready.fd_soft_limit <= i32::MAX as u32);
-        assert!(ready.open_fd_count > 0);
-        assert_eq!(ready.fd_reserve, 64);
         let fixture = Self {
             executor,
             memory,

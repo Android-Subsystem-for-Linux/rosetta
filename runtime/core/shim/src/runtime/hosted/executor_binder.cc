@@ -1,13 +1,13 @@
 #include "executor_binder.hpp"
 
 #include <aidl/com/github/rosetta/sys/core/BnExecutor.h>
-#include <aidl/com/github/rosetta/sys/core/IExecutorObserver.h>
+#include <aidl/com/github/rosetta/sys/core/ExecutorAttachResult.h>
 #include <android/binder_auto_utils.h>
 #include <android/binder_ibinder.h>
 #include <android/binder_status.h>
+#include <unistd.h>
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +48,12 @@ constexpr int32_t kErrorImportFailed = 2;
   return ::rust::Slice<const uint8_t>(ptr, bytes.size());
 }
 
+void close_if_valid(int fd) noexcept {
+  if (fd >= 0) {
+    (void)::close(fd);
+  }
+}
+
 class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnExecutor {
  public:
   explicit RustBnExecutor(::rust::Box<EndpointState> state) noexcept
@@ -57,22 +63,22 @@ class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnE
       const std::vector<uint8_t>& in_config,
       const ::ndk::ScopedFileDescriptor& in_memoryFile,
       const ::ndk::ScopedFileDescriptor& in_kill,
-      const std::shared_ptr<::aidl::com::github::rosetta::sys::core::IExecutorObserver>&
-          in_observer,
-      std::vector<uint8_t>* _aidl_return) override {
+      ::aidl::com::github::rosetta::sys::core::ExecutorAttachResult* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
-    std::unique_ptr<ObserverSender> observer;
-    if (in_observer != nullptr) {
-      observer = std::make_unique<ObserverSender>(in_observer);
-    }
     AttachOutcome out = state_->attach(
         calling_uid,
         to_byte_slice(in_config),
         in_memoryFile.get(),
-        in_kill.get(),
-        std::move(observer));
+        in_kill.get());
     if (out.status.ok && _aidl_return != nullptr) {
-      _aidl_return->assign(out.ready.begin(), out.ready.end());
+      _aidl_return->ready.assign(out.ready.begin(), out.ready.end());
+      // ScopedFileDescriptor owns these FDs and closes the Executor's local copies
+      // immediately after BnExecutor::onTransact writes the reply parcel.
+      _aidl_return->procFdDir.set(out.proc_fd_dir);
+      _aidl_return->procLimitsFile.set(out.proc_limits_fd);
+    } else {
+      close_if_valid(out.proc_fd_dir);
+      close_if_valid(out.proc_limits_fd);
     }
     return to_scoped_status(out.status);
   }
@@ -128,24 +134,6 @@ class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnE
 };
 
 }  // namespace
-
-ObserverSender::ObserverSender(
-    std::shared_ptr<::aidl::com::github::rosetta::sys::core::IExecutorObserver> observer) noexcept
-    : observer_(std::move(observer)) {}
-
-ObserverSender::~ObserverSender() = default;
-
-::rust::String ObserverSender::send_snapshot(
-    std::int32_t soft_limit, std::int32_t open_count, std::int32_t reserve) const noexcept {
-  if (observer_ == nullptr) {
-    return ::rust::String("null IExecutorObserver");
-  }
-  ::ndk::ScopedAStatus status = observer_->onFdSnapshot(soft_limit, open_count, reserve);
-  if (status.isOk()) {
-    return ::rust::String();
-  }
-  return ::rust::String(status.getDescription());
-}
 
 std::size_t create_executor_binder(::rust::Box<EndpointState> state) noexcept {
   auto service = ::ndk::SharedRefBase::make<RustBnExecutor>(std::move(state));

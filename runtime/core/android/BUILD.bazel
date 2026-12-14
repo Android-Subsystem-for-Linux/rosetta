@@ -9,8 +9,8 @@ package(default_visibility = ["//visibility:public"])
 aidl_ndk_library(
     name = "executor_ndk_aidl",
     srcs = [
+        "src/main/aidl/com/github/rosetta/sys/core/ExecutorAttachResult.aidl",
         "src/main/aidl/com/github/rosetta/sys/core/IExecutor.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/IExecutorObserver.aidl",
     ],
 )
 

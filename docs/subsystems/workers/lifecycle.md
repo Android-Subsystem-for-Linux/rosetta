@@ -119,7 +119,7 @@ stateDiagram-v2
 
 空闲借出/归还沿上游引用计数与 `available` 列表；关闭、组件压力、超目标/超时或清理失败才进入最终退役：
 
-1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，同时取消在途观察并释放持有的 NDK `AIBinder*`（`IExecutor` / `IExecutorObserver`）。
+1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，关闭持有的执行端 procfs 只读 FD，同时取消在途观察并释放持有的 NDK `AIBinder*`（`IExecutor`）。
 2. **确认原 Binder 死亡**：`SpawnedExecutor.DetachAsync` 复用 Sentry 持有的 `ServiceBinding` 等待原 `WorkerControl` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `AbortAsync` 先调 `WorkerHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
 3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区与 syscall 消息的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
 4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的 8 KiB syscall 引导分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。

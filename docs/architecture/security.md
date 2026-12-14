@@ -10,7 +10,7 @@ seccomp 是限制宿主系统调用的 Linux 机制，见 [seccomp 边界](https
 flowchart TB
     subgraph W["executor Worker"]
         ART["ART / Binder"]
-        Helper["pressure / 缓存 / syscall 辅助线程"]
+        Helper["缓存 / syscall 辅助线程"]
         Guest["guest 翻译代码"] --> Exec["a64-exec-*"]
         Exec --> Filter["轻量 seccomp"]
     end

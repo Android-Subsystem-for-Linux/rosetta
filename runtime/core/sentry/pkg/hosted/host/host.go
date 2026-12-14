@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -124,13 +123,15 @@ func (h *Host) LogicalCapacity() uint64 {
 }
 
 type Attachment struct {
-	ID         string
-	worker     proxy.SpawnedExecutor
-	transport  ExecutorTransport
-	files      *files.Table
-	GuestHi    uint64
-	PID        int32
-	SyscallTID int32
+	ID           string
+	worker       proxy.SpawnedExecutor
+	transport    ExecutorTransport
+	pressure     *pressureScanner
+	pressureWake chan struct{}
+	files        *files.Table
+	GuestHi      uint64
+	PID          int32
+	SyscallTID   int32
 
 	signalsMu     sync.RWMutex
 	interrupts    map[uint64]*signalPipe
@@ -166,6 +167,9 @@ func (a *Attachment) closeWith(abort bool) error {
 		// Transport closure releases the native AIBinder handle; only DetachAsync
 		// (or AbortAsync before killArmed) confirms original IWorker Binder death.
 		a.Revoke()
+		if a.pressure != nil {
+			a.pressure.Close()
+		}
 		if a.transport != nil {
 			a.transport.Close()
 		}
@@ -195,7 +199,11 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err := kill.init(); err != nil {
 		return nil, err
 	}
-	attachment := &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe)}
+	attachment := &Attachment{
+		kill:         kill,
+		interrupts:   make(map[uint64]*signalPipe),
+		pressureWake: make(chan struct{}, 1),
+	}
 	retained := false
 	killArmed := false
 	defer func() {
@@ -235,13 +243,23 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	}
 	attachment.transport = transport
 
-	readyBytes, err := transport.Attach(encoded, memory.FD(), kill.read)
+	readyBytes, procFdDir, procLimitsFD, err := transport.Attach(encoded, memory.FD(), kill.read)
 	_ = unix.Close(kill.read)
 	kill.read = -1
 	if err != nil {
+		if procFdDir >= 0 {
+			_ = unix.Close(procFdDir)
+		}
+		if procLimitsFD >= 0 {
+			_ = unix.Close(procLimitsFD)
+		}
 		return nil, err
 	}
 	killArmed = true
+	attachment.pressure = newPressureScanner(procFdDir, procLimitsFD)
+	if procFdDir < 0 || procLimitsFD < 0 {
+		return nil, errors.New("host: executor attach 未提供有效的 procfs FD")
+	}
 	var ready hostedpb.ExecutorReady
 	if err := proto.Unmarshal(readyBytes, &ready); err != nil {
 		return nil, fmt.Errorf("host: executor ready: %w", err)
@@ -253,12 +271,9 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if ready.Pid <= 0 || ready.SyscallTid <= 0 {
 		return nil, errors.New("host: executor 没有报告有效的原生身份")
 	}
-	if ready.FdSoftLimit > math.MaxInt32 || ready.OpenFdCount > math.MaxInt32 ||
-		ready.FdReserve == 0 || ready.FdReserve > math.MaxInt32 {
-		return nil, fmt.Errorf(
-			"host: executor 初始 FD 快照非法: soft_limit=%d open_count=%d reserve=%d",
-			ready.FdSoftLimit, ready.OpenFdCount, ready.FdReserve,
-		)
+	initial, err := attachment.pressure.InitialSample()
+	if err != nil {
+		return nil, fmt.Errorf("host: executor 初始 FD 采样失败: %w", err)
 	}
 	h.mu.Lock()
 	if h.limit == 0 {
@@ -271,12 +286,12 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	}
 	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
 		return h.descriptorIDs.Add(1)
-	}, int(ready.FdSoftLimit))
+	}, int(initial.SoftLimit))
 	if err != nil {
 		return nil, err
 	}
 	attachment.files = table
-	table.SetHeadroom(uint64(ready.FdSoftLimit), uint64(ready.OpenFdCount), uint64(ready.FdReserve))
+	table.SetHeadroom(uint64(initial.SoftLimit), uint64(initial.OpenCount), uint64(pressureReserve))
 	attachment.GuestHi = limit
 	attachment.PID, attachment.SyscallTID = ready.Pid, ready.SyscallTid
 	retained = true
@@ -469,6 +484,12 @@ func (a *Attachment) publishFiles(update *files.Update) error {
 	if err == nil {
 		err = a.files.Confirm(update, applied)
 	}
+	if err == nil && (len(update.Descriptors) != 0 || len(update.Retired) != 0) {
+		select {
+		case a.pressureWake <- struct{}{}:
+		default:
+		}
+	}
 	if err != nil {
 		a.Revoke()
 	}
@@ -491,12 +512,31 @@ func (a *Attachment) SetProcessName(name string) error {
 	return a.transport.SetProcessName([]byte(name))
 }
 
-func (a *Attachment) SnapshotChanged() <-chan struct{} { return a.transport.SnapshotChanged() }
+func (a *Attachment) PressureWake() <-chan struct{} { return a.pressureWake }
 
-func (a *Attachment) ApplyPendingPressure() {
-	if pressure := a.transport.TakeSnapshot(); pressure != nil {
-		a.files.SetHeadroom(uint64(pressure.SoftLimit), uint64(pressure.OpenCount), uint64(pressure.Reserve))
+func (a *Attachment) PressureInitialDelay() time.Duration {
+	if a.pressure == nil {
+		return pressureMaxIdle
 	}
+	return a.pressure.InitialDelay()
+}
+
+func (a *Attachment) PressureEventDelay(now time.Time) time.Duration {
+	if a.pressure == nil {
+		return pressureMerge
+	}
+	return a.pressure.EventDelay(now)
+}
+
+func (a *Attachment) SamplePressure(event bool) (Snapshot, bool, time.Duration, error) {
+	if a.pressure == nil {
+		return Snapshot{}, false, pressureMaxIdle, nil
+	}
+	return a.pressure.Sample(event)
+}
+
+func (a *Attachment) ApplyPressure(snap Snapshot) {
+	a.files.SetHeadroom(uint64(snap.SoftLimit), uint64(snap.OpenCount), uint64(pressureReserve))
 }
 
 func (a *Attachment) ReclaimFiles(flush bool) error {

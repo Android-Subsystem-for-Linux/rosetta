@@ -8,11 +8,10 @@ import (
 )
 
 type process struct {
-	command  *exec.Cmd
-	rpc      *packetConn
-	pressure *os.File
-	done     chan struct{}
-	err      error // Published by closing done, read only after receiving done.
+	command *exec.Cmd
+	rpc     *packetConn
+	done    chan struct{}
+	err     error // Published by closing done, read only after receiving done.
 }
 
 func spawn(ctx context.Context, path string, inherited []*os.File) (*process, error) {
@@ -21,25 +20,17 @@ func spawn(ctx context.Context, path string, inherited []*os.File) (*process, er
 		return nil, err
 	}
 	defer rpcRemote.Close()
-	pressureConn, pressureRemote, err := packetPair()
-	if err != nil {
-		_ = rpc.file.Close()
-		return nil, err
-	}
-	defer pressureRemote.Close()
 	command := exec.CommandContext(ctx, path)
-	command.ExtraFiles = append(inherited, rpcRemote, pressureRemote)
+	command.ExtraFiles = append(inherited, rpcRemote)
 	command.Stdout, command.Stderr = os.Stderr, os.Stderr
 	if err := command.Start(); err != nil {
 		_ = rpc.file.Close()
-		_ = pressureConn.file.Close()
 		return nil, err
 	}
 	p := &process{
-		command:  command,
-		rpc:      rpc,
-		pressure: pressureConn.file,
-		done:     make(chan struct{}),
+		command: command,
+		rpc:     rpc,
+		done:    make(chan struct{}),
 	}
 	go func() {
 		p.err = command.Wait()
@@ -56,7 +47,6 @@ func (p *process) abort() {
 	_ = p.command.Process.Kill()
 	<-p.done
 	_ = p.rpc.file.Close()
-	_ = p.pressure.Close()
 }
 
 func (p *process) detach() error {
@@ -67,5 +57,5 @@ func (p *process) detach() error {
 	// rather than a closed transport or a failed request, confirms Detach.
 	<-p.done
 	_ = p.rpc.file.Close()
-	return p.pressure.Close()
+	return nil
 }

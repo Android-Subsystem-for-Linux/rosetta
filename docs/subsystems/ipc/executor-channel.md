@@ -4,7 +4,7 @@
 
 **Sentry 与 executor 位于不同 Android 进程，两者之间有两条分工明确的专用通道，而 guest syscall 与上下文切换热路径仍走原 systrap 共享内存与 futex：**
 
-1. **NDK Binder 引导与双向控制（`IExecutor` / `IExecutorObserver`）**：一次性交付 `ExecutorBootstrap` / `ExecutorReady`（含初始 FD 压力快照）与 `memoryFile` / `kill` FD，并承载线程创建（`createThread` / `startThread`）、映射 FD 同步与闲置回收（`filesUpdated`）、宿主进程名更新（`oneway setProcessName`）与反向 FD 资源压力通知（`oneway IExecutorObserver.onFdSnapshot`），同时通过 `AIBinder_linkToDeath` 感知执行端意外死亡。
+1. **NDK Binder 引导与单向控制（`IExecutor`）**：一次性交付 `ExecutorBootstrap` 与 `memoryFile` / `kill` FD，返回 `ExecutorAttachResult`（`ExecutorReady` 与绑定执行端内核 `struct pid` 的 `/proc/self/fd`、`/proc/self/limits` 只读 FD），并承载线程创建（`createThread` / `startThread`）、映射 FD 同步与闲置回收（`filesUpdated`）及宿主进程名更新（`oneway setProcessName`），同时通过 `AIBinder_linkToDeath` 感知执行端意外死亡。
 2. **非阻塞内核信号 pipe**：承载执行线程中断（`SIGCHLD`）与整进程强制终止（`SIGKILL`），内核直接绑定原线程/进程 `struct pid`，不经 Binder 往返。
 
 ---
@@ -40,42 +40,38 @@ flowchart TB
 | `capacity` | `uint64` | 原生窗口容量 |
 | `pid` | `int32` | Executor PID |
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
-| `fd_soft_limit` | `uint32` | 初始 `RLIMIT_NOFILE` 软上限（截到 `INT32_MAX`） |
-| `open_fd_count` | `uint32` | 初始 `/proc/self/fd` 打开数（含监测器目录 FD） |
-| `fd_reserve` | `uint32` | 声明的保留余量（当前为 64） |
 
-- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `WorkerRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`）并交付 Sentry 侧本地实现的 `IExecutorObserver`，服务端 `BnExecutor` 经 `cxx.rs` 立即以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后再解码校验并采样初始 FD 快照写入 `ExecutorReady`；任何失败路径均确定性关闭全部 FD。
-- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `WorkerHost.stop` 主动终止并等待原 `WorkerControl` Binder 死亡；`attach` 成功后若就绪消息解析或校验失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
+- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `WorkerRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 传回 Sentry（`BnExecutor::onTransact` 序列化回包后析构自动关闭执行端本地副本）；Sentry 接管两个 procfs FD 后立即执行同步初始采样以初始化映射预算，任何失败路径均确定性关闭全部 FD。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `WorkerHost.stop` 主动终止并等待原 `WorkerControl` Binder 死亡；`attach` 成功后若就绪消息解析、校验或初始采样失败，直接关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。
 - **同类结构取舍**：`StateSnapshot`/`SentryState`/`WorkerInfo` 分别是内核运行态、容器 Binder 态与 Supervisor 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，systrap 共享结构保持原生协议；`WorkerLaunch` 继续 JSON 持久化。
 
 | 关键实现文件 | 职责 |
 |---|---|
 | `contracts/proto/rosetta/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
-| `runtime/core/android/src/main/aidl/.../{IExecutor,IExecutorObserver}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
-| `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go`、`tools/hosted-abi/main.go` | 定义 hosted stub 静态布局、导出常量给 Rust 并构造 `ExecutorBootstrap` |
-| `runtime/core/sentry/pkg/hosted/host/{host.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表与 `GoBnExecutorObserver`（`ClientMailbox + eventfd`），直连发起 `attach`/`createThread`/`startThread`/`filesUpdated`/`setProcessName` |
-| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}`、`src/runtime/pressure/` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor` 与 `BpExecutorObserver`、经 UniFFI 导出 `create_executor_binder` 并运行同步压力监测线程 |
+| `runtime/core/android/src/main/aidl/.../{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
+| `runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go`、`tools/hosted-abi/main.go` | 定义 hosted stub 静态布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
+| `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`startThread`/`filesUpdated`/`setProcessName` |
+| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
 
 ---
 
-## NDK Binder 双向控制
+## NDK Binder 控制与 procfs 压力采样
 
-同一对 NDK Binder 端点（正向 `IExecutor`、反向 `oneway IExecutorObserver`）承载全部控制调用与压力反馈；同一 Sentry 内借出/归还不重新 `attach`，资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
+单向 `IExecutor` NDK Binder 端点承载全部控制调用；同一 Sentry 内借出/归还不重新 `attach`，资源压力采样不会自行删除 Sentry 仍认为存在的 FD 关联。
 
 ```mermaid
 flowchart TB
-    S["Sentry（Go / cgo BpExecutor + BnExecutorObserver）"]
-    E["executor（Rust / cxx BnExecutor + BpExecutorObserver）"]
-    S -->|"IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）"| E
-    E -->|"返回 applied_revision"| S
-    E -->|"oneway IExecutorObserver.onFdSnapshot（压力变化快照）"| S
+    S["Sentry（Go / cgo BpExecutor + procfs pressureScanner）"]
+    E["executor（Rust / cxx BnExecutor）"]
+    S -->|"IExecutor.attach（交接 memory / kill）<br/>IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）"| E
+    E -->|"attach 返回 ExecutorReady + /proc/self/{fd,limits} FD<br/>filesUpdated 返回 applied_revision"| S
 ```
 
 | 方向 | AIDL 接口 / 方法 | 传输语义 |
 |---|---|---|
+| Sentry → 执行端 | `IExecutor.attach(byte[] config, ParcelFileDescriptor memoryFile, ParcelFileDescriptor kill)` | 同步返回 `ExecutorAttachResult`（`ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD） |
 | Sentry → 执行端 | `IExecutor.filesUpdated(byte[] update, ParcelFileDescriptor[] fds)` | 同步返回 `applied_revision`（详见[下文参数与顺序](#filesupdated-参数与顺序)） |
 | Sentry → 执行端 | `oneway IExecutor.setProcessName(byte[] name)` | 单向 FIFO 保序，零回复等待 |
-| 执行端 → Sentry | `oneway IExecutorObserver.onFdSnapshot(int softLimit, int openCount, int reserve)` | 单向 FIFO 保序，经 `ClientMailbox + eventfd` 唤醒 Go 回收协程 |
 
 ### `SetProcessName`
 
@@ -83,39 +79,37 @@ Sentry → executor，`oneway IExecutor.setProcessName(byte[] name)`（最多 15
 
 Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称；每个地址空间只保留最新待发布名称，由回收协程串行发送，不持 task、池或映射锁等待 RPC。调用错误只记日志，不影响控制连接或 guest syscall 结果。
 
-### `FdSnapshot`
+### procfs FD 压力采样
 
-初始快照随 `ExecutorReady` 在 `attach` 时一次性返回，无需二次握手。此后执行端仅在显著变化时调用 `oneway IExecutorObserver.onFdSnapshot(softLimit, openCount, reserve)`：三个 `int32` 依次为当前 `RLIMIT_NOFILE` 软上限（`fd_soft_limit`，截到 `INT32_MAX`，允许 0）、`/proc/self/fd` 实际打开数（`open_fd_count`，含监测器持有的目录 FD）与声明的保留余量（`fd_reserve`，当前为 64）。
+执行端在 `IExecutor.attach` 阶段打开 `/proc/self/fd`（`O_RDONLY | O_DIRECTORY | O_CLOEXEC`）与 `/proc/self/limits`（`O_RDONLY | O_CLOEXEC`），通过 `ExecutorAttachResult` 经 NDK Binder 移交给 Sentry 后立即关闭本地副本（零常驻 FD 与零额外监测线程）。两份 FD 在打开时直接绑定执行端的内核 `struct pid`，天然免疫 PID 复用，并在 Android `hidepid=2` 与 non-debuggable release（`PR_GET_DUMPABLE == 0`）下无需跨进程打开 `/proc/<pid>` 或调用 `prlimit64`，与同 UID / 同 MLS 类别的 `untrusted_app` SELinux 策略完全兼容。
 
-Sentry 侧 `GoBnExecutorObserver` 校验 `AIBinder_getCallingUid()` 后覆写单槽 `ClientMailbox` 并写 `eventfd`（零反向 CGO 回调），由 Go `netpoller` 唤醒回收协程应用预算与退役。遇到负值或 `fd_reserve <= 0` 的非法帧时置位死亡标志并唤醒 `Done()` 淘汰异常执行端；执行端发包遇到 `STATUS_DEAD_OBJECT` 等错误时结束监测线程并终止进程。
+Sentry 侧在 `Host.Attach` 完成首次同步采样以初始化预算，之后在既有的每执行端 `reclaimFiles()` 协程中以非阻塞定时器直接扫描这两个只读 FD：先 `lseek(0, SEEK_SET) + getdents64` 清点实际打开 FD 数，再 `lseek(0, SEEK_SET) + read` 刷新 `seq_file` 读取 `Max open files` 软上限（截到 `INT32_MAX`，保留余量 64）。因两个 FD 预先打开且由 Sentry 持有，即使执行端触及 `EMFILE` 或软上限降为 0，Sentry 仍可持续扫描并下发纯退役 `filesUpdated` 促其恢复。
 
-#### 压力检测、合并与锁顺序
+#### 压力检测、合并、退出语义与锁顺序
 
-监测运行在独立同步线程 `a64-pressure` 的 `Mutex + Condvar` 循环中，不引入异步运行时。已提交的 FD 导入/退役通过 `PressureWake` 唤醒监测器；ART、Binder、SQLite 等外部 FD 活动由自适应采样补足。采样器预持一个 `CLOEXEC` 目录 FD 做原地 rewind/getdents，后续不再申请 FD，达到 `EMFILE` 或软上限降为 0 时仍可报告。
+`FilesUpdated` 实际导入或退役描述符后非阻塞唤醒 `reclaimFiles()` 重置压力定时器；ART、Binder、SQLite 等外部 FD 活动由自适应定时器补足。所有 `lseek`/`getdents64`/`read` 扫描严格在 `syscallThreadMu` 锁外执行，且仅在满足显著变化门槛时才加锁应用预算并触发退役。
 
 | 压力档位 | 进入条件（空余 FD 数） | 恢复门槛 | 本地采样间隔 |
 |---|---|---|---|
-| 紧急 | ≤ 保留余量 | ≥ 2 倍余量 | 50 ms |
+| 紧急 | ≤ 保留余量（64） | ≥ 2 倍余量 | 50 ms |
 | 紧张 | ≤ `max(2 倍余量, 软上限 / 8)` | ≥ `max(4 倍余量, 软上限 / 4)` | 250 ms |
 | 正常 | 超过上述门槛 | — | 活动后 250 ms；稳定时倍增退避至 30 s |
 
-已知事件在 50 ms 窗口内合并，目录扫描墙钟耗时额外施加 32 倍最小重采样间隔。软上限变化、跨档位、紧急状态收紧或空余数相对上次变化达到 `max(16, 上次空余数 / 8)` 时才发布。反向通知采用 `oneway`，接收端只覆写单槽快照并写 `eventfd`，从不获取 `syscallThreadMu` 或发起正向 RPC，彻底杜绝双向互等。
+已知事件在 50 ms 窗口内合并，扫描墙钟耗时额外施加 32 倍最小重采样间隔。软上限变化、跨档位、紧急状态收紧或空余数相对上次变化达到 `max(16, 上次空余数 / 8)` 时才更新预算。执行端退出期间（僵尸态 `/proc/self/limits` 返回 0 字节，已回收后 `getdents64` 返回 `ENOENT`、`read` 返回 `ESRCH`），扫描器仅跳过预算更新并退避，不触发 `Revoke()` 也不判定死亡——`AIBinder_linkToDeath` 保持为唯一死亡感知来源。
 
 ```mermaid
 sequenceDiagram
     participant M as Sentry 映射线程
     participant E as 执行端文件表 (BnExecutor)
-    participant P as 执行端监测线程 (a64-pressure)
-    participant R as Sentry 观察者 (BnExecutorObserver)
-    participant C as Sentry 回收协程
+    participant C as Sentry 回收协程 (reclaimFiles)
+    participant K as 内核 procfs (/proc/exec/{fd,limits})
     M->>E: IExecutor.filesUpdated（持原映射锁）
     E->>E: 原子提交并释放表锁
-    E->>P: PressureWake.changed()
     E-->>M: applied_revision
-    P--)R: oneway onFdSnapshot
-    R->>R: 覆写单槽快照 + write(eventfd)
-    R-->>C: netpoller 唤醒
-    C->>C: 取得原映射锁、应用最新预算
+    M--)C: pressureWake（非阻塞重置 50 ms 合批定时器）
+    C->>K: 锁外 lseek(0)+getdents64 / lseek(0)+read
+    K-->>C: 最新 open_count 与 soft_limit
+    C->>C: 显著变化时取得原映射锁、应用最新预算
     C->>E: 必要的 filesUpdated 退役批次
 ```
 

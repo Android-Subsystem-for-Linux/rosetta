@@ -1,13 +1,7 @@
 use super::*;
 use crate::{
     bootstrap::Bootstrap,
-    runtime::{
-        Arena,
-        files::Table,
-        memory::AddressSpace,
-        pressure::{PressureMonitor, PressureSink, PressureWake},
-        syscall,
-    },
+    runtime::{Arena, files::Table, memory::AddressSpace, syscall},
     state::JumpLayout,
     target::{A64Features, Target, X64AddressWidth},
 };
@@ -23,9 +17,8 @@ impl Executor {
         config: &[u8],
         memory: OwnedFd,
         kill: OwnedFd,
-        pressure_sink: Arc<dyn PressureSink>,
         cache_directory: Option<PathBuf>,
-    ) -> io::Result<Arc<Self>> {
+    ) -> io::Result<Attached> {
         let mut attached = ATTACHED.lock().expect("hosted attachment poisoned");
         if *attached {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -88,10 +81,27 @@ impl Executor {
             "initialize executor state",
             State::new(config, space, message, files, target, cache_directory),
         )?);
-        let pressure_wake = Arc::new(PressureWake::default());
-        let mut monitor = Self::attach_stage(
-            "initialize pressure monitor",
-            PressureMonitor::new(Arc::clone(&pressure_wake)),
+        let proc_fd_dir = Self::attach_stage(
+            "open /proc/self/fd",
+            rustix::fs::openat(
+                rustix::fs::CWD,
+                c"/proc/self/fd",
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(io::Error::from),
+        )?;
+        let proc_limits_file = Self::attach_stage(
+            "open /proc/self/limits",
+            rustix::fs::openat(
+                rustix::fs::CWD,
+                c"/proc/self/limits",
+                rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(io::Error::from),
         )?;
         let mut executor = Self {
             state,
@@ -99,13 +109,9 @@ impl Executor {
                 capacity: capacity as u64,
                 pid: std::process::id() as i32,
                 syscall_tid: 0,
-                fd_soft_limit: 0,
-                open_fd_count: 0,
-                fd_reserve: PressureMonitor::RESERVE,
             },
             threads: Mutex::new(BTreeMap::new()),
             services: Mutex::new(Vec::new()),
-            pressure_wake,
             close_serial: Mutex::new(()),
             _kill: kill,
         };
@@ -133,29 +139,12 @@ impl Executor {
         executor.ready.syscall_tid = receive
             .recv()
             .map_err(|_| io::Error::from_raw_os_error(libc::ECANCELED))?;
-        let initial = Self::attach_stage("sample initial FD headroom", monitor.initial_snapshot())?;
-        executor.ready.fd_soft_limit = initial.soft_limit;
-        executor.ready.open_fd_count = initial.open_count;
-        let service = Arc::clone(&executor.state);
-        let pressure = thread::Builder::new()
-            .name("a64-pressure".into())
-            .spawn(move || {
-                service.service(|| {
-                    let result = monitor.run(pressure_sink.as_ref());
-                    if service.control.is_stopping() {
-                        Ok(())
-                    } else {
-                        result
-                    }
-                })
-            })?;
-        executor
-            .services
-            .get_mut()
-            .expect("new services")
-            .push(pressure);
         *attached = true;
-        Ok(Arc::new(executor))
+        Ok(Attached {
+            executor: Arc::new(executor),
+            proc_fd_dir,
+            proc_limits_file,
+        })
     }
 
     fn attach_stage<T>(stage: &str, result: io::Result<T>) -> io::Result<T> {

@@ -5,7 +5,6 @@ impl Executor {
     pub fn close(&self) -> io::Result<()> {
         let _serial = self.close_serial.lock().expect("hosted lifecycle poisoned");
         let mut first = self.state.control.request_stop().err();
-        self.pressure_wake.stop();
         let mut threads =
             std::mem::take(&mut *self.threads.lock().expect("native handles poisoned"));
         for native in threads.values_mut() {

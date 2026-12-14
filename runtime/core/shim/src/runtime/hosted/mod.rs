@@ -9,16 +9,14 @@ mod shutdown;
 mod state;
 pub(crate) mod title;
 
-use super::{
-    KillReceiver, Wake, files,
-    pressure::{PressureSink, PressureWake},
-};
+use super::{KillReceiver, Wake, files};
 use crate::bootstrap::Ready;
 use prost::Message;
 use state::State;
 use std::{
     collections::BTreeMap,
     io,
+    os::fd::OwnedFd,
     sync::{Arc, Mutex, mpsc::SyncSender},
     thread::JoinHandle,
 };
@@ -35,12 +33,18 @@ impl From<io::Error> for Error {
     }
 }
 
+/// 一次成功 `attach` 的输出：除执行器本身外，两个 procfs FD 交由对端接管后由调用方立即释放本地副本。
+pub struct Attached {
+    pub executor: Arc<Executor>,
+    pub proc_fd_dir: OwnedFd,
+    pub proc_limits_file: OwnedFd,
+}
+
 pub struct Executor {
     state: Arc<State>,
     ready: Ready,
     threads: Mutex<BTreeMap<u32, NativeThread>>,
     services: Mutex<Vec<JoinHandle<io::Result<()>>>>,
-    pressure_wake: Arc<PressureWake>,
     close_serial: Mutex<()>,
     _kill: KillReceiver,
 }
@@ -57,24 +61,16 @@ struct Start {
 }
 
 impl Executor {
-    pub fn new(
+    pub fn open(
         config: &[u8],
         memory_fd: i32,
         kill_fd: i32,
-        pressure_sink: Arc<dyn PressureSink>,
         cache_directory: Option<String>,
-    ) -> Result<Arc<Self>, Error> {
+    ) -> Result<Attached, Error> {
         let mut owned = descriptors::take(vec![memory_fd, kill_fd])?;
         let kill = owned.pop().expect("kill FD");
         let memory = owned.pop().expect("memory FD");
-        Self::attach(
-            config,
-            memory,
-            kill,
-            pressure_sink,
-            cache_directory.map(Into::into),
-        )
-        .map_err(Into::into)
+        Self::attach(config, memory, kill, cache_directory.map(Into::into)).map_err(Into::into)
     }
 
     pub fn ready(&self) -> Vec<u8> {
@@ -93,12 +89,7 @@ impl Executor {
     }
 
     pub fn files_updated(&self, update: files::Update) -> Result<u64, files::UpdateError> {
-        let resources_changed = !update.descriptors.is_empty() || !update.retired.is_empty();
-        let revision = self.state.files.updated(update)?;
-        if resources_changed {
-            self.pressure_wake.changed();
-        }
-        Ok(revision)
+        self.state.files.updated(update)
     }
 
     pub fn set_process_name(&self, name: &[u8]) -> io::Result<()> {

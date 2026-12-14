@@ -6,6 +6,7 @@ go_library(
         "binder_android_arm64.go",
         "binder_bridge_android_arm64.cc",
         "host.go",
+        "pressure_android_arm64.go",
     ],
     cdeps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
@@ -45,7 +46,10 @@ go_test(
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
-    srcs = ["signals_test.go"],
+    srcs = [
+        "pressure_test.go",
+        "signals_test.go",
+    ],
     embed = [":host"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [

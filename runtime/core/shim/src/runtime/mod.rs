@@ -22,7 +22,6 @@ mod gate;
 pub mod hosted;
 pub mod memory;
 pub(crate) mod native;
-pub mod pressure;
 pub mod queue;
 mod run_control;
 mod shared;

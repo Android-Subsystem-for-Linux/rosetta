@@ -1,21 +1,19 @@
-//! NDK Binder (`libbinder_ndk.so`, API 29) 服务端与反向压力观察者桥接。
+//! NDK Binder (`libbinder_ndk.so`, API 29) 服务端桥接。
 //!
-//! 传输层与 Parcel 编解码完全由 `IExecutor.aidl` / `IExecutorObserver.aidl` 经
-//! `aidl --lang=ndk --min_sdk_version=29` 生成的 C++ `BnExecutor`/`BpExecutorObserver` 承载；
+//! 传输层与 Parcel 编解码完全由 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经
+//! `aidl --lang=ndk --min_sdk_version=29` 生成的 C++ `BnExecutor` 承载；
 //! 本模块通过 `cxx` 提供类型安全的 Rust 实现，Kotlin `ExecutorRole` 经 UniFFI 调用
 //! `create_executor_binder` 获取 `AIBinder*` 后再经 `libbinder_ndk.so` 翻转为 `IBinder`。
 
-use super::{Executor, descriptors};
+use super::{Attached, Executor, descriptors};
 use crate::{
     bootstrap::{Bootstrap, FilesUpdate},
-    runtime::{
-        files::{Update, UpdateError},
-        pressure::{PressureSink, Snapshot},
-    },
+    runtime::files::{Update, UpdateError},
 };
 use prost::Message;
 use std::{
     io,
+    os::fd::IntoRawFd,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -41,6 +39,8 @@ mod ffi {
     struct AttachOutcome {
         status: BinderOutcome,
         ready: Vec<u8>,
+        proc_fd_dir: i32,
+        proc_limits_fd: i32,
     }
 
     struct CreateThreadOutcome {
@@ -62,7 +62,6 @@ mod ffi {
             config: &[u8],
             memory_fd: i32,
             kill_fd: i32,
-            observer: UniquePtr<ObserverSender>,
         ) -> AttachOutcome;
 
         fn create_thread(
@@ -87,15 +86,6 @@ mod ffi {
     unsafe extern "C++" {
         include!("executor_binder.hpp");
 
-        type ObserverSender;
-
-        fn send_snapshot(
-            self: &ObserverSender,
-            soft_limit: i32,
-            open_count: i32,
-            reserve: i32,
-        ) -> String;
-
         fn create_executor_binder(state: Box<EndpointState>) -> usize;
     }
 }
@@ -103,31 +93,6 @@ mod ffi {
 use ffi::{
     AttachOutcome, BinderErrorKind, BinderOutcome, CreateThreadOutcome, FilesUpdatedOutcome,
 };
-
-struct BinderPressureSink(cxx::UniquePtr<ffi::ObserverSender>);
-
-// SAFETY: `ObserverSender` 仅持有不可变的 `std::shared_ptr<IExecutorObserver>`（`AIBinder` 代理），
-// 其 `send_snapshot` 为只读方法并经内核 Binder 驱动线程安全派发，跨线程转移与共享均安全。
-unsafe impl Send for BinderPressureSink {}
-// SAFETY: 同上，`ObserverSender::send_snapshot` 无内部可变状态，支持多线程并发读取。
-unsafe impl Sync for BinderPressureSink {}
-
-impl PressureSink for BinderPressureSink {
-    fn on_snapshot(&self, snapshot: Snapshot, reserve: u32) -> io::Result<()> {
-        let soft_limit = i32::try_from(snapshot.soft_limit)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fd_soft_limit overflow"))?;
-        let open_count = i32::try_from(snapshot.open_count)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "open_fd_count overflow"))?;
-        let reserve = i32::try_from(reserve)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fd_reserve overflow"))?;
-        let err = self.0.send_snapshot(soft_limit, open_count, reserve);
-        if err.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!("IExecutorObserver: {err}")))
-        }
-    }
-}
 
 impl BinderOutcome {
     fn ok() -> Self {
@@ -226,19 +191,22 @@ impl EndpointState {
         config: &[u8],
         memory_fd: i32,
         kill_fd: i32,
-        observer: cxx::UniquePtr<ffi::ObserverSender>,
     ) -> AttachOutcome {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.attach_inner(calling_uid, config, memory_fd, kill_fd, observer)
+            self.attach_inner(calling_uid, config, memory_fd, kill_fd)
         }));
         match result {
-            Ok(Ok(ready)) => AttachOutcome {
+            Ok(Ok((ready, proc_fd_dir, proc_limits_fd))) => AttachOutcome {
                 status: BinderOutcome::ok(),
                 ready,
+                proc_fd_dir,
+                proc_limits_fd,
             },
             Ok(Err(status)) => AttachOutcome {
                 status,
                 ready: Vec::new(),
+                proc_fd_dir: -1,
+                proc_limits_fd: -1,
             },
             Err(_) => {
                 log::error!("executor binder attach panicked");
@@ -248,6 +216,8 @@ impl EndpointState {
                         "shim: executor attach panicked",
                     ),
                     ready: Vec::new(),
+                    proc_fd_dir: -1,
+                    proc_limits_fd: -1,
                 }
             }
         }
@@ -259,15 +229,8 @@ impl EndpointState {
         config: &[u8],
         memory_fd: i32,
         kill_fd: i32,
-        observer: cxx::UniquePtr<ffi::ObserverSender>,
-    ) -> Result<Vec<u8>, BinderOutcome> {
+    ) -> Result<(Vec<u8>, i32, i32), BinderOutcome> {
         self.authorize(calling_uid)?;
-        if observer.is_null() {
-            return Err(BinderOutcome::err(
-                BinderErrorKind::IllegalArgument,
-                "missing IExecutorObserver",
-            ));
-        }
         let decoded = Bootstrap::decode(config).map_err(|error| {
             BinderOutcome::err(
                 BinderErrorKind::IllegalArgument,
@@ -297,25 +260,26 @@ impl EndpointState {
             }
         }
 
-        let sink: Arc<dyn PressureSink> = Arc::new(BinderPressureSink(observer));
-        let attached = (|| -> io::Result<Arc<Executor>> {
+        let attached = (|| -> io::Result<Attached> {
             let memory = descriptors::dup_borrowed(memory_fd)?;
             let kill = descriptors::dup_borrowed(kill_fd)?;
-            Executor::attach(
-                config,
-                memory,
-                kill,
-                sink,
-                Some(self.cache_directory.clone()),
-            )
+            Executor::attach(config, memory, kill, Some(self.cache_directory.clone()))
         })();
 
         match attached {
-            Ok(executor) => {
+            Ok(Attached {
+                executor,
+                proc_fd_dir,
+                proc_limits_file,
+            }) => {
                 let ready = executor.ready();
                 let mut phase = self.phase.lock().expect("executor endpoint state poisoned");
                 *phase = EndpointPhase::Attached(executor);
-                Ok(ready)
+                Ok((
+                    ready,
+                    proc_fd_dir.into_raw_fd(),
+                    proc_limits_file.into_raw_fd(),
+                ))
             }
             Err(error) => {
                 let mut phase = self.phase.lock().expect("executor endpoint state poisoned");

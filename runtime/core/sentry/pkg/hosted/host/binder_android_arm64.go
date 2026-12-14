@@ -10,7 +10,6 @@ package host
 
 int rosetta_binder_open(
     uintptr_t raw_binder,
-    uint32_t self_uid,
     int wake_eventfd,
     uintptr_t* out_client,
     char* err_buf,
@@ -23,6 +22,8 @@ int rosetta_binder_attach(
     int kill_fd,
     uint8_t** out_ready,
     int32_t* out_ready_len,
+    int* out_proc_fd_dir,
+    int* out_proc_limits_fd,
     char* err_buf,
     size_t err_cap);
 int rosetta_binder_create_thread(
@@ -52,13 +53,7 @@ int rosetta_binder_set_process_name(
     int32_t name_len,
     char* err_buf,
     size_t err_cap);
-void rosetta_binder_poll(
-    uintptr_t client,
-    int* out_has_snapshot,
-    uint32_t* out_soft_limit,
-    uint32_t* out_open_count,
-    uint32_t* out_reserve,
-    int* out_dead);
+int rosetta_binder_is_dead(uintptr_t client);
 void rosetta_binder_close(uintptr_t client);
 */
 import "C"
@@ -79,23 +74,14 @@ import (
 // maxProcessNameBytes matches Linux TASK_COMM_LEN - 1 (excluding trailing NUL).
 const maxProcessNameBytes = 15
 
-// Snapshot is the latest FD pressure headroom reported by an executor.
-type Snapshot struct {
-	SoftLimit uint32
-	OpenCount uint32
-	Reserve   uint32
-}
-
-// ExecutorTransport abstracts Sentry ↔ Executor control RPCs, FD delivery,
-// reverse FD pressure snapshots, and remote death notifications.
+// ExecutorTransport abstracts Sentry -> Executor control RPCs, FD delivery,
+// procfs handle handoff at attach, and remote death notifications.
 type ExecutorTransport interface {
-	Attach(config []byte, memoryFD, killFD int) ([]byte, error)
+	Attach(config []byte, memoryFD, killFD int) (ready []byte, procFdDir, procLimitsFD int, err error)
 	CreateThread(sysmsgID uint32, interruptFD int) (int32, error)
 	StartThread(sysmsgID uint32) error
 	FilesUpdated(update []byte, fds []int) (uint64, error)
 	SetProcessName(name []byte) error
-	SnapshotChanged() <-chan struct{}
-	TakeSnapshot() *Snapshot
 	Done() <-chan struct{}
 	Cancel()
 	Close()
@@ -104,10 +90,6 @@ type ExecutorTransport interface {
 type ndkBinderClient struct {
 	mu     sync.RWMutex
 	client uintptr
-
-	snapMu         sync.Mutex
-	latestSnapshot *Snapshot
-	snapshotWake   chan struct{}
 
 	doneOnce  sync.Once
 	done      chan struct{}
@@ -129,7 +111,6 @@ func openBinderTransport(worker proxy.SpawnedExecutor) (ExecutorTransport, error
 	var errBuf [256]C.char
 	if C.rosetta_binder_open(
 		C.uintptr_t(raw),
-		C.uint32_t(os.Getuid()),
 		C.int(eventFD),
 		&client,
 		&errBuf[0],
@@ -139,22 +120,22 @@ func openBinderTransport(worker proxy.SpawnedExecutor) (ExecutorTransport, error
 		return nil, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
 	}
 	c := &ndkBinderClient{
-		client:       uintptr(client),
-		snapshotWake: make(chan struct{}, 1),
-		done:         make(chan struct{}),
-		wakeFile:     wakeFile,
-		watchDone:    make(chan struct{}),
+		client:    uintptr(client),
+		done:      make(chan struct{}),
+		wakeFile:  wakeFile,
+		watchDone: make(chan struct{}),
 	}
-	go c.watchEvents()
+	go c.watchDeath()
 	return c, nil
 }
 
-func (c *ndkBinderClient) watchEvents() {
+func (c *ndkBinderClient) watchDeath() {
 	defer close(c.watchDone)
 	defer func() { _ = c.wakeFile.Close() }()
 	var buf [8]byte
 	for {
-		if c.pollMailbox() {
+		if c.isDead() {
+			c.Cancel()
 			return
 		}
 		if _, err := c.wakeFile.Read(buf[:]); err != nil {
@@ -164,53 +145,25 @@ func (c *ndkBinderClient) watchEvents() {
 	}
 }
 
-func (c *ndkBinderClient) pollMailbox() bool {
+func (c *ndkBinderClient) isDead() bool {
 	c.mu.RLock()
 	client := c.client
-	var hasSnap, dead C.int
-	var softLimit, openCount, reserve C.uint32_t
+	dead := C.int(1)
 	if client != 0 {
-		C.rosetta_binder_poll(
-			C.uintptr_t(client),
-			&hasSnap,
-			&softLimit,
-			&openCount,
-			&reserve,
-			&dead,
-		)
-	} else {
-		dead = 1
+		dead = C.rosetta_binder_is_dead(C.uintptr_t(client))
 	}
 	c.mu.RUnlock()
-
-	if hasSnap != 0 {
-		c.snapMu.Lock()
-		c.latestSnapshot = &Snapshot{
-			SoftLimit: uint32(softLimit),
-			OpenCount: uint32(openCount),
-			Reserve:   uint32(reserve),
-		}
-		c.snapMu.Unlock()
-		select {
-		case c.snapshotWake <- struct{}{}:
-		default:
-		}
-	}
-	if dead != 0 {
-		c.Cancel()
-		return true
-	}
-	return false
+	return dead != 0
 }
 
-func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, error) {
+func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, int, int, error) {
 	if len(config) > math.MaxInt32 {
-		return nil, errors.New("host: executor bootstrap exceeds parcel limit")
+		return nil, -1, -1, errors.New("host: executor bootstrap exceeds parcel limit")
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.client == 0 {
-		return nil, errors.New("host: executor binder is closed")
+		return nil, -1, -1, errors.New("host: executor binder is closed")
 	}
 	var configPtr *C.uint8_t
 	if len(config) > 0 {
@@ -218,6 +171,7 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, e
 	}
 	var readyPtr *C.uint8_t
 	var readyLen C.int32_t
+	var procFdDir, procLimitsFD C.int
 	var errBuf [256]C.char
 	rc := C.rosetta_binder_attach(
 		C.uintptr_t(c.client),
@@ -227,17 +181,20 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, e
 		C.int(killFD),
 		&readyPtr,
 		&readyLen,
+		&procFdDir,
+		&procLimitsFD,
 		&errBuf[0],
 		C.size_t(len(errBuf)),
 	)
 	if rc != 0 {
-		return nil, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
+		return nil, -1, -1, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
 	}
-	if readyPtr == nil || readyLen == 0 {
-		return nil, nil
+	var ready []byte
+	if readyPtr != nil && readyLen > 0 {
+		defer C.free(unsafe.Pointer(readyPtr))
+		ready = C.GoBytes(unsafe.Pointer(readyPtr), C.int(readyLen))
 	}
-	defer C.free(unsafe.Pointer(readyPtr))
-	return C.GoBytes(unsafe.Pointer(readyPtr), C.int(readyLen)), nil
+	return ready, int(procFdDir), int(procLimitsFD), nil
 }
 
 func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32, error) {
@@ -348,18 +305,6 @@ func (c *ndkBinderClient) SetProcessName(name []byte) error {
 	return nil
 }
 
-func (c *ndkBinderClient) SnapshotChanged() <-chan struct{} {
-	return c.snapshotWake
-}
-
-func (c *ndkBinderClient) TakeSnapshot() *Snapshot {
-	c.snapMu.Lock()
-	defer c.snapMu.Unlock()
-	snap := c.latestSnapshot
-	c.latestSnapshot = nil
-	return snap
-}
-
 func (c *ndkBinderClient) Done() <-chan struct{} {
 	return c.done
 }
@@ -378,7 +323,4 @@ func (c *ndkBinderClient) Close() {
 		C.rosetta_binder_close(C.uintptr_t(client))
 		<-c.watchDone
 	}
-	c.snapMu.Lock()
-	c.latestSnapshot = nil
-	c.snapMu.Unlock()
 }

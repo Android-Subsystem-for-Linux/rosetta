@@ -534,22 +534,44 @@ func (h *stubSession) watch() {
 }
 
 // Reclaim only from confirmed mapping results. This goroutine coalesces idle
-// evictions and shares the original serialization boundary with mmap.
+// evictions, polls the executor's procfs FD pressure outside syscallThreadMu,
+// and shares the original serialization boundary with mmap.
 func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
 	age := time.NewTimer(hostedfiles.ReclaimInterval)
 	age.Stop()
 	defer age.Stop()
+	pressure := time.NewTimer(h.attachment.PressureInitialDelay())
+	defer pressure.Stop()
+	pressureEventPending := false
 	// 空的已发布名让首次唤醒就把期望名推到 executor。
 	publishedName := ""
 	nameKnown := true
 	for {
+		var pendingPressure *hostedhost.Snapshot
 		select {
 		case <-h.done:
 			return
 		case <-h.reclaimWake:
 		case <-age.C:
-		case <-h.attachment.SnapshotChanged():
+		case <-h.attachment.PressureWake():
+			if !pressureEventPending {
+				pressureEventPending = true
+				pressure.Reset(h.attachment.PressureEventDelay(time.Now()))
+			}
+			continue
+		case <-pressure.C:
+			event := pressureEventPending
+			pressureEventPending = false
+			snap, notify, nextDelay, err := h.attachment.SamplePressure(event)
+			if err != nil {
+				log.Warningf("executor %s FD pressure scan: %v", h.attachment.ID, err)
+			}
+			pressure.Reset(nextDelay)
+			if !notify {
+				continue
+			}
+			pendingPressure = &snap
 		case <-h.nameWake:
 			h.nameMu.Lock()
 			name := h.desiredName
@@ -569,7 +591,9 @@ func (h *stubSession) reclaimFiles() {
 		var nextDelay time.Duration
 		h.subprocess.syscallThreadMu.Lock()
 		if h.alive() {
-			h.attachment.ApplyPendingPressure()
+			if pendingPressure != nil {
+				h.attachment.ApplyPressure(*pendingPressure)
+			}
 			if err := h.attachment.ReclaimFiles(false); err != nil {
 				h.attachment.Revoke()
 				h.reclaimTimerArmed = false

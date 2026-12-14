@@ -38,22 +38,20 @@ func (w *retirementWorker) ID() string        { return "original-executor" }
 func (w *retirementWorker) TakeBinder() int64 { return 0 }
 
 type fakeTransport struct {
-	attach       func(config []byte, memoryFD, killFD int) ([]byte, error)
+	attach       func(config []byte, memoryFD, killFD int) ([]byte, int, int, error)
 	filesUpdated func(update []byte, fds []int) (uint64, error)
 	closed       atomic.Bool
 	cancelOnce   sync.Once
 	done         chan struct{}
-	snapWake     chan struct{}
 }
 
 func newFakeTransport() *fakeTransport {
 	return &fakeTransport{
-		done:     make(chan struct{}),
-		snapWake: make(chan struct{}, 1),
+		done: make(chan struct{}),
 	}
 }
 
-func (t *fakeTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, error) {
+func (t *fakeTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, int, int, error) {
 	return t.attach(config, memoryFD, killFD)
 }
 func (t *fakeTransport) CreateThread(uint32, int) (int32, error) { return 0, errors.New("unused") }
@@ -64,11 +62,9 @@ func (t *fakeTransport) FilesUpdated(update []byte, fds []int) (uint64, error) {
 	}
 	return 0, errors.New("unused")
 }
-func (t *fakeTransport) SetProcessName([]byte) error      { return nil }
-func (t *fakeTransport) SnapshotChanged() <-chan struct{} { return t.snapWake }
-func (t *fakeTransport) TakeSnapshot() *Snapshot          { return nil }
-func (t *fakeTransport) Done() <-chan struct{}            { return t.done }
-func (t *fakeTransport) Cancel()                          { t.cancelOnce.Do(func() { close(t.done) }) }
+func (t *fakeTransport) SetProcessName([]byte) error { return nil }
+func (t *fakeTransport) Done() <-chan struct{}       { return t.done }
+func (t *fakeTransport) Cancel()                     { t.cancelOnce.Do(func() { close(t.done) }) }
 func (t *fakeTransport) Close() {
 	t.Cancel()
 	t.closed.Store(true)
@@ -86,22 +82,22 @@ func (p *bootstrapProxy) SpawnExecutorAsync(nativeThreads int64, cb proxy.Spawne
 }
 
 func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
-	invalidReady, err := proto.Marshal(&hostedpb.ExecutorReady{
+	validReady, err := proto.Marshal(&hostedpb.ExecutorReady{
 		Capacity: 4096, Pid: 100, SyscallTid: 101,
-		FdSoftLimit: 1024, OpenFdCount: 10, FdReserve: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name        string
-		spawnErr    error
-		openErr     error
-		attachErr   error
-		readyBytes  []byte
-		wantAbort   bool
-		wantDetach  bool
-		wantClosedT bool
+		name           string
+		spawnErr       error
+		openErr        error
+		attachErr      error
+		readyBytes     []byte
+		missingProcFDs bool
+		wantAbort      bool
+		wantDetach     bool
+		wantClosedT    bool
 	}{
 		{
 			name:     "spawn failure needs no detach or abort",
@@ -125,10 +121,11 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 			wantClosedT: true,
 		},
 		{
-			name:        "invalid initial FD snapshot after attach revokes, closes transport, and detaches",
-			readyBytes:  invalidReady,
-			wantDetach:  true,
-			wantClosedT: true,
+			name:           "missing procfs FD after attach revokes, closes transport, and detaches",
+			readyBytes:     validReady,
+			missingProcFDs: true,
+			wantDetach:     true,
+			wantClosedT:    true,
 		},
 	}
 	for _, tc := range tests {
@@ -136,17 +133,21 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 			var detached, aborted bool
 			receiver := -1
 			transport := newFakeTransport()
-			transport.attach = func(_ []byte, _, killFD int) ([]byte, error) {
+			transport.attach = func(_ []byte, _, killFD int) ([]byte, int, int, error) {
 				if tc.attachErr != nil {
-					return nil, tc.attachErr
+					return nil, -1, -1, tc.attachErr
 				}
 				var err error
 				receiver, err = unix.Dup(killFD)
 				if err != nil {
-					return nil, err
+					return nil, -1, -1, err
 				}
 				t.Cleanup(func() { _ = unix.Close(receiver) })
-				return tc.readyBytes, nil
+				if tc.missingProcFDs {
+					return tc.readyBytes, -1, -1, nil
+				}
+				fdDir, limitsFD := openSelfProcfs(t)
+				return tc.readyBytes, fdDir, limitsFD, nil
 			}
 			checkCleanup := func() {
 				if tc.wantClosedT && !transport.closed.Load() {

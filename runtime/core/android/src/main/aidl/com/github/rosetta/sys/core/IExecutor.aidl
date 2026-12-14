@@ -5,16 +5,16 @@
  * 供 Sentry（Go/cgo）与 Shim（Rust/cxx）直接通过 `libbinder_ndk.so` 通信，不生成 Java Stub。 */
 package com.github.rosetta.sys.core;
 
-import com.github.rosetta.sys.core.IExecutorObserver;
+import com.github.rosetta.sys.core.ExecutorAttachResult;
 
 interface IExecutor {
-    /* 一次性引导：config 为序列化 ExecutorBootstrap protobuf，附带 memoryFile、SIGKILL pipe 读端与
-     * 反向 FD 压力回调；返回序列化 ExecutorReady protobuf（窗口容量、PID、syscall TID 与初始 FD 快照）。 */
-    byte[] attach(
+    /* 一次性引导：config 为序列化 ExecutorBootstrap protobuf，附带 memoryFile 与 SIGKILL pipe 读端；
+     * 返回 ExecutorAttachResult（序列化 ExecutorReady protobuf 与绑定执行端 struct pid 的
+     * /proc/self/fd、/proc/self/limits 只读 FD）。 */
+    ExecutorAttachResult attach(
         in byte[] config,
         in ParcelFileDescriptor memoryFile,
-        in ParcelFileDescriptor kill,
-        in IExecutorObserver observer
+        in ParcelFileDescriptor kill
     );
 
     /* 创建仅发生在原版 kick 的冷路径。sysmsgId 是 sysmsg 的共享栈无符号 32 位 ID（以 long 无损承载）；

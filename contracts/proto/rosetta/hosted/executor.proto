@@ -25,9 +25,6 @@ message ExecutorReady {
   uint64 capacity = 1;
   int32 pid = 2;
   int32 syscall_tid = 3;
-  uint32 fd_soft_limit = 4;
-  uint32 open_fd_count = 5;
-  uint32 fd_reserve = 6;
 }
 
 message DescriptorImport {

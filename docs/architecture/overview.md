@@ -80,7 +80,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
-| sentry ↔ executor | 引导、线程控制、映射 FD 交付、进程名同步（`attach`/`createThread`/`startThread`/`filesUpdated`/`setProcessName`）与反向 FD 压力通知（`IExecutorObserver.onFdSnapshot`）统一走 `IExecutor` / `IExecutorObserver` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场与队列沿用上游 systrap；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
+| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 侧直接采样 FD 压力）、线程控制、映射 FD 交付与进程名同步（`attach`/`createThread`/`startThread`/`filesUpdated`/`setProcessName`）统一走单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场与队列沿用上游 systrap；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)。
 

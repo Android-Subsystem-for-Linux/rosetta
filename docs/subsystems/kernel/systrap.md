@@ -12,7 +12,7 @@ flowchart TB
     E["executor Worker 中的 shim"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"共享 Context · 队列 · futex"| E
-    S <-->|"IExecutor / IExecutorObserver NDK Binder：引导、映射 FD 与控制"| E
+    S -->|"IExecutor NDK Binder：引导、映射 FD 与控制"| E
     E --> T
 ```
 

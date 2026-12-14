@@ -8,7 +8,6 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
         return;
     }
     let mut fixture = Fixture::new(CAPACITY);
-    assert_eq!(fixture.ready.fd_reserve, 64);
     let tid = fixture.start();
     let input = Fixture::frame(FIRST);
     let mut expected = input.clone();
@@ -35,7 +34,7 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
         linux_raw_sys::general::SYS_SECCOMP as i32
     );
     eprintln!(
-        "Hosted: initial FD snapshot and FilesUpdated; pre/post-Ready real syscall maps; gated Create/Start; FIRST B->SECOND MRS/SVC complete Frame"
+        "Hosted: procfs FD handoff and FilesUpdated; pre/post-Ready real syscall maps; gated Create/Start; FIRST B->SECOND MRS/SVC complete Frame"
     );
 
     assert_eq!(
