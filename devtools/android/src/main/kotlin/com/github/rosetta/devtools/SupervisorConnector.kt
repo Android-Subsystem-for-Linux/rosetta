@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
-import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.binder.BinderRpc
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -20,7 +22,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Shared, self-healing binding from [DevToolsProvider] to [SupervisorService]'s [ISupervisor]. */
+/** Shared, self-healing binding from [DevToolsProvider] to [SupervisorService]'s [Supervisor]. */
 class SupervisorConnector(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -30,7 +32,7 @@ class SupervisorConnector(
     // Accessed only on Dispatchers.Main.immediate, including all ServiceConnection callbacks.
     private var binding: Binding? = null
 
-    suspend fun connect(requestStart: suspend () -> Unit): ISupervisor {
+    suspend fun connect(requestStart: suspend () -> Unit): Supervisor {
         while (true) {
             val state = withContext(Dispatchers.Main.immediate) { acquireState() }
             if (state.endpoint != null) return state.endpoint
@@ -92,7 +94,7 @@ class SupervisorConnector(
         }
     }
 
-    private suspend fun accept(target: Binding, candidate: ISupervisor): Boolean =
+    private suspend fun accept(target: Binding, candidate: Supervisor): Boolean =
         withContext(Dispatchers.Main.immediate) {
             target.failure?.let { error ->
                 if (error is RetryBinding) return@withContext false
@@ -103,14 +105,14 @@ class SupervisorConnector(
 
     private class State(
         val binding: Binding,
-        val endpoint: ISupervisor?,
-        val waiting: CompletableDeferred<ISupervisor>?,
+        val endpoint: Supervisor?,
+        val waiting: CompletableDeferred<Supervisor>?,
     )
 
     private inner class Binding : ServiceConnection {
-        var connected = CompletableDeferred<ISupervisor>(scope.coroutineContext.job)
+        var connected = CompletableDeferred<Supervisor>(scope.coroutineContext.job)
             private set
-        private var value: ISupervisor? = null
+        private var value: Supervisor? = null
         private var registered = false
         var failure: Exception? = null
             private set
@@ -131,16 +133,16 @@ class SupervisorConnector(
             }
         }
 
-        fun endpoint(): ISupervisor? {
+        fun endpoint(): Supervisor? {
             val current = value ?: return null
-            if (current.asBinder().isBinderAlive) return current
+            if (BinderRpc.binderOf(current).isBinderAlive) return current
             close(RetryBinding("Supervisor Binder 已失效"))
             return null
         }
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (binding !== this) return
-            value = ISupervisor.Stub.asInterface(binder)
+            value = SupervisorBinder.asClient(binder)
             connected.complete(requireNotNull(value))
         }
 

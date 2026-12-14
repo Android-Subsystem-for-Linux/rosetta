@@ -49,7 +49,7 @@ Worker 的启动记录与它的父进程、名字在同一挂起短事务中提�
 | `parent`、`name` | 创建者 `WorkerId`（顶层为空）；全表唯一的 Worker 名字（顶层与具名子 Worker 共用），见[进程树](../subsystems/workers/architecture.md#进程树) |
 | `component` | 512 槽位统一唯一约束；原实例 Binder 确认死亡后才释放槽位 |
 | `state`、`instance_token`、`pid`/`uid` | 生命周期状态与诊断身份，不能代替原 Binder 的死亡确认 |
-| `exit_code` | Worker 经 `IWorkerHost.exited` 报告的退出码；命名非常驻顶层 Worker 死亡后与 `DEAD` 记录一并保留 |
+| `exit_code` | Worker 经 `WorkerHost.exited` 报告的退出码；命名非常驻顶层 Worker 死亡后与 `DEAD` 记录一并保留 |
 | `supervisor_state.boot_count` | 限定同一次设备启动内的认养恢复，设备重启后在同一事务中清空 `workers` 表，见[设备重启](../subsystems/workers/lifecycle.md#错误engine-重启与设备重启) |
 
 FD、Binder、地址窗口和原生指针均不进入快照；Parcelable 仅用于 IPC。

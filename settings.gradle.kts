@@ -28,6 +28,7 @@ bazelIde.configure {
         "//app:app_hilt_components",
         "//app:app_android_test_lib",
         "//app/benchmark:benchmark_lib",
+        "//framework/binder/ksp:ksp",
         "//framework/startup/ksp:ksp",
         "//framework/startup/ksp:startup_task_processor_test",
         "//framework/worker/ksp:ksp",

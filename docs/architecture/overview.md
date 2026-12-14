@@ -14,17 +14,17 @@ flowchart TB
     CLI <-->|"h2c gRPC"| Edge
     Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine Worker<br/>dockerd + containerd"]
     UI["App 界面<br/>MainActivity · Compose"] --> Sup["Supervisor<br/>Worker 进程树"]
-    Edge -->|"ISupervisor"| Sup
+    Edge -->|"Supervisor"| Sup
     Sup -.->|"常驻角色"| Eng
     Sup -.->|"可选常驻"| Aud["audio Worker<br/>PulseAudio + Oboe"]
-    Edge -->|"ISentry（顶层）"| S["Sentry Worker<br/>Linux 内核语义"]
-    Eng -->|"ISentry（子进程）"| S
-    S -->|"IWorkerHost.spawn"| E["executor Worker<br/>指令执行"]
+    Edge -->|"SentryControl（顶层）"| S["Sentry Worker<br/>Linux 内核语义"]
+    Eng -->|"SentryControl（子进程）"| S
+    S -->|"WorkerHost.spawn"| E["executor Worker<br/>指令执行"]
     S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>KMS · evdev · GPU · Video"]
     S <-->|"systrap 共享现场"| E
     S --> F["同进程 decorfs<br/>宿主文件与虚拟属性"]
     E --> Shim["shim<br/>A64 / x64 翻译与恢复"]
-    UI -.->|"IDisplay"| Disp
+    UI -.->|"DisplayControl"| Disp
 ```
 
 | 角色 | 职责 |
@@ -60,8 +60,8 @@ sequenceDiagram
     P->>C: Attach（h2c gRPC，按需 StartSupervisor）
     C->>P: Start 与 stdin 流
     P->>Sup: spawn(sentry, 容器 ID)
-    P->>S: ISentry.initialize / start
-    S->>Sup: IWorkerHost.spawn(executor)
+    P->>S: SentryControl.initialize / start
+    S->>Sup: WorkerHost.spawn(executor)
     Sup->>E: 创建并连接 Worker
     S->>E: 共享现场与队列
     E->>E: 翻译并执行
@@ -77,7 +77,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 边界 | 机制 | 契约 |
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
-| 进程之间（Java AIDL） | 阻塞/I/O/级联方法走 `oneway + ParcelCancellableContinuation<T>` 零阻塞协程交接；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder 协议与共享内存字节流](../subsystems/ipc/binder.md) |
+| 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
 | sentry ↔ executor | 引导与线程控制（`attach`/`createThread`/`startThread`）走 `IExecutor` NDK Binder（Go/cgo `BpExecutor` ↔ Rust/cxx `BnExecutor`）；共享现场与队列沿用上游 systrap；映射 FD / 进程名 / 压力通知走 D-Bus P2P；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |

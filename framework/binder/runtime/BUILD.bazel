@@ -1,0 +1,21 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "runtime",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.rosetta.binder",
+    exports = [
+        "//framework/binder/annotations",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [
+        "//framework/binder/annotations",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)

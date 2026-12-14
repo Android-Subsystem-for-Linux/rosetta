@@ -65,9 +65,9 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 ### cgroup 控制
 
-`ISentry.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口；未挂载 cgroup2 时，因上游 `cgroupInode.WriteControl` 拒绝 `pids.max`、`cpuset.cpus` 等控制文件，`writeCgroupControl` 直接经对应内部 controller mount 的 VFS 路径（`writeCgroupV1FileLocked`）写入。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
+`SentryControl.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口；未挂载 cgroup2 时，因上游 `cgroupInode.WriteControl` 拒绝 `pids.max`、`cpuset.cpus` 等控制文件，`writeCgroupControl` 直接经对应内部 controller mount 的 VFS 路径（`writeCgroupV1FileLocked`）写入。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
 
-`ISentry.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
+`SentryControl.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
 
 ## 容器内的虚拟 PTY
 
@@ -78,7 +78,7 @@ Sentry 挂载 OCI 声明的 `devpts` 时，默认将主端设备 `pts/ptmx` 的�
 ```mermaid
 flowchart TB
     Fixture["App UID / 相同 SELinux 域的夹具<br/>创建 PTY 主、副端"] --> FD["保留主端<br/>副端作为 stdin PFD"]
-    FD --> Binder["既有 ISentry.start(stdio)<br/>Binder 交付真实 FD"]
+    FD --> Binder["既有 SentryControl.start(stdio)<br/>Binder 交付真实 FD"]
     Binder --> Import["host.IsTTY + host.NewFD(IsTTY)<br/>guest FD 0"]
     Import --> Test["TEST_HOST_PTY_FD=0<br/>原版 ELF 的 termios / winsize / SIGWINCH"]
 ```
@@ -186,6 +186,6 @@ flowchart TB
 
 ### 容器内存用量
 
-CLI 和 UI 都通过容器 Sentry 的 `ISentry.memoryUsage(full)`（解码为 `MemoryUsage`）查询内存。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`，`MemoryUsage.total` 是总用量的字节数。容器尚未启动或已经退出时，查询返回错误。
+CLI 和 UI 都通过容器 Sentry 的 `SentryControl.memoryUsage(full)`（解码为 `MemoryUsage`）查询内存。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`，`MemoryUsage.total` 是总用量的字节数。容器尚未启动或已经退出时，查询返回错误。
 
 默认查询读取 `MemoryFile` 已分配的字节数 `Unknown` 和 gVisor 记账的 `Mapped`。详细查询按 gVisor 类别拆分内存，沿用上游扫描限频。这个口径涵盖 gVisor 记账的内存，Android 进程 RSS 和 executor 的 JIT 容量另有各自的口径。

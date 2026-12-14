@@ -2,12 +2,7 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.sys.core.checkpoint
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.sys.core.pause
-import com.github.rosetta.sys.core.restore
-import com.github.rosetta.sys.core.resume
-import com.github.rosetta.worker.listWorkers
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -154,7 +149,7 @@ class CheckpointRestoreTest {
                     }
                     withTimeout(30.seconds) {
                         while (container.state().state != SentryState.STATE_STOPPED ||
-                            guest.supervisor.listWorkers().items.isNotEmpty()
+                            guest.supervisor.listWorkers().isNotEmpty()
                         ) {
                             delay(20.milliseconds)
                         }

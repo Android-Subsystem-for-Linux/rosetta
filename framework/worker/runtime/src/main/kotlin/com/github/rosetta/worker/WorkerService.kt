@@ -13,8 +13,6 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.worker.annotations.RosettaProcess
 import com.github.rosetta.worker.di.WorkerEntryPoint
-import com.github.rosetta.worker.parcel.ParcelUnit
-import com.github.rosetta.worker.parcel.ParcelableList
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerDescription
 import com.github.rosetta.worker.parcel.WorkerId
@@ -44,9 +42,12 @@ open class WorkerService : ComponentService() {
     private val scope by lazy {
         CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO)
     }
+
+    private data class BoundRole(val role: Role<*, *>, val endpointBinder: IBinder)
+
     private val ending = AtomicBoolean(false)
     private lateinit var launch: WorkerLaunch
-    private lateinit var roleResult: Deferred<Role<*, *>>
+    private lateinit var roleResult: Deferred<BoundRole>
 
     @Volatile
     private var role: Role<*, *>? = null
@@ -88,7 +89,10 @@ open class WorkerService : ComponentService() {
                 roles = roles,
                 terminate = ::terminate,
             )
-            val selected = factory.instantiate(requested.arguments, environment)
+            val (selected, endpointBinder) = factory.instantiateBound(
+                requested.arguments,
+                environment,
+            )
             role = selected
             check(!ending.get()) { "Worker is stopping" }
             if (selected.retainSelf) {
@@ -96,7 +100,7 @@ open class WorkerService : ComponentService() {
             }
             selected.bound()
             check(!ending.get()) { "Worker is stopping" }
-            selected
+            BoundRole(selected, endpointBinder)
         }
     }
 
@@ -121,35 +125,37 @@ open class WorkerService : ComponentService() {
         return connection
     }
 
-    private val management = object : AbstractWorkerStub(scope) {
-        override suspend fun connect(): WorkerConnection {
-            val selected = activeRole()
-            return WorkerConnection(
-                WorkerDescription(launch, instanceToken, Process.myPid(), Process.myUid()),
-                selected.endpoint.asBinder(),
-            )
-        }
+    private val management: IBinder by lazy {
+        WorkerControlBinder.asBinder(
+            object : WorkerControl {
+                override suspend fun connect(): WorkerConnection {
+                    val active = activeRole()
+                    return WorkerConnection(
+                        WorkerDescription(launch, instanceToken, Process.myPid(), Process.myUid()),
+                        active.endpointBinder,
+                    )
+                }
 
-        override suspend fun attachHost(host: IWorkerHost): ParcelUnit {
-            activeRole().attachHost(host)
-            return ParcelUnit
-        }
+                override suspend fun attachHost(host: WorkerHost) {
+                    activeRole().role.attachHost(host)
+                }
 
-        override suspend fun children(): ParcelableList<WorkerRef> =
-            ParcelableList(activeRole().children())
+                override suspend fun children(): List<WorkerRef> = activeRole().role.children()
 
-        override suspend fun trim(): ParcelUnit {
-            activeRole().trim()
-            return ParcelUnit
-        }
+                override suspend fun trim() {
+                    activeRole().role.trim()
+                }
 
-        override fun stop(expectedId: WorkerId) {
-            if (!::launch.isInitialized || launch.id != expectedId) return
-            terminate()
-        }
+                override fun stop(expectedId: WorkerId) {
+                    if (!::launch.isInitialized || launch.id != expectedId) return
+                    terminate()
+                }
+            },
+            scope,
+        )
     }
 
-    private suspend fun activeRole(): Role<*, *> {
+    private suspend fun activeRole(): BoundRole {
         val selected = roleResult.await()
         check(!ending.get()) { "Worker is stopping" }
         return selected

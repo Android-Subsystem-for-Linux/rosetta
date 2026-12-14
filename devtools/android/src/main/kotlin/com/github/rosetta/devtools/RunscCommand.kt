@@ -5,6 +5,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.Features
@@ -12,36 +13,20 @@ import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.proto.hosted.TraceSessionList
-import com.github.rosetta.sys.core.IExecSession
-import com.github.rosetta.sys.core.IExecSessionListener
-import com.github.rosetta.sys.core.ISentry
-import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.ExecSessionControl
+import com.github.rosetta.sys.core.ExecSessionListener
+import com.github.rosetta.sys.core.SentryControl
+import com.github.rosetta.sys.core.SentryControlBinder
+import com.github.rosetta.sys.core.SentryListener
+import com.github.rosetta.sys.core.SentryListenerBinder
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.checkpoint
-import com.github.rosetta.sys.core.connect
-import com.github.rosetta.sys.core.exec
-import com.github.rosetta.sys.core.initialize
-import com.github.rosetta.sys.core.memoryUsage
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.sys.core.pause
-import com.github.rosetta.sys.core.processes
-import com.github.rosetta.sys.core.readCgroupControl
-import com.github.rosetta.sys.core.restore
-import com.github.rosetta.sys.core.resume
-import com.github.rosetta.sys.core.start
-import com.github.rosetta.sys.core.stats
-import com.github.rosetta.sys.core.updatePidsLimit
-import com.github.rosetta.sys.core.writeCgroupControl
-import com.github.rosetta.worker.ISupervisor
-import com.github.rosetta.worker.find
-import com.github.rosetta.worker.listWorkers
+import com.github.rosetta.worker.Supervisor
 import com.github.rosetta.worker.parcel.NamedWorker
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stopWorker
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -59,9 +44,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-/** Adapts the single gRPC command contract to the same public AIDL used by the UI. */
+/** Adapts the single gRPC command contract to the same public Binder RPC used by the UI. */
 internal class RunscCommand(
-    private val supervisor: ISupervisor,
+    private val supervisor: Supervisor,
     private val session: RunscSession,
 ) {
 
@@ -217,30 +202,32 @@ internal class RunscCommand(
     ) { "容器不存在: $id" }
 
     /** The Sentry of a runsc container, a named top-level Worker. */
-    private suspend fun container(id: String): ISentry = ISentry.Stub.asInterface(
+    private suspend fun container(id: String): SentryControl = SentryControlBinder.asClient(
         checkNotNull(named(id).endpoint) { "容器 $id 的 Sentry 已经退出" },
     )
 
-    private class Created(val worker: WorkerId, val sentry: ISentry)
+    private class Created(val worker: WorkerId, val sentry: SentryControl)
 
     /**
      * The exit code of the container's init. When the Sentry dies first, the code is the one
      * that it reported to Supervisor before dying, or the kill status.
      */
-    private inner class ExitWatch(private val id: String, private val sentry: ISentry) :
+    private inner class ExitWatch(private val id: String, private val sentry: SentryControl) :
         AutoCloseable {
         private val exit = CompletableDeferred<Int>()
         private val died = CompletableDeferred<Unit>()
-        private val listener = object : ISentryListener.Stub() {
-            override fun onExit(code: Int) {
-                exit.complete(code)
-            }
-        }
+        private val listener = SentryListenerBinder.bind(
+            object : SentryListener {
+                override fun onExit(code: Int) {
+                    exit.complete(code)
+                }
+            },
+        )
         private val death = IBinder.DeathRecipient { died.complete(Unit) }
 
         init {
             try {
-                sentry.asBinder().linkToDeath(death, 0)
+                BinderRpc.binderOf(sentry).linkToDeath(death, 0)
                 sentry.addListener(listener)
             } catch (_: DeadObjectException) {
                 died.complete(Unit)
@@ -263,7 +250,7 @@ internal class RunscCommand(
         }
 
         override fun close() {
-            sentry.asBinder().unlinkToDeath(death, 0)
+            BinderRpc.binderOf(sentry).unlinkToDeath(death, 0)
             // The run owner may already have deleted the container after exit.
             runCatching { sentry.removeListener(listener) }.onFailure {}
         }
@@ -278,7 +265,7 @@ internal class RunscCommand(
         val spawned = supervisor.spawn(WorkerRequest(SENTRY, arguments, config.containerId))
         var initialized = false
         try {
-            val sentry = ISentry.Stub.asInterface(spawned.endpoint)
+            val sentry = SentryControlBinder.asClient(spawned.endpoint)
             sentry.initialize()
             initialized = true
             return Created(spawned.id, sentry)
@@ -289,7 +276,7 @@ internal class RunscCommand(
 
     private suspend fun runDetached(
         config: RunscEdgeProto.ContainerConfig,
-        launch: suspend (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
+        launch: suspend (SentryControl, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int {
         session.stopInput()
         val created = create(config)
@@ -309,7 +296,7 @@ internal class RunscCommand(
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
         val processes = ProcessList.parseFrom(
-            container(request.containerId).processes(request.containerId).payload,
+            container(request.containerId).processes(request.containerId),
         ).processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> RunscFormatter.processTable(processes)
@@ -320,7 +307,7 @@ internal class RunscCommand(
     }
 
     private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
-        val workers = supervisor.listWorkers().items
+        val workers = supervisor.listWorkers()
         val containers = workers
             .filter { it.role == SENTRY && it.parent == null && it.name != null }
             .map { summary(requireNotNull(it.name)) }
@@ -364,7 +351,7 @@ internal class RunscCommand(
             null,
             arguments,
         )
-        val state = ISentry.Stub.asInterface(endpoint).state()
+        val state = SentryControlBinder.asClient(endpoint).state()
         return Summary(id, state.state, state.exitCode, state.pid, arguments)
     }
 
@@ -393,7 +380,7 @@ internal class RunscCommand(
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
         val usage = MemoryUsage.parseFrom(
-            container(request.containerId).memoryUsage(request.full).payload,
+            container(request.containerId).memoryUsage(request.full),
         )
         stdout("${RunscFormatter.memoryUsageJson(usage)}\n")
     }
@@ -433,7 +420,7 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val stats = ContainerStats.parseFrom(target.stats(request.containerId).payload)
+            val stats = ContainerStats.parseFrom(target.stats(request.containerId))
             val sample = RunscFormatter.statsJson(request.containerId, stats)
             stdout("$sample\n")
             if (request.stats) return 0
@@ -498,7 +485,7 @@ internal class RunscCommand(
         if (request.stacks) session.relayOutput(target.dumpStacks())
         if (request.ps) {
             val list = ProcessList.parseFrom(
-                target.processes(request.containerId).payload,
+                target.processes(request.containerId),
             ).processesList
             stdout(RunscFormatter.processTable(list) + "\n")
         }
@@ -514,7 +501,7 @@ internal class RunscCommand(
             stdout(Json.encodeToString(WaitResult(id, code)) + "\n")
             return 0
         }
-        val watch = ExitWatch(id, ISentry.Stub.asInterface(endpoint))
+        val watch = ExitWatch(id, SentryControlBinder.asClient(endpoint))
         try {
             stdout(Json.encodeToString(WaitResult(id, watch.await())) + "\n")
             return 0
@@ -527,7 +514,7 @@ internal class RunscCommand(
     private suspend fun run(
         config: RunscEdgeProto.ContainerConfig,
         detach: Boolean,
-        launch: suspend (ISentry, Array<ParcelFileDescriptor?>) -> Unit,
+        launch: suspend (SentryControl, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
         if (detach) return@coroutineScope runDetached(config, launch)
         val stdio = RunscStdio(session, this)
@@ -550,15 +537,15 @@ internal class RunscCommand(
     private suspend fun exec(request: RunscEdgeProto.Exec): Int = coroutineScope {
         val target = container(request.containerId)
         val stdio = RunscStdio(session, this)
-        var running: IExecSession? = null
+        var running: ExecSessionControl? = null
         var completed = false
         try {
             val started = stdio.handoff { fds ->
-                target.exec(request.containerId, request.request.toByteArray(), fds).asSession()
+                target.exec(request.containerId, request.request.toByteArray(), fds)
             }
             running = started
             val exit = CompletableDeferred<Int>()
-            started.addListener(object : IExecSessionListener.Stub() {
+            started.addListener(object : ExecSessionListener {
                 override fun onExit(code: Int) {
                     exit.complete(code)
                 }

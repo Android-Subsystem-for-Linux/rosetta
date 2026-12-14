@@ -15,19 +15,19 @@ kt_android_module(
     custom_package = "com.github.rosetta.sys.audio",
     enable_parcelize = True,
     enable_serialization = True,
-    idl_srcs = [
-        "src/main/aidl/com/github/rosetta/sys/audio/IAudio.aidl",
-    ],
     ksp_plugins = [
+        "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
     deps = [
         ":audio_uniffi",
+        "//framework/binder/runtime",
         "//framework/worker/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],

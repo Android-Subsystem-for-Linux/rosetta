@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.parcel.WorkerId
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -36,7 +37,7 @@ class ServiceBinding(
         CoroutineScope(
             parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
         )
-    private val connected = CompletableDeferred<IWorker>()
+    private val connected = CompletableDeferred<WorkerControl>()
     private val departed = CompletableDeferred<Unit>()
     private val stopRequested = AtomicBoolean(false)
     private val deathReported = AtomicBoolean(false)
@@ -44,14 +45,14 @@ class ServiceBinding(
 
     private val registered = AtomicBoolean(false)
 
-    @Volatile var endpoint: IWorker? = null
+    @Volatile var endpoint: WorkerControl? = null
         private set
 
     private val deathRecipient = IBinder.DeathRecipient { finish() }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            val remote = IWorker.Stub.asInterface(binder)
+            val remote = WorkerControlBinder.asClient(binder)
             if (deathReported.get() || released.get()) {
                 if (stopRequested.get()) runCatching { remote.stop(expectedId) }.onFailure {}
                 unbind()
@@ -68,12 +69,12 @@ class ServiceBinding(
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            if (endpoint?.asBinder()?.isBinderAlive != true) finish()
+            if (BinderRpc.binderOrNull(endpoint)?.isBinderAlive != true) finish()
         }
 
         override fun onBindingDied(name: ComponentName) {
             connected.completeExceptionally(IllegalStateException("AMS binding died"))
-            if (endpoint?.asBinder()?.isBinderAlive != true) finish()
+            if (BinderRpc.binderOrNull(endpoint)?.isBinderAlive != true) finish()
         }
 
         override fun onNullBinding(name: ComponentName) {
@@ -85,7 +86,7 @@ class ServiceBinding(
         }
     }
 
-    suspend fun connect(): IWorker {
+    suspend fun connect(): WorkerControl {
         var established = false
         try {
             if (flags and Context.BIND_AUTO_CREATE == 0 && originalServiceAbsent()) {
@@ -154,10 +155,10 @@ class ServiceBinding(
         }
     }
 
-    suspend fun awaitConnected(): IWorker = withTimeout(CONNECT_TIMEOUT) {
+    suspend fun awaitConnected(): WorkerControl = withTimeout(CONNECT_TIMEOUT) {
         connected.await()
     }.also {
-        check(!stopRequested.get() && !released.get() && it.asBinder().isBinderAlive) {
+        check(!stopRequested.get() && !released.get() && BinderRpc.binderOf(it).isBinderAlive) {
             "Service stopped during connection"
         }
     }
@@ -190,10 +191,10 @@ class ServiceBinding(
     fun stop() {
         stopRequested.set(true)
         val target = endpoint ?: return // Late delivery completes the same stop path.
-        // IWorker.stop is oneway; teardown must still send it after the owner Job is cancelled.
+        // WorkerControl.stop is oneway; teardown must still send it after the owner Job is cancelled.
         // Retain importance while the remote cleans up; finish() unbinds on Binder death.
         runCatching { target.stop(expectedId) }.onFailure {}
-        if (!target.asBinder().isBinderAlive) finish()
+        if (!BinderRpc.binderOf(target).isBinderAlive) finish()
     }
 
     suspend fun awaitDeath(timeout: Duration = DEATH_TIMEOUT) {
@@ -201,7 +202,7 @@ class ServiceBinding(
     }
 
     private fun finish() {
-        if (endpoint?.asBinder()?.isBinderAlive == true ||
+        if (BinderRpc.binderOrNull(endpoint)?.isBinderAlive == true ||
             !deathReported.compareAndSet(false, true)
         ) {
             return
@@ -230,7 +231,7 @@ class ServiceBinding(
     override fun close() {
         if (!released.compareAndSet(false, true)) return
         unbind()
-        endpoint?.asBinder()?.let { binder ->
+        BinderRpc.binderOrNull(endpoint)?.let { binder ->
             runCatching { binder.unlinkToDeath(deathRecipient, 0) }.onFailure {}
         }
         connected.completeExceptionally(IllegalStateException("Binding released"))

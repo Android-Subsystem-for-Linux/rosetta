@@ -13,7 +13,7 @@ flowchart TB
     App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayRole · KMS · evdev · Kumquat · 硬解"]
     DevTools --> Core
     subgraph Core["runtime/core/{android,sentry,shim}"]
-        K["runtime/core/android（Kotlin/AIDL）<br/>EngineRole · SentryRole · ExecutorRole"]
+        K["runtime/core/android（Kotlin）<br/>EngineRole · SentryRole · ExecutorRole"]
         G["runtime/core/sentry（Go）<br/>Sentry · decorfs · engine · libgojni.so"]
         S["runtime/core/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
@@ -23,6 +23,7 @@ flowchart TB
     K --> Worker["framework/worker/runtime<br/>Supervisor · WorkerService · Role SPI"]
     Audio --> Worker
     Display --> Worker
+    Worker --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
     Worker --> Startup
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
     Proto["contracts/proto<br/>单一 Protobuf 契约源"] --> JVM["JVM PB / gRPC"] & GoPB["Go PB / gRPC"] & HostCLI["devtools/cli<br/>Cosmo Python Fat APE"]
@@ -39,8 +40,9 @@ flowchart TB
 |---|---|---|
 | `app/` | Kotlin（Compose / Hilt） | 单 Activity（`MainActivity` + `MainViewModel`）客户端：承载仪表盘 WebView（`DashboardHost` / `DashboardBrowser`）、全屏显示（`DisplayScreen`）、`DashboardStartupTasks` 冷启动 DAG、Preferences DataStore 与 Baseline/Startup Profile；打包时汇入 `guest/arcane` 镜像与各子系统原生库/资产，核心框架不感知 Arcane |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
+| `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 框架（`annotations` / `ksp` / `runtime`）：纯 Kotlin `@BinderService` / `@Oneway` 接口声明，KSP2 生成强类型 `Proxy`/`Stub`；基于进程级单例 `BinderReplyRouter` 多路复用所有在途 `suspend` 回包（O(1) `BinderProxy`）、FIFO `TX_CANCEL` 双向取消传播与 `BinderCallbackRegistry` |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:supervisor` 各自触发，`:worker*` 零任务）、单飞缓存与传递失效 |
-| `framework/worker/` | Kotlin / AIDL | 通用多进程 Worker 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与 `@AsyncBinder` 协程存根；`runtime` 提供 `SupervisorService`、`WorkerService`、进程树、Room 存储、SPI 注册表、`ParcelCancellableContinuation<T>` 与 `SharedByteStream` |
+| `framework/worker/` | Kotlin | 通用多进程 Worker 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime` 基于 `framework/binder` 提供 `SupervisorService`、`WorkerService`、进程树、Room 存储、SPI 注册表与 `SharedByteStream` |
 | `framework/uds/` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 适配，供 App 经 `docker.sock` 访问容器引擎 |
 | `framework/bionic-compat/` | C | Android API 29+ 共享 Bionic 兼容静态库（当前提供 `<execinfo.h>` 的 `backtrace*` 回退），非 Android 平台退化为空操作 |
 | `framework/mimalloc/` | Rust / C | 全仓 Rust 原生库共享的独立 `libmimalloc.so` 审计目标与 `rosetta_mimalloc` 全局分配器 crate |
@@ -50,7 +52,7 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `contracts/` | Protobuf、Rust | 跨语言单一契约源：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 接口） |
-| `runtime/core/` | Kotlin/AIDL、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineRole`/`SentryRole`/`ExecutorRole` 与绑定桥接） |
+| `runtime/core/` | Kotlin、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineRole`/`SentryRole`/`ExecutorRole`、`IExecutor` NDK AIDL 与绑定桥接） |
 | `runtime/audio/` | Kotlin、Rust + C | 可选宿主音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
 | `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole` |
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形、会话代理与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 x64 隔离包装） |
@@ -67,9 +69,9 @@ flowchart TB
 
 | 层 | 内容 |
 |---|---|
-| 通用框架层（`framework/{worker,startup,uds}`） | 承载 `SupervisorService`、`WorkerService`、进程树管理、Room 记录、SPI 注册表、`ParcelCancellableContinuation<T>`、`SharedByteStream` 与 `StartupEngine` |
+| 通用框架层（`framework/{binder,worker,startup,uds}`） | 承载 `@BinderService` 协程 Binder RPC 框架、`SupervisorService`、`WorkerService`、进程树管理、Room 记录、SPI 注册表、`SharedByteStream` 与 `StartupEngine` |
 | 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，支持常驻顶层与具名子 Worker），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton RoleFactoryRegistry` |
-| 子系统角色层（`runtime/{core,audio,display}/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole` 及对应辅助类与专属 AIDL/Parcel；Factory、Arguments 与 Binder 放在同名类内 |
+| 子系统角色层（`runtime/{core,audio,display}/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole` 及对应辅助类与 `@BinderService`/Parcel 契约；Factory、Arguments 与端点实现放在同名类内 |
 | 记录层（`framework/worker/runtime`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
 
 角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。

@@ -1,13 +1,11 @@
 package com.github.rosetta.worker
 
 import android.content.Context
-import android.os.IInterface
 import android.os.Parcelable
-import android.os.RemoteException
 import com.github.rosetta.worker.parcel.WorkerRef
 import kotlinx.coroutines.CoroutineScope
 
-abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
+abstract class Role<Arguments : Parcelable, Endpoint : Any>(
     protected val arguments: Arguments,
     protected val environment: WorkerEnvironment,
 ) {
@@ -23,7 +21,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
     open suspend fun bound() {}
 
     /** Supervisor's object for this Worker, delivered after creation and after each restart. */
-    open suspend fun attachHost(host: IWorkerHost) {}
+    open suspend fun attachHost(host: WorkerHost) {}
 
     /** The child Workers this Worker binds itself, for adoption by a restarted Supervisor. */
     open suspend fun children(): List<WorkerRef> = emptyList()
@@ -32,16 +30,4 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
     open suspend fun trim() {}
 
     abstract suspend fun close()
-
-    @Suppress("TooGenericExceptionCaught") // Wraps non-RuntimeExceptions for synchronous Binder.
-    protected fun <Result> syncBinder(action: () -> Result): Result =
-        try {
-            action()
-        } catch (error: Throwable) {
-            // Binder carries RuntimeException/RemoteException, not checked Exceptions from FFI.
-            when (error) {
-                is RuntimeException, is RemoteException, is Error -> throw error
-                else -> throw IllegalStateException(error.message, error)
-            }
-        }
 }

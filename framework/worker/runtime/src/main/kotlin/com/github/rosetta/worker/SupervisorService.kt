@@ -10,8 +10,6 @@ import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.startup.StartupEngine
 import com.github.rosetta.worker.parcel.NamedWorker
-import com.github.rosetta.worker.parcel.ParcelUnit
-import com.github.rosetta.worker.parcel.ParcelableList
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
@@ -143,19 +141,22 @@ class SupervisorService : ComponentService() {
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
 
-    private val rootBinder = object : AbstractSupervisorStub(scope) {
-        override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
-            tree.await().spawn(request, null)
+    private val rootBinder: IBinder by lazy {
+        SupervisorBinder.asBinder(
+            object : Supervisor {
+                override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
+                    tree.await().spawn(request, null)
 
-        override suspend fun find(name: String): NamedWorker? = tree.await().find(name)
+                override suspend fun find(name: String): NamedWorker? = tree.await().find(name)
 
-        override suspend fun listWorkers(): ParcelableList<WorkerInfo> =
-            ParcelableList(tree.await().list())
+                override suspend fun listWorkers(): List<WorkerInfo> = tree.await().list()
 
-        override suspend fun stopWorker(id: WorkerId): ParcelUnit {
-            tree.await().stop(id)
-            return ParcelUnit
-        }
+                override suspend fun stopWorker(id: WorkerId) {
+                    tree.await().stop(id)
+                }
+            },
+            scope,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

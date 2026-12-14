@@ -92,6 +92,6 @@ devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | `runtime/core/sentry/pkg/roles/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
 | `runtime/core/sentry/pkg/sentry/fsimpl/decorfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 decorfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
 | `tools/stateify` | 把 gVisor 的 `go_stateify` 固定到分支基线，为树外包生成 `*_state_autogen.go` |
-| workers | `ISentry` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
+| workers | `SentryControl` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
 
 保存代码不随源码提交，由 Bazel（`//tools/stateify`）在每次构建时按当前源码生成，新增或修改 `+stateify savable` 类型不需要手动步骤。

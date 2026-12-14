@@ -10,13 +10,10 @@ import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
-import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryControl
+import com.github.rosetta.sys.core.SentryControlBinder
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.exec
-import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stopWorker
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -84,7 +81,7 @@ class UpstreamHostFixtureTest {
             val spawned = guest.supervisor.spawn(
                 WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
             )
-            val container = ISentry.Stub.asInterface(spawned.endpoint)
+            val container = SentryControlBinder.asClient(spawned.endpoint)
             try {
                 rejectStdio(container)
             } finally {
@@ -93,7 +90,7 @@ class UpstreamHostFixtureTest {
         }
     }
 
-    private suspend fun rejectStdio(container: ISentry) {
+    private suspend fun rejectStdio(container: SentryControl) {
         for (operation in listOf("start", "exec")) {
             val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
             coroutineScope {

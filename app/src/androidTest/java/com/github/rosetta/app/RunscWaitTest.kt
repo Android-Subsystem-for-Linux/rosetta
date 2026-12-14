@@ -2,12 +2,9 @@ package com.github.rosetta.app
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryControlBinder
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.sys.core.start
-import com.github.rosetta.worker.ISupervisor
-import com.github.rosetta.worker.find
-import com.github.rosetta.worker.listWorkers
+import com.github.rosetta.worker.Supervisor
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -49,7 +46,7 @@ class RunscWaitTest {
                 val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
                 val sentryPID = requireNotNull(
-                    guest.supervisor.listWorkers().items
+                    guest.supervisor.listWorkers()
                         .single { it.id == sentryDeath.worker }.pid,
                 )
                 assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
@@ -76,7 +73,7 @@ class RunscWaitTest {
     }
 
     private suspend fun start(
-        supervisor: ISupervisor,
+        supervisor: Supervisor,
         id: String,
         root: String,
         vararg arguments: String,
@@ -98,7 +95,7 @@ class RunscWaitTest {
         }
     }
 
-    private suspend fun awaitStoppedExitCode(supervisor: ISupervisor, id: String): Int =
+    private suspend fun awaitStoppedExitCode(supervisor: Supervisor, id: String): Int =
         withTimeout(30.seconds) {
             var exitCode: Int?
             do {
@@ -108,7 +105,7 @@ class RunscWaitTest {
                     named.info.exitCode
                 } else {
                     try {
-                        ISentry.Stub.asInterface(endpoint).state()
+                        SentryControlBinder.asClient(endpoint).state()
                             .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
                     } catch (_: android.os.DeadObjectException) {
                         // The supervisor publishes the exit code after Binder death.

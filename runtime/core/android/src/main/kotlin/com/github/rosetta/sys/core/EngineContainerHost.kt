@@ -6,16 +6,14 @@ import android.os.ParcelFileDescriptor
 import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.sys.core.gobind.engine.Daemon
 import com.github.rosetta.sys.core.gobind.engine.ExecSession
-import com.github.rosetta.sys.core.gobind.engine.ExecSessionListener
+import com.github.rosetta.sys.core.gobind.engine.ExecSessionListener as GobindExecSessionListener
 import com.github.rosetta.sys.core.gobind.engine.SuspendHost
-import com.github.rosetta.worker.IWorkerHost
+import com.github.rosetta.worker.WorkerHost
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SpawnedWorker
 import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stop
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.NonCancellable
@@ -25,7 +23,7 @@ import kotlinx.coroutines.withContext
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHost {
-    @Volatile lateinit var host: IWorkerHost
+    @Volatile lateinit var host: WorkerHost
 
     @Volatile lateinit var daemon: Daemon
     private val containers = ConcurrentHashMap<String, Sandbox>()
@@ -34,7 +32,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     // exit, and a normal exit reaches the listener long before the process ends.
     private inner class Sandbox(val rootID: String, val spawned: SpawnedWorker) :
         IBinder.DeathRecipient {
-        val sentry: ISentry = ISentry.Stub.asInterface(spawned.endpoint)
+        val sentry: SentryControl = SentryControlBinder.asClient(spawned.endpoint)
         val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
         val mutex = Mutex()
 
@@ -83,7 +81,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             }
             sandbox.spawned.endpoint.linkToDeath(sandbox, 0)
             sandbox.sentry.addListener(
-                object : ISentryListener.Stub() {
+                object : SentryListener {
                     override fun onExit(code: Int) = daemon.containerExited(containerID, code)
                 },
             )
@@ -137,7 +135,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                 sandbox.sentry.startSubcontainer(
                     containerID,
                     stdio,
-                    object : ISentryListener.Stub() {
+                    object : SentryListener {
                         override fun onExit(code: Int) = daemon.containerExited(containerID, code)
                     },
                 )
@@ -255,11 +253,11 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         stdin: Long,
         stdout: Long,
         stderr: Long,
-        listener: ExecSessionListener,
+        listener: GobindExecSessionListener,
     ): ExecSession = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
-        val session = sentry(containerID).exec(containerID, request, stdio).asSession()
+        val session = sentry(containerID).exec(containerID, request, stdio)
         session.addListener(
-            object : IExecSessionListener.Stub() {
+            object : ExecSessionListener {
                 override fun onExit(code: Int) = listener.onExit(code)
             },
         )
@@ -271,18 +269,18 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     }
 
     override suspend fun processes(containerID: String): ByteArray =
-        sentry(containerID).processes(containerID).payload
+        sentry(containerID).processes(containerID)
 
     override suspend fun stats(containerID: String): ByteArray =
-        sentry(containerID).stats(containerID).payload
+        sentry(containerID).stats(containerID)
 
     override suspend fun statPath(containerID: String, path: String): ByteArray =
-        sentry(containerID).statPath(containerID, path).payload
+        sentry(containerID).statPath(containerID, path)
 
     override suspend fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(outputFD.toInt())
         return pfd.use {
-            sentry(containerID).archivePath(containerID, path, pfd).payload
+            sentry(containerID).archivePath(containerID, path, pfd)
         }
     }
 
@@ -294,7 +292,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     ): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(inputFD.toInt())
         return pfd.use {
-            sentry(containerID).extractToDir(containerID, path, options, pfd).payload
+            sentry(containerID).extractToDir(containerID, path, options, pfd)
         }
     }
 
@@ -321,5 +319,5 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         }
     }
 
-    private fun sentry(containerID: String): ISentry = sandbox(containerID).sentry
+    private fun sentry(containerID: String): SentryControl = sandbox(containerID).sentry
 }

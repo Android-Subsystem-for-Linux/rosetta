@@ -7,26 +7,17 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.Binder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.devtools.DevToolsProvider
 import com.github.rosetta.devtools.RunscEdgeProto
 import com.github.rosetta.devtools.SupervisorConnector
-import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.parcel.NamedWorker
-import com.github.rosetta.worker.parcel.ParcelCancellableContinuation
-import com.github.rosetta.worker.parcel.ParcelUnit
-import com.github.rosetta.worker.parcel.ParcelableList
-import com.github.rosetta.worker.parcel.SpawnedWorker
-import com.github.rosetta.worker.parcel.WorkerId
-import com.github.rosetta.worker.parcel.WorkerInfo
-import com.github.rosetta.worker.parcel.WorkerRequest
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -135,7 +126,7 @@ class DevToolsBindingTest {
         }
         await { warmCtx.connections.size == 1 }
         withContext(Dispatchers.Main) { warmCtx.connect(0) }
-        assertSame(warmCtx.supervisor, warmCall.await())
+        assertSame(warmCtx.supervisor, BinderRpc.binderOf(warmCall.await()))
         assertEquals(0, warmStarts.get())
 
         // Cold path: two concurrent callers share one ServiceConnection and trigger start.
@@ -147,8 +138,8 @@ class DevToolsBindingTest {
         await { starts.get() >= 1 }
         assertEquals(1, shared.connections.size)
         withContext(Dispatchers.Main) { shared.connect(0) }
-        assertSame(shared.supervisor, first.await())
-        assertSame(shared.supervisor, second.await())
+        assertSame(shared.supervisor, BinderRpc.binderOf(first.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(second.await()))
         assertEquals(1, shared.connections.size)
 
         // onServiceDisconnected keeps the same ServiceConnection when redelivery arrives.
@@ -161,7 +152,7 @@ class DevToolsBindingTest {
             assertEquals(1, shared.connections.size)
             shared.connect(0)
         }
-        assertSame(shared.supervisor, reconnect.await())
+        assertSame(shared.supervisor, BinderRpc.binderOf(reconnect.await()))
 
         // onBindingDied unbinds the dead registration and opens a replacement; stale callbacks on
         // the retired connection must be ignored.
@@ -170,10 +161,10 @@ class DevToolsBindingTest {
         await { shared.connections.size == 2 }
         withContext(Dispatchers.Main) {
             assertEquals(1, shared.unbinds.get())
-            shared.connections[0].onServiceConnected(shared.component, FakeSupervisor())
+            shared.connections[0].onServiceConnected(shared.component, Binder())
             shared.connect(1)
         }
-        assertSame(shared.supervisor, dead.await())
+        assertSame(shared.supervisor, BinderRpc.binderOf(dead.await()))
 
         // If onServiceDisconnected is never followed by redelivery, rebindTimeout unbinds the
         // stale connection and opens a fresh one.
@@ -186,7 +177,7 @@ class DevToolsBindingTest {
             assertEquals(2, shared.unbinds.get())
             shared.connect(2)
         }
-        assertSame(shared.supervisor, staleReconnect.await())
+        assertSame(shared.supervisor, BinderRpc.binderOf(staleReconnect.await()))
     }
 
     private suspend fun verifyRejectedAndTerminalBindings(
@@ -202,7 +193,7 @@ class DevToolsBindingTest {
         assertEquals(1, rejected.unbinds.get())
         assertEquals(0, rejectedStarts.get())
         withContext(Dispatchers.Main) { rejected.connect(1) }
-        assertSame(rejected.supervisor, retry.await())
+        assertSame(rejected.supervisor, BinderRpc.binderOf(retry.await()))
 
         val denied = BindingContext(app, deny = true)
         val deniedError = runCatching { newConnector(denied).connect {} }.exceptionOrNull()
@@ -240,7 +231,7 @@ class DevToolsBindingTest {
         val component = ComponentName(base, SupervisorService::class.java)
         val connections = mutableListOf<ServiceConnection>()
         val unbinds = AtomicInteger()
-        val supervisor = FakeSupervisor()
+        val supervisor = Binder()
 
         override fun getApplicationContext(): Context = this
 
@@ -264,21 +255,5 @@ class DevToolsBindingTest {
         }
 
         fun connect(index: Int) = connections[index].onServiceConnected(component, supervisor)
-    }
-
-    private class FakeSupervisor : ISupervisor.Stub() {
-        override fun listWorkers(cont: ParcelCancellableContinuation<ParcelableList<WorkerInfo>>) =
-            cont.resume(ParcelableList(emptyList()))
-
-        override fun spawn(
-            request: WorkerRequest,
-            cont: ParcelCancellableContinuation<SpawnedWorker>,
-        ) = cont.resumeWithException(IllegalStateException("Unexpected spawn"))
-
-        override fun find(name: String, cont: ParcelCancellableContinuation<NamedWorker?>) =
-            cont.resumeWithException(IllegalStateException("Unexpected find"))
-
-        override fun stopWorker(id: WorkerId, cont: ParcelCancellableContinuation<ParcelUnit>) =
-            cont.resumeWithException(IllegalStateException("Unexpected stopWorker"))
     }
 }

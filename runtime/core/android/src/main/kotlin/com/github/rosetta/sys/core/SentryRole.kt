@@ -18,19 +18,16 @@ import com.github.rosetta.sys.core.gobind.sentry.stop
 import com.github.rosetta.sys.core.gobind.sentry.trimIdleExecutors
 import com.github.rosetta.sys.core.gobind.sentry.waitDone
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.worker.IWorkerHost
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
-import com.github.rosetta.worker.exited
+import com.github.rosetta.worker.WorkerHost
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.github.rosetta.worker.parcel.StringArgument
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stop
 import com.google.auto.service.AutoService
 import go.Seq
 import java.util.Base64
@@ -54,7 +51,7 @@ import kotlinx.serialization.encoding.Encoder
 import org.json.JSONObject
 
 class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
-    Role<SentryRole.Arguments, ISentry>(arguments, environment) {
+    Role<SentryRole.Arguments, SentryControl>(arguments, environment) {
     // A rootfs without mounts uses the spec's root path.
     @Parcelize
     @TypeParceler<Rootfs, Arguments.RootfsParceler>
@@ -91,7 +88,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : RoleFactory<Arguments, ISentry> {
+    class Factory : RoleFactory<Arguments, SentryControl> {
         override val key = RoleKey("sentry")
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
@@ -99,7 +96,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             SentryRole(arguments, environment)
 
-        override fun asInterface(binder: IBinder): ISentry = ISentry.Stub.asInterface(binder)
+        override fun asClient(binder: IBinder): SentryControl = SentryControlBinder.asClient(binder)
+
+        override fun asBinder(endpoint: SentryControl, scope: CoroutineScope): IBinder =
+            SentryControlBinder.asBinder(endpoint, scope)
     }
 
     private val initialized = AtomicBoolean(false)
@@ -107,10 +107,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val ready = CompletableDeferred<NativeSentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
-    private val listeners = mutableListOf<ISentryListener>()
+    private val listeners = mutableListOf<SentryListener>()
     private var exited: Int? = null
 
-    @Volatile private var host: IWorkerHost? = null
+    @Volatile private var host: WorkerHost? = null
 
     @Volatile private var native: NativeSentry? = null
 
@@ -118,11 +118,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override val retainSelf: Boolean = true
 
-    override val endpoint: ISentry = SentryEndpoint(this)
+    override val endpoint: SentryControl = SentryEndpoint(this)
 
     internal val roleScope: CoroutineScope get() = scope
-
-    internal fun <Result> runSync(action: () -> Result): Result = syncBinder(action)
 
     override suspend fun close() {
         closing.set(true)
@@ -139,7 +137,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         children.close()
     }
 
-    override suspend fun attachHost(host: IWorkerHost) {
+    override suspend fun attachHost(host: WorkerHost) {
         this.host = host
         native?.swapHost(adapter(host).toGobind(scope))
     }
@@ -161,14 +159,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         native?.trimIdleExecutors()
     }
 
-    internal fun addExitListener(listener: ISentryListener) {
+    internal fun addExitListener(listener: SentryListener) {
         val code = synchronized(listeners) {
             exited.also { if (it == null) listeners.add(listener) }
         }
         code?.let { runCatching { listener.onExit(it) }.onFailure {} }
     }
 
-    internal fun removeExitListener(listener: ISentryListener) {
+    internal fun removeExitListener(listener: SentryListener) {
         synchronized(listeners) { listeners.remove(listener) }
     }
 
@@ -235,7 +233,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }.getOrThrow()
     }
 
-    private fun adapter(host: IWorkerHost) = SentryHostBinderAdapter(
+    private fun adapter(host: WorkerHost) = SentryHostBinderAdapter(
         host,
         children,
         executorRole,

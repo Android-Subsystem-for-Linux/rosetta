@@ -8,18 +8,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.github.rosetta.app.arcane.ArcaneBootstrap
-import com.github.rosetta.sys.core.IEngine
-import com.github.rosetta.sys.core.probeRegistry
-import com.github.rosetta.sys.core.readConfig
-import com.github.rosetta.sys.core.socketPath
-import com.github.rosetta.sys.core.updateConfig
+import com.github.rosetta.sys.core.EngineControl
+import com.github.rosetta.sys.display.DisplayControlBinder
 import com.github.rosetta.sys.display.DisplayRole
 import com.github.rosetta.sys.display.DisplaySockets
 import com.github.rosetta.sys.display.DisplayState
-import com.github.rosetta.sys.display.IDisplay
-import com.github.rosetta.worker.ISupervisor
-import com.github.rosetta.worker.find
-import com.github.rosetta.worker.listWorkers
+import com.github.rosetta.worker.Supervisor
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -46,7 +40,7 @@ import kotlinx.serialization.json.put
 
 /**
  * Serves one dashboard session over the WebView bridge channel: the page's `window.rosettaBridge`
- * requests go to [IEngine] and [ISupervisor], while the host sends viewport and layout commands.
+ * requests go to [EngineControl] and [Supervisor], while the host sends viewport and layout commands.
  */
 class DashboardBridge(
     private val scope: CoroutineScope,
@@ -105,8 +99,8 @@ class DashboardBridge(
     @Serializable
     private class Download(val name: String, val data: String)
 
-    private val supervisor: ISupervisor = session.supervisor
-    private val engine: IEngine = session.engine
+    private val supervisor: Supervisor = session.supervisor
+    private val engine: EngineControl = session.engine
     private val docker = session.docker
     private val frame = CompletableDeferred<Frame>()
     private var host: HostChannel? = null
@@ -272,7 +266,7 @@ class DashboardBridge(
         "getStatus" -> buildStatus()
 
         "readConfig" -> {
-            val config = engine.readConfig().payload
+            val config = engine.readConfig()
             JsonPrimitive(config)
         }
 
@@ -285,7 +279,7 @@ class DashboardBridge(
 
         "probeRegistry" -> {
             val target = params?.get("target")?.jsonPrimitive?.content.orEmpty()
-            val result = engine.probeRegistry(target).payload
+            val result = engine.probeRegistry(target)
             JsonPrimitive(result)
         }
 
@@ -319,7 +313,7 @@ class DashboardBridge(
             val endpoint = runCatching {
                 supervisor.find(name)?.endpoint
             }.getOrNull() ?: continue
-            val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
+            val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
                 ?: continue
             return displayStateJson(containerId, state)
         }
@@ -328,7 +322,7 @@ class DashboardBridge(
 
     private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
         val workers = runCatching {
-            supervisor.listWorkers().items
+            supervisor.listWorkers()
         }.getOrDefault(emptyList())
         for (info in workers) {
             if (info.role != DisplayRole.KEY) continue
@@ -336,7 +330,7 @@ class DashboardBridge(
             val endpoint = runCatching {
                 supervisor.find(name)?.endpoint
             }.getOrNull() ?: continue
-            val state = runCatching { IDisplay.Stub.asInterface(endpoint).state() }.getOrNull()
+            val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
                 ?: continue
             val containerId = DisplaySockets.containerIdFromWorkerName(name)
             add(displayStateJson(containerId, state))
@@ -364,7 +358,7 @@ class DashboardBridge(
         }
 
     private suspend fun buildStatus(): JsonObject {
-        val socketPath = engine.socketPath().payload
+        val socketPath = engine.socketPath()
         val info = documentOrNull("/info")
         val version = documentOrNull("/version")
         return buildJsonObject {

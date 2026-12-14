@@ -12,17 +12,13 @@ import com.github.rosetta.proto.hosted.ExecOverrides
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
+import com.github.rosetta.sys.core.ExecSessionControl
+import com.github.rosetta.sys.core.ExecSessionListener
 import com.github.rosetta.sys.core.ExecutorRole
-import com.github.rosetta.sys.core.IExecSession
-import com.github.rosetta.sys.core.IExecSessionListener
-import com.github.rosetta.sys.core.ISentry
+import com.github.rosetta.sys.core.SentryControl
+import com.github.rosetta.sys.core.SentryControlBinder
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.exec
-import com.github.rosetta.sys.core.initialize
 import com.github.rosetta.sys.core.parcel.SentryState
-import com.github.rosetta.sys.core.pause
-import com.github.rosetta.sys.core.resume
-import com.github.rosetta.sys.core.start
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
@@ -56,7 +52,7 @@ class ExecutorPressureTest {
         Dispatchers.IO,
     ) {
         val fixture = Fixture(this)
-        val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
+        val sessions = mutableListOf<Pair<ExecSessionControl, ParcelFileDescriptor>>()
         try {
             val container = fixture.start()
             // Peak = 7 (1 init + 6 execs) -> adaptive idleTarget = ceil(7/2) = 4 (maxIdleExecutors).
@@ -155,7 +151,7 @@ class ExecutorPressureTest {
 
     @Test fun reservationPressureRetiresOnlyIdleAndKeepsPoolUsable() = runBlocking(Dispatchers.IO) {
         val fixture = Fixture(this)
-        val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
+        val sessions = mutableListOf<Pair<ExecSessionControl, ParcelFileDescriptor>>()
         try {
             val first = fixture.start()
             val owner = first.worker
@@ -293,7 +289,8 @@ class ExecutorPressureTest {
         private val containers = mutableListOf<Container>()
 
         /** A test container: a named top-level Sentry of this fixture's tree. */
-        class Container(val id: String, val worker: WorkerId, sentry: ISentry) : ISentry by sentry
+        class Container(val id: String, val worker: WorkerId, sentry: SentryControl) :
+            SentryControl by sentry
 
         private val reservations = mutableListOf<Pair<WorkerId, String>>()
 
@@ -330,7 +327,11 @@ class ExecutorPressureTest {
             val id = "pressure-" + UUID.randomUUID()
             val arguments = SentryRole.Arguments(id, Json.encodeToString(spec))
             val spawned = tree.spawn(WorkerRequest(SENTRY, arguments, id), null)
-            val container = Container(id, spawned.id, ISentry.Stub.asInterface(spawned.endpoint))
+            val container = Container(
+                id,
+                spawned.id,
+                SentryControlBinder.asClient(spawned.endpoint),
+            )
             containers.add(container)
             call { container.initialize() }
             if (run) run(container)
@@ -407,13 +408,15 @@ class ExecutorPressureTest {
                             container.id,
                             execRequest(*argv).toByteArray(),
                             arrayOf(fd, fd, fd),
-                        ).asSession()
+                        )
                     }
             }
             awaitExit(session)
         }
 
-        suspend fun holdExec(container: Container): Pair<IExecSession, ParcelFileDescriptor> {
+        suspend fun holdExec(
+            container: Container,
+        ): Pair<ExecSessionControl, ParcelFileDescriptor> {
             val pipe = ParcelFileDescriptor.createPipe()
             try {
                 val session = call {
@@ -427,7 +430,7 @@ class ExecutorPressureTest {
                                     container.id,
                                     execRequest("/bin/busybox", "cat").toByteArray(),
                                     arrayOf(input, output, output),
-                                ).asSession()
+                                )
                             }
                     }
                 }
@@ -442,10 +445,10 @@ class ExecutorPressureTest {
             .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
             .build()
 
-        suspend fun awaitExit(session: IExecSession) {
+        suspend fun awaitExit(session: ExecSessionControl) {
             val exited = CompletableDeferred<Int>()
             call {
-                session.addListener(object : IExecSessionListener.Stub() {
+                session.addListener(object : ExecSessionListener {
                     override fun onExit(code: Int) {
                         exited.complete(code)
                     }

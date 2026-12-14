@@ -4,7 +4,7 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker` 与 `devtools runsc` 两个二级命令。**
 
-Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 gRPC 会话；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `ISupervisor`/`ISentry`/`IExecSession` 操作容器。
+Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 gRPC 会话；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 操作容器。
 
 ```mermaid
 flowchart TB
@@ -14,8 +14,8 @@ flowchart TB
         S["SupervisorService<br/>（:supervisor 唯一 FGS）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineRole<br/>dockerd + containerd"]
-        P -->|"ISupervisor"| S
-        P -->|"ISentry"| W
+        P -->|"Supervisor"| S
+        P -->|"SentryControl"| W
         S --> W
         S --> Eng
     end
@@ -51,7 +51,7 @@ flowchart TB
 | 层 | 负责什么 |
 |---|---|
 | 宿主 CLI（`devtools runsc`） | 命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdio 与退出码 |
-| `DevToolsProvider`（`devtools/android/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `ISupervisor` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 AIDL 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
+| `DevToolsProvider`（`devtools/android/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Supervisor` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
 | Supervisor 管理层 | Worker 进程树：命名顶层 Worker、级联停止、死亡记录与退出码；不感知 CLI、`port`/`token`、gRPC 或容器语义 |
 
 ```mermaid
@@ -122,7 +122,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### `state`
 
-`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `ISupervisor.find` 与 `ISentry.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（Android Sentry PID）、`annotations` 与 Rosetta 扩展 `exitCode`（`stopped` 时返回）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
+`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Supervisor.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（Android Sentry PID）、`annotations` 与 Rosetta 扩展 `exitCode`（`stopped` 时返回）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
 
 #### `spec` 与 `sandboxexec`
 
@@ -137,13 +137,13 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### `port-forward`
 
-`devtools runsc port-forward <ID> 8080:80` 在宿主机 `127.0.0.1:8080` 监听（或 `--stream <Unix socket>` 单连接转发），每条连接经独立 gRPC 会话连向容器初始网络命名空间的 `127.0.0.1:80`（`ISentry.connect("tcp", ...)`，5 s 建连超时），支持 TCP 半关闭，init 退出或 checkpoint 结束已有连接。
+`devtools runsc port-forward <ID> 8080:80` 在宿主机 `127.0.0.1:8080` 监听（或 `--stream <Unix socket>` 单连接转发），每条连接经独立 gRPC 会话连向容器初始网络命名空间的 `127.0.0.1:80`（`SentryControl.connect("tcp", ...)`，5 s 建连超时），支持 TCP 半关闭，init 退出或 checkpoint 结束已有连接。
 
 #### 流式诊断、指标、`trace` 与 `events`
 
 - **`read`/`debug --stacks`/`profile`/`metric-*`/`trace stream`**：均经 [`SharedByteStream`](../ipc/binder.md#共享内存字节流sharedbytestream) 传输，容器关闭或 checkpoint 会中止在途读取。`profile`（`cpu`/`block`/`mutex`/`trace` 默认 30 s，`heap`/`goroutine` 立即输出）采集 Sentry Go 运行时数据，可用 `go tool pprof`/`trace` 分析。
 - **指标与 `metric-server`**：`export-metrics` 默认前缀 `runsc_`，`sandbox` 标签为容器 ID；`metric-server` 默认在宿主机 `127.0.0.1:8080` 提供 `GET /metrics`（`--listen 127.0.0.1:0` 自动选端口），设备异常或并发抓取返回 HTTP 503。
 - **`trace`**：管理 gVisor seccheck 事件会话（非 Go `profile trace`）：每容器一个 `Default` 会话与一个 sink（`null` 或 `remote`）。`trace stream <ID>` 独占读取 `remote` 事件，stdout 每条记录为 **4 字节小端长度 + 上游完整数据包**（`wire.Header` + 事件 Protobuf），关闭读者不删除会话。
-- **`events`**：经 `ISentry.stats(containerId)` 输出上游 `type: "stats"` JSON（`data.cpu.usage.total`、`data.memory.usage.usage`、`data.pids.current` 与 `data.network_interfaces`）。
+- **`events`**：经 `SentryControl.stats(containerId)` 输出上游 `type: "stats"` JSON（`data.cpu.usage.total`、`data.memory.usage.usage`、`data.pids.current` 与 `data.network_interfaces`）。
 
 相关验证见[测试体系 — 宿主 runsc 集成测试](../../testing/overview.md#宿主-runsc-集成测试)与[验收结果](../../results/acceptance.md)。

@@ -6,12 +6,12 @@
 
 ```mermaid
 flowchart TB
-    Entry["App / DevToolsProvider / 测试"] -->|"ISupervisor"| Service["SupervisorService（唯一 FGS）<br/>同步入口 / 就绪门"]
+    Entry["App / DevToolsProvider / 测试"] -->|"Supervisor"| Service["SupervisorService（唯一 FGS）<br/>同步入口 / 就绪门"]
     Service --> Tree["WorkerTree<br/>父子关系 · 级联 · 命名 · 常驻角色"]
     Tree --> WM["WorkerManager<br/>出生 · 绑定 · 认养 · 死亡"]
     WM --> DB[("Room / supervisor.db")]
     WM --> WS["WorkerService（512 个 KSP 槽位）"]
-    WS -->|"IWorkerHost（每 Worker 独立身份）"| Tree
+    WS -->|"WorkerHost（每 Worker 独立身份）"| Tree
     WS --> Reg["RoleFactoryRegistry<br/>SPI 只读映射"]
     Reg --> Role["固定 Role 实例<br/>engine · audio · sentry · display · executor"]
 ```
@@ -22,13 +22,13 @@ flowchart TB
 
 | 组件 | 所在模块与职责 |
 |---|---|
-| `SupervisorService` | `framework/worker/runtime`；唯一 FGS，公开 `ISupervisor` 与启动恢复后的就绪门；`:supervisor` 不加载 Go 或 Rust 执行端 |
-| `WorkerTree` | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 签发绑定到其 `WorkerId` 的 `IWorkerHost`；父死级联停后代；维护命名顶层 Worker 死亡记录、常驻角色退避重启与组件压力回收 |
+| `SupervisorService` | `framework/worker/runtime`；唯一 FGS，公开 `Supervisor` 与启动恢复后的就绪门；`:supervisor` 不加载 Go 或 Rust 执行端 |
+| `WorkerTree` | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 签发绑定到其 `WorkerId` 的 `WorkerHost`；父死级联停后代；维护命名顶层 Worker 死亡记录、常驻角色退避重启与组件压力回收 |
 | `WorkerManager` | 共同生命周期与组件池；持有各 Worker 的原管理连接，上报 Binder 死亡 |
 | `SupervisorDatabase` / `WorkerStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字与退出码 |
 | `WorkerService` | `@RosettaProcess(count = 512, name = "worker")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止 |
 | `RoleFactoryRegistry` | Hilt `WorkerModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `RoleKey → RoleFactory` 只读映射 |
-| `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:supervisor` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Supervisor 严格隔离，仅经公开 `ISupervisor`/`ISentry` 操作容器 |
+| `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:supervisor` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Supervisor 严格隔离，仅经公开 `Supervisor`/`SentryControl` 操作容器 |
 
 ### 前台服务通知
 
@@ -66,7 +66,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
     abstract val endpoint: Endpoint
     open val retainSelf: Boolean get() = false
     open suspend fun bound() {}
-    open suspend fun attachHost(host: IWorkerHost) {}
+    open suspend fun attachHost(host: WorkerHost) {}
     open suspend fun children(): List<WorkerRef> = emptyList()
     open suspend fun trim() {}
     abstract suspend fun close()
@@ -77,7 +77,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 |---|---|---|
 | `persistentArguments` | 非空时由 Supervisor 保持一个以 `RoleKey` 命名的顶层实例并按退避重启 | `null` |
 | `retainSelf` | 创建后、`bound()` 前由 `WorkerService` 建立自身保活绑定，持续至 `Role.close()` 完成 | `false` |
-| `attachHost` | 创建后 READY 前，以及 Supervisor 重启认养时再次调用，交付新 `IWorkerHost` | 不保存 |
+| `attachHost` | 创建后 READY 前，以及 Supervisor 重启认养时再次调用，交付新 `WorkerHost` | 不保存 |
 | `children` | Supervisor 认养时返回本 Worker 自行绑定的子进程 `WorkerRef` | 空列表 |
 | `trim` | 512 个组件槽位耗尽时释放可重建子进程（Sentry 据此退役空闲 executor） | 空实现 |
 
@@ -85,15 +85,15 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
 | 角色 | 父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
 |---|---|---|---|---|
-| `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EngineRole.Arguments`（空对象） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `IWorkerHost.spawn` 为每个 task 创建 `sentry` |
+| `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EngineRole.Arguments`（空对象） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `WorkerHost.spawn` 为每个 task 创建 `sentry` |
 | `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `AudioRole.Arguments`（空对象） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出与单协程焦点机，见[音频子系统](../media/audio.md) |
-| `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryRole.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `ISentry.initialize` 启动 Go Kernel 与同进程 decorfs；经 `IWorkerHost.spawn` 派生 `executor` 与按需子 Worker `display:<containerId>` |
+| `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryRole.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `WorkerHost.spawn` 派生 `executor` 与按需子 Worker `display:<containerId>` |
 | `display`（可选） | `sentry`（具名子 Worker `display:<containerId>`） | `retainSelf=true` | `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动原生 Wayland Server、Kumquat GPU、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
-| `executor` | `sentry` | `retainSelf=false` | `ExecutorRole.Arguments`（`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `IWorkerHost` |
+| `executor` | `sentry` | `retainSelf=false` | `ExecutorRole.Arguments`（`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `WorkerHost` |
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`WorkerStore` 使用各 `RoleFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#supervisordb事务与-worker-出生记录)。
 
-每个活 Worker 只固定绑定一个 `Role`，同组件的后续绑定返回原 `IWorker`/`Role` 引用，不同出生参数不能重设活实例。`RoleFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何角色）；在单一 APK 与默认 ClassLoader 下，`ApkServiceLoader` 优先经 `AssetManager.openNonAsset` 流式读取 `META-INF/services/` 并先解析全部构造器再实例化，split APK、自定义 ClassLoader 或读取异常时自动回退系统 `ServiceLoader`。release 混淆规则只保留 `RoleFactory` 提供者及其无参构造器。
+每个活 Worker 只固定绑定一个 `Role`，同组件的后续绑定返回原 `WorkerControl`/`Role` 引用，不同出生参数不能重设活实例。`RoleFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何角色）；在单一 APK 与默认 ClassLoader 下，`ApkServiceLoader` 优先经 `AssetManager.openNonAsset` 流式读取 `META-INF/services/` 并先解析全部构造器再实例化，split APK、自定义 ClassLoader 或读取异常时自动回退系统 `ServiceLoader`。release 混淆规则只保留 `RoleFactory` 提供者及其无参构造器。
 
 ---
 
@@ -101,20 +101,20 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
 | 规则 | 契约 |
 |---|---|
-| 父子关系 | `workers.parent` 记录创建者。顶层 Worker 由 `ISupervisor.spawn` 创建；子 Worker 由父进程的 `IWorkerHost.spawn` 创建（父进程不在世时拒绝），`IWorkerHost` 对象本身即调用者身份 |
+| 父子关系 | `workers.parent` 记录创建者。顶层 Worker 由 `Supervisor.spawn` 创建；子 Worker 由父进程的 `WorkerHost.spawn` 创建（父进程不在世时拒绝），`WorkerHost` 对象本身即调用者身份 |
 | 级联回收 | 停止任意 Worker 前先递归停止其全部后代；父进程意外死亡时 Supervisor 停止其后代。`executor` 与 `display` 不超过所属 `sentry`，`engine` 的 `sentry` 不超过 `engine` |
 | 全局唯一名 | 顶层 Worker 与子 Worker（如 `display:<containerId>`）均可命名，名字全局唯一；同名记录存在时 `spawn` 报错 |
 | 死亡记录 | 命名的非常驻顶层 Worker 意外死亡后，记录保留为 `DEAD` 与退出码（未经 `exited` 报告时记 `137`），直至 `stopWorker` 删除；主动停止或未命名 Worker 死亡直接删记录 |
 | 常驻角色 | 声明 `persistentArguments` 的角色（当前为 `engine` 与可选 `audio`）意外死亡后从 `1 s` 起翻倍退避重启，上限 `60 s`；连续存活满 `60 s` 后退避重置 |
-| 组件压力 | 512 个槽位耗尽时并发调用所有 `READY` Worker 的 `IWorker.trim()`，等待槽位释放（上限 `20 s`）后重试一次申请；不终止活跃 guest |
+| 组件压力 | 512 个槽位耗尽时并发调用所有 `READY` Worker 的 `WorkerControl.trim()`，等待槽位释放（上限 `20 s`）后重试一次申请；不终止活跃 guest |
 
 ### 管理接口速览
 
 | 接口 | 调用方 → 接收方 | 核心方法（详见 [Binder 协议](../ipc/binder.md)） |
 |---|---|---|
-| `ISupervisor` | App / DevToolsProvider / 测试 → Supervisor | `spawn`、`find`、`listWorkers`、`stopWorker` |
-| `IWorkerHost` | Worker → Supervisor（每 Worker 独立对象） | `spawn`、`stop`、`exited`、`openAssetFd` |
-| `IWorker` | Supervisor → `WorkerService` | `connect`、`attachHost`、`children`、`trim`、`oneway stop(expectedId)` |
+| `Supervisor` | App / DevToolsProvider / 测试 → Supervisor | `spawn`、`find`、`listWorkers`、`stopWorker` |
+| `WorkerHost` | Worker → Supervisor（每 Worker 独立对象） | `spawn`、`stop`、`exited`、`openAssetFd` |
+| `WorkerControl` | Supervisor → `WorkerService` | `connect`、`attachHost`、`children`、`trim`、`@Oneway stop(expectedId)` |
 
 ### 调度组
 
@@ -137,7 +137,7 @@ Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服
 ```mermaid
 flowchart TB
     Reserve["挂起短事务<br/>核对父进程/名字，占组件 + 出生行"] --> Bind["事务外 AMS 绑定"]
-    Bind --> Host["attachHost：交付 IWorkerHost"]
+    Bind --> Host["attachHost：交付 WorkerHost"]
     Host --> Commit["短事务条件提交 READY"]
     Bind & Host --> Fail["失败 / 取消"]
     Fail --> Stop["回收原实例 / 确认死亡"]
@@ -163,7 +163,7 @@ flowchart LR
     end
 ```
 
-- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联的 AIDL 方法统一通过 [`ParcelCancellableContinuation<T>`](../ipc/binder.md#协程异步交接parcelcancellablecontinuationt) 以 `oneway` 派发至业务 `scope`（零 `runBlocking`，微秒级释放 Binder 线程）；仅瞬时内存查询、监听订阅与非阻塞流建链走同步 `Role.syncBinder`（`IExecutor` 的 `attach`/`createThread`/`startThread` 由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin）。Room 采用 `sqlite-framework` 的 `AndroidSQLiteDriver` 与挂起写事务。
+- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联的接口统一通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `@BinderService` 的 `suspend fun`，由 KSP 生成的 `BinderRpcStub` 派发至业务 `scope`（零 `runBlocking`，微秒级释放 Binder 线程，客户端单例 `BinderReplyRouter` 维持 O(1) `BinderProxy`）；仅瞬时内存查询、监听订阅与非阻塞流建链使用同步函数（`IExecutor` 的 `attach`/`createThread`/`startThread` 由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin）。Room 采用 `sqlite-framework` 的 `AndroidSQLiteDriver` 与挂起写事务。
 
 ---
 
@@ -175,6 +175,6 @@ flowchart LR
 | 组件与 endpoint | `WorkerManager` 发起的实际绑定，不接受自注册 |
 | `instanceToken` | `WorkerService` 出生时生成；辅助区分重建，不作为安全凭证 |
 | `executor` PID/TID/容量 | 仅用于 Sentry 内部协商与诊断，不用于授权、认养或跨进程查杀 |
-| 组件释放 | 必须等待原 `IWorker` Binder 死亡或创建终态，不靠超时猜测 |
+| 组件释放 | 必须等待原 `WorkerControl` Binder 死亡或创建终态，不靠超时猜测 |
 
 `WorkerId` 标识一次 Android 进程出生，与 gVisor 的 guest PID 相互独立。普通应用 UID 的权限共享与 seccomp 边界见[安全模型](../../architecture/security.md)。

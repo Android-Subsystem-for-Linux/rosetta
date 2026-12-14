@@ -43,20 +43,20 @@ flowchart TB
 
 | 方向 | Go 侧原语（`runtime/core/sentry/pkg/hosted/goasync`） | `gobind-bazel` 生成的 Kotlin 产物 | 取消与异常语义 |
 |---|---|---|---|
-| Kotlin → Go | `Run` / `RunVoid` / `RunInt64` / `RunString` / `RunBytes` 派生 `context.Context` 并在 goroutine 内执行（带 panic 恢复） | `<Pkg>Async.kt` 去掉 `Async` 后缀与 `cb` 生成 `suspend fun`（如 `sentryBoot`、`engineStart`、`Sentry_.waitDone`、`Daemon.probeRegistry`、`ExecSession.waitExit`） | 协程取消触发 `CancelHandle.cancel()` 取消 Go `ctx`；`canceled=true` 映射 `CancellationException`，业务错误映射 `GoException`（由 `ParcelResult` / `Role.syncBinder` 转为 Binder 可序列化的 `IllegalStateException`） |
+| Kotlin → Go | `Run` / `RunVoid` / `RunInt64` / `RunString` / `RunBytes` 派生 `context.Context` 并在 goroutine 内执行（带 panic 恢复） | `<Pkg>Async.kt` 去掉 `Async` 后缀与 `cb` 生成 `suspend fun`（如 `sentryBoot`、`engineStart`、`Sentry_.waitDone`、`Daemon.probeRegistry`、`ExecSession.waitExit`） | 协程取消触发 `CancelHandle.cancel()` 取消 Go `ctx`；`canceled=true` 映射 `CancellationException`，业务错误映射 `GoException`（由 `BinderRpc` 转为 Binder 可序列化的 `IllegalStateException`） |
 | Go → Kotlin | `Await` / `AwaitVoid` / `AwaitInt64` / `AwaitString` / `AwaitBytes` 等待回调；`ctx` 取消时调用 `CancelHandle.Cancel()` 并等待宿主回调结束 | `Suspend<Iface>.kt` 生成 `interface Suspend<Iface>` 与 `toGobind(scope)` 适配器（如 `SuspendSentryHostProxy`、`SuspendSpawnedExecutor`、`SuspendHost`） | `launchGobindProxy` 以 `CoroutineStart.UNDISPATCHED` 启动，保证 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 在即时取消时仍确定性关闭 FD；`Await` 等 Kotlin `finally` 完成后再返回以防借用 FD 提前关闭 |
 
 安全不变量（由 `goasync_test` 回归守护）：
 
 - **`[]byte` 临时借用防 UAF**：gomobile 对所有 Java → Go 的 `[]byte` 入参采用 `modeTransient`（`GetByteArrayElements` 零拷贝），Go 方法返回时 C 侧立即 `ReleaseByteArrayElements`。所有 Kotlin → Go 的 `*Async(..., data []byte, ...)` 必须在起 goroutine 前同步 `bytes.Clone(data)`，`BytesCompletion.Resolve` 同样在发往 channel 前先 `bytes.Clone`。
 - **跨 JNI 接口值必须可哈希**：gomobile 的 `seq.ToRefNum` 以 `map[any]int32` 索引所有跨边界 Go 对象，含函数字段的 `CancelHandle` 与 `*Completion` 实现一律使用指针接收者。
-- **热路径与瞬时操作保持同步**：`State`、`SwapHost`、`ExecutorUsage`、`SetLogLevel`、`Signal`、`SignalForeground`、`SocketPath`、`ContainerExited` 以及仅做非阻塞建链的 `SharedByteStream` 启动方法保持同步；`CreateThread`/`StartThread` 由 Sentry Go 经 NDK `libbinder_ndk.so` 直连 Executor Rust，不经 Kotlin。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `IWorkerHost.openAssetFd`，避免冷打开 APK `mnt.erofs` 资产时阻塞 `:supervisor` Binder 线程。
+- **热路径与瞬时操作保持同步**：`State`、`SwapHost`、`ExecutorUsage`、`SetLogLevel`、`Signal`、`SignalForeground`、`SocketPath`、`ContainerExited` 以及仅做非阻塞建链的 `SharedByteStream` 启动方法保持同步；`CreateThread`/`StartThread` 由 Sentry Go 经 NDK `libbinder_ndk.so` 直连 Executor Rust，不经 Kotlin。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `WorkerHost.openAssetFd`，避免冷打开 APK `mnt.erofs` 资产时阻塞 `:supervisor` Binder 线程。
 
 ### 入口与角色方法契约
 
 #### `SentryBootAsync` 与 `Sentry`
 
-`bind.SentryBootAsync`（Kotlin `suspend fun sentryBoot(...)`）一次传入 `containerID`、`dataDir`（decorfs 在其下定位 `filesystem/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes（Go 入口同步 `bytes.Clone`）与 `SuspendSentryHostProxy`（包装本 Worker 的 `IWorkerHost`：`SpawnExecutorAsync` 返回的 `SpawnedExecutor` 提供 `TakeBinder` 一次性移交 NDK `AIBinder*`、`DetachAsync` 等待死亡、`AbortAsync` 先调 `stop` 再等死亡；Supervisor 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../storage/overview.md)。
+`bind.SentryBootAsync`（Kotlin `suspend fun sentryBoot(...)`）一次传入 `containerID`、`dataDir`（decorfs 在其下定位 `filesystem/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes（Go 入口同步 `bytes.Clone`）与 `SuspendSentryHostProxy`（包装本 Worker 的 `WorkerHost`：`SpawnExecutorAsync` 返回的 `SpawnedExecutor` 提供 `TakeBinder` 一次性移交 NDK `AIBinder*`、`DetachAsync` 等待死亡、`AbortAsync` 先调 `stop` 再等死亡；Supervisor 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../storage/overview.md)。
 
 | 方法分组 | 典型方法与调用模式 | 参数与返回契约 |
 |---|---|---|
@@ -70,9 +70,9 @@ flowchart TB
 
 #### `EngineStartAsync`
 
-`bind.EngineStartAsync`（Kotlin `suspend fun engineStart(...)`）在 engine Worker 进程启动 dockerd，见[容器引擎](../engine/overview.md)：传入 `root`（`<dataDir>/engine`）、`dataDir`、`apiSocket`（抽象 socket 名）、逗号分隔的 `platformList`（如 `linux/arm64,linux/amd64`）与 `SuspendHost`（`EngineContainerHost` 实现，把 containerd task 映射到子 Sentry 的 `ISentry`），返回 `*engine.Daemon`（提供 `StopAsync`、`ContainerExited`、`SocketPath`、`ReadConfigAsync`/`UpdateConfigAsync` 与 `ProbeRegistryAsync`）。
+`bind.EngineStartAsync`（Kotlin `suspend fun engineStart(...)`）在 engine Worker 进程启动 dockerd，见[容器引擎](../engine/overview.md)：传入 `root`（`<dataDir>/engine`）、`dataDir`、`apiSocket`（抽象 socket 名）、逗号分隔的 `platformList`（如 `linux/arm64,linux/amd64`）与 `SuspendHost`（`EngineContainerHost` 实现，把 containerd task 映射到子 Sentry 的 `SentryControl`），返回 `*engine.Daemon`（提供 `StopAsync`、`ContainerExited`、`SocketPath`、`ReadConfigAsync`/`UpdateConfigAsync` 与 `ProbeRegistryAsync`）。
 
-`engine.Host` 中除 `Signal` / `SignalForeground` 保持同步外，其余跨进程 Binder RPC（`CreateAsync`、`StartAsync`、`RestoreAsync`、`PauseAsync`、`ResumeAsync`、`CheckpointAsync`、`DeleteAsync`、`WriteCgroupControlAsync`、`Add/RemoveNetworkInterfaceAsync`、`Add/RemoveRouteAsync`、`ConnectAsync`、`RedirectAsync`、`ExecAsync`、`ProcessesAsync`、`StatsAsync`、`StatPathAsync`、`ArchivePathAsync`、`ExtractToDirAsync`）均走 `goasync.Await*` 接入 containerd task `ctx`。Kotlin 侧在挂起前同步 `adoptFd` 接管所有传入 FD；Go ↔ Go 共享的 PB 载荷（`Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult`）经 `ISentry` 以 `ByteArray` 零解包透传。
+`engine.Host` 中除 `Signal` / `SignalForeground` 保持同步外，其余跨进程 Binder RPC（`CreateAsync`、`StartAsync`、`RestoreAsync`、`PauseAsync`、`ResumeAsync`、`CheckpointAsync`、`DeleteAsync`、`WriteCgroupControlAsync`、`Add/RemoveNetworkInterfaceAsync`、`Add/RemoveRouteAsync`、`ConnectAsync`、`RedirectAsync`、`ExecAsync`、`ProcessesAsync`、`StatsAsync`、`StatPathAsync`、`ArchivePathAsync`、`ExtractToDirAsync`）均走 `goasync.Await*` 接入 containerd task `ctx`。Kotlin 侧在挂起前同步 `adoptFd` 接管所有传入 FD；Go ↔ Go 共享的 PB 载荷（`Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult`）经 `SentryControl` 以 `ByteArray` 零解包透传。
 
 ### 日志与 JSON 保留边界
 

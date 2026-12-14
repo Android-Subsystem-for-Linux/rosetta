@@ -2,6 +2,7 @@ package com.github.rosetta.sys.core
 
 import android.content.Context
 import android.content.Intent
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.ServiceBinding
 import com.github.rosetta.worker.WorkerManager
 import com.github.rosetta.worker.parcel.WorkerId
@@ -60,7 +61,7 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
         }
         var retained = false
         try {
-            check(binding.connect().asBinder() == worker.binder)
+            check(BinderRpc.binderOf(binding.connect()) == worker.binder)
             mutex.withLock {
                 check(!closed && target[worker.id] === child && worker.binder.isBinderAlive)
             }

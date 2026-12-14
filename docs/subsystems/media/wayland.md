@@ -49,7 +49,7 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`librosetta_activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `IDisplay.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为标准 `IME` 预编辑/提交/退格/回车事件经 `AgentBridge` 送达 `asl-guest-agent`。
+Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`librosetta_activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为标准 `IME` 预编辑/提交/退格/回车事件经 `AgentBridge` 送达 `asl-guest-agent`。
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 

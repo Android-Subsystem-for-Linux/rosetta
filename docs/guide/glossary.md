@@ -36,10 +36,10 @@ flowchart TB
 | executor / Worker | executor 是执行 guest 指令的角色；Worker 是承载某个固定角色的 Android Service 进程 |
 | Supervisor | 唯一 FGS，管理 Worker 进程树：创建、停止、级联回收与常驻角色；不认识容器 |
 | 常驻角色 | Factory 声明了 `persistentArguments` 的角色，Supervisor 保持它的一个以 RoleKey 命名的顶层实例，死亡后退避重启；当前是 `engine` 与可选的 `audio` |
-| `IWorkerHost` | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
+| `WorkerHost` | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
-| Binder / AIDL / `ParcelCancellableContinuation<T>` | Android IPC 机制 / 接口定义语言 / 阻塞类 AIDL 经 `oneway` 实现零阻塞协程交接与双向取消的通用原语 |
+| Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
 | `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 导出同步 `create_executor_binder`，audio 与 display 走 Tokio 异步） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
 | D-Bus | 执行端控制连接采用的消息协议；这里是两个进程间的直接连接，不依赖系统总线服务 |

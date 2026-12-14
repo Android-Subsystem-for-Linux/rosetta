@@ -11,6 +11,7 @@ import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.RoleKey
 import com.google.auto.service.AutoService
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -20,14 +21,14 @@ import kotlinx.serialization.Serializable
  * focus lease without loading native audio into Sentry processes.
  */
 class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
-    Role<AudioRole.Arguments, IAudio>(arguments, environment) {
+    Role<AudioRole.Arguments, AudioControl>(arguments, environment) {
     @Parcelize
     @Serializable
     data object Arguments : Parcelable
 
     @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : RoleFactory<Arguments, IAudio> {
+    class Factory : RoleFactory<Arguments, AudioControl> {
         override val key = KEY
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
@@ -36,7 +37,10 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             AudioRole(arguments, environment)
 
-        override fun asInterface(binder: IBinder): IAudio = IAudio.Stub.asInterface(binder)
+        override fun asClient(binder: IBinder): AudioControl = AudioControlBinder.asClient(binder)
+
+        override fun asBinder(endpoint: AudioControl, scope: CoroutineScope): IBinder =
+            AudioControlBinder.asBinder(endpoint)
     }
 
     @Volatile
@@ -45,10 +49,10 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
     // Keeps the shared PulseAudio server alive across Supervisor restarts.
     override val retainSelf: Boolean = true
 
-    override val endpoint: IAudio = object : IAudio.Stub() {
-        override fun socketPath(): String = syncBinder {
+    override val endpoint: AudioControl = object : AudioControl {
+        override fun socketPath(): String {
             check(session != null) { "Audio session unavailable" }
-            socketFile(applicationContext).absolutePath
+            return socketFile(applicationContext).absolutePath
         }
     }
 

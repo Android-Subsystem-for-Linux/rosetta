@@ -11,7 +11,6 @@ import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.RoleFactoryRegistry
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.WorkerManager
-import com.github.rosetta.worker.connect
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerId
@@ -163,7 +162,7 @@ class RoleFactoryTest {
         )
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->
-            assertTrue(runCatching { manager.callWorker(id) { it.asBinder() } }.isFailure)
+            assertTrue(runCatching { manager.callWorker(id) { it.connect() } }.isFailure)
             retired.complete(Unit)
         }
         try {

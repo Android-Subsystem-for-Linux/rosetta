@@ -82,7 +82,7 @@ sequenceDiagram
     participant U as Supervisor
     participant K as Android 内核
     participant E as executor
-    S->>U: 启动内核时请求一次 IWorkerHost.openAssetFd("mnt.erofs")
+    S->>U: 启动内核时请求一次 WorkerHost.openAssetFd("mnt.erofs")
     opt Supervisor 首次打开 mnt.erofs
         U->>K: 用 AssetFileDescriptor 注册只读 AppFuse 代理
         K-->>U: 原始 proxy FD（偏移 0）

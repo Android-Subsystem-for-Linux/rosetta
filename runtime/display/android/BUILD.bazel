@@ -25,18 +25,8 @@ kt_android_module(
     custom_package = "com.github.rosetta.sys.display",
     enable_parcelize = True,
     enable_serialization = True,
-    idl_deps = [
-        "//framework/worker/runtime:runtime_aidl",
-    ],
-    idl_parcelables = [
-        "src/main/aidl/com/github/rosetta/sys/display/DisplayState.aidl",
-    ],
-    idl_srcs = [
-        "src/main/aidl/com/github/rosetta/sys/display/IDisplay.aidl",
-        "src/main/aidl/com/github/rosetta/sys/display/IDisplayListener.aidl",
-    ],
     ksp_plugins = [
-        "//framework/worker/ksp",
+        "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
@@ -44,6 +34,7 @@ kt_android_module(
     proguard_specs = ["consumer-rules.pro"],
     deps = [
         ":display_uniffi",
+        "//framework/binder/runtime",
         "//framework/worker/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",

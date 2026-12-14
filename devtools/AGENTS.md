@@ -6,9 +6,9 @@
 
 - 宿主命令行（`devtools runsc` 与 `devtools docker`）位于 `devtools/cli/`，由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座、运行时纯 Python 第三方库、Protobuf 生成代码与 `devtools_cli` 源码确定性重打包为单一双架构（`x86_64` + `aarch64`）跨平台（macOS / Linux / Windows）Fat APE；Android 库 `//devtools/android` 提供 CLI 接入 Provider 与 runsc 会话，App 打包时将 `//devtools/cli:devtools` 作为 APK 的 `assets/host/devtools`（Deflate 压缩）。
 - `assets/host/devtools` 不进入 `assets/mnt.erofs`、`go:embed` 或 guest 的 `/mnt/asl/`；`//runtime/core/android` 不感知宿主 CLI。
-- `DevToolsProvider`（包 `com.github.rosetta.devtools`）运行在 `:supervisor` 进程（`android:process=":supervisor"`），复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，同时不依赖 Hilt、不访问 WorkerTree/Room 或 Supervisor 私有作用域，仅经 `SupervisorConnector` 与公开 `ISupervisor`/`ISentry`/`IExecSession` AIDL 使用管理能力；`//framework/worker/runtime` 不感知 `devtools`。只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
-- `devtools/android/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（运行于 `:supervisor` 进程的 ContentProvider，不依赖 Hilt，负责资产下载、`/help` 与会话接入）、`SupervisorConnector`（共享 Supervisor `flags=0` 绑定、100 ms 暖探测与冷启动重连）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 AIDL 调用）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
-- 只依赖 `//framework/worker/runtime`、`//runtime/core/android` 的公开 AIDL 与 `//contracts/proto:proto_jvm` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- `DevToolsProvider`（包 `com.github.rosetta.devtools`）运行在 `:supervisor` 进程（`android:process=":supervisor"`），复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，同时不依赖 Hilt、不访问 WorkerTree/Room 或 Supervisor 私有作用域，仅经 `SupervisorConnector` 与公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 接口使用管理能力；`//framework/worker/runtime` 不感知 `devtools`。只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
+- `devtools/android/src/main/kotlin/com/github/rosetta/devtools/` 只放 CLI 接入：`DevToolsProvider`（运行于 `:supervisor` 进程的 ContentProvider，不依赖 Hilt，负责资产下载、`/help` 与会话接入）、`SupervisorConnector`（共享 Supervisor `flags=0` 绑定、100 ms 暖探测与冷启动重连）、`RunscSession`（一条认证 gRPC 流）、`RunscCommand`（把 gRPC 命令映射为公开 Binder RPC 调用）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
+- 只依赖 `//framework/binder/runtime`、`//framework/worker/runtime`、`//runtime/core/android` 的公开契约与 `//contracts/proto:proto_jvm` 的生成类型，不引用 App、Go 绑定或 Supervisor 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 

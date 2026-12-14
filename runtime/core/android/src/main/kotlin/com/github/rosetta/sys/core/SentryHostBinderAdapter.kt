@@ -1,28 +1,26 @@
-/* sentry 进程的反向绑定实现：IWorkerHost 与 executor 生命周期包装，供 Go 经 gomobile 反向调用。
- * IExecutor 通信由 Go 侧直走 libbinder_ndk；Kotlin 仅负责 spawn、重要绑定与原 IWorker Binder 死亡确认。
+/* sentry 进程的反向绑定实现：WorkerHost 与 executor 生命周期包装，供 Go 经 gomobile 反向调用。
+ * IExecutor 通信由 Go 侧直走 libbinder_ndk；Kotlin 仅负责 spawn、重要绑定与原 WorkerControl Binder 死亡确认。
  * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.rosetta.sys.core
 
 import android.os.IBinder
 import android.util.Log
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.toGobind
-import com.github.rosetta.worker.IWorkerHost
-import com.github.rosetta.worker.openAssetFd
+import com.github.rosetta.worker.WorkerHost
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stop
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 class SentryHostBinderAdapter(
-    private val host: IWorkerHost,
+    private val host: WorkerHost,
     private val children: SentryChildBindings,
     private val executorRole: RoleKey,
     private val onExit: (Int) -> Unit,
@@ -30,7 +28,7 @@ class SentryHostBinderAdapter(
     private val scope: CoroutineScope,
 ) : SuspendSentryHostProxy {
     init {
-        runCatching { host.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
+        runCatching { BinderRpc.binderOf(host).linkToDeath({ onSupervisorLost() }, 0) }
             .onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }
     }
 
@@ -64,7 +62,7 @@ class SentryHostBinderAdapter(
     private class SpawnedExecutorImpl(
         private val worker: WorkerRef,
         endpoint: IBinder,
-        private val host: IWorkerHost,
+        private val host: WorkerHost,
         private val children: SentryChildBindings,
     ) : SuspendSpawnedExecutor {
         private val pendingEndpoint = AtomicReference<IBinder?>(endpoint)

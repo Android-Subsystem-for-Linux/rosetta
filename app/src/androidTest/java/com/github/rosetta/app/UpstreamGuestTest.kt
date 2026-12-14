@@ -1,7 +1,6 @@
 package com.github.rosetta.app
 
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.worker.find
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds

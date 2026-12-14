@@ -59,7 +59,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [Binder 与共享字节流](subsystems/ipc/binder.md) | `ISupervisor`/`IWorker`/`IEngine`/`ISentry`/`IExecutor`/`IDisplay`、异步协程交接与 `SharedByteStream` |
+| [Binder RPC 与共享字节流](subsystems/ipc/binder.md) | `framework/binder`（`@BinderService` + `BinderReplyRouter`）、`Supervisor`/`WorkerControl`/`EngineControl`/`SentryControl`/`DisplayControl`/`IExecutor` 与 `SharedByteStream` |
 | [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（`gobind` + `goasync`）、Kotlin ↔ Rust（UniFFI + NDK Binder）与 `contracts/proto/` 多语言生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | Executor 三 FD 引导、D-Bus 控制调用、信号 pipe 与 Sentry ↔ Executor 映射 FD 交付/闲置缓存 |
 

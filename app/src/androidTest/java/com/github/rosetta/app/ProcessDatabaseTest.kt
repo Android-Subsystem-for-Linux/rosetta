@@ -11,16 +11,14 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.sys.core.ExecutorRole
-import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.SentryListener
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.start
-import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.RoleFactoryRegistry
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorDatabase
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.WorkerStore
-import com.github.rosetta.worker.find
-import com.github.rosetta.worker.listWorkers
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.WorkerDescription
@@ -155,7 +153,7 @@ class ProcessDatabaseTest {
             val container = GuestContainer.create(supervisor, id, decorFSRootSpec(root))
             try {
                 val exit = CompletableDeferred<Int>()
-                container.addListener(object : ISentryListener.Stub() {
+                container.addListener(object : SentryListener {
                     override fun onExit(code: Int) {
                         exit.complete(code)
                     }
@@ -196,12 +194,12 @@ class ProcessDatabaseTest {
 
     private suspend fun <T> withSupervisor(
         context: Context,
-        action: suspend (ISupervisor) -> T,
+        action: suspend (Supervisor) -> T,
     ): T {
-        val ready = CompletableDeferred<ISupervisor>()
+        val ready = CompletableDeferred<Supervisor>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                ready.complete(ISupervisor.Stub.asInterface(binder))
+                ready.complete(SupervisorBinder.asClient(binder))
             }
 
             override fun onServiceDisconnected(name: ComponentName) = Unit

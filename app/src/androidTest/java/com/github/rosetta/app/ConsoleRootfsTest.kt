@@ -9,17 +9,14 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.sys.core.ISentry
-import com.github.rosetta.sys.core.ISentryListener
+import com.github.rosetta.sys.core.SentryControlBinder
+import com.github.rosetta.sys.core.SentryListener
 import com.github.rosetta.sys.core.SentryRole
-import com.github.rosetta.sys.core.initialize
-import com.github.rosetta.sys.core.start
-import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRequest
-import com.github.rosetta.worker.spawn
-import com.github.rosetta.worker.stopWorker
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -34,7 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Prepares the example rootfs and runs busybox applets directly via ISupervisor/ISentry. */
+/** Prepares the example rootfs and runs busybox applets directly via Supervisor/SentryControl. */
 class ConsoleRootfsTest {
     @Test
     fun exampleRootfsRunsAppletsThroughSentry() = runBlocking(Dispatchers.IO) {
@@ -60,13 +57,13 @@ class ConsoleRootfsTest {
         }
     }
 
-    private suspend fun bindSupervisor(app: Application): Pair<ISupervisor, () -> Unit> {
+    private suspend fun bindSupervisor(app: Application): Pair<Supervisor, () -> Unit> {
         val intent = Intent(app, SupervisorService::class.java)
         app.startForegroundService(intent)
-        val ready = CompletableDeferred<ISupervisor>()
+        val ready = CompletableDeferred<Supervisor>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                ready.complete(ISupervisor.Stub.asInterface(service))
+                ready.complete(SupervisorBinder.asClient(service))
             }
 
             override fun onServiceDisconnected(name: ComponentName) = Unit
@@ -79,7 +76,7 @@ class ConsoleRootfsTest {
     }
 
     private suspend fun runContainer(
-        supervisor: ISupervisor,
+        supervisor: Supervisor,
         rootfs: File,
         argv: List<String>,
         seq: Int,
@@ -114,7 +111,7 @@ class ConsoleRootfsTest {
                 WorkerRequest(SentryRole.Factory().key, SentryRole.Arguments(id, spec), id),
             )
             worker = spawned.id
-            val sentry = ISentry.Stub.asInterface(spawned.endpoint)
+            val sentry = SentryControlBinder.asClient(spawned.endpoint)
             sentry.initialize()
             val stdout = kotlinx.coroutines.coroutineScope {
                 val readOut = async(Dispatchers.IO) {
@@ -128,7 +125,7 @@ class ConsoleRootfsTest {
                     }
                 }
                 val exit = CompletableDeferred<Int>()
-                sentry.addListener(object : ISentryListener.Stub() {
+                sentry.addListener(object : SentryListener {
                     override fun onExit(code: Int) {
                         exit.complete(code)
                     }

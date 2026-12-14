@@ -3,15 +3,14 @@ package com.github.rosetta.sys.display
 import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import com.github.rosetta.binder.BinderCallbackRegistry
 import com.github.rosetta.worker.Role
 import com.github.rosetta.worker.RoleFactory
 import com.github.rosetta.worker.WorkerEnvironment
-import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.StringArgument
 import com.google.auto.service.AutoService
@@ -45,11 +44,11 @@ import kotlinx.serialization.json.Json
  * presentation inside an isolated Worker process.
  */
 class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
-    Role<StringArgument, IDisplay>(arguments, environment) {
+    Role<StringArgument, DisplayControl>(arguments, environment) {
 
     @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : RoleFactory<StringArgument, IDisplay> {
+    class Factory : RoleFactory<StringArgument, DisplayControl> {
         override val key = KEY
         override val argumentsType = StringArgument::class.java
         override val argumentsSerializer = StringArgument.serializer()
@@ -57,7 +56,11 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         override fun create(arguments: StringArgument, environment: WorkerEnvironment) =
             DisplayRole(arguments, environment)
 
-        override fun asInterface(binder: IBinder): IDisplay = IDisplay.Stub.asInterface(binder)
+        override fun asClient(binder: IBinder): DisplayControl =
+            DisplayControlBinder.asClient(binder)
+
+        override fun asBinder(endpoint: DisplayControl, scope: CoroutineScope): IBinder =
+            DisplayControlBinder.asBinder(endpoint, scope)
     }
 
     @Serializable
@@ -68,7 +71,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     private val socketDir: File by lazy {
         DisplaySockets.socketDirectory(applicationContext, containerId)
     }
-    private val listeners = RemoteCallbackList<IDisplayListener>()
+    private val listeners = BinderCallbackRegistry<DisplaySessionListener>()
     private val surfaceMutex = Mutex()
     private val stateRef = AtomicReference(DisplayState())
     private val sessionScope = CoroutineScope(
@@ -84,19 +87,19 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     // Keeps the container's display worker alive across Supervisor restarts while SentryRole owns it.
     override val retainSelf: Boolean = true
 
-    override val endpoint: IDisplay = object : AbstractDisplayStub(scope) {
-        override fun socketDirectory(): String = syncBinder {
+    override val endpoint: DisplayControl = object : DisplayControl {
+        override fun socketDirectory(): String {
             check(nativeSession != null) { "Display session unavailable for $containerId" }
-            socketDir.absolutePath
+            return socketDir.absolutePath
         }
 
         override fun state(): DisplayState = stateRef.get()
 
-        override fun openInputChannel(): ParcelFileDescriptor = syncBinder {
+        override fun openInputChannel(): ParcelFileDescriptor {
             val session = checkNotNull(nativeSession) {
                 "Display session unavailable for $containerId"
             }
-            ParcelFileDescriptor.adoptFd(session.openInputChannel())
+            return ParcelFileDescriptor.adoptFd(session.openInputChannel())
         }
 
         override suspend fun attachSurface(
@@ -108,7 +111,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             physWidthMm: Int,
             physHeightMm: Int,
             generation: Long,
-        ): ParcelUnit {
+        ) {
             try {
                 surfaceMutex.withLock {
                     val session = checkNotNull(nativeSession) {
@@ -145,10 +148,9 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             } finally {
                 surface.release()
             }
-            return ParcelUnit
         }
 
-        override suspend fun detachSurface(generation: Long): ParcelUnit {
+        override suspend fun detachSurface(generation: Long) {
             surfaceMutex.withLock {
                 if (generation != surfaceGeneration) {
                     Log.i(
@@ -160,7 +162,6 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                 nativeSession?.detachWindow()
                 updateState { copy(surfaceAttached = false, firstFramePresented = false) }
             }
-            return ParcelUnit
         }
 
         override fun updateScale(scale: Float) {
@@ -186,7 +187,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             nativeSession?.setClipboard(mimeType, data)
         }
 
-        override fun registerListener(listener: IDisplayListener) {
+        override fun registerListener(listener: DisplaySessionListener) {
             listeners.register(listener)
             try {
                 listener.onStateChanged(stateRef.get())
@@ -194,7 +195,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             }
         }
 
-        override fun unregisterListener(listener: IDisplayListener) {
+        override fun unregisterListener(listener: DisplaySessionListener) {
             listeners.unregister(listener)
         }
     }
@@ -264,7 +265,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         current?.shutdown()
         sessionScope.coroutineContext.job.cancelAndJoin()
         current?.close()
-        listeners.kill()
+        listeners.clear()
     }
 
     private suspend fun collectDisplayEvents(session: NativeDisplaySession) {
@@ -373,18 +374,8 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         broadcast { it.onStateChanged(next) }
     }
 
-    private fun broadcast(deliver: (IDisplayListener) -> Unit) {
-        val count = listeners.beginBroadcast()
-        try {
-            for (i in 0 until count) {
-                try {
-                    deliver(listeners.getBroadcastItem(i))
-                } catch (_: RemoteException) {
-                }
-            }
-        } finally {
-            listeners.finishBroadcast()
-        }
+    private fun broadcast(deliver: (DisplaySessionListener) -> Unit) {
+        listeners.broadcast(deliver)
     }
 
     companion object {

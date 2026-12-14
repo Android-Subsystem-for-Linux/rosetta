@@ -78,7 +78,7 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 ### Worker 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `IWorker.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `WorkerControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 

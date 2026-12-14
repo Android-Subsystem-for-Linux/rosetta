@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.WorkerConnection
 import com.github.rosetta.worker.parcel.WorkerId
@@ -113,7 +114,7 @@ class WorkerManager(
         val remote = binding.connect()
         expected?.let {
             check(it.launch == record.launch && it.component == record.component)
-            check(it.binder == remote.asBinder()) { "Replacement cannot be adopted" }
+            check(it.binder == BinderRpc.binderOf(remote)) { "Replacement cannot be adopted" }
         }
         val value = binding.call { remote.connect() }
         val description = value.description
@@ -155,7 +156,10 @@ class WorkerManager(
     }
 
     /** Calls the Worker's management interface, which every role shares. */
-    suspend fun <Result> callWorker(id: WorkerId, action: suspend (IWorker) -> Result): Result {
+    suspend fun <Result> callWorker(
+        id: WorkerId,
+        action: suspend (WorkerControl) -> Result,
+    ): Result {
         val connection = requireNotNull(mutex.withLock { connections[id] })
         connection.ready.await()
         val remote = requireNotNull(connection.binding.endpoint)

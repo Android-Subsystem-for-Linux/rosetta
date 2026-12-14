@@ -5,8 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.worker.ISupervisor
 import com.github.rosetta.worker.QueuedWork
+import com.github.rosetta.worker.Supervisor
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.google.protobuf.ByteString
 import io.grpc.CallOptions
@@ -59,7 +59,7 @@ internal class RunscSession(
     private val inputStopped = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private lateinit var owner: Job
-    private lateinit var endpoint: CompletableDeferred<ISupervisor>
+    private lateinit var endpoint: CompletableDeferred<Supervisor>
     private lateinit var startReceived: CompletableDeferred<Unit>
     private val controlMutex = Mutex()
     private var pendingStart: CompletableDeferred<RunscEdgeProto.SupervisorStartResult>? = null

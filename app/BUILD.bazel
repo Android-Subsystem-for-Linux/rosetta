@@ -25,6 +25,7 @@ _STATIC_ASSETS = glob(["src/main/assets/**"])
 
 _APP_DEPS = [
     "//devtools/android",
+    "//framework/binder/runtime",
     "//framework/startup/hilt",
     "//runtime/audio/android",
     "//runtime/core/android",

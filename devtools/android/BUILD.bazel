@@ -11,6 +11,7 @@ kt_android_module(
     resource_files = glob(["src/main/res/**"]),
     deps = [
         "//contracts/proto:proto_jvm",
+        "//framework/binder/runtime",
         "//framework/worker/runtime",
         "//runtime/core/android",
         "@android_maven//:io_grpc_grpc_okhttp",

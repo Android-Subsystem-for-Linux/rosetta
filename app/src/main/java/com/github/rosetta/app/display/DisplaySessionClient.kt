@@ -13,16 +13,16 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import com.github.rosetta.sys.display.DisplayControl
+import com.github.rosetta.sys.display.DisplayControlBinder
+import com.github.rosetta.sys.display.DisplaySessionListener
+import com.github.rosetta.sys.display.DisplaySessionListenerBinder
 import com.github.rosetta.sys.display.DisplaySockets
 import com.github.rosetta.sys.display.DisplayState
-import com.github.rosetta.sys.display.IDisplay
-import com.github.rosetta.sys.display.IDisplayListener
 import com.github.rosetta.sys.display.activity.SafeInsets
-import com.github.rosetta.sys.display.attachSurface
-import com.github.rosetta.sys.display.detachSurface
-import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.find
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
@@ -36,7 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Manages the [SupervisorService] binding, `display:<containerId>` endpoint discovery,
  * generation-guarded surface attach/detach, `SOCK_SEQPACKET` input channel opening, and
- * [IDisplay] control IPC for [DisplayController].
+ * [DisplayControl] IPC for [DisplayController].
  */
 internal class DisplaySessionClient(
     private val context: Context,
@@ -76,12 +76,12 @@ internal class DisplaySessionClient(
         }
     }
 
-    private var supervisor: ISupervisor? = null
+    private var supervisor: Supervisor? = null
     private var supervisorBound = false
     private var connectJob: Job? = null
 
     @Volatile
-    private var endpoint: IDisplay? = null
+    private var endpoint: DisplayControl? = null
 
     private var activeGeneration = -1L
     private var lastSurface: Surface? = null
@@ -92,7 +92,7 @@ internal class DisplaySessionClient(
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            supervisor = ISupervisor.Stub.asInterface(service)
+            supervisor = SupervisorBinder.asClient(service)
             discover()
         }
 
@@ -102,19 +102,21 @@ internal class DisplaySessionClient(
         }
     }
 
-    private val listener = object : IDisplayListener.Stub() {
-        override fun onStateChanged(state: DisplayState) {
-            scope.launch { callbacks.onStateChanged(state) }
-        }
+    private val listener = DisplaySessionListenerBinder.bind(
+        object : DisplaySessionListener {
+            override fun onStateChanged(state: DisplayState) {
+                scope.launch { callbacks.onStateChanged(state) }
+            }
 
-        override fun onClipboardChanged(mimeType: String, data: ByteArray) {
-            scope.launch { callbacks.onClipboardChanged(mimeType, data) }
-        }
+            override fun onClipboardChanged(mimeType: String, data: ByteArray) {
+                scope.launch { callbacks.onClipboardChanged(mimeType, data) }
+            }
 
-        override fun onManualImeToggle(show: Boolean) {
-            scope.launch { callbacks.onManualImeToggle(show) }
-        }
-    }
+            override fun onManualImeToggle(show: Boolean) {
+                scope.launch { callbacks.onManualImeToggle(show) }
+            }
+        },
+    )
 
     fun start(initialScale: Float) {
         currentScale = initialScale
@@ -179,7 +181,7 @@ internal class DisplaySessionClient(
         send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
-    inline fun send(block: (IDisplay) -> Unit) {
+    inline fun send(block: (DisplayControl) -> Unit) {
         val target = endpoint ?: return
         try {
             block(target)
@@ -244,14 +246,14 @@ internal class DisplaySessionClient(
         }
     }
 
-    private suspend fun findDisplayWithRetry(): IDisplay? {
+    private suspend fun findDisplayWithRetry(): DisplayControl? {
         val sup = supervisor ?: return null
         val candidates = DisplaySockets.workerNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
-                val worker = runCatching { sup.find(name) }.getOrNull()
-                if (worker?.endpoint != null) {
-                    return IDisplay.Stub.asInterface(worker.endpoint)
+                val endpoint = runCatching { sup.find(name) }.getOrNull()?.endpoint
+                if (endpoint != null) {
+                    return DisplayControlBinder.asClient(endpoint)
                 }
             }
             delay(DISCOVERY_POLL)

@@ -8,13 +8,12 @@ import android.net.Uri
 import android.os.IBinder
 import android.webkit.CookieManager
 import com.github.rosetta.app.R
-import com.github.rosetta.sys.core.IEngine
-import com.github.rosetta.sys.core.readConfig
-import com.github.rosetta.sys.core.socketPath
-import com.github.rosetta.sys.core.updateConfig
-import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.binder.BinderRpc
+import com.github.rosetta.sys.core.EngineControl
+import com.github.rosetta.sys.core.EngineControlBinder
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
-import com.github.rosetta.worker.find
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FilterInputStream
@@ -58,14 +57,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
 
     /** Live Binder connection to `:supervisor` and the persistent Docker engine worker. */
     class EngineConnection(
-        val supervisor: ISupervisor,
-        val engine: IEngine,
+        val supervisor: Supervisor,
+        val engine: EngineControl,
         val socketPath: String,
         val docker: DockerSocketClient,
         private val unbindAction: () -> Unit,
     ) : AutoCloseable {
         fun isAlive(): Boolean =
-            supervisor.asBinder().isBinderAlive && engine.asBinder().isBinderAlive
+            BinderRpc.binderOf(supervisor).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
 
         override fun close() = unbindAction()
     }
@@ -75,8 +74,8 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val connection: EngineConnection,
         private val secrets: ArcaneCredentials.Secrets,
     ) : AutoCloseable {
-        val supervisor: ISupervisor get() = connection.supervisor
-        val engine: IEngine get() = connection.engine
+        val supervisor: Supervisor get() = connection.supervisor
+        val engine: EngineControl get() = connection.engine
         val docker: DockerSocketClient get() = connection.docker
         val origin = ARCANE_ORIGIN
         val landingUrl = "$ARCANE_ORIGIN/containers"
@@ -174,7 +173,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val (supervisor, unbind) = bindSupervisor()
         return try {
             val engine = awaitEngine(supervisor)
-            val socketPath = engine.socketPath().payload
+            val socketPath = engine.socketPath()
             EngineConnection(
                 supervisor = supervisor,
                 engine = engine,
@@ -188,8 +187,8 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         }
     }
 
-    suspend fun ensureLoopbackDefaultIp(engine: IEngine) {
-        val raw = engine.readConfig().payload.trim()
+    suspend fun ensureLoopbackDefaultIp(engine: EngineControl) {
+        val raw = engine.readConfig().trim()
         val parsed = JSON.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
         if (parsed.containsKey("ip")) return
         val updated = buildJsonObject {
@@ -225,13 +224,13 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         return Session(connection, config.secrets)
     }
 
-    private suspend fun bindSupervisor(): Pair<ISupervisor, () -> Unit> {
+    private suspend fun bindSupervisor(): Pair<Supervisor, () -> Unit> {
         val intent = Intent(appContext, SupervisorService::class.java)
         appContext.startForegroundService(intent)
-        val ready = CompletableDeferred<ISupervisor>()
+        val ready = CompletableDeferred<Supervisor>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                ready.complete(ISupervisor.Stub.asInterface(service))
+                ready.complete(SupervisorBinder.asClient(service))
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
@@ -259,14 +258,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         }
     }
 
-    private suspend fun awaitEngine(supervisor: ISupervisor): IEngine =
+    private suspend fun awaitEngine(supervisor: Supervisor): EngineControl =
         withTimeout(ENGINE_TIMEOUT) {
             var endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
             while (endpoint == null) {
                 delay(POLL_INTERVAL)
                 endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
             }
-            IEngine.Stub.asInterface(endpoint)
+            EngineControlBinder.asClient(endpoint)
         }
 
     /**

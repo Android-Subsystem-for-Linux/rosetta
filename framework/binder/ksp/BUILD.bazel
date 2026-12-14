@@ -1,0 +1,54 @@
+load("@rules_java//java:defs.bzl", "java_import")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:ksp2.bzl", "ksp2_generate")
+
+package(default_visibility = ["//visibility:public"])
+
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_DEPS = [
+    "//framework/binder/annotations",
+    "@android_maven//:com_google_auto_service_auto_service_annotations",
+    "@android_maven//:com_google_devtools_ksp_symbol_processing_api",
+    "@android_maven//:com_squareup_kotlinpoet_ksp",
+]
+
+ksp2_generate(
+    name = "ksp_gen",
+    srcs = _MAIN_SRCS,
+    module_name = "binder_ksp",
+    plugins = [
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    deps = _DEPS,
+)
+
+filegroup(
+    name = "ksp_gen_res",
+    srcs = [":ksp_gen"],
+    output_group = "res_jar",
+)
+
+java_import(
+    name = "ksp_resources",
+    jars = [":ksp_gen_res"],
+)
+
+kt_jvm_library(
+    name = "ksp",
+    srcs = _MAIN_SRCS,
+    exports = [":ksp_resources"],
+    deps = _DEPS + [":ksp_resources"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = glob(["src/**/*.kt"]),
+)
+
+detekt_test(
+    name = "ksp_detekt_test",
+    targets = [":ksp"],
+)

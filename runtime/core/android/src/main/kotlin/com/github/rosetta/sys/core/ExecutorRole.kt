@@ -1,7 +1,6 @@
 package com.github.rosetta.sys.core
 
 import android.os.IBinder
-import android.os.IInterface
 import android.os.Parcelable
 import com.github.rosetta.sys.core.shim.createExecutorBinder
 import com.github.rosetta.worker.Role
@@ -10,11 +9,12 @@ import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.RoleKey
 import com.google.auto.service.AutoService
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
 class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
-    Role<ExecutorRole.Arguments, IInterface>(arguments, environment) {
+    Role<ExecutorRole.Arguments, IBinder>(arguments, environment) {
     @Parcelize
     @Serializable
     data class Arguments(val nativeThreads: Int) : Parcelable {
@@ -29,7 +29,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : RoleFactory<Arguments, IInterface> {
+    class Factory : RoleFactory<Arguments, IBinder> {
         override val key = RoleKey("executor")
         override val argumentsType = Arguments::class.java
         override val argumentsSerializer = Arguments.serializer()
@@ -37,7 +37,9 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun create(arguments: Arguments, environment: WorkerEnvironment) =
             ExecutorRole(arguments, environment)
 
-        override fun asInterface(binder: IBinder): IInterface = IInterface { binder }
+        override fun asClient(binder: IBinder): IBinder = binder
+
+        override fun asBinder(endpoint: IBinder, scope: CoroutineScope): IBinder = endpoint
     }
 
     override suspend fun close() {
@@ -45,15 +47,14 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
         // close returns. No guest I/O or authoritative state needs a Rust join.
     }
 
-    override val endpoint: IInterface = run {
+    override val endpoint: IBinder = run {
         val nativeBinder = createExecutorBinder(
             (arguments.nativeThreads + 1).toUInt(),
             context.applicationInfo.uid.toUInt(),
             File(context.codeCacheDir, CODE_CACHE).path,
         )
         check(nativeBinder != 0UL) { "createExecutorBinder returned null AIBinder" }
-        val binder = NdkBinderInterop.toJavaBinder(nativeBinder)
-        IInterface { binder }
+        NdkBinderInterop.toJavaBinder(nativeBinder)
     }
 
     private companion object {

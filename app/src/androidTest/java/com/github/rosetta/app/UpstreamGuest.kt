@@ -6,9 +6,10 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.sys.core.ISentryListener
-import com.github.rosetta.sys.core.start
-import com.github.rosetta.worker.ISupervisor
+import com.github.rosetta.sys.core.SentryListener
+import com.github.rosetta.sys.core.SentryListenerBinder
+import com.github.rosetta.worker.Supervisor
+import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
 import java.io.File
 import java.io.IOException
@@ -34,8 +35,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-/** Test-side execution through public AIDL, with one fresh container per invocation. */
-internal class UpstreamGuest(val supervisor: ISupervisor) {
+/** Test-side execution through public Binder RPC, with one fresh container per invocation. */
+internal class UpstreamGuest(val supervisor: Supervisor) {
     data class Result(
         val rc: Int,
         val text: String,
@@ -97,11 +98,13 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         private val output = Output(directory, scope)
         private val id = "upstream-${UUID.randomUUID()}"
         private val exited = CompletableDeferred<Int>(scope.coroutineContext.job)
-        private val listener = object : ISentryListener.Stub() {
-            override fun onExit(code: Int) {
-                exited.complete(code)
-            }
-        }
+        private val listener = SentryListenerBinder.bind(
+            object : SentryListener {
+                override fun onExit(code: Int) {
+                    exited.complete(code)
+                }
+            },
+        )
         private val timings = linkedMapOf<String, Double>()
         private var container: GuestContainer? = null
         private var rc = 1
@@ -301,10 +304,10 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
 
         suspend fun <T> withSupervisor(context: Context, action: suspend (UpstreamGuest) -> T): T =
             coroutineScope {
-                val ready = CompletableDeferred<ISupervisor>(coroutineContext.job)
+                val ready = CompletableDeferred<Supervisor>(coroutineContext.job)
                 val connection = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                        ready.complete(ISupervisor.Stub.asInterface(binder))
+                        ready.complete(SupervisorBinder.asClient(binder))
                     }
 
                     override fun onServiceDisconnected(name: ComponentName) = Unit

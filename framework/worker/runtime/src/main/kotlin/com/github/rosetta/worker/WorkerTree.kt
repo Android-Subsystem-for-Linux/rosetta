@@ -5,7 +5,6 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.worker.parcel.AssetFileResult
 import com.github.rosetta.worker.parcel.NamedWorker
-import com.github.rosetta.worker.parcel.ParcelUnit
 import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.RoleKey
 import com.github.rosetta.worker.parcel.SpawnedWorker
@@ -102,10 +101,10 @@ class WorkerTree(
         claimed: MutableSet<WorkerId>,
     ) {
         workers.connect(launch, true, expected)
-        workers.callWorker(launch.id) { worker -> worker.attachHost(Host(launch.id)) }
+        workers.callWorker(launch.id) { worker -> worker.attachHost(hostEndpoint(launch.id)) }
         workers.ready(launch.id)
         claimed += launch.id
-        val children = workers.callWorker(launch.id) { worker -> worker.children() }.items
+        val children = workers.callWorker(launch.id) { worker -> worker.children() }
         // A child that died, for example while Supervisor was gone, is retired as an orphan
         // without failing its parent.
         for (child in children) {
@@ -182,7 +181,7 @@ class WorkerTree(
         var spawned: SpawnedWorker? = null
         try {
             val connection = workers.connect(launch)
-            workers.callWorker(launch.id) { worker -> worker.attachHost(Host(launch.id)) }
+            workers.callWorker(launch.id) { worker -> worker.attachHost(hostEndpoint(launch.id)) }
             workers.ready(launch.id)
             spawned = SpawnedWorker(workers.reference(launch.id), connection.roleEndpoint)
             return spawned
@@ -272,23 +271,24 @@ class WorkerTree(
         action()
     }
 
+    private fun hostEndpoint(owner: WorkerId): WorkerHost =
+        WorkerHostBinder.asClient(WorkerHostBinder.asBinder(Host(owner), scope))
+
     /** One per Worker; holding it is what lets that Worker manage its own children. */
-    inner class Host(private val owner: WorkerId) : AbstractWorkerHostStub(scope) {
+    inner class Host(private val owner: WorkerId) : WorkerHost {
         override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
             this@WorkerTree.spawn(request, owner)
 
-        override suspend fun stop(child: WorkerId): ParcelUnit {
-            val record = store.get(child) ?: return ParcelUnit
+        override suspend fun stop(child: WorkerId) {
+            val record = store.get(child) ?: return
             check(record.parent == owner) {
                 "Worker ${child.value} is not a child of ${owner.value}"
             }
             this@WorkerTree.stop(child)
-            return ParcelUnit
         }
 
-        override suspend fun exited(code: Int): ParcelUnit {
+        override suspend fun exited(code: Int) {
             store.reportExit(owner, code)
-            return ParcelUnit
         }
 
         override suspend fun openAssetFd(name: String): AssetFileResult = assets.open(name)

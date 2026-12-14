@@ -43,7 +43,7 @@ flowchart TB
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
 
 - **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `WorkerRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`。`IExecutor.attach` 借用 `memory`/`control`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 立即以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后再解码校验；任何失败路径均确定性关闭全部 FD。
-- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `IWorkerHost.stop` 主动终止并等待原 `IWorker` Binder 死亡；`attach` 成功后若就绪消息解析或建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `WorkerHost.stop` 主动终止并等待原 `WorkerControl` Binder 死亡；`attach` 成功后若就绪消息解析或建链失败，直接关闭终止 pipe 并经 `DetachAsync` 等待原 Binder 死亡。
 - **同类结构取舍**：`StateSnapshot`/`SentryState`/`WorkerInfo` 分别是内核运行态、容器 Binder 态与 Supervisor 记录，需要转换而非同一消息镜像；systrap 共享结构与 `FilesUpdated` 保持原生协议参数；`WorkerLaunch` 继续 JSON 持久化。
 
 | 关键实现文件 | 职责 |

@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [DevTools CLI 概览](overview.md) · [Binder 协议](../ipc/binder.md) · [术语表](../../guide/glossary.md)
 
-**宿主机 `devtools runsc` 通过 `content read /attach` 触发设备端 `DevToolsProvider`（角色与进程归属见[概览](overview.md)），再经 `adb reverse` 建立唯一一条认证 h2c gRPC 流。** 暖路径直接复用已有 `ISupervisor` 绑定（或 100 ms 短探测取得已运行的 `SupervisorService`）；冷启动时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`，就绪后发送 `SupervisorConnected`。前台命令的 stdio 由宿主机持有，gRPC 保持二进制字节，`Exit` 决定 CLI 退出码。
+**宿主机 `devtools runsc` 通过 `content read /attach` 触发设备端 `DevToolsProvider`（角色与进程归属见[概览](overview.md)），再经 `adb reverse` 建立唯一一条认证 h2c gRPC 流。** 暖路径直接复用已有 `Supervisor` 绑定（或 100 ms 短探测取得已运行的 `SupervisorService`）；冷启动时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`，就绪后发送 `SupervisorConnected`。前台命令的 stdio 由宿主机持有，gRPC 保持二进制字节，`Exit` 决定 CLI 退出码。
 
 ---
 
@@ -20,7 +20,7 @@ sequenceDiagram
     alt Supervisor 尚未绑定
         P->>C: StartSupervisor
         C->>A: adb shell am start-foreground-service
-        A->>S: 启动并交付 onServiceConnected(ISupervisor)
+        A->>S: 启动并交付 onServiceConnected(Supervisor)
         C-->>P: SupervisorStartResult{success}
     end
     P->>C: SupervisorConnected
@@ -42,7 +42,7 @@ sequenceDiagram
 
 ### `SupervisorConnector` 绑定与重绑
 
-`DevToolsProvider` 通过 `SupervisorConnector` 用 Application Context、`flags=0`（不用 `BIND_AUTO_CREATE`）维护全进程共享的唯一 `ServiceConnection`，在主线程串行处理 SDK 绑定与回调、协程内等待（单 CLI 取消不影响其他会话），不复用带 `IWorker` 语义的 `ServiceBinding`。
+`DevToolsProvider` 通过 `SupervisorConnector` 用 Application Context、`flags=0`（不用 `BIND_AUTO_CREATE`）维护全进程共享的唯一 `ServiceConnection`，在主线程串行处理 SDK 绑定与回调、协程内等待（单 CLI 取消不影响其他会话），不复用带 `WorkerControl` 语义的 `ServiceBinding`。
 
 ```mermaid
 stateDiagram-v2
@@ -62,7 +62,7 @@ stateDiagram-v2
 
 - **按连接身份防错乱**：迟到的旧 `ServiceConnection` 回调按对象身份校验丢弃，不覆盖新引用。
 - **确定性失败**：`onNullBinding` 与 `SecurityException` 立即释放绑定并经 gRPC `EdgeError` + `Exit(1)` 返回错误，不无限重试；Provider 关闭时取消进程作用域并解绑。
-- **契约遵循**：严格遵循 Android [`ServiceConnection`](https://developer.android.com/reference/android/content/ServiceConnection) 与 [`Context.bindService`](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int)) 契约；`ISupervisor` 各方法内部仍等待 `readyGate`。
+- **契约遵循**：严格遵循 Android [`ServiceConnection`](https://developer.android.com/reference/android/content/ServiceConnection) 与 [`Context.bindService`](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int)) 契约；`Supervisor` 各方法内部仍等待 `readyGate`。
 
 ---
 
@@ -77,7 +77,7 @@ stateDiagram-v2
 | 宿主机 → Android (`DownFrame`) | `supervisor_start_result` | 答复 `StartSupervisor`（`success`、`error`） |
 | 宿主机 → Android (`DownFrame`) | `start` | 首个且唯一的业务分派帧，携带完整结构化参数 |
 | 宿主机 → Android (`DownFrame`) | `stdin` / `stdin_eof` | 原始输入分块 / `true` 关闭输入继续收输出 |
-| Android → 宿主机 (`UpFrame`) | `start_supervisor` / `supervisor_connected` | 请求宿主机执行 `am start-foreground-service` / 确认已持有效 `ISupervisor` |
+| Android → 宿主机 (`UpFrame`) | `start_supervisor` / `supervisor_connected` | 请求宿主机执行 `am start-foreground-service` / 确认已持有效 `Supervisor` |
 | Android → 宿主机 (`UpFrame`) | `stdout` / `stderr` / `stdout_eof` | 原始输出分块 / TCP 转发关闭宿主机连接写端 |
 | Android → 宿主机 (`UpFrame`) | `error` / `exit` | 可读 `EdgeError`（随后必非零退出）/ 有界排空后发送一次 `Exit{code}` |
 
@@ -107,7 +107,7 @@ flowchart TB
     End --> Close["关闭 FD / 结束流 / 释放本次资源"]
 ```
 
-多个 CLI 共享 `DevToolsProvider` 的唯一 `ISupervisor` 绑定；Provider 按 `(port, token)` 幂等去重，并在独立 `SupervisorJob` 子作用域并发执行各会话，单会话故障不影响其他 CLI。
+多个 CLI 共享 `DevToolsProvider` 的唯一 `Supervisor` 绑定；Provider 按 `(port, token)` 幂等去重，并在独立 `SupervisorJob` 子作用域并发执行各会话，单会话故障不影响其他 CLI。
 
 | 资源 | 所有者与交接 |
 |---|---|
@@ -120,6 +120,6 @@ flowchart TB
 ### 期限、背压与故障处理
 
 - **90 秒总引导期限**：`content` 引导、FGS 启动重试与 gRPC 建连共用 90 秒总期限（宿主机 `_BOOTSTRAP_DEADLINE_SEC = 90.0`，Android 侧 `STARTUP_TIMEOUT = 90.seconds`），重试不重新计时。首次尝试发送 `Start` 前瞬时断连允许重新接入；发出后拒绝替代流、不重放命令。
-- **流量与取消**：前台 stdio 使用 16 KiB 分块、有界队列与挂起背压，经 `FileChannel` 在 `runInterruptible` 中读写以响应取消。TCP 转发发完 `stdout_eof` 后通过 `:supervisor` 进程 `QueuedWork` `MessageQueue` 监听挂断事件。阻塞/I/O 类 Binder 调用走 `ParcelCancellableContinuation` 穿透取消，会话登记用短时 `synchronized` 保护，不嵌套 `runBlocking`。
+- **流量与取消**：前台 stdio 使用 16 KiB 分块、有界队列与挂起背压，经 `FileChannel` 在 `runInterruptible` 中读写以响应取消。TCP 转发发完 `stdout_eof` 后通过 `:supervisor` 进程 `QueuedWork` `MessageQueue` 监听挂断事件。阻塞/I/O 类 Binder 调用走 `framework/binder` 的 `BinderReplyRouter` / `TX_CANCEL` 穿透取消，会话登记用短时 `synchronized` 保护，不嵌套 `runBlocking`。
 - **退出排空与退出码**：命令退出后 stdout/stderr 各最多排空 2 秒（防止后代持写端卡死），已入队输出先于 `Exit` 发送。CLI 仅在收到合法 `Exit` 时采用其退出码；缺失 `Exit`、提前 EOF、协议错误或 ADB 断连均非零退出。
 - **隧道清理**：每次 CLI 只建立并清理自己创建的 `adb reverse`，不用 `remove-all`，不重启 ADB server。测试运行器超时先发 `SIGTERM` 让 CLI 清理流和隧道，有界收尾仍未退出才 `SIGKILL`。

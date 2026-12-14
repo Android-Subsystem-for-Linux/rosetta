@@ -34,25 +34,13 @@ kt_android_module(
     enable_parcelize = True,
     enable_serialization = True,
     exports = [
-        "//framework/worker/runtime",
         "//contracts/proto:proto_jvm",
+        "//framework/binder/runtime",
+        "//framework/worker/runtime",
     ],
     extra_srcjars = [":gobind_srcjar"],
-    idl_deps = [
-        "//framework/worker/runtime:runtime_aidl",
-    ],
-    idl_parcelables = glob([
-        "src/main/aidl/com/github/rosetta/sys/core/parcel/*.aidl",
-    ]),
-    idl_srcs = [
-        "src/main/aidl/com/github/rosetta/sys/core/IEngine.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/IExecSession.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/IExecSessionListener.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/ISentry.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/ISentryListener.aidl",
-    ],
     ksp_plugins = [
-        "//framework/worker/ksp",
+        "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     manifest = "src/main/AndroidManifest.xml",
@@ -62,8 +50,9 @@ kt_android_module(
     ],
     deps = [
         ":shim_uniffi",
-        "//framework/worker/runtime",
         "//contracts/proto:proto_jvm",
+        "//framework/binder/runtime",
+        "//framework/worker/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:net_java_dev_jna_jna",
