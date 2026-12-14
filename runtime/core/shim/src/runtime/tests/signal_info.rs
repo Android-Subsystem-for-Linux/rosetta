@@ -41,7 +41,7 @@ fn captured_siginfo_keeps_errno_padding_and_union_except_logical_address() {
 }
 
 #[test]
-fn synthetic_fault_and_syscall_use_distinct_uapi_unions() {
+fn synthetic_fault_and_interrupt_use_distinct_uapi_unions() {
     let fault = Fault::software(libc::SIGILL, linux::ILL_ILLOPC as i32, 0xface_1000);
     assert_eq!(
         (fault.signal(), fault.code(), fault.address()),
@@ -51,19 +51,6 @@ fn synthetic_fault_and_syscall_use_distinct_uapi_unions() {
         (fault.info().errno(), fault.native_pc, fault.syndrome),
         (0, None, None)
     );
-    let info = SignalInfo::syscall(0x1234_ffff_ffff_fffe, 0x1234_1004);
-    let mut bytes = Bytes(*info.bytes());
-    let syscall = unsafe { &*bytes.as_mut_ptr().cast::<linux::siginfo>() };
-    let syscall = unsafe { syscall.__bindgen_anon_1.__bindgen_anon_1 };
-    assert_eq!(
-        (syscall.si_signo, syscall.si_errno, syscall.si_code),
-        (libc::SIGSYS, 0, linux::SYS_SECCOMP as i32)
-    );
-    let union = unsafe { syscall._sifields._sigsys };
-    assert_eq!(union._call_addr as u64, 0x1234_1004);
-    assert_eq!(union._syscall, -2);
-    assert_eq!(union._arch, linux_raw_sys::ptrace::AUDIT_ARCH_AARCH64);
-    assert!(info.with_fault_address(0x55).is_none());
     let interrupt = Fault::interrupt();
     assert_eq!((interrupt.signal(), interrupt.code()), (libc::SIGCHLD, 0));
     assert!(interrupt.info().with_fault_address(0x55).is_none());

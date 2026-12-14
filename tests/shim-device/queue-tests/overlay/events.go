@@ -1,55 +1,61 @@
 //go:build arm64
 
-package systrap
+package asl
 
 import (
 	"fmt"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/sentry/arch"
 )
 
-func (f *shimQueueFixture) checkEvent(sc *sharedContext, expected shimQueueExpected, round int) error {
-	shared := sc.shared
-	signal := linux.SIGSYS
-	state := sysmsg.ContextStateSyscallTrap
+func (f *shimQueueFixture) checkEvent(sc *contextSlot, state uint32, _ shimQueueExpected, round int) error {
+	raw := sc.raw
 	switch f.event {
+	case "syscall":
+		switch state {
+		case wire.DoorbellDoneSyscallDetached, wire.DoorbellDoneSyscallAffine, wire.DoorbellDetachingSyscall:
+		default:
+			return fmt.Errorf("event syscall context %d round %d unexpected doorbell state %d", sc.cid, round, state)
+		}
+		if f.reuse != "affine" && state != wire.DoorbellDoneSyscallDetached {
+			return fmt.Errorf("event syscall detached mode got state %d", state)
+		}
+		// Syscall fast path does not touch SignalInfo or SigError.
+		if raw.SignalInfo.Signo != shimQueueSentinelSigno || raw.SigError != 0 {
+			return fmt.Errorf("context %d round %d syscall clobbered SignalInfo=%+v SigError=%#x", sc.cid, round, raw.SignalInfo, raw.SigError)
+		}
+		return nil
 	case "interrupt":
-		signal, state = linux.SIGCHLD, sysmsg.ContextStateFault
+		switch state {
+		case wire.DoorbellDoneFaultDetached, wire.DoorbellDoneFaultAffine, wire.DoorbellDetachingFault:
+		default:
+			return fmt.Errorf("event interrupt context %d round %d unexpected doorbell state %d", sc.cid, round, state)
+		}
+		if raw.SignalInfo.Signo != int32(linux.SIGCHLD) || raw.SignalInfo.Code != 0 || raw.SignalInfo.Errno != 0 || raw.SigError != 0 {
+			return fmt.Errorf("context %d round %d software interrupt header differs: siginfo=%+v sigerr=%#x", sc.cid, round, raw.SignalInfo, raw.SigError)
+		}
+		return nil
 	case "read", "write":
-		signal, state = linux.SIGSEGV, sysmsg.ContextStateFault
-	}
-	if sc.state() != state || shared.Signo != int64(signal) || shared.SignalInfo.Signo != int32(signal) {
-		return fmt.Errorf("event %s context %d state/signal differs: state=%v signo=%d siginfo=%+v", f.event, sc.contextID, sc.state(), shared.Signo, shared.SignalInfo)
-	}
-	if f.event == "read" || f.event == "write" {
+		switch state {
+		case wire.DoorbellDoneFaultDetached, wire.DoorbellDoneFaultAffine, wire.DoorbellDetachingFault:
+		default:
+			return fmt.Errorf("event %s context %d round %d unexpected doorbell state %d", f.event, sc.cid, round, state)
+		}
+		if raw.SignalInfo.Signo != int32(linux.SIGSEGV) {
+			return fmt.Errorf("event %s context %d round %d unexpected signo %d", f.event, sc.cid, round, raw.SignalInfo.Signo)
+		}
 		access := hostarch.Read
 		if f.event == "write" {
 			access = hostarch.Write
 		}
-		if shared.SignalInfo.Addr() != 0x1f000 || shared.SigError == 0 || sigErrorToAccessType(shared.SigError) != access {
-			return fmt.Errorf("event %s context %d address/syndrome/access differs: addr=%#x syndrome=%#x access=%v", f.event, sc.contextID, shared.SignalInfo.Addr(), shared.SigError, sigErrorToAccessType(shared.SigError))
+		if raw.SignalInfo.Addr() != 0x1f000 || raw.SigError == 0 || hostarch.ESRAccessType(raw.SigError) != access {
+			return fmt.Errorf("event %s context %d address/syndrome/access differs: addr=%#x syndrome=%#x access=%v", f.event, sc.cid, raw.SignalInfo.Addr(), raw.SigError, hostarch.ESRAccessType(raw.SigError))
 		}
-		// No same-thread native oracle is present in this interoperation test.
-		// Preserve the observed errno/code instead of claiming byte equivalence.
-		fmt.Printf("fault event=%s round=%d context=%d pc=%#x address=%#x errno=%d code=%d syndrome=%#x access=%v siginfo=%+v\n", f.event, round, sc.contextID, shared.Regs.Pc, shared.SignalInfo.Addr(), shared.SignalInfo.Errno, shared.SignalInfo.Code, shared.SigError, sigErrorToAccessType(shared.SigError), shared.SignalInfo)
-	} else if shared.SigError != 0 {
-		return fmt.Errorf("event %s context %d unexpected syndrome %#x", f.event, sc.contextID, shared.SigError)
+		fmt.Printf("fault event=%s round=%d context=%d pc=%#x address=%#x errno=%d code=%d syndrome=%#x access=%v siginfo=%+v\n", f.event, round, sc.cid, raw.Regs.Pc, raw.SignalInfo.Addr(), raw.SignalInfo.Errno, raw.SignalInfo.Code, raw.SigError, hostarch.ESRAccessType(raw.SigError), raw.SignalInfo)
+		return nil
+	default:
+		return fmt.Errorf("unknown event %q", f.event)
 	}
-	if f.event == "syscall" {
-		info := &shared.SignalInfo
-		if info.CallAddr() != expected.regs.Pc || info.Syscall() != int32(expected.regs.Regs[8]) || info.Arch() != linux.AUDIT_ARCH_AARCH64 || info.Code != linux.SYS_SECCOMP || info.Errno != 0 {
-			return fmt.Errorf("context %d round %d SIGSYS union/header differs: call_addr=%#x syscall=%d arch=%#x code=%d errno=%d", sc.contextID, round, info.CallAddr(), info.Syscall(), info.Arch(), info.Code, info.Errno)
-		}
-		adjusted := arch.Registers{PtraceRegs: shared.Regs}
-		updateSyscallRegs(&adjusted, sc.state())
-		if adjusted.PtraceRegs != expected.regs {
-			return fmt.Errorf("context %d round %d actual Go updateSyscallRegs changed a translated syscall PC", sc.contextID, round)
-		}
-	} else if f.event == "interrupt" && (shared.SignalInfo.Code != 0 || shared.SignalInfo.Errno != 0) {
-		return fmt.Errorf("context %d round %d software interrupt header differs: code=%d errno=%d", sc.contextID, round, shared.SignalInfo.Code, shared.SignalInfo.Errno)
-	}
-	return nil
 }

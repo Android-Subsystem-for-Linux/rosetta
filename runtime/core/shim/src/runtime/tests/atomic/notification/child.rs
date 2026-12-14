@@ -32,7 +32,7 @@ pub(super) fn run(variant: u8) -> ! {
     fixture.reset(INITIAL);
     let mut state = case.input();
     let expected = fixture.completed(case.after(&state, INITIAL), PC + 4);
-    let message = AtomicU32::new(PREP);
+    let sentinel = AtomicU32::new(0);
     let start = code.mapping.execute.as_ptr() as u64 + code.offset as u64;
     let recovery = code.decode_recovery().unwrap();
     let access = recovery
@@ -41,27 +41,22 @@ pub(super) fn run(variant: u8) -> ! {
         .find(|point| point.memory)
         .unwrap();
     let target = start + u64::from(access.end);
-    notice::stop(&mut output, target, &message);
-    // SAFETY: The fixture owns the aligned window, live message, code and interrupt pipe.
+    notice::stop(&mut output, target, &sentinel);
+    // SAFETY: The fixture owns the aligned window, code and interrupt pipe.
     assert_eq!(
         unsafe {
-            fixture.thread.execute(
-                &code,
-                &mut state,
-                fixture.window.base(),
-                Some(&message),
-                None,
-            )
+            fixture
+                .thread
+                .execute(&code, &mut state, fixture.window.base(), None)
         }
         .unwrap(),
         Stop::Interrupted
     );
     assert_eq!(state, expected);
-    assert_eq!(message.load(Ordering::Acquire), PREP);
-    verify_pending(&mut fixture, &probe, &mut state, &message, expected);
+    verify_pending(&mut fixture, &probe, &mut state, expected);
     drop(fixture);
     notice::finish(&format!(
-        "CAS variant={variant} target={target:#x}: full Frame/memory/Msg/pending/ack"
+        "CAS variant={variant} target={target:#x}: full Frame/memory/pending/ack"
     ));
 }
 
@@ -69,7 +64,6 @@ fn verify_pending(
     fixture: &mut Fixture,
     probe: &Executable,
     state: &mut Frame,
-    message: &AtomicU32,
     mut expected: Frame,
 ) {
     // SAFETY: OFFSET is a readable u64 within the fixture's stopped guest window.
@@ -77,12 +71,12 @@ fn verify_pending(
         unsafe { ((fixture.window.base() + OFFSET) as *const u64).read() },
         DESIRED
     );
-    // SAFETY: The same live window and message remain owned while the notice is pending.
+    // SAFETY: The same live window remains owned while the notice is pending.
     assert_eq!(
         unsafe {
             fixture
                 .thread
-                .execute(probe, state, fixture.window.base(), Some(message), None)
+                .execute(probe, state, fixture.window.base(), None)
         }
         .unwrap(),
         Stop::Interrupted
@@ -95,14 +89,13 @@ fn verify_pending(
         unsafe {
             fixture
                 .thread
-                .execute(probe, state, fixture.window.base(), Some(message), None)
+                .execute(probe, state, fixture.window.base(), None)
         }
         .unwrap(),
         Stop::Boundary(ExitKind::Fallthrough)
     );
     expected.pc = 0x2004;
     assert_eq!(state, &expected);
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());
     // SAFETY: Execution is stopped and OFFSET still identifies the owned readable u64.
     assert_eq!(

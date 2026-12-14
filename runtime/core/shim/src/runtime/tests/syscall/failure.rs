@@ -22,7 +22,8 @@ fn dispatch_failure_keeps_the_reply_uncompleted_and_preserves_the_owner() {
             let sequence = peer.publish(71, [83; 6]);
             let error = worker.join().unwrap().unwrap_err();
             assert_eq!(error.raw_os_error(), Some(libc::EIO));
-            assert_eq!(message.wake_for_shutdown(&stop).unwrap(), 0);
+            stop.request_stop().unwrap();
+            assert_eq!(message.wake_for_shutdown().unwrap(), 0);
             // 本测试没有产品死亡观察者；等待超时明确表示请求仍未完成，
             // 不能把服务返回错误冒充 Sentry 已收到取消。仅诊断使用 deadline。
             assert_eq!(
@@ -33,7 +34,7 @@ fn dispatch_failure_keeps_the_reply_uncompleted_and_preserves_the_owner() {
             );
         });
         assert_eq!(peer.result().load(Ordering::Acquire), SENTINEL);
-        assert_eq!(peer.state().load(Ordering::Acquire), 1);
+        assert_eq!(peer.req_seq().load(Ordering::Acquire), 1);
         assert!(fixture.space.mapping(STUB).unwrap().is_some());
         assert!(fixture.space.mapping(STUB + PAGE).unwrap().is_some());
     }

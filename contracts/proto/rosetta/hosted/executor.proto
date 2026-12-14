@@ -6,19 +6,18 @@ option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/ros
 option java_package = "com.github.rosetta.proto.hosted";
 option java_multiple_files = true;
 
-// One-time runtime input for attaching an executor to a hosted systrap subprocess.
-// Static systrap and stub layout constants are derived from Go at build time via tools/hosted-abi.
+// One-time runtime input for attaching an executor to a hosted asl AddressSpace.
+// Static protocol layout constants are derived from Go at build time via tools/hosted-abi.
 // Real descriptors and the Executor Binder proxy travel outside this message.
 message ExecutorBootstrap {
   uint64 minimum_capacity = 1;
-  uint64 syscall_file_offset = 2;
-  uint32 syscall_sysmsg_id = 3;
-  int32 memory_file_id = 4;
-  uint64 memory_descriptor_id = 5;
-  uint64 deep_sleep_ticks = 6;
-  uint32 maximum_threads = 7;
-  uint64 hwcap1 = 8;
-  int32 thread_priority = 9;
+  uint64 protocol_file_offset = 2;
+  int32 memory_file_id = 3;
+  uint64 memory_descriptor_id = 4;
+  uint64 deep_sleep_ticks = 5;
+  uint32 maximum_threads = 6;
+  uint64 hwcap1 = 7;
+  int32 thread_priority = 8;
 }
 
 message ExecutorReady {

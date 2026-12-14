@@ -19,10 +19,10 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             fixture.peer.seed(2, &input);
             fixture
                 .peer
-                .tc_word(2, THREAD_CONTEXT_INTERRUPT_OFFSET)
+                .tc_word(2, CONTEXT_SLOT_INTERRUPT_OFFSET)
                 .store(1, Ordering::Release);
             fixture.peer.enqueue(2);
-            let mut worker = fixture.thread(&queue, 1).unwrap();
+            let mut worker = fixture.thread(&queue, 1);
             let suspension = control.suspend(|| Ok(())).unwrap();
             // 队列仍须取得真实 token；PAUSE 只拦截 native 入场，不能冒充 STOP。
             let mut context = worker.wait(&control).unwrap().unwrap();
@@ -39,7 +39,7 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             assert_eq!(
                 fixture
                     .peer
-                    .tc_word(2, THREAD_CONTEXT_INTERRUPT_OFFSET)
+                    .tc_word(2, CONTEXT_SLOT_INTERRUPT_OFFSET)
                     .load(Ordering::Acquire),
                 1
             );
@@ -58,11 +58,8 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             };
             assert!(matches!(event, Stop::Fault(ref fault) if fault.signal() == libc::SIGCHLD));
             assert_eq!(context.frame(), &input);
-            context.complete(event).unwrap();
+            context.complete(event, &control).unwrap();
             assert_eq!(fixture.peer.read_frame(2), input);
-            fixture.peer.counts(1, 0, 0);
-            drop(worker);
-            fixture.peer.counts(0, 0, 0);
         }
         drop(fixture);
     }

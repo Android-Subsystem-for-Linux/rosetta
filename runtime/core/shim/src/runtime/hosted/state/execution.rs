@@ -4,7 +4,7 @@ use crate::{
     runtime::{
         Stop,
         gate::{AccessFault, Gate},
-        queue::Context,
+        protocol::Context,
         signal::Fault as ExecutionFault,
     },
     state::Frame,
@@ -104,7 +104,7 @@ impl State {
     }
 
     pub(super) fn execution_exit<'a, 'q>(
-        &self,
+        &'q self,
         mut context: Context<'a, 'q>,
         event: ExecutionEvent,
         completion: Option<ExecutionFault>,
@@ -121,11 +121,11 @@ impl State {
                 .resume_execution(event.exit as u64, event.detail);
             return self.defer_writeback(context, writeback, fault);
         }
-        Self::finish_execution_exit(context, completion)
+        self.finish_execution_exit(context, completion)
     }
 
     pub(super) fn resume_writeback<'a, 'q>(
-        &self,
+        &'q self,
         mut context: Context<'a, 'q>,
     ) -> io::Result<Option<Context<'a, 'q>>> {
         let cookie = context.frame().gpr[WRITEBACK_REGISTER];
@@ -156,12 +156,12 @@ impl State {
             return self.defer_writeback(context, writeback, fault);
         }
         context.frame_mut().gpr[WRITEBACK_REGISTER] = writeback.frame.gpr[WRITEBACK_REGISTER];
-        Self::finish_execution_exit(context, writeback.completion)
+        self.finish_execution_exit(context, writeback.completion)
     }
 
     #[cold]
     fn defer_writeback<'a, 'q>(
-        &self,
+        &'q self,
         mut context: Context<'a, 'q>,
         writeback: Writeback,
         fault: ExecutionFault,
@@ -172,16 +172,17 @@ impl State {
             .expect("execution writebacks poisoned")
             .insert(context.id(), writeback)?;
         context.frame_mut().gpr[WRITEBACK_REGISTER] = cookie;
-        context.complete(Stop::Fault(fault))?;
+        context.complete(Stop::Fault(fault), &self.control)?;
         Ok(None)
     }
 
     fn finish_execution_exit<'a, 'q>(
+        &'q self,
         context: Context<'a, 'q>,
         completion: Option<ExecutionFault>,
     ) -> io::Result<Option<Context<'a, 'q>>> {
         if let Some(fault) = completion {
-            context.complete(Stop::Fault(fault))?;
+            context.complete(Stop::Fault(fault), &self.control)?;
             Ok(None)
         } else {
             Ok(Some(context))

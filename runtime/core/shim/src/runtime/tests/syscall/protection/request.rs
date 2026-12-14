@@ -62,6 +62,9 @@ impl Request {
             result as u64,
             "real service reply for {self:?}"
         );
-        assert_eq!(peer.state().load(Ordering::Acquire), sequence);
+        assert_eq!(
+            peer.ack_seq().load(Ordering::Acquire) & abi::MAPPING_SEQ_MASK,
+            sequence
+        );
     }
 }

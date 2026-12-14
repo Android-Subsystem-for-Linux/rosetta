@@ -1,27 +1,30 @@
 //go:build arm64
 
-package systrap
+package asl
 
 import (
 	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"sync/atomic"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 )
 
-// ShimQueueProbeRun uses the actual Go producer and context wait primitives.
+// ShimQueueProbeRun uses the actual Go asl DispatchQueue and Doorbell primitives.
 func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, event string) error {
 	if rounds <= 0 || timeout <= 0 {
 		return fmt.Errorf("rounds and timeout must be positive")
 	}
-	if reuse != "released" && reuse != "state" {
-		return fmt.Errorf("reuse must be released or state")
+	if reuse != "released" && reuse != "state" && reuse != "affine" {
+		return fmt.Errorf("reuse must be released, state, or affine")
 	}
-	f, err := shimQueueNew(event)
+	f, err := shimQueueNew(reuse, event)
 	if err != nil {
 		return err
 	}
@@ -50,10 +53,13 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	exited := make(chan error, 1)
 	go func() {
 		err := command.Wait()
-		// Only confirmed process death cancels pending contexts. The real helper
-		// transitions None to UnexpectedDeath and wakes the original futex.
-		f.process.dead.Store(true)
-		f.process.wakeAllContexts()
+		f.as.dead.Store(true)
+		for i := range wire.MaxContexts {
+			raw := &f.as.slots[i]
+			if atomic.SwapUint32(&raw.Doorbell, wire.DoorbellUnexpectedDeath)&wire.DoorbellWaitBit != 0 {
+				futexWake(&raw.Doorbell, math.MaxInt32)
+			}
+		}
 		exited <- err
 	}()
 	waited := false
@@ -68,7 +74,7 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	if err != nil || line != "READY\n" {
 		return fmt.Errorf("peer readiness: %q %v", line, err)
 	}
-	start := atomic.LoadUint32(&f.queue.start)
+	start := atomic.LoadUint32(&f.as.queue.raw.Head)
 	for round := 0; round < rounds; round++ {
 		if err := f.round(ctx, round, reuse); err != nil {
 			return err
@@ -88,14 +94,22 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	if err != nil {
 		return fmt.Errorf("Rust peer: %w", err)
 	}
-	end := atomic.LoadUint32(&f.queue.end)
-	if end != start+uint32(rounds) || atomic.LoadUint32(&f.queue.start) != end {
-		return fmt.Errorf("queue ticket count differs after %d rounds", rounds)
+	end := atomic.LoadUint32(&f.as.queue.raw.Tail)
+	head := atomic.LoadUint32(&f.as.queue.raw.Head)
+	if head != end {
+		return fmt.Errorf("queue head=%d != tail=%d after %d rounds", head, end, rounds)
+	}
+	if reuse != "affine" && end != start+uint32(rounds) {
+		return fmt.Errorf("queue ticket count differs after %d rounds: start=%d end=%d", rounds, start, end)
+	}
+	if sleeping := atomic.LoadUint32(&f.as.queue.raw.SleepingThreads); sleeping != 0 {
+		return fmt.Errorf("sleeping threads leaked: %d", sleeping)
 	}
 	restarts := 0
 	if event == "syscall" {
 		restarts = (rounds + 7) / 8
 	}
-	fmt.Printf("actual Go queue/context interoperation: PASS event=%s reuse=%s rounds=%d restart_low32=%d begin=%d end=%d wrapped=%t active=%d spinning=%d to_wake=%d\n", event, reuse, rounds, restarts, start, end, end < start, atomic.LoadUint32(&f.queue.numActiveThreads), atomic.LoadUint32(&f.queue.numSpinningThreads), atomic.LoadUint32(&f.queue.numThreadsToWakeup))
+	fmt.Printf("actual Go asl queue/context interoperation: PASS event=%s reuse=%s rounds=%d restart_low32=%d begin=%d end=%d wrapped=%t affine_hits=%d queued_fallbacks=%d\n",
+		event, reuse, rounds, restarts, start, end, end < start, f.affineHits, f.queuedFallbacks)
 	return nil
 }

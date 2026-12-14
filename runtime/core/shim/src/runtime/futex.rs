@@ -56,28 +56,6 @@ pub(in crate::runtime) fn wake(word: &AtomicU32, count: u32, scope: Scope) -> io
     outcome(result)
 }
 
-pub(in crate::runtime) fn cmp_requeue_shared(
-    word: &AtomicU32,
-    wake_count: u32,
-    requeue_count: usize,
-    other: &AtomicU32,
-    expected: u32,
-) -> io::Result<usize> {
-    // SAFETY: 两个用户 word 均有效对齐且只读；非 PI CMP_REQUEUE 在同一 futex 锁内比较并唤醒。
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_futex,
-            word.as_ptr(),
-            libc::FUTEX_CMP_REQUEUE,
-            wake_count,
-            requeue_count,
-            other.as_ptr(),
-            expected,
-        )
-    };
-    outcome(result)
-}
-
 fn outcome(result: libc::c_long) -> io::Result<usize> {
     if result < 0 {
         Err(io::Error::last_os_error())

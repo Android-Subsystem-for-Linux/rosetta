@@ -56,15 +56,16 @@ fn shared_aliases_preserve_all_payload_fields_and_response_before_wait() {
                     result as u64
                 );
             }
+            stop.request_stop().unwrap();
             while !worker.is_finished() {
-                message.wake_for_shutdown(&stop).unwrap();
+                message.wake_for_shutdown().unwrap();
                 thread::yield_now();
             }
             worker.join().unwrap().unwrap();
         });
         suspension.resume().unwrap();
         assert!(stop.is_stopping());
-        assert_eq!(peer.state().load(Ordering::Acquire), 2);
+        assert_eq!(peer.req_seq().load(Ordering::Acquire), 2);
     }
     drop(fixture);
     Fixture::complete();

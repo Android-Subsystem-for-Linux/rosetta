@@ -4,7 +4,7 @@ use crate::{
     ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
-        queue::{Context, Thread},
+        protocol::{Context, Thread},
     },
     source::Isa,
     state::Frame,
@@ -12,9 +12,9 @@ use crate::{
 use shim_abi::{ExecutionEvent, ExecutionExit};
 
 impl State {
-    pub(in super::super) fn run(
-        &self,
-        thread: &mut Thread<'_>,
+    pub(in super::super) fn run<'q>(
+        &'q self,
+        thread: &mut Thread<'q>,
         execution: &mut ExecutionThread,
     ) -> io::Result<()> {
         let mut collect_epoch = 0u64;
@@ -102,7 +102,7 @@ impl State {
                     ) => {
                         if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
                             Self::execution_park(context.frame_mut())?;
-                            context.complete(Stop::Fault(fault))?;
+                            context.complete(Stop::Fault(fault), &self.control)?;
                             break;
                         }
                     }
@@ -122,7 +122,7 @@ impl State {
                             self.mark_sentry_write(context.id());
                         }
                         Self::execution_park(context.frame_mut())?;
-                        context.complete(stop)?;
+                        context.complete(stop, &self.control)?;
                         break;
                     }
                     Stop::Interrupted => {
@@ -172,7 +172,7 @@ impl State {
 
     /// Some 表示仅完成 ISA 切换并返回原 token；None 表示 Context 已完成。
     fn complete_fault<'a, 'q>(
-        &self,
+        &'q self,
         mut context: Context<'a, 'q>,
         fault: Fault,
     ) -> io::Result<Option<Context<'a, 'q>>> {
@@ -206,7 +206,7 @@ impl State {
             );
         }
         Self::execution_park(context.frame_mut())?;
-        context.complete(Stop::Fault(fault))?;
+        context.complete(Stop::Fault(fault), &self.control)?;
         Ok(None)
     }
 }

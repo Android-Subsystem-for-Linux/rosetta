@@ -25,7 +25,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -52,7 +52,7 @@ type Sentry struct {
 	spec        specs.Spec
 	sources     boot.Sources
 	host        *hostedhost.Host
-	platform    *systrap.Systrap
+	platform    *asl.Platform
 
 	mu            sync.Mutex
 	runtime       *boot.Runtime
@@ -192,7 +192,7 @@ func (s *Sentry) StartAsync(stdinFD, stdoutFD, stderrFD int64, cb goasync.VoidCo
 }
 
 func (s *Sentry) start(stdinFD, stdoutFD, stderrFD int64) error {
-	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
+	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
 		runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
 		if err != nil {
 			return nil, err
@@ -234,7 +234,7 @@ func (s *Sentry) restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) err
 		closeFDs(stdio[:])
 		return fmt.Errorf("sentry: checkpoint 逻辑容量 %q: %w", image.Metadata[metadataCapacity], err)
 	}
-	return s.launch(stdio, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
+	return s.launch(stdio, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
 		runtime, err := boot.Restore(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio)
 		if err != nil {
 			// LoadFrom may leave a partial object graph that cannot be released.
@@ -247,7 +247,7 @@ func (s *Sentry) restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) err
 
 // launch 建立平台与 MemoryFile,由 build 装配 runtime,随后启动并跟踪 init。
 // build 拥有 memory,失败时负责释放。缺失(-1)的 stdio 由 detachStdio 补齐。
-func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.MemoryFile, [3]int) (*boot.Runtime, error)) error {
+func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryFile, [3]int) (*boot.Runtime, error)) error {
 	defer closeFDs(stdio[:])
 	s.mu.Lock()
 	if s.runtime != nil || s.stopping || s.starting {
@@ -270,7 +270,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 	s.mu.Unlock()
 	var err error
 	if hosted == nil {
-		hosted, err = systrap.NewHosted(platform.Options{}, s.host, hostedhost.NativeThreadPoolSize(), 0)
+		hosted, err = asl.New(platform.Options{}, s.host, hostedhost.NativeThreadPoolSize())
 		if err != nil {
 			return err
 		}
@@ -547,13 +547,13 @@ func (s *Sentry) stop() {
 	s.mu.Unlock()
 	releaseNetwork(pending)
 	if hosted != nil {
-		hosted.BeginHostedShutdown()
+		hosted.BeginShutdown()
 	}
 	if runtime != nil {
 		runtime.Close()
 	}
 	if hosted != nil {
-		hosted.FinishHostedShutdown()
+		hosted.FinishShutdown()
 	}
 	s.closeTrace()
 	s.finish()
@@ -578,7 +578,7 @@ func (s *Sentry) TrimIdleExecutorsAsync(cb goasync.VoidCompletion) goasync.Cance
 		p := s.platform
 		s.mu.Unlock()
 		if p != nil {
-			p.TrimHostedIdle()
+			p.TrimIdle()
 		}
 		return nil
 	})
@@ -591,7 +591,7 @@ func (s *Sentry) ExecutorUsage() ([]byte, error) {
 	s.mu.Unlock()
 	var values map[string]hostedpb.ExecutorPhase
 	if p != nil {
-		values = p.HostedExecutorUsage()
+		values = p.ExecutorUsage()
 	}
 	snapshot := &hostedpb.ExecutorUsageSnapshot{
 		Executors: make([]*hostedpb.ExecutorUsageEntry, 0, len(values)),

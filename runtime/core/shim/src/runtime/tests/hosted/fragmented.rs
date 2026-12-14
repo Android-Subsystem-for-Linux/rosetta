@@ -43,7 +43,7 @@ fn exclusive_region_crosses_an_unmapped_hole_and_keeps_running_after_data_mappin
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(fixture.read_frame(), expected, "fragment round {round}");
     }
@@ -93,7 +93,7 @@ fn changing_skipped_literal_data_does_not_change_the_instruction_dependency() {
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(fixture.read_frame(), expected, "literal round {round}");
     }

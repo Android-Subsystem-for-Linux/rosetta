@@ -7,7 +7,6 @@ impl Program {
         fixture: &mut Fixture,
         code: &Executable,
         current: &mut Frame,
-        message: &AtomicU32,
         trace_first: bool,
     ) -> Stop {
         let late = self.late.take();
@@ -42,9 +41,7 @@ impl Program {
                     0
                 );
             }
-            let stopped =
-                unsafe { thread.execute(code, current, base, Some(message), Some(native)) }
-                    .unwrap();
+            let stopped = unsafe { thread.execute(code, current, base, Some(native)) }.unwrap();
             drop(permit);
             stopped
         };

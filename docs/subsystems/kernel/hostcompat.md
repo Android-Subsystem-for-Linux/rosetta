@@ -84,4 +84,4 @@ decorfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、Back
 | TTY | [真实 PTY FD](capabilities.md#真实-pty-fd) 使用原 host TTY 导入与 ioctl；不做降级，保留真实宿主错误 |
 | memfd | 固定原生路径，创建失败报错，见[内存文件与用量](capabilities.md#内存文件与用量) |
 
-不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 systrap 的协议与共享布局，也不为 decorfs 新增宿主专用 RPC。
+不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，也不为 decorfs 新增宿主专用 RPC。

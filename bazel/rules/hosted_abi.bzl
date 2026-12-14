@@ -1,4 +1,4 @@
-"""Starlark rule generating hosted_arm64.rs from android/arm64 systrap GoArchives."""
+"""Starlark rule generating Rust layout constants from an android/arm64 GoArchive."""
 
 load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
 
@@ -28,27 +28,25 @@ def _hosted_abi_rs_impl(ctx):
     stdlib_pkg = go.stdlib.root_file
     out = ctx.actions.declare_file(ctx.attr.out)
 
-    systrap_arc = ctx.attr.systrap[GoArchive]
-    sysmsg_arc = ctx.attr.sysmsg[GoArchive]
-
-    systrap_srcs = [f for f in systrap_arc.data.srcs if f.extension == "go"]
-    sysmsg_srcs = [f for f in sysmsg_arc.data.srcs if f.extension == "go"]
-    if not systrap_srcs or not sysmsg_srcs:
-        fail("hosted_abi_rs requires Go sources in systrap and sysmsg")
+    wire_arc = ctx.attr.wire[GoArchive]
+    wire_srcs = [f for f in wire_arc.data.srcs if f.extension == "go"]
+    if not wire_srcs:
+        fail("hosted_abi_rs requires Go sources in wire")
 
     exports = {}
     export_files = []
-    for arc in (systrap_arc, sysmsg_arc):
-        for item in arc.transitive.to_list():
-            if item.importpath and item.export_file and item.importpath not in exports:
-                exports[item.importpath] = item.export_file
-                export_files.append(item.export_file)
+    for item in wire_arc.transitive.to_list():
+        if item.importpath and item.export_file and item.importpath not in exports:
+            exports[item.importpath] = item.export_file
+            export_files.append(item.export_file)
 
     args = ctx.actions.args()
-    args.add("-systrap-dir", systrap_srcs[0].dirname)
-    args.add("-sysmsg-dir", sysmsg_srcs[0].dirname)
+    args.add("-pkg-dir", wire_srcs[0].dirname)
+    args.add("-import-path", wire_arc.data.importpath)
     args.add("-stdlib-pkg-dir", stdlib_pkg.path)
     args.add("-out", out.path)
+    for tag in ctx.attr.gotags:
+        args.add("-tag", tag)
     for imp_path in sorted(exports.keys()):
         args.add("-export", "{}={}".format(imp_path, exports[imp_path].path))
 
@@ -56,12 +54,12 @@ def _hosted_abi_rs_impl(ctx):
         executable = ctx.executable._tool,
         arguments = [args],
         inputs = depset(
-            direct = systrap_srcs + sysmsg_srcs + export_files,
+            direct = wire_srcs + export_files,
             transitive = [go.stdlib.libs],
         ),
         outputs = [out],
         mnemonic = "HostedAbiRs",
-        progress_message = "Generating systrap hosted_arm64.rs layout constants",
+        progress_message = "Generating hosted ABI layout constants",
     )
     return [DefaultInfo(files = depset([out]))]
 
@@ -69,8 +67,7 @@ hosted_abi_rs = go_rule(
     implementation = _hosted_abi_rs_impl,
     cfg = _android_arm64_go_transition,
     attrs = {
-        "systrap": attr.label(mandatory = True, providers = [GoArchive]),
-        "sysmsg": attr.label(mandatory = True, providers = [GoArchive]),
+        "wire": attr.label(mandatory = True, providers = [GoArchive]),
         "out": attr.string(default = "hosted_arm64.rs"),
         "gotags": attr.string_list(default = []),
         "_go_context_data": attr.label(

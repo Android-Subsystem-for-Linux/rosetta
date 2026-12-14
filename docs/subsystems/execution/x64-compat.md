@@ -12,7 +12,7 @@ flowchart TB
     B --> XCode["guest x64 指令流"]
     C -->|"open / ioctl / mmap /dev/shim"| E["executor shim<br/>A64 与 x64 双前端"]
     XCode --> E
-    E <-->|"systrap 共享内存与信号"| K["gVisor Sentry"]
+    E <-->|"asl 共享协议区与信号"| K["gVisor Sentry"]
 ```
 
 原版 Box64 成品只作只读的功能与性能对照，不是 shim 的执行回退。

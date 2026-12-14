@@ -28,18 +28,14 @@ impl Fixture {
     }
 
     pub fn write_frame_cid(&self, cid: u32, frame: &Frame) {
-        self.tc_write_cid(cid, THREAD_CONTEXT_REGS__REGS_OFFSET, frame.gpr);
-        self.tc_write_cid(cid, THREAD_CONTEXT_REGS__SP_OFFSET, frame.sp);
-        self.tc_write_cid(cid, THREAD_CONTEXT_REGS__PC_OFFSET, frame.pc);
-        self.tc_write_cid(cid, THREAD_CONTEXT_REGS__PSTATE_OFFSET, frame.flags);
-        self.tc_write_cid(cid, THREAD_CONTEXT_TLS_OFFSET, frame.tls[0]);
-        self.tc_write_cid(cid, THREAD_CONTEXT_FP_STATE_OFFSET, frame.fpsr as u32);
-        self.tc_write_cid(
-            cid,
-            THREAD_CONTEXT_FP_STATE_OFFSET + FPCR,
-            frame.fpcr as u32,
-        );
-        self.tc_write_cid(cid, THREAD_CONTEXT_FP_STATE_OFFSET + Q, frame.q);
+        self.tc_write_cid(cid, CONTEXT_SLOT_REGS_REGS_OFFSET, frame.gpr);
+        self.tc_write_cid(cid, CONTEXT_SLOT_REGS_SP_OFFSET, frame.sp);
+        self.tc_write_cid(cid, CONTEXT_SLOT_REGS_PC_OFFSET, frame.pc);
+        self.tc_write_cid(cid, CONTEXT_SLOT_REGS_PSTATE_OFFSET, frame.flags);
+        self.tc_write_cid(cid, CONTEXT_SLOT_TLS_OFFSET, frame.tls[0]);
+        self.tc_write_cid(cid, CONTEXT_SLOT_FP_STATE_OFFSET, frame.fpsr as u32);
+        self.tc_write_cid(cid, CONTEXT_SLOT_FP_STATE_OFFSET + FPCR, frame.fpcr as u32);
+        self.tc_write_cid(cid, CONTEXT_SLOT_FP_STATE_OFFSET + Q, frame.q);
     }
 
     pub fn read_frame(&self) -> Frame {
@@ -48,14 +44,14 @@ impl Fixture {
 
     pub fn read_frame_cid(&self, cid: u32) -> Frame {
         let mut frame = Frame::new(Isa::A64);
-        frame.gpr = self.tc_read_cid(cid, THREAD_CONTEXT_REGS__REGS_OFFSET);
-        frame.sp = self.tc_read_cid(cid, THREAD_CONTEXT_REGS__SP_OFFSET);
-        frame.pc = self.tc_read_cid(cid, THREAD_CONTEXT_REGS__PC_OFFSET);
-        frame.flags = self.tc_read_cid(cid, THREAD_CONTEXT_REGS__PSTATE_OFFSET);
-        frame.tls[0] = self.tc_read_cid(cid, THREAD_CONTEXT_TLS_OFFSET);
-        frame.fpsr = u64::from(self.tc_read_cid::<u32>(cid, THREAD_CONTEXT_FP_STATE_OFFSET));
-        frame.fpcr = u64::from(self.tc_read_cid::<u32>(cid, THREAD_CONTEXT_FP_STATE_OFFSET + FPCR));
-        frame.q = self.tc_read_cid(cid, THREAD_CONTEXT_FP_STATE_OFFSET + Q);
+        frame.gpr = self.tc_read_cid(cid, CONTEXT_SLOT_REGS_REGS_OFFSET);
+        frame.sp = self.tc_read_cid(cid, CONTEXT_SLOT_REGS_SP_OFFSET);
+        frame.pc = self.tc_read_cid(cid, CONTEXT_SLOT_REGS_PC_OFFSET);
+        frame.flags = self.tc_read_cid(cid, CONTEXT_SLOT_REGS_PSTATE_OFFSET);
+        frame.tls[0] = self.tc_read_cid(cid, CONTEXT_SLOT_TLS_OFFSET);
+        frame.fpsr = u64::from(self.tc_read_cid::<u32>(cid, CONTEXT_SLOT_FP_STATE_OFFSET));
+        frame.fpcr = u64::from(self.tc_read_cid::<u32>(cid, CONTEXT_SLOT_FP_STATE_OFFSET + FPCR));
+        frame.q = self.tc_read_cid(cid, CONTEXT_SLOT_FP_STATE_OFFSET + Q);
         frame
     }
 
@@ -64,18 +60,13 @@ impl Fixture {
     }
 
     fn tc_read_cid<T: Copy>(&self, cid: u32, offset: usize) -> T {
-        self.memory.read(
-            CTX_FILE
-                + u64::from(cid) * SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
-                + offset as u64,
-        )
+        self.memory
+            .read(CONTEXT_SLOTS_OFFSET + u64::from(cid) * CONTEXT_SLOT_STRIDE + offset as u64)
     }
 
     fn tc_write_cid<T: Copy>(&self, cid: u32, offset: usize, value: T) {
         self.memory.write(
-            CTX_FILE
-                + u64::from(cid) * SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
-                + offset as u64,
+            CONTEXT_SLOTS_OFFSET + u64::from(cid) * CONTEXT_SLOT_STRIDE + offset as u64,
             value,
         );
     }

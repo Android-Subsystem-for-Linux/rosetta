@@ -5,11 +5,7 @@ impl Executor {
     pub fn close(&self) -> io::Result<()> {
         let _serial = self.close_serial.lock().expect("hosted lifecycle poisoned");
         let mut first = self.state.control.request_stop().err();
-        let mut threads =
-            std::mem::take(&mut *self.threads.lock().expect("native handles poisoned"));
-        for native in threads.values_mut() {
-            native.start.take();
-        }
+        let threads = std::mem::take(&mut *self.threads.lock().expect("native handles poisoned"));
         let services =
             std::mem::take(&mut *self.services.lock().expect("hosted services poisoned"));
         while threads.values().any(|native| !native.join.is_finished())
@@ -23,10 +19,8 @@ impl Executor {
                 std::process::abort();
             }
             let result = (|| {
-                self.state.message.wake_for_shutdown(&self.state.control)?;
-                if let Some(queue) = self.state.queue.get() {
-                    queue.wake_for_shutdown(&self.state.control)?;
-                }
+                self.state.protocol.mapping().wake_for_shutdown()?;
+                self.state.protocol.queue().wake_for_shutdown()?;
                 self.state.notify()
             })();
             if let Err(error) = result {

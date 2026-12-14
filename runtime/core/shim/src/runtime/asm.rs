@@ -10,12 +10,10 @@ use shim_abi::{
 };
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;
-const _: () = assert!(super::abi::SYSMSG__THREAD_STATE_NONE == 0);
 
 core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/entry.S")),
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
-control_message = const NativeControl::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
 gate = const Frame::GATE, gate_native = sym super::gate::Gate::native, dit_mask = const Frame::DIT_MASK,
 bridge = const Frame::BRIDGE,
 );

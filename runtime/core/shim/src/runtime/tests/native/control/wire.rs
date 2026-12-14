@@ -8,12 +8,11 @@ pub(super) struct Metadata {
     /// 调用方出口查表与目标入口的绝对地址范围；目标未发布时为空。
     pub exit: Range<u64>,
     pub entry: Range<u64>,
-    pub message: u64,
     pub leave: u64,
 }
 
 impl Metadata {
-    pub fn write(program: &Program, mode: Mode, message: &AtomicU32, writer: &mut impl Write) {
+    pub fn write(program: &Program, mode: Mode, writer: &mut impl Write) {
         let caller = program.caller.code_address();
         let exit = Case::exit(&Program::caller_artifact(mode));
         // 晚发布的目标还没有地址；入口段在子进程中按实际发布后的地址无从预知。
@@ -22,14 +21,13 @@ impl Metadata {
         });
         writeln!(
             writer,
-            "CHAIN {} {} {} {} {} {} {} {}",
+            "CHAIN {} {} {} {} {} {} {}",
             std::process::id(),
             unsafe { libc::syscall(libc::SYS_gettid) },
             caller + exit.start,
             caller + exit.end,
             entry.start,
             entry.end,
-            message as *const AtomicU32 as u64,
             Case::leave()
         )
         .unwrap();
@@ -38,7 +36,7 @@ impl Metadata {
 
     pub fn parse(line: &str) -> Self {
         let fields: Vec<_> = line.split_whitespace().collect();
-        assert_eq!(fields.len(), 9);
+        assert_eq!(fields.len(), 8);
         assert_eq!(fields[0], "CHAIN");
         let value: Vec<u64> = fields[1..]
             .iter()
@@ -49,8 +47,7 @@ impl Metadata {
             tid: value[1].try_into().unwrap(),
             exit: value[2]..value[3],
             entry: value[4]..value[5],
-            message: value[6],
-            leave: value[7],
+            leave: value[6],
         }
     }
 

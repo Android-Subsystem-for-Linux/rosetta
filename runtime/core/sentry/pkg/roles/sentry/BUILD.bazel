@@ -33,7 +33,7 @@ go_library(
             "//runtime/core/sentry/pkg/logcat",
             "//runtime/core/sentry/pkg/proctitle",
             "//runtime/core/sentry/pkg/sentry/boot",
-            "//runtime/core/sentry/pkg/sentry/platform/systrap",
+            "//runtime/core/sentry/pkg/sentry/platform/asl",
             "@com_github_opencontainers_runtime_spec//specs-go",
             "@dev_gvisor_gvisor//pkg/abi",
             "@dev_gvisor_gvisor//pkg/cpuid",

@@ -12,7 +12,6 @@ pub(super) struct Fixture {
     pub executor: Arc<Executor>,
     pub memory: Memory,
     pub extra: Memory,
-    pub config: Bootstrap,
     pub ready: Ready,
     pub interrupt: Option<OwnedFd>,
     pub kill: OwnedFd,
@@ -36,17 +35,14 @@ impl Fixture {
         extra.words(3 * PAGE, &[0x9100_2c63, 0xd400_0001]); // add x3,x3,#11; svc
         let config = Bootstrap {
             minimum_capacity: minimum,
-            syscall_file_offset: 0,
-            syscall_sysmsg_id: 0,
+            protocol_file_offset: 0,
             memory_file_id: 3,
             memory_descriptor_id: 1,
             deep_sleep_ticks: 100_000,
-            maximum_threads: 2,
+            maximum_threads: 1,
             ..Bootstrap::default()
         };
-        let queue = config.context_queue();
-        let spinning = queue + Q_BYTES;
-        let contexts = config.context_region();
+        Self::initialize_queue(&memory);
         let (kill, writer) = Memory::pipe();
         let memory_dup = rustix::io::fcntl_dupfd_cloexec(&memory.fd, 0)
             .unwrap()
@@ -86,24 +82,12 @@ impl Fixture {
             executor,
             memory,
             extra,
-            config,
             ready,
             interrupt: None,
             kill: writer,
         };
         fixture.import_file();
-        fixture.initialize_queue();
         for (address, length, protection, fd, offset, anonymous) in [
-            (queue, Q_BYTES, RW, 3, Q_FILE, false),
-            (contexts, CTX_BYTES, RW, 3, CTX_FILE, false),
-            (
-                spinning,
-                SYSMSG__SPINNING_QUEUE_MEM_SIZE as u64,
-                RW,
-                0,
-                0,
-                true,
-            ),
             (SECOND, PAGE, RX, 11, 0, false),
             (LOOP, PAGE, RX, 11, PAGE, false),
             (DATA, PAGE, RW, 11, 2 * PAGE, false),

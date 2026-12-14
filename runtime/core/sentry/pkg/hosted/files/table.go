@@ -1,7 +1,7 @@
 //go:build linux || android
 
 // Package files tracks the mapping resources acknowledged by one executor.
-// The caller serializes it with the original systrap syscallThreadMu.
+// The caller serializes it with the asl AddressSpace mappingMu.
 package files
 
 import (

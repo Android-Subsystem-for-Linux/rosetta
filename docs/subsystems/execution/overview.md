@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../../results/shim.md) · [术语表](../../guide/glossary.md)
 
-`runtime/core/shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按上游 systrap 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
+`runtime/core/shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
 
 ## 阅读导引
 
@@ -10,7 +10,7 @@
 
 | 视角 | 推荐顺序 | 回答的问题 |
 |---|---|---|
-| **系统集成视角**（Worker / Sentry / x64 接入） | 本文 → [Hosted 执行](hosted.md) → [x86_64 兼容层](x64-compat.md) | executor 怎样经 NDK Binder / systrap 接入 Sentry、地址窗口与暂停关闭、xta64 怎样经 `/dev/shim` 切换 ISA |
+| **系统集成视角**（Worker / Sentry / x64 接入） | 本文 → [Hosted 执行](hosted.md) → [x86_64 兼容层](x64-compat.md) | executor 怎样经 NDK Binder / `platform/asl` 接入 Sentry、地址窗口与暂停关闭、xta64 怎样经 `/dev/shim` 切换 ISA |
 | **DBT 编译器视角**（翻译 / 恢复 / 缓存） | [代码生成](codegen.md) → [x64 前端](x64-frontend.md) → [故障与中断恢复](recovery.md) → [缓存与代码一致性](cache-and-coherence.md) | 寄存器契约与访存翻译、x64 指令与内存序语义、信号精确恢复与延迟标志、L1 Arena / L2 持久缓存与跳转表 |
 | **能力与实测** | 下文[能力边界](#能力边界) · [验收结果](../../results/acceptance.md) · [分层成本](../../results/shim.md) | 当前支持与不支持的边界、ARM64 / Box64 验收结果、与原生和原版 Box64 的性能对照 |
 
@@ -41,7 +41,7 @@ Artifact 是一次编译的产物：机器码、来源字节、逐原生 PC 的�
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE/RFLAGS、Q、TLS，以及 x64 的 x87/MXCSR 状态）与一次原生调用的 `NativeControl` |
 | `execution` | 执行映像在 shim 内的入口身份（`ExecutionEntry` / `ExecutionBinding`），按显式交付映像的偏移绑定 `EXECUTION_ENTER` / `EXECUTION_RETURN` 与 `ExecutionConfig` |
 | `bootstrap` | 由 `contracts/proto/` 生成的引导与就绪消息 |
-| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、systrap 协议视图、Hosted `Executor` 与 `IExecutor` NDK Binder 服务端；共享 systrap 布局常量由 `tools/hosted-abi` 生成并挂载于根模块 `crate::abi` |
+| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、`asl` 协议视图（`runtime::protocol`）、Hosted `Executor` 与 `IExecutor` NDK Binder 服务端；共享 `wire` 布局常量由 `tools/hosted-abi` 生成并挂载于 `runtime::abi` |
 
 ## x86_64 前端
 
@@ -57,7 +57,7 @@ flowchart TB
     G <--> S["shim x64 前端<br/>直接译为 A64 执行"]
     G <--> A["xta64：Box64 兼容层<br/>与已包装 A64 系统库"]
     A --> B["shim A64 前端"]
-    B --> K["systrap 交由 Sentry 处理系统调用"]
+    B --> K["platform/asl 交由 Sentry 处理系统调用"]
 ```
 
 包装（wrapping）是把 x64 库调用转换为 A64 库调用；执行入口是 xta64 经 [`/dev/shim`](x64-compat.md#devshim-执行接口) 取得的普通函数，负责切换指令集和寄存器现场。兼容层、库搜索、状态切换与 bridge 直接调用见 [x86_64 兼容层](x64-compat.md)。

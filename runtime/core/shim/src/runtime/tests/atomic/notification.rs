@@ -3,9 +3,7 @@ mod child;
 
 use super::*;
 use crate::runtime::tests::{interrupt::mask, notice};
-use std::sync::atomic::{AtomicU32, Ordering};
-
-const PREP: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_PREP;
+use std::sync::atomic::AtomicU32;
 
 #[test]
 #[ignore = "Android LSE: ./gradlew device --args='shim -- atomic::notification --ignored'"]

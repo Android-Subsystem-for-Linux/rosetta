@@ -25,7 +25,7 @@ bazel run --config=local //tools/device -- hosted -serial SERIAL -mask 80 -rootf
 
 rootfs 先打成标准 tar 归档，再传输并在设备解包，保留原符号链接及文件权限；不会把链接替换成普通文件。归档的属主写成设备上解包的用户：toybox tar 总按归档恢复属主，普通用户无权 chown 成其他用户。运行结束删除归档和驱动二进制副本。
 
-Go 主进程直接调用现有 `roles/sentry.BootWithTransport` 及 `StartAsync/WaitDoneAsync/StopAsync`，内部使用 `host.NewWithTransport`、`systrap.NewHosted`、标准 `MapFile`/Context 和 `Kernel.CreateProcess`。decorfs 在同一 Sentry 进程内固定 rootfs 与 bind 源并直接完成 VFS 挂载，不再创建 Gofer 子进程或 LISAFS 连接。每次请求地址空间时才创建独立 Rust peer，不预拉进程。脱离 Android Zygote 运行时，测试进程间通过 `SOCK_SEQPACKET` 替代 `IExecutor` NDK Binder（承载 Bootstrap/Ready、`attach` 回复随 `SCM_RIGHTS` 移交 `/proc/self/{fd,limits}`、Create/Start、FilesUpdated 与 SetProcessName）；共享 syscall、queue、Context 和终止 pipe 保持原样。Detach 等待原 Rust child 的实际进程死亡。
+Go 主进程直接调用现有 `roles/sentry.BootWithTransport` 及 `StartAsync/WaitDoneAsync/StopAsync`，内部使用 `host.NewWithTransport`、`asl.New`、标准 `MapFile`/Context 和 `Kernel.CreateProcess`。decorfs 在同一 Sentry 进程内固定 rootfs 与 bind 源并直接完成 VFS 挂载，不再创建 Gofer 子进程或 LISAFS 连接。每次请求地址空间时才创建独立 Rust peer，不预拉进程。脱离 Android Zygote 运行时，测试进程间通过 `SOCK_SEQPACKET` 替代 `IExecutor` NDK Binder（承载 Bootstrap/Ready、`attach` 回复随 `SCM_RIGHTS` 移交 `/proc/self/{fd,limits}`、CreateThread、FilesUpdated 与 SetProcessName）；共享协议区与终止 pipe 保持原样。Detach 等待原 Rust child 的实际进程死亡。
 
 Go 驱动由 `cmd/` 下的源码直接复用 `runtime/core/sentry/go.mod`（经 Bazel `//tests/shim-device/hosted-tests:hosted_probe`）构建，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。普通 x86_64 ELF 经现有 binfmt 规则进入 `/mnt/asl/opt/xta64/boot`，由 Box64 兼容层装载，所有 x64 执行交给 shim；它与 APK 使用同源资源，但不能替代 APK assets API 验证。
 

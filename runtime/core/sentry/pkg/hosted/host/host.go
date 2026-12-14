@@ -187,7 +187,7 @@ func (a *Attachment) closeWith(abort bool) error {
 // Attach 拉起 executor Worker 并经 NDK Binder 直接引导共享页、映射控制与 FD 压力回调。
 // 首个实例的实际容量成为逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
 func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
-	if config.MaximumThreads < 2 {
+	if config.MaximumThreads < 1 || config.MaximumThreads > 128 {
 		return nil, fmt.Errorf("host: 非法的 maximum_threads=%d", config.MaximumThreads)
 	}
 	config.MemoryDescriptorId = h.descriptorIDs.Add(1)
@@ -224,7 +224,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	// 先创建并建立重要绑定（尚未交付任何共享内存 FD，失败时可直接回收）。
 	worker, err := goasync.Await(ctx, func(resolve func(proxy.SpawnedExecutor), reject func(string, bool)) goasync.CancelHandle {
 		return h.sessionSnapshot().process.SpawnExecutorAsync(
-			int64(config.MaximumThreads-1),
+			int64(config.MaximumThreads),
 			&spawnedExecutorCompletion{resolve: resolve, reject: reject},
 		)
 	})
@@ -346,55 +346,57 @@ func (p *signalPipe) send() error {
 	}
 }
 
-func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
+func (a *Attachment) CreateThread(threadID uint64) (int32, error) {
+	if threadID > 1<<32-1 {
+		return 0, errors.New("host: 线程 ID 超出 32 位范围")
+	}
 	pipe := &signalPipe{}
 	if err := pipe.init(); err != nil {
 		return 0, err
 	}
-	retained := false
-	defer func() {
-		if !retained {
-			pipe.close()
-		}
-	}()
-	if sysmsgID > 1<<32-1 {
-		return 0, errors.New("host: sysmsg ID 超出 32 位范围")
-	}
-	tid, err := a.transport.CreateThread(uint32(sysmsgID), pipe.read)
-	_ = unix.Close(pipe.read)
+	readFD := pipe.read
 	pipe.read = -1
-	if err != nil {
-		return 0, err
-	}
-	if tid <= 0 {
-		return 0, errors.New("host: 执行端返回了无效的线程 TID")
-	}
+	defer func() { _ = unix.Close(readFD) }()
+
+	// Pre-register the write-only pipe before RPC so an interrupt arriving right
+	// after the new thread starts executing never races with registration.
 	a.signalsMu.Lock()
-	defer a.signalsMu.Unlock()
 	if a.signalsClosed {
+		a.signalsMu.Unlock()
+		pipe.close()
 		return 0, unix.ESRCH
 	}
-	if _, exists := a.interrupts[sysmsgID]; exists {
-		return 0, errors.New("host: 重复的 sysmsg 线程")
+	if _, exists := a.interrupts[threadID]; exists {
+		a.signalsMu.Unlock()
+		pipe.close()
+		return 0, fmt.Errorf("host: 重复的执行线程 %d", threadID)
 	}
-	a.interrupts[sysmsgID] = pipe
-	retained = true
+	a.interrupts[threadID] = pipe
+	a.signalsMu.Unlock()
+
+	tid, err := a.transport.CreateThread(uint32(threadID), readFD)
+	if err == nil && tid <= 0 {
+		err = errors.New("host: 执行端返回了无效的线程 TID")
+	}
+	if err != nil {
+		a.signalsMu.Lock()
+		if !a.signalsClosed && a.interrupts[threadID] == pipe {
+			delete(a.interrupts, threadID)
+			pipe.close()
+		}
+		a.signalsMu.Unlock()
+		return 0, err
+	}
 	return tid, nil
 }
-func (a *Attachment) StartThread(sysmsgID uint64) error {
-	if sysmsgID > 1<<32-1 {
-		return errors.New("host: sysmsg ID 超出 32 位范围")
-	}
-	return a.transport.StartThread(uint32(sysmsgID))
-}
 
-func (a *Attachment) Interrupt(sysmsgID uint64) error {
+func (a *Attachment) Interrupt(threadID uint64) error {
 	a.signalsMu.RLock()
 	defer a.signalsMu.RUnlock()
 	if a.signalsClosed {
 		return unix.ESRCH
 	}
-	pipe := a.interrupts[sysmsgID]
+	pipe := a.interrupts[threadID]
 	if pipe == nil {
 		return unix.EINVAL
 	}

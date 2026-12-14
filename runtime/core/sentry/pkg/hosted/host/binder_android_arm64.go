@@ -28,14 +28,9 @@ int rosetta_binder_attach(
     size_t err_cap);
 int rosetta_binder_create_thread(
     uintptr_t client,
-    uint32_t sysmsg_id,
+    uint32_t thread_id,
     int interrupt_fd,
     int32_t* out_tid,
-    char* err_buf,
-    size_t err_cap);
-int rosetta_binder_start_thread(
-    uintptr_t client,
-    uint32_t sysmsg_id,
     char* err_buf,
     size_t err_cap);
 int rosetta_binder_files_updated(
@@ -78,8 +73,7 @@ const maxProcessNameBytes = 15
 // procfs handle handoff at attach, and remote death notifications.
 type ExecutorTransport interface {
 	Attach(config []byte, memoryFD, killFD int) (ready []byte, procFdDir, procLimitsFD int, err error)
-	CreateThread(sysmsgID uint32, interruptFD int) (int32, error)
-	StartThread(sysmsgID uint32) error
+	CreateThread(threadID uint32, interruptFD int) (int32, error)
 	FilesUpdated(update []byte, fds []int) (uint64, error)
 	SetProcessName(name []byte) error
 	Done() <-chan struct{}
@@ -197,7 +191,7 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, i
 	return ready, int(procFdDir), int(procLimitsFD), nil
 }
 
-func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32, error) {
+func (c *ndkBinderClient) CreateThread(threadID uint32, interruptFD int) (int32, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.client == 0 {
@@ -207,7 +201,7 @@ func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32,
 	var errBuf [256]C.char
 	rc := C.rosetta_binder_create_thread(
 		C.uintptr_t(c.client),
-		C.uint32_t(sysmsgID),
+		C.uint32_t(threadID),
 		C.int(interruptFD),
 		&tid,
 		&errBuf[0],
@@ -217,25 +211,6 @@ func (c *ndkBinderClient) CreateThread(sysmsgID uint32, interruptFD int) (int32,
 		return 0, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
 	}
 	return int32(tid), nil
-}
-
-func (c *ndkBinderClient) StartThread(sysmsgID uint32) error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.client == 0 {
-		return errors.New("host: executor binder is closed")
-	}
-	var errBuf [256]C.char
-	rc := C.rosetta_binder_start_thread(
-		C.uintptr_t(c.client),
-		C.uint32_t(sysmsgID),
-		&errBuf[0],
-		C.size_t(len(errBuf)),
-	)
-	if rc != 0 {
-		return fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
-	}
-	return nil
 }
 
 func (c *ndkBinderClient) FilesUpdated(update []byte, fds []int) (uint64, error) {

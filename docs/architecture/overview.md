@@ -21,7 +21,7 @@ flowchart TB
     Eng -->|"SentryControl（子进程）"| S
     S -->|"WorkerHost.spawn"| E["executor Worker<br/>指令执行"]
     S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>KMS · evdev · GPU · Video"]
-    S <-->|"systrap 共享现场"| E
+    S <-->|"asl 共享协议区"| E
     S --> F["同进程 decorfs<br/>宿主文件与虚拟属性"]
     E --> Shim["shim<br/>A64 / x64 翻译与恢复"]
     UI -.->|"DisplayControl"| Disp
@@ -35,7 +35,7 @@ flowchart TB
 | `audio` | 可选常驻角色（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
 | `display` | 可选具名子角色（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
-| `executor` | 一个 guest 地址空间，对应上游 systrap 的一个 stub 进程；空闲时按[池化策略](../subsystems/workers/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
+| `executor` | 一个 guest 地址空间，承接 `platform/asl` 的用户态指令执行；空闲时按[池化策略](../subsystems/workers/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 
 所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Supervisor 身份保持不变，见[进程显示名](../subsystems/workers/architecture.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可自动接入，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
 
@@ -80,7 +80,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节流](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
-| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 侧直接采样 FD 压力）、线程控制、映射 FD 交付与进程名同步（`attach`/`createThread`/`startThread`/`filesUpdated`/`setProcessName`）统一走单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场与队列沿用上游 systrap；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
+| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 侧直接采样 FD 压力）、线程创建、映射 FD 交付与进程名同步（`attach`/`createThread`/`filesUpdated`/`setProcessName`）统一走单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `platform/asl/wire` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)。
 
@@ -89,10 +89,10 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | 边界 | 当前做法 |
 |---|---|
 | App 与框架 | App 提供界面、默认选择和业务流程；`framework/` 与 `runtime/` 提供通用运行机制，依赖方向单向由 App 指向框架，见[模块职责](modules.md) |
-| 命名边界 | `asl`（guest 侧）与 `Rosetta`（宿主/App 侧）一体两面：guest 内可见的全部路径（`/mnt/asl/`）、环境变量、共享库、Wayland/音频协议与设备名、配置及日志前缀统一只用 `asl` / `ASL`，不得出现 `rosetta`；App 界面、宿主机 CLI 与 Docker/OCI 宿主页签（`dev.rosetta.*`）统一面向用户使用 `Rosetta`，不向 App 用户暴露 `asl` |
+| 命名边界 | `asl`（guest 侧与内部执行平台 `platform/asl`）与 `Rosetta`（宿主/App 侧）一体两面：guest 内可见的全部路径（`/mnt/asl/`）、环境变量、共享库、Wayland/音频协议与设备名、配置、日志前缀及内部执行平台统一用 `asl` / `ASL`；App 界面、宿主机 CLI 与 Docker/OCI 宿主页签（`dev.rosetta.*`）统一面向用户使用 `Rosetta`，不向 App 用户暴露 `asl` |
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Worker Service；Supervisor 负责创建、绑定与回收 |
-| gVisor 与执行端 | 保留上游 systrap 共享协议，Android 进程模型的差异放在 hosted 接入与 executor，见 [systrap 副本](../subsystems/kernel/systrap.md) |
+| gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 执行端协作，协议单源定义于 `platform/asl/wire`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象只读挂载至 `/mnt/asl/`，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全 | 所有 Worker 共用应用 UID，只对执行线程安装轻量 seccomp，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |

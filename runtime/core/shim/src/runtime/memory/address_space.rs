@@ -85,8 +85,7 @@ pub struct AddressSpace {
 const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);
 
 impl AddressSpace {
-    pub(in crate::runtime) const PAGE_SIZE: u64 =
-        crate::runtime::abi::SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
+    pub(in crate::runtime) const PAGE_SIZE: u64 = crate::runtime::abi::PAGE_SIZE;
 
     /// 容量必须已满足调用方的 minimum_capacity 承诺，不自动缩小。
     /// 此地址空间承接既定的 4KiB guest/shared ABI，不能在 16KiB 宿主页上

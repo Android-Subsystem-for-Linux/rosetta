@@ -21,7 +21,7 @@ impl Fixture {
         self.enqueue(input, false);
         assert_eq!(
             self.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         let mut expected = input.clone();
         expected.gpr[0] = 0;

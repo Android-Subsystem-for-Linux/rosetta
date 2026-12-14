@@ -1,8 +1,8 @@
 # shim 的 Hosted 执行
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [缓存与代码一致性](cache-and-coherence.md) · [systrap 副本](../kernel/systrap.md) · [术语表](../../guide/glossary.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [缓存与代码一致性](cache-and-coherence.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
-Hosted 是 shim 在 executor 进程中承接 gVisor systrap 的方式：经既定引导、共享消息页与控制连接，让 Go Sentry 把 A64 Context 交给 Rust 执行线程；执行线程取码、编译或复用产物、跨产物原生衔接，再把 syscall、故障和中断交回 Sentry。本页说明对象所有权、暂停、映射编辑与关闭；代码缓存和一致性分别见页末专题。
+Hosted 是 shim 在 executor 进程中承接 `platform/asl` 的方式：经既定引导、单一连续共享协议区与控制连接，让 Go Sentry 把 A64 Context 交给 Rust 执行线程；执行线程取码、编译或复用产物、跨产物原生衔接，再通过亲和门铃把 syscall、故障和中断交回 Sentry。本页说明对象所有权、暂停、映射编辑与关闭；代码缓存和一致性分别见页末专题。
 
 ## 所有权与生命周期
 
@@ -18,38 +18,38 @@ flowchart LR
     C -->|"cxx 转发"| ES["EndpointState（Rust）"]
     ES --> EX["Executor（Rust 内部生命周期）"]
     S -->|"非阻塞信号 pipe"| EX
-    S <-->|"systrap 共享消息页 &amp; Context Queue"| EX
+    S <-->|"asl 共享协议区（MappingChannel · DispatchQueue · ContextSlot）"| EX
 ```
 
 - **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` NDK Binder 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
-- **Rust 内部生命周期**：`Executor` 的 `open`、`ready`、`create_thread`、`start_thread`、`files_updated`、`set_process_name` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
+- **Rust 内部生命周期**：`Executor` 的 `open`、`ready`、`create_thread`、`files_updated`、`set_process_name` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
 
 ### 进程内对象所有权
 
 ```mermaid
 flowchart TB
-    E["Executor：对外生命周期"] --> J["线程句柄与一次性 Start 闸"]
+    E["Executor：对外生命周期"] --> J["线程句柄与内部 Wake 表"]
     E --> C["kill 接收端"]
     E --> S["Arc&lt;State&gt; 共享状态"]
     J --> S
     S --> A["AddressSpace<br/>与文件资源表"]
-    S --> M["双页 syscall Message<br/>与 Context Queue"]
+    S --> M["ProtocolRegion<br/>MappingChannel · DispatchQueue · ContextSlot"]
     S --> R["RunControl<br/>本地命令与执行许可"]
     S --> B["Code<br/>产物目录与 24 MiB Arena"]
     B --> X["entries<br/>Executable 强所有权"]
     B --> N["JumpTables<br/>每 ISA 非拥有两级入口表"]
 ```
 
-`Executor` 持有原生线程的 join、一次性 Start sender、Wake 强引用和 `a64-syscall` 服务线程；线程只持 `Arc<State>`，不反向持有 `Executor`。
+`Executor` 持有原生线程的 join、Wake 强引用和 `a64-syscall` 服务线程；线程只持 `Arc<State>`，不反向持有 `Executor`。
 
 | 对象 | 发布、活期与失败 |
 |---|---|
 | Attach 的输入与输出 | 输入 `memoryFile` 与 `kill` pipe 两个 FD（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）；负值、重复或配置失败都释放已接管的副本。成功时打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 一次性移交给 Sentry 并在回包序列化后立即关闭本地副本，不常驻线程或 FD。一个进程只允许一次成功 Attach |
-| Bootstrap | 结构只来自 `contracts/proto/`；静态 stub 布局与上游 systrap 常量由 `tools/hosted-abi` 在编译期生成并经编译期断言核对，冷构造只校验运行时参数并派生 queue、ThreadContext、syscall 双页与线程槽地址 |
+| Bootstrap | 结构只来自 `contracts/proto/`；静态协议区布局与状态机常量唯一定义于 `platform/asl/wire` 并由 `tools/hosted-abi` 在编译期生成给 Rust，冷构造只校验运行时参数（`protocol_file_offset`、`maximum_threads` 等） |
 | 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，都不能超过[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步)覆盖的 512 GiB；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
-| syscall 服务 | 固定 R 请求页 / RW 回复页后启动，报告真实 PID/TID 与容量；协议沿用上游序号与 futex 握手 |
-| 执行线程 | Create 在已验证的布局中按线程 ID 取得 Msg 逻辑地址，越界或占用 syscall 槽时拒绝创建。未安装执行线程过滤器的调用线程创建 pthread，执行线程设置信号 mask、登记、控制 pipe、Wake、优先级与 [seccomp](../../architecture/security.md)，成功后才返回 TID。Go 完成 Msg.Init 后发送 Start，执行线程才核对并固定 Queue/Msg 映射，领取 Context |
-| 执行现场 | `Frame` 归执行线程，Context 令牌只借用它：每次认领从 ThreadContext 载入 A64 架构状态，并清除出口与跨 ISA 调用的临时字段；令牌在调用之间移动时不复制 Frame |
+| 协议区与映射服务 | `Attach` 一次性在 `StubStart..StubEnd` 映射并固定整段 `ProtocolRegion`（Page 0 只读 `MappingRequest` + 其余 RW 的 `MappingReply`/`DispatchQueue`/`ContextSlot[4096]`），启动 `a64-syscall` 服务线程后报告真实 PID/TID 与容量 |
+| 执行线程 | `createThread(threadId, interruptFd)` 单次 RPC 创建 pthread（`threadId < maximum_threads`），新线程设置信号 mask、altstack、中断 pipe 绑定（`F_SETOWN_EX`）、内部 Wake 登记、优先级与 [seccomp](../../architecture/security.md)，成功后返回 TID 并直接进入 `DispatchQueue` / 亲和门铃消费循环 |
+| 执行现场 | `Frame` 归执行线程，Context 令牌只借用它：亲和快返（`RUN_AFFINE_RET`）仅更新 `X0`；其余路径按 `LastOwnerTID` / `FlagFPDirty` / `collect_epoch` 决定是否重载 `FPState` |
 | 基础设施失败 | executor 角色的服务意外结束会真实终止进程，使 Sentry 获得死亡确认，不保留假活的 TID |
 
 ## 原生控制通知
@@ -94,9 +94,9 @@ sequenceDiagram
 
 暂停等待使用命令字上的 futex，没有周期超时。改变代码或授予 EXEC 的编辑无论结果（包括部分失败）都撤下范围内的原生准入；产物保留，下次从 Rust 入场时按实际字节与权限重验，未改变的直接重新准入。
 
-每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 ThreadContext.Interrupt → 原生入口。原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)的会话许可；它覆盖普通访存，外层 RunControl 继续负责取码与映射稳定性，两者不修改共享 ThreadContext 协议。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
+每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 `ContextSlot.Interrupt` → 原生入口。执行线程在亲和自旋期间同样持有 `ExecutionPermit`（由 `RunControl::try_enter()` 非阻塞获取），一旦观测到暂停/停止立即完成两步脱绑并归还许可，确保 `suspend()` 排空不发生竞态。原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)的会话许可；它覆盖普通访存，外层 RunControl 继续负责取码与映射稳定性，两者不修改共享 `ContextSlot` 协议。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
 
-关闭先置停止并取消未消费的 Start，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
+关闭先置停止，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
 
 ## 代码与缓存
 

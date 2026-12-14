@@ -45,10 +45,8 @@ _SHIM_FINGERPRINT_SRCS = glob(
 
 hosted_abi_rs(
     name = "hosted_arm64_rs",
-    gotags = ["rosetta_mobile_assets"],
     out = "hosted_arm64.rs",
-    sysmsg = "//runtime/core/sentry/pkg/sentry/platform/systrap/sysmsg",
-    systrap = "//runtime/core/sentry/pkg/sentry/platform/systrap",
+    wire = "//runtime/core/sentry/pkg/sentry/platform/asl/wire",
 )
 
 cargo_build_script(
@@ -323,7 +321,7 @@ cc_binary(
         "-Wall",
         "-Wextra",
         "-Werror",
-        "-I$(GENDIR)/runtime/shim/include",
+        "-I$(GENDIR)/runtime/core/shim/include",
     ],
     tags = ["manual"],
     target_compatible_with = [

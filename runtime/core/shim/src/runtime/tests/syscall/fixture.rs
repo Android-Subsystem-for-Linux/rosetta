@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::{files::Table, memory::AddressSpace, syscall::Message};
+use crate::runtime::{files::Table, memory::AddressSpace, protocol::MappingChannel};
 use std::sync::Arc;
 
 pub(super) struct Fixture {
@@ -32,9 +32,9 @@ impl Fixture {
         Self { space, peer }
     }
 
-    pub fn message(&mut self) -> io::Result<Message> {
+    pub fn message(&mut self) -> io::Result<MappingChannel> {
         // 每个成功构造的 view 都先于 self.space 释放；测试中不改协议页。
-        unsafe { Message::new(&mut self.space, STUB, 10, 0) }
+        unsafe { MappingChannel::new(&mut self.space, STUB, 10, 0) }
     }
 
     pub fn map(&mut self, address: u64, protection: i32, flags: i32, offset: u64) {

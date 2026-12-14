@@ -51,10 +51,6 @@ impl Memory {
         };
     }
 
-    pub fn fill(&self, offset: u64, length: usize, byte: u8) {
-        unsafe { self.pointer(offset, length).write_bytes(byte, length) };
-    }
-
     pub fn words(&self, offset: u64, words: &[u32]) {
         for (index, word) in words.iter().enumerate() {
             self.write(offset + index as u64 * 4, *word);

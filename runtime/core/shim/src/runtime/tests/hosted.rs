@@ -31,21 +31,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PAGE: u64 = SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
+const PAGE: u64 = PAGE_SIZE;
 const STUB: u64 = Bootstrap::STUB_START;
 const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
 const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;
-const Q_BYTES: u64 = (CONTEXT_QUEUE_SIZE as u64).div_ceil(PAGE) * PAGE;
-const CTX_BYTES: u64 = SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
-    * SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as u64;
-const Q_FILE: u64 = 2 * PAGE;
-const CTX_FILE: u64 = Q_FILE + Q_BYTES;
-const STACK_FILE: u64 = CTX_FILE + CTX_BYTES;
-const CODE_FILE: u64 = STACK_FILE + SYSMSG__PER_THREAD_SHARED_STACK_SIZE as u64;
+const CODE_FILE: u64 = PROTOCOL_BYTES;
 const FIRST: u64 = 0x1000;
 const SECOND: u64 = 0x5000;
 const LOOP: u64 = 0x7000;
 const DATA: u64 = 0x9000;
 const CID: u32 = 3;
-const TID: u32 = 1;
+const TID: u32 = 0;
 const CAPACITY: u64 = 64 * PAGE;

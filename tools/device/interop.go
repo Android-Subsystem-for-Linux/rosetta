@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 )
 
-// runQueue round-trips the unmodified Go context queue with the Rust queue peer.
+// runQueue round-trips the Go asl DispatchQueue and ContextSlot with the Rust queue peer.
 func runQueue(t *tool, arguments []string) error {
-	set := t.flags("[-reuse released|state] [-rounds N] [-event syscall|read|write|interrupt]")
-	reuse := set.String("reuse", "released", "released waits for the ThreadID to return; state reuses slot 0 at completion")
+	set := t.flags("[-reuse released|state|affine] [-rounds N] [-event syscall|read|write|interrupt]")
+	reuse := set.String("reuse", "released", "released: detached across slots; state: detached reusing slot 0; affine: affine handover on slot 0")
 	rounds := set.Int("rounds", 16390, "producer/resume count; 16390 crosses the uint32 ticket wrap")
 	event := set.String("event", "syscall", "syscall, read, write or interrupt")
 	if err := t.parse(set, arguments); err != nil {
@@ -19,7 +19,7 @@ func runQueue(t *tool, arguments []string) error {
 		[]string{fmt.Sprintf("-rounds=%d", *rounds), "-reuse=" + *reuse, "-event=" + *event}, true)
 }
 
-// runSyscall serves the unmodified Go syscall thread with the Rust two-page peer.
+// runSyscall serves the Go asl mappingChannel with the Rust two-page peer.
 func runSyscall(t *tool, arguments []string) error {
 	if err := t.parse(t.flags(""), arguments); err != nil {
 		return err

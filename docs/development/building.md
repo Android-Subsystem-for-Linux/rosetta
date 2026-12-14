@@ -22,7 +22,7 @@
 |---|---|---|
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
 | BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/Python/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
-| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`、`//tools/systrap-sync`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
+| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
 | 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/device`）或离线构建 |
 
 本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交）：
@@ -152,7 +152,7 @@ flowchart TB
 | 宿主音频与显示 | `runtime/{audio,display}/{native,android}/` | 嵌入式 PulseAudio 17.0 / `libsndfile` / `speexdsp` / Oboe / `librosetta_audio.so`（8 个 `.so`）与宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（含 `librosetta_display.so`、`libgfxstream_backend.so` 与按需加载的 adrenotools 套件，共 6 个 `.so`），及对应可选角色 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:supervisor` 进程 `DevToolsProvider` 接入层 |
-| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）、systrap 同步与宿主/设备测试套件 |
+| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器（`gobind-bazel`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
 
@@ -171,7 +171,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 
 所有代码生成物与打包资产都写入 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不写入源码目录、不随源码提交：
 
-- Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译（仅 `runtime/core/sentry/pkg/sentry/platform/systrap` 保留上游 go 分支自带的 `*_autogen.go` 与 `sighandler.built-in.arm64.bin`）。
+- Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Worker Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
 - `devtools/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
@@ -179,6 +179,6 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 
 ## 参与贡献与许可
 
-提交规范、范围与代码规则在 [AGENTS.md](../../AGENTS.md) 维护。改动架构、协议、构建链或依赖结构前先确认设计方案与边界（gVisor 最小修改、systrap 协议不变、进程模型由 Android 管理），实现过程中做定点验证，提交前运行统一质量门并同步相关文档。
+提交规范、范围与代码规则在 [AGENTS.md](../../AGENTS.md) 维护。改动架构、协议、构建链或依赖结构前先确认设计方案与边界（gVisor 最小修改、`platform/asl/wire` 单源契约、进程模型由 Android 管理），实现过程中做定点验证，提交前运行统一质量门并同步相关文档。
 
 本仓库代码以 [GPL-3.0](../../LICENSE) 发布，从 gVisor 等上游复制的文件保留原版权头，不引入与 GPL-3.0 不兼容的依赖（如仅 GPL-2.0 代码）。版本升级不写跨版本数据迁移，卸载重装从空数据开始。

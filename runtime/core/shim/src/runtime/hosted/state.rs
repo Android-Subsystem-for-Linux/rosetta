@@ -8,26 +8,22 @@ use super::code::{Code, Translator};
 use crate::{
     bootstrap::Bootstrap,
     runtime::{
-        Admissions, RunControl, Wake, files::Table, memory::AddressSpace, queue::Queue,
-        syscall::Message,
+        Admissions, RunControl, Wake, files::Table, memory::AddressSpace, protocol::ProtocolRegion,
     },
     target::Target,
 };
 use std::{
     io,
-    sync::{Arc, Mutex, OnceLock, Weak, atomic::AtomicU64},
+    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
 };
 
-const SENTRY_WRITE_WORDS: usize =
-    crate::runtime::abi::SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as usize / 64;
-const _: () =
-    assert!((crate::runtime::abi::SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as usize).is_multiple_of(64));
+const SENTRY_WRITE_WORDS: usize = crate::runtime::abi::MAX_CONTEXT_SLOTS as usize / 64;
+const _: () = assert!((crate::runtime::abi::MAX_CONTEXT_SLOTS as usize).is_multiple_of(64));
 
 pub(super) struct State {
     pub config: Bootstrap,
     pub space: Mutex<AddressSpace>,
-    pub message: Message,
-    pub queue: OnceLock<Queue>,
+    pub protocol: ProtocolRegion,
     pub files: Arc<Table>,
     pub control: RunControl,
     pub code: Mutex<Code>,
@@ -51,7 +47,7 @@ impl State {
     pub(super) fn new(
         config: Bootstrap,
         space: AddressSpace,
-        message: Message,
+        protocol: ProtocolRegion,
         files: Arc<Table>,
         target: Target,
         cache_directory: Option<std::path::PathBuf>,
@@ -62,8 +58,7 @@ impl State {
         Ok(Self {
             config,
             space: Mutex::new(space),
-            message,
-            queue: OnceLock::new(),
+            protocol,
             files,
             control: RunControl::default(),
             admissions: code.admissions(),

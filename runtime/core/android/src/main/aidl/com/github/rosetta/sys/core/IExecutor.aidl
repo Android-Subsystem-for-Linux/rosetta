@@ -17,10 +17,9 @@ interface IExecutor {
         in ParcelFileDescriptor kill
     );
 
-    /* 创建仅发生在原版 kick 的冷路径。sysmsgId 是 sysmsg 的共享栈无符号 32 位 ID（以 long 无损承载）；
-     * interrupt 是 SIGCHLD pipe 读端，返回新建执行线程的原生 TID。 */
-    int createThread(long sysmsgId, in ParcelFileDescriptor interrupt);
-    void startThread(long sysmsgId);
+    /* 按需创建并直接启动执行线程。threadId 为无符号 32 位逻辑线程号（以 long 无损承载），
+     * interrupt 是 SIGCHLD pipe 读端；线程完成中断绑定与 seccomp 安装后返回原生 TID。 */
+    int createThread(long threadId, in ParcelFileDescriptor interrupt);
 
     /* 映射 FD 交付、关联更新与闲置退役：update 为序列化 FilesUpdate protobuf，fds 为本批导入 FD（<= 64）；
      * 返回已提交 applied_revision。 */

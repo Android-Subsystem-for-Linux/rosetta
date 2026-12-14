@@ -16,7 +16,6 @@ const CASE: &str = "SHIM_NOTICE_CASE";
 const PARENT: &str = "SHIM_NOTICE_PARENT";
 const CONTROL: i32 = 198;
 const METADATA: i32 = 199;
-const NONE: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_NONE;
 
 pub(super) fn child_case() -> Option<String> {
     std::env::var(CASE).ok()
@@ -25,8 +24,7 @@ pub(super) fn child_case() -> Option<String> {
 pub(super) fn run(module: &str, function: &str, case: &str) {
     let module = module.split_once("::").unwrap().1;
     let mut child = Child::new(&format!("{module}::{function}"), case);
-    let (tid, target, message) = child.stop_at_instruction();
-    assert_eq!(ptrace::message(tid, message).unwrap(), NONE);
+    let (tid, target, _sentinel) = child.stop_at_instruction();
     let byte = [1u8];
     // SAFETY: The owned write FD is valid and byte is readable for this call.
     assert_eq!(
@@ -45,9 +43,8 @@ pub(super) fn run(module: &str, function: &str, case: &str) {
         (info.si_signo, info.si_code),
         (libc::SIGCHLD, libc::SI_SIGIO)
     );
-    assert_eq!(ptrace::message(tid, message).unwrap(), NONE);
     child.trace.push_str(&format!(
-        "target={target:#x} delivered={delivered:?} signal={} code={} msg=None\n",
+        "target={target:#x} delivered={delivered:?} signal={} code={}\n",
         info.si_signo, info.si_code
     ));
     ptrace::request(api::PTRACE_CONT, tid, 0, libc::SIGCHLD as usize).unwrap();

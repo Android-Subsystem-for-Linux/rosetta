@@ -25,12 +25,6 @@ str x16, [x28, #{bridge}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable
 shim_entry_abortable:
-ldr x16, [x28, #{control}]
-cbz x16, .Lentry_ready
-ldr x3, [x16, #{control_message}]
-cbz x3, .Lentry_ready
-stlr wzr, [x3]
-.Lentry_ready:
 // 原始测试入口没有执行线程登记，也就没有待处理字。
 ldr x16, [x28, #{pending}]
 cbz x16, .Lentry_pending_done
@@ -105,14 +99,12 @@ b shim_restore_host
 .global shim_restore_host
 .hidden shim_restore_host
 shim_restore_host:
-shim_publish_prep
 b shim_restore_saved_host
 .p2align 4
 .global shim_leave
 .hidden shim_leave
 shim_leave:
 hint #38
-shim_publish_prep
 shim_save_guest
 shim_restore_saved_host:
 ldr x16, [x28, #{host_sp}]
@@ -143,7 +135,6 @@ shim_restore_saved_host_end:
 .global shim_restore_host_dit
 .hidden shim_restore_host_dit
 shim_restore_host_dit:
-shim_publish_prep
 b shim_restore_saved_host_dit
 .p2align 4
 .global shim_enter_dit
@@ -163,7 +154,6 @@ b shim_load_guest
 .hidden shim_leave_dit
 shim_leave_dit:
 hint #38
-shim_publish_prep
 shim_save_guest
 mrs x16, S3_3_C4_C2_5
 orr x0, x0, x16
@@ -184,7 +174,6 @@ shim_asm_end:
 .hidden shim_gate_leave
 shim_gate_leave:
 hint #38
-shim_publish_prep
 shim_save_guest
 ldr x16, [x28, #{host_sp}]
 mov sp, x16

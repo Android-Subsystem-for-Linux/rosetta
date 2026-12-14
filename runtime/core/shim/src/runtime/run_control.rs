@@ -1,4 +1,4 @@
-//! 进程内的执行许可与映射暂停；不复制或修改共享 systrap 协议状态。
+//! 进程内的执行许可与映射暂停；不复制或修改共享 asl 协议状态。
 mod suspension;
 
 use std::{
@@ -82,6 +82,21 @@ impl RunControl {
         }
     }
 
+    /// 非阻塞尝试取得执行许可；若已请求暂停/停止或映射编辑者正持有写锁则返回 None。
+    /// 供亲和门铃在发布 DONE_*_AFFINE 前占位，保证 `suspend()` 排空所有亲和自旋与脱绑。
+    pub fn try_enter(&self) -> Option<ExecutionPermit<'_>> {
+        if self.command.load(Ordering::Acquire) != 0 {
+            return None;
+        }
+        let guard = self.execution.try_read().ok()?;
+        if self.command.load(Ordering::Acquire) == 0 {
+            Some(ExecutionPermit { _guard: guard })
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::runtime) fn word(&self) -> &AtomicU32 {
         &self.command
     }

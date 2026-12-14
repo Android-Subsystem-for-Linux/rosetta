@@ -18,23 +18,15 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(
         fixture.read_frame(),
         expected,
         "complete A64 GP/SP/PC/NZCV/TLS/Q/FP control state"
     );
-    assert_eq!(
-        fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-        i64::from(libc::SIGSYS)
-    );
-    assert_eq!(
-        fixture.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__CODE_OFFSET),
-        linux_raw_sys::general::SYS_SECCOMP as i32
-    );
     eprintln!(
-        "Hosted: procfs FD handoff and FilesUpdated; pre/post-Ready real syscall maps; gated Create/Start; FIRST B->SECOND MRS/SVC complete Frame"
+        "Hosted: procfs FD handoff and FilesUpdated; pre/post-Ready real syscall maps; single-RPC CreateThread; FIRST B->SECOND MRS/SVC complete Frame"
     );
 
     assert_eq!(
@@ -44,7 +36,7 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(fixture.read_frame(), expected);
     // 同一 PC 从原八字节短块改为十二字节，不能沿用旧源码长度。
@@ -64,7 +56,7 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(fixture.read_frame(), grown);
         assert_eq!(
@@ -86,7 +78,7 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     fixture.map(LOOP, PAGE, RX, 11, 3 * PAGE, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     let mut resumed = looping.clone();
     resumed.pc = LOOP + 8;
@@ -107,9 +99,10 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     fixture.executor.close().unwrap();
     assert_eq!(
         fixture
-            .tc_word(THREAD_CONTEXT_STATE_OFFSET)
-            .load(Ordering::Acquire),
-        SYSMSG__CONTEXT_STATE_UNEXPECTED_DEATH
+            .tc_word(CONTEXT_SLOT_DOORBELL_OFFSET)
+            .load(Ordering::Acquire)
+            & DOORBELL_STATE_MASK,
+        DOORBELL_UNEXPECTED_DEATH
     );
     assert_eq!(
         fixture.read_frame(),

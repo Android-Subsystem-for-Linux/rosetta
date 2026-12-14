@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl"
 )
 
 func main() {
@@ -16,9 +16,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: syscall-probe [-timeout=30s] RUST_PEER")
 		os.Exit(2)
 	}
-	if err := systrap.ShimProbeRun(flag.Arg(0), *timeout); err != nil {
+	if err := asl.ShimProbeRun(flag.Arg(0), *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("actual Go syscallThread interoperation: PASS")
+	fmt.Println("actual Go asl mappingChannel interoperation: PASS")
 }

@@ -1,64 +1,69 @@
 //go:build arm64
 
-package systrap
+package asl
 
 import (
+	"sync/atomic"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 )
 
+const shimQueueSentinelSigno = int32(0x13572468)
+
 type shimQueueExpected struct {
 	regs linux.PtraceRegs
-	fp   [sysmsg.MaxFPStateLen]byte
+	fp   [wire.FPStateSize]byte
 	tls  uint64
 }
 
-func (f *shimQueueFixture) prepare(round int, reuse string) (*sharedContext, shimQueueExpected) {
-	id := uint32(round % maxGuestContexts)
-	if reuse == "state" {
+func (f *shimQueueFixture) prepare(round int, reuse string) (*contextSlot, shimQueueExpected) {
+	id := uint32(round % int(wire.MaxContexts))
+	if reuse == "state" || reuse == "affine" {
 		id = 0
 	}
-	shared := f.process.getThreadContextFromID(uint64(id))
-	if (reuse == "released" && round < maxGuestContexts) || round == 0 {
-		shared.Init(invalidThreadID)
-		shared.LastThreadID = invalidThreadID
+	raw := &f.as.slots[id]
+	if (reuse == "released" && round < int(wire.MaxContexts)) || round == 0 {
+		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
+		atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
+		atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+		atomic.StoreUint32(&raw.Interrupt, 0)
 	}
-	// Reuse changes Sentry payload, leaving the previous owner's ThreadID
-	// untouched. Clearing the struct here would conceal completion races.
-	for index := range shared.Regs.Regs {
-		shared.Regs.Regs[index] = 0x1020304050607000 + uint64(round*31+index)
+	for index := range raw.Regs.Regs {
+		raw.Regs.Regs[index] = 0x1020304050607000 + uint64(round*31+index)
 	}
 	if f.event == "read" || f.event == "write" {
-		shared.Regs.Regs[1] = 0x1f000
+		raw.Regs.Regs[1] = 0x1f000
 	}
 	if f.event == "syscall" && round%8 == 0 {
-		shared.Regs.Regs[0] = 0x12345678fffffdff - shared.Regs.Regs[1]
+		raw.Regs.Regs[0] = 0x12345678fffffdff - raw.Regs.Regs[1]
 	}
-	shared.Regs.Sp, shared.Regs.Pc, shared.Regs.Pstate = shimQueueSP, shimQueuePC, 0xb0001000
-	shared.TLS = 0x18000 + uint64(round%16)*8
-	for index := range shared.FPState {
-		shared.FPState[index] = byte(index*37 + round*11)
-	}
-	// The upstream ARM64 stub omits the actual FpsimdContext head.
+	raw.Regs.Sp, raw.Regs.Pc, raw.Regs.Pstate = shimQueueSP, shimQueuePC, 0xb0001000
+	raw.TLS = 0x18000 + uint64(round%16)*8
 	fp := arch.FpsimdContext{Fpsr: 0x08000000, Fpcr: uint32(round&1) << 22}
 	for index := range fp.Vregs {
 		fp.Vregs[index] = 0xfedcba9876543200 + uint64(round*64+index)
 	}
 	serialized := make([]byte, fp.SizeBytes())
 	fp.MarshalBytes(serialized)
-	copy(shared.FPState[:], serialized[unsafe.Offsetof(fp.Fpsr):])
-	expected := shimQueueExpected{regs: shared.Regs, fp: shared.FPState, tls: shared.TLS}
+	copy(raw.FPState[:], serialized[unsafe.Offsetof(fp.Fpsr):])
+
+	atomic.StoreUint32(&raw.Flags, wire.FlagFPDirty|wire.FlagSampleTicks)
+	atomic.StoreUint64(&raw.DoneTicks, 0)
+	raw.SignalInfo = linux.SignalInfo{Signo: shimQueueSentinelSigno}
+	raw.SigError = 0
+
+	expected := shimQueueExpected{regs: raw.Regs, fp: raw.FPState, tls: raw.TLS}
 	if f.event != "interrupt" {
 		expected.regs.Regs[0] += expected.regs.Regs[1]
 		expected.regs.Regs[16] ^= expected.regs.Regs[17]
-		expected.regs.Regs[2] = shared.TLS
+		expected.regs.Regs[2] = raw.TLS
 		expected.regs.Pc += uint64(len(f.code) * 4)
 		if f.event != "syscall" {
 			expected.regs.Pc -= 4
 		}
 	}
-	return &sharedContext{subprocess: f.process, contextID: id, shared: shared}, expected
+	return &contextSlot{as: f.as, raw: raw, cid: id}, expected
 }

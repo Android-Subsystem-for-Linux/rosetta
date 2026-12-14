@@ -12,7 +12,7 @@ flowchart TB
 
 | 门禁 | 覆盖范围 |
 |---|---|
-| Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包；宿主单元测试覆盖 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tools/systrap-sync`、`tests/devtools` 以及 Linux 兼容的 `runtime/core/sentry` 包（`hosted/{files,control,bytestream}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync}`、`engine/internal/layer`；`decorfs` 在非 root Linux 宿主运行） |
+| Go | `golangci-lint`（`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck`）覆盖 `runtime/core/sentry` 全部包（零豁免）；宿主单元测试覆盖 `tools/device`、`tools/gobind-bazel`、`tools/hosted-abi`、`tests/devtools`、`platform/asl/wire` 以及 Linux 兼容的 `runtime/core/sentry` 包（`hosted/{files,control,bytestream}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync}`、`engine/internal/layer`；`decorfs` 在非 root Linux 宿主运行） |
 | Rust | `//bazel/lint:rustfmt_test`、`//bazel/lint:no_handwritten_c_ffi`（禁止新增手写 `extern "C"` C/C++ FFI 块，仅自动放行同 crate `global_asm!` 汇编符号、`#[cxx::bridge]` 与单文件豁免 `framework/mimalloc/src/lib.rs`）、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖 `contracts/shim-abi`、`framework/mimalloc`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/native`、`guest/xta64`、`guest/graphics`（`egl`、`gbm`、`gles`、`vaapi`）、`tools/{uniffi-bindgen,xta64-bindings,xta64-elf-patch}` 与 `tests/bench/a64bench` |
 | Python（`devtools/cli` 与构建脚本） | `//devtools/cli:typecheck_test`（`mypy --strict`，含 `*_pb2.pyi` 与 `types-protobuf` 离线校验）、`//devtools/cli:devtools_host_test`（`devtools-tests` Fat APE 宿主测试套件）与 `//bazel/lint:py_lint_test`（静态检查 `bazel/lint/*.py`、`//bazel/rules:py_srcs` 与 `//devtools/cli:py_srcs`） |
 | Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Wextra -Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、带类型解析的 Detekt（`detekt_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`framework/startup/*`、`framework/worker/*`、`runtime/display/android`） |
@@ -59,5 +59,5 @@ Detekt 通过 `KtJvmInfo.module_jars` 还原测试目标的 `internal` 访问权
 
 CLI 与补丁源码取自 `MODULE.bazel` 中同一 Detekt 版本。Bazel 从发行包移除补丁覆盖的类，仅编译对应的三个源文件。升级 Kotlin 或 Detekt 时需一起核对分析 API 和插件兼容性。
 
-- 原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
+- Go 侧无平台豁免规则；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
 - `rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译与打包校验，由设备测试实测覆盖。

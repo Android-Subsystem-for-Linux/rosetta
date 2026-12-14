@@ -45,7 +45,7 @@ bazel run --config=local //tools/device -- cpubench -serial <真机序列号> -m
 
 - 每轮在每个基准内让各路径紧邻运行，偶数轮反转先后，降频和温度对各路径的影响对称。
 - 每次 shim 运行都用空的 dataDir，不复用上一次的持久翻译缓存；Box64 同样不用磁盘缓存。
-- 所有路径用同一个 `taskset` 掩码。掩码至少包含两个 CPU，否则 systrap 按单核配置关闭快速路径。
+- 所有路径用同一个 `taskset` 掩码。掩码至少包含两个 CPU，否则 `platform/asl` 按单核配置关闭快速路径。
 - 设备必须亮屏：息屏后大核会降频。测量命令每次运行前检查 `mWakefulness=Awake`，否则停止；可以用 `adb shell svc power stayon usb` 保持亮屏。
 - 任一路径退出非零、成绩缺失或校验值与其他样本不同，整次测量停止，不跳过样本。
 

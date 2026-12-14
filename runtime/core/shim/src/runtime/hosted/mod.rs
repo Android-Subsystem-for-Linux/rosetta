@@ -17,7 +17,7 @@ use std::{
     collections::BTreeMap,
     io,
     os::fd::OwnedFd,
-    sync::{Arc, Mutex, mpsc::SyncSender},
+    sync::{Arc, Mutex},
     thread::JoinHandle,
 };
 
@@ -50,14 +50,9 @@ pub struct Executor {
 }
 
 struct NativeThread {
-    start: Option<SyncSender<Start>>,
     join: JoinHandle<io::Result<()>>,
     // 保留到真正 join；提前关闭会把正常停止变成 receiver EOF。
     _wake: Arc<Wake>,
-}
-
-struct Start {
-    reply: SyncSender<io::Result<()>>,
 }
 
 impl Executor {
@@ -77,15 +72,11 @@ impl Executor {
         self.ready.encode_to_vec()
     }
 
-    pub fn create_thread(&self, sysmsg_id: u32, interrupt_fd: i32) -> Result<i32, Error> {
+    pub fn create_thread(&self, thread_id: u32, interrupt_fd: i32) -> Result<i32, Error> {
         let interrupt = descriptors::take(vec![interrupt_fd])?
             .pop()
             .expect("one FD");
-        self.create(sysmsg_id, interrupt).map_err(Into::into)
-    }
-
-    pub fn start_thread(&self, sysmsg_id: u32) -> Result<(), Error> {
-        self.start(sysmsg_id).map_err(Into::into)
+        self.create(thread_id, interrupt).map_err(Into::into)
     }
 
     pub fn files_updated(&self, update: files::Update) -> Result<u64, files::UpdateError> {

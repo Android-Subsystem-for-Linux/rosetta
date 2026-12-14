@@ -71,14 +71,3 @@ stp q10, q11, [x28, #{q}+160]
 stp q12, q13, [x28, #{q}+192]
 stp q14, q15, [x28, #{q}+224]
 .endm
-
-// 不改变 NZCV 或尚未保存的 guest GPR；x16/x17 是固定 scratch。
-.macro shim_publish_prep
-ldr x16, [x28, #{control}]
-cbz x16, .Lprep_done\@
-ldr x16, [x16, #{control_message}]
-cbz x16, .Lprep_done\@
-mov w17, #{message_prep}
-stlr w17, [x16]
-.Lprep_done\@:
-.endm

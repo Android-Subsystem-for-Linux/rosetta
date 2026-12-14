@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::tests::ptrace::{message, registers, request};
+use crate::runtime::tests::ptrace::{registers, request};
 use linux_raw_sys::ptrace as api;
 use std::fmt::Write as _;
 
@@ -88,17 +88,6 @@ fn observe(process: &mut Process, case: Case) -> io::Result<Outcome> {
         "selected actual original text target={target:#x} regs={selected:?}"
     )
     .unwrap();
-    let gate = message(tid, metadata.message)?;
-    writeln!(process.log, "selected Msg.state={gate}").unwrap();
-    if !matches!(gate, NONE | PREP)
-        || (case.segment == Segment::Artifact && gate != NONE)
-        || (case.segment.is_entry() && case.offset == 0 && gate != PREP)
-        || (case.segment.is_leave()
-            && target + 4 == metadata.transitions[case.segment.range_index().unwrap()].end
-            && gate != PREP)
-    {
-        return Err(io::Error::other("actual native Msg gate differs"));
-    }
     // The tracee is stopped before the selected original instruction. Its real
     // receiver is still alive; only write the genuine pipe, never forge siginfo.
     let byte = [1u8];
@@ -120,9 +109,6 @@ fn observe(process: &mut Process, case: Case) -> io::Result<Outcome> {
         )));
     }
     let delivered = registers(tid)?;
-    if message(tid, metadata.message)? != gate {
-        return Err(io::Error::other("Msg changed before selected delivery PC"));
-    }
     let mut raw = Bytes([0u8; 128]);
     assert_eq!(std::mem::size_of::<libc::siginfo_t>(), raw.len());
     request(api::PTRACE_GETSIGINFO, tid, 0, raw.as_mut_ptr() as usize)?;

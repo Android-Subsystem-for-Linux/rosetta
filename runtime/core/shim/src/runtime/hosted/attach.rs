@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     bootstrap::Bootstrap,
-    runtime::{Arena, files::Table, memory::AddressSpace, syscall},
+    runtime::{Arena, files::Table, memory::AddressSpace, protocol::ProtocolRegion},
     state::JumpLayout,
     target::{A64Features, Target, X64AddressWidth},
 };
@@ -54,17 +54,23 @@ impl Executor {
             "reserve guest and stub address spaces",
             AddressSpace::new(capacity, config.stub_range(), Arc::clone(&files)),
         )?;
-        let syscall_stub_address = config.syscall_stub_address();
-        let message = Self::attach_stage(
-            &format!("map syscall message pages at {syscall_stub_address:#x}"),
-            // SAFETY: `space` 已成功保留整个 stub 逻辑区间且 `memory_file_id` 刚由上方 seeded 注册，
-            // `syscall_file_offset` 已通过 `Bootstrap::validate` 页对齐校验。
+        let memory_resource = Self::attach_stage(
+            "lookup seeded memory descriptor",
+            files.get(config.memory_file_id as u64),
+        )?;
+        let protocol = Self::attach_stage(
+            &format!(
+                "map contiguous protocol region at offset {:#x}",
+                config.protocol_file_offset
+            ),
+            // SAFETY: `space` 已保留整个 stub 区间，`memory_file_id` 刚注册，`protocol_file_offset` 已校验。
             unsafe {
-                syscall::Message::new(
+                ProtocolRegion::map(
                     &mut space,
-                    syscall_stub_address,
                     config.memory_file_id as u64,
-                    config.syscall_file_offset,
+                    config.protocol_file_offset,
+                    &memory_resource,
+                    config.deep_sleep_ticks,
                 )
             },
         )?;
@@ -79,7 +85,7 @@ impl Executor {
         .with_x64_address_width(X64AddressWidth::Bits48);
         let state = Arc::new(Self::attach_stage(
             "initialize executor state",
-            State::new(config, space, message, files, target, cache_directory),
+            State::new(config, space, protocol, files, target, cache_directory),
         )?);
         let proc_fd_dir = Self::attach_stage(
             "open /proc/self/fd",
@@ -123,11 +129,14 @@ impl Executor {
                 service.service(|| {
                     send.send(rustix::thread::gettid().as_raw_pid())
                         .map_err(|_| io::Error::from_raw_os_error(libc::ECANCELED))?;
-                    // SAFETY: `service.message` 在 `State` 存续期间映射到本地址空间，且只有本线程服务该双页。
+                    // SAFETY: `service.protocol` 在 `State` 存续期间固定映射，且只有本线程服务映射通道。
                     unsafe {
-                        service.message.serve(&service.control, |number, args| {
-                            service.dispatch(number, args)
-                        })
+                        service
+                            .protocol
+                            .mapping()
+                            .serve(&service.control, |number, args| {
+                                service.dispatch(number, args)
+                            })
                     }
                 })
             })?;

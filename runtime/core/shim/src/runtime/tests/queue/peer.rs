@@ -16,13 +16,13 @@ impl Peer {
     }
 
     pub fn word(&self, offset: usize) -> &AtomicU32 {
-        assert!(offset + size_of::<u32>() <= CONTEXT_QUEUE_SIZE);
+        assert!(offset + size_of::<u32>() <= DISPATCH_QUEUE_SIZE);
         unsafe { &*((self.base as usize + offset) as *const _) }
     }
 
     pub fn slot(&self, index: u32) -> &AtomicU64 {
-        let offset = CONTEXT_QUEUE_RINGBUFFER_OFFSET
-            + (index % COUNT) as usize * CONTEXT_QUEUE_RINGBUFFER_ELEMENT_SIZE;
+        let offset = DISPATCH_QUEUE_RING_OFFSET
+            + (index % COUNT) as usize * DISPATCH_QUEUE_RING_ELEMENT_SIZE;
         unsafe { &*((self.base as usize + offset) as *const _) }
     }
 
@@ -32,14 +32,6 @@ impl Peer {
 
     pub fn tc_wide(&self, id: u32, offset: usize) -> &AtomicU64 {
         unsafe { &*(self.context(id, offset).cast()) }
-    }
-
-    pub fn msg_word(&self, id: u32, offset: usize) -> &AtomicU32 {
-        unsafe { &*((self.base + MSG_OFFSET + u64::from(id) * PAGE + offset as u64) as *const _) }
-    }
-
-    pub fn msg_bytes(&self, address: u64) -> [u8; MSG_SIZE] {
-        unsafe { ((self.base + address - STUB) as *const [u8; MSG_SIZE]).read_volatile() }
     }
 
     pub fn read<T: Copy>(&self, id: u32, offset: usize) -> T {

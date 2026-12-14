@@ -22,7 +22,6 @@ impl Registration {
         frame: &mut Frame,
         address: u64,
         exclusive: bool,
-        message: Option<&AtomicU32>,
         tables: Option<&JumpTables>,
     ) -> io::Result<Option<Stop>> {
         let error = self.slot().error.load(Ordering::Acquire);
@@ -55,7 +54,6 @@ impl Registration {
             failed: UnsafeCell::new(None),
         };
         let entry = NativeControl {
-            message: message.map_or(std::ptr::null(), std::ptr::from_ref),
             atomic_exclusive: u64::from(exclusive),
         };
         slot.active

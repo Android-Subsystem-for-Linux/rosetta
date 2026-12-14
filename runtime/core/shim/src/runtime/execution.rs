@@ -2,7 +2,7 @@
 use super::{Executable, Fault, JumpTables, Wake, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
-use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
+use std::os::fd::OwnedFd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -75,7 +75,7 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
     ) -> io::Result<Stop> {
-        unsafe { self.execute(executable, frame, window_base, None, None) }
+        unsafe { self.execute(executable, frame, window_base, None) }
     }
 
     pub(super) unsafe fn execute(
@@ -83,7 +83,6 @@ impl ExecutionThread {
         executable: &Executable,
         frame: &mut Frame,
         window_base: u64,
-        message: Option<&AtomicU32>,
         tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
         if frame.isa() != executable.isa() {
@@ -111,7 +110,7 @@ impl ExecutionThread {
                 .add(executable.offset)
         };
         // SAFETY: 与外层run相同的产物/窗口活期，所有后续入口均来自该已发布产物。
-        unsafe { self.execute_native(executable, frame, address as u64, message, tables) }
+        unsafe { self.execute_native(executable, frame, address as u64, tables) }
     }
 
     unsafe fn execute_native(
@@ -119,7 +118,6 @@ impl ExecutionThread {
         executable: &Executable,
         frame: &mut Frame,
         base: u64,
-        message: Option<&AtomicU32>,
         tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
         let original_exit = frame.exit;
@@ -128,14 +126,8 @@ impl ExecutionThread {
         loop {
             // SAFETY: 外层调用保留同一产物、Frame和窗口；备用入口由该产物生成。
             let result = unsafe {
-                self.registration.execute(
-                    executable,
-                    frame,
-                    address,
-                    exclusive.is_some(),
-                    message,
-                    tables,
-                )
+                self.registration
+                    .execute(executable, frame, address, exclusive.is_some(), tables)
             };
             frame.host_sp = 0;
             frame.entry = 0;

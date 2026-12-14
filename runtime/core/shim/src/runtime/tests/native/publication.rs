@@ -87,8 +87,8 @@ fn another_core_publishes_the_next_target_after_the_reader_has_entered_its_chain
             let mut execution = ExecutionThread::new().unwrap();
             let permit = control.enter().unwrap().unwrap();
             let mut actual = input;
-            let stop = unsafe { execution.execute(&caller, &mut actual, base, None, Some(native)) }
-                .unwrap();
+            let stop =
+                unsafe { execution.execute(&caller, &mut actual, base, Some(native)) }.unwrap();
             drop(permit);
             assert_eq!(stop, Stop::Boundary(ExitKind::Syscall));
             actual

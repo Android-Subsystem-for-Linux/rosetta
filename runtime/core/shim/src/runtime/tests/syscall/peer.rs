@@ -11,14 +11,19 @@ impl Peer {
         Self { base }
     }
 
-    pub fn state(&self) -> &AtomicU32 {
-        unsafe { &*((self.base as usize + abi::SYSCALL_SENTRY_MESSAGE_STATE_OFFSET) as *const _) }
+    pub fn req_seq(&self) -> &AtomicU32 {
+        unsafe { &*((self.base as usize + abi::MAPPING_REQUEST_REQ_SEQ_OFFSET) as *const _) }
+    }
+
+    pub fn ack_seq(&self) -> &AtomicU32 {
+        unsafe {
+            &*((self.base as usize + PAGE as usize + abi::MAPPING_REPLY_ACK_SEQ_OFFSET) as *const _)
+        }
     }
 
     pub fn result(&self) -> &AtomicU64 {
         unsafe {
-            &*((self.base as usize + PAGE as usize + abi::SYSCALL_STUB_MESSAGE_RET_OFFSET)
-                as *const _)
+            &*((self.base as usize + PAGE as usize + abi::MAPPING_REPLY_RET_OFFSET) as *const _)
         }
     }
 
@@ -29,31 +34,48 @@ impl Peer {
 
     pub fn publish(&self, number: u64, arguments: [u64; 6]) -> u32 {
         unsafe {
-            ((self.base as usize + abi::SYSCALL_SENTRY_MESSAGE_SYSNO_OFFSET) as *mut u64)
+            ((self.base as usize + abi::MAPPING_REQUEST_SYSNO_OFFSET) as *mut u64)
                 .write_volatile(number);
             for (index, value) in arguments.into_iter().enumerate() {
                 ((self.base as usize
-                    + abi::SYSCALL_SENTRY_MESSAGE_ARGS_OFFSET
-                    + index * abi::SYSCALL_SENTRY_MESSAGE_ARGS_ELEMENT_SIZE)
-                    as *mut u64)
+                    + abi::MAPPING_REQUEST_ARGS_OFFSET
+                    + index * abi::MAPPING_REQUEST_ARGS_ELEMENT_SIZE) as *mut u64)
                     .write_volatile(value);
             }
         }
-        let sequence = self.state().fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        self.futex(libc::FUTEX_WAKE, 1, std::ptr::null()).unwrap();
-        sequence
+        let cur = self.req_seq().load(Ordering::Relaxed);
+        let next = (cur % abi::MAPPING_SEQ_MASK) + 1;
+        self.req_seq().store(next, Ordering::Release);
+        Self::futex(self.req_seq(), libc::FUTEX_WAKE, 1, std::ptr::null()).unwrap();
+        next
     }
 
     pub fn wait(&self, sequence: u32, timeout: Duration) -> io::Result<u64> {
         let deadline = Instant::now() + timeout;
         loop {
+            let ack = self.ack_seq().load(Ordering::Acquire);
+            if ack & abi::MAPPING_SEQ_MASK == sequence {
+                return Ok(self.result().load(Ordering::Acquire));
+            }
+            let wait_val = ack | abi::MAPPING_SENTRY_WAITING;
+            if ack & abi::MAPPING_SENTRY_WAITING == 0
+                && self
+                    .ack_seq()
+                    .compare_exchange(ack, wait_val, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                continue;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let timeout = libc::timespec {
+            if remaining.is_zero() {
+                return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+            }
+            let ts = libc::timespec {
                 tv_sec: remaining.as_secs() as libc::time_t,
                 tv_nsec: remaining.subsec_nanos() as libc::c_long,
             };
-            match self.futex(libc::FUTEX_WAIT, sequence, &timeout) {
-                Ok(_) => return Ok(self.result().load(Ordering::Acquire)),
+            match Self::futex(self.ack_seq(), libc::FUTEX_WAIT, wait_val, &ts) {
+                Ok(_) => {}
                 Err(error) if matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) => {}
                 Err(error) => return Err(error),
             }
@@ -61,20 +83,13 @@ impl Peer {
     }
 
     fn futex(
-        &self,
+        word: &AtomicU32,
         operation: i32,
         value: u32,
         timeout: *const libc::timespec,
     ) -> io::Result<usize> {
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_futex,
-                self.state().as_ptr(),
-                operation,
-                value,
-                timeout,
-            )
-        };
+        let result =
+            unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), operation, value, timeout) };
         if result < 0 {
             Err(io::Error::last_os_error())
         } else {

@@ -51,45 +51,72 @@ impl Fixture {
     }
 
     fn raw_request(memory: &Memory, number: libc::c_long, arguments: [u64; 6]) -> i64 {
-        memory.write(SYSCALL_SENTRY_MESSAGE_SYSNO_OFFSET as u64, number as u64);
+        memory.write(
+            MAPPING_REQUEST_OFFSET + MAPPING_REQUEST_SYSNO_OFFSET as u64,
+            number as u64,
+        );
         for (index, value) in arguments.into_iter().enumerate() {
             memory.write(
-                (SYSCALL_SENTRY_MESSAGE_ARGS_OFFSET
-                    + index * SYSCALL_SENTRY_MESSAGE_ARGS_ELEMENT_SIZE) as u64,
+                MAPPING_REQUEST_OFFSET
+                    + (MAPPING_REQUEST_ARGS_OFFSET + index * MAPPING_REQUEST_ARGS_ELEMENT_SIZE)
+                        as u64,
                 value,
             );
         }
-        let state = memory.word(SYSCALL_SENTRY_MESSAGE_STATE_OFFSET as u64);
-        let sequence = state.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let req_seq = memory.word(MAPPING_REQUEST_OFFSET + MAPPING_REQUEST_REQ_SEQ_OFFSET as u64);
+        let cur = req_seq.load(Ordering::Relaxed);
+        let mut sequence = (cur.wrapping_add(1)) & MAPPING_SEQ_MASK;
+        if sequence == 0 {
+            sequence = 1;
+        }
+        req_seq.store(sequence, Ordering::Release);
         assert!(
-            unsafe { libc::syscall(libc::SYS_futex, state.as_ptr(), libc::FUTEX_WAKE, 1u32) } >= 0
+            unsafe { libc::syscall(libc::SYS_futex, req_seq.as_ptr(), libc::FUTEX_WAKE, 1u32) }
+                >= 0
         );
+        let ack_seq = memory.word(MAPPING_REPLY_OFFSET + MAPPING_REPLY_ACK_SEQ_OFFSET as u64);
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
+            let ack = ack_seq.load(Ordering::Acquire);
+            assert_eq!(ack & MAPPING_DEAD_BIT, 0, "hosted mapping channel dead");
+            if (ack & MAPPING_SEQ_MASK) == sequence {
+                return memory
+                    .wide(MAPPING_REPLY_OFFSET + MAPPING_REPLY_RET_OFFSET as u64)
+                    .load(Ordering::Acquire) as i64;
+            }
+            let waiting = ack | MAPPING_SENTRY_WAITING;
+            if ack & MAPPING_SENTRY_WAITING == 0
+                && ack_seq
+                    .compare_exchange(ack, waiting, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                continue;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let timeout = libc::timespec {
+            assert!(
+                !remaining.is_zero(),
+                "hosted syscall {number} timed out waiting for ack={sequence}"
+            );
+            let ts = libc::timespec {
                 tv_sec: remaining.as_secs() as _,
                 tv_nsec: remaining.subsec_nanos() as _,
             };
             let result = unsafe {
                 libc::syscall(
                     libc::SYS_futex,
-                    state.as_ptr(),
+                    ack_seq.as_ptr(),
                     libc::FUTEX_WAIT,
-                    sequence,
-                    &timeout,
+                    waiting,
+                    &ts,
                 )
             };
-            if result >= 0 {
-                return memory
-                    .wide(PAGE + SYSCALL_STUB_MESSAGE_RET_OFFSET as u64)
-                    .load(Ordering::Acquire) as i64;
+            if result < 0 {
+                let error = io::Error::last_os_error();
+                assert!(
+                    matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)),
+                    "hosted syscall {number}: {error}"
+                );
             }
-            let error = io::Error::last_os_error();
-            assert!(
-                matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)),
-                "hosted syscall {number}: {error}"
-            );
         }
     }
 }

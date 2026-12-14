@@ -1,0 +1,278 @@
+//go:build arm64
+
+package asl
+
+import (
+	"sync/atomic"
+	"testing"
+	"time"
+
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
+)
+
+func TestDispatchQueuePushWrapAndFull(t *testing.T) {
+	var raw wire.DispatchQueue
+	var q dispatchQueue
+	q.init(&raw, false)
+	if !q.isEmpty() {
+		t.Fatal("fresh dispatch queue must be empty")
+	}
+
+	// Push across uint32 wrap-around boundary while consuming.
+	for i := range uint32(wire.MaxContextSlots * 6) {
+		cid := i % wire.MaxContexts
+		if err := q.push(cid); err != nil {
+			t.Fatalf("push %d failed: %v", i, err)
+		}
+		head := atomic.LoadUint32(&raw.Head)
+		tail := atomic.LoadUint32(&raw.Tail)
+		if tail-head != 1 {
+			t.Fatalf("iter %d: tail-head = %d, want 1", i, tail-head)
+		}
+		entry := atomic.LoadUint64(&raw.Ring[head%wire.MaxContextSlots])
+		want := (uint64(head) << wire.RingIndexShift) | uint64(cid)
+		if entry != want {
+			t.Fatalf("iter %d: ring entry = %#x, want %#x", i, entry, want)
+		}
+		atomic.StoreUint32(&raw.Head, head+1)
+	}
+	if !q.isEmpty() {
+		t.Fatal("queue must be empty after draining all entries")
+	}
+
+	// Filling all MaxContextSlots-1 entries succeeds; the next detects corruption.
+	for i := range wire.MaxContexts {
+		if err := q.push(i); err != nil {
+			t.Fatalf("fill push %d failed: %v", i, err)
+		}
+	}
+	err := q.push(0)
+	if err == nil || err.Errno != unix.EPERM {
+		t.Fatalf("full push error = %v, want EPERM", err)
+	}
+}
+
+func TestDispatchQueueWakesSleepingThread(t *testing.T) {
+	var raw wire.DispatchQueue
+	var q dispatchQueue
+	q.init(&raw, true)
+	if atomic.LoadUint32(&raw.FastPathDisabled) != 1 {
+		t.Fatal("FastPathDisabled not propagated")
+	}
+	atomic.StoreUint32(&raw.SleepingThreads, 1)
+	if err := q.push(7); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {
+		t.Fatalf("WakeSeq = %d, want 1", got)
+	}
+}
+
+func TestMappingChannelRoundTripAndMarkDead(t *testing.T) {
+	var req wire.MappingRequest
+	var reply wire.MappingReply
+	var ch mappingChannel
+	ch.init(&req, &reply)
+	var dead atomic.Bool
+
+	// Simulate executor replying across a normal sequence and across 30-bit wrap.
+	ch.seq = wire.MappingSeqMask - 1
+	done := make(chan error, 1)
+	go func() {
+		for range 3 {
+			var seq uint32
+			for {
+				seq = atomic.LoadUint32(&req.ReqSeq)
+				if seq != 0 && seq != (atomic.LoadUint32(&reply.AckSeq)&wire.MappingSeqMask) {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			reply.Ret = uint64(req.Sysno + 100)
+			for {
+				cur := atomic.LoadUint32(&reply.AckSeq)
+				next := (cur & wire.MappingDeadBit) | seq
+				if atomic.CompareAndSwapUint32(&reply.AckSeq, cur, next) {
+					if cur&wire.MappingSentryWaiting != 0 {
+						futexWake(&reply.AckSeq, 1)
+					}
+					break
+				}
+			}
+		}
+		done <- nil
+	}()
+
+	for i := range uintptr(3) {
+		ret, err := ch.call(&dead, 10+i)
+		if err != nil {
+			t.Fatalf("call %d failed: %v", i, err)
+		}
+		if ret != 110+i {
+			t.Fatalf("call %d ret = %d, want %d", i, ret, 110+i)
+		}
+	}
+	<-done
+	if ch.seq != 2 {
+		t.Fatalf("wrapped seq = %d, want 2 (skipping 0)", ch.seq)
+	}
+
+	// Verify markDead unblocks a waiter sleeping in MappingChannel.
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ch.call(&dead, 99)
+		errCh <- err
+	}()
+	time.Sleep(5 * time.Millisecond)
+	dead.Store(true)
+	ch.markDead()
+	if err := <-errCh; err != errDeadSubprocess {
+		t.Fatalf("markDead call error = %v, want errDeadSubprocess", err)
+	}
+}
+
+func TestSlotReleaseDetachingAndMarkDeadHighWater(t *testing.T) {
+	slots := make([]wire.ContextSlot, 16)
+	as := &AddressSpace{
+		slots: slots,
+	}
+	as.initRefs()
+
+	sc0, err := as.allocSlot()
+	if err != nil || sc0.cid != 0 {
+		t.Fatalf("allocSlot 0 = (%v, %v)", sc0, err)
+	}
+	sc1, err := as.allocSlot()
+	if err != nil || sc1.cid != 1 {
+		t.Fatalf("allocSlot 1 = (%v, %v)", sc1, err)
+	}
+
+	// Case 1: Executor already initiated DETACHING_SYSCALL before releaseSlot.
+	atomic.StoreUint32(&sc0.raw.Doorbell, wire.DoorbellDetachingSyscall)
+	as.releaseSlot(sc0)
+	as.slotMu.Lock()
+	if len(as.slotFree) != 0 || len(as.draining) != 1 || as.draining[0] != 0 {
+		as.slotMu.Unlock()
+		t.Fatalf("DETACHING slot must enter draining, got free=%v draining=%v", as.slotFree, as.draining)
+	}
+	as.slotMu.Unlock()
+
+	// Case 2: Executor finishes detach -> next allocSlot reaps cid=0 cleanly.
+	atomic.StoreUint32(&slots[0].Doorbell, wire.DoorbellDoneSyscallDetached)
+	scReused, err := as.allocSlot()
+	if err != nil || scReused.cid != 0 {
+		t.Fatalf("expected reaped cid=0, got (%v, %v)", scReused, err)
+	}
+
+	// Case 3: releaseSlot on DONE_FAULT_AFFINE transitions to DETACHING_FAULT and parks in draining.
+	atomic.StoreUint32(&sc1.raw.Doorbell, wire.DoorbellDoneFaultAffine)
+	as.releaseSlot(sc1)
+	if got := atomic.LoadUint32(&slots[1].Doorbell); got != wire.DoorbellDetachingFault {
+		t.Fatalf("slot 1 doorbell = %d, want DETACHING_FAULT", got)
+	}
+
+	// Case 4: markDead only touches 0..allocatedSlots (2), leaving slots[2..] untouched.
+	as.markDead()
+	for i := range 2 {
+		if got := atomic.LoadUint32(&slots[i].Doorbell); got != wire.DoorbellUnexpectedDeath {
+			t.Fatalf("slot %d doorbell = %d, want UNEXPECTED_DEATH", i, got)
+		}
+	}
+	if got := atomic.LoadUint32(&slots[2].Doorbell); got != wire.DoorbellIdle {
+		t.Fatalf("unallocated slot 2 was mutated to %d", got)
+	}
+	as.releaseSlot(scReused)
+}
+
+func TestAdaptiveSpinWakeOnlyDoesNotPolluteWait(t *testing.T) {
+	var s adaptiveSpin
+	s.init(400)
+	// Non-sampled slow-path round: waited == 0, woke == 2000.
+	s.record(0, 2000)
+	if s.wait.Load() != 0 {
+		t.Fatalf("wait EMA mutated on waited==0: got %d", s.wait.Load())
+	}
+	if s.wake.Load() <= 400 {
+		t.Fatalf("wake EMA did not increase: got %d", s.wake.Load())
+	}
+	// Sampled round updates wait EMA and raises limit when 2*wait <= 16*wake.
+	for range 16 {
+		s.record(1200, 0)
+	}
+	if s.timeout() <= 400 {
+		t.Fatalf("expected adaptive limit > 400, got %d", s.timeout())
+	}
+}
+
+func TestProcessNameObserverSemantics(t *testing.T) {
+	as := &AddressSpace{
+		desiredName: idleProcessName,
+		nameWake:    make(chan struct{}, 1),
+	}
+	as.RegisterProcessName(10, "first-process-name-too-long\x00tail")
+	if got := as.desiredName; got != "first-process-n" || len(got) != linux.TASK_COMM_LEN-1 {
+		t.Fatalf("truncated name = %q (len %d)", got, len(got))
+	}
+	// CLONE_VM child must not displace the first representative group.
+	as.RegisterProcessName(20, "child")
+	if as.desiredName != "first-process-n" {
+		t.Fatalf("child displaced representative: %q", as.desiredName)
+	}
+	as.SetProcessName(10, "renamed")
+	if as.desiredName != "renamed" {
+		t.Fatalf("SetProcessName failed: %q", as.desiredName)
+	}
+	as.RemoveProcessName(10)
+	if as.desiredName != "child" {
+		t.Fatalf("RemoveProcessName fallback = %q, want child", as.desiredName)
+	}
+	as.resetProcessName()
+	if as.desiredName != idleProcessName {
+		t.Fatalf("resetProcessName = %q, want %q", as.desiredName, idleProcessName)
+	}
+}
+
+func TestExecutorPoolTargetsAndUsage(t *testing.T) {
+	p := newExecutorPool()
+	defer p.beginShutdown()
+
+	cases := []struct {
+		peak int
+		want int
+	}{
+		{0, 1}, {1, 1}, {2, 1}, {3, 2}, {4, 2}, {7, 4}, {12, 4},
+	}
+	for _, tc := range cases {
+		p.mu.Lock()
+		p.peak = tc.peak
+		got := p.idleTargetLocked()
+		p.mu.Unlock()
+		if got != tc.want {
+			t.Errorf("peak=%d idleTarget=%d, want %d", tc.peak, got, tc.want)
+		}
+	}
+
+	as := &AddressSpace{platform: &Platform{pool: p}}
+	as.phase.Store(uint32(executorActive))
+	p.registerSession("w1", as)
+	usage := p.usage()
+	if usage["w1"] != hostedpb.ExecutorPhase_ACTIVE {
+		t.Fatalf("usage[w1] = %v, want ACTIVE", usage["w1"])
+	}
+	p.unregisterSession("w1")
+	if _, ok := p.usage()["w1"]; ok {
+		t.Fatal("w1 remained after unregister")
+	}
+
+	// Verify ContextError wrapping contract for ECHILD / EPERM.
+	if ce := toContextError(errDeadSubprocess); ce.Errno != unix.ECHILD {
+		t.Fatalf("dead error errno = %v, want ECHILD", ce.Errno)
+	}
+	var _ platform.Platform = (*Platform)(nil)
+	var _ platform.AddressSpace = (*AddressSpace)(nil)
+	var _ platform.Context = (*Context)(nil)
+}

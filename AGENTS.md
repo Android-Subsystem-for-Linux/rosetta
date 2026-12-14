@@ -7,7 +7,7 @@
 | 文件 | 范围 |
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
-| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | systrap 副本、进程与 Worker（`framework/worker/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
+| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Worker（`framework/worker/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:supervisor` 进程 `DevToolsProvider`）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
@@ -59,7 +59,7 @@
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
-- **客体与宿主命名边界**：guest 内可见的全部表面（路径、脚本/共享库、Wayland/音频设备与日志前缀）统一只使用 `asl` / `ASL`，禁止出现 `rosetta`；面向 App 用户、宿主机 CLI、Docker/OCI 标签及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
+- **客体与宿主命名边界**：guest 内可见的全部表面（路径、脚本/共享库、Wayland/音频设备与日志前缀）及内部执行平台（`platform/asl`）统一使用 `asl` / `ASL`；面向 App 用户、宿主机 CLI、Docker/OCI 标签及宿主模块与原生库统一使用 `Rosetta` / `rosetta`，不向 App 用户暴露 `asl`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
 - **构建基础设施通用命名**：构建系统与工具脚本是服务于项目的通用基础设施——包括 `bazel/` 下的平台、工具链、Bzlmod 扩展与仓库名、Starlark 规则及辅助脚本、CI 工作流配置、构建期环境变量与临时目录前缀——统一按职责采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`、`GOLANGCI_DRIVER_*`），不得在通用构建脚本与规则中硬编码 `rosetta` 或 `asl`。项目与产物的专有名称（如根 `MODULE.bazel` 模块名、Android `namespace`/`applicationId`、最终产出的 `.so`/资产/OCI 镜像名或业务 Go build tag）由具体业务目标作为显式参数传入。
 
 ### 安全与性能
@@ -115,7 +115,7 @@
 - x64 验收使用与当前 Box64 成品对应的官方测试集，保留原测试件、参数、参考输出和判定规则；不以 gVisor 的 syscall 测试作为 x64 验收标准。保留 x64 gVisor baseline 的主动诊断能力，但不纳入默认验收或自动队列。
 - 正在跑 baseline 或容器时不要安装 APK：包管理器会重启应用，所有容器随之终止。设备实验串行执行。
 - 性能结论要在真机上得出，并注明 APK 是 debug 还是 release（debuggable 的 Worker 出生约慢一倍）。模拟器只证明正确性。
-- 绑定单个 CPU 时，上游 systrap 按 `NumCPU()==1` 永久关闭 Sentry 与 stub 的快速路径。DBT 层的同核对照可以单核；syscall 与整程序结论必须给出多核配置，单核结果只作诊断并注明。
+- 绑定单个 CPU 时，`platform/asl` 按 `NumCPU()==1` 永久关闭 Sentry 与执行端的快速路径。DBT 层的同核对照可以单核；syscall 与整程序结论必须给出多核配置，单核结果只作诊断并注明。
 - 所有性能优化分析遵守[性能研究的归因与验收标准](docs/testing/performance.md#优化分析的必需证据)：先定位当前产物的完整成本，再用同层实验验证原因和候选；保留覆盖缺口与未归因部分，不以局部提速代替整程序收益，不把尚未找到方案说成已证明的性能下界。
 - 性能优化以项目整体实用为验收前提：完整普通程序的可靠性、端到端时间、资源占用与可维护性共同判断。单项基准只用于定位和验证机制；整体不可用或仍有未解决回退时，不得凭漂亮单项宣称优化完成。
 - TTY 降级暂不做；真实的宿主错误原样保留。

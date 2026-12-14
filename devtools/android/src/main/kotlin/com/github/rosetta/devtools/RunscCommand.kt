@@ -572,7 +572,7 @@ internal class RunscCommand(
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
 
-        val PLATFORMS = listOf("systrap")
+        val PLATFORMS = listOf("asl")
         val FEATURES: Features = Features.newBuilder()
             .setOciVersionMin("1.0.0")
             .setOciVersionMax("1.0.2")

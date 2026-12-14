@@ -5,7 +5,6 @@ pub(super) struct Metadata {
     pub pid: i32,
     pub tid: i32,
     pub code: std::ops::Range<u64>,
-    pub message: u64,
     pub requested_mask: u64,
     pub effective_mask: u64,
     pub libc_rtmin: i32,
@@ -17,7 +16,7 @@ impl Metadata {
         let fields: Vec<_> = line.split_whitespace().collect();
         assert_eq!(
             fields.len(),
-            18,
+            17,
             "unexpected native helper metadata: {line}"
         );
         assert_eq!(&fields[..2], &["META", "2"]);
@@ -35,10 +34,9 @@ impl Metadata {
                 numbers[8]..numbers[9],
                 numbers[10]..numbers[11],
             ],
-            message: numbers[12],
-            requested_mask: numbers[13],
-            effective_mask: numbers[14],
-            libc_rtmin: i32::try_from(numbers[15]).unwrap(),
+            requested_mask: numbers[12],
+            effective_mask: numbers[13],
+            libc_rtmin: i32::try_from(numbers[14]).unwrap(),
         };
         let reserved = (linux_raw_sys::general::SIGRTMIN as i32..metadata.libc_rtmin)
             .fold(0u64, |mask, signal| mask | (1 << (signal - 1)));

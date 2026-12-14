@@ -49,7 +49,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override val endpoint: IBinder = run {
         val nativeBinder = createExecutorBinder(
-            (arguments.nativeThreads + 1).toUInt(),
+            arguments.nativeThreads.toUInt(),
             context.applicationInfo.uid.toUInt(),
             File(context.codeCacheDir, CODE_CACHE).path,
         )

@@ -299,7 +299,7 @@ int rosetta_binder_attach(
 
 int rosetta_binder_create_thread(
     uintptr_t client,
-    uint32_t sysmsg_id,
+    uint32_t thread_id,
     int interrupt_fd,
     int32_t* out_tid,
     char* err_buf,
@@ -312,29 +312,12 @@ int rosetta_binder_create_thread(
   BorrowedScopedFd interrupt(interrupt_fd);
   int32_t tid = 0;
   ::ndk::ScopedAStatus status =
-      holder->proxy->createThread(static_cast<int64_t>(sysmsg_id), interrupt.get(), &tid);
+      holder->proxy->createThread(static_cast<int64_t>(thread_id), interrupt.get(), &tid);
   if (!status.isOk()) {
     set_status_error(status, err_buf, err_cap);
     return -1;
   }
   *out_tid = tid;
-  return 0;
-}
-
-int rosetta_binder_start_thread(
-    uintptr_t client,
-    uint32_t sysmsg_id,
-    char* err_buf,
-    size_t err_cap) {
-  ClientHolder* holder = unwrap_holder(client, err_buf, err_cap);
-  if (holder == nullptr) {
-    return -1;
-  }
-  ::ndk::ScopedAStatus status = holder->proxy->startThread(static_cast<int64_t>(sysmsg_id));
-  if (!status.isOk()) {
-    set_status_error(status, err_buf, err_cap);
-    return -1;
-  }
   return 0;
 }
 

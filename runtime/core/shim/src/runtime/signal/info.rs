@@ -4,12 +4,12 @@ use crate::runtime::abi::*;
 use core::mem;
 use linux_raw_sys::general as linux;
 
-const BYTES: usize = THREAD_CONTEXT_SIGNAL_INFO_SIZE;
-const BASE: usize = THREAD_CONTEXT_SIGNAL_INFO_OFFSET;
-const SIGNO: usize = THREAD_CONTEXT_SIGNAL_INFO__SIGNO_OFFSET - BASE;
-const ERRNO: usize = THREAD_CONTEXT_SIGNAL_INFO__ERRNO_OFFSET - BASE;
-const CODE: usize = THREAD_CONTEXT_SIGNAL_INFO__CODE_OFFSET - BASE;
-const FIELDS: usize = THREAD_CONTEXT_SIGNAL_INFO__FIELDS_OFFSET - BASE;
+const BYTES: usize = CONTEXT_SLOT_SIGNAL_INFO_SIZE;
+const BASE: usize = CONTEXT_SLOT_SIGNAL_INFO_OFFSET;
+const SIGNO: usize = CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET - BASE;
+const ERRNO: usize = CONTEXT_SLOT_SIGNAL_INFO_ERRNO_OFFSET - BASE;
+const CODE: usize = CONTEXT_SLOT_SIGNAL_INFO_CODE_OFFSET - BASE;
+const FIELDS: usize = CONTEXT_SLOT_SIGNAL_INFO_FIELDS_OFFSET - BASE;
 
 const _: () = {
     assert!(BYTES == 128);
@@ -141,17 +141,6 @@ impl SignalInfo {
 
     pub(crate) fn interrupt() -> Self {
         Self::event(libc::SIGCHLD)
-    }
-
-    pub(crate) fn syscall(number: u64, address: u64) -> Self {
-        // Linux SignalInfo.SetCallAddr/SetSyscall/SetArch 均访问这个 UAPI union。
-        let mut info = Self::event(libc::SIGSYS);
-        info.bytes[CODE..CODE + 4].copy_from_slice(&(linux::SYS_SECCOMP as i32).to_ne_bytes());
-        info.bytes[FIELDS..FIELDS + 8].copy_from_slice(&address.to_ne_bytes());
-        info.bytes[FIELDS + 8..FIELDS + 12].copy_from_slice(&(number as u32).to_ne_bytes());
-        info.bytes[FIELDS + 12..FIELDS + 16]
-            .copy_from_slice(&linux_raw_sys::ptrace::AUDIT_ARCH_AARCH64.to_ne_bytes());
-        info
     }
 
     pub(super) fn has_fault_address(&self) -> bool {

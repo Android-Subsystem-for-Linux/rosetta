@@ -16,7 +16,7 @@ use program::Program;
 use std::{
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -26,8 +26,6 @@ const CHILD: &str = "SHIM_NATIVE_CHAIN_CONTROL_CHILD";
 const PARENT: &str = "SHIM_NATIVE_CHAIN_CONTROL_PARENT";
 const CONTROL: i32 = 198;
 const METADATA: i32 = 199;
-const PREP: u32 = abi::SYSMSG__THREAD_STATE_PREP;
-const NONE: u32 = abi::SYSMSG__THREAD_STATE_NONE;
 
 #[test]
 fn real_pipe_notice_preserves_helper_handoff_and_pending() {

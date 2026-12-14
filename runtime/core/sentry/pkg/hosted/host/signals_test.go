@@ -39,6 +39,7 @@ func (w *retirementWorker) TakeBinder() int64 { return 0 }
 
 type fakeTransport struct {
 	attach       func(config []byte, memoryFD, killFD int) ([]byte, int, int, error)
+	createThread func(threadID uint32, interruptFD int) (int32, error)
 	filesUpdated func(update []byte, fds []int) (uint64, error)
 	closed       atomic.Bool
 	cancelOnce   sync.Once
@@ -54,8 +55,12 @@ func newFakeTransport() *fakeTransport {
 func (t *fakeTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, int, int, error) {
 	return t.attach(config, memoryFD, killFD)
 }
-func (t *fakeTransport) CreateThread(uint32, int) (int32, error) { return 0, errors.New("unused") }
-func (t *fakeTransport) StartThread(uint32) error                { return errors.New("unused") }
+func (t *fakeTransport) CreateThread(id uint32, fd int) (int32, error) {
+	if t.createThread != nil {
+		return t.createThread(id, fd)
+	}
+	return 0, errors.New("unused")
+}
 func (t *fakeTransport) FilesUpdated(update []byte, fds []int) (uint64, error) {
 	if t.filesUpdated != nil {
 		return t.filesUpdated(update, fds)

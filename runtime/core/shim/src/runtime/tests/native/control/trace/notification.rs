@@ -9,13 +9,7 @@ pub(super) fn deliver(
     let tid = metadata.tid;
     let selected = ptrace::registers(tid)?;
     assert_eq!(selected.pc, target);
-    let gate = ptrace::message(tid, metadata.message)?;
-    writeln!(process.log, "selected={selected:?} Msg.state={gate}").unwrap();
-    if gate != NONE {
-        return Err(io::Error::other(
-            "native chain must still own actual Msg.None",
-        ));
-    }
+    writeln!(process.log, "selected={selected:?}").unwrap();
     let byte = [1u8];
     if unsafe {
         libc::write(
@@ -44,13 +38,9 @@ pub(super) fn deliver(
         info.si_signo, info.si_code, info.si_errno, raw.0
     )
     .unwrap();
-    if delivered.pc != target
-        || info.si_signo != libc::SIGCHLD
-        || info.si_code != libc::SI_SIGIO
-        || ptrace::message(tid, metadata.message)? != NONE
-    {
+    if delivered.pc != target || info.si_signo != libc::SIGCHLD || info.si_code != libc::SI_SIGIO {
         return Err(io::Error::other(
-            "genuine delivery did not preserve selected PC/Msg/SI_SIGIO",
+            "genuine delivery did not preserve selected PC/SI_SIGIO",
         ));
     }
     // No SETREGSET, SETSIGINFO, POKETEXT or replacement trampoline.

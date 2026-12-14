@@ -2,13 +2,12 @@
 
 本文件是 `runtime/core/sentry/`（Go）、`framework/binder/`（通用协程 Binder RPC 框架）、`framework/worker/`（通用多进程 Worker 框架）与 `runtime/core/android/`（Kotlin）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/core/shim/AGENTS.md](shim/AGENTS.md)。
 
-## systrap
+## `platform/asl` 执行平台
 
-- `runtime/core/sentry/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `bazel run --config=local //tools/systrap-sync -- diff` 审计偏离，用 `bazel run --config=local //tools/systrap-sync -- merge OLD NEW` 同步上游。
-- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游，不自建替代协议。与原生 stub 的映射 FD、进程名及 procfs 压力采样句柄交接由 `IExecutor` NDK Binder 补齐；中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
-- 执行端在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境，让 Sentry 尽量运行原版代码；bug 优先隔离在执行端。
-- DBT 的代码缓存一致性由执行端承担，不添加内核通知、systrap 写入协调或替代协议。
-- 考虑任何内核或 systrap 功能扩展前，先核对能否在用户态实现；仍然必要时，向用户提交依据与方案，取得明确授权后才修改。
+- `runtime/core/sentry/pkg/sentry/platform/asl` 是面向 Android Hosted 执行器（`runtime/core/shim`）的原生 gVisor `platform.Platform` 实现，与执行端通过单一连续共享内存协议区（`platform/asl/wire`）交接映射命令、Context 分派与亲和门铃状态。轮询与休眠时长按运行时测量自适应，不写死静态长自旋。
+- 共享协议布局与常量唯一定义在 `platform/asl/wire/wire.go`，由 `//tools/hosted-abi` 在编译期生成给 Rust；两侧不手写重复结构镜像。映射 FD、线程创建、进程名及 procfs 压力采样句柄交接由 `IExecutor` NDK Binder 承载；中断与强制终止使用由 executor 自行绑定线程/进程身份的信号 pipe。
+- DBT 的代码缓存一致性与整窗 `munmap` 清理归执行端，不添加内核通知、写入协调或专用重置 RPC。
+- 扩展平台与协议契约前先核对能否在现有机制或执行端内解决；确需变更时同步更新 `platform/asl/wire`、双端实现与文档。
 
 ## 进程与 Worker
 
@@ -37,7 +36,7 @@
   - **单 FD 交付与回退**：`mnt.erofs` 由 Supervisor 缓存唯一原件 FD 至进程退出并经 AIDL 交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Supervisor 判定，Go 侧不探测。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
-- systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
+- 资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
 
 ## 文件元数据
 

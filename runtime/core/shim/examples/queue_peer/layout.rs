@@ -21,7 +21,6 @@ pub(super) const PC: u64 = 0x10000;
 pub(super) struct Layout {
     pub queue: u64,
     pub contexts: u64,
-    pub message: u64,
     code: u64,
     file_size: u64,
 }
@@ -42,7 +41,6 @@ impl Layout {
         let queue_length = take("--queue-length")?;
         let contexts = take("--context-offset")?;
         let context_length = take("--context-length")?;
-        let message = take("--message-offset")?;
         let code = take("--code-offset")?;
         let file_size = take("--file-size")?;
         if !fields.is_empty()
@@ -51,7 +49,6 @@ impl Layout {
                 queue_length,
                 contexts,
                 context_length,
-                message,
                 code,
                 file_size,
             ]
@@ -61,8 +58,7 @@ impl Layout {
             || queue_length == 0
             || context_length == 0
             || queue.checked_add(queue_length) != Some(contexts)
-            || contexts.checked_add(context_length) != Some(message)
-            || message.checked_add(4096) != Some(code)
+            || contexts.checked_add(context_length) != Some(code)
             || code.checked_add(4096) != Some(file_size)
         {
             return Err(invalid());
@@ -70,7 +66,6 @@ impl Layout {
         Ok(Self {
             queue,
             contexts,
-            message,
             code,
             file_size,
         })
@@ -101,8 +96,6 @@ impl Layout {
             .map_err(io::Error::other)?;
         }
         let host = space.host_address(PC, 16)?;
-        // 测试调用者冻结该代码页直到本会话退出；经真实Source/Compiler发射，
-        // 不在peer中手算 guest 运算或调用原生函数代替翻译。
         let bytes = unsafe { std::slice::from_raw_parts(host as *const u8, 16) };
         let target = Target::new(
             A64Features::new(false, false),

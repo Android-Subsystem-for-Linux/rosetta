@@ -4,7 +4,6 @@ use super::*;
 use std::{
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
@@ -24,8 +23,6 @@ const HELPER: &str =
 const CHILD: &str = "SHIM_NATIVE_INTERRUPT_CHILD";
 const CONTROL: i32 = 198;
 const METADATA: i32 = 199;
-const PREP: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_PREP;
-const NONE: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_NONE;
 
 #[test]
 fn native_pipe_interrupt_smoke_keeps_state_and_pending() {

@@ -1,15 +1,14 @@
 mod pins;
-mod threads;
 
 use super::*;
 
 #[test]
 fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
-    for case in 0..8 {
+    for case in 0..7 {
         let mut fixture = Fixture::new();
         match case {
             0 => Fixture::invalid(unsafe {
-                Queue::new(
+                DispatchQueue::new(
                     &mut fixture.space.lock().unwrap(),
                     Q_LOGICAL + 1,
                     CTX_LOGICAL,
@@ -18,7 +17,7 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 )
             }),
             1 => Fixture::invalid(unsafe {
-                Queue::new(
+                DispatchQueue::new(
                     &mut fixture.space.lock().unwrap(),
                     Q_LOGICAL,
                     Q_LOGICAL,
@@ -26,23 +25,14 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                     1,
                 )
             }),
-            2 => Fixture::invalid(unsafe {
-                Queue::new(
-                    &mut fixture.space.lock().unwrap(),
-                    Q_LOGICAL,
-                    CTX_LOGICAL,
-                    &fixture.resource,
-                    0,
-                )
-            }),
-            3 => {
+            2 => {
                 fixture.remap(Q_LOGICAL, PAGE, 0, libc::PROT_READ, libc::MAP_SHARED);
                 Fixture::invalid(fixture.queue());
             }
-            4 => {
+            3 => {
                 let other = Fixture::new();
                 Fixture::invalid(unsafe {
-                    Queue::new(
+                    DispatchQueue::new(
                         &mut fixture.space.lock().unwrap(),
                         Q_LOGICAL,
                         CTX_LOGICAL,
@@ -51,7 +41,7 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                     )
                 });
             }
-            5 => {
+            4 => {
                 unsafe {
                     fixture
                         .space
@@ -62,7 +52,7 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 .unwrap();
                 Fixture::invalid(fixture.queue());
             }
-            6 => {
+            5 => {
                 fixture.remap(
                     CTX_LOGICAL,
                     CTX_BYTES,
@@ -72,9 +62,9 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 );
                 Fixture::invalid(fixture.queue());
             }
-            7 => {
+            6 => {
                 Fixture::invalid(unsafe {
-                    Queue::new(
+                    DispatchQueue::new(
                         &mut fixture.space.lock().unwrap(),
                         Q_LOGICAL,
                         Q_BYTES,
@@ -93,7 +83,6 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
             }
             _ => unreachable!(),
         }
-        fixture.peer.counts(0, 0, 0);
     }
 }
 
@@ -108,29 +97,27 @@ fn invalid_queued_ids_and_nonrunnable_state_return_errors_without_fake_completio
         let fixture = Fixture::new();
         {
             let queue = fixture.queue().unwrap();
+            let control = RunControl::default();
             fixture.peer.seed(3, &Fixture::frame(19));
             if !invalid_id {
                 fixture
                     .peer
-                    .tc_word(3, THREAD_CONTEXT_STATE_OFFSET)
-                    .store(SYSMSG__CONTEXT_STATE_FAULT, Ordering::Release);
+                    .tc_word(3, CONTEXT_SLOT_DOORBELL_OFFSET)
+                    .store(DOORBELL_DONE_FAULT_DETACHED, Ordering::Release);
             }
-            let index = fixture.peer.enqueue(if invalid_id { COUNT } else { 3 });
-            let mut worker = fixture.thread(&queue, 1).unwrap();
-            let stop = RunControl::default();
-            let error = worker.wait(&stop).err().unwrap();
+            let index = fixture
+                .peer
+                .enqueue(if invalid_id { MAX_CONTEXTS } else { 3 });
+            let mut worker = fixture.thread(&queue, 1);
+            let error = worker.wait(&control).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(
                 fixture
                     .peer
-                    .word(CONTEXT_QUEUE_START_OFFSET)
+                    .word(DISPATCH_QUEUE_HEAD_OFFSET)
                     .load(Ordering::Acquire),
                 index.wrapping_add(1)
             );
-            fixture.peer.counts(1, 0, 1);
-            // 一个坏producer请求没有合法归还 token；外层必须退役执行器，不能继续。
-            drop(worker);
-            fixture.peer.counts(0, 0, 1);
         }
         drop(fixture);
     }

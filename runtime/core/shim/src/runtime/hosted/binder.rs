@@ -67,11 +67,9 @@ mod ffi {
         fn create_thread(
             &self,
             calling_uid: u32,
-            sysmsg_id: i64,
+            thread_id: i64,
             interrupt_fd: i32,
         ) -> CreateThreadOutcome;
-
-        fn start_thread(&self, calling_uid: u32, sysmsg_id: i64) -> BinderOutcome;
 
         fn files_updated(
             &self,
@@ -163,11 +161,11 @@ impl EndpointState {
         Ok(())
     }
 
-    fn parse_sysmsg_id(raw: i64) -> Result<u32, BinderOutcome> {
+    fn parse_thread_id(raw: i64) -> Result<u32, BinderOutcome> {
         u32::try_from(raw).map_err(|_| {
             BinderOutcome::err(
                 BinderErrorKind::IllegalArgument,
-                format!("sysmsgId out of uint32 range: {raw}"),
+                format!("threadId out of uint32 range: {raw}"),
             )
         })
     }
@@ -292,18 +290,18 @@ impl EndpointState {
     fn create_thread(
         &self,
         calling_uid: u32,
-        sysmsg_id: i64,
+        thread_id: i64,
         interrupt_fd: i32,
     ) -> CreateThreadOutcome {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<i32, BinderOutcome> {
                 self.authorize(calling_uid)?;
-                let sysmsg_id = Self::parse_sysmsg_id(sysmsg_id)?;
+                let thread_id = Self::parse_thread_id(thread_id)?;
                 let executor = self.executor()?;
                 let interrupt = descriptors::dup_borrowed(interrupt_fd)
                     .map_err(|error| BinderOutcome::from_io_error(&error))?;
                 executor
-                    .create(sysmsg_id, interrupt)
+                    .create(thread_id, interrupt)
                     .map_err(|error| BinderOutcome::from_io_error(&error))
             },
         ));
@@ -322,30 +320,6 @@ impl EndpointState {
                     ),
                     tid: 0,
                 }
-            }
-        }
-    }
-
-    fn start_thread(&self, calling_uid: u32, sysmsg_id: i64) -> BinderOutcome {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || -> Result<(), BinderOutcome> {
-                self.authorize(calling_uid)?;
-                let sysmsg_id = Self::parse_sysmsg_id(sysmsg_id)?;
-                let executor = self.executor()?;
-                executor
-                    .start(sysmsg_id)
-                    .map_err(|error| BinderOutcome::from_io_error(&error))
-            },
-        ));
-        match result {
-            Ok(Ok(())) => BinderOutcome::ok(),
-            Ok(Err(status)) => status,
-            Err(_) => {
-                log::error!("executor binder startThread panicked");
-                BinderOutcome::err(
-                    BinderErrorKind::IllegalState,
-                    "shim: executor startThread panicked",
-                )
             }
         }
     }

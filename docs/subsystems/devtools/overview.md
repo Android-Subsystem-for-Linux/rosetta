@@ -112,7 +112,7 @@ devtools runsc help run
 | `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 经 `SharedByteStream` 读取容器内文件原始字节到 stdout（`size=0` 读到 EOF） |
 | `debug` / `profile` / `trace` | 调 Sentry 日志级别或导出栈/进程表；采集 Go 运行时 profile；管理 [gVisor 事件会话](#流式诊断指标trace-与-events) |
 | `metric-metadata` / `export-metrics` / `metric-server` | 查询指标定义、导出 Prometheus 文本格式指标，或在宿主机回环聚合全设备容器指标 |
-| `features` / `help platforms` / `cpu-features` / `help syscalls` | 查询 OCI 能力常量、支持平台（仅 `systrap`）、目标容器宿主 CPU 特征与 `linux/arm64` syscall 兼容表 |
+| `features` / `help platforms` / `cpu-features` / `help syscalls` | 查询 OCI 能力常量、支持平台（仅 `asl`）、目标容器宿主 CPU 特征与 `linux/arm64` syscall 兼容表 |
 | `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，覆盖 cwd/env，保留程序自身参数 |
 | 帮助与错误码 | `--help`/`-h`、`help [命令]` 本机退出 0；参数错误退出 2；运行/连接错误退出 1；未支持上游选项明确拒绝 |
 

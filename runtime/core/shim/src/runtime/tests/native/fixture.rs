@@ -160,7 +160,7 @@ impl Fixture {
         let base = self.base();
         let result = unsafe {
             self.thread
-                .execute(executable, state, base, None, Some(&self.tables))
+                .execute(executable, state, base, Some(&self.tables))
         }
         .unwrap();
         drop(permit);

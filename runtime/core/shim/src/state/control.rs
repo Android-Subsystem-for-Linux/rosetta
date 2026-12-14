@@ -1,26 +1,15 @@
 //! 编译器与执行端共用的进程内入场 ABI；不属于 guest Frame 或共享协议。
 use crate::source::Isa;
-use std::sync::atomic::AtomicU32;
 
 /// 生命周期限于一次原生调用，地址保存在 Frame.control。
 #[repr(C)]
 pub(crate) struct NativeControl {
-    pub message: *const AtomicU32,
     /// 仅在运行时持有全执行者排他许可的单指令调用中为1。
     pub atomic_exclusive: u64,
 }
 
 impl NativeControl {
     pub const ATOMIC_EXCLUSIVE: u32 = core::mem::offset_of!(Self, atomic_exclusive) as u32;
-}
-
-// 这些偏移只由实际原生执行端消费，纯后端平台仍共用上面完整的 ABI 布局。
-#[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "android", target_os = "linux")
-))]
-impl NativeControl {
-    pub const MESSAGE: usize = core::mem::offset_of!(Self, message);
 }
 
 /// guest PC 到原生入口的两级跳转表。每种 ISA 一张：根以 PC 的

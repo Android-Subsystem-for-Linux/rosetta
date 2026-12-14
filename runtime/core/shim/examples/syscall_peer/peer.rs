@@ -3,7 +3,7 @@ use shim::runtime::{
     RunControl,
     files::Table,
     memory::{AddressSpace, MappingError},
-    syscall::Message,
+    protocol::MappingChannel,
 };
 use std::{
     io::{self, Read, Write},
@@ -20,36 +20,19 @@ pub(super) fn run() -> io::Result<()> {
     // 仅此专用测试进程约定继承 FD 3。父进程保留自己的 FD 与共享视图。
     let file = Arc::new(unsafe { OwnedFd::from_raw_fd(3) });
     let table = Arc::new(Table::seeded(10, 1, file)?);
-    let resource = table.get(10)?;
     let mut space = AddressSpace::new(65536, STUB..STUB + 2 * PAGE, table)?;
-    for (page, protection) in [
-        (0, libc::PROT_READ),
-        (1, libc::PROT_READ | libc::PROT_WRITE),
-    ] {
-        unsafe {
-            space.map([
-                STUB + page * PAGE,
-                PAGE,
-                protection as u64,
-                (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
-                10,
-                page * PAGE,
-            ])
-        }
-        .map_err(io::Error::other)?;
-    }
-    let message = unsafe { Message::new(&mut space, STUB, &resource, 0) }?;
+    let channel = unsafe { MappingChannel::new(&mut space, STUB, 10, 0) }?;
     let stop = RunControl::default();
     thread::scope(|scope| -> io::Result<()> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let service_message = &message;
+        let service_channel = &channel;
         let service_stop = &stop;
         let service_space = &mut space;
         let worker = scope.spawn(move || {
             ready_tx.send(()).map_err(io::Error::other)?;
             // 唯一原生线程持映射更新权；dispatch 明确拒绝覆盖仍在借用的协议页。
             unsafe {
-                service_message.serve(service_stop, |number, arguments| {
+                service_channel.serve(service_stop, |number, arguments| {
                     dispatch(service_space, number, arguments)
                 })
             }
@@ -60,10 +43,9 @@ pub(super) fn run() -> io::Result<()> {
             io::stdout().flush()?;
             io::stdin().read_to_end(&mut Vec::new())
         })();
+        stop.request_stop()?;
         while !worker.is_finished() {
-            if let Err(error) = message.wake_for_shutdown(&stop) {
-                // 仅测试 peer 的不可恢复失败：不能先离开 scope 自动 join
-                // 一个仍在等待的服务，也不能在读者退出前析构地址空间。
+            if let Err(error) = channel.wake_for_shutdown() {
                 eprintln!("syscall peer cancellation failed: {error}");
                 std::process::exit(86);
             }

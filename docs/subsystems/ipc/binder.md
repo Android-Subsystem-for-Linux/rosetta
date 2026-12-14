@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [原生绑定](native-bindings.md) · [Executor 通道](executor-channel.md) · [进程树架构](../workers/architecture.md) · [术语表](../../guide/glossary.md)
 
-**Binder 只承载低频的管理、引导与控制面：Worker 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走原 systrap 共享内存，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
+**Binder 只承载低频的管理、引导与控制面：Worker 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
 
 ---
 

@@ -118,7 +118,7 @@ fn main() {
     );
 }
 
-/// systrap 共享内存布局由 Bazel 经 `//tools/hosted-abi` 预生成，通过 `HOSTED_ABI_RS` 注入。
+/// asl 平台共享内存布局由 Bazel 经 `//tools/hosted-abi` 预生成，通过 `HOSTED_ABI_RS` 注入。
 fn stage_hosted_abi() -> Vec<u8> {
     let source = resolve_path(PathBuf::from(
         env::var_os("HOSTED_ABI_RS")

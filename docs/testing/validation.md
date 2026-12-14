@@ -53,7 +53,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
-| DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；共享 ABI 与映射顺序保持上游 |
+| DBT / `platform/asl` | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；`platform/asl/wire` 亲和门铃与映射顺序单源一致 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 29 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 运行期资产 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |

@@ -1,6 +1,6 @@
 # Worker 生命周期与空闲 executor 复用
 
-[文档目录](../../README.md) · [进程树与角色架构](architecture.md) · [systrap 接缝](../kernel/systrap.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [进程树与角色架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
 **Supervisor 以 `BIND_IMPORTANT` 绑定每个 Worker 并持有其出生记录；`engine`、`audio`、`sentry` 与 `display` 声明 `retainSelf = true` 自行保活以跨越 Supervisor 重启；Sentry 另持有 `executor`（及可选 `display`）的重要绑定用于共享页回收前的死亡确认。任何 Worker 都只在原 `WorkerControl` Binder 确认死亡后才释放组件槽位；Supervisor 重启时沿进程树认养存活原实例，不创建替代进程。**
 
@@ -88,7 +88,7 @@ flowchart TB
 
 ## 空闲 executor 复用池
 
-**stub 是 systrap 的原 subprocess 承载空间，在 Android 中由一个 `executor` Worker 承载，并非新角色。** 上游 `Release` 撤销非 stub 映射，最后一个 Context 引用释放后将存活 subprocess 放入 `available` 列表供 `newSubprocess` 复用；Android 接入在此基础上增加自适应容量控制与两级空闲淘汰，不预启动实例（参照上游 [subprocess.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess.go) 与 [subprocess_pool.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess_pool.go)）。
+**每个 `AddressSpace` 在 Android 中由一个 `executor` Worker 承载，并非新角色。** `Release` 经整窗 `munmap` 清理 guest 映射后，在最后一个 `ContextSlot` 引用释放时将存活 `AddressSpace` 放回 `available` 空闲池供复用，按自适应容量目标与两级空闲淘汰管理，不预启动实例。
 
 ```mermaid
 stateDiagram-v2
@@ -105,7 +105,7 @@ stateDiagram-v2
 
 ### 池策略与清理边界
 
-| 维度 | 契约与参数（`runtime/core/sentry/pkg/sentry/platform/systrap/stubhost_arm64.go`） |
+| 维度 | 契约与参数（`runtime/core/sentry/pkg/sentry/platform/asl/pool.go`） |
 |---|---|
 | 所有权 | 每个 Sentry 独立池；空闲 `executor` 仍活着、仍占 512 槽位之一与重要绑定，不跨容器、不改角色复用 |
 | 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 4)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个，避免每次退池重建）；归还时若已达目标则立即退役 |
@@ -121,7 +121,7 @@ stateDiagram-v2
 
 1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，关闭持有的执行端 procfs 只读 FD，同时取消在途观察并释放持有的 NDK `AIBinder*`（`IExecutor`）。
 2. **确认原 Binder 死亡**：`SpawnedExecutor.DetachAsync` 复用 Sentry 持有的 `ServiceBinding` 等待原 `WorkerControl` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `AbortAsync` 先调 `WorkerHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
-3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区与 syscall 消息的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
-4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的 8 KiB syscall 引导分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。
+3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用与单一连续 `ProtocolBytes` 共享协议区的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
+4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的协议区分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。
 
 验收项见[测试](../../testing/overview.md#worker-与空闲-stub)。

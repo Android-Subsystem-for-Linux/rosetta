@@ -53,14 +53,15 @@ fn self_destructive_requests_reply_ebusy_and_keep_the_service_alive() {
                 Request::guest_map().expect(peer, GUEST as i64);
                 Request::benign().expect(peer, i64::from(std::process::id()));
             }
+            stop.request_stop().unwrap();
             while !worker.is_finished() {
-                message.wake_for_shutdown(&stop).unwrap();
+                message.wake_for_shutdown().unwrap();
                 thread::yield_now();
             }
             worker.join().unwrap()
         });
         assert_eq!(counts, (count, count, count));
-        assert_eq!(peer.state().load(Ordering::Acquire), (3 * count) as u32);
+        assert_eq!(peer.req_seq().load(Ordering::Acquire), (3 * count) as u32);
         assert_eq!(
             peer.result().load(Ordering::Acquire),
             u64::from(std::process::id())

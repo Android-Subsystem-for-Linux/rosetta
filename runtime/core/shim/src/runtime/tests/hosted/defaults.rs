@@ -24,18 +24,20 @@ fn zero_minimum_reserves_default_capacity_and_executes_at_its_final_page() {
         );
         assert_eq!(
             fixture
-                .tc_word(THREAD_CONTEXT_STATE_OFFSET)
-                .load(Ordering::Acquire),
-            SYSMSG__CONTEXT_STATE_NONE
+                .tc_word(CONTEXT_SLOT_DOORBELL_OFFSET)
+                .load(Ordering::Acquire)
+                & DOORBELL_STATE_MASK,
+            DOORBELL_RUN_QUEUED
         );
         thread::yield_now();
     }
     fixture.executor.close().unwrap();
     assert_eq!(
         fixture
-            .tc_word(THREAD_CONTEXT_STATE_OFFSET)
-            .load(Ordering::Acquire),
-        SYSMSG__CONTEXT_STATE_UNEXPECTED_DEATH
+            .tc_word(CONTEXT_SLOT_DOORBELL_OFFSET)
+            .load(Ordering::Acquire)
+            & DOORBELL_STATE_MASK,
+        DOORBELL_UNEXPECTED_DEATH
     );
     assert_eq!(fixture.read_frame(), input);
     fixture.stopped_counts();

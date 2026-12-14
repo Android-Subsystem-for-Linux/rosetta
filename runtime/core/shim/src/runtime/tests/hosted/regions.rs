@@ -52,7 +52,7 @@ fn ordinary_loop_keeps_complete_state_after_literal_and_instruction_changes() {
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(
             fixture.read_frame(),
@@ -100,14 +100,14 @@ fn conditional_stack_join_checks_the_executed_path_at_the_true_load_pc() {
             expected.pc = FIRST + 12;
             assert_eq!(
                 fixture.completed(Duration::from_secs(3)),
-                SYSMSG__CONTEXT_STATE_FAULT
+                DOORBELL_DONE_FAULT_DETACHED
             );
             assert_eq!(
-                fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-                i64::from(libc::SIGBUS)
+                fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
+                libc::SIGBUS
             );
             assert_eq!(
-                fixture.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__CODE_OFFSET),
+                fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_CODE_OFFSET),
                 libc::BUS_ADRALN
             );
         } else {
@@ -115,7 +115,7 @@ fn conditional_stack_join_checks_the_executed_path_at_the_true_load_pc() {
             expected.pc = FIRST + 20;
             assert_eq!(
                 fixture.completed(Duration::from_secs(3)),
-                SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+                DOORBELL_DONE_SYSCALL_DETACHED
             );
         }
         assert_eq!(

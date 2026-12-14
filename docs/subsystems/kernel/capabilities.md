@@ -165,7 +165,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     S["sentry"] --> MF["memfd_create / CLOEXEC<br/>原 pgalloc MemoryFile"]
-    MF --> Shared["systrap 共享区"]
+    MF --> Shared["asl 共享协议区"]
     MF --> Guest["guest / 独立 tmpfs 页面"]
     Shared --> E["Worker / executor"]
     Guest --> E
@@ -174,7 +174,7 @@ flowchart TB
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| systrap 共享区 | Sentry `CreateMemFD`，原共享布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
+| asl 共享协议区 | Sentry `CreateMemFD`，单一连续 `ProtocolBytes` 布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
 | guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
 | sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |

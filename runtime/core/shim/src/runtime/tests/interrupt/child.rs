@@ -24,14 +24,13 @@ pub(super) fn run(case: Case) -> ! {
     let (effective_mask, libc_rtmin) = mask::verify(requested_mask);
     let code = case.compile();
     let nop = case.nop();
-    let message = Box::new(AtomicU32::new(PREP)); // actual Msg.Prep -> native None -> Prep gate
     let mut current = case.initial();
     let input = current.clone();
     let code_start = code.mapping.execute.as_ptr() as u64 + code.offset as u64;
     let ranges = Case::ranges();
     writeln!(
         metadata,
-        "META 2 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        "META 2 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         std::process::id(),
         unsafe { libc::syscall(libc::SYS_gettid) },
         code_start,
@@ -44,7 +43,6 @@ pub(super) fn run(case: Case) -> ! {
         ranges[2].2,
         ranges[3].1,
         ranges[3].2,
-        &*message as *const AtomicU32 as usize,
         requested_mask,
         effective_mask,
         libc_rtmin
@@ -63,20 +61,12 @@ pub(super) fn run(case: Case) -> ! {
         },
         0
     );
-    let stopped = dit::execute(case, &mut execution, &code, &mut current, &message, "first");
+    let stopped = dit::execute(case, &mut execution, &code, &mut current, "first");
     case.capture(
         "first.capture",
-        format_args!(
-            "case={case:?}\nstop={stopped:?}\ninput={input:#?}\nactual={current:#?}\nmsg={}\n",
-            message.load(Ordering::Acquire)
-        ),
+        format_args!("case={case:?}\nstop={stopped:?}\ninput={input:#?}\nactual={current:#?}\n"),
     );
 
-    assert_eq!(
-        message.load(Ordering::Acquire),
-        PREP,
-        "first return must leave Msg.Prep"
-    );
     let first = current.clone();
     match case.segment {
         Segment::Entry | Segment::DitPrefix | Segment::Artifact => {
@@ -95,18 +85,10 @@ pub(super) fn run(case: Case) -> ! {
     let mut pending_expected = current.clone();
     pending_expected.pc = nop.source_start();
     assert_eq!(
-        dit::execute(
-            case,
-            &mut execution,
-            &nop,
-            &mut current,
-            &message,
-            "pending"
-        ),
+        dit::execute(case, &mut execution, &nop, &mut current, "pending"),
         Stop::Interrupted,
         "unacknowledged notice must remain pending"
     );
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     case.check(
         &current,
         &pending_expected,
@@ -115,19 +97,20 @@ pub(super) fn run(case: Case) -> ! {
     let pending = current.clone();
     assert!(execution.acknowledge_interrupt().unwrap());
     assert_eq!(
-        dit::execute(case, &mut execution, &nop, &mut current, &message, "ack"),
+        dit::execute(case, &mut execution, &nop, &mut current, "ack"),
         Stop::Boundary(ExitKind::Fallthrough)
     );
     let mut expected = pending_expected;
     expected.pc = nop.source_end();
     case.check(&current, &expected, "acknowledged NOP completes");
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     assert!(!execution.acknowledge_interrupt().unwrap());
-    case.capture("capture", format_args!("case={case:?}\nfirst_stop={stopped:?}\ninput={input:#?}\nfirst={first:#?}\npending={pending:#?}\nafter_ack={current:#?}\nmsg={}\n", message.load(Ordering::Acquire)));
-    drop(execution);
-    eprintln!(
-        "INTERRUPT_CHILD_OK {} supported Frame and Msg gate verified",
-        case.key()
+    case.capture(
+        "capture",
+        format_args!(
+            "case={case:?}\nfirst_stop={stopped:?}\ninput={input:#?}\nfirst={first:#?}\npending={pending:#?}\nafter_ack={current:#?}\n"
+        ),
     );
+    drop(execution);
+    eprintln!("INTERRUPT_CHILD_OK {} supported Frame verified", case.key());
     unsafe { libc::_exit(73) }
 }

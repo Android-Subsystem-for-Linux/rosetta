@@ -29,7 +29,7 @@ fn a_warm_call_target_loses_execute_on_success_and_partial_mprotect_failure() {
             libc::SIGSEGV,
             linux_raw_sys::general::SEGV_ACCERR as i32,
         );
-        let syndrome = fixture.tc_read::<u64>(THREAD_CONTEXT_SIG_ERROR_OFFSET);
+        let syndrome = fixture.tc_read::<u64>(CONTEXT_SLOT_SIG_ERROR_OFFSET);
         assert_eq!((syndrome >> 26) & 0x3f, 0x20);
         assert_eq!(syndrome & 0x3f, 0xf);
         assert_eq!(

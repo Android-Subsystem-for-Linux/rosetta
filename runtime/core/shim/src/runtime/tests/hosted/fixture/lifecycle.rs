@@ -3,12 +3,6 @@ use std::path::Path;
 
 impl Fixture {
     pub fn start(&mut self) -> i32 {
-        let slot =
-            SYSTRAP_HOSTED_SYSMSG_STACK + SYSMSG__PER_THREAD_MEM_SIZE as u64 * u64::from(TID);
-        let shared = slot + SYSMSG__PER_THREAD_SHARED_STACK_OFFSET as u64;
-        let logical = self.config.message_address(TID).unwrap();
-        let offset = STACK_FILE + SYSMSG__MSG_OFFSET_FROM_SHARED_STACK as u64;
-        self.memory.fill(offset, MSG_SIZE, 0xcc);
         let (reader, writer) = Memory::pipe();
         let tid = self
             .executor
@@ -19,47 +13,6 @@ impl Fixture {
         let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status")).unwrap();
         assert!(status.lines().any(|line| line == "NoNewPrivs:\t1"));
         assert!(status.lines().any(|line| line == "Seccomp:\t2"));
-        assert_eq!(self.memory.read::<[u8; MSG_SIZE]>(offset), [0xcc; MSG_SIZE]);
-        // 复刻 Sentry 的真实准备顺序；在 Start 前，Msg 既未初始化也不可被读取。
-        self.map(
-            shared,
-            SYSMSG__PER_THREAD_SHARED_STACK_SIZE as u64,
-            libc::PROT_READ,
-            3,
-            STACK_FILE,
-            false,
-        );
-        assert_eq!(self.memory.read::<[u8; MSG_SIZE]>(offset), [0xcc; MSG_SIZE]);
-        self.map(
-            shared,
-            SYSMSG__PER_THREAD_SHARED_STACK_SIZE as u64,
-            RW,
-            3,
-            STACK_FILE,
-            false,
-        );
-        self.map(
-            slot + SYSMSG__PER_THREAD_PRIVATE_STACK_OFFSET as u64,
-            SYSMSG__PER_THREAD_PRIVATE_STACK_SIZE as u64,
-            RW,
-            0,
-            0,
-            true,
-        );
-        assert_eq!(self.memory.read::<[u8; MSG_SIZE]>(offset), [0xcc; MSG_SIZE]);
-        self.memory.fill(offset, MSG_SIZE, 0);
-        self.memory.write(offset + MSG_SELF_OFFSET as u64, logical);
-        self.memory.write(offset + MSG_LINE_OFFSET as u64, -1i32);
-        self.memory.write(offset + MSG_THREAD_ID_OFFSET as u64, TID);
-        self.memory.write(
-            offset + MSG_SYSHANDLER_STACK_OFFSET as u64,
-            slot + SYSMSG__PER_THREAD_PRIVATE_STACK_OFFSET as u64
-                + SYSMSG__PER_THREAD_PRIVATE_STACK_SIZE as u64,
-        );
-        self.memory
-            .word(offset + MSG_STATE_OFFSET as u64)
-            .store(SYSMSG__THREAD_STATE_INITIALIZING, Ordering::Release);
-        self.executor.start_thread(TID).unwrap();
         tid
     }
 

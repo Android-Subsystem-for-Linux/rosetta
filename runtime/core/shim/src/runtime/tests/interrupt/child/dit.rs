@@ -38,17 +38,13 @@ struct Call<'a> {
     thread: &'a mut ExecutionThread,
     code: &'a Executable,
     state: &'a mut Frame,
-    message: &'a AtomicU32,
     result: Option<io::Result<Stop>>,
 }
 
 unsafe extern "C" fn invoke(argument: *mut libc::c_void) {
     // 外层同步持有 Call；回调只保存 Result，不在 extern C 边界断言或格式化。
     let call = unsafe { &mut *argument.cast::<Call<'_>>() };
-    call.result = Some(unsafe {
-        call.thread
-            .execute(call.code, call.state, 0, Some(call.message), None)
-    });
+    call.result = Some(unsafe { call.thread.execute(call.code, call.state, 0, None) });
 }
 
 fn read() -> u64 {
@@ -64,11 +60,10 @@ pub(super) fn execute(
     thread: &mut ExecutionThread,
     code: &Executable,
     state: &mut Frame,
-    message: &AtomicU32,
     label: &str,
 ) -> Stop {
     let Mode::Dit { host, .. } = case.mode else {
-        return unsafe { thread.execute(code, state, 0, Some(message), None) }.unwrap();
+        return unsafe { thread.execute(code, state, 0, None) }.unwrap();
     };
     let birth = read();
     let host = if host { case::DIT } else { 0 };
@@ -76,7 +71,6 @@ pub(super) fn execute(
         thread,
         code,
         state,
-        message,
         result: None,
     };
     let mut observed = u64::MAX;

@@ -20,20 +20,17 @@ pub(super) fn run(case: Case) -> ! {
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());
     mask::verify(requested);
     let mut program = Program::new(&mut fixture, case.mode);
-    let message = Box::new(AtomicU32::new(PREP));
-    wire::Metadata::write(&program, case.mode, &message, &mut metadata);
+    wire::Metadata::write(&program, case.mode, &mut metadata);
     let caller = Arc::clone(&program.caller);
     let mut current = program.input.clone();
-    let stopped = program.execute(&mut fixture, &caller, &mut current, &message, true);
+    let stopped = program.execute(&mut fixture, &caller, &mut current, true);
     case.capture(
         "first.capture",
         format!(
-            "case={case:?}\nfirst_stop={stopped:?}\ninput={:#?}\nactual={current:#?}\nmsg={}\n",
+            "case={case:?}\nfirst_stop={stopped:?}\ninput={:#?}\nactual={current:#?}\n",
             program.input,
-            message.load(Ordering::Acquire)
         ),
     );
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     program.check_first(case, fixture.base(), stopped, &current);
 
     let first = current.clone();
@@ -41,18 +38,17 @@ pub(super) fn run(case: Case) -> ! {
     let mut pending_expected = current.clone();
     pending_expected.pc = REMOTE;
     assert_eq!(
-        program.execute(&mut fixture, &probe, &mut current, &message, false),
+        program.execute(&mut fixture, &probe, &mut current, false),
         Stop::Interrupted,
         "unacknowledged real notice must block native entry"
     );
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     assert_eq!(
         current, pending_expected,
         "pending entry must not execute ADD x4"
     );
     assert!(fixture.thread.acknowledge_interrupt().unwrap());
     assert_eq!(
-        program.execute(&mut fixture, &probe, &mut current, &message, false),
+        program.execute(&mut fixture, &probe, &mut current, false),
         Stop::Boundary(ExitKind::Syscall)
     );
     pending_expected.gpr[4] += 7;
@@ -62,14 +58,16 @@ pub(super) fn run(case: Case) -> ! {
         current, pending_expected,
         "acknowledged entry executes its actual ADD/SVC"
     );
-    assert_eq!(message.load(Ordering::Acquire), PREP);
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());
-    case.capture("capture", format!(
-        "case={case:?}\nfirst_stop={stopped:?}\nfirst={first:#?}\nafter_ack={current:#?}\nmsg={}\n",
-        message.load(Ordering::Acquire)));
+    case.capture(
+        "capture",
+        format!(
+            "case={case:?}\nfirst_stop={stopped:?}\nfirst={first:#?}\nafter_ack={current:#?}\n"
+        ),
+    );
     drop((program, caller, probe, fixture));
     eprintln!(
-        "NATIVE_CONTROL_CHILD_OK {} full Frame/Msg/pending/ack verified",
+        "NATIVE_CONTROL_CHILD_OK {} full Frame/pending/ack verified",
         case.key()
     );
     unsafe { libc::_exit(73) }

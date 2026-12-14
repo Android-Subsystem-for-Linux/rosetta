@@ -71,7 +71,7 @@ flowchart TB
 | [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | APK `assets/mnt.erofs` 16 KiB EROFS 镜像、上游 gVisor `fsimpl/erofs` 只读挂载至 `/mnt/asl/`、AppFuse 与 rootfs 约定 |
 | [容器网络](subsystems/kernel/network.md) | netstack、bridge、NAT 网关、端口发布、内嵌 DNS 与 Android 宿主网络适配 |
 | [Checkpoint 与 Restore](subsystems/kernel/checkpoint.md) | 容器状态保存、镜像导出与在新 Sentry 中的恢复链路 |
-| [systrap 副本](subsystems/kernel/systrap.md) | `runtime/core/sentry` 内托管 systrap 平台的偏离审计与上游同步边界 |
+| [asl 执行平台](subsystems/kernel/asl-platform.md) | `runtime/core/sentry` 原生 `platform/asl`、单一共享内存布局、亲和门铃状态机与自适应轮询 |
 | [Android 宿主兼容层](subsystems/kernel/hostcompat.md) | `pkg/hostcompat` 封装的 Bionic/Android 内核行为差异（statx、membarrier、I/O） |
 
 ### 3.4 容器引擎（`subsystems/engine/`，1 篇）

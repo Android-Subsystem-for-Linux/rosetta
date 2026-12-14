@@ -1,0 +1,194 @@
+//go:build arm64
+
+// Package asl implements gVisor's platform.Platform directly on top of the
+// hosted shim executor over a single contiguous shared-memory protocol region.
+package asl
+
+import (
+	"fmt"
+	"runtime"
+	"sync/atomic"
+
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	pkgcontext "gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/cpuid"
+	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
+	"gvisor.dev/gvisor/pkg/sentry/hostmm"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
+)
+
+const maxNativeThreads = 128
+
+// Platform implements platform.Platform for the hosted Android ARM64 executor.
+type Platform struct {
+	platform.NoCPUPreemptionDetection
+	platform.UseHostGlobalMemoryBarrier
+	platform.NoCPUNumbers
+
+	host            *hostedhost.Host
+	memoryFile      *pgalloc.MemoryFile
+	nativeThreads   int
+	fpStateLen      int
+	threadPriority  int
+	disableFastPath bool
+	deepSleepTicks  uint64
+	handshakeTicks  uint64
+
+	spin       adaptiveSpin
+	spinActive atomic.Int32
+	spinBudget int32
+	pool       *executorPool
+}
+
+// New constructs a hosted asl Platform instance.
+func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Platform, error) {
+	if host == nil || nativeThreads < 1 || nativeThreads > maxNativeThreads {
+		return nil, fmt.Errorf("asl: invalid host or nativeThreads=%d", nativeThreads)
+	}
+	if err := hostarch.CheckHostPageSize(); err != nil {
+		return nil, err
+	}
+	if hostarch.PageSize != uintptr(wire.PageSize) {
+		return nil, fmt.Errorf("asl: host page size %d does not match protocol page size %d", hostarch.PageSize, wire.PageSize)
+	}
+
+	// Must configure VA width before any arch.Context64 is constructed.
+	arch.ConfigureAddressSpace(linux.TaskSize)
+
+	fpSize, _ := cpuid.HostFeatureSet().ExtendedStateSize()
+	fpLen := int(fpSize)
+	if fpLen <= 0 || uint64(fpLen) > wire.FPStateSize {
+		return nil, fmt.Errorf("asl: unsupported host FP state size %d (max %d)", fpLen, wire.FPStateSize)
+	}
+
+	prio, err := unix.Getpriority(unix.PRIO_PROCESS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("asl: getpriority: %w", err)
+	}
+	threadPriority := 20 - prio + 1
+
+	availCPUs := min(runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	disableFastPath := opts.DisableFastPath || availCPUs <= 1
+	freq := cputicksFreq()
+	baseSleepTicks := nsToTicks(deepSleepTimeoutNS, freq)
+	deepSleepTicks := baseSleepTicks
+	spinBudget := int32(0)
+	if disableFastPath {
+		deepSleepTicks = 0
+	} else {
+		spinBudget = int32(min(availCPUs-1, nativeThreads))
+	}
+
+	memoryFile, err := host.NewMemoryFile("asl-memory")
+	if err != nil {
+		return nil, err
+	}
+	memBarrier := <-hostmm.Probe(false)
+
+	p := &Platform{
+		UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
+		host:                       host,
+		memoryFile:                 memoryFile,
+		nativeThreads:              nativeThreads,
+		fpStateLen:                 fpLen,
+		threadPriority:             threadPriority,
+		disableFastPath:            disableFastPath,
+		deepSleepTicks:             deepSleepTicks,
+		handshakeTicks:             nsToTicks(handshakeTimeoutNS, freq),
+		spinBudget:                 spinBudget,
+		pool:                       newExecutorPool(),
+	}
+	p.spin.init(baseSleepTicks)
+	return p, nil
+}
+
+func (p *Platform) tryAcquireSpinner() bool {
+	if p.spinBudget <= 0 {
+		return false
+	}
+	for {
+		cur := p.spinActive.Load()
+		if cur >= p.spinBudget {
+			return false
+		}
+		if p.spinActive.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (p *Platform) releaseSpinner() {
+	p.spinActive.Add(-1)
+}
+
+// SupportsAddressSpaceIO implements platform.Platform.SupportsAddressSpaceIO.
+func (*Platform) SupportsAddressSpaceIO() bool {
+	return false
+}
+
+// MinUserAddress implements platform.Platform.MinUserAddress.
+func (*Platform) MinUserAddress() hostarch.Addr {
+	return platform.SystemMMapMinAddr()
+}
+
+// MaxUserAddress implements platform.Platform.MaxUserAddress.
+func (p *Platform) MaxUserAddress() hostarch.Addr {
+	return hostarch.Addr(p.host.LogicalCapacity())
+}
+
+// MapUnit implements platform.Platform.MapUnit.
+func (*Platform) MapUnit() uint64 {
+	return 0
+}
+
+// ConcurrencyCount implements platform.Platform.ConcurrencyCount.
+func (p *Platform) ConcurrencyCount() int {
+	return p.nativeThreads
+}
+
+// SeccompInfo implements platform.Platform.SeccompInfo.
+func (*Platform) SeccompInfo() platform.SeccompInfo {
+	return platform.StaticSeccompInfo{PlatformName: "asl"}
+}
+
+// NewAddressSpace implements platform.Platform.NewAddressSpace.
+func (p *Platform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
+	return newAddressSpace(p)
+}
+
+// NewContext implements platform.Platform.NewContext.
+func (p *Platform) NewContext(pkgcontext.Context) platform.Context {
+	c := &Context{
+		platform:           p,
+		needRestoreFPState: true,
+	}
+	c.interrupt.Dst = c
+	return c
+}
+
+// BeginShutdown stops idle caching and synchronously drains already-idle and
+// in-flight retiring executors before Kernel.Close.
+func (p *Platform) BeginShutdown() {
+	p.pool.beginShutdown()
+}
+
+// FinishShutdown destroys the private MemoryFile once all references have drained.
+func (p *Platform) FinishShutdown() {
+	p.pool.finishShutdown(p.memoryFile)
+}
+
+// TrimIdle retires all currently idle executors without affecting active ones.
+func (p *Platform) TrimIdle() {
+	p.pool.trimIdle()
+}
+
+// ExecutorUsage returns the current lifecycle phase of every known executor.
+func (p *Platform) ExecutorUsage() map[string]hostedpb.ExecutorPhase {
+	return p.pool.usage()
+}

@@ -1,15 +1,14 @@
 # 上游子模块分支与补丁维护
 
-[文档目录](../README.md) · [第三方依赖](third-party.md) · [systrap 副本](../subsystems/kernel/systrap.md) · [容器引擎](../subsystems/engine/overview.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [第三方依赖](third-party.md) · [asl 执行平台](../subsystems/kernel/asl-platform.md) · [容器引擎](../subsystems/engine/overview.md) · [术语表](../guide/glossary.md)
 
 **`3rdparty/` 中带有组织补丁的子模块统一使用 `rosetta` 工作分支，补丁只保留无法在树外实现的最小接入点。** 通用工作流、提交规范与 `archive/*` 分支归档规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)。
 
 ```mermaid
 flowchart TB
     U["1. 选定上游固定基线（tag 或合并点）"] --> P["2. 按正交主题重放最小树内补丁"]
-    P --> S["3. 三方合并树外副本（如 systrap-sync）"]
-    S --> D["4. 审计补丁差异并验证 Linux / Android 双平台编译"]
-    D --> T["5. 运行统一质量门与真机基线零回退验收"]
+    P --> D["3. 审计补丁差异并验证 Linux / Android 双平台编译"]
+    D --> T["4. 运行统一质量门与真机基线零回退验收"]
 ```
 
 ## 当前分支基线总览
@@ -30,7 +29,7 @@ flowchart TB
 
 ## gVisor 补丁系列
 
-文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与热路径)，systrap 平台副本在 `runtime/core/sentry/`（见 [systrap 副本](../subsystems/kernel/systrap.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
+文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与热路径)，执行平台全部在树外 `runtime/core/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
@@ -50,13 +49,8 @@ flowchart TB
 ### 升级 gVisor
 
 1. 在子模块找到目标 release 在 `go` 分支上的首个合并点并新建分支，按顺序 cherry-pick 全部补丁。
-2. 在主仓三方合并 systrap 副本并复核偏离：
-   ```sh
-   bazel run //tools/systrap-sync -- merge <旧合并点> <新合并点>
-   bazel run //tools/systrap-sync -- diff | less
-   ```
-3. 更新 `tools/stateify` 的 gVisor 版本与 `MODULE.bazel` 锁，同步更新 `tools/device/upstream_policy.go` 并用 `bazel run //tools/device -- upstream-build` 重建测试件。
-4. 运行 `bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_android_test` 及完整设备 baseline，用 `upstream-compare` 逐项核对零回退；旧分支头推成 `archive/*` tag 后同提交更新主仓指针。
+2. 更新 `tools/stateify` 的 gVisor 版本与 `MODULE.bazel` 锁，同步更新 `tools/device/upstream_policy.go` 并用 `bazel run //tools/device -- upstream-build` 重建测试件。
+3. 运行 `bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_android_test` 及完整设备 baseline，用 `upstream-compare` 逐项核对零回退；旧分支头推成 `archive/*` tag 后同提交更新主仓指针。
 
 ---
 

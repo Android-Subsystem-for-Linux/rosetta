@@ -41,7 +41,7 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(
             fixture.read_frame(),
@@ -53,7 +53,7 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_FAULT
+        DOORBELL_DONE_FAULT_DETACHED
     );
     let mut faulted = input.clone();
     faulted.gpr[2] = 0x37;
@@ -64,8 +64,8 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
         "the real LDXR precedes the taken fetch fault"
     );
     assert_eq!(
-        fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-        i64::from(libc::SIGSEGV)
+        fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
+        libc::SIGSEGV
     );
     fixture.extra.words(
         3 * PAGE,
@@ -81,7 +81,7 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     fixture.enqueue(&faulted, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(
         fixture.read_frame(),
@@ -92,7 +92,7 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(
             fixture.read_frame(),

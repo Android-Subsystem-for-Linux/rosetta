@@ -13,7 +13,7 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     let mut primed = input.clone();
     primed.gpr[1] = input.gpr[0] + 9;
@@ -50,7 +50,7 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         assert_eq!(fixture.read_frame(), expected);
     }
@@ -61,7 +61,7 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(fixture.read_frame(), expected);
     eprintln!(
@@ -84,7 +84,7 @@ fn full_guest_unmap_flushes_code_and_allows_reusing_the_executor() {
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     let mut primed = input.clone();
     primed.gpr[0] += 7;
@@ -105,7 +105,7 @@ fn full_guest_unmap_flushes_code_and_allows_reusing_the_executor() {
     fixture.enqueue(&input, false);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     let mut reused = input.clone();
     reused.gpr[0] += 7;
@@ -262,7 +262,7 @@ fn sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_co
     fixture.enqueue_cid(CID_A, &frame_a, false);
     assert_eq!(
         fixture.completed_cid(CID_A, Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(guest.read_rax(), 11);
 
@@ -271,7 +271,7 @@ fn sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_co
     fixture.enqueue_cid(CID_B, &frame_b, false);
     assert_eq!(
         fixture.completed_cid(CID_B, Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
 
     // 3. Sentry 完成 CID_A 的 read，经自己的映射把 SLOT 改写为 F2，再恢复 CID_A。
@@ -280,7 +280,7 @@ fn sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_co
     fixture.enqueue_cid(CID_A, &frame_a, false);
     assert_eq!(
         fixture.completed_cid(CID_A, Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        DOORBELL_DONE_SYSCALL_DETACHED
     );
     assert_eq!(guest.read_rax(), 22);
 

@@ -1,6 +1,7 @@
 //! 实际共享源码、独立 guest 效果及可选的真实晚发布目标。
 use super::*;
 use crate::frontend::{Block, Scan};
+use std::sync::atomic::AtomicU32;
 
 const TARGET: [u32; 9] = [
     0x1400_0002, // B payload; this real data gap is not a code dependency.

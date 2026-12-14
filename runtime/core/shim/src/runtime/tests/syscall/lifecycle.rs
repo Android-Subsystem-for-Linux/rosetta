@@ -15,13 +15,14 @@ fn idle_stop_joins_before_the_address_space_is_released() {
                 let worker = scope.spawn(|| unsafe {
                     message.serve(&stop, |_, _| panic!("no Sentry request was published"))
                 });
+                stop.request_stop().unwrap();
                 while !worker.is_finished() {
-                    message.wake_for_shutdown(&stop).unwrap();
+                    message.wake_for_shutdown().unwrap();
                     thread::yield_now();
                 }
                 worker.join().unwrap().unwrap();
             });
-            assert_eq!(fixture.peer.state().load(Ordering::Acquire), 0);
+            assert_eq!(fixture.peer.req_seq().load(Ordering::Acquire), 0);
             assert_eq!(fixture.peer.result().load(Ordering::Acquire), SENTINEL);
         }
         drop(fixture);
@@ -56,8 +57,9 @@ fn stop_during_dispatch_does_not_forge_a_sentry_completion() {
             let caller = scope.spawn(move || peer.wait(sequence, Duration::from_secs(1)));
             entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             thread::sleep(Duration::from_millis(5));
+            stop.request_stop().unwrap();
             for _ in 0..1000 {
-                assert_eq!(message.wake_for_shutdown(&stop).unwrap(), 0);
+                assert_eq!(message.wake_for_shutdown().unwrap(), 0);
             }
             assert!(
                 !caller.is_finished(),
@@ -65,7 +67,7 @@ fn stop_during_dispatch_does_not_forge_a_sentry_completion() {
             );
             release_tx.send(()).unwrap();
             while !worker.is_finished() {
-                assert_eq!(message.wake_for_shutdown(&stop).unwrap(), 0);
+                assert_eq!(message.wake_for_shutdown().unwrap(), 0);
                 thread::yield_now();
             }
             worker.join().unwrap().unwrap();
@@ -74,7 +76,7 @@ fn stop_during_dispatch_does_not_forge_a_sentry_completion() {
                 Some(libc::ETIMEDOUT)
             );
         });
-        assert_eq!(fixture.peer.state().load(Ordering::Acquire), 1);
+        assert_eq!(fixture.peer.req_seq().load(Ordering::Acquire), 1);
         assert_eq!(fixture.peer.result().load(Ordering::Acquire), 719);
     }
     drop(fixture);

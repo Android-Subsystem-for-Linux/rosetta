@@ -15,7 +15,7 @@ flowchart TB
         Exec --> Filter["轻量 seccomp"]
     end
     Filter --> Host["Android 宿主 syscall"]
-    Exec --> Queue["原 systrap"] --> S["gVisor guest syscall"]
+    Exec --> Queue["asl 协议区"] --> S["gVisor guest syscall"]
 ```
 
 | 范围 | 规则 |
@@ -63,12 +63,10 @@ sequenceDiagram
     E->>E: TLS / 优先级 / altstack / 信号登记
     E->>E: NO_NEW_PRIVS + SECCOMP
     E-->>M: 策略安装成功，再返回可启动 TID
-    M-->>S: createThread 原结果
-    S->>M: 原共享栈 / Msg 初始化，再 startThread
-    M->>E: 打开原执行闸
+    M-->>S: createThread 返回 TID，执行线程进入调度循环
 ```
 
-- 每个执行线程自己安装，不用 TSYNC 扩散到 ART；线程复用时不叠加过滤。上游 stub 的过滤与 systrap ABI 不改。
+- 每个执行线程自己安装，不用 TSYNC 扩散到 ART；线程复用时不叠加过滤。
 - 安装失败返回真实错误并回收未就绪的实例，不当作性能降级静默继续。已安装的过滤不可撤销，策略调整只作用于新建的 Worker 或线程，语义见 [seccomp(2)](https://man7.org/linux/man-pages/man2/seccomp.2.html)。
 - 安装使用 `SECCOMP_FILTER_FLAG_SPEC_ALLOW`，避免额外触发推测存储绕过缓解及其性能成本，不改变系统已有缓解。旧内核返回 EINVAL/ENOSYS 时用 prctl 安装同一份 BPF，这条路径没有 SPEC_ALLOW。
 - 过滤器与 BPF 构造只在 shim 的 `runtime::filter`，结构与常量来自 `linux_raw_sys::ptrace` 与 `libc`（`prctl`、`sock_filter`、`sock_fprog`、`seccomp_data`）。

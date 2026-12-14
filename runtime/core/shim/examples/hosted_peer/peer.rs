@@ -78,16 +78,6 @@ fn dispatch(executor: &Executor, bytes: &[u8], fds: &mut Vec<OwnedFd>) -> io::Re
                 .map(|tid| tid.to_le_bytes().to_vec())
                 .map_err(io::Error::other)
         }
-        2 => {
-            if payload.len() != 4 || !fds.is_empty() {
-                return Err(io::Error::other("invalid StartThread arguments"));
-            }
-            let id = u32::from_le_bytes(payload.try_into().expect("u32"));
-            executor
-                .start_thread(id)
-                .map(|()| Vec::new())
-                .map_err(io::Error::other)
-        }
         3 => {
             let decoded = FilesUpdate::decode(payload).map_err(io::Error::other)?;
             let batch = Update {

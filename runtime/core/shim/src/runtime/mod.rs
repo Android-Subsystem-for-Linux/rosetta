@@ -22,11 +22,10 @@ mod gate;
 pub mod hosted;
 pub mod memory;
 pub(crate) mod native;
-pub mod queue;
+pub mod protocol;
 mod run_control;
 mod shared;
 mod signal;
-pub mod syscall;
 
 pub(crate) use crate::abi;
 pub use arena::Arena;

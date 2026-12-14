@@ -18,7 +18,7 @@ impl Fixture {
         self.enqueue(input, false);
         assert_eq!(
             self.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            DOORBELL_DONE_SYSCALL_DETACHED
         );
         let mut expected = input.clone();
         expected.gpr[0] += step;
@@ -31,26 +31,22 @@ impl Fixture {
         self.enqueue(input, false);
         assert_eq!(
             self.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_FAULT
+            DOORBELL_DONE_FAULT_DETACHED
         );
         let mut expected = input.clone();
         expected.gpr[30] = FIRST + 4;
         expected.pc = CALLEE;
         assert_eq!(self.read_frame(), expected);
         assert_eq!(
-            self.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-            i64::from(signal)
-        );
-        assert_eq!(
-            self.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__SIGNO_OFFSET),
+            self.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
             signal
         );
         assert_eq!(
-            self.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__CODE_OFFSET),
+            self.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_CODE_OFFSET),
             code
         );
         assert_eq!(
-            self.tc_read::<u64>(THREAD_CONTEXT_SIGNAL_INFO__FIELDS_OFFSET),
+            self.tc_read::<u64>(CONTEXT_SLOT_SIGNAL_INFO_FIELDS_OFFSET),
             CALLEE
         );
     }

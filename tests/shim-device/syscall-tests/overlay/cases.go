@@ -1,23 +1,24 @@
 //go:build arm64
 
-package systrap
+package asl
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 )
 
-func shimProbeCall(t *syscallThread, name string, number uintptr, want uintptr, wantErr unix.Errno, values ...uintptr) error {
+func shimProbeCall(ch *mappingChannel, dead *atomic.Bool, name string, number uintptr, want uintptr, wantErr unix.Errno, values ...uintptr) error {
 	args := make([]arch.SyscallArgument, len(values))
 	for index, value := range values {
 		args[index] = arch.SyscallArgument{Value: value}
 	}
-	value, err := t.syscall(number, args...)
+	value, err := ch.call(dead, number, args...)
 	if wantErr == 0 && (err != nil || value != want) || wantErr != 0 && !errors.Is(err, wantErr) {
 		return fmt.Errorf("%s: returned (%#x, %v), want (%#x, %v)", name, value, err, want, wantErr)
 	}
@@ -28,13 +29,10 @@ func shimProbeCall(t *syscallThread, name string, number uintptr, want uintptr, 
 		Value  uintptr    `json:"value"`
 		Errno  unix.Errno `json:"errno"`
 	}{name, number, values, value, wantErr}
-	if err := json.NewEncoder(os.Stdout).Encode(record); err != nil {
-		return err
-	}
-	return nil
+	return json.NewEncoder(os.Stdout).Encode(record)
 }
 
-func shimProbeCalls(t *syscallThread) error {
+func shimProbeCalls(ch *mappingChannel, dead *atomic.Bool) error {
 	type call struct {
 		name   string
 		number uintptr
@@ -63,7 +61,7 @@ func shimProbeCalls(t *syscallThread) error {
 		{"unmap unmapped", unix.SYS_MUNMAP, 0, 0, []uintptr{0x8000, 4096}},
 	}
 	for _, call := range calls {
-		if err := shimProbeCall(t, call.name, call.number, call.want, call.errno, call.args...); err != nil {
+		if err := shimProbeCall(ch, dead, call.name, call.number, call.want, call.errno, call.args...); err != nil {
 			return err
 		}
 	}

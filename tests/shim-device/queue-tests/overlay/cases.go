@@ -1,77 +1,97 @@
 //go:build arm64
 
-package systrap
+package asl
 
 import (
 	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
-	"runtime"
 	"sync/atomic"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 )
 
 func (f *shimQueueFixture) round(deadline context.Context, round int, reuse string) error {
 	sc, expected := f.prepare(round, reuse)
-	sc.resetLatencyMeasures()
-	f.process.incAwakeContexts()
-	sc.disableSentryFastPath()
+	raw := sc.raw
 	if f.event == "interrupt" {
 		sc.setInterrupt()
 	}
-	sc.setState(sysmsg.ContextStateNone)
-	if err := f.queue.add(sc); err != nil {
+
+	var cmd uint32
+	if reuse == "affine" {
+		state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+		if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
+			var err error
+			state, err = f.as.waitDetaching(raw)
+			if err != nil {
+				return err
+			}
+		}
+		if state == wire.DoorbellDoneSyscallAffine || state == wire.DoorbellDoneFaultAffine {
+			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, wire.DoorbellRunAffineFull) {
+				cmd = wire.DoorbellRunAffineFull
+				f.affineHits++
+			} else {
+				state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+				if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
+					var err error
+					state, err = f.as.waitDetaching(raw)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if cmd == 0 {
+			if state == wire.DoorbellUnexpectedDeath || f.as.dead.Load() {
+				return fmt.Errorf("peer died before context %d round %d", sc.cid, round)
+			}
+			atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
+			if err := f.as.queue.push(sc.cid); err != nil {
+				return fmt.Errorf("dispatchQueue.push: %v", err)
+			}
+			cmd = wire.DoorbellRunQueued
+			f.queuedFallbacks++
+		}
+	} else {
+		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
+		if err := f.as.queue.push(sc.cid); err != nil {
+			return fmt.Errorf("dispatchQueue.push: %v", err)
+		}
+		cmd = wire.DoorbellRunQueued
+	}
+
+	if err := f.waitCompletion(deadline, sc, cmd); err != nil {
 		return err
 	}
-	sc.kicked = f.process.kickSysmsgThread()
-	for sc.state() == sysmsg.ContextStateNone {
-		if deadline.Err() != nil {
-			return deadline.Err()
-		}
-		if f.process.dead.Load() {
-			return fmt.Errorf("peer died while context %d was pending", sc.contextID)
-		}
-		timeout := unix.NsecToTimespec((100 * time.Millisecond).Nanoseconds())
-		errno := sc.shared.SleepOnState(sysmsg.ContextStateNone, &timeout)
-		if errno != 0 && errno != unix.ETIMEDOUT {
-			return fmt.Errorf("real Go SleepOnState: %v", errno)
-		}
+
+	if raw.Regs != expected.regs {
+		return fmt.Errorf("event %s context %d round %d full GPR/SP/PC/PSTATE differ: got=%+v want=%+v", f.event, sc.cid, round, raw.Regs, expected.regs)
 	}
-	for reuse == "released" && sc.threadID() != invalidThreadID {
-		if deadline.Err() != nil {
-			return deadline.Err()
-		}
-		if f.process.dead.Load() {
-			return fmt.Errorf("peer died before context %d release", sc.contextID)
-		}
-		runtime.Gosched()
+	if raw.TLS != expected.tls || raw.FPState != expected.fp {
+		return fmt.Errorf("event %s context %d round %d TLS or complete FPState differs", f.event, sc.cid, round)
 	}
-	f.process.decAwakeContexts()
-	shared := sc.shared
-	if shared.Regs != expected.regs {
-		return fmt.Errorf("event %s context %d round %d full GPR/SP/PC/PSTATE differ: got=%+v want=%+v", f.event, sc.contextID, round, shared.Regs, expected.regs)
-	}
-	if shared.TLS != expected.tls || shared.FPState != expected.fp {
-		return fmt.Errorf("event %s context %d round %d TLS or complete FPState differs", f.event, sc.contextID, round)
-	}
-	if err := f.checkEvent(sc, expected, round); err != nil {
+	state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+	if err := f.checkEvent(sc, state, expected, round); err != nil {
 		return err
 	}
-	if shared.LastThreadID != shimQueueThread || !sc.isAcked() || shared.StateChangedTime < shared.AckedTime {
-		return fmt.Errorf("context %d round %d owner or timestamps differ", sc.contextID, round)
+	if atomic.LoadUint64(&raw.DoneTicks) == 0 {
+		return fmt.Errorf("context %d round %d missing sampled DoneTicks", sc.cid, round)
 	}
-	if shared.FPStateChanged != 1 || atomic.LoadUint32(&shared.Interrupt) != 0 {
-		return fmt.Errorf("context %d unexpected FP change marker or unconsumed interrupt", sc.contextID)
+	if atomic.LoadUint32(&raw.Interrupt) != 0 {
+		return fmt.Errorf("context %d round %d unconsumed interrupt", sc.cid, round)
 	}
-	if f.message.Context != shimQueueStub+uint64(f.contextOffset)+uint64(sc.contextID)*uint64(sysmsg.AllocatedSizeofThreadContextStruct) {
-		return fmt.Errorf("message context is not logical guest pointer")
+	if reuse != "affine" {
+		if atomic.LoadUint32(&raw.OwnerTID) != wire.InvalidThreadID || atomic.LoadUint32(&raw.LastOwnerTID) != shimQueueThread {
+			return fmt.Errorf("context %d round %d owner=%d last=%d want invalid/%d", sc.cid, round, atomic.LoadUint32(&raw.OwnerTID), atomic.LoadUint32(&raw.LastOwnerTID), shimQueueThread)
+		}
 	}
-	if !f.queue.isEmpty() || f.queue.queuedContexts() != 0 || atomic.LoadUint32(&f.queue.numActiveContexts) != 0 || atomic.LoadUint32(&f.queue.numAwakeContexts) != 0 {
-		return fmt.Errorf("queue counters did not settle after context %d", sc.contextID)
+	if !f.as.queue.isEmpty() {
+		return fmt.Errorf("queue not empty after context %d round %d", sc.cid, round)
 	}
 	wantedSource := make([]byte, 4096)
 	for index, word := range f.code {
@@ -81,4 +101,31 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 		return fmt.Errorf("peer changed source page")
 	}
 	return nil
+}
+
+func (f *shimQueueFixture) waitCompletion(deadline context.Context, sc *contextSlot, cmd uint32) error {
+	raw := sc.raw
+	for {
+		cur := atomic.LoadUint32(&raw.Doorbell)
+		if cur&^wire.DoorbellWaitBit != cmd {
+			return nil
+		}
+		if deadline.Err() != nil {
+			return deadline.Err()
+		}
+		if f.as.dead.Load() {
+			return fmt.Errorf("peer died while context %d was pending", sc.cid)
+		}
+		waitVal := cmd | wire.DoorbellWaitBit
+		if cur&wire.DoorbellWaitBit == 0 {
+			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cmd, waitVal) {
+				continue
+			}
+		}
+		timeout := unix.NsecToTimespec((100 * time.Millisecond).Nanoseconds())
+		errno := futexWait(&raw.Doorbell, waitVal, &timeout)
+		if errno != 0 && errno != unix.ETIMEDOUT {
+			return fmt.Errorf("real Go futexWait: %v", errno)
+		}
+	}
 }

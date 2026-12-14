@@ -95,14 +95,14 @@ func (t *packetTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, i
 	return ready, fds[0], fds[1], nil
 }
 
-func (t *packetTransport) CreateThread(sysmsgID uint32, interruptFD int) (int32, error) {
+func (t *packetTransport) CreateThread(threadID uint32, interruptFD int) (int32, error) {
 	p := t.currentProcess()
 	if p == nil {
 		return 0, errors.New("hosted peer not attached")
 	}
 	packet := make([]byte, 5)
 	packet[0] = 1
-	binary.LittleEndian.PutUint32(packet[1:], sysmsgID)
+	binary.LittleEndian.PutUint32(packet[1:], threadID)
 	reply, fds, err := p.rpc.exchange(packet, []int{interruptFD})
 	closeFDs(fds)
 	if err != nil {
@@ -112,22 +112,6 @@ func (t *packetTransport) CreateThread(sysmsgID uint32, interruptFD int) (int32,
 		return 0, fmt.Errorf("invalid CreateThread reply")
 	}
 	return int32(binary.LittleEndian.Uint32(reply)), nil
-}
-
-func (t *packetTransport) StartThread(sysmsgID uint32) error {
-	p := t.currentProcess()
-	if p == nil {
-		return errors.New("hosted peer not attached")
-	}
-	packet := make([]byte, 5)
-	packet[0] = 2
-	binary.LittleEndian.PutUint32(packet[1:], sysmsgID)
-	reply, fds, err := p.rpc.exchange(packet, nil)
-	closeFDs(fds)
-	if err == nil && (len(reply) != 0 || len(fds) != 0) {
-		return fmt.Errorf("invalid StartThread reply")
-	}
-	return err
 }
 
 func (t *packetTransport) FilesUpdated(update []byte, fds []int) (uint64, error) {

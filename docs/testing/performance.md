@@ -40,7 +40,7 @@ flowchart TB
 
 - 性能结论只在真机得出；模拟器只证明正确性。
 - debug 与 release 分开，使用 Bazel 的实际编译模式（debug 下 Rust `-Copt-level=2`、C++ gfxstream `opt`、Go/PulseAudio `fastbuild`；release 全量 `opt` + LTO）。
-- 固定 CPU 与 nice 在实际执行 TID 上核对，Android 拒绝时记为失败。单核结果只作诊断，原因见 [systrap 单核配置](../subsystems/kernel/systrap.md#单核配置)。
+- 固定 CPU 与 nice 在实际执行 TID 上核对，Android 拒绝时记为失败。单核结果只作诊断，原因见 [asl 单核配置](../subsystems/kernel/asl-platform.md#单核配置)。
 - DBT 协议：同一 ELF 与参数；两侧交替运行、逐轮反转先后，至少 2 轮（普通程序 3 轮）取中位数；首轮单列；输出与校验值逐轮核对，不一致的样本作废。计时只含程序自报的计算区间（a64bench、cpubench）或 Hosted 驱动记录的 guest 等待时间。细节见 [a64bench](../../tests/bench/a64bench/README.md#固定指令核的容器集成测量)、[cpubench](../../tests/bench/cpubench/README.md) 与 [hosted-tests](../../tests/shim-device/hosted-tests/README.md)。
 - 普通程序的性能结论用 cpubench 的公开基准。LuaJIT 这类运行时自己生成代码的程序，只用来检查 JIT 路径有没有严重问题、是否需要专门优化，成绩不作为普通程序的性能结论。
 - 低于原生的结果必须核对机器码与布局；原生对布局敏感时并列保留多种布局。

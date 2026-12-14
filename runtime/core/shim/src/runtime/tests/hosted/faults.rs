@@ -20,15 +20,15 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     fixture.enqueue(&interrupted, true);
     assert_eq!(
         fixture.completed(Duration::from_secs(3)),
-        SYSMSG__CONTEXT_STATE_FAULT
+        DOORBELL_DONE_FAULT_DETACHED
     );
     assert_eq!(
-        fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-        i64::from(libc::SIGCHLD)
+        fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
+        libc::SIGCHLD
     );
     assert_eq!(
         fixture
-            .tc_word(THREAD_CONTEXT_INTERRUPT_OFFSET)
+            .tc_word(CONTEXT_SLOT_INTERRUPT_OFFSET)
             .load(Ordering::Acquire),
         0
     );
@@ -60,7 +60,7 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
         fixture.enqueue(&input, false);
         assert_eq!(
             fixture.completed(Duration::from_secs(3)),
-            SYSMSG__CONTEXT_STATE_FAULT
+            DOORBELL_DONE_FAULT_DETACHED
         );
         assert_eq!(
             fixture.read_frame(),
@@ -68,23 +68,19 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
             "fetch at {pc:#x} cannot overwrite the real guest Frame with the temporary reader Frame"
         );
         assert_eq!(
-            fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
-            i64::from(signal)
-        );
-        assert_eq!(
-            fixture.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__SIGNO_OFFSET),
+            fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
             signal
         );
         assert_eq!(
-            fixture.tc_read::<i32>(THREAD_CONTEXT_SIGNAL_INFO__CODE_OFFSET),
+            fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_CODE_OFFSET),
             code
         );
         assert_eq!(
-            fixture.tc_read::<u64>(THREAD_CONTEXT_SIGNAL_INFO__FIELDS_OFFSET),
+            fixture.tc_read::<u64>(CONTEXT_SLOT_SIGNAL_INFO_FIELDS_OFFSET),
             pc
         );
         if let Some(fsc) = fsc {
-            let syndrome = fixture.tc_read::<u64>(THREAD_CONTEXT_SIG_ERROR_OFFSET);
+            let syndrome = fixture.tc_read::<u64>(CONTEXT_SLOT_SIG_ERROR_OFFSET);
             assert_eq!(
                 (syndrome >> 26) & 0x3f,
                 0x20,

@@ -14,15 +14,17 @@ fn an_unpublished_stamp_is_never_skipped_and_shutdown_joins_the_actual_waiter() 
             let queue = fixture.queue().unwrap();
             let input = Fixture::frame(0x8ac7);
             fixture.peer.seed(4, &input);
-            let index = fixture.peer.reserve(); // end可见，slot仍是旧stamp。
-            let stop = RunControl::default();
+            let index = fixture.peer.reserve(); // Tail 可见，Ring 槽仍是旧 stamp。
+            let control = RunControl::default();
             thread::scope(|scope| {
                 let worker = scope.spawn(|| {
-                    let mut worker = fixture.thread(&queue, 1).unwrap();
-                    match worker.wait(&stop).unwrap() {
+                    let mut worker = fixture.thread(&queue, 1);
+                    match worker.wait(&control).unwrap() {
                         Some(context) => {
                             assert_eq!(context.frame(), &input);
-                            context.complete(Stop::Boundary(ExitKind::Syscall)).unwrap();
+                            context
+                                .complete(Stop::Boundary(ExitKind::Syscall), &control)
+                                .unwrap();
                             true
                         }
                         None => false,
@@ -30,42 +32,30 @@ fn an_unpublished_stamp_is_never_skipped_and_shutdown_joins_the_actual_waiter() 
                 });
                 fixture
                     .peer
-                    .wait_value(CONTEXT_QUEUE_NUM_SPINNING_THREADS_OFFSET, 1);
+                    .wait_value(DISPATCH_QUEUE_HEAD_OFFSET, index.wrapping_add(1));
                 assert_eq!(
                     fixture
                         .peer
-                        .word(CONTEXT_QUEUE_START_OFFSET)
+                        .tc_word(4, CONTEXT_SLOT_OWNER_TID_OFFSET)
                         .load(Ordering::Acquire),
-                    index
-                );
-                assert_eq!(
-                    fixture
-                        .peer
-                        .tc_wide(4, THREAD_CONTEXT_ACKED_TIME_OFFSET)
-                        .load(Ordering::Acquire),
-                    0
+                    INVALID_THREAD_ID
                 );
                 assert!(!worker.is_finished());
                 if publish {
                     fixture.peer.release(index, 4);
                 } else {
-                    while !worker.is_finished() {
-                        queue.wake_for_shutdown(&stop).unwrap();
-                        thread::yield_now();
-                    }
+                    control.request_stop().unwrap();
+                    queue.wake_for_shutdown().unwrap();
                 }
                 assert_eq!(worker.join().unwrap(), publish);
             });
-            fixture.peer.counts(0, 0, u32::from(!publish));
-            if !publish {
-                assert_eq!(
-                    fixture
-                        .peer
-                        .word(CONTEXT_QUEUE_START_OFFSET)
-                        .load(Ordering::Acquire),
-                    index
-                );
-            }
+            assert_eq!(
+                fixture
+                    .peer
+                    .word(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET)
+                    .load(Ordering::Acquire),
+                0
+            );
         }
         drop(fixture);
     }
@@ -73,66 +63,41 @@ fn an_unpublished_stamp_is_never_skipped_and_shutdown_joins_the_actual_waiter() 
 }
 
 #[test]
-fn sleeping_workers_wake_only_with_real_tokens_and_stop_without_leaked_active_counts() {
-    if Fixture::child(
-        "lifecycle::sleeping_workers_wake_only_with_real_tokens_and_stop_without_leaked_active_counts",
-    ) {
+fn sleeping_workers_wake_and_stop_without_leaked_sleeping_count() {
+    if Fixture::child("lifecycle::sleeping_workers_wake_and_stop_without_leaked_sleeping_count") {
         return;
     }
-    for fast in [false, true] {
-        for awake in [0, 1] {
-            let fixture = Fixture::new();
+    let fixture = Fixture::new();
+    {
+        let queue = fixture.queue().unwrap();
+        let control = RunControl::default();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut worker = fixture.thread(&queue, 1);
+                ready_tx.send(()).unwrap();
+                assert!(worker.wait(&control).unwrap().is_none());
+            });
+            ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             fixture
                 .peer
-                .word(CONTEXT_QUEUE_FAST_PATH_DISABLED_OFFSET)
-                .store(u32::from(!fast), Ordering::Release);
-            fixture
-                .peer
-                .word(CONTEXT_QUEUE_NUM_AWAKE_CONTEXTS_OFFSET)
-                .store(awake, Ordering::Release);
-            {
-                let queue = fixture.queue().unwrap();
-                let stop = RunControl::default();
-                let (ready_tx, ready_rx) = mpsc::channel();
-                thread::scope(|scope| {
-                    let worker = scope.spawn(|| {
-                        let mut worker = fixture.thread(&queue, 1).unwrap();
-                        ready_tx.send(()).unwrap();
-                        assert!(worker.wait(&stop).unwrap().is_none());
-                    });
-                    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                    fixture
-                        .peer
-                        .wait_value(CONTEXT_QUEUE_NUM_ACTIVE_THREADS_OFFSET, 0);
-                    fixture
-                        .peer
-                        .wait_value(CONTEXT_QUEUE_NUM_SPINNING_THREADS_OFFSET, 0);
-                    assert_eq!(
-                        fixture
-                            .peer
-                            .word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET)
-                            .load(Ordering::Acquire),
-                        0
-                    );
-                    fixture.peer.wait_message(1, SYSMSG__THREAD_STATE_ASLEEP);
-                    assert_eq!(
-                        fixture
-                            .peer
-                            .word(CONTEXT_QUEUE_USED_FAST_PATH_OFFSET)
-                            .load(Ordering::Acquire),
-                        u32::from(fast)
-                    );
-                    while !worker.is_finished() {
-                        queue.wake_for_shutdown(&stop).unwrap();
-                        thread::yield_now();
-                    }
-                    worker.join().unwrap();
-                });
-                fixture.peer.counts(0, 0, 0);
+                .wait_value(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET, 1);
+            control.request_stop().unwrap();
+            while !worker.is_finished() {
+                queue.wake_for_shutdown().unwrap();
+                thread::yield_now();
             }
-            drop(fixture);
-        }
+            worker.join().unwrap();
+        });
+        assert_eq!(
+            fixture
+                .peer
+                .word(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET)
+                .load(Ordering::Acquire),
+            0
+        );
     }
+    drop(fixture);
     Fixture::complete();
 }
 
@@ -146,28 +111,42 @@ fn an_idle_worker_claims_a_real_context_after_sentry_enqueues_and_kicks() {
     let fixture = Fixture::new();
     {
         let queue = fixture.queue().unwrap();
-        let stop = RunControl::default();
+        let control = RunControl::default();
         let input = Fixture::frame(0x1b84);
         fixture.peer.seed(7, &input);
         let (ready_tx, ready_rx) = mpsc::channel();
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                let mut worker = fixture.thread(&queue, 1).unwrap();
+                let mut worker = fixture.thread(&queue, 1);
                 ready_tx.send(()).unwrap();
-                let context = worker.wait(&stop).unwrap().unwrap();
+                let context = worker.wait(&control).unwrap().unwrap();
                 assert_eq!(context.frame(), &input);
-                fixture.peer.counts(1, 0, 1);
-                context.complete(Stop::Boundary(ExitKind::Syscall)).unwrap();
+                assert_eq!(
+                    fixture
+                        .peer
+                        .word(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET)
+                        .load(Ordering::Acquire),
+                    0
+                );
+                context
+                    .complete(Stop::Boundary(ExitKind::Syscall), &control)
+                    .unwrap();
             });
             ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             fixture
                 .peer
-                .wait_value(CONTEXT_QUEUE_NUM_ACTIVE_THREADS_OFFSET, 0);
+                .wait_value(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET, 1);
             fixture.peer.enqueue(7);
             fixture.peer.kick();
             worker.join().unwrap();
         });
-        fixture.peer.counts(0, 0, 0);
+        assert_eq!(
+            fixture
+                .peer
+                .word(DISPATCH_QUEUE_SLEEPING_THREADS_OFFSET)
+                .load(Ordering::Acquire),
+            0
+        );
     }
     drop(fixture);
     Fixture::complete();

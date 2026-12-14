@@ -1,0 +1,85 @@
+# asl 执行平台
+
+[文档目录](../../README.md) · [Hosted 执行](../execution/hosted.md) · [Executor 通道与映射文件](../ipc/executor-channel.md) · [术语表](../../guide/glossary.md)
+
+**Sentry 使用的 `asl` 平台（`runtime/core/sentry/pkg/sentry/platform/asl`）是专为 Android Hosted 执行器（`runtime/core/shim`）设计的原生 gVisor `platform.Platform` 实现，取代原上游 `systrap` 副本。**
+
+`asl` 与执行端通过单一连续共享内存协议区（`wire`）交换映射命令、Context 分派与亲和门铃状态，Android 进程生命周期与映射 FD 交付由外围 `IExecutor` NDK Binder 与内核信号 pipe 承接。
+
+```mermaid
+flowchart TB
+    S["Sentry（platform/asl）"]
+    W["单一连续共享协议区（0x80B000）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
+    E["executor Worker（runtime/core/shim）"]
+    T["a64-exec-* 原生执行线程"]
+    S <-->|"亲和门铃 · 无锁票号队列 · 双页映射通道"| W
+    W <--> E
+    S -->|"IExecutor NDK Binder：attach / createThread / filesUpdated / setProcessName"| E
+    S -->|"非阻塞信号 pipe：SIGCHLD 中断 / SIGKILL 终止"| E
+    E --> T
+```
+
+## 共享内存布局（`platform/asl/wire`）
+
+协议结构体与常量唯一定义在 `runtime/core/sentry/pkg/sentry/platform/asl/wire/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
+
+| 区间 | 偏移 | 大小 | 权限（Sentry / Executor） | 职责 |
+|---|---|---|---|---|
+| `MappingRequest` | `0x0000` | 4 KiB | RW / RO | 映射控制请求（`ReqSeq`、`Sysno`、`Args[6]`）；只读映射杜绝执行端篡改 |
+| `MappingReply` | `0x1000` | 4 KiB | RW / RW | 映射控制回复（`AckSeq` 含 `MappingSentryWaiting`/`MappingDeadBit`、`Ret`） |
+| `DispatchQueue` | `0x2000` | 36 KiB | RW / RW | 4 条独立 64 B 缓存行（`Tail`/`FastPathDisabled`、`Head`、`SleepingThreads`、`WakeSeq`）+ `Ring[4096]` 无锁票号环 |
+| `ContextSlot[4096]` | `0xB000` | 8 MiB | RW / RW | 每 Context 2048 B（64 B 缓存行分组）：Line 0 门铃与快返载荷、Lines 1..5 通用寄存器与 TLS、Lines 6..8 故障信号载荷、Lines 9..17+ 528 B `FPState` |
+
+整个协议区总计 `0x80B000` 字节，由 `IExecutor.attach` 借用单份 `memoryFile` 在逻辑高位 `StubStart`（`1 << 47`）一次性映射到 `StubEnd`（`StubStart + 0x80B000`），启动线程不再需要逐线程 `mmap` 共享/私有栈或 `startThread` 第二次 RPC。
+
+## 亲和门铃状态机与脱绑协议
+
+每个活跃 Context 持有一个 `ContextSlot`（`cid ∈ 0..4094`），通过 `Doorbell` 单字（高 1 位 `WaitBit` + 低 31 位 11 态状态机）与执行线程直交：
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> RUN_QUEUED: Sentry 写完整寄存器并入 DispatchQueue
+    RUN_QUEUED --> DONE_SYSCALL_AFFINE: 执行线程完成 syscall 且允许亲和自旋
+    RUN_QUEUED --> DONE_SYSCALL_DETACHED: 快速路径关闭 / 队非空 / 暂停中
+    RUN_QUEUED --> DONE_FAULT_AFFINE: 执行线程触发故障且允许亲和自旋
+    RUN_QUEUED --> DONE_FAULT_DETACHED: 快速路径关闭 / 队非空 / 暂停中
+    DONE_SYSCALL_AFFINE --> RUN_AFFINE_RET: Sentry 仅改 X0，CAS 直交（热路径）
+    DONE_SYSCALL_AFFINE --> RUN_AFFINE_FULL: Sentry 改完整现场，CAS 直交
+    DONE_FAULT_AFFINE --> RUN_AFFINE_FULL: Sentry 改完整现场，CAS 直交
+    DONE_SYSCALL_AFFINE --> DETACHING_SYSCALL: 超时 / 队非空 / pause / Sentry 释放
+    DONE_FAULT_AFFINE --> DETACHING_FAULT: 超时 / 队非空 / pause / Sentry 释放
+    DETACHING_SYSCALL --> DONE_SYSCALL_DETACHED: 原 OwnerTID 写 LastOwnerTID、清 OwnerTID 并 CAS
+    DETACHING_FAULT --> DONE_FAULT_DETACHED: 原 OwnerTID 写 LastOwnerTID、清 OwnerTID 并 CAS
+    DONE_SYSCALL_DETACHED --> RUN_QUEUED: 下次入队
+    DONE_FAULT_DETACHED --> RUN_QUEUED: 下次入队
+```
+
+关键不变量：
+
+- **快速亲和返回（`RUN_AFFINE_RET`）**：当上次退出为 syscall 且只有 `X0`（返回值）发生变化、无 `FlagFPDirty` 且 TLS 未变时，Sentry 只写 `RetVal` 并发 `CAS(DONE_SYSCALL_AFFINE -> RUN_AFFINE_RET)`，跳过完整寄存器与 `FPState` 拷贝。
+- **syscall 零信号开销**：syscall 完成仅回写寄存器、TLS 与 `FPState`，不构造也不读写 `SignalInfo` / `SigError`。
+- **两步安全脱绑与 `draining`**：任何 `DETACHING_*` 状态只能由原 `OwnerTID` 完成 `LastOwnerTID` 写入、`OwnerTID = InvalidThreadID` 清除与最终 `CAS(DETACHING_* [| WaitBit] -> DONE_*_DETACHED)`。Sentry 释放尚处于亲和/脱绑中的槽位时先挂入 `draining` 队列，待其进入 `DONE_*_DETACHED` 后才归还 `slotFree`，消除 ABA 与并发写竞态。
+- **亲和自旋持 `ExecutionPermit`**：执行线程进入 `DONE_*_AFFINE` 前通过 `RunControl::try_enter()` 非阻塞占位执行许可；映射编辑或 `full_guest_unmap` 调用 `RunControl::suspend()` 时，自旋线程观察到 `is_paused_or_stopping()` 立即执行两步脱绑并归还许可，保证暂停排空零竞态。
+- **跨线程 `FPState` 一致性**：执行线程经队列认领槽位时，若 `LastOwnerTID != self.id`、`last_cid != cid`、发生过 `collect_epoch` 变更或置位 `FlagFPDirty`，必然从共享槽重载 `FPState`。
+- **ARMv8.3 `+rcpc` 唤醒安全**：执行线程入睡前以 `Ordering::SeqCst` 递增 `SleepingThreads` 再重读 `Tail`（强制 `LDAR`），与 Sentry 侧 `Tail` 更新 + `Ring` 发布后 `LDAR` 读 `SleepingThreads` 构成 RCsc StoreLoad 对，避免 `+rcpc` 下 `LDAPR` 漏唤醒。
+
+## 进程模型、池化与自适应轮询
+
+| 维度 | 契约 |
+|---|---|
+| 线程创建与编号 | `IExecutor.createThread(threadId, interruptPipe)` 单次 RPC 完成线程创建、`F_SETOWN_EX` 信号绑定与 seccomp 安装；线程编号统一 `0..maximum_threads-1`（最大 128），不再存在 `startThread` 或独立 `Msg` 栈页 |
+| 死亡观察 | 进程终止由 `AIBinder_linkToDeath` 与终止 pipe 驱动：`markDead()` 置 `dead`、设 `MappingDeadBit` 并唤醒映射等待者、置活跃槽 `DOORBELL_UNEXPECTED_DEATH` 并唤醒门铃等待者、唤醒全部队列休眠线程。共享页须等[原 Worker Binder 死亡](../workers/lifecycle.md#最终退役)确认后才回收 |
+| 进程名称同步 | 通过 gVisor 可选 `ProcessNameObserver` 与 `oneway IExecutor.setProcessName` 异步同步代表 ThreadGroup 名称（空闲为 `swapper`），不介入热路径 |
+| 自适应轮询 | `adaptive_spin.go` 按每 64 次采样的等待与唤醒耗时动态估计自旋预算，仅在预期省下的唤醒至少占等待的 1/16 时延长，否则保持基准 20 µs；并发自旋上限由 `maxSpinners` 约束 |
+| 空闲复用池 | `pool.go` 按并发峰值的 `clamp(ceil(peak/2), 1, 4)` 自适应保留空闲 `AddressSpace`，并执行 45 s / 90 s 两级空闲淘汰与组件压力回收，详见[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池) |
+
+### 单核配置
+
+可用 CPU 只有一个时（`runtime.NumCPU() == 1`），`asl` 永久关闭 Sentry 与执行端两条快速路径（`FastPathDisabled = 1`、`deep_sleep_ticks = 0`），每次往返都经 `DONE_*_DETACHED` 与 futex 切换。syscall 与整程序性能结论必须使用多核配置，单核结果只作诊断并注明。
+
+## 规则
+
+- 共享内存布局与状态机常量唯一定义在 `platform/asl/wire/wire.go`，经 `//tools/hosted-abi` 生成给 Rust。
+- DBT 代码缓存一致性与整窗 `munmap` 清理归执行端；不为此新增内核通知或专用重置 RPC。
+- 附加 seccomp 仅装在 `a64-exec-*` 执行线程上，见[安全模型](../../architecture/security.md)。

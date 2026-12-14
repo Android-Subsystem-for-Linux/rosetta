@@ -1,8 +1,6 @@
 //go:build arm64
 
-// This test-only source is injected into the existing systrap package by Go's
-// build overlay. The production package and its syscall protocol stay unchanged.
-package systrap
+package asl
 
 import (
 	"bufio"
@@ -12,14 +10,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 )
 
-// ShimProbeRun drives the actual syscallThread.syscall implementation against
-// the Rust test peer, including the existing hosted waitSyscall cancellation.
+// ShimProbeRun drives the actual asl mappingChannel.call implementation against
+// the Rust test peer, including markDead cancellation on peer exit.
 func ShimProbeRun(path string, timeout time.Duration) error {
 	if timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
@@ -40,17 +40,18 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if n, err := file.WriteAt(pattern, 8192); err != nil || n != len(pattern) {
 		return fmt.Errorf("initialize shared data: bytes=%d error=%v", n, err)
 	}
-	message, err := unix.Mmap(fd, 0, int(syscallThreadMessageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	message, err := unix.Mmap(fd, 0, int(2*wire.PageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("map request/reply: %w", err)
 	}
 	defer unix.Munmap(message)
-	s := &subprocess{}
-	h := &stubSession{subprocess: s}
-	s.host = h
-	t := &syscallThread{subproc: s}
-	s.syscallThread = t
-	t.initRequestReplyAddresses(uintptr(unsafe.Pointer(&message[0])))
+
+	var ch mappingChannel
+	var dead atomic.Bool
+	ch.init(
+		(*wire.MappingRequest)(unsafe.Pointer(&message[wire.MappingRequestOffset])),
+		(*wire.MappingReply)(unsafe.Pointer(&message[wire.MappingReplyOffset])),
+	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -76,9 +77,8 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	exited := make(chan error, 1)
 	go func() {
 		err := command.Wait()
-		// Cancellation follows confirmed process exit. It does not pretend a
-		// stopped transport or an arbitrary futex wake is a valid syscall reply.
-		h.markDead()
+		dead.Store(true)
+		ch.markDead()
 		exited <- err
 	}()
 	waited := false
@@ -93,13 +93,12 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if err != nil || line != "READY\n" {
 		return fmt.Errorf("Rust peer readiness: line=%q error=%v", line, err)
 	}
-	if err := shimProbeCalls(t); err != nil {
+	if err := shimProbeCalls(&ch, &dead); err != nil {
 		return err
 	}
 	if err := input.Close(); err != nil {
 		return fmt.Errorf("stop Rust peer: %w", err)
 	}
-	// Drain the test peer's diagnostics while its local stop and join finish.
 	if _, err := io.Copy(os.Stdout, output); err != nil {
 		return fmt.Errorf("read Rust peer completion: %w", err)
 	}

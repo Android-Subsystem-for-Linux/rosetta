@@ -48,30 +48,6 @@ linters:
     presets: []
     paths:
       - '.*_autogen.*\.go$'
-      - 'runtime/core/sentry/pkg/sentry/platform/systrap/sysmsg/sighandler_arm64.go'
-    rules:
-      # Preserve upstream systrap/save-restore/assembly entry points that the
-      # hosted Android branch does not call. Keep checks on new hosted code.
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/
-        linters: [unused]
-        text: '(queuedContext|queuedContexts|stubLatWithin1kUS|stubLatWithin5kUS|stubLatWithin10kUS|stubLatWithin20kUS|stubLatWithin40kUS|stubLatGreater40kUS|sentryLatWithin1kUS|sentryLatWithin5kUS|sentryLatWithin10kUS|sentryLatWithin20kUS|sentryLatWithin40kUS|sentryLatGreater40kUS|setInterrupt|initStubProcess|dumpRegs|destroy|probeSeccomp|arm64SyscallWorkaround|syscallEvent|maskPool|afterLoad|spinloop|futexWaitForUint32|context|fpuStateToMsgOffset|stubSysmsgEnd|stubSpinningThreadQueueSize|getTLS|setTLS|getSignalInfo) is unused'
-      # These conversions construct the original upstream stub's syscall ABI.
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/(stub|subprocess|syscall_thread|sysmsg_thread)_unsafe.go
-        linters: [govet]
-        text: 'unsafeptr: possible misuse of unsafe.Pointer'
-      # Untouched upstream best-effort teardown and futex notification paths.
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/(subprocess|subprocess_unsafe|syscall_thread|systrap).go
-        linters: [errcheck]
-        text: '(seccompNotify.Close|unix.Wait4|unix.Tgkill|t.wait|Error return value is not checked|PatchSyscall|memfile.Close)'
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/(stub_defs|subprocess).go
-        linters: [staticcheck]
-        text: 'ST1003: should not use ALL_CAPS'
-      # Preserve upstream systrap code style/signatures without unnecessary churn.
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/
-        linters: [revive, unparam, unconvert, gocritic, errorlint, predeclared, copyloopvar, intrange, usestdlibvars]
-      - path: runtime/core/sentry/pkg/sentry/platform/systrap/
-        linters: [staticcheck]
-        text: '^QF'
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

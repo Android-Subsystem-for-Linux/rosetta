@@ -84,22 +84,16 @@ class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnE
   }
 
   ::ndk::ScopedAStatus createThread(
-      int64_t in_sysmsgId,
+      int64_t in_threadId,
       const ::ndk::ScopedFileDescriptor& in_interrupt,
       int32_t* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
     CreateThreadOutcome out =
-        state_->create_thread(calling_uid, in_sysmsgId, in_interrupt.get());
+        state_->create_thread(calling_uid, in_threadId, in_interrupt.get());
     if (out.status.ok && _aidl_return != nullptr) {
       *_aidl_return = out.tid;
     }
     return to_scoped_status(out.status);
-  }
-
-  ::ndk::ScopedAStatus startThread(int64_t in_sysmsgId) override {
-    const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
-    BinderOutcome out = state_->start_thread(calling_uid, in_sysmsgId);
-    return to_scoped_status(out);
   }
 
   ::ndk::ScopedAStatus filesUpdated(
