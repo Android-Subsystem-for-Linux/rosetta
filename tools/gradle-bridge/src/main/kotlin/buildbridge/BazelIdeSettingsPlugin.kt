@@ -145,7 +145,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
             else -> configureJvmLibrary(project, mainDirs, unitTestDirs)
         }
 
-        configureDependencies(project, execRoot, genRoot, mod)
+        configureDependencies(project, execRoot, mod)
     }
 
     private fun applyPlugins(project: Project, mod: BazelIdeSync.ModuleModel) {
@@ -270,7 +270,6 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     }
 
     private fun resetSourceSet(ext: CommonExtension, name: String, dirs: List<File>) {
-        if (dirs.isEmpty()) return
         ext.sourceSets.named(name) {
             java.directories.clear()
             kotlin.directories.clear()
@@ -289,35 +288,22 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         project.extensions.configure<JavaPluginExtension> {
             sourceCompatibility = JavaVersion.VERSION_17
             targetCompatibility = JavaVersion.VERSION_17
-            if (mainDirs.isNotEmpty()) {
-                sourceSets.named("main") { java.setSrcDirs(mainDirs) }
-            }
-            if (unitTestDirs.isNotEmpty()) {
-                sourceSets.named("test") { java.setSrcDirs(unitTestDirs) }
-            }
+            sourceSets.named("main") { java.setSrcDirs(mainDirs) }
+            sourceSets.named("test") { java.setSrcDirs(unitTestDirs) }
         }
         project.extensions.configure<KotlinJvmProjectExtension> {
             compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
-            if (mainDirs.isNotEmpty()) {
-                sourceSets.named("main") { kotlin.setSrcDirs(mainDirs) }
-            }
-            if (unitTestDirs.isNotEmpty()) {
-                sourceSets.named("test") { kotlin.setSrcDirs(unitTestDirs) }
-            }
+            sourceSets.named("main") { kotlin.setSrcDirs(mainDirs) }
+            sourceSets.named("test") { kotlin.setSrcDirs(unitTestDirs) }
         }
     }
 
     private fun configureDependencies(
         project: Project,
         execRoot: File,
-        genRoot: File,
         mod: BazelIdeSync.ModuleModel,
     ) {
         val depConfig = if (mod.isApp) "implementation" else "api"
-        val aidlJar = File(genRoot, "aidl.jar")
-        if (aidlJar.isFile) {
-            project.dependencies.add(depConfig, project.files(aidlJar))
-        }
         mod.projectDeps.forEach { depPath ->
             project.dependencies.add(
                 depConfig,

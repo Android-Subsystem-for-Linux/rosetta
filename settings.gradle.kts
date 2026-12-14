@@ -34,6 +34,7 @@ bazelIde.configure {
         "//framework/worker/ksp:process_manifest_test_lib",
         "//framework/startup/core:unit_tests_lib",
         "//runtime/display/android:unit_tests_lib",
+        "//runtime/display/android:android_test_lib",
     )
     apkTargets = mapOf(
         "debug" to "//app:rosetta_debug",

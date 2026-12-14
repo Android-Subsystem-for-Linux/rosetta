@@ -162,7 +162,6 @@ def _ide_project_info_aspect_impl(target, ctx):
         jar_path, _, coord = pair.partition("=")
         if jar_path and coord:
             maven_jar_coord_map[jar_path] = coord
-    own_jars = sorted({f.path: True for f in java_info.compile_jars.to_list()}.keys())
     local_jar_files = [
         f
         for f in java_info.transitive_compile_time_jars.to_list()
@@ -190,7 +189,6 @@ def _ide_project_info_aspect_impl(target, ctx):
         "manifest": manifest_path,
         "res_dirs": res_dirs,
         "gen_res_dirs": gen_res_dirs,
-        "own_jars": own_jars,
         "compile_jars": transitive_jars,
         "maven_coords": sorted(all_maven_coords.to_list()),
         "maven_repos": sorted(all_maven_repos.to_list()),

@@ -13,9 +13,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.TreeMap
 import java.util.TreeSet
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import org.gradle.api.GradleException
 import org.gradle.api.initialization.Settings
 import org.gradle.api.logging.Logging
@@ -45,7 +43,6 @@ internal object BazelIdeSync {
         val manifest: String = "",
         @SerializedName("res_dirs") val resDirs: List<String> = emptyList(),
         @SerializedName("gen_res_dirs") val genResDirs: List<String> = emptyList(),
-        @SerializedName("own_jars") val ownJars: List<String> = emptyList(),
         @SerializedName("compile_jars") val compileJars: List<String> = emptyList(),
         @SerializedName("maven_coords") val mavenCoords: List<String> = emptyList(),
         @SerializedName("maven_repos") val mavenRepos: List<String> = emptyList(),
@@ -69,7 +66,6 @@ internal object BazelIdeSync {
         val genResDirs: List<String>,
         val manifest: String,
         val srcjars: List<String>,
-        val ownJars: List<String> = emptyList(),
         val projectDeps: List<String>,
         val testProjectDeps: List<String>,
         val compileJars: List<String>,
@@ -266,7 +262,6 @@ internal object BazelIdeSync {
         val resDirs = TreeSet<String>()
         val genResDirs = TreeSet<String>()
         val srcjars = TreeSet<String>()
-        val ownJars = TreeSet<String>()
         val projectDeps = TreeSet<String>()
         val testProjectDeps = TreeSet<String>()
         var manifest = ""
@@ -281,7 +276,6 @@ internal object BazelIdeSync {
             when {
                 !t.isTestOnly -> {
                     srcjars.addAll(t.srcjars)
-                    ownJars.addAll(t.ownJars)
                     projectDeps.addAll(depPkgs)
                     main.add(roots, t)
                 }
@@ -322,7 +316,6 @@ internal object BazelIdeSync {
             genResDirs = genResDirs.toList(),
             manifest = manifest,
             srcjars = srcjars.toList(),
-            ownJars = ownJars.toList(),
             projectDeps = projectDeps.map(::toGradlePath),
             testProjectDeps = testProjectDeps.map(::toGradlePath),
             compileJars = main.jars.toList(),
@@ -363,63 +356,8 @@ internal object BazelIdeSync {
         }
         for (mod in modules) {
             val modGen = generatedRoot.resolve(mod.pkg)
-            val (aidlSrcjars, otherSrcjars) = mod.srcjars.partition { it.endsWith("_aidl.srcjar") }
-            unpackSrcjars(execRoot, otherSrcjars, modGen.resolve("src"))
-            packAidlClassesJar(execRoot, aidlSrcjars, mod.ownJars, modGen.resolve("aidl.jar"))
+            unpackSrcjars(execRoot, mod.srcjars, modGen.resolve("src"))
             copyGenResDirs(execRoot, mod.genResDirs, modGen.resolve("res"))
-        }
-    }
-
-    /**
-     * Extracts compiled AIDL `.class` files from this module's Bazel `own_jars` into `aidl.jar`
-     * instead of unpacking `*_aidl.srcjar` as editable `.java` sources (whose Java editor
-     * highlighting fails against Kotlin Light Classes for generic/Parcelize `CREATOR` fields).
-     */
-    private fun packAidlClassesJar(
-        execRoot: Path,
-        aidlSrcjars: List<String>,
-        ownJars: List<String>,
-        destJar: Path,
-    ) {
-        if (aidlSrcjars.isEmpty() || ownJars.isEmpty()) return
-        val aidlClasses = LinkedHashSet<String>()
-        for (rel in aidlSrcjars) {
-            val srcjar = execRoot.resolve(rel)
-            if (!Files.isRegularFile(srcjar)) continue
-            ZipFile(srcjar.toFile()).use { zf ->
-                for (entry in zf.entries().asIterator()) {
-                    if (!entry.isDirectory && entry.name.endsWith(".java")) {
-                        aidlClasses.add(entry.name.removeSuffix(".java"))
-                    }
-                }
-            }
-        }
-        if (aidlClasses.isEmpty()) return
-
-        val matched = LinkedHashMap<String, ByteArray>()
-        for (rel in ownJars) {
-            val jarPath = execRoot.resolve(rel)
-            if (!Files.isRegularFile(jarPath)) continue
-            ZipFile(jarPath.toFile()).use { zf ->
-                for (entry in zf.entries().asIterator()) {
-                    if (entry.isDirectory || !entry.name.endsWith(".class")) continue
-                    val name = entry.name
-                    val topLevel = name.removeSuffix(".class").substringBefore('$')
-                    if (topLevel in aidlClasses && name !in matched) {
-                        matched[name] = zf.getInputStream(entry).use { it.readAllBytes() }
-                    }
-                }
-            }
-        }
-        if (matched.isEmpty()) return
-
-        Files.createDirectories(destJar.parent)
-        ZipOutputStream(Files.newOutputStream(destJar)).use { zos ->
-            for ((name, bytes) in matched) {
-                zos.putNextEntry(ZipEntry(name))
-                zos.write(bytes)
-                zos.closeEntry()
-            }
         }
     }
 
