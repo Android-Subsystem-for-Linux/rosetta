@@ -58,6 +58,7 @@ import com.github.rosetta.app.display.controls.DisplayQuickBar
 import com.github.rosetta.app.display.controls.DisplaySettingsSheet
 import com.github.rosetta.app.display.controls.DisplayShortcutsSheet
 import com.github.rosetta.app.display.controls.DisplayVirtualMousePod
+import com.github.rosetta.app.ui.WindowSystemBars
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
 import com.github.rosetta.sys.display.activity.SafeInsets
@@ -71,9 +72,12 @@ internal object DisplayScreen {
     @Composable
     fun Route(
         activity: ComponentActivity,
+        bars: WindowSystemBars,
         surfaceFlow: StateFlow<DisplayController.SurfaceSlot?>,
         target: MainViewModel.DisplayTarget,
         model: MainViewModel,
+        suppressHud: Boolean,
+        transitionCovering: Boolean,
         onReadyToReveal: () -> Unit,
         onRequestExit: () -> Unit,
         onController: (DisplayController?) -> Unit,
@@ -81,6 +85,7 @@ internal object DisplayScreen {
         val controller = remember(activity, target) {
             DisplayController(
                 activity = activity,
+                bars = bars,
                 surfaceFlow = surfaceFlow,
                 prefs = model.displayPreferences,
                 target = target,
@@ -96,8 +101,8 @@ internal object DisplayScreen {
                 controller.close()
             }
         }
-        BackHandler(onBack = controller::handleBackNavigation)
-        controller.Content()
+        BackHandler(enabled = !suppressHud, onBack = controller::handleBackNavigation)
+        controller.Content(suppressHud = suppressHud, transitionCovering = transitionCovering)
     }
 
     @Composable
@@ -107,9 +112,12 @@ internal object DisplayScreen {
         state: DisplayUiState,
         zoomState: FloatState,
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
+        suppressHud: Boolean,
+        transitionCovering: Boolean,
         onCutoutInsetsChanged: (SafeInsets) -> Unit,
         actions: DisplayUiState.Actions,
     ) {
+        if (suppressHud) return
         RosettaTheme(dark = dark, oled = oled) {
             val tokens = RosettaTheme.tokens
             val density = LocalDensity.current
@@ -265,9 +273,10 @@ internal object DisplayScreen {
                 )
 
                 AnimatedVisibility(
-                    visible = !state.isConnectedAndReady,
+                    visible = !state.isConnectedAndReady &&
+                        (!transitionCovering || state.unavailable),
                     enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(240)),
+                    exit = fadeOut(tween(180)),
                 ) {
                     DisplayConnectionOverlay.Content(
                         containerName = state.containerName,

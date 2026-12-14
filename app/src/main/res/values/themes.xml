@@ -7,6 +7,8 @@
         <item name="android:textColorSecondary">@color/dashboard_ink_muted</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:isLightTheme">true</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
@@ -19,6 +21,8 @@
         <item name="postSplashScreenTheme">@style/Theme.Rosetta</item>
         <item name="android:statusBarColor">@color/mascot_splash_background</item>
         <item name="android:navigationBarColor">@color/mascot_splash_background</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:isLightTheme">true</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>

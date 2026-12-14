@@ -15,17 +15,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.R
+import dagger.hilt.android.scopes.ActivityScoped
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Native pickers for the page: file inputs, and save-as for downloads. */
-class DashboardPrompts(private val activity: ComponentActivity) :
+@ActivityScoped
+class DashboardPrompts @Inject constructor(private val activity: ComponentActivity) :
     WebChromeClient(),
     DownloadListener {
     /** A download waiting for the user to pick where it goes. */

@@ -12,15 +12,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
 import com.github.rosetta.app.preferences.DisplayPreferences
+import com.github.rosetta.app.ui.WindowSystemBars
 import com.github.rosetta.sys.display.DisplayClipboardSync
 import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.sys.display.activity.ActivityUiEvent
@@ -46,6 +44,7 @@ import kotlinx.coroutines.withContext
  */
 internal class DisplayController(
     private val activity: ComponentActivity,
+    private val bars: WindowSystemBars,
     private val surfaceFlow: StateFlow<SurfaceSlot?>,
     private val prefs: DisplayPreferences,
     private val target: MainViewModel.DisplayTarget,
@@ -105,13 +104,15 @@ internal class DisplayController(
     }
 
     @Composable
-    fun Content() {
+    fun Content(suppressHud: Boolean, transitionCovering: Boolean) {
         DisplayScreen.Content(
             dark = target.dark,
             oled = target.oled,
             state = uiState,
             zoomState = zoomState,
             touchVisualState = touchVisualState,
+            suppressHud = suppressHud,
+            transitionCovering = transitionCovering,
             onCutoutInsetsChanged = ::forwardCutoutInsets,
             actions = actions,
         )
@@ -119,7 +120,7 @@ internal class DisplayController(
 
     override fun onResume(owner: LifecycleOwner) {
         resumed = true
-        if (revealed) configureImmersiveBars()
+        if (revealed) bars.enterImmersive()
         clipboardSync.start()
         sessionClient.reattachIfNeeded()
     }
@@ -128,13 +129,13 @@ internal class DisplayController(
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
         if (hasFocus) {
-            if (revealed) configureImmersiveBars()
+            if (revealed) bars.enterImmersive()
         } else {
             activityBridge.releaseAll()
         }
     }
 
-    fun applyImmersiveBars() = configureImmersiveBars()
+    fun applyImmersiveBars() = bars.enterImmersive()
 
     fun prepareExit() {
         activityBridge.setDisplayActive(false)
@@ -320,14 +321,6 @@ internal class DisplayController(
             d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
         }
         return (hz * 1000f).roundToInt().coerceIn(30_000, 240_000)
-    }
-
-    private fun configureImmersiveBars() {
-        val controller =
-            WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun applyOrientation(mode: DisplayPreferences.OrientationMode) {

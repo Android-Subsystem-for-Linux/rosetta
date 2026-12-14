@@ -49,7 +49,7 @@ internal object DashboardViewport {
         }
         val dark = isSystemInDarkTheme()
         LaunchedEffect(insets, fold, density, dark) {
-            updateCss(host, insets, fold, density.density, dark)
+            updateCss(host, insets, fold, density.density, density.fontScale, dark)
         }
     }
 
@@ -58,6 +58,7 @@ internal object DashboardViewport {
         bars: Insets,
         fold: FoldingFeature?,
         density: Float,
+        fontScale: Float,
         dark: Boolean,
     ) {
         val insetCss = mapOf(
@@ -90,6 +91,12 @@ internal object DashboardViewport {
                 "--rosetta-hinge-height" to "0px",
             )
         }
-        host.updateViewport(insets = insetCss, hinge = hingeCss, posture = posture, dark = dark)
+        host.updateViewport(
+            insets = insetCss,
+            hinge = hingeCss,
+            posture = posture,
+            dark = dark,
+            fontScale = fontScale,
+        )
     }
 }

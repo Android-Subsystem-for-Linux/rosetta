@@ -48,6 +48,9 @@ import com.github.rosetta.app.R
 import com.github.rosetta.app.arcane.ArcaneBootstrap
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -111,6 +114,7 @@ class DashboardBrowser(
     private var restorePending = false
     private var interactive = false
     private var visualStateRequest = 0L
+    private var readyVisualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
     private var lastConfig: ConfigFingerprint? = null
     private var pageBackgroundColor: Int? = null
@@ -255,6 +259,25 @@ class DashboardBrowser(
 
     fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
 
+    /** Waits until Chromium commits and activates a compositor frame for the attached [WebView]. */
+    suspend fun awaitVisualStateReady(timeoutMs: Long) {
+        val current = view ?: return
+        if (!current.isAttachedToWindow) return
+        val requestId = ++readyVisualStateRequest
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                current.postVisualStateCallback(
+                    requestId,
+                    object : WebView.VisualStateCallback() {
+                        override fun onComplete(id: Long) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     /**
      * Captures the currently attached [WebView]'s rendered surface via [PixelCopy] into an
      * `ARGB_8888` bitmap and invokes [onResult] on [handler] (or with `null` if unavailable).
@@ -343,6 +366,10 @@ class DashboardBrowser(
         )
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
+        // Disable Chromium's heuristic TextAutosizer and lock internal textZoom so every rem value
+        // scales proportionally and predictably via CSS --rosetta-font-scale from DashboardViewport.
+        target.settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
+        target.settings.textZoom = 100
         disableAutoDarkening(target.settings)
         target.webViewClient = this
         target.setWebViewRenderProcessClient(renderProcessClient)

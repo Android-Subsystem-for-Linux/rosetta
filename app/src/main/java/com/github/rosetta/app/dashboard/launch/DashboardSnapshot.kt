@@ -7,9 +7,12 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.github.rosetta.app.dashboard.DashboardHost
 import com.github.rosetta.worker.QueuedWork
+import dagger.hilt.android.scopes.ActivityScoped
+import javax.inject.Inject
 
 /** PixelCopy must start before Android tears down the window surface on stop. */
-internal class DashboardSnapshot : DefaultLifecycleObserver {
+@ActivityScoped
+class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
     private var capture: (() -> Unit)? = null
     private var snapshot: PendingSnapshot? = null
 

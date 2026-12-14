@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import com.github.rosetta.app.arcane.ArcaneBootstrap
 import com.github.rosetta.app.di.ProcessScope
 import com.github.rosetta.startup.StartupEngine
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +65,7 @@ class DashboardHost @Inject constructor(
     private var hingeCss: Map<String, String> = emptyMap()
     private var posture = "flat"
     private var systemDark = false
+    private var fontScale = DEFAULT_FONT_SCALE
 
     var page: DashboardBridge.Frame? = null
         private set
@@ -93,7 +95,9 @@ class DashboardHost @Inject constructor(
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
-        systemDark = isNightMode(ui?.activity ?: context)
+        val activeContext = ui?.activity ?: context
+        systemDark = isNightMode(activeContext)
+        fontScale = clampFontScale(activeContext.resources.configuration.fontScale)
         val created = DashboardBrowser(
             context = context,
             onBackStack = { canGoBack = it },
@@ -180,6 +184,10 @@ class DashboardHost @Inject constructor(
         activeBrowser.capturePixels(window, handler, onResult)
     }
 
+    suspend fun awaitVisualStateReady(timeoutMs: Long) {
+        browser?.awaitVisualStateReady(timeoutMs)
+    }
+
     fun focusForAccessibility() {
         pendingInteractive = true
         browser?.focusForAccessibility()
@@ -191,6 +199,11 @@ class DashboardHost @Inject constructor(
 
     fun onConfigurationChanged(config: Configuration) {
         browser?.onConfigurationChanged(config)
+        val clamped = clampFontScale(config.fontScale)
+        if (clamped != fontScale) {
+            fontScale = clamped
+            bridge?.post(viewportMessage())
+        }
     }
 
     fun handleBack() {
@@ -210,11 +223,13 @@ class DashboardHost @Inject constructor(
         hinge: Map<String, String>,
         posture: String,
         dark: Boolean,
+        fontScale: Float,
     ) {
         systemDark = dark
         insetCss = insets
         hingeCss = hinge
         this.posture = posture
+        this.fontScale = clampFontScale(fontScale)
         bridge?.post(viewportMessage())
     }
 
@@ -309,15 +324,18 @@ class DashboardHost @Inject constructor(
         ui?.onOpenDisplay?.invoke(containerId, containerName, dark, oled)
     }
 
-    /** Safe-area and hinge CSS variables; WebView's own env() insets omit system bars on older APIs. */
+    /** Safe-area, hinge, and typography scale CSS variables sent to the dashboard document. */
     private fun viewportMessage(): JsonObject = buildJsonObject {
         put("type", "viewport")
         putJsonObject("properties") {
             for ((key, value) in insetCss + hingeCss) put(key, value)
+            put("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
         }
         put("posture", posture)
         put("systemDark", systemDark)
     }
+
+    private fun clampFontScale(scale: Float): Float = scale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
 
     private fun isNightMode(context: Context): Boolean =
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -325,5 +343,8 @@ class DashboardHost @Inject constructor(
 
     private companion object {
         const val TAG = "DashboardHost"
+        const val DEFAULT_FONT_SCALE = 1.0f
+        const val MIN_FONT_SCALE = 0.85f
+        const val MAX_FONT_SCALE = 1.30f
     }
 }

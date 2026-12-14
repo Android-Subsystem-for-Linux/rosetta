@@ -8,18 +8,20 @@
 
 ## 界面结构与设计一致性
 
-`MainActivity` 继承自 Jetpack `GameActivity`（4.4.2），是唯一的应用 Activity，负责安装启动画面、初始化原生 Rust 输入与输入法引擎（`librosetta_activity.so`），并通过 `collectAsStateWithLifecycle` 观察 `MainViewModel` 的页面状态。显示目标的容器 ID、名称和主题存进 `SavedStateHandle`，重建界面时按目标重新连接。Activity 根视图采用常驻三层栈：
+`MainActivity` 继承自 Jetpack `GameActivity`（4.4.2），是唯一的应用 Activity，仅作为 65 行生命周期与 `SurfaceHolder` 壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`。显示目标的容器 ID、名称和主题存进 `MainViewModel` 的 `SavedStateHandle`，重建界面时按目标重新连接。`MainStage` 实现 `DefaultLifecycleObserver` 并管理常驻三层栈：
 
-1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，直接喂入 `librosetta_activity.so` 的 `ALooper` 线程；
+1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，经 `surfaceFlow` 驱动 `DisplayController` 并由 `librosetta_activity.so` 的 `ALooper` 线程直发输入；
 2. **中层（`dashboardContainer`）**：永久挂载进程级 `DashboardHost` WebView，切入显示页时仅置为 `View.INVISIBLE` 而不从视图树卸载，彻底避免切回仪表盘时重载页面或丢失滚动位置；
-3. **顶层（透明 `ComposeView`）**：托管冷启动/恢复覆盖层、显示页悬浮快捷条与设置抽屉，以及与冷启动视觉一致的 `DisplayTransitionOverlay`。
+3. **顶层（透明 `ComposeView`）**：托管 `DashboardScreen`（冷启动/恢复覆盖层）、`DisplayScreen`（悬浮快捷条与设置抽屉），以及由 `DisplayTransitionHost` 统一驱动的进出转场遮罩。
 
 ```mermaid
 flowchart LR
-    VM["MainViewModel<br/>显示目标"] -->|无目标| D["DashboardScreen<br/>常驻 WebView"]
-    D -->|startEnterDisplay + 截帧遮罩| VM
-    VM -->|有目标且首帧锁存| S["DisplayScreen<br/>GameActivity SurfaceView + Rust 输入"]
-    S -->|退出显示 + 缩略淡出| VM
+    ACT["MainActivity<br/>65 行 GameActivity 壳"] --> STG["MainStage<br/>@ActivityScoped 三层栈 & 生命周期"]
+    STG --> BARS["WindowSystemBars<br/>@ActivityScoped 全面屏与系统栏"]
+    STG --> TR["DisplayTransitionHost<br/>Idle / Entering / Exiting 状态机"]
+    STG --> VM["MainViewModel<br/>显示目标"]
+    VM -->|无目标| D["DashboardScreen<br/>@ActivityScoped · 常驻 WebView"]
+    VM -->|有目标| S["DisplayScreen<br/>GameActivity SurfaceView + Rust 输入"]
     D --> H["DashboardHost<br/>进程级 WebView"]
     S --> C["DisplayController<br/>会话、剪贴板、安全区与悬浮 HUD"]
     S --> N["librosetta_activity.so<br/>GameActivity 触控/手势/GameTextInput → SOCK_SEQPACKET"]
@@ -27,17 +29,17 @@ flowchart LR
 
 | Kotlin / Rust 模块 | 职责 |
 |---|---|
-| `app`、`app.di` | 进程与 `MainActivity : GameActivity()` 入口、三层视图栈、页面状态、依赖注入 |
+| `app`、`app.di` | 进程与 `MainActivity : GameActivity()` 壳、`MainStage` 三层视图栈、`MainViewModel`、Hilt 模块（`ActivityModule` 等） |
 | `app.arcane` | 容器引导、登录凭据和 Docker API 通信 |
-| `app.dashboard`、`app.dashboard.launch` | 仪表盘、网页桥、启动任务、启动与恢复覆盖层 |
-| `app.display`、`app.display.controls` | 显示会话控制、`DisplayTransitionOverlay`、单行悬浮快捷条与触控设置抽屉 |
+| `app.dashboard`、`app.dashboard.launch` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥与启动/恢复覆盖层 |
+| `app.display`、`app.display.controls` | `DisplayTransitionHost` 进出转场状态机、`DisplayController`、`DisplayTransitionOverlay`、悬浮快捷条与触控设置抽屉 |
 | `runtime/display/activity-native` | `librosetta_activity.so`：原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发 |
-| `app.preferences`、`app.ui.theme` | DataStore 偏好与共享 Compose 主题 |
+| `app.preferences`、`app.ui`、`app.ui.theme` | DataStore 偏好、`WindowSystemBars` 全面屏/沉浸式系统栏单一所有者与共享 Compose 主题 |
 
-进入显示页时，`MainActivity` 先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层并紧随其后立即隐去系统栏（避免切入瞬间露出过渡栏），后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存，且在分辨率/方向与当前窗口匹配或超时前拦截旧方向陈旧帧；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出；退出显示页时同样冻结实时桌面、以 240 ms 缩放圆角淡出（中段恢复系统栏），随即露出已保活的仪表盘。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。
+显示进出转场由 `@ActivityScoped` 的 `DisplayTransitionHost` 以单一 `State` 状态机（`Idle` / `Entering` / `Exiting`）集中管理：进入显示页时先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层并紧随其后经 `WindowSystemBars` 隐去系统栏（避免切入瞬间露出过渡栏），后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存，且在分辨率/方向与当前窗口匹配或超时前拦截旧方向陈旧帧；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出；退出显示页时将 `dashboardContainer` 先以 `alpha = 0.004f` 预热合成层、等待 `WebView.postVisualStateCallback` 与 2 帧 VSync 锁存后再拉起仪表盘缩放淡入，消除退出瞬间的黑闪与残影。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。
 
-- **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建 WebView 刷新 Chromium DIP 缩放），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并拦截系统返回键优先关闭打开中的网页浮层再回退历史栈）。
+- **原生与 WebUI 统一视觉与全面屏**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。`WindowSystemBars` 统一配置透明边缘到边缘显示并关闭系统强制导航栏对比度遮罩（`isNavigationBarContrastEnforced = false`，同步在 `values/themes.xml` 与 `values-night/themes.xml` 声明），确保 Light / Dark 模式下手势条区域与页面底色无缝融合。
+- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`，锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`，通过 `DashboardViewport` 实时下发 `--rosetta-font-scale` 响应系统字号缩放；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建 WebView 刷新 Chromium DIP 缩放），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并拦截系统返回键优先关闭打开中的网页浮层再回退历史栈）。
 - **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayRole`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，通过 `updateSafeInsets` 将挖孔/圆角物理安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，同时将系统手势/导航栏安全区独立供原生 HUD 避让，提供：
   - 1.0×–4.0× 视口缩放、双指平移（在 Rust 原生手势引擎内直接计算并下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）与三指下滑（发送 `Super+V` 呼出桌面快捷设置）；
   - 多点直触（默认，直触长按右键默认关闭以避免与 Linux 桌面长按拖拽/选字冲突，日常右键由快捷条单次「右键」触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生 Android 中文/Emoji 输入法与终端退格/回车、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）；

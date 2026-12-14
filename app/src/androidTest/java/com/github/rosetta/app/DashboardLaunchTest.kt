@@ -29,7 +29,7 @@ class DashboardLaunchTest {
     fun displayReturnsToTheSameDashboard() = runBlocking {
         val activity = start(InstrumentationRegistry.getInstrumentation())
         try {
-            awaitUi { activity.host.isReady && page(activity) != null }
+            awaitUi { activity.stage.isDashboardReady && page(activity) != null }
             val dashboard = withContext(Dispatchers.Main) {
                 checkNotNull(page(activity)).also {
                     it.evaluateJavascript(
