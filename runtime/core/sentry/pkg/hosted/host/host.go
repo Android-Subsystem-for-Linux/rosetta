@@ -81,8 +81,6 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 
 func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
 
-func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().apk.ReadDir(name) }
-
 func (h *Host) OpenAssetFDAsync(name string, cb goasync.Int64Completion) goasync.CancelHandle {
 	return h.sessionSnapshot().apk.OpenAssetFDAsync(name, cb)
 }

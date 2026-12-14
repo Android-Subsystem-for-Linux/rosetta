@@ -46,6 +46,7 @@ exports_files([
     "dex_r8.bzl",
     "elf_audit.bzl",
     "elf_audit.py",
+    "erofs_image.bzl",
     "export_artifacts.bzl",
     "extract_gvisor_descriptor.py",
     "go_proto.bzl",

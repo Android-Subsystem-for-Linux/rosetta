@@ -68,7 +68,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [内核能力与虚拟设备](subsystems/kernel/capabilities.md) | 命名空间、cgroup、TTY、virtgpu、`/dev/shim`、`/dev/video0`、内存文件（`memfd`）与 `/dev/ntsync` |
-| [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | APK `assets/mnt/` 1:1 只读挂载至 `/mnt/asl/`、隐身 `.metadata`、AppFuse 与 rootfs 约定 |
+| [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | APK `assets/mnt.erofs` 16 KiB EROFS 镜像、上游 gVisor `fsimpl/erofs` 只读挂载至 `/mnt/asl/`、AppFuse 与 rootfs 约定 |
 | [容器网络](subsystems/kernel/network.md) | netstack、bridge、NAT 网关、端口发布、内嵌 DNS 与 Android 宿主网络适配 |
 | [Checkpoint 与 Restore](subsystems/kernel/checkpoint.md) | 容器状态保存、镜像导出与在新 Sentry 中的恢复链路 |
 | [systrap 副本](subsystems/kernel/systrap.md) | `runtime/core/sentry` 内托管 systrap 平台的偏离审计与上游同步边界 |

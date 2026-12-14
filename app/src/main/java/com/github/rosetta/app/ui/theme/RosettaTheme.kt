@@ -90,7 +90,7 @@ internal object RosettaTheme {
         val pill = RoundedCornerShape(999.dp)
     }
 
-    private const val HARMONY_FONT_DIR = "mnt/opt/graphics/share/fonts/harmonyos-sans"
+    private const val HARMONY_FONT_DIR = "fonts/harmonyos-sans"
 
     @Volatile
     private var cachedSansFontFamily: FontFamily? = null

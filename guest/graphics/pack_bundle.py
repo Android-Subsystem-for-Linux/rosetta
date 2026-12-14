@@ -1,7 +1,7 @@
 """Stages the guest graphics runtime bundle (`libasl-egl.so`, gfxstream guest libs,
-`libmobileglues.so`, `libasl-vulkan.so`, runtime config & licenses), writes per-directory
-hidden `.metadata` for decorfs execute bits and symlinks, runs ELF audits, writes
-SHA256SUMS, and merges static graphics assets under mnt/opt/graphics/."""
+`libmobileglues.so`, `libasl-vulkan.so`, runtime config & licenses), emits a manifest JSON
+for EROFS execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges static
+graphics assets into the layer root."""
 
 import hashlib
 import json
@@ -126,23 +126,8 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def write_metadata(dir_path, executables=None, symlinks=None):
-    payload = {}
-    if executables:
-        payload["executables"] = sorted(executables)
-    if symlinks:
-        payload["symlinks"] = dict(sorted(symlinks.items()))
-    if not payload:
-        return
-    meta_path = os.path.join(dir_path, ".metadata")
-    with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(payload, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.chmod(meta_path, 0o644)
-
-
 def main():
-    spec_path, out_dir = sys.argv[1:3]
+    spec_path, out_dir, manifest_path = sys.argv[1:4]
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
@@ -152,7 +137,7 @@ def main():
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
-    bundle_dir = os.path.join(out_dir, "mnt", "opt", "graphics")
+    bundle_dir = out_dir
     bin_dir = os.path.join(bundle_dir, "bin")
     lib_dir = os.path.join(bundle_dir, "lib")
     private_dir = os.path.join(lib_dir, "private")
@@ -161,7 +146,6 @@ def main():
     dri_dir = os.path.join(lib_dir, "dri")
     xta64_dir = os.path.join(lib_dir, "xta64")
     mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
-    fonts_dir = os.path.join(bundle_dir, "share", "fonts", "harmonyos-sans")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
     licenses_dir = os.path.join(bundle_dir, "licenses")
     for d in (
@@ -173,7 +157,6 @@ def main():
         dri_dir,
         xta64_dir,
         mg_share_dir,
-        fonts_dir,
         icd_dir,
         licenses_dir,
     ):
@@ -334,21 +317,9 @@ def main():
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 
-    for dst_name, src_path in sorted(spec.get("fonts", {}).items()):
-        dst = os.path.join(fonts_dir, dst_name)
-        shutil.copyfile(src_path, dst)
-        os.chmod(dst, 0o644)
-    font_license = spec.get("font_license", "")
-    if font_license:
-        dst = os.path.join(fonts_dir, "LICENSE.txt")
-        shutil.copyfile(font_license, dst)
-        os.chmod(dst, 0o644)
-
     bundle_rel_files = []
     for root, _, files in os.walk(bundle_dir):
         for fname in files:
-            if fname == ".metadata":
-                continue
             full = os.path.join(root, fname)
             rel = os.path.relpath(full, bundle_dir).replace(os.sep, "/")
             bundle_rel_files.append((rel, full))
@@ -365,81 +336,63 @@ def main():
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(src, dst)
 
-    # 5. Hidden decorfs `.metadata` files (explicit execute bits + real symlinks; excluded from SHA256SUMS)
-    write_metadata(
-        lib_dir,
-        symlinks={
-            "libEGL.so": "private/libasl-egl.so",
-            "libEGL.so.1": "private/libasl-egl.so",
-            "libGL.so": "private/libmobileglues.so",
-            "libGL.so.1": "private/libmobileglues.so",
-            "libGLX.so": "private/libmobileglues.so",
-            "libGLX.so.0": "private/libmobileglues.so",
-            "libGLESv1_CM.so": "private/libGLESv1_CM_emulation.so",
-            "libGLESv1_CM.so.1": "private/libGLESv1_CM_emulation.so",
-            "libGLESv2.so": "private/libasl-gles.so",
-            "libGLESv2.so.2": "private/libasl-gles.so",
-            "libOpenGL.so": "private/libmobileglues.so",
-            "libOpenGL.so.0": "private/libmobileglues.so",
-            "libgbm.so": "private/libasl-gbm.so",
-            "libgbm.so.1": "private/libasl-gbm.so",
-        },
+    # 5. EROFS manifest JSON (explicit execute bits + real symlinks; lives outside the layer tree)
+    executables = sorted(
+        [f"lib/private/{name}" for name in ["libmobileglues.so"] + list(private_libs.keys()) + [rt for rt, _ in sysroot_rts]]
+        + [f"lib/zink/private/{name}" for name in zink_libs.keys()]
+        + [f"lib/dri/{name}" for name in dri_libs.keys()]
+        + [f"lib/xta64/{soname}" for soname, _ in xta64_sysroot_rts]
+        + [f"bin/{name}" for name in ["asl-desktop-session"] + sorted(bin_exes.keys())]
     )
-    write_metadata(
-        private_dir,
-        executables=["libmobileglues.so"] + list(private_libs.keys()) + [rt for rt, _ in sysroot_rts],
-        symlinks={
-            "libEGL.so": "libasl-egl.so",
-            "libEGL.so.1": "libasl-egl.so",
-            "libEGL.so.19": "libasl-egl.so",
-            "libGLESv3_CM.so": "libGLESv2_emulation.so",
-        },
-    )
-    write_metadata(
-        zink_dir,
-        symlinks={
-            "libEGL.so": "private/libEGL_zink.so",
-            "libEGL.so.1": "private/libEGL_zink.so",
-            "libGL.so": "private/libGL_zink.so",
-            "libGL.so.1": "private/libGL_zink.so",
-            "libGLX.so": "private/libGL_zink.so",
-            "libGLX.so.0": "private/libGL_zink.so",
-            "libGLESv1_CM.so": "private/libGLESv1_CM_zink.so",
-            "libGLESv1_CM.so.1": "private/libGLESv1_CM_zink.so",
-            "libGLESv2.so": "private/libGLESv2_zink.so",
-            "libGLESv2.so.2": "private/libGLESv2_zink.so",
-            "libOpenGL.so": "private/libOpenGL_zink.so",
-            "libOpenGL.so.0": "private/libOpenGL_zink.so",
-            "libgbm.so": "private/libgbm_zink.so",
-            "libgbm.so.1": "private/libgbm_zink.so",
-        },
-    )
-    write_metadata(
-        zink_private_dir,
-        executables=list(zink_libs.keys()),
-        symlinks={
-            "libgbm.so.1": "libgbm_zink.so",
-        },
-    )
-    write_metadata(
-        dri_dir,
-        executables=list(dri_libs.keys()),
-    )
-    write_metadata(
-        xta64_dir,
-        executables=[soname for soname, _ in xta64_sysroot_rts],
-        symlinks={
-            "libdrm.so.2": "../private/libdrm.so.2",
-            "libffi.so.8": "../private/libffi.so.8",
-            "libvulkan.so": "libvulkan.so.1",
-            "libwayland-client.so.0": "../private/libwayland-client.so.0",
-            "libz.so.1": "../private/libz.so.1",
-        },
-    )
-    write_metadata(
-        bin_dir,
-        executables=["asl-desktop-session"] + sorted(bin_exes.keys()),
-    )
+    symlinks = {
+        "lib/libEGL.so": "private/libasl-egl.so",
+        "lib/libEGL.so.1": "private/libasl-egl.so",
+        "lib/libGL.so": "private/libmobileglues.so",
+        "lib/libGL.so.1": "private/libmobileglues.so",
+        "lib/libGLX.so": "private/libmobileglues.so",
+        "lib/libGLX.so.0": "private/libmobileglues.so",
+        "lib/libGLESv1_CM.so": "private/libGLESv1_CM_emulation.so",
+        "lib/libGLESv1_CM.so.1": "private/libGLESv1_CM_emulation.so",
+        "lib/libGLESv2.so": "private/libasl-gles.so",
+        "lib/libGLESv2.so.2": "private/libasl-gles.so",
+        "lib/libOpenGL.so": "private/libmobileglues.so",
+        "lib/libOpenGL.so.0": "private/libmobileglues.so",
+        "lib/libgbm.so": "private/libasl-gbm.so",
+        "lib/libgbm.so.1": "private/libasl-gbm.so",
+        "lib/private/libEGL.so": "libasl-egl.so",
+        "lib/private/libEGL.so.1": "libasl-egl.so",
+        "lib/private/libEGL.so.19": "libasl-egl.so",
+        "lib/private/libGLESv3_CM.so": "libGLESv2_emulation.so",
+        "lib/zink/libEGL.so": "private/libEGL_zink.so",
+        "lib/zink/libEGL.so.1": "private/libEGL_zink.so",
+        "lib/zink/libGL.so": "private/libGL_zink.so",
+        "lib/zink/libGL.so.1": "private/libGL_zink.so",
+        "lib/zink/libGLX.so": "private/libGL_zink.so",
+        "lib/zink/libGLX.so.0": "private/libGL_zink.so",
+        "lib/zink/libGLESv1_CM.so": "private/libGLESv1_CM_zink.so",
+        "lib/zink/libGLESv1_CM.so.1": "private/libGLESv1_CM_zink.so",
+        "lib/zink/libGLESv2.so": "private/libGLESv2_zink.so",
+        "lib/zink/libGLESv2.so.2": "private/libGLESv2_zink.so",
+        "lib/zink/libOpenGL.so": "private/libOpenGL_zink.so",
+        "lib/zink/libOpenGL.so.0": "private/libOpenGL_zink.so",
+        "lib/zink/libgbm.so": "private/libgbm_zink.so",
+        "lib/zink/libgbm.so.1": "private/libgbm_zink.so",
+        "lib/zink/private/libgbm.so.1": "libgbm_zink.so",
+        "lib/xta64/libdrm.so.2": "../private/libdrm.so.2",
+        "lib/xta64/libffi.so.8": "../private/libffi.so.8",
+        "lib/xta64/libvulkan.so": "libvulkan.so.1",
+        "lib/xta64/libwayland-client.so.0": "../private/libwayland-client.so.0",
+        "lib/xta64/libz.so.1": "../private/libz.so.1",
+    }
+    os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(
+            {"executables": executables, "symlinks": dict(sorted(symlinks.items()))},
+            f,
+            indent=2,
+            sort_keys=True,
+        )
+        f.write("\n")
 
 
 if __name__ == "__main__":

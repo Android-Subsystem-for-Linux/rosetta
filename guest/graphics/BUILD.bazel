@@ -152,9 +152,9 @@ linux_guest_cxx_so(
     src = "@mesa//:libGLESv1_CM_zink.so",
 )
 
-# 6. Complete guest graphics Android assets tree (mnt/opt/graphics)
+# 6. Complete guest graphics EROFS layer (mounted at /mnt/asl/opt/graphics)
 graphics_assets_bundle(
-    name = "assets_tree",
+    name = "payload",
     config_json = ":config.json",
     licenses = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
@@ -173,13 +173,10 @@ graphics_assets_bundle(
         "@linux_arm64_gnu_sysroot//:wayland_license": "wayland-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:x11_license": "x11-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:zlib_license": "zlib-LICENSE.txt",
-        "@harmonyos_sans//:license": "harmonyos-sans-LICENSE.txt",
     },
     bin_exes = {
         ":asl_guest_agent_bin": "asl-guest-agent",
     },
-    font_license = "@harmonyos_sans//:license",
-    fonts = ["@harmonyos_sans//:font_files"],
     dri_libs = {
         ":asl_vaapi_so": "asl_drv_video.so",
     },
@@ -198,7 +195,7 @@ graphics_assets_bundle(
         ":opengl_codec_common_so": "libOpenglCodecCommon.so",
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
     },
-    static_assets = glob(["assets/mnt/**"]),
+    static_assets = glob(["assets/**"]),
     zink_libs = {
         ":zink_dri_gbm_so": "dri_gbm.so",
         ":zink_egl_so": "libEGL_zink.so",

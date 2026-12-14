@@ -38,8 +38,9 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@wayland_protocols` | `1.50` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端（动态链接 `libdrm.so.2` 与 Debian sysroot `libz.so.1`） |
 | `@libdrm` | `2.4.124` | 按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
-| `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库与官方 `LICENSE.txt`，单份打包于 APK `assets/mnt/opt/graphics/share/fonts/harmonyos-sans/`，由 Android Compose UI、Arcane WebUI 与客体桌面共享 |
-| `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），打包为 `assets/mnt/opt/init/tini`（随 `assets/mnt/` 1:1 只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 从源命名空间只读 bind 到 `/sbin/docker-init`） |
+| `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库（裁剪保留 UI 实际使用的 9 个字重）与官方 `LICENSE.txt`，打包于 APK `assets/fonts/harmonyos-sans/` 与 `assets/licenses/app/`，仅供 Android Compose UI 与 Arcane WebUI 使用 |
+| `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），由 `//guest/init:payload` 打入 `assets/mnt.erofs` 的 `opt/init/tini`（随镜像只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 只读 bind 到 `/sbin/docker-init`） |
+| `github.com/erofs/go-erofs` | `v0.3.1` | 官方纯 Go EROFS 读写库，供构建期工具 `//tools/erofs-packer` 生成确定性 16 KiB 块无压缩 `mnt.erofs` 镜像以及宿主单测校验使用 |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 
 Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)），通过 `MODULE.bazel` 原生 Bzlmod 模块 `@oboe_rs` 直接编译 `sys/oboe`（[Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)）为独立 16 KB 对齐的 `liboboe.so`。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。

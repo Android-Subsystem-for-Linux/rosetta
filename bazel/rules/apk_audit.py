@@ -45,6 +45,32 @@ def collect_expected_dir_assets(specs: list[str]) -> list[str]:
     return expected
 
 
+def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
+    with zf.open(entry) as fh:
+        hdr = fh.read(1040)
+    if len(hdr) < 1040:
+        sys.exit(f"{entry}: truncated EROFS image ({len(hdr)} bytes)")
+    magic = struct.unpack_from("<I", hdr, 1024)[0]
+    if magic != 0xE0F5E1E2:
+        sys.exit(f"{entry}: invalid EROFS magic 0x{magic:x} (want 0xe0f5e1e2)")
+    blkszbits = hdr[1024 + 12]
+    if blkszbits != 14:
+        sys.exit(f"{entry}: EROFS blkszbits={blkszbits}, want 14 (16 KiB)")
+
+
+def check_forbidden_asset_prefixes(
+    infos: dict[str, zipfile.ZipInfo],
+    root_prefix: str,
+    forbidden: list[str],
+) -> None:
+    for prefix in forbidden:
+        norm = prefix.lstrip("/")
+        full = f"{root_prefix}{norm}"
+        hits = sorted(k for k in infos if k.startswith(full))
+        if hits:
+            sys.exit(f"Forbidden asset prefix {full} matched {len(hits)} entries (e.g. {hits[0]})")
+
+
 def check_baseline_profile(
     zf: zipfile.ZipFile,
     infos: dict[str, zipfile.ZipInfo],
@@ -123,6 +149,10 @@ def audit_apk(args: argparse.Namespace, expected_assets: list[str]) -> str:
                 sys.exit(f"Missing build-declared stored asset: {asset}")
             if infos[asset].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Asset is compressed (must be ZIP_STORED): {asset}")
+            if asset.endswith(".erofs"):
+                check_erofs_16k(zf, asset)
+
+        check_forbidden_asset_prefixes(infos, "assets/", args.forbidden_asset_prefix)
 
         for entry in args.required_nonempty_entry:
             if entry not in infos:
@@ -180,6 +210,10 @@ def audit_aab(args: argparse.Namespace, expected_assets: list[str]) -> str:
             aab_asset = f"base/{asset}"
             if aab_asset not in infos:
                 sys.exit(f"AAB missing build-declared asset: {aab_asset}")
+            if asset.endswith(".erofs"):
+                check_erofs_16k(zf, aab_asset)
+
+        check_forbidden_asset_prefixes(infos, "base/assets/", args.forbidden_asset_prefix)
 
         for entry in args.required_nonempty_entry:
             aab_entry = entry if entry.startswith("base/") else f"base/root/{entry}"
@@ -207,6 +241,7 @@ def main() -> int:
     common.add_argument("--expected-so", action="append", default=[])
     common.add_argument("--expected-stored-asset", action="append", default=[])
     common.add_argument("--expected-stored-asset-dir", action="append", default=[])
+    common.add_argument("--forbidden-asset-prefix", action="append", default=[])
     common.add_argument("--required-nonempty-entry", action="append", default=[])
     common.add_argument("--require-baseline-profile", action="store_true")
     common.add_argument("--out-report", default="")

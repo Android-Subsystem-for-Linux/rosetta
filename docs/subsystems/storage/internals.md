@@ -153,7 +153,7 @@ Sentry 之外准备和清理 guest 文件的组件（容器引擎镜像解层、
 
 | 文件 | 职责 |
 |---|---|
-| `mount.go` / `resource_mount.go` / `vfs_fs.go` | 挂载选项（`Exclusive`/`ReadOnly`）、资源目录挂载、Kernel 共享实例与 VFS 生命周期 |
+| `mount.go` / `vfs_fs.go` | 挂载选项（`Exclusive`/`ReadOnly`）、Kernel 共享实例与 VFS 生命周期 |
 | `dentry.go` / `inode*.go` / `host_inode.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、数据句柄与映射 |
 | `vfs_*.go` / `xattr_vfs.go` / `revalidate.go` | 路径解析、正/负 dentry 缓存、xattr 缓存、Shared 重验证与名字变更 |
 | `regular_*.go` / `handle.go` / `directory.go` / `special_file.go` | 普通数据 I/O、共享数据句柄、目录快照缓存、宿主流 |

@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
@@ -47,16 +46,15 @@ var _ vfs.FilesystemImplSaveRestoreExtension = (*filesystem)(nil)
 type restoreKey struct{}
 
 type restoreSource struct {
-	dataDir   string
-	resources assets.Resources
-	restored  **FilesystemType
+	dataDir  string
+	restored **FilesystemType
 }
 
 // WithRestore makes the FilesystemType loaded under ctx open the host state of
 // dataDir: the shared metadata store and l2s lock directories are process
 // resources and are not part of a checkpoint.
-func WithRestore(ctx context.Context, dataDir string, resources assets.Resources, restored **FilesystemType) context.Context {
-	return context.WithValue(ctx, restoreKey{}, restoreSource{dataDir: dataDir, resources: resources, restored: restored})
+func WithRestore(ctx context.Context, dataDir string, restored **FilesystemType) context.Context {
+	return context.WithValue(ctx, restoreKey{}, restoreSource{dataDir: dataDir, restored: restored})
 }
 
 func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
@@ -69,7 +67,6 @@ func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
 		panic(fmt.Sprintf("decorfs: open host state in %q: %v", source.dataDir, err))
 	}
 	ft.host = host
-	ft.resources = source.resources
 	*source.restored = ft
 }
 
@@ -295,15 +292,6 @@ func (d *dentry) loadParent(_ goContext.Context, parent *dentry) {
 // CompleteRestore implements
 // vfs.FilesystemImplSaveRestoreExtension.CompleteRestore.
 func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRestoreOptions) error {
-	if fs.resourceMount {
-		for d := range fs.savedDentryRW {
-			if err := d.ensureSharedHandle(ctx, true, false, false, noHandle); err != nil {
-				return fmt.Errorf("decorfs: restore resource %q: %w", d.inode.resource, err)
-			}
-		}
-		fs.savedDentryRW = nil
-		return nil
-	}
 	fs.inoByKey = make(map[inoKey]uint64)
 	fs.inodeByKey = make(map[inoKey]*inode)
 	ft := fs.vfsfs.FilesystemType().(*FilesystemType)

@@ -6,6 +6,7 @@ load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
+load("//bazel/rules:erofs_image.bzl", "erofs_image")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
@@ -215,22 +216,48 @@ _NATIVE_LIBS = {
     "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
 }
 
+erofs_image(
+    name = "mnt_erofs",
+    block_size = 16384,
+    empty_dirs = [
+        "run/display",
+        "run/pulse",
+        "run/xdg",
+    ],
+    layers = {
+        "//guest/glibc:payload": "opt/glibc",
+        "//guest/graphics:payload": "opt/graphics",
+        "//guest/init:payload": "opt/init",
+        "//guest/xta64:payload": "opt/xta64",
+        "//runtime/audio/native:guest_payload": "opt/audio",
+    },
+    out = "mnt.erofs",
+)
+
 _STORED_ASSET_FILES = {
+    ":mnt_erofs": "mnt.erofs",
     "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
     "//guest/arcane:ui_image_json": "ui-image.json",
     "//guest/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/cli:devtools": "host/devtools",
     "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
-    "@harmonyos_sans//:license": "licenses/display/harmonyos-sans-LICENSE.txt",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Black.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Black.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Light.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Light.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Thin.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Thin.ttf",
+    "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
     "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
     "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
     "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
 }
 
 _STORED_ASSET_DIRS = {
-    "//guest/graphics:assets_tree": "",
-    "//runtime/audio/native:assets_tree": "",
-    "//runtime/core/sentry/assets:mnt": "mnt",
+    "//runtime/audio/native:licenses_tree": "",
 }
 
 # Debug APK: preserves rules_android per-JAR distributed D8 DEX + injects native .so & assets.
@@ -395,6 +422,7 @@ pack_apk(
 apk_audit_test(
     name = "rosetta_debug_audit_test",
     apk = ":rosetta_debug",
+    forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":worker": "512"},
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
@@ -404,6 +432,7 @@ apk_audit_test(
 apk_audit_test(
     name = "rosetta_release_audit_test",
     apk = ":rosetta_release",
+    forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":worker": "512"},
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
@@ -413,6 +442,7 @@ apk_audit_test(
 aab_audit_test(
     name = "rosetta_debug_aab_audit_test",
     aab = ":rosetta_debug_aab",
+    forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],
@@ -421,6 +451,7 @@ aab_audit_test(
 aab_audit_test(
     name = "rosetta_release_aab_audit_test",
     aab = ":rosetta_release_aab",
+    forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
         "META-INF/services/com.github.rosetta.worker.RoleFactory",
     ],

@@ -62,12 +62,12 @@ Android 侧 `DisplayInputBridge` 支持 **多点直触（默认）**、**触控�
 | `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` 直连 `AgentBridge` 桥接 Android 输入法 | Plasma Mobile / `kwin_wayland` |
 | `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑与提交）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成剪贴板与防休眠同步 | GNOME Shell / `mutter` |
 
-## 桌面启动与统一字体资产
+## 桌面启动脚本
 
 使用随包提供的统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动任意原生桌面，脚本自动完成：
 
 1. 启动容器内独立 `dbus-daemon --system` 与 `asl-guest-agent --session-broker` 并等待 `org.freedesktop.login1` 就绪；
-2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并将随包单一来源 **HarmonyOS Sans / HarmonyOS Sans SC** 字体软链至 `~/.local/share/fonts/asl-harmonyos-sans`；
+2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等）；
 3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）或 GNOME Shell 扩展/IBus 输入源，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。
 
 常用启动方式示例（容器需带 `--label dev.rosetta.display=true`）：

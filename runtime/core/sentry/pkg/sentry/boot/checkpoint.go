@@ -228,17 +228,25 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	leader.UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
 	restoredPIDNS := leader.PIDNamespace()
 	restoredPIDNS.IncRef()
+	mns := leader.GetMountNamespace()
+	resourceMount, err := restoreResourceMount(k, rootCreds, mns)
+	if err != nil {
+		mns.DecRef(k.SupervisorContext())
+		return nil, err
+	}
 	r := &Runtime{
 		containerState: containerState{
 			ID: id, Spec: spec, TaskCreds: taskCreds,
-			rootMount: leader.GetMountNamespace(),
+			rootMount: mns,
 			pidNS:     restoredPIDNS,
 			utsNS:     leader.GetUTSNamespace(),
 			ipcNS:     leader.GetIPCNamespace(),
 			initTG:    initTG, initTTY: initTG.TTY(),
 		},
 		Kernel: k, RootCreds: rootCreds,
-		UserNS: userNS, multiContainer: opts.multiContainer, decorfs: decorfsType, sources: sources,
+		UserNS: userNS, multiContainer: opts.multiContainer,
+		dataDir: dataDir, resourceMount: resourceMount,
+		decorfs: decorfsType, sources: sources,
 		staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}
@@ -274,25 +282,34 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 	if terminal {
 		count = 1
 	}
-	fdmap := make(map[checkpoint.ResourceID]int, count)
+	fdmap := make(map[checkpoint.ResourceID]int, count+1)
+	closeFDMap := func() {
+		for _, fd := range fdmap {
+			_ = unix.Close(fd)
+		}
+	}
 	for guest := range count {
 		source := stdio[guest]
 		owned, err := unix.FcntlInt(uintptr(source), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
-			for _, fd := range fdmap {
-				_ = unix.Close(fd)
-			}
+			closeFDMap()
 			return fmt.Errorf("boot: stdio %d 描述符 %d: %w", guest, source, err)
 		}
 		fdmap[host.MakeResourceID(id, guest)] = owned
 	}
+	imgFD, err := resources.OpenImageFD()
+	if err != nil {
+		closeFDMap()
+		return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", assets.ImageName, err)
+	}
+	fdmap[resourceImageCheckpointID] = imgFD
 
 	var formats *binfmt.Registry
 	ctx := context.WithValues(k.SupervisorContext(), map[any]any{
 		vfs.CtxRestoreFilesystemFDMap: fdmap,
 		pgalloc.CtxMemoryFileMap:      make(map[checkpoint.ResourceID]*pgalloc.MemoryFile),
 	})
-	ctx = decorfs.WithRestore(ctx, dataDir, resources, decorfsType)
+	ctx = decorfs.WithRestore(ctx, dataDir, decorfsType)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
 	clocks := sentrytime.NewCalibratedClocks(false)
 	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {

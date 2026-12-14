@@ -3,34 +3,26 @@
 package assets
 
 import (
-	"io"
+	"context"
 	"io/fs"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
-	"golang.org/x/mobile/asset"
-	"google.golang.org/protobuf/proto"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"golang.org/x/sys/unix"
 )
 
-func (m *ResourceManager) readDir(name string) ([]Entry, error) {
-	data, err := m.apk.ReadDir(name)
+// OpenImageFD requests the Supervisor-managed mappable FD for ImageName.
+func (m *ResourceManager) OpenImageFD() (int, error) {
+	if m.apk == nil {
+		return -1, &fs.PathError{Op: "openimagefd", Path: ImageName, Err: unix.EINVAL}
+	}
+	raw, err := goasync.AwaitInt64(context.Background(), func(cb goasync.Int64Completion) goasync.CancelHandle {
+		return m.apk.OpenAssetFDAsync(ImageName, cb)
+	})
 	if err != nil {
-		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
+		return -1, &fs.PathError{Op: "openimagefd", Path: ImageName, Err: err}
 	}
-	var dir hostedpb.AssetDirectory
-	if err := proto.Unmarshal(data, &dir); err != nil {
-		return nil, err
+	if raw < 0 {
+		return -1, &fs.PathError{Op: "openimagefd", Path: ImageName, Err: unix.Errno(-raw)}
 	}
-	entries := make([]Entry, 0, len(dir.Entries))
-	for _, child := range dir.Entries {
-		mode := fs.FileMode(0o444)
-		if child.Directory {
-			mode = fs.ModeDir | 0o555
-		}
-		entries = append(entries, Entry{Name: child.Name, Size: child.Size, Mode: mode})
-	}
-	return entries, nil
-}
-
-func (*ResourceManager) open(name string) (io.ReadCloser, error) {
-	return asset.Open(name)
+	return int(raw), nil
 }

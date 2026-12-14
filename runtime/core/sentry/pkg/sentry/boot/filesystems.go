@@ -7,7 +7,9 @@ import (
 	"math"
 	"path"
 	"strconv"
+	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim"
@@ -18,6 +20,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
 	"gvisor.dev/gvisor/pkg/sentry/control"
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
@@ -28,6 +31,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/erofs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/fuse"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
@@ -49,6 +53,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	vfsObj.MustRegisterFilesystemType(devpts.Name, &devpts.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(dev.Name, &dev.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{})
 	vfsObj.MustRegisterFilesystemType(devtmpfs.Name, &devtmpfs.FilesystemType{}, userMount)
+	vfsObj.MustRegisterFilesystemType(erofs.Name, &erofs.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
 	vfsObj.MustRegisterFilesystemType(fuse.Name, &fuse.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(decorfs.Name, decorfsType, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
 	vfsObj.MustRegisterFilesystemType(mqfs.Name, &mqfs.FilesystemType{}, userMount)
@@ -123,6 +128,86 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
 	return formats, gpuDev, inputHub, nil
+}
+
+var resourceImageCheckpointID = checkpoint.ResourceID{
+	ContainerName: "rosetta",
+	Path:          assets.ImageName,
+}
+
+func mountResourceImage(k *kernel.Kernel, creds *auth.Credentials, resources assets.Resources) (*vfs.Mount, error) {
+	imgFD, err := resources.OpenImageFD()
+	if err != nil {
+		return nil, fmt.Errorf("打开镜像 FD: %w", err)
+	}
+	// MountDisconnected transfers ownership of imgFD to fsimpl/erofs on both
+	// success and error paths once GetFilesystem parses ifd.
+	opts := &vfs.MountOptions{
+		ReadOnly: true,
+		GetFilesystemOptions: vfs.GetFilesystemOptions{
+			InternalMount: true,
+			Data:          fmt.Sprintf("ifd=%d", imgFD),
+			InternalData: erofs.InternalFilesystemOptions{
+				UniqueID: resourceImageCheckpointID,
+			},
+		},
+	}
+	return k.VFS().MountDisconnected(k.SupervisorContext(), creds, assets.ImageName, erofs.Name, opts)
+}
+
+func restoreResourceMount(k *kernel.Kernel, creds *auth.Credentials, mns *vfs.MountNamespace) (*vfs.Mount, error) {
+	ctx := k.SupervisorContext()
+	mnsRoot := mns.Root(ctx)
+	defer mnsRoot.DecRef(ctx)
+	vd, err := k.VFS().GetDentryAt(ctx, creds, &vfs.PathOperation{
+		Root:  mnsRoot,
+		Start: mnsRoot,
+		Path:  fspath.Parse(assets.MountPath),
+	}, &vfs.GetDentryOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("boot: 恢复运行资源挂载 %q: %w", assets.MountPath, err)
+	}
+	defer vd.DecRef(ctx)
+	return k.VFS().NewDisconnectedMount(vd.Mount().Filesystem(), vd.Dentry(), &vfs.MountOptions{ReadOnly: true}), nil
+}
+
+func (r *Runtime) isResourceSource(source string) bool {
+	root := assets.SourcePath(r.dataDir)
+	clean := path.Clean(source)
+	return clean == root || strings.HasPrefix(clean, root+"/")
+}
+
+func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destination string) error {
+	if r.resourceMount == nil {
+		return fmt.Errorf("boot: 运行资源镜像未挂载")
+	}
+	root := assets.SourcePath(r.dataDir)
+	clean := path.Clean(sourcePath)
+	rel := "/"
+	if clean != root {
+		suffix, ok := strings.CutPrefix(clean, root+"/")
+		if !ok {
+			return fmt.Errorf("boot: 非法运行资源路径 %q", sourcePath)
+		}
+		rel = "/" + suffix
+	}
+	ctx := r.Kernel.SupervisorContext()
+	fs := r.Kernel.VFS()
+	sourceRoot := vfs.MakeVirtualDentry(r.resourceMount, r.resourceMount.Root())
+	source, err := fs.GetDentryAt(ctx, r.RootCreds, &vfs.PathOperation{
+		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(rel),
+	}, &vfs.GetDentryOptions{})
+	if err != nil {
+		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
+	}
+	defer source.DecRef(ctx)
+	mount := fs.NewDisconnectedMount(source.Mount().Filesystem(), source.Dentry(), &vfs.MountOptions{ReadOnly: true})
+	defer mount.DecRef(ctx)
+	namespaceRoot := namespace.Root(ctx)
+	defer namespaceRoot.DecRef(ctx)
+	return fs.ConnectMountAt(ctx, r.RootCreds, mount, &vfs.PathOperation{
+		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(destination),
+	})
 }
 
 // initCgroups uses runsc's per-controller internal mounts. Only an OCI v1

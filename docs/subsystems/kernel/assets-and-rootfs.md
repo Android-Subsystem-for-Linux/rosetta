@@ -2,10 +2,10 @@
 
 [文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [decorfs](../storage/overview.md) · [映射文件](../ipc/executor-channel.md#映射文件协议与闲置缓存) · [术语表](../../guide/glossary.md)
 
-**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产（`assets/mnt/` → `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷与空挂载点由 Bazel 统一打包并单次整树只读挂入容器。**
+**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/mnt.erofs` → `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷与空挂载点由 Bazel 在构建期打包为单一无压缩 16 KiB 块 EROFS 镜像，并由未修改上游 gVisor `fsimpl/erofs` 只读挂入容器。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产（`assets/mnt/` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形与桌面载荷、音频客户端配置模板以及运行期空挂载点目录。另有平级的 `assets/host/devtools` 供宿主机拉取 CLI。
+2. **随 APK 打包的只读运行期资产镜像（`assets/mnt.erofs` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形与桌面载荷、音频客户端配置模板以及运行期空挂载点目录。另有平级的 `assets/host/devtools` 供宿主机拉取 CLI，以及仅供宿主机 UI 使用的 `assets/fonts/harmonyos-sans/`。
 
 ---
 
@@ -43,59 +43,49 @@ flowchart TB
 
 ---
 
-## APK 资产树与 `/mnt/asl/` 整树只读挂载
+## EROFS 镜像与 `/mnt/asl/` 只读挂载
 
-APK 的 `assets/mnt/` 与容器 `/mnt/asl/` 保持 1:1 整树只读映射，分为 `opt/`（只读静态运行载荷）与 `run/`（运行期动态挂载点目录）。Sentry 在自己的源命名空间中将整个 `assets/mnt/` 只读挂到 `<dataDir>/assets/`，容器启动时单次只读 bind 到 `/mnt/asl/`，随后按顺序执行全部 OCI 挂载（开启音频或显示能力时直接覆盖 `/mnt/asl/run/{pulse,wayland,xdg}`）。OCI `bind` 源落在 `<dataDir>/assets/` 下且声明为只读时（例如 `--init` 绑定 `opt/init/tini`），直接从源命名空间只读挂入容器。
+构建期由通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于官方纯 Go 库 `github.com/erofs/go-erofs`），将各模块声明的 `erofs_layer` 载荷与空运行期挂载点打包为确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页 Android 设备）的单一镜像 `mnt.erofs`，以 ZIP `STORED` 存入 APK 的 `assets/mnt.erofs`。POSIX 权限位（目录 `0555`、显式可执行文件 `0555`、其余普通文件 `0444`）、真实符号链接（`S_IFLNK | 0777`）与纯空挂载点目录原生编码在 EROFS inode 中，无需任何 `.metadata` 约定文件或宿主解包。
 
 ```mermaid
 flowchart TB
-    Core["guest/{glibc,xta64,init}<br/>opt/{glibc,xta64,init} + 空 run/*"] --> Bundle["Bazel //app:rosetta_*"]
-    Media["guest/graphics + runtime/audio<br/>opt/graphics · opt/audio"] --> Bundle
-    Bundle --> APK["APK assets/mnt/<br/>（STORED 不压缩）"] & Embed["standalone<br/>同源 embed.FS"]
-    APK & Embed --> R["统一 Resources 接口"]
-    R --> D["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets"]
-    D -->|"整树 1:1 只读挂载"| G["容器 /mnt/asl/<br/>opt/* + 纯空 run/*"]
-    D -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
-    Host["宿主 Audio / Display<br/>socket + 可写 tmpfs"] -->|"按能力覆盖挂载"| Run["容器 /mnt/asl/run/<br/>{pulse,wayland,xdg}"]
+    Core["guest/{glibc,xta64,init}<br/>erofs_layer + 空 run/*"] --> Packer["//tools/erofs-packer<br/>（go-erofs · 16 KiB 块 · 无压缩）"]
+    Media["guest/graphics + runtime/audio<br/>erofs_layer"] --> Packer
+    Packer --> APK["APK assets/mnt.erofs<br/>（ZIP STORED）"] & Embed["standalone<br/>同源 go:embed"]
+    APK & Embed --> R["Resources.OpenImageFD()<br/>偏移 0 单一 FD"]
+    R --> EROFS["Sentry 未修改上游<br/>fsimpl/erofs 挂载"]
+    EROFS -->|"只读挂载"| G["容器 /mnt/asl/<br/>opt/* + 纯空 run/*"]
+    EROFS -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
+    Host["宿主 Audio / Display<br/>socket + 可写 tmpfs"] -->|"按能力覆盖挂载"| Run["容器 /mnt/asl/run/<br/>{pulse,display,xdg}"]
 ```
 
-### 客体载荷清单与 `.metadata` 权限判定
+### 客体载荷清单
 
-全部客体载荷统一由 Bazel 打包并汇入 APK（与 standalone `go:embed` 同源）：
+全部客体载荷统一由 Bazel 经 `erofs_layer` / `erofs_image` 汇入 `mnt.erofs`（standalone 测试的 `//runtime/core/sentry/assets:mnt_erofs` 与 APK 的 `//app:mnt_erofs` 共用同一套打包规则）：
 
-| 路径 | 来源模块 | 内容与职责 |
+| 镜像内路径 | 来源模块 | 内容与职责 |
 |---|---|---|
-| `opt/init/` | `//guest/init` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
-| `opt/glibc/` | `//guest/glibc` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
-| `opt/xta64/` | `//guest/xta64` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
-| `opt/graphics/` | `//guest/graphics`（随 `runtime/display/android` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、`share/`（`@harmonyos_sans` 字库、KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
-| `opt/audio/` | `//runtime/audio/android` | ALSA 与 PipeWire 客户端只读配置模板 |
-| `run/{pulse,wayland,xdg}/` | `//runtime/core/sentry/assets:mnt`（`bundle_tree.empty_dirs`） | 仅含 `{}` 隐身 `.metadata`，由 `decorfs` 物化为 `0555` 只读纯空挂载点目录 |
+| `opt/init/` | `//guest/init:payload` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
+| `opt/glibc/` | `//guest/glibc:payload` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
+| `opt/xta64/` | `//guest/xta64:payload` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
+| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/audio/` | `//runtime/audio/native:guest_payload` | ALSA 与 PipeWire 客户端只读配置模板 |
+| `run/{display,pulse,xdg}/` | `erofs_image.empty_dirs` | 原生 `0555` 只读纯空挂载点目录 |
 
-最终 APK 对整个 `assets/mnt/` 子树逐文件使用 ZIP `STORED`（不压缩）存储。由于 APK assets 与 `embed.FS` 均不保留 POSIX 权限位或符号链接，每个需要声明可执行位、符号链接或空挂载点的目录在构建期自动生成隐身 `.metadata`（UTF-8 JSON，支持 `executables` 数组与 `symlinks` 映射）：
+### `Resources` 接口、AppFuse 单 FD 交付与回退
 
-- `.metadata` 对容器外部完全隐身（`readdir`/`stat`/`open`/`readlink` 均返回 `ENOENT`）；
-- 含未知字段、不存在目标或同名冲突时挂载直接失败；
-- 权限规则：目录 `0555`、`executables` 显式列出的文件 `0555`、`symlinks` 显式声明的项 `S_IFLNK | 0777`、其余普通文件一律 `0444`。
-
-### `Resources` 接口、AppFuse 零拷贝与匿名副本回退
-
-| 操作 | 契约 |
-|---|---|
-| `ReadDir(name)` | 枚举直接子项名称、原始模式与长度（Android 走 `AssetManager.list` / `openFd`） |
-| `ReadFile(name)` | 进程内读取小资源字节（如 `.metadata`，Android 走 NDK `AAssetManager_open`，不走 Supervisor AppFuse） |
-| `OpenFD(name)` | 交付可读、可共享映射的文件 FD，逻辑偏移从 0 开始，调用方接管所有权 |
+`runtime/core/sentry/assets` 对外仅暴露单一方法 `OpenImageFD() (int, error)`，向 Sentry 交付偏移从 0 开始、可读且可共享映射的 `mnt.erofs` 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
 
 ```mermaid
 sequenceDiagram
-    participant S as Sentry / decorfs
+    participant S as Sentry / boot
     participant U as Supervisor
     participant K as Android 内核
     participant E as executor
-    S->>U: 首次打开 inode，经 IWorkerHost.openAssetFd 请求 FD
-    opt Supervisor 首次见到该文件
+    S->>U: 启动内核时请求一次 IWorkerHost.openAssetFd("mnt.erofs")
+    opt Supervisor 首次打开 mnt.erofs
         U->>K: 用 AssetFileDescriptor 注册只读 AppFuse 代理
-        K-->>U: 原始 proxy FD
+        K-->>U: 原始 proxy FD（偏移 0）
         U->>K: PROT_READ + MAP_SHARED 试映射一页并解除
         alt 映射成功
             Note over U: 保留代理 FD 至进程退出
@@ -105,20 +95,23 @@ sequenceDiagram
         end
     end
     U-->>S: AIDL 返回 dup，接收端 detachFd
-    S->>E: 捐出同一 inode 的 FD
-    E->>K: 映射资源
+    S->>S: VFS.MountDisconnected(erofs, ifd=<fd>)
+    S->>E: 映射容器内 /mnt/asl/* ELF/SO 时捐出单一 EROFS 镜像 FD
+    E->>K: 直接按镜像内偏移 mmap
 ```
 
-- **AppFuse 优先与单次判定**：Supervisor（与 `:workerN` 同 UID、同 SELinux 域）首次打开文件时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则复制到 `<cacheDir>/asset-fd/` 打开后立即 `unlink`（Supervisor 每次启动先清理该目录）。成功打开的原件 FD 由 Supervisor 缓存至进程退出，跨 Sentry/executor 共享同一内核 inode 页缓存。
-- **standalone 模式**：从同源 `embed.FS` 流式写入匿名 memfd。
-- **子系统覆盖挂载**：容器启用音频（`dev.rosetta.audio=true`）或显示（`dev.rosetta.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,wayland,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`（当同时挂载 `wayland/` 与 `xdg/` 时，Sentry 自动在 `xdg/` 内建 `wayland-0 -> ../wayland/wayland-0` 符号链接并持 `wayland-0.lock` 独占 BSD `flock`）。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示与图形架构](../media/architecture.md)。
-- **checkpoint 兼容**：checkpoint 一并保存源命名空间、容器挂载与资源名，恢复后从同次构建的 `Resources` 重新取得数据 FD。
+- **AppFuse 优先与单次判定**：Supervisor（与 `:workerN` 同 UID、同 SELinux 域）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则将 `mnt.erofs` 复制到 `<cacheDir>/asset-fd/` 打开后立即 `unlink`（Supervisor 每次启动先清理该目录）。成功打开的原件 FD 由 Supervisor 缓存至进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
+- **零补丁上游 EROFS 挂载**：`boot.New` 以 `ifd=<fd>` 与固定 `checkpoint.ResourceID` 创建只读断开挂载 `r.resourceMount`；容器构建挂载命名空间时将其只读挂入 `/mnt/asl`，并在 OCI `bind` 源落在 `<dataDir>/assets/...` 且声明 `ro` 时（例如 `--init` 绑定 `opt/init/tini` 到 `/sbin/docker-init`）直接从 `r.resourceMount` 派生只读子挂载。当镜像 FD 位于 AppFuse（`FUSE_SUPER_MAGIC`）时，上游 `fsimpl/erofs` 自动对 `read()` 走 `pread`、对 ELF/SO 装载走 `mmap`。
+- **standalone 模式**：从同源 `go:embed mnt.erofs` 写入匿名 memfd。
+- **子系统覆盖挂载**：容器启用音频（`dev.rosetta.audio=true`）或显示（`dev.rosetta.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,display,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示与图形架构](../media/architecture.md)。
+- **checkpoint 兼容**：上游 `fsimpl/erofs` 通过 `InternalFilesystemOptions.UniqueID` 参与状态保存；`boot.Restore` 重新调用 `resources.OpenImageFD()` 经 `vfs.CtxRestoreFilesystemFDMap` 交回新 FD（gVisor 校验 SuperBlock 一致），并在加载完成后从 `/mnt/asl` 恢复 `r.resourceMount`。
 
 ---
 
-## 宿主工具资产（`assets/host/devtools`）
+## 宿主工具资产与 UI 字体
 
-`assets/host/` 是与 `mnt/` 平级的宿主工具树，仅包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件 `assets/host/devtools`（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `assets/mnt/`、`go:embed` 或容器 `/mnt/asl/`）。
+- **`assets/host/devtools`**：与 `mnt.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `mnt.erofs`、`go:embed` 或容器 `/mnt/asl/`）。
+- **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 9 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 `mnt.erofs` 或容器。
 
 `DevToolsProvider`（`:supervisor` 进程）提供三条路由：
 

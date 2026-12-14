@@ -238,7 +238,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     private fun adapter(host: IWorkerHost) = SentryHostBinderAdapter(
         host,
         children,
-        applicationContext.assets,
         executorRole,
         ::exitedWith,
         { Log.w(TAG, "Waiting for Supervisor adoption") },

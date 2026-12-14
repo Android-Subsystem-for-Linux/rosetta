@@ -3,95 +3,82 @@
 package assets
 
 import (
-	"encoding/json"
+	"bytes"
+	"encoding/binary"
 	"io/fs"
-	"slices"
 	"testing"
+
+	goerofs "github.com/erofs/go-erofs"
 )
 
-func TestResourceRawModesAndMetadata(t *testing.T) {
-	resources := New(nil)
-	for _, test := range []struct {
-		directory string
-		name      string
-		mode      fs.FileMode
-	}{
-		{directory: ".", name: "opt", mode: fs.ModeDir | 0o555},
-		{directory: ".", name: "run", mode: fs.ModeDir | 0o555},
-		{directory: "opt", name: "init", mode: fs.ModeDir | 0o555},
-		{directory: "opt", name: "glibc", mode: fs.ModeDir | 0o555},
-		{directory: "opt/init", name: "tini", mode: 0o444},
-		{directory: "opt/init", name: ".metadata", mode: 0o444},
-		{directory: "opt/glibc", name: "SHA256SUMS", mode: 0o444},
-		{directory: "opt/glibc/lib", name: "libc.so.6", mode: 0o444},
-		{directory: "opt/glibc/lib", name: ".metadata", mode: 0o444},
-		{directory: "opt/xta64", name: "boot", mode: 0o444},
-		{directory: "opt/xta64", name: ".metadata", mode: 0o444},
-		{directory: "run", name: "pulse", mode: fs.ModeDir | 0o555},
-		{directory: "run", name: "display", mode: fs.ModeDir | 0o555},
-		{directory: "run", name: "xdg", mode: fs.ModeDir | 0o555},
-		{directory: "run/pulse", name: ".metadata", mode: 0o444},
-		{directory: "run/display", name: ".metadata", mode: 0o444},
-		{directory: "run/xdg", name: ".metadata", mode: 0o444},
-	} {
-		entries, err := resources.ReadDir(test.directory)
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		for _, entry := range entries {
-			if entry.Name != test.name {
-				continue
-			}
-			found = true
-			if entry.Mode != test.mode {
-				t.Fatalf("%s/%s mode=%#o, want %#o", test.directory, test.name, entry.Mode, test.mode)
-			}
-		}
-		if !found {
-			t.Fatalf("missing resource %s/%s", test.directory, test.name)
-		}
+func TestPackagedEROFSLayoutAndModes(t *testing.T) {
+	const (
+		superblockOffset = 1024
+		erofsMagicV1     = 0xe0f5e1e2
+		blockSizeBits16K = 14
+	)
+	if len(packagedImage) < superblockOffset+16 {
+		t.Fatalf("packagedImage too small: %d bytes", len(packagedImage))
+	}
+	if magic := binary.LittleEndian.Uint32(packagedImage[superblockOffset:]); magic != erofsMagicV1 {
+		t.Fatalf("superblock magic=%#x, want %#x", magic, erofsMagicV1)
+	}
+	if bits := packagedImage[superblockOffset+12]; bits != blockSizeBits16K {
+		t.Fatalf("blkszbits=%d, want %d (16 KiB)", bits, blockSizeBits16K)
 	}
 
-	for _, test := range []struct {
+	img, err := goerofs.Open(bytes.NewReader(packagedImage))
+	if err != nil {
+		t.Fatalf("goerofs.Open: %v", err)
+	}
+
+	for _, check := range []struct {
 		path string
-		want string
+		mode fs.FileMode
 	}{
-		{path: "opt/init/.metadata", want: "tini"},
-		{path: "opt/xta64/.metadata", want: "boot"},
-		{path: "opt/glibc/lib/.metadata", want: "libc.so.6"},
-		{path: "opt/glibc/lib/.metadata", want: "ld-linux-aarch64.so.1"},
+		{path: "opt", mode: fs.ModeDir | 0o555},
+		{path: "run", mode: fs.ModeDir | 0o555},
+		{path: "opt/init", mode: fs.ModeDir | 0o555},
+		{path: "opt/glibc", mode: fs.ModeDir | 0o555},
+		{path: "opt/xta64", mode: fs.ModeDir | 0o555},
+		{path: "opt/init/tini", mode: 0o555},
+		{path: "opt/glibc/SHA256SUMS", mode: 0o444},
+		{path: "opt/glibc/lib/libc.so.6", mode: 0o555},
+		{path: "opt/glibc/lib/ld-linux-aarch64.so.1", mode: 0o555},
+		{path: "opt/xta64/boot", mode: 0o555},
+		{path: "run/pulse", mode: fs.ModeDir | 0o555},
+		{path: "run/display", mode: fs.ModeDir | 0o555},
+		{path: "run/xdg", mode: fs.ModeDir | 0o555},
 	} {
-		raw, err := resources.ReadFile(test.path)
+		info, err := fs.Lstat(img, check.path)
 		if err != nil {
-			t.Fatalf("ReadFile(%q): %v", test.path, err)
+			t.Fatalf("Lstat(%q): %v", check.path, err)
 		}
-		var meta struct {
-			Executables []string `json:"executables"`
-		}
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			t.Fatalf("unmarshal %q: %v", test.path, err)
-		}
-		if !slices.Contains(meta.Executables, test.want) {
-			t.Fatalf("%s executables=%v, want %q", test.path, meta.Executables, test.want)
+		got := info.Mode().Type() | info.Mode().Perm()
+		if got != check.mode {
+			t.Fatalf("%s mode=%v (%#o), want %v (%#o)", check.path, got, got, check.mode, check.mode)
 		}
 	}
 
-	for _, metaPath := range []string{
-		"run/pulse/.metadata",
-		"run/display/.metadata",
-		"run/xdg/.metadata",
-	} {
-		raw, err := resources.ReadFile(metaPath)
+	for _, dirPath := range []string{"run/pulse", "run/display", "run/xdg"} {
+		entries, err := fs.ReadDir(img, dirPath)
 		if err != nil {
-			t.Fatalf("ReadFile(%q): %v", metaPath, err)
+			t.Fatalf("ReadDir(%q): %v", dirPath, err)
 		}
-		var obj map[string]any
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			t.Fatalf("unmarshal %q: %v", metaPath, err)
+		if len(entries) != 0 {
+			t.Fatalf("%s entries=%d, want empty", dirPath, len(entries))
 		}
-		if obj == nil || len(obj) != 0 {
-			t.Fatalf("%s = %q, want empty JSON object {}", metaPath, raw)
+	}
+
+	if err := fs.WalkDir(img, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		if d.Name() == ".metadata" {
+			t.Fatalf("unexpected legacy .metadata file at %q", p)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkDir: %v", err)
 	}
 }

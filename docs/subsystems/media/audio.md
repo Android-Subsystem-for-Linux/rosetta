@@ -50,7 +50,7 @@ flowchart TB
 
 ## 容器接入与客体客户端配置
 
-APK 构建将 `runtime/audio/native/assets/mnt/opt/audio/` 打包进 `assets/mnt/opt/audio/`，随整树只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
+APK 构建将 `runtime/audio/native/assets/guest/` 经 `//runtime/audio/native:guest_payload` 打包进 `assets/mnt.erofs` 的 `opt/audio/`，随 EROFS 镜像只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
 
 - **Docker Engine 容器**：声明 `--label dev.rosetta.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<filesDir>/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
 - **手动 OCI / runsc 容器**：为允许宿主 UDS 的容器增加 `/mnt/asl/run/pulse` 只读 bind（源目录由 `AudioRole.socketDirectory(context)` 提供）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。

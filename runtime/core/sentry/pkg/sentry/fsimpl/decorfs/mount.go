@@ -5,7 +5,6 @@ package decorfs
 import (
 	"fmt"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -32,7 +31,6 @@ type PreparedMount struct {
 	fs        *FilesystemType
 	source    string
 	file      *HostFile
-	resource  bool
 	readonly  bool
 	exclusive bool
 	hostUDS   config.HostUDS
@@ -40,15 +38,12 @@ type PreparedMount struct {
 }
 
 // NewFilesystemType creates the decorfs instance shared by all mounts in a Kernel.
-func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemType, error) {
-	if resources == nil {
-		return nil, linuxerr.EINVAL
-	}
+func NewFilesystemType(dataDir string) (*FilesystemType, error) {
 	host, err := OpenHost(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &FilesystemType{host: host, resources: resources, dataDir: dataDir}, nil
+	return &FilesystemType{host: host}, nil
 }
 
 // PrepareMount resolves and pins a host source without donating an FD.
@@ -113,9 +108,6 @@ func (*FilesystemType) Name() string { return Name }
 
 // Release implements vfs.FilesystemType.Release.
 func (ft *FilesystemType) Release(ctx context.Context) {
-	if ft.sourceNamespace != nil {
-		ft.sourceNamespace.DecRef(ctx)
-	}
 	if ft.host != nil {
 		if err := ft.host.Close(); err != nil {
 			ctx.Warningf("decorfs: closing host state: %v", err)
@@ -126,7 +118,7 @@ func (ft *FilesystemType) Release(ctx context.Context) {
 // GetFilesystem implements vfs.FilesystemType.GetFilesystem.
 func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFilesystem, _ *auth.Credentials, _ string, opts vfs.GetFilesystemOptions) (*vfs.Filesystem, *vfs.Dentry, error) {
 	m, ok := opts.InternalData.(*PreparedMount)
-	if !opts.InternalMount || !ok || m == nil || m.fs != ft || (m.file == nil && !m.resource) {
+	if !opts.InternalMount || !ok || m == nil || m.fs != ft || m.file == nil {
 		return nil, nil, linuxerr.EINVAL
 	}
 	mf := pgalloc.MemoryFileFromContext(ctx)
@@ -138,17 +130,16 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		return nil, nil, err
 	}
 	fs := &filesystem{
-		mf:            mf,
-		clock:         ktime.RealtimeClockFromContext(ctx),
-		devMinor:      devMinor,
-		inoByKey:      make(map[inoKey]uint64),
-		inodeByKey:    make(map[inoKey]*inode),
-		hostUDS:       m.hostUDS,
-		hostFIFO:      m.hostFIFO,
-		source:        m.source,
-		readonly:      m.readonly,
-		exclusive:     m.exclusive,
-		resourceMount: m.resource,
+		mf:         mf,
+		clock:      ktime.RealtimeClockFromContext(ctx),
+		devMinor:   devMinor,
+		inoByKey:   make(map[inoKey]uint64),
+		inodeByKey: make(map[inoKey]*inode),
+		hostUDS:    m.hostUDS,
+		hostFIFO:   m.hostFIFO,
+		source:     m.source,
+		readonly:   m.readonly,
+		exclusive:  m.exclusive,
 	}
 	maxDentries := uint64(defaultMaxCachedDentries)
 	if m.exclusive && !m.readonly {
@@ -156,20 +147,12 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 	}
 	fs.dentryCache = &dentryCache{maxCachedDentries: maxDentries}
 	fs.vfsfs.Init(vfsObj, ft, fs)
-	var root *dentry
-	if m.file != nil {
-		root, err = fs.newHostDentry(m.take())
-		if err == nil {
-			root.refs = atomicbitops.FromInt64(2)
-			fs.root = root
-		}
-	} else {
-		root, err = fs.newResourceRoot()
-		m.resource = false
-	}
+	root, err := fs.newHostDentry(m.take())
 	if err != nil {
 		fs.vfsfs.DecRef(ctx)
 		return nil, nil, err
 	}
+	root.refs = atomicbitops.FromInt64(2)
+	fs.root = root
 	return &fs.vfsfs, &root.vfsd, nil
 }

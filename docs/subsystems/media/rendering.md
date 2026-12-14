@@ -26,7 +26,7 @@ flowchart LR
 
 ## 客体图形 API 与库映射
 
-客体目录 `/mnt/asl/opt/graphics/lib/` 仅通过隐藏 `.metadata` 物化标准 SONAME 符号链接，内部私有实现库隔离在 `lib/private/` 下，并由 `$ORIGIN` `DT_RPATH` 自发现：
+客体目录 `/mnt/asl/opt/graphics/lib/` 在 EROFS 镜像中原生存储标准 SONAME 符号链接，内部私有实现库隔离在 `lib/private/` 下，并由 `$ORIGIN` `DT_RPATH` 自发现：
 
 | API | 标准 SONAME | 实际实现 | 核心能力与说明 |
 | --- | --- | --- | --- |
@@ -89,7 +89,7 @@ flowchart LR
 全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`、`asl_drv_video.so`）与宿主显示库（`runtime/display/native`）由仓库根单一 Bazel 构建统一产出并受门禁审计：
 
 ```sh
-bazel build //guest/graphics:assets_tree                                             # 客体图形与视频驱动包
+bazel build //guest/graphics:payload                                                 # 客体图形与视频驱动包
 bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:rosetta_display_so
 bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
 ```

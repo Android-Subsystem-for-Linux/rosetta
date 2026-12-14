@@ -54,7 +54,7 @@ devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | 任务、寄存器、信号、定时器 | 随内核保存；暂停时由 systrap 取回完整寄存器状态 |
 | guest 内存 | MemoryFile 的已提交页写入镜像，跳过全零页；恢复时装入新的 memfd |
 | tmpfs、procfs、cgroup、devpts | 内容在 MemoryFile 或内核对象中，随内核保存 |
-| [decorfs 资源目录](assets-and-rootfs.md#apk-资产树与-mntasl-整树只读挂载) | 源命名空间和容器挂载共同保存，恢复后两个路径引用同一 inode。恢复同一构建时重新打开已使用的资源 FD，私有写时复制页按原内存语义恢复 |
+| [EROFS 运行资源镜像](assets-and-rootfs.md#erofs-镜像与-mntasl-只读挂载) | 由上游 `fsimpl/erofs` 按固定 `UniqueID` 随容器挂载保存；恢复时调用 `Resources.OpenImageFD()` 经 `CtxRestoreFilesystemFDMap` 传入新 FD，gVisor 校验 SuperBlock 一致后重开镜像，私有写时复制页按原内存语义恢复 |
 | decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |

@@ -190,7 +190,12 @@ def _apk_audit_test_impl(ctx):
         "--out-report",
         report.path,
     ]
-    extra_inputs = _append_pack_audit_args(args, ctx.attr.apk, ctx.attr.required_nonempty_entries)
+    extra_inputs = _append_pack_audit_args(
+        args,
+        ctx.attr.apk,
+        ctx.attr.required_nonempty_entries,
+        ctx.attr.forbidden_asset_prefixes,
+    )
     for prefix, min_count in ctx.attr.min_process_prefix_counts.items():
         args.extend(["--min-process-prefix", "%s=%s" % (prefix, min_count)])
 
@@ -205,7 +210,7 @@ def _apk_audit_test_impl(ctx):
     )
     return _audit_runner_providers(ctx, report)
 
-def _append_pack_audit_args(args, target, required_nonempty_entries):
+def _append_pack_audit_args(args, target, required_nonempty_entries, forbidden_asset_prefixes):
     extra_inputs = []
     if ApkPackInfo in target:
         info = target[ApkPackInfo]
@@ -220,6 +225,8 @@ def _append_pack_audit_args(args, target, required_nonempty_entries):
             args.append("--require-baseline-profile")
     for entry in required_nonempty_entries:
         args.extend(["--required-nonempty-entry", entry])
+    for prefix in forbidden_asset_prefixes:
+        args.extend(["--forbidden-asset-prefix", prefix])
     return extra_inputs
 
 def _audit_runner_providers(ctx, report):
@@ -236,6 +243,7 @@ apk_audit_test = rule(
     test = True,
     attrs = {
         "apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "forbidden_asset_prefixes": attr.string_list(),
         "required_nonempty_entries": attr.string_list(),
         "min_process_prefix_counts": attr.string_dict(),
         "_audit_script": attr.label(
@@ -322,7 +330,12 @@ def _aab_audit_test_impl(ctx):
     if ctx.attr.require_signature:
         args.extend(["--jarsigner", jarsigner])
 
-    extra_inputs = _append_pack_audit_args(args, ctx.attr.aab, ctx.attr.required_nonempty_entries)
+    extra_inputs = _append_pack_audit_args(
+        args,
+        ctx.attr.aab,
+        ctx.attr.required_nonempty_entries,
+        ctx.attr.forbidden_asset_prefixes,
+    )
 
     ctx.actions.run(
         mnemonic = "AabAudit",
@@ -343,6 +356,7 @@ aab_audit_test = rule(
     test = True,
     attrs = {
         "aab": attr.label(allow_single_file = [".aab"], mandatory = True),
+        "forbidden_asset_prefixes": attr.string_list(),
         "require_signature": attr.bool(default = True),
         "required_nonempty_entries": attr.string_list(),
         "_audit_script": attr.label(

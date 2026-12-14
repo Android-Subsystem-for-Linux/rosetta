@@ -6,7 +6,6 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
@@ -96,9 +95,6 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	d, err := fs.resolveLocked(ctx, rp, &ds)
 	if err != nil {
 		return linux.Statfs{}, err
-	}
-	if fs.resourceMount {
-		return linux.Statfs{Type: linux.V9FS_MAGIC, BlockSize: int64(hostarch.PageSize), NameLength: linux.NAME_MAX}, nil
 	}
 	// If d is synthetic, invoke statfs on the first ancestor of d that isn't.
 	for d.inode.isSynthetic() {

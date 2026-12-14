@@ -109,7 +109,7 @@ internal class SupervisorAssetFiles(
         }
         val path = File.createTempFile("asset", ".tmp", directory)
         try {
-            context.assets.open("$ROOT/$name").use { input ->
+            context.assets.open(name).use { input ->
                 FileOutputStream(path).use { output -> FileUtils.copy(input, output) }
             }
             val file = ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -123,7 +123,7 @@ internal class SupervisorAssetFiles(
 
     private fun openProxy(name: String): ParcelFileDescriptor {
         val asset = try {
-            context.assets.openFd("$ROOT/$name")
+            context.assets.openFd(name)
         } catch (error: FileNotFoundException) {
             throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
         }
@@ -194,7 +194,6 @@ internal class SupervisorAssetFiles(
 
     companion object {
         private const val TAG = "SupervisorAssetFiles"
-        private const val ROOT = "mnt"
         private const val STAGING = "asset-fd"
 
         // Only a killed predecessor leaves a copy behind; every live one is unlinked right after open.

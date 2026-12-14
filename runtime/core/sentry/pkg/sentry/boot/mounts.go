@@ -212,35 +212,8 @@ func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
 	return custom
 }
 
-func (r *Runtime) isResourceSource(source string) bool {
-	root := r.decorfs.ResourcePath()
-	clean := path.Clean(source)
-	return clean == root || strings.HasPrefix(clean, root+"/")
-}
-
-func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destination string) error {
-	ctx := r.Kernel.SupervisorContext()
-	fs := r.Kernel.VFS()
-	sourceRoot := r.decorfs.SourceRoot(ctx)
-	defer sourceRoot.DecRef(ctx)
-	source, err := fs.GetDentryAt(ctx, r.RootCreds, &vfs.PathOperation{
-		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
-	}, &vfs.GetDentryOptions{})
-	if err != nil {
-		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
-	}
-	defer source.DecRef(ctx)
-	mount := fs.NewDisconnectedMount(source.Mount().Filesystem(), source.Dentry(), &vfs.MountOptions{ReadOnly: true})
-	defer mount.DecRef(ctx)
-	namespaceRoot := namespace.Root(ctx)
-	defer namespaceRoot.DecRef(ctx)
-	return fs.ConnectMountAt(ctx, r.RootCreds, mount, &vfs.PathOperation{
-		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(destination),
-	})
-}
-
 // prepareMountsFor pins the root sources followed by the bind sources. Read-only
-// bind sources under the resource tree stay nil and mount from sourceNamespace.
+// bind sources under the resource tree stay nil and mount from resourceMount.
 func (r *Runtime) prepareMountsFor(spec *specs.Spec, specSources Sources) ([]*decorfs.PreparedMount, error) {
 	if r.decorfs == nil {
 		return nil, fmt.Errorf("boot: decorfs 未初始化")
@@ -339,7 +312,7 @@ func (r *Runtime) mountRootFor(
 	// Mount the default resource tree first so OCI mounts can overlay it.
 	if err := r.mountOne(ctx, mns, specs.Mount{
 		Type:        "bind",
-		Source:      r.decorfs.ResourcePath(),
+		Source:      assets.SourcePath(r.dataDir),
 		Destination: assets.MountPath,
 		Options:     []string{"bind", "ro"},
 	}, nil); err != nil {

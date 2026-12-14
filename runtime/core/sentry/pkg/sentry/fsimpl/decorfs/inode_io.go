@@ -186,9 +186,6 @@ func (d *dentry) syncHostFile(ctx context.Context, dataOnly bool) error {
 
 // Preconditions: d.inode.handleMu must be locked.
 func (d *dentry) syncHostFileLocked(_ context.Context, dataOnly bool) error {
-	if d.inode.fs.resourceMount {
-		return nil
-	}
 	file := d.inode.hostFile()
 	if file == nil {
 		return unix.EIO
@@ -297,9 +294,6 @@ func (d *dentry) openHandle(read, write, trunc bool) (handle, error) {
 	}
 	if trunc {
 		flags |= unix.O_TRUNC
-	}
-	if d.inode.resource != "" {
-		return d.inode.openResource()
 	}
 	it := d.inode.host
 	return it.openHandle(flags)

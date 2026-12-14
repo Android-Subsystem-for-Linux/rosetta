@@ -33,8 +33,7 @@ func newRegularFileFD(mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Crede
 	fd := &regularFileFD{}
 	fd.Init(&d.inode.locks)
 	if err := fd.vfsfd.Init(fd, flags, creds, mnt, &d.vfsd, &vfs.FileDescriptionOptions{
-		AllowDirectIO:     true,
-		UseDentryMetadata: d.inode.fs.resourceMount,
+		AllowDirectIO: true,
 	}); err != nil {
 		return nil, err
 	}

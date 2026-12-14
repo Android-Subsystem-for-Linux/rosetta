@@ -1,4 +1,4 @@
-load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("//bazel/rules:erofs_image.bzl", "erofs_layer")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,7 +9,7 @@ alias(
     actual = "@tini//file",
 )
 
-bundle_tree(
+erofs_layer(
     name = "payload",
     executables = ["tini"],
     files = {

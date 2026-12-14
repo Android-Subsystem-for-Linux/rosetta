@@ -1,4 +1,6 @@
-"""Starlark rule packing the guest graphics runtime bundle and Android assets tree."""
+"""Starlark rule packing the guest graphics runtime bundle as an EROFS layer."""
+
+load("//bazel/rules:erofs_image.bzl", "ErofsLayerInfo")
 
 def _collect_single_files(attr_dict, inputs):
     mapping = {}
@@ -14,6 +16,7 @@ def _graphics_assets_bundle_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
     out_dir = ctx.actions.declare_directory(ctx.label.name)
+    manifest_file = ctx.actions.declare_file(ctx.label.name + ".manifest.json")
     spec_file = ctx.actions.declare_file(ctx.label.name + ".spec.json")
 
     static_map = {}
@@ -32,16 +35,13 @@ def _graphics_assets_bundle_impl(ctx):
         ctx.file._sysroot_marker,
         ctx.file.mobileglues,
         ctx.file.config_json,
-    ] + ctx.files._sysroot + ctx.files.static_assets + ctx.files.fonts
-    if ctx.file.font_license:
-        inputs.append(ctx.file.font_license)
+    ] + ctx.files._sysroot + ctx.files.static_assets
 
     private_map = _collect_single_files(ctx.attr.private_libs, inputs)
     zink_map = _collect_single_files(ctx.attr.zink_libs, inputs)
     dri_map = _collect_single_files(ctx.attr.dri_libs, inputs)
     bin_map = _collect_single_files(ctx.attr.bin_exes, inputs)
     license_map = _collect_single_files(ctx.attr.licenses, inputs)
-    font_map = {f.basename: f.path for f in ctx.files.fonts}
 
     ctx.actions.write(
         output = spec_file,
@@ -56,8 +56,6 @@ def _graphics_assets_bundle_impl(ctx):
             "bin_exes": bin_map,
             "config_json": ctx.file.config_json.path,
             "licenses": license_map,
-            "fonts": font_map,
-            "font_license": ctx.file.font_license.path if ctx.file.font_license else "",
             "static_assets": static_map,
         }),
     )
@@ -66,16 +64,30 @@ def _graphics_assets_bundle_impl(ctx):
     args.add(ctx.file._packer)
     args.add(spec_file)
     args.add_all([out_dir], expand_directories = False)
+    args.add(manifest_file)
 
     ctx.actions.run(
         executable = py_exe,
         arguments = [args],
         inputs = depset(direct = inputs, transitive = [ndk.llvm_tool_files]),
-        outputs = [out_dir],
+        outputs = [out_dir, manifest_file],
         mnemonic = "PackGraphicsAssets",
         progress_message = "Packing and auditing guest graphics runtime assets",
     )
-    return [DefaultInfo(files = depset([out_dir]))]
+    return [
+        DefaultInfo(files = depset([out_dir])),
+        ErofsLayerInfo(
+            files = [],
+            trees = [(out_dir, "")],
+            manifests = [manifest_file],
+            executables = [],
+            executable_prefixes = [],
+            symlinks = {},
+            empty_dirs = [],
+            inputs = depset([out_dir, manifest_file]),
+            validations = depset(),
+        ),
+    ]
 
 graphics_assets_bundle = rule(
     implementation = _graphics_assets_bundle_impl,
@@ -87,8 +99,6 @@ graphics_assets_bundle = rule(
         "bin_exes": attr.label_keyed_string_dict(default = {}, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
         "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        "fonts": attr.label_list(default = [], allow_files = True),
-        "font_license": attr.label(allow_single_file = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
         "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),

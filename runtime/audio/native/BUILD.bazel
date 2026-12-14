@@ -4,6 +4,7 @@ load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:erofs_image.bzl", "erofs_layer")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
@@ -266,15 +267,25 @@ rust_clippy_test(
 )
 
 # ---------------------------------------------------------------------------
-# 3. Guest audio config + licenses bundle
+# 3. Guest audio config EROFS layer & Android licenses bundle
 # ---------------------------------------------------------------------------
-_STATIC_ASSETS = glob(["assets/**"])
+_GUEST_ASSETS = glob(["assets/guest/**"])
+
+_LICENSE_ASSETS = glob(["assets/licenses/**"])
+
+erofs_layer(
+    name = "guest_payload",
+    files = {
+        src: src.removeprefix("assets/guest/")
+        for src in _GUEST_ASSETS
+    },
+)
 
 bundle_tree(
-    name = "assets_tree",
+    name = "licenses_tree",
     files = {
         src: src.removeprefix("assets/")
-        for src in _STATIC_ASSETS
+        for src in _LICENSE_ASSETS
     } | {
         "//:LICENSE": "licenses/audio/Rosetta-GPL-3.0.txt",
         "@oboe_rs//sys:oboe/LICENSE": "licenses/audio/Oboe-LICENSE.txt",

@@ -3,10 +3,8 @@
  * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.rosetta.sys.core
 
-import android.content.res.AssetManager
 import android.os.IBinder
 import android.util.Log
-import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.rosetta.sys.core.gobind.proxy.SuspendSpawnedExecutor
@@ -18,8 +16,6 @@ import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
 import com.github.rosetta.worker.spawn
 import com.github.rosetta.worker.stop
-import java.io.FileNotFoundException
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -28,7 +24,6 @@ import kotlinx.coroutines.withContext
 class SentryHostBinderAdapter(
     private val host: IWorkerHost,
     private val children: SentryChildBindings,
-    private val assets: AssetManager,
     private val executorRole: RoleKey,
     private val onExit: (Int) -> Unit,
     onSupervisorLost: () -> Unit,
@@ -37,27 +32,6 @@ class SentryHostBinderAdapter(
     init {
         runCatching { host.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
             .onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }
-    }
-
-    override fun readDir(name: String): ByteArray {
-        val children = assets.list(name) ?: throw IOException("Cannot list asset directory $name")
-        if (children.isEmpty()) throw FileNotFoundException("No asset directory at $name")
-        val directory = AssetDirectory.newBuilder()
-        for (child in children) {
-            val path = "$name/$child"
-            val entry = AssetDirectory.Entry.newBuilder().setName(child)
-            try {
-                assets.openFd(path).use { fd ->
-                    entry.size = fd.length
-                }
-            } catch (error: FileNotFoundException) {
-                // A directory has no asset FD. A compressed or missing file must report its error.
-                if (assets.list(path).isNullOrEmpty()) throw error
-                entry.directory = true
-            }
-            directory.addEntries(entry)
-        }
-        return directory.build().toByteArray()
     }
 
     override suspend fun openAssetFD(name: String): Long {

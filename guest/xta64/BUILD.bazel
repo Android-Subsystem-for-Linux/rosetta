@@ -2,6 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library")
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("//bazel/rules:erofs_image.bzl", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 load(":rules.bzl", "xta64_simple_wrappers")
 
@@ -219,14 +220,21 @@ genrule(
 )
 
 bundle_tree(
-    name = "payload",
-    executables = ["boot"],
+    name = "payload_files",
     files = {
         ":boot": "boot",
         "@box64_src//:system/box64.box64rc": "etc/box64rc",
         "@box64_src//:LICENSE": "licenses/box64",
     },
     sha256sums = True,
+)
+
+erofs_layer(
+    name = "payload",
+    executables = ["boot"],
+    trees = {
+        ":payload_files": "",
+    },
 )
 
 # Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tools/device -- floating`).

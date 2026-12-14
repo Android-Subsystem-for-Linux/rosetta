@@ -108,7 +108,7 @@ flowchart TB
 | `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/agent` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（`agent.proto`） |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽 |
-| APK `assets/mnt/opt/graphics/`（随 `assets/mnt/` 1:1 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、`bin/asl-guest-agent`、`bin/asl-desktop-session`、KWin/IBus/GNOME Shell 扩展资产与单一来源 `share/fonts/harmonyos-sans/` 字库 |
+| APK `assets/mnt.erofs` 内 `opt/graphics/`（上游 `fsimpl/erofs` 只读挂载） | `/mnt/asl/opt/graphics/` | 客体图形运行库、ICD、VA-API 驱动、`bin/asl-guest-agent`、`bin/asl-desktop-session`、KWin/IBus/GNOME Shell 扩展资产 |
 
 引擎按宿主 Kumquat `QUERY_HOST_CAPS` 能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
 

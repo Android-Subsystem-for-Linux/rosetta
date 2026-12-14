@@ -505,6 +505,7 @@ use_repo(
     "com_github_containerd_platforms",
     "com_github_containerd_plugin",
     "com_github_containerd_typeurl_v2",
+    "com_github_erofs_go_erofs",
     "com_github_godbus_dbus_v5",
     "com_github_google_btree",
     "com_github_hashicorp_golang_lru_v2",

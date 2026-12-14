@@ -42,15 +42,6 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
-# Expose bundled HarmonyOS Sans fonts to fontconfig.
-ASL_FONTS_DIR="${GRAPHICS_SHARE}/fonts/harmonyos-sans"
-if [ -d "${ASL_FONTS_DIR}" ]; then
-    USER_FONTS_DIR="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/fonts"
-    if [ ! -e "${USER_FONTS_DIR}/asl-harmonyos-sans" ] && mkdir -p "${USER_FONTS_DIR}" 2>/dev/null; then
-        ln -s "${ASL_FONTS_DIR}" "${USER_FONTS_DIR}/asl-harmonyos-sans" 2>/dev/null || true
-    fi
-fi
-
 # Select desktop compositor automatically when no explicit command is given.
 if [ "$#" -eq 0 ]; then
     if command -v phosh-session >/dev/null 2>&1; then

@@ -33,6 +33,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/runsc/specutils"
 
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
@@ -113,6 +114,8 @@ type Runtime struct {
 	mutexProfile   sync.Mutex
 	fdTable        *kernel.FDTable
 	sources        Sources
+	dataDir        string
+	resourceMount  *vfs.Mount
 	decorfs        *decorfs.FilesystemType
 	gateway        *gateway.Gateway
 	links          map[string]hostLink               // protected by mu
@@ -309,7 +312,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if opts.multiContainer {
 		k.RootPIDNamespace().ReserveInitTID()
 	}
-	decorfsType, err := decorfs.NewFilesystemType(dataDir, resources)
+	decorfsType, err := decorfs.NewFilesystemType(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
@@ -356,6 +359,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		graphicsCaps: hostCaps,
 		virtgpuDev:   gpuDev,
 		vinputHub:    inputHub,
+		dataDir:      dataDir,
 		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway,
 	}
 	defer func() {
@@ -364,9 +368,11 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 			memory = nil // Close releases the Kernel's MemoryFile.
 		}
 	}()
-	if err := decorfsType.MountResources(k, rootCreds); err != nil {
-		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", decorfsType.ResourcePath(), err)
+	resourceMount, err := mountResourceImage(k, rootCreds, resources)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", assets.ImageName, err)
 	}
+	r.resourceMount = resourceMount
 	installSystemFormats(formats)
 	if hasCgroupMount(spec) {
 		if err := r.initCgroups(spec); err != nil {
@@ -428,6 +434,10 @@ func (r *Runtime) Close() {
 		if r.virtgpuDev != nil {
 			r.virtgpuDev.Close()
 			r.virtgpuDev = nil
+		}
+		if r.resourceMount != nil {
+			r.resourceMount.DecRef(ctx)
+			r.resourceMount = nil
 		}
 		r.release(ctx)
 		r.Kernel.Release()

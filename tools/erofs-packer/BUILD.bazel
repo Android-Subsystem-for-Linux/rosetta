@@ -1,0 +1,37 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_reset_target", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "go.mod",
+    "go.sum",
+])
+
+go_library(
+    name = "erofs_packer_lib",
+    srcs = ["main.go"],
+    importpath = "buildtools/erofs-packer",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_erofs_go_erofs//:go-erofs",
+    ],
+)
+
+go_binary(
+    name = "erofs-packer",
+    embed = [":erofs_packer_lib"],
+)
+
+go_reset_target(
+    name = "erofs_packer_tool",
+    dep = ":erofs-packer",
+)
+
+go_test(
+    name = "erofs_packer_test",
+    srcs = ["main_test.go"],
+    embed = [":erofs_packer_lib"],
+    deps = [
+        "@com_github_erofs_go_erofs//:go-erofs",
+    ],
+)

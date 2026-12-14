@@ -1,5 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("//bazel/rules:erofs_image.bzl", "erofs_image")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,32 +10,34 @@ config_setting(
     },
 )
 
-bundle_tree(
-    name = "mnt",
+erofs_image(
+    name = "mnt_erofs",
+    block_size = 16384,
     empty_dirs = [
         "run/display",
         "run/pulse",
         "run/xdg",
     ],
-    trees = {
-        "//guest/init:payload": "opt/init",
+    layers = {
         "//guest/glibc:payload": "opt/glibc",
+        "//guest/init:payload": "opt/init",
         "//guest/xta64:payload": "opt/xta64",
     },
+    out = "mnt.erofs",
 )
 
 go_library(
     name = "assets",
     srcs = [
-        "resource_fd_linux.go",
-        "resource_fd_other.go",
         "resources.go",
         "resources_embed.go",
+        "resources_embed_linux.go",
         "resources_mobile_android.go",  # keep
+        "resources_other.go",
     ],
     embedsrcs = select({
         ":mobile_assets": [],
-        "//conditions:default": [":mnt"],
+        "//conditions:default": [":mnt_erofs"],
     }),
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/assets",
     visibility = ["//visibility:public"],
@@ -43,19 +45,15 @@ go_library(
         "//runtime/core/sentry/pkg/hosted/proxy",
     ] + select({
         ":mobile_assets": [
-            "//runtime/core/sentry/api:hosted",
-            "@org_golang_google_protobuf//proto",
-            "@org_golang_x_mobile//asset",
+            "//runtime/core/sentry/pkg/hosted/goasync",
         ],
         "//conditions:default": [],
     }) + select({
         "@io_bazel_rules_go//go/platform:android": [
-            "//runtime/core/sentry/pkg/hosted/goasync",
             "@dev_gvisor_gvisor//pkg/fd",
             "@org_golang_x_sys//unix",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
-            "//runtime/core/sentry/pkg/hosted/goasync",
             "@dev_gvisor_gvisor//pkg/fd",
             "@org_golang_x_sys//unix",
         ],
@@ -70,11 +68,15 @@ go_test(
         "resources_test.go",
     ],
     embed = [":assets"],
-    deps = select({
+    deps = [
+        "@com_github_erofs_go_erofs//:go-erofs",
+    ] + select({
         "@io_bazel_rules_go//go/platform:android": [
+            "@dev_gvisor_gvisor//pkg/erofs",
             "@org_golang_x_sys//unix",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
+            "@dev_gvisor_gvisor//pkg/erofs",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

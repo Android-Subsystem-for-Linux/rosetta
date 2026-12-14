@@ -3,7 +3,6 @@
 package decorfs
 
 import (
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -45,13 +44,7 @@ type dentryCache struct {
 //
 // +stateify savable
 type FilesystemType struct {
-	host      *Host            `state:"nosave"`
-	resources assets.Resources `state:"nosave"`
-
-	// dataDir is the App's data directory on the host. Source-namespace paths
-	// are derived from it.
-	dataDir         string
-	sourceNamespace *vfs.MountNamespace
+	host *Host `state:"nosave"`
 }
 
 // filesystem implements vfs.FilesystemImpl.
@@ -70,10 +63,9 @@ type filesystem struct {
 
 	// source, readonly and exclusive locate and configure the pinned host root;
 	// a restore resolves them again. All are immutable.
-	source        string
-	readonly      bool
-	exclusive     bool
-	resourceMount bool
+	source    string
+	readonly  bool
+	exclusive bool
 
 	// clock is a realtime clock used to set timestamps in file operations.
 	clock ktime.Clock
@@ -208,7 +200,7 @@ func (fs *filesystem) Release(ctx context.Context) {
 	// have released all external resources above rather than relying on dentry
 	// destructors. fs.root may be nil if creating the client or initializing the
 	// root dentry failed in GetFilesystem.
-	if fs.root != nil && (fs.resourceMount || refs.GetLeakMode() != refs.NoLeakChecking) {
+	if fs.root != nil && refs.GetLeakMode() != refs.NoLeakChecking {
 		fs.renameMu.Lock()
 		fs.root.releaseExtraRefsRecursiveLocked(ctx)
 		fs.evictAllCachedDentriesLocked(ctx, false /* keepRenameMu */)

@@ -239,9 +239,9 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		// There is no docker-proxy binary: the bridge driver publishes ports
 		// itself.
 		"--userland-proxy=false",
-		// tini is packaged in the APK runtime resources under opt/init/tini and
-		// bind-mounted read-only by Sentry from its source namespace when --init is used.
-		"--init-path", filepath.Join(decorfs.ResourcePath(dataDir), assets.InitResourcePath),
+		// tini is packaged in the APK EROFS image under opt/init/tini and
+		// bind-mounted read-only by Sentry from the mounted image when --init is used.
+		"--init-path", filepath.Join(assets.SourcePath(dataDir), assets.InitResourcePath),
 	})
 
 	runtime := registerTaskRuntime(host, dataDir, supported)

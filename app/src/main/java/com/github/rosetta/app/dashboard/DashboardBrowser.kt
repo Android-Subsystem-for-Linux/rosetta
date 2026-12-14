@@ -595,7 +595,7 @@ class DashboardBrowser(
         const val LEGACY_BRIDGE_NAME = "__rosettaNative"
         const val SCRIPT_ASSET = "bridge.js"
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
-        const val FONT_ASSET_DIR = "mnt/opt/graphics/share/fonts/harmonyos-sans"
+        const val FONT_ASSET_DIR = "fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
 
         val BUNDLED_FONT_FILES = setOf(
@@ -605,12 +605,9 @@ class DashboardBrowser(
             "HarmonyOS_Sans_SC_Medium.ttf",
             "HarmonyOS_Sans_SC_Bold.ttf",
             "HarmonyOS_Sans_SC_Black.ttf",
-            "HarmonyOS_Sans_Thin_Italic.ttf",
-            "HarmonyOS_Sans_Light_Italic.ttf",
             "HarmonyOS_Sans_Regular_Italic.ttf",
             "HarmonyOS_Sans_Medium_Italic.ttf",
             "HarmonyOS_Sans_Bold_Italic.ttf",
-            "HarmonyOS_Sans_Black_Italic.ttf",
         )
     }
 }

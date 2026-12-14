@@ -32,10 +32,10 @@
 
 - assets 资源统一由 `runtime/core/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
 - Go mobile 产品的 APK 资产读取与挂载：
-  - **整树只读挂载**：只经 APK assets API 读取未压缩的 `assets/mnt/`，由 decorfs 单次 1:1 整树只读挂入容器 `/mnt/asl/`（含静态 `opt/{audio,glibc,graphics,init,xta64}` 与 `{}` `.metadata` 占位的只读纯空挂载点 `run/{pulse,wayland,xdg}`，不建 `/mnt/asl` 骨架 `tmpfs`）；禁止解包整棵资源树或把副本目录当作资源来源。
-  - **隐身 `.metadata` 权限判定**：各目录消费对外完全隐身的 `.metadata`（`executables` 赋予 `0555`、`symlinks` 物化为 `S_IFLNK | 0777`、空对象 `{}` 物化为 `0555` 只读纯空目录、其余普通文件一律 `0444`，不做文件头魔数嗅探）；`.metadata` 经进程内 `ReadFile` 读取，不走 AppFuse。
-  - **FD 交付与回退**：普通可映射文件由 Supervisor 按规范路径缓存 FD 至进程退出并经 AIDL 交付副本——AppFuse 可用且允许只读共享映射时保留代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Supervisor 判定，Go 侧不探测。
-- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
+  - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
+  - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
+  - **单 FD 交付与回退**：`mnt.erofs` 由 Supervisor 缓存唯一原件 FD 至进程退出并经 AIDL 交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Supervisor 判定，Go 侧不探测。
+- 非 Go mobile 的程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
 

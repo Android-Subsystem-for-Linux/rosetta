@@ -7,12 +7,13 @@ import (
 	"debug/elf"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
-	"path"
 	"strings"
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	goerofs "github.com/erofs/go-erofs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -20,68 +21,83 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func readResource(t *testing.T, resources assets.Resources, name string) []byte {
+func openPackagedEROFS(t *testing.T) (fs.FS, func()) {
 	t.Helper()
-	raw, err := resources.OpenFD(name)
+	raw, err := assets.New(nil).OpenImageFD()
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := os.NewFile(uintptr(raw), name)
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(file)
+	file := os.NewFile(uintptr(raw), assets.ImageName)
+	img, err := goerofs.Open(file)
 	if err != nil {
+		_ = file.Close()
 		t.Fatal(err)
 	}
-	return data
+	return img, func() { _ = file.Close() }
 }
 
 func TestRuntimeResourceMounts(t *testing.T) {
+	img, closeImg := openPackagedEROFS(t)
+	defer closeImg()
+
 	bootProbePlatform{}.stageDecorFSRoot(t, false, func(runtime *Runtime, _ string) {
 		ctx := runtime.Kernel.SupervisorContext()
-		fs := runtime.Kernel.VFS()
+		vfsObj := runtime.Kernel.VFS()
 		root := runtime.rootMount.Root(ctx)
 		defer root.DecRef(ctx)
-		resources := assets.New(nil)
-		var walk func(string)
-		walk = func(directory string) {
-			entries, err := resources.ReadDir(directory)
-			if err != nil {
-				t.Fatal(err)
+
+		if err := fs.WalkDir(img, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || name == "." {
+				return err
 			}
-			for _, entry := range entries {
-				name := path.Join(directory, entry.Name)
-				// 字面路径就是 guest 契约：常量跟着实现一起漂移时，这里必须失败。
-				target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/" + name)}
-				if entry.Mode.IsDir() {
-					stat, err := fs.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{})
-					if err != nil || stat.Mode != linux.ModeDirectory|0o555 {
-						t.Fatalf("resource dir %s: mode=%#o err=%v, want dir 0555", name, stat.Mode, err)
-					}
-					walk(name)
-					continue
+			// 字面路径就是 guest 契约：常量跟着实现一起漂移时，这里必须失败。
+			target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/" + name)}
+			info, err := fs.Lstat(img, name)
+			if err != nil {
+				return err
+			}
+			stat, err := vfsObj.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{})
+			if err != nil {
+				t.Fatalf("resource %s stat: %v", name, err)
+			}
+			mode := info.Mode()
+			switch {
+			case mode.IsDir():
+				if stat.Mode != linux.ModeDirectory|0o555 {
+					t.Fatalf("resource dir %s: mode=%#o, want dir 0555", name, stat.Mode)
 				}
-				if entry.Name == ".metadata" {
-					if _, err := fs.StatAt(ctx, runtime.RootCreds, target, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
-						t.Fatalf("hidden metadata %s visible: err=%v", name, err)
-					}
-					continue
+			case mode&fs.ModeSymlink != 0:
+				wantTarget, err := fs.ReadLink(img, name)
+				if err != nil {
+					t.Fatalf("image ReadLink(%s): %v", name, err)
 				}
-				original := readResource(t, resources, name)
-				file, err := fs.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+				gotTarget, err := vfsObj.ReadlinkAt(ctx, runtime.RootCreds, target)
+				if err != nil || gotTarget != wantTarget {
+					t.Fatalf("resource symlink %s = %q err=%v, want %q", name, gotTarget, err, wantTarget)
+				}
+			default:
+				original, err := fs.ReadFile(img, name)
+				if err != nil {
+					t.Fatalf("image ReadFile(%s): %v", name, err)
+				}
+				file, err := vfsObj.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 				if err != nil {
 					t.Fatalf("resource %s: %v", name, err)
 				}
-				copy := make([]byte, len(original))
-				n, err := file.PRead(ctx, usermem.BytesIOSequence(copy), 0, vfs.ReadOptions{})
+				got := make([]byte, len(original))
+				n, err := file.PRead(ctx, usermem.BytesIOSequence(got), 0, vfs.ReadOptions{})
 				file.DecRef(ctx)
-				if err != nil || n != int64(len(original)) || !bytes.Equal(copy, original) {
+				if err != nil || n != int64(len(original)) || !bytes.Equal(got, original) {
 					t.Fatalf("resource tree differs at %s: n=%d err=%v", name, n, err)
 				}
 			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		walk(".")
+
 		for _, legacy := range []string{"/mnt/asl/init", "/mnt/asl/docker"} {
-			if _, err := fs.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(legacy)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
+			if _, err := vfsObj.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(legacy)}, &vfs.StatOptions{}); !errors.Is(err, linuxerr.ENOENT) {
 				t.Fatalf("unexpected legacy entry %s in container: err=%v", legacy, err)
 			}
 		}
@@ -94,21 +110,27 @@ func TestRuntimeResourceMounts(t *testing.T) {
 			{path: "/mnt/asl/opt/glibc/lib/libc.so.6", mode: linux.ModeRegular | 0o555},
 			{path: "/mnt/asl/opt/glibc/SHA256SUMS", mode: linux.ModeRegular | 0o444},
 		} {
-			stat, err := fs.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(check.path)}, &vfs.StatOptions{})
+			stat, err := vfsObj.StatAt(ctx, runtime.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(check.path)}, &vfs.StatOptions{})
 			if err != nil || stat.Mode != check.mode {
 				t.Fatalf("%s stat mode=%#o err=%v, want %#o", check.path, stat.Mode, err, check.mode)
 			}
 		}
 		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/mnt/asl/opt/xta64/boot")}
-		if _, err := fs.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !errors.Is(err, linuxerr.EROFS) {
+		if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, target, &vfs.OpenOptions{Flags: linux.O_WRONLY}); !errors.Is(err, linuxerr.EROFS) {
 			t.Fatalf("resource write: %v", err)
 		}
 	})
 }
 
 func TestBox64NativeRuntime(t *testing.T) {
-	resources := assets.New(nil)
-	file, err := elf.NewFile(bytes.NewReader(readResource(t, resources, "opt/xta64/boot")))
+	img, closeImg := openPackagedEROFS(t)
+	defer closeImg()
+
+	bootBytes, err := fs.ReadFile(img, "opt/xta64/boot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := elf.NewFile(bytes.NewReader(bootBytes))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +153,13 @@ func TestBox64NativeRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := resources.ReadDir("opt/glibc/lib")
+	entries, err := fs.ReadDir(img, "opt/glibc/lib")
 	if err != nil {
 		t.Fatal(err)
 	}
 	present := make(map[string]bool)
 	for _, entry := range entries {
-		present[entry.Name] = true
+		present[entry.Name()] = true
 	}
 	// glibc 在首次 pthread_exit/取消时才 dlopen libgcc_s，它不会出现在 Box64 的 NEEDED 中。
 	for _, name := range append(dependencies, "libgcc_s.so.1") {

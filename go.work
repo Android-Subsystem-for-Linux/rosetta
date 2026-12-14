@@ -4,5 +4,6 @@ use (
 	./runtime/core/sentry
 	./tests/devtools
 	./tools/device
+	./tools/erofs-packer
 	./tools/systrap-sync
 )
