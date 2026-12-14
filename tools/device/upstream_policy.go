@@ -165,7 +165,7 @@ func (p *upstreamPolicy) resolveTargets() error {
 		}
 		call, name := starlarkCall(statement)
 		switch {
-		case name == "package":
+		case name == "package" || name == "test_suite":
 			continue
 		case name != "syscall_test":
 			return fmt.Errorf("test/syscalls/BUILD:%d: unsupported statement", statementLine(statement))
