@@ -130,6 +130,10 @@ class CliTest(unittest.TestCase):
         self.assertIsNotNone(hlp.local)
         self.assertIsNone(hlp.start)
 
+        # Click --help exits with code 0 (mapped to None, not internal parse error).
+        self.assertEqual(parse_devtools_args(["--help"]), ("", None))
+        self.assertEqual(parse_devtools_args(["docker", "--help"]), ("", None))
+
     def test_run_create_restore_bundle_network(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:

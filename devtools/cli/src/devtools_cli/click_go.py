@@ -126,13 +126,19 @@ def invoke_click(
 ) -> object:
     """Invoke a Click command with standalone_mode=False, mapping Click errors to UsageError."""
     try:
-        return cmd.main(args=list(args), prog_name=prog_name, obj=obj, standalone_mode=False)
+        result = cmd.main(args=list(args), prog_name=prog_name, obj=obj, standalone_mode=False)
     except click.UsageError as exc:
         raise UsageError(f"{prog_name}: {exc.format_message()}") from exc
     except click.exceptions.Exit as exc:
         if exc.exit_code == 0:
             return None
         raise UsageError(f"{prog_name}: exited with status {exc.exit_code}") from exc
+    # Click catches Exit inside main(standalone_mode=False) and returns its integer exit_code.
+    if isinstance(result, int) and not isinstance(result, bool):
+        if result == 0:
+            return None
+        raise UsageError(f"{prog_name}: exited with status {result}")
+    return result
 
 
 def emit_help(cmd: click.Command, prog_name: str) -> None:
