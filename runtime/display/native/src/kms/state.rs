@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
+use std::time::Duration;
 
 use log::warn;
 use rustix::io::dup;
@@ -21,6 +22,7 @@ use super::seqpacket::send_packet;
 use super::server::{ControlMsg, KmsDisplayConfig, KmsEvents};
 
 const DUMB_RING_SLOTS: usize = 4;
+const MODE_MATCH_TIMEOUT: Duration = Duration::from_millis(1_200);
 
 struct OwnedBackendBuffer {
     backend: Arc<dyn DisplayBackend>,
@@ -138,6 +140,7 @@ pub(super) struct ServerState {
     surface_presented: bool,
     attach_min_seq: u64,
     redraw_pending_since_attach: bool,
+    mode_match_deadline: Option<Instant>,
     next_frame_seq: u64,
     vblank_seq: u64,
     fbs: HashMap<u32, KmsFb>,
@@ -169,6 +172,7 @@ impl ServerState {
             surface_presented: false,
             attach_min_seq: 1,
             redraw_pending_since_attach: false,
+            mode_match_deadline: None,
             next_frame_seq: 1,
             vblank_seq: 0,
             fbs: HashMap::new(),
@@ -184,6 +188,25 @@ impl ServerState {
 
     pub(super) fn has_paced_completion(&self) -> bool {
         self.paced_completion.is_some()
+    }
+
+    pub(super) fn mode_match_deadline(&self) -> Option<Instant> {
+        self.mode_match_deadline
+    }
+
+    fn planes_match_config(&self, planes: &[SavedPlaneSpec]) -> bool {
+        let Some(primary) = planes.iter().find(|p| p.plane_idx == 0) else {
+            return true;
+        };
+        let dst_w = primary.dst_right.saturating_sub(primary.dst_left);
+        let dst_h = primary.dst_bottom.saturating_sub(primary.dst_top);
+        dst_w == self.config.width as i32 && dst_h == self.config.height as i32
+    }
+
+    pub(super) fn on_mode_match_timeout(&mut self) {
+        if self.mode_match_deadline.take().is_some() {
+            self.resubmit_for_redraw();
+        }
     }
 
     pub(super) fn display_info(&self) -> KmsDisplayInfo {
@@ -223,6 +246,7 @@ impl ServerState {
         self.pending_vblank_wait = false;
         self.paced_completion = None;
         self.redraw_pending_since_attach = false;
+        self.mode_match_deadline = None;
         self.set_surface_presented(false);
         self.set_kms_active(false);
     }
@@ -491,6 +515,19 @@ impl ServerState {
             return;
         }
 
+        if let Some(deadline) = self.mode_match_deadline {
+            if self.planes_match_config(&commit.saved_planes) {
+                self.mode_match_deadline = None;
+            } else if Instant::now() < deadline {
+                self.current_displayed = commit.buffers;
+                self.last_active_planes = commit.saved_planes;
+                self.arm_paced_completion(Some(commit.commit_id), false, pace_timer);
+                return;
+            } else {
+                self.mode_match_deadline = None;
+            }
+        }
+
         let seq = self.next_frame_seq;
         self.next_frame_seq = self.next_frame_seq.wrapping_add(1).max(1);
         self.in_flight = Some(InFlightCommit {
@@ -505,6 +542,13 @@ impl ServerState {
     pub(super) fn resubmit_for_redraw(&mut self) {
         if !self.attached || self.in_flight.is_some() || self.last_active_planes.is_empty() {
             return;
+        }
+        if let Some(deadline) = self.mode_match_deadline {
+            if self.planes_match_config(&self.last_active_planes) || Instant::now() >= deadline {
+                self.mode_match_deadline = None;
+            } else {
+                return;
+            }
         }
         self.redraw_pending_since_attach = true;
         let layers = self
@@ -680,8 +724,9 @@ impl ServerState {
         let mut trigger_redraw = false;
         let changed = match msg {
             ControlMsg::Configure { config, attached } => {
-                let diff = self.config.width != config.width
-                    || self.config.height != config.height
+                let size_changed =
+                    self.config.width != config.width || self.config.height != config.height;
+                let diff = size_changed
                     || self.config.refresh_mhz != config.refresh_mhz
                     || (self.config.scale - config.scale).abs() > f32::EPSILON
                     || self.attached != attached;
@@ -691,7 +736,17 @@ impl ServerState {
                 self.set_surface_presented(false);
                 if attached {
                     self.attach_min_seq = self.next_frame_seq;
-                    trigger_redraw = true;
+                    let waiting_for_modeset = size_changed
+                        || (!self.last_active_planes.is_empty()
+                            && !self.planes_match_config(&self.last_active_planes));
+                    if waiting_for_modeset {
+                        self.mode_match_deadline = Some(Instant::now() + MODE_MATCH_TIMEOUT);
+                    } else {
+                        self.mode_match_deadline = None;
+                        trigger_redraw = true;
+                    }
+                } else {
+                    self.mode_match_deadline = None;
                 }
                 diff
             }
@@ -727,7 +782,16 @@ impl ServerState {
                 self.set_surface_presented(false);
                 if attached {
                     self.attach_min_seq = self.next_frame_seq;
-                    trigger_redraw = true;
+                    if !self.last_active_planes.is_empty()
+                        && !self.planes_match_config(&self.last_active_planes)
+                    {
+                        self.mode_match_deadline = Some(Instant::now() + MODE_MATCH_TIMEOUT);
+                    } else {
+                        self.mode_match_deadline = None;
+                        trigger_redraw = true;
+                    }
+                } else {
+                    self.mode_match_deadline = None;
                 }
                 diff
             }

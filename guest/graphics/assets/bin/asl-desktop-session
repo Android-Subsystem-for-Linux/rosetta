@@ -42,6 +42,17 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
+SAFE_INSETS_ENV="/mnt/asl/run/display/safe-insets.env"
+ASL_DISPLAY_SAFE_TOP_PX=0
+ASL_HOST_TZ=""
+if [ -r "${SAFE_INSETS_ENV}" ]; then
+    # shellcheck disable=SC1090
+    . "${SAFE_INSETS_ENV}" 2>/dev/null || true
+fi
+if [ -z "${TZ:-}" ] && [ -n "${ASL_HOST_TZ:-}" ]; then
+    export TZ="${ASL_HOST_TZ}"
+fi
+
 # Select desktop compositor automatically when no explicit command is given.
 if [ "$#" -eq 0 ]; then
     if command -v phosh-session >/dev/null 2>&1; then
@@ -166,12 +177,6 @@ if [ "${DESKTOP_KIND}" = "plasma" ]; then
         printf '\n[Wayland]\nInputMethod=%s/applications/asl-ime.desktop\n' "${GRAPHICS_SHARE}" >> "${KWIN_CFG_DIR}/kwinrc"
     fi
 elif [ "${DESKTOP_KIND}" = "phosh" ]; then
-    SAFE_INSETS_ENV="/mnt/asl/run/display/safe-insets.env"
-    ASL_DISPLAY_SAFE_TOP_PX=0
-    if [ -r "${SAFE_INSETS_ENV}" ]; then
-        # shellcheck disable=SC1090
-        . "${SAFE_INSETS_ENV}" 2>/dev/null || true
-    fi
     if [ "${ASL_DISPLAY_SAFE_TOP_PX:-0}" -gt 0 ] 2>/dev/null; then
         # Enable PhoshLayoutManager cutout/corner avoidance on the virtual DRM connector so the
         # clock shifts clear of punch-hole cutouts and indicators clear rounded display corners.
@@ -199,9 +204,27 @@ phosh-home.p-solid,
 phosh-home .phosh-home-bar,
 phosh-home.p-solid .phosh-home-bar {
   background-color: transparent;
+  min-height: 0;
 }
-/* asl-safe-insets-end */
+phosh-home .phosh-home-bar,
+phosh-home-bar {
+  opacity: 0;
+}
 EOF
+    if [ ! -d /sys/class/power_supply ] || [ -z "$(ls -A /sys/class/power_supply 2>/dev/null)" ]; then
+        cat >> "${GTK3_CSS}" << 'EOF'
+phosh-battery-info,
+phosh-battery-info *,
+phosh-batteryinfo,
+phosh-batteryinfo * {
+  opacity: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+EOF
+    fi
+    printf '/* asl-safe-insets-end */\n' >> "${GTK3_CSS}"
 fi
 
 # 4. Run the desktop compositor inside a session D-Bus along with asl-guest-agent.

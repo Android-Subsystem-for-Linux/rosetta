@@ -22,6 +22,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
@@ -342,10 +343,13 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         var alreadyRunning = false
         if (existing.code == 200) {
             val inspected = JSON.parseToJsonElement(existing.body).jsonObject
-            val currentImage = inspected["Config"]?.jsonObject?.get("Image")?.jsonPrimitive?.content
+            val config = inspected["Config"]?.jsonObject
+            val currentImage = config?.get("Image")?.jsonPrimitive?.content
+            val hasSelfLabel = config?.get("Labels")?.jsonObject
+                ?.get(LABEL_ARCANE)?.jsonPrimitive?.content == "true"
             alreadyRunning = inspected["State"]?.jsonObject?.get("Running")
                 ?.jsonPrimitive?.booleanOrNull == true
-            if (currentImage != imageRef) {
+            if (currentImage != imageRef || !hasSelfLabel) {
                 if (alreadyRunning) {
                     runCatching { docker.postJson("/containers/$CONTAINER_NAME/stop?t=5") }
                         .onFailure {}
@@ -354,7 +358,9 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
                 check(removed.code in setOf(200, 204, 404)) {
                     "Failed to remove old Arcane container (${removed.code}): ${removed.body}"
                 }
-                if (currentImage != null) removeReplacedImage(docker, currentImage)
+                if (currentImage != null && currentImage != imageRef) {
+                    removeReplacedImage(docker, currentImage)
+                }
                 needsCreate = true
                 alreadyRunning = false
             }
@@ -392,6 +398,10 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         secrets: ArcaneCredentials.Secrets,
     ): String = buildJsonObject {
         put("Image", imageRef)
+        putJsonObject("Labels") {
+            put(LABEL_ARCANE, "true")
+            put(LABEL_ARCANE_UPDATER, "false")
+        }
         putJsonObject("ExposedPorts") {
             putJsonObject("$ARCANE_PORT/tcp") {}
         }
@@ -409,7 +419,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
             add(JsonPrimitive("PUID=0"))
             add(JsonPrimitive("PGID=0"))
             add(JsonPrimitive("DOCKER_HOST=unix:///var/run/docker.sock"))
-            add(JsonPrimitive("TZ=UTC"))
+            add(JsonPrimitive("TZ=${TimeZone.getDefault().id}"))
         }
         putJsonObject("HostConfig") {
             put(
@@ -504,6 +514,8 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         private val JSON = Json { ignoreUnknownKeys = true }
         private const val ENGINE_ROLE_NAME = "engine"
         private const val CONTAINER_NAME = "rosetta-ui"
+        private const val LABEL_ARCANE = "com.getarcaneapp.arcane"
+        private const val LABEL_ARCANE_UPDATER = "com.getarcaneapp.arcane.updater"
         private const val IMAGE_META_ASSET = "ui-image.json"
         private const val IMAGE_TAR_ASSET = "ui-image.tar"
         private const val HEALTH_LIVENESS_INTERVAL = 100

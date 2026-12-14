@@ -32,7 +32,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -316,13 +319,17 @@ internal object RosettaTheme {
         .border(1.dp, borderColor, shape)
         .drawWithContent {
             drawContent()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val clip = Path().apply { addOutline(outline) }
             val inset = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
-            drawLine(
-                color = topHighlightColor,
-                start = Offset(inset, 1.dp.toPx()),
-                end = Offset(size.width - inset, 1.dp.toPx()),
-                strokeWidth = 1.dp.toPx(),
-            )
+            clipPath(clip) {
+                drawLine(
+                    color = topHighlightColor,
+                    start = Offset(inset, 1.dp.toPx()),
+                    end = Offset(size.width - inset, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
         }
 
     /**

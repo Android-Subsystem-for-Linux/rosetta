@@ -78,11 +78,18 @@ internal class DashboardScreen(
         updateBars(host.pageDark)
     }
 
+    fun syncSystemBars() {
+        if (!launching) updateBars(host.pageDark)
+    }
+
     @Composable
     fun Content(covered: Boolean = false) {
         val interactive = !covered && !launching && restoreScreen == null
         ReportDrawnWhen { !launching }
-        BackHandler(enabled = interactive && host.canGoBack, onBack = host::goBack)
+        BackHandler(
+            enabled = interactive && (host.hasOverlay || host.canGoBack),
+            onBack = host::handleBack,
+        )
         if (!covered) {
             DashboardViewport.Observe(activity, host, launchScreen, restoreScreen)
         }

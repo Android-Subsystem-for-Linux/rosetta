@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use crate::evdev::{
     ABS_X, ABS_Y, BTN_EXTRA, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, DEV_ABS_MOUSE,
     DEV_KEYBOARD, DEV_REL_MOUSE, EV_ABS, EV_KEY, EV_REL, EvdevBatch, KEY_BACKSPACE, KEY_LEFTALT,
-    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_TAB, MAX_EVENTS_PER_PACKET, REL_HWHEEL, REL_HWHEEL_HI_RES,
-    REL_WHEEL, REL_WHEEL_HI_RES, REL_X, REL_Y, WHEEL_HI_RES_STEP, ascii_to_evdev,
-    key_event_to_evdev,
+    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_TAB, KEY_V, MAX_EVENTS_PER_PACKET, REL_HWHEEL,
+    REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES, REL_X, REL_Y, WHEEL_HI_RES_STEP,
+    ascii_to_evdev, key_event_to_evdev,
 };
 use crate::ime::{ImeEditorConfig, ImeEngine, TextInputSnapshot};
 use crate::multitouch::{MultitouchEngine, ThreeFingerSwipe, Viewport};
@@ -580,6 +580,9 @@ impl InputEngine {
     ) {
         match swipe {
             ThreeFingerSwipe::Overview => self.send_key_tap(KEY_LEFTMETA, now_ms, packets, ui),
+            ThreeFingerSwipe::NotificationPanel => {
+                self.send_key_combo(&[KEY_LEFTMETA, KEY_V], now_ms, packets);
+            }
             ThreeFingerSwipe::NextWindow => {
                 self.send_key_combo(&[KEY_LEFTALT, KEY_TAB], now_ms, packets);
             }

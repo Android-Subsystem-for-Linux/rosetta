@@ -110,6 +110,8 @@
     <string name="display_gesture_ime_v">Toggle keyboard</string>
     <string name="display_gesture_overview_k">3-finger swipe up</string>
     <string name="display_gesture_overview_v">Desktop overview (Super)</string>
+    <string name="display_gesture_panel_k">3-finger swipe down</string>
+    <string name="display_gesture_panel_v">Quick settings / notifications (Super+V)</string>
     <string name="display_gesture_switch_k">3-finger swipe L/R</string>
     <string name="display_gesture_switch_v">Switch windows (Alt+Tab)</string>
     <string name="display_hud_format">Zero-readback KMS · %1$s</string>

@@ -87,6 +87,9 @@ class DashboardHost @Inject constructor(
     var canGoBack by mutableStateOf(false)
         private set
 
+    var hasOverlay by mutableStateOf(false)
+        private set
+
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
@@ -118,12 +121,14 @@ class DashboardHost @Inject constructor(
         browser: DashboardBrowser,
     ): DashboardBridge {
         activeSession = session
+        hasOverlay = false
         val nextBridge = DashboardBridge(
             scope = mainScope,
             session = session,
             viewportSize = browser::viewportSize,
             viewport = ::viewportMessage,
             onScheme = ::onPageScheme,
+            onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
             onOpenDisplay = ::onOpenDisplay,
         )
@@ -184,6 +189,18 @@ class DashboardHost @Inject constructor(
         bridge?.focusTitle()
     }
 
+    fun onConfigurationChanged(config: Configuration) {
+        browser?.onConfigurationChanged(config)
+    }
+
+    fun handleBack() {
+        if (hasOverlay) {
+            bridge?.dismissOverlay()
+        } else {
+            browser?.goBack()
+        }
+    }
+
     fun goBack() {
         browser?.goBack()
     }
@@ -235,6 +252,7 @@ class DashboardHost @Inject constructor(
         freshSessionPending = true
         pendingPageFailure = null
         handedOver = false
+        hasOverlay = false
         bridge = null
         resetBackend(forceRebindEngine = false)
     }

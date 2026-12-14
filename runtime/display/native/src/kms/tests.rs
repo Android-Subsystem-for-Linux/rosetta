@@ -683,3 +683,175 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     assert!(!events.idle_inhibited.load(Ordering::Acquire));
     bridge.stop();
 }
+
+#[tokio::test]
+async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() {
+    let dir = TestDir::new("kms-orient");
+    let kms_sock = dir.0.join("kms");
+    let events = Arc::new(RecordedEvents::default());
+    let (senders, receivers) = KmsServer::prepare_channels();
+    let backend = Arc::new(MockBackend {
+        next_2d: AtomicU32::new(0x8000_0001),
+        open_cbs: Mutex::new(HashMap::new()),
+        uploaded_2d: Mutex::new(Vec::new()),
+        submitted_scenes: Mutex::new(Vec::new()),
+        on_frame_result: senders.frame_result_sender(),
+        on_vblank: senders.vblank_notifier(),
+    });
+    let server = KmsServer::start(
+        kms_sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::clone(&events) as Arc<dyn KmsEvents>,
+        KmsDisplayConfig {
+            width: 1080,
+            height: 2400,
+            refresh_mhz: 120_000,
+            scale: 2.0,
+            phys_width_mm: 70,
+            phys_height_mm: 155,
+        },
+        &DmabufFormatSet::default(),
+        receivers,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start KmsServer");
+
+    server.set_attached(true);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let build_commit = |commit_id: u64, fb_id: u32, w: u32, h: u32| {
+        let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
+        commit[0..8].copy_from_slice(&commit_id.to_le_bytes());
+        commit[8..12].copy_from_slice(&1u32.to_le_bytes());
+        commit[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
+        commit[16..20].copy_from_slice(&1u32.to_le_bytes());
+        let p0 = KMS_WIRE_COMMIT_HDR;
+        commit[p0..p0 + 4].copy_from_slice(&0u32.to_le_bytes());
+        commit[p0 + 4..p0 + 8].copy_from_slice(&fb_id.to_le_bytes());
+        commit[p0 + 16..p0 + 20].copy_from_slice(&(w << 16).to_le_bytes());
+        commit[p0 + 20..p0 + 24].copy_from_slice(&(h << 16).to_le_bytes());
+        commit[p0 + 32..p0 + 36].copy_from_slice(&w.to_le_bytes());
+        commit[p0 + 36..p0 + 40].copy_from_slice(&h.to_le_bytes());
+        commit[p0 + 48..p0 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
+        commit[p0 + 56..p0 + 60].copy_from_slice(&(-1i32).to_le_bytes());
+        commit
+    };
+
+    let sock_path = kms_sock.clone();
+    let sock = tokio::task::spawn_blocking(move || {
+        let sock = connect_client(&sock_path).expect("connect kms");
+        let mut add_port = [0u8; 40];
+        add_port[0..4].copy_from_slice(&10u32.to_le_bytes());
+        add_port[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
+        add_port[8..12].copy_from_slice(&0x100u32.to_le_bytes());
+        add_port[12..16].copy_from_slice(&1080u32.to_le_bytes());
+        add_port[16..20].copy_from_slice(&2400u32.to_le_bytes());
+        add_port[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add_port, &[])
+                .0
+                .flags,
+            0
+        );
+
+        let mut add_land = [0u8; 40];
+        add_land[0..4].copy_from_slice(&20u32.to_le_bytes());
+        add_land[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
+        add_land[8..12].copy_from_slice(&0x200u32.to_le_bytes());
+        add_land[12..16].copy_from_slice(&2400u32.to_le_bytes());
+        add_land[16..20].copy_from_slice(&1080u32.to_le_bytes());
+        add_land[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, &add_land, &[])
+                .0
+                .flags,
+            0
+        );
+
+        let commit = build_commit(1, 10, 1080, 2400);
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[])
+                .0
+                .flags,
+            0
+        );
+        let mut ev_buf = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("flip 1");
+        assert_eq!(
+            decode_header(&ev_buf[..n]).unwrap().0.op,
+            KMS_EVENT_FLIP_COMPLETE
+        );
+        sock
+    })
+    .await
+    .unwrap();
+    assert!(events.surface_presented.load(Ordering::Acquire));
+    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
+
+    // Rotate to landscape: stale portrait buffer must NOT be resubmitted or mark presented.
+    server.update_configure(
+        KmsDisplayConfig {
+            width: 2400,
+            height: 1080,
+            refresh_mhz: 120_000,
+            scale: 2.0,
+            phys_width_mm: 155,
+            phys_height_mm: 70,
+        },
+        true,
+    );
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!events.surface_presented.load(Ordering::Acquire));
+    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
+
+    let sock = tokio::task::spawn_blocking(move || {
+        let mut ev_buf = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("display changed");
+        assert_eq!(
+            decode_header(&ev_buf[..n]).unwrap().0.op,
+            KMS_EVENT_DISPLAY_CHANGED
+        );
+
+        // Stale portrait commit before guest completes modeset must be paced, not presented.
+        let stale = build_commit(2, 10, 1080, 2400);
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &stale, &[])
+                .0
+                .flags,
+            0
+        );
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("paced flip 2");
+        assert_eq!(
+            decode_header(&ev_buf[..n]).unwrap().0.op,
+            KMS_EVENT_FLIP_COMPLETE
+        );
+        sock
+    })
+    .await
+    .unwrap();
+    assert!(!events.surface_presented.load(Ordering::Acquire));
+    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
+
+    // Matching landscape commit lifts the mode-match gate and presents immediately.
+    tokio::task::spawn_blocking(move || {
+        let land = build_commit(3, 20, 2400, 1080);
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 5, &land, &[])
+                .0
+                .flags,
+            0
+        );
+        let mut ev_buf = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("flip 3");
+        assert_eq!(
+            decode_header(&ev_buf[..n]).unwrap().0.op,
+            KMS_EVENT_FLIP_COMPLETE
+        );
+        drop(sock);
+    })
+    .await
+    .unwrap();
+    assert!(events.surface_presented.load(Ordering::Acquire));
+    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 2);
+    server.stop();
+}

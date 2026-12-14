@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,11 +39,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
 import com.github.rosetta.app.display.controls.DisplayConnectionOverlay
@@ -128,11 +133,31 @@ internal object DisplayScreen {
                 )
             }
             val imeBottomPx = WindowInsets.ime.getBottom(density)
-            val safeInsets = Insets.of(
-                cutoutInsets.left,
+            val navInsets = WindowInsets.navigationBars
+            val gestureInsets = WindowInsets.mandatorySystemGestures
+            val rootView = LocalView.current
+            val persistentNav = ViewCompat.getRootWindowInsets(rootView)
+                ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
+                ?: Insets.NONE
+            val hudSafeInsets = Insets.of(
+                maxOf(
+                    cutoutInsets.left,
+                    navInsets.getLeft(density, layoutDirection),
+                    persistentNav.left,
+                ),
                 cutoutInsets.top,
-                cutoutInsets.right,
-                maxOf(cutoutInsets.bottom, imeBottomPx),
+                maxOf(
+                    cutoutInsets.right,
+                    navInsets.getRight(density, layoutDirection),
+                    persistentNav.right,
+                ),
+                maxOf(
+                    cutoutInsets.bottom,
+                    navInsets.getBottom(density),
+                    gestureInsets.getBottom(density),
+                    persistentNav.bottom,
+                    imeBottomPx,
+                ),
             )
 
             var rootWidth by remember { mutableIntStateOf(0) }
@@ -176,7 +201,7 @@ internal object DisplayScreen {
                     oneShotRightClick = state.oneShotRightClick,
                     toast = state.toast,
                     cutoutInsets = cutoutInsets,
-                    safeInsets = safeInsets,
+                    safeInsets = hudSafeInsets,
                     zoomState = zoomState,
                     touchVisualState = touchVisualState,
                     onResetZoom = actions::onResetZoom,
@@ -189,7 +214,7 @@ internal object DisplayScreen {
                     DisplayVirtualMousePod.Content(
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
-                        safeInsets = safeInsets,
+                        safeInsets = hudSafeInsets,
                         xFraction = state.prefs.mousePodXFraction,
                         yFraction = state.prefs.mousePodYFraction,
                         dragLocked = state.dragLocked,
@@ -207,7 +232,7 @@ internal object DisplayScreen {
                     DisplayFloatingHandle.Content(
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
-                        safeInsets = safeInsets,
+                        safeInsets = hudSafeInsets,
                         dockedRight = state.prefs.orbOnRight,
                         yFraction = state.prefs.orbYFraction,
                         edgePeekEnabled = state.prefs.edgePeekHandle,
@@ -222,7 +247,7 @@ internal object DisplayScreen {
                 if (state.isConnectedAndReady && state.keyboardOpen) {
                     DisplayExtraKeysBar.Content(
                         stickyModifiers = state.stickyModifiers,
-                        cutoutInsets = cutoutInsets,
+                        cutoutInsets = hudSafeInsets,
                         imeBottomPx = imeBottomPx,
                         onSendKeyTap = actions::onSendKeyTap,
                         onToggleStickyModifier = actions::onToggleStickyModifier,
@@ -235,7 +260,7 @@ internal object DisplayScreen {
                 PanelOverlayHost(
                     state = state,
                     zoomState = zoomState,
-                    safeInsets = safeInsets,
+                    safeInsets = hudSafeInsets,
                     actions = actions,
                 )
 

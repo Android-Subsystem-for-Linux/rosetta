@@ -70,6 +70,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -602,6 +603,10 @@ internal object DashboardStatusCapsule {
         onHeightMeasured: (Int) -> Unit,
     ) {
         val context = LocalContext.current
+        val density = LocalDensity.current
+        val windowHeightDp =
+            LocalWindowInfo.current.containerSize.height / density.density.coerceAtLeast(1f)
+        val detailMaxHeight = (windowHeightDp * 0.28f).dp.coerceIn(68.dp, 152.dp)
         val tokens = RosettaTheme.tokens
         Column(
             modifier = Modifier
@@ -625,7 +630,7 @@ internal object DashboardStatusCapsule {
                     lineHeight = 17.sp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 152.dp)
+                        .heightIn(max = detailMaxHeight)
                         .background(tokens.page, DetailsShape)
                         .border(1.dp, tokens.border, DetailsShape)
                         .verticalScroll(rememberScrollState())

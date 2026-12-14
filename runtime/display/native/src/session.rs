@@ -425,17 +425,17 @@ fn start_display_stack(
     };
     let gpu_info = kumquat.gpu_info().clone();
     let resolved_info = NativeGpuInfo {
-        vendor: if gpu_info.vendor.is_empty() {
+        vendor: if !probed.vendor.is_empty() {
             probed.vendor
         } else {
             gpu_info.vendor
         },
-        renderer: if gpu_info.renderer.is_empty() {
+        renderer: if !probed.renderer.is_empty() {
             probed.renderer
         } else {
             gpu_info.renderer
         },
-        version: if gpu_info.version.is_empty() {
+        version: if !probed.version.is_empty() {
             probed.version
         } else {
             gpu_info.version
@@ -787,12 +787,15 @@ impl NativeDisplaySession {
         let bottom = bottom_px.max(0);
         let left = left_px.max(0);
         let right = right_px.max(0);
-        let content = format!(
+        let mut content = format!(
             "ASL_DISPLAY_SAFE_TOP_PX={top}\n\
              ASL_DISPLAY_SAFE_BOTTOM_PX={bottom}\n\
              ASL_DISPLAY_SAFE_LEFT_PX={left}\n\
              ASL_DISPLAY_SAFE_RIGHT_PX={right}\n"
         );
+        if let Some(tz) = host_timezone_id() {
+            content.push_str(&format!("ASL_HOST_TZ='{tz}'\n"));
+        }
         let tmp = dir.join(".safe-insets.env.tmp");
         let dst = dir.join("safe-insets.env");
         if std::fs::write(&tmp, content).is_ok() {
@@ -908,4 +911,17 @@ impl NativeDisplaySession {
             let _ = task::spawn_blocking(move || running.stop_blocking()).await;
         }
     }
+}
+
+fn host_timezone_id() -> Option<String> {
+    let raw = crate::presenter::surface_control_api::read_system_property(c"persist.sys.timezone")?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }

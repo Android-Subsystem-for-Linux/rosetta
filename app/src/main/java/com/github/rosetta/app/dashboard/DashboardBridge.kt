@@ -48,6 +48,7 @@ class DashboardBridge(
     private val viewportSize: () -> IntSize,
     private val viewport: () -> JsonObject,
     private val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
+    private val onOverlay: (open: Boolean) -> Unit,
     private val onDownload: (name: String, data: ByteArray) -> Unit,
     private val onOpenDisplay: (
         containerId: String,
@@ -97,6 +98,9 @@ class DashboardBridge(
     private class Scheme(val dark: Boolean, val oled: Boolean = false)
 
     @Serializable
+    private class OverlayState(val open: Boolean = false)
+
+    @Serializable
     private class Download(val name: String, val data: String)
 
     private val supervisor: Supervisor = session.supervisor
@@ -143,6 +147,8 @@ class DashboardBridge(
 
     fun focusTitle() = post(buildJsonObject { put("type", "focusTitle") })
 
+    fun dismissOverlay() = post(buildJsonObject { put("type", "dismissOverlay") })
+
     fun onMessage(view: WebView, raw: String, channel: HostChannel) {
         // SerializationException and JSON accessor errors are IllegalArgumentExceptions.
         try {
@@ -160,6 +166,10 @@ class DashboardBridge(
 
                 "scheme" -> JSON.decodeFromJsonElement<Scheme>(content).let {
                     onScheme(it.dark, it.oled)
+                }
+
+                "overlay" -> JSON.decodeFromJsonElement<OverlayState>(content).let {
+                    onOverlay(it.open)
                 }
 
                 "download" -> JSON.decodeFromJsonElement<Download>(content).let {

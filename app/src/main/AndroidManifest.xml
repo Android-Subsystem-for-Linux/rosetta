@@ -17,7 +17,7 @@
         android:theme="@style/Theme.Rosetta">
         <activity
             android:name="com.github.rosetta.app.MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true"
             android:theme="@style/Theme.Rosetta.Starting"
             android:windowSoftInputMode="adjustResize">

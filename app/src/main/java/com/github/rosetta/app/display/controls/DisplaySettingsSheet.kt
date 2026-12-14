@@ -3,7 +3,6 @@ package com.github.rosetta.app.display.controls
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +64,7 @@ internal object DisplaySettingsSheet {
         R.string.display_gesture_zoom_k to R.string.display_gesture_zoom_v,
         R.string.display_gesture_ime_k to R.string.display_gesture_ime_v,
         R.string.display_gesture_overview_k to R.string.display_gesture_overview_v,
+        R.string.display_gesture_panel_k to R.string.display_gesture_panel_v,
         R.string.display_gesture_switch_k to R.string.display_gesture_switch_v,
     )
 
@@ -83,8 +83,8 @@ internal object DisplaySettingsSheet {
             val maxCardHeight = (maxHeight * 0.84f).coerceAtLeast(240.dp)
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 520.dp)
+                    .fillMaxWidth()
                     .heightIn(max = maxCardHeight)
                     .elevatedSurface(
                         shape = RosettaTheme.Shapes.xxxl,
@@ -202,19 +202,22 @@ internal object DisplaySettingsSheet {
         )
         SectionCard(title = stringResource(R.string.display_section_display)) {
             FieldLabel(stringResource(R.string.display_scale_label))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for ((value, label) in scalePresets) {
-                    ChoicePill(
-                        label = label,
-                        selected = state.prefs.scaleChoice == value,
-                        mono = value > 0f,
-                        onClick = { actions.onSelectScale(value) },
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (rowPresets in scalePresets.chunked(3)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((value, label) in rowPresets) {
+                            ChoicePill(
+                                label = label,
+                                selected = state.prefs.scaleChoice == value,
+                                mono = value > 0f,
+                                onClick = { actions.onSelectScale(value) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -473,16 +476,24 @@ internal object DisplaySettingsSheet {
     }
 
     @Composable
-    private fun ChoicePill(label: String, selected: Boolean, mono: Boolean, onClick: () -> Unit) {
+    private fun ChoicePill(
+        label: String,
+        selected: Boolean,
+        mono: Boolean,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
         val tokens = RosettaTheme.tokens
         Box(
             modifier = RosettaTheme.pressableSurface(
                 shape = RosettaTheme.Shapes.pill,
                 backgroundColor = if (selected) tokens.primary else tokens.card,
+                modifier = modifier,
                 borderColor = if (selected) tokens.primary else tokens.border,
                 key = label,
                 onClick = onClick,
-            ).padding(horizontal = 12.dp, vertical = 7.dp),
+            ).padding(horizontal = 10.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
@@ -490,6 +501,8 @@ internal object DisplaySettingsSheet {
                 fontFamily = if (mono) RosettaTheme.MonoFontFamily else RosettaTheme.SansFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -87,6 +87,8 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`frontend: integrate the Rosetta dashboard with offline WebView support`** 整合 Rosetta 的 Light/Dark/OLED 主题、三键导航安全区、中英文、本地配置与镜像源探活、Wayland 显示和音频控制以及首屏交接。锁定 `@inlang/*` 插件，在离线环境构建支持 Android API 29 起的 WebView 前端。
 - **`build: add native Bazel targets for the server, frontend and CLI`** 定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)。
 - **`frontend: adapt display status badge to exclusive virtual KMS state`** 将容器详情页的显示状态卡片从 `activeWindows`/`pointerLocked` 切换为 `kmsActive`（`Active` / `Ready · Idle`）。
+- **`backend: fix container processes, self-protection, local image detection, and Rosetta branding`** 补全 `ContainerTop` `-ef` 参数回退、基于 `selfcontainer.CurrentContainerID()` 保护 `rosetta-ui` 免受自杀操作、识别 Docker Engine API >= 1.53 无 `Identity.Pull` 的本地镜像并跳过远程更新探测、约束备份工具镜像拉取超时并刷新居中 Rosetta 图标与动画速度。
+- **`frontend: fix mobile and landscape layouts, safe areas, overlays, stats, and i18n`** 将短高横屏（`max-height: 499px`）归入移动布局、补全各类抽屉/浮层/表格工具栏/弹窗的安全区与边界约束、禁用受保护仪表盘容器全部生命周期按钮、适配无宿主 CPU 计数器的容器指标并补全中英文 Rosetta 本地化。
 
 ### `3rdparty/mobileglues`
 

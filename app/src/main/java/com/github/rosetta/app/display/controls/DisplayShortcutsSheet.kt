@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -141,8 +142,8 @@ internal object DisplayShortcutsSheet {
 
         Column(
             modifier = modifier
-                .fillMaxWidth()
                 .widthIn(max = 460.dp)
+                .fillMaxWidth()
                 .heightIn(max = 440.dp)
                 .elevatedSurface(
                     shape = RosettaTheme.Shapes.xxxl,
@@ -172,6 +173,7 @@ internal object DisplayShortcutsSheet {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 216.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 when (selectedTab) {
@@ -352,9 +354,13 @@ internal object DisplayShortcutsSheet {
                 PadKey("Del", false, {
                     actions.onSendKeyTap(EvdevKeys.KEY_DELETE)
                 }, Modifier.weight(1f))
-                PadKey("↵", false, {
-                    actions.onSendKeyTap(EvdevKeys.KEY_ENTER)
-                }, Modifier.weight(1f))
+                PadKey(
+                    label = "↵",
+                    active = false,
+                    onClick = { actions.onSendKeyTap(EvdevKeys.KEY_ENTER) },
+                    modifier = Modifier.weight(1f),
+                    fontSize = 16.sp,
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -433,6 +439,7 @@ internal object DisplayShortcutsSheet {
         active: Boolean,
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
+        fontSize: TextUnit = 12.sp,
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
@@ -454,7 +461,7 @@ internal object DisplayShortcutsSheet {
                 text = label,
                 color = if (active) tokens.onPrimary else tokens.ink,
                 fontFamily = RosettaTheme.MonoFontFamily,
-                fontSize = 12.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )

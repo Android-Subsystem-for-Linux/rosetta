@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
@@ -26,7 +27,9 @@ import androidx.core.graphics.Insets
 import androidx.core.graphics.createBitmap
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.dashboard.DashboardHost
@@ -71,7 +74,7 @@ class MainActivity : GameActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        val transparent = SystemBarStyle.dark(Color.TRANSPARENT)
+        val transparent = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = transparent, navigationBarStyle = transparent)
         dashboard = DashboardScreen(
             activity = this,
@@ -100,9 +103,20 @@ class MainActivity : GameActivity() {
         snapshot.onTopResumedChanged(isTopResumedActivity)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        host.onConfigurationChanged(newConfig)
+        if (model.display.value == null && !transitioning) {
+            dashboard.syncSystemBars()
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         remote?.onWindowFocusChanged(hasFocus)
+        if (hasFocus && model.display.value == null && !transitioning) {
+            dashboard.syncSystemBars()
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -211,6 +225,7 @@ class MainActivity : GameActivity() {
             transitionOverlay = overlay
             // Let Compose paint the frozen Dashboard cover before swapping underneath.
             withFrameNanos { }
+            hideImmersiveBars()
             setSurfaceActive(true)
             model.openDisplay(containerId, containerName, dark, oled)
         }
@@ -260,9 +275,17 @@ class MainActivity : GameActivity() {
                 onFinished = {
                     if (transitionOverlay === overlay) transitionOverlay = null
                     transitioning = false
+                    dashboard.restoreSystemBars()
                 },
             )
         }
+    }
+
+    private fun hideImmersiveBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun currentSystemInsets(): Insets {

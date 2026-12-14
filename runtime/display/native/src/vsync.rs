@@ -135,13 +135,9 @@ impl VsyncPresenter {
             height,
             reply: reply_tx,
         });
-        let res = reply_rx
+        reply_rx
             .await
-            .map_err(|_| "vsync thread terminated during attach_window".to_string())?;
-        if res.is_ok() {
-            (self.shared.on_redraw_needed)();
-        }
-        res
+            .map_err(|_| "vsync thread terminated during attach_window".to_string())?
     }
 
     /// Asynchronously detaches any attached `ANativeWindow` on the `rosetta-vsync` thread.

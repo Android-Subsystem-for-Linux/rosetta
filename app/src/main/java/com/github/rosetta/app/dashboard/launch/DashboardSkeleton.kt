@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -266,7 +267,8 @@ internal object DashboardSkeleton {
                 onTitleTopChanged = onTitleTopChanged,
                 modifier = Modifier.weight(1f),
             )
-            PillBar(Modifier.size(150.dp, 33.dp))
+            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.weight(0.95f).widthIn(max = 150.dp).height(33.dp))
             Spacer(Modifier.width(8.dp))
             PillBar(Modifier.size(33.dp, 33.dp))
         }
@@ -275,7 +277,9 @@ internal object DashboardSkeleton {
         PillBar(
             Modifier
                 .padding(top = 8.dp)
-                .size(200.dp, 12.dp)
+                .fillMaxWidth(0.58f)
+                .widthIn(max = 200.dp)
+                .height(12.dp)
                 .bandReveal(1, revealedMs),
         )
 
@@ -286,13 +290,12 @@ internal object DashboardSkeleton {
                 .padding(top = 9.dp)
                 .height(14.dp)
                 .bandReveal(2, revealedMs),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Spacer(Modifier.width(3.dp))
-            PillBar(Modifier.width(55.dp).fillMaxHeight())
-            Spacer(Modifier.width(20.dp))
-            PillBar(Modifier.width(73.dp).fillMaxHeight())
-            Spacer(Modifier.width(20.dp))
-            PillBar(Modifier.width(74.dp).fillMaxHeight())
+            PillBar(Modifier.width(52.dp).fillMaxHeight())
+            PillBar(Modifier.width(68.dp).fillMaxHeight())
+            PillBar(Modifier.width(68.dp).fillMaxHeight())
         }
 
         // Search + filter, sort and view buttons.
@@ -302,14 +305,12 @@ internal object DashboardSkeleton {
                 .padding(top = 29.dp)
                 .height(33.dp)
                 .bandReveal(3, revealedMs),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PillBar(Modifier.weight(1f).fillMaxHeight())
-            Spacer(Modifier.width(8.dp))
+            PillBar(Modifier.weight(1.4f).fillMaxHeight())
             PillBar(Modifier.width(33.dp).fillMaxHeight())
-            Spacer(Modifier.width(8.dp))
-            PillBar(Modifier.width(89.dp).fillMaxHeight())
-            Spacer(Modifier.width(8.dp))
-            PillBar(Modifier.width(75.dp).fillMaxHeight())
+            PillBar(Modifier.weight(1f).widthIn(max = 89.dp).fillMaxHeight())
+            PillBar(Modifier.weight(0.85f).widthIn(max = 75.dp).fillMaxHeight())
         }
 
         // Page range.
@@ -368,20 +369,26 @@ internal object DashboardSkeleton {
                     .background(tokens.border),
             )
             PillBar(Modifier.padding(top = 12.dp).size(52.dp, 12.dp))
-            PillBar(Modifier.padding(top = 13.dp).size(167.dp, 12.dp))
+            PillBar(
+                Modifier
+                    .padding(top = 13.dp)
+                    .fillMaxWidth(0.55f)
+                    .widthIn(max = 167.dp)
+                    .height(12.dp),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 11.dp).height(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PillBar(Modifier.size(41.dp, 12.dp))
-                Spacer(Modifier.width(74.dp))
-                PillBar(Modifier.width(123.dp).fillMaxHeight())
+                Spacer(Modifier.weight(1f))
+                PillBar(Modifier.widthIn(max = 123.dp).fillMaxWidth(0.45f).fillMaxHeight())
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             ) {
                 PillBar(Modifier.size(53.dp, 12.dp))
-                Spacer(Modifier.width(63.dp))
+                Spacer(Modifier.weight(1f))
                 PillBar(Modifier.size(80.dp, 12.dp))
             }
         }

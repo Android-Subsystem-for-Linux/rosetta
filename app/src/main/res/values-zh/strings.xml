@@ -110,6 +110,8 @@
     <string name="display_gesture_ime_v">快速开关软键盘</string>
     <string name="display_gesture_overview_k">三指上滑</string>
     <string name="display_gesture_overview_v">打开桌面概览（Super）</string>
+    <string name="display_gesture_panel_k">三指下滑</string>
+    <string name="display_gesture_panel_v">打开快速设置与通知（Super+V）</string>
     <string name="display_gesture_switch_k">三指左右滑</string>
     <string name="display_gesture_switch_v">切换应用窗口（Alt+Tab）</string>
     <string name="display_hud_format">零读回 KMS · %1$s</string>

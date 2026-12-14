@@ -28,6 +28,7 @@ const MT_LONG_PRESS_SLOP_DP: f32 = 10.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreeFingerSwipe {
     Overview,
+    NotificationPanel,
     NextWindow,
     PrevWindow,
 }
@@ -135,6 +136,8 @@ pub fn classify_three_finger_swipe(dx: f32, dy: f32, px_per_dp: f32) -> Option<T
     }
     if dy < 0.0 && dy.abs() > dx.abs() * 1.25 {
         Some(ThreeFingerSwipe::Overview)
+    } else if dy > 0.0 && dy.abs() > dx.abs() * 1.25 {
+        Some(ThreeFingerSwipe::NotificationPanel)
     } else if dx.abs() > dy.abs() * 1.25 {
         if dx > 0.0 {
             Some(ThreeFingerSwipe::NextWindow)

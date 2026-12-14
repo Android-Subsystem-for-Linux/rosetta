@@ -268,17 +268,23 @@ async fn run_kms_server(
 
     let pace_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(pace_sleep);
+    let mode_match_sleep = tokio::time::sleep(Duration::from_secs(3600));
+    tokio::pin!(mode_match_sleep);
     let mut pkt_stop_rx = stop_rx.clone();
 
     while !*stop_rx.borrow() {
         let has_conn = active_conn.is_some();
         let has_paced = state.has_paced_completion();
+        let has_mode_match = state.mode_match_deadline().is_some();
 
         tokio::select! {
             biased;
             _ = stop_rx.changed() => break,
             Some(msg) = control_rx.recv() => {
                 state.handle_control(msg, active_conn.as_ref());
+                if let Some(deadline) = state.mode_match_deadline() {
+                    mode_match_sleep.as_mut().reset(deadline);
+                }
             }
             Some(res) = receivers.frame_result_rx.recv() => {
                 state.handle_frame_result(res, active_conn.as_ref(), &mut pace_sleep);
@@ -295,6 +301,9 @@ async fn run_kms_server(
             }
             () = &mut pace_sleep, if has_paced => {
                 state.fire_paced_completion(active_conn.as_ref());
+            }
+            () = &mut mode_match_sleep, if has_mode_match => {
+                state.on_mode_match_timeout();
             }
             ready = async_listener.readable() => {
                 let Ok(mut guard) = ready else { break };

@@ -76,8 +76,8 @@ internal object DisplayControlHub {
         val tokens = RosettaTheme.tokens
         Column(
             modifier = modifier
-                .fillMaxWidth()
                 .widthIn(max = 440.dp)
+                .fillMaxWidth()
                 .heightIn(max = 470.dp)
                 .elevatedSurface(
                     shape = RosettaTheme.Shapes.xxxl,

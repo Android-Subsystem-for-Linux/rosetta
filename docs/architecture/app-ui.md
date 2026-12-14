@@ -34,14 +34,14 @@ flowchart LR
 | `runtime/display/activity-native` | `librosetta_activity.so`：原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发 |
 | `app.preferences`、`app.ui.theme` | DataStore 偏好与共享 Compose 主题 |
 
-进入显示页时，`MainActivity` 先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层，后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出并在中段隐去系统栏；退出显示页时同样冻结实时桌面、以 240 ms 缩放圆角淡出（中段恢复系统栏），随即露出已保活的仪表盘。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。
+进入显示页时，`MainActivity` 先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层并紧随其后立即隐去系统栏（避免切入瞬间露出过渡栏），后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存，且在分辨率/方向与当前窗口匹配或超时前拦截旧方向陈旧帧；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出；退出显示页时同样冻结实时桌面、以 240 ms 缩放圆角淡出（中段恢复系统栏），随即露出已保活的仪表盘。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。
 
 - **原生与 WebUI 统一视觉**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与三键导航栏底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。
-- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并支持无缝切入 `DisplayScreen`）。
-- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayRole`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，同时通过 `updateSafeInsets` 将挖孔/圆角物理安全区同步至 `/mnt/asl/run/display/safe-insets.env`，提供：
-  - 1.0×–4.0× 视口缩放与双指平移（在 Rust 原生手势引擎内直接计算并下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）；
+- **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建 WebView 刷新 Chromium DIP 缩放），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并拦截系统返回键优先关闭打开中的网页浮层再回退历史栈）。
+- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayRole`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，通过 `updateSafeInsets` 将挖孔/圆角物理安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，同时将系统手势/导航栏安全区独立供原生 HUD 避让，提供：
+  - 1.0×–4.0× 视口缩放、双指平移（在 Rust 原生手势引擎内直接计算并下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）与三指下滑（发送 `Super+V` 呼出桌面快捷设置）；
   - 多点直触（默认，直触长按右键默认关闭以避免与 Linux 桌面长按拖拽/选字冲突，日常右键由快捷条单次「右键」触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生 Android 中文/Emoji 输入法与终端退格/回车、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）；
-  - 可吸附贴边、静止自动半透明收折的单行悬浮快捷条（键盘、单次右键、常用键/组合键、模式与设置抽屉、退出显示）。
+  - 可吸附贴边、静止自动半透明收折的单行等宽自适应悬浮快捷条（概览、Esc、键盘、单次右键、退出显示、更多）。
 - **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。通知权限提示只在仪表盘可交互且处于前台时计时，由 Compose 的 Activity Result 接口请求。
 - **配置持久化**：全部界面与显示偏好经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 

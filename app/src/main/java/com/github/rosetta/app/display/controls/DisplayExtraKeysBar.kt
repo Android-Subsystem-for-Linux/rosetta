@@ -25,6 +25,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -142,22 +144,38 @@ internal object DisplayExtraKeysBar {
                     .padding(start = startPad, top = 5.dp, end = endPad, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (spec in PRIMARY_KEYS) {
-                        val active = spec.sticky && spec.code in stickyModifiers
-                        KeyCap(label = spec.label, active = active) {
-                            if (spec.sticky) {
-                                onToggleStickyModifier(spec.code)
-                            } else {
-                                onSendKeyTap(spec.code)
+                val primaryScroll = rememberScrollState()
+                Box(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(primaryScroll),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (spec in PRIMARY_KEYS) {
+                            val active = spec.sticky && spec.code in stickyModifiers
+                            KeyCap(label = spec.label, active = active) {
+                                if (spec.sticky) {
+                                    onToggleStickyModifier(spec.code)
+                                } else {
+                                    onSendKeyTap(spec.code)
+                                }
                             }
                         }
+                    }
+                    if (primaryScroll.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(18.dp)
+                                .height(36.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, tokens.card),
+                                    ),
+                                ),
+                        )
                     }
                 }
                 Spacer(Modifier.width(6.dp))

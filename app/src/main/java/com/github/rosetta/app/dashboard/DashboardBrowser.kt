@@ -81,6 +81,26 @@ class DashboardBrowser(
     }
     private val documentInjector = DashboardDocumentInjector(cookieManager) { script }
 
+    private data class ConfigFingerprint(
+        val nightMode: Int,
+        val densityDpi: Int,
+        val fontScale: Float,
+        val orientation: Int,
+        val screenWidthDp: Int,
+        val screenHeightDp: Int,
+    ) {
+        companion object {
+            fun from(config: Configuration) = ConfigFingerprint(
+                nightMode = config.uiMode and Configuration.UI_MODE_NIGHT_MASK,
+                densityDpi = config.densityDpi,
+                fontScale = config.fontScale,
+                orientation = config.orientation,
+                screenWidthDp = config.screenWidthDp,
+                screenHeightDp = config.screenHeightDp,
+            )
+        }
+    }
+
     private var host: ActivityHost? = null
     private var attachedContainer: FrameLayout? = null
     private var view: WebView? = null
@@ -92,7 +112,7 @@ class DashboardBrowser(
     private var interactive = false
     private var visualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
-    private var lastUiNightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var lastConfig: ConfigFingerprint? = null
     private var pageBackgroundColor: Int? = null
 
     private val renderProcessClient = object : WebViewRenderProcessClient() {
@@ -149,14 +169,10 @@ class DashboardBrowser(
         next.activity.lifecycle.addObserver(this)
         viewContext?.baseContext = next.activity
         val config = next.activity.resources.configuration
-        val nightMode = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
         view?.let { current ->
             current.webChromeClient = next.prompts
             current.setDownloadListener(next.prompts)
-            if (nightMode != lastUiNightMode) {
-                lastUiNightMode = nightMode
-                current.dispatchConfigurationChanged(config)
-            }
+            applyConfiguration(current, config)
             current.setBackgroundColor(
                 pageBackgroundColor ?: next.activity.getColor(R.color.dashboard_page),
             )
@@ -166,6 +182,33 @@ class DashboardBrowser(
         ) {
             restore()
         }
+    }
+
+    /** Propagates runtime configuration updates (DPI, font scale, orientation, theme) to WebView. */
+    fun onConfigurationChanged(config: Configuration) {
+        view?.let { applyConfiguration(it, config) }
+    }
+
+    private fun applyConfiguration(target: WebView, config: Configuration) {
+        val next = ConfigFingerprint.from(config)
+        if (next == lastConfig) return
+        val densityChanged = lastConfig != null && lastConfig?.densityDpi != next.densityDpi
+        lastConfig = next
+        if (densityChanged && stage != Stage.Blank) {
+            recreateForDensityChange(target)
+            return
+        }
+        target.dispatchConfigurationChanged(config)
+    }
+
+    private fun recreateForDensityChange(current: WebView) {
+        val currentUrl = current.url
+        val saved = Bundle().also(current::saveState)
+        state = saved
+        val next = replaceView()
+        stage = Stage.Loading
+        if (!saved.isEmpty && next.restoreState(saved) != null) return
+        if (!currentUrl.isNullOrBlank()) next.loadUrl(currentUrl)
     }
 
     /** Detaches `MainActivity` references and resets the wrapper context while keeping the page. */
@@ -279,8 +322,7 @@ class DashboardBrowser(
     private fun replaceView(): WebView {
         discardView()
         val wrapper = MutableContextWrapper(host?.activity ?: appContext)
-        lastUiNightMode =
-            wrapper.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        lastConfig = ConfigFingerprint.from(wrapper.resources.configuration)
         val next = WebView(wrapper)
         configureView(next)
         installBridge(next)

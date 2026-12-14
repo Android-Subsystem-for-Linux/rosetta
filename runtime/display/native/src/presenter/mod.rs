@@ -15,7 +15,7 @@ pub mod native_egl;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub mod surface_control;
 #[cfg(all(target_os = "android", feature = "android-display"))]
-mod surface_control_api;
+pub(crate) mod surface_control_api;
 
 use crate::bridge::{
     ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90, ROSETTA_TRANSFORM_FLIP_V,

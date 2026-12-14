@@ -10,8 +10,13 @@
 //!   Wayland data-control clipboard (`ext_data_control_v1` / `zwlr_data_control_v1`), Phosh
 //!   `sm.puri.OSK0`, GNOME `org.asl.DisplayBridge`, and Xwayland XIM (`@im=asl`).
 
+// Linux guest agent entrypoints live under `#[cfg(target_os = "linux")]`, while these protocol
+// and helper modules also run unit tests on non-Linux hosts.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod login1;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod proto;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod vkb;
 
 #[cfg(target_os = "linux")]

@@ -53,7 +53,7 @@ internal object DisplayFloatingHandle {
     private const val DRAG_SLOP_DP = 7f
     private const val IDLE_DELAY_MS = 2_500L
     private const val IDLE_ALPHA = 0.56f
-    private const val PEEK_HIDE_RATIO = 0.44f
+    private const val PEEK_HIDE_RATIO = 0.22f
 
     @Composable
     fun Content(
