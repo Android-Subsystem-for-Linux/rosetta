@@ -47,18 +47,6 @@ impl State {
                 pc,
             ))));
         }
-        // 跳转表里的产物就是生成码衔接时会进入的产物：映射编辑与写入在撤下准入后
-        // 才生效，入口权限与来源仍成立。
-        if written.is_none()
-            // SAFETY: run 循环在调用前取得执行许可，直到本次执行结束。
-            && let Some(current) = unsafe { self.admissions.get(isa, pc) }
-        {
-            return Ok(Entry::Code(
-                current,
-                self.window_base,
-                Arc::clone(self.admissions.tables()),
-            ));
-        }
         // 映射和产物统一按 AS→Code 取锁。实际入口权限与依赖前部是两件事。
         let space = self.space.lock().expect("hosted address space poisoned");
         let base = space.window_base()?;

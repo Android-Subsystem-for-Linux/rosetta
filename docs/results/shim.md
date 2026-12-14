@@ -42,20 +42,20 @@ flowchart TB
 
 ## 系统调用往返
 
-同一份不经 libc 的静态程序分别编成 A64 与 x86_64，每轮连续执行 20 万次 `getpid` 取单次平均，丢弃首轮，取后五轮中位数，各三次执行。条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `79099d3`，release（独立 Hosted）；与上节不是同一设备和版本。原生与原版 Box64 由宿主内核处理，shim 两列经 systrap 交给 Sentry 处理后返回。
+不经 libc 的静态程序每轮连续执行 20 万次 `getpid` 取单次平均，丢弃首轮，取后五轮中位数，各三次执行取中位数。条件：真机 `951bc1ce0622`，`c0`（两颗 A78），release（独立 Hosted）；与上节不是同一设备。A64 两行来自当前 `platform/asl`（`d145ce73` 叠加 `shim` 入场/离场内循环优化，同会话 `a64bench syscall-null`）；x64 两行保留自同机较早版本 `79099d3`（原 `systrap` 平台），尚未在 `platform/asl` 上重测。
 
-| 路径 | 单次 getpid |
-|---|---:|
-| A64 原生 | 0.128 µs |
-| shim A64 | 1.73 µs |
-| 原版 Box64 | 0.168 µs |
-| shim x64（xta64） | 2.13 µs |
+| 路径 | 单次 getpid | 口径 |
+|---|---:|---|
+| A64 原生 | 0.132 µs | 当前 `platform/asl` 同会话对照 |
+| shim A64 | 0.742 µs | 当前 `platform/asl` + `shim` |
+| 原版 Box64 | 0.168 µs | 历史基线 `79099d3`（宿主内核） |
+| shim x64（xta64） | 2.13 µs | 历史基线 `79099d3`（原 `systrap`） |
 
-shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../subsystems/execution/x64-compat.md#xta64-执行循环与信号同步)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
+在 `79099d3` 历史基线中，shim x64 比同版本 shim A64（1.73 µs）多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../subsystems/execution/x64-compat.md#xta64-执行循环与信号同步)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
 
 ## 库调用
 
-同一份静态链接 A64 程序与它的 x86_64 版本各调用 20 万次，条件与[系统调用往返](#系统调用往返)相同。shim 两列经 Hosted 运行，原版 Box64 与 A64 原生在 adb shell 中直接运行。
+同一份静态链接 A64 程序与它的 x86_64 版本各调用 20 万次，条件与上节 `79099d3` 历史基线相同（真机 `951bc1ce0622`，`c0`，release 独立 Hosted）。shim 两列经 Hosted 运行，原版 Box64 与 A64 原生在 adb shell 中直接运行。
 
 | 调用 | A64 原生 | 原版 Box64 | shim x64 | 说明 |
 |---|---:|---:|---:|---|
@@ -73,7 +73,7 @@ shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64
 | 未完成的测量或限制 | 如何理解当前结论 |
 |---|---|
 | 当前 APK 的性能与内存 | 未重测；独立 Hosted 结果不能代替完整产品的启动、PSS 或 Worker 成本 |
-| 当前产物的 DBT 微基准与 syscall 分段 | 只测了 getpid 往返总时间；Sentry、systrap 与切换各段未分别计时，不能沿用旧版本的 CPU 比例 |
+| 当前产物的 DBT 微基准与 syscall 分段 | 只测了 A64 `getpid` 往返总时间；Sentry、`platform/asl` 与 `shim` 切换各段未分别计时，x64 `getpid` 与库调用尚未在 `platform/asl` 上重测 |
 | 公开基准的全进程成本归因 | 只有 speedtest1 在较早的源码 `8b23052` 上做了计数与按指令采样（见[历史采样归因与当前机制开销](#历史采样归因与当前机制开销)），当前产物没有重新采样；静态指令数不能换算为动态耗时占比。shim A64 在 speedtest1 上为原生的 0.63 倍，此前定位的两大项是跨产物出口与访存的窗口加法 |
 | SciMark2 的结果正确性 | 程序不校验计算结果，只核对五个核都完成 |
 | JIT 负载 | LuaJIT 这类自己生成代码的程序只用于检查 JIT 路径有没有严重问题，不计入本页结论，见[测量方法](../testing/performance.md#条件) |

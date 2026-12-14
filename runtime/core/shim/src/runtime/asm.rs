@@ -69,8 +69,18 @@ const _: () = assert!(core::mem::offset_of!(ExecutionCall, state) == 0);
 const _: () = assert!(Frame::X87_IP + 8 == Frame::X87_DP);
 
 unsafe extern "C" {
-    fn shim_enter(frame: *mut Frame, code: u64, control: *const NativeControl) -> u64;
-    fn shim_enter_dit(frame: *mut Frame, code: u64, control: *const NativeControl) -> u64;
+    fn shim_enter(
+        frame: *mut Frame,
+        code: u64,
+        control: *const NativeControl,
+        need_isb: u64,
+    ) -> u64;
+    fn shim_enter_dit(
+        frame: *mut Frame,
+        code: u64,
+        control: *const NativeControl,
+        need_isb: u64,
+    ) -> u64;
     fn shim_entry_abortable();
     fn shim_entry_end();
     fn shim_restore_host();
@@ -297,12 +307,14 @@ pub(super) unsafe fn enter(
     code: u64,
     dit: bool,
     control: *const NativeControl,
+    need_isb: bool,
 ) -> u64 {
+    let need_isb = u64::from(need_isb);
     unsafe {
         if dit {
-            shim_enter_dit(frame, code, control)
+            shim_enter_dit(frame, code, control, need_isb)
         } else {
-            shim_enter(frame, code, control)
+            shim_enter(frame, code, control, need_isb)
         }
     }
 }

@@ -6,9 +6,11 @@ hint #38
 shim_save_host
 str x2, [x0, #{control}]
 adr x2, shim_leave
-// 从 Rust 入场前同步上下文：代码区回收复用地址前已排空全部执行者，它们从这里重新
-// 入场。gate 在同一原生调用内重新入场，期间不会发生回收，不再执行 ISB。
+// 仅在 Arena.code_epoch 相对本线程上次观测推进（或首次入场）时执行 ISB；
+// 稳态 syscall 复用同一代码区时跳过流水线冲刷。
+cbz x3, .Lenter_no_isb
 isb
+.Lenter_no_isb:
 shim_load_guest:
 mov x28, x0
 mov x16, sp
@@ -31,11 +33,20 @@ cbz x16, .Lentry_pending_done
 ldar w16, [x16]
 cbnz w16, shim_abort_entry
 .Lentry_pending_done:
+// 进入 shim_load_guest 时硬件 FPCR/FPSR 恒等于宿主保存槽 [sp, #112..#128]
+// （shim_gate_leave 冷路径重入前已恢复 fpsr），相等时跳过昂贵的 msr。
+ldp x16, x17, [sp, #112]
+ldr x0, [x28, #{fpsr}]
+cmp x0, x16
+b.eq .Lload_fpsr_done
+msr fpsr, x0
+.Lload_fpsr_done:
+ldr x0, [x28, #{fpcr}]
+cmp x0, x17
+b.eq .Lload_fpcr_done
+msr fpcr, x0
+.Lload_fpcr_done:
 mov x17, x1
-ldr x16, [x28, #{fpcr}]
-msr fpcr, x16
-ldr x16, [x28, #{fpsr}]
-msr fpsr, x16
 ldr x16, [x28, #{flags}]
 msr nzcv, x16
 ldp q0, q1, [x28, #{q}+0]
@@ -98,23 +109,38 @@ b shim_restore_host
 .p2align 4
 .global shim_restore_host
 .hidden shim_restore_host
+// 冷路径（故障、中断、gate 离场）：无条件恢复宿主 FPCR/FPSR，不依赖热路径保存的 guest 槽。
 shim_restore_host:
-b shim_restore_saved_host
+ldr x16, [x28, #{host_sp}]
+mov sp, x16
+ldr x16, [sp, #112]
+msr fpsr, x16
+ldr x16, [sp, #120]
+msr fpcr, x16
+b .Lrestore_host_regs
 .p2align 4
 .global shim_leave
 .hidden shim_leave
 shim_leave:
 hint #38
 shim_save_guest
-shim_restore_saved_host:
+shim_restore_saved_host_fast:
 ldr x16, [x28, #{host_sp}]
 mov sp, x16
+ldr x16, [sp, #112]
+ldr x17, [x28, #{fpsr}]
+cmp x16, x17
+b.eq .Lleave_fpsr_done
+msr fpsr, x16
+.Lleave_fpsr_done:
+ldr x16, [sp, #120]
+ldr x17, [x28, #{fpcr}]
+cmp x16, x17
+b.eq .Lrestore_host_regs
+msr fpcr, x16
+.Lrestore_host_regs:
 ldr x16, [sp, #104]
 msr nzcv, x16
-ldr x16, [sp, #112]
-msr fpsr, x16
-ldr x16, [sp, #120]
-msr fpcr, x16
 ldp q8, q9, [sp, #128]
 ldp q10, q11, [sp, #160]
 ldp q12, q13, [sp, #192]
@@ -135,7 +161,10 @@ shim_restore_saved_host_end:
 .global shim_restore_host_dit
 .hidden shim_restore_host_dit
 shim_restore_host_dit:
-b shim_restore_saved_host_dit
+ldr x16, [x28, #{host_sp}]
+ldr x16, [x16, #256]
+msr S3_3_C4_C2_5, x16
+b shim_restore_host
 .p2align 4
 .global shim_enter_dit
 .hidden shim_enter_dit
@@ -148,6 +177,7 @@ str x16, [sp, #256]
 ldr x16, [x0, #{flags}]
 msr S3_3_C4_C2_5, x16
 adr x2, shim_leave_dit
+// 执行 msr DIT 后始终执行 ISB 同步（同时满足 need_isb 要求）。
 isb
 b shim_load_guest
 .global shim_leave_dit
@@ -157,11 +187,10 @@ hint #38
 shim_save_guest
 mrs x16, S3_3_C4_C2_5
 orr x0, x0, x16
-shim_restore_saved_host_dit:
 ldr x16, [x28, #{host_sp}]
 ldr x16, [x16, #256]
 msr S3_3_C4_C2_5, x16
-b shim_restore_saved_host
+b shim_restore_saved_host_fast
 .global shim_asm_end
 .hidden shim_asm_end
 shim_asm_end:
@@ -198,6 +227,9 @@ adr x17, shim_leave_dit
 cbz x0, 2f
 mov x1, x0
 mov x0, x28
+// 恢复宿主 fpsr 以维持 shim_load_guest“硬件 fpsr == [sp, #112]”的不变量。
+ldr x16, [sp, #112]
+msr fpsr, x16
 cmp x2, x17
 b.ne shim_load_guest
 ldr x16, [x28, #{flags}]
@@ -208,5 +240,5 @@ b shim_load_guest
 2:
 ldr x0, [x28, #{flags}]
 cmp x2, x17
-b.eq shim_restore_saved_host_dit
-b shim_restore_saved_host
+b.eq shim_restore_host_dit
+b shim_restore_host

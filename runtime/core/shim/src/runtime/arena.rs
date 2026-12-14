@@ -20,6 +20,8 @@ pub(super) struct Mapping {
     pub(super) execute: NonNull<libc::c_void>,
     pub(super) bytes: usize,
     owners: Owners,
+    /// 代码发布与整体回收的原子代际（初值 1）；执行线程读到变化时才在入场执行 ISB。
+    pub(super) code_epoch: AtomicU64,
 }
 
 // 写视图只由唯一 Arena 在 &mut self 下访问，执行者只能观察已发布区间；
@@ -150,6 +152,7 @@ impl Arena {
                 execute: NonNull::new(execute).expect("mmap execute address"),
                 bytes: budget,
                 owners,
+                code_epoch: AtomicU64::new(1),
             }),
             fd,
             page_size,
@@ -257,6 +260,7 @@ impl Arena {
             }
         }
         self.used = mark;
+        self.mapping.code_epoch.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -393,6 +397,7 @@ impl Arena {
                 .owners
                 .push(offset, consumed, Arc::as_ptr(&executable));
         }
+        self.mapping.code_epoch.fetch_add(1, Ordering::Release);
         Ok(executable)
     }
 }
@@ -409,22 +414,19 @@ impl Admissions {
         &self.tables
     }
 
-    /// 跳转表中 (isa, pc) 当前准入的产物。
+    /// 跳转表中 (isa, pc) 当前准入产物的直接借用，避免热路径原子 Arc 计数操作。
     ///
     /// # Safety
-    /// 调用方持执行许可：撤销与回收的产物由所有者保留到写许可排空执行者之后。
-    pub(super) unsafe fn get(&self, isa: Isa, pc: u64) -> Option<Arc<Executable>> {
+    /// 调用方在整个返回引用存续期间持执行许可：撤销与回收的产物由所有者保留到写许可排空执行者之后。
+    #[inline]
+    pub(super) unsafe fn get_ref(&self, isa: Isa, pc: u64) -> Option<&Executable> {
         let entry = self.tables.get(isa, pc);
         if entry == 0 {
             return None;
         }
         // SAFETY: 见函数前提。
         let (executable, _) = unsafe { self.mapping.owner(entry) }?;
-        // SAFETY: 登记项是所有者持有的 Arc 的 `Arc::as_ptr`，许可期间不会释放。
-        unsafe {
-            Arc::increment_strong_count(executable);
-            Some(Arc::from_raw(executable))
-        }
+        Some(executable)
     }
 }
 

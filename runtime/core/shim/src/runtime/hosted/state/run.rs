@@ -35,46 +35,67 @@ impl State {
                 let Some(permit) = self.control.enter()? else {
                     return Ok(());
                 };
-                let entry = self.entry(
-                    execution,
-                    context.frame().pc,
-                    context.frame().isa(),
-                    written,
-                );
-                if let Ok(Entry::Code(..)) = entry {
-                    written = None;
-                }
-                let stop = match entry {
-                    Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
-                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
-                            stop
-                        } else {
-                            drop(permit);
-                            if let Entry::Full(epoch) = entry {
-                                self.flush_code(epoch)?;
+                let pc = context.frame().pc;
+                let isa = context.frame().isa();
+                // 热路径：持执行许可直接借用跳转表准入产物，省去 4 次原子 Arc 引用计数操作；
+                // 保留 source.rs 的写重试与 A64 对齐前置守卫。
+                let stop = if written.is_none()
+                    && !(isa == Isa::A64 && !pc.is_multiple_of(4))
+                    // SAFETY: 整个借用期持续持 `permit`，至下方 `drop(permit)` 之前产物不被回收。
+                    && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
+                {
+                    context.frame_mut().window_size = self.window_size;
+                    // SAFETY: 当前持有 `permit` 且 `code` 来自本进程活跃跳转表，窗口与控制源在本次调用期间存活。
+                    unsafe {
+                        context.execute(
+                            execution,
+                            code,
+                            self.window_base,
+                            &self.control,
+                            Some(self.admissions.tables()),
+                        )
+                    }
+                    .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
+                } else {
+                    let entry = self.entry(execution, pc, isa, written);
+                    if let Ok(Entry::Code(..)) = entry {
+                        written = None;
+                    }
+                    match entry {
+                        Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
+                            if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                                stop
+                            } else {
+                                drop(permit);
+                                if let Entry::Full(epoch) = entry {
+                                    self.flush_code(epoch)?;
+                                }
+                                continue;
                             }
-                            continue;
                         }
-                    }
-                    Ok(Entry::Code(code, base, tables)) => {
-                        context.frame_mut().window_size = self.window_size;
-                        unsafe { context.execute(execution, &code, base, &self.control, Some(&tables)) }
+                        Ok(Entry::Code(code, base, tables)) => {
+                            context.frame_mut().window_size = self.window_size;
+                            // SAFETY: 当前持有 `permit` 且 `code`/`tables` 在本次调用期间存活。
+                            unsafe {
+                                context.execute(execution, &code, base, &self.control, Some(&tables))
+                            }
                             .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
-                    }
-                    Ok(Entry::Event(stop)) => context
-                        .poll_interrupt(execution, &self.control)?
-                        .unwrap_or(stop),
-                    Err(error) => {
-                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
-                            stop
-                        } else {
-                            log::error!(
-                                "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
-                                context.id(),
-                                context.frame().pc,
-                                context.frame().gpr[8]
-                            );
-                            return Err(error);
+                        }
+                        Ok(Entry::Event(stop)) => context
+                            .poll_interrupt(execution, &self.control)?
+                            .unwrap_or(stop),
+                        Err(error) => {
+                            if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                                stop
+                            } else {
+                                log::error!(
+                                    "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
+                                    context.id(),
+                                    context.frame().pc,
+                                    context.frame().gpr[8]
+                                );
+                                return Err(error);
+                            }
                         }
                     }
                 };

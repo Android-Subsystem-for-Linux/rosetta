@@ -22,6 +22,7 @@ core::arch::global_asm!(
     "msr S3_3_C4_C2_5,x2",
     "msr nzcv,x3",
     "mov x2,xzr",
+    "mov x3,#1",
     "blr x16",
     "mrs x1,nzcv", // 返回第一条指令，不能经过普通 Rust/C 采样 NZCV。
     "mrs x2,S3_3_C4_C2_5",

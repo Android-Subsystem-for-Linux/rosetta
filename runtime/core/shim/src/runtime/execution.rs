@@ -1,8 +1,11 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
 use super::{Executable, Fault, JumpTables, Wake, signal};
 use crate::{ir::ExitKind, state::Frame};
-use std::io;
-use std::os::fd::OwnedFd;
+use std::{
+    io,
+    os::fd::OwnedFd,
+    sync::{Arc, atomic::Ordering},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -16,6 +19,8 @@ pub(super) const X64_SOFTWARE_GP_ESR: u64 = (0x24 << 26) | (1 << 25) | 0xf;
 
 pub struct ExecutionThread {
     registration: signal::Registration,
+    seen_mapping: usize,
+    seen_code_epoch: u64,
 }
 
 impl ExecutionThread {
@@ -42,6 +47,8 @@ impl ExecutionThread {
         );
         Ok(Self {
             registration: signal::Registration::new()?,
+            seen_mapping: 0,
+            seen_code_epoch: 0,
         })
     }
 
@@ -75,7 +82,8 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
     ) -> io::Result<Stop> {
-        unsafe { self.execute(executable, frame, window_base, None) }
+        // SAFETY: 沿用调用方保证的 `run` 前提；独立入口强制同步 ISB。
+        unsafe { self.execute_with(executable, frame, window_base, None, true) }
     }
 
     pub(super) unsafe fn execute(
@@ -84,6 +92,18 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
         tables: Option<&JumpTables>,
+    ) -> io::Result<Stop> {
+        // SAFETY: 沿用调用方保证的 `execute` 前提；按 `Mapping::code_epoch` 按需同步 ISB。
+        unsafe { self.execute_with(executable, frame, window_base, tables, false) }
+    }
+
+    unsafe fn execute_with(
+        &mut self,
+        executable: &Executable,
+        frame: &mut Frame,
+        window_base: u64,
+        tables: Option<&JumpTables>,
+        force_isb: bool,
     ) -> io::Result<Stop> {
         if frame.isa() != executable.isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
@@ -110,7 +130,7 @@ impl ExecutionThread {
                 .add(executable.offset)
         };
         // SAFETY: 与外层run相同的产物/窗口活期，所有后续入口均来自该已发布产物。
-        unsafe { self.execute_native(executable, frame, address as u64, tables) }
+        unsafe { self.execute_native(executable, frame, address as u64, tables, force_isb) }
     }
 
     unsafe fn execute_native(
@@ -119,15 +139,31 @@ impl ExecutionThread {
         frame: &mut Frame,
         base: u64,
         tables: Option<&JumpTables>,
+        force_isb: bool,
     ) -> io::Result<Stop> {
         let original_exit = frame.exit;
         let mut address = base;
         let mut exclusive = None;
         loop {
+            let mapping_id = Arc::as_ptr(&executable.mapping) as usize;
+            let current_epoch = executable.mapping.code_epoch.load(Ordering::Acquire);
+            let need_isb = force_isb
+                || self.seen_mapping != mapping_id
+                || self.seen_code_epoch != current_epoch;
+            if need_isb {
+                self.seen_mapping = mapping_id;
+                self.seen_code_epoch = current_epoch;
+            }
             // SAFETY: 外层调用保留同一产物、Frame和窗口；备用入口由该产物生成。
             let result = unsafe {
-                self.registration
-                    .execute(executable, frame, address, exclusive.is_some(), tables)
+                self.registration.execute(
+                    executable,
+                    frame,
+                    address,
+                    exclusive.is_some(),
+                    tables,
+                    need_isb,
+                )
             };
             frame.host_sp = 0;
             frame.entry = 0;

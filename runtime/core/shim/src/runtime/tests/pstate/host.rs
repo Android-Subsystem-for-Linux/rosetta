@@ -14,6 +14,7 @@ core::arch::global_asm!(
     "add x16,x16,:lo12:shim_enter",
     "msr nzcv,x2",
     "mov x2,xzr",
+    "mov x3,#1",
     "blr x16",
     // 返回后的第一条指令立即采样；尚未执行任何 Rust/C wrapper。
     "mrs x1,nzcv",

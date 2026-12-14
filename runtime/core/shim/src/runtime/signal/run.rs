@@ -23,6 +23,7 @@ impl Registration {
         address: u64,
         exclusive: bool,
         tables: Option<&JumpTables>,
+        need_isb: bool,
     ) -> io::Result<Option<Stop>> {
         let error = self.slot().error.load(Ordering::Acquire);
         if error != 0 {
@@ -59,7 +60,7 @@ impl Registration {
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         // SAFETY: 本栈帧保留Active和NativeControl，发布产物已核对目标特性；同步信号可恢复。
-        let pstate = unsafe { asm::enter(active.frame, address, dit, &entry) };
+        let pstate = unsafe { asm::enter(active.frame, address, dit, &entry, need_isb) };
         if !exclusive {
             self.atomic.release();
         }
