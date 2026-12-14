@@ -9,8 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// packetConn is only the test replacement for Binder's message/FD delivery.
-// Shared syscall, queue, Context and D-Bus messages never pass through it.
+// packetConn is the standalone CLI test replacement for NDK Binder transport.
+// Shared syscall, queue, and Context messages never pass through it.
 type packetConn struct {
 	file *os.File
 	mu   sync.Mutex

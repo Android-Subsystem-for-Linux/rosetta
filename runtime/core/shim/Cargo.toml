@@ -34,10 +34,6 @@ prost = "=0.14.6"
 libc = "0.2"
 log = "0.4"
 rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
-zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "p2p", "service"] }
-# 控制线程自己用 block_on 驱动 zbus 连接与定时器，不另起反应器线程。
-zruntime = { version = "=0.2.4", default-features = false, features = ["helper"] }
-futures-lite = "=2.7.0"
 # 复用 libc 未覆盖的 Linux UAPI 常量，不重复生成已有定义。
 linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
 

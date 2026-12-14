@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -60,21 +61,30 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, err
 	}
-	role, err := sentry.Boot("shim-hosted-program", options.dataDir, string(encoded), nil, host, nil)
+	role, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, nil, host.openTransport)
 	if err != nil {
 		return report, fmt.Errorf("Sentry Boot: %w", err)
 	}
-	defer role.Stop()
+	stopRole := func() { _ = goasync.AwaitVoid(context.Background(), role.StopAsync) }
+	defer stopRole()
 	stdio, err := options.stdio()
 	if err != nil {
 		return report, err
 	}
 	if options.restore != "" {
-		if err := role.Restore(options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
+		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+			return role.RestoreAsync(options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
+		})
+		if err != nil {
 			return report, fmt.Errorf("Sentry Restore: %w", err)
 		}
-	} else if err := role.Start(int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
-		return report, fmt.Errorf("Sentry Start/normal ELF load: %w", err)
+	} else {
+		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+			return role.StartAsync(int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
+		})
+		if err != nil {
+			return report, fmt.Errorf("Sentry Start/normal ELF load: %w", err)
+		}
 	}
 	report.StartMS = float64(time.Since(begin).Nanoseconds()) / 1e6
 	if options.checkpoint != "" {
@@ -85,7 +95,10 @@ func run(options options) (report result, runErr error) {
 		case <-time.After(options.checkpointAfter):
 		}
 		saving := time.Now()
-		if err := role.Checkpoint(options.checkpoint, options.leaveRunning); err != nil {
+		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+			return role.CheckpointAsync(options.checkpoint, options.leaveRunning, cb)
+		})
+		if err != nil {
 			return report, fmt.Errorf("Sentry Checkpoint: %w", err)
 		}
 		report.CheckpointMS = float64(time.Since(saving).Nanoseconds()) / 1e6
@@ -99,8 +112,8 @@ func run(options options) (report result, runErr error) {
 	}
 	report.WaitMS = float64(time.Since(waiting).Nanoseconds()) / 1e6
 	closing := time.Now()
-	role.WaitDone()
-	role.Stop()
+	_ = goasync.AwaitVoid(ctx, role.WaitDoneAsync)
+	stopRole()
 	report.ShutdownMS = float64(time.Since(closing).Nanoseconds()) / 1e6
 	return report, nil
 }

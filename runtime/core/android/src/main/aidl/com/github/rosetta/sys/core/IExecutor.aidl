@@ -1,22 +1,31 @@
-/* 一个对象代表一个客体地址空间。它管理 Rust 执行端的冷路径；
- * guest 调度、syscall 和代码失效在原生共享协议内完成。
+/* 一个对象代表一个客体地址空间。它管理 Rust 执行端的冷路径与映射控制面；
+ * guest 调度、syscall 和代码失效在原生共享协议内完成，中断与强杀走信号 pipe。
  *
  * 本契约经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `IExecutor` / `BpExecutor` / `BnExecutor`，
  * 供 Sentry（Go/cgo）与 Shim（Rust/cxx）直接通过 `libbinder_ndk.so` 通信，不生成 Java Stub。 */
 package com.github.rosetta.sys.core;
 
+import com.github.rosetta.sys.core.IExecutorObserver;
+
 interface IExecutor {
-    /* 一次性引导：config 为序列化 ExecutorBootstrap protobuf，附带 memoryFile、有序 FD 控制通道与
-     * SIGKILL pipe 读端；返回序列化 ExecutorReady protobuf（窗口容量、进程 PID 与 syscall 服务线程 TID）。 */
+    /* 一次性引导：config 为序列化 ExecutorBootstrap protobuf，附带 memoryFile、SIGKILL pipe 读端与
+     * 反向 FD 压力回调；返回序列化 ExecutorReady protobuf（窗口容量、PID、syscall TID 与初始 FD 快照）。 */
     byte[] attach(
         in byte[] config,
         in ParcelFileDescriptor memoryFile,
-        in ParcelFileDescriptor control,
-        in ParcelFileDescriptor kill
+        in ParcelFileDescriptor kill,
+        in IExecutorObserver observer
     );
 
     /* 创建仅发生在原版 kick 的冷路径。sysmsgId 是 sysmsg 的共享栈无符号 32 位 ID（以 long 无损承载）；
      * interrupt 是 SIGCHLD pipe 读端，返回新建执行线程的原生 TID。 */
     int createThread(long sysmsgId, in ParcelFileDescriptor interrupt);
     void startThread(long sysmsgId);
+
+    /* 映射 FD 交付、关联更新与闲置退役：update 为序列化 FilesUpdate protobuf，fds 为本批导入 FD（<= 64）；
+     * 返回已提交 applied_revision。 */
+    long filesUpdated(in byte[] update, in ParcelFileDescriptor[] fds);
+
+    /* 异步单向同步宿主进程显示名（原始 Linux comm，<= 15 字节、不含 NUL，同对象 FIFO 保序）。 */
+    oneway void setProcessName(in byte[] name);
 }

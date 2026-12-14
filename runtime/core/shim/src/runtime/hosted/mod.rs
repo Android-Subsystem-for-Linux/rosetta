@@ -9,14 +9,16 @@ mod shutdown;
 mod state;
 pub(crate) mod title;
 
-use super::{KillReceiver, Wake};
+use super::{
+    KillReceiver, Wake, files,
+    pressure::{PressureSink, PressureWake},
+};
 use crate::bootstrap::Ready;
 use prost::Message;
 use state::State;
 use std::{
     collections::BTreeMap,
     io,
-    os::fd::OwnedFd,
     sync::{Arc, Mutex, mpsc::SyncSender},
     thread::JoinHandle,
 };
@@ -38,7 +40,7 @@ pub struct Executor {
     ready: Ready,
     threads: Mutex<BTreeMap<u32, NativeThread>>,
     services: Mutex<Vec<JoinHandle<io::Result<()>>>>,
-    control_cancel: OwnedFd,
+    pressure_wake: Arc<PressureWake>,
     close_serial: Mutex<()>,
     _kill: KillReceiver,
 }
@@ -57,14 +59,19 @@ struct Start {
 impl Executor {
     pub fn new(
         config: &[u8],
-        fds: Vec<i32>,
-        trusted_uid: u32,
+        memory_fd: i32,
+        kill_fd: i32,
+        pressure_sink: Arc<dyn PressureSink>,
         cache_directory: Option<String>,
     ) -> Result<Arc<Self>, Error> {
+        let mut owned = descriptors::take(vec![memory_fd, kill_fd])?;
+        let kill = owned.pop().expect("kill FD");
+        let memory = owned.pop().expect("memory FD");
         Self::attach(
             config,
-            descriptors::take(fds)?,
-            trusted_uid,
+            memory,
+            kill,
+            pressure_sink,
             cache_directory.map(Into::into),
         )
         .map_err(Into::into)
@@ -83,6 +90,25 @@ impl Executor {
 
     pub fn start_thread(&self, sysmsg_id: u32) -> Result<(), Error> {
         self.start(sysmsg_id).map_err(Into::into)
+    }
+
+    pub fn files_updated(&self, update: files::Update) -> Result<u64, files::UpdateError> {
+        let resources_changed = !update.descriptors.is_empty() || !update.retired.is_empty();
+        let revision = self.state.files.updated(update)?;
+        if resources_changed {
+            self.pressure_wake.changed();
+        }
+        Ok(revision)
+    }
+
+    pub fn set_process_name(&self, name: &[u8]) -> io::Result<()> {
+        if name.len() > title::COMM_LIMIT || name.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid Linux comm length={}", name.len()),
+            ));
+        }
+        title::set(name)
     }
 }
 

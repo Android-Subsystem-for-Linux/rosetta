@@ -119,6 +119,30 @@ func detachStdio(stdio *[3]int) error {
 // (encoded Rootfs) 准备平台与文件源,容器进入 created;真正的内核引导
 // (boot.New/Stage/Start)在 Start 交付 stdio 时发生。
 func Boot(containerID, dataDir, specJSON string, rootfs []byte, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
+	return bootWithHost(containerID, dataDir, specJSON, rootfs, process, apk, hostedhost.New(process, apk))
+}
+
+// BootWithTransport 供脱离 Android Zygote 运行的独立 CLI 探针注入自定义执行端传输实现。
+func BootWithTransport(
+	containerID, dataDir, specJSON string,
+	rootfs []byte,
+	process proxy.ProcessHost,
+	apk proxy.AssetFiles,
+	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
+) (*Sentry, error) {
+	return bootWithHost(
+		containerID, dataDir, specJSON, rootfs, process, apk,
+		hostedhost.NewWithTransport(process, apk, openTransport),
+	)
+}
+
+func bootWithHost(
+	containerID, dataDir, specJSON string,
+	rootfs []byte,
+	process proxy.ProcessHost,
+	apk proxy.AssetFiles,
+	host *hostedhost.Host,
+) (*Sentry, error) {
 	if err := proctitle.Set("runsc-sandbox"); err != nil {
 		androidLog.Write(logcat.Warn, fmt.Sprintf("the sentry keeps its component name: %v", err))
 	}
@@ -137,7 +161,6 @@ func Boot(containerID, dataDir, specJSON string, rootfs []byte, process proxy.Pr
 	if err != nil {
 		return nil, err
 	}
-	host := hostedhost.New(process, apk)
 	if apk != nil {
 		// Mounted APK resources must follow the current Supervisor after adoption.
 		apk = host

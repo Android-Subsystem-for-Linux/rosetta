@@ -1,11 +1,17 @@
 use super::*;
 use crate::{
     bootstrap::Bootstrap,
-    runtime::{Arena, control::ControlServer, files::Table, memory::AddressSpace, syscall},
+    runtime::{
+        Arena,
+        files::Table,
+        memory::AddressSpace,
+        pressure::{PressureMonitor, PressureSink, PressureWake},
+        syscall,
+    },
     state::JumpLayout,
     target::{A64Features, Target, X64AddressWidth},
 };
-use std::thread;
+use std::{os::fd::OwnedFd, path::PathBuf, thread};
 
 static ATTACHED: Mutex<bool> = Mutex::new(false);
 const DEFAULT_CAPACITY: u64 = 336 << 30;
@@ -15,12 +21,13 @@ const _: () = assert!(DEFAULT_CAPACITY <= MAXIMUM_CAPACITY);
 impl Executor {
     pub(super) fn attach(
         config: &[u8],
-        mut fds: Vec<OwnedFd>,
-        trusted_uid: u32,
-        cache_directory: Option<std::path::PathBuf>,
+        memory: OwnedFd,
+        kill: OwnedFd,
+        pressure_sink: Arc<dyn PressureSink>,
+        cache_directory: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
         let mut attached = ATTACHED.lock().expect("hosted attachment poisoned");
-        if *attached || fds.len() != 3 {
+        if *attached {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let config = Bootstrap::decode(config)
@@ -41,21 +48,13 @@ impl Executor {
         }
         let capacity =
             usize::try_from(capacity).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        let kill = Self::attach_stage(
-            "bind termination pipe",
-            KillReceiver::bind(fds.pop().expect("kill FD")),
-        )?;
-        let control_fd = fds.pop().expect("control FD");
-        let control_cancel = Self::attach_stage(
-            "duplicate control socket",
-            rustix::io::fcntl_dupfd_cloexec(&control_fd, 0).map_err(Into::into),
-        )?;
+        let kill = Self::attach_stage("bind termination pipe", KillReceiver::bind(kill))?;
         let files = Arc::new(Self::attach_stage(
             "seed memory descriptor table",
             Table::seeded(
                 config.memory_file_id as u64,
                 config.memory_descriptor_id,
-                Arc::new(fds.pop().expect("memory FD")),
+                Arc::new(memory),
             ),
         )?);
         let mut space = Self::attach_stage(
@@ -65,6 +64,8 @@ impl Executor {
         let syscall_stub_address = config.syscall_stub_address();
         let message = Self::attach_stage(
             &format!("map syscall message pages at {syscall_stub_address:#x}"),
+            // SAFETY: `space` 已成功保留整个 stub 逻辑区间且 `memory_file_id` 刚由上方 seeded 注册，
+            // `syscall_file_offset` 已通过 `Bootstrap::validate` 页对齐校验。
             unsafe {
                 syscall::Message::new(
                     &mut space,
@@ -87,9 +88,10 @@ impl Executor {
             "initialize executor state",
             State::new(config, space, message, files, target, cache_directory),
         )?);
-        let control = Self::attach_stage(
-            "start control transport",
-            ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files)),
+        let pressure_wake = Arc::new(PressureWake::default());
+        let mut monitor = Self::attach_stage(
+            "initialize pressure monitor",
+            PressureMonitor::new(Arc::clone(&pressure_wake)),
         )?;
         let mut executor = Self {
             state,
@@ -97,10 +99,13 @@ impl Executor {
                 capacity: capacity as u64,
                 pid: std::process::id() as i32,
                 syscall_tid: 0,
+                fd_soft_limit: 0,
+                open_fd_count: 0,
+                fd_reserve: PressureMonitor::RESERVE,
             },
             threads: Mutex::new(BTreeMap::new()),
             services: Mutex::new(Vec::new()),
-            control_cancel,
+            pressure_wake,
             close_serial: Mutex::new(()),
             _kill: kill,
         };
@@ -112,6 +117,7 @@ impl Executor {
                 service.service(|| {
                     send.send(rustix::thread::gettid().as_raw_pid())
                         .map_err(|_| io::Error::from_raw_os_error(libc::ECANCELED))?;
+                    // SAFETY: `service.message` 在 `State` 存续期间映射到本地址空间，且只有本线程服务该双页。
                     unsafe {
                         service.message.serve(&service.control, |number, args| {
                             service.dispatch(number, args)
@@ -127,13 +133,15 @@ impl Executor {
         executor.ready.syscall_tid = receive
             .recv()
             .map_err(|_| io::Error::from_raw_os_error(libc::ECANCELED))?;
+        let initial = Self::attach_stage("sample initial FD headroom", monitor.initial_snapshot())?;
+        executor.ready.fd_soft_limit = initial.soft_limit;
+        executor.ready.open_fd_count = initial.open_count;
         let service = Arc::clone(&executor.state);
-        let control = thread::Builder::new()
-            .name("a64-control".into())
+        let pressure = thread::Builder::new()
+            .name("a64-pressure".into())
             .spawn(move || {
                 service.service(|| {
-                    let result = zruntime::block_on(async { control.await?.run().await });
-                    // controller shutdown 同时取消握手与服务；该取消不构成意外断连。
+                    let result = monitor.run(pressure_sink.as_ref());
                     if service.control.is_stopping() {
                         Ok(())
                     } else {
@@ -145,7 +153,7 @@ impl Executor {
             .services
             .get_mut()
             .expect("new services")
-            .push(control);
+            .push(pressure);
         *attached = true;
         Ok(Arc::new(executor))
     }

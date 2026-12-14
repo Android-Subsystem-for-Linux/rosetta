@@ -12,7 +12,7 @@ flowchart TB
     E["executor Worker 中的 shim"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"共享 Context · 队列 · futex"| E
-    S <-->|"D-Bus P2P：映射 FD 与控制"| E
+    S <-->|"IExecutor / IExecutorObserver NDK Binder：引导、映射 FD 与控制"| E
     E --> T
 ```
 
@@ -47,7 +47,7 @@ Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted �
 
 ## 进程名称同步
 
-gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 变化。hosted subprocess 在所属 Sentry 内选择代表 ThreadGroup，复用原回收协程通过 [`ExecutorControl.SetProcessName`](../ipc/executor-channel.md#setprocessname) 异步交付给 shim。空闲时采用 swapper。此诊断机制不修改共享现场、Context Switch 或 syscall 热路径。
+gVisor 的可选 ProcessNameObserver 只发布 task 生命周期和 leader comm 变化。hosted subprocess 在所属 Sentry 内选择代表 ThreadGroup，复用原回收协程通过 [`IExecutor.setProcessName`](../ipc/executor-channel.md#setprocessname) 异步交付给 shim。空闲时采用 swapper。此诊断机制不修改共享现场、Context Switch 或 syscall 热路径。
 
 ## 自适应的 Sentry 轮询时长
 

@@ -173,19 +173,3 @@ fn stale_and_repeated_batches_acknowledge_current_revision_and_drop_fds() {
     }
     assert_eq!(fixture.table.updated(Fixture::update(1)).unwrap(), 2);
 }
-
-#[test]
-fn dbus_error_names_keep_the_existing_interface_contract() {
-    use zbus::DBusError;
-
-    for (error, suffix) in [
-        (UpdateError::OutOfSync, "OutOfSync"),
-        (UpdateError::InvalidUpdate, "InvalidUpdate"),
-        (UpdateError::Import("fstat".into()), "Import"),
-    ] {
-        assert_eq!(
-            error.name().as_str(),
-            format!("com.github.rosetta.Executor.Error.{suffix}")
-        );
-    }
-}

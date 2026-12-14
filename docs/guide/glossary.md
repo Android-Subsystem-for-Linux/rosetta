@@ -42,7 +42,6 @@ flowchart TB
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
 | `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 导出同步 `create_executor_binder`，audio 与 display 走 Tokio 异步） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
-| D-Bus | 执行端控制连接采用的消息协议；这里是两个进程间的直接连接，不依赖系统总线服务 |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | systrap / stub | systrap 是 gVisor 的执行平台；stub 是它承载用户态执行的地址空间。本项目由 executor 承担该角色 |
 | Context / Frame | Context 是 systrap 交接的线程现场；Frame 是 shim 保存和恢复 guest 寄存器等状态的结构 |

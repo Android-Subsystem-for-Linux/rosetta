@@ -5,14 +5,7 @@ impl Executor {
     pub fn close(&self) -> io::Result<()> {
         let _serial = self.close_serial.lock().expect("hosted lifecycle poisoned");
         let mut first = self.state.control.request_stop().err();
-        if let Err(error) = rustix::net::shutdown(&self.control_cancel, rustix::net::Shutdown::Both)
-        {
-            if !matches!(error, rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) {
-                first = Some(error.into());
-            } else {
-                first.get_or_insert_with(|| error.into());
-            }
-        }
+        self.pressure_wake.stop();
         let mut threads =
             std::mem::take(&mut *self.threads.lock().expect("native handles poisoned"));
         for native in threads.values_mut() {

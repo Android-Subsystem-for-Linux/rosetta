@@ -24,7 +24,7 @@ use std::{
     io,
     os::fd::{AsRawFd, IntoRawFd, OwnedFd},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     thread,

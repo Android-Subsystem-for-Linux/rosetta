@@ -110,7 +110,7 @@ stateDiagram-v2
 | 所有权 | 每个 Sentry 独立池；空闲 `executor` 仍活着、仍占 512 槽位之一与重要绑定，不跨容器、不改角色复用 |
 | 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 4)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个，避免每次退池重建）；归还时若已达目标则立即退役 |
 | 两级超时淘汰 | 池非空时挂 `45 s` 单次定时器（任意借出即取消，无常驻扫描）：到期退役空闲满 `45 s` 的实例，最近归还的最热实例保留至 `90 s`；池清空后 `peak` 归零 |
-| 保留与清理 | 保留 `WorkerId`、窗口、线程与已装 seccomp、共享区、D-Bus 及已交付映射文件的闲置引用（见[映射文件协议](../ipc/executor-channel.md#映射文件协议与闲置缓存)）；清理 guest 映射、翻译入口、寄存器/TLS/信号。整窗 `unmap`（`addr=0, len>=capacity`）同步清空 L1 代码区（打洞释放物理页）、清冷恢复 LRU 并调用 `mi_collect(true)` 归还堆页，热代码按需从共享 L2 持久缓存回填 |
+| 保留与清理 | 保留 `WorkerId`、窗口、线程与已装 seccomp、共享区、NDK Binder 代理与已交付映射文件的闲置引用（见[映射文件协议](../ipc/executor-channel.md#映射文件协议与闲置缓存)）；清理 guest 映射、翻译入口、寄存器/TLS/信号。整窗 `unmap`（`addr=0, len>=capacity`）同步清空 L1 代码区（打洞释放物理页）、清冷恢复 LRU 并调用 `mi_collect(true)` 归还堆页，热代码按需从共享 L2 持久缓存回填 |
 | 热路径零管理开销 | `Active`/`Cleaning`/`Idle`/`Retiring` 仅维护在 Sentry 内存，借出/归还不调 Supervisor、不写 Room、不重新 `attach`；`SentryControl.executorUsage()` 按需返回快照 |
 | 压力与关闭 | 槽位耗尽时 Supervisor 调 `WorkerControl.trim()`，Sentry 在池锁内取出全部 `Idle` 实例并于锁外走正常退役；容器关闭先封池再退役全部实例，最后销毁平台 MemoryFile |
 | 进程显示名 | 清理期保留最后 guest 名，进入 `available` 时异步发布 `swapper`，再承载 guest 后按注册顺序选代表 ThreadGroup 发布新名（`vfork`/`CLONE_VM` 子进程不抢占存活代表） |
@@ -119,7 +119,7 @@ stateDiagram-v2
 
 空闲借出/归还沿上游引用计数与 `available` 列表；关闭、组件压力、超目标/超时或清理失败才进入最终退役：
 
-1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，同时关闭 D-Bus 控制连接取消在途等待并释放持有的 NDK `AIBinder*`。
+1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，同时取消在途观察并释放持有的 NDK `AIBinder*`（`IExecutor` / `IExecutorObserver`）。
 2. **确认原 Binder 死亡**：`SpawnedExecutor.DetachAsync` 复用 Sentry 持有的 `ServiceBinding` 等待原 `WorkerControl` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `AbortAsync` 先调 `WorkerHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
 3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区与 syscall 消息的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
 4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的 8 KiB syscall 引导分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。

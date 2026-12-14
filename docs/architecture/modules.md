@@ -87,7 +87,7 @@ flowchart TB
 | `runtime/core/sentry/pkg/proctitle` | 修改宿主 Linux 进程显示名（`prctl(PR_SET_NAME)` / `argv`），见[Linux 进程显示名](../subsystems/workers/architecture.md#linux-进程显示名) |
 | `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` | [decorfs](../subsystems/storage/overview.md) |
 | `runtime/core/sentry/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../subsystems/kernel/network.md) |
-| `runtime/core/sentry/pkg/hosted/{bytestream,control,files,goasync,host,proxy}` | 共享字节流、D-Bus P2P 控制、映射 FD 关联、双向协程异步模板接口、宿主与地址空间代理，见[Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
+| `runtime/core/sentry/pkg/hosted/{bytestream,files,goasync,host,proxy}` | 共享字节流、映射 FD 关联、双向协程异步模板接口、NDK Binder 控制与地址空间代理，见[Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 | `runtime/core/sentry/assets` | Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 
 ## KSP 的职责

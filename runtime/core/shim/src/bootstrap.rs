@@ -10,7 +10,10 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/rosetta.hosted.rs"));
 }
 
-pub use generated::{ExecutorBootstrap as Bootstrap, ExecutorReady as Ready};
+pub use generated::{
+    DescriptorImport, ExecutorBootstrap as Bootstrap, ExecutorReady as Ready, FilesUpdate,
+    SourceBinding,
+};
 
 /// Go 的 `nativeThreads` 为 `1..=128`，另加 1 个专供 syscall 双页的槽。
 const MIN_THREADS: u32 = 2;

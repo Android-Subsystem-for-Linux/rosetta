@@ -10,9 +10,9 @@ pub(super) enum Band {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Snapshot {
-    pub(super) soft_limit: u32,
-    pub(super) open_count: u32,
+pub struct Snapshot {
+    pub soft_limit: u32,
+    pub open_count: u32,
 }
 
 impl Snapshot {

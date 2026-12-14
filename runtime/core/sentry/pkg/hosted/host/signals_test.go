@@ -11,10 +11,10 @@ import (
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
 
 type retirementWorker struct {
@@ -38,16 +38,41 @@ func (w *retirementWorker) ID() string        { return "original-executor" }
 func (w *retirementWorker) TakeBinder() int64 { return 0 }
 
 type fakeTransport struct {
-	attach func(config []byte, memoryFD, controlFD, killFD int) ([]byte, error)
-	closed atomic.Bool
+	attach       func(config []byte, memoryFD, killFD int) ([]byte, error)
+	filesUpdated func(update []byte, fds []int) (uint64, error)
+	closed       atomic.Bool
+	cancelOnce   sync.Once
+	done         chan struct{}
+	snapWake     chan struct{}
 }
 
-func (t *fakeTransport) Attach(config []byte, memoryFD, controlFD, killFD int) ([]byte, error) {
-	return t.attach(config, memoryFD, controlFD, killFD)
+func newFakeTransport() *fakeTransport {
+	return &fakeTransport{
+		done:     make(chan struct{}),
+		snapWake: make(chan struct{}, 1),
+	}
+}
+
+func (t *fakeTransport) Attach(config []byte, memoryFD, killFD int) ([]byte, error) {
+	return t.attach(config, memoryFD, killFD)
 }
 func (t *fakeTransport) CreateThread(uint32, int) (int32, error) { return 0, errors.New("unused") }
 func (t *fakeTransport) StartThread(uint32) error                { return errors.New("unused") }
-func (t *fakeTransport) Close()                                  { t.closed.Store(true) }
+func (t *fakeTransport) FilesUpdated(update []byte, fds []int) (uint64, error) {
+	if t.filesUpdated != nil {
+		return t.filesUpdated(update, fds)
+	}
+	return 0, errors.New("unused")
+}
+func (t *fakeTransport) SetProcessName([]byte) error      { return nil }
+func (t *fakeTransport) SnapshotChanged() <-chan struct{} { return t.snapWake }
+func (t *fakeTransport) TakeSnapshot() *Snapshot          { return nil }
+func (t *fakeTransport) Done() <-chan struct{}            { return t.done }
+func (t *fakeTransport) Cancel()                          { t.cancelOnce.Do(func() { close(t.done) }) }
+func (t *fakeTransport) Close() {
+	t.Cancel()
+	t.closed.Store(true)
+}
 
 type bootstrapProxy struct {
 	proxy.ProcessHost
@@ -61,11 +86,19 @@ func (p *bootstrapProxy) SpawnExecutorAsync(nativeThreads int64, cb proxy.Spawne
 }
 
 func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
+	invalidReady, err := proto.Marshal(&hostedpb.ExecutorReady{
+		Capacity: 4096, Pid: 100, SyscallTid: 101,
+		FdSoftLimit: 1024, OpenFdCount: 10, FdReserve: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name        string
 		spawnErr    error
 		openErr     error
 		attachErr   error
+		readyBytes  []byte
 		wantAbort   bool
 		wantDetach  bool
 		wantClosedT bool
@@ -87,6 +120,13 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 		},
 		{
 			name:        "ready unmarshal failure after attach revokes, closes transport, and detaches",
+			readyBytes:  []byte{0xff},
+			wantDetach:  true,
+			wantClosedT: true,
+		},
+		{
+			name:        "invalid initial FD snapshot after attach revokes, closes transport, and detaches",
+			readyBytes:  invalidReady,
 			wantDetach:  true,
 			wantClosedT: true,
 		},
@@ -95,7 +135,8 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var detached, aborted bool
 			receiver := -1
-			transport := &fakeTransport{attach: func(_ []byte, _, _, killFD int) ([]byte, error) {
+			transport := newFakeTransport()
+			transport.attach = func(_ []byte, _, killFD int) ([]byte, error) {
 				if tc.attachErr != nil {
 					return nil, tc.attachErr
 				}
@@ -105,8 +146,8 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 					return nil, err
 				}
 				t.Cleanup(func() { _ = unix.Close(receiver) })
-				return []byte{0xff}, nil
-			}}
+				return tc.readyBytes, nil
+			}
 			checkCleanup := func() {
 				if tc.wantClosedT && !transport.closed.Load() {
 					t.Error("bootstrap cleanup did not release AIBinder transport before waiting")
@@ -134,7 +175,7 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 					},
 				}, nil
 			}}, nil)
-			host.openTransport = func(proxy.SpawnedExecutor) (executorTransport, error) {
+			host.openTransport = func(proxy.SpawnedExecutor) (ExecutorTransport, error) {
 				if tc.openErr != nil {
 					return nil, tc.openErr
 				}
@@ -179,8 +220,8 @@ func TestRetirementRevokesBeforeWaitingForBinderDeath(t *testing.T) {
 			kill.read = -1
 			entered, died := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			transport := &fakeTransport{}
-			attachment := &Attachment{control: &control.Client{}, kill: kill, transport: transport,
+			transport := newFakeTransport()
+			attachment := &Attachment{kill: kill, transport: transport,
 				worker: &retirementWorker{wait: func() error {
 					calls.Add(1)
 					if !transport.closed.Load() {
@@ -271,7 +312,7 @@ func TestSignalPipeConcurrentClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer kill.close()
-	attachment := &Attachment{control: &control.Client{}, kill: kill,
+	attachment := &Attachment{transport: newFakeTransport(), kill: kill,
 		interrupts: map[uint64]*signalPipe{1: interrupt}}
 	var workers sync.WaitGroup
 	start := make(chan struct{})

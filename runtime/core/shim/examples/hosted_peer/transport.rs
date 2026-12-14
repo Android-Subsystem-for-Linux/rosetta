@@ -4,13 +4,13 @@ use rustix::{
 };
 use std::{io, mem::MaybeUninit, os::fd::OwnedFd};
 
-/// 测试 Binder 接缝的 packet socket；只传引导消息、既有线程操作及真实 FD。
+/// 测试 Binder 接缝的 packet socket；承载引导、线程控制与 FilesUpdated（最多 64 FD）。
 pub(super) struct Transport(pub OwnedFd);
 
 impl Transport {
     pub fn receive(&self) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
         let mut bytes = vec![0u8; 65536];
-        let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(64))];
         let mut ancillary = RecvAncillaryBuffer::new(&mut control);
         let message = rustix::net::recvmsg(
             &self.0,

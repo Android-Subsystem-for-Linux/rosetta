@@ -123,12 +123,10 @@ android_elf_audit(
 _LINT_TARGETS = [
     "//runtime/core/sentry/assets",
     "//runtime/core/sentry/bind",
-    "//runtime/core/sentry/cmd/control-probe:control-probe_lib",
     "//runtime/core/sentry/pkg/engine",
     "//runtime/core/sentry/pkg/engine/internal/layer",
     "//runtime/core/sentry/pkg/engine/internal/network",
     "//runtime/core/sentry/pkg/hosted/bytestream",
-    "//runtime/core/sentry/pkg/hosted/control",
     "//runtime/core/sentry/pkg/hosted/files",
     "//runtime/core/sentry/pkg/hosted/goasync",
     "//runtime/core/sentry/pkg/hosted/host",

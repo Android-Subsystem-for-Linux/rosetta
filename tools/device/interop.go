@@ -40,14 +40,6 @@ func (t *tool) interop(peerTarget, driverTarget string, flags []string, emission
 	return t.runPeer(peer, driver, flags, emission)
 }
 
-// runControl checks the Rust control service against the Go client over real P2P and FDs.
-func runControl(t *tool, arguments []string) error {
-	if err := t.parse(t.flags(""), arguments); err != nil {
-		return err
-	}
-	return t.interop("//runtime/core/shim:control_peer", "//runtime/core/sentry/cmd/control-probe:control-probe", nil, false)
-}
-
 func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error {
 	if err := t.recordDigests(peer, driver); err != nil {
 		return err

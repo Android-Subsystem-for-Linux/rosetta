@@ -34,7 +34,7 @@ flowchart TB
 
 ## `/dev/shim` 执行接口
 
-普通 A64 Linux 程序通过 `open`、`ioctl` 与 `mmap` 从 `/dev/shim` 取得可直接调用的 `enter(state)` 函数。准备阶段走一次 `ioctl` 和一次 `mmap`；之后进入、返回都是普通函数调用，不经过 Sentry 或 D-Bus。映像通过现有[映射文件通道](../ipc/executor-channel.md#映射文件协议与闲置缓存)以 `EXECUTION_RESOURCE_IMAGE` 资源种类交付给 executor。
+普通 A64 Linux 程序通过 `open`、`ioctl` 与 `mmap` 从 `/dev/shim` 取得可直接调用的 `enter(state)` 函数。准备阶段走一次 `ioctl` 和一次 `mmap`；之后进入、返回都是普通函数调用，不经过 Sentry 或 Binder。映像通过现有[映射文件通道](../ipc/executor-channel.md#映射文件协议与闲置缓存)以 `EXECUTION_RESOURCE_IMAGE` 资源种类交付给 executor。
 
 ```mermaid
 sequenceDiagram
@@ -44,7 +44,7 @@ sequenceDiagram
     P->>D: open + SHIM_PREPARE_EXECUTION(ExecutionConfig)
     D-->>P: 执行映像 FD（一页只读 memfd）
     P->>D: mmap(PROT_READ | PROT_EXEC)
-    D->>E: ExecutorControl.FilesUpdated + mmap（EXECUTION_RESOURCE_IMAGE）
+    D->>E: IExecutor.filesUpdated + mmap（EXECUTION_RESOURCE_IMAGE）
     loop 运行
         P->>E: 调用映像中 EXECUTION_ENTER 处的 enter(state)
         E->>E: 执行 x64，跨块衔接

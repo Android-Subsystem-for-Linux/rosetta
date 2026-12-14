@@ -4,7 +4,7 @@
 use std::{fs, io};
 
 /// Linux `TASK_COMM_LEN` 计入结尾的 NUL。
-const COMM_LIMIT: usize = 15;
+pub(crate) const COMM_LIMIT: usize = 15;
 
 /// `arg_start` 与 `arg_end` 是从 stat 第 3 个字段数起的下标。
 const ARG_START: usize = 45;
@@ -26,8 +26,8 @@ fn truncate(name: &[u8]) -> &[u8] {
     &name[..end.min(COMM_LIMIT)]
 }
 
-/// 目标是 leader 的 comm：`prctl(PR_SET_NAME)` 只会改调用线程，而 D-Bus 方法
-/// 跑在 zbus 的连接任务上，ps 报告的却是 leader。
+/// 目标是 leader 的 comm：`prctl(PR_SET_NAME)` 只会改调用线程，而 Binder 事务
+/// 跑在进程 Binder 线程池上，ps 报告的却是 leader。
 fn write_comm(name: &[u8]) -> io::Result<()> {
     let path = format!("/proc/self/task/{}/comm", std::process::id());
     fs::write(&path, name).map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))

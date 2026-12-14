@@ -81,8 +81,7 @@ flowchart TB
 |---|---|
 | `rosetta-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接共享 `libmimalloc.so`，宿主与 Android 统一） |
 | `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
-| `zbus`、`zruntime`、`futures-lite` | 执行端控制服务（认证、首报、映射 FD 交付、取消），见[执行端 D-Bus 控制](../ipc/executor-channel.md#d-bus-双向控制) |
-| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` 与 Rust `EndpointState`；引导与回执消息只来自 `contracts/proto/` |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` / `BpExecutorObserver` 与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |

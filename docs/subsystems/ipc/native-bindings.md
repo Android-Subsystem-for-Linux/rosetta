@@ -14,7 +14,7 @@
 |---|---|---|---|
 | `gomobile + goasync` | `SentryRole`、`EngineRole`（Kotlin ↔ Go） | `*Async(..., cb) goasync.CancelHandle` 生成双向 `suspend`；取消穿透 Go `context.Context` | 标量/OCI JSON 直传；集合走 `contracts/proto/` `[]byte`（入口同步 `bytes.Clone`）；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
 | `UniFFI 0.33 + Tokio` | `AudioRole`、`DisplayRole`、`ExecutorRole` 引导（Kotlin ↔ Rust） | `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 控制与 `mpsc` 事件流 | 强类型 record/enum 传参；`ExecutorRole` 经 UniFFI `createExecutorBinder` 取 `+1` `AIBinder*`，再经 JNA `NdkBinderInterop` 转为 `IBinder` |
-| `AIDL NDK Binder` | Sentry Go ↔ Executor Rust（`IExecutor`） | 同步 NDK 事务（低频 `attach` / `createThread` / `startThread`），不经过 Kotlin/JVM | 单源 `IExecutor.aidl` 生成 C++ `BpExecutor`/`BnExecutor`；`ExecutorBootstrap`/`ExecutorReady` 走 PB bytes，FD 经 `BorrowedScopedFd` + `dup_borrowed` 交接 |
+| `AIDL NDK Binder` | Sentry Go ↔ Executor Rust（`IExecutor` / `IExecutorObserver`） | 同步 NDK 事务承载 `attach` / `createThread` / `startThread` / `filesUpdated`，`oneway` 承载 `setProcessName` 与反向 `onFdSnapshot`，不经过 Kotlin/JVM | 单源 `IExecutor.aidl` / `IExecutorObserver.aidl` 生成 C++ `Bp`/`Bn` 绑定；`ExecutorBootstrap` / `ExecutorReady` / `FilesUpdate` 走 PB bytes，FD 经 `BorrowedScopedFd`/`BorrowedScopedFdVector` + `dup_borrowed` 交接 |
 
 ```mermaid
 flowchart TB
@@ -88,7 +88,7 @@ JSON 仅保留在四处边界：`config.json` / `SentryRole.Arguments.specJson`�
 
 | 原生库与所属角色 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|
-| `runtime/core/shim`（`ExecutorRole`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` | `ExecutorRole` 调 UniFFI `createExecutorBinder`，经 JNA `NdkBinderInterop.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `NdkBinderInterop.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管。Rust 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，失败路径确定性关闭 |
+| `runtime/core/shim`（`ExecutorRole`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` / `filesUpdated` / `setProcessName`，`IExecutorObserver` 反向推送 `onFdSnapshot` | `ExecutorRole` 调 UniFFI `createExecutorBinder`，经 JNA `NdkBinderInterop.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `NdkBinderInterop.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管并挂接 `AIBinder_linkToDeath`。Rust 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，失败路径确定性关闭 |
 | `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`async_runtime = "tokio"`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`shutdown()` | `open`/`setFocus`/`shutdown` 经 `spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`nextActivity()` 驱动 Android AudioFocus 状态机，见[音频子系统](../media/audio.md) |
 | `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 非阻塞推送 | `NativeDisplaySession`：`open`、`gpuInfo`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`setViewport`、`nextDisplayEvent`、`nextVideoCommand`、`sendInputEvents`、`setClipboard`、`sendImeCommit`、`video_*` 回调、`shutdown` | 窗口附着/分离异步投递到 `rosetta-vsync` 线程并等 `oneshot` 回执；Wayland 事件与视频解码命令经 `mpsc` 以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞入队，见[显示与图形架构](../media/architecture.md) |
 
@@ -126,5 +126,5 @@ flowchart TB
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |
 | `hosted/stream.proto` | Go / JVM（独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）；[`SharedByteStream`](binder.md#共享内存字节流sharedbytestream) 控制帧 |
 | `hosted/trace.proto` | Go / JVM / Python；gVisor seccheck 事件会话配置 |
-| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[Executor 引导配置与就绪结果](executor-channel.md#引导消息与就绪握手) |
+| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[Executor 引导、就绪与映射批次协议](executor-channel.md#引导消息与就绪握手) |
 | `sandboxexec/proto/sandbox_options.proto`（`3rdparty/gvisor` 只读描述符） | Python（`devtools/cli`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |

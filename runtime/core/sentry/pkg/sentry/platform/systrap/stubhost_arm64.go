@@ -343,7 +343,7 @@ type stubSession struct {
 	reclaimTimerArmed bool // protected by subprocess.syscallThreadMu
 
 	// nameMu protects the ordered groups sharing this address space and the
-	// latest diagnostic title. It is never held across a D-Bus call.
+	// latest diagnostic title. It is never held across a Binder call.
 	nameMu      sync.Mutex
 	nameGroups  []processGroupName
 	desiredName string

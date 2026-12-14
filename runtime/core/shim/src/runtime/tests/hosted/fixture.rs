@@ -5,19 +5,25 @@ mod queue;
 mod syscall;
 
 use super::*;
-use std::os::unix::net::UnixStream;
+use crate::runtime::pressure::{PressureSink, Snapshot};
 
 pub(super) struct Fixture {
-    // 先停/释放 Executor，再释放控制 peer 与 kill writer，避免正常关闭变成基础设施故障。
+    // 先停/释放 Executor，再释放 kill writer，避免正常关闭变成基础设施故障。
     pub executor: Arc<Executor>,
-    pub client: zbus::Connection,
     pub memory: Memory,
     pub extra: Memory,
     pub config: Bootstrap,
     pub ready: Ready,
-    pub reports: Arc<Mutex<Vec<[u32; 3]>>>,
     pub interrupt: Option<OwnedFd>,
     pub kill: OwnedFd,
+}
+
+struct NoopPressureSink;
+
+impl PressureSink for NoopPressureSink {
+    fn on_snapshot(&self, _snapshot: Snapshot, _reserve: u32) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Fixture {
@@ -49,19 +55,16 @@ impl Fixture {
         let queue = config.context_queue();
         let spinning = queue + Q_BYTES;
         let contexts = config.context_region();
-        let (server, client) = UnixStream::pair().unwrap();
         let (kill, writer) = Memory::pipe();
-        let descriptors = vec![
-            rustix::io::fcntl_dupfd_cloexec(&memory.fd, 0)
-                .unwrap()
-                .into_raw_fd(),
-            server.into_raw_fd(),
-            kill.into_raw_fd(),
-        ];
+        let sink: Arc<dyn PressureSink> = Arc::new(NoopPressureSink);
+        let memory_dup = rustix::io::fcntl_dupfd_cloexec(&memory.fd, 0)
+            .unwrap()
+            .into_raw_fd();
         let executor = Executor::new(
             &config.encode_to_vec(),
-            descriptors,
-            rustix::process::getuid().as_raw(),
+            memory_dup,
+            kill.into_raw_fd(),
+            sink,
             None,
         )
         .unwrap();
@@ -74,15 +77,15 @@ impl Fixture {
             ready.capacity,
             if minimum == 0 { 336 << 30 } else { minimum }
         );
-        let (client, reports) = Self::connect(client);
+        assert!(ready.fd_soft_limit <= i32::MAX as u32);
+        assert!(ready.open_fd_count > 0);
+        assert_eq!(ready.fd_reserve, 64);
         let fixture = Self {
             executor,
-            client,
             memory,
             extra,
             config,
             ready,
-            reports,
             interrupt: None,
             kill: writer,
         };

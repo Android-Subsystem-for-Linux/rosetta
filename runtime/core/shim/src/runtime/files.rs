@@ -13,14 +13,14 @@ pub use resource::FileResource;
 mod execution;
 pub use execution::ExecutionImage;
 
-#[derive(Debug, zbus::DBusError)]
-#[zbus(prefix = "com.github.rosetta.Executor.Error")]
+#[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
+    #[error("out of sync")]
     OutOfSync,
+    #[error("invalid update")]
     InvalidUpdate,
+    #[error("import failed: {0}")]
     Import(String),
-    #[zbus(error)]
-    ZBus(zbus::Error),
 }
 
 /// 字段顺序与既定 FilesUpdated 七个参数相同；接收即取得本批 FD 的所有权。

@@ -27,7 +27,6 @@ var commands = map[string]command{
 	"hosted":           {"an ordinary rootfs program through Go Sentry and the shim executor", runHosted},
 	"queue":            {"the Go context queue against the Rust queue peer", runQueue},
 	"syscall":          {"the Go syscall thread against the Rust syscall peer", runSyscall},
-	"control":          {"the Go control client against the Rust control peer", runControl},
 	"execution":        {"the /dev/shim execution entry through a static A64 guest", runExecution},
 	"floating":         {"the xta64 x87/MMX conversion probe", runFloating},
 	"x64-inputs":       {"build the xta64 loader and raw x64 guest programs into a rootfs", runX64Inputs},

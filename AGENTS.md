@@ -65,7 +65,7 @@
 ### 安全与性能
 
 - 性能第一。安全模型接受普通应用 UID 的权限共享与隔离下降；不宣称等同 isolated，也不承诺 native 被攻破后保护 App 数据或跨容器隔离。
-- 只给 `a64-exec-*` 执行线程安装轻量 seccomp（少量危险调用的拒绝表）；ART/Binder、D-Bus/cache/syscall 辅助线程不装新增过滤。guest syscall 仍由 DBT/gVisor 处理。
+- 只给 `a64-exec-*` 执行线程安装轻量 seccomp（少量危险调用的拒绝表）；ART/Binder、pressure/cache/syscall 辅助线程不装新增过滤。guest syscall 仍由 DBT/gVisor 处理。
 - 过滤策略按性能测量决定，可以减弱或取消，但必须明确报告。选定的策略安装成功后才发布可启动的 TID；安装失败不伪装成性能降级；线程复用不叠加过滤。
 
 ## 2. 提交

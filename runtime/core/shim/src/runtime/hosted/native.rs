@@ -2,7 +2,7 @@ mod mask;
 
 use super::*;
 use crate::runtime::{ExecutionThread, filter, queue};
-use std::{sync::mpsc, thread};
+use std::{os::fd::OwnedFd, sync::mpsc, thread};
 
 impl Executor {
     pub(super) fn create(&self, id: u32, interrupt: OwnedFd) -> io::Result<i32> {

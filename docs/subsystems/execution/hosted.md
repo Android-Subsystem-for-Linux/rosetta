@@ -14,22 +14,22 @@ flowchart LR
     U -->|"cxx::bridge 构造"| C["BnExecutor（C++ NDK Binder）<br/>IExecutor.aidl"]
     C -->|"+1 AIBinder*"| K
     K -->|"JNA libbinder_ndk.so<br/>toJavaBinder()"| IB["IBinder → 返回 Sentry"]
-    S["Sentry（Go + cgo BpExecutor）"] -->|"IExecutor Binder RPC"| C
+    S["Sentry（Go + cgo BpExecutor / BnExecutorObserver）"] <-->|"IExecutor / IExecutorObserver NDK Binder"| C
     C -->|"cxx 转发"| ES["EndpointState（Rust）"]
     ES --> EX["Executor（Rust 内部生命周期）"]
-    S <-->|"D-Bus ExecutorControl &amp; 信号 pipe"| EX
+    S -->|"非阻塞信号 pipe"| EX
     S <-->|"systrap 共享消息页 &amp; Context Queue"| EX
 ```
 
-- **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` NDK Binder 服务端由单一 `IExecutor.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ `BnExecutor`，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
-- **Rust 内部生命周期**：`Executor` 的 `new`、`ready`、`create_thread`、`start_thread` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
+- **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` / `IExecutorObserver` NDK Binder 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
+- **Rust 内部生命周期**：`Executor` 的 `new`、`ready`、`create_thread`、`start_thread`、`files_updated`、`set_process_name` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
 
 ### 进程内对象所有权
 
 ```mermaid
 flowchart TB
     E["Executor：对外生命周期"] --> J["线程句柄与一次性 Start 闸"]
-    E --> C["控制 socket 取消端与 kill 接收端"]
+    E --> C["PressureWake 停止信号与 kill 接收端"]
     E --> S["Arc&lt;State&gt; 共享状态"]
     J --> S
     S --> A["AddressSpace<br/>与文件资源表"]
@@ -44,11 +44,11 @@ flowchart TB
 
 | 对象 | 发布、活期与失败 |
 |---|---|
-| Attach 的三个 FD | memoryFile、控制 socket、kill pipe（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）；负值、重复或配置失败都释放已接管的副本。一个进程只允许一次成功 Attach |
+| Attach 的输入 | `memoryFile` 与 `kill` pipe 两个 FD（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）及反向 `IExecutorObserver` 回调；负值、重复或配置失败都释放已接管的副本。一个进程只允许一次成功 Attach |
 | Bootstrap | 结构只来自 `contracts/proto/`；静态 stub 布局与上游 systrap 常量由 `tools/hosted-abi` 在编译期生成并经编译期断言核对，冷构造只校验运行时参数并派生 queue、ThreadContext、syscall 双页与线程槽地址 |
 | 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，都不能超过[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步)覆盖的 512 GiB；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
 | syscall 服务 | 固定 R 请求页 / RW 回复页后启动，报告真实 PID/TID 与容量；协议沿用上游序号与 futex 握手 |
-| 控制服务 | Ready 前同步核对 socket 与 UID，异步完成 P2P 认证与首次压力报告；构造不等待认证 |
+| 压力监测服务 | `attach` 阶段预持 `/proc/self/fd` 目录 FD 并同步采样初始快照写入 `ExecutorReady`；后续在 `a64-pressure` 线程经 `Condvar` 合并事件并经 `oneway IExecutorObserver.onFdSnapshot` 上报显著变化 |
 | 执行线程 | Create 在已验证的布局中按线程 ID 取得 Msg 逻辑地址，越界或占用 syscall 槽时拒绝创建。未安装执行线程过滤器的调用线程创建 pthread，执行线程设置信号 mask、登记、控制 pipe、Wake、优先级与 [seccomp](../../architecture/security.md)，成功后才返回 TID。Go 完成 Msg.Init 后发送 Start，执行线程才核对并固定 Queue/Msg 映射，领取 Context |
 | 执行现场 | `Frame` 归执行线程，Context 令牌只借用它：每次认领从 ThreadContext 载入 A64 架构状态，并清除出口与跨 ISA 调用的临时字段；令牌在调用之间移动时不复制 Frame |
 | 基础设施失败 | executor 角色的服务意外结束会真实终止进程，使 Sentry 获得死亡确认，不保留假活的 TID |
@@ -97,7 +97,7 @@ sequenceDiagram
 
 每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 ThreadContext.Interrupt → 原生入口。原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)的会话许可；它覆盖普通访存，外层 RunControl 继续负责取码与映射稳定性，两者不修改共享 ThreadContext 协议。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
 
-关闭先置停止、取消未消费的 Start、shutdown 控制端点，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
+关闭先置停止、取消未消费的 Start、唤醒 `PressureWake` 退出监测线程，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
 
 ## 代码与缓存
 

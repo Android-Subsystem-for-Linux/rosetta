@@ -105,13 +105,10 @@ _COMMON_DEPS = [
 ]
 
 _AARCH64_LINUX_ANDROID_DEPS = [
-    "@crates//:futures-lite",
     "@crates//:libc",
     "@crates//:linux-raw-sys",
     "@crates//:log",
     "@crates//:rustix",
-    "@crates//:zbus",
-    "@crates//:zruntime",
 ]
 
 _ANDROID_ONLY_DEPS = [
@@ -217,7 +214,7 @@ _INTEGRATION_TEST_SUPPORT = glob(["tests/*/**/*.rs"])
     for src in glob(["tests/*.rs"])
 ]
 
-# Device peer binaries (run via `bazel run //tools/device -- hosted|queue|syscall|control`).
+# Device peer binaries (run via `bazel run //tools/device -- hosted|queue|syscall`).
 rust_library(
     name = "shim_emission",
     srcs = _SHIM_SRCS,
@@ -230,25 +227,6 @@ rust_library(
     tags = ["manual"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
-)
-
-rust_binary(
-    name = "control_peer",
-    srcs = [
-        "examples/control_peer.rs",
-        "examples/control_peer/commands.rs",
-        "examples/control_peer/pressure.rs",
-    ],
-    crate_root = "examples/control_peer.rs",
-    edition = "2024",
-    tags = ["manual"],
-    target_compatible_with = _ANDROID_ARM64,
-    deps = [
-        ":shim",
-        "@crates//:libc",
-        "@crates//:rustix",
-        "@crates//:zruntime",
-    ],
 )
 
 rust_binary(

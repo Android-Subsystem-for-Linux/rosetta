@@ -3,12 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
 	"sync"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
-	"golang.org/x/sys/unix"
 )
 
 type session struct {
@@ -17,43 +16,31 @@ type session struct {
 	logPath  string
 	exited   chan int64
 	mu       sync.Mutex
-	children []*process
+	children []*spawnedPeer
 	serial   uint64
 }
 
-func (s *session) SpawnAddressSpace(config []byte, memory, control, kill int64) (proxy.AddressSpaceProxy, error) {
-	var inherited []*os.File
-	defer func() {
-		for _, file := range inherited {
-			_ = file.Close()
+func (s *session) SpawnExecutorAsync(_ int64, cb proxy.SpawnedExecutorCompletion) goasync.CancelHandle {
+	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.SpawnedExecutor, error) {
+		s.mu.Lock()
+		s.serial++
+		id := fmt.Sprintf("test-executor-%d", s.serial)
+		peer := &spawnedPeer{
+			id:        id,
+			transport: newPacketTransport(s.ctx, s.peer),
 		}
-	}()
-	for _, borrowed := range []int64{memory, control, kill} {
-		fd, err := unix.FcntlInt(uintptr(borrowed), unix.F_DUPFD_CLOEXEC, 0)
-		if err != nil {
-			return nil, err
-		}
-		inherited = append(inherited, os.NewFile(uintptr(fd), "hosted-inherited"))
+		s.children = append(s.children, peer)
+		s.mu.Unlock()
+		return peer, nil
+	})
+}
+
+func (s *session) openTransport(worker proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error) {
+	peer, ok := worker.(*spawnedPeer)
+	if !ok {
+		return nil, fmt.Errorf("unexpected hosted test executor type %T", worker)
 	}
-	p, err := spawn(s.ctx, s.peer, []string{strconv.Itoa(os.Getuid())}, inherited)
-	if err != nil {
-		return nil, err
-	}
-	ready, fds, err := p.rpc.exchange(config, nil)
-	closeFDs(fds)
-	if err != nil || len(fds) != 0 {
-		p.abort()
-		if err == nil {
-			err = fmt.Errorf("unexpected Ready FD")
-		}
-		return nil, err
-	}
-	s.mu.Lock()
-	s.serial++
-	id := fmt.Sprintf("test-executor-%d", s.serial)
-	s.children = append(s.children, p)
-	s.mu.Unlock()
-	return &addressSpace{process: p, id: id, ready: ready}, nil
+	return peer.transport, nil
 }
 
 func (s *session) ContainerExited(code int64) { s.exited <- code }
@@ -65,9 +52,14 @@ func (s *session) close() []childResult {
 	s.mu.Unlock()
 	var results []childResult
 	for _, child := range children {
-		_ = child.rpc.file.Close()
-		<-child.done
-		results = append(results, childResult{PID: child.command.Process.Pid, Exit: fmt.Sprint(child.err)})
+		p := child.transport.currentProcess()
+		if p == nil {
+			continue
+		}
+		_ = p.rpc.file.Close()
+		_ = p.pressure.Close()
+		<-p.done
+		results = append(results, childResult{PID: p.command.Process.Pid, Exit: fmt.Sprint(p.err)})
 	}
 	return results
 }

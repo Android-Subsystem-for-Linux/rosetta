@@ -21,7 +21,7 @@ const _: () = assert!(PROGRAM_LEN <= u16::MAX as usize);
 
 /// 当前 a64-exec 原生线程启动时调用一次；Ok 后才能发布可启动的 TID。
 /// 不在可重复构造的 DBT 原语或每次 run 中调用，也不安装到 controller、
-/// ART/Binder、D-Bus、cache 或 syscall 辅助线程。生命周期负责避免重复追加。
+/// ART/Binder、pressure、cache 或 syscall 辅助线程。生命周期负责避免重复追加。
 ///
 /// 不使用 TSYNC。未来子任务仍会继承内核策略，因此 helper 必须由未过滤
 /// controller 创建；本策略拒绝当前线程的 clone。没有可卸载的 Drop。

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/control"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
@@ -47,7 +47,7 @@ type Host struct {
 	mu            sync.Mutex
 	session       hostSession
 	limit         uint64
-	openTransport func(proxy.SpawnedExecutor) (executorTransport, error)
+	openTransport func(proxy.SpawnedExecutor) (ExecutorTransport, error)
 }
 
 type hostSession struct {
@@ -57,6 +57,19 @@ type hostSession struct {
 
 func New(process proxy.ProcessHost, apk proxy.AssetFiles) *Host {
 	return &Host{session: hostSession{process: process, apk: apk}}
+}
+
+// NewWithTransport lets standalone CLI test harnesses substitute the NDK Binder
+// transport when running outside an Android Zygote process.
+func NewWithTransport(
+	process proxy.ProcessHost,
+	apk proxy.AssetFiles,
+	open func(proxy.SpawnedExecutor) (ExecutorTransport, error),
+) *Host {
+	return &Host{
+		session:       hostSession{process: process, apk: apk},
+		openTransport: open,
+	}
 }
 
 func (*Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
@@ -113,8 +126,7 @@ func (h *Host) LogicalCapacity() uint64 {
 type Attachment struct {
 	ID         string
 	worker     proxy.SpawnedExecutor
-	transport  executorTransport
-	control    *control.Client
+	transport  ExecutorTransport
 	files      *files.Table
 	GuestHi    uint64
 	PID        int32
@@ -168,7 +180,7 @@ func (a *Attachment) closeWith(abort bool) error {
 	return a.closeErr
 }
 
-// Attach 拉起 executor Worker 并经 NDK Binder 直接引导共享页与 native D-Bus。
+// Attach 拉起 executor Worker 并经 NDK Binder 直接引导共享页、映射控制与 FD 压力回调。
 // 首个实例的实际容量成为逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
 func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
 	if config.MaximumThreads < 2 {
@@ -179,25 +191,11 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err != nil {
 		return nil, err
 	}
-	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	clientFD := sockets[0]
-	serverFD := sockets[1]
-	defer func() {
-		if clientFD >= 0 {
-			_ = unix.Close(clientFD)
-		}
-		if serverFD >= 0 {
-			_ = unix.Close(serverFD)
-		}
-	}()
 	kill := &signalPipe{}
 	if err := kill.init(); err != nil {
 		return nil, err
 	}
-	attachment := &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe), control: &control.Client{}}
+	attachment := &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe)}
 	retained := false
 	killArmed := false
 	defer func() {
@@ -237,11 +235,9 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	}
 	attachment.transport = transport
 
-	readyBytes, err := transport.Attach(encoded, memory.FD(), serverFD, kill.read)
+	readyBytes, err := transport.Attach(encoded, memory.FD(), kill.read)
 	_ = unix.Close(kill.read)
 	kill.read = -1
-	_ = unix.Close(serverFD)
-	serverFD = -1
 	if err != nil {
 		return nil, err
 	}
@@ -257,6 +253,13 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if ready.Pid <= 0 || ready.SyscallTid <= 0 {
 		return nil, errors.New("host: executor 没有报告有效的原生身份")
 	}
+	if ready.FdSoftLimit > math.MaxInt32 || ready.OpenFdCount > math.MaxInt32 ||
+		ready.FdReserve == 0 || ready.FdReserve > math.MaxInt32 {
+		return nil, fmt.Errorf(
+			"host: executor 初始 FD 快照非法: soft_limit=%d open_count=%d reserve=%d",
+			ready.FdSoftLimit, ready.OpenFdCount, ready.FdReserve,
+		)
+	}
 	h.mu.Lock()
 	if h.limit == 0 {
 		h.limit = capacity
@@ -266,24 +269,14 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if capacity < limit {
 		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	client := attachment.control
-	fd := clientFD
-	clientFD = -1 // OpenFD 无论成功失败都接管所有权。
-	if err := client.OpenFD(fd); err != nil {
-		return nil, err
-	}
-	usage, err := client.WaitSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
 	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
 		return h.descriptorIDs.Add(1)
-	}, int(usage.SoftLimit))
+	}, int(ready.FdSoftLimit))
 	if err != nil {
 		return nil, err
 	}
 	attachment.files = table
-	table.SetHeadroom(uint64(usage.SoftLimit), uint64(usage.OpenCount), uint64(usage.Reserve))
+	table.SetHeadroom(uint64(ready.FdSoftLimit), uint64(ready.OpenFdCount), uint64(ready.FdReserve))
 	attachment.GuestHi = limit
 	attachment.PID, attachment.SyscallTID = ready.Pid, ready.SyscallTid
 	retained = true
@@ -413,7 +406,9 @@ func (a *Attachment) Revoke() {
 		}
 	}
 	a.signalsMu.Unlock()
-	_ = a.control.Close()
+	if a.transport != nil {
+		a.transport.Cancel()
+	}
 }
 
 func (a *Attachment) PrepareMapping(file memmap.File, fd int, writable bool) error {
@@ -424,17 +419,58 @@ func (a *Attachment) PrepareMapping(file memmap.File, fd int, writable bool) err
 	return a.publishFiles(update)
 }
 
+func encodeFilesUpdate(update *files.Update) ([]byte, []int, error) {
+	msg := &hostedpb.FilesUpdate{
+		BaseRevision: update.BaseRevision,
+		Revision:     update.Revision,
+		Descriptors:  make([]*hostedpb.DescriptorImport, len(update.Descriptors)),
+		Upsert:       make([]*hostedpb.SourceBinding, len(update.Upsert)),
+		Removed:      update.Removed,
+		Retired:      update.Retired,
+	}
+	for i, d := range update.Descriptors {
+		msg.Descriptors[i] = &hostedpb.DescriptorImport{
+			Id:      d.ID,
+			FdIndex: d.FDIndex,
+			Kind:    d.Kind,
+		}
+	}
+	for i, b := range update.Upsert {
+		msg.Upsert[i] = &hostedpb.SourceBinding{
+			SourceFd:     b.SourceFD,
+			DescriptorId: b.DescriptorID,
+		}
+	}
+	encoded, err := proto.Marshal(msg)
+	if err != nil {
+		return nil, nil, err
+	}
+	fds := make([]int, len(update.Files))
+	for i, file := range update.Files {
+		fds[i] = int(file.Fd())
+	}
+	return encoded, fds, nil
+}
+
 func (a *Attachment) publishFiles(update *files.Update) error {
 	if update == nil {
 		return nil
 	}
 	defer update.Close()
-	applied, err := a.control.FilesUpdated(context.Background(), update)
+	encoded, fds, err := encodeFilesUpdate(update)
+	if err != nil {
+		a.Revoke()
+		return err
+	}
+	applied, err := a.transport.FilesUpdated(encoded, fds)
+	if err == nil && applied != update.Revision {
+		err = fmt.Errorf("mapping resources: acknowledged %d, expected %d", applied, update.Revision)
+	}
 	if err == nil {
 		err = a.files.Confirm(update, applied)
 	}
 	if err != nil {
-		_ = a.control.Close()
+		a.Revoke()
 	}
 	return err
 }
@@ -452,13 +488,13 @@ func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
 func (a *Attachment) ReclaimDelay() (time.Duration, bool) { return a.files.ReclaimDelay() }
 
 func (a *Attachment) SetProcessName(name string) error {
-	return a.control.SetProcessName(context.Background(), name)
+	return a.transport.SetProcessName([]byte(name))
 }
 
-func (a *Attachment) SnapshotChanged() <-chan struct{} { return a.control.SnapshotChanged() }
+func (a *Attachment) SnapshotChanged() <-chan struct{} { return a.transport.SnapshotChanged() }
 
 func (a *Attachment) ApplyPendingPressure() {
-	if pressure := a.control.TakeSnapshot(); pressure != nil {
+	if pressure := a.transport.TakeSnapshot(); pressure != nil {
 		a.files.SetHeadroom(uint64(pressure.SoftLimit), uint64(pressure.OpenCount), uint64(pressure.Reserve))
 	}
 }
@@ -474,4 +510,11 @@ func (a *Attachment) ReclaimFiles(flush bool) error {
 // CloseFiles is serialized by the owner after its cleanup goroutine exits.
 func (a *Attachment) CloseFiles() { a.files.Close() }
 
-func (a *Attachment) Done() <-chan struct{} { return a.control.Done() }
+func (a *Attachment) Done() <-chan struct{} {
+	if a.transport != nil {
+		return a.transport.Done()
+	}
+	closed := make(chan struct{})
+	close(closed)
+	return closed
+}
