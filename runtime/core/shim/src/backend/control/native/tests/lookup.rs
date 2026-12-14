@@ -111,3 +111,37 @@ fn every_lookup_word_recovers_the_committed_target_and_live_bank() {
         }
     }
 }
+
+#[test]
+fn table_exit_invalidates_lookup_pc_before_writing_entry() {
+    const STR_PC: u32 = 0xf900_0230; // str x16, [x17]
+    const STR_ENTRY: u32 = 0xf900_0630; // str x16, [x17, #8]
+    const DMB_ISH: u32 = 0xd503_3bbf;
+
+    let a64 = artifact(0x1000, &[0xd65f_03c0]); // ret
+    let x64 = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, &[0xff, 0xe3][..]).unwrap(),
+        target(),
+    )
+    .unwrap();
+    for (name, code) in [("a64 ret", a64), ("x64 jmp rbx", x64)] {
+        let words: Vec<_> = (0..code.code().len() as u32)
+            .step_by(4)
+            .map(|offset| word(&code, offset))
+            .collect();
+        let dmb = words
+            .iter()
+            .position(|&instruction| instruction == DMB_ISH)
+            .unwrap_or_else(|| panic!("{name}: missing dmb ish in table_exit"));
+        let stores: Vec<_> = words[..dmb]
+            .iter()
+            .copied()
+            .filter(|&instruction| instruction == STR_PC || instruction == STR_ENTRY)
+            .collect();
+        assert_eq!(
+            stores,
+            [STR_PC, STR_ENTRY, STR_PC],
+            "{name}: lookup writeback must invalidate pc before overwriting entry"
+        );
+    }
+}

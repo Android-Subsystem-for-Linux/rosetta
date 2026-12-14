@@ -30,6 +30,7 @@ impl Registration {
             return Err(io::Error::from_raw_os_error(error));
         }
         self.ensure_atomic_wake()?;
+        let forget_before = tables.map(|_| super::super::native::LookupCache::forget_epoch());
         frame.lookup = match tables {
             Some(tables) => self.lookup.bases(tables.id())?,
             None => super::super::native::LookupCache::empty(),
@@ -71,6 +72,14 @@ impl Registration {
         }
         // SAFETY: 本线程仍处于外层调用的执行许可内，pending.executable 指向活产物。
         let fault = if let Some(pending) = unsafe { (*active.pending.get()).take() } {
+            if let Some(before) = forget_before {
+                // 与 LookupCache::forget 的 SeqCst 屏障配对，防止中断落在 table_exit
+                // 写回 !PC 与重读校验之间时残留已被撤下的缓存项。
+                std::sync::atomic::fence(Ordering::SeqCst);
+                if super::super::native::LookupCache::forget_epoch() != before {
+                    self.lookup.invalidate()?;
+                }
+            }
             unsafe { self.finish_recovery(&pending, frame) }.map_err(io::Error::other)?
         } else {
             None

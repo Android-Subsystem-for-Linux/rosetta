@@ -223,9 +223,16 @@ impl Compiler {
             cbz x16, =>miss;
             str x17, [x28, leaf];
             str x16, [x28, entry]);
-        // 先写入口再写 PC；所属线程按程序序读到的一对总是一致的。
+        // 先写入空 PC 再写入口与新 PC：控制信号可能在任意指令边界打断写回并中止本次
+        // 原生调用，直接先覆盖入口会留下（旧 !PC，新入口）的撕裂项。
         let pc = self.exit_pc(target);
         self.lookup_slot(pc);
+        let other = 1u64 << shift;
+        let pc = self.exit_pc(target);
+        dynasm!(self.code; .arch aarch64;
+            eor x16, X(pc), other;
+            mvn x16, x16;
+            str x16, [x17]);
         self.load64(16, entry);
         dynasm!(self.code; .arch aarch64; str x16, [x17, 8]);
         let pc = self.exit_pc(target);
@@ -242,7 +249,6 @@ impl Compiler {
         let pc = self.exit_pc(target);
         self.lookup_slot(pc);
         let pc = self.exit_pc(target);
-        let other = 1u64 << shift;
         dynasm!(self.code; .arch aarch64;
             eor x16, X(pc), other;
             mvn x16, x16;

@@ -4,7 +4,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering, fence},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -27,6 +27,10 @@ const ENTRIES: usize = 1 << JumpLayout::LOOKUP_BITS;
 
 /// 全部执行线程的查找缓存。跳转表项撤下或被替换时逐个清空对应项。
 static CACHES: Mutex<Vec<Weak<LookupCache>>> = Mutex::new(Vec::new());
+
+/// 每次 forget 以 SeqCst 递增：若执行线程在 table_exit 写回 !PC 之后、重读清空之前
+/// 被信号中断，恢复路径发现该代际推进后清掉本线程缓存，避免残留已撤下的陈旧项。
+static FORGET_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 impl LookupCache {
     fn new() -> io::Result<Self> {
@@ -99,17 +103,28 @@ impl LookupCache {
 
     /// 跳转表中 pc 的表项已经撤下或换成新入口之后调用，清空每个线程缓存的对应项。
     /// 生成码写回一项后先 DMB，再重读跳转表项，与写回的入口不同时清空这一项；这里
-    /// 在改写跳转表与清空之间加全屏障。两侧都有屏障，写回方要么重读到新表项，
-    /// 要么写回落在这次清空之前，不会留下指向已撤销产物的项。属于其他表的缓存也
-    /// 一并清空，只多一次未命中。
+    /// 在改写跳转表与清空之间以 SeqCst 递增 FORGET_EPOCH（提供全屏障并通知中断恢复）。
+    /// 两侧都有屏障，写回方要么重读到新表项，要么写回落在这次清空之前，被打断时则在
+    /// 恢复路径清空整张缓存，不会留下指向已撤销产物的项。属于其他表的缓存也一并清空，
+    /// 只多一次未命中。
     pub(in crate::runtime) fn forget(isa: Isa, pc: u64) {
-        fence(Ordering::SeqCst);
+        FORGET_EPOCH.fetch_add(1, Ordering::SeqCst);
         let index = JumpLayout::lookup_index(isa, pc);
         for cache in Self::live() {
             cache
                 .pc(isa, index)
                 .store(JumpLayout::lookup_vacant(isa, index), Ordering::Relaxed);
         }
+    }
+
+    pub(in crate::runtime) fn forget_epoch() -> u64 {
+        FORGET_EPOCH.load(Ordering::Acquire)
+    }
+
+    pub(in crate::runtime) fn invalidate(&self) -> io::Result<()> {
+        self.region.clear()?;
+        self.reset_vacant();
+        Ok(())
     }
 
     /// tables 的代码区回收时调用，它的执行者已经全部排空。
