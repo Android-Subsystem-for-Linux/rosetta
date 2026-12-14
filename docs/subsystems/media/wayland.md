@@ -33,14 +33,14 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 | 能力面 | 实现细节 |
 | --- | --- |
 | **设备与主控** | `/dev/dri/card0`（`226:0`，`DRM_IOCTL_SET_MASTER`/`DROP_MASTER`、`GETMAGIC`/`AUTH_MAGIC`、`Epollable` 异步事件队列）与 `/dev/dri/renderD128`（`226:128`）同挂于 `/sys/devices/platform/virtio_gpu/drm/`，共享 GEM/PRIME/syncobj 表 |
-| **拓扑与平面** | 1× `Connector`（`DSI-1`，连接状态、128 字节标准 EDID 1.4、`DPMS`、`link-status`、`panel orientation`）、1× `Encoder`、1× `CRTC`（`ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR`、`DRM_EVENT_FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE`）、4× `Plane`（1 `Primary` + 2 `Overlay` + 1 `Cursor`，含 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X`/`Y` 与 `IN_FORMATS` 硬件探测格式表） |
+| **拓扑与平面** | 1× `Connector`（`DSI-1`，连接状态、双方向标准模式列表 `(w, h)` 首选 + `(h, w)` 次选、128 字节标准 EDID 1.4、`DPMS`、`link-status`、`panel orientation`）、1× `Encoder`、1× `CRTC`（`ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR`、`DRM_EVENT_FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE`）、4× `Plane`（1 `Primary` + 2 `Overlay` + 1 `Cursor`，含 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X`/`Y` 与 `IN_FORMATS` 硬件探测格式表） |
 | **初始模式** | `DisplayRole` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
-| **动态旋转与缩放热插拔** | 显示尺寸、旋转或缩放变更时，`KmsServer` 推送 `KMS_EVENT_DISPLAY_CHANGED`；Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`，在活跃 CRTC 上按标准 Linux DRM 语义置位 `link-status = Bad (1)`（待下次 `ALLOW_MODESET` 原子提交自动清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 字节二进制头 + `0xfeedcafe` 魔数 + MurmurHash2 哈希 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
+| **动态旋转与缩放热插拔** | 显示尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE` 标志）与 `AgentBridge` `DisplayConfig` 通知客体：对于绑定了标准 Wayland `zwlr_output_manager_v1` 的 wlroots 合成器（如 Phosh/`phoc`、`sway`、`labwc`），`asl-guest-agent` 直接在 `DSI-1` 上原地切换已宣告的横竖屏模式与 1/120 量化缩放，同时 Sentry 保持 `link-status = Good (0)` 避免 wlroots 执行 `disconnect_drm_connector` 拆毁活跃输出；对于未启用 `zwlr_output_manager_v1` 的合成器（如 KWin/Mutter），Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 上按标准 Linux DRM 语义置位 `link-status = Bad (1)`（待下次 `ALLOW_MODESET` 原子提交自动清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 字节二进制头 + `0xfeedcafe` 魔数 + MurmurHash2 哈希 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
 | **缓冲零拷贝与 2D Dumb** | 3D/视频 GEM `ADDFB2` 零拷贝引用 `GpuRegistry` 句柄直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
 
-Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/native/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）：
+Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/native/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 按客体内核的 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 为 `evdev` 事件打时间戳，确保与客体 `libinput` 定时器时钟同源：
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 | 子模式 | 协议与职责 | 适用场景 |
 | --- | --- | --- |
 | `--session-broker` | 在容器级 system D-Bus 注册最小 `org.freedesktop.login1`（`Manager`/`Seat`/`Session`、`TakeControl` 与限定白名单 `/dev/dri/card0` + `/dev/input/event0..3` 的 `TakeDevice`），生成 `/run/systemd/{seats,sessions,users}` 与 `/run/systemd/journal/stdout` 流转发（不创建 `/run/systemd/system`） | 所有无 systemd 容器内的 `libseat` / `wlroots` / `KWin` / `Mutter` 会话引导 |
-| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交）+ `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl`） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
+| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交）+ `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl`） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
 | `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` 直连 `AgentBridge` 桥接 Android 输入法 | Plasma Mobile / `kwin_wayland` |
 | `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑与提交）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成剪贴板与防休眠同步 | GNOME Shell / `mutter` |
 

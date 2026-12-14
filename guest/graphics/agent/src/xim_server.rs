@@ -235,7 +235,10 @@ fn serve_x11_display(
                     handler.apply_ime_update(&mut server, &upd);
                     let _ = conn.flush();
                 }
-                Ok(pb::host_to_guest::Payload::ClipboardSet(_)) => {}
+                Ok(
+                    pb::host_to_guest::Payload::ClipboardSet(_)
+                    | pb::host_to_guest::Payload::DisplayConfig(_),
+                ) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
             }

@@ -275,9 +275,10 @@ impl DisplayBackend for AndroidDisplayBackend {
 
 struct RunningSession {
     socket_dir: PathBuf,
-    kms: RwLock<Option<KmsServer>>,
+    kms: RwLock<Option<Arc<KmsServer>>>,
     input: RwLock<Option<InputHub>>,
     agent: RwLock<Option<Arc<AgentBridge>>>,
+    last_config: Mutex<KmsDisplayConfig>,
     presenter: Arc<VsyncPresenter>,
     kumquat: Mutex<Option<KumquatServer>>,
     resolver_owner: Mutex<Option<usize>>,
@@ -492,20 +493,36 @@ fn start_display_stack(
     let events: Arc<dyn KmsEvents> = Arc::new(KmsEventChannel(events_tx));
 
     let (touch_w_mm, touch_h_mm) = initial_config.touch_geometry_mm();
-    let kms = KmsServer::start(
-        dir.join("kms"),
-        backend,
-        Arc::clone(&events),
-        initial_config,
-        &dmabuf_formats,
-        kms_receivers,
-        &rt_handle,
-    )
-    .map_err(DisplayError::msg)?;
+    let kms = Arc::new(
+        KmsServer::start(
+            dir.join("kms"),
+            backend,
+            Arc::clone(&events),
+            initial_config.clone(),
+            &dmabuf_formats,
+            kms_receivers,
+            &rt_handle,
+        )
+        .map_err(DisplayError::msg)?,
+    );
 
+    let kms_for_agent = Arc::clone(&kms);
     let agent = Arc::new(
-        AgentBridge::start(dir.join("s").join("agent"), events, &rt_handle)
-            .map_err(DisplayError::msg)?,
+        AgentBridge::start(
+            dir.join("s").join("agent"),
+            events,
+            Arc::new(move |active| {
+                kms_for_agent.set_output_manager_active(active);
+            }),
+            &rt_handle,
+        )
+        .map_err(DisplayError::msg)?,
+    );
+    agent.set_display_config(
+        initial_config.width,
+        initial_config.height,
+        initial_config.refresh_mhz,
+        initial_config.scale,
     );
     let agent_for_ime = Arc::clone(&agent);
     let input = InputHub::start(
@@ -533,6 +550,7 @@ fn start_display_stack(
             kms: RwLock::new(Some(kms)),
             input: RwLock::new(Some(input)),
             agent: RwLock::new(Some(agent)),
+            last_config: Mutex::new(initial_config),
             presenter,
             kumquat: Mutex::new(Some(kumquat)),
             resolver_owner: Mutex::new(Some(resolver_ptr as usize)),
@@ -716,15 +734,37 @@ impl NativeDisplaySession {
             phys_height_mm: phys_height_mm.max(0) as u32,
         };
         let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
-        running.with_kms(|kms| kms.update_configure(cfg, true));
+        {
+            let mut last = running
+                .last_config
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *last = cfg.clone();
+        }
+        running.with_kms(|kms| kms.update_configure(cfg.clone(), true));
+        running.with_agent(|agent| {
+            agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
+        });
         running.with_input(|input| input.update_geometry_mm(touch_w_mm, touch_h_mm));
         Ok(())
     }
 
     pub fn update_scale(&self, scale: f32) {
         if let Some(running) = self.running() {
+            let resolved = if scale > 0.0 { scale } else { 1.0 };
+            let cfg = {
+                let mut last = running
+                    .last_config
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                last.scale = resolved;
+                last.clone()
+            };
             running.with_kms(|kms| {
-                kms.update_scale(if scale > 0.0 { scale } else { 1.0 });
+                kms.update_scale(resolved);
+            });
+            running.with_agent(|agent| {
+                agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
             });
         }
     }
@@ -739,7 +779,29 @@ impl NativeDisplaySession {
             let rmhz = refresh_mhz.max(0) as u32;
             let w_mm = phys_width_mm.max(0) as u32;
             let h_mm = phys_height_mm.max(0) as u32;
+            let updated_cfg = {
+                let mut last = running
+                    .last_config
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let refresh_changed = rmhz >= 1_000 && last.refresh_mhz != rmhz;
+                if refresh_changed {
+                    last.refresh_mhz = rmhz;
+                }
+                if w_mm > 0 {
+                    last.phys_width_mm = w_mm;
+                }
+                if h_mm > 0 {
+                    last.phys_height_mm = h_mm;
+                }
+                refresh_changed.then(|| last.clone())
+            };
             running.with_kms(|kms| kms.update_display_metrics(rmhz, w_mm, h_mm));
+            if let Some(cfg) = updated_cfg {
+                running.with_agent(|agent| {
+                    agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
+                });
+            }
             running.with_input(|input| input.update_geometry_mm(w_mm, h_mm));
         }
     }

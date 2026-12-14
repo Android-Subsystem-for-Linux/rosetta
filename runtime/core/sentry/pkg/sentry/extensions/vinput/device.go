@@ -19,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -35,6 +36,8 @@ type rawInputEvent struct {
 // Hub owns the 4 virtual evdev devices and pumps host input packets from socketPath.
 type Hub struct {
 	socketPath string
+	monoClock  ktime.Clock
+	realClock  ktime.Clock
 	devs       [NumDevices]*evdevDevice
 
 	closed atomic.Bool
@@ -43,9 +46,13 @@ type Hub struct {
 }
 
 // NewHub creates a virtual evdev hub backed by socketPath (<dir>/input).
-func NewHub(socketPath string) *Hub {
+// monoClock and realClock provide the guest kernel's CLOCK_MONOTONIC / CLOCK_REALTIME domains so
+// libinput event timestamps match guest clock_gettime(CLOCK_MONOTONIC).
+func NewHub(socketPath string, monoClock, realClock ktime.Clock) *Hub {
 	h := &Hub{
 		socketPath: socketPath,
+		monoClock:  monoClock,
+		realClock:  realClock,
 		connFD:     -1,
 	}
 	specs := defaultDeviceSpecs()
@@ -270,9 +277,26 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 	if len(events) == 0 {
 		return
 	}
-	var monoTS unix.Timespec
-	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &monoTS)
-	realNow := time.Now()
+	var monoSec, monoUsec, realSec, realUsec int64
+	if d.hub.monoClock != nil {
+		ns := max(int64(0), d.hub.monoClock.Now().Nanoseconds())
+		monoSec = ns / 1_000_000_000
+		monoUsec = (ns % 1_000_000_000) / 1_000
+	} else {
+		var monoTS unix.Timespec
+		_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &monoTS)
+		monoSec = int64(monoTS.Sec)
+		monoUsec = int64(monoTS.Nsec / 1000)
+	}
+	if d.hub.realClock != nil {
+		ns := max(int64(0), d.hub.realClock.Now().Nanoseconds())
+		realSec = ns / 1_000_000_000
+		realUsec = (ns % 1_000_000_000) / 1_000
+	} else {
+		realNow := time.Now()
+		realSec = realNow.Unix()
+		realUsec = int64(realNow.Nanosecond() / 1000)
+	}
 
 	d.mu.Lock()
 	for i := range events {
@@ -316,7 +340,7 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 	d.mu.Unlock()
 
 	for _, c := range targets {
-		c.enqueue(events, monoTS, realNow)
+		c.enqueue(events, monoSec, monoUsec, realSec, realUsec)
 	}
 }
 
@@ -348,17 +372,17 @@ func (c *evdevFD) Release(context.Context) {
 	c.dev.mu.Unlock()
 }
 
-func (c *evdevFD) enqueue(events []rawInputEvent, monoTS unix.Timespec, realNow time.Time) {
+func (c *evdevFD) enqueue(events []rawInputEvent, monoSec, monoUsec, realSec, realUsec int64) {
 	c.mu.Lock()
 	clockID := c.clockID
 	for _, ev := range events {
 		if ev.sec == 0 && ev.usec == 0 {
 			if clockID == linux.CLOCK_MONOTONIC || clockID == linux.CLOCK_BOOTTIME {
-				ev.sec = int64(monoTS.Sec)
-				ev.usec = int64(monoTS.Nsec / 1000)
+				ev.sec = monoSec
+				ev.usec = monoUsec
 			} else {
-				ev.sec = realNow.Unix()
-				ev.usec = int64(realNow.Nanosecond() / 1000)
+				ev.sec = realSec
+				ev.usec = realUsec
 			}
 		}
 		if c.count == ringCapacity {

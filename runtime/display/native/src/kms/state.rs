@@ -136,6 +136,7 @@ pub(super) struct ServerState {
     formats: Vec<u32>,
     generation: u32,
     pub(super) attached: bool,
+    output_manager_active: bool,
     kms_active: bool,
     surface_presented: bool,
     attach_min_seq: u64,
@@ -168,6 +169,7 @@ impl ServerState {
             formats,
             generation: 1,
             attached: false,
+            output_manager_active: false,
             kms_active: false,
             surface_presented: false,
             attach_min_seq: 1,
@@ -219,6 +221,7 @@ impl ServerState {
             mm_height,
             generation: self.generation,
             attached: self.attached,
+            output_manager_active: self.output_manager_active,
             formats: self.formats.clone(),
         }
     }
@@ -794,6 +797,10 @@ impl ServerState {
                     self.mode_match_deadline = None;
                 }
                 diff
+            }
+            ControlMsg::SetOutputManagerActive(active) => {
+                self.output_manager_active = active;
+                false
             }
         };
         if changed {

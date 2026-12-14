@@ -26,6 +26,8 @@ mod kwin_im;
 #[cfg(target_os = "linux")]
 mod wl_ime;
 #[cfg(target_os = "linux")]
+mod wl_output;
+#[cfg(target_os = "linux")]
 mod xim_server;
 
 use std::env;

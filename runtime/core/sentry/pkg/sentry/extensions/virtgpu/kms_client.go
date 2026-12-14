@@ -38,6 +38,10 @@ const (
 	kmsCommitFlagAllowModeset  = 1 << 1
 	kmsCommitFlagWantFlipEvent = 1 << 2
 
+	// Display flags packed in kmsDisplayInfo offset 24.
+	kmsDisplayFlagAttached        = 1 << 0
+	kmsDisplayFlagOutputMgrActive = 1 << 1
+
 	kmsWirePlaneSize = 64
 	kmsWireRectSize  = 16
 	kmsWireCommitHdr = 24
@@ -46,14 +50,15 @@ const (
 
 // kmsDisplayInfo is the host display geometry and supported format list.
 type kmsDisplayInfo struct {
-	width      uint32
-	height     uint32
-	refreshMHz uint32
-	mmWidth    uint32
-	mmHeight   uint32
-	generation uint32
-	attached   bool
-	formats    []uint32
+	width               uint32
+	height              uint32
+	refreshMHz          uint32
+	mmWidth             uint32
+	mmHeight            uint32
+	generation          uint32
+	attached            bool
+	outputManagerActive bool
+	formats             []uint32
 }
 
 type kmsWireRect struct {
@@ -293,15 +298,17 @@ func decodeDisplayInfo(payload []byte) (kmsDisplayInfo, bool) {
 	if len(fmts) == 0 {
 		fmts = defaultPrimaryFormats()
 	}
+	flags := u32At(payload, 24)
 	return kmsDisplayInfo{
-		width:      u32At(payload, 0),
-		height:     u32At(payload, 4),
-		refreshMHz: u32At(payload, 8),
-		mmWidth:    u32At(payload, 12),
-		mmHeight:   u32At(payload, 16),
-		generation: u32At(payload, 20),
-		attached:   u32At(payload, 24) != 0,
-		formats:    fmts,
+		width:               u32At(payload, 0),
+		height:              u32At(payload, 4),
+		refreshMHz:          u32At(payload, 8),
+		mmWidth:             u32At(payload, 12),
+		mmHeight:            u32At(payload, 16),
+		generation:          u32At(payload, 20),
+		attached:            flags&kmsDisplayFlagAttached != 0,
+		outputManagerActive: flags&kmsDisplayFlagOutputMgrActive != 0,
+		formats:             fmts,
 	}, true
 }
 

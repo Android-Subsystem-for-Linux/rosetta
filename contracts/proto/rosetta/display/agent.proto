@@ -10,6 +10,7 @@ message GuestToHost {
     ClipboardChanged clipboard_changed = 2;
     IdleInhibit idle_inhibit = 3;
     ManualImeToggle manual_ime_toggle = 4;
+    OutputManagerState output_manager_state = 5;
   }
 }
 
@@ -17,6 +18,7 @@ message HostToGuest {
   oneof payload {
     ImeUpdate ime_update = 1;
     ClipboardSet clipboard_set = 2;
+    DisplayConfig display_config = 3;
   }
 }
 
@@ -54,4 +56,15 @@ message ImeUpdate {
 message ClipboardSet {
   string mime_type = 1;
   bytes data = 2;
+}
+
+message OutputManagerState {
+  bool active = 1;
+}
+
+message DisplayConfig {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 refresh_mhz = 3;
+  float scale = 4;
 }

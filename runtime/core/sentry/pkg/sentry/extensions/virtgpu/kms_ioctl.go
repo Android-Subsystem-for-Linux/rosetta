@@ -199,7 +199,7 @@ func (c *drmFD) ioctlModeGetConnector(ctx context.Context, io usermem.IO, addr h
 	c.mu.Unlock()
 
 	kms.mu.Lock()
-	mode := kms.defaultMode
+	modes := append([][sizeDrmModeInfo]byte(nil), kms.modes...)
 	mmW, mmH := kms.display.mmWidth, kms.display.mmHeight
 	encID := uint32(0)
 	if kms.connCrtcID != 0 {
@@ -212,8 +212,12 @@ func (c *drmFD) ioctlModeGetConnector(ctx context.Context, io usermem.IO, addr h
 	if err := copyOutU32List(ctx, io, hostarch.Addr(u64At(buf[:], 0)), u32At(buf[:], 40), encs); err != nil {
 		return err
 	}
-	if modesPtr := hostarch.Addr(u64At(buf[:], 8)); modesPtr != 0 && u32At(buf[:], 32) >= 1 {
-		if _, err := io.CopyOut(ctx, modesPtr, mode[:], usermem.IOOpts{}); err != nil {
+	if modesPtr := hostarch.Addr(u64At(buf[:], 8)); modesPtr != 0 && int(u32At(buf[:], 32)) >= len(modes) && len(modes) > 0 {
+		raw := make([]byte, len(modes)*sizeDrmModeInfo)
+		for i := range modes {
+			copy(raw[i*sizeDrmModeInfo:], modes[i][:])
+		}
+		if _, err := io.CopyOut(ctx, modesPtr, raw, usermem.IOOpts{}); err != nil {
 			return err
 		}
 	}
@@ -221,7 +225,7 @@ func (c *drmFD) ioctlModeGetConnector(ctx context.Context, io usermem.IO, addr h
 		return err
 	}
 
-	put32(buf[:], 32, 1)
+	put32(buf[:], 32, uint32(len(modes)))
 	put32(buf[:], 36, uint32(len(propIDs)))
 	put32(buf[:], 40, uint32(len(encs)))
 	put32(buf[:], 44, encID)

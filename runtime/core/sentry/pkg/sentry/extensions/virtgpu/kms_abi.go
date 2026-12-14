@@ -465,7 +465,7 @@ func u16At(b []byte, off int) uint16 {
 	return binary.LittleEndian.Uint16(b[off : off+2])
 }
 
-func encodeModeInfo(dst []byte, width, height, refreshMHz uint32) {
+func encodeModeInfo(dst []byte, width, height, refreshMHz uint32, preferred bool) {
 	clear(dst[:sizeDrmModeInfo])
 	if width == 0 {
 		width = 1080
@@ -513,8 +513,12 @@ func encodeModeInfo(dst []byte, width, height, refreshMHz uint32) {
 	put16(dst, 20, vtotal)
 	put16(dst, 22, 0) // vscan
 	put32(dst, 24, vrefresh)
+	modeType := uint32(drmModeTypeDriver)
+	if preferred {
+		modeType |= drmModeTypePreferred
+	}
 	put32(dst, 28, drmModeFlagPHSync|drmModeFlagPVSync)
-	put32(dst, 32, drmModeTypePreferred|drmModeTypeDriver)
+	put32(dst, 32, modeType)
 	name := fmt.Sprintf("%dx%d", width, height)
 	copy(dst[36:67], name)
 }

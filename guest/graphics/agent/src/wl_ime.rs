@@ -34,12 +34,14 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
     zwlr_data_control_source_v1::{self, ZwlrDataControlSourceV1},
 };
+use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
 
 use crate::proto::{
     WakeReceiver, make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb,
     utf16_delete_to_utf8_bytes,
 };
 use crate::vkb::VirtualKeyboard;
+use crate::wl_output::OutputManager;
 
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
@@ -135,9 +137,10 @@ fn connect_wayland_with_retry() -> Result<Connection, String> {
     Err("timed out waiting for compositor Wayland socket".into())
 }
 
-struct WlState {
+pub(crate) struct WlState {
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     xim_focused: Arc<AtomicBool>,
+    pub(crate) output: OutputManager,
     seat: Option<wl_seat::WlSeat>,
     im_mgr: Option<ZwpInputMethodManagerV2>,
     im: Option<ZwpInputMethodV2>,
@@ -167,9 +170,11 @@ struct WlState {
 
 impl WlState {
     fn new(host_tx: mpsc::UnboundedSender<pb::GuestToHost>, xim_focused: Arc<AtomicBool>) -> Self {
+        let output = OutputManager::new(host_tx.clone());
         Self {
             host_tx,
             xim_focused,
+            output,
             seat: None,
             im_mgr: None,
             im: None,
@@ -231,6 +236,7 @@ impl WlState {
         match msg {
             pb::host_to_guest::Payload::ImeUpdate(upd) => self.apply_ime_update(&upd),
             pb::host_to_guest::Payload::ClipboardSet(cb) => self.apply_host_clipboard(cb, qh),
+            pb::host_to_guest::Payload::DisplayConfig(cfg) => self.output.set_desired(&cfg, qh),
         }
     }
 
@@ -388,6 +394,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                 state.wlr_dc_mgr =
                     Some(reg.bind::<ZwlrDataControlManagerV1, _, _>(name, version.min(2), qh, ()));
                 state.bind_seat_protocols(qh);
+            }
+            "zwlr_output_manager_v1" if !state.output.is_bound() => {
+                let mgr = reg.bind::<ZwlrOutputManagerV1, _, _>(name, version.min(4), qh, ());
+                state.output.bind(mgr);
             }
             _ => {}
         }

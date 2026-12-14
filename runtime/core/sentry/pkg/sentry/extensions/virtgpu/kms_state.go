@@ -98,10 +98,10 @@ type kmsState struct {
 	seqNum atomic.Uint64
 
 	// Display geometry & EDID.
-	display     kmsDisplayInfo
-	edid        []byte
-	edidBlobID  uint32
-	defaultMode [sizeDrmModeInfo]byte
+	display    kmsDisplayInfo
+	edid       []byte
+	edidBlobID uint32
+	modes      [][sizeDrmModeInfo]byte
 
 	// Connector / CRTC / Plane state.
 	connCrtcID  uint32
@@ -219,7 +219,15 @@ func (s *kmsState) applyDisplayLocked(info kmsDisplayInfo) {
 	}
 
 	s.display = info
-	encodeModeInfo(s.defaultMode[:], info.width, info.height, info.refreshMHz)
+	var primaryMode [sizeDrmModeInfo]byte
+	encodeModeInfo(primaryMode[:], info.width, info.height, info.refreshMHz, true)
+	modes := [][sizeDrmModeInfo]byte{primaryMode}
+	if info.width != info.height {
+		var rotatedMode [sizeDrmModeInfo]byte
+		encodeModeInfo(rotatedMode[:], info.height, info.width, info.refreshMHz, false)
+		modes = append(modes, rotatedMode)
+	}
+	s.modes = modes
 
 	// Refresh EDID immutable blob (replacing old blob ID so compositors detect changes).
 	edid := buildEDID14(info.width, info.height, info.refreshMHz, info.mmWidth, info.mmHeight)
@@ -295,9 +303,12 @@ func (s *kmsState) onDisplayChanged(info kmsDisplayInfo) {
 		s.display.mmWidth != info.mmWidth ||
 		s.display.mmHeight != info.mmHeight
 	s.applyDisplayLocked(info)
-	if geomChanged && s.crtcActive {
-		// Standard DRM link-status=Bad (1) triggers active compositors (wlroots,
-		// KWin, Mutter) to reload modes/EDID and modeset on the hotplug uevent.
+	if geomChanged && s.crtcActive && !info.outputManagerActive {
+		// Compositors without zwlr_output_manager_v1 (KWin, Mutter) rely on DRM
+		// link-status=Bad (1) + HOTPLUG=1 to reload modes/EDID and modeset.
+		// When asl-guest-agent owns zwlr_output_manager_v1 (wlroots/phoc), keep
+		// link-status=Good so wlroots updates the output in-place without
+		// disconnecting the built-in connector.
 		s.linkStatus = 1
 	}
 	ctx := s.ctx
@@ -621,6 +632,9 @@ func (s *kmsState) sysfsModes(_ context.Context, buf *bytes.Buffer) error {
 	w, h := s.display.width, s.display.height
 	s.mu.Unlock()
 	fmt.Fprintf(buf, "%dx%d\n", w, h)
+	if w != h {
+		fmt.Fprintf(buf, "%dx%d\n", h, w)
+	}
 	return nil
 }
 

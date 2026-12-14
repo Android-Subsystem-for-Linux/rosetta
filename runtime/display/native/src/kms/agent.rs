@@ -4,7 +4,7 @@
 //! toggle. Supports multiple concurrent guest connections (e.g. primary clipboard/XIM agent alongside
 //! KWin's `--kwin-im` or IBus's `--ibus` subprocess).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -30,7 +30,11 @@ struct AgentState {
     clients: HashMap<u64, mpsc::UnboundedSender<Vec<u8>>>,
     ime_owner: Option<u64>,
     inhibit_owner: Option<u64>,
+    output_mgr_clients: HashSet<u64>,
+    last_display_config: Option<pb::DisplayConfig>,
 }
+
+pub type OutputManagerCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 pub struct AgentBridge {
     socket_path: PathBuf,
@@ -43,6 +47,7 @@ impl AgentBridge {
     pub fn start(
         socket_path: PathBuf,
         events: Arc<dyn KmsEvents>,
+        on_output_manager: OutputManagerCallback,
         handle: &tokio::runtime::Handle,
     ) -> Result<Self, String> {
         if let Some(parent) = socket_path.parent() {
@@ -62,7 +67,13 @@ impl AgentBridge {
         let (stop_tx, stop_rx) = watch::channel(false);
 
         let state_task = Arc::clone(&state);
-        let task = handle.spawn(run_agent_listener(listener, state_task, events, stop_rx));
+        let task = handle.spawn(run_agent_listener(
+            listener,
+            state_task,
+            events,
+            on_output_manager,
+            stop_rx,
+        ));
         info!("AgentBridge listening on {}", socket_path.display());
 
         Ok(Self {
@@ -101,6 +112,24 @@ impl AgentBridge {
             })),
         };
         self.broadcast(&msg);
+    }
+
+    pub fn set_display_config(&self, width: u32, height: u32, refresh_mhz: u32, scale: f32) {
+        let cfg = pb::DisplayConfig {
+            width: width.max(1),
+            height: height.max(1),
+            refresh_mhz: refresh_mhz.max(1_000),
+            scale: if scale > 0.0 { scale } else { 1.0 },
+        };
+        let frame = encode_frame(&pb::HostToGuest {
+            payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
+        });
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.last_display_config = Some(cfg);
+        guard.clients.retain(|_, tx| tx.send(frame.clone()).is_ok());
     }
 
     fn broadcast(&self, msg: &pb::HostToGuest) {
@@ -149,6 +178,7 @@ async fn run_agent_listener(
     listener: UnixListener,
     state: Arc<Mutex<AgentState>>,
     events: Arc<dyn KmsEvents>,
+    on_output_manager: OutputManagerCallback,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let next_id = AtomicU64::new(1);
@@ -164,9 +194,10 @@ async fn run_agent_listener(
                         let client_id = next_id.fetch_add(1, Ordering::Relaxed);
                         let state_c = Arc::clone(&state);
                         let ev_c = Arc::clone(&events);
+                        let om_c = Arc::clone(&on_output_manager);
                         let stop_c = stop_rx.clone();
                         client_tasks.push(tokio::spawn(serve_agent(
-                            client_id, stream, state_c, ev_c, stop_c,
+                            client_id, stream, state_c, ev_c, om_c, stop_c,
                         )));
                     }
                     Err(err) => {
@@ -187,14 +218,21 @@ async fn serve_agent(
     stream: UnixStream,
     state: Arc<Mutex<AgentState>>,
     events: Arc<dyn KmsEvents>,
+    on_output_manager: OutputManagerCallback,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clients
-        .insert(client_id, tx);
+    {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cfg) = guard.last_display_config {
+            let _ = tx.send(encode_frame(&pb::HostToGuest {
+                payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
+            }));
+        }
+        guard.clients.insert(client_id, tx);
+    }
 
     let mut pending_write: Option<(Vec<u8>, usize)> = None;
     let mut read_len = [0u8; 4];
@@ -242,6 +280,7 @@ async fn serve_agent(
                     &mut read_body,
                     &state,
                     &events,
+                    &on_output_manager,
                 ) {
                     break;
                 }
@@ -249,7 +288,7 @@ async fn serve_agent(
         }
     }
 
-    let (clear_ime, clear_inhibit) = {
+    let (clear_ime, clear_inhibit, clear_output_mgr) = {
         let mut guard = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -266,7 +305,10 @@ async fn serve_agent(
         } else {
             false
         };
-        (clear_ime, clear_inhibit)
+        let had_om = !guard.output_mgr_clients.is_empty();
+        guard.output_mgr_clients.remove(&client_id);
+        let clear_output_mgr = had_om && guard.output_mgr_clients.is_empty();
+        (clear_ime, clear_inhibit, clear_output_mgr)
     };
     if clear_ime {
         events.on_ime_state(false, 0, 0, 0, 0, 0, 0);
@@ -274,8 +316,12 @@ async fn serve_agent(
     if clear_inhibit {
         events.on_idle_inhibit(false);
     }
+    if clear_output_mgr {
+        on_output_manager(false);
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pump_reads(
     client_id: u64,
     stream: &UnixStream,
@@ -284,6 +330,7 @@ fn pump_reads(
     read_body: &mut Option<(Vec<u8>, usize)>,
     state: &Arc<Mutex<AgentState>>,
     events: &Arc<dyn KmsEvents>,
+    on_output_manager: &OutputManagerCallback,
 ) -> bool {
     loop {
         if let Some((buf, off)) = read_body.as_mut() {
@@ -293,7 +340,7 @@ fn pump_reads(
                     *off += n;
                     if *off >= buf.len() {
                         let (frame, _) = read_body.take().expect("checked Some");
-                        dispatch_guest_frame(client_id, &frame, state, events);
+                        dispatch_guest_frame(client_id, &frame, state, events, on_output_manager);
                     }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => return true,
@@ -329,6 +376,7 @@ fn dispatch_guest_frame(
     bytes: &[u8],
     state: &Arc<Mutex<AgentState>>,
     events: &Arc<dyn KmsEvents>,
+    on_output_manager: &OutputManagerCallback,
 ) {
     let Ok(msg) = pb::GuestToHost::decode(bytes) else {
         warn!(
@@ -378,6 +426,24 @@ fn dispatch_guest_frame(
         }
         pb::guest_to_host::Payload::ManualImeToggle(toggle) => {
             events.on_manual_ime_toggle(toggle.show);
+        }
+        pb::guest_to_host::Payload::OutputManagerState(st) => {
+            let changed_to = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let prev = !guard.output_mgr_clients.is_empty();
+                if st.active {
+                    guard.output_mgr_clients.insert(client_id);
+                } else {
+                    guard.output_mgr_clients.remove(&client_id);
+                }
+                let next = !guard.output_mgr_clients.is_empty();
+                (prev != next).then_some(next)
+            };
+            if let Some(active) = changed_to {
+                on_output_manager(active);
+            }
         }
     }
 }

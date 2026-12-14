@@ -87,7 +87,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 			gpuDev.Close()
 			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
 		}
-		inputHub = vinput.NewHub(inputSocket)
+		inputHub = vinput.NewHub(inputSocket, k.MonotonicClock(), k.RealtimeClock())
 		if err := inputHub.Register(vfsObj); err != nil {
 			inputHub.Close()
 			gpuDev.Close()

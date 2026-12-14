@@ -138,6 +138,7 @@ pub(super) enum ControlMsg {
         phys_height_mm: u32,
     },
     SetAttached(bool),
+    SetOutputManagerActive(bool),
 }
 
 pub struct KmsServer {
@@ -219,6 +220,12 @@ impl KmsServer {
 
     pub fn set_attached(&self, attached: bool) {
         let _ = self.control_tx.send(ControlMsg::SetAttached(attached));
+    }
+
+    pub fn set_output_manager_active(&self, active: bool) {
+        let _ = self
+            .control_tx
+            .send(ControlMsg::SetOutputManagerActive(active));
     }
 
     pub fn stop(&self) {

@@ -30,7 +30,10 @@ pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
         loop {
             match host_rx.try_recv() {
                 Ok(pb::host_to_guest::Payload::ImeUpdate(upd)) => state.apply_ime_update(&upd),
-                Ok(pb::host_to_guest::Payload::ClipboardSet(_)) => {}
+                Ok(
+                    pb::host_to_guest::Payload::ClipboardSet(_)
+                    | pb::host_to_guest::Payload::DisplayConfig(_),
+                ) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
             }

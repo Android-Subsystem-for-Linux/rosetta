@@ -67,6 +67,14 @@ pub fn make_manual_ime_toggle(show: bool) -> pb::GuestToHost {
     }
 }
 
+pub fn make_output_manager_state(active: bool) -> pb::GuestToHost {
+    pb::GuestToHost {
+        payload: Some(pb::guest_to_host::Payload::OutputManagerState(
+            pb::OutputManagerState { active },
+        )),
+    }
+}
+
 /// Converts Android `InputConnection.deleteSurroundingText(before_utf16, after_utf16)` lengths
 /// relative to `cursor_byte` inside a UTF-8 `surrounding` string into UTF-8 byte counts
 /// `(before_bytes, after_bytes)` for Wayland `delete_surrounding_text`.

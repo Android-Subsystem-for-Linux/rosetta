@@ -31,6 +31,10 @@ pub const KMS_COMMIT_FLAG_TEST_ONLY: u32 = 1 << 0;
 pub const KMS_COMMIT_FLAG_ALLOW_MODESET: u32 = 1 << 1;
 pub const KMS_COMMIT_FLAG_WANT_FLIP_EVENT: u32 = 1 << 2;
 
+// Display flags packed in `KmsDisplayInfo` wire payload offset 24.
+pub const KMS_DISPLAY_FLAG_ATTACHED: u32 = 1 << 0;
+pub const KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE: u32 = 1 << 1;
+
 // DRM plane pixel blend modes matching `kms_abi.go` (`propPlanePixelBlendMode`).
 pub const KMS_BLEND_NONE: u32 = 0;
 pub const KMS_BLEND_PREMULTIPLIED: u32 = 1;
@@ -53,6 +57,7 @@ pub struct KmsDisplayInfo {
     pub mm_height: u32,
     pub generation: u32,
     pub attached: bool,
+    pub output_manager_active: bool,
     pub formats: Vec<u32>,
 }
 
@@ -158,7 +163,14 @@ pub fn encode_display_info_payload(info: &KmsDisplayInfo) -> Vec<u8> {
     out.extend_from_slice(&info.mm_width.to_le_bytes());
     out.extend_from_slice(&info.mm_height.to_le_bytes());
     out.extend_from_slice(&info.generation.to_le_bytes());
-    out.extend_from_slice(&u32::from(info.attached).to_le_bytes());
+    let mut flags = 0u32;
+    if info.attached {
+        flags |= KMS_DISPLAY_FLAG_ATTACHED;
+    }
+    if info.output_manager_active {
+        flags |= KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE;
+    }
+    out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&(info.formats.len() as u32).to_le_bytes());
     for &fourcc in &info.formats {
         out.extend_from_slice(&fourcc.to_le_bytes());

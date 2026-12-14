@@ -587,16 +587,46 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     let dir = TestDir::new("agent");
     let sock_path = dir.0.join("s").join("agent");
     let events = Arc::new(RecordedEvents::default());
+    let output_mgr_active = Arc::new(AtomicBool::new(false));
+    let om_flag = Arc::clone(&output_mgr_active);
     let bridge = AgentBridge::start(
         sock_path.clone(),
         Arc::clone(&events) as Arc<dyn KmsEvents>,
+        Arc::new(move |active| om_flag.store(active, Ordering::Release)),
         &tokio::runtime::Handle::current(),
     )
     .expect("start AgentBridge");
+    bridge.set_display_config(1080, 2400, 120_000, 2.0);
 
     let stream = UnixStream::connect(&sock_path)
         .await
         .expect("connect agent");
+    // Newly connected client receives the cached DisplayConfig immediately.
+    let mut cfg_len_buf = [0u8; 4];
+    let mut cfg_off = 0;
+    while cfg_off < 4 {
+        stream.readable().await.unwrap();
+        if let Ok(n) = stream.try_read(&mut cfg_len_buf[cfg_off..]) {
+            cfg_off += n;
+        }
+    }
+    let cfg_body_len = u32::from_le_bytes(cfg_len_buf) as usize;
+    let mut cfg_body = vec![0u8; cfg_body_len];
+    let mut cfg_boff = 0;
+    while cfg_boff < cfg_body_len {
+        stream.readable().await.unwrap();
+        if let Ok(n) = stream.try_read(&mut cfg_body[cfg_boff..]) {
+            cfg_boff += n;
+        }
+    }
+    let cfg_decoded = pb::HostToGuest::decode(&cfg_body[..]).expect("decode initial DisplayConfig");
+    match cfg_decoded.payload {
+        Some(pb::host_to_guest::Payload::DisplayConfig(c)) => {
+            assert_eq!((c.width, c.height, c.refresh_mhz), (1080, 2400, 120_000));
+        }
+        other => panic!("expected DisplayConfig, got {other:?}"),
+    }
+
     let guest_msgs = [
         pb::GuestToHost {
             payload: Some(pb::guest_to_host::Payload::ImeState(pb::ImeState {
@@ -627,6 +657,11 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
                 pb::ManualImeToggle { show: true },
             )),
         },
+        pb::GuestToHost {
+            payload: Some(pb::guest_to_host::Payload::OutputManagerState(
+                pb::OutputManagerState { active: true },
+            )),
+        },
     ];
     for msg in &guest_msgs {
         let frame = encode_frame(msg);
@@ -643,6 +678,7 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     assert!(events.ime_active.load(Ordering::Acquire));
     assert_eq!(events.ime_purpose.load(Ordering::Acquire), 7);
     assert!(events.idle_inhibited.load(Ordering::Acquire));
+    assert!(output_mgr_active.load(Ordering::Acquire));
     assert_eq!(*events.manual_toggle.lock().unwrap(), Some(true));
     assert_eq!(
         *events.clipboard.lock().unwrap(),
@@ -681,6 +717,7 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(!events.ime_active.load(Ordering::Acquire));
     assert!(!events.idle_inhibited.load(Ordering::Acquire));
+    assert!(!output_mgr_active.load(Ordering::Acquire));
     bridge.stop();
 }
 
