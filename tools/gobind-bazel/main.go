@@ -36,8 +36,10 @@ func main() {
 	seqAndroidH := flag.String("seq-android-h", "", "path to x/mobile/bind/java/seq_android.h")
 	var exportFlags goexport.StringList
 	var pkgFlags goexport.StringList
+	var tagFlags goexport.StringList
 	flag.Var(&exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
 	flag.Var(&pkgFlags, "pkg", "importpath=src1.go,src2.go,... package to bind (in order)")
+	flag.Var(&tagFlags, "tag", "Go build tag to enable when matching package sources")
 	flag.Parse()
 
 	if *javaPkg == "" || *goDir == "" || *javaDir == "" || *proguardOut == "" || *stdlibPkgDir == "" {
@@ -57,7 +59,7 @@ func main() {
 	buildCtx.GOOS = "android"
 	buildCtx.GOARCH = "arm64"
 	buildCtx.CgoEnabled = true
-	buildCtx.BuildTags = []string{"rosetta_mobile_assets"}
+	buildCtx.BuildTags = append([]string(nil), tagFlags...)
 
 	typePkgs := make([]*types.Package, 0, len(pkgFlags))
 	astPkgs := make([][]*ast.File, 0, len(pkgFlags))

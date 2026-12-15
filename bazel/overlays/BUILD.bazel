@@ -25,6 +25,11 @@ exports_files([
     "wayland_protocols.BUILD.bazel",
 ])
 
+filegroup(
+    name = "py_srcs",
+    srcs = ["box64_codegen.py"],
+)
+
 cc_library(
     name = "guest_zlib",
     linkopts = select({

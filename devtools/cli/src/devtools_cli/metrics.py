@@ -56,7 +56,7 @@ def validate_metric_server_config(config: MetricServerConfig) -> tuple[str, int]
     split = split_host_port(config.address)
     if split is None or not is_loopback_ip(split[0]):
         raise UsageError(
-            f'runsc metric-server: --listen 须为 Mac 回环 IP 和端口，收到 "{config.address}"'
+            f'runsc metric-server: --listen 须为宿主机回环 IP 和端口，收到 "{config.address}"'
         )
     host, port_text = split
     port = parse_port(port_text, allow_zero=True)

@@ -8,7 +8,9 @@
     non_upper_case_globals,
     non_camel_case_types,
     non_snake_case,
-    clippy::all
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
 )]
 pub mod box64 {
     include!(concat!(env!("OUT_DIR"), "/box64_bindings.rs"));
@@ -21,7 +23,9 @@ pub mod box64 {
     non_upper_case_globals,
     non_camel_case_types,
     non_snake_case,
-    clippy::all
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
 )]
 pub mod signals {
     include!(concat!(env!("OUT_DIR"), "/signals_bindings.rs"));
@@ -32,7 +36,9 @@ pub mod signals {
     non_upper_case_globals,
     non_camel_case_types,
     non_snake_case,
-    clippy::all
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
 )]
 pub mod bridge {
     include!(concat!(env!("OUT_DIR"), "/bridge_bindings.rs"));
@@ -43,7 +49,9 @@ pub mod bridge {
     non_upper_case_globals,
     non_camel_case_types,
     non_snake_case,
-    clippy::all
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
 )]
 pub mod dynarec {
     include!(concat!(env!("OUT_DIR"), "/dynarec_bindings.rs"));

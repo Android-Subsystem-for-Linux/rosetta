@@ -10,6 +10,11 @@ exports_files([
     "tools_toolchain.bzl",
 ])
 
+filegroup(
+    name = "py_srcs",
+    srcs = ["extract_linux_ndk.py"],
+)
+
 toolchain_type(name = "tools_toolchain_type")
 
 # Execution-platform-resolved NDK tools (local host NDK under :local, Linux x86_64 NDK under :rbe).

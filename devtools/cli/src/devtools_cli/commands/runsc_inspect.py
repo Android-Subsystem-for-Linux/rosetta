@@ -67,7 +67,7 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
 
         @click.command(name=kind_name, cls=GoFlagCommand, help="采集 Sentry Go heap profile。")
         @click.option("--delay", default="0s", show_default=True, help="采集前的等待时长")
-        @click.option("--output", default="", help="写入 Mac 上的文件，默认写 stdout")
+        @click.option("--output", default="", help="写入宿主机上的文件，默认写 stdout")
         @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
         def _heap_cmd(delay: str, output: str, pos: tuple[str, ...]) -> ParsedCommand:
             cid = require_container_id("profile heap", pos)
@@ -92,7 +92,7 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
     if kind_enum == bindings_pb2.ProfileRequest.GOROUTINE:
 
         @click.command(name=kind_name, cls=GoFlagCommand, help="采集 Sentry Go goroutine profile。")
-        @click.option("--output", default="", help="写入 Mac 上的文件，默认写 stdout")
+        @click.option("--output", default="", help="写入宿主机上的文件，默认写 stdout")
         @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
         def _goroutine_cmd(output: str, pos: tuple[str, ...]) -> ParsedCommand:
             cid = require_container_id("profile goroutine", pos)
@@ -113,7 +113,7 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
 
     @click.command(name=kind_name, cls=GoFlagCommand, help=f"采集 Sentry Go {kind_name} profile。")
     @click.option("--duration", default="30s", show_default=True, help="采集时长，例如 5s")
-    @click.option("--output", default="", help="写入 Mac 上的文件，默认写 stdout")
+    @click.option("--output", default="", help="写入宿主机上的文件，默认写 stdout")
     @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
     def _timed_cmd(duration: str, output: str, pos: tuple[str, ...]) -> ParsedCommand:
         cid = require_container_id(f"profile {kind_name}", pos)
@@ -167,7 +167,7 @@ def trace_group(ctx: click.Context) -> ParsedCommand | None:
 
 
 @trace_group.command(name="create", cls=GoFlagCommand, help="创建 trace 会话。")
-@click.option("--config", "config_path", default="", help="Mac 上的 trace 会话 JSON 文件")
+@click.option("--config", "config_path", default="", help="宿主机上的 trace 会话 JSON 文件")
 @click.option("--force", cls=GoBoolFlag, default=False, help="替换同名 trace 会话")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def trace_create_cmd(config_path: str, force: bool, pos: tuple[str, ...]) -> ParsedCommand:
@@ -251,7 +251,7 @@ def export_metrics_cmd(
     "--listen",
     default="127.0.0.1:8080",
     show_default=True,
-    help="Mac 回环监听地址，端口 0 由系统分配",
+    help="宿主机回环监听地址，端口 0 由系统分配",
 )
 @click.option("--exporter-prefix", default="runsc_", show_default=True, help="Prometheus 指标名前缀")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
@@ -279,7 +279,7 @@ def platforms_cmd(pos: tuple[str, ...]) -> ParsedCommand:
 @click.option("--os", "os_name", default="all", show_default=True, help="筛选操作系统，例如 linux")
 @click.option("--arch", default="all", show_default=True, help="筛选架构，例如 arm64")
 @click.option("--format", "fmt_raw", default="table", show_default=True, help="输出格式：table、csv 或 json")
-@click.option("--filename", default="", help="写入 Mac 上的文件，默认写 stdout")
+@click.option("--filename", default="", help="写入宿主机上的文件，默认写 stdout")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def syscalls_cmd(
     os_name: str,

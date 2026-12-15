@@ -369,6 +369,14 @@ class H2ConnectPool:
     def _is_closed(self) -> bool:
         return self._closed
 
+    def set_port(self, port: int) -> None:
+        """Retarget future dials to a newly created adb forward port and drop any stale link."""
+        self._port = port
+        conn = self._active
+        self._active = None
+        if conn is not None:
+            conn.close()
+
     async def open_connect(
         self,
         authority: str,

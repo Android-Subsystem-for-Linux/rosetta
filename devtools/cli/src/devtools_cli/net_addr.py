@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import os
 import socket
@@ -85,7 +86,21 @@ def listen_unix_socket(target: str, backlog: int = 128) -> socket.socket:
     except FileNotFoundError:
         st = None
     if st is not None and stat.S_ISSOCK(st.st_mode):
-        os.unlink(target)
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.setblocking(False)
+            probe.connect(target)
+        except OSError as exc:
+            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+                os.unlink(target)
+            elif exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINPROGRESS):
+                raise OSError(errno.EADDRINUSE, f"Unix socket already in use: {target}") from exc
+            else:
+                raise
+        else:
+            raise OSError(errno.EADDRINUSE, f"Unix socket already in use: {target}")
+        finally:
+            probe.close()
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:

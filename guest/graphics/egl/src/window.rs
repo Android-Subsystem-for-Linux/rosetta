@@ -74,7 +74,7 @@ impl WaylandWindow {
                 .push(self.display.slot(self.native.allocate(size, linear)?)?);
         } else if self.slots[next].size != size {
             let new = self.display.slot(self.native.allocate(size, linear)?)?;
-            self.display.release(&self.slots[next])?;
+            self.display.release(&self.slots[next]);
             self.slots[next] = new;
         }
         // gfxstream queues the completed draw buffer and dequeues its successor in
@@ -93,7 +93,7 @@ impl WaylandWindow {
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
         for slot in &self.slots {
-            let _ = self.display.release(slot);
+            self.display.release(slot);
         }
     }
 }

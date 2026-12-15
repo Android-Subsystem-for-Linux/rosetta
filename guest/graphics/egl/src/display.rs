@@ -174,10 +174,9 @@ pub fn logical_target(d: EGLDisplay) -> Result<Option<Arc<Display>>, ()> {
     Ok(Some(Arc::clone(&entry.display)))
 }
 
-pub fn target_with_window(
-    d: EGLDisplay,
-    s: EGLSurface,
-) -> Option<(EGLDisplay, bool, Option<Arc<Mutex<Window>>>)> {
+pub type WindowTarget = (EGLDisplay, bool, Option<Arc<Mutex<Window>>>);
+
+pub fn target_with_window(d: EGLDisplay, s: EGLSurface) -> Option<WindowTarget> {
     let reg = REG.lock().unwrap();
     let is_logical = reg.by_handle.contains_key(&(d as usize));
     let raw_dpy = match reg.target(d, ptr::null(), &[s]) {

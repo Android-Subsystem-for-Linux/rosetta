@@ -10,6 +10,11 @@ exports_files([
     "sdk_extras.bzl",
 ])
 
+filegroup(
+    name = "py_srcs",
+    srcs = ["extract_linux_sdk.py"],
+)
+
 toolchain_type(name = "extras_toolchain_type")
 
 _RBE_EXEC_COMPAT = [

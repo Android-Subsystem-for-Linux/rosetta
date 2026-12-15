@@ -64,6 +64,10 @@ func runShim(t *tool, arguments []string) error {
 	}
 	if *emission {
 		if err := t.retrieveEmission(d, true); err != nil {
+			if code != 0 {
+				fmt.Fprintf(os.Stderr, "warning: retrieve emission after failure (exit %d): %v\n", code, err)
+				return status(code)
+			}
 			return err
 		}
 	}

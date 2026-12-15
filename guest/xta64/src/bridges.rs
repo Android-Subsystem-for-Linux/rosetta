@@ -69,7 +69,7 @@ unsafe fn simple_wrapper(wrapper: wrapper_t) -> bool {
 }
 
 fn wrapper_address(wrapper: wrapper_t) -> usize {
-    wrapper.map(|function| function as usize).unwrap_or(0)
+    wrapper.map_or(0, |function| function as usize)
 }
 
 /// `R_RIP` 已越过 INT3。与 Box64 dynarec 选择 `call_n` 的条件相同，调用日志打开时

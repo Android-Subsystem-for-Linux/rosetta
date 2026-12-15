@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bazelbuild/rules_go/go/runfiles"
@@ -49,20 +50,57 @@ func run(command *exec.Cmd) error {
 	return nil
 }
 
-func bazelBin() string {
+func (t *tool) bazelBin() string {
 	if bin := os.Getenv("BAZEL"); bin != "" {
 		return bin
 	}
 	if bin, err := exec.LookPath("bazelisk"); err == nil {
 		return bin
 	}
+	if bin := cachedBazelBin(t.root); bin != "" {
+		return bin
+	}
 	return "bazel"
+}
+
+func cachedBazelBin(root string) string {
+	rawVer, err := os.ReadFile(filepath.Join(root, ".bazelversion"))
+	if err != nil {
+		return ""
+	}
+	version := strings.TrimSpace(string(rawVer))
+	if version == "" {
+		return ""
+	}
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x86_64"
+	}
+	classifier := runtime.GOOS + "-" + arch
+	exe := "bazel"
+	if runtime.GOOS == "windows" {
+		exe = "bazel.exe"
+	}
+	gradleHome := os.Getenv("GRADLE_USER_HOME")
+	if gradleHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		gradleHome = filepath.Join(home, ".gradle")
+	}
+	candidate := filepath.Join(gradleHome, "bazel-toolchains", version, classifier, exe)
+	info, err := os.Stat(candidate)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	return candidate
 }
 
 // bazelBuildOutputs builds one or more Bazel targets in a single invocation and returns their
 // absolute output paths both grouped by normalized target label and as a flat list.
 func (t *tool) bazelBuildOutputs(config string, targets ...string) (map[string][]string, []string, error) {
-	bin := bazelBin()
+	bin := t.bazelBin()
 	buildArgs := []string{"build", "--remote_download_toplevel"}
 	cqueryArgs := []string{
 		"cquery",

@@ -6,6 +6,16 @@ load(":transition.bzl", "platform_target")
 
 package(default_visibility = ["//visibility:public"])
 
+filegroup(
+    name = "rust_srcs",
+    srcs = ["smoke.rs"],
+)
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["smoke.py"],
+)
+
 py_test(
     name = "smoke_py",
     srcs = ["smoke.py"],

@@ -24,7 +24,7 @@ from .runsc_types import ParsedCommand, PortForwardConfig
 @click.option(
     "--stream",
     default=None,
-    help="连接 Mac 上已有的 Unix socket 路径，仅转发这一条连接",
+    help="连接宿主机上已有的 Unix socket 路径，仅转发这一条连接",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def port_forward_cmd(stream: str | None, pos: tuple[str, ...]) -> ParsedCommand:

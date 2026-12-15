@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 import click
+from click.core import ParameterSource
 
 from ..adb import Device
 from ..click_go import GoFlagCommand
@@ -28,6 +30,7 @@ _RELAY_CHUNK_BYTES = 65536
 class DockerCommandSpec:
     socket_address: str
     context_name: str
+    context_explicit: bool = False
 
 
 class AsyncLocalConn(Protocol):
@@ -122,7 +125,9 @@ def default_docker_socket() -> str:
     help="指向该地址的 docker context 名字",
 )
 @click.argument("extra", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
 def docker_cmd(
+    ctx: click.Context,
     socket_address: str | None,
     context_name: str,
     extra: tuple[str, ...],
@@ -130,7 +135,12 @@ def docker_cmd(
     if extra:
         raise UsageError(f"devtools docker: 多余的参数 [{' '.join(extra)}]")
     resolved_socket = socket_address if socket_address is not None else default_docker_socket()
-    return DockerCommandSpec(socket_address=resolved_socket, context_name=context_name)
+    context_explicit = ctx.get_parameter_source("context_name") == ParameterSource.COMMANDLINE
+    return DockerCommandSpec(
+        socket_address=resolved_socket,
+        context_name=context_name,
+        context_explicit=context_explicit,
+    )
 
 
 async def _start_local_listener(
@@ -193,6 +203,39 @@ async def _start_local_listener(
     return f"unix://{abs_path}", _close_unix
 
 
+class _TunnelForward:
+    """Tracks the current adb forward port and serializes recovery after USB/adbd resets."""
+
+    def __init__(self, device: Device, port: int, pool: H2ConnectPool) -> None:
+        self._device = device
+        self.port = port
+        self._pool = pool
+        self._lock = asyncio.Lock()
+
+    async def recover(self, failed_port: int, cancel: CancelToken) -> bool:
+        async with self._lock:
+            if cancel.cancelled:
+                return False
+            # Another concurrent connection already rebuilt the forward while we waited.
+            if self.port != failed_port:
+                return True
+            try:
+                await self._device.start_supervisor(cancel)
+            except Exception as start_exc:
+                err_line(f"devtools docker: {message_of(start_exc)}")
+            old_port = self.port
+            try:
+                new_port = await self._device.forward(_TUNNEL_REMOTE, cancel)
+            except Exception as fwd_exc:
+                err_line(f"devtools docker: 重建 adb forward 失败: {message_of(fwd_exc)}")
+                return False
+            self.port = new_port
+            self._pool.set_port(new_port)
+            if old_port != new_port:
+                await _safe_remove_forward(self._device, old_port)
+            return True
+
+
 async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelToken) -> int:
     device = Device(serial)
     await device.resolve(cancel)
@@ -200,6 +243,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
     forward_port = await device.forward(_TUNNEL_REMOTE, cancel)
 
     pool = H2ConnectPool("127.0.0.1", forward_port)
+    forward = _TunnelForward(device, forward_port, pool)
     active_tasks: set[asyncio.Task[None]] = set()
     active_conns: set[AsyncLocalConn] = set()
 
@@ -213,7 +257,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
         async def _worker() -> None:
             active_conns.add(conn)
             try:
-                await _relay_docker_conn(conn, pool, device, cancel)
+                await _relay_docker_conn(conn, pool, forward, cancel)
             finally:
                 active_conns.discard(conn)
 
@@ -226,12 +270,21 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
             spec.socket_address, _on_conn, cancel
         )
     except Exception as exc:
-        await _safe_remove_forward(device, forward_port)
+        await _safe_remove_forward(device, forward.port)
         raise DevToolsError(f"devtools docker: {message_of(exc)}") from exc
 
     try:
-        await _configure_docker_context(spec.context_name, device.serial, endpoint, cancel)
-        out_line(f"docker --context {spec.context_name} ...  或  export DOCKER_HOST={endpoint}")
+        context_configured = await _configure_docker_context(
+            spec.context_name,
+            device.serial,
+            endpoint,
+            cancel,
+            explicit=spec.context_explicit,
+        )
+        if context_configured:
+            out_line(f"docker --context {spec.context_name} ...  或  export DOCKER_HOST={endpoint}")
+        else:
+            out_line(f"export DOCKER_HOST={endpoint}")
         await cancel.wait()
         return 0
     finally:
@@ -243,7 +296,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
             task.cancel()
         if active_tasks:
             await asyncio.gather(*active_tasks, return_exceptions=True)
-        await _safe_remove_forward(device, forward_port)
+        await _safe_remove_forward(device, forward.port)
 
 
 async def _read_error_body(stream: H2ConnectStream, limit: int, cancel: CancelToken) -> str:
@@ -262,22 +315,29 @@ async def _read_error_body(stream: H2ConnectStream, limit: int, cancel: CancelTo
 async def _relay_docker_conn(
     local: AsyncLocalConn,
     pool: H2ConnectPool,
-    device: Device,
+    forward: _TunnelForward,
     parent_cancel: CancelToken,
 ) -> None:
     conn_cancel, unlink = CancelToken.link(parent_cancel)
     try:
+        port_before = forward.port
         try:
             opened = await pool.open_connect(_CONNECT_AUTHORITY, conn_cancel)
         except Exception as exc:
-            await local.close()
-            if not parent_cancel.cancelled:
-                err_line(f"devtools docker: {message_of(exc)}")
-                try:
-                    await device.start_supervisor(parent_cancel)
-                except Exception as start_exc:
-                    err_line(f"devtools docker: {message_of(start_exc)}")
-            return
+            if parent_cancel.cancelled:
+                await local.close()
+                return
+            err_line(f"devtools docker: {message_of(exc)}")
+            if not await forward.recover(port_before, parent_cancel):
+                await local.close()
+                return
+            try:
+                opened = await pool.open_connect(_CONNECT_AUTHORITY, conn_cancel)
+            except Exception as retry_exc:
+                await local.close()
+                if not parent_cancel.cancelled:
+                    err_line(f"devtools docker: 重连失败: {message_of(retry_exc)}")
+                return
 
         stream = opened.stream
         if opened.status != 200:
@@ -327,7 +387,12 @@ async def _configure_docker_context(
     serial: str,
     endpoint: str,
     cancel: CancelToken,
-) -> None:
+    *,
+    explicit: bool = False,
+) -> bool:
+    if not explicit and shutil.which("docker") is None:
+        err_line("devtools docker: 未找到宿主机 docker CLI，跳过 context 配置，仅提供 DOCKER_HOST 隧道")
+        return False
     inspect = await exec_file(
         "docker",
         ["context", "inspect", name],
@@ -353,6 +418,7 @@ async def _configure_docker_context(
     )
     if (err := result.format_error(f"docker context {action} {name}")) is not None:
         raise DevToolsError(err)
+    return True
 
 
 async def _safe_remove_forward(device: Device, port: int) -> None:

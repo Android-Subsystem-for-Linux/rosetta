@@ -54,7 +54,7 @@ def _build_run_from_spec(name: str, spec: JsonDict, network: str, detach: bool) 
     cls=GoFlagCommand,
     help="在宿主机现有 bundle 目录生成 config.json（不覆盖已有文件）。",
 )
-@click.option("--bundle", default=".", show_default=True, help="Mac 上写入 config.json 的现有目录")
+@click.option("--bundle", default=".", show_default=True, help="宿主机上写入 config.json 的现有目录")
 @click.option("--rootfs", default="", help="Android 上已准备好的 rootfs 绝对路径（必填）")
 @click.option("--cwd", default="/", show_default=True, help="guest 进程的绝对工作目录")
 @click.argument("command", nargs=-1, type=click.UNPROCESSED)
@@ -95,7 +95,7 @@ def do_cmd(ctx_obj: ParseContext, rootfs: str, cwd: str, command: tuple[str, ...
     "--options",
     "options_path",
     default="",
-    help="Mac 上的 SandboxOptions 文件，支持 textproto 或二进制 Protobuf",
+    help="宿主机上的 SandboxOptions 文件，支持 textproto 或二进制 Protobuf",
 )
 @click.argument("command", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
@@ -140,7 +140,7 @@ def statefile_cmd(
     files: tuple[str, ...],
 ) -> ParsedCommand:
     if len(files) != 1 or files[0] == "":
-        raise UsageError(f"runsc statefile: 需要一个 Mac 镜像文件，收到 [{' '.join(files)}]")
+        raise UsageError(f"runsc statefile: 需要一个宿主机镜像文件，收到 [{' '.join(files)}]")
     if is_list and get_key != "":
         raise UsageError("runsc statefile: --list 与 --get 只能指定一项")
     file_path = files[0]

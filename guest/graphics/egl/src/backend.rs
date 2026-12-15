@@ -138,7 +138,8 @@ impl Backend {
                     .ok()
                     .map(|p| *p)
                     .or_else(|| {
-                        std::ptr::NonNull::new(resolve(name.as_ptr().cast())).map(|p| p.as_ptr())
+                        std::ptr::NonNull::new(resolve(name.as_ptr().cast()))
+                            .map(std::ptr::NonNull::as_ptr)
                     })
             }
         });

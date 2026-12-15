@@ -60,6 +60,10 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if _, err := d.output("install", "-r", "-t", benchApk); err != nil {
 		return err
 	}
+	const remoteDir = "/sdcard/Android/media/com.github.rosetta.baselineprofile"
+	if _, err := d.output("shell", "rm", "-rf", remoteDir); err != nil {
+		return fmt.Errorf("clear stale profiles in %s: %w", remoteDir, err)
+	}
 	logPath := filepath.Join(t.report, "baseline-profile.log")
 	code, err := d.runLogged(
 		[]string{
@@ -76,11 +80,13 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if code != 0 {
 		return fmt.Errorf("BaselineProfileGenerator exited with status %d, see %s", code, logPath)
 	}
+	if err := verifyJUnitOK(logPath); err != nil {
+		return err
+	}
 	outDir := filepath.Join(t.root, "app/profiles")
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
-	const remoteDir = "/sdcard/Android/media/com.github.rosetta.baselineprofile"
 	listing, err := d.output("shell", "ls", "-1", remoteDir)
 	if err != nil {
 		return fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)

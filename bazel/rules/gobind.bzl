@@ -58,6 +58,8 @@ def _gobind_generate_impl(ctx):
     args.add("-seq-android-c", ctx.file._seq_android_c.path)
     args.add("-seq-android-go", ctx.file._seq_android_go.path)
     args.add("-seq-android-h", ctx.file._seq_android_h.path)
+    for tag in ctx.attr.gotags:
+        args.add("-tag", tag)
 
     exports = {}
     export_files = []

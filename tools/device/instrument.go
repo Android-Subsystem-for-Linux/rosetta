@@ -24,12 +24,18 @@ func runInstrumentation(t *tool, arguments []string) error {
 	if code != 0 {
 		return fmt.Errorf("instrumentation exited with status %d, see %s", code, log)
 	}
-	result, err := os.ReadFile(log)
+	return verifyJUnitOK(log)
+}
+
+var junitOKPattern = regexp.MustCompile(`(?m)^OK \([1-9][0-9]* tests?\)\s*$`)
+
+func verifyJUnitOK(logPath string) error {
+	result, err := os.ReadFile(logPath)
 	if err != nil {
 		return err
 	}
-	if !regexp.MustCompile(`(?m)^OK \([1-9][0-9]* tests?\)\s*$`).Match(result) {
-		return fmt.Errorf("JUnit did not report a passing test, see %s", log)
+	if !junitOKPattern.Match(result) {
+		return fmt.Errorf("JUnit did not report a passing test, see %s", logPath)
 	}
 	return nil
 }

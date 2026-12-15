@@ -24,6 +24,7 @@ py_test(
 )
 
 _RUST_2024_TARGETS = [
+    "//bazel/toolchains/smoke:rust_srcs",
     "//contracts/shim-abi:sources",
     "//framework/mimalloc:rust_srcs",
     "//guest/graphics/agent:rust_srcs",
@@ -88,8 +89,14 @@ workspace_formatter(
 )
 
 _PY_LINT_TARGETS = [
+    "//bazel/overlays:py_srcs",
     "//bazel/rules:py_srcs",
+    "//bazel/toolchains/android_sdk:py_srcs",
+    "//bazel/toolchains/ndk:py_srcs",
+    "//bazel/toolchains/smoke:py_srcs",
     "//devtools/cli:py_srcs",
+    "//guest/graphics:py_srcs",
+    "//guest/xta64:py_srcs",
 ]
 
 py_test(

@@ -1,5 +1,5 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_shared_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -43,4 +43,15 @@ rust_test(
         "@crates//:libc",
         "@crates//:libloading",
     ],
+)
+
+rust_clippy_test(
+    name = "gles_clippy_host_test",
+    targets = [":host_test"],
+)
+
+rust_clippy_test(
+    name = "gles_clippy_linux_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":asl-gles"],
 )

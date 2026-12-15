@@ -8,6 +8,11 @@ exports_files([
     "pack_bundle.py",
 ])
 
+filegroup(
+    name = "py_srcs",
+    srcs = ["pack_bundle.py"],
+)
+
 # 1. Native Bazel MobileGlues & shared guest libdrm.so.2 (zero CMake)
 linux_guest_cxx_so(
     name = "mobileglues_so",

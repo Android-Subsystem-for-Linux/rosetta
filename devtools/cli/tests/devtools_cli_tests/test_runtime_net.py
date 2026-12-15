@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import errno
 import os
 import socket
 import tempfile
@@ -175,8 +176,16 @@ class RuntimeNetTest(unittest.TestCase):
                     data = cli.recv(64)
                     self.assertEqual(data, b"pong")
                 t.join(timeout=3.0)
+
+                # Live listener must not be unlinked or hijacked by a second bind.
+                with self.assertRaises(OSError) as live_ctx:
+                    listen_unix_socket(sock_path)
+                self.assertEqual(live_ctx.exception.errno, errno.EADDRINUSE)
             finally:
                 srv.close()
+                # Stale socket left after close without unlink is cleanly replaced.
+                replaced = listen_unix_socket(sock_path)
+                replaced.close()
                 remove_unix_socket(sock_path)
 
             regular = os.path.join(tmp, "not-a-socket")

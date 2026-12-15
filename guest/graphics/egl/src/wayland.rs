@@ -422,7 +422,7 @@ impl Display {
         })
     }
 
-    pub fn release(&self, slot: &Slot) -> Result<()> {
+    pub fn release(&self, slot: &Slot) {
         if let (Some(ss), Some(s)) = (self.surface_sync.as_ref(), slot.sync.as_ref()) {
             ss.destroy_slot(s);
         }
@@ -431,7 +431,6 @@ impl Display {
             (self.client.proxy_marshal_array)(slot.wl_buffer, 0, ptr::null_mut());
             (self.client.proxy_destroy)(slot.wl_buffer);
         }
-        Ok(())
     }
 
     pub fn interval(&mut self, value: i32) {
@@ -574,7 +573,7 @@ impl Display {
         {
             let buf_w = i32::from(slot.size.0);
             let buf_h = i32::from(slot.size.1);
-            for rect in rects.chunks_exact(4) {
+            for rect in rects.as_chunks::<4>().0 {
                 let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
                 if w <= 0 || h <= 0 {
                     continue;

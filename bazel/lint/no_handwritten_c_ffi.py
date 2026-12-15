@@ -282,34 +282,42 @@ def _extract_extern_block_symbols(block_tokens: list[Token]) -> list[str]:
 
 
 def _find_extern_blocks(tokens: list[Token]) -> list[tuple[int, str, list[str]]]:
-    """Returns `(line, abi, symbols)` for every `extern "<abi>" { ... }` block."""
+    """Returns `(line, abi, symbols)` for every `extern [\"<abi>\"] { ... }` block."""
     blocks: list[tuple[int, str, list[str]]] = []
     n = len(tokens)
     i = 0
     while i < n:
-        if (
-            tokens[i].kind == "IDENT"
-            and tokens[i].text == "extern"
-            and i + 2 < n
-            and tokens[i + 1].kind == "STRING"
-            and tokens[i + 2].kind == "PUNCT"
-            and tokens[i + 2].text == "{"
-        ):
-            abi = tokens[i + 1].text
-            start_line = tokens[i].line
-            depth = 1
-            j = i + 3
-            while j < n and depth > 0:
-                if tokens[j].kind == "PUNCT":
-                    if tokens[j].text == "{":
-                        depth += 1
-                    elif tokens[j].text == "}":
-                        depth -= 1
-                j += 1
-            body = tokens[i + 3 : j - 1]
-            blocks.append((start_line, abi, _extract_extern_block_symbols(body)))
-            i = j
-            continue
+        if tokens[i].kind == "IDENT" and tokens[i].text == "extern":
+            abi: str | None = None
+            body_start = -1
+            if (
+                i + 2 < n
+                and tokens[i + 1].kind == "STRING"
+                and tokens[i + 2].kind == "PUNCT"
+                and tokens[i + 2].text == "{"
+            ):
+                abi = tokens[i + 1].text
+                body_start = i + 3
+            elif i + 1 < n and tokens[i + 1].kind == "PUNCT" and tokens[i + 1].text == "{":
+                # Omitting the ABI string in Rust defaults to "C".
+                abi = "C"
+                body_start = i + 2
+
+            if abi is not None:
+                start_line = tokens[i].line
+                depth = 1
+                j = body_start
+                while j < n and depth > 0:
+                    if tokens[j].kind == "PUNCT":
+                        if tokens[j].text == "{":
+                            depth += 1
+                        elif tokens[j].text == "}":
+                            depth -= 1
+                    j += 1
+                body = tokens[body_start : j - 1]
+                blocks.append((start_line, abi, _extract_extern_block_symbols(body)))
+                i = j
+                continue
         i += 1
     return blocks
 

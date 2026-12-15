@@ -96,7 +96,7 @@ def _parse_linux_signal(value: str) -> int:
 
 
 @click.command(name="run", cls=GoFlagCommand, help="从宿主机 bundle 创建并运行容器。")
-@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
 @click.option(
     "--detach",
     cls=GoBoolFlag,
@@ -111,7 +111,7 @@ def run_cmd(ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ..
 
 
 @click.command(name="create", cls=GoFlagCommand, help="创建容器但不执行 init。")
-@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> ParsedCommand:
@@ -144,7 +144,7 @@ def checkpoint_cmd(image_path: str, leave_running: bool, pos: tuple[str, ...]) -
 
 
 @click.command(name="restore", cls=GoFlagCommand, help="从 checkpoint 镜像恢复容器。")
-@click.option("--bundle", default=".", show_default=True, help="Mac 上包含 config.json 的 bundle 目录")
+@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
 @click.option("--image-path", default="", help="Android 上保存 checkpoint 镜像的绝对路径目录")
 @click.option(
     "--detach",

@@ -135,7 +135,10 @@ pub unsafe extern "C" fn gbm_surface_has_free_buffers(surface: *mut gbm_surface)
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let has_free = inner.slots.len() < SURFACE_RING_CAPACITY
         || inner.slots.iter().any(|s| s.state == SlotState::Free);
     i32::from(has_free)
@@ -157,7 +160,10 @@ pub unsafe extern "C" fn gbm_surface_lock_front_buffer(surface: *mut gbm_surface
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let mut inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(idx) = inner.front_queue.pop_front() else {
         return ptr::null_mut();
     };
@@ -176,7 +182,10 @@ pub unsafe extern "C" fn gbm_surface_release_buffer(surface: *mut gbm_surface, b
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let mut inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(slot) = inner.slots.iter_mut().find(|s| s.bo == bo)
         && slot.state == SlotState::LockedFront
     {
@@ -191,7 +200,10 @@ pub unsafe extern "C" fn gbm_surface_destroy(surface: *mut gbm_surface) {
     }
     // SAFETY: `surface` was allocated by `gbm_surface_create*`.
     let boxed = unsafe { Box::from_raw(surface) };
-    let mut inner = boxed.inner.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut inner = boxed
+        .inner
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for slot in inner.slots.drain(..) {
         // SAFETY: each slot BO is exclusively owned by this `gbm_surface`.
         unsafe { gbm_bo_destroy(slot.bo) };
@@ -242,7 +254,10 @@ pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let mut inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let idx = if let Some(free_idx) = inner.slots.iter().position(|s| s.state == SlotState::Free) {
         free_idx
@@ -297,7 +312,10 @@ pub unsafe extern "C" fn asl_gbm_surface_present_slot(
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let mut inner = surf.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let idx = slot_idx as usize;
     let Some(slot) = inner.slots.get_mut(idx) else {
         return -1;
