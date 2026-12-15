@@ -299,12 +299,15 @@ impl Compiler {
         }
         compiler.enter_aliases(entry_pc)?;
         if let Some(binding) = source.execution_entry()
-            && binding.entry == crate::execution::ExecutionEntry::Enter
+            && matches!(
+                binding.entry,
+                crate::execution::ExecutionEntry::Enter | crate::execution::ExecutionEntry::Call
+            )
         {
             // 进入时并入 Frame.execution，见 Frame::begin_execution。
             compiler.constant(16, binding.return_address());
             compiler.store64(16, Frame::EXECUTION_BINDING);
-            compiler.constant(16, binding.config.bridge_cache);
+            compiler.constant(16, binding.bridge_cache);
             compiler.store64(16, Frame::EXECUTION_BINDING + 8);
         }
         let next_pc = compiler.emit_instructions(instructions, entry_pc)?;

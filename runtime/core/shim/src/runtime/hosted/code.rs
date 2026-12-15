@@ -151,7 +151,7 @@ impl Code {
     /// 缓存地址。配置在一个地址空间内不变；executor 复用给配置不同的地址空间时撤销
     /// 全部 x64 产物。归还地址空间时的整窗口清扫已撤下它们的原生准入，跳转表里没有
     /// 按旧配置编译的入口。
-    pub(super) fn select_x64(&mut self, config: ExecutionConfig) -> io::Result<()> {
+    pub(super) fn select_x64(&mut self, config: &ExecutionConfig) -> io::Result<()> {
         let target = self
             .target
             .with_x64_fast_nan(config.nan_mode != 0)

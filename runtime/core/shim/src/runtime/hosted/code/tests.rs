@@ -390,8 +390,9 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
         nan_mode: 1,
         round_mode: 1,
         bridge_cache: 0,
+        ..ExecutionConfig::default()
     };
-    code.select_x64(native).unwrap();
+    code.select_x64(&native).unwrap();
     assert!(Arc::ptr_eq(&default, &code.get(0x1000, Isa::X64).unwrap()));
     let revision = code.revision();
 
@@ -400,7 +401,7 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
         round_mode: 0,
         ..native
     };
-    code.select_x64(precise).unwrap();
+    code.select_x64(&precise).unwrap();
     assert_ne!(code.revision(), revision);
     assert!(code.get(0x1000, Isa::X64).is_none());
     assert!(Arc::ptr_eq(&a64, &code.get(0x1000, Isa::A64).unwrap()));

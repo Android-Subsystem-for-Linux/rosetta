@@ -101,13 +101,16 @@ impl State {
         isa: Isa,
     ) -> io::Result<Result<Source, Stop>> {
         if let Some(binding) = space.execution_entry(pc, isa)? {
-            // x64 只能经映像的 enter 进入，编译入口前先按映像配置选定 x64 编译条件，
+            // x64 只能经映像入口进入，编译入口前先按映像配置选定 x64 编译条件与直通表，
             // 跳转表里就没有按另一组条件编译的 x64 入口。已准入的入口与当前配置一致，
             // 映像或配置变化时由入场核对撤销并回到这里。
-            self.code
-                .lock()
-                .expect("hosted code poisoned")
-                .select_x64(binding.config)?;
+            if let Some(config) = space.execution_config() {
+                self.code
+                    .lock()
+                    .expect("hosted code poisoned")
+                    .select_x64(config)?;
+                self.set_syscall_map(&config.syscall_map);
+            }
             return Ok(Ok(
                 Source::for_execution_entry(pc, binding).expect("aligned execution entry")
             ));

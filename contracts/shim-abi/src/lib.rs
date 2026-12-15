@@ -4,9 +4,13 @@
 // 调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
 //
 // 调用方打开 `/dev/shim`，以 `SHIM_PREPARE_EXECUTION` 和 ExecutionConfig 取得执行映像
-// FD，再以 PROT_READ | PROT_EXEC 映射。映像偏移 `EXECUTION_ENTER` 处是 AAPCS64 函数
-// `ExecutionEvent enter(const ExecutionStateView*)`，`EXECUTION_RETURN` 处是 bridge 直接
-// 调用的 A64 返回点。入口身份来自映射，同样的字节复制到普通内存只是 UDF。
+// FD，再以 PROT_READ | PROT_EXEC 映射。映像提供固定偏移入口：
+// - `EXECUTION_ENTER`：`ExecutionEvent enter(const ExecutionStateView*)`
+// - `EXECUTION_RETURN`：bridge 直接调用的 A64 返回点
+// - `EXECUTION_SYSCALL_RESTART` / `EXECUTION_SYSCALL_RESUME`：直通 x64 SYSCALL 重启/恢复点
+// - `EXECUTION_CALL`：`ExecutionEvent call(u64 target_pc, const ExecutionStateView*)`
+// - `EXECUTION_CALLBACK_RETURN`：x64 反向回调的哨兵返回点
+// 入口身份来自映射，同样的字节复制到普通内存只是 UDF。
 
 /// x64 的整数与向量架构状态。GPR 顺序为 x86 编码顺序：
 /// RAX、RCX、RDX、RBX、RSP、RBP、RSI、RDI、R8–R15。
@@ -95,6 +99,9 @@ impl Default for ExecutionFloatingPoint {
     }
 }
 
+/// 禁用本线程的 x64 高频 SYSCALL 直通（例如启用了 PR_SET_SYSCALL_USER_DISPATCH）。
+pub const EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL: u64 = 1 << 0;
+
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
 /// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。
 #[repr(C)]
@@ -114,6 +121,7 @@ pub struct ExecutionStateView {
     pub registers: u64,
     pub segments: u64,
     pub floating_point: u64,
+    pub flags: u64,
 }
 
 /// enter 返回的原因。SYSCALL 的 RIP 指向下一条指令（RCX/R11 已按 SYSCALL 更新），
@@ -134,6 +142,9 @@ pub enum ExecutionExit {
     FloatingPoint = 6,
     /// shim 尚未实现的合法 x64 指令；没有另一个执行引擎回退。
     Unsupported = 7,
+    /// `EXECUTION_CALL` 发起的 x64 回调正常 `RET` 命中 `EXECUTION_CALLBACK_RETURN` 返回，
+    /// `detail` 携带返回值 `RAX`。
+    Returned = 8,
 }
 
 /// 按 AAPCS64 由 x0/x1 返回。
@@ -177,9 +188,16 @@ pub struct ExecutionBridgeCache {
 pub const EXECUTION_BRIDGE_SLOTS: usize = 4096;
 pub const EXECUTION_BRIDGE_PROBES: usize = 8;
 
+pub const EXECUTION_SYSCALL_SLOTS: usize = 512;
+/// `syscall_map[x64_nr] == 0` 表示不直通，交回调用方处理；非零值编码 `a64_nr + 1`
+/// （范围 `1..=EXECUTION_SYSCALL_MAX`），使零初始化配置默认安全关闭全部直通。
+pub const EXECUTION_SYSCALL_NONE: u16 = 0;
+pub const EXECUTION_SYSCALL_MAX: u16 = 1024;
+
 /// `SHIM_PREPARE_EXECUTION` 的输入，映像建立后不变。
 /// nan_mode：0 精确、1 原生；round_mode：0 精确、1 原生、2 仅整数转浮点用原生规则。
 /// bridge_cache 可为 0；非零时指向在地址空间存续期间有效的 ExecutionBridgeCache。
+/// syscall_map 按 x64 系统调用号索引，0 表示交给调用方，非零值为目标 A64 系统调用号加一。
 #[repr(C)]
 #[derive(
     Clone,
@@ -197,16 +215,54 @@ pub struct ExecutionConfig {
     pub nan_mode: u16,
     pub round_mode: u16,
     pub bridge_cache: u64,
+    pub syscall_map: [u16; EXECUTION_SYSCALL_SLOTS],
+}
+
+impl Default for ExecutionConfig {
+    fn default() -> Self {
+        Self {
+            isa: EXECUTION_ISA_X64,
+            nan_mode: 0,
+            round_mode: 0,
+            bridge_cache: 0,
+            syscall_map: [EXECUTION_SYSCALL_NONE; EXECUTION_SYSCALL_SLOTS],
+        }
+    }
 }
 
 impl ExecutionConfig {
+    pub const fn encode_syscall(a64_nr: u16) -> u16 {
+        a64_nr + 1
+    }
+
+    pub const fn decode_syscall(encoded: u16) -> Option<u16> {
+        if encoded == EXECUTION_SYSCALL_NONE {
+            None
+        } else {
+            Some(encoded - 1)
+        }
+    }
+
     pub fn validate(self) -> Result<(), String> {
         if self.isa != EXECUTION_ISA_X64
             || self.nan_mode >= EXECUTION_NAN_MODES
             || self.round_mode >= EXECUTION_ROUND_MODES
             || !self.bridge_cache.is_multiple_of(8)
         {
-            return Err(format!("invalid execution config: {self:?}"));
+            return Err(format!(
+                "invalid execution config header: isa={} nan_mode={} round_mode={} bridge_cache={:#x}",
+                self.isa, self.nan_mode, self.round_mode, self.bridge_cache
+            ));
+        }
+        if let Some((index, &entry)) = self
+            .syscall_map
+            .iter()
+            .enumerate()
+            .find(|&(_, &entry)| entry > EXECUTION_SYSCALL_MAX)
+        {
+            return Err(format!(
+                "invalid execution config syscall_map[{index}]={entry} > {EXECUTION_SYSCALL_MAX}"
+            ));
         }
         Ok(())
     }
@@ -216,21 +272,27 @@ pub const EXECUTION_ISA_X64: u32 = 1;
 pub const EXECUTION_NAN_MODES: u16 = 2;
 pub const EXECUTION_ROUND_MODES: u16 = 3;
 
-/// 映像是一页只读文件：两个入口之后，`EXECUTION_CONFIG` 处保存建立时的 ExecutionConfig。
+/// 映像是一页只读文件：入口之后，`EXECUTION_CONFIG` 处保存建立时的 ExecutionConfig。
 pub const EXECUTION_IMAGE_SIZE: usize = 4096;
 pub const EXECUTION_ENTER: usize = 0;
 pub const EXECUTION_RETURN: usize = 4;
+pub const EXECUTION_SYSCALL_RESTART: usize = 8;
+pub const EXECUTION_SYSCALL_RESUME: usize = 12;
+pub const EXECUTION_CALL: usize = 16;
+pub const EXECUTION_CALLBACK_RETURN: usize = 20;
 pub const EXECUTION_CONFIG: usize = 2048;
 
 /// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
-pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (16 << 16) | (0x53 << 8);
+pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (1040 << 16) | (0x53 << 8);
 
 /// 框架内部：Sentry 经 ExecutorControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
 pub const EXECUTION_RESOURCE_IMAGE: u32 = 1;
 
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
-const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 16);
+const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
+const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1040);
+const _: () = assert!(EXECUTION_SYSCALL_RESUME == EXECUTION_SYSCALL_RESTART + 4);
 const _: () =
     assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);
 const _: () = assert!(EXECUTION_BRIDGE_SLOTS.is_power_of_two());

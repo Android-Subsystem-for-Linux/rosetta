@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     ops::Range,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 #[cfg(test)]
@@ -74,10 +74,12 @@ pub struct AddressSpace {
     ledger: Option<Ledger>,
     /// 宿主映射已去掉写权限、用于发现代码或折叠数据写入的 guest 页。
     watched: BTreeSet<u64>,
+    /// 与 `watched.len()` 同步的原子计数，供 `State::sentry_writes` 无锁跳过。
+    watched_count: Arc<AtomicUsize>,
     /// 监视页上的写故障次数；映射移除时清零。
     faults: BTreeMap<u64, u32>,
     /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
-    execution: Option<shim_abi::ExecutionConfig>,
+    execution: Option<Box<shim_abi::ExecutionConfig>>,
     /// 缓存当前进程 PID，避免 `process_vm_readv` 回退路径每次调用 `getpid()`。
     pid: libc::pid_t,
 }
@@ -119,6 +121,7 @@ impl AddressSpace {
             files,
             ledger: Some(Ledger::new()),
             watched: BTreeSet::new(),
+            watched_count: Arc::new(AtomicUsize::new(0)),
             faults: BTreeMap::new(),
             execution: None,
             // SAFETY: getpid 无前提条件，恒返回当前进程 PID。
@@ -154,6 +157,14 @@ impl AddressSpace {
             .expect("live ledger")
             .iter()
             .map(|(start, entry)| Mapping::from_entry(start, entry)))
+    }
+
+    pub(in crate::runtime) fn watched_count(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.watched_count)
+    }
+
+    pub(in crate::runtime) fn execution_config(&self) -> Option<&shim_abi::ExecutionConfig> {
+        self.execution.as_deref()
     }
 
     fn live(&self) -> io::Result<()> {

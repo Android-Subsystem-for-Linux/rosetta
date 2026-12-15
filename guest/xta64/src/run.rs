@@ -11,7 +11,10 @@ use core::{
     ptr,
     sync::atomic::{Ordering, compiler_fence},
 };
-use shim_abi::{ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionStateView};
+use shim_abi::{
+    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionEvent, ExecutionExit, ExecutionFloatingPoint,
+    ExecutionStateView,
+};
 
 /// 一次 Run 的执行状态。Box64 的信号处理器可以 `siglongjmp` 回 `EmuRun` 的 jmpbuf，
 /// 从而跳过本次 `Run` 的 Rust 帧；因此这里只能放无析构的 POD 状态，不能加入需要
@@ -96,6 +99,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
                 ffi::box64::UpdateFlags(current_emu);
             }
             floating::import(current_emu, &mut state.floating);
+            state.view.flags = view_flags(current_emu);
             // 从这里到导出完成，信号处理器先把公开的 x87 状态导出到 emu。
             compiler_fence(Ordering::SeqCst);
             state.floating_live = 1;
@@ -131,6 +135,15 @@ fn empty_floating() -> ExecutionFloatingPoint {
     }
 }
 
+unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
+    // SAFETY: `emu` 有效；`sud_enabled` 仅由当前线程经 prctl 修改。
+    if unsafe { (*emu).sud_enabled } != 0 {
+        EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
+    } else {
+        0
+    }
+}
+
 unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
     // SAFETY: `emu` 有效；公开寄存器视图直接指向 x64emu_t 的存储，布局由编译期断言核对。
     unsafe {
@@ -140,6 +153,7 @@ unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
             registers: ptr::addr_of!((*emu).regs) as u64,
             segments: ptr::addr_of!((*emu).segs_offs[ffi::box64::_FS as usize]) as u64,
             floating_point: ptr::addr_of_mut!(state.floating) as u64,
+            flags: view_flags(emu),
         };
     }
 }
@@ -149,7 +163,7 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
     unsafe {
         let rip = || ffi::rip(emu) as usize as *mut c_void;
         match event.exit {
-            ExecutionExit::Retry => {}
+            ExecutionExit::Retry | ExecutionExit::Returned => {}
             ExecutionExit::Syscall => ffi::box64::EmuX64Syscall(emu.cast()),
             ExecutionExit::Breakpoint => {
                 // R_RIP 已越过 0xCC；bridge 由 x64Int3 调用 A64 wrapper 并把 R_RIP 置于其 RET。

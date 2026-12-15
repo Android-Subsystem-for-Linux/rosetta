@@ -15,9 +15,6 @@ impl AddressSpace {
         pc: u64,
         isa: crate::source::Isa,
     ) -> io::Result<Option<crate::execution::ExecutionBinding>> {
-        if isa != crate::source::Isa::A64 {
-            return Ok(None);
-        }
         let Some(mapping) = self.mapping(pc)? else {
             return Ok(None);
         };
@@ -25,11 +22,10 @@ impl AddressSpace {
             return Ok(None);
         };
         let offset = mapping.offset + (pc - mapping.range.start);
-        Ok(crate::execution::ExecutionBinding::at(
-            pc - offset,
-            offset,
-            image.config,
-        ))
+        Ok(
+            crate::execution::ExecutionBinding::at(pc - offset, offset, &image.config)
+                .filter(|binding| binding.entry.isa() == isa),
+        )
     }
 
     /// 映射编辑是否可能改变已准入产物依赖的 guest 代码或折叠的数据：范围内已有

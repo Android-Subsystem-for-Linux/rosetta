@@ -23,6 +23,7 @@ impl AddressSpace {
             }
             page += Self::PAGE_SIZE;
         }
+        self.sync_watched_count();
         Ok(())
     }
 
@@ -62,6 +63,7 @@ impl AddressSpace {
             let protection = entry.protection;
             self.guest_protect(page, protection)?;
         }
+        self.sync_watched_count();
         Ok(true)
     }
 
@@ -77,6 +79,7 @@ impl AddressSpace {
                 }
             }
         }
+        self.sync_watched_count();
         Ok(())
     }
 
@@ -87,6 +90,7 @@ impl AddressSpace {
                 self.guest_protect(page, protection)?;
             }
         }
+        self.sync_watched_count();
         Ok(())
     }
 
@@ -95,12 +99,27 @@ impl AddressSpace {
         self.watched.iter().copied().collect()
     }
 
+    /// 与 `range` 相交的去写页；空或逆序区间返回空集。
+    pub(in crate::runtime) fn watched_pages_in(&self, range: Range<u64>) -> Vec<u64> {
+        if range.start >= range.end {
+            return Vec::new();
+        }
+        let first = range.start & !(Self::PAGE_SIZE - 1);
+        self.watched.range(first..range.end).copied().collect()
+    }
+
     /// range 是否有去写的页。
     pub(in crate::runtime) fn watches(&self, range: Range<u64>) -> bool {
-        self.watched
-            .range(range.start & !(Self::PAGE_SIZE - 1)..range.end)
-            .next()
-            .is_some()
+        if range.start >= range.end {
+            return false;
+        }
+        let first = range.start & !(Self::PAGE_SIZE - 1);
+        self.watched.range(first..range.end).next().is_some()
+    }
+
+    fn sync_watched_count(&self) {
+        self.watched_count
+            .store(self.watched.len(), std::sync::atomic::Ordering::Release);
     }
 
     /// 来源页须可执行才会被读成代码，因此只按 guest 可写判断。

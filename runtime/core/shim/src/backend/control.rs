@@ -152,11 +152,17 @@ impl Compiler {
         }
         if self.native.is_some()
             && matches!(
-                (self.isa, kind, length),
-                (Isa::X64, ExitKind::X64Breakpoint, 1) | (Isa::A64, ExitKind::ExecutionReturn, _)
+                (self.isa, kind),
+                (
+                    Isa::X64,
+                    ExitKind::X64Breakpoint | ExitKind::Syscall | ExitKind::ExecutionCallbackReturn
+                ) | (
+                    Isa::A64,
+                    ExitKind::ExecutionEnter | ExitKind::ExecutionReturn | ExitKind::ExecutionCall
+                )
             )
         {
-            self.bridge_exit(target)?;
+            self.interwork_exit(kind, target, length)?;
             return Ok(());
         }
         let target = self.exit_target(kind, target)?;
@@ -164,43 +170,71 @@ impl Compiler {
         Ok(())
     }
 
-    /// 单字节 INT3 经 Frame.bridge 进入调用段，映像返回点进入其后的返回段，都不写出口
-    /// 类型，由 bridge 离场时按原出口写出。INT3 的地址只留在 X23；来源已折叠它在直接
-    /// 调用缓存中的条目时，A64 目标与续点也放进 X25/X26，从调用段探测之后的
-    /// Frame::BRIDGE_DIRECT 进入。返回点写入 Frame.pc，外层调用已存入记录时 Frame 中
-    /// 没有本次调用的返回地址。转移前被打断时重做本指令。
-    fn bridge_exit(&mut self, target: Value) -> Result<(), CompileError> {
+    /// 跨 ISA 原生互调统一经 `Frame.interwork` 首部 8 槽 4 字节分支表进入 `interwork.S`：
+    /// - 单字节 INT3 查直接调用缓存（已折叠条目直接进 `INTERWORK_BRIDGE_DIRECT`）；
+    /// - 带前缀 INT3（`length > 1`）直接进 `INTERWORK_LEAVE_BREAKPOINT`；
+    /// - x64 SYSCALL 进 `INTERWORK_SYSCALL`（白名单命中走 `shim_leave` 直交 Sentry，否则纯汇编退回 A64）；
+    /// - 映像 `Enter`/`Return`/`Call`/`CallbackReturn` 写入 `Frame.pc` 后进入对应槽。
+    ///
+    /// 转移前被打断时按 `instruction_pc` 重做本指令。
+    fn interwork_exit(
+        &mut self,
+        kind: ExitKind,
+        target: Value,
+        length: u8,
+    ) -> Result<(), CompileError> {
         let instruction_pc = self.active_pc;
         self.leave_aliases();
         self.checkpoint_exit(instruction_pc);
-        match (self.isa, target) {
-            (Isa::X64, Value::Immediate(next)) => {
+        let offset = match (self.isa, kind, target) {
+            (Isa::X64, ExitKind::X64Breakpoint, Value::Immediate(next)) if length == 1 => {
                 let pc = next.wrapping_sub(1);
                 if let Some(bridge) = self.reads.bridge().filter(|bridge| bridge.pc == pc) {
                     self.rebase_safe = false;
                     self.literal(23, pc);
                     self.literal(25, bridge.target);
                     self.literal(26, bridge.continuation);
-                    dynasm!(self.code
-                        ; .arch aarch64
-                        ; ldr x17, [x28, Frame::BRIDGE]
-                        ; add x17, x17, Frame::BRIDGE_DIRECT
-                    );
+                    Frame::INTERWORK_BRIDGE_DIRECT
                 } else {
                     self.guest_constant(23, pc);
-                    dynasm!(self.code; .arch aarch64; ldr x17, [x28, Frame::BRIDGE]);
+                    Frame::INTERWORK_BRIDGE_CALL
                 }
             }
-            (Isa::A64, Value::GuestPc(pc)) => {
+            (Isa::X64, ExitKind::X64Breakpoint, Value::Immediate(next)) => {
+                self.guest_constant(23, next);
+                self.constant(24, kind.encode(length));
+                Frame::INTERWORK_LEAVE_BREAKPOINT
+            }
+            (Isa::X64, ExitKind::Syscall, Value::Immediate(next)) => {
+                self.guest_constant(23, next);
+                self.constant(24, kind.encode(length));
+                Frame::INTERWORK_SYSCALL
+            }
+            (Isa::A64, ExitKind::ExecutionEnter, Value::GuestPc(pc)) => {
                 self.guest_constant(16, pc);
                 self.store64(16, Frame::PC);
-                dynasm!(self.code
-                    ; .arch aarch64
-                    ; ldr x17, [x28, Frame::BRIDGE]
-                    ; add x17, x17, Frame::BRIDGE_RETURN
-                );
+                Frame::INTERWORK_ENTER
             }
-            _ => return Err(CompileError::Unsupported("execution bridge exit target")),
+            (Isa::A64, ExitKind::ExecutionReturn, Value::GuestPc(pc)) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+                Frame::INTERWORK_BRIDGE_RETURN
+            }
+            (Isa::A64, ExitKind::ExecutionCall, Value::GuestPc(pc)) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+                Frame::INTERWORK_CALLBACK_CALL
+            }
+            (Isa::X64, ExitKind::ExecutionCallbackReturn, Value::GuestPc(pc)) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+                Frame::INTERWORK_CALLBACK_RETURN
+            }
+            _ => return Err(CompileError::Unsupported("execution interwork exit target")),
+        };
+        dynasm!(self.code; .arch aarch64; ldr x17, [x28, Frame::INTERWORK]);
+        if offset != 0 {
+            dynasm!(self.code; .arch aarch64; add x17, x17, offset);
         }
         dynasm!(self.code; .arch aarch64; br x17);
         Ok(())
@@ -238,16 +272,6 @@ impl Compiler {
         Ok(ExitTarget::Frame)
     }
 
-    /// ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：映像的 enter、
-    /// x64 syscall 与带前缀的 INT3 走通用 gate；单字节 INT3 与映像返回点见 bridge_exit。
-    const fn gate_door(isa: Isa, kind: ExitKind) -> Option<u32> {
-        match (isa, kind) {
-            (Isa::A64, ExitKind::ExecutionEnter)
-            | (Isa::X64, ExitKind::Syscall | ExitKind::X64Breakpoint) => Some(Frame::GATE),
-            _ => None,
-        }
-    }
-
     /// 可衔接出口按 [`ExitTarget`] 查表，目标已提交时按 Pc::Target 系列恢复；其余出口的
     /// 目标已在 Frame.pc，出口类型只在回 Rust 时写入。
     fn exit_saved(
@@ -272,21 +296,23 @@ impl Compiler {
         }
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
-        // 映像入口在 gate 提交前被打断时重试入口本身。
+        // 映像入口在提交前被打断时重试入口本身。
         self.checkpoint_exit(
-            if matches!(kind, ExitKind::ExecutionEnter | ExitKind::ExecutionReturn) {
+            if matches!(
+                kind,
+                ExitKind::ExecutionEnter
+                    | ExitKind::ExecutionReturn
+                    | ExitKind::ExecutionSyscallRestart
+                    | ExitKind::ExecutionSyscallResume
+                    | ExitKind::ExecutionCall
+                    | ExitKind::ExecutionCallbackReturn
+            ) {
                 instruction_pc
             } else {
                 Pc::Exit
             },
         );
-        if self.native.is_some()
-            && let Some(door) = Self::gate_door(self.isa, kind)
-        {
-            dynasm!(self.code; .arch aarch64; ldr x17, [x28, door]; br x17);
-        } else {
-            let stop = self.stop;
-            dynasm!(self.code; .arch aarch64; b =>stop);
-        }
+        let stop = self.stop;
+        dynasm!(self.code; .arch aarch64; b =>stop);
     }
 }

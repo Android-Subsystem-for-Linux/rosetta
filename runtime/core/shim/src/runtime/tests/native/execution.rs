@@ -30,8 +30,9 @@ impl Call {
             nan_mode: 1,
             round_mode: 1,
             bridge_cache,
+            ..ExecutionConfig::default()
         };
-        ExecutionBinding::at(IMAGE, offset as u64, config).unwrap()
+        ExecutionBinding::at(IMAGE, offset as u64, &config).unwrap()
     }
 
     fn publish_entry(fixture: &mut Fixture, offset: usize, bridge_cache: u64) -> Arc<Executable> {
@@ -83,6 +84,7 @@ impl Call {
             registers: REGISTERS,
             segments: SEGMENTS,
             floating_point: FLOATING,
+            flags: 0,
         };
         Self::write(fixture, REGISTERS, registers.as_bytes());
         Self::write(fixture, SEGMENTS, ExecutionSegments::default().as_bytes());
@@ -246,6 +248,7 @@ fn entry_copy_fault_keeps_the_call_retryable() {
         registers: cross_page,
         segments: SEGMENTS,
         floating_point: FLOATING,
+        flags: 0,
     };
     Call::write(&fixture, VIEW, view.as_bytes());
     // SAFETY: 此页属于当前夹具，改变权限时没有运行中的执行者。
@@ -365,6 +368,207 @@ fn unadmitted_x64_target_returns_the_switched_frame_to_rust() {
     assert_eq!(
         actual.execution.return_address,
         IMAGE + EXECUTION_RETURN as u64
+    );
+    drop(fixture);
+    Fixture::complete();
+}
+
+/// 纯汇编 `interwork_leave_{syscall,breakpoint}` 内联物化全部 8/16/32/64 位
+/// ADD/SUB/AND/OR/XOR 与 INC/DEC（保 CF）延迟标志，不退出原生代码。
+#[test]
+fn leave_materializes_deferred_flags_without_leaving_native_code() {
+    let name = format!(
+        "{}::leave_materializes_deferred_flags_without_leaving_native_code",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    struct Case {
+        name: &'static str,
+        code: &'static [u8],
+        rax: u64,
+        rdx: u64,
+        initial_flags: u64,
+        expected_flags: u64,
+        exit: ExecutionExit,
+    }
+    // 统一在每条算术/逻辑指令后紧跟 SYSCALL (0f 05) 或 INT3 (cc)，由纯汇编离场路径物化。
+    const CASES: &[Case] = &[
+        Case {
+            name: "add8_cf_af_pf_zf",
+            code: &[0x00, 0xd0, 0x0f, 0x05], // add al, dl; syscall
+            rax: 0xff,
+            rdx: 0x01,
+            initial_flags: 0x202,
+            expected_flags: 0x202 | 0x01 | 0x04 | 0x10 | 0x40, // CF|PF|AF|ZF
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "add16_of_sf",
+            code: &[0x66, 0x01, 0xd0, 0x0f, 0x05], // add ax, dx; syscall
+            rax: 0x7fff,
+            rdx: 0x0001,
+            initial_flags: 0x202,
+            expected_flags: 0x202 | 0x04 | 0x10 | 0x80 | 0x800, // PF|AF|SF|OF
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "sub32_borrow_sf_af",
+            code: &[0x29, 0xd0, 0x0f, 0x05], // sub eax, edx; syscall
+            rax: 0x10,
+            rdx: 0x11,
+            initial_flags: 0x202,
+            expected_flags: 0x202 | 0x01 | 0x04 | 0x10 | 0x80, // CF|PF|AF|SF (0xffffffff -> low byte 0xff even parity)
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "sub64_of_cf",
+            code: &[0x48, 0x29, 0xd0, 0xcc], // sub rax, rdx; int3
+            rax: 0x8000_0000_0000_0000,
+            rdx: 1,
+            initial_flags: 0x202,
+            expected_flags: 0x202 | 0x04 | 0x10 | 0x800, // PF|AF|OF (no borrow, low byte 0xff)
+            exit: ExecutionExit::Breakpoint,
+        },
+        Case {
+            name: "and32_clears_cf_of",
+            code: &[0x21, 0xd0, 0x0f, 0x05], // and eax, edx; syscall
+            rax: 0x0f,
+            rdx: 0x01,
+            initial_flags: 0x202 | 0x01 | 0x800, // CF|OF set initially
+            expected_flags: 0x202,               // odd parity (0x01), CF=OF=ZF=SF=0
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "or8_sf_pf",
+            code: &[0x08, 0xd0, 0x0f, 0x05], // or al, dl; syscall
+            rax: 0x80,
+            rdx: 0x01,
+            initial_flags: 0x202 | 0x01 | 0x800,
+            expected_flags: 0x202 | 0x04 | 0x80, // PF|SF (0x81 has 2 bits -> even parity)
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "xor64_zf_pf",
+            code: &[0x48, 0x31, 0xd0, 0xcc], // xor rax, rdx; int3
+            rax: 0x1234,
+            rdx: 0x1234,
+            initial_flags: 0x202 | 0x01 | 0x800,
+            expected_flags: 0x202 | 0x04 | 0x40, // PF|ZF
+            exit: ExecutionExit::Breakpoint,
+        },
+        Case {
+            name: "inc32_preserves_cf_one",
+            code: &[0xff, 0xc0, 0x0f, 0x05], // inc eax; syscall
+            rax: 0xffff_ffff,
+            rdx: 0,
+            initial_flags: 0x202 | 0x01, // CF=1 must survive INC
+            expected_flags: 0x202 | 0x01 | 0x04 | 0x10 | 0x40, // CF|PF|AF|ZF
+            exit: ExecutionExit::Syscall,
+        },
+        Case {
+            name: "dec8_preserves_cf_zero",
+            code: &[0xfe, 0xc8, 0x0f, 0x05], // dec al; syscall
+            rax: 0x00,
+            rdx: 0,
+            initial_flags: 0x202, // CF=0 must survive DEC even on underflow
+            expected_flags: 0x202 | 0x04 | 0x10 | 0x80, // PF|AF|SF (0xff)
+            exit: ExecutionExit::Syscall,
+        },
+    ];
+    let mut fixture = Fixture::new();
+    let entry = Call::prepare(&mut fixture, &Call::registers(0));
+    for (index, case) in CASES.iter().enumerate() {
+        let pc = CALLEE + (index as u64) * 0x40;
+        fixture.publish_x64(pc, case.code);
+        let mut registers = ExecutionRegisters {
+            pc,
+            flags: case.initial_flags,
+            ..ExecutionRegisters::default()
+        };
+        registers.gpr[0] = case.rax;
+        registers.gpr[2] = case.rdx;
+        Call::write(&fixture, REGISTERS, registers.as_bytes());
+        let mut state = Call::caller(&mut fixture);
+        let Stop::Fault(fault) = fixture.execute(&entry, &mut state) else {
+            panic!("case {} left native code unexpectedly", case.name);
+        };
+        assert_eq!(
+            (fault.signal(), state.pc, state.gpr[0]),
+            (libc::SIGTRAP, LAST, case.exit as u64),
+            "case {}",
+            case.name
+        );
+        let actual: ExecutionRegisters = Call::read(&fixture, REGISTERS);
+        assert_eq!(
+            actual.flags, case.expected_flags,
+            "case {} flags mismatch: actual={:#x} expected={:#x}",
+            case.name, actual.flags, case.expected_flags
+        );
+    }
+    drop(fixture);
+    Fixture::complete();
+}
+
+/// `interwork_syscall` 8 指令查表分流：命中直通白名单返回 Rust `Boundary(Syscall)`，
+/// 置 `EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 时原样纯汇编退回 A64 调用方。
+#[test]
+fn syscall_dispatch_routes_whitelisted_numbers_to_rust_unless_disabled() {
+    use core::sync::atomic::AtomicU16;
+    use shim_abi::{EXECUTION_SYSCALL_SLOTS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL};
+
+    let name = format!(
+        "{}::syscall_dispatch_routes_whitelisted_numbers_to_rust_unless_disabled",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::new();
+    let mut registers = Call::registers(39); // x64 SYS_getpid
+    registers.gpr[7] = 0x1111;
+    let entry = Call::prepare(&mut fixture, &registers);
+    fixture.publish_x64(CALLEE, &[0x0f, 0x05]); // SYSCALL
+
+    let map: [AtomicU16; EXECUTION_SYSCALL_SLOTS] = core::array::from_fn(|index| {
+        if index == 39 {
+            AtomicU16::new(ExecutionConfig::encode_syscall(libc::SYS_getpid as u16))
+        } else {
+            AtomicU16::new(0)
+        }
+    });
+
+    // 1. 白名单命中且未禁用：在 x64 下直接退回 Rust Boundary(Syscall) 交 Hosted 直发 Sentry。
+    let mut state = Call::caller(&mut fixture);
+    state.syscall_map = map.as_ptr() as u64;
+    assert_eq!(
+        fixture.execute(&entry, &mut state),
+        Stop::Boundary(ExitKind::Syscall)
+    );
+    assert_eq!(
+        (state.isa(), state.pc, state.gpr[0]),
+        (Isa::X64, CALLEE + 2, 39)
+    );
+    assert_eq!(state.gpr[1], CALLEE + 2);
+    assert_eq!(state.gpr[11], state.flags);
+
+    // 2. 置 DISABLE_DIRECT_SYSCALL 标志：同一白名单号走纯汇编回 A64 调用方。
+    let disabled_view = ExecutionStateView {
+        registers: REGISTERS,
+        segments: SEGMENTS,
+        floating_point: FLOATING,
+        flags: EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
+    };
+    Call::write(&fixture, VIEW, disabled_view.as_bytes());
+    let mut state = Call::caller(&mut fixture);
+    state.syscall_map = map.as_ptr() as u64;
+    let Stop::Fault(fault) = fixture.execute(&entry, &mut state) else {
+        panic!("disabled direct syscall must return to caller's BRK");
+    };
+    assert_eq!(
+        (fault.signal(), state.isa(), state.pc, state.gpr[0]),
+        (libc::SIGTRAP, Isa::A64, LAST, ExecutionExit::Syscall as u64)
     );
     drop(fixture);
     Fixture::complete();

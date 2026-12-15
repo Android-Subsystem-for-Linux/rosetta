@@ -67,53 +67,77 @@ impl State {
         Ok(Some(page))
     }
 
-    /// A64 syscall 号：Sentry 经自己的映射把数据写入 guest 给定缓冲，不经过
-    /// 执行端的写保护。x64 syscall 由 xta64 以同一 A64 号发出。
-    pub(super) fn writes_user_buffers(number: u64) -> bool {
-        matches!(
-            number as libc::c_long,
-            libc::SYS_read
-                | libc::SYS_readv
-                | libc::SYS_pread64
-                | libc::SYS_preadv
-                | libc::SYS_preadv2
-                | libc::SYS_recvfrom
-                | libc::SYS_recvmsg
-                | libc::SYS_recvmmsg
-                | libc::SYS_process_vm_readv
-        )
-    }
-
-    /// 在把可能经 Sentry 写入 guest 缓冲的 syscall 交回 Sentry 前按 CID 登记。
-    pub(super) fn mark_sentry_write(&self, cid: u32) {
-        let index = (cid as usize) >> 6;
-        let mask = 1u64 << (cid & 63);
-        self.sentry_writes[index].fetch_or(mask, std::sync::atomic::Ordering::Release);
-    }
-
-    /// 认领回来的 Context 曾发出过代写 syscall 时取出并清除该位；未置位只做一次读。
-    pub(super) fn take_sentry_write(&self, cid: u32) -> bool {
-        let index = (cid as usize) >> 6;
-        let mask = 1u64 << (cid & 63);
-        let word = &self.sentry_writes[index];
-        if word.load(std::sync::atomic::Ordering::Relaxed) & mask == 0 {
-            return false;
+    /// 解析可能经 Sentry 写入 guest 缓冲的 A64 syscall 目标区间：`None` 表示不写用户缓冲，
+    /// `Some(0..u64::MAX)` 表示多缓冲全扫，其余为精确字节区间 `start..end`（非空）。
+    pub(super) fn sentry_write_range(number: u64, args: [u64; 6]) -> Option<std::ops::Range<u64>> {
+        let exact = |base: u64, len: u64| {
+            let end = base.saturating_add(len);
+            (len != 0 && base < end).then_some(base..end)
+        };
+        match number as libc::c_long {
+            libc::SYS_read | libc::SYS_pread64 | libc::SYS_getdents64 => exact(args[1], args[2]),
+            libc::SYS_getrandom => exact(args[0], args[1]),
+            libc::SYS_recvfrom => {
+                if args[4] == 0 {
+                    exact(args[1], args[2])
+                } else {
+                    Some(0..u64::MAX)
+                }
+            }
+            libc::SYS_readv
+            | libc::SYS_preadv
+            | libc::SYS_preadv2
+            | libc::SYS_recvmsg
+            | libc::SYS_recvmmsg
+            | libc::SYS_process_vm_readv => Some(0..u64::MAX),
+            _ => None,
         }
-        word.fetch_and(!mask, std::sync::atomic::Ordering::AcqRel) & mask != 0
+    }
+
+    /// 在把可能经 Sentry 写入 guest 缓冲的 syscall 交回 Sentry 前按 CID 登记区间。
+    pub(super) fn mark_sentry_write(&self, cid: u32, number: u64, args: [u64; 6]) {
+        let Some(range) = Self::sentry_write_range(number, args) else {
+            return;
+        };
+        let slot = &self.sentry_writes[cid as usize];
+        slot[0].store(range.start, std::sync::atomic::Ordering::Relaxed);
+        slot[1].store(range.end, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 认领回来的 Context 曾发出过代写 syscall 时取出并清除区间；未登记只做一次读。
+    pub(super) fn take_sentry_write(&self, cid: u32) -> Option<std::ops::Range<u64>> {
+        let slot = &self.sentry_writes[cid as usize];
+        let end = slot[1].load(std::sync::atomic::Ordering::Acquire);
+        if end == 0 {
+            return None;
+        }
+        let start = slot[0].load(std::sync::atomic::Ordering::Relaxed);
+        slot[1].store(0, std::sync::atomic::Ordering::Relaxed);
+        Some(start..end)
     }
 
     pub(super) fn clear_sentry_writes(&self) {
-        for word in &self.sentry_writes {
-            word.store(0, std::sync::atomic::Ordering::Relaxed);
+        for slot in self.sentry_writes.iter() {
+            slot[1].store(0, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
-    /// Sentry 可能写过监视页：撤下来源在这些页上的产物的准入，下次入场按实际字节
-    /// 重验；折叠了这些页数据的产物按字节当场核对。A64 程序按架构规则会对写入的代码
-    /// 执行 IC。
-    pub(super) fn sentry_writes(&self) {
+    /// Sentry 可能写过监视页：先按精确目标区间过滤，仅当目标缓冲与监视页确有交集时
+    /// 才锁 `Code` 并撤下相交页上的产物准入；常规栈/堆缓冲 `read` 零误扫。
+    pub(super) fn sentry_writes(&self, range: std::ops::Range<u64>) {
+        if self
+            .watched_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            return;
+        }
         let space = self.space.lock().expect("hosted address space poisoned");
-        let pages = space.watched_pages();
+        let pages = if range == (0..u64::MAX) {
+            space.watched_pages()
+        } else {
+            space.watched_pages_in(range)
+        };
         if pages.is_empty() {
             return;
         }

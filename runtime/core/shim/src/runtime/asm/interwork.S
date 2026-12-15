@@ -1,0 +1,351 @@
+// 统一双 ISA 原生互调层：完全取代旧 bridge.S 与 shim_gate_leave/Gate::native。
+//
+// `shim_interwork` 首部是 8 槽 4 字节分支跳板表（与 `shim_interwork_dit` 一一对应），
+// 覆盖全部跨 ISA 热路径：
+//   +0  bridge_call       单字节 INT3 查直接调用缓存（未中直转 leave_breakpoint）
+//   +4  bridge_direct     编译期折叠缓存条目的单字节 INT3 直接调用 A64
+//   +8  bridge_return     EXECUTION_RETURN 映像返回点恢复 x64 并直弹 RET
+//   +12 enter             EXECUTION_ENTER 映像入场（A64 -> x64，含内联 park）
+//   +16 leave_breakpoint  复杂/带前缀 INT3 纯汇编切回 A64（含全宽内联标志物化）
+//   +20 syscall           x64 SYSCALL 8 指令分流（命中直通表走 shim_leave，否则纯汇编切回 A64）
+//   +24 callback_call     EXECUTION_CALL 反向回调入场（A64 -> x64）
+//   +28 callback_return   EXECUTION_CALLBACK_RETURN 反向回调返回（x64 -> A64）
+//
+// 关键不变量：
+// 1. A64 保留寄存器 x18/x27/x28 的 guest 值永远在 Frame.gpr[18/27/28]（内存到内存拷贝），
+//    绝不读写宿主硬件 x18/x27/x28。
+// 2. 所有受保护访存段（*_guarded..*_guarded_end）在提交前绝不破坏调用方现场，故障由
+//    asm::source_read_fixup 重定向至对应 *_slow 交回 Rust 冷路径处理。
+// 3. 提交后跳转前的待处理检查窗口（*_window..*_window_end）由 asm::bridge_abort 登记。
+
+// 按 Frame.tables 中偏移 tables 的根两级查表，目标入口留在 x16、表项地址留在 x17。不改写 NZCV。
+.macro shim_interwork_lookup target, tables, shift, bits, miss
+ldr x16, [x28, #\tables]
+cbz x16, \miss
+lsr x17, \target, #{guest_bits}
+cbnz x17, \miss
+ubfx x17, \target, #{root_shift}, #{root_bits}
+ldr x16, [x16, x17, lsl #3]
+cbz x16, \miss
+ubfx x17, \target, #\shift, #\bits
+add x17, x16, x17, lsl #3
+ldr x16, [x17]
+cbz x16, \miss
+.endm
+
+// 先查本线程出口查找缓存（LookupCache），不中查两级表并写回（DMB 后重读校验）。
+// 不改写 NZCV；目标入口留在 x16，仅使用 x16/x17 与参数指定的 slot/tmp。
+.macro shim_interwork_cached target, slot, tmp, lookup, tables, shift, bits, miss
+.if \shift == 0
+ldr \slot, [x28, #\lookup]
+bfi \slot, \target, #4, #{lookup_bits}
+.else
+ubfx x16, \target, #\shift, #{lookup_bits}
+ldr x17, [x28, #\lookup]
+add \slot, x17, x16, lsl #4
+.endif
+ldp x16, x17, [\slot]
+eon x16, x16, \target
+cbnz x16, 1f
+mov x16, x17
+b 2f
+1:
+shim_interwork_lookup \target, \tables, \shift, \bits, \miss
+str x16, [\slot, #8]
+mvn \tmp, \target
+str \tmp, [\slot]
+dmb ish
+ldr \tmp, [x17]
+eor \tmp, \tmp, x16
+cbz \tmp, 2f
+eor \tmp, \target, #(1 << \shift)
+mvn \tmp, \tmp
+str \tmp, [\slot]
+b \miss
+2:
+.endm
+
+// 检查非零指针 ptr..ptr+size 位于 guest 窗口 limit 内；不满足则跳 slow。破坏 x16 与 NZCV。
+.macro shim_interwork_bounds ptr, size, limit, slow
+cbz \ptr, \slow
+adds x16, \ptr, #\size
+b.cs \slow
+cmp x16, \limit
+b.hi \slow
+.endm
+
+// 将 MXCSR（32 位寄存器 mxcsr）换算为 A64 FPCR（输出至 x16，破坏 x17）。
+.macro shim_interwork_fpcr_from_mxcsr mxcsr
+ubfx w16, \mxcsr, #13, #2
+mov w17, #0x3120
+lsl w16, w16, #2
+lsr w16, w17, w16
+and w16, w16, #3
+lsl x16, x16, #22
+ubfx w17, \mxcsr, #15, #1
+orr x16, x16, x17, lsl #24
+.endm
+
+.text
+.p2align 4
+.global shim_interwork
+.hidden shim_interwork
+shim_interwork:
+b shim_interwork_bridge_call
+b shim_interwork_bridge_direct
+b shim_interwork_bridge_return
+b shim_interwork_enter
+b shim_interwork_leave_breakpoint
+b shim_interwork_syscall
+b shim_interwork_callback_call
+b shim_interwork_callback_return
+
+// DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.interwork 设为这里，
+// 8 个槽位与 shim_interwork 一一对齐，一律走各自慢路径回 Rust，不在原生代码里切换 ISA。
+.p2align 4
+.global shim_interwork_dit
+.hidden shim_interwork_dit
+shim_interwork_dit:
+b shim_interwork_bridge_call_dit
+b shim_interwork_bridge_call_dit
+b shim_interwork_bridge_return_slow
+b shim_interwork_enter_dit
+b shim_interwork_leave_slow
+b shim_interwork_leave_slow
+b shim_interwork_callback_call_dit
+b shim_interwork_callback_return_slow
+
+// ============================================================================
+// 1. 正向简单库 bridge（x64 单字节 INT3 <-> A64 目标函数）
+// ============================================================================
+.p2align 4
+shim_interwork_bridge_call:
+// x64 现场在 x0–x15、x19–x22、q0–q15；x23 = INT3 的地址。
+ldr x16, [x28, #{cache}]
+cbz x16, shim_interwork_bridge_call_miss
+add x16, x27, x16
+ubfx x26, x23, #2, #{slot_bits}
+.global shim_bridge_call_guarded
+.hidden shim_bridge_call_guarded
+shim_bridge_call_guarded:
+add x24, x26, x26, lsl #1
+add x24, x16, x24, lsl #3
+ldar x25, [x24]
+cmp x25, x23
+b.eq 2f
+mov w17, #({probes} - 1)
+1:
+cbz x25, shim_interwork_bridge_call_miss
+cbz w17, shim_interwork_bridge_call_miss
+sub w17, w17, #1
+add x26, x26, #1
+and x26, x26, #{slot_mask}
+add x24, x26, x26, lsl #1
+add x24, x16, x24, lsl #3
+ldar x25, [x24]
+cmp x25, x23
+b.ne 1b
+2:
+ldp x25, x26, [x24, #8]
+
+shim_interwork_bridge_direct:
+// x23 = INT3 的地址，x25 = A64 目标，x26 = x64 续点。
+// 注意：直接跳入这里也位于 shim_bridge_call_guarded..shim_bridge_call_guarded_end 区间内。
+ldr x29, [x28, #{return_address}]
+ldr x30, [x28, #{resume_sp}]
+sub x30, x30, #{record_size}
+and x30, x30, #-16
+add x30, x27, x30
+ldr x16, [x28, #{flags}]
+stp x26, x16, [x30, #{record_rip}]
+mrs x24, fpcr
+str x24, [x30, #{record_fpcr}]
+ldp x16, x17, [x28, #{tls}+16]
+stp x16, x17, [x30, #{record_segments}]
+// SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（ExecutionBridgeRecord::CALLEE_SAVED）。
+stp x3, x4, [x30, #{record_gpr}+0]
+stp x5, x12, [x30, #{record_gpr}+16]
+stp x13, x14, [x30, #{record_gpr}+32]
+str x15, [x30, #{record_gpr}+48]
+// 与 Box64 call_n 相同，公开寄存器写回 RSP/RBP/RIP：目标函数回调 x64 时以它们为栈与续点。
+ldr x16, [x28, #{call}]
+add x16, x27, x16
+stp x4, x5, [x16, #{registers_gpr}+32]
+str x26, [x16, #{registers_pc}]
+sub x16, x30, x27
+str x16, [x28, #{stack_record}]
+.global shim_bridge_call_guarded_end
+.hidden shim_bridge_call_guarded_end
+shim_bridge_call_guarded_end:
+// 提交 A64：参数 x0..x5 = RDI、RSI、RDX、RCX、R8、R9。
+str xzr, [x28, #{isa}]
+ldr x17, [x28, #{resume_fpcr}]
+cmp x24, x17
+b.eq 4f
+msr fpcr, x17
+4:
+ldr x16, [x28, #{resume_flags}]
+str x16, [x28, #{flags}]
+mov x3, x1
+mov x1, x6
+mov x0, x7
+mov x4, x8
+mov x5, x9
+mov sp, x30
+mov x30, x29
+ldr x29, [x28, #{resume_sp}]
+shim_interwork_cached x25, x23, x24, {lookup}, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_bridge_call_abort
+.global shim_bridge_call_window
+.hidden shim_bridge_call_window
+shim_bridge_call_window:
+ldr x17, [x28, #{pending}]
+cbz x17, 3f
+ldar w17, [x17]
+cbnz w17, shim_bridge_call_abort
+3:
+br x16
+.global shim_bridge_call_window_end
+.hidden shim_bridge_call_window_end
+shim_bridge_call_window_end:
+.global shim_bridge_call_abort
+.hidden shim_bridge_call_abort
+shim_bridge_call_abort:
+str x25, [x28, #{pc}]
+str xzr, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+
+// 单字节 INT3 缓存未命中：RIP 越过 0xCC，直接转纯汇编 leave_breakpoint，不经 Rust。
+shim_interwork_bridge_call_miss:
+add x23, x23, #1
+mov x24, #{breakpoint_1}
+b shim_interwork_leave_breakpoint
+
+// guarded 故障或 DIT 回退：保持 x64 现场，经 shim_leave 交给 Rust 冷路径处理。
+.global shim_bridge_call_slow
+.hidden shim_bridge_call_slow
+shim_bridge_call_slow:
+shim_interwork_bridge_call_dit:
+add x16, x23, #1
+str x16, [x28, #{pc}]
+mov x16, #{breakpoint_1}
+str x16, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+
+.p2align 4
+shim_interwork_bridge_return:
+// A64 现场：x0/x1 是返回值，SP 是记录。不触碰 NZCV，确保 _slow 保留完整 A64 PSTATE。
+ldr x16, [x28, #{ic_count}]
+cbnz x16, shim_interwork_bridge_return_slow
+mov x16, sp
+.global shim_bridge_return_guarded
+.hidden shim_bridge_return_guarded
+shim_bridge_return_guarded:
+ldr x17, [x16, #{record_size}-8]
+ldr x17, [x28, #{call}]
+cbnz x17, 5f
+.macro shim_bridge_resident pointer, size
+ldr x17, [x16, #\pointer]
+add x17, x27, x17
+ldrb w16, [x17]
+strb w16, [x17]
+ldrb w16, [x17, #\size-1]
+strb w16, [x17, #\size-1]
+mov x16, sp
+.endm
+shim_bridge_resident {record_call}, {registers_size}
+shim_bridge_resident {record_call}+{view_segments}, {segments_size}
+shim_bridge_resident {record_call}+{view_floating}, {floating_size}
+.purgem shim_bridge_resident
+5:
+ldr x17, [x16, #{record_rip}]
+ldr x17, [x16, #{record_gpr}+8]
+ldr x17, [x27, x17]
+lsr x16, x17, #47
+cbz x16, 7f
+mov x16, sp
+ldr x17, [x16, #{record_rip}]
+7:
+.global shim_bridge_return_guarded_end
+.hidden shim_bridge_return_guarded_end
+shim_bridge_return_guarded_end:
+cmp x16, #0
+cset x25, eq
+mov x16, sp
+mov x26, x17
+mov x2, x1
+ldp x3, x4, [x16, #{record_gpr}+0]
+add x4, x4, x25, lsl #3
+ldp x5, x12, [x16, #{record_gpr}+16]
+ldp x13, x14, [x16, #{record_gpr}+32]
+ldr x15, [x16, #{record_gpr}+48]
+ldp x23, x24, [x16, #{record_flags}]
+str x23, [x28, #{flags}]
+mrs x23, fpcr
+cmp x23, x24
+b.eq 6f
+msr fpcr, x24
+6:
+ldp x23, x24, [x16, #{record_segments}]
+stp x23, x24, [x28, #{tls}+16]
+// 外层调用仍在 Frame 中（state.registers 非零）时不搬运。
+ldr x23, [x28, #{call}]
+cbnz x23, 4f
+add x23, x16, #{record_call}
+add x24, x28, #{call}
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
+ldp x25, x17, [x23, #\offset]
+stp x25, x17, [x24, #\offset]
+.endr
+// ExecutionFloatingPoint：status、selectors|mxcsr<<32、ip、dp、values[8]。
+add x23, x16, #{record_floating}
+ldp x24, x25, [x23]
+str x24, [x28, #{x87_status}]
+lsr x24, x25, #32
+str x24, [x28, #{mxcsr}]
+mov w25, w25
+str x25, [x28, #{x87_selectors}]
+ldp x24, x25, [x23, #16]
+add x17, x28, #{x87_ip}
+stp x24, x25, [x17]
+add x23, x23, #32
+add x24, x28, #{x87}
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112
+ldp x25, x17, [x23, #\offset]
+stp x25, x17, [x24, #\offset]
+.endr
+4:
+str xzr, [x28, #{stack_record}]
+mov x23, #1
+str x23, [x28, #{isa}]
+ldr x23, [x28, #{host_sp}]
+mov sp, x23
+shim_interwork_cached x26, x29, x24, {lookup}+8, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
+.global shim_bridge_return_window
+.hidden shim_bridge_return_window
+shim_bridge_return_window:
+ldr x17, [x28, #{pending}]
+cbz x17, 3f
+ldar w17, [x17]
+cbnz w17, shim_bridge_return_abort
+3:
+br x16
+.global shim_bridge_return_window_end
+.hidden shim_bridge_return_window_end
+shim_bridge_return_window_end:
+.global shim_bridge_return_abort
+.hidden shim_bridge_return_abort
+shim_bridge_return_abort:
+str x26, [x28, #{pc}]
+str xzr, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+.global shim_bridge_return_slow
+.hidden shim_bridge_return_slow
+shim_bridge_return_slow:
+shim_interwork_bridge_return_slow:
+mov x16, #{execution_return}
+str x16, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16

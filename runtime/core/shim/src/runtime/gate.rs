@@ -1,13 +1,9 @@
-//! 执行映像入口的 ISA 切换：A64 调用映像的 enter 进入 x64，x64 的 SYSCALL 与 INT3
-//! 以事件写回公开状态并返回调用方。生成码的这三类出口经 `shim_gate_leave` 先在
-//! 同一原生调用内切换并按跳转表续跑；条件不满足时交回 Rust，Hosted 用同一实现完成。
-//! 直接调用缓存命中的 INT3 由 `shim_bridge` 调用 A64 函数，映像的返回点也经它恢复
-//! x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
+//! 执行映像入口的冷路径 ISA 切换（缺页/`Writebacks`/`DIT`/罕见延迟标志/直通 syscall
+//! 预写与恢复）。热路径全部由 `interwork.S` 在同一原生调用内完成，不经 Rust。
 use crate::{
-    ir::ExitKind,
-    runtime::{asm, native::JumpTables},
+    runtime::asm,
     source::Isa,
-    state::{ExecutionBridgeRecord, Frame},
+    state::{ExecutionBridgeRecord, ExecutionCall, Frame},
 };
 use shim_abi::{
     ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
@@ -63,6 +59,122 @@ impl Gate {
         Ok(())
     }
 
+    /// A64 调用反向回调 `EXECUTION_CALL(target_pc=x0, view=x1)` 的冷路径：
+    /// 先停放外层 bridge、校验并读取状态、向 x64 栈压入哨兵返回地址后再提交切换。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn callback_call(frame: &mut Frame) -> io::Result<()> {
+        // SAFETY: 调用方保证信号处置与窗口。
+        unsafe { Self::park(frame) }?;
+        let target_pc = frame.gpr[0];
+        let view_arg = frame.gpr[1];
+        let window = (frame.window_base, frame.window_size);
+        let mut view = ExecutionStateView::new_zeroed();
+        let mut registers = ExecutionRegisters::new_zeroed();
+        let mut segments = ExecutionSegments::new_zeroed();
+        let mut floating = ExecutionFloatingPoint::new_zeroed();
+        // SAFETY: 全部读取与压栈均在修改 A64 Frame 之前完成，任意故障可无副作用重试。
+        unsafe {
+            Self::read(window, view_arg, view.as_mut_bytes())?;
+            Self::read(window, view.registers, registers.as_mut_bytes())?;
+            Self::read(window, view.segments, segments.as_mut_bytes())?;
+            Self::read(window, view.floating_point, floating.as_mut_bytes())?;
+        }
+        let new_rsp = registers.gpr[4].wrapping_sub(8);
+        let return_address = frame.execution_binding[0]
+            .wrapping_sub(shim_abi::EXECUTION_RETURN as u64)
+            .wrapping_add(shim_abi::EXECUTION_CALLBACK_RETURN as u64);
+        // SAFETY: 压入哨兵返回地址；故障发生在提交前，A64 现场保持不变。
+        unsafe {
+            Self::write(window, new_rsp, return_address.as_bytes())?;
+        }
+        frame.begin_execution(view);
+        frame.gpr[..16].copy_from_slice(&registers.gpr);
+        frame.gpr[4] = new_rsp;
+        frame.q = registers.vectors;
+        frame.finish_execution(registers.flags, target_pc, segments, &floating);
+        Ok(())
+    }
+
+    /// 仅将当前 x64 Frame 写回公开 `ExecutionStateView`，保持 `Frame` 为 `Isa::X64` 不变。
+    /// 供高频 x64 SYSCALL 直通提交前的 L1 预写使用，确保信号与 Checkpoint 随时可见完整现场。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn export_view(frame: &Frame) -> io::Result<()> {
+        if frame.isa() != Isa::X64 || frame.execution.state.registers == 0 {
+            return Err(io::Error::other("x64 export has no execution call"));
+        }
+        let view = frame.execution.state;
+        let window = (frame.window_base, frame.window_size);
+        let scalars = [frame.flags, frame.pc];
+        let segments = frame.execution_segments();
+        let floating = frame.execution_floating_point();
+        // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
+        unsafe {
+            Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
+            Self::write(window, view.registers + 128, scalars.as_bytes())?;
+            Self::write(window, view.registers + 144, frame.q.as_bytes())?;
+            Self::write(window, view.segments, segments.as_bytes())?;
+            Self::write(window, view.floating_point, floating.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// 将当前 `Frame.execution`（288 B）写入 A64 栈 `sp_rec`，供直通 syscall 阻塞迁移、
+    /// 异步信号返回或 Checkpoint 恢复后无损重建。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn write_stack_call(
+        frame: &Frame,
+        sp_rec: u64,
+    ) -> io::Result<()> {
+        let window = (frame.window_base, frame.window_size);
+        // SAFETY: 调用方保证窗口与信号处置；写入故障返回 AccessFault 供回退常规路径。
+        unsafe { Self::write(window, sp_rec, frame.execution.as_bytes()) }
+    }
+
+    /// `EXECUTION_SYSCALL_RESUME`：从 A64 栈 `frame.sp` 读回 `ExecutionCall`，从公开状态
+    /// 视图重载 x64 现场并将 A64 返回值 `x0` 写入 `RAX`，无缝切回 x64 续跑。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn syscall_resume(frame: &mut Frame) -> io::Result<()> {
+        if frame.isa() != Isa::A64 {
+            return Err(io::Error::other("syscall resume requires an A64 frame"));
+        }
+        let window = (frame.window_base, frame.window_size);
+        let mut call_bytes = [0u8; ExecutionCall::SIZE];
+        let mut registers = ExecutionRegisters::new_zeroed();
+        let mut segments = ExecutionSegments::new_zeroed();
+        let mut floating = ExecutionFloatingPoint::new_zeroed();
+        // SAFETY: 全部读取在修改 Frame 之前完成，Checkpoint 恢复缺页时可幂等重试。
+        unsafe {
+            Self::read(window, frame.sp, &mut call_bytes)?;
+        }
+        let call = ExecutionCall::read_from_bytes(&call_bytes).expect("execution call size");
+        if call.state.registers == 0 {
+            return Err(io::Error::other(
+                "syscall resume stack record has empty execution view",
+            ));
+        }
+        // SAFETY: 同上。
+        unsafe {
+            Self::read(window, call.state.registers, registers.as_mut_bytes())?;
+            Self::read(window, call.state.segments, segments.as_mut_bytes())?;
+            Self::read(window, call.state.floating_point, floating.as_mut_bytes())?;
+        }
+        let ret_val = frame.gpr[0];
+        frame.execution = call;
+        frame.gpr[..16].copy_from_slice(&registers.gpr);
+        frame.gpr[0] = ret_val;
+        frame.q = registers.vectors;
+        frame.finish_execution(registers.flags, registers.pc, segments, &floating);
+        Ok(())
+    }
+
     /// x64 回到调用方：物化 RFLAGS，写回公开状态，以 event 恢复 A64 现场。
     ///
     /// # Safety
@@ -79,19 +191,8 @@ impl Gate {
             frame.gpr[1] = frame.pc;
             frame.gpr[11] = frame.flags;
         }
-        let view = frame.execution.state;
-        let window = (frame.window_base, frame.window_size);
-        let scalars = [frame.flags, frame.pc];
-        let segments = frame.execution_segments();
-        let floating = frame.execution_floating_point();
         // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
-        unsafe {
-            Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
-            Self::write(window, view.registers + 128, scalars.as_bytes())?;
-            Self::write(window, view.registers + 144, frame.q.as_bytes())?;
-            Self::write(window, view.segments, segments.as_bytes())?;
-            Self::write(window, view.floating_point, floating.as_bytes())?;
-        }
+        unsafe { Self::export_view(frame) }?;
         frame.resume_execution(event.exit as u64, event.detail);
         Ok(())
     }
@@ -107,7 +208,7 @@ impl Gate {
         }
         let record = frame.execution.stack_record;
         let floating = frame.execution_floating_point();
-        // SAFETY: 记录位置由 shim_bridge 提交调用时写入，调用方保证窗口与信号处置。
+        // SAFETY: 记录位置由 interwork_bridge 提交调用时写入，调用方保证窗口与信号处置。
         let window = (frame.window_base, frame.window_size);
         unsafe {
             Self::write(
@@ -192,47 +293,6 @@ impl Gate {
             address = (address & !(page - 1)) + page;
         }
         Ok(())
-    }
-
-    /// 由 `shim_gate_leave` 以宿主 ABI 调用：生成码现场已全部存入 Frame，宿主
-    /// x18 与 FPCR 已恢复。返回切换后目标产物的入口；0 表示交回 Rust，此时
-    /// 若已切换，Frame.exit 为 Fallthrough。A64 Frame 先合并本次 PSTATE，回退
-    /// 路径把 Frame.flags 当作原生调用的返回值。
-    ///
-    /// # Safety
-    /// frame 是当前原生调用独占的 Frame，调用发生在其执行线程上。
-    pub(super) unsafe extern "C" fn native(frame: *mut Frame, pstate: u64, dit: u64) -> u64 {
-        // SAFETY: shim_gate_leave 传入 x28，即本次原生调用的 Frame。
-        let frame = unsafe { &mut *frame };
-        if frame.isa() == Isa::A64 {
-            frame.merge_a64_pstate(pstate, Frame::NZCV_MASK | dit);
-        }
-        // 暂存的 IC 行须在 Rust 中交付。
-        if frame.ic_count != 0 {
-            return 0;
-        }
-        let Ok((kind, _)) = ExitKind::decode(frame.exit) else {
-            return 0;
-        };
-        let event = |exit| ExecutionEvent { exit, detail: 0 };
-        // SAFETY: 原生调用期间执行线程已安装信号处置，窗口随调用存活。
-        let switched = unsafe {
-            match (frame.isa(), kind) {
-                (Isa::A64, ExitKind::ExecutionEnter) => Self::enter(frame),
-                (Isa::X64, ExitKind::Syscall) => Self::leave(frame, event(ExecutionExit::Syscall)),
-                (Isa::X64, ExitKind::X64Breakpoint) => {
-                    Self::leave(frame, event(ExecutionExit::Breakpoint))
-                }
-                _ => return 0,
-            }
-        };
-        if switched.is_err() {
-            return 0;
-        }
-        frame.exit = ExitKind::Fallthrough.encode(0);
-        let isa = frame.isa();
-        // SAFETY: Frame.tables 是本次调用借用的活跳转表的根。
-        unsafe { JumpTables::lookup(frame.tables[Frame::isa_index(isa)], isa, frame.pc) }
     }
 
     fn host(window: (u64, u64), pointer: u64, length: usize) -> io::Result<u64> {

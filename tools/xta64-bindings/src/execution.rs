@@ -77,6 +77,12 @@ pub(super) fn go(output: &Path) -> Result<()> {
             "ConfigBridgeCache",
             offset_of!(ExecutionConfig, bridge_cache) as u64,
         ),
+        (
+            "ConfigSyscallMap",
+            offset_of!(ExecutionConfig, syscall_map) as u64,
+        ),
+        ("SyscallSlots", EXECUTION_SYSCALL_SLOTS as u64),
+        ("SyscallMax", EXECUTION_SYSCALL_MAX as u64),
         ("BridgeCacheSize", size_of::<ExecutionBridgeCache>() as u64),
         ("ISAX64", EXECUTION_ISA_X64 as u64),
         ("NaNModes", EXECUTION_NAN_MODES as u64),

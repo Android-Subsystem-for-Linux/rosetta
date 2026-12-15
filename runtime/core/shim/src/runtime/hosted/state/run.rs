@@ -23,8 +23,8 @@ impl State {
                 execution.clear_recovery_cache();
                 crate::runtime::purge_thread_heap();
             }
-            if self.take_sentry_write(context.id()) {
-                self.sentry_writes();
+            if let Some(range) = self.take_sentry_write(context.id()) {
+                self.sentry_writes(range);
             }
             let Some(mut context) = self.resume_writeback(context)? else {
                 continue;
@@ -44,7 +44,9 @@ impl State {
                     // SAFETY: 整个借用期持续持 `permit`，至下方 `drop(permit)` 之前产物不被回收。
                     && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
                 {
-                    context.frame_mut().window_size = self.window_size;
+                    let frame = context.frame_mut();
+                    frame.window_size = self.window_size;
+                    frame.syscall_map = self.syscall_map.as_ptr() as u64;
                     // SAFETY: 当前持有 `permit` 且 `code` 来自本进程活跃跳转表，窗口与控制源在本次调用期间存活。
                     unsafe {
                         context.execute(
@@ -74,7 +76,9 @@ impl State {
                             }
                         }
                         Ok(Entry::Code(code, base, tables)) => {
-                            context.frame_mut().window_size = self.window_size;
+                            let frame = context.frame_mut();
+                            frame.window_size = self.window_size;
+                            frame.syscall_map = self.syscall_map.as_ptr() as u64;
                             // SAFETY: 当前持有 `permit` 且 `code`/`tables` 在本次调用期间存活。
                             unsafe {
                                 context.execute(execution, &code, base, &self.control, Some(&tables))
@@ -108,24 +112,80 @@ impl State {
                     context.frame_mut().ic_count = 0;
                     self.invalidate_lines(&lines[..pending])?;
                 }
-                if context.frame().isa() == Isa::X64
-                    && let Some(event) = Self::execution_boundary(stop)
-                {
-                    let Some(resumed) = self.execution_exit(context, event, None)? else {
+                if context.frame().isa() == Isa::X64 {
+                    if stop == Stop::Boundary(ExitKind::Syscall)
+                        && let Some(a64_nr) = self.direct_syscall_target(context.frame())
+                        && let Some((sp_rec, resume_pc)) =
+                            self.prepare_x64_direct_syscall(context.frame())?
+                    {
+                        let gpr = context.frame().gpr;
+                        self.mark_sentry_write(
+                            context.id(),
+                            u64::from(a64_nr),
+                            [gpr[7], gpr[6], gpr[2], gpr[10], gpr[8], gpr[9]],
+                        );
+                        context.complete_x64_direct_syscall(
+                            a64_nr,
+                            sp_rec,
+                            resume_pc,
+                            &self.control,
+                        )?;
                         break;
-                    };
-                    context = resumed;
-                    continue;
+                    }
+                    if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn) {
+                        let detail = context.frame().gpr[0];
+                        let Some(resumed) = self.execution_exit(
+                            context,
+                            ExecutionEvent {
+                                exit: ExecutionExit::Returned,
+                                detail,
+                            },
+                            None,
+                        )?
+                        else {
+                            break;
+                        };
+                        context = resumed;
+                        continue;
+                    }
+                    if let Some(event) = Self::execution_boundary(stop) {
+                        let Some(resumed) = self.execution_exit(context, event, None)? else {
+                            break;
+                        };
+                        context = resumed;
+                        continue;
+                    }
                 }
                 match stop {
                     Stop::Boundary(
-                        kind @ (ExitKind::ExecutionEnter | ExitKind::ExecutionReturn),
+                        kind @ (ExitKind::ExecutionEnter
+                        | ExitKind::ExecutionReturn
+                        | ExitKind::ExecutionSyscallResume
+                        | ExitKind::ExecutionCall),
                     ) => {
                         if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
                             Self::execution_park(context.frame_mut())?;
                             context.complete(Stop::Fault(fault), &self.control)?;
                             break;
                         }
+                    }
+                    Stop::Boundary(ExitKind::ExecutionSyscallRestart) => {
+                        let cid = context.id();
+                        let frame = context.frame_mut();
+                        frame.pc = frame.pc.wrapping_add(4);
+                        let number = frame.gpr[8];
+                        let args = [
+                            frame.gpr[0],
+                            frame.gpr[1],
+                            frame.gpr[2],
+                            frame.gpr[3],
+                            frame.gpr[4],
+                            frame.gpr[5],
+                        ];
+                        self.mark_sentry_write(cid, number, args);
+                        Self::execution_park(frame)?;
+                        context.complete(Stop::Boundary(ExitKind::Syscall), &self.control)?;
+                        break;
                     }
                     Stop::Fault(fault) => {
                         if let Some(page) = self.code_write(&fault)? {
@@ -139,9 +199,19 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
-                        if Self::writes_user_buffers(context.frame().gpr[8]) {
-                            self.mark_sentry_write(context.id());
-                        }
+                        let frame = context.frame();
+                        self.mark_sentry_write(
+                            context.id(),
+                            frame.gpr[8],
+                            [
+                                frame.gpr[0],
+                                frame.gpr[1],
+                                frame.gpr[2],
+                                frame.gpr[3],
+                                frame.gpr[4],
+                                frame.gpr[5],
+                            ],
+                        );
                         Self::execution_park(context.frame_mut())?;
                         context.complete(stop, &self.control)?;
                         break;

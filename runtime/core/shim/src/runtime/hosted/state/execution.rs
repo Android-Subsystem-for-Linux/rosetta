@@ -67,6 +67,8 @@ impl State {
             match kind {
                 ExitKind::ExecutionEnter => Gate::enter(frame),
                 ExitKind::ExecutionReturn => Gate::bridge_return(frame),
+                ExitKind::ExecutionSyscallResume => Gate::syscall_resume(frame),
+                ExitKind::ExecutionCall => Gate::callback_call(frame),
                 _ => Err(io::Error::other(format!(
                     "invalid execution transition {kind:?}"
                 ))),
@@ -82,6 +84,75 @@ impl State {
             return self.execution_access_fault(access).map(Some);
         }
         Ok(None)
+    }
+
+    /// 命中直通白名单且本线程未置 `DISABLE_DIRECT_SYSCALL` 时返回目标 A64 系统调用号。
+    pub(super) fn direct_syscall_target(&self, frame: &Frame) -> Option<u16> {
+        use shim_abi::{
+            EXECUTION_SYSCALL_SLOTS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionConfig,
+        };
+        if frame.isa() != crate::source::Isa::X64
+            || frame.execution.state.registers == 0
+            || frame.execution.state.flags & EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL != 0
+        {
+            return None;
+        }
+        let index = usize::try_from(frame.gpr[0]).ok()?;
+        if index >= EXECUTION_SYSCALL_SLOTS {
+            return None;
+        }
+        ExecutionConfig::decode_syscall(
+            self.syscall_map[index].load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// 高频 x64 SYSCALL 直通前的 L1 预写：把当前 x64 状态落盘到公开视图，并将 288 B
+    /// `ExecutionCall` 写入 A64 栈 `sp_rec`。监视页写故障原地解除并重试；真实缺页或栈界
+    /// 异常返回 `Ok(None)`，由调用方无副作用回退到常规 `ExecutionExit::Syscall`。
+    pub(super) fn prepare_x64_direct_syscall(
+        &self,
+        frame: &Frame,
+    ) -> io::Result<Option<(u64, u64)>> {
+        let Some(sp_rec) = frame
+            .execution
+            .resume
+            .sp
+            .checked_sub(crate::state::ExecutionCall::STACK_STRIDE)
+        else {
+            return Ok(None);
+        };
+        let sp_rec = sp_rec & !15;
+        loop {
+            // SAFETY: 与 execution_transition 相同。
+            match unsafe { Gate::export_view(frame) } {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(None),
+                Err(error) => {
+                    let Some(access) = Self::access(&error) else {
+                        return Err(error);
+                    };
+                    if self.code_write_page(access.address)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        loop {
+            // SAFETY: 与 execution_transition 相同。
+            match unsafe { Gate::write_stack_call(frame, sp_rec) } {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(None),
+                Err(error) => {
+                    let Some(access) = Self::access(&error) else {
+                        return Err(error);
+                    };
+                    if self.code_write_page(access.address)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some((sp_rec, frame.execution.syscall_resume_address())))
     }
 
     /// Context 交回 Sentry 前调用：Sentry 只保留 A64 架构现场。

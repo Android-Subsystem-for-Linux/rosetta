@@ -30,6 +30,7 @@ unsafe fn prepare() -> Entry {
             nan_mode: crate::ffi::env_fast_nan() as u16,
             round_mode: crate::ffi::env_fast_round() as u16,
             bridge_cache: crate::bridges::cache_address() as u64,
+            syscall_map: crate::syscalls::direct_map(),
         };
         let image = libc::ioctl(
             device,

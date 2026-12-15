@@ -74,22 +74,22 @@ pub struct Frame {
     /// 重新入场）读取它决定是否离场，信号处理只置位不离开生成码。
     pub(crate) pending: u64,
     /// 两种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
-    /// 没有表，出口一律回 Rust。gate 在同一原生调用内切换 ISA 时查另一张表。
+    /// 没有表，出口一律回 Rust。interwork 在同一原生调用内切换 ISA 时查另一张表。
     pub(crate) tables: [u64; 2],
-    /// `shim_gate_leave` 的宿主地址；执行映像入口与 x64 事件经它切换 ISA。入场写入。
-    pub(crate) gate: u64,
-    /// `shim_bridge_call` 的宿主地址：x64 INT3 出口经它查直接调用缓存；其后
-    /// [`Frame::BRIDGE_DIRECT`] 字节是已折叠缓存条目的 INT3 进入的同一调用段，
-    /// [`Frame::BRIDGE_RETURN`] 字节是 `shim_bridge_return`，A64 映像返回点经它恢复 x64。
-    /// 条件不满足时转入 gate 或回 Rust。入场写入。
-    pub(crate) bridge: u64,
-    /// guest 窗口的字节数；gate 只在此范围内读写公开执行状态。0 表示调用方未提供，
-    /// gate 不在原生调用内切换。
+    /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 8 槽
+    /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流与 callback 全部原生互调。
+    pub(crate) interwork: u64,
+    /// 宿主侧只读 `[AtomicU16; EXECUTION_SYSCALL_SLOTS]` 指针；0 表示关闭直通 syscall。
+    pub(crate) syscall_map: u64,
+    /// guest 窗口的字节数；interwork 只在此范围内读写公开执行状态。0 表示调用方未提供，
+    /// interwork 退回 Rust。
     pub(crate) window_size: u64,
     /// 原子排他出口所在产物内的宿主地址，Rust 据此找回续点所属的产物。
     pub(crate) exit_code: u64,
     /// 执行映像入口写入的 bridge 返回地址与直接调用缓存地址，进入时并入 `execution`。
     pub(crate) execution_binding: [u64; 2],
+    /// 保持 `execution` 与 `Frame` 按 16 字节对齐，满足 `zerocopy::IntoBytes` 无隐式填充。
+    pub(crate) _pad: u64,
     /// 当前执行调用：A64 调用方现场与公开状态视图。`state.registers` 为 0 表示没有
     /// 调用，其余字段无效；A64 Frame 中非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
     pub(crate) execution: ExecutionCall,
@@ -147,11 +147,12 @@ impl Frame {
             control: 0,
             pending: 0,
             tables: [0; 2],
-            gate: 0,
-            bridge: 0,
+            interwork: 0,
+            syscall_map: 0,
             window_size: 0,
             exit_code: 0,
             execution_binding: [0; 2],
+            _pad: 0,
             execution: ExecutionCall::default(),
             ic_count: 0,
             ic_lines: [0; Self::IC_LINES],
@@ -217,12 +218,18 @@ impl Frame {
     pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
     pub const PENDING: u32 = core::mem::offset_of!(Self, pending) as u32;
     pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
-    pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
-    pub const BRIDGE: u32 = core::mem::offset_of!(Self, bridge) as u32;
-    /// bridge 调用段跳过缓存探测的入口与返回段相对调用段的固定偏移；汇编以 `.org`
-    /// 保证两种入场的布局一致。
-    pub const BRIDGE_DIRECT: u32 = 128;
-    pub const BRIDGE_RETURN: u32 = 512;
+    pub const INTERWORK: u32 = core::mem::offset_of!(Self, interwork) as u32;
+    pub const SYSCALL_MAP: u32 = core::mem::offset_of!(Self, syscall_map) as u32;
+    pub const WINDOW_SIZE: u32 = core::mem::offset_of!(Self, window_size) as u32;
+    /// `shim_interwork` / `shim_interwork_dit` 首部 8 槽 4 字节分支跳板表偏移。
+    pub const INTERWORK_BRIDGE_CALL: u32 = 0;
+    pub const INTERWORK_BRIDGE_DIRECT: u32 = 4;
+    pub const INTERWORK_BRIDGE_RETURN: u32 = 8;
+    pub const INTERWORK_ENTER: u32 = 12;
+    pub const INTERWORK_LEAVE_BREAKPOINT: u32 = 16;
+    pub const INTERWORK_SYSCALL: u32 = 20;
+    pub const INTERWORK_CALLBACK_CALL: u32 = 24;
+    pub const INTERWORK_CALLBACK_RETURN: u32 = 28;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
     pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;

@@ -14,11 +14,13 @@ use crate::{
 };
 use std::{
     io,
-    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
-const SENTRY_WRITE_WORDS: usize = crate::runtime::abi::MAX_CONTEXT_SLOTS as usize / 64;
-const _: () = assert!((crate::runtime::abi::MAX_CONTEXT_SLOTS as usize).is_multiple_of(64));
+const MAX_SENTRY_WRITE_SLOTS: usize = crate::runtime::abi::MAX_CONTEXT_SLOTS as usize;
 
 pub(super) struct State {
     pub config: Bootstrap,
@@ -31,13 +33,17 @@ pub(super) struct State {
     admissions: Admissions,
     translator: Translator,
     writebacks: Mutex<execution::Writebacks>,
-    /// 按 Context ID 登记尚未完成回交核对的 Sentry 代写 syscall，避免同线程先跑
-    /// 另一个 Context 或原 Context 迁移到其他执行线程时提前/漏做监视页核对。
-    sentry_writes: [AtomicU64; SENTRY_WRITE_WORDS],
+    /// 按 Context ID 无锁记录 Sentry 代写缓冲区间 `(start, end)`：`end == 0` 表示无待核对，
+    /// `(0, u64::MAX)` 表示多缓冲全扫。
+    sentry_writes: Box<[[AtomicU64; 2]; MAX_SENTRY_WRITE_SLOTS]>,
+    /// 与 `AddressSpace.watched.len()` 同步的原子计数，无监视页时零锁跳过 `sentry_writes`。
+    watched_count: Arc<AtomicUsize>,
+    /// 当前地址空间执行映像声明的 x64→A64 直通系统调用映射表（0 表示不直通，非零为 `a64_nr + 1`）。
+    syscall_map: [AtomicU16; shim_abi::EXECUTION_SYSCALL_SLOTS],
     instruction_line: u64,
     /// guest 窗口的起点；窗口在地址空间存续期间不移动。
     window_base: u64,
-    /// guest 窗口的字节数，入场前写入 Frame，供 gate 限定公开执行状态的访问。
+    /// guest 窗口的字节数，入场前写入 Frame，供 interwork 限定公开执行状态的访问。
     window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
@@ -54,7 +60,14 @@ impl State {
     ) -> io::Result<Self> {
         let window_base = space.window_base()?;
         let window_size = space.capacity()?;
+        let watched_count = space.watched_count();
         let code = Code::new(target, Code::ARENA_BYTES, cache_directory)?;
+        let sentry_writes = (0..MAX_SENTRY_WRITE_SLOTS)
+            .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exact slot count"));
         Ok(Self {
             config,
             space: Mutex::new(space),
@@ -65,12 +78,29 @@ impl State {
             translator: code.translator(),
             code: Mutex::new(code),
             writebacks: Mutex::default(),
-            sentry_writes: [const { AtomicU64::new(0) }; SENTRY_WRITE_WORDS],
+            sentry_writes,
+            watched_count,
+            syscall_map: [const { AtomicU16::new(shim_abi::EXECUTION_SYSCALL_NONE) };
+                shim_abi::EXECUTION_SYSCALL_SLOTS],
             instruction_line: Self::cache_geometry()?,
             window_base,
             window_size,
             wakes: Mutex::new(Vec::new()),
         })
+    }
+
+    pub(super) fn set_syscall_map(&self, map: &[u16; shim_abi::EXECUTION_SYSCALL_SLOTS]) {
+        for (slot, &value) in self.syscall_map.iter().zip(map) {
+            slot.store(value, Ordering::Relaxed);
+        }
+        std::sync::atomic::fence(Ordering::Release);
+    }
+
+    pub(super) fn clear_syscall_map(&self) {
+        for slot in &self.syscall_map {
+            slot.store(shim_abi::EXECUTION_SYSCALL_NONE, Ordering::Relaxed);
+        }
+        std::sync::atomic::fence(Ordering::Release);
     }
 
     pub(super) fn notify(&self) -> io::Result<()> {

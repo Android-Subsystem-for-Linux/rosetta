@@ -33,6 +33,8 @@ pub struct Thread<'q> {
     last_cid: u32,
     collect_epoch: u64,
     affine: Option<AffineSlot<'q>>,
+    /// 当前亲和槽正在等待 x64 直通 SYSCALL；`Frame` 保留完整 `Isa::X64` 现场。
+    affine_direct_x64: bool,
     pub(super) frame: Frame,
     _not_send: PhantomData<Rc<()>>,
 }
@@ -101,6 +103,7 @@ impl<'q> Thread<'q> {
             last_cid: INVALID_CONTEXT_ID,
             collect_epoch: 0,
             affine: None,
+            affine_direct_x64: false,
             frame: Frame::new(Isa::A64),
             _not_send: PhantomData,
         }
@@ -110,30 +113,46 @@ impl<'q> Thread<'q> {
     pub fn wait(&mut self, control: &'q RunControl) -> io::Result<Option<Context<'_, 'q>>> {
         if control.is_stopping() {
             self.affine = None;
+            self.affine_direct_x64 = false;
             return Ok(None);
         }
 
-        if let Some(mut affine) = self.affine.take()
-            && let Some(wake) = self.wait_affine(&mut affine, control)?
-        {
-            self.frame.begin_context();
-            return match wake {
-                AffineWake::Ret { cid, ret_val } => {
-                    self.frame.gpr[0] = ret_val;
-                    Ok(Some(Context {
-                        thread: self,
-                        id: cid,
-                    }))
-                }
-                AffineWake::Full { cid, load_fp } => {
-                    let mut context = Context {
-                        thread: self,
-                        id: cid,
-                    };
-                    context.load_regs(load_fp);
-                    Ok(Some(context))
-                }
-            };
+        if let Some(mut affine) = self.affine.take() {
+            let was_direct = std::mem::replace(&mut self.affine_direct_x64, false);
+            if let Some(wake) = self.wait_affine(&mut affine, control)? {
+                return match wake {
+                    AffineWake::Ret { cid, ret_val } => {
+                        if was_direct {
+                            // x64 直通热路径：保留 Isa::X64 Frame，仅更新返回值 RAX。
+                            self.frame.exit = 0;
+                            self.frame.exit_code = 0;
+                            self.frame.ic_count = 0;
+                        } else {
+                            self.frame.begin_context();
+                        }
+                        self.frame.gpr[0] = ret_val;
+                        Ok(Some(Context {
+                            thread: self,
+                            id: cid,
+                        }))
+                    }
+                    AffineWake::Full { cid, load_fp } => {
+                        self.frame.begin_context();
+                        let mut context = Context {
+                            thread: self,
+                            id: cid,
+                        };
+                        // x64 直通切到 Full（如 SA_RESTART / 信号）时 Frame.q 仍是 x64 XMM，
+                        // 必须强制重载槽中的 A64 FPState（callee_d），防止后续重发污染 D8..D15。
+                        context.load_regs(load_fp || was_direct);
+                        Ok(Some(context))
+                    }
+                };
+            }
+            if was_direct {
+                // 脱绑后本线程 Frame.q 仍含 x64 XMM；清 last_cid 防止同线程从队列重领时跳过 load_fp。
+                self.last_cid = INVALID_CONTEXT_ID;
+            }
         }
 
         let Some(cid) = self.queue.sleep(control)? else {
@@ -392,6 +411,66 @@ impl<'a, 'q> Context<'a, 'q> {
                 DOORBELL_DONE_FAULT_DETACHED
             };
             let _ = publish_doorbell(slot, target, flags)?;
+        }
+        Ok(())
+    }
+
+    /// 提交高频 x64 直通 SYSCALL：保留本线程 `Frame` 为 `Isa::X64`，向共享槽写入合成 A64
+    /// 现场并进入亲和自旋（或立即脱绑，同时清 `last_cid` 避免同线程重领跳过 `load_fp`）。
+    pub fn complete_x64_direct_syscall(
+        self,
+        a64_nr: u16,
+        sp_rec: u64,
+        resume_pc: u64,
+        control: &'q RunControl,
+    ) -> io::Result<()> {
+        if self.thread.frame.isa() != Isa::X64
+            || self.thread.frame.execution.state.registers == 0
+            || self.thread.frame.execution.resume.fpcr > u64::from(u32::MAX)
+            || self.thread.frame.execution.resume.fpsr > u64::from(u32::MAX)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid x64 direct syscall completion",
+            ));
+        }
+        let mut context = ManuallyDrop::new(self);
+        context.store_x64_direct_syscall(a64_nr, sp_rec, resume_pc);
+
+        let slot = context.pointer();
+        let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
+        let can_affine = context.thread.queue.deep_sleep() != 0
+            && !context.thread.queue.fast_path_disabled()
+            && context.thread.queue.is_empty();
+        let permit = if can_affine {
+            control.try_enter()
+        } else {
+            None
+        };
+
+        if let Some(permit) = permit {
+            if publish_doorbell(slot, DOORBELL_DONE_SYSCALL_AFFINE, flags)? {
+                context.thread.affine_direct_x64 = true;
+                context.thread.affine = Some(AffineSlot {
+                    queue: context.thread.queue,
+                    cid: context.id,
+                    thread_id: context.thread.id,
+                    done_state: DOORBELL_DONE_SYSCALL_AFFINE,
+                    permit: Some(permit),
+                    armed: true,
+                });
+            } else {
+                context.thread.affine_direct_x64 = false;
+                context.thread.last_cid = INVALID_CONTEXT_ID;
+            }
+        } else {
+            context.thread.affine_direct_x64 = false;
+            context.thread.last_cid = INVALID_CONTEXT_ID;
+            slot_word(slot, CONTEXT_SLOT_LAST_OWNER_TID_OFFSET)
+                .store(context.thread.id, Ordering::Relaxed);
+            slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET)
+                .store(INVALID_THREAD_ID, Ordering::Release);
+            let _ = publish_doorbell(slot, DOORBELL_DONE_SYSCALL_DETACHED, flags)?;
         }
         Ok(())
     }

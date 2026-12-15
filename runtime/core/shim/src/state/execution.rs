@@ -21,15 +21,45 @@ pub(crate) struct ExecutionCall {
     /// pc 是调用方的 LR。
     pub resume: CallResume,
     /// x19–x29。
-    callee_gpr: [u64; 11],
+    pub(crate) callee_gpr: [u64; 11],
     /// x18。
-    platform: u64,
+    pub(crate) platform: u64,
     /// D8–D15。
-    callee_d: [u64; 8],
+    pub(crate) callee_d: [u64; 8],
     pub return_address: u64,
     pub bridge_cache: u64,
     /// bridge 直接调用期间本调用的 A64 栈记录（guest 地址）；没有时为 0。
     pub stack_record: u64,
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+impl ExecutionCall {
+    pub const SIZE: usize = core::mem::size_of::<Self>();
+    pub const STACK_STRIDE: u64 = Self::SIZE.next_multiple_of(16) as u64;
+
+    pub const fn image(&self) -> u64 {
+        self.return_address
+            .wrapping_sub(shim_abi::EXECUTION_RETURN as u64)
+    }
+
+    pub const fn syscall_resume_address(&self) -> u64 {
+        self.image() + shim_abi::EXECUTION_SYSCALL_RESUME as u64
+    }
+
+    pub const fn callee_gpr(&self) -> &[u64; 11] {
+        &self.callee_gpr
+    }
+
+    pub const fn platform(&self) -> u64 {
+        self.platform
+    }
+
+    pub const fn callee_d(&self) -> &[u64; 8] {
+        &self.callee_d
+    }
 }
 
 impl Frame {
@@ -115,7 +145,7 @@ impl Frame {
         }
     }
 
-    fn set_execution_floating_point(&mut self, floating: &ExecutionFloatingPoint) {
+    pub fn set_execution_floating_point(&mut self, floating: &ExecutionFloatingPoint) {
         self.x87_status = floating.status;
         self.x87_selectors = u64::from(floating.selectors);
         self.x87_ip = floating.ip;
@@ -213,7 +243,7 @@ impl Frame {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 280);
+const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 288);
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "android", target_os = "linux")

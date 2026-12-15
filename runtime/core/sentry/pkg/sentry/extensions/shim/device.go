@@ -82,10 +82,19 @@ func (*deviceFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.
 
 func validConfig(config []byte) bool {
 	cache := binary.LittleEndian.Uint64(config[ConfigBridgeCache:])
-	return binary.LittleEndian.Uint32(config[ConfigISA:]) == ISAX64 &&
-		binary.LittleEndian.Uint16(config[ConfigNaNMode:]) < NaNModes &&
-		binary.LittleEndian.Uint16(config[ConfigRoundMode:]) < RoundModes &&
-		cache%8 == 0 && cache <= math.MaxUint64-BridgeCacheSize
+	if binary.LittleEndian.Uint32(config[ConfigISA:]) != ISAX64 ||
+		binary.LittleEndian.Uint16(config[ConfigNaNMode:]) >= NaNModes ||
+		binary.LittleEndian.Uint16(config[ConfigRoundMode:]) >= RoundModes ||
+		cache%8 != 0 || cache > math.MaxUint64-BridgeCacheSize {
+		return false
+	}
+	for i := range SyscallSlots {
+		offset := ConfigSyscallMap + i*2
+		if binary.LittleEndian.Uint16(config[offset:]) > SyscallMax {
+			return false
+		}
+	}
+	return true
 }
 
 // newImageFD writes the configuration into a fresh one-page memfd. The image

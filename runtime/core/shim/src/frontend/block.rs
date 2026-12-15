@@ -47,13 +47,17 @@ impl Block {
             execution::ExecutionEntry,
             ir::{ExitKind, Operation, Value},
         };
-        let kind = match source
+        let (kind, length) = match source
             .execution_entry()
             .expect("execution entry source")
             .entry
         {
-            ExecutionEntry::Enter => ExitKind::ExecutionEnter,
-            ExecutionEntry::Return => ExitKind::ExecutionReturn,
+            ExecutionEntry::Enter => (ExitKind::ExecutionEnter, 4),
+            ExecutionEntry::Return => (ExitKind::ExecutionReturn, 4),
+            ExecutionEntry::SyscallRestart => (ExitKind::ExecutionSyscallRestart, 4),
+            ExecutionEntry::SyscallResume => (ExitKind::ExecutionSyscallResume, 4),
+            ExecutionEntry::Call => (ExitKind::ExecutionCall, 4),
+            ExecutionEntry::CallbackReturn => (ExitKind::ExecutionCallbackReturn, 1),
         };
         let entry = source.start();
         Self {
@@ -61,7 +65,7 @@ impl Block {
             entry,
             instructions: vec![Instruction {
                 pc: entry,
-                length: 4,
+                length,
                 operation: Operation::Exit {
                     kind,
                     target: Value::GuestPc(entry),

@@ -5,8 +5,9 @@ use crate::{
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
 };
 use shim_abi::{
-    EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
-    ExecutionRegisters, ExecutionSegments, ExecutionStateView,
+    EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, EXECUTION_SYSCALL_SLOTS, ExecutionBridge,
+    ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
+    ExecutionStateView,
 };
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;
@@ -14,24 +15,36 @@ pub(super) const INTERRUPTED: u64 = u64::MAX;
 core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/entry.S")),
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
-gate = const Frame::GATE, gate_native = sym super::gate::Gate::native, dit_mask = const Frame::DIT_MASK,
-bridge = const Frame::BRIDGE,
+interwork = const Frame::INTERWORK,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
-core::arch::global_asm!(include_str!("asm/bridge.S"),
+core::arch::global_asm!(
+concat!(include_str!("asm/interwork.S"), "\n", include_str!("asm/interwork_entry.S")),
 entry = const Frame::ENTRY, pc = const Frame::PC, isa = const Frame::ISA,
 flags = const Frame::FLAGS, tables = const Frame::TABLES, pending = const Frame::PENDING,
-exit = const Frame::EXIT, gate = const Frame::GATE, ic_count = const Frame::IC_COUNT, host_sp = const Frame::HOST_SP,
-tls = const Frame::TLS,
+exit = const Frame::EXIT, ic_count = const Frame::IC_COUNT, host_sp = const Frame::HOST_SP,
+tls = const Frame::TLS, q = const Frame::Q, window_size = const Frame::WINDOW_SIZE,
+syscall_map = const Frame::SYSCALL_MAP, execution_binding = const Frame::EXECUTION_BINDING,
 x87_status = const Frame::X87_STATUS, x87_selectors = const Frame::X87_SELECTORS,
 x87_ip = const Frame::X87_IP, x87 = const Frame::X87, mxcsr = const Frame::MXCSR,
 call = const Frame::EXECUTION_CALL,
+view_segments = const core::mem::offset_of!(ExecutionStateView, segments),
+view_floating = const core::mem::offset_of!(ExecutionStateView, floating_point),
+view_flags = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionStateView, flags) as u32,
 cache = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, bridge_cache) as u32,
 stack_record = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, stack_record) as u32,
 return_address = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, return_address) as u32,
 resume_sp = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.sp) as u32,
 resume_flags = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.flags) as u32,
 resume_fpcr = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.fpcr) as u32,
+call_resume_pc = const core::mem::offset_of!(ExecutionCall, resume.pc),
+call_resume_flags = const core::mem::offset_of!(ExecutionCall, resume.flags),
+call_resume_tls = const core::mem::offset_of!(ExecutionCall, resume.tls),
+call_resume_fpcr = const core::mem::offset_of!(ExecutionCall, resume.fpcr),
+call_callee_gpr = const core::mem::offset_of!(ExecutionCall, callee_gpr),
+call_callee_d = const core::mem::offset_of!(ExecutionCall, callee_d),
+call_return_address = const core::mem::offset_of!(ExecutionCall, return_address),
+call_stack_record = const core::mem::offset_of!(ExecutionCall, stack_record),
 record_size = const ExecutionBridgeRecord::SIZE,
 record_rip = const core::mem::offset_of!(ExecutionBridgeRecord, rip),
 record_flags = const core::mem::offset_of!(ExecutionBridgeRecord, flags),
@@ -40,32 +53,57 @@ record_segments = const core::mem::offset_of!(ExecutionBridgeRecord, segments),
 record_gpr = const core::mem::offset_of!(ExecutionBridgeRecord, gpr),
 record_call = const core::mem::offset_of!(ExecutionBridgeRecord, call),
 record_floating = const core::mem::offset_of!(ExecutionBridgeRecord, floating),
+view_size = const core::mem::size_of::<ExecutionStateView>(),
 registers_size = const core::mem::size_of::<ExecutionRegisters>(),
 segments_size = const core::mem::size_of::<ExecutionSegments>(),
 floating_size = const core::mem::size_of::<ExecutionFloatingPoint>(),
-view_segments = const core::mem::offset_of!(ExecutionStateView, segments),
-view_floating = const core::mem::offset_of!(ExecutionStateView, floating_point),
 registers_gpr = const core::mem::offset_of!(ExecutionRegisters, gpr),
 registers_pc = const core::mem::offset_of!(ExecutionRegisters, pc),
 slot_bits = const EXECUTION_BRIDGE_SLOTS.trailing_zeros(), slot_mask = const EXECUTION_BRIDGE_SLOTS - 1,
 probes = const EXECUTION_BRIDGE_PROBES,
+syscall_slots = const EXECUTION_SYSCALL_SLOTS,
 guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_SHIFT, root_bits = const JumpLayout::ROOT_BITS,
 a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
 lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
-breakpoint = const ExitKind::X64Breakpoint.encode(1), execution_return = const ExitKind::ExecutionReturn.encode(4),
-bridge_direct = const Frame::BRIDGE_DIRECT, bridge_return = const Frame::BRIDGE_RETURN,
+breakpoint_1 = const ExitKind::X64Breakpoint.encode(1),
+execution_enter = const ExitKind::ExecutionEnter.encode(4),
+execution_return = const ExitKind::ExecutionReturn.encode(4),
+execution_call = const ExitKind::ExecutionCall.encode(4),
+execution_callback_return = const ExitKind::ExecutionCallbackReturn.encode(1),
+exit_syscall = const ExecutionExit::Syscall as u64,
+exit_breakpoint = const ExecutionExit::Breakpoint as u64,
 );
-// bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 17 对加 1 个字搬运。
+// interwork 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 18 对搬运。
 const _: () = assert!(ExitKind::Fallthrough.encode(0) == 0);
 const _: () = assert!(ExecutionBridgeRecord::SIZE <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionSegments>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() <= 4096);
-const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 280);
+const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 288);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 24);
-// ExecutionCall 的首字段是 state.registers：bridge 以它判断外层调用是否仍在 Frame。
+// ExecutionCall 的首字段是 state.registers：interwork 以它判断外层调用是否仍在 Frame。
 const _: () = assert!(core::mem::offset_of!(ExecutionCall, state) == 0);
+const _: () = assert!(
+    core::mem::offset_of!(ExecutionCall, callee_gpr) + 80 + 8
+        == core::mem::offset_of!(ExecutionCall, platform)
+);
+const _: () = assert!(
+    core::mem::offset_of!(ExecutionCall, return_address) + 8
+        == core::mem::offset_of!(ExecutionCall, bridge_cache)
+);
+const _: () = assert!(
+    core::mem::offset_of!(ExecutionCall, resume.pc) + 8
+        == core::mem::offset_of!(ExecutionCall, resume.sp)
+);
+const _: () = assert!(
+    core::mem::offset_of!(ExecutionCall, resume.fpcr) + 8
+        == core::mem::offset_of!(ExecutionCall, resume.fpsr)
+);
+const _: () = assert!(Frame::register_offset(18) == 144);
+const _: () = assert!(Frame::register_offset(27) == 216);
+const _: () = assert!(Frame::register_offset(28) == 224);
 const _: () = assert!(Frame::X87_IP + 8 == Frame::X87_DP);
 
 unsafe extern "C" {
@@ -172,6 +210,12 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
         fn shim_bridge_return_guarded();
         fn shim_bridge_return_guarded_end();
         fn shim_bridge_return_slow();
+        fn shim_interwork_enter_guarded();
+        fn shim_interwork_enter_guarded_end();
+        fn shim_interwork_enter_slow();
+        fn shim_interwork_leave_guarded();
+        fn shim_interwork_leave_guarded_end();
+        fn shim_interwork_leave_slow();
     }
     for (start, end, resume) in [
         (
@@ -183,6 +227,16 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
             shim_bridge_return_guarded as *const () as u64,
             shim_bridge_return_guarded_end as *const () as u64,
             shim_bridge_return_slow as *const () as u64,
+        ),
+        (
+            shim_interwork_enter_guarded as *const () as u64,
+            shim_interwork_enter_guarded_end as *const () as u64,
+            shim_interwork_enter_slow as *const () as u64,
+        ),
+        (
+            shim_interwork_leave_guarded as *const () as u64,
+            shim_interwork_leave_guarded_end as *const () as u64,
+            shim_interwork_leave_slow as *const () as u64,
         ),
     ] {
         if (start..end).contains(&pc) {
@@ -227,6 +281,12 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
         fn shim_bridge_return_window();
         fn shim_bridge_return_window_end();
         fn shim_bridge_return_abort();
+        fn shim_interwork_enter_window();
+        fn shim_interwork_enter_window_end();
+        fn shim_interwork_enter_abort();
+        fn shim_interwork_leave_window();
+        fn shim_interwork_leave_window_end();
+        fn shim_interwork_leave_abort();
     }
     [
         (
@@ -238,6 +298,16 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
             shim_bridge_return_window as *const () as u64,
             shim_bridge_return_window_end as *const () as u64,
             shim_bridge_return_abort as *const () as u64,
+        ),
+        (
+            shim_interwork_enter_window as *const () as u64,
+            shim_interwork_enter_window_end as *const () as u64,
+            shim_interwork_enter_abort as *const () as u64,
+        ),
+        (
+            shim_interwork_leave_window as *const () as u64,
+            shim_interwork_leave_window_end as *const () as u64,
+            shim_interwork_leave_abort as *const () as u64,
         ),
     ]
     .into_iter()

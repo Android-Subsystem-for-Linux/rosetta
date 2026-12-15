@@ -2,6 +2,7 @@
 mod call_region;
 mod coherence;
 mod defaults;
+mod direct_syscall;
 mod exclusive;
 mod faults;
 mod fixture;

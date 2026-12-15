@@ -150,15 +150,18 @@ impl FoldedGuest {
             nan_mode: 1,
             round_mode: 1,
             bridge_cache: 0,
+            ..ExecutionConfig::default()
         };
         rustix::io::pwrite(&image, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
 
         let backing =
             rustix::fs::memfd_create(c"shim-test-x64", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
         rustix::fs::ftruncate(&backing, 6 * PAGE).unwrap();
-        // CALLER: bl IMAGE; mov x8, #SYS_read; svc #0
+        // CALLER: bl IMAGE; mov x1, x19; mov x2, x20; mov x8, #SYS_read; svc #0
         let caller_words = [
             0x97ff_fc00u32,
+            0xaa13_03e1,
+            0xaa14_03e2,
             0xd280_0008 | ((libc::SYS_read as u32) << 5),
             0xd400_0001,
         ];
@@ -178,6 +181,7 @@ impl FoldedGuest {
             registers: Self::STATE,
             segments: Self::STATE + 0x300,
             floating_point: Self::STATE + 0x400,
+            flags: 0,
         };
         rustix::io::pwrite(
             &backing,
@@ -259,6 +263,8 @@ fn sentry_write_invalidation_waits_for_the_issuing_context_across_interleaved_co
     guest.set_rip(FoldedGuest::K);
     let mut frame_a = Fixture::frame(FoldedGuest::CALLER);
     frame_a.gpr[0] = FoldedGuest::VIEW;
+    frame_a.gpr[19] = FoldedGuest::SLOT;
+    frame_a.gpr[20] = 8;
     fixture.enqueue_cid(CID_A, &frame_a, false);
     assert_eq!(
         fixture.completed_cid(CID_A, Duration::from_secs(3)),

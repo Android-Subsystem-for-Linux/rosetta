@@ -57,10 +57,18 @@ pub enum ExitKind {
     /// shim 内部的排他单指令请求与完成，不交给 Sentry。
     AtomicBegin,
     AtomicComplete,
-    /// 执行映像的 enter 入口；继续位置为调用方 LR，ISA 切换见 runtime::gate。
+    /// 执行映像的 enter 入口；继续位置为调用方 LR，ISA 切换见 interwork.S / runtime::gate。
     ExecutionEnter,
-    /// 执行映像的 bridge 返回点；从 A64 栈上的记录恢复 x64，见 runtime::gate。
+    /// 执行映像的 bridge 返回点；从 A64 栈上的记录恢复 x64，见 interwork.S / runtime::gate。
     ExecutionReturn,
+    /// 直通 x64 SYSCALL 遇到 SA_RESTART / ERESTART_RESTARTBLOCK 时的重启入口（PC -= 4）。
+    ExecutionSyscallRestart,
+    /// 直通 x64 SYSCALL 脱绑/信号返回/Checkpoint 恢复后的续跑入口。
+    ExecutionSyscallResume,
+    /// 执行映像的反向回调入口：`ExecutionEvent call(u64 target_pc, const ExecutionStateView*)`。
+    ExecutionCall,
+    /// x64 反向回调的哨兵返回点；x64 RET 命中后向 A64 调用方返回 `ExecutionExit::Returned`。
+    ExecutionCallbackReturn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -93,6 +101,10 @@ impl ExitKind {
             Self::AtomicComplete => (14, 0),
             Self::ExecutionEnter => (15, 0),
             Self::ExecutionReturn => (16, 0),
+            Self::ExecutionSyscallRestart => (25, 0),
+            Self::ExecutionSyscallResume => (26, 0),
+            Self::ExecutionCall => (27, 0),
+            Self::ExecutionCallbackReturn => (28, 0),
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -130,6 +142,10 @@ impl ExitKind {
             14 => Self::AtomicComplete,
             15 => Self::ExecutionEnter,
             16 => Self::ExecutionReturn,
+            25 => Self::ExecutionSyscallRestart,
+            26 => Self::ExecutionSyscallResume,
+            27 => Self::ExecutionCall,
+            28 => Self::ExecutionCallbackReturn,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -156,7 +172,11 @@ impl ExitKind {
                     | Self::UnsupportedInstruction
                     | Self::ExecutionEnter
                     | Self::ExecutionReturn
+                    | Self::ExecutionSyscallRestart
+                    | Self::ExecutionSyscallResume
+                    | Self::ExecutionCall
             ) && length != 4)
+            || (kind == Self::ExecutionCallbackReturn && length != 1)
         {
             return Err(InvalidExit);
         }

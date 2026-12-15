@@ -16,6 +16,8 @@ pub mod floating;
 pub mod run;
 #[cfg(feature = "loader")]
 pub mod signals;
+#[cfg(feature = "loader")]
+pub mod syscalls;
 
 #[cfg(feature = "loader")]
 const INTERP_SLOT_MAGIC: &[u8; 24] = b"ROSETTA_XTA64_INTERP_V1\0";

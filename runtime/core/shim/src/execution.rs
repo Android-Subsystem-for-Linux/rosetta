@@ -1,36 +1,67 @@
 //! 执行映像在 shim 内的入口身份。
 #![forbid(unsafe_code)]
 
-use shim_abi::{EXECUTION_ENTER, EXECUTION_RETURN, ExecutionConfig};
+use crate::source::Isa;
+use shim_abi::{
+    EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER, EXECUTION_RETURN,
+    EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME, ExecutionConfig,
+};
 
 /// 执行映像内的入口，由映像偏移决定，不从指令字节推断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionEntry {
     Enter,
     Return,
+    SyscallRestart,
+    SyscallResume,
+    Call,
+    CallbackReturn,
+}
+
+impl ExecutionEntry {
+    /// 每个执行映像入口所属的 ISA；仅反向回调返回点位于 x64。
+    pub const fn isa(self) -> Isa {
+        match self {
+            Self::CallbackReturn => Isa::X64,
+            Self::Enter
+            | Self::Return
+            | Self::SyscallRestart
+            | Self::SyscallResume
+            | Self::Call => Isa::A64,
+        }
+    }
 }
 
 /// 绑定在某个 guest 地址上的执行入口；只从显式交付的执行映像生成。
+/// 不按值携带 1 KiB `syscall_map`，避免放大每个 `Source` 与产物元数据。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecutionBinding {
     pub entry: ExecutionEntry,
     /// 映像在 guest 中的起始地址。
     pub image: u64,
-    pub config: ExecutionConfig,
+    pub nan_mode: u16,
+    pub round_mode: u16,
+    pub bridge_cache: u64,
 }
 
 impl ExecutionBinding {
     /// 映像中 `offset` 处的入口；其余偏移不是入口。
-    pub fn at(image: u64, offset: u64, config: ExecutionConfig) -> Option<Self> {
+    pub fn at(image: u64, offset: u64, config: &ExecutionConfig) -> Option<Self> {
         let entry = match offset as usize {
             EXECUTION_ENTER => ExecutionEntry::Enter,
             EXECUTION_RETURN => ExecutionEntry::Return,
+            EXECUTION_SYSCALL_RESTART => ExecutionEntry::SyscallRestart,
+            EXECUTION_SYSCALL_RESUME => ExecutionEntry::SyscallResume,
+            EXECUTION_CALL => ExecutionEntry::Call,
+            EXECUTION_CALLBACK_RETURN => ExecutionEntry::CallbackReturn,
             _ => return None,
         };
         Some(Self {
             entry,
             image,
-            config,
+            nan_mode: config.nan_mode,
+            round_mode: config.round_mode,
+            bridge_cache: config.bridge_cache,
         })
     }
 

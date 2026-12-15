@@ -84,9 +84,12 @@ impl AddressSpace {
             .and_then(|resource| resource.execution())
             .map(|image| image.config);
         if let Some(config) = execution {
-            // 一个地址空间只有一组 x64 编译条件；直接调用缓存由 bridge 汇编经窗口访问。
+            // 一个地址空间只有一组 x64 编译条件；直接调用缓存由 interwork 汇编经窗口访问。
             let capacity = self.capacity()?;
-            if self.execution.is_some_and(|current| current != config)
+            if self
+                .execution
+                .as_deref()
+                .is_some_and(|current| *current != config)
                 || config.bridge_cache != 0
                     && config
                         .bridge_cache
@@ -126,8 +129,8 @@ impl AddressSpace {
             .expect("restored ledger")
             .replace(start, entry)
             .map_err(Self::ledger_error)?;
-        if execution.is_some() {
-            self.execution = execution;
+        if let Some(config) = execution {
+            self.execution = Some(Box::new(config));
         }
         Ok(start)
     }

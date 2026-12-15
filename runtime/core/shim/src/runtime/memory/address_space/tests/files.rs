@@ -15,13 +15,15 @@ fn execution_image(config: shim_abi::ExecutionConfig) -> OwnedFd {
 fn execution_images_bind_one_config_until_the_window_is_returned() {
     use crate::{execution::ExecutionEntry, source::Isa};
     use shim_abi::{
-        EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE, EXECUTION_RETURN, ExecutionConfig,
+        EXECUTION_CALLBACK_RETURN, EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE, EXECUTION_RETURN,
+        ExecutionConfig,
     };
     let first = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
         nan_mode: 1,
         round_mode: 1,
         bridge_cache: 0,
+        ..ExecutionConfig::default()
     };
     let second = ExecutionConfig {
         nan_mode: 0,
@@ -48,15 +50,39 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
     unsafe { space.map(Fixture::arguments(0, PAGE, rx, SHARED, 0)) }.unwrap();
     let enter = space.execution_entry(0, Isa::A64).unwrap().unwrap();
     assert_eq!(
-        (enter.entry, enter.image, enter.config),
-        (ExecutionEntry::Enter, 0, first)
+        (
+            enter.entry,
+            enter.image,
+            enter.nan_mode,
+            enter.round_mode,
+            enter.bridge_cache
+        ),
+        (
+            ExecutionEntry::Enter,
+            0,
+            first.nan_mode,
+            first.round_mode,
+            first.bridge_cache
+        )
     );
+    assert_eq!(space.execution_config(), Some(&first));
     let ret = space
         .execution_entry(EXECUTION_RETURN as u64, Isa::A64)
         .unwrap()
         .unwrap();
     assert_eq!(ret.entry, ExecutionEntry::Return);
-    assert!(space.execution_entry(8, Isa::A64).unwrap().is_none());
+    let cb_ret = space
+        .execution_entry(EXECUTION_CALLBACK_RETURN as u64, Isa::X64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cb_ret.entry, ExecutionEntry::CallbackReturn);
+    assert!(
+        space
+            .execution_entry(EXECUTION_CALLBACK_RETURN as u64, Isa::A64)
+            .unwrap()
+            .is_none()
+    );
+    assert!(space.execution_entry(24, Isa::A64).unwrap().is_none());
     assert!(space.execution_entry(0, Isa::X64).unwrap().is_none());
     // SAFETY: 与上述映射相同，全部编辑在夹具独占期间执行。
     unsafe {
@@ -69,9 +95,14 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
             .map([0, PAGE, rx as u64, SHARED as u64, 11, 0])
             .unwrap();
     }
+    assert_eq!(space.execution_config(), Some(&second));
     assert_eq!(
-        space.execution_entry(0, Isa::A64).unwrap().unwrap().config,
-        second
+        space
+            .execution_entry(0, Isa::A64)
+            .unwrap()
+            .unwrap()
+            .nan_mode,
+        second.nan_mode
     );
 }
 

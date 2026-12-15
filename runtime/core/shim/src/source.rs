@@ -112,7 +112,9 @@ impl Source {
 
     /// 执行映像中的入口。身份由运行时按映射核对；同样的字节在普通映射里只是 UDF。
     pub fn for_execution_entry(start: u64, entry: ExecutionBinding) -> Result<Self, SourceError> {
-        let mut source = Self::new(Isa::A64, start, [0_u8; 4].as_slice())?;
+        let isa = entry.entry.isa();
+        let bytes: &[u8] = if isa == Isa::A64 { &[0; 4] } else { &[0; 1] };
+        let mut source = Self::new(isa, start, bytes)?;
         source.execution_entry = Some(entry);
         Ok(source)
     }

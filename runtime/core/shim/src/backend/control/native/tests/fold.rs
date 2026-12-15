@@ -116,8 +116,8 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
     assert_eq!(
         words[first + 3..first + 6],
         [
-            ldr(17, 28, Frame::BRIDGE),
-            0x9100_0000 | (Frame::BRIDGE_DIRECT << 10) | (17 << 5) | 17,
+            ldr(17, 28, Frame::INTERWORK),
+            0x9100_0000 | (Frame::INTERWORK_BRIDGE_DIRECT << 10) | (17 << 5) | 17,
             0xd61f_0220,
         ]
     );
@@ -141,7 +141,7 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
         );
         let door = words
             .iter()
-            .position(|&w| w == ldr(17, 28, Frame::BRIDGE))
+            .position(|&w| w == ldr(17, 28, Frame::INTERWORK))
             .unwrap();
         assert_eq!(words[door + 1], 0xd61f_0220);
     }
