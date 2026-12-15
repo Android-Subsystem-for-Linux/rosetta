@@ -86,6 +86,7 @@ impl AddressSpace {
                 .map_err(Self::ledger_error)?;
         }
         self.faults.retain(|page, _| !range.contains(page));
+        self.folded_readonly.retain(|page| !range.contains(page));
         if range.start == 0 && range.end >= self.capacity()? {
             self.execution = None;
         }

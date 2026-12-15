@@ -6,11 +6,17 @@ fn data_pages_fold_until_their_write_faults_reach_the_budget() {
     let mut space = Fixture::empty();
     Fixture::anonymous(&mut space, PAGE, PAGE, RW);
     Fixture::anonymous(&mut space, 2 * PAGE, PAGE, libc::PROT_READ);
+    Fixture::anonymous(&mut space, 3 * PAGE, PAGE, libc::PROT_NONE);
     let base = space.window_base().unwrap();
-    // 只读页、跨到只读页或窗口之外的范围不折叠，也不去写。
-    assert!(!space.watch_data(2 * PAGE..2 * PAGE + 8).unwrap());
-    assert!(!space.watch_data(2 * PAGE - 4..2 * PAGE + 4).unwrap());
+    // 只读页（如 Full-RELRO GOT）允许折叠进 folded_readonly（不进入 watched、不去写，
+    // 映射编辑时仍须暂停）；PROT_NONE 或越界范围不折叠。
+    assert!(!space.watch_data(3 * PAGE..3 * PAGE + 8).unwrap());
     assert!(!space.watch_data(CAPACITY - 8..CAPACITY + 8).unwrap());
+    assert!(space.watch_data(2 * PAGE..2 * PAGE + 8).unwrap());
+    assert!(space.has_folded_readonly(2 * PAGE..2 * PAGE + 8));
+    assert!(space.edit_affects_code(2 * PAGE, PAGE));
+    assert!(!space.watches(2 * PAGE..3 * PAGE));
+    assert!(!space.unwatch_code(2 * PAGE).unwrap());
     assert_eq!(Fixture::permissions(base + PAGE).as_deref(), Some("rw-p"));
     assert!(!space.edit_affects_code(PAGE, PAGE));
     for _ in 0..64 {

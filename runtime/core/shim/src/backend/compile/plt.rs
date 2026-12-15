@@ -6,18 +6,21 @@ use crate::recovery::{Binding, Location};
 
 /// 识别出的 PLT 入口：x16 先取页地址 `page`，GOT 项在 `page + offset`。
 #[derive(Clone, Copy)]
-pub(in crate::backend) struct Plt {
+pub(crate) struct Plt {
     page: u64,
     offset: u64,
+}
+
+impl Plt {
+    pub(crate) const fn address(self) -> u64 {
+        self.page.wrapping_add(self.offset)
+    }
 }
 
 impl Compiler {
     /// position 起的四条指令是否构成 PLT 入口（地址连续、x16/x17 用法与链接器生成的
     /// 形式完全一致）。
-    pub(in crate::backend) fn a64_plt(
-        instructions: &[Instruction],
-        position: usize,
-    ) -> Option<Plt> {
+    pub(crate) fn a64_plt(instructions: &[Instruction], position: usize) -> Option<Plt> {
         let [adrp, load, add, branch] = instructions.get(position..position + 4)? else {
             return None;
         };
@@ -81,12 +84,14 @@ impl Compiler {
         .then_some(Plt { page, offset })
     }
 
-    /// 发射 ADRP、LDR 与 ADD 三条；调用方随后照常发射 BR。指令开头的恢复点已建立。
+    /// 发射 A64 PLT：若 GOT 项已在编译期折叠，直接写回 `x17`/`x16` 并把 `BR x17` 降为
+    /// 2 指令 `ExitSlot`（返回 `true`，调用方跳过全部后续 3 条）；未折叠时发射前三条并
+    /// 返回 `false`（由调用方照常发射 `BR x17`）。每条 guest 指令边界仍是精确恢复点。
     pub(in crate::backend) fn a64_plt_emit(
         &mut self,
         instructions: &[Instruction],
         plt: Plt,
-    ) -> Result<(), CompileError> {
+    ) -> Result<bool, CompileError> {
         let [_, load, add, branch] = instructions else {
             unreachable!("validated PLT entry");
         };
@@ -94,12 +99,27 @@ impl Compiler {
             register: Register::Gpr(16),
             location: Location::GuestPc(plt.page),
         };
-        let address = plt.page.wrapping_add(plt.offset);
-        self.guest_constant(16, address);
+        let address = plt.address();
         let adrp_done = self.layout(Layout {
             bindings: vec![page],
             ..Layout::default()
         });
+        if let Some(target) = self.reads.u64_at(address) {
+            self.rebase_safe = false;
+            // 在 adrp.pc 恢复点内装入暂存 x17；写回前未改写任何 guest 寄存器。
+            self.literal(17, target);
+            // 在 load.pc 提交 x17=target（此前 x16 仍为 page，x17 仍为旧值）。
+            self.checkpoint(Pc::Guest(load.pc), adrp_done, false);
+            self.write(Register::Gpr(17), 17, Width::Double)?;
+            // 在 add.pc 提交 x16=got_addr（此时 x17 已为 target，x16 仍为 page）。
+            self.checkpoint(Pc::Guest(add.pc), adrp_done, false);
+            self.literal(16, address);
+            self.write(Register::Gpr(16), 16, Width::Double)?;
+            self.checkpoint(Pc::Guest(branch.pc), 0, false);
+            self.exit(ExitKind::Jump, Value::Immediate(target), 4)?;
+            return Ok(true);
+        }
+        self.guest_constant(16, address);
         // LDR X17, [X27, X16]：GOT 读取故障时停在 LDR，x16 是 ADRP 的结果。
         self.checkpoint(Pc::Guest(load.pc), adrp_done, true);
         self.code.push_u32(0xf870_6b71);
@@ -118,6 +138,6 @@ impl Compiler {
         self.checkpoint(Pc::Guest(add.pc), adrp_done, false);
         self.write(Register::Gpr(16), 16, Width::Double)?;
         self.checkpoint(Pc::Guest(branch.pc), 0, false);
-        Ok(())
+        Ok(false)
     }
 }

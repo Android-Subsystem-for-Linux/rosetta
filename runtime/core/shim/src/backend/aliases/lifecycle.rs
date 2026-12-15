@@ -55,6 +55,15 @@ impl Compiler {
             let id = self.raw_layout(layout.clone());
             self.checkpoint_raw(Pc::Guest(pc), id, false);
         }
+        for index in self.aliases.saved_gprs.clone() {
+            self.store64(index, Frame::register_offset(index));
+            layout.bindings.push(Binding {
+                register: Register::Gpr(index),
+                location: Location::Frame(Register::Gpr(index)),
+            });
+            let id = self.raw_layout(layout.clone());
+            self.checkpoint_raw(Pc::Guest(pc), id, false);
+        }
         self.recovery_base = layout;
         self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
         Ok(())
@@ -81,6 +90,11 @@ impl Compiler {
                 let id = self.raw_layout(layout.clone());
                 self.checkpoint_raw(pc, id, false);
             }
+        }
+        for index in self.aliases.saved_gprs.clone() {
+            self.load64(index, Frame::register_offset(index));
+            let id = self.raw_layout(layout.clone());
+            self.checkpoint_raw(pc, id, false);
         }
         for vector in 0..32u8 {
             if layout.saved_vectors & (1 << vector) != 0 {

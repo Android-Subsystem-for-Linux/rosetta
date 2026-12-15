@@ -31,9 +31,9 @@ struct MemoryOperand {
     native_base: bool,
     /// 访存前已推进的普通 GPR 基址及其原值的位置，访存完成前（含故障）有效。
     advanced: Option<Binding>,
-    /// 后索引：访存完成后才把普通 GPR 基址推进 delta。
-    advance_after: Option<(u8, i16)>,
-    /// A64 普通非保留非别名 GPR 基址且本次访存使 x16 == B + Xn（新建或复用）。
+    /// 后索引：访存完成后才把逻辑基址（及其硬件寄存器）推进 delta。
+    advance_after: Option<(Register, u8, i16)>,
+    /// A64 硬件基址寄存器号且本次访存使 x16 == B + Xhw（新建或复用）。
     cached_base: Option<u8>,
 }
 
@@ -83,13 +83,15 @@ impl MemoryOperand {
             register,
             location: Location::GuestAddress(16),
         });
-        let advance = self.advance_after.map(|(index, delta)| Binding {
-            register: Register::Gpr(index),
-            location: Location::Displaced {
-                hardware: index,
-                delta: i64::from(delta),
-            },
-        });
+        let advance = self
+            .advance_after
+            .map(|(register, hardware, delta)| Binding {
+                register,
+                location: Location::Displaced {
+                    hardware,
+                    delta: i64::from(delta),
+                },
+            });
         writeback.into_iter().chain(advance)
     }
 }
@@ -276,16 +278,15 @@ impl Compiler {
         Ok(())
     }
 
-    /// 可安全参与 A64 直线段 x16 基址复用的普通非保留非别名 GPR。
+    /// 可安全参与 A64 直线段 x16 基址复用的硬件 GPR（普通未占用 GPR 或驻留别名载体）。
     pub(super) fn ordinary_a64_gpr(&self, register: Register) -> Option<u8> {
-        match register {
-            Register::Gpr(index)
-                if self.isa == crate::source::Isa::A64
-                    && !self.aliases.is_exclusive()
-                    && index < 31
-                    && !Self::reserved(index)
-                    && !self.aliases.occupied(index)
-                    && self.aliased(register).is_none() =>
+        if self.isa != crate::source::Isa::A64 || self.aliases.is_exclusive() {
+            return None;
+        }
+        match (register, self.aliased(register)) {
+            (_, Some(super::aliases::Place::Gpr(index))) => Some(index),
+            (Register::Gpr(index), None)
+                if index < 31 && !Self::reserved(index) && !self.aliases.occupied(index) =>
             {
                 Some(index)
             }
@@ -413,20 +414,20 @@ impl Compiler {
             None
         };
         if let Some(fields) = fields {
-            // [Xn] 用 [X27, Xn] 一条指令访存；SP 与保留寄存器仍按基址映射。
+            // [Xn] 用 [X27, Xhw] 一条指令访存；SP 与未驻留保留寄存器仍按基址映射。
             if register_form
                 && address.displacement == 0
-                && let Value::Register(base @ Register::Gpr(index)) = address.base
-                && !Self::reserved(index)
-                && self.aliased(base).is_none()
+                && let Value::Register(base) = address.base
+                && let Some(index) = self.hardware_register(base)
             {
                 return Ok(MemoryOperand {
                     native_base: true,
+                    cached_base: self.a64_reuse_base,
                     ..MemoryOperand::direct(0x3820_6800 | (u32::from(index) << 16) | (27 << 5))
                 });
             }
             let (rn, cached_base) = match self.shadow_of(&address) {
-                Some(shadow) => (u32::from(shadow), None),
+                Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
                 None if register_form => {
                     self.register_base_reusing(address.base, instruction, access)?
                 }
@@ -442,16 +443,20 @@ impl Compiler {
             && let Some(index) = address.index
             && (index.shift == 0 || u32::from(index.shift) == scale.trailing_zeros())
             && (access.index_scratch()
-                || !matches!(index.register, Register::Sp)
-                    && !matches!(index.register, Register::Gpr(i) if Self::reserved(i)))
+                || matches!(index.register, Register::Zero)
+                || self.hardware_register(index.register).is_some())
         {
-            let rn = match self.shadow_of(&address) {
-                Some(shadow) => u32::from(shadow),
-                None => self.register_base(address.base, instruction, access)?,
+            let (rn, cached_base) = match self.shadow_of(&address) {
+                Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
+                None if register_form => {
+                    self.register_base_reusing(address.base, instruction, access)?
+                }
+                None => (self.register_base(address.base, instruction, access)?, None),
             };
             let register = self.read(Value::Register(index.register), 17)?;
             return Ok(MemoryOperand {
                 native_index: Some(index.register),
+                cached_base,
                 ..MemoryOperand::direct(
                     0x3820_0800
                         | (u32::from(register) << 16)
@@ -522,18 +527,20 @@ impl Compiler {
         mode: IndexMode,
         stored: bool,
     ) -> Option<MemoryOperand> {
-        let Register::Gpr(index) = base else {
-            return None;
-        };
-        if Self::reserved(index) || self.aliased(base).is_some() || stored && mode == IndexMode::Pre
-        {
+        let index = self.hardware_register(base)?;
+        if stored && mode == IndexMode::Pre {
             return None;
         }
-        // LDR/STR (register): option=LSL (011), S=0, Rn=X27, Rm=guest base.
+        // LDR/STR (register): option=LSL (011), S=0, Rn=X27, Rm=guest base hardware reg.
         let fields = 0x3820_6800 | (u32::from(index) << 16) | (27 << 5);
+        let cached_base = self
+            .a64_reuse_base
+            .filter(|&cached| offset == 0 || cached != index);
         if mode == IndexMode::Post {
             return Some(MemoryOperand {
-                advance_after: (offset != 0).then_some((index, offset)),
+                native_base: true,
+                advance_after: (offset != 0).then_some((base, index, offset)),
+                cached_base,
                 ..MemoryOperand::direct(fields)
             });
         }
@@ -555,7 +562,9 @@ impl Compiler {
             self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         }
         Some(MemoryOperand {
+            native_base: true,
             advanced: (offset != 0).then_some(original),
+            cached_base,
             ..MemoryOperand::direct(fields)
         })
     }
@@ -573,12 +582,9 @@ impl Compiler {
     /// 中的原映射地址访存。访存完成前（含同步故障）原基址仍可由 x16 减窗口
     /// 基址恢复。保留寄存器的基址不在硬件 GPR 中，继续使用原生写回与提交。
     fn advance_base(&mut self, instruction: &Instruction, base: Register, offset: i16) -> bool {
-        let Register::Gpr(index) = base else {
+        let Some(index) = self.hardware_register(base) else {
             return false;
         };
-        if Self::reserved(index) {
-            return false;
-        }
         if offset == 0 {
             return true;
         }
@@ -646,8 +652,10 @@ impl Compiler {
             && address.displacement % scale == 0
             && (-64..=63).contains(&(address.displacement / scale))
         {
-            let (rn, cached_base) =
-                self.register_base_reusing(address.base, instruction, Access::Read)?;
+            let (rn, cached_base) = match self.shadow_of(&address) {
+                Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
+                None => self.register_base_reusing(address.base, instruction, Access::Read)?,
+            };
             return Ok(MemoryOperand {
                 cached_base,
                 ..MemoryOperand::direct(fields(address.displacement, 2, rn))

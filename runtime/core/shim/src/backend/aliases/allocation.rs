@@ -59,6 +59,8 @@ impl Aliases {
             });
         Ok(Self {
             values,
+            saved_gprs: Vec::new(),
+            free_gprs: Vec::new(),
             temporary: needs_temporary.then(|| free_vectors.next()).flatten(),
             exclusive: true,
         })
@@ -98,14 +100,19 @@ impl Aliases {
         }
         counts.retain(|(_, count)| *count >= Self::RESIDENT_USES);
         counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let free =
-            (0..31u8).filter(|index| !Compiler::reserved(*index) && gprs & (1 << index) == 0);
+        let mut free: Vec<u8> = (0..31u8)
+            .filter(|index| !Compiler::reserved(*index) && gprs & (1 << index) == 0)
+            .collect();
+        let take = counts.len().min(free.len());
+        let values = counts
+            .into_iter()
+            .zip(free.drain(..take))
+            .map(|((slot, _), index)| (slot, Place::Gpr(index)))
+            .collect();
         Self {
-            values: counts
-                .into_iter()
-                .zip(free)
-                .map(|((slot, _), index)| (slot, Place::Gpr(index)))
-                .collect(),
+            values,
+            saved_gprs: Vec::new(),
+            free_gprs: free,
             temporary: None,
             exclusive: false,
         }

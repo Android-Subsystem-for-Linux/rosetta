@@ -32,10 +32,10 @@ impl Compiler {
         operand: &MemoryOperand,
         bindings: &mut Vec<Binding>,
     ) -> Result<(), CompileError> {
-        if let Some((index, delta)) = operand.advance_after {
+        if let Some((register, hardware, delta)) = operand.advance_after {
             // 后索引：访存已完成，Displaced 绑定持续到这条 ADD 执行为止。
-            self.code.push_u32(Self::add_immediate(index, delta));
-            bindings.retain(|binding| binding.register != Register::Gpr(index));
+            self.code.push_u32(Self::add_immediate(hardware, delta));
+            bindings.retain(|binding| binding.register != register);
             self.memory_checkpoint(instruction, bindings);
             return Ok(());
         }
@@ -44,10 +44,8 @@ impl Compiler {
         };
         // 原生访存已成功，x16 为更新后的映射地址。只转换一次并提交；
         // 中断恢复也只读寄存器，不重新访问可能变化的 guest 内存。
-        if let Register::Gpr(index) = base
-            && !Self::reserved(index)
-        {
-            // SUB Xn, X16, X27 直接提交逻辑基址，不先算入临时值再 MOV。
+        if let Some(index) = self.hardware_register(base) {
+            // SUB Xhw, X16, X27 直接提交逻辑基址，不先算入临时值再 MOV。
             self.code.push_u32(0xcb1b_0200 | u32::from(index));
         } else {
             dynasm!(self.code; .arch aarch64; sub x16, x16, x27);

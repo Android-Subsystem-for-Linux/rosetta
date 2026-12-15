@@ -27,6 +27,10 @@ pub(super) enum Place {
 #[derive(Clone, Default)]
 pub(super) struct Aliases {
     values: Vec<(Slot, Place)>,
+    /// 供 A64 影子借用的区域空闲 GPR：入口存回 Frame、出口恢复，不承载逻辑保留寄存器。
+    saved_gprs: Vec<u8>,
+    /// 非排他 A64 区域在 `values` 分配完毕后剩余的完全未使用 GPR。
+    free_gprs: Vec<u8>,
     temporary: Option<u8>,
     exclusive: bool,
 }
@@ -81,5 +85,36 @@ impl Aliases {
         self.values
             .iter()
             .any(|(_, place)| *place == Place::Gpr(index))
+            || self.saved_gprs.contains(&index)
+    }
+
+    pub(in crate::backend) fn free_gprs(&self) -> &[u8] {
+        &self.free_gprs
+    }
+
+    pub(in crate::backend) fn claim_saved_gprs(&mut self, gprs: impl IntoIterator<Item = u8>) {
+        for gpr in gprs {
+            if !self.saved_gprs.contains(&gpr) {
+                self.saved_gprs.push(gpr);
+            }
+        }
+    }
+
+    pub(in crate::backend) fn without_saved_gprs(mut self) -> Self {
+        self.saved_gprs.clear();
+        self
+    }
+
+    /// 供 `Shadows` 在构造前按与 `Compiler::hardware_register` 一致的规则映射逻辑 GPR。
+    pub(in crate::backend) fn hardware_gpr(&self, register: Register) -> Option<u8> {
+        match (register, self.get(Slot::Register(register))) {
+            (_, Some(Place::Gpr(index))) => Some(index),
+            (Register::Gpr(index), None)
+                if index < 31 && !Compiler::reserved(index) && !self.occupied(index) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
     }
 }

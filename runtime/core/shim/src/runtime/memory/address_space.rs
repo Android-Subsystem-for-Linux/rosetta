@@ -74,6 +74,9 @@ pub struct AddressSpace {
     ledger: Option<Ledger>,
     /// 宿主映射已去掉写权限、用于发现代码或折叠数据写入的 guest 页。
     watched: BTreeSet<u64>,
+    /// 已折叠数据的只读（无 PROT_WRITE）非协议页；映射编辑时触发暂停与撤销，
+    /// 不进入 `watched`，从而 guest 误写只读页仍产生真实 SIGSEGV。
+    folded_readonly: BTreeSet<u64>,
     /// 与 `watched.len()` 同步的原子计数，供 `State::sentry_writes` 无锁跳过。
     watched_count: Arc<AtomicUsize>,
     /// 监视页上的写故障次数；映射移除时清零。
@@ -121,6 +124,7 @@ impl AddressSpace {
             files,
             ledger: Some(Ledger::new()),
             watched: BTreeSet::new(),
+            folded_readonly: BTreeSet::new(),
             watched_count: Arc::new(AtomicUsize::new(0)),
             faults: BTreeMap::new(),
             execution: None,

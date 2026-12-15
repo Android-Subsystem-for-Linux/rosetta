@@ -43,6 +43,7 @@ impl AddressSpace {
                 .expect("live ledger")
                 .executable_overlaps(start..end)
             || self.watches(start..end)
+            || self.has_folded_readonly(start..end)
     }
 
     /// IC 可能使用 RW alias 的 VA，而产物依赖同一文件偏移的 RX 投影。

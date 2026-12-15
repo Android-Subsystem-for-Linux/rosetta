@@ -1,9 +1,12 @@
-//! 只有一条入口指令的 x64 产物在编译期折叠它读取的 guest 数据：PLT 一类
-//! `JMP/CALL [m64]` 的常数内存目标，以及单字节 INT3 在公开直接调用缓存中的条目。
-//! 读取是产物执行的第一个访存，之后没有回到它的路径；数据页去写后，其他线程的写入
-//! 在写故障时先撤下产物再完成，与它们在这次读取之后才写入的次序一致。
+//! 入口形态确定的短产物在编译期折叠其读取的 guest 数据：
+//! - x64 单指令产物：PLT 一类 `JMP/CALL [m64]` 的常数内存目标，以及单字节 INT3 在直接调用缓存中的条目；
+//! - A64 四指令 PLT 产物：`ADRP x16; LDR x17, [x16, #o]; ADD x16, x16, #o; BR x17` 的 GOT 项。
+//!
+//! 数据页可写时去写保护并经写故障自动撤下；只读页（如 Full-RELRO `.got.plt`）登记入
+//! `folded_readonly` 由映射编辑暂停并撤下。
 use super::*;
 use crate::{
+    backend::Compiler,
     ir::{ExitKind, Operand, Operation},
     source::{Bridge, Reads},
 };
@@ -11,10 +14,17 @@ use shim_abi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge}
 use zerocopy::FromBytes;
 
 impl State {
-    /// 只有一条入口指令的 x64 产物才可能折叠。
+    /// x64 单指令产物或 A64 四指令 PLT 产物才可能折叠。
     pub(super) fn may_fold(block: &Block) -> bool {
-        matches!(block.instructions(), [instruction]
-            if block.source().isa() == Isa::X64 && instruction.pc == block.entry())
+        let instructions = block.instructions();
+        match block.source().isa() {
+            Isa::X64 => matches!(instructions, [instruction] if instruction.pc == block.entry()),
+            Isa::A64 => {
+                instructions.len() == 4
+                    && instructions[0].pc == block.entry()
+                    && Compiler::a64_plt(instructions, 0).is_some()
+            }
+        }
     }
 
     /// 调用方持 AS 与 Code 锁；不能折叠时原样返回。
@@ -25,6 +35,18 @@ impl State {
     ) -> io::Result<Block> {
         if !Self::may_fold(&block) {
             return Ok(block);
+        }
+        if block.source().isa() == Isa::A64 {
+            let Some(plt) = Compiler::a64_plt(block.instructions(), 0) else {
+                return Ok(block);
+            };
+            let address = plt.address();
+            let reads = Self::fold_bytes(space, address, 8)?
+                .and_then(|bytes| Reads::new(vec![(address, bytes)], None).ok());
+            return Ok(match reads {
+                Some(reads) => block.with_reads(reads),
+                None => block,
+            });
         }
         let instruction = &block.instructions()[0];
         let reads = match instruction.operation {

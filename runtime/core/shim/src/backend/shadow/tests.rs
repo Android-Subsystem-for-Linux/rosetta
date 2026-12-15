@@ -17,7 +17,7 @@ fn word(build: impl FnOnce(&mut VecAssembler<Aarch64Relocation>)) -> u32 {
 /// x29 影射 RBP（GPR 5）。
 fn rbp() -> Shadows {
     Shadows {
-        bases: [Some(5), None],
+        slots: [Some((5, 29)), None, None, None],
         ..Shadows::default()
     }
 }
@@ -83,13 +83,16 @@ fn effects_report_gpr_writes_shadow_reads_and_branches() {
             1 << 29,
             0,
         ),
+        (0x9e18_fc05, 1 << 5, 0), // fcvtzs x5, s0, #1
+        (0x9e59_fc05, 1 << 5, 0), // fcvtzu x5, d0, #1
     ];
+    let regs = [Some(29u8), Some(30u8)];
     for (word, writes, reads) in cases {
-        let effect = effect(word);
+        let effect = effect(word, &regs);
         assert_eq!((effect.writes, effect.reads), (writes, reads), "{word:08x}");
     }
     let branch = |word: u32| {
-        let effect = effect(word);
+        let effect = effect(word, &regs);
         (effect.branch, effect.falls_through)
     };
     assert_eq!(branch(0x5400_0041), (Some(8), true)); // b.ne +8
@@ -97,7 +100,7 @@ fn effects_report_gpr_writes_shadow_reads_and_branches() {
     assert_eq!(branch(0xb400_0065), (Some(12), true)); // cbz x5, +12
     assert_eq!(branch(0x3708_0045), (Some(8), true)); // tbnz w5, #1, +8
     assert_eq!(branch(0xd61f_0220), (None, false)); // br x17
-    assert_eq!(effect(0x1000_0050).address, Some(8)); // adr x16, +8
+    assert_eq!(effect(0x1000_0050, &regs).address, Some(8)); // adr x16, +8
 }
 
 #[test]
@@ -132,10 +135,76 @@ fn verification_requires_every_use_to_follow_a_load_on_all_paths() {
         dynasm!(c; .arch aarch64; cbz x1, =>join; mov x5, x0; =>join; ldr w0, [x29, 8]; br x17);
     });
     assert!(!rbp().verify(&merged, &[0]));
-    // 只影射 x29 时读取 x30 不合法。
+    // 只影射 x29 时读取已登记的第二个影子寄存器 x30 不合法。
+    let rbp_with_unused_second = Shadows {
+        slots: [Some((5, 29)), None, None, None],
+        ..Shadows::default()
+    };
     let other = assemble(|c| {
         prologue(c);
-        dynasm!(c; .arch aarch64; ldr w0, [x30, 8]; br x17);
+        dynasm!(c; .arch aarch64; ldr w0, [x29, 8]; br x17);
     });
-    assert!(!rbp().verify(&other, &[0]));
+    assert!(rbp_with_unused_second.verify(&other, &[0]));
+    // 任意自定义 A64 影子载体（如 x20 影射 x0）同样校验必达。
+    let a64_shadow = Shadows {
+        slots: [Some((0, 20)), None, None, None],
+        ..Shadows::default()
+    };
+    let a64_ok = assemble(|c| {
+        dynasm!(c; .arch aarch64; add x20, x27, x0; ldr w1, [x20, 16]; br x17);
+    });
+    let a64_stale = assemble(|c| {
+        dynasm!(c; .arch aarch64; add x20, x27, x0; mov x0, x1; ldr w1, [x20, 16]; br x17);
+    });
+    assert!(a64_shadow.verify(&a64_ok, &[0]));
+    assert!(!a64_shadow.verify(&a64_stale, &[0]));
+}
+
+#[test]
+fn a64_loop_allocates_free_gpr_shadow_and_saves_carrier() {
+    use crate::{
+        backend::Compiler,
+        frontend::Block,
+        source::{Isa, Source},
+        target::{A64Features, Target},
+    };
+    // 0x1000: LDR X1, [X0, #8]
+    // 0x1004: LDR X2, [X0, #16]
+    // 0x1008: ADD X3, X1, X2
+    // 0x100c: SUBS X4, X4, #1
+    // 0x1010: B.NE 0x1000
+    // 0x1014: RET
+    let words: [u32; 6] = [
+        0xf940_0401,
+        0xf940_0802,
+        0x8b02_0023,
+        0xf100_0484,
+        0x54ff_ff81,
+        0xd65f_03c0,
+    ];
+    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let features = A64Features::new(false, false);
+    let source = Source::new(Isa::A64, 0x1000, bytes).unwrap();
+    let block = Block::linear(source, features).unwrap();
+    let artifact =
+        Compiler::compile_block(block, Target::new(features, features).unwrap()).unwrap();
+    let emitted: Vec<u32> = artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    // 首个未使用 GPR 为 X5：入口保存 X5、循环内零 ADD X16, X27, X0、两次访存改用 [X5, #8/#16]。
+    let add_x5_x27_x0 = 0x8b00_0365u32;
+    let add_x16_x27_x0 = 0x8b00_0370u32;
+    assert!(emitted.contains(&add_x5_x27_x0), "{emitted:08x?}");
+    assert!(!emitted.contains(&add_x16_x27_x0), "{emitted:08x?}");
+    assert!(emitted.contains(&0xf940_04a1), "{emitted:08x?}"); // LDR X1, [X5, #8]
+    assert!(emitted.contains(&0xf940_08a2), "{emitted:08x?}"); // LDR X2, [X5, #16]
+    // 入口存 X5 到 Frame，出口从 Frame 恢复 X5。
+    let str_x5_frame = 0xf900_0385 | ((crate::state::Frame::register_offset(5) / 8) << 10);
+    let ldr_x5_frame = 0xf940_0385 | ((crate::state::Frame::register_offset(5) / 8) << 10);
+    assert!(emitted.contains(&str_x5_frame), "{emitted:08x?}");
+    assert!(emitted.contains(&ldr_x5_frame), "{emitted:08x?}");
 }

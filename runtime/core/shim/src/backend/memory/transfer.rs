@@ -79,17 +79,10 @@ impl Compiler {
         if ordering == Ordering::Plain
             && (matches!(destination, Register::Zero)
                 || self.ordinary_a64_gpr(destination).is_some())
+            && let Some(base) = operand.cached_base
+            && self.hardware_register(destination) != Some(base)
         {
-            let next = if operand.native_base {
-                self.a64_reuse_base
-            } else {
-                operand.cached_base
-            };
-            if let Some(base) = next
-                && destination != Register::Gpr(base)
-            {
-                self.a64_mapped_base = Some(base);
-            }
+            self.a64_mapped_base = Some(base);
         }
         Ok(())
     }
@@ -111,20 +104,37 @@ impl Compiler {
             ),
             MemoryAddress::Indexed { base, .. } => (false, base == destination),
         };
+        let a64_alias_safe = self.isa != Isa::A64
+            || self.aliased(destination).is_none()
+            || preserves_input
+            || !address_input
+            || (operand.original_base
+                && match address {
+                    MemoryAddress::Offset(address) => {
+                        address.base == Value::Register(destination)
+                            && address.index.map(|index| index.register) != Some(destination)
+                    }
+                    MemoryAddress::Indexed { base, .. } => base == destination,
+                });
         // A64 Data Abort 可把非实际基址/索引的 load 目的置 UNKNOWN。x64 全宽目的
         // 在故障后整条重做时被完整覆盖，直接写入，只影响交给 guest 的故障现场（与
         // Box64 相同）；目的同时是地址输入时重做需要原值，仍经 scratch 提交，除非原值
         // 能从 Rn 重建（[`Self::x64_rebuilt_base`]）。8/16 位与高字节目的保留其余位，
-        // 同样经 scratch。
+        // 同样经 scratch。A64 驻留别名寄存器直接写硬件载体，仅在合成地址自覆盖时经 x17。
         match destination {
-            Register::Gpr(index)
-                if index < 31
-                    && !Self::reserved(index)
-                    && !partial
-                    && (self.isa != Isa::X64 || preserves_input || rebuilt || !address_input) =>
-            {
-                index
-            }
+            Register::Gpr(_) => match self.hardware_register(destination) {
+                Some(hw)
+                    if !partial
+                        && a64_alias_safe
+                        && (self.isa != Isa::X64
+                            || preserves_input
+                            || rebuilt
+                            || !address_input) =>
+                {
+                    hw
+                }
+                _ => 17,
+            },
             Register::Zero => 31,
             _ => 17,
         }
@@ -217,11 +227,7 @@ impl Compiler {
             Value::Register(register) if self.ordinary_a64_gpr(register).is_some()
         );
         if ordering == Ordering::Plain && plain_source {
-            self.a64_mapped_base = if operand.native_base {
-                self.a64_reuse_base
-            } else {
-                operand.cached_base
-            };
+            self.a64_mapped_base = operand.cached_base;
         }
         Ok(())
     }

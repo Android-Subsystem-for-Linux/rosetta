@@ -41,8 +41,24 @@ impl Compiler {
         // SP 故障出口使用 canonical 状态，必须在借用普通寄存器前检查。
         let sources: &[Register] = if load { &[] } else { &registers };
         let operand = self.pair_address(address, width.bits() / 8, instruction, sources)?;
-        let protected = registers
-            .map(|register| matches!(register, Register::Gpr(index) if Self::reserved(index)));
+        let (addr_base, addr_index) = match address {
+            MemoryAddress::Offset(address) => (
+                match address.base {
+                    Value::Register(register) => Some(register),
+                    _ => None,
+                },
+                address.index.map(|index| index.register),
+            ),
+            MemoryAddress::Indexed { base, .. } => (Some(base), None),
+        };
+        let protected = registers.map(|register| {
+            matches!(register, Register::Gpr(_))
+                && (self.hardware_register(register).is_none()
+                    || (load
+                        && self.aliased(register).is_some()
+                        && !operand.original_base
+                        && (addr_base == Some(register) || addr_index == Some(register))))
+        });
         let two_protected = protected == [true, true] && registers[0] != registers[1];
         let borrow = (two_protected && (!load || operand.writeback.is_some()))
             .then(|| self.pair_scratch(registers, address));
@@ -66,7 +82,9 @@ impl Compiler {
         for slot in 0..2 {
             targets[slot] = match registers[slot] {
                 Register::Zero => 31,
-                Register::Gpr(index) if !protected[slot] => index,
+                register if !protected[slot] => {
+                    self.hardware_register(register).expect("direct pair gpr")
+                }
                 _ if two_protected => {
                     if let Some(borrow) = borrow {
                         [17, borrow][slot]
@@ -125,10 +143,15 @@ impl Compiler {
             self.memory_checkpoint(instruction, &after);
         }
         if let Some(base) = operand.cached_base
+            && !protected[0]
+            && !protected[1]
             && registers.iter().all(|&register| {
                 matches!(register, Register::Zero) || self.ordinary_a64_gpr(register).is_some()
             })
-            && (!load || !registers.contains(&Register::Gpr(base)))
+            && (!load
+                || registers
+                    .iter()
+                    .all(|&register| self.hardware_register(register) != Some(base)))
         {
             self.a64_mapped_base = Some(base);
         }

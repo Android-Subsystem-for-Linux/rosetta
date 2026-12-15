@@ -27,10 +27,9 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// 产物折叠 range 内的 guest 数据之前调用：每页都须 guest 可写、不是协议页，且写
-    /// 故障未达预算。满足时去掉宿主写权限并返回 true，之后读到的字节在下一次写故障
-    /// 之前不变（mprotect 的 TLB 维护完成时，此前经旧映射的 store 都已完成）。只读页
-    /// 不折叠：映射编辑只对可执行页与监视页暂停。
+    /// 产物折叠 range 内的 guest 数据之前调用：每页须为非协议页，且要么 guest 可写
+    /// 且写故障未达预算（去掉宿主写权限进 `watched`），要么为只读页（`PROT_READ` 且无
+    /// `PROT_WRITE`，记录进 `folded_readonly`，无需 `mprotect`，由映射编辑负责暂停撤销）。
     pub(in crate::runtime) fn watch_data(&mut self, range: Range<u64>) -> io::Result<bool> {
         if range.is_empty() || range.end > self.capacity()? {
             return Ok(false);
@@ -39,14 +38,23 @@ impl AddressSpace {
         let foldable = (first..range.end)
             .step_by(Self::PAGE_SIZE as usize)
             .all(|page| {
-                self.watchable(page).is_some()
-                    && self
-                        .faults
-                        .get(&page)
-                        .is_none_or(|&faults| faults < FOLD_FAULTS)
+                self.readable_only(page)
+                    || (self.watchable(page).is_some()
+                        && self
+                            .faults
+                            .get(&page)
+                            .is_none_or(|&faults| faults < FOLD_FAULTS))
             });
         if foldable {
-            self.watch_code(range)?;
+            let mut page = first;
+            while page < range.end {
+                if self.readable_only(page) {
+                    self.folded_readonly.insert(page);
+                } else {
+                    self.watch_code(page..page + Self::PAGE_SIZE)?;
+                }
+                page += Self::PAGE_SIZE;
+            }
         }
         Ok(foldable)
     }
@@ -68,9 +76,9 @@ impl AddressSpace {
     }
 
     /// 映射编辑按区间簿重设了宿主权限：仍可写的监视页重新去写，不再可写的页退出
-    /// 监视。
+    /// 监视；与编辑相交的只读折叠页已在暂停下撤下读者，从 `folded_readonly` 移除。
     pub(in crate::runtime) fn rewatch_code(&mut self, range: Range<u64>) -> io::Result<()> {
-        let pages: Vec<u64> = self.watched.range(range).copied().collect();
+        let pages: Vec<u64> = self.watched.range(range.clone()).copied().collect();
         for page in pages {
             match self.watchable(page) {
                 Some(protection) => self.guest_protect(page, protection & !libc::PROT_WRITE)?,
@@ -78,6 +86,10 @@ impl AddressSpace {
                     self.watched.remove(&page);
                 }
             }
+        }
+        let ro_pages: Vec<u64> = self.folded_readonly.range(range).copied().collect();
+        for page in ro_pages {
+            self.folded_readonly.remove(&page);
         }
         self.sync_watched_count();
         Ok(())
@@ -90,6 +102,7 @@ impl AddressSpace {
                 self.guest_protect(page, protection)?;
             }
         }
+        self.folded_readonly.clear();
         self.sync_watched_count();
         Ok(())
     }
@@ -117,9 +130,33 @@ impl AddressSpace {
         self.watched.range(first..range.end).next().is_some()
     }
 
+    /// range 是否有已折叠的只读数据页。
+    pub(in crate::runtime) fn has_folded_readonly(&self, range: Range<u64>) -> bool {
+        if range.start >= range.end {
+            return false;
+        }
+        let first = range.start & !(Self::PAGE_SIZE - 1);
+        self.folded_readonly
+            .range(first..range.end)
+            .next()
+            .is_some()
+    }
+
     fn sync_watched_count(&self) {
         self.watched_count
             .store(self.watched.len(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// 非协议只读页（如 Full-RELRO `.got.plt`）：不可写，折叠无需去写保护。
+    fn readable_only(&self, page: u64) -> bool {
+        self.ledger
+            .as_ref()
+            .and_then(|ledger| ledger.get(page))
+            .is_some_and(|(_, entry)| {
+                !entry.protocol
+                    && entry.protection & libc::PROT_READ != 0
+                    && entry.protection & libc::PROT_WRITE == 0
+            })
     }
 
     /// 来源页须可执行才会被读成代码，因此只按 guest 可写判断。

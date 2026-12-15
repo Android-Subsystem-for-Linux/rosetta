@@ -146,3 +146,76 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
         assert_eq!(words[door + 1], 0xd61f_0220);
     }
 }
+
+#[test]
+fn a64_folded_plt_emits_constant_exit_slot_and_preserves_step_recovery() {
+    // 0x1000: ADRP X16, #0x3000; LDR X17, [X16, #0x10]; ADD X16, X16, #0x10; BR X17
+    let plt_words: [u32; 4] = [0xd000_0010, 0xf940_0a11, 0x9100_4210, 0xd61f_0220];
+    let plt_bytes: Vec<u8> = plt_words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let got_addr = 0x3010u64;
+    let target_pc = 0x2_0000u64;
+
+    let dynamic = Compiler::compile(
+        Source::new(Isa::A64, PC, plt_bytes.as_slice()).unwrap(),
+        target(),
+    )
+    .unwrap();
+    assert_eq!(
+        dynamic.state_points().iter().filter(|p| p.memory).count(),
+        1
+    );
+    assert!(!dynamic.exit_slots().iter().any(|s| s.pc == target_pc));
+
+    let reads = Reads::new(
+        vec![(got_addr, Arc::from(target_pc.to_le_bytes().as_slice()))],
+        None,
+    )
+    .unwrap();
+    let folded = Compiler::compile(
+        Source::new(Isa::A64, PC, plt_bytes.as_slice())
+            .unwrap()
+            .with_reads(reads),
+        target(),
+    )
+    .unwrap();
+    assert_eq!(folded.state_points().iter().filter(|p| p.memory).count(), 0);
+    assert!(folded.exit_slots().iter().any(|s| s.pc == target_pc));
+    assert!(!folded.rebase_safe);
+
+    // 核对 6 条热路径指令每个偏移点的精确恢复（adrp -> load -> add -> branch）。
+    let mut saved = Frame::new(Isa::A64);
+    saved.gpr[16] = 0xaaaa;
+    saved.gpr[17] = 0xbbbb;
+    let native = crate::recovery::NativeState {
+        gpr: saved.gpr,
+        sp: 0,
+        pc: 0,
+        flags: 0,
+        q: saved.q,
+        fpcr: 0,
+        fpsr: 0,
+        syndrome: None,
+    };
+    let at_entry = folded.recover(0, &native, &saved, false).unwrap();
+    assert_eq!(
+        (at_entry.pc, at_entry.gpr[16], at_entry.gpr[17]),
+        (PC, 0xaaaa, 0xbbbb)
+    );
+    let at_load = folded.recover(4, &native, &saved, false).unwrap();
+    assert_eq!(
+        (at_load.pc, at_load.gpr[16], at_load.gpr[17]),
+        (PC + 4, 0x3000, 0xbbbb)
+    );
+    saved.gpr[17] = target_pc;
+    let at_add = folded.recover(8, &native, &saved, false).unwrap();
+    assert_eq!(
+        (at_add.pc, at_add.gpr[16], at_add.gpr[17]),
+        (PC + 8, 0x3000, target_pc)
+    );
+    saved.gpr[16] = got_addr;
+    let at_exit = folded.recover(16, &native, &saved, false).unwrap();
+    assert_eq!(
+        (at_exit.pc, at_exit.gpr[16], at_exit.gpr[17]),
+        (target_pc, got_addr, target_pc)
+    );
+}

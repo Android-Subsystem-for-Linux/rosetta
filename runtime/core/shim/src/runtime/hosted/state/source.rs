@@ -68,7 +68,7 @@ impl State {
                 || code.get(pc, isa).is_some_and(|current| {
                     Code::depends_on(&current, written..written + AddressSpace::PAGE_SIZE)
                 }))
-            && let Some(step) = Self::single_step(&space, &mut code, pc)?
+            && let Some(step) = Self::single_step(&space, &mut code, pc, isa)?
         {
             return Ok(match step {
                 Some(executable) => Entry::Code(executable, base, code.tables()),
@@ -254,26 +254,25 @@ impl State {
         Ok(current)
     }
 
-    /// 按当前字节只译一条 x64 指令，执行一次即弃，不准入原生索引；本条写入
-    /// 本页后续字节时，下一条从分派器按新字节译码。对应 Box64 写故障命中
-    /// 当前块时退出到解释器执行。返回 None 表示无法完整取得这条指令，交给
-    /// 普通取码路径报告故障；Some(None) 表示代码区满。
+    /// 按当前字节只译一条指令，执行一次即弃，不准入原生索引；本条写入
+    /// 本页后续字节或写保护数据页时，下一条从分派器按新字节译码。返回 None 表示
+    /// 无法完整取得这条指令，交给普通取码路径报告故障；Some(None) 表示代码区满。
     fn single_step(
         space: &AddressSpace,
         code: &mut Code,
         pc: u64,
+        isa: Isa,
     ) -> io::Result<Option<Option<Arc<Executable>>>> {
-        const LONGEST: usize = 15;
-        let Ok(bytes) = space.read_code(pc, LONGEST) else {
+        let longest = if isa == Isa::A64 { 4 } else { 15 };
+        let Ok(bytes) = space.read_code(pc, longest) else {
             return Ok(None);
         };
-        let Ok(instruction) =
-            crate::frontend::decode(Isa::X64, &bytes, pc, code.target.guest_a64())
+        let Ok(instruction) = crate::frontend::decode(isa, &bytes, pc, code.target.guest_a64())
         else {
             return Ok(None);
         };
-        let source = Source::new(Isa::X64, pc, &bytes[..usize::from(instruction.length)])
-            .expect("decoded x64 instruction");
+        let source = Source::new(isa, pc, &bytes[..usize::from(instruction.length)])
+            .expect("decoded guest instruction");
         match code.publish_transient(source) {
             Ok(executable) => Ok(Some(Some(executable))),
             Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {

@@ -18,21 +18,29 @@ impl Compiler {
                 "x64 target has no linear address width",
             ));
         }
-        let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
+        let mut aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let chainable = !aliases.is_exclusive() && deferred.is_empty();
         let targets = Self::control_targets(&instructions, entry_pc, &continuations);
-        let shadows = if source.isa() == Isa::X64 {
-            let mut entries = vec![entry_pc];
-            entries.extend_from_slice(&continuations);
+        let mut entries = vec![entry_pc];
+        entries.extend_from_slice(&continuations);
+        if source.isa() == Isa::X64 {
             for instruction in &instructions {
                 if Self::needs_atomic_exclusion(&instruction.operation) {
                     entries.extend([instruction.pc, instruction.next_pc()]);
                 }
             }
-            shadow::Shadows::plan(&instructions, &entries)
-        } else {
-            shadow::Shadows::default()
-        };
+        }
+        let shadows = shadow::Shadows::plan(
+            source.isa(),
+            &instructions,
+            &entries,
+            &continuations,
+            &aliases,
+        );
+        let fallback_aliases = (!shadows.is_empty()).then(|| aliases.clone());
+        if source.isa() == Isa::A64 && !shadows.is_empty() {
+            aliases.claim_saved_gprs(shadows.carriers());
+        }
         let input = (
             &source,
             entry_pc,
@@ -46,11 +54,11 @@ impl Compiler {
         if shadows.is_empty() || shadows.verify(artifact.code(), &artifact.native_entries()) {
             return Ok(artifact);
         }
-        // 机器码上某个读取点的影子可能过期：不带影子重新发射。
+        // 机器码上某个读取点的影子可能过期：仅去掉影子及其占位载体后重新发射，保留其余别名。
         let Artifact {
             source, deferred, ..
         } = artifact;
-        let aliases = aliases::Aliases::default();
+        let aliases = fallback_aliases.unwrap_or_default().without_saved_gprs();
         let input = (
             &source,
             entry_pc,
@@ -411,9 +419,9 @@ impl Compiler {
                     .all(|next| !self.labels.contains_key(&next.pc))
             {
                 self.a64_mapped_base = None;
-                self.a64_plt_emit(&instructions[position..position + 4], plt)?;
-                skip = 2;
-                next_pc = instructions[position + 2].next_pc();
+                let folded = self.a64_plt_emit(&instructions[position..position + 4], plt)?;
+                skip = if folded { 3 } else { 2 };
+                next_pc = instructions[position + skip].next_pc();
                 continue;
             }
             // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
