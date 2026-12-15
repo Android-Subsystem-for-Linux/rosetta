@@ -182,6 +182,9 @@ func (c *cpubench) prepare(driver string) error {
 		if err := c.d.push(driver, "hosted-probe"); err != nil {
 			return err
 		}
+		if err := c.t.pushAndroidLibs(c.d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+			return err
+		}
 		identity["driver"], _ = fileDigest(driver)
 		for label, path := range c.peers {
 			if err := c.d.push(path, "peer-"+label); err != nil {
@@ -223,7 +226,7 @@ func (c *cpubench) command(side, benchmark string) string {
 			"ref/box64", "bin/"+benchmark+"-x86_64"), arguments...)
 	default:
 		isa, label, _ := strings.Cut(side, ":")
-		program = append([]string{"./hosted-probe", "-peer", "./peer-" + label, "-rootfs", "./rootfs-" + isa,
+		program = append([]string{"env", "LD_LIBRARY_PATH=" + c.d.dir, "./hosted-probe", "-peer", "./peer-" + label, "-rootfs", "./rootfs-" + isa,
 			"-data-dir", "./data", "-result", "./result.json", "-log", "./hosted.log", "-stdout", "./out.txt",
 			"-stderr", "./err.txt", "-timeout", "30m", "--", "/cpu/" + benchmark}, arguments...)
 		// Every run starts from an empty dataDir, without the previous persistent translations.
