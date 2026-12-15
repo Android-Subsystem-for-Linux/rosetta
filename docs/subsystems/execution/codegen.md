@@ -9,7 +9,7 @@ shim 的 A64 与 x64 前端共用一个 A64 后端。本页回答后端生成的
 | guest 地址 | 加窗口基址 x27 后直接访存，不做逐访存检查；窗口两端保护页报告越界 |
 | TPIDR_EL0 / guest TLS | 读写 Frame 中的线程私有槽，热产物中驻留在空闲 GPR |
 | A64 SVC | 离开生成码，由 Sentry 处理 Linux 系统调用 |
-| x64 SYSCALL | 先经 xta64 转换 x64 调用约定，再走 A64 系统调用路径 |
+| x64 SYSCALL | 命中执行映像直通白名单时直接经 `platform/asl` 亲和门铃交 Sentry 并在 x64 原地续跑；其余经纯汇编 `interwork_leave_syscall` 交 xta64 转换 |
 
 ```mermaid
 flowchart TB

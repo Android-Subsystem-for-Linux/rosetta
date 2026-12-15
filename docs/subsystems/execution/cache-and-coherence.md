@@ -100,7 +100,7 @@ flowchart TB
 | guest `IC IVAU` + `DSB` | `IC IVAU` 执行真实指令并将行地址记入 `Frame` 16 项暂存（满则先回 Rust 交付再重试）；`DSB` 执行真实指令且暂存非空时回 Rust 合并交付，按行地址与映射 dev/ino/偏移查找本 AS 别名，推进 `revision` 并撤销字节确已改变的产物（不暂停其他线程）。`ISB` 原样执行不离场；guest 读 `CTR_EL0` 清除 `DIC` 位 |
 | x64 写入受监视页 / 折叠数据页 | 见下方 [x64 自修改代码](#x64-自修改代码)与[折叠的 guest 数据](#折叠的-guest-数据) |
 | 改变已有 guest 代码的 `mmap`/`mprotect`/`munmap` | 按[映射编辑顺序](hosted.md#暂停入场与关闭)暂停并排空执行线程，撤下范围内原生准入；仅授予 EXEC 或仅改数据页不暂停 |
-| Sentry 代写 guest 缓冲的 syscall（`read`/`readv`/`pread64`/`preadv*`/`recv*`/`process_vm_readv`） | Sentry 经自有映射写入不触碰执行端写保护；执行端按 Context ID 位图记录代写标记，待该 Context 回到执行线程时撤下全部 x64 监视页产物准入（折叠数据读取者仅在实际字节变化时撤下） |
+| Sentry 代写 guest 缓冲的 syscall（`read`/`pread64`/`getdents64`/`getrandom`/`recvfrom` 及 `readv`/`preadv*`/`recvmsg`/`recvmmsg`/`process_vm_readv`） | Sentry 经自有映射写入不触碰执行端写保护；执行端按 Context ID 在无锁定长槽位 `[AtomicU64; 2]` 记录目标缓冲区间（多缓冲调用记全范围），待该 Context 回到执行线程时若存在监视页则仅对相交监视页撤下准入（折叠数据读取者仅在实际字节变化时撤下）；常规栈/堆 `read` 零误扫 |
 | 未经上述事件的外部写入 | 其他进程经共享映射/文件改写代码页或截短越过 EOF 时继续执行旧翻译（与 Box64 及 A64 无缓存维护硬件一致） |
 
 ### x64 自修改代码

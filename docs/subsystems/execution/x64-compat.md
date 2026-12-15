@@ -56,10 +56,10 @@ sequenceDiagram
 
 | 接口 / 结构 | 契约 |
 |---|---|
-| `SHIM_PREPARE_EXECUTION` | 返回 `O_CLOEXEC` 映像 FD；未知命令 `ENOTTY`，非法配置 `EINVAL`。`mmap` 仅允许 `PROT_READ \| PROT_EXEC`（禁止可写）；偏移 `EXECUTION_ENTER` 为入口，`EXECUTION_RETURN` 为直接调用返回点；拷贝字节到普通内存仅得 `UDF`（`SIGILL`）。同一地址空间只允许一组配置（冲突 `EINVAL`），`fork` 继承，`exec` 后可重设 |
-| `ExecutionConfig` | `isa = EXECUTION_ISA_X64`；`nan_mode`（0 精确 / 1 原生）；`round_mode`（0 精确 / 1 原生 / 2 仅整数转浮点原生）；`bridge_cache`（0 或 `ExecutionBridgeCache` 地址） |
-| `ExecutionStateView` | 三段独立地址：`ExecutionRegisters`（16 GPR、RFLAGS、RIP、XMM0–15、YMM 高半部）、`ExecutionSegments`（FS/GS 基址）、`ExecutionFloatingPoint`（FCW/FSW/FTW/FOP、选择子、MXCSR、FIP/FDP、80 位 ST(i)/MMi）。读入缺页保留 A64 参数重试；写回缺页暂存 x64 现场经 Sentry 建映射后再完成写回 |
-| `ExecutionEvent` | `Retry`（缺页/异步信号已交付）、`Syscall`（已越过 `SYSCALL`，RCX/R11 更新）、`Breakpoint`（已越过 `INT3`）、`Interrupt`（指向 `INT n`）、`GeneralProtection`/`DivideError`/`FloatingPoint`（指向故障指令）、`Unsupported`（未实现指令，无回退） |
+| `SHIM_PREPARE_EXECUTION` | 返回 `O_CLOEXEC` 映像 FD；未知命令 `ENOTTY`，非法配置 `EINVAL`。`mmap` 仅允许 `PROT_READ \| PROT_EXEC`（禁止可写）；映像含 6 个固定偏移入口：`EXECUTION_ENTER`（+0，A64 常规入场）、`EXECUTION_RETURN`（+4，A64 bridge 返回点）、`EXECUTION_SYSCALL_RESTART`（+8，A64 直通 syscall 重启点）、`EXECUTION_SYSCALL_RESUME`（+12，A64 直通 syscall 恢复点）、`EXECUTION_CALL`（+16，A64 反向回调快入场）与 `EXECUTION_CALLBACK_RETURN`（+20，x64 反向回调哨兵返回点）；拷贝字节到普通内存仅得 `UDF`（`SIGILL`）。同一地址空间只允许一组配置（冲突 `EINVAL`），`fork` 继承，`exec` 后可重设 |
+| `ExecutionConfig` | `isa = EXECUTION_ISA_X64`；`nan_mode`（0 精确 / 1 原生）；`round_mode`（0 精确 / 1 原生 / 2 仅整数转浮点原生）；`bridge_cache`（0 或 `ExecutionBridgeCache` 地址）；`syscall_map`（512 项 `u16`，`0` 表示禁用、`a64_nr + 1` 表示直通目标 A64 系统调用号，由 Sentry `validConfig` 逐项校验） |
+| `ExecutionStateView` | 三段独立地址（`ExecutionRegisters`、`ExecutionSegments`、`ExecutionFloatingPoint`）及 `flags`（`EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 逐线程控制直通系统调用开关，如 Box64 SUD 开启时置位）。读入缺页保留 A64 参数重试；写回缺页暂存 x64 现场经 Sentry 建映射后再完成写回 |
+| `ExecutionEvent` | `Retry`（缺页/异步信号已交付）、`Syscall`（已越过 `SYSCALL`，RCX/R11 更新）、`Breakpoint`（已越过 `INT3`）、`Interrupt`（指向 `INT n`）、`GeneralProtection`/`DivideError`/`FloatingPoint`（指向故障指令）、`Unsupported`（未实现指令，无回退）、`Returned`（反向回调命中 `EXECUTION_CALLBACK_RETURN`，`detail` 携带 `RAX`） |
 
 **调用方的 A64 信号处理器开始运行前，公开状态必然已写回。**
 
@@ -71,7 +71,7 @@ sequenceDiagram
 - 仅登记全寄存器传参（`RDI..R9 → x0..x5`、`XMM0..7 → V0..V7`）且返回在 `RAX/RDX` 或 `XMM0` 的函数；可变参数、栈参数、结构体与 x87 返回值走常规 `Breakpoint`。
 - 缓存宜按页对齐并独占所在页，以便 shim 编译期[折叠缓存槽](cache-and-coherence.md#折叠的-guest-数据)时避免无关写入触发页写保护故障。
 
-实现位置：设备与映像在 `runtime/core/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/shim/src/runtime/files/execution.rs`，原生切换与直接调用在 `runtime/core/shim/src/runtime/gate.rs` 与 `runtime/core/shim/src/runtime/asm/bridge.S`。
+实现位置：设备与映像在 `runtime/core/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/shim/src/runtime/files/execution.rs`，统一纯汇编原生互调层在 `runtime/core/shim/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S}`，缺页/DIT/非空 x87 栈冷回退在 `runtime/core/shim/src/runtime/gate.rs`。
 
 ---
 
@@ -94,16 +94,20 @@ flowchart TB
     G & H & I --> C
 ```
 
-- 首次调用 `Run` 时把 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND` 传给 `/dev/shim` 并登记直接调用缓存；公开寄存器视图直接指向 `x64emu_t.regs`（编译期 `offset_of!` 断言布局一致），仅 x87/MMX/MXCSR 在每次进出时以纯整数就近偶数舍入导入导出（不触碰 guest FPCR/FPSR）。
-- `guest/xta64/interop/` 通过强制包含改名头文件包装 `3rdparty/box64/src/` 下的 `signals/signals.c` 与 `tools/bridge.c`（不改只读 `3rdparty/box64` 源码）：信号处理器若在“导入完成至导出完成”窗口触发，先幂等导出公开状态再交 Box64 处理器；`FreeBridge` 卸载库前先清缓存。
+- 首次调用 `Run` 时把 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND`、直接调用缓存与 77 项经 `x64syscall.c` 核实的无对齐/无标志转换直通系统调用表（`guest/xta64/src/syscalls.rs`，调试日志或 Wine 模式下全空）传给 `/dev/shim`；公开寄存器视图直接指向 `x64emu_t.regs`（编译期 `offset_of!` 断言布局一致），`ExecutionStateView.flags` 每轮按 `emu->sud_enabled` 同步，x87/MMX/MXCSR 以纯整数就近偶数舍入导入导出（不触碰 guest FPCR/FPSR）。
+- `guest/xta64/interop/` 通过强制包含改名头文件零侵入包装 `3rdparty/box64/src/` 下的 `libtools/signals.c`、`tools/bridge.c`、`os/sysinfo.c` 与 `dynarec/dynarec.c`（不改只读 `3rdparty/box64` 源码）：信号处理器在“导入完成至导出完成”窗口触发时先幂等导出公开状态再交 Box64；`FreeBridge` 卸载库前先清缓存；`DynaCall`（`guest/xta64/src/callback.rs`）在常规回调前提下跳过 `EmuRun`/`SigSetJmp`/`PushExit`，直接调用映像的 `EXECUTION_CALL`（`quitonlongjmp`/`need_jmpbuf`/非空 x87 栈等特殊情形原样委托 `xta64_dyna_call`）。
 
-### 原生调用内的 ISA 切换（`Gate::native`）
+### 统一纯汇编互调层（`interwork`）、直通系统调用与反向回调
 
-`enter` 入口、x64 `SYSCALL` 与 x64 `INT3` 三类切换出口不回 Rust 运行循环：生成码经 `shim_gate_leave` 在宿主栈调用 `Gate::native`，读写公开状态（经窗口直接读/写叶，无系统调用、不取 AS 锁），切换 `Frame` ISA 与现场并经跳转表原路入场。若目标未准入、有暂存 IC 行或状态页缺页，才回 Rust 走常规路径。
+全部跨 ISA 原生互调统一经 `Frame.interwork` 首部 8 槽 4 字节分支表进入 `interwork.S` / `interwork_entry.S` / `interwork_callback.S`（DIT 下经 `shim_interwork_dit` 退回 Rust 冷路径 `Gate`），零 Rust 往返：
+
+1. **常规入场与离场（`enter` / `leave`）**：`EXECUTION_ENTER` 与未命中简单缓存（或带前缀）的 `INT3`、状态型 `SYSCALL` 均在纯汇编中完成边界与读写探测、按需内联停放外层 bridge、全 160 B `ExecutionFloatingPoint` 与 256 B `YMM` 高半同步、5 指令 `fpcr_from_mxcsr`、8/16/32/64 位 `ADD`/`SUB`/`AND`/`OR`/`XOR`/`INC`/`DEC` 无分支延迟标志物化，并经 `LookupCache` 直跳目标。罕见延迟标志、缺页或暂存 IC 非空时无副作用退回 `Gate`。
+2. **高频 x64 `SYSCALL` 直达 Sentry**：`interwork_syscall` 用 8 条指令检查 `!(view.flags & DISABLE)` 与 `syscall_map[RAX]`；命中白名单的 77 项系统调用直接离场到 `State::run()`，L1 预写 `ExecutionStateView` 与 288 B A64 栈 `ExecutionCall` 后保持 `Frame` 为 `Isa::X64`，经 `platform/asl` 亲和门铃 `DOORBELL_RUN_AFFINE_RET` 零 `xta64` 往返直接回传 `ret_val`。阻塞迁移或 Checkpoint 恢复至 `EXECUTION_SYSCALL_RESUME` 重载 x64，`SA_RESTART` 恢复至 `EXECUTION_SYSCALL_RESTART`（强制重载 A64 浮点寄存器防 `D8..D15` 污染，推进 `PC += 4` 后重发）。
+3. **反向回调直通（`EXECUTION_CALL` / `EXECUTION_CALLBACK_RETURN`）**：`xta64::callback::dyna_call` 经 `EXECUTION_CALL(target_pc, &view)` 在纯汇编内校验 `FTW == 0xffff` 并向 x64 栈压入 `EXECUTION_CALLBACK_RETURN` 哨兵后直跳 x64；x64 `RET` 命中哨兵后校验 `FTW == 0xffff`、写回 `RAX`/`RDX`/`R12..R15`/`XMM0`/`XMM1`/`x87_status`/`mxcsr` 并恢复 A64 调用方现场返回 `ExecutionExit::Returned`；非空 x87 栈（如 `long double` 返回）自动退回 `Gate::leave` 完整导出，回调中途出现 `INT3`/状态型 syscall/缺页时无缝衔接共享 `Run` 循环至 `Returned`。
 
 ### bridge 直接调用
 
-xta64 在 `INT3` 慢路径首次遇到 `isSimpleWrapper(w) != 0` 的 bridge 时（日志未打开）将其登记到 `bridge_cache`。此后 x64 执行到该单字节 `INT3` 时不经过 `Gate` 或 Box64 wrapper，直接经 `shim_bridge` 切换至 A64 目标函数并返回：
+xta64 在 `INT3` 慢路径首次遇到 `isSimpleWrapper(w) != 0` 的 bridge 时（日志未打开）将其登记到 `bridge_cache`。此后 x64 执行到该单字节 `INT3` 时不经过 Box64 wrapper，直接经 `interwork.S` 中的 `shim_bridge` 切换至 A64 目标函数并返回：
 
 ```mermaid
 sequenceDiagram
@@ -111,17 +115,17 @@ sequenceDiagram
     participant C as shim_bridge（调用）
     participant F as A64 目标（生成码）
     participant R as shim_bridge（返回）
-    X->>C: CALL bridge，INT3 经 Frame.bridge 进入
-    C->>C: 查缓存（已折叠则跳至 BRIDGE_DIRECT），保存 544 B 记录到 A64 栈
+    X->>C: CALL bridge，INT3 经 Frame.interwork 进入
+    C->>C: 查缓存（已折叠则跳至 INTERWORK_BRIDGE_DIRECT），保存 544 B 记录到 A64 栈
     C->>F: 转换参数、LR 指向 EXECUTION_RETURN、查查找缓存/A64 跳转表
-    F->>R: RET 到映像返回点，进入 BRIDGE_RETURN
+    F->>R: RET 到映像返回点，进入 INTERWORK_BRIDGE_RETURN
     R->>R: 恢复 x64 现场，x0/x1 → RAX/RDX
     R->>X: 直接弹出 x64 栈顶返回地址并跳回调用方
 ```
 
-- **低开销现场保存**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`Gate::park`）。
+- **低开销现场保存**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`interwork_enter` / `interwork_callback_call` 内联停放或冷路径 `Gate::park`）。
 - **浮点环境优化**：FPCR 仅在两侧不同时写入；FPSR 两侧共用不保存不切换（原每次往返四次读写 FPSR 占 SQLite `speedtest1` bridge 耗时约一半）。
-- **编译期折叠与 checkpoint 安全**：单 `INT3` 产物编译期折叠已登记槽，直接从 `Frame::BRIDGE_DIRECT` 进入跳过 10 条探测指令；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
+- **编译期折叠与 checkpoint 安全**：单 `INT3` 产物编译期折叠已登记槽，直接从 `Frame::INTERWORK_BRIDGE_DIRECT` 进入跳过 10 条探测指令；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
 
 ---
 
