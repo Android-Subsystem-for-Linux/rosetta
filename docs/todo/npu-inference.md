@@ -25,7 +25,6 @@ flowchart LR
 
 **需要用户确认的事项**：
 - Phase 2 开工前：QNN 运行库能否随 APK 分发。POM 写的许可证是 “Qualcomm AI Hub Model License”，条款见 AAR 内的 `LICENSE.pdf`。
-- Phase 3（LiteRT 第二表面）开工前：是否要做。
 
 **设备**：共享真机 `ERLDU19614006718` 是麒麟 980（API 29，NNAPI 1.1 NPU 驱动 `ipuadaptor`），只能验证 NNAPI 路径。用前先看 `/proc/loadavg`。Phase 2 需要一台骁龙 8 Gen 1 或更新的真机，目前没有。正确性验证用模拟器 Pixel_9a_2（API 36）。
 
@@ -384,13 +383,8 @@ Phase 1 验收：
 - 冷编译和缓存命中分别计时。
 - QNN 初始化失败时报告无后端，客体回落 CPU。
 
-### 6.3 Phase 3（可选，需用户确认）
+### 6.3 Phase 3（可选）
 
-- **LiteRT 第二表面**：服务已有 `.tflite` 模型，并让联发科、Google Tensor 的 NPU 获得一等支持。实施时注意：
-  - 同一目录有多个 `libLiteRtDispatch_*.so` 时，LiteRT 只加载第一个（上游 issue #11250，编译插件的同类问题是 #12362），所以每个厂商要放独立目录。
-  - 预编译库用 GCS 上带版本号的 `https://storage.googleapis.com/litert/binaries/<ver>/android_arm64/`，不用 `latest/`。
-  - 官方 Python wheel 把运行时静态链进 `libpywrap_litert_common.so`，替换 `libLiteRt.so` 对 Python 无效。
-  - LiteRT C++ SDK 经 `LiteRtRuntimeCApiStruct` 函数表调用运行时，客体要提供这张表。
 - **x86_64 客体**：给 xta64 中的 x86_64 ORT 编一份同样的 EP，协议不变。
 
 ### 6.4 真机测量口径
