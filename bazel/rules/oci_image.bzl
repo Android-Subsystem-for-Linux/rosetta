@@ -30,6 +30,7 @@ def _oci_image_impl(ctx):
     args.add(ctx.file.program)
     args.add(ctx.file.ca_certs)
     args.add(ctx.info_file)
+    args.add(ctx.executable._zstd)
     args.add(out_tar)
     args.add(out_json)
 
@@ -43,6 +44,7 @@ def _oci_image_impl(ctx):
             ctx.file.ca_certs,
             ctx.info_file,
         ]),
+        tools = [ctx.executable._zstd],
         outputs = [out_tar, out_json],
         mnemonic = "OciImage",
         progress_message = "Packaging deterministic OCI image %s" % ctx.label,
@@ -74,6 +76,11 @@ oci_image = rule(
         "_script": attr.label(
             default = Label("//bazel/rules:oci_image.py"),
             allow_single_file = True,
+        ),
+        "_zstd": attr.label(
+            default = Label("@zstd//:zstd_cli"),
+            executable = True,
+            cfg = "exec",
         ),
     },
     toolchains = ["@rules_python//python:toolchain_type"],

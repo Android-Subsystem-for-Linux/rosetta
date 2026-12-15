@@ -1,10 +1,10 @@
 """Packages a static linux/arm64 binary and pinned CA bundle into a deterministic single-layer OCI layout."""
 
-import gzip
 import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 
@@ -89,25 +89,39 @@ def descriptor(media_suffix, digest_hex, size):
 
 
 def main():
-    spec_path, program_src, ca_certs_src, status_path, out_tar, out_json = sys.argv[1:7]
+    spec_path, program_src, ca_certs_src, status_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
     status = parse_status_file(status_path)
     created = status.get(spec.get("created_status_key", ""), "1970-01-01T00:00:00Z")
 
-    layer_path = out_tar + ".layer.tar.gz"
-    with open(layer_path, "wb") as raw_layer:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_layer, mtime=0) as gz:
-            hashing = HashingWriter(gz)
-            with tarfile.open(fileobj=hashing, mode="w|", format=tarfile.PAX_FORMAT) as tf:
-                for dir_name, mode in spec["directories"]:
-                    add_dir(tf, dir_name, mode)
-                add_file(tf, spec["program_path"], program_src, 0o755)
-                for path, text in spec["files"]:
-                    add_bytes(tf, path, text.encode("utf-8"), 0o644)
-                add_file(tf, "etc/ssl/certs/ca-certificates.crt", ca_certs_src, 0o644)
-            diff_id = hashing.hasher.hexdigest()
+    layer_path = out_tar + ".layer.tar.zst"
+    proc = subprocess.Popen(
+        [zstd_bin, "-19", "-q", "-f", "--no-progress", "-o", layer_path],
+        stdin=subprocess.PIPE,
+    )
+    try:
+        assert proc.stdin is not None
+        hashing = HashingWriter(proc.stdin)
+        with tarfile.open(fileobj=hashing, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+            for dir_name, mode in spec["directories"]:
+                add_dir(tf, dir_name, mode)
+            add_file(tf, spec["program_path"], program_src, 0o755)
+            for path, text in spec["files"]:
+                add_bytes(tf, path, text.encode("utf-8"), 0o644)
+            add_file(tf, "etc/ssl/certs/ca-certificates.crt", ca_certs_src, 0o644)
+        diff_id = hashing.hasher.hexdigest()
+        hashing.close()
+    except Exception:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+        proc.kill()
+        proc.wait()
+        raise
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"zstd compression failed with exit code {rc}")
 
     layer_sha = sha256_file(layer_path)
     layer_size = os.path.getsize(layer_path)
@@ -139,7 +153,7 @@ def main():
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
         "config": descriptor("config.v1+json", config_sha, len(config_bytes)),
-        "layers": [descriptor("layer.v1.tar+gzip", layer_sha, layer_size)],
+        "layers": [descriptor("layer.v1.tar+zstd", layer_sha, layer_size)],
     }
     manifest_bytes = json.dumps(manifest_obj, separators=(",", ":")).encode("utf-8")
     manifest_sha = sha256_bytes(manifest_bytes)

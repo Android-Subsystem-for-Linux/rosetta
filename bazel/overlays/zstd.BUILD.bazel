@@ -125,3 +125,28 @@ cc_library(
         "lib/dictBuilder",
     ],
 )
+
+# Host-only minimal zstd CLI (compress/decompress only, no bench/dict/legacy/foreign formats).
+cc_binary(
+    name = "zstd_cli",
+    srcs = [
+        "programs/fileio.c",
+        "programs/fileio_asyncio.c",
+        "programs/timefn.c",
+        "programs/util.c",
+        "programs/zstdcli.c",
+    ] + glob(["programs/*.h"]),
+    copts = _ZSTD_COMMON_COPTS + [
+        "-DZSTD_NOBENCH",
+        "-DZSTD_NODICT",
+        "-DZSTD_NOTRACE",
+        "-DZSTD_LEGACY_SUPPORT=0",
+        "-DBACKTRACE_ENABLE=0",
+    ],
+    includes = [
+        "lib",
+        "lib/common",
+        "programs",
+    ],
+    deps = [":zstd_objs"],
+)
