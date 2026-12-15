@@ -115,7 +115,7 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
         ),
         sys_includes: vec!["stdint.h".into()],
         export: cbindgen::ExportConfig {
-            include: ["Run", "FreeBridge", "running32bits"]
+            include: ["Run", "DynaCall", "FreeBridge", "running32bits"]
                 .map(str::to_owned)
                 .to_vec(),
             ..Default::default()
@@ -134,9 +134,12 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
          #include <stdint.h>\n\
          #include \"XTA64_INTEROP_HEADER\"\n\
          #include \"box64cpu.h\"\n\
+         #include \"alternate.h\"\n\
          #include \"bridge.h\"\n\
          #include \"xta64_ffi.h\"\n\n\
          static int (*const xta64_run_signature)(x64emu_t*, int) = Run;\n\
+         static void (*const xta64_dyna_call_signature)(x64emu_t*, uintptr_t, int) = DynaCall;\n\
+         static void* (*const xta64_get_alternate_signature)(void*) = getAlternate;\n\
          static void (*const xta64_free_bridge_signature)(bridge_t**) = FreeBridge;\n\
          static int* const xta64_running32bits_signature = &running32bits;\n\
          static void (*const xta64_box64_signal_signature)(int32_t, siginfo_t*, void*) =\n\
@@ -146,6 +149,8 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
          void xta64_abi_check(void)\n\
          {\n\
              (void)xta64_run_signature;\n\
+             (void)xta64_dyna_call_signature;\n\
+             (void)xta64_get_alternate_signature;\n\
              (void)xta64_free_bridge_signature;\n\
              (void)xta64_running32bits_signature;\n\
              (void)xta64_box64_signal_signature;\n\

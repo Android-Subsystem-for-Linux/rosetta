@@ -206,7 +206,7 @@ def _collect_global_asm_symbols(tokens: list[Token], source_path: Path) -> set[s
                         asm_text = inc_path.read_text(encoding="utf-8")
                         symbols.update(_ASM_LABEL_RE.findall(asm_text))
                         symbols.update(_ASM_GLOBAL_RE.findall(asm_text))
-                    j += 4
+                    j += 5 if j + 4 < n and tokens[j + 4].text == ")" else 4
                     continue
                 if tok.kind == "PUNCT":
                     if tok.text == open_ch:

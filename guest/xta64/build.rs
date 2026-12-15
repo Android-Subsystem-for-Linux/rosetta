@@ -69,6 +69,7 @@ fn main() -> Result<()> {
 #include <stdint.h>
 #include <stdlib.h>
 #include "debug.h"
+#include "alternate.h"
 #include "emit_signals.h"
 #include "os.h"
 #include "regs.h"
@@ -96,8 +97,14 @@ fn main() -> Result<()> {
         .allowlist_function("IsBridgeSignature")
         .allowlist_function("UpdateFlags")
         .allowlist_function("PrintfFtrace")
+        .allowlist_function("getAlternate")
         .allowlist_var("box64_wine")
         .allowlist_var("_FS")
+        .allowlist_var("_RBX")
+        .allowlist_var("_RSP")
+        .allowlist_var("_RBP")
+        .allowlist_var("_RSI")
+        .allowlist_var("_RDI")
         .allowlist_var("box64env")
         .allowlist_var("LOG_DEBUG")
         .allowlist_var("X64_SIGTRAP")
@@ -137,6 +144,22 @@ fn main() -> Result<()> {
         .allowlist_function("xta64_free_bridge");
     write(bridge_builder, out.join("bridge_bindings.rs"), "bridge.c")?;
 
+    let dynarec_interop = manifest.join("interop/dynarec.h");
+    let dynarec_tu = box64_src.join("src/dynarec/dynarec.c");
+    let dynarec_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
+        .clang_arg("-include")
+        .clang_arg(dynarec_interop.to_str().context("dynarec.h UTF-8")?)
+        .header_contents(
+            "xta64_renamed_dynarec.h",
+            &format!("#include \"{}\"", dynarec_tu.display()),
+        )
+        .allowlist_function("xta64_dyna_call");
+    write(
+        dynarec_builder,
+        out.join("dynarec_bindings.rs"),
+        "dynarec.c",
+    )?;
+
     if env::var_os("CARGO_FEATURE_LOADER").is_some() {
         println!("cargo:rerun-if-env-changed=XTA64_SIMPLE_WRAPPERS_RS");
         let wrappers_src = PathBuf::from(
@@ -149,5 +172,6 @@ fn main() -> Result<()> {
 
     println!("cargo:rerun-if-changed={}", signals_interop.display());
     println!("cargo:rerun-if-changed={}", bridge_interop.display());
+    println!("cargo:rerun-if-changed={}", dynarec_interop.display());
     Ok(())
 }

@@ -10,6 +10,7 @@ exports_files([
     "src/libtools/signals.c",
     "src/tools/bridge.c",
     "src/os/sysinfo.c",
+    "src/dynarec/dynarec.c",
 ])
 
 _WRAPPEDS = [
@@ -330,6 +331,7 @@ filegroup(
             "src/**/*.h",
             "src/libtools/signals.c",
             "src/tools/bridge.c",
+            "src/dynarec/dynarec.c",
         ],
         exclude = [
             "src/wrapped/generated/**",
@@ -384,13 +386,12 @@ cc_library(
         "src/os/perfmap.c",
         "src/os/random_linux.c",
         "src/os/symbolfuncs_linux.c",
-        # ELFLOADER_SRC (excluding src/libtools/signals.c and src/tools/bridge.c)
+        # ELFLOADER_SRC (excluding src/libtools/signals.c, src/tools/bridge.c, src/dynarec/dynarec.c)
         "src/box64context.c",
         "src/build_info.c",
         "src/core.c",
         "src/custommem.c",
         "src/custommmap.c",
-        "src/dynarec/dynarec.c",
         "src/elfs/elfdwarf_private.c",
         "src/elfs/elfhacks.c",
         "src/elfs/elfhash.c",

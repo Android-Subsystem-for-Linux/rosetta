@@ -439,22 +439,3 @@ str x23, [x28, #{pc}]
 str x24, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
-
-// ============================================================================
-// 4. 反向回调 EXECUTION_CALL / EXECUTION_CALLBACK_RETURN（Commit 2 填入纯汇编热路径）
-// ============================================================================
-.p2align 4
-shim_interwork_callback_call:
-shim_interwork_callback_call_dit:
-mov x16, #{execution_call}
-str x16, [x28, #{exit}]
-ldr x16, [x28, #{entry}]
-br x16
-
-.p2align 4
-shim_interwork_callback_return:
-shim_interwork_callback_return_slow:
-mov x16, #{execution_callback_return}
-str x16, [x28, #{exit}]
-ldr x16, [x28, #{entry}]
-br x16

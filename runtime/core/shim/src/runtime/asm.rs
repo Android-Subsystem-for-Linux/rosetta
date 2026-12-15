@@ -19,7 +19,13 @@ interwork = const Frame::INTERWORK,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
 core::arch::global_asm!(
-concat!(include_str!("asm/interwork.S"), "\n", include_str!("asm/interwork_entry.S")),
+concat!(
+    include_str!("asm/interwork.S"),
+    "\n",
+    include_str!("asm/interwork_entry.S"),
+    "\n",
+    include_str!("asm/interwork_callback.S"),
+),
 entry = const Frame::ENTRY, pc = const Frame::PC, isa = const Frame::ISA,
 flags = const Frame::FLAGS, tables = const Frame::TABLES, pending = const Frame::PENDING,
 exit = const Frame::EXIT, ic_count = const Frame::IC_COUNT, host_sp = const Frame::HOST_SP,
@@ -73,6 +79,8 @@ execution_call = const ExitKind::ExecutionCall.encode(4),
 execution_callback_return = const ExitKind::ExecutionCallbackReturn.encode(1),
 exit_syscall = const ExecutionExit::Syscall as u64,
 exit_breakpoint = const ExecutionExit::Breakpoint as u64,
+exit_returned = const ExecutionExit::Returned as u64,
+callback_return_delta = const (shim_abi::EXECUTION_CALLBACK_RETURN - shim_abi::EXECUTION_RETURN) as u32,
 );
 // interwork 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 18 对搬运。
 const _: () = assert!(ExitKind::Fallthrough.encode(0) == 0);
@@ -216,6 +224,12 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
         fn shim_interwork_leave_guarded();
         fn shim_interwork_leave_guarded_end();
         fn shim_interwork_leave_slow();
+        fn shim_interwork_callback_call_guarded();
+        fn shim_interwork_callback_call_guarded_end();
+        fn shim_interwork_callback_call_slow();
+        fn shim_interwork_callback_return_guarded();
+        fn shim_interwork_callback_return_guarded_end();
+        fn shim_interwork_callback_return_slow();
     }
     for (start, end, resume) in [
         (
@@ -237,6 +251,16 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
             shim_interwork_leave_guarded as *const () as u64,
             shim_interwork_leave_guarded_end as *const () as u64,
             shim_interwork_leave_slow as *const () as u64,
+        ),
+        (
+            shim_interwork_callback_call_guarded as *const () as u64,
+            shim_interwork_callback_call_guarded_end as *const () as u64,
+            shim_interwork_callback_call_slow as *const () as u64,
+        ),
+        (
+            shim_interwork_callback_return_guarded as *const () as u64,
+            shim_interwork_callback_return_guarded_end as *const () as u64,
+            shim_interwork_callback_return_slow as *const () as u64,
         ),
     ] {
         if (start..end).contains(&pc) {
@@ -287,6 +311,12 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
         fn shim_interwork_leave_window();
         fn shim_interwork_leave_window_end();
         fn shim_interwork_leave_abort();
+        fn shim_interwork_callback_call_window();
+        fn shim_interwork_callback_call_window_end();
+        fn shim_interwork_callback_call_abort();
+        fn shim_interwork_callback_return_window();
+        fn shim_interwork_callback_return_window_end();
+        fn shim_interwork_callback_return_abort();
     }
     [
         (
@@ -308,6 +338,16 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
             shim_interwork_leave_window as *const () as u64,
             shim_interwork_leave_window_end as *const () as u64,
             shim_interwork_leave_abort as *const () as u64,
+        ),
+        (
+            shim_interwork_callback_call_window as *const () as u64,
+            shim_interwork_callback_call_window_end as *const () as u64,
+            shim_interwork_callback_call_abort as *const () as u64,
+        ),
+        (
+            shim_interwork_callback_return_window as *const () as u64,
+            shim_interwork_callback_return_window_end as *const () as u64,
+            shim_interwork_callback_return_abort as *const () as u64,
         ),
     ]
     .into_iter()

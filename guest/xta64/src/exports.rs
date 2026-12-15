@@ -5,7 +5,7 @@
 // 类型名必须与 Box64 的 C 标签一致，cbindgen 生成的头才能与它的声明对接。
 #![allow(non_camel_case_types)]
 
-use crate::{bridges, run};
+use crate::{bridges, callback, run};
 
 /// Box64 的 `x64emu_t`（C 标签 `x64emu_s`）。布局由 bindgen 生成，这里只作为
 /// C 侧的公开句柄；字段访问一律经 [`crate::ffi`] 的绑定类型。
@@ -27,6 +27,17 @@ pub struct bridge_s {
 pub unsafe extern "C" fn Run(emu: *mut x64emu_s, step: i32) -> i32 {
     // SAFETY: 契约由调用方保证。
     unsafe { run::run(emu.cast(), step) }
+}
+
+/// Box64 反向回调入口；快路径直经 `/dev/shim` `EXECUTION_CALL`，实现见 [`callback`]。
+///
+/// # Safety
+///
+/// 由 Box64 以有效的 x64emu_t 调用；x64emu_t 在调用期间保持有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DynaCall(emu: *mut x64emu_s, addr: usize, no_alt: i32) {
+    // SAFETY: 契约由调用方保证。
+    unsafe { callback::dyna_call(emu.cast(), addr, no_alt) }
 }
 
 /// Box64 的 mmap 封装读取它判断是否运行 32 位代码段；BOX32 不接入。

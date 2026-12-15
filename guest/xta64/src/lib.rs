@@ -7,6 +7,8 @@
 #[cfg(feature = "loader")]
 pub mod bridges;
 #[cfg(feature = "loader")]
+pub mod callback;
+#[cfg(feature = "loader")]
 pub mod execution;
 #[cfg(feature = "loader")]
 pub mod exports;

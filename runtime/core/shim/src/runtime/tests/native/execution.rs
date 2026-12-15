@@ -9,6 +9,7 @@ use shim_abi::{
 use zerocopy::{FromBytes, IntoBytes};
 
 mod bridge;
+mod callback;
 
 /// 执行映像：偏移 0 是 enter，偏移 4 是 bridge 返回点。
 const IMAGE: u64 = REMOTE;

@@ -2,23 +2,38 @@
 //! 设置取得映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
 
 use shim_abi::{
-    EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig, ExecutionEvent,
-    ExecutionStateView, SHIM_PREPARE_EXECUTION,
+    EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
+    ExecutionEvent, ExecutionStateView, SHIM_PREPARE_EXECUTION,
 };
 use std::sync::OnceLock;
 
 pub type Entry = unsafe extern "C" fn(*const ExecutionStateView) -> ExecutionEvent;
+pub type Call = unsafe extern "C" fn(u64, *const ExecutionStateView) -> ExecutionEvent;
 
-static ENTRY: OnceLock<Entry> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct Entries {
+    enter: Entry,
+    call: Call,
+}
 
-pub fn entry() -> Entry {
-    *ENTRY.get_or_init(|| {
+static ENTRIES: OnceLock<Entries> = OnceLock::new();
+
+fn entries() -> Entries {
+    *ENTRIES.get_or_init(|| {
         // SAFETY: 只在首次调用时执行；失败直接终止进程，不发布部分初始化的入口。
         unsafe { prepare() }
     })
 }
 
-unsafe fn prepare() -> Entry {
+pub fn entry() -> Entry {
+    entries().enter
+}
+
+pub fn call() -> Call {
+    entries().call
+}
+
+unsafe fn prepare() -> Entries {
     // SAFETY: 设备与映像 FD 在本调用内关闭；mmap 的返回值按 shim 的映像契约使用。
     unsafe {
         let device = libc::open(c"/dev/shim".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
@@ -53,7 +68,10 @@ unsafe fn prepare() -> Entry {
             fail(c"mmap execution image");
         }
         libc::close(image);
-        core::mem::transmute(base.cast::<u8>().add(EXECUTION_ENTER))
+        Entries {
+            enter: core::mem::transmute::<*const u8, Entry>(base.cast::<u8>().add(EXECUTION_ENTER)),
+            call: core::mem::transmute::<*const u8, Call>(base.cast::<u8>().add(EXECUTION_CALL)),
+        }
     }
 }
 

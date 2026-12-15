@@ -91,6 +91,20 @@ cc_library(
 )
 
 cc_library(
+    name = "box64_dynarec",
+    srcs = ["@box64_src//:src/dynarec/dynarec.c"],
+    textual_hdrs = ["interop/dynarec.h"],
+    copts = _BOX64_COPTS + [
+        "-include",
+        "guest/xta64/interop/dynarec.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    alwayslink = True,
+    deps = ["@box64_src//:box64_headers"],
+)
+
+cc_library(
     name = "xta64_abi_check",
     srcs = ["xta64_abi_check.c"],
     hdrs = [
@@ -131,6 +145,7 @@ cargo_build_script(
     data = [
         ":simple_wrappers",
         "interop/bridge.h",
+        "interop/dynarec.h",
         "interop/signals.h",
         "@box64_src//:CMakeLists.txt",
         "@box64_src//:box64_bindgen_srcs",
@@ -191,6 +206,7 @@ cc_binary(
     tags = ["manual"],
     deps = [
         ":box64_bridge",
+        ":box64_dynarec",
         ":box64_signals",
         ":box64_sysinfo",
         ":xta64_abi_check",

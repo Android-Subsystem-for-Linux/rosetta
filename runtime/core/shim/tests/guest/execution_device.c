@@ -15,6 +15,7 @@
 #include "shim_execution.h"
 
 typedef ExecutionEvent (*Entry)(const ExecutionStateView*);
+typedef ExecutionEvent (*CallbackEntry)(uint64_t, const ExecutionStateView*);
 
 // 公开接口建议缓存独占它的页：shim 折叠条目时去掉这些页的写权限。
 static ExecutionBridgeCache bridge_cache __attribute__((aligned(4096)));
@@ -110,6 +111,7 @@ static void* map_image(int fd)
 }
 
 static void* entry_at(void* image) { return (uint8_t*)image + EXECUTION_ENTER; }
+static void* call_at(void* image) { return (uint8_t*)image + EXECUTION_CALL; }
 
 static uint64_t native_add(uint64_t left, uint64_t right)
 {
@@ -174,6 +176,65 @@ static void replaced_entry_signal(int signal)
     _exit(signal == SIGILL ? 0 : 3);
 }
 
+static void check_callback(void* image)
+{
+    uint8_t* page = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(page != MAP_FAILED, "allocate callback code and stack");
+    // 1. 快路径：add rax, rdi; add rax, rsi; add rax, [rsp+8]; mov rdx, 0x55; ret
+    const uint8_t fast[] = {
+        0x48, 0x01, 0xf8, 0x48, 0x01, 0xf0, 0x48, 0x03, 0x44, 0x24, 0x08,
+        0x48, 0xc7, 0xc2, 0x55, 0x00, 0x00, 0x00, 0xc3,
+    };
+    // 2. x87 非空慢退路径：fld1; ret
+    const uint8_t x87[] = {0xd9, 0xe8, 0xc3};
+    memcpy(page, fast, sizeof(fast));
+    memcpy(page + 64, x87, sizeof(x87));
+    require(mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0, "protect callback code");
+
+    uint64_t* stack_top = (uint64_t*)(page + 8192 - 64);
+    stack_top[0] = 23; // 压哨兵后位于 [rsp + 8]
+    ExecutionRegisters registers = {.flags = 0x202};
+    registers.gpr[0] = 10;
+    registers.gpr[4] = (uintptr_t)stack_top;
+    registers.gpr[6] = 9;  // RSI
+    registers.gpr[7] = 100; // RDI
+    ExecutionSegments segments = {0};
+    ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
+    ExecutionStateView view = {
+        .registers = (uintptr_t)&registers,
+        .segments = (uintptr_t)&segments,
+        .floating_point = (uintptr_t)&floating,
+    };
+    ExecutionEvent event = ((CallbackEntry)call_at(image))((uintptr_t)page, &view);
+    while (event.exit == ExecutionExit_Retry)
+        event = ((Entry)entry_at(image))(&view);
+    if (event.exit != ExecutionExit_Returned || event.detail != 142) {
+        fprintf(stderr, "fast callback got exit=%llu detail=%llu rax=%llu rdx=%llu rip=%llx\n",
+                (unsigned long long)event.exit, (unsigned long long)event.detail,
+                (unsigned long long)registers.gpr[0], (unsigned long long)registers.gpr[2],
+                (unsigned long long)registers.pc);
+        exit(1);
+    }
+    require(registers.gpr[0] == 142 && registers.gpr[2] == 0x55, "callback RAX/RDX writeback");
+
+    // 第二次热调用：零 Retry，纯汇编 EXECUTION_CALL -> EXECUTION_CALLBACK_RETURN 直返。
+    registers.gpr[0] = 20;
+    registers.gpr[4] = (uintptr_t)stack_top;
+    registers.gpr[2] = 0;
+    event = ((CallbackEntry)call_at(image))((uintptr_t)page, &view);
+    require(event.exit == ExecutionExit_Returned && event.detail == 152, "warm fast callback return");
+    require(registers.gpr[0] == 152 && registers.gpr[2] == 0x55, "warm callback RAX/RDX writeback");
+
+    registers.gpr[4] = (uintptr_t)stack_top;
+    floating.status = 0xffff0000037fULL;
+    event = ((CallbackEntry)call_at(image))((uintptr_t)(page + 64), &view);
+    while (event.exit == ExecutionExit_Retry)
+        event = ((Entry)entry_at(image))(&view);
+    require(event.exit == ExecutionExit_Returned, "x87 slow callback return");
+    require(((floating.status >> 32) & 0xffff) != 0xffff, "x87 non-empty FTW exported");
+    require(munmap(page, 8192) == 0, "release callback mappings");
+}
+
 static void check_replaced_mapping(void* image, uint64_t target)
 {
     pid_t child = fork();
@@ -224,6 +285,8 @@ int main(void)
     fputs("entry passed\n", stderr);
     check_bridge(entry_at(image), code);
     fputs("bridge syscall and nested callback passed\n", stderr);
+    check_callback(image);
+    fputs("reverse callback fast and x87 slow paths passed\n", stderr);
     check_indirect_jump(entry_at(image), code);
     fputs("indirect jump through a rewritten slot passed\n", stderr);
     pid_t child = fork();

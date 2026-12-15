@@ -35,6 +35,14 @@ thread_local! {
     static CURRENT_RUN: Cell<*mut RunState> = const { Cell::new(ptr::null_mut()) };
 }
 
+pub(crate) fn current_run() -> *mut RunState {
+    CURRENT_RUN.get()
+}
+
+pub(crate) fn set_current_run(state: *mut RunState) {
+    CURRENT_RUN.set(state);
+}
+
 pub(crate) fn with_current_run<R>(f: impl FnOnce(*mut RunState) -> R) -> R {
     f(CURRENT_RUN.get())
 }
@@ -111,20 +119,29 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
             compiler_fence(Ordering::SeqCst);
             (*current_emu).old_ip = ffi::rip(current_emu) as usize;
             dispatch(current_emu, event);
-            if (*current_emu).fork != 0 {
-                let forktype = (*current_emu).fork;
-                (*current_emu).quit = 0;
-                (*current_emu).fork = 0;
-                current_emu = ffi::box64::EmuFork(current_emu.cast(), forktype).cast();
-                bind(&mut state, current_emu);
-            }
+            current_emu = handle_fork(&mut state, current_emu);
         }
         CURRENT_RUN.set(state.outer);
         0
     }
 }
 
-fn empty_floating() -> ExecutionFloatingPoint {
+pub(crate) unsafe fn handle_fork(state: &mut RunState, emu: *mut x64emu_s) -> *mut x64emu_s {
+    // SAFETY: 调用方保证 `emu` 有效；`EmuFork` 是 Box64 公开分叉接口。
+    unsafe {
+        if (*emu).fork == 0 {
+            return emu;
+        }
+        let forktype = (*emu).fork;
+        (*emu).quit = 0;
+        (*emu).fork = 0;
+        let next = ffi::box64::EmuFork(emu.cast(), forktype).cast();
+        bind(state, next);
+        next
+    }
+}
+
+pub(crate) fn empty_floating() -> ExecutionFloatingPoint {
     ExecutionFloatingPoint {
         status: 0,
         selectors: 0,
@@ -135,7 +152,7 @@ fn empty_floating() -> ExecutionFloatingPoint {
     }
 }
 
-unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
+pub(crate) unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
     // SAFETY: `emu` 有效；`sud_enabled` 仅由当前线程经 prctl 修改。
     if unsafe { (*emu).sud_enabled } != 0 {
         EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
@@ -144,7 +161,7 @@ unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
     }
 }
 
-unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
+pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
     // SAFETY: `emu` 有效；公开寄存器视图直接指向 x64emu_t 的存储，布局由编译期断言核对。
     unsafe {
         state.emu = emu;
@@ -158,7 +175,7 @@ unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
     }
 }
 
-unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
+pub(crate) unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
     // SAFETY: 事件由 shim 按契约产生；各处理函数属于 Box64 的公开执行接口。
     unsafe {
         let rip = || ffi::rip(emu) as usize as *mut c_void;
@@ -213,7 +230,7 @@ unsafe fn interrupt(emu: *mut x64emu_s, detail: u64) {
     }
 }
 
-fn fatal_single_step(emu: *mut x64emu_s) -> ! {
+pub(crate) fn fatal_single_step(emu: *mut x64emu_s) -> ! {
     // SAFETY: 仅用于报告未实现的单步并终止；PrintfFtrace 与 abort 都可在此调用。
     unsafe {
         ffi::box64::PrintfFtrace(
