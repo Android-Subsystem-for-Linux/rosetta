@@ -33,6 +33,23 @@ ldr x16, [x17]
 cbz x16, \miss
 .endm
 
+// LookupCache 未命中：查两级表、写回本线程槽、DMB 后重读校验，结果留在 x16。
+.macro shim_interwork_fill_cache target, slot, tmp, tables, shift, bits, miss
+shim_interwork_lookup \target, \tables, \shift, \bits, \miss
+str x16, [\slot, #8]
+mvn \tmp, \target
+str \tmp, [\slot]
+dmb ish
+ldr \tmp, [x17]
+eor \tmp, \tmp, x16
+cbz \tmp, 99f
+eor \tmp, \target, #(1 << \shift)
+mvn \tmp, \tmp
+str \tmp, [\slot]
+b \miss
+99:
+.endm
+
 // 先查本线程出口查找缓存（LookupCache），不中查两级表并写回（DMB 后重读校验）。
 // 不改写 NZCV；目标入口留在 x16，仅使用 x16/x17 与参数指定的 slot/tmp。
 .macro shim_interwork_cached target, slot, tmp, lookup, tables, shift, bits, miss
@@ -50,18 +67,7 @@ cbnz x16, 1f
 mov x16, x17
 b 2f
 1:
-shim_interwork_lookup \target, \tables, \shift, \bits, \miss
-str x16, [\slot, #8]
-mvn \tmp, \target
-str \tmp, [\slot]
-dmb ish
-ldr \tmp, [x17]
-eor \tmp, \tmp, x16
-cbz \tmp, 2f
-eor \tmp, \target, #(1 << \shift)
-mvn \tmp, \tmp
-str \tmp, [\slot]
-b \miss
+shim_interwork_fill_cache \target, \slot, \tmp, \tables, \shift, \bits, \miss
 2:
 .endm
 
@@ -147,19 +153,24 @@ cmp x25, x23
 b.ne 1b
 2:
 ldp x25, x26, [x24, #8]
+// 未折叠 INT3 的 x24 是桥接缓存项指针，落入 direct 前清零以走常规 A64 LookupCache。
+mov x24, #0
 
 shim_interwork_bridge_direct:
-// x23 = INT3 的地址，x25 = A64 目标，x26 = x64 续点。
+// x23 = INT3 的地址，x24 = 跨 ISA 出口槽预载的 A64 入口（未准入或未折叠为 0），
+// x25 = A64 目标，x26 = x64 续点。
 // 注意：直接跳入这里也位于 shim_bridge_call_guarded..shim_bridge_call_guarded_end 区间内。
-ldr x29, [x28, #{return_address}]
 ldr x30, [x28, #{resume_sp}]
 sub x30, x30, #{record_size}
 and x30, x30, #-16
 add x30, x27, x30
 ldr x16, [x28, #{flags}]
 stp x26, x16, [x30, #{record_rip}]
-mrs x24, fpcr
-str x24, [x30, #{record_fpcr}]
+// 任意 x64 指令边界均有 FPCR == fpcr_from_mxcsr(Frame.mxcsr)，用纯整数指令代替串行 MRS FPCR。
+ldr w29, [x28, #{mxcsr}]
+shim_interwork_fpcr_from_mxcsr w29
+mov x29, x16
+str x29, [x30, #{record_fpcr}]
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x30, #{record_segments}]
 // SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（ExecutionBridgeRecord::CALLEE_SAVED）。
@@ -180,7 +191,7 @@ shim_bridge_call_guarded_end:
 // 提交 A64：参数 x0..x5 = RDI、RSI、RDX、RCX、R8、R9。
 str xzr, [x28, #{isa}]
 ldr x17, [x28, #{resume_fpcr}]
-cmp x24, x17
+cmp x29, x17
 b.eq 4f
 msr fpcr, x17
 4:
@@ -192,15 +203,18 @@ mov x0, x7
 mov x4, x8
 mov x5, x9
 mov sp, x30
-mov x30, x29
+ldr x30, [x28, #{return_address}]
 ldr x29, [x28, #{resume_sp}]
-shim_interwork_cached x25, x23, x24, {lookup}, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_bridge_call_abort
+// 折叠 INT3 已从跨 ISA 出口槽拿到准入的 A64 入口时直落进 window，冷查表放末尾。
+cbz x24, shim_bridge_call_lookup
+mov x16, x24
 .global shim_bridge_call_window
 .hidden shim_bridge_call_window
 shim_bridge_call_window:
 ldr x17, [x28, #{pending}]
 cbz x17, 3f
-ldar w17, [x17]
+// slot.pending 严格由本线程信号处理函数或同线程初始化写入，普通 LDR 即可观察。
+ldr w17, [x17]
 cbnz w17, shim_bridge_call_abort
 3:
 br x16
@@ -214,6 +228,10 @@ str x25, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
+
+shim_bridge_call_lookup:
+shim_interwork_cached x25, x23, x24, {lookup}, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_bridge_call_abort
+b shim_bridge_call_window
 
 // 单字节 INT3 缓存未命中：RIP 越过 0xCC，直接转纯汇编 leave_breakpoint，不经 Rust。
 shim_interwork_bridge_call_miss:
@@ -242,9 +260,21 @@ mov x16, sp
 .global shim_bridge_return_guarded
 .hidden shim_bridge_return_guarded
 shim_bridge_return_guarded:
-ldr x17, [x16, #{record_size}-8]
+// 先摸热头部尾字（+88 B），与下方 record_rip（+0 B）合围整个 96 B 头部，未停放时不碰 +536 B。
+ldr x17, [x16, #{record_gpr}+48]
 ldr x17, [x28, #{call}]
-cbnz x17, 5f
+cbz x17, 8f
+5:
+ldr x17, [x16, #{record_rip}]
+ldr x17, [x16, #{record_gpr}+8]
+ldr x17, [x27, x17]
+lsr x16, x17, #47
+cbz x16, shim_bridge_return_guarded_end
+mov x16, sp
+ldr x17, [x16, #{record_rip}]
+b shim_bridge_return_guarded_end
+8:
+ldr x17, [x16, #{record_size}-8]
 .macro shim_bridge_resident pointer, size
 ldr x17, [x16, #\pointer]
 add x17, x27, x17
@@ -258,15 +288,7 @@ shim_bridge_resident {record_call}, {registers_size}
 shim_bridge_resident {record_call}+{view_segments}, {segments_size}
 shim_bridge_resident {record_call}+{view_floating}, {floating_size}
 .purgem shim_bridge_resident
-5:
-ldr x17, [x16, #{record_rip}]
-ldr x17, [x16, #{record_gpr}+8]
-ldr x17, [x27, x17]
-lsr x16, x17, #47
-cbz x16, 7f
-mov x16, sp
-ldr x17, [x16, #{record_rip}]
-7:
+b 5b
 .global shim_bridge_return_guarded_end
 .hidden shim_bridge_return_guarded_end
 shim_bridge_return_guarded_end:
@@ -274,6 +296,10 @@ cmp x16, #0
 cset x25, eq
 mov x16, sp
 mov x26, x17
+// 提前计算 x64 LookupCache 槽地址并发出 L1D 预取，把 L2 延迟与寄存器及 FPCR 恢复重叠。
+ldr x29, [x28, #{lookup}+8]
+bfi x29, x26, #4, #{lookup_bits}
+prfm pldl1keep, [x29]
 mov x2, x1
 ldp x3, x4, [x16, #{record_gpr}+0]
 add x4, x4, x25, lsl #3
@@ -289,9 +315,43 @@ msr fpcr, x24
 6:
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
-// 外层调用仍在 Frame 中（state.registers 非零）时不搬运。
+// 外层调用仍在 Frame 中（state.registers 非零）时直落热路径，冷搬运放末尾。
 ldr x23, [x28, #{call}]
-cbnz x23, 4f
+cbz x23, shim_bridge_return_unpark
+4:
+str xzr, [x28, #{stack_record}]
+mov x23, #1
+str x23, [x28, #{isa}]
+ldr x23, [x28, #{host_sp}]
+mov sp, x23
+ldp x16, x17, [x29]
+eon x16, x16, x26
+cbnz x16, shim_bridge_return_lookup_miss
+mov x16, x17
+.global shim_bridge_return_window
+.hidden shim_bridge_return_window
+shim_bridge_return_window:
+ldr x17, [x28, #{pending}]
+cbz x17, 3f
+// slot.pending 严格由本线程写入，无需获取屏障。
+ldr w17, [x17]
+cbnz w17, shim_bridge_return_abort
+3:
+br x16
+.global shim_bridge_return_window_end
+.hidden shim_bridge_return_window_end
+shim_bridge_return_window_end:
+.global shim_bridge_return_abort
+.hidden shim_bridge_return_abort
+shim_bridge_return_abort:
+str x26, [x28, #{pc}]
+str xzr, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+shim_bridge_return_lookup_miss:
+shim_interwork_fill_cache x26, x29, x24, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
+b shim_bridge_return_window
+shim_bridge_return_unpark:
 add x23, x16, #{record_call}
 add x24, x28, #{call}
 .irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
@@ -315,32 +375,7 @@ add x24, x28, #{x87}
 ldp x25, x17, [x23, #\offset]
 stp x25, x17, [x24, #\offset]
 .endr
-4:
-str xzr, [x28, #{stack_record}]
-mov x23, #1
-str x23, [x28, #{isa}]
-ldr x23, [x28, #{host_sp}]
-mov sp, x23
-shim_interwork_cached x26, x29, x24, {lookup}+8, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
-.global shim_bridge_return_window
-.hidden shim_bridge_return_window
-shim_bridge_return_window:
-ldr x17, [x28, #{pending}]
-cbz x17, 3f
-ldar w17, [x17]
-cbnz w17, shim_bridge_return_abort
-3:
-br x16
-.global shim_bridge_return_window_end
-.hidden shim_bridge_return_window_end
-shim_bridge_return_window_end:
-.global shim_bridge_return_abort
-.hidden shim_bridge_return_abort
-shim_bridge_return_abort:
-str x26, [x28, #{pc}]
-str xzr, [x28, #{exit}]
-ldr x16, [x28, #{entry}]
-br x16
+b 4b
 .global shim_bridge_return_slow
 .hidden shim_bridge_return_slow
 shim_bridge_return_slow:

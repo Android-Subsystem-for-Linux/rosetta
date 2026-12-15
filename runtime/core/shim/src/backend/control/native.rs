@@ -55,13 +55,15 @@ impl ExitTarget {
     }
 }
 
-/// 一个常数出口槽：槽本身与目标未准入时槽所指的离场桩。
+/// 一个常数出口槽：槽本身与目标未准入时槽所指的离场桩（`None` 表示跨 ISA 原始入口槽，
+/// 未准入时槽写 0，不发射离场桩）。
 pub(in crate::backend) struct SlotLabels {
+    isa: crate::source::Isa,
     pc: u64,
     kind: ExitKind,
     length: u8,
     slot: DynamicLabel,
-    vacant: DynamicLabel,
+    vacant: Option<DynamicLabel>,
 }
 
 /// 出口留在产物末尾的部分：常数目标只有未命中离场；动态目标还有查表与写回。
@@ -296,19 +298,42 @@ impl Compiler {
     }
 
     fn exit_slot(&mut self, pc: u64, kind: ExitKind, length: u8) -> DynamicLabel {
-        if let Some(labels) = self
-            .exit_slots
-            .iter()
-            .find(|labels| (labels.pc, labels.kind, labels.length) == (pc, kind, length))
-        {
+        if let Some(labels) = self.exit_slots.iter().find(|labels| {
+            labels.vacant.is_some()
+                && (labels.isa, labels.pc, labels.kind, labels.length)
+                    == (self.isa, pc, kind, length)
+        }) {
             return labels.slot;
         }
         let labels = SlotLabels {
+            isa: self.isa,
             pc,
             kind,
             length,
             slot: self.code.new_dynamic_label(),
-            vacant: self.code.new_dynamic_label(),
+            vacant: Some(self.code.new_dynamic_label()),
+        };
+        let slot = labels.slot;
+        self.exit_slots.push(labels);
+        slot
+    }
+
+    /// 跨 ISA 直连用的原始出口槽：不发射离场桩，目标未准入时由代码区填 0。
+    pub(super) fn raw_exit_slot(&mut self, isa: crate::source::Isa, pc: u64) -> DynamicLabel {
+        if let Some(labels) = self
+            .exit_slots
+            .iter()
+            .find(|labels| labels.vacant.is_none() && (labels.isa, labels.pc) == (isa, pc))
+        {
+            return labels.slot;
+        }
+        let labels = SlotLabels {
+            isa,
+            pc,
+            kind: ExitKind::Jump,
+            length: 0,
+            slot: self.code.new_dynamic_label(),
+            vacant: None,
         };
         let slot = labels.slot;
         self.exit_slots.push(labels);
@@ -325,6 +350,9 @@ impl Compiler {
                 vacant,
                 ..
             } = self.exit_slots[index];
+            let Some(vacant) = vacant else {
+                continue;
+            };
             self.checkpoint_raw(Pc::TargetConstant(pc), 0, false);
             self.code.dynamic_label(vacant);
             self.finish_transfer(ExitTarget::Constant(pc), None);
@@ -360,7 +388,8 @@ impl Compiler {
                 Ok(ExitSlot {
                     offset: resolve(labels.slot)?,
                     pc: labels.pc,
-                    vacant: resolve(labels.vacant)?,
+                    vacant: labels.vacant.map(resolve).transpose()?,
+                    isa: labels.isa,
                 })
             })
             .collect()

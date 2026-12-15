@@ -94,6 +94,51 @@ fn constant_exit_slots_follow_admission_and_withdrawal() {
 }
 
 #[test]
+fn cross_isa_exit_slots_track_a64_target_admission_and_withdrawal() {
+    use crate::source::{Bridge, Reads};
+    let features = A64Features::new(false, false);
+    let mut catalog = Catalog {
+        _execution: source_thread(),
+        space: segments::space(&[0x1000, 0x2000]),
+        code: Code::new(
+            Target::new(features, features)
+                .unwrap()
+                .with_x64_address_width(crate::target::X64AddressWidth::Bits48),
+            Code::ARENA_BYTES,
+            None,
+        )
+        .unwrap(),
+        control: RunControl::default(),
+    };
+    let reads = Reads::new(
+        vec![],
+        Some(Bridge {
+            pc: 0x1000,
+            target: 0x2000,
+            continuation: 0x1001,
+        }),
+    )
+    .unwrap();
+    let x64_source = Source::new(Isa::X64, 0x1000, [0xccu8].as_slice())
+        .unwrap()
+        .with_reads(reads);
+    let x64_block = Block::linear(x64_source, features).unwrap();
+    let _caller = catalog.code.publish(x64_block).unwrap();
+    let (slot, vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0];
+    assert_eq!(vacant, 0);
+    assert_eq!(catalog.code.arena.read_slot(slot), 0);
+
+    let target = catalog.publish(0x2000, 0xd65f_03c0);
+    let permit = catalog.control.enter().unwrap().unwrap();
+    Catalog::admit(&mut catalog.code, &catalog.space, &target);
+    assert_eq!(catalog.code.arena.read_slot(slot), target.native_entry());
+    drop(permit);
+
+    catalog.code.unadmit(0x2000..0x2004);
+    assert_eq!(catalog.code.arena.read_slot(slot), 0);
+}
+
+#[test]
 fn admission_publishes_the_entry_and_revocation_clears_only_its_own_slot() {
     let mut catalog = Catalog::new();
     let first = catalog.publish(0x1000, 0xd503_201f);

@@ -372,19 +372,20 @@ impl Arena {
         // 已发布的指令永不重写；只持有映射的私有写视图，不对外暴露写指针。
         unsafe { std::ptr::copy_nonoverlapping(artifact.code().as_ptr(), write, length) };
         // 槽值只由代码区决定，不取产物里的字节（测试会在任意字放 BRK）。
-        let isa = artifact.source().isa();
         let mut links = self.links.as_mut().filter(|_| linked);
         for slot in artifact.exit_slots() {
             let at = offset + slot.offset as usize;
-            let vacant = execute as u64 + u64::from(slot.vacant);
+            let vacant = slot
+                .vacant
+                .map_or(0, |vacant| execute as u64 + u64::from(vacant));
             let entry = links
                 .as_ref()
-                .map_or(0, |links| links.tables.get(isa, slot.pc));
+                .map_or(0, |links| links.tables.get(slot.isa, slot.pc));
             Self::store_slot(&self.mapping, at, if entry == 0 { vacant } else { entry });
             if let Some(links) = &mut links {
                 links
                     .slots
-                    .entry((isa, slot.pc))
+                    .entry((slot.isa, slot.pc))
                     .or_default()
                     .push((at, vacant));
             }

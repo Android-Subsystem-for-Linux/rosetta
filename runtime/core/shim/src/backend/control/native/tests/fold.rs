@@ -90,7 +90,7 @@ fn noncanonical_folded_targets_fault_before_any_stack_effect() {
 fn registered_int3_enters_the_bridge_past_the_probe() {
     let bridge = Bridge {
         pc: PC,
-        target: 0x7f12_3456_7890,
+        target: 0x12_3456_7890,
         continuation: PC + 0x13,
     };
     let empty = || Arc::from([0u8; 24].as_slice());
@@ -113,8 +113,19 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
         assert_eq!(literal(&folded, offset), value);
     }
     let first = first as usize;
+    // 对齐的 A64 目标紧接一条 `ldr x24, =>slot` 读取跨 ISA 常数出口槽（vacant=None）。
+    assert_eq!(words[first + 3] & 0xff00_001f, 0x5800_0018, "{words:08x?}");
+    assert_eq!(literal(&folded, (first as u32 + 3) * 4), 0);
+    assert!(
+        folded
+            .exit_slots()
+            .iter()
+            .any(|s| s.isa == Isa::A64 && s.pc == bridge.target && s.vacant.is_none()),
+        "{:?}",
+        folded.exit_slots()
+    );
     assert_eq!(
-        words[first + 3..first + 6],
+        words[first + 4..first + 7],
         [
             ldr(17, 28, Frame::INTERWORK),
             0x9100_0000 | (Frame::INTERWORK_BRIDGE_DIRECT << 10) | (17 << 5) | 17,
@@ -122,6 +133,32 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
         ]
     );
     assert!(!folded.rebase_safe);
+
+    // 未对齐或越出 GUEST_BITS（39 位）的 A64 目标不建跨 ISA 槽，改发 `mov x24, xzr` 走查表/SIGBUS。
+    for bad_target in [bridge.target + 1, 0x7f12_3456_7890] {
+        let bad = compile(
+            &[0xcc],
+            Reads::new(
+                vec![(SLOT, empty())],
+                Some(Bridge {
+                    target: bad_target,
+                    ..bridge
+                }),
+            )
+            .unwrap(),
+        );
+        assert!(
+            !bad.exit_slots().iter().any(|s| s.isa == Isa::A64),
+            "{bad_target:#x}: {:?}",
+            bad.exit_slots()
+        );
+        let bad_words = code_words(&bad);
+        let start = bad_words
+            .iter()
+            .position(|&w| w & 0xff00_001f == 0x5800_0017)
+            .unwrap();
+        assert_eq!(bad_words[start + 3], 0xaa1f_03f8, "mov x24, xzr");
+    }
 
     // 缓存里没有这一项（或条目属于另一个地址）时仍从调用段起点查缓存。
     for bridge in [

@@ -194,6 +194,15 @@ impl Compiler {
                     self.literal(23, pc);
                     self.literal(25, bridge.target);
                     self.literal(26, bridge.continuation);
+                    if self.native.is_some()
+                        && bridge.target.is_multiple_of(4)
+                        && bridge.target >> crate::state::JumpLayout::GUEST_BITS == 0
+                    {
+                        let slot = self.raw_exit_slot(Isa::A64, bridge.target);
+                        dynasm!(self.code; .arch aarch64; ldr x24, =>slot);
+                    } else {
+                        dynasm!(self.code; .arch aarch64; mov x24, xzr);
+                    }
                     Frame::INTERWORK_BRIDGE_DIRECT
                 } else {
                     self.guest_constant(23, pc);

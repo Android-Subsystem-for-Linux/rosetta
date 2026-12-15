@@ -40,9 +40,10 @@ fn direct_exits_read_one_shared_entry_slot_after_the_code() {
     let [slot] = code.exit_slots() else {
         panic!("one shared slot: {:?}", code.exit_slots());
     };
-    assert_eq!((slot.offset, slot.pc), (literal, pc));
+    assert_eq!((slot.offset, slot.pc, slot.isa), (literal, pc, Isa::A64));
+    let vacant = slot.vacant.expect("same-ISA slot has a leave stub");
     // 离场桩在全部代码之后、槽之前，以 Jump 离场写回目标。
-    assert!(slot.vacant > range.end && slot.vacant < literal);
+    assert!(vacant > range.end && vacant < literal);
     // 产物里为 0、8 字节对齐，位于全部恢复点之后。
     assert!(literal.is_multiple_of(8));
     assert_eq!(code.code()[literal as usize..literal as usize + 8], [0; 8]);
@@ -78,13 +79,17 @@ fn every_lookup_word_recovers_the_committed_target_and_live_bank() {
                 }
             });
             // 常数目标还要覆盖离场桩：转移已提交，直到跳往离场出口的 B。
-            let stub = code.exit_slots().first().map_or(0..0, |slot| {
-                let end = (slot.vacant..code.code().len() as u32)
-                    .step_by(4)
-                    .find(|&offset| word(&code, offset) >> 26 == 0b000101)
-                    .unwrap();
-                slot.vacant..end + 4
-            });
+            let stub = code
+                .exit_slots()
+                .first()
+                .and_then(|slot| slot.vacant)
+                .map_or(0..0, |vacant| {
+                    let end = (vacant..code.code().len() as u32)
+                        .step_by(4)
+                        .find(|&offset| word(&code, offset) >> 26 == 0b000101)
+                        .unwrap();
+                    vacant..end + 4
+                });
             for offset in lookup(&code).step_by(4).chain(stub.step_by(4)) {
                 let point = code
                     .state_points()

@@ -181,7 +181,8 @@ shim_interwork_cached x26, x29, x24, {lookup}+8, {tables}+8, {x64_leaf_shift}, {
 shim_interwork_enter_window:
 ldr x17, [x28, #{pending}]
 cbz x17, 5f
-ldar w17, [x17]
+// slot.pending 严格由本线程写入，无需获取屏障。
+ldr w17, [x17]
 cbnz w17, shim_interwork_enter_abort
 5:
 br x16
@@ -418,7 +419,8 @@ shim_interwork_cached x30, x14, x15, {lookup}, {tables}, {a64_leaf_shift}, {a64_
 shim_interwork_leave_window:
 ldr x17, [x28, #{pending}]
 cbz x17, 7f
-ldar w17, [x17]
+// slot.pending 严格由本线程写入，无需获取屏障。
+ldr w17, [x17]
 cbnz w17, shim_interwork_leave_abort
 7:
 br x16

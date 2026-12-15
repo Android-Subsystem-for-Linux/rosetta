@@ -85,6 +85,11 @@ callback_return_delta = const (shim_abi::EXECUTION_CALLBACK_RETURN - shim_abi::E
 // interwork 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 18 对搬运。
 const _: () = assert!(ExitKind::Fallthrough.encode(0) == 0);
 const _: () = assert!(ExecutionBridgeRecord::SIZE <= 4096);
+const _: () = assert!(core::mem::offset_of!(ExecutionBridgeRecord, rip) == 0);
+const _: () = assert!(
+    core::mem::offset_of!(ExecutionBridgeRecord, gpr) + 56
+        == core::mem::offset_of!(ExecutionBridgeRecord, call)
+);
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionSegments>() <= 4096);
