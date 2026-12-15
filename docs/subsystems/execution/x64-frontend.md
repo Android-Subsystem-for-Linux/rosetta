@@ -40,8 +40,8 @@ flowchart TB
 
 ### 延迟标志与原生标志融合
 
-- **延迟标志与死标志省略**：4 字延迟记录（驻留 `x19–x22`）、写回时机与 `SAFEFLAGS=1` 死标志省略规则统一见 [x64 的延迟标志](recovery.md#x64-的延迟标志)（逻辑运算未定义 AF 物化取 0）。
-- **NZCV 快路与原生标志融合**：同一直线片段内跨过不改写 NZCV 的指令（`MOV`/`LEA`/访存/`PUSH`/`POP`/`SETcc`/`CMOVcc`/`NEG`）保留直接 NZCV 快路。若生产者（`CMP`/`TEST` 或 32/64 位 `ADD`/`SUB`/`AND`/`OR`/`XOR`）紧跟唯一读取者（区域内 `Jcc` 或寄存器源 32/64 位 `CMOVcc`）且后续两条路径标志均死，则只设 NZCV 不写延迟记录（对应 `BOX64_DYNAREC_NATIVEFLAGS`；`JP`/`JNP`、`CMOVP`/`CMOVNP` 或合流目标不融合）。
+- **延迟标志与死标志省略**：4 字延迟记录（驻留 `x19–x22`）、写回时机与 `SAFEFLAGS=1` 死标志省略规则统一见 [x64 的延迟标志](recovery.md#x64-的延迟标志)（逻辑运算未定义 AF 物化取 0）。32/64 位死标志 `ADD`/`SUB`/`AND`/`OR`/`XOR` 立即数形式直接发射不设标志的 A64 立即数 ALU（`ADD`/`SUB`/`AND`/`ORR`/`EOR`），死标志 `CMP`/`TEST` 直接省略。
+- **NZCV 快路、立即数直编与非相邻原生标志融合**：同一直线片段内跨过不改写 NZCV 的指令（`MOV`/`LEA`/访存/`PUSH`/`POP`/`SETcc`/`CMOVcc`/`NEG`）保留直接 NZCV 快路；32/64 位 `CMP`/`TEST` 立即数直接编码 24 位正负 `SUBS`/`ADDS`（含移位 12 位）与逻辑立即数 `TST`。生产者（`CMP`/`TEST` 或 32/64 位 `ADD`/`SUB`/`AND`/`OR`/`XOR`）与唯一读取者（区域内 `Jcc`、寄存器源 32/64 位 `CMOVcc` 或寄存器目的 `SETcc`，须满足条件码直接映射 A64 NZCV）之间至多可跨越 8 条不改标志指令（`Load`/`Store`/`Move`/`Extend`/`Address`/纯寄存器 `Push`/`Pop`/`Nop`/`Pause`，无寄存器/高字节改写冲突与合流目标）；后续路径标志均死时只设 NZCV 不写延迟记录（对应 `BOX64_DYNAREC_NATIVEFLAGS`；`JP`/`JNP`、`CMOVP`/`CMOVNP`、内存 `Push`/`Pop` 或合流目标不融合）。
 - **按需标志求值与移位旋转**：合流与任意入口只按 `Jcc`/`SETcc`/`CMOVcc` 实际需求计算所需标志（`x16`/`x17` 临时，不物化全部 RFLAGS）；旋转、带进位与双移位求值放产物尾部。移位/旋转计数截为 5/6 位，有效计数为 0 不改标志（32 位目的仍清高 32 位）；连续普通 `ROL`/`ROR` 与移位后旋转复用打包标志。
 
 ---

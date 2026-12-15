@@ -117,15 +117,15 @@ sequenceDiagram
     participant R as shim_bridge（返回）
     X->>C: CALL bridge，INT3 经 Frame.interwork 进入
     C->>C: 查缓存（已折叠则跳至 INTERWORK_BRIDGE_DIRECT），保存 544 B 记录到 A64 栈
-    C->>F: 转换参数、LR 指向 EXECUTION_RETURN、查查找缓存/A64 跳转表
+    C->>F: 转换参数、LR 指向 EXECUTION_RETURN、直取预载出口槽或查 A64 查找缓存
     F->>R: RET 到映像返回点，进入 INTERWORK_BRIDGE_RETURN
     R->>R: 恢复 x64 现场，x0/x1 → RAX/RDX
     R->>X: 直接弹出 x64 栈顶返回地址并跳回调用方
 ```
 
-- **低开销现场保存**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`interwork_enter` / `interwork_callback_call` 内联停放或冷路径 `Gate::park`）。
-- **浮点环境优化**：FPCR 仅在两侧不同时写入；FPSR 两侧共用不保存不切换（原每次往返四次读写 FPSR 占 SQLite `speedtest1` bridge 耗时约一半）。
-- **编译期折叠与 checkpoint 安全**：单 `INT3` 产物编译期折叠已登记槽，直接从 `Frame::INTERWORK_BRIDGE_DIRECT` 进入跳过 10 条探测指令；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
+- **低开销现场保存与热路径布局**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`interwork_enter` / `interwork_callback_call` 内联停放或冷路径 `Gate::park`）。返回未停放时首探测收窄为 96 B 热头部（`+88 B`），冷停放探测/搬运与 `LookupCache` 未命中均外置以保持热路径直落，并在 `shim_bridge_return_guarded_end` 开头提前计算 x64 `LookupCache` 槽地址并发出 `PRFM` 与寄存器/FPCR 恢复重叠；本线程私有的 `slot.pending` 检查使用普通 `LDR`。
+- **浮点环境优化**：`bridge_direct` 直接由 `Frame.mxcsr` 纯整数换算当前 FPCR 替代串行 `MRS FPCR`，仅在两侧不同时写入；FPSR 两侧共用不保存不切换（原每次往返四次读写 FPSR 占 SQLite `speedtest1` bridge 耗时约一半）。
+- **编译期折叠与跨 ISA 常数出口槽**：单 `INT3` 产物编译期折叠已登记槽，直接从 `Frame::INTERWORK_BRIDGE_DIRECT` 进入跳过 10 条探测指令，并附带指向 A64 目标的跨 ISA 常数出口槽（`ldr x24, =>slot`），已准入时直落 `shim_bridge_call_window` 跳过 A64 `LookupCache`；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
 
 ---
 
