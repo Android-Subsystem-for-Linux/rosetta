@@ -1,0 +1,168 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "PATENTS",
+])
+
+config_setting(
+    name = "android_aarch64",
+    constraint_values = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+_LIBYUV_HDRS = glob(["include/**/*.h"])
+
+_LIBYUV_COMMON_COPTS = [
+    "-O3",
+    "-fPIC",
+    "-fvisibility=hidden",
+    '-DLIBYUV_API=__attribute__((visibility(\\"default\\")))',
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-ffp-contract=fast",
+    "-DCHROMIUM",
+    "-DLIBYUV_DISABLE_SME",
+    "-DNDEBUG",
+    "-w",
+] + select({
+    ":android_aarch64": [
+        "-DLIBYUV_NEON",
+        "-DLIBYUV_SVE",
+    ],
+    ":linux_aarch64": [
+        "-DLIBYUV_NEON",
+        "-DLIBYUV_SVE",
+    ],
+    "@platforms//cpu:aarch64": [
+        "-DLIBYUV_NEON",
+        "-DLIBYUV_DISABLE_SVE",
+    ],
+    "//conditions:default": [
+        "-DLIBYUV_DISABLE_SVE",
+    ],
+}) + select({
+    "@platforms//os:linux": ["-fomit-frame-pointer"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "libyuv_headers",
+    hdrs = _LIBYUV_HDRS,
+    includes = ["include"],
+)
+
+cc_library(
+    name = "libyuv_neon_objs",
+    srcs = glob(["source/*neon*.cc"]),
+    hdrs = _LIBYUV_HDRS,
+    copts = _LIBYUV_COMMON_COPTS + [
+        "-march=armv8-a+dotprod+i8mm",
+    ],
+    includes = ["include"],
+    target_compatible_with = ["@platforms//cpu:aarch64"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "libyuv_sve_objs",
+    srcs = [
+        "source/rotate_sve.cc",
+        "source/row_sve.cc",
+    ],
+    hdrs = _LIBYUV_HDRS,
+    copts = _LIBYUV_COMMON_COPTS + [
+        "-march=armv8.5-a+i8mm+sve2",
+    ],
+    includes = ["include"],
+    target_compatible_with = ["@platforms//cpu:aarch64"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "libyuv_objs",
+    srcs = glob(
+        ["source/*.cc"],
+        exclude = [
+            "source/convert_jpeg.cc",
+            "source/mjpeg_decoder.cc",
+            "source/mjpeg_validate.cc",
+            "source/*neon*.cc",
+            "source/*rvv*.cc",
+            "source/*sme*.cc",
+            "source/*sve*.cc",
+        ],
+    ),
+    hdrs = _LIBYUV_HDRS,
+    copts = _LIBYUV_COMMON_COPTS,
+    includes = ["include"],
+    alwayslink = True,
+    deps = select({
+        "@platforms//cpu:aarch64": [":libyuv_neon_objs"],
+        "//conditions:default": [],
+    }) + select({
+        ":android_aarch64": [":libyuv_sve_objs"],
+        ":linux_aarch64": [":libyuv_sve_objs"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_binary(
+    name = "libyuv.so",
+    linkopts = [
+        "-Wl,-soname,libyuv.so",
+        "-Wl,--no-undefined",
+        "-Wl,--as-needed",
+        "-lm",
+    ] + select({
+        "@platforms//os:android": [
+            "-Wl,-z,max-page-size=16384",
+        ],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    deps = [":libyuv_objs"],
+)
+
+cc_import(
+    name = "libyuv_elf_import",
+    shared_library = ":libyuv.so",
+)
+
+cc_binary(
+    name = "libyuv.dylib",
+    linkopts = [
+        "-Wl,-install_name,@rpath/libyuv.dylib",
+    ],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":libyuv_objs"],
+)
+
+cc_import(
+    name = "libyuv_macos_import",
+    shared_library = ":libyuv.dylib",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_library(
+    name = "libyuv",
+    hdrs = _LIBYUV_HDRS,
+    includes = ["include"],
+    deps = select({
+        "@platforms//os:macos": [":libyuv_macos_import"],
+        "//conditions:default": [":libyuv_elf_import"],
+    }),
+)

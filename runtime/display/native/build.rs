@@ -10,6 +10,7 @@ fn resolve_path(p: PathBuf) -> PathBuf {
 
 fn main() {
     compile_agent_proto();
+    generate_libyuv_bindings();
 
     println!("cargo:rerun-if-env-changed=ROSETTA_GFXSTREAM_LIB_DIR");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
@@ -65,25 +66,12 @@ fn compile_agent_proto() {
         .expect("compile rosetta/display/agent.proto");
 }
 
-#[cfg(feature = "android-display")]
 fn env_path(key: &str) -> PathBuf {
     println!("cargo:rerun-if-env-changed={key}");
-    PathBuf::from(
-        env::var_os(key).unwrap_or_else(|| panic!("missing {key} from the Android Bazel build")),
-    )
+    PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("missing {key} from the Bazel build")))
 }
 
-#[cfg(feature = "android-display")]
-fn android_bindgen(target_arg: &str, sysroot_arg: &str) -> bindgen::Builder {
-    bindgen::Builder::default()
-        .clang_arg(target_arg)
-        .clang_arg(sysroot_arg)
-        .layout_tests(false)
-        .generate_comments(false)
-}
-
-#[cfg(feature = "android-display")]
-fn generate_android_bindings() {
+fn ndk_target_and_sysroot() -> (String, String) {
     let clang = env_path("CLANG_PATH");
     let android_api = env::var("DISPLAY_ANDROID_API").expect("missing DISPLAY_ANDROID_API");
     println!("cargo:rerun-if-env-changed=DISPLAY_ANDROID_API");
@@ -92,9 +80,47 @@ fn generate_android_bindings() {
         .and_then(|bin| bin.parent())
         .map(|prebuilt| prebuilt.join("sysroot"))
         .unwrap_or_else(|| panic!("invalid CLANG_PATH: {}", clang.display()));
+    (
+        format!("--target=aarch64-linux-android{android_api}"),
+        format!("--sysroot={}", sysroot.display()),
+    )
+}
+
+fn android_bindgen(target_arg: &str, sysroot_arg: &str) -> bindgen::Builder {
+    bindgen::Builder::default()
+        .clang_arg(target_arg)
+        .clang_arg(sysroot_arg)
+        .layout_tests(false)
+        .generate_comments(false)
+}
+
+fn generate_libyuv_bindings() {
+    let (target_arg, sysroot_arg) = ndk_target_and_sysroot();
     let out_dir = env_path("OUT_DIR");
-    let target_arg = format!("--target=aarch64-linux-android{android_api}");
-    let sysroot_arg = format!("--sysroot={}", sysroot.display());
+    let libyuv_marker = env_path("LIBYUV_MARKER");
+    let libyuv_include = libyuv_marker
+        .parent()
+        .expect("LIBYUV_MARKER parent")
+        .join("include");
+    android_bindgen(&target_arg, &sysroot_arg)
+        .header_contents(
+            "libyuv_wrapper.h",
+            "#include \"libyuv/convert.h\"\n#include \"libyuv/convert_from.h\"\n#include \"libyuv/convert_from_argb.h\"\n#include \"libyuv/planar_functions.h\"\n",
+        )
+        .clang_arg(format!("-I{}", libyuv_include.display()))
+        .allowlist_function(
+            "ARGBToABGR|Android420ToI420|I420ToNV12|MergeUVPlane|NV12Copy|NV12ToNV21",
+        )
+        .generate()
+        .expect("generate libyuv bindings")
+        .write_to_file(out_dir.join("libyuv_sys.rs"))
+        .expect("write OUT_DIR/libyuv_sys.rs");
+}
+
+#[cfg(feature = "android-display")]
+fn generate_android_bindings() {
+    let (target_arg, sysroot_arg) = ndk_target_and_sysroot();
+    let out_dir = env_path("OUT_DIR");
 
     // 1. NDK API 29 ASurfaceControl / ASurfaceTransaction (uncovered by ndk-sys 0.6).
     android_bindgen(&target_arg, &sysroot_arg)

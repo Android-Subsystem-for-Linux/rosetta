@@ -19,6 +19,8 @@ use ndk_sys::{
 };
 use rustix::io::{dup, pwrite};
 
+use crate::libyuv::{YuvPlane, android420_to_nv12};
+use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
 struct ListenerBox {
@@ -359,61 +361,28 @@ impl OwnedVideoImage {
             ));
         }
 
-        let (y_ptr, y_len, y_row_stride, _) = self.plane_info(0)?;
-        let (u_ptr, u_len, u_row_stride, u_px_stride) = self.plane_info(1)?;
-        let (v_ptr, v_len, v_row_stride, v_px_stride) = self.plane_info(2)?;
+        let y_plane = self.plane_info(0)?;
+        let u_plane = self.plane_info(1)?;
+        let v_plane = self.plane_info(2)?;
 
-        let crop_w = (self.crop.right - self.crop.left).max(1) as usize;
-        let crop_h = (self.crop.bottom - self.crop.top).max(1) as usize;
-        let crop_x = self.crop.left.max(0) as usize;
-        let crop_y = self.crop.top.max(0) as usize;
+        let crop = PixelRect {
+            x: self.crop.left.max(0) as usize,
+            y: self.crop.top.max(0) as usize,
+            width: (self.crop.right - self.crop.left).max(1) as usize,
+            height: (self.crop.bottom - self.crop.top).max(1) as usize,
+        };
 
-        let stride = crop_w;
-        let y_size = stride * crop_h;
-        let uv_h = crop_h.div_ceil(2);
-        let uv_w = crop_w.div_ceil(2);
+        let stride = crop.width;
+        let y_size = stride * crop.height;
+        let uv_h = crop.height.div_ceil(2);
+        let uv_w = crop.width.div_ceil(2);
         let uv_row_bytes = uv_w * 2;
         let mut nv12 = vec![0u8; y_size + uv_row_bytes * uv_h];
 
-        // SAFETY: Plane slices come directly from `AImage_getPlaneData` with verified byte lengths.
-        let y_src = unsafe { std::slice::from_raw_parts(y_ptr, y_len) };
-        // SAFETY: Plane slices come directly from `AImage_getPlaneData` with verified byte lengths.
-        let u_src = unsafe { std::slice::from_raw_parts(u_ptr, u_len) };
-        // SAFETY: Plane slices come directly from `AImage_getPlaneData` with verified byte lengths.
-        let v_src = unsafe { std::slice::from_raw_parts(v_ptr, v_len) };
-
-        for row in 0..crop_h {
-            let src_off = (crop_y + row) * y_row_stride + crop_x;
-            let dst_off = row * stride;
-            if src_off + crop_w <= y_src.len() {
-                nv12[dst_off..dst_off + crop_w].copy_from_slice(&y_src[src_off..src_off + crop_w]);
-            }
-        }
-
-        let chroma_x = crop_x / 2;
-        let chroma_y = crop_y / 2;
-        for row in 0..uv_h {
-            let dst_row = y_size + row * uv_row_bytes;
-            let u_row_off = (chroma_y + row) * u_row_stride;
-            let v_row_off = (chroma_y + row) * v_row_stride;
-            if u_px_stride == 2
-                && v_px_stride == 2
-                && u_ptr.wrapping_add(1) == v_ptr
-                && u_row_off + chroma_x * 2 + uv_row_bytes <= u_src.len()
-            {
-                // Fast path: source is already semi-planar NV12 (interleaved UV).
-                let s = u_row_off + chroma_x * 2;
-                nv12[dst_row..dst_row + uv_row_bytes].copy_from_slice(&u_src[s..s + uv_row_bytes]);
-            } else {
-                for col in 0..uv_w {
-                    let u_idx = u_row_off + (chroma_x + col) * u_px_stride;
-                    let v_idx = v_row_off + (chroma_x + col) * v_px_stride;
-                    if u_idx < u_src.len() && v_idx < v_src.len() {
-                        nv12[dst_row + col * 2] = u_src[u_idx];
-                        nv12[dst_row + col * 2 + 1] = v_src[v_idx];
-                    }
-                }
-            }
+        // SAFETY: Plane pointers and lengths come from the live `self.image` and remain valid until
+        // `Drop`; Android `YUV_420_888` semi-planar chroma planes share one backing buffer.
+        unsafe {
+            android420_to_nv12(y_plane, u_plane, v_plane, crop, &mut nv12)?;
         }
 
         let mut written = 0usize;
@@ -428,7 +397,7 @@ impl OwnedVideoImage {
         Ok((stride as u32, uv_row_bytes as u32, y_size as u32))
     }
 
-    fn plane_info(&self, idx: i32) -> Result<(*const u8, usize, usize, usize), String> {
+    fn plane_info(&self, idx: i32) -> Result<YuvPlane, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len = 0i32;
         let mut row_stride = 0i32;
@@ -452,12 +421,12 @@ impl OwnedVideoImage {
                 rc_data.0, rc_row.0, rc_px.0
             ));
         }
-        Ok((
-            ptr.cast_const(),
-            len as usize,
-            row_stride as usize,
-            px_stride as usize,
-        ))
+        Ok(YuvPlane {
+            ptr: ptr.cast_const(),
+            len: len as usize,
+            row_stride: row_stride as usize,
+            pixel_stride: px_stride as usize,
+        })
     }
 }
 

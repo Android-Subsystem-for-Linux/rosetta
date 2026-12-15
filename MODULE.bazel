@@ -89,6 +89,13 @@ remote_deps.archive(
 )
 
 remote_deps.archive(
+    name = "libyuv",
+    build_file = "//bazel/overlays:libyuv.BUILD.bazel",
+    strip_prefix = "libyuv-8fde69a1903629131d371cc072e6409cbe646014",
+    url = "https://github.com/lemenkov/libyuv/archive/8fde69a1903629131d371cc072e6409cbe646014.tar.gz",
+)
+
+remote_deps.archive(
     name = "libsndfile",
     build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
     strip_prefix = "libsndfile-1.2.2",
@@ -224,6 +231,7 @@ use_repo(
     "libadrenotools",
     "liblinkernsbypass",
     "libsndfile",
+    "libyuv",
     "mimalloc",
     "mozilla_cacerts",
     "protoc_gen_grpc_java_linux_arm64",

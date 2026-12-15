@@ -101,6 +101,26 @@ android_elf_audit(
     target_compatible_with = _ANDROID_ARM64,
 )
 
+android_elf_audit(
+    name = "libyuv_so",
+    elf = "@libyuv//:libyuv.so",
+    required_exports = [
+        "ARGBToABGR",
+        "Android420ToI420",
+        "I420ToNV12",
+        "MergeUVPlane",
+        "NV12Copy",
+        "NV12ToNV21",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "libyuv_import",
+    shared_library = ":libyuv_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
 cc_binary(
     name = "libgfxstream_backend_raw.so",
     linkopts = [
@@ -155,6 +175,11 @@ cc_header_files(
     deps = ["@gfxstream//host:gfxstream_backend_headers"],
 )
 
+cc_header_files(
+    name = "libyuv_header_files",
+    deps = ["@libyuv//:libyuv_headers"],
+)
+
 cargo_build_script(
     name = "rosetta_display_build_script",
     srcs = ["build.rs"],
@@ -164,6 +189,7 @@ cargo_build_script(
         "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
         "GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
@@ -173,7 +199,9 @@ cargo_build_script(
     data = [
         "bridge/android_window_bridge.h",
         ":gfxstream_backend_header_files",
+        ":libyuv_header_files",
         "@gfxstream//:LICENSE",
+        "@libyuv//:LICENSE",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
@@ -196,12 +224,22 @@ cargo_build_script(
     name = "rosetta_display_host_build_script",
     srcs = ["build.rs"],
     build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
         "ROSETTA_PROTO_ROOT": "contracts/proto",
     },
     crate_name = "build_script_build",
     data = [
+        ":libyuv_header_files",
+        "@libyuv//:LICENSE",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
         "//contracts/proto:rosetta/display/agent.proto",
     ],
     edition = "2024",
@@ -210,6 +248,7 @@ cargo_build_script(
         "//bazel/rules:protoc",
     ],
     deps = [
+        "@crates//:bindgen",
         "@crates//:prost-build",
     ],
 )
@@ -223,7 +262,10 @@ rust_shared_library(
     crate_features = ["android-display"],
     crate_name = "rosetta_display",
     edition = "2024",
-    link_deps = [":gfxstream_backend_import"],
+    link_deps = [
+        ":gfxstream_backend_import",
+        ":libyuv_import",
+    ],
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
         ":rosetta_display_build_script",
@@ -241,6 +283,7 @@ android_elf_audit(
     elf = ":rosetta_display",
     extra_providers = [
         ":libgfxstream_backend_so",
+        ":libyuv_so",
         "//framework/mimalloc:libmimalloc_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
@@ -259,6 +302,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "rosetta_display",
     edition = "2024",
+    link_deps = ["@libyuv//:libyuv"],
     deps = _KMS_DEPS + [
         ":rosetta_display_host_build_script",
     ],

@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod gpu_registry;
 #[cfg(unix)]
 pub mod kms;
+pub mod libyuv;
 pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]

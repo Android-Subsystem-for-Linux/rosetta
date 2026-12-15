@@ -1,5 +1,5 @@
-//! Pixel format conversion (`wl_shm::Format` <-> DRM fourcc), ARM64 NEON 32bpp BGRA<->RGBA
-//! swizzling, and OpenGL ES / Vulkan capability helpers shared across host tests and Android runtime.
+//! Pixel format conversion (`wl_shm::Format` <-> DRM fourcc) and OpenGL ES / Vulkan capability
+//! helpers shared across host tests and Android runtime.
 
 pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
@@ -158,79 +158,6 @@ impl PixelRect {
     }
 }
 
-/// Copies 32bpp pixels from `src` to `dst` while swapping R and B channels (`BGRA <-> RGBA`),
-/// preserving G and A. Uses ARM64 NEON `vqtbl1q_u8` (4 pixels per instruction, 64 bytes/iter)
-/// on aarch64 and a chunked fallback elsewhere.
-pub fn copy_swizzle_bgra_to_rgba_row(src: &[u8], dst: &mut [u8]) {
-    let len = src.len().min(dst.len()) & !3;
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: NEON (`asimd`) is mandatory on AArch64; `len` does not exceed either slice.
-        unsafe {
-            copy_swizzle_bgra_neon(src.as_ptr(), dst.as_mut_ptr(), len);
-        }
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        for (s, d) in src[..len]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(dst[..len].as_chunks_mut::<4>().0.iter_mut())
-        {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
-        }
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn copy_swizzle_bgra_neon(src: *const u8, dst: *mut u8, len: usize) {
-    use std::arch::aarch64::{uint8x16_t, vld1q_u8, vqtbl1q_u8, vst1q_u8};
-    const MASK_BYTES: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
-    // SAFETY: `MASK_BYTES` is a valid 16-byte constant.
-    let mask: uint8x16_t = unsafe { vld1q_u8(MASK_BYTES.as_ptr()) };
-    let mut off = 0usize;
-    while off + 64 <= len {
-        // SAFETY: `off + 64 <= len` guarantees 64 readable/writable bytes at `src`/`dst`.
-        unsafe {
-            let v0 = vqtbl1q_u8(vld1q_u8(src.add(off)), mask);
-            let v1 = vqtbl1q_u8(vld1q_u8(src.add(off + 16)), mask);
-            let v2 = vqtbl1q_u8(vld1q_u8(src.add(off + 32)), mask);
-            let v3 = vqtbl1q_u8(vld1q_u8(src.add(off + 48)), mask);
-            vst1q_u8(dst.add(off), v0);
-            vst1q_u8(dst.add(off + 16), v1);
-            vst1q_u8(dst.add(off + 32), v2);
-            vst1q_u8(dst.add(off + 48), v3);
-        }
-        off += 64;
-    }
-    while off + 16 <= len {
-        // SAFETY: `off + 16 <= len` guarantees 16 readable/writable bytes at `src`/`dst`.
-        unsafe {
-            let v = vqtbl1q_u8(vld1q_u8(src.add(off)), mask);
-            vst1q_u8(dst.add(off), v);
-        }
-        off += 16;
-    }
-    while off + 4 <= len {
-        // SAFETY: `off + 4 <= len` guarantees 4 readable/writable bytes at `src`/`dst`.
-        unsafe {
-            let b = *src.add(off);
-            let g = *src.add(off + 1);
-            let r = *src.add(off + 2);
-            let a = *src.add(off + 3);
-            *dst.add(off) = r;
-            *dst.add(off + 1) = g;
-            *dst.add(off + 2) = b;
-            *dst.add(off + 3) = a;
-        }
-        off += 4;
-    }
-}
-
 /// Parses an OpenGL ES version string such as "OpenGL ES 3.2 V@0530.0" into (major, minor).
 pub fn parse_gles_version(version: &str) -> Option<(u32, u32)> {
     let rest = version.strip_prefix("OpenGL ES ")?;
@@ -384,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn pixel_rect_union_and_neon_bgra_swizzle_cover_all_tail_sizes() {
+    fn pixel_rect_union_merges_bounds() {
         let a = PixelRect {
             x: 10,
             y: 20,
@@ -406,22 +333,6 @@ mod tests {
                 height: 55,
             }
         );
-
-        for pixels in [0usize, 1, 3, 4, 7, 15, 16, 17, 19, 31, 32, 33, 65] {
-            let mut src = Vec::with_capacity(pixels * 4);
-            let mut expected = Vec::with_capacity(pixels * 4);
-            for i in 0..pixels {
-                let b = (i.wrapping_mul(7) & 0xff) as u8;
-                let g = (i.wrapping_mul(13) & 0xff) as u8;
-                let r = (i.wrapping_mul(29) & 0xff) as u8;
-                let a = (i.wrapping_mul(41) & 0xff) as u8;
-                src.extend_from_slice(&[b, g, r, a]);
-                expected.extend_from_slice(&[r, g, b, a]);
-            }
-            let mut dst = vec![0xaa; pixels * 4];
-            copy_swizzle_bgra_to_rgba_row(&src, &mut dst);
-            assert_eq!(dst, expected, "mismatch for {pixels} pixels");
-        }
     }
 
     #[test]
