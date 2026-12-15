@@ -258,10 +258,10 @@ var (
 
 func defaultPrimaryFormats() []uint32 {
 	return []uint32{
+		drmFormatABGR8888,
+		drmFormatXBGR8888,
 		drmFormatXRGB8888,
 		drmFormatARGB8888,
-		drmFormatXBGR8888,
-		drmFormatABGR8888,
 		drmFormatRGB565,
 		drmFormatABGR2101010,
 		drmFormatXBGR2101010,
@@ -277,7 +277,7 @@ func defaultOverlayFormats(primary []uint32) []uint32 {
 }
 
 func defaultCursorFormats() []uint32 {
-	return []uint32{drmFormatARGB8888, drmFormatABGR8888}
+	return []uint32{drmFormatABGR8888, drmFormatARGB8888}
 }
 
 type propEnumDef struct {

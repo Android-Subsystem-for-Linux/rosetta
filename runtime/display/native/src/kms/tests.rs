@@ -870,7 +870,7 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
     assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
 
     // Matching landscape commit lifts the mode-match gate and presents immediately.
-    tokio::task::spawn_blocking(move || {
+    let _sock = tokio::task::spawn_blocking(move || {
         let land = build_commit(3, 20, 2400, 1080);
         assert_eq!(
             send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 5, &land, &[])
@@ -884,7 +884,7 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
             decode_header(&ev_buf[..n]).unwrap().0.op,
             KMS_EVENT_FLIP_COMPLETE
         );
-        drop(sock);
+        sock
     })
     .await
     .unwrap();

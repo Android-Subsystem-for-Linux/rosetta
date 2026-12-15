@@ -8,13 +8,18 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use log::{error, warn};
+use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 use crate::bridge::{
     ADATASPACE_SRGB, FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR,
     RosettaComposeLayer,
 };
+use crate::video::store::is_video_frame_handle;
 
-use super::ahb_2d::{ARect, Native2dStore, OwnedAhb, acquire_layer_ahb};
+use super::ahb_2d::{
+    ARect, HAL_PIXEL_FORMAT_BGRA_8888, Native2dStore, OwnedAhb, acquire_layer_ahb,
+    is_native_2d_handle,
+};
 use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
 use super::{FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresenterTier};
@@ -65,15 +70,28 @@ impl SurfaceControlPresenter {
         Ok(self.fallback_egl.as_mut().expect("initialized above"))
     }
 
-    fn can_present_directly(layers: &[RosettaComposeLayer], fb_w: i32, fb_h: i32) -> bool {
+    fn can_present_directly(&self, layers: &[RosettaComposeLayer], fb_w: i32, fb_h: i32) -> bool {
         if layers.len() > MAX_HW_OVERLAY_LAYERS {
             return false;
         }
         let has_color_bounds = api31_color_bounds().is_some();
+        let non_ndk_bgra = HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888);
         for layer in layers {
             match layer.compose_mode {
                 ROSETTA_COMPOSE_DEVICE => {
                     if layer.cb_handle == 0 {
+                        return false;
+                    }
+                    // Never pass deprecated non-NDK `HAL_PIXEL_FORMAT_BGRA_8888 (5)` AHBs directly
+                    // to Android HWC `DEVICE` overlays: vendor HWCs such as Kirin/Mali scan out
+                    // format 5 with R/B swapped while SurfaceFlinger GPU `CLIENT` reads BGRA,
+                    // causing color flicker. Routing through `present_via_fallback_egl` samples
+                    // BGRA accurately in GLES and outputs a standard NDK `R8G8B8A8_UNORM` AHB.
+                    if !is_native_2d_handle(layer.cb_handle)
+                        && !is_video_frame_handle(layer.cb_handle)
+                        && acquire_layer_ahb(&self.ahb_2d, layer.cb_handle)
+                            .is_some_and(|acq| acq.ahb.describe().format == non_ndk_bgra)
+                    {
                         return false;
                     }
                 }
@@ -573,7 +591,7 @@ impl FramePresenter for SurfaceControlPresenter {
         if width <= 0 || height <= 0 {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
-        if Self::can_present_directly(&layers, width, height) {
+        if self.can_present_directly(&layers, width, height) {
             self.present_direct(
                 root,
                 seq,

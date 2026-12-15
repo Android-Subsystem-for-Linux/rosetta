@@ -7,7 +7,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use ndk::hardware_buffer::{
     HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage, Rect,
@@ -25,34 +25,15 @@ use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_h
 /// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
 pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
 
-/// Android `HAL_PIXEL_FORMAT_BGRA_8888` (`system/graphics.h`), supported by gralloc on many SoCs
-/// though omitted from NDK's public `AHardwareBuffer_Format` enum.
+/// Deprecated non-NDK Android `HAL_PIXEL_FORMAT_BGRA_8888` (`system/graphics.h`).
+/// Vendor HWCs (e.g. Kirin/Mali) can misinterpret format 5 as RGBA on `DEVICE` overlays while GPU
+/// `CLIENT` composition reads BGRA, so `Native2dStore` never allocates it and
+/// `SurfaceControlPresenter` never hands format-5 AHBs directly to HWC.
 pub const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
 
 pub type ARect = Rect;
 
 const UNSEALED_STRIP_BYTES: usize = 64 * 1024;
-
-/// Probes once whether Android's gralloc/HAL accepts `HAL_PIXEL_FORMAT_BGRA_8888` (`5`)
-/// for direct overlay & GPU-sampled `AHardwareBuffer`s without CPU channel swizzling.
-pub fn supports_bgra_ahb() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        let desc = HardwareBufferDesc {
-            width: 16,
-            height: 16,
-            layers: 1,
-            format: HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888),
-            usage: HardwareBufferUsage::CPU_WRITE_OFTEN
-                | HardwareBufferUsage::GPU_SAMPLED_IMAGE
-                | HardwareBufferUsage::COMPOSER_OVERLAY,
-            stride: 0,
-        };
-        let ok = OwnedAhb::allocate(desc).is_some();
-        log::info!("Native2dStore: native BGRA_8888 AHB overlay supported={ok}");
-        ok
-    })
-}
 
 /// Thread-safe RAII wrapper around `ndk::hardware_buffer::HardwareBufferRef`.
 pub struct OwnedAhb(HardwareBufferRef);
@@ -190,17 +171,13 @@ impl Native2dStore {
             DRM_FORMAT_ABGR8888 | DRM_FORMAT_XBGR8888 => false,
             _ => return None,
         };
-        let use_native_bgra = bgra && supports_bgra_ahb();
-        let format = if use_native_bgra {
-            HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888)
-        } else if is_opaque_fourcc(drm_fourcc) {
+        let format = if is_opaque_fourcc(drm_fourcc) {
             HardwareBufferFormat::R8G8B8X8_UNORM
         } else {
             HardwareBufferFormat::R8G8B8A8_UNORM
         };
-        let gpu_swizzle_rb =
-            bgra && !use_native_bgra && self.allow_gpu_swizzle.load(Ordering::Acquire);
-        let cpu_swizzle_rb = bgra && !use_native_bgra && !gpu_swizzle_rb;
+        let gpu_swizzle_rb = bgra && self.allow_gpu_swizzle.load(Ordering::Acquire);
+        let cpu_swizzle_rb = bgra && !gpu_swizzle_rb;
 
         let mut desc = HardwareBufferDesc {
             width: width as u32,
