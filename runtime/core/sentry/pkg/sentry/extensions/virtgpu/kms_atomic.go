@@ -321,6 +321,12 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 		}
 	}
 
+	// Re-validate under the commit lock to prevent TOCTOU races with concurrent RMFB or modesets.
+	if _, err := kms.validateCandidateLocked(cand, opts.allowModeset); err != nil {
+		kms.mu.Unlock()
+		return err
+	}
+
 	// Build wire planes and export per-plane acquire fence FDs outside host RPC.
 	wirePlanes, fenceFDs, fenceCleanups, err := kms.buildWireCommitLocked(t, cand)
 	if err != nil {
@@ -362,6 +368,16 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 		outGuestFD = fdNum
 	}
 
+	// Snapshot prior state for rollback if the host atomicCommit RPC fails.
+	prevConnCrtcID := kms.connCrtcID
+	prevDpms := kms.dpms
+	prevLinkStatus := kms.linkStatus
+	prevCrtcActive := kms.crtcActive
+	prevCrtcModeID := kms.crtcModeID
+	prevCrtcMode := kms.crtcMode
+	prevCrtcHasMode := kms.crtcHasMode
+	prevPlanes := kms.planes
+
 	// Apply state and mark flip in-flight.
 	kms.connCrtcID = cand.connCrtcID
 	kms.dpms = cand.dpms
@@ -374,7 +390,6 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 	kms.crtcMode = cand.crtcMode
 	kms.crtcHasMode = cand.crtcHasMode
 	kms.planes = cand.planes
-	retired := kms.pruneClosedFBsLocked()
 
 	kms.nextCommitID++
 	commitID := kms.nextCommitID
@@ -405,18 +420,17 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 	}
 	runFenceCleanups(fenceCleanups, rpcErr == nil)
 
-	for _, fb := range retired {
-		if host != nil {
-			_ = host.rmFB(fb.id)
-		}
-		if fb.obj != nil {
-			fb.obj.decRef()
-		}
-	}
-
 	if rpcErr != nil {
 		kms.mu.Lock()
 		if kms.pendingFlip == pf {
+			kms.connCrtcID = prevConnCrtcID
+			kms.dpms = prevDpms
+			kms.linkStatus = prevLinkStatus
+			kms.crtcActive = prevCrtcActive
+			kms.crtcModeID = prevCrtcModeID
+			kms.crtcMode = prevCrtcMode
+			kms.crtcHasMode = prevCrtcHasMode
+			kms.planes = prevPlanes
 			kms.pendingFlip = nil
 			if kms.flipDoneCond != nil {
 				close(kms.flipDoneCond)
@@ -434,6 +448,18 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 			outFence.DecRef()
 		}
 		return rpcErr
+	}
+
+	kms.mu.Lock()
+	retired := kms.pruneClosedFBsLocked()
+	kms.mu.Unlock()
+	for _, fb := range retired {
+		if host != nil {
+			_ = host.rmFB(fb.id)
+		}
+		if fb.obj != nil {
+			fb.obj.decRef()
+		}
 	}
 
 	// Offline fallback (no host KMS server, e.g. Sentry unit tests).

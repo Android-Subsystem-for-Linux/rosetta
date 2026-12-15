@@ -33,9 +33,10 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 			return err
 		}
 		v.streamingOutput = true
-		for _, s := range v.outSlots {
+		for i := 0; v.streamingOutput && i < len(v.outSlots); i++ {
+			s := v.outSlots[i]
 			if s.queued && !s.sentHost {
-				if err := v.sendOutputToHostLocked(s, 0); err != nil {
+				if err := v.sendOutputToHostLocked(ctx, s, 0); err != nil {
 					return err
 				}
 			}
@@ -54,9 +55,10 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 		}
 		v.streamingCap = true
 		v.lastBufSent = false
-		for _, s := range v.capSlots {
+		for i := 0; v.streamingCap && i < len(v.capSlots); i++ {
+			s := v.capSlots[i]
 			if s.queued && !s.sentHost {
-				if err := v.sendCaptureToHostLocked(s); err != nil {
+				if err := v.sendCaptureToHostLocked(ctx, s); err != nil {
 					return err
 				}
 			}
@@ -143,13 +145,26 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 		return linuxerr.EINVAL
 	}
 	s := v.capSlots[idx]
-	srcToken := s.tokenFD
-	srcFence := s.fenceFD
 	frameHandle := s.frameHandle
 	size := uint64(max(s.bytesUsed, v.capSizeImage))
 	cpuReady := s.cpuReady
 	fallbackObj := s.obj
 	client := v.client
+	dupToken := -1
+	if s.tokenFD >= 0 {
+		var err error
+		dupToken, err = unix.FcntlInt(uintptr(s.tokenFD), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			v.mu.Unlock()
+			return err
+		}
+	}
+	dupFence := -1
+	if s.fenceFD >= 0 {
+		if fd, err := unix.FcntlInt(uintptr(s.fenceFD), unix.F_DUPFD_CLOEXEC, 0); err == nil {
+			dupFence = fd
+		}
+	}
 	if fallbackObj != nil {
 		fallbackObj.IncRef()
 	}
@@ -159,21 +174,6 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 			fallbackObj.DecRef(t)
 		}
 	}()
-
-	dupToken := -1
-	if srcToken >= 0 {
-		var err error
-		dupToken, err = unix.FcntlInt(uintptr(srcToken), unix.F_DUPFD_CLOEXEC, 0)
-		if err != nil {
-			return err
-		}
-	}
-	dupFence := -1
-	if srcFence >= 0 {
-		if fd, err := unix.FcntlInt(uintptr(srcFence), unix.F_DUPFD_CLOEXEC, 0); err == nil {
-			dupFence = fd
-		}
-	}
 	openFlags := uint32(linux.O_RDWR)
 	if flags&linux.O_ACCMODE != 0 {
 		openFlags = flags & linux.O_ACCMODE

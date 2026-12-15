@@ -32,14 +32,15 @@ type HostFence struct {
 	signaled  atomic.Bool
 	timestamp atomic.Int64
 
-	mu        sync.Mutex
-	hostFD    int
-	closed    bool
-	watching  bool
-	wantWatch bool
-	rawQueue  waiter.Queue
-	rawEntry  waiter.Entry
-	subQueue  waiter.Queue
+	mu         sync.Mutex
+	hostFD     int
+	completing bool
+	closed     bool
+	watching   bool
+	wantWatch  bool
+	rawQueue   waiter.Queue
+	rawEntry   waiter.Entry
+	subQueue   waiter.Queue
 }
 
 // NewHostFence takes ownership of hostFD and wraps it as a refcounted HostFence.
@@ -63,6 +64,18 @@ func NewCompletableFence() *HostFence {
 	return f
 }
 
+func (f *HostFence) tryIncRef() bool {
+	for {
+		cur := f.refs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if f.refs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
 // Complete resolves a completable HostFence. If hostFD < 0, the fence signals
 // immediately; otherwise ownership of hostFD is adopted and the fence signals
 // when hostFD becomes readable. Safe to call after all guest references drop.
@@ -71,16 +84,36 @@ func (f *HostFence) Complete(hostFD int) {
 		f.markSignaled()
 		return
 	}
+	if !f.tryIncRef() {
+		_ = unix.Close(hostFD)
+		return
+	}
+	defer f.DecRef()
+
 	f.mu.Lock()
-	if f.closed || f.signaled.Load() || f.hostFD >= 0 {
+	if f.closed || f.signaled.Load() || f.hostFD >= 0 || f.completing {
 		f.mu.Unlock()
 		_ = unix.Close(hostFD)
 		return
 	}
+	f.completing = true
+	f.mu.Unlock()
+
 	if err := fdnotifier.AddFD(int32(hostFD), &f.rawQueue); err != nil {
+		f.mu.Lock()
+		f.completing = false
 		f.mu.Unlock()
 		_ = unix.Close(hostFD)
 		f.markSignaled()
+		return
+	}
+
+	f.mu.Lock()
+	f.completing = false
+	if f.closed || f.signaled.Load() {
+		f.mu.Unlock()
+		fdnotifier.RemoveFD(int32(hostFD))
+		_ = unix.Close(hostFD)
 		return
 	}
 	f.hostFD = hostFD

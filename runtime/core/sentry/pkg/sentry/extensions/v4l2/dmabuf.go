@@ -155,12 +155,11 @@ func (d *videoDmaBufFD) ExternalSize() uint64      { return d.size }
 
 func (d *videoDmaBufFD) DupAcquireFenceFD() (int, error) {
 	d.mu.Lock()
-	srcFence := d.fenceFD
-	d.mu.Unlock()
-	if srcFence < 0 {
+	defer d.mu.Unlock()
+	if d.fenceFD < 0 {
 		return -1, nil
 	}
-	return unix.FcntlInt(uintptr(srcFence), unix.F_DUPFD_CLOEXEC, 0)
+	return unix.FcntlInt(uintptr(d.fenceFD), unix.F_DUPFD_CLOEXEC, 0)
 }
 
 func (d *videoDmaBufFD) RetainBacking() func() {

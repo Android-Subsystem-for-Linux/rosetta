@@ -34,6 +34,7 @@ type syncobjFenceHook struct {
 // drmSyncobj backs a Linux DRM timeline/binary syncobj shared across handles,
 // exported syncobj FDs, and the host DisplayRole SyncobjRegistry.
 type drmSyncobj struct {
+	userRefs   atomic.Int32
 	refs       atomic.Int32
 	socketPath string
 	hostID     uint32
@@ -62,7 +63,12 @@ type syncobjNotifyCB struct {
 // NotifyEvent runs under fdnotifier's locks and MUST NOT call back into fdnotifier.
 func (cb syncobjNotifyCB) NotifyEvent(waiter.EventMask) {
 	var drain [8]byte
-	_, _ = unix.Read(cb.sobj.notifyFD, drain[:])
+	cb.sobj.mu.Lock()
+	fd := cb.sobj.notifyFD
+	if fd >= 0 {
+		_, _ = unix.Read(fd, drain[:])
+	}
+	cb.sobj.mu.Unlock()
 	cb.sobj.wq.Notify(waiter.ReadableEvents)
 }
 
@@ -92,6 +98,7 @@ func newDrmSyncobj(socketPath string, hostID uint32, carrierFD, notifyFD int, in
 		sigPtr:     (*uint64)(unsafe.Pointer(&page[8])),
 		binarySet:  initialSignaled,
 	}
+	s.userRefs.Store(1)
 	s.refs.Store(1)
 	s.notifyEntry.Init(syncobjNotifyCB{sobj: s}, waiter.ReadableEvents)
 	if err := fdnotifier.AddFD(int32(notifyFD), &s.notifyQ); err != nil {
@@ -104,13 +111,28 @@ func newDrmSyncobj(socketPath string, hostID uint32, carrierFD, notifyFD int, in
 }
 
 func (s *drmSyncobj) incRef() {
+	s.userRefs.Add(1)
 	s.refs.Add(1)
 }
 
-// decRef releases one reference. When refs hits zero, conn (if non-nil and
-// caller holds its drmFD lock) is used to notify host SYNC_DESTROY; otherwise
-// a one-shot control message is sent to socketPath.
+func (s *drmSyncobj) incWaiterRef() {
+	s.refs.Add(1)
+}
+
+// decRef releases one user handle reference. When userRefs hits zero, pending
+// background eventfd waiters are woken and cancelled; actual resource teardown
+// occurs once total refs (including any unwinding waiters) reach zero.
 func (s *drmSyncobj) decRef(conn *kumquatConn) {
+	if s.userRefs.Add(-1) == 0 {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		s.wq.Notify(waiter.ReadableEvents)
+	}
+	s.decWaiterRef(conn)
+}
+
+func (s *drmSyncobj) decWaiterRef(conn *kumquatConn) {
 	if s.refs.Add(-1) != 0 {
 		return
 	}

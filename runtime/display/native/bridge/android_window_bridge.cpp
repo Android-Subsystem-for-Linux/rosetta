@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 
 #include <cstdint>
+#include <mutex>
 #include <optional>
 
 #include "gfxstream/host/external_object_manager.h"
@@ -97,11 +98,13 @@ ROSETTA_EXPORT void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle) {
 }
 
 namespace {
+std::mutex gExternalAhbMutex;
 RosettaExternalAhbResolver gExternalAhbResolver = nullptr;
 void* gExternalAhbOpaque = nullptr;
 
 bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
                                  gfxstream::host::ExternalAhbInfo* out) {
+  std::lock_guard<std::mutex> lock(gExternalAhbMutex);
   auto resolver = gExternalAhbResolver;
   if (!resolver || !out) {
     return false;
@@ -121,10 +124,20 @@ bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
 
 ROSETTA_EXPORT void rosetta_gfxstream_set_external_ahb_resolver(RosettaExternalAhbResolver resolver,
                                                                 void* opaque) {
-  gExternalAhbResolver = resolver;
-  gExternalAhbOpaque = opaque;
-  gfxstream::host::ExternalObjectManager::get()->setExternalAhbResolver(
-      resolver ? &dispatchExternalAhbResolver : nullptr, nullptr);
+  if (resolver) {
+    {
+      std::lock_guard<std::mutex> lock(gExternalAhbMutex);
+      gExternalAhbResolver = resolver;
+      gExternalAhbOpaque = opaque;
+    }
+    gfxstream::host::ExternalObjectManager::get()->setExternalAhbResolver(
+        &dispatchExternalAhbResolver, nullptr);
+  } else {
+    gfxstream::host::ExternalObjectManager::get()->setExternalAhbResolver(nullptr, nullptr);
+    std::lock_guard<std::mutex> lock(gExternalAhbMutex);
+    gExternalAhbResolver = nullptr;
+    gExternalAhbOpaque = nullptr;
+  }
 }
 
 ROSETTA_EXPORT void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir,

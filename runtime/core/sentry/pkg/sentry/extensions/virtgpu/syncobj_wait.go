@@ -189,7 +189,7 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 	c.mu.Lock()
 	sobj, ok := c.syncobjs[handle]
 	if ok {
-		sobj.incRef()
+		sobj.incWaiterRef()
 	}
 	c.mu.Unlock()
 	if !ok {
@@ -211,14 +211,14 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 	if ready() {
 		_, err := file.Write(t, usermem.BytesIOSequence(one[:]), vfs.WriteOptions{})
 		file.DecRef(t)
-		sobj.decRef(nil)
+		sobj.decWaiterRef(nil)
 		return err
 	}
 
 	supCtx := t.Kernel().SupervisorContext()
 	go func() {
 		defer file.DecRef(supCtx)
-		defer sobj.decRef(nil)
+		defer sobj.decWaiterRef(nil)
 		ch := make(chan struct{}, 1)
 		var entry waiter.Entry
 		entry.Init(wakeChanNotify(ch), waiter.ReadableEvents)

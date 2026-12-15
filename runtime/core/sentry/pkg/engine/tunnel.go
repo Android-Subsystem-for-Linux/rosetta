@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -64,6 +65,8 @@ func (t *apiTunnel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = api.Close() }()
+	stop := context.AfterFunc(r.Context(), func() { _ = api.Close() })
+	defer stop()
 	response := http.NewResponseController(w)
 	w.WriteHeader(http.StatusOK)
 	if err := response.Flush(); err != nil {

@@ -92,13 +92,14 @@ type ndkBinderClient struct {
 }
 
 func openBinderTransport(worker proxy.SpawnedExecutor) (ExecutorTransport, error) {
-	raw := worker.TakeBinder()
-	if raw == 0 {
-		return nil, errors.New("host: executor worker returned null AIBinder")
-	}
 	eventFD, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
 	if err != nil {
 		return nil, fmt.Errorf("host: executor wake eventfd: %w", err)
+	}
+	raw := worker.TakeBinder()
+	if raw == 0 {
+		_ = unix.Close(eventFD)
+		return nil, errors.New("host: executor worker returned null AIBinder")
 	}
 	wakeFile := os.NewFile(uintptr(eventFD), "executor-binder-wake")
 	var client C.uintptr_t

@@ -16,9 +16,9 @@ use crate::pointer::PointerEngine;
 use crate::types::{
     ActivityUiEvent, BUTTON_BACK, BUTTON_FORWARD, BUTTON_PRIMARY, BUTTON_SECONDARY,
     BUTTON_TERTIARY, GestureFeedback, KEY_ACTION_DOWN, KEY_ACTION_UP, MOTION_ACTION_BUTTON_PRESS,
-    MOTION_ACTION_BUTTON_RELEASE, MOTION_ACTION_DOWN, MOTION_ACTION_HOVER_ENTER,
-    MOTION_ACTION_HOVER_MOVE, MOTION_ACTION_MOVE, MOTION_ACTION_SCROLL, MOTION_ACTION_UP,
-    MotionSample, PacketSink, PointerMotionEvent, TouchMode, UiEventSink,
+    MOTION_ACTION_BUTTON_RELEASE, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN,
+    MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_MOVE, MOTION_ACTION_MOVE, MOTION_ACTION_SCROLL,
+    MOTION_ACTION_UP, MotionSample, PacketSink, PointerMotionEvent, TouchMode, UiEventSink,
 };
 
 const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
@@ -241,14 +241,19 @@ impl InputEngine {
             _ => {}
         }
 
+        let next_buttons = if ev.action == MOTION_ACTION_CANCEL {
+            0
+        } else {
+            ev.button_state
+        };
         let prev_buttons = if ev.relative {
             &mut self.last_rel_mouse_buttons
         } else {
             &mut self.last_abs_mouse_buttons
         };
-        if ev.button_state != *prev_buttons {
-            emit_button_delta(&mut batch, *prev_buttons, ev.button_state, ts);
-            *prev_buttons = ev.button_state;
+        if next_buttons != *prev_buttons {
+            emit_button_delta(&mut batch, *prev_buttons, next_buttons, ts);
+            *prev_buttons = next_buttons;
         }
         if !batch.is_empty() {
             batch.syn(ts);

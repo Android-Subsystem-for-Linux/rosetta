@@ -8,9 +8,9 @@ use crate::evdev::{
 };
 use crate::ime::{IME_SENTINEL, ImeEngine, TextInputSnapshot, decode_modified_utf8};
 use crate::types::{
-    ActivityUiEvent, GestureFeedback, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE,
-    MOTION_ACTION_POINTER_DOWN, MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP, MotionSample,
-    PacketSink, TouchMode, TouchPoint, UiEventSink,
+    ActivityUiEvent, BUTTON_PRIMARY, GestureFeedback, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN,
+    MOTION_ACTION_MOVE, MOTION_ACTION_POINTER_DOWN, MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP,
+    MotionSample, PacketSink, PointerMotionEvent, TouchMode, TouchPoint, UiEventSink,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -852,4 +852,42 @@ fn modified_utf8_decodes_cesu8_emoji_surrogate_pairs_and_key_mappings() {
     assert_eq!(mt_xs.len(), 2);
     assert!(mt_xs[1] > mt_xs[0]);
     assert!(mt_ys[1] > mt_ys[0]);
+}
+
+#[test]
+fn mouse_cancel_releases_held_buttons() {
+    let mut h = Harness::new(TouchMode::Touchpad);
+    h.engine.process_mouse(
+        PointerMotionEvent {
+            action: MOTION_ACTION_DOWN,
+            relative: false,
+            x: 100.0,
+            y: 200.0,
+            button_state: BUTTON_PRIMARY,
+            vscroll: 0.0,
+            hscroll: 0.0,
+            time_ms: 10,
+        },
+        &mut h.pkts,
+    );
+    h.pkts.clear();
+    h.engine.process_mouse(
+        PointerMotionEvent {
+            action: MOTION_ACTION_CANCEL,
+            relative: false,
+            x: 100.0,
+            y: 200.0,
+            button_state: BUTTON_PRIMARY,
+            vscroll: 0.0,
+            hscroll: 0.0,
+            time_ms: 20,
+        },
+        &mut h.pkts,
+    );
+    assert!(
+        h.pkts
+            .evdev
+            .iter()
+            .any(|e| e.dev_idx == DEV_ABS_MOUSE && e.code == BTN_LEFT && e.value == 0)
+    );
 }

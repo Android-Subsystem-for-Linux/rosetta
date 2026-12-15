@@ -86,13 +86,10 @@ func (h *Hub) Close() {
 		return
 	}
 	h.connMu.Lock()
-	fd := h.connFD
-	h.connFD = -1
-	h.connMu.Unlock()
-	if fd >= 0 {
-		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-		_ = unix.Close(fd)
+	if h.connFD >= 0 {
+		_ = unix.Shutdown(h.connFD, unix.SHUT_RDWR)
 	}
+	h.connMu.Unlock()
 }
 
 func (h *Hub) pumpLoop() {

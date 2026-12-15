@@ -255,7 +255,7 @@ func (v *videoFD) qbufOutputLocked(
 	s.sequence = v.outSeq
 	v.outSeq++
 	if v.streamingOutput && v.decoderCreated {
-		if err := v.sendOutputToHostLocked(s, dataOffset); err != nil {
+		if err := v.sendOutputToHostLocked(ctx, s, dataOffset); err != nil {
 			s.queued = false
 			return err
 		}
@@ -281,7 +281,7 @@ func (v *videoFD) qbufCaptureLocked(
 	s.sentHost = false
 	s.bytesUsed = 0
 	if v.streamingCap && v.decoderCreated {
-		if err := v.sendCaptureToHostLocked(s); err != nil {
+		if err := v.sendCaptureToHostLocked(ctx, s); err != nil {
 			s.queued = false
 			return err
 		}
@@ -290,16 +290,22 @@ func (v *videoFD) qbufCaptureLocked(
 	return writeBufferOut(ctx, io, addr, buf, bufType, 0, uint32(s.length), uint32(s.mmapOffset), flags, 0, s.sequence)
 }
 
-func (v *videoFD) sendOutputToHostLocked(s *outputSlot, dataOffset uint32) error {
+func (v *videoFD) sendOutputToHostLocked(ctx context.Context, s *outputSlot, dataOffset uint32) error {
 	if s.sentHost || v.client == nil {
 		return nil
 	}
-	fd := s.obj.Backing.FD()
+	obj := s.obj
+	if obj == nil || obj.Backing == nil {
+		return linuxerr.EINVAL
+	}
+	obj.IncRef()
+	fd := obj.Backing.FD()
 	client := v.client
 	idx, length, flags, ptsUs := s.index, s.bytesUsed, s.flags, s.ptsUs
 	s.sentHost = true
 	v.mu.Unlock()
 	err := client.queueInput(idx, dataOffset, length, flags, ptsUs, fd)
+	obj.DecRef(ctx)
 	v.mu.Lock()
 	if err != nil {
 		s.sentHost = false
@@ -307,19 +313,25 @@ func (v *videoFD) sendOutputToHostLocked(s *outputSlot, dataOffset uint32) error
 	return err
 }
 
-func (v *videoFD) sendCaptureToHostLocked(s *captureSlot) error {
+func (v *videoFD) sendCaptureToHostLocked(ctx context.Context, s *captureSlot) error {
 	if s.sentHost || v.client == nil {
 		return nil
 	}
 	cpuFD := -1
+	var obj *mmapObject
 	if s.mapped && s.obj != nil && s.obj.Backing != nil {
-		cpuFD = s.obj.Backing.FD()
+		obj = s.obj
+		obj.IncRef()
+		cpuFD = obj.Backing.FD()
 	}
 	client := v.client
 	idx := s.index
 	s.sentHost = true
 	v.mu.Unlock()
 	err := client.queueCapture(idx, cpuFD)
+	if obj != nil {
+		obj.DecRef(ctx)
+	}
 	v.mu.Lock()
 	if err != nil {
 		s.sentHost = false
