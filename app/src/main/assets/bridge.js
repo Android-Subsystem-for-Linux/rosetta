@@ -15,12 +15,9 @@
 			var style = document.createElement('style');
 			style.id = styleId;
 			style.textContent =
-				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Thin.ttf') format('truetype');font-weight:100 200;font-style:normal;font-display:swap;}" +
-				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Light.ttf') format('truetype');font-weight:300;font-style:normal;font-display:swap;}" +
-				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');font-weight:100 400;font-style:normal;font-display:swap;}" +
 				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');font-weight:500;font-style:normal;font-display:swap;}" +
-				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');font-weight:600 700;font-style:normal;font-display:swap;}" +
-				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Black.ttf') format('truetype');font-weight:800 900;font-style:normal;font-display:swap;}" +
+				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');font-weight:600 900;font-style:normal;font-display:swap;}" +
 				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Regular_Italic.ttf') format('truetype');font-weight:400;font-style:italic;font-display:swap;}" +
 				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Medium_Italic.ttf') format('truetype');font-weight:500;font-style:italic;font-display:swap;}" +
 				"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Bold_Italic.ttf') format('truetype');font-weight:600 700;font-style:italic;font-display:swap;}" +

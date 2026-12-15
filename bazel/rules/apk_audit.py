@@ -89,7 +89,11 @@ def check_baseline_profile(
             sys.exit(f"Invalid ART profile header in {rel}: {data[:4]!r}")
 
 
-def audit_apk(args: argparse.Namespace, expected_assets: list[str]) -> str:
+def audit_apk(
+    args: argparse.Namespace,
+    expected_stored_assets: list[str],
+    expected_compressed_assets: list[str],
+) -> str:
     subprocess.run([args.zipalign, "-c", "-P", "16", "4", args.apk], check=True)
 
     sig = subprocess.run(
@@ -144,13 +148,19 @@ def audit_apk(args: argparse.Namespace, expected_assets: list[str]) -> str:
                 sys.exit(f"Native library is compressed (must be ZIP_STORED): {so}")
             check_elf_16k(so, zf.read(so))
 
-        for asset in expected_assets:
+        for asset in expected_stored_assets:
             if asset not in infos:
                 sys.exit(f"Missing build-declared stored asset: {asset}")
             if infos[asset].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Asset is compressed (must be ZIP_STORED): {asset}")
             if asset.endswith(".erofs"):
                 check_erofs_16k(zf, asset)
+
+        for asset in expected_compressed_assets:
+            if asset not in infos:
+                sys.exit(f"Missing build-declared compressed asset: {asset}")
+            if infos[asset].compress_type != zipfile.ZIP_DEFLATED:
+                sys.exit(f"Asset is not compressed (must be ZIP_DEFLATED): {asset}")
 
         check_forbidden_asset_prefixes(infos, "assets/", args.forbidden_asset_prefix)
 
@@ -165,7 +175,8 @@ def audit_apk(args: argparse.Namespace, expected_assets: list[str]) -> str:
 
     return (
         f"OK: audited {args.apk} ({len(all_sos)} 16KB .so, "
-        f"{len(expected_assets)} build-derived stored assets, {len(dexes)} stored DEX)\n"
+        f"{len(expected_stored_assets)} stored assets, "
+        f"{len(expected_compressed_assets)} compressed assets, {len(dexes)} stored DEX)\n"
     )
 
 
@@ -240,6 +251,7 @@ def main() -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--expected-so", action="append", default=[])
     common.add_argument("--expected-stored-asset", action="append", default=[])
+    common.add_argument("--expected-compressed-asset", action="append", default=[])
     common.add_argument("--expected-stored-asset-dir", action="append", default=[])
     common.add_argument("--forbidden-asset-prefix", action="append", default=[])
     common.add_argument("--required-nonempty-entry", action="append", default=[])
@@ -262,13 +274,14 @@ def main() -> int:
     p_aab.add_argument("--jarsigner", default="")
 
     args = p.parse_args()
-    expected_assets = list(args.expected_stored_asset) + collect_expected_dir_assets(
+    expected_stored_assets = list(args.expected_stored_asset) + collect_expected_dir_assets(
         args.expected_stored_asset_dir
     )
+    expected_compressed_assets = list(args.expected_compressed_asset)
     summary = (
-        audit_apk(args, expected_assets)
+        audit_apk(args, expected_stored_assets, expected_compressed_assets)
         if args.format == "apk"
-        else audit_aab(args, expected_assets)
+        else audit_aab(args, expected_stored_assets + expected_compressed_assets)
     )
     if args.out_report:
         with open(args.out_report, "w", encoding="utf-8") as rf:

@@ -671,12 +671,9 @@ class DashboardBrowser(
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
 
         val BUNDLED_FONT_FILES = setOf(
-            "HarmonyOS_Sans_SC_Thin.ttf",
-            "HarmonyOS_Sans_SC_Light.ttf",
             "HarmonyOS_Sans_SC_Regular.ttf",
             "HarmonyOS_Sans_SC_Medium.ttf",
             "HarmonyOS_Sans_SC_Bold.ttf",
-            "HarmonyOS_Sans_SC_Black.ttf",
             "HarmonyOS_Sans_Regular_Italic.ttf",
             "HarmonyOS_Sans_Medium_Italic.ttf",
             "HarmonyOS_Sans_Bold_Italic.ttf",

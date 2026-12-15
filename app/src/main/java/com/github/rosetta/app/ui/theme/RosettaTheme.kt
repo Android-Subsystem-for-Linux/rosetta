@@ -109,17 +109,22 @@ internal object RosettaTheme {
 
     private fun sansFontFamily(assets: AssetManager): FontFamily =
         cachedSansFontFamily ?: synchronized(this) {
-            cachedSansFontFamily ?: FontFamily(
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Thin.ttf", assets, FontWeight.Thin),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Thin.ttf", assets, FontWeight.ExtraLight),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Light.ttf", assets, FontWeight.Light),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Regular.ttf", assets, FontWeight.Normal),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Medium.ttf", assets, FontWeight.Medium),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf", assets, FontWeight.SemiBold),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf", assets, FontWeight.Bold),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Black.ttf", assets, FontWeight.ExtraBold),
-                Font("$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Black.ttf", assets, FontWeight.Black),
-            ).also { cachedSansFontFamily = it }
+            cachedSansFontFamily ?: run {
+                val regular = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Regular.ttf"
+                val medium = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Medium.ttf"
+                val bold = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf"
+                FontFamily(
+                    Font(regular, assets, FontWeight.Thin),
+                    Font(regular, assets, FontWeight.ExtraLight),
+                    Font(regular, assets, FontWeight.Light),
+                    Font(regular, assets, FontWeight.Normal),
+                    Font(medium, assets, FontWeight.Medium),
+                    Font(bold, assets, FontWeight.SemiBold),
+                    Font(bold, assets, FontWeight.Bold),
+                    Font(bold, assets, FontWeight.ExtraBold),
+                    Font(bold, assets, FontWeight.Black),
+                ).also { cachedSansFontFamily = it }
+            }
         }
 
     private val LocalSansFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.SansSerif }

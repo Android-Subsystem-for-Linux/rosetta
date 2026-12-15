@@ -243,20 +243,20 @@ erofs_image(
 
 _STORED_ASSET_FILES = {
     ":mnt_erofs": "mnt.erofs",
-    "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
     "//guest/arcane:ui_image_json": "ui-image.json",
     "//guest/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/cli:devtools": "host/devtools",
+}
+
+_COMPRESSED_ASSET_FILES = {
+    "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
     "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Black.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Black.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Light.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Light.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Thin.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Thin.ttf",
     "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
     "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
     "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
@@ -274,6 +274,7 @@ pack_apk(
     name = "rosetta_debug",
     base_apk = ":app_base.apk",
     build_mode = "debug",
+    compressed_asset_files = _COMPRESSED_ASSET_FILES,
     native_libs = _NATIVE_LIBS,
     out = "outputs/apk/debug/rosetta-debug.apk",
     stored_asset_dirs = _STORED_ASSET_DIRS,
@@ -303,6 +304,7 @@ pack_apk(
     base_apk = ":app_base.apk",
     baseline_profile = ":rosetta_release_rewritten_prof",
     build_mode = "release",
+    compressed_asset_files = _COMPRESSED_ASSET_FILES,
     dex_zip = ":rosetta_release_dex",
     native_libs = _NATIVE_LIBS,
     out = "outputs/apk/release/rosetta-release.apk",

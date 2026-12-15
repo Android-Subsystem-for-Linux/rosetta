@@ -20,6 +20,7 @@ import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.TreeMap
 import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -27,7 +28,7 @@ import java.util.zip.ZipOutputStream
 /**
  * Deterministic APK assembler enforcing:
  *  1. META-INF/services/ line-level concatenation (never last-one-wins overwrite)
- *  2. ZIP_STORED extensionless/binary assets, ZIP_STORED classes*.dex, ZIP_STORED native .so libraries
+ *  2. ZIP_STORED binary assets, ZIP_DEFLATED compressed assets, ZIP_STORED classes*.dex and .so libs
  *  3. ART Baseline Profile compilation (assets/dexopt/baseline.prof + baseline.profm) via profgen
  *  4. 16 KB ELF page alignment via zipalign -P 16 -f 4
  *  5. APK Signature Scheme v2/v3 via apksig preserving 16 KB alignment
@@ -49,6 +50,7 @@ object ApkPackerMain {
         val resourceJars: List<Path>,
         val abiFilters: Set<String>,
         val storedAssets: Map<String, Path>,
+        val compressedAssets: Map<String, Path>,
         val storedAssetDirs: List<Pair<String, Path>>,
         val nativeLibs: Map<String, Path>,
     )
@@ -63,7 +65,7 @@ object ApkPackerMain {
         ingestBaseApk(cfg.baseApk, replaceDex, cfg.abiFilters, entries, services)
         cfg.dexZip?.let { ingestDexZip(it, entries) }
         mergeServices(cfg.resourceJars, services, entries)
-        ingestStoredAssets(cfg.storedAssets, cfg.storedAssetDirs, entries)
+        ingestAssets(cfg.storedAssets, cfg.compressedAssets, cfg.storedAssetDirs, entries)
         ingestNativeLibs(cfg.nativeLibs, entries)
 
         val workDir = Files.createTempDirectory("apk-packer-")
@@ -95,6 +97,7 @@ object ApkPackerMain {
         val resourceJars = mutableListOf<Path>()
         val abiFilters = linkedSetOf<String>()
         val storedAssets = linkedMapOf<String, Path>()
+        val compressedAssets = linkedMapOf<String, Path>()
         val storedAssetDirs = mutableListOf<Pair<String, Path>>()
         val nativeLibs = linkedMapOf<String, Path>()
 
@@ -106,6 +109,7 @@ object ApkPackerMain {
                 "--resource-jar" -> resourceJars.add(Path.of(args[++i]))
                 "--abi-filter" -> abiFilters.add(args[++i])
                 "--stored-asset" -> putPair(storedAssets, args[++i], flag)
+                "--compressed-asset" -> putPair(compressedAssets, args[++i], flag)
                 "--stored-asset-dir" -> addPair(storedAssetDirs, args[++i], flag)
                 "--native-lib" -> putPair(nativeLibs, args[++i], flag)
                 "--baseline-prof" -> baselineProf = Path.of(args[++i])
@@ -134,6 +138,7 @@ object ApkPackerMain {
             resourceJars = resourceJars,
             abiFilters = abiFilters,
             storedAssets = storedAssets,
+            compressedAssets = compressedAssets,
             storedAssetDirs = storedAssetDirs,
             nativeLibs = nativeLibs,
         )
@@ -232,14 +237,19 @@ object ApkPackerMain {
         }
     }
 
-    private fun ingestStoredAssets(
+    private fun ingestAssets(
         storedAssets: Map<String, Path>,
+        compressedAssets: Map<String, Path>,
         storedAssetDirs: List<Pair<String, Path>>,
         entries: TreeMap<String, EntryData>,
     ) {
         for ((rel, path) in storedAssets) {
             val zipPath = if (rel.startsWith("assets/")) rel else "assets/$rel"
             entries[zipPath] = EntryData(Files.readAllBytes(path), true)
+        }
+        for ((rel, path) in compressedAssets) {
+            val zipPath = if (rel.startsWith("assets/")) rel else "assets/$rel"
+            entries[zipPath] = EntryData(Files.readAllBytes(path), false)
         }
         for ((rawPrefix, dir) in storedAssetDirs) {
             val prefix = rawPrefix.trim('/')
@@ -293,6 +303,7 @@ object ApkPackerMain {
 
     private fun writeDeterministicZip(entries: TreeMap<String, EntryData>, outZip: Path) {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
+            zos.setLevel(Deflater.BEST_COMPRESSION)
             for ((name, ed) in entries) {
                 val ze = ZipEntry(name).apply {
                     timeLocal = BridgeSupport.FIXED_ZIP_TIME

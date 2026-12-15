@@ -9,6 +9,7 @@ ApkPackInfo = provider(
     fields = {
         "native_lib_paths": "List of APK-relative lib/<abi>/<name>.so paths declared on pack_apk.",
         "stored_asset_paths": "List of APK-relative assets/<rel> paths from stored_asset_files.",
+        "compressed_asset_paths": "List of APK-relative assets/<rel> paths from compressed_asset_files.",
         "stored_asset_dir_specs": "List of (apk_prefix, File) pairs for stored_asset_dirs.",
         "has_baseline_profile": "Bool indicating whether baseline_profile was provided.",
     },
@@ -41,6 +42,7 @@ def _pack_apk_impl(ctx):
     args.add_all(ctx.attr.abi_filters, before_each = "--abi-filter")
 
     expected_stored_assets = []
+    expected_compressed_assets = []
     expected_stored_asset_dirs = []
     for target, rel_path in ctx.attr.stored_asset_files.items():
         files = target.files.to_list()
@@ -49,6 +51,15 @@ def _pack_apk_impl(ctx):
         f = files[0]
         args.add("--stored-asset", "%s=%s" % (rel_path, f.path))
         expected_stored_assets.append("assets/" + rel_path.lstrip("/"))
+        extra_inputs.append(f)
+
+    for target, rel_path in ctx.attr.compressed_asset_files.items():
+        files = target.files.to_list()
+        if len(files) != 1:
+            fail("compressed_asset_files target %s must produce exactly 1 file" % target.label)
+        f = files[0]
+        args.add("--compressed-asset", "%s=%s" % (rel_path, f.path))
+        expected_compressed_assets.append("assets/" + rel_path.lstrip("/"))
         extra_inputs.append(f)
 
     for target, rel_prefix in ctx.attr.stored_asset_dirs.items():
@@ -95,6 +106,7 @@ def _pack_apk_impl(ctx):
         ApkPackInfo(
             native_lib_paths = expected_native_libs,
             stored_asset_paths = expected_stored_assets,
+            compressed_asset_paths = expected_compressed_assets,
             stored_asset_dir_specs = expected_stored_asset_dirs,
             has_baseline_profile = bool(ctx.file.baseline_profile),
         ),
@@ -110,6 +122,7 @@ _pack_apk_raw = rule(
         "dex_zip": attr.label(allow_single_file = [".zip"]),
         "deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "stored_asset_files": attr.label_keyed_string_dict(allow_files = True),
+        "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "stored_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
         "native_libs": attr.label_keyed_string_dict(allow_files = True),
         "baseline_profile": attr.label(allow_single_file = [".txt"]),
@@ -218,6 +231,8 @@ def _append_pack_audit_args(args, target, required_nonempty_entries, forbidden_a
             args.extend(["--expected-so", so])
         for asset in info.stored_asset_paths:
             args.extend(["--expected-stored-asset", asset])
+        for asset in info.compressed_asset_paths:
+            args.extend(["--expected-compressed-asset", asset])
         for prefix, dir_file in info.stored_asset_dir_specs:
             args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
             extra_inputs.append(dir_file)

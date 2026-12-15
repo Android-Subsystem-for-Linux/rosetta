@@ -111,7 +111,7 @@ sequenceDiagram
 ## 宿主工具资产与 UI 字体
 
 - **`assets/host/devtools`**：与 `mnt.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `mnt.erofs`、`go:embed` 或容器 `/mnt/asl/`）。
-- **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 9 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 `mnt.erofs` 或容器。
+- **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 `mnt.erofs` 或容器。
 
 `DevToolsProvider`（`:supervisor` 进程）提供三条路由：
 
