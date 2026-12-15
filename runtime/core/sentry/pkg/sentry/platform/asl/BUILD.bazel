@@ -11,6 +11,7 @@ _ASL_SRCS = [
     "process_name.go",
     "slot.go",
     "ticks_arm64.s",
+    "waiters.go",
 ]
 
 filegroup(

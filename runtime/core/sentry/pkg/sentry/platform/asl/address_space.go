@@ -86,6 +86,7 @@ type AddressSpace struct {
 	// On-demand execution thread scaling.
 	threadsMu      sync.Mutex
 	createdThreads int
+	liveThreads    atomic.Int32
 	awakeContexts  atomic.Uint32
 
 	// Context slot allocation & draining (protected by slotMu).
@@ -226,6 +227,7 @@ func (as *AddressSpace) createInitialThread() error {
 		return err
 	}
 	as.createdThreads = 1
+	as.liveThreads.Store(1)
 	return nil
 }
 
@@ -249,7 +251,9 @@ func (as *AddressSpace) ensureExecThread() {
 		as.threadsMu.Lock()
 		as.createdThreads--
 		as.threadsMu.Unlock()
+		return
 	}
+	as.liveThreads.Add(1)
 }
 
 func (as *AddressSpace) incAwakeContexts() {

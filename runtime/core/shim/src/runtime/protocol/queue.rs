@@ -1,17 +1,18 @@
 //! 缓存行隔离的无锁票号 `DispatchQueue` 消费端与兼容 ARMv8.3 `+rcpc` 的休眠唤醒协议。
 
-use super::cpu_yield;
+use super::{cpu_yield, ticks};
 use crate::runtime::{
     RunControl, abi::*, files::FileResource, futex, memory::AddressSpace, shared,
 };
 use std::{
     io, mem,
     ptr::NonNull,
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
 const SLOTS: u32 = MAX_CONTEXT_SLOTS;
 const STRIDE: usize = CONTEXT_SLOT_STRIDE as usize;
+const QUEUE_SPIN_BATCH: u32 = 64;
 
 const _: () = {
     assert!(CONTEXT_SLOT_SIZE == STRIDE);
@@ -25,6 +26,8 @@ pub struct DispatchQueue {
     queue: NonNull<u8>,
     slots: NonNull<u8>,
     deep_sleep: u64,
+    /// 进程内至多允许 1 条空闲执行线程在队列上自旋等待唤醒，其余空闲线程直接进入 futex 休眠。
+    queue_spinner: AtomicBool,
 }
 
 // SAFETY: 协议原子字跨线程安全共享；各 ContextSlot 载荷由门铃状态机独占保护。
@@ -45,6 +48,7 @@ impl DispatchQueue {
             queue,
             slots,
             deep_sleep,
+            queue_spinner: AtomicBool::new(false),
         }
     }
 
@@ -91,6 +95,7 @@ impl DispatchQueue {
             queue,
             slots,
             deep_sleep,
+            queue_spinner: AtomicBool::new(false),
         })
     }
 
@@ -224,6 +229,46 @@ impl DispatchQueue {
         Ok(Some(cid))
     }
 
+    /// 进程内单自旋者：脱绑或空队后由至多 1 条线程短自旋承接跨线程唤醒（避免内核 futex）。
+    fn spin_take_id(&self, control: &RunControl) -> io::Result<Option<u32>> {
+        if self.deep_sleep == 0 || self.fast_path_disabled() {
+            return Ok(None);
+        }
+        if self
+            .queue_spinner
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        struct SpinnerGuard<'a>(&'a AtomicBool);
+        impl Drop for SpinnerGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = SpinnerGuard(&self.queue_spinner);
+        let mut iter = 0u32;
+        let mut spin_start: Option<u64> = None;
+        loop {
+            if let Some(cid) = self.take_id(control)? {
+                return Ok(Some(cid));
+            }
+            if control.is_stopping() || self.fast_path_disabled() {
+                return Ok(None);
+            }
+            if (iter & (QUEUE_SPIN_BATCH - 1)) == QUEUE_SPIN_BATCH - 1 {
+                let now = ticks();
+                let start = *spin_start.get_or_insert(now);
+                if now.wrapping_sub(start) >= self.deep_sleep {
+                    return Ok(None);
+                }
+            }
+            iter = iter.wrapping_add(1);
+            cpu_yield();
+        }
+    }
+
     /// 阻塞等待直到认领一个 CID 或收到 `control.is_stopping()`。
     pub(super) fn sleep(&self, control: &RunControl) -> io::Result<Option<u32>> {
         loop {
@@ -232,6 +277,12 @@ impl DispatchQueue {
             }
             if let Some(cid) = self.take_id(control)? {
                 return Ok(Some(cid));
+            }
+            if let Some(cid) = self.spin_take_id(control)? {
+                return Ok(Some(cid));
+            }
+            if control.is_stopping() {
+                return Ok(None);
             }
             let seq = self.wake_seq().load(Ordering::Acquire);
             self.sleeping_threads().fetch_add(1, Ordering::SeqCst);

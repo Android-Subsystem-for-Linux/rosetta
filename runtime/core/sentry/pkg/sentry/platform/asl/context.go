@@ -47,6 +47,7 @@ type Context struct {
 	lastRegs       linux.PtraceRegs
 	lastTLS        uint64
 	sampleCounter  uint32
+	waiter         fastWaiter
 }
 
 // PullFullState implements platform.Context.PullFullState.
@@ -97,11 +98,25 @@ func (c *Context) Release() {
 // PrepareSleep implements platform.Context.PrepareSleep.
 func (c *Context) PrepareSleep() {
 	sc := c.slot.Load()
-	if sc == nil || sc.sleeping {
+	if sc == nil {
 		return
 	}
-	sc.sleeping = true
-	sc.as.decAwakeContexts()
+	if !sc.sleeping {
+		sc.sleeping = true
+		sc.as.decAwakeContexts()
+	}
+	// Task is about to block in Sentry; release any affine executor thread
+	// immediately so it returns to DispatchQueue (where a single spinner waits
+	// for peer tasks and extra threads sleep cleanly) instead of pinning a core
+	// on a blocked slot.
+	raw := sc.raw
+	cur := atomic.LoadUint32(&raw.Doorbell)
+	switch cur &^ wire.DoorbellWaitBit {
+	case wire.DoorbellDoneSyscallAffine:
+		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingSyscall)
+	case wire.DoorbellDoneFaultAffine:
+		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingFault)
+	}
 }
 
 // PrepareUninterruptibleSleep implements platform.Context.PrepareUninterruptibleSleep.
@@ -266,7 +281,7 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 	}
 
 	atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
-	if err := as.queue.push(sc.cid, &as.dead); err != nil {
+	if err := as.queue.push(sc.cid, &as.dead, as.liveThreads.Load(), max(1, int32(as.awakeContexts.Load()))); err != nil {
 		return 0, err
 	}
 	return wire.DoorbellRunQueued, nil
@@ -294,13 +309,29 @@ func (c *Context) waitForCompletion(as *AddressSpace, sc *contextSlot, cmd uint3
 	}
 	p := c.platform
 	slowPath := true
-	if !p.disableFastPath && p.tryAcquireSpinner() {
-		completed, err := c.spinWait(as, sc, cmd)
-		p.releaseSpinner()
-		if err != nil {
-			return err
+	if !p.disableFastPath {
+		for {
+			if p.tryAcquireSpinner() {
+				completed, err := c.spinWait(as, sc, cmd)
+				p.releaseSpinner()
+				if err != nil {
+					return err
+				}
+				slowPath = !completed
+				break
+			}
+			completed, retry, err := c.waitViaSpinner(as, sc, cmd)
+			if err != nil {
+				return err
+			}
+			if completed {
+				slowPath = false
+				break
+			}
+			if !retry {
+				break
+			}
 		}
-		slowPath = !completed
 	}
 	if slowPath {
 		if cmd == wire.DoorbellRunQueued && !sc.isAcked() {
@@ -314,12 +345,71 @@ func (c *Context) waitForCompletion(as *AddressSpace, sc *contextSlot, cmd uint3
 	return nil
 }
 
+// waitViaSpinner registers this Context onto the active spinner's userspace
+// poll set instead of immediately falling into kernel FUTEX_WAIT/FUTEX_WAKE.
+func (c *Context) waitViaSpinner(as *AddressSpace, sc *contextSlot, cmd uint32) (completed, retry bool, err error) {
+	raw := sc.raw
+	if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+		return true, false, nil
+	}
+	if as.dead.Load() {
+		return false, false, errDeadSubprocess
+	}
+	if cmd == wire.DoorbellRunQueued && !sc.isAcked() {
+		as.ensureExecThread()
+	}
+	w := &c.waiter
+	if w.ch == nil {
+		w.ch = make(chan struct{}, 1)
+	}
+	w.as = as
+	w.slot = raw
+	w.cmd = cmd
+	p := c.platform
+	idx := p.waiters.add(w)
+	if idx < 0 {
+		return false, false, nil
+	}
+	// StoreLoad pair with releaseSpinner(): if all spinners exited right as we
+	// registered, reclaim our slot and retry acquiring the spinner token.
+	if p.spinActive.Load() == 0 && p.waiters.removeIfPresent(idx, w) {
+		return false, true, nil
+	}
+	<-w.ch
+	done := atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd
+	dead := as.dead.Load()
+	if done || dead {
+		// If we received a spinner handoff baton (spinActive==0) and do not
+		// become the next spinner ourselves, forward the baton to another waiter.
+		if p.spinActive.Load() == 0 && p.waiters.hasWaiters() {
+			p.waiters.handoffOne()
+		}
+		if done {
+			return true, false, nil
+		}
+		return false, false, errDeadSubprocess
+	}
+	if w.timedOut.Load() {
+		if p.spinActive.Load() == 0 && p.waiters.hasWaiters() {
+			p.waiters.handoffOne()
+		}
+		return false, false, nil
+	}
+	// Woken by spinner handoff while still pending: retry acquiring spinner.
+	return false, true, nil
+}
+
 func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool, error) {
 	raw := sc.raw
+	p := c.platform
+	waiterProgressed := false
 	// First batch runs with zero ISB+cntvct overhead; fast syscalls finish here.
-	for range spinSampleBatch {
+	for i := range spinSampleBatch {
 		if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
 			return true, nil
+		}
+		if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
+			waiterProgressed = true
 		}
 		spinloop()
 	}
@@ -327,7 +417,6 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 		return false, errDeadSubprocess
 	}
 
-	p := c.platform
 	spinStart := sc.startWaitingTS
 	if spinStart == 0 {
 		spinStart = uint64(cputicks())
@@ -336,9 +425,12 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 	kicked := cmd != wire.DoorbellRunQueued
 
 	for {
-		for range spinSampleBatch {
+		for i := range spinSampleBatch {
 			if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
 				return true, nil
+			}
+			if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
+				waiterProgressed = true
 			}
 			spinloop()
 		}
@@ -357,6 +449,9 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 			}
 		}
 		if elapsed >= limit {
+			if !waiterProgressed {
+				p.waiters.wakeAllTimedOut()
+			}
 			return false, nil
 		}
 	}

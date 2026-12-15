@@ -62,7 +62,7 @@ stateDiagram-v2
 - **两步安全脱绑与 `draining`**：任何 `DETACHING_*` 状态只能由原 `OwnerTID` 完成 `LastOwnerTID` 写入、`OwnerTID = InvalidThreadID` 清除与最终 `CAS(DETACHING_* [| WaitBit] -> DONE_*_DETACHED)`。Sentry 释放尚处于亲和/脱绑中的槽位时先挂入 `draining` 队列，待其进入 `DONE_*_DETACHED` 后才归还 `slotFree`，消除 ABA 与并发写竞态。
 - **亲和自旋持 `ExecutionPermit`**：执行线程进入 `DONE_*_AFFINE` 前通过 `RunControl::try_enter()` 非阻塞占位执行许可；映射编辑或 `full_guest_unmap` 调用 `RunControl::suspend()` 时，自旋线程观察到 `is_paused_or_stopping()` 立即执行两步脱绑并归还许可，保证暂停排空零竞态。
 - **跨线程 `FPState` 一致性**：执行线程经队列认领槽位时，若 `LastOwnerTID != self.id`、`last_cid != cid`、发生过 `collect_epoch` 变更或置位 `FlagFPDirty`，必然从共享槽重载 `FPState`。
-- **ARMv8.3 `+rcpc` 唤醒安全**：执行线程入睡前以 `Ordering::SeqCst` 递增 `SleepingThreads` 再重读 `Tail`（强制 `LDAR`），与 Sentry 侧 `Tail` 更新 + `Ring` 发布后 `LDAR` 读 `SleepingThreads` 构成 RCsc StoreLoad 对，避免 `+rcpc` 下 `LDAPR` 漏唤醒。
+- **Vyukov 环槽释放与 ARMv8.3 `+rcpc` 唤醒安全**：`DispatchQueue.Ring[4096]` 初始化为每槽首圈期望票号，执行端认领后立即以 `Release` 写回下一圈期望票号 `(index + 4096) | InvalidContextID`，避免慢生产者/慢消费者跨圈覆盖；进程内至多 1 条空闲执行线程在 `DispatchQueue` 短自旋（`queue_spinner`），其余空闲线程入睡前以 `Ordering::SeqCst` 递增 `SleepingThreads` 再重读 `Tail`（强制 `LDAR`），与 Sentry 侧 `Tail` 更新后 `LDAR` 读 `SleepingThreads` 构成 RCsc StoreLoad 对，且 Sentry 仅在 `liveThreads - SleepingThreads <= 0` 或小于 `awakeContexts` 时发 `futexWake`，避免无谓唤醒多余执行线程。
 
 ## 进程模型、池化与自适应轮询
 
@@ -71,7 +71,7 @@ stateDiagram-v2
 | 线程创建与编号 | `IExecutor.createThread(threadId, interruptPipe)` 单次 RPC 完成线程创建、`F_SETOWN_EX` 信号绑定与 seccomp 安装；线程编号统一 `0..maximum_threads-1`（最大 128），不再存在 `startThread` 或独立 `Msg` 栈页 |
 | 死亡观察 | 进程终止由 `AIBinder_linkToDeath` 与终止 pipe 驱动：`markDead()` 置 `dead`、设 `MappingDeadBit` 并唤醒映射等待者、置活跃槽 `DOORBELL_UNEXPECTED_DEATH` 并唤醒门铃等待者、唤醒全部队列休眠线程。共享页须等[原 Worker Binder 死亡](../workers/lifecycle.md#最终退役)确认后才回收 |
 | 进程名称同步 | 通过 gVisor 可选 `ProcessNameObserver` 与 `oneway IExecutor.setProcessName` 异步同步代表 ThreadGroup 名称（空闲为 `swapper`），不介入热路径 |
-| 自适应轮询 | `adaptive_spin.go` 按每 64 次采样的等待与唤醒耗时动态估计自旋预算，仅在预期省下的唤醒至少占等待的 1/16 时延长，否则保持基准 20 µs；并发自旋上限由 `maxSpinners` 约束 |
+| 自适应轮询与协询等待 | `adaptive_spin.go` 按每 64 次采样的等待与唤醒耗时动态估计自旋预算，基准 20 µs；单线程热路径无锁直询门铃，超出 `spinBudget` 的并发 Task 经 `waiters.go` 64 位位图协询集由在途自旋者顺带用户态唤醒（离场/超时自动接力或统一回退 `futex`）；`PrepareSleep()` 主动发起非阻塞 `DETACHING_*` 释放被阻塞槽位占用的亲和线程 |
 | 空闲复用池 | `pool.go` 按并发峰值的 `clamp(ceil(peak/2), 1, 4)` 自适应保留空闲 `AddressSpace`，并执行 45 s / 90 s 两级空闲淘汰与组件压力回收，详见[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池) |
 
 ### 单核配置

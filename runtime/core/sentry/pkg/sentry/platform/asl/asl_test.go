@@ -27,7 +27,7 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 	// Push across uint32 wrap-around boundary while consuming and releasing slots.
 	for i := range uint32(wire.MaxContextSlots * 6) {
 		cid := i % wire.MaxContexts
-		if err := q.push(cid, nil); err != nil {
+		if err := q.push(cid, nil, 0, 1); err != nil {
 			t.Fatalf("push %d failed: %v", i, err)
 		}
 		head := atomic.LoadUint32(&raw.Head)
@@ -53,11 +53,11 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 
 	// Filling all MaxContextSlots-1 entries succeeds; the next detects overflow.
 	for i := range wire.MaxContexts {
-		if err := q.push(i, nil); err != nil {
+		if err := q.push(i, nil, 0, 1); err != nil {
 			t.Fatalf("fill push %d failed: %v", i, err)
 		}
 	}
-	err := q.push(0, nil)
+	err := q.push(0, nil, 0, 1)
 	if err == nil || err.Errno != unix.EPERM {
 		t.Fatalf("full push error = %v, want EPERM", err)
 	}
@@ -128,7 +128,7 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 			defer pwg.Done()
 			for range rounds {
 				ready[id].Store(1)
-				if err := q.push(id, &dead); err != nil {
+				if err := q.push(id, &dead, consumers, contexts); err != nil {
 					prodErr.CompareAndSwap(nil, err)
 					dead.Store(true)
 					return
@@ -163,7 +163,7 @@ func TestDispatchQueueWakesSleepingThread(t *testing.T) {
 		t.Fatal("FastPathDisabled not propagated")
 	}
 	atomic.StoreUint32(&raw.SleepingThreads, 1)
-	if err := q.push(7, nil); err != nil {
+	if err := q.push(7, nil, 1, 1); err != nil {
 		t.Fatalf("push failed: %v", err)
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {
@@ -374,4 +374,124 @@ func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 	var _ platform.Platform = (*Platform)(nil)
 	var _ platform.AddressSpace = (*AddressSpace)(nil)
 	var _ platform.Context = (*Context)(nil)
+}
+
+func TestFastWaiterSetPollHandoffAndTimeout(t *testing.T) {
+	var set fastWaiterSet
+	as := &AddressSpace{}
+	var s1, s2, s3 wire.ContextSlot
+	atomic.StoreUint32(&s1.Doorbell, wire.DoorbellRunQueued)
+	atomic.StoreUint32(&s2.Doorbell, wire.DoorbellRunQueued)
+	atomic.StoreUint32(&s3.Doorbell, wire.DoorbellRunQueued)
+
+	w1 := &fastWaiter{as: as, slot: &s1, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+	w2 := &fastWaiter{as: as, slot: &s2, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+	w3 := &fastWaiter{as: as, slot: &s3, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+
+	if set.add(w1) < 0 || set.add(w2) < 0 || set.add(w3) < 0 {
+		t.Fatal("failed to register waiters")
+	}
+	if set.poll() {
+		t.Fatal("poll reported progress while all slots still pending")
+	}
+
+	// Completing s1 wakes only w1 without marking timedOut.
+	atomic.StoreUint32(&s1.Doorbell, wire.DoorbellDoneSyscallDetached)
+	if !set.poll() {
+		t.Fatal("poll missed completed slot")
+	}
+	select {
+	case <-w1.ch:
+		if w1.timedOut.Load() {
+			t.Fatal("completed waiter unexpectedly marked timedOut")
+		}
+	default:
+		t.Fatal("w1 was not woken by poll")
+	}
+
+	// handoffOne wakes one remaining waiter without timedOut.
+	set.handoffOne()
+	select {
+	case <-w2.ch:
+		if w2.timedOut.Load() {
+			t.Fatal("handoff waiter unexpectedly marked timedOut")
+		}
+	default:
+		t.Fatal("w2 was not woken by handoffOne")
+	}
+
+	// wakeAllTimedOut drains remaining waiter with timedOut=true.
+	set.wakeAllTimedOut()
+	select {
+	case <-w3.ch:
+		if !w3.timedOut.Load() {
+			t.Fatal("w3 missing timedOut=true")
+		}
+	default:
+		t.Fatal("w3 was not woken by wakeAllTimedOut")
+	}
+	if set.hasWaiters() {
+		t.Fatal("waiter set not empty after wakeAllTimedOut")
+	}
+}
+
+func TestPrepareSleepDetachesAffineSlot(t *testing.T) {
+	as := &AddressSpace{slots: make([]wire.ContextSlot, 2)}
+	as.initRefs()
+	as.awakeContexts.Store(1)
+
+	sc := &contextSlot{as: as, raw: &as.slots[0], cid: 0, sleeping: false}
+	c := &Context{}
+	c.slot.Store(sc)
+
+	atomic.StoreUint32(&sc.raw.Doorbell, wire.DoorbellDoneSyscallAffine)
+	c.PrepareSleep()
+	if !sc.sleeping || as.awakeContexts.Load() != 0 {
+		t.Fatalf("PrepareSleep sleeping=%v awake=%d, want true/0", sc.sleeping, as.awakeContexts.Load())
+	}
+	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != wire.DoorbellDetachingSyscall {
+		t.Fatalf("Doorbell = %d, want DoorbellDetachingSyscall", got)
+	}
+
+	// Second call while already sleeping still detaches fault affine safely without underflowing awakeContexts.
+	atomic.StoreUint32(&sc.raw.Doorbell, wire.DoorbellDoneFaultAffine)
+	c.PrepareSleep()
+	if as.awakeContexts.Load() != 0 {
+		t.Fatalf("awakeContexts underflowed to %d", as.awakeContexts.Load())
+	}
+	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != wire.DoorbellDetachingFault {
+		t.Fatalf("Doorbell = %d, want DoorbellDetachingFault", got)
+	}
+}
+
+func TestDispatchQueueWakeGating(t *testing.T) {
+	var raw wire.DispatchQueue
+	var q dispatchQueue
+	q.init(&raw, false)
+
+	// 2 live threads, 1 sleeping => 1 active >= 1 awake context => skip wake.
+	atomic.StoreUint32(&raw.SleepingThreads, 1)
+	if err := q.push(1, nil, 2, 1); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	if got := atomic.LoadUint32(&raw.WakeSeq); got != 0 {
+		t.Fatalf("WakeSeq = %d, want 0 when active(1) >= awake(1)", got)
+	}
+
+	// 2 awake contexts > 1 active => wake sleeper.
+	if err := q.push(2, nil, 2, 2); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {
+		t.Fatalf("WakeSeq = %d, want 1 when active(1) < awake(2)", got)
+	}
+
+	// All threads sleeping (active == 0) => must wake even for 1 awake context.
+	atomic.StoreUint32(&raw.SleepingThreads, 2)
+	if err := q.push(3, nil, 2, 1); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	if got := atomic.LoadUint32(&raw.WakeSeq); got != 2 {
+		t.Fatalf("WakeSeq = %d, want 2 when active == 0", got)
+	}
 }

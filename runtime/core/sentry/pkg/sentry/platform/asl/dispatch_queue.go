@@ -48,7 +48,7 @@ func (q *dispatchQueue) isEmpty() bool {
 // Ordering: AddUint32(&Tail, 1) (LDADDAL) + StoreUint64(&Ring, v) (STLR)
 // followed by LoadUint32(&SleepingThreads) (LDAR) forms an RCsc StoreLoad pair
 // with the executor's fetch_add(&SleepingThreads, SeqCst) -> load(&Tail, SeqCst).
-func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool) *platform.ContextError {
+func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool, liveThreads, awakeContexts int32) *platform.ContextError {
 	next := atomic.AddUint32(&q.raw.Tail, 1)
 	head := atomic.LoadUint32(&q.raw.Head)
 	// A consumer may already have claimed our ticket (head >= next, making
@@ -72,9 +72,17 @@ func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool) *platform.ContextErr
 	v := (uint64(idx) << wire.RingIndexShift) | uint64(cid)
 	atomic.StoreUint64(slot, v)
 
-	if atomic.LoadUint32(&q.raw.SleepingThreads) > 0 {
-		atomic.AddUint32(&q.raw.WakeSeq, 1)
-		futexWake(&q.raw.WakeSeq, 1)
+	if sleeping := atomic.LoadUint32(&q.raw.SleepingThreads); sleeping > 0 {
+		// Wake a sleeping executor thread only when fewer executor threads are
+		// currently awake than runnable guest contexts (or none are awake).
+		// Any already-awake thread checks !is_empty_seqcst() before sleeping,
+		// so skipping redundant futexWake avoids waking extra threads to contend
+		// with Sentry on ping-pong workloads.
+		active := liveThreads - int32(sleeping)
+		if active <= 0 || active < awakeContexts {
+			atomic.AddUint32(&q.raw.WakeSeq, 1)
+			futexWake(&q.raw.WakeSeq, 1)
+		}
 	}
 	return nil
 }

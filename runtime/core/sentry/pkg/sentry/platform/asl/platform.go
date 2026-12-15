@@ -43,6 +43,7 @@ type Platform struct {
 	spin       adaptiveSpin
 	spinActive atomic.Int32
 	spinBudget int32
+	waiters    fastWaiterSet
 	pool       *executorPool
 }
 
@@ -124,7 +125,9 @@ func (p *Platform) tryAcquireSpinner() bool {
 }
 
 func (p *Platform) releaseSpinner() {
-	p.spinActive.Add(-1)
+	if p.spinActive.Add(-1) == 0 && p.waiters.hasWaiters() {
+		p.waiters.handoffOne()
+	}
 }
 
 // SupportsAddressSpaceIO implements platform.Platform.SupportsAddressSpaceIO.
