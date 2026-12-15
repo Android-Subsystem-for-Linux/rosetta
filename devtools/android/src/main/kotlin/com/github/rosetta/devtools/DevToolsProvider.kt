@@ -85,7 +85,7 @@ class DevToolsProvider : ContentProvider() {
         } catch (error: Exception) {
             RunscEdgeProto.AttachResult.newBuilder().setError(error.stackTraceToString()).build()
         }
-        return IOUtils.openPipe(ByteArrayInputStream(result.toByteArray()))
+        return IOUtils.openPipe(scope, ByteArrayInputStream(result.toByteArray()))
     }
 
     // The Fat APE host binary stays compressed in the APK, so it is read as a stream and
@@ -105,7 +105,7 @@ class DevToolsProvider : ContentProvider() {
         } catch (error: FileNotFoundException) {
             throw FileNotFoundException("APK 缺少 $path: ${error.message}")
         }
-        return IOUtils.openPipe(asset)
+        return IOUtils.openPipe(scope, asset)
     }
 
     // The adb surface is also read by people, not only by devtools: `/help` repeats the paths
@@ -117,7 +117,7 @@ class DevToolsProvider : ContentProvider() {
         }
         val authority = "${application.packageName}.devtools"
         val text = application.getString(R.string.devtools_provider_help, authority)
-        return IOUtils.openPipe(text.toByteArray().inputStream())
+        return IOUtils.openPipe(scope, text.toByteArray().inputStream())
     }
 
     private fun attach(port: Int, token: String) {

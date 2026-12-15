@@ -4,21 +4,27 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Log
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
-import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 object IOUtils {
     private const val TAG = "IOUtils"
+    private const val PIPE_CHUNK_BYTES = 4096
+    private const val POLL_STEP_MS = 250
+    private const val IDLE_WRITE_TIMEOUT_MS = 30_000L
 
     fun openProxyFd(
         context: Context,
@@ -31,32 +37,35 @@ object IOUtils {
     }
 
     /**
-     * Streams [source] into a pipe and returns the read end. A compressed APK asset
+     * Streams [source] into a pipe on [scope] and returns the read end. A compressed APK asset
      * has no descriptor of its own, and a pipe gives every open its own offset, so
      * concurrent readers never share one.
      *
-     * The pipe owns the copy: a reader that closes early makes the writes fail with
-     * EPIPE and ends the copy.
+     * Writes are paced in <= PIPE_BUF chunks after POLLOUT so scope cancellation or a stalled
+     * reader cleanly exits instead of wedging a Dispatchers.IO worker thread.
      */
-    @OptIn(DelicateCoroutinesApi::class)
-    fun openPipe(source: InputStream): ParcelFileDescriptor {
+    fun openPipe(scope: CoroutineScope, source: InputStream): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createPipe()
         val read = pipe[0]
         val write = pipe[1]
-        GlobalScope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             try {
                 source.use { input ->
-                    while (true) {
+                    while (isActive) {
                         val count = input.read(buffer)
                         if (count < 0) break
                         var written = 0
-                        while (written < count) {
+                        while (written < count && isActive) {
+                            if (!awaitWritable(write.fileDescriptor) { isActive }) {
+                                return@use
+                            }
+                            val chunk = minOf(count - written, PIPE_CHUNK_BYTES)
                             written += Os.write(
                                 write.fileDescriptor,
                                 buffer,
                                 written,
-                                count - written,
+                                chunk,
                             )
                         }
                     }
@@ -75,6 +84,40 @@ object IOUtils {
             }
         }
         return read
+    }
+
+    private fun awaitWritable(fd: FileDescriptor, isRunning: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + IDLE_WRITE_TIMEOUT_MS
+        val pollfd = arrayOf(
+            StructPollfd().apply {
+                this.fd = fd
+                events = OsConstants.POLLOUT.toShort()
+            },
+        )
+        while (isRunning()) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) {
+                Log.w(TAG, "管道写入超时，对端未读取")
+                return false
+            }
+            val ready = try {
+                Os.poll(pollfd, minOf(remaining, POLL_STEP_MS.toLong()).toInt())
+            } catch (error: ErrnoException) {
+                if (error.errno == OsConstants.EINTR) continue
+                throw error
+            }
+            if (ready > 0) {
+                val revents = pollfd[0].revents.toInt()
+                val errMask = OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL
+                if (revents and errMask != 0) {
+                    return false
+                }
+                if (revents and OsConstants.POLLOUT != 0) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // Android can hide this streaming API at runtime. Discovery then uses ServiceLoader.

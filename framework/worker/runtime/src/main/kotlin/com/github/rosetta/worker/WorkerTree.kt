@@ -264,11 +264,17 @@ class WorkerTree(
             }.awaitAll()
         }
         withTimeout(COMPONENT_RELEASE_TIMEOUT) {
-            slotReleased
-                .onSubscription { emit(Unit) }
-                .first { store.occupiedCount() < WorkerServiceGroup.Count }
+            while (true) {
+                slotReleased
+                    .onSubscription { emit(Unit) }
+                    .first { store.occupiedCount() < WorkerServiceGroup.Count }
+                try {
+                    action()
+                    return@withTimeout
+                } catch (_: WorkerStore.ComponentsExhausted) {
+                }
+            }
         }
-        action()
     }
 
     private fun hostEndpoint(owner: WorkerId): WorkerHost =

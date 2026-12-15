@@ -97,6 +97,18 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             logger.error("@Oneway methods must return Unit", fn)
             return null
         }
+        if (isSuspend && rawReturn.declaration is KSClassDeclaration) {
+            val returnDecl = rawReturn.declaration as KSClassDeclaration
+            if (holdsFileDescriptor(returnDecl) && !isSubtypeOf(returnDecl, CLOSEABLE_FQCN)) {
+                val fq = returnDecl.qualifiedName?.asString()
+                logger.error(
+                    "suspend @BinderService return type '$fq' holds ParcelFileDescriptor " +
+                        "and must implement java.io.Closeable",
+                    fn,
+                )
+                return null
+            }
+        }
 
         val params = mutableListOf<ParamSpec>()
         for (param in fn.parameters) {
@@ -218,18 +230,34 @@ internal class BinderContractParser(private val logger: KSPLogger) {
         return null
     }
 
-    private fun isParcelable(
+    private fun isParcelable(decl: KSClassDeclaration): Boolean = isSubtypeOf(decl, PARCELABLE_FQCN)
+
+    private fun isSubtypeOf(
+        decl: KSClassDeclaration,
+        targetFqcn: String,
+        visited: MutableSet<String> = mutableSetOf(),
+    ): Boolean {
+        val fq = decl.qualifiedName?.asString() ?: return false
+        if (fq == targetFqcn) return true
+        if (!visited.add(fq)) return false
+        for (superRef in decl.superTypes) {
+            val superDecl = superRef.resolve().declaration as? KSClassDeclaration ?: continue
+            if (isSubtypeOf(superDecl, targetFqcn, visited)) return true
+        }
+        return false
+    }
+
+    private fun holdsFileDescriptor(
         decl: KSClassDeclaration,
         visited: MutableSet<String> = mutableSetOf(),
     ): Boolean {
         val fq = decl.qualifiedName?.asString() ?: return false
-        if (fq == PARCELABLE_FQCN) return true
+        if (fq == PFD_FQCN) return true
         if (!visited.add(fq)) return false
-        for (superRef in decl.superTypes) {
-            val superDecl = superRef.resolve().declaration as? KSClassDeclaration ?: continue
-            if (isParcelable(superDecl, visited)) return true
+        return decl.getAllProperties().any { prop ->
+            val propDecl = prop.type.resolve().declaration as? KSClassDeclaration
+            propDecl != null && holdsFileDescriptor(propDecl, visited)
         }
-        return false
     }
 
     private fun KSAnnotated.hasAnnotation(fqcn: String): Boolean = annotations.any {
@@ -238,6 +266,8 @@ internal class BinderContractParser(private val logger: KSPLogger) {
 
     private companion object {
         const val PARCELABLE_FQCN = "android.os.Parcelable"
+        const val CLOSEABLE_FQCN = "java.io.Closeable"
+        const val PFD_FQCN = "android.os.ParcelFileDescriptor"
         val IGNORED_METHODS = setOf("equals", "hashCode", "toString")
         val PRIMITIVE_MAP = mapOf(
             "kotlin.Boolean" to PrimitiveKind.BOOLEAN,

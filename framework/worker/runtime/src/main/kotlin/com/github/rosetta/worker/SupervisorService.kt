@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
@@ -43,7 +45,6 @@ class SupervisorService : ComponentService() {
     @Suppress("TooGenericExceptionCaught")
     override fun onCreate() {
         super.onCreate()
-        startFgs()
         scope.launch {
             var database: SupervisorDatabase? = null
             try {
@@ -119,24 +120,26 @@ class SupervisorService : ComponentService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
-        startForeground(
-            ID,
-            Notification.Builder(this, CHANNEL)
-                .setContentTitle(getString(R.string.notification_title))
-                .setContentText(getString(R.string.notification_text))
-                .setStyle(
-                    Notification.BigTextStyle()
-                        .bigText(getString(R.string.notification_expanded_text)),
-                )
-                .setSmallIcon(R.drawable.ic_notification_key)
-                .setColor(getColor(R.color.notification_color))
-                .setContentIntent(openApp)
-                .setCategory(Notification.CATEGORY_SERVICE)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .build(),
-        )
+        val notification = Notification.Builder(this, CHANNEL)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setStyle(
+                Notification.BigTextStyle()
+                    .bigText(getString(R.string.notification_expanded_text)),
+            )
+            .setSmallIcon(R.drawable.ic_notification_key)
+            .setColor(getColor(R.color.notification_color))
+            .setContentIntent(openApp)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(ID, notification)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
