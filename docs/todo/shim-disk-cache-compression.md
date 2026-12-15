@@ -4,6 +4,48 @@
 
 ---
 
+## 0. 方案总览（图示）
+
+### 单包瘦身漏斗（以 A64 实测为例）
+
+```mermaid
+flowchart LR
+    A["现状 Artifact::encode()<br/>1,719 B (100%)<br/>恢复表 52% · 代码 29% · 源码 10%"] -->|"第一刀：结构瘦身<br/>删 source/target + 恢复表改 CompactPayload"| B["瘦身净载荷 CachedPackage<br/>1,270 B (74%)"]
+    B -->|"第二刀：Zstd L3 + 64 KiB 统一字典<br/>(不重排，保留指令模板连续匹配)"| C["最终落盘 SHC2 载荷<br/>483 B (28%，省 72% / ~3.5x)"]
+    B -.->|"实测证伪：4 字节分面重排"| X["519 B (+2.1~3.7 pp 变大)<br/>已废弃"]
+    style C fill:#d4edda,stroke:#28a745
+    style X fill:#f8d7da,stroke:#dc3545
+```
+
+### 改造后读写链路（零解码直通 L1）
+
+```mermaid
+flowchart TB
+    subgraph Read["命中读路径（同步，锁外解压，零解码直通 L1）"]
+        R1["try_lock 查键表 + pread 单包"] --> R2["立即释锁"]
+        R2 --> R3["线程局部复用 DCtx + DDict 解压<br/>(~1.2 µs，比裸 Zstd 快 1.8x)"]
+        R3 --> R4["5 项安全校验<br/>必要时原地 patch 重定位"]
+        R4 --> R5["跳过 points/layouts 解码<br/>位置无关 CompactPayload 直通 L1 Executable"]
+    end
+
+    subgraph Write["未命中写路径（完全异步，批量追加）"]
+        W1["编译产出 + 编码 L1 CompactPayload"] --> W2["直接打包 CachedPackage<br/>送入队列 (容量 256)"]
+        W2 --> W3["后台 shim-cache 线程<br/>批量拉取最多 32 条"]
+        W3 --> W4["锁外 Zstd L3 + CDict 压缩 (~2.5 µs)<br/>未缩小则回退原样 Raw"]
+        W4 --> W5["单次 flock (校验 lock inode 防清缓存失效)<br/>批量追加到 SHC2 当前代"]
+    end
+```
+
+### 三阶段落地与 Bazel 合规依赖结构
+
+```mermaid
+flowchart LR
+    S1["阶段一：修 Bug + 格式瘦身<br/>1. 修 atomic_resumes 误校验<br/>2. 修清缓存后 flock inode 失效<br/>3. CompactLayout 全相对偏移<br/>4. CachedPackage 直通 L1 + 批量写"] --> S2["阶段二：合规接入 libzstd 1.5.7<br/>MODULE.bazel + zstd.BUILD.bazel<br/>→ 独立 16KB 对齐 libzstd.so<br/>→ bindgen 零手写 FFI → framework/zstd<br/>(shim 保持 zero unsafe)"]
+    S2 --> S3["阶段三：字典 + SHC2 上线<br/>1. 离线训练单一 64 KiB 统一字典<br/>2. 存为 dict.rs 自动进编译器指纹<br/>3. 升级 SHC2 + Promote 零重压透传<br/>4. 真机冷/热启动 A/B 验收"]
+```
+
+---
+
 ## 1. 核心结论与被证伪的初始假设
 
 本计划经过三路并行核查（源码架构审计、5,200 个真实 `shim` 编译块基准实测、Bazel/NDK 依赖门禁审计）及业界工程对标，**确认「结构瘦身 + 零解码直通 L1 + Zstd L3 + 静态 64 KiB 统一字典」完全可行且收益显著**，同时**证伪并修正了 4 项初始假设**，并定位到 **2 个既有线上 Bug**。
