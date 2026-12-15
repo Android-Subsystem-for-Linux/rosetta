@@ -29,6 +29,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
 | `@mimalloc` | `3.7.2` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libshim.so`、`librosetta_display.so` 与 `librosetta_audio.so` 共同作为 `#[global_allocator]` 复用） |
+| `@zstd` | `1.5.7` | Meta `facebook/zstd`（BSD-3-Clause / GPLv2 双许可），仅编译 `lib/{common,compress,decompress}/*.c` 为独立 16 KB 对齐 `libzstd.so`（宿主提供 `.dylib`/`.so` 供单测）并随 APK 打包 `licenses/core/zstd-LICENSE.txt`；经 `//framework/zstd`（`bindgen` + NDK `libclang`，零手写 FFI）供 `libshim.so` 压缩/解压 `SHC2` 持久翻译缓存，另提供宿主专用 `zstd_dictbuilder` 目标供 `//tools/shim-cache-dict` 离线训练 64 KiB 静态字典 |
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
 | `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（7.37.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
