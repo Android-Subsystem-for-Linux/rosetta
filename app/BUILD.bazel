@@ -202,6 +202,7 @@ android_binary(
 _NATIVE_LIBS = {
     "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
     "//framework/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
+    "//framework/zstd:libzstd_so": "arm64-v8a/libzstd.so",
     "//runtime/audio/native:liboboe_so": "arm64-v8a/liboboe.so",
     "//runtime/audio/native:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
     "//runtime/audio/native:libpulse_so": "arm64-v8a/libpulse.so",
@@ -261,6 +262,7 @@ _STORED_ASSET_FILES = {
     "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
     "@libyuv//:LICENSE": "licenses/display/libyuv-LICENSE.txt",
     "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
+    "@zstd//:LICENSE": "licenses/core/zstd-LICENSE.txt",
 }
 
 _STORED_ASSET_DIRS = {

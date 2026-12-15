@@ -27,6 +27,7 @@ _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
     "//contracts/shim-abi:sources",
     "//framework/mimalloc:rust_srcs",
+    "//framework/zstd:rust_srcs",
     "//guest/graphics/agent:rust_srcs",
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",

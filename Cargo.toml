@@ -6,6 +6,7 @@ members = [
     "runtime/core/shim",
     "contracts/shim-abi",
     "framework/mimalloc",
+    "framework/zstd",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
     "tools/xta64-elf-patch",

@@ -50,7 +50,7 @@ func runShim(t *tool, arguments []string) error {
 	if err := d.push(tests, "tests"); err != nil {
 		return err
 	}
-	if err := t.pushAndroidLibs(d, cfg, "//framework/mimalloc:libmimalloc_so"); err != nil {
+	if err := t.pushAndroidLibs(d, cfg, "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
 		return err
 	}
 	argv := []string{"env", "LD_LIBRARY_PATH=" + d.dir}

@@ -117,6 +117,13 @@ remote_deps.archive(
 )
 
 remote_deps.archive(
+    name = "zstd",
+    build_file = "//bazel/overlays:zstd.BUILD.bazel",
+    strip_prefix = "zstd-1.5.7",
+    url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
+)
+
+remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
     strip_prefix = "pulseaudio-17.0",
@@ -244,6 +251,7 @@ use_repo(
     "tini",
     "wayland",
     "wayland_protocols",
+    "zstd",
 )
 
 # ---------------------------------------------------------------------------
@@ -613,6 +621,7 @@ crate.from_cargo(
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
         "//framework/mimalloc:Cargo.toml",
+        "//framework/zstd:Cargo.toml",
         "//guest/graphics/agent:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",

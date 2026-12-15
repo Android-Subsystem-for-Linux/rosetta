@@ -55,7 +55,7 @@ func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error
 	if err := d.push(driver, "probe"); err != nil {
 		return err
 	}
-	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
 		return err
 	}
 	envArgs := []string{"env", "LD_LIBRARY_PATH=" + d.dir}

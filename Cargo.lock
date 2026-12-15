@@ -1282,6 +1282,13 @@ name = "rosetta-mimalloc"
 version = "0.1.0"
 
 [[package]]
+name = "rosetta-zstd"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1419,6 +1426,7 @@ dependencies = [
  "prost",
  "prost-build",
  "rosetta-mimalloc",
+ "rosetta-zstd",
  "rustix",
  "serde",
  "shim-abi",

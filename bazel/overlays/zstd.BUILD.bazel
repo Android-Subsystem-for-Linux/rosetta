@@ -1,0 +1,127 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "COPYING",
+])
+
+_ZSTD_PUBLIC_HDRS = [
+    "lib/zstd.h",
+    "lib/zstd_errors.h",
+]
+
+_ZSTD_DICT_HDRS = [
+    "lib/zdict.h",
+]
+
+_ZSTD_INTERNAL_HDRS = glob([
+    "lib/common/*.h",
+    "lib/compress/*.h",
+    "lib/decompress/*.h",
+])
+
+_ZSTD_COMMON_COPTS = [
+    "-std=gnu11",
+    "-O3",
+    "-fPIC",
+    "-fvisibility=hidden",
+    "-DZSTD_DISABLE_ASM=1",
+    "-DZSTD_MULTITHREAD=0",
+    "-DNDEBUG",
+    "-w",
+]
+
+cc_library(
+    name = "zstd_headers",
+    hdrs = _ZSTD_PUBLIC_HDRS,
+    includes = ["lib"],
+)
+
+cc_library(
+    name = "zstd_dict_headers",
+    hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_DICT_HDRS,
+    includes = ["lib"],
+)
+
+cc_library(
+    name = "zstd_objs",
+    srcs = glob([
+        "lib/common/*.c",
+        "lib/compress/*.c",
+        "lib/decompress/*.c",
+    ]),
+    hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_INTERNAL_HDRS,
+    copts = _ZSTD_COMMON_COPTS,
+    includes = [
+        "lib",
+        "lib/common",
+    ],
+    alwayslink = True,
+)
+
+cc_binary(
+    name = "libzstd.so",
+    linkopts = [
+        "-Wl,-soname,libzstd.so",
+        "-Wl,--no-undefined",
+        "-Wl,--as-needed",
+    ] + select({
+        "@platforms//os:android": [
+            "-Wl,-z,max-page-size=16384",
+        ],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    deps = [":zstd_objs"],
+)
+
+cc_import(
+    name = "zstd_elf_import",
+    shared_library = ":libzstd.so",
+)
+
+cc_binary(
+    name = "libzstd.dylib",
+    linkopts = [
+        "-Wl,-install_name,@rpath/libzstd.dylib",
+    ],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":zstd_objs"],
+)
+
+cc_import(
+    name = "zstd_macos_import",
+    shared_library = ":libzstd.dylib",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_library(
+    name = "zstd",
+    hdrs = _ZSTD_PUBLIC_HDRS,
+    includes = ["lib"],
+    deps = select({
+        "@platforms//os:macos": [":zstd_macos_import"],
+        "//conditions:default": [":zstd_elf_import"],
+    }),
+)
+
+# Host-only static library for offline dictionary training (never packaged into Android libzstd.so).
+cc_library(
+    name = "zstd_dictbuilder",
+    srcs = glob([
+        "lib/common/*.c",
+        "lib/compress/*.c",
+        "lib/decompress/*.c",
+        "lib/dictBuilder/*.c",
+    ]),
+    hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_DICT_HDRS + _ZSTD_INTERNAL_HDRS + glob(["lib/dictBuilder/*.h"]),
+    copts = _ZSTD_COMMON_COPTS,
+    includes = [
+        "lib",
+        "lib/common",
+        "lib/dictBuilder",
+    ],
+)

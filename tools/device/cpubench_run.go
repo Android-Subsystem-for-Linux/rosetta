@@ -182,7 +182,7 @@ func (c *cpubench) prepare(driver string) error {
 		if err := c.d.push(driver, "hosted-probe"); err != nil {
 			return err
 		}
-		if err := c.t.pushAndroidLibs(c.d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+		if err := c.t.pushAndroidLibs(c.d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
 			return err
 		}
 		identity["driver"], _ = fileDigest(driver)

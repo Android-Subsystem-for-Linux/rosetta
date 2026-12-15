@@ -123,7 +123,7 @@ func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
 			return err
 		}
 	}
-	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so"); err != nil {
+	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
 		return err
 	}
 	_, err = d.output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")

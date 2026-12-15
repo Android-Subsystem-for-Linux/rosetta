@@ -23,6 +23,7 @@ exports_files([
     "speexdsp.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
+    "zstd.BUILD.bazel",
 ])
 
 filegroup(

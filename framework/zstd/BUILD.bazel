@@ -1,0 +1,139 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "libzstd_so",
+    elf = "@zstd//:libzstd.so",
+    required_exports = [
+        "ZSTD_CCtx_refCDict",
+        "ZSTD_CCtx_reset",
+        "ZSTD_CCtx_setParameter",
+        "ZSTD_DCtx_refDDict",
+        "ZSTD_DCtx_reset",
+        "ZSTD_DCtx_setParameter",
+        "ZSTD_compress2",
+        "ZSTD_compressBound",
+        "ZSTD_createCCtx",
+        "ZSTD_createCDict",
+        "ZSTD_createDCtx",
+        "ZSTD_createDDict",
+        "ZSTD_decompressDCtx",
+        "ZSTD_freeCCtx",
+        "ZSTD_freeCDict",
+        "ZSTD_freeDCtx",
+        "ZSTD_freeDDict",
+        "ZSTD_getErrorName",
+        "ZSTD_isError",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_header_files(
+    name = "zstd_header_files",
+    deps = ["@zstd//:zstd_headers"],
+)
+
+cc_header_files(
+    name = "zstd_dict_header_files",
+    deps = ["@zstd//:zstd_dict_headers"],
+)
+
+_BINDGEN_ENV = {
+    "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+    "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    "ZSTD_ANDROID_API": str(ANDROID_MIN_SDK),
+    "ZSTD_MARKER": "$(execpath @zstd//:LICENSE)",
+}
+
+_BINDGEN_COMMON_DATA = [
+    "@zstd//:LICENSE",
+    "//bazel/toolchains/ndk:clang",
+    "//bazel/toolchains/ndk:libclang_files",
+    "//bazel/toolchains/ndk:libclang_runtime_files",
+    "//bazel/toolchains/ndk:sysroot_files",
+]
+
+cargo_build_script(
+    name = "zstd_build_script",
+    srcs = ["build.rs"],
+    build_script_env = _BINDGEN_ENV,
+    crate_name = "build_script_build",
+    data = [":zstd_header_files"] + _BINDGEN_COMMON_DATA,
+    edition = "2024",
+    rundir = ".",
+    deps = ["@crates//:bindgen"],
+)
+
+cargo_build_script(
+    name = "zstd_dict_build_script",
+    srcs = ["build.rs"],
+    build_script_env = _BINDGEN_ENV,
+    crate_features = ["dict-builder"],
+    crate_name = "build_script_build",
+    data = [":zstd_dict_header_files"] + _BINDGEN_COMMON_DATA,
+    edition = "2024",
+    rundir = ".",
+    deps = ["@crates//:bindgen"],
+)
+
+rust_library(
+    name = "rosetta_zstd",
+    srcs = ["src/lib.rs"],
+    crate_name = "rosetta_zstd",
+    edition = "2024",
+    link_deps = ["@zstd//:zstd"],
+    deps = [":zstd_build_script"],
+)
+
+rust_library(
+    name = "rosetta_zstd_dict",
+    srcs = ["src/lib.rs"],
+    crate_features = ["dict-builder"],
+    crate_name = "rosetta_zstd",
+    edition = "2024",
+    link_deps = ["@zstd//:zstd_dictbuilder"],
+    deps = [":zstd_dict_build_script"],
+)
+
+rust_test(
+    name = "zstd_unit_test",
+    crate = ":rosetta_zstd",
+)
+
+rust_test(
+    name = "zstd_dict_unit_test",
+    crate = ":rosetta_zstd_dict",
+)
+
+rust_clippy_test(
+    name = "zstd_clippy_host_test",
+    targets = [
+        ":rosetta_zstd",
+        ":rosetta_zstd_dict",
+        ":zstd_unit_test",
+        ":zstd_dict_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "zstd_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":rosetta_zstd"],
+)

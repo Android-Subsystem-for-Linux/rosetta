@@ -89,6 +89,7 @@ _COMMON_DEPS = [
     ":shim_build_script",
     "//contracts/shim-abi:shim_abi",
     "//framework/mimalloc:rosetta_mimalloc",
+    "//framework/zstd:rosetta_zstd",
     "@crates//:dynasmrt",
     "@crates//:foldhash",
     "@crates//:postcard",
@@ -152,6 +153,7 @@ android_elf_audit(
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
         "//framework/mimalloc:libmimalloc_so",
+        "//framework/zstd:libzstd_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
