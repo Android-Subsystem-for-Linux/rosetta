@@ -125,7 +125,7 @@ runtime/inference/
 
 ### 2.4 QNN 落盘与编译缓存（Phase 2）
 
-- Hexagon `libQnnHtpV<N>Skel.so` 是 ELF32，不能放进 `lib/`（APK 审计要求 ELF64）。它们作为资产 `assets/inference/qnn/hexagon-v<N>/` 随包，首次选中 QNN 时复制到 `<filesDir>/inference/qnn/2.42.0/`：先写临时目录、`fsync`、`chmod 0444`，再 `rename` 发布。目录已存在就直接用。
+- Hexagon `libQnnHtpV<N>Skel.so`（v68/v69/v73/v75/v79/v81，原始 6 个共 85.4 MB）是 ELF32，不能放进 `lib/`（APK 审计要求 ELF64）。构建期用 `@zstd//:zstd_cli`（`-19`）把 6 个文件打包为单个固实归档 `assets/inference/qnn/skel.tar.zst`（跨版本去重，APK 内按 `ZIP_STORED` 存放避免二次压缩）。首次选中 QNN 时经 `//framework/zstd`（复用 APK 已有的 `libzstd.so`，Phase 2 按需补标准帧流式解压接口）解压落盘到 `<filesDir>/inference/qnn/2.42.0/`：先写临时目录、`fsync`、`chmod 0444`，再 `rename` 发布。目录已存在就直接用。
 - 加载 QNN 前在 Worker 进程内 `setenv("ADSP_LIBRARY_PATH", <该目录>)`，FastRPC 从这里找 Skel。
 - 编译缓存用 ORT 会话配置 `ep.context_enable=1`、`ep.context_file_path=<codeCacheDir>/inference/epctx/<key>.onnx`，`key = SHA-256(模型 ‖ 权重 ‖ ORT 版本 ‖ QNN 版本 ‖ ro.soc.model)`。命中时直接加载缓存模型。容量上限等 Phase 2 测量后再定。
 
@@ -315,7 +315,7 @@ C/C++ 用 `OrtApi::RegisterExecutionProviderLibrary` + `SessionOptionsAppendExec
 | --- | --- |
 | `runtime/core/sentry/assets/resources.go` | 新增 `InferenceRunMount = RunMountPath + "/inference"` |
 | `runtime/core/sentry/pkg/engine/runtime.go` | 新增 `inferenceAnnotation = "dev.rosetta.inference"` 与 `configureInference`，照 `configureAudio`：值只认 `true`/`false`；建 `<dataDir>/files/inference`（0700）与 `.../inference/run`（0755）；以 `bind,ro` 挂到 `/mnt/asl/run/inference`；更新 `sentrySpec` 的注释。不注入环境变量，`exec.go` 不改。 |
-| `app/BUILD.bazel` | `mnt_erofs.empty_dirs` 加 `"run/inference"`；`layers` 加 `"//guest/inference:payload": "opt/inference"`；`_NATIVE_LIBS`、`_STORED_ASSET_FILES` 与应用依赖按 §5.2 登记 |
+| `app/BUILD.bazel` | `mnt_erofs.empty_dirs` 加 `"run/inference"`；`layers` 加 `"//guest/inference:payload": "opt/inference"`；`_NATIVE_LIBS`、`_STORED_ASSET_FILES`（`skel.tar.zst`）、`_COMPRESSED_ASSET_FILES`（许可证）与应用依赖按 §5.2 登记 |
 
 ### 5.2 APK 内容
 
@@ -323,15 +323,15 @@ APK 审计（`bazel/rules/apk_audit.py`）要求 `lib/` 下全是 ELF64、`PT_LO
 
 | APK 路径 | 来源 | 阶段 |
 | --- | --- | --- |
-| `lib/arm64-v8a/librosetta_inference.so` | `//runtime/inference/native`，共享 `libc++_shared.so` 与 `libmimalloc.so` | 1 |
+| `lib/arm64-v8a/librosetta_inference.so` | `//runtime/inference/native`，共享 `libc++_shared.so`、`libmimalloc.so`（Phase 2 另共享 `libzstd.so`） | 1 |
 | `lib/arm64-v8a/libonnxruntime.so` | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`（36.3 MB，CPU/XNNPACK/NNAPI） | 1 |
 | `lib/arm64-v8a/libonnxruntime_qnn.so` | `com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0` 的 `libonnxruntime.so` 改名（24.0 MB，CPU/QNN） | 2 |
 | `lib/arm64-v8a/libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81}Stub.so` | `com.qualcomm.qti:qnn-runtime:2.42.0`（版本跟随 ORT-QNN 1.29.0 的 POM），合计 92.9 MB | 2 |
-| `assets/inference/qnn/hexagon-v<N>/libQnnHtpV<N>Skel.so` | 同上，6 个共 85.4 MB | 2 |
-| `assets/licenses/inference/` | ORT `LICENSE`；Phase 2 加 QNN `LICENSE.pdf`、`NOTICE.txt` | 1 / 2 |
+| `assets/inference/qnn/skel.tar.zst` | 同上，6 个 `libQnnHtpV<N>Skel.so`（原始 85.4 MB）经 `@zstd//:zstd_cli -19` 固实打包，APK 内 `ZIP_STORED` | 2 |
+| `assets/licenses/inference/` | ORT `LICENSE`；Phase 2 加 QNN `LICENSE.pdf`、`NOTICE.txt`（走 `_COMPRESSED_ASSET_FILES`） | 1 / 2 |
 
 - 每个 `.so` 都过 `android_elf_audit`（16 KB 对齐、无 `DF_STATIC_TLS`、API 29 符号闭包）。`Stub` 库依赖 vendor 库 `libcdsprpc.so`，它不在 API 29 桩里，需要提供一个只含所需导入符号的审计桩作 `extra_providers`（不打包）。
-- 体积：Phase 1 约 +37 MB；Phase 2 再加约 202 MB，合计约 239 MB，几乎都是高通库。
+- 体积：Phase 1 约 +37 MB（`libonnxruntime.so` 需 `ZIP_STORED`）；Phase 2 中 `lib/arm64-v8a/` 下高通与 ORT-QNN 库共 116.9 MB（16 KB 对齐与 Android W^X 限制要求 `ZIP_STORED`，不可压缩），加上 `skel.tar.zst`（原始 85.4 MB 固实压缩后预计约 10–20 MB，具体以 Phase 2 实测为准），Phase 2 APK 增量由约 202 MB 降至约 127–137 MB。
 
 ### 5.3 依赖接入
 
