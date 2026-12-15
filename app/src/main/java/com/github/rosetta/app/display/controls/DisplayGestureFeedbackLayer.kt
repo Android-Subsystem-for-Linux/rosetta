@@ -11,8 +11,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,7 +81,8 @@ internal object DisplayGestureFeedbackLayer {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
         val topPad = with(density) { cutoutInsets.top.toDp() } + 10.dp
-        val endPad = with(density) { cutoutInsets.right.toDp() } + 12.dp
+        val leftPad = with(density) { cutoutInsets.left.toDp() } + 12.dp
+        val rightPad = with(density) { cutoutInsets.right.toDp() } + 12.dp
         val bottomPad = with(density) { safeInsets.bottom.toDp() } + 24.dp
 
         var lastToastText by remember { mutableStateOf("") }
@@ -100,7 +103,7 @@ internal object DisplayGestureFeedbackLayer {
                     onCancelOneShotRightClick = onCancelOneShotRightClick,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = topPad, start = 12.dp, end = endPad),
+                        .absolutePadding(left = leftPad, top = topPad, right = rightPad),
                 )
             }
 
@@ -247,10 +250,10 @@ internal object DisplayGestureFeedbackLayer {
         val tokens = RosettaTheme.tokens
         val zoom = zoomState.floatValue
         if (!dragLocked && !oneShotRightClick && zoom <= 1.02f) return
-        Row(
+        FlowRow(
             modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (oneShotRightClick) {
                 Row(

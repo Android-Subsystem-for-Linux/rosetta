@@ -18,7 +18,7 @@ internal data class DisplayUiState(
     val containerName: String = "",
     val displayState: DisplayState = DisplayState(),
     val hasAttachedOnce: Boolean = false,
-    val unavailable: Boolean = false,
+    val unavailableReason: DisplaySessionClient.UnavailableReason? = null,
     val activePanel: ActivePanel = ActivePanel.NONE,
     val prefs: DisplayPreferences.Snapshot = DisplayPreferences.Snapshot(),
     val displayDensity: Float = 2.0f,
@@ -106,6 +106,9 @@ internal data class DisplayUiState(
 
     val resolvedScale: Float
         get() = prefs.resolvedScale(displayDensity)
+
+    val unavailable: Boolean
+        get() = unavailableReason != null
 
     val isConnectedAndReady: Boolean
         get() = !unavailable &&

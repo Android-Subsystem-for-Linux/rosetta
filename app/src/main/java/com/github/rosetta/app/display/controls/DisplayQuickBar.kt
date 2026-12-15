@@ -104,7 +104,8 @@ internal object DisplayQuickBar {
                 )
                 QuickButton(
                     icon = DisplayIcons.TouchPointer,
-                    label = stringResource(R.string.display_quick_right_click),
+                    label = stringResource(R.string.display_quick_right),
+                    contentDescription = stringResource(R.string.display_quick_right_click),
                     active = state.oneShotRightClick,
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -114,7 +115,8 @@ internal object DisplayQuickBar {
                 )
                 QuickButton(
                     icon = DisplayIcons.Exit,
-                    label = stringResource(R.string.display_close),
+                    label = stringResource(R.string.display_quick_exit),
+                    contentDescription = stringResource(R.string.display_close),
                     active = false,
                     modifier = Modifier.weight(1f),
                     tintOverride = tokens.dangerInk,
@@ -143,6 +145,7 @@ internal object DisplayQuickBar {
         active: Boolean,
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
+        contentDescription: String? = null,
         tintOverride: Color? = null,
         bgOverride: Color? = null,
         borderOverride: Color? = null,
@@ -161,6 +164,8 @@ internal object DisplayQuickBar {
                 borderColor = border,
                 pressedScale = 0.94f,
                 key = label,
+                selected = active,
+                contentDescription = contentDescription,
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

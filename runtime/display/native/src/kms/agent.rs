@@ -11,10 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::time::Duration;
+
 use log::{info, warn};
 use prost::Message;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::KmsEvents;
@@ -24,10 +26,16 @@ pub mod pb {
 }
 
 const MAX_AGENT_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const CLIPBOARD_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+
+struct OutboundFrame {
+    bytes: Vec<u8>,
+    flushed: Option<oneshot::Sender<()>>,
+}
 
 #[derive(Default)]
 struct AgentState {
-    clients: HashMap<u64, mpsc::UnboundedSender<Vec<u8>>>,
+    clients: HashMap<u64, mpsc::UnboundedSender<OutboundFrame>>,
     ime_owner: Option<u64>,
     inhibit_owner: Option<u64>,
     output_mgr_clients: HashSet<u64>,
@@ -84,14 +92,39 @@ impl AgentBridge {
         })
     }
 
-    pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let msg = pb::HostToGuest {
+    pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
+        let frame = encode_frame(&pb::HostToGuest {
             payload: Some(pb::host_to_guest::Payload::ClipboardSet(pb::ClipboardSet {
                 mime_type,
                 data,
             })),
-        };
-        self.broadcast(&msg);
+        });
+        let mut waiters = Vec::new();
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clients.retain(|_, tx| {
+                let (done_tx, done_rx) = oneshot::channel();
+                let ok = tx
+                    .send(OutboundFrame {
+                        bytes: frame.clone(),
+                        flushed: Some(done_tx),
+                    })
+                    .is_ok();
+                if ok {
+                    waiters.push(done_rx);
+                }
+                ok
+            });
+        }
+        let _ = tokio::time::timeout(CLIPBOARD_FLUSH_TIMEOUT, async move {
+            for rx in waiters {
+                let _ = rx.await;
+            }
+        })
+        .await;
     }
 
     pub fn send_ime_commit(
@@ -129,7 +162,13 @@ impl AgentBridge {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.last_display_config = Some(cfg);
-        guard.clients.retain(|_, tx| tx.send(frame.clone()).is_ok());
+        guard.clients.retain(|_, tx| {
+            tx.send(OutboundFrame {
+                bytes: frame.clone(),
+                flushed: None,
+            })
+            .is_ok()
+        });
     }
 
     fn broadcast(&self, msg: &pb::HostToGuest) {
@@ -138,7 +177,13 @@ impl AgentBridge {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.clients.retain(|_, tx| tx.send(frame.clone()).is_ok());
+        guard.clients.retain(|_, tx| {
+            tx.send(OutboundFrame {
+                bytes: frame.clone(),
+                flushed: None,
+            })
+            .is_ok()
+        });
     }
 
     pub fn stop(&self) {
@@ -221,20 +266,23 @@ async fn serve_agent(
     on_output_manager: OutputManagerCallback,
     mut stop_rx: watch::Receiver<bool>,
 ) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<OutboundFrame>();
     {
         let mut guard = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cfg) = guard.last_display_config {
-            let _ = tx.send(encode_frame(&pb::HostToGuest {
-                payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
-            }));
+            let _ = tx.send(OutboundFrame {
+                bytes: encode_frame(&pb::HostToGuest {
+                    payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
+                }),
+                flushed: None,
+            });
         }
         guard.clients.insert(client_id, tx);
     }
 
-    let mut pending_write: Option<(Vec<u8>, usize)> = None;
+    let mut pending_write: Option<(OutboundFrame, usize)> = None;
     let mut read_len = [0u8; 4];
     let mut read_len_off = 0usize;
     let mut read_body: Option<(Vec<u8>, usize)> = None;
@@ -254,12 +302,15 @@ async fn serve_agent(
                 if w.is_err() {
                     break;
                 }
-                if let Some((buf, off)) = pending_write.as_mut() {
-                    match stream.try_write(&buf[*off..]) {
+                if let Some((frame, off)) = pending_write.as_mut() {
+                    match stream.try_write(&frame.bytes[*off..]) {
                         Ok(0) => break,
                         Ok(n) => {
                             *off += n;
-                            if *off >= buf.len() {
+                            if *off >= frame.bytes.len() {
+                                if let Some(done) = frame.flushed.take() {
+                                    let _ = done.send(());
+                                }
                                 pending_write = None;
                             }
                         }

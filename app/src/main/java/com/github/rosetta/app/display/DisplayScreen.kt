@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -170,6 +171,15 @@ internal object DisplayScreen {
 
             var rootWidth by remember { mutableIntStateOf(0) }
             var rootHeight by remember { mutableIntStateOf(0) }
+            var extraKeysHeightPx by remember { mutableIntStateOf(0) }
+            val extraKeysVisible = state.isConnectedAndReady && state.keyboardOpen
+            val effectiveExtraKeysHeightPx = if (extraKeysVisible) extraKeysHeightPx else 0
+            val handleSafeInsets = Insets.of(
+                hudSafeInsets.left,
+                hudSafeInsets.top,
+                hudSafeInsets.right,
+                maxOf(hudSafeInsets.bottom, imeBottomPx + effectiveExtraKeysHeightPx),
+            )
 
             Box(
                 modifier = Modifier
@@ -209,7 +219,7 @@ internal object DisplayScreen {
                     oneShotRightClick = state.oneShotRightClick,
                     toast = state.toast,
                     cutoutInsets = cutoutInsets,
-                    safeInsets = hudSafeInsets,
+                    safeInsets = handleSafeInsets,
                     zoomState = zoomState,
                     touchVisualState = touchVisualState,
                     onResetZoom = actions::onResetZoom,
@@ -240,7 +250,7 @@ internal object DisplayScreen {
                     DisplayFloatingHandle.Content(
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
-                        safeInsets = hudSafeInsets,
+                        safeInsets = handleSafeInsets,
                         dockedRight = state.prefs.orbOnRight,
                         yFraction = state.prefs.orbYFraction,
                         edgePeekEnabled = state.prefs.edgePeekHandle,
@@ -252,7 +262,7 @@ internal object DisplayScreen {
                     )
                 }
 
-                if (state.isConnectedAndReady && state.keyboardOpen) {
+                if (extraKeysVisible) {
                     DisplayExtraKeysBar.Content(
                         stickyModifiers = state.stickyModifiers,
                         cutoutInsets = hudSafeInsets,
@@ -261,6 +271,7 @@ internal object DisplayScreen {
                         onToggleStickyModifier = actions::onToggleStickyModifier,
                         onSendCombo = { codes -> actions.onSendCombo(*codes) },
                         onHideKeyboard = actions::onHideKeyboard,
+                        onBarHeightChanged = { extraKeysHeightPx = it },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -268,7 +279,7 @@ internal object DisplayScreen {
                 PanelOverlayHost(
                     state = state,
                     zoomState = zoomState,
-                    safeInsets = hudSafeInsets,
+                    safeInsets = handleSafeInsets,
                     actions = actions,
                 )
 
@@ -280,7 +291,7 @@ internal object DisplayScreen {
                 ) {
                     DisplayConnectionOverlay.Content(
                         containerName = state.containerName,
-                        unavailable = state.unavailable,
+                        unavailableReason = state.unavailableReason,
                         onRetry = actions::onRetryConnect,
                         onExit = actions::onExit,
                     )
@@ -305,8 +316,8 @@ internal object DisplayScreen {
             renderedSheet = state.activePanel
         }
 
-        val padStart = with(density) { safeInsets.left.toDp() } + 12.dp
-        val padEnd = with(density) { safeInsets.right.toDp() } + 12.dp
+        val padLeft = with(density) { safeInsets.left.toDp() } + 12.dp
+        val padRight = with(density) { safeInsets.right.toDp() } + 12.dp
         val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
         val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
 
@@ -330,7 +341,12 @@ internal object DisplayScreen {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
+                    .absolutePadding(
+                        left = padLeft,
+                        top = padTop,
+                        right = padRight,
+                        bottom = padBottom,
+                    ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 DisplayQuickBar.Content(state = state, actions = actions)
@@ -368,7 +384,12 @@ internal object DisplayScreen {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = padStart, top = padTop, end = padEnd, bottom = padBottom),
+                    .absolutePadding(
+                        left = padLeft,
+                        top = padTop,
+                        right = padRight,
+                        bottom = padBottom,
+                    ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 AnimatedContent(

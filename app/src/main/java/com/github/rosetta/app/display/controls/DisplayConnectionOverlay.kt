@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.rosetta.app.R
+import com.github.rosetta.app.display.DisplaySessionClient
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import com.github.rosetta.app.ui.theme.RosettaTheme.elevatedSurface
 
@@ -45,11 +46,12 @@ internal object DisplayConnectionOverlay {
     @Composable
     fun Content(
         containerName: String,
-        unavailable: Boolean,
+        unavailableReason: DisplaySessionClient.UnavailableReason?,
         onRetry: () -> Unit,
         onExit: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
+        val unavailable = unavailableReason != null
         val tokens = RosettaTheme.tokens
         val cardShape = RosettaTheme.Shapes.xxl
         val buttonShape = RosettaTheme.Shapes.lg
@@ -119,10 +121,17 @@ internal object DisplayConnectionOverlay {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                val statusRes = if (unavailable) {
-                    R.string.display_unavailable
-                } else {
-                    R.string.display_connecting
+                val statusRes = when (unavailableReason) {
+                    DisplaySessionClient.UnavailableReason.BIND_FAILED ->
+                        R.string.display_unavailable_bind
+
+                    DisplaySessionClient.UnavailableReason.NOT_FOUND ->
+                        R.string.display_unavailable_not_found
+
+                    DisplaySessionClient.UnavailableReason.DISCONNECTED ->
+                        R.string.display_unavailable_disconnected
+
+                    null -> R.string.display_connecting
                 }
                 Text(
                     text = stringResource(statusRes),

@@ -93,10 +93,9 @@ internal object DisplayControlHub {
                 )
                 .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                RosettaTheme.SheetDragHandle()
-            }
-            Spacer(Modifier.height(10.dp))
+            RosettaTheme.SheetDragHandle(
+                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 HubHeader(state, actions)
                 Spacer(Modifier.height(14.dp))
@@ -209,6 +208,7 @@ internal object DisplayControlHub {
                         backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
                         modifier = Modifier.weight(1f),
                         key = mode,
+                        selected = active,
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(mode)
@@ -360,6 +360,7 @@ internal object DisplayControlHub {
                 modifier = modifier,
                 borderColor = if (active) tokens.primary else tokens.border,
                 pressedScale = 0.96f,
+                selected = active,
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

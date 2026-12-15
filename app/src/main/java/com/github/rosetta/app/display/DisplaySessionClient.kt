@@ -45,6 +45,12 @@ internal class DisplaySessionClient(
     private val refreshMhzProvider: () -> Int,
     private val callbacks: Callbacks,
 ) {
+    enum class UnavailableReason {
+        BIND_FAILED,
+        NOT_FOUND,
+        DISCONNECTED,
+    }
+
     interface Callbacks {
         fun onEndpointConnected(inputChannelFd: Int?)
 
@@ -52,7 +58,7 @@ internal class DisplaySessionClient(
 
         fun onStateChanged(state: DisplayState)
 
-        fun onUnavailable(unavailable: Boolean)
+        fun onUnavailable(reason: UnavailableReason?)
 
         fun onClipboardChanged(mimeType: String, data: ByteArray)
 
@@ -181,6 +187,14 @@ internal class DisplaySessionClient(
         send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
+    suspend fun setClipboard(mimeType: String, data: ByteArray) {
+        val target = endpoint ?: return
+        try {
+            target.setClipboard(mimeType, data)
+        } catch (_: RemoteException) {
+        }
+    }
+
     inline fun send(block: (DisplayControl) -> Unit) {
         val target = endpoint ?: return
         try {
@@ -209,17 +223,17 @@ internal class DisplaySessionClient(
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         supervisorBound = context.bindService(intent, connection, flags)
         if (!supervisorBound) {
-            callbacks.onUnavailable(true)
+            callbacks.onUnavailable(UnavailableReason.BIND_FAILED)
         }
     }
 
     private fun discover() {
         connectJob?.cancel()
-        callbacks.onUnavailable(false)
+        callbacks.onUnavailable(null)
         connectJob = scope.launch {
             val found = findDisplayWithRetry()
             if (found == null) {
-                callbacks.onUnavailable(true)
+                callbacks.onUnavailable(UnavailableReason.NOT_FOUND)
                 return@launch
             }
             endpoint = found
@@ -235,13 +249,13 @@ internal class DisplaySessionClient(
                 )
                 callbacks.onStateChanged(found.state())
                 callbacks.onEndpointConnected(fd)
-                callbacks.onUnavailable(false)
+                callbacks.onUnavailable(null)
                 if (lastSurface != null && lastWidth > 0 && lastHeight > 0) {
                     attachCurrentSurface()
                 }
             } catch (error: RemoteException) {
                 Log.w(TAG, "Display endpoint disconnected during attach", error)
-                callbacks.onUnavailable(true)
+                callbacks.onUnavailable(UnavailableReason.DISCONNECTED)
             }
         }
     }
@@ -318,9 +332,9 @@ internal class DisplaySessionClient(
 
     private companion object {
         const val TAG = "DisplaySessionClient"
-        const val DISCOVERY_ATTEMPTS = 40
+        const val DISCOVERY_ATTEMPTS = 80
         val DISCOVERY_POLL = 100.milliseconds
-        val DETACH_TIMEOUT = 500.milliseconds
+        val DETACH_TIMEOUT = 150.milliseconds
         val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
     }
 }

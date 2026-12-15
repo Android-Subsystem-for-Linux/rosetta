@@ -116,7 +116,6 @@ internal object DashboardNotificationDialog {
                 delay(3.seconds)
                 if (activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
                     visible = true
-                    model.notificationPromptShown()
                 }
             }
         }
@@ -126,9 +125,13 @@ internal object DashboardNotificationDialog {
                 oled = oled,
                 onAllow = {
                     visible = false
+                    model.notificationPromptShown()
                     launcher.launch(permission)
                 },
-                onSkip = { visible = false },
+                onSkip = {
+                    visible = false
+                    model.notificationPromptShown()
+                },
             )
         }
     }

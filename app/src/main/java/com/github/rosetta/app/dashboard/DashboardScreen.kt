@@ -163,12 +163,15 @@ class DashboardScreen @Inject constructor(
 
     private fun openLaunchScreen(fromSplash: Boolean): DashboardLaunchScreen {
         launchScreen?.dispose()
-        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return DashboardLaunchScreen(
             context = activity,
             scope = activity.lifecycleScope,
             fromSplash = fromSplash,
-            onSurface = { bars.syncAppearance(night == Configuration.UI_MODE_NIGHT_YES) },
+            onSurface = {
+                val night = activity.resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK
+                bars.syncAppearance(night == Configuration.UI_MODE_NIGHT_YES)
+            },
             onRetry = { startBootstrap(retry = true) },
         ).also { launchScreen = it }
     }

@@ -39,7 +39,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -181,6 +184,7 @@ internal object DisplayVirtualMousePod {
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_left),
+                contentDescription = stringResource(R.string.display_mouse_left_cd),
                 evdevButton = EvdevKeys.BTN_LEFT,
                 onMouseButton = onMouseButton,
             )
@@ -194,6 +198,7 @@ internal object DisplayVirtualMousePod {
                     modifier = Modifier.size(width = 36.dp, height = 44.dp),
                     borderColor = if (dragLocked) tokens.primary else tokens.border,
                     pressedScale = 0.94f,
+                    selected = dragLocked,
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleDragLock()
@@ -216,6 +221,7 @@ internal object DisplayVirtualMousePod {
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_middle),
+                contentDescription = stringResource(R.string.display_mouse_middle_cd),
                 evdevButton = EvdevKeys.BTN_MIDDLE,
                 onMouseButton = onMouseButton,
                 minWidthDp = 34,
@@ -223,6 +229,7 @@ internal object DisplayVirtualMousePod {
 
             HoldMouseButton(
                 label = stringResource(R.string.display_mouse_right),
+                contentDescription = stringResource(R.string.display_mouse_right_cd),
                 evdevButton = EvdevKeys.BTN_RIGHT,
                 onMouseButton = onMouseButton,
             )
@@ -232,6 +239,7 @@ internal object DisplayVirtualMousePod {
     @Composable
     private fun HoldMouseButton(
         label: String,
+        contentDescription: String,
         evdevButton: Int,
         onMouseButton: (Int, Boolean) -> Unit,
         minWidthDp: Int = 44,
@@ -253,6 +261,15 @@ internal object DisplayVirtualMousePod {
                 .clip(ButtonShape)
                 .background(if (pressed) tokens.primary else tokens.surfaceSubtle)
                 .border(1.dp, if (pressed) tokens.primary else tokens.border, ButtonShape)
+                .semantics(mergeDescendants = true) {
+                    this.contentDescription = contentDescription
+                    this.role = Role.Button
+                    onClick(label = contentDescription) {
+                        latestCallback(evdevButton, true)
+                        latestCallback(evdevButton, false)
+                        true
+                    }
+                }
                 .pointerInput(evdevButton) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)

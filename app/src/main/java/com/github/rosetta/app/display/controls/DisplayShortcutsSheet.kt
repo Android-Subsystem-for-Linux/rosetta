@@ -159,10 +159,9 @@ internal object DisplayShortcutsSheet {
                 )
                 .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                RosettaTheme.SheetDragHandle()
-            }
-            Spacer(Modifier.height(10.dp))
+            RosettaTheme.SheetDragHandle(
+                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
             HeaderRow(
                 onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
                 onClose = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
@@ -258,6 +257,7 @@ internal object DisplayShortcutsSheet {
                         backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
                         modifier = Modifier.weight(1f),
                         key = idx,
+                        selected = active,
                         onClick = { onSelect(idx) },
                     ).padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
@@ -360,6 +360,7 @@ internal object DisplayShortcutsSheet {
                     onClick = { actions.onSendKeyTap(EvdevKeys.KEY_ENTER) },
                     modifier = Modifier.weight(1f),
                     fontSize = 16.sp,
+                    contentDescription = stringResource(R.string.display_key_enter_cd),
                 )
             }
             Row(
@@ -393,19 +394,35 @@ internal object DisplayShortcutsSheet {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    PadKey("↑", false, {
-                        actions.onSendKeyTap(EvdevKeys.KEY_UP)
-                    }, Modifier.width(56.dp))
+                    PadKey(
+                        label = "↑",
+                        active = false,
+                        onClick = { actions.onSendKeyTap(EvdevKeys.KEY_UP) },
+                        modifier = Modifier.width(56.dp),
+                        contentDescription = stringResource(R.string.display_key_up_cd),
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PadKey("←", false, {
-                            actions.onSendKeyTap(EvdevKeys.KEY_LEFT)
-                        }, Modifier.weight(1f))
-                        PadKey("↓", false, {
-                            actions.onSendKeyTap(EvdevKeys.KEY_DOWN)
-                        }, Modifier.weight(1f))
-                        PadKey("→", false, {
-                            actions.onSendKeyTap(EvdevKeys.KEY_RIGHT)
-                        }, Modifier.weight(1f))
+                        PadKey(
+                            label = "←",
+                            active = false,
+                            onClick = { actions.onSendKeyTap(EvdevKeys.KEY_LEFT) },
+                            modifier = Modifier.weight(1f),
+                            contentDescription = stringResource(R.string.display_key_left_cd),
+                        )
+                        PadKey(
+                            label = "↓",
+                            active = false,
+                            onClick = { actions.onSendKeyTap(EvdevKeys.KEY_DOWN) },
+                            modifier = Modifier.weight(1f),
+                            contentDescription = stringResource(R.string.display_key_down_cd),
+                        )
+                        PadKey(
+                            label = "→",
+                            active = false,
+                            onClick = { actions.onSendKeyTap(EvdevKeys.KEY_RIGHT) },
+                            modifier = Modifier.weight(1f),
+                            contentDescription = stringResource(R.string.display_key_right_cd),
+                        )
                     }
                 }
             }
@@ -440,6 +457,7 @@ internal object DisplayShortcutsSheet {
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
         fontSize: TextUnit = 12.sp,
+        contentDescription: String? = null,
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
@@ -451,6 +469,8 @@ internal object DisplayShortcutsSheet {
                 borderColor = if (active) tokens.primary else tokens.border,
                 pressedScale = 0.95f,
                 key = label,
+                selected = active,
+                contentDescription = contentDescription,
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

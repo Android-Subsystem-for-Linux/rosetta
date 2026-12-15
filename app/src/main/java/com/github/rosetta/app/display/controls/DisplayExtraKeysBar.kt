@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -54,7 +56,12 @@ internal object DisplayExtraKeysBar {
     private const val KEY_INS = 110
     private const val KEY_F4 = 62
 
-    private data class KeySpec(val label: String, val code: Int, val sticky: Boolean = false)
+    private data class KeySpec(
+        val label: String,
+        val code: Int,
+        val sticky: Boolean = false,
+        val cdRes: Int? = null,
+    )
 
     private val PRIMARY_KEYS = listOf(
         KeySpec("Esc", EvdevKeys.KEY_ESC),
@@ -63,10 +70,10 @@ internal object DisplayExtraKeysBar {
         KeySpec("Alt", EvdevKeys.KEY_LEFTALT, sticky = true),
         KeySpec("Shift", EvdevKeys.KEY_LEFTSHIFT, sticky = true),
         KeySpec("Win", EvdevKeys.KEY_LEFTMETA, sticky = true),
-        KeySpec("←", EvdevKeys.KEY_LEFT),
-        KeySpec("↑", EvdevKeys.KEY_UP),
-        KeySpec("↓", EvdevKeys.KEY_DOWN),
-        KeySpec("→", EvdevKeys.KEY_RIGHT),
+        KeySpec("←", EvdevKeys.KEY_LEFT, cdRes = R.string.display_key_left_cd),
+        KeySpec("↑", EvdevKeys.KEY_UP, cdRes = R.string.display_key_up_cd),
+        KeySpec("↓", EvdevKeys.KEY_DOWN, cdRes = R.string.display_key_down_cd),
+        KeySpec("→", EvdevKeys.KEY_RIGHT, cdRes = R.string.display_key_right_cd),
         KeySpec("Home", EvdevKeys.KEY_HOME),
         KeySpec("End", EvdevKeys.KEY_END),
         KeySpec("PgUp", EvdevKeys.KEY_PAGEUP),
@@ -101,6 +108,7 @@ internal object DisplayExtraKeysBar {
         onToggleStickyModifier: (Int) -> Unit,
         onSendCombo: (IntArray) -> Unit,
         onHideKeyboard: () -> Unit,
+        onBarHeightChanged: (Int) -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
@@ -110,13 +118,14 @@ internal object DisplayExtraKeysBar {
         val bottomPad = with(density) {
             (if (imeBottomPx > 0) imeBottomPx else cutoutInsets.bottom).toDp()
         }
-        val startPad = with(density) { cutoutInsets.left.toDp() } + 8.dp
-        val endPad = with(density) { cutoutInsets.right.toDp() } + 8.dp
+        val leftPad = with(density) { cutoutInsets.left.toDp() } + 8.dp
+        val rightPad = with(density) { cutoutInsets.right.toDp() } + 8.dp
 
         Column(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(bottom = bottomPad)
+                .onSizeChanged { onBarHeightChanged(it.height) }
                 .background(tokens.card)
                 .border(0.5.dp, tokens.borderStrong),
         ) {
@@ -125,7 +134,12 @@ internal object DisplayExtraKeysBar {
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(start = startPad, top = 6.dp, end = endPad, bottom = 2.dp),
+                        .absolutePadding(
+                            left = leftPad,
+                            top = 6.dp,
+                            right = rightPad,
+                            bottom = 2.dp,
+                        ),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -141,7 +155,7 @@ internal object DisplayExtraKeysBar {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = startPad, top = 5.dp, end = endPad, bottom = 6.dp),
+                    .absolutePadding(left = leftPad, top = 5.dp, right = rightPad, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val primaryScroll = rememberScrollState()
@@ -155,7 +169,8 @@ internal object DisplayExtraKeysBar {
                     ) {
                         for (spec in PRIMARY_KEYS) {
                             val active = spec.sticky && spec.code in stickyModifiers
-                            KeyCap(label = spec.label, active = active) {
+                            val cd = spec.cdRes?.let { stringResource(it) }
+                            KeyCap(label = spec.label, active = active, contentDescription = cd) {
                                 if (spec.sticky) {
                                     onToggleStickyModifier(spec.code)
                                 } else {
@@ -211,7 +226,12 @@ internal object DisplayExtraKeysBar {
     }
 
     @Composable
-    private fun KeyCap(label: String, active: Boolean, onClick: () -> Unit) {
+    private fun KeyCap(
+        label: String,
+        active: Boolean,
+        contentDescription: String? = null,
+        onClick: () -> Unit,
+    ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
         Box(
@@ -222,6 +242,8 @@ internal object DisplayExtraKeysBar {
                 borderColor = if (active) tokens.primary else tokens.border,
                 pressedScale = 0.94f,
                 key = label,
+                selected = active,
+                contentDescription = contentDescription,
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

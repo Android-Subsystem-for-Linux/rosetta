@@ -183,7 +183,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             nativeSession?.setViewport(zoom, panX, panY)
         }
 
-        override fun setClipboard(mimeType: String, data: ByteArray) {
+        override suspend fun setClipboard(mimeType: String, data: ByteArray) {
             nativeSession?.setClipboard(mimeType, data)
         }
 

@@ -7,12 +7,15 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -37,7 +41,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -368,6 +377,9 @@ internal object RosettaTheme {
         borderColor: Color? = null,
         pressedScale: Float = 0.975f,
         key: Any? = Unit,
+        role: Role = Role.Button,
+        selected: Boolean? = null,
+        contentDescription: String? = null,
         onClick: () -> Unit,
     ): Modifier {
         val interaction = remember(key) { MutableInteractionSource() }
@@ -377,27 +389,66 @@ internal object RosettaTheme {
         } else {
             Modifier
         }
+        val semanticMod = if (selected != null || contentDescription != null) {
+            Modifier.semantics {
+                selected?.let { this.selected = it }
+                contentDescription?.let { this.contentDescription = it }
+            }
+        } else {
+            Modifier
+        }
         return modifier
             .scaleOf(scale)
             .clip(shape)
             .background(backgroundColor)
             .then(bordered)
+            .then(semanticMod)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
+                role = role,
                 onClick = onClick,
             )
     }
 
-    /** Crisp 4dp × 40dp bottom-sheet drag handle matching Arcane `drawer-content.svelte`. */
+    /** Crisp 4dp × 40dp bottom-sheet drag handle with swipe-down dismiss gesture. */
     @Composable
-    fun SheetDragHandle(modifier: Modifier = Modifier) {
+    fun SheetDragHandle(modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null) {
+        val pill = @Composable {
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(4.dp)
+                    .background(tokens.ink.copy(alpha = 0.20f), Shapes.pill),
+            )
+        }
+        if (onDismiss == null) {
+            Box(modifier = modifier) { pill() }
+            return
+        }
         Box(
             modifier = modifier
-                .width(40.dp)
-                .height(4.dp)
-                .background(tokens.ink.copy(alpha = 0.20f), Shapes.pill),
-        )
+                .fillMaxWidth()
+                .pointerInput(onDismiss) {
+                    val thresholdPx = 36.dp.toPx()
+                    var dragged = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragged = 0f },
+                        onDragCancel = { dragged = 0f },
+                        onDragEnd = {
+                            if (dragged >= thresholdPx) onDismiss()
+                            dragged = 0f
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f) dragged += dragAmount
+                        },
+                    )
+                }
+                .padding(top = 2.dp, bottom = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            pill()
+        }
     }
 
     @Composable

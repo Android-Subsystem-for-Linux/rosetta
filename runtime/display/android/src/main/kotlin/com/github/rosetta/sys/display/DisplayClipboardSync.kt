@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * Bidirectional loop-free clipboard synchronizer between Android's [ClipboardManager] and a guest
@@ -11,8 +13,11 @@ import java.nio.charset.StandardCharsets
  */
 class DisplayClipboardSync(
     private val context: Context,
-    private val pushToGuest: (mimeType: String, data: ByteArray) -> Unit,
+    private val scope: CoroutineScope,
+    private val pushToGuest: suspend (mimeType: String, data: ByteArray) -> Unit,
 ) {
+    enum class SyncResult { SYNCED, UNCHANGED, EMPTY, TOO_LARGE }
+
     private val manager: ClipboardManager? = context.getSystemService(ClipboardManager::class.java)
     private val lock = Any()
     private var lastSyncedText: String? = null
@@ -42,19 +47,25 @@ class DisplayClipboardSync(
     }
 
     fun pushAndroidClipboardToGuest(force: Boolean = false) {
-        val cb = manager ?: return
-        val clip = cb.primaryClip ?: return
-        if (clip.itemCount <= 0) return
-        val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return
-        if (text.isEmpty()) return
+        scope.launch { syncAndroidClipboardToGuest(force) }
+    }
+
+    suspend fun syncAndroidClipboardToGuest(force: Boolean = false): SyncResult {
+        val cb = manager ?: return SyncResult.EMPTY
+        val clip = cb.primaryClip ?: return SyncResult.EMPTY
+        if (clip.itemCount <= 0) return SyncResult.EMPTY
+        val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return SyncResult.EMPTY
+        if (text.isEmpty()) return SyncResult.EMPTY
+        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size > MAX_CLIPBOARD_BYTES) {
+            return SyncResult.TOO_LARGE
+        }
         synchronized(lock) {
-            if (!force && text == lastSyncedText) return
+            if (!force && text == lastSyncedText) return SyncResult.UNCHANGED
             lastSyncedText = text
         }
-        val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        if (bytes.size <= MAX_CLIPBOARD_BYTES) {
-            pushToGuest(MIME_UTF8, bytes)
-        }
+        pushToGuest(MIME_UTF8, bytes)
+        return SyncResult.SYNCED
     }
 
     fun onGuestClipboardChanged(mimeType: String, data: ByteArray) {

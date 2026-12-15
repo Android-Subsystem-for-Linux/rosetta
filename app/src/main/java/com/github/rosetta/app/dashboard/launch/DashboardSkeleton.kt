@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -181,7 +182,7 @@ internal object DashboardSkeleton {
                     }
                 }
                 .graphicsLayer { alpha = dim() }
-                .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
+                .absolutePadding(left = padLeft, top = padTop, right = padRight, bottom = padBottom)
 
             if (expanded) {
                 ExpandedSkeleton(

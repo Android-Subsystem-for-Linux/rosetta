@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,10 +102,9 @@ internal object DisplaySettingsSheet {
                     )
                     .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 14.dp),
             ) {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    RosettaTheme.SheetDragHandle()
-                }
-                Spacer(Modifier.height(10.dp))
+                RosettaTheme.SheetDragHandle(
+                    onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                )
                 SheetHeader(
                     state = state,
                     onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
@@ -491,6 +492,7 @@ internal object DisplaySettingsSheet {
                 modifier = modifier,
                 borderColor = if (selected) tokens.primary else tokens.border,
                 key = label,
+                selected = selected,
                 onClick = onClick,
             ).padding(horizontal = 10.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
@@ -530,6 +532,7 @@ internal object DisplaySettingsSheet {
                         backgroundColor = if (active) tokens.primary else tokens.card,
                         modifier = Modifier.weight(1f),
                         key = value,
+                        selected = active,
                         onClick = { onSelect(value) },
                     ).padding(vertical = 7.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
@@ -588,7 +591,11 @@ internal object DisplaySettingsSheet {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onCheckedChange(!checked) }
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -608,7 +615,7 @@ internal object DisplaySettingsSheet {
             Spacer(Modifier.width(12.dp))
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = tokens.onPrimary,
                     checkedTrackColor = tokens.primary,

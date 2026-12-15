@@ -209,6 +209,9 @@ class DashboardBrowser(
         val currentUrl = current.url
         val saved = Bundle().also(current::saveState)
         state = saved
+        if (!saved.isEmpty || !currentUrl.isNullOrBlank()) {
+            onRestoring()
+        }
         val next = replaceView()
         stage = Stage.Loading
         if (!saved.isEmpty && next.restoreState(saved) != null) return

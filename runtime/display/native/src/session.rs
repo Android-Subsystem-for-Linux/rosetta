@@ -865,10 +865,16 @@ impl NativeDisplaySession {
         }
     }
 
-    pub fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        if let Some(running) = self.running() {
-            running.with_agent(|agent| agent.set_clipboard(mime_type, data));
-        }
+    pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
+        let Some(agent) = self.running().and_then(|r| {
+            r.agent
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }) else {
+            return;
+        };
+        agent.set_clipboard(mime_type, data).await;
     }
 
     /// Zero-copy fill directly into `MediaCodec.getInputBuffer(index)`'s native `DirectByteBuffer`.

@@ -57,7 +57,8 @@ internal class DashboardLaunchScreen(
     private val onSurface: () -> Unit,
     private val onRetry: () -> Unit,
 ) {
-    private val density = context.resources.displayMetrics.density
+    private val density: Float
+        get() = context.resources.displayMetrics.density
     private val skeletonTitle = context.getString(R.string.containers)
     private val firstFrame = CompletableDeferred<Unit>()
 
@@ -68,7 +69,7 @@ internal class DashboardLaunchScreen(
     private var rootHeight by mutableIntStateOf(0)
     private var skeletonTitleTop = 0f
     private var avatarCenter: Offset? = null
-    private var avatarSizePx: Int = (54f * density).roundToInt()
+    private var avatarSizePx: Int = 0
 
     private var insets by mutableStateOf(Insets.NONE)
     private var hinge by mutableStateOf<Rect?>(null)
@@ -539,9 +540,15 @@ internal class DashboardLaunchScreen(
         val baseX = rootWidth / 2f
         val baseY = rootHeight / 2f
         val start = PointF(baseX + portraitTx, baseY + portraitTy)
-        val portraitPx = PORTRAIT_DP * density
-        val glintPx = GLINT_DP * density
-        val scale = avatarSizePx / portraitPx
+        val currentDensity = density
+        val portraitPx = PORTRAIT_DP * currentDensity
+        val glintPx = GLINT_DP * currentDensity
+        val targetAvatarPx = if (avatarSizePx > 0) {
+            avatarSizePx
+        } else {
+            (54f * currentDensity).roundToInt()
+        }
+        val scale = targetAvatarPx / portraitPx
         var surfaced = false
         var landed = false
 
@@ -565,8 +572,8 @@ internal class DashboardLaunchScreen(
                     portraitAlpha = 0f
                     capsuleAvatarAlpha = 1f
                 }
-                glintX = end.x + avatarSizePx * (0.26f - 0.5f) - glintPx / 2f
-                glintY = end.y + avatarSizePx * (0.33f - 0.5f) - glintPx / 2f
+                glintX = end.x + targetAvatarPx * (0.26f - 0.5f) - glintPx / 2f
+                glintY = end.y + targetAvatarPx * (0.33f - 0.5f) - glintPx / 2f
                 glintAlpha = (
                     phase(ms, LAND_MS - 20f, LAND_MS + 40f) -
                         phase(ms, LAND_MS + 40f, GATHER_MS)

@@ -71,8 +71,8 @@ internal class DisplayController(
         refreshMhzProvider = ::displayRefreshMhz,
         callbacks = createSessionCallbacks(),
     )
-    private val clipboardSync = DisplayClipboardSync(activity) { mime, bytes ->
-        sessionClient.send { it.setClipboard(mime, bytes) }
+    private val clipboardSync = DisplayClipboardSync(activity, scope) { mime, bytes ->
+        sessionClient.setClipboard(mime, bytes)
     }
     private val actions = createActions()
     private val zoomState = mutableFloatStateOf(1.0f)
@@ -81,6 +81,7 @@ internal class DisplayController(
 
     private var toastJob: Job? = null
     private var idleRevealJob: Job? = null
+    private var firstFrameTimeoutJob: Job? = null
     private var revealed = false
     private var showedBackHint = false
     private var lastImeVisible = false
@@ -164,7 +165,7 @@ internal class DisplayController(
             setSoftKeyboardOpen(false)
             return
         }
-        if (!uiState.isConnectedAndReady) {
+        if (!revealed || !uiState.isConnectedAndReady || !uiState.displayState.kmsActive) {
             requestExit()
             return
         }
@@ -309,6 +310,8 @@ internal class DisplayController(
         revealed = true
         idleRevealJob?.cancel()
         idleRevealJob = null
+        firstFrameTimeoutJob?.cancel()
+        firstFrameTimeoutJob = null
         onReadyToReveal()
     }
 
@@ -383,19 +386,26 @@ internal class DisplayController(
                 )
                 if (state.firstFramePresented) {
                     triggerRevealOnce()
-                } else if (state.ready && state.surfaceAttached && !state.kmsActive && !revealed) {
-                    if (idleRevealJob == null) {
-                        idleRevealJob = scope.launch {
-                            delay(IDLE_REVEAL_GRACE_MS)
+                } else if (state.ready && state.surfaceAttached && !revealed) {
+                    if (!state.kmsActive) {
+                        if (idleRevealJob == null) {
+                            idleRevealJob = scope.launch {
+                                delay(IDLE_REVEAL_GRACE_MS)
+                                triggerRevealOnce()
+                            }
+                        }
+                    } else if (firstFrameTimeoutJob == null) {
+                        firstFrameTimeoutJob = scope.launch {
+                            delay(FIRST_FRAME_REVEAL_TIMEOUT_MS)
                             triggerRevealOnce()
                         }
                     }
                 }
             }
 
-            override fun onUnavailable(unavailable: Boolean) {
-                uiState = uiState.copy(unavailable = unavailable)
-                if (unavailable) triggerRevealOnce()
+            override fun onUnavailable(reason: DisplaySessionClient.UnavailableReason?) {
+                uiState = uiState.copy(unavailableReason = reason)
+                if (reason != null) triggerRevealOnce()
             }
 
             override fun onClipboardChanged(mimeType: String, data: ByteArray) {
@@ -488,9 +498,25 @@ internal class DisplayController(
         override fun onReleaseDragLock() = activityBridge.setDragLock(false)
 
         override fun onPasteClipboard() {
-            clipboardSync.pushAndroidClipboardToGuest()
-            activityBridge.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTCTRL, KEY_V))
-            showToast(activity.getString(R.string.display_clipboard_pasted))
+            scope.launch {
+                when (clipboardSync.syncAndroidClipboardToGuest(force = true)) {
+                    DisplayClipboardSync.SyncResult.EMPTY -> {
+                        showToast(activity.getString(R.string.display_clipboard_empty))
+                    }
+
+                    DisplayClipboardSync.SyncResult.TOO_LARGE -> {
+                        showToast(activity.getString(R.string.display_clipboard_too_large))
+                    }
+
+                    DisplayClipboardSync.SyncResult.SYNCED,
+                    DisplayClipboardSync.SyncResult.UNCHANGED,
+                    -> {
+                        delay(CLIPBOARD_PASTE_SETTLE_MS)
+                        activityBridge.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTCTRL, KEY_V))
+                        showToast(activity.getString(R.string.display_clipboard_pasted))
+                    }
+                }
+            }
         }
 
         override fun onSelectScale(scaleChoice: Float) {
@@ -572,6 +598,8 @@ internal class DisplayController(
         const val QUICK_ZOOM_LEVEL = 1.75f
         const val TOAST_DURATION_MS = 1_800L
         const val IDLE_REVEAL_GRACE_MS = 350L
+        const val FIRST_FRAME_REVEAL_TIMEOUT_MS = 4_000L
+        const val CLIPBOARD_PASTE_SETTLE_MS = 30L
         val toastSeq = AtomicLong(0L)
         val visualSeq = AtomicLong(0L)
     }
