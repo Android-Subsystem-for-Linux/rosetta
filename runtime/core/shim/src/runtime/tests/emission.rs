@@ -1,16 +1,30 @@
 //! 按需启用的产物捕获；文件位于测试目录，不进入生产编译指纹。
-use crate::{backend::Artifact, runtime::Executable};
+use crate::{
+    backend::{Artifact, MaterializedPackage, RecoveryTable, StatePoint},
+    runtime::Executable,
+    source::Source,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn capture(artifact: &Artifact) {
-    assert!(artifact.code().len().is_multiple_of(4));
-    for point in artifact.state_points() {
+    capture_parts(artifact.source(), artifact.code(), artifact.state_points());
+}
+
+pub(super) fn capture_cached(package: &MaterializedPackage) {
+    let table = RecoveryTable::decode(package.entry, &package.recovery)
+        .expect("cached recovery table decodes under emission capture");
+    capture_parts(&package.source, &package.code, table.state_points());
+}
+
+fn capture_parts(source: &Source, code: &[u8], points: &[StatePoint]) {
+    assert!(code.len().is_multiple_of(4));
+    for point in points {
         assert!(point.start <= point.end);
-        assert!(point.end as usize <= artifact.code().len());
+        assert!(point.end as usize <= code.len());
         if let crate::recovery::Pc::Guest(pc) = point.pc {
-            assert!(pc >= artifact.source().start() && pc <= artifact.source().end());
+            assert!(pc >= source.start() && pc <= source.end());
         }
     }
     if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
@@ -18,18 +32,10 @@ pub(super) fn capture(artifact: &Artifact) {
         let path = std::path::Path::new(&directory);
         std::fs::create_dir_all(path).unwrap();
         // 子进程也继承报告目录，进程内计数不能防止它覆盖父进程发射物。
-        let stem = format!(
-            "{}-{index:02}-{:?}",
-            std::process::id(),
-            artifact.source().isa()
-        );
-        std::fs::write(path.join(format!("{stem}.code")), artifact.code()).unwrap();
-        capture_source(artifact.source(), &path.join(&stem));
-        std::fs::write(
-            path.join(format!("{stem}.points")),
-            format!("{:#?}", artifact.state_points()),
-        )
-        .unwrap();
+        let stem = format!("{}-{index:02}-{:?}", std::process::id(), source.isa());
+        std::fs::write(path.join(format!("{stem}.code")), code).unwrap();
+        capture_source(source, &path.join(&stem));
+        std::fs::write(path.join(format!("{stem}.points")), format!("{points:#?}")).unwrap();
     }
 }
 
@@ -50,7 +56,7 @@ pub(super) fn capture_published(executable: &Executable) {
     }
 }
 
-pub(super) fn capture_source(source: &crate::source::Source, stem: &std::path::Path) {
+pub(super) fn capture_source(source: &Source, stem: &std::path::Path) {
     let bytes: Vec<_> = source
         .segments()
         .iter()

@@ -432,7 +432,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
     let expected = cached.code().to_vec();
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(cached);
+        cache.store_artifact(cached);
         cache.flush();
     }
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();

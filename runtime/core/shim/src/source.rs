@@ -254,7 +254,7 @@ impl Reads {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
+        self.segments.is_empty() && self.bridge.is_none()
     }
 
     pub fn segments(&self) -> &[Segment] {

@@ -7,13 +7,20 @@ use crate::{
     target::Target,
 };
 
+mod compact_layout;
+mod package;
 mod recovery;
 mod relocation;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use package::{CachedPackage, MaterializedPackage};
 pub use recovery::RecoveryTable;
 pub use relocation::{ExitSlot, GuestPcRelocation};
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatePoint {
     pub start: u32,
     pub end: u32,
@@ -25,13 +32,12 @@ pub struct StatePoint {
     pub clear_vectors: u32,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[derive(Clone)]
 pub struct Artifact {
     pub(super) source: Source,
     pub(super) entry: u64,
     pub(super) deferred: Vec<u64>,
     pub(super) target: Target,
-    #[serde(with = "crate::source::bytes")]
     pub(super) code: Vec<u8>,
     pub(super) points: Vec<StatePoint>,
     pub(super) instruction_count: usize,
@@ -69,12 +75,15 @@ impl Artifact {
             exit_slots: self.exit_slots.clone(),
         }
     }
+
     pub fn source(&self) -> &Source {
         &self.source
     }
+
     pub fn entry(&self) -> u64 {
         self.entry
     }
+
     #[cfg_attr(
         all(
             not(test),
@@ -91,11 +100,15 @@ impl Artifact {
     pub(crate) fn chain_offset(&self) -> Option<u32> {
         self.chain_offset
     }
+
     #[cfg_attr(
-        not(all(
-            target_arch = "aarch64",
-            any(target_os = "android", target_os = "linux")
-        )),
+        all(
+            not(test),
+            not(all(
+                target_arch = "aarch64",
+                any(target_os = "android", target_os = "linux")
+            ))
+        ),
         expect(
             dead_code,
             reason = "atomic continuations are consumed by the native runtime"
@@ -104,6 +117,7 @@ impl Artifact {
     pub(crate) fn atomic_resumes(&self) -> &[(u64, u32)] {
         &self.atomic_resumes
     }
+
     #[cfg_attr(
         all(
             not(test),
@@ -120,12 +134,15 @@ impl Artifact {
     pub(crate) fn encode_recovery(&self) -> Result<Box<[u8]>, postcard::Error> {
         RecoveryTable::encode(self.entry, &self.points, &self.layouts)
     }
+
     pub fn deferred(&self) -> &[u64] {
         &self.deferred
     }
+
     pub fn target(&self) -> Target {
         self.target
     }
+
     /// 原生入口：代码起点（Rust 入场）、跳转表入口与原子续点。
     pub(super) fn native_entries(&self) -> Vec<u32> {
         std::iter::once(0)
@@ -137,6 +154,7 @@ impl Artifact {
     pub fn code(&self) -> &[u8] {
         &self.code
     }
+
     #[cfg_attr(
         all(
             not(test),
@@ -150,20 +168,20 @@ impl Artifact {
     pub(crate) fn exit_slots(&self) -> &[ExitSlot] {
         &self.exit_slots
     }
+
     pub fn state_points(&self) -> &[StatePoint] {
         &self.points
     }
+
     pub fn layouts(&self) -> &[Layout] {
         &self.layouts
     }
+
     #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                target_arch = "aarch64",
-                any(target_os = "android", target_os = "linux")
-            ))
-        ),
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
         expect(
             dead_code,
             reason = "relative cache identity is consumed by the native runtime"
@@ -191,154 +209,7 @@ impl Artifact {
             .collect::<Option<Vec<_>>>()?;
         Some((entry, source, deferred))
     }
-    #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                target_arch = "aarch64",
-                any(target_os = "android", target_os = "linux")
-            ))
-        ),
-        expect(
-            dead_code,
-            reason = "safe artifact rebase is consumed by the native runtime"
-        )
-    )]
-    pub(crate) fn rebase_to(&self, entry: u64, source: Source, deferred: Vec<u64>) -> Option<Self> {
-        if !self.rebase_safe {
-            return None;
-        }
-        let current = Self::identity(self.entry, self.source(), self.deferred())?;
-        let requested = Self::identity(entry, &source, &deferred)?;
-        if current != requested {
-            return None;
-        }
-        let delta = i128::from(source.start()) - i128::from(self.source.start());
-        if delta % 4096 != 0 {
-            return None;
-        }
-        let shift = |pc: u64| -> Option<u64> {
-            let address = i128::from(pc) + delta;
-            (address >= 0 && address <= i128::from(u64::MAX)).then_some(address as u64)
-        };
-        let mut result = self.clone();
-        result.entry = entry;
-        result.source = source;
-        result.deferred = deferred;
-        for point in &mut result.points {
-            if let Pc::Guest(pc) | Pc::TargetConstant(pc) = &mut point.pc {
-                *pc = shift(*pc)?;
-            }
-        }
-        for (pc, _) in &mut result.atomic_resumes {
-            *pc = shift(*pc)?;
-        }
-        for layout in &mut result.layouts {
-            for binding in &mut layout.bindings {
-                if let crate::recovery::Location::GuestPc(pc) = &mut binding.location {
-                    *pc = shift(*pc)?;
-                }
-            }
-            if let Some(operation) = &mut layout.complete_atomic {
-                operation.pc = shift(operation.pc)?;
-                operation.next_pc = shift(operation.next_pc)?;
-            }
-        }
-        for relocation in &self.guest_pc_relocations {
-            relocation.patch(&mut result.code, shift(relocation.value)?)?;
-        }
-        for relocation in &mut result.guest_pc_relocations {
-            relocation.value = shift(relocation.value)?;
-        }
-        for slot in &mut result.exit_slots {
-            slot.pc = shift(slot.pc)?;
-        }
-        Some(result)
-    }
-    pub fn encode(&self) -> Result<Vec<u8>, postcard::Error> {
-        let payload = postcard::to_stdvec(self)?;
-        let mut bytes = Vec::with_capacity(16 + payload.len());
-        bytes.extend_from_slice(&xxhash_rust::xxh3::xxh3_128(&payload).to_le_bytes());
-        bytes.extend_from_slice(&payload);
-        Ok(bytes)
-    }
-    pub fn decode(bytes: &[u8], target: Target) -> Result<Self, &'static str> {
-        let (checksum, payload) = bytes
-            .split_at_checked(16)
-            .ok_or("invalid artifact envelope")?;
-        if u128::from_le_bytes(checksum.try_into().expect("sixteen byte checksum"))
-            != xxhash_rust::xxh3::xxh3_128(payload)
-        {
-            return Err("artifact checksum mismatch");
-        }
-        let artifact: Self =
-            postcard::from_bytes(payload).map_err(|_| "invalid artifact encoding")?;
-        if artifact.target != target {
-            return Err("artifact target mismatch");
-        }
-        let source = crate::source::Source::from_segments(
-            artifact.source.isa(),
-            artifact
-                .source
-                .segments()
-                .iter()
-                .map(|segment| (segment.start(), segment.bytes().into()))
-                .collect(),
-        )
-        .map_err(|_| "invalid artifact source")?;
-        if source != artifact.source {
-            return Err("non-canonical artifact source");
-        }
-        if artifact.code.is_empty()
-            || !artifact.code.len().is_multiple_of(4)
-            || artifact.instruction_count == 0
-            || artifact.source.bytes_at(artifact.entry).is_none()
-        {
-            return Err("invalid artifact body");
-        }
-        let mut previous_end = 0;
-        for point in &artifact.points {
-            if point.start < previous_end
-                || point.start >= point.end
-                || point.end as usize > artifact.code.len()
-                || point.layout as usize >= artifact.layouts.len()
-                || !point.start.is_multiple_of(4)
-                || !point.end.is_multiple_of(4)
-            {
-                return Err("invalid artifact state point");
-            }
-            previous_end = point.end;
-        }
-        if artifact.chain_offset.is_some_and(|offset| {
-            !offset.is_multiple_of(4) || offset as usize >= artifact.code.len()
-        }) {
-            return Err("invalid artifact chain offset");
-        }
-        let mut previous_pc = None;
-        for &(pc, layout) in &artifact.atomic_resumes {
-            if previous_pc.is_some_and(|previous| pc <= previous)
-                || layout as usize >= artifact.layouts.len()
-            {
-                return Err("invalid artifact atomic resume");
-            }
-            previous_pc = Some(pc);
-        }
-        if !artifact
-            .guest_pc_relocations
-            .iter()
-            .all(|relocation| relocation.validate(&artifact.code))
-        {
-            return Err("invalid guest PC relocation");
-        }
-        if !artifact
-            .exit_slots
-            .iter()
-            .all(|slot| slot.validate(&artifact.code))
-        {
-            return Err("invalid artifact exit slot");
-        }
-        Ok(artifact)
-    }
+
     /// memory_fault 由同步 SEGV/BUS 交付方明确提供；BRK 与控制通知传 false。
     /// 仅实际 guest 访存点接受故障专属的 flags 恢复规则。
     pub fn recover(
@@ -360,118 +231,8 @@ impl Artifact {
         )
         .map(|(frame, _)| frame)
     }
+
     pub fn instruction_count(&self) -> usize {
         self.instruction_count
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{backend::Compiler, source::Isa, target::A64Features};
-
-    fn target() -> Target {
-        let features = A64Features::new(false, false);
-        Target::new(features, features).unwrap()
-    }
-
-    fn artifact() -> Artifact {
-        let mut words = vec![0xd503_201fu32; 8];
-        words.push(0xd65f_03c0);
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap(), target()).unwrap()
-    }
-
-    #[test]
-    fn disk_packages_verify_the_whole_payload_and_target() {
-        let artifact = artifact();
-        let encoded = artifact.encode().unwrap();
-        let decoded = Artifact::decode(&encoded, target()).unwrap();
-        assert_eq!(decoded.encode().unwrap(), encoded);
-        for index in [0, encoded.len() - 1] {
-            let mut corrupt = encoded.clone();
-            corrupt[index] ^= 0x80;
-            assert_eq!(
-                Artifact::decode(&corrupt, target()).err(),
-                Some("artifact checksum mismatch")
-            );
-        }
-        let other = Target::new(
-            A64Features::new(false, false).with_crc(true),
-            A64Features::new(false, false),
-        )
-        .unwrap();
-        assert_eq!(
-            Artifact::decode(&encoded, other).err(),
-            Some("artifact target mismatch")
-        );
-    }
-
-    #[test]
-    fn safe_rebase_preserves_code_and_shifts_guest_recovery() {
-        let artifact = artifact();
-        let source =
-            Source::new(Isa::A64, 0x9000, artifact.source().segments()[0].bytes()).unwrap();
-        let rebased = artifact
-            .rebase_to(0x9000, source.clone(), Vec::new())
-            .unwrap();
-        assert_eq!(rebased.code(), artifact.code());
-        assert_eq!(rebased.source(), &source);
-        assert_eq!(rebased.entry(), 0x9000);
-        assert!(
-            rebased
-                .state_points()
-                .iter()
-                .all(|point| { !matches!(point.pc, Pc::Guest(pc) if pc < 0x9000) })
-        );
-        let unaligned =
-            Source::new(Isa::A64, 0x9004, artifact.source().segments()[0].bytes()).unwrap();
-        assert!(artifact.rebase_to(0x9004, unaligned, Vec::new()).is_none());
-    }
-
-    #[test]
-    fn absolute_control_relocations_patch_only_guest_constants() {
-        let mut words = vec![0xd503_201fu32; 8];
-        words.push(0x1400_0400);
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        let artifact =
-            Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap(), target()).unwrap();
-        let source =
-            Source::new(Isa::A64, 0x9000, artifact.source().segments()[0].bytes()).unwrap();
-        let rebased = artifact.rebase_to(0x9000, source, Vec::new()).unwrap();
-        assert_ne!(rebased.code(), artifact.code());
-        assert!(
-            rebased
-                .state_points()
-                .iter()
-                .all(|point| { !matches!(point.pc, Pc::Guest(pc) if pc < 0x9000) })
-        );
-        let encoded = rebased.encode().unwrap();
-        Artifact::decode(&encoded, target()).unwrap();
-    }
-
-    #[test]
-    fn decoded_recovery_offsets_and_layouts_are_structurally_valid() {
-        let encoded = artifact().encode().unwrap();
-        let mut invalid = Artifact::decode(&encoded, target()).unwrap();
-        invalid.points[0].layout = invalid.layouts.len() as u32;
-        assert_eq!(
-            Artifact::decode(&invalid.encode().unwrap(), target()).err(),
-            Some("invalid artifact state point")
-        );
-        let mut invalid = Artifact::decode(&encoded, target()).unwrap();
-        invalid
-            .atomic_resumes
-            .push((0x1000, invalid.layouts.len() as u32));
-        assert_eq!(
-            Artifact::decode(&invalid.encode().unwrap(), target()).err(),
-            Some("invalid artifact atomic resume")
-        );
-        let mut invalid = Artifact::decode(&encoded, target()).unwrap();
-        invalid.chain_offset = Some(invalid.code.len() as u32);
-        assert_eq!(
-            Artifact::decode(&invalid.encode().unwrap(), target()).err(),
-            Some("invalid artifact chain offset")
-        );
     }
 }

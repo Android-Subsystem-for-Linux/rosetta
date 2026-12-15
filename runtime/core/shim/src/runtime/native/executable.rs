@@ -1,8 +1,8 @@
 use crate::{
-    backend::{Artifact, RecoveryTable},
+    backend::RecoveryTable,
     execution::ExecutionBinding,
     recovery::RecoveryError,
-    runtime::{Executable, Mapping, RareMetadata},
+    runtime::{Executable, Mapping, RareMetadata, arena::PublishData},
     source::{Isa, Segment, Source},
     target::Target,
 };
@@ -17,29 +17,27 @@ use std::{
 static NEXT_EXECUTABLE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Executable {
-    /// `recovery` 是 [`Artifact::encode_recovery`] 的结果。
+    /// `data.recovery` 是位置无关紧凑恢复表（来自 [`Artifact::encode_recovery`] 或持久缓存）。
     pub(in crate::runtime) fn new(
-        artifact: &Artifact,
-        recovery: &[u8],
+        data: &PublishData<'_>,
         mapping: Arc<Mapping>,
         offset: usize,
     ) -> io::Result<Self> {
-        let source = artifact.source();
+        let source = data.source;
         let segments = source.segments();
         let primary = &segments[0];
-        let code_len = u32::try_from(artifact.code().len())
-            .map_err(|_| io::Error::other("code length overflow"))?;
+        let code_len =
+            u32::try_from(data.code.len()).map_err(|_| io::Error::other("code length overflow"))?;
         let source_len = u32::try_from(primary.bytes().len())
             .map_err(|_| io::Error::other("source length overflow"))?;
-        let mut payload = Vec::with_capacity(primary.bytes().len() + recovery.len());
+        let mut payload = Vec::with_capacity(primary.bytes().len() + data.recovery.len());
         payload.extend_from_slice(primary.bytes());
-        payload.extend_from_slice(recovery);
+        payload.extend_from_slice(data.recovery);
 
         let has_rare = segments.len() > 1
             || !source.reads().is_empty()
-            || source.reads().bridge().is_some()
-            || !artifact.deferred().is_empty()
-            || !artifact.atomic_resumes().is_empty()
+            || !data.deferred.is_empty()
+            || !data.atomic_resumes.is_empty()
             || source.execution_entry().is_some();
         let rare = has_rare.then(|| {
             let extra_segments = segments[1..]
@@ -50,18 +48,18 @@ impl Executable {
             Box::new(RareMetadata {
                 extra_segments,
                 reads: source.reads().clone(),
-                deferred: artifact.deferred().to_vec().into_boxed_slice(),
-                atomic_resumes: artifact.atomic_resumes().to_vec().into_boxed_slice(),
+                deferred: data.deferred.to_vec().into_boxed_slice(),
+                atomic_resumes: data.atomic_resumes.to_vec().into_boxed_slice(),
                 execution_entry: source.execution_entry(),
             })
         });
 
-        let native_entry = artifact.chain_offset().map_or(0, |chain| {
+        let native_entry = data.chain_offset.map_or(0, |chain| {
             mapping.execute.as_ptr() as u64 + offset as u64 + u64::from(chain)
         });
         Ok(Self {
             id: NEXT_EXECUTABLE_ID.fetch_add(1, Ordering::Relaxed),
-            entry: artifact.entry(),
+            entry: data.entry,
             native_entry,
             source_start: primary.start(),
             mapping,
@@ -70,7 +68,7 @@ impl Executable {
             rare,
             code_len,
             source_len,
-            target: artifact.target(),
+            target: data.target,
             isa: source.isa(),
         })
     }
@@ -178,7 +176,7 @@ impl Executable {
         }
         match self.rare.as_deref() {
             Some(rare) => rare.reads == *source.reads(),
-            None => source.reads().is_empty() && source.reads().bridge().is_none(),
+            None => source.reads().is_empty(),
         }
     }
 
@@ -205,7 +203,7 @@ impl Executable {
             .collect();
         let mut source = Source::from_segments(self.isa, segments).expect("valid published source");
         if let Some(rare) = self.rare.as_deref()
-            && (!rare.reads.is_empty() || rare.reads.bridge().is_some())
+            && !rare.reads.is_empty()
         {
             source = source.with_reads(rare.reads.clone());
         }

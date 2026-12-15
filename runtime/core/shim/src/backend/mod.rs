@@ -16,6 +16,11 @@ mod shadow;
 mod vector;
 
 pub use artifact::{Artifact, ExitSlot, GuestPcRelocation, RecoveryTable, StatePoint};
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use artifact::{CachedPackage, MaterializedPackage};
 
 use crate::{
     frontend::{self, DecodeError},

@@ -1,5 +1,12 @@
-use super::*;
-use crate::{backend::Compiler, source::Isa, target::A64Features};
+use super::{
+    store::{ENTRY_BYTES, Generation, HEADER_BYTES},
+    *,
+};
+use crate::{
+    backend::{Compiler, RecoveryTable},
+    source::{Bridge, Isa, Reads},
+    target::{A64Features, X64AddressWidth},
+};
 
 /// 测试用的缓存根目录，离开作用域时删除。
 pub(in crate::runtime) struct Directory(PathBuf);
@@ -44,8 +51,23 @@ fn artifact(pc: u64, fill: u32) -> Artifact {
     Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap()
 }
 
-fn hit(cache: &Cache, artifact: &Artifact) -> Option<Artifact> {
-    cache.candidate(artifact.entry(), artifact.source(), artifact.deferred())
+fn lookup(
+    cache: &Cache,
+    entry: u64,
+    source: &Source,
+    deferred: &[u64],
+) -> Option<MaterializedPackage> {
+    let key = Cache::key(entry, source, deferred);
+    cache.candidate(key, entry, source, deferred)
+}
+
+fn hit(cache: &Cache, artifact: &Artifact) -> Option<MaterializedPackage> {
+    lookup(
+        cache,
+        artifact.entry(),
+        artifact.source(),
+        artifact.deferred(),
+    )
 }
 
 #[test]
@@ -55,28 +77,31 @@ fn packages_survive_reconstruction_and_require_the_complete_key() {
     let original = artifact(0x1000, 0xd503_201f);
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(original.clone());
+        cache.store_artifact(original.clone());
         cache.flush();
         assert_eq!(cache.len(), 1);
-        assert_eq!(
-            hit(&cache, &original).unwrap().encode().unwrap(),
-            original.encode().unwrap()
-        );
+        let found = hit(&cache, &original).unwrap();
+        assert_eq!(found.code, original.code());
+        assert_eq!(found.recovery, original.encode_recovery().unwrap());
     }
     {
         let cache = Cache::start(target, directory.path()).unwrap();
         cache.flush();
         let loaded = hit(&cache, &original).expect("a new process finds the stored package");
-        assert_eq!(loaded.encode().unwrap(), original.encode().unwrap());
+        assert_eq!(loaded.code, original.code());
         crate::runtime::tests::assert_cached_return(&loaded);
         let other = artifact(0x2000, 0xd503_201f);
         let rebased = hit(&cache, &other)
             .expect("the same address-independent source can move to another page");
-        assert_eq!(rebased.entry(), 0x2000);
+        assert_eq!(rebased.entry, 0x2000);
         assert!(
-            cache
-                .candidate(original.entry(), original.source(), &[original.entry() + 4])
-                .is_none()
+            lookup(
+                &cache,
+                original.entry(),
+                original.source(),
+                &[original.entry() + 4]
+            )
+            .is_none()
         );
     }
     let other_target = Target::new(
@@ -97,7 +122,7 @@ fn a_package_published_by_another_process_is_found_on_the_next_miss() {
     reader.flush();
     let published = artifact(0x1000, 0xd503_201f);
     let writer = Cache::start(target, directory.path()).unwrap();
-    writer.store(published.clone());
+    writer.store_artifact(published.clone());
     writer.flush();
     assert!(hit(&reader, &published).is_some());
 
@@ -107,7 +132,7 @@ fn a_package_published_by_another_process_is_found_on_the_next_miss() {
     torn.extend_from_slice(&[0xff; 10]);
     fs::write(&index, &torn).unwrap();
     let next = artifact(0x2000, 0xd503_203f);
-    writer.store(next.clone());
+    writer.store_artifact(next.clone());
     writer.flush();
     assert_eq!(fs::metadata(&index).unwrap().len(), 2 * ENTRY_BYTES as u64);
     assert!(hit(&reader, &next).is_some());
@@ -126,7 +151,7 @@ fn generations_rotate_and_hits_in_the_previous_one_move_forward() {
     let [a, b, c, d] =
         [0xd503_201f, 0xd503_203f, 0xd503_205f, 0xd503_207f].map(|fill| artifact(0x1000, fill));
     for package in [&a, &b, &c, &d] {
-        cache.store(package.clone());
+        cache.store_artifact(package.clone());
         cache.flush();
     }
     // 第 1 代 {a, b}，第 2 代 {c, d}。命中 a 把它复制到当前代，当前代已满，轮换到
@@ -150,8 +175,8 @@ fn a_corrupt_package_is_a_miss_without_discarding_valid_packages() {
     let valid = artifact(0x2000, 0xd503_203f);
     {
         let cache = Cache::start(target, directory.path()).unwrap();
-        cache.store(corrupt.clone());
-        cache.store(valid.clone());
+        cache.store_artifact(corrupt.clone());
+        cache.store_artifact(valid.clone());
         cache.flush();
     }
     let data = Generation::path(&directory.group(target), 1, "data");
@@ -171,7 +196,7 @@ fn an_unusable_directory_compiles_without_a_persistent_cache() {
     fs::write(directory.group(target), b"not a directory").unwrap();
     let cache = Cache::start(target, directory.path()).unwrap();
     let package = artifact(0x1000, 0xd503_201f);
-    cache.store(package.clone());
+    cache.store_artifact(package.clone());
     cache.flush();
     assert!(hit(&cache, &package).is_none());
 }
@@ -182,11 +207,11 @@ fn a_cleared_directory_is_recreated_by_the_next_writer() {
     let target = target();
     let cache = Cache::start(target, directory.path()).unwrap();
     let first = artifact(0x1000, 0xd503_201f);
-    cache.store(first.clone());
+    cache.store_artifact(first.clone());
     cache.flush();
     fs::remove_dir_all(directory.group(target)).unwrap();
     let second = artifact(0x2000, 0xd503_203f);
-    cache.store(second.clone());
+    cache.store_artifact(second.clone());
     cache.flush();
     let fresh = Cache::start(target, directory.path()).unwrap();
     fresh.flush();
@@ -195,25 +220,161 @@ fn a_cleared_directory_is_recreated_by_the_next_writer() {
 }
 
 #[test]
+fn cleared_directory_reacquires_live_lock_under_concurrent_writers() {
+    let directory = Directory::new();
+    let target = target();
+    let writer_a = Arc::new(Cache::start(target, directory.path()).unwrap());
+    let writer_b = Arc::new(Cache::start(target, directory.path()).unwrap());
+    let seed = artifact(0x1000, 0xd503_201f);
+    writer_a.store_artifact(seed.clone());
+    writer_a.flush();
+    writer_b.flush();
+
+    // 模拟 Android 清空 code_cache：两路活写者持有的旧 lock FD 均指向已 unlink 的 inode。
+    fs::remove_dir_all(directory.group(target)).unwrap();
+
+    let mut packages_a = Vec::new();
+    let mut packages_b = Vec::new();
+    for index in 0..24u32 {
+        packages_a.push(artifact(0x1000, 0x9100_0000 | ((index + 1) << 10)));
+        packages_b.push(artifact(0x1000, 0x9100_0000 | ((index + 100) << 10)));
+    }
+    let a = Arc::clone(&writer_a);
+    let b = Arc::clone(&writer_b);
+    let pa = packages_a.clone();
+    let pb = packages_b.clone();
+    let t1 = std::thread::spawn(move || {
+        for pkg in pa {
+            a.store_artifact(pkg);
+        }
+        a.flush();
+    });
+    let t2 = std::thread::spawn(move || {
+        for pkg in pb {
+            b.store_artifact(pkg);
+        }
+        b.flush();
+    });
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let fresh = Cache::start(target, directory.path()).unwrap();
+    fresh.flush();
+    assert_eq!(fresh.len(), packages_a.len() + packages_b.len());
+    for pkg in packages_a.iter().chain(packages_b.iter()) {
+        assert!(hit(&fresh, pkg).is_some());
+    }
+}
+
+#[test]
+fn folded_reads_are_never_stored_or_served_from_cache() {
+    let directory = Directory::new();
+    let target = target();
+    let cache = Cache::start(target, directory.path()).unwrap();
+    let plain = artifact(0x1000, 0xd503_201f);
+
+    let data_reads = Reads::new(vec![(0x4000, Arc::from(&[1u8, 2, 3, 4][..]))], None).unwrap();
+    let bridge_reads = Reads::new(
+        Vec::new(),
+        Some(Bridge {
+            pc: 0x1000,
+            target: 0x8000,
+            continuation: 0x1004,
+        }),
+    )
+    .unwrap();
+    for reads in [data_reads, bridge_reads] {
+        let with_reads = plain.source().clone().with_reads(reads);
+        let compiled = Compiler::compile(with_reads.clone(), target).unwrap();
+        cache.store_artifact(compiled);
+        cache.flush();
+        assert_eq!(cache.len(), 0);
+        assert!(lookup(&cache, 0x1000, &with_reads, &[]).is_none());
+    }
+
+    // 即使普通代码版本已落盘，带 reads/bridge 的请求也不得误命中。
+    cache.store_artifact(plain.clone());
+    cache.flush();
+    assert_eq!(cache.len(), 1);
+    assert!(hit(&cache, &plain).is_some());
+    let with_data = plain
+        .source()
+        .clone()
+        .with_reads(Reads::new(vec![(0x4000, Arc::from(&[9u8; 4][..]))], None).unwrap());
+    let with_bridge = plain.source().clone().with_reads(
+        Reads::new(
+            Vec::new(),
+            Some(Bridge {
+                pc: 0x1000,
+                target: 0x8000,
+                continuation: 0x1004,
+            }),
+        )
+        .unwrap(),
+    );
+    assert!(lookup(&cache, 0x1000, &with_data, &[]).is_none());
+    assert!(lookup(&cache, 0x1000, &with_bridge, &[]).is_none());
+}
+
+#[test]
+fn x64_atomic_resumes_survive_cache_rebase_and_publish() {
+    let directory = Directory::new();
+    let target = target().with_x64_address_width(X64AddressWidth::Bits48);
+    let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
+    bytes.extend_from_slice(&[0xf0, 0x48, 0x0f, 0xc1, 0x08, 0xc3]);
+    let compiled = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
+        target,
+    )
+    .unwrap();
+    assert!(!compiled.atomic_resumes().is_empty());
+    {
+        let cache = Cache::start(target, directory.path()).unwrap();
+        cache.store_artifact(compiled.clone());
+        cache.flush();
+        assert_eq!(cache.len(), 1);
+    }
+    let cache = Cache::start(target, directory.path()).unwrap();
+    cache.flush();
+    let shifted_source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
+    let loaded = lookup(&cache, 0x9000, &shifted_source, &[])
+        .expect("x64 atomic artifact should hit persistent cache and rebase");
+    assert_eq!(loaded.atomic_resumes.len(), compiled.atomic_resumes().len());
+    let mut arena = crate::runtime::Arena::new(65536).unwrap();
+    let executable = arena.publish_materialized(&loaded).unwrap();
+    for &(orig_pc, orig_off) in compiled.atomic_resumes() {
+        assert_eq!(executable.atomic_resume(orig_pc + 0x8000), Some(orig_off));
+    }
+    let recovery = executable.decode_recovery().unwrap();
+    assert!(recovery.layouts().iter().any(|layout| {
+        layout
+            .complete_atomic
+            .as_deref()
+            .is_some_and(|atomic| atomic.pc >= 0x9000 && atomic.next_pc > atomic.pc)
+    }));
+}
+
+#[test]
 fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     let directory = Directory::new();
     let target = target();
     let original = artifact(0x1000, 0xd503_201f);
     let cache = Cache::start(target, directory.path()).unwrap();
-    cache.store(original.clone());
+    cache.store_artifact(original.clone());
     cache.flush();
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0xd65f_03c0);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
-    let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-    assert_eq!(rebased.entry(), 0x9000);
-    assert_eq!(rebased.code(), original.code());
+    let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
+    assert_eq!(rebased.entry, 0x9000);
+    assert_eq!(rebased.code, original.code());
+    let table = RecoveryTable::decode(rebased.entry, &rebased.recovery).unwrap();
     assert!(
-        rebased
+        table
             .state_points()
             .iter()
-            .all(|point| { !matches!(point.pc, crate::recovery::Pc::Guest(pc) if pc < 0x9000) })
+            .all(|point| !matches!(point.pc, crate::recovery::Pc::Guest(pc) if pc < 0x9000))
     );
     crate::runtime::tests::assert_cached_return(&rebased);
 
@@ -225,12 +386,12 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         target,
     )
     .unwrap();
-    cache.store(dependent.clone());
+    cache.store_artifact(dependent.clone());
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
-    let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-    assert_eq!(rebased.entry(), 0x9000);
-    assert_ne!(rebased.code(), dependent.code());
+    let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
+    assert_eq!(rebased.entry, 0x9000);
+    assert_ne!(rebased.code, dependent.code());
     crate::runtime::tests::assert_cached_jump(&rebased, 0xa020);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
@@ -241,10 +402,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         target,
     )
     .unwrap();
-    cache.store(dependent);
+    cache.store_artifact(dependent);
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
-    let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
+    let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
     crate::runtime::tests::assert_cached_call(&rebased, 0xa020, 0x9024);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
@@ -255,11 +416,11 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         target,
     )
     .unwrap();
-    cache.store(dependent);
+    cache.store_artifact(dependent);
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
-    let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
-    assert_eq!(rebased.entry(), 0x9000);
+    let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
+    assert_eq!(rebased.entry, 0x9000);
     crate::runtime::tests::assert_cached_load(&rebased, 0x9028, 0x1122_3344_5566_7788);
 
     for (word, expected) in [(0x1000_0080, 0x9010), (0xb000_0000, 0xa000)] {
@@ -272,10 +433,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
             target,
         )
         .unwrap();
-        cache.store(dependent);
+        cache.store_artifact(dependent);
         cache.flush();
         let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
-        let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
+        let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
         crate::runtime::tests::assert_cached_return_value(&rebased, expected);
     }
 
@@ -297,7 +458,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     let dependent = Compiler::compile_block(block, target).unwrap();
     assert!(dependent.instruction_count() >= MIN_INSTRUCTIONS);
     let records = cache.len();
-    cache.store(dependent.clone());
+    cache.store_artifact(dependent.clone());
     cache.flush();
     assert_eq!(cache.len(), records + 1);
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
@@ -310,20 +471,11 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         Artifact::identity(dependent.entry(), dependent.source(), dependent.deferred()),
         Artifact::identity(block.entry(), block.source(), block.deferred())
     );
-    let rebased = dependent
-        .rebase_to(
-            block.entry(),
-            block.source().clone(),
-            block.deferred().to_vec(),
-        )
-        .expect("local call region can rebase");
-    let cached = cache
-        .candidate(block.entry(), block.source(), block.deferred())
+    let cached = lookup(&cache, block.entry(), block.source(), block.deferred())
         .expect("local call region remains in the persistent index");
-    assert_eq!(cached.encode().unwrap(), rebased.encode().unwrap());
     crate::runtime::tests::assert_cached_local_return(&cached, 0x902c);
 
-    let target = target.with_x64_address_width(crate::target::X64AddressWidth::Bits48);
+    let target = target.with_x64_address_width(X64AddressWidth::Bits48);
     let cache = Cache::start(target, directory.path()).unwrap();
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
     bytes.extend_from_slice(&[0xe8, 0xf3, 0x0f, 0, 0]);
@@ -332,10 +484,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         target,
     )
     .unwrap();
-    cache.store(dependent);
+    cache.store_artifact(dependent);
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
-    let rebased = cache.candidate(0x9000, &source, &[]).unwrap();
+    let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
     crate::runtime::tests::assert_cached_x64_call(&rebased, 0xa000, 0x900d);
 
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
@@ -345,8 +497,8 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         target,
     )
     .unwrap();
-    cache.store(dependent);
+    cache.store_artifact(dependent);
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
-    assert!(cache.candidate(0x9000, &source, &[]).is_none());
+    assert!(lookup(&cache, 0x9000, &source, &[]).is_none());
 }

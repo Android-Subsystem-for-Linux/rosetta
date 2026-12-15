@@ -1,7 +1,7 @@
 mod coherence;
 
 use crate::{
-    backend::{Artifact, Compiler},
+    backend::{Artifact, CachedPackage, Compiler, MaterializedPackage},
     frontend::{Block, MAX_SOURCE_BYTES},
     runtime::{Admissions, Arena, Cache, Executable, JumpTables, memory::AddressSpace},
     source::{Isa, Source},
@@ -246,27 +246,49 @@ impl Code {
     }
 
     pub(super) fn publish_prepared(&mut self, prepared: Prepared) -> io::Result<Arc<Executable>> {
-        let Prepared {
-            artifact,
-            recovery,
-            store,
-        } = prepared;
-        let isa = artifact.source().isa();
-        if let Some(code) =
-            self.published(artifact.entry(), artifact.source(), artifact.deferred())?
-        {
-            return Ok(code);
-        }
-        #[cfg(any(test, feature = "emission"))]
-        crate::runtime::emission::capture(&artifact);
-        let executable = self.arena.publish_encoded(&artifact, &recovery)?;
-        // 锁外准备的产物只按入口页判断过改写，来源的其余页在这里核对。
-        if store && !self.rewritten_source(artifact.source()) {
-            self.translator.cache.store(artifact);
-        }
+        let executable = match prepared.body {
+            PreparedBody::Cached(package) => {
+                if let Some(code) =
+                    self.published(package.entry, &package.source, &package.deferred)?
+                {
+                    return Ok(code);
+                }
+                #[cfg(any(test, feature = "emission"))]
+                crate::runtime::emission::capture_cached(&package);
+                self.arena.publish_materialized(&package)?
+            }
+            PreparedBody::Compiled {
+                artifact,
+                recovery,
+                store_key,
+            } => {
+                if let Some(code) =
+                    self.published(artifact.entry(), artifact.source(), artifact.deferred())?
+                {
+                    return Ok(code);
+                }
+                #[cfg(any(test, feature = "emission"))]
+                crate::runtime::emission::capture(&artifact);
+                let executable = self.arena.publish_encoded(&artifact, &recovery)?;
+                // 锁外准备的产物只按入口页判断过改写，来源的其余页在这里核对。
+                if let Some(key) = store_key
+                    && !self.rewritten_source(artifact.source())
+                {
+                    let source = artifact.source().clone();
+                    let instruction_count = artifact.instruction_count();
+                    if let Some(package) = CachedPackage::from_compiled(artifact, recovery) {
+                        self.translator
+                            .cache
+                            .store(key, &source, instruction_count, package);
+                    }
+                }
+                executable
+            }
+        };
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
         let entry = executable.entry();
+        let isa = executable.isa();
         for segment in executable.source_reads() {
             let first = segment.start() / AddressSpace::PAGE_SIZE;
             let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
@@ -301,17 +323,27 @@ pub(super) struct Translator {
     cache: Arc<Cache>,
 }
 
-/// 已取得、恢复表已编码、尚未发布的产物。
+enum PreparedBody {
+    Compiled {
+        artifact: Artifact,
+        recovery: Box<[u8]>,
+        /// 新编译且可写入持久缓存时的预计算键。
+        store_key: Option<u128>,
+    },
+    Cached(MaterializedPackage),
+}
+
+/// 已取得、恢复表已编码（或命中零解码缓存）、尚未发布的产物。
 pub(super) struct Prepared {
-    artifact: Artifact,
-    recovery: Box<[u8]>,
-    /// 新编译且可写入持久缓存。
-    store: bool,
+    body: PreparedBody,
 }
 
 impl Prepared {
     pub(super) fn source(&self) -> &Source {
-        self.artifact.source()
+        match &self.body {
+            PreparedBody::Compiled { artifact, .. } => artifact.source(),
+            PreparedBody::Cached(package) => &package.source,
+        }
     }
 }
 
@@ -329,23 +361,28 @@ impl Translator {
                 "Hosted source exceeds its compilation span budget",
             ));
         }
-        let persistent = persistent && Cache::holds(block.instructions().len());
-        let cached = if persistent {
-            self.cache
-                .candidate(block.entry(), source, block.deferred())
-        } else {
-            None
-        };
-        let store = persistent && cached.is_none();
-        let artifact = match cached {
-            Some(artifact) => artifact,
-            None => Compiler::compile_block(block, target).map_err(io::Error::other)?,
-        };
+        let persistent = persistent
+            && Cache::holds(block.instructions().len())
+            && source.execution_entry().is_none()
+            && source.reads().is_empty();
+        let key = persistent.then(|| Cache::key(block.entry(), source, block.deferred()));
+        if let Some(key) = key
+            && let Some(package) =
+                self.cache
+                    .candidate(key, block.entry(), source, block.deferred())
+        {
+            return Ok(Prepared {
+                body: PreparedBody::Cached(package),
+            });
+        }
+        let artifact = Compiler::compile_block(block, target).map_err(io::Error::other)?;
         let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
         Ok(Prepared {
-            artifact,
-            recovery,
-            store,
+            body: PreparedBody::Compiled {
+                artifact,
+                recovery,
+                store_key: key,
+            },
         })
     }
 }

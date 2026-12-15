@@ -2,7 +2,11 @@
 mod owners;
 
 use super::{Executable, JumpTables, asm};
-use crate::{backend::Artifact, source::Isa, target::A64Features};
+use crate::{
+    backend::{Artifact, ExitSlot, MaterializedPackage},
+    source::{Isa, Source},
+    target::{A64Features, Target},
+};
 use owners::Owners;
 use std::{
     collections::HashMap,
@@ -46,6 +50,49 @@ struct Links {
     tables: Arc<JumpTables>,
     /// 目标 (ISA, PC) → 读取它的出口槽在代码区中的偏移与离场桩的执行地址。
     slots: HashMap<(Isa, u64), Vec<(usize, u64)>>,
+}
+
+/// 代码区发布所需的借用视图：编译产物与持久缓存命中包共用同一条发布与构造路径。
+pub(super) struct PublishData<'a> {
+    pub entry: u64,
+    pub source: &'a Source,
+    pub deferred: &'a [u64],
+    pub target: Target,
+    pub code: &'a [u8],
+    pub recovery: &'a [u8],
+    pub chain_offset: Option<u32>,
+    pub atomic_resumes: &'a [(u64, u32)],
+    pub exit_slots: &'a [ExitSlot],
+}
+
+impl<'a> PublishData<'a> {
+    fn from_artifact(artifact: &'a Artifact, recovery: &'a [u8]) -> Self {
+        Self {
+            entry: artifact.entry(),
+            source: artifact.source(),
+            deferred: artifact.deferred(),
+            target: artifact.target(),
+            code: artifact.code(),
+            recovery,
+            chain_offset: artifact.chain_offset(),
+            atomic_resumes: artifact.atomic_resumes(),
+            exit_slots: artifact.exit_slots(),
+        }
+    }
+
+    fn from_materialized(package: &'a MaterializedPackage) -> Self {
+        Self {
+            entry: package.entry,
+            source: &package.source,
+            deferred: &package.deferred,
+            target: package.target,
+            code: &package.code,
+            recovery: &package.recovery,
+            chain_offset: package.chain_offset,
+            atomic_resumes: &package.atomic_resumes,
+            exit_slots: &package.exit_slots,
+        }
+    }
 }
 
 impl Arena {
@@ -317,7 +364,7 @@ impl Arena {
     /// 目标当前的入口，此后随准入与撤销更新。
     pub fn publish(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
         let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
-        self.publish_with(artifact, &recovery, true)
+        self.publish_with(&PublishData::from_artifact(artifact, &recovery), true)
     }
 
     /// 与 [`Self::publish`] 相同，恢复表已由 [`Artifact::encode_recovery`] 在发布前编码，
@@ -327,29 +374,35 @@ impl Arena {
         artifact: &Artifact,
         recovery: &[u8],
     ) -> io::Result<Arc<Executable>> {
-        self.publish_with(artifact, recovery, true)
+        self.publish_with(&PublishData::from_artifact(artifact, recovery), true)
+    }
+
+    /// 将已校验并完成重定位的持久缓存命中包直接发布进 L1，全程不解码恢复表。
+    pub(super) fn publish_materialized(
+        &mut self,
+        package: &MaterializedPackage,
+    ) -> io::Result<Arc<Executable>> {
+        self.publish_with(&PublishData::from_materialized(package), true)
     }
 
     /// 常数出口槽写为离场桩且不随准入更新，出口总是回 Rust：供不带跳转表执行的
     /// 产物（取码探针），它们执行一条指令后必须停下。
     pub(super) fn publish_unlinked(&mut self, artifact: &Artifact) -> io::Result<Arc<Executable>> {
         let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
-        self.publish_with(artifact, &recovery, false)
+        self.publish_with(&PublishData::from_artifact(artifact, &recovery), false)
     }
 
     fn publish_with(
         &mut self,
-        artifact: &Artifact,
-        recovery: &[u8],
+        data: &PublishData<'_>,
         linked: bool,
     ) -> io::Result<Arc<Executable>> {
         // Executable 的唯一构造口。条件、系统 HWCAP 和发布后的产物均不变，
         // 因而无需在每次 run 或每条 guest 指令里重复校验。
-        artifact
-            .target()
+        data.target
             .validate_host(Self::host_features())
             .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
-        let length = artifact.code().len();
+        let length = data.code.len();
         let consumed = length
             .checked_add(Self::ALIGN - 1)
             .map(|n| n & !(Self::ALIGN - 1))
@@ -361,19 +414,14 @@ impl Arena {
             ));
         }
         let offset = self.used;
-        let executable = Arc::new(Executable::new(
-            artifact,
-            recovery,
-            Arc::clone(&self.mapping),
-            offset,
-        )?);
+        let executable = Arc::new(Executable::new(data, Arc::clone(&self.mapping), offset)?);
         let write = unsafe { self.mapping.write.as_ptr().cast::<u8>().add(offset) };
         let execute = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(offset) };
         // 已发布的指令永不重写；只持有映射的私有写视图，不对外暴露写指针。
-        unsafe { std::ptr::copy_nonoverlapping(artifact.code().as_ptr(), write, length) };
+        unsafe { std::ptr::copy_nonoverlapping(data.code.as_ptr(), write, length) };
         // 槽值只由代码区决定，不取产物里的字节（测试会在任意字放 BRK）。
         let mut links = self.links.as_mut().filter(|_| linked);
-        for slot in artifact.exit_slots() {
+        for slot in data.exit_slots {
             let at = offset + slot.offset as usize;
             let vacant = slot
                 .vacant

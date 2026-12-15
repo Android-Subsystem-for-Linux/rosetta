@@ -2,7 +2,7 @@
 
 /// 随产物重定位的 guest PC 常数：offset 处是 MOVZ，其后依次是 [`Self::shifts`]
 /// 各半字的 MOVK。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestPcRelocation {
     pub offset: u32,
     pub value: u64,
@@ -70,7 +70,7 @@ impl GuestPcRelocation {
 /// `isa` 跳转表中的入口，未准入时按 `vacant` 写入产物内离场桩地址（`None` 时写 0，
 /// 供跨 ISA 互调路径按 `cbz` 退回查找缓存），由代码区随准入与撤销写入。产物本身不持
 /// 运行时指针，重定位只平移 pc。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSlot {
     pub offset: u32,
     pub pc: u64,
