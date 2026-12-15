@@ -1,4 +1,5 @@
 use super::{
+    codec::CODEC_ZSTD_DICT,
     store::{ENTRY_BYTES, Generation, HEADER_BYTES},
     *,
 };
@@ -501,4 +502,34 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
     assert!(lookup(&cache, 0x9000, &source, &[]).is_none());
+}
+
+#[test]
+fn promote_passes_compressed_payload_byte_for_byte() {
+    let directory = Directory::new();
+    let target = target();
+    let budget = Budget {
+        bytes: Budget::DEFAULT.bytes,
+        packages: 4,
+    };
+    let cache = Cache::start_with(target, directory.path(), budget).unwrap();
+    let [a, b, c, d] =
+        [0x9100_0400, 0x9100_0800, 0x9100_0c00, 0x9100_1000].map(|word| artifact(0x1000, word));
+    for pkg in [&a, &b, &c, &d] {
+        cache.store_artifact(pkg.clone());
+        cache.flush();
+    }
+    let gen1_data = fs::read(Generation::path(&directory.group(target), 1, "data")).unwrap();
+    let len_a = u32::from_le_bytes(gen1_data[4..8].try_into().unwrap()) as usize;
+    let payload_gen1 = gen1_data[HEADER_BYTES..HEADER_BYTES + len_a].to_vec();
+    assert_eq!(payload_gen1[16], CODEC_ZSTD_DICT);
+
+    assert!(hit(&cache, &a).is_some());
+    cache.flush();
+    let gen3_data = fs::read(Generation::path(&directory.group(target), 3, "data")).unwrap();
+    let len_promoted = u32::from_le_bytes(gen3_data[4..8].try_into().unwrap()) as usize;
+    assert_eq!(
+        &gen3_data[HEADER_BYTES..HEADER_BYTES + len_promoted],
+        payload_gen1.as_slice()
+    );
 }

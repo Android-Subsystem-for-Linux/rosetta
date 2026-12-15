@@ -12,11 +12,12 @@ mod package;
 mod recovery;
 mod relocation;
 
+pub(crate) use package::CachedPackage;
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "android", target_os = "linux")
 ))]
-pub(crate) use package::{CachedPackage, MaterializedPackage};
+pub(crate) use package::MaterializedPackage;
 pub use recovery::RecoveryTable;
 pub use relocation::{ExitSlot, GuestPcRelocation};
 
@@ -118,21 +119,16 @@ impl Artifact {
         &self.atomic_resumes
     }
 
-    #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                target_arch = "aarch64",
-                any(target_os = "android", target_os = "linux")
-            ))
-        ),
-        expect(
-            dead_code,
-            reason = "compact recovery is encoded when publishing into the native runtime"
-        )
-    )]
     pub(crate) fn encode_recovery(&self) -> Result<Box<[u8]>, postcard::Error> {
         RecoveryTable::encode(self.entry, &self.points, &self.layouts)
+    }
+
+    /// 离线字典训练与体积基准专用：产出与持久缓存完全一致的 `CachedPackage` 未压缩字节。
+    pub fn encode_cached_package(self) -> Option<Vec<u8>> {
+        let recovery = self.encode_recovery().ok()?;
+        CachedPackage::from_compiled(self, recovery)?
+            .to_bytes()
+            .ok()
     }
 
     pub fn deferred(&self) -> &[u64] {

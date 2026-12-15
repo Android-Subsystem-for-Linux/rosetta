@@ -145,7 +145,7 @@ fn collect_sources(directory: &Path, paths: &mut Vec<PathBuf>) {
             collect_sources(&path, paths);
         } else if path
             .extension()
-            .is_some_and(|extension| extension == "rs" || extension == "S")
+            .is_some_and(|extension| extension == "rs" || extension == "S" || extension == "zstd")
         {
             paths.push(path);
         }

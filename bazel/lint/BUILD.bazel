@@ -38,6 +38,7 @@ _RUST_2024_TARGETS = [
     "//runtime/display/activity-native:rust_srcs",
     "//runtime/display/native:rust_srcs",
     "//runtime/core/shim:rust_srcs",
+    "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
     "//tools/xta64-elf-patch:rust_srcs",

@@ -37,11 +37,12 @@ pub(super) fn run() -> io::Result<()> {
         "hosted Bootstrap: {:?}",
         Bootstrap::decode(config.as_slice())
     );
+    let cache_dir = std::env::var("SHIM_CACHE_DIR").ok();
     let Attached {
         executor,
         proc_fd_dir,
         proc_limits_file,
-    } = match Executor::open(&config, memory.into_raw_fd(), kill.into_raw_fd(), None) {
+    } = match Executor::open(&config, memory.into_raw_fd(), kill.into_raw_fd(), cache_dir) {
         Ok(attached) => attached,
         Err(error) => {
             transport.reply(Err(io::Error::other(error)))?;

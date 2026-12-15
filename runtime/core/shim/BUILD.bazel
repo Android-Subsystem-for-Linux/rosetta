@@ -32,10 +32,13 @@ _SHIM_SRCS = glob(["src/**/*.rs"])
 
 _SHIM_ASM = glob(["src/**/*.S"])
 
+_SHIM_DICT = ["src/runtime/cache/dict.zstd"]
+
 _SHIM_FINGERPRINT_SRCS = glob(
     [
         "src/**/*.rs",
         "src/**/*.S",
+        "src/**/*.zstd",
     ],
     exclude = [
         "src/**/tests/**",
@@ -138,7 +141,7 @@ _PROC_MACRO_DEPS = [
 rust_shared_library(
     name = "shim_so_raw",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM,
+    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
     crate_name = "shim",
     edition = "2024",
     link_deps = _ANDROID_ONLY_LINK_DEPS,
@@ -169,7 +172,7 @@ uniffi_kotlin_bindings(
 rust_library(
     name = "shim",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM,
+    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
     crate_name = "shim",
     edition = "2024",
     link_deps = _PLATFORM_LINK_DEPS,
@@ -218,7 +221,7 @@ _INTEGRATION_TEST_SUPPORT = glob(["tests/*/**/*.rs"])
 rust_library(
     name = "shim_emission",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM,
+    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
     crate_features = ["emission"],
     crate_name = "shim",
     edition = "2024",

@@ -66,16 +66,6 @@ fn checked_delta(origin: u64, pc: u64) -> Option<i64> {
 
 impl CachedPackage {
     /// 消费已编译产物与已编码恢复表构造磁盘包，避免复制机器码和恢复表。
-    #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                target_arch = "aarch64",
-                any(target_os = "android", target_os = "linux")
-            ))
-        ),
-        expect(dead_code, reason = "consumed by the A64 Linux/Android runtime")
-    )]
     pub(crate) fn from_compiled(artifact: Artifact, recovery: Box<[u8]>) -> Option<Self> {
         let entry = artifact.entry;
         let atomic_resumes = artifact
@@ -117,16 +107,6 @@ impl CachedPackage {
         })
     }
 
-    #[cfg_attr(
-        all(
-            not(test),
-            not(all(
-                target_arch = "aarch64",
-                any(target_os = "android", target_os = "linux")
-            ))
-        ),
-        expect(dead_code, reason = "consumed by the A64 Linux/Android runtime")
-    )]
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
         postcard::to_stdvec(self)
     }

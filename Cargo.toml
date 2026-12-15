@@ -7,6 +7,7 @@ members = [
     "contracts/shim-abi",
     "framework/mimalloc",
     "framework/zstd",
+    "tools/shim-cache-dict",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
     "tools/xta64-elf-patch",
