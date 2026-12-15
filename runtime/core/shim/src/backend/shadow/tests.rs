@@ -208,3 +208,113 @@ fn a64_loop_allocates_free_gpr_shadow_and_saves_carrier() {
     assert!(emitted.contains(&str_x5_frame), "{emitted:08x?}");
     assert!(emitted.contains(&ldr_x5_frame), "{emitted:08x?}");
 }
+
+#[test]
+fn x64_four_slot_shadows_use_x25_x26_and_respect_clobbers() {
+    use crate::{
+        backend::Compiler,
+        frontend::Block,
+        source::{Isa, Source},
+        target::{A64Features, Target, X64AddressWidth},
+    };
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+
+    // 4 个不改写基址（RDI/RSI/RDX/R8）在循环内各访存两次，零 x25/x26 破坏指令。
+    // loop:
+    //   mov eax, [rdi+8];  mov eax, [rdi+16]
+    //   mov eax, [rsi+8];  mov eax, [rsi+16]
+    //   mov eax, [rdx+8];  mov eax, [rdx+16]
+    //   mov eax, [r8+8];   mov eax, [r8+16]
+    //   dec ecx; jne loop
+    let loop4: [u8; 32] = [
+        0x8b, 0x47, 0x08, 0x8b, 0x47, 0x10, 0x8b, 0x46, 0x08, 0x8b, 0x46, 0x10, 0x8b, 0x42, 0x08,
+        0x8b, 0x42, 0x10, 0x41, 0x8b, 0x40, 0x08, 0x41, 0x8b, 0x40, 0x10, 0xff, 0xc9, 0x75, 0xe2,
+        0x31, 0xc0,
+    ];
+    let block = Block::linear(
+        Source::new(Isa::X64, 0x1000, loop4.as_slice()).unwrap(),
+        features,
+    )
+    .unwrap();
+    let artifact = Compiler::compile_block(block, target).unwrap();
+    let emitted: Vec<u32> = artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    // 四个影子载体 x29/x30/x25/x26 都应出现 `ADD Xcarrier, X27, Xbase` 装入。
+    for carrier in [29u32, 30, 25, 26] {
+        assert!(
+            emitted
+                .iter()
+                .any(|&w| (w & 0xffe0_ffff) == (0x8b00_0360 | carrier)),
+            "missing shadow load for x{carrier}: {emitted:08x?}"
+        );
+    }
+
+    // 含 `div r9d`（破坏 x25/x26）的循环：x29/x30 仍装入且跨过 div，但若第 3/4 基址在
+    // div 前后仅各访存一次则 x25/x26 不得在未重装情况下跨 div 使用。
+    let mixed: [u8; 30] = [
+        0x8b, 0x47, 0x08, // mov eax, [rdi+8]
+        0x8b, 0x46, 0x08, // mov eax, [rsi+8]
+        0x8b, 0x42, 0x08, // mov eax, [rdx+8]
+        0x41, 0x8b, 0x40, 0x08, // mov eax, [r8+8]
+        0x41, 0xf7, 0xf1, // div r9d (clobbers x25/x26, writes rax/rdx)
+        0x8b, 0x47, 0x10, // mov eax, [rdi+16]
+        0x8b, 0x46, 0x10, // mov eax, [rsi+16]
+        0x41, 0x8b, 0x40, 0x10, // mov eax, [r8+16]
+        0x75, 0xe4, // jne loop (-28)
+        0x31, 0xc0, // xor eax, eax
+    ];
+    let mixed_block = Block::linear(
+        Source::new(Isa::X64, 0x1000, mixed.as_slice()).unwrap(),
+        features,
+    )
+    .unwrap();
+    let mixed_artifact = Compiler::compile_block(mixed_block, target).unwrap();
+    let mixed_words: Vec<u32> = mixed_artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    // RDI/RSI 保留在 x29/x30；R8 在 div 前后各只出现一次，被 div 杀死故不分配 x25/x26。
+    for carrier in [29u32, 30] {
+        assert!(
+            mixed_words
+                .iter()
+                .any(|&w| (w & 0xffe0_ffff) == (0x8b00_0360 | carrier)),
+            "x{carrier} should remain shadowed across div: {mixed_words:08x?}"
+        );
+    }
+
+    // Shadows::verify 对共享槽精确校验记录读点，不误拒合法暂存读。
+    let shared_ok = Shadows {
+        slots: [Some((5, 29)), Some((6, 30)), Some((8, 25)), None],
+        shared_mask: 1 << 2,
+        shared_reads: vec![(1, 1 << 2)],
+        ..Shadows::default()
+    };
+    let ok_code = assemble(|c| {
+        dynasm!(c; .arch aarch64;
+            add x25, x27, x8;       // word 0: load shadow 2
+            ldr w0, [x25, 8];       // word 1: recorded shadow read (valid!)
+            mov x25, x1;            // word 2: legitimate scratch write
+            add x0, x0, x25;        // word 3: legitimate scratch read (not in shared_reads)
+            br x17
+        );
+    });
+    assert!(shared_ok.verify(&ok_code, &[0]));
+    // 若在 word 3 登记为影子读点，verify 必须捕捉到 x25 已被 word 2 改写而拒绝。
+    let shared_stale = Shadows {
+        shared_reads: vec![(3, 1 << 2)],
+        ..shared_ok
+    };
+    assert!(!shared_stale.verify(&ok_code, &[0]));
+}

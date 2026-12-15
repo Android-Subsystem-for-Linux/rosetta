@@ -78,24 +78,10 @@ impl Compiler {
             return Ok(());
         }
         if flags == Flags::X64 && self.x64_flags_dead {
-            if let (Binary::Add | Binary::Sub, Value::Immediate(immediate), Width::Double) =
-                (kind, right, width)
-                && immediate < 4096
-                && let Some(destination) = destination
-                && let Some(target) = self.hardware_register(destination)
-            {
-                let left = self.read(left, 16)?;
-                let operation = if kind == Binary::Add {
-                    0x9100_0000
-                } else {
-                    0xd100_0000
-                };
-                self.code.push_u32(
-                    operation
-                        | ((immediate as u32) << 10)
-                        | (u32::from(left) << 5)
-                        | u32::from(target),
-                );
+            if destination.is_none() {
+                return Ok(());
+            }
+            if self.x64_immediate_binary_dead(kind, destination, left, right, width)? {
                 return Ok(());
             }
             let left = self.read(left, 16)?;
@@ -132,6 +118,73 @@ impl Compiler {
             self.write(destination, 16, width)?;
         }
         Ok(())
+    }
+
+    /// 标志已死的 32/64 位 x64 立即数 ALU：直接发射单条非标志 `ADD`/`SUB`/`AND`/`ORR`/`EOR`。
+    fn x64_immediate_binary_dead(
+        &mut self,
+        kind: Binary,
+        destination: Option<Register>,
+        left: Value,
+        right: Value,
+        width: Width,
+    ) -> Result<bool, CompileError> {
+        let (Value::Immediate(immediate), Some(Register::Gpr(target))) = (right, destination)
+        else {
+            return Ok(false);
+        };
+        if !matches!(width, Width::Word | Width::Double) || target >= 16 {
+            return Ok(false);
+        }
+        let wide = width == Width::Double;
+        let sf = u32::from(wide) << 31;
+        let value = immediate & width.mask();
+        let word = match kind {
+            Binary::Add | Binary::Sub => {
+                let imm12 = |amount: u64| {
+                    if amount < 4096 {
+                        Some((amount as u32, 0u32))
+                    } else if amount & 0xfff == 0 && amount < (1 << 24) {
+                        Some(((amount >> 12) as u32, 1u32))
+                    } else {
+                        None
+                    }
+                };
+                let negated = value.wrapping_neg() & width.mask();
+                let (add, amount, shift) = if let Some((amount, shift)) = imm12(value) {
+                    (kind == Binary::Add, amount, shift)
+                } else if let Some((amount, shift)) = imm12(negated) {
+                    (kind == Binary::Sub, amount, shift)
+                } else {
+                    return Ok(false);
+                };
+                let op = if add { 0x1100_0000 } else { 0x5100_0000 };
+                sf | op | (shift << 22) | (amount << 10)
+            }
+            Binary::And | Binary::Or | Binary::Xor => {
+                let Some(encoded) = (if wide {
+                    dynasmrt::aarch64::encode_logical_immediate_64bit(value)
+                } else {
+                    dynasmrt::aarch64::encode_logical_immediate_32bit(value as u32)
+                }) else {
+                    return Ok(false);
+                };
+                let op = match kind {
+                    Binary::And => 0x1200_0000,
+                    Binary::Or => 0x3200_0000,
+                    _ => 0x5200_0000,
+                };
+                sf | op | (u32::from(encoded) << 10)
+            }
+        };
+        let mut source = self.read(left, 16)?;
+        if source == 31 && matches!(kind, Binary::Add | Binary::Sub) {
+            self.constant(16, 0);
+            source = 16;
+        }
+        self.code
+            .push_u32(word | (u32::from(source) << 5) | u32::from(target));
+        Ok(true)
     }
 
     /// ADD/SUB 的 12 位立即数（可左移 12 位）一条完成；目的是保留寄存器时先在 X16

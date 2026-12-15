@@ -231,6 +231,12 @@ impl Compiler {
         if layout.fpsr.is_none() {
             layout.fpsr = self.recovery_base.fpsr;
         }
+        if layout.complete_binary.is_none() {
+            layout.complete_binary = self.recovery_base.complete_binary.clone();
+        }
+        if layout.x64_flags.is_none() {
+            layout.x64_flags = self.recovery_base.x64_flags.clone();
+        }
         self.raw_layout(layout)
     }
 

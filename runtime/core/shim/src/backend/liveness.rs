@@ -9,9 +9,11 @@
 //! 必然覆盖的位，决定更早的写入是否被覆盖。计数可能为零的移位与旋转不改标志，
 //! 因此只有 `writes` 没有 `kills`。
 
+mod fusion;
+
 use super::Compiler;
 use crate::ir::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 type Index = HashMap<u64, usize, foldhash::fast::FixedState>;
 
@@ -109,8 +111,11 @@ impl Flow {
 }
 
 impl Compiler {
-    /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者）。
-    pub(super) fn x64_flag_plan(instructions: &[Instruction]) -> (Vec<bool>, Vec<bool>) {
+    /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者及其消费者下标）。
+    pub(super) fn x64_flag_plan(
+        instructions: &[Instruction],
+        targets: &BTreeSet<u64>,
+    ) -> (Vec<bool>, Vec<Option<usize>>) {
         let flow = Flow::new(instructions);
         // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
         // 真实读取者，用于 RSP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
@@ -118,7 +123,7 @@ impl Compiler {
         let readers = Self::x64_live_in(instructions, &flow, 0);
         (
             Self::x64_flags_dead(instructions, &flow, &exits, &readers),
-            Self::x64_flags_fused(instructions, &flow, &exits),
+            Self::x64_flags_fused(instructions, &flow, &exits, targets),
         )
     }
 
@@ -144,95 +149,6 @@ impl Compiler {
                     && Self::x64_dead_emittable(&instruction.operation)
             })
             .collect()
-    }
-
-    /// 寄存器、立即数或一个内存操作数的 CMP/TEST，或写普通 GPR 的 ADD/SUB/AND/OR/XOR，
-    /// 紧跟一个只读 NZCV 的消费者（块内 Jcc，或寄存器源的 32/64 位 CMOVcc），且消费者之后标志已死：
-    /// 只设置 NZCV，不写延迟记录（同 Box64 的原生标志）。消费者提交前被打断时，比较
-    /// 从原指令重做，带目的的生产者由结果重建记录。PF 需要结果，JP/JNP 与
-    /// CMOVP/CMOVNP 不融合。
-    fn x64_flags_fused(instructions: &[Instruction], flow: &Flow, live: &[u8]) -> Vec<bool> {
-        let index = &flow.index;
-        (0..instructions.len())
-            .map(|position| {
-                let instruction = &instructions[position];
-                let Some(next) = instructions.get(position + 1) else {
-                    return false;
-                };
-                let consumer = match next.operation {
-                    Operation::Exit {
-                        kind: ExitKind::Jump,
-                        target: Value::Immediate(target),
-                        condition: Some(Condition::X64(code)),
-                    } => {
-                        index.contains_key(&target)
-                            && index.contains_key(&next.next_pc())
-                            && !matches!(code & 15, 10 | 11)
-                    }
-                    Operation::X64Cmov {
-                        condition,
-                        destination: Register::Gpr(_),
-                        source: Operand::Value(Value::Register(Register::Gpr(_))),
-                        width: Width::Word | Width::Double,
-                    } => !matches!(condition & 15, 10 | 11),
-                    _ => false,
-                };
-                consumer
-                    && (Self::x64_nzcv_compare(&instruction.operation)
-                        || Self::x64_nzcv_producer(&instruction.operation))
-                    && next.pc == instruction.next_pc()
-                    && flow.live_out(position + 1, live, ALL) == 0
-            })
-            .collect()
-    }
-
-    /// 32/64 位 ADD/SUB/AND/OR/XOR 写普通 GPR：结果直接写目的。右操作数不能是目的，
-    /// 消费者被打断时才能由结果反推左操作数。
-    pub(super) fn x64_nzcv_producer(operation: &Operation) -> bool {
-        match *operation {
-            Operation::Binary {
-                destination: Some(BinaryDestination::Register(Register::Gpr(target))),
-                left: Operand::Value(Value::Register(Register::Gpr(left))),
-                right: Operand::Value(right),
-                width: Width::Word | Width::Double,
-                flags: Flags::X64,
-                ..
-            } => {
-                target < 16
-                    && left == target
-                    && match right {
-                        Value::Register(Register::Gpr(right)) => right < 16 && right != target,
-                        Value::Immediate(_) => true,
-                        _ => false,
-                    }
-            }
-            _ => false,
-        }
-    }
-
-    /// 寄存器、立即数或一个内存操作数的 CMP/TEST。内存只被读取，重做比较即重读。
-    fn x64_nzcv_compare(operation: &Operation) -> bool {
-        let Operation::Binary {
-            kind: Binary::Sub | Binary::And,
-            destination: None,
-            left,
-            right,
-            flags: Flags::X64,
-            ..
-        } = operation
-        else {
-            return false;
-        };
-        let register = |operand: &Operand| {
-            matches!(operand, Operand::Value(Value::Register(Register::Gpr(_))))
-        };
-        let source = |operand: &Operand| {
-            register(operand) || matches!(operand, Operand::Value(Value::Immediate(_)))
-        };
-        match left {
-            Operand::Memory(_) => source(right),
-            _ => register(left) && (source(right) || matches!(right, Operand::Memory(_))),
-        }
     }
 
     fn x64_live_in(instructions: &[Instruction], flow: &Flow, exit: u8) -> Vec<u8> {

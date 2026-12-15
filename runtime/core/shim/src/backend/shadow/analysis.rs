@@ -364,3 +364,59 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         _ => u32::MAX,
     }
 }
+
+/// x64 共享暂存槽（`x25`/`x26`）的破坏判定：仅放行经逐文件核实绝不触碰 `x25`/`x26`
+/// 的操作，其余一律视作杀死两槽（发射后仍由 `Shadows::verify` 在真实机器码上兜底核对）。
+pub(super) fn clobbers_scratch25_26(operation: &Operation, dead_flags: bool, fused: bool) -> bool {
+    let safe = match operation {
+        Operation::Binary {
+            destination: None, ..
+        } if fused => true,
+        Operation::X64Unary {
+            kind: UnaryKind::Inc | UnaryKind::Dec,
+            destination: Operand::Value(Value::Register(Register::Gpr(0..=15))),
+            ..
+        } if dead_flags => true,
+        Operation::Load { .. }
+        | Operation::Store { .. }
+        | Operation::Prefetch { .. }
+        | Operation::Move { .. }
+        | Operation::Extend { .. }
+        | Operation::Address { .. }
+        | Operation::Binary {
+            left: Operand::Value(_),
+            right: Operand::Value(_),
+            ..
+        }
+        | Operation::X64Unary {
+            kind: UnaryKind::Not | UnaryKind::Neg,
+            destination: Operand::Value(_),
+            ..
+        }
+        | Operation::X64Cmov { .. }
+        | Operation::X64Set { .. }
+        | Operation::X64Push { .. }
+        | Operation::X64Pop { .. }
+        | Operation::X64Leave { .. }
+        | Operation::X64Shift { .. }
+        | Operation::X64Multiply { .. }
+        | Operation::X64BitCount { .. }
+        | Operation::X64Bmi { .. }
+        | Operation::X64ShiftX { .. }
+        | Operation::X64Call { .. }
+        | Operation::X64Jump { .. }
+        | Operation::X64Return { .. }
+        | Operation::X64DirectionFlag { .. }
+        | Operation::X64SignFill { .. }
+        | Operation::X64Byteswap { .. }
+        | Operation::X64Movbe { .. }
+        | Operation::Exit {
+            kind: ExitKind::Jump | ExitKind::Fallthrough,
+            ..
+        }
+        | Operation::Pause
+        | Operation::Nop => true,
+        _ => false,
+    };
+    !safe
+}

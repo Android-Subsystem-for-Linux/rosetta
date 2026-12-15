@@ -30,60 +30,95 @@ impl Compiler {
                 }
             }
         }
+        let (dead_flags, fused_flags) = if source.isa() == Isa::X64 {
+            Self::x64_flag_plan(&instructions, &targets)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let shadows = shadow::Shadows::plan(
             source.isa(),
             &instructions,
             &entries,
             &continuations,
             &aliases,
+            &dead_flags,
+            &fused_flags,
+            true,
         );
         let fallback_aliases = (!shadows.is_empty()).then(|| aliases.clone());
         if source.isa() == Isa::A64 && !shadows.is_empty() {
             aliases.claim_saved_gprs(shadows.carriers());
         }
-        let input = (
-            &source,
-            entry_pc,
-            &instructions[..],
-            &targets,
-            &continuations[..],
-        );
-        let compiler = Self::assemble_fitting(input, target, aliases, chainable, &shadows)?;
-        let artifact =
-            compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)?;
-        if shadows.is_empty() || shadows.verify(artifact.code(), &artifact.native_entries()) {
+        let try_emit = |source: Source,
+                        deferred: Vec<u64>,
+                        aliases: aliases::Aliases,
+                        shadows: &shadow::Shadows|
+         -> Result<(Artifact, shadow::Shadows), CompileError> {
+            let input = (
+                &source,
+                entry_pc,
+                &instructions[..],
+                &targets,
+                &continuations[..],
+                &dead_flags[..],
+                &fused_flags[..],
+            );
+            let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows)?;
+            let verified = compiler.shadows.clone();
+            let artifact =
+                compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)?;
+            Ok((artifact, verified))
+        };
+        let (artifact, verified) = try_emit(source, deferred, aliases, &shadows)?;
+        if verified.is_empty() || verified.verify(artifact.code(), &artifact.native_entries()) {
             return Ok(artifact);
         }
-        // 机器码上某个读取点的影子可能过期：仅去掉影子及其占位载体后重新发射，保留其余别名。
         let Artifact {
-            source, deferred, ..
+            mut source,
+            mut deferred,
+            ..
         } = artifact;
+        // 若 x64 4 槽共享影子未通过机器码必达核对，先降级到仅保留 x29/x30 两槽重发。
+        if verified.has_shared() {
+            let base_aliases = fallback_aliases.clone().unwrap_or_default();
+            let preserved = shadow::Shadows::plan(
+                source.isa(),
+                &instructions,
+                &entries,
+                &continuations,
+                &base_aliases,
+                &dead_flags,
+                &fused_flags,
+                false,
+            );
+            if !preserved.is_empty() {
+                let (artifact, verified) = try_emit(source, deferred, base_aliases, &preserved)?;
+                if verified.verify(artifact.code(), &artifact.native_entries()) {
+                    return Ok(artifact);
+                }
+                source = artifact.source;
+                deferred = artifact.deferred;
+            }
+        }
+        // 机器码上某个读取点的影子仍可能过期：去掉全部影子及其占位载体后重新发射。
         let aliases = fallback_aliases.unwrap_or_default().without_saved_gprs();
-        let input = (
-            &source,
-            entry_pc,
-            &instructions[..],
-            &targets,
-            &continuations[..],
-        );
-        let compiler = Self::assemble_fitting(
-            input,
-            target,
-            aliases,
-            chainable,
-            &shadow::Shadows::default(),
-        )?;
-        compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)
+        Ok(try_emit(source, deferred, aliases, &shadow::Shadows::default())?.0)
     }
 
     /// 先按短分支发射；放不下时按全长、再按实际需要的长分支重发。
+    #[expect(
+        clippy::type_complexity,
+        reason = "打包单次编译只读输入引用以避免重复传参"
+    )]
     fn assemble_fitting(
-        (source, entry_pc, instructions, targets, continuations): (
+        (source, entry_pc, instructions, targets, continuations, dead_flags, fused_flags): (
             &Source,
             u64,
             &[Instruction],
             &BTreeSet<u64>,
             &[u64],
+            &[bool],
+            &[Option<usize>],
         ),
         target: Target,
         aliases: aliases::Aliases,
@@ -98,6 +133,8 @@ impl Compiler {
                 instructions,
                 targets,
                 continuations,
+                dead_flags,
+                fused_flags,
                 aliases,
                 layout,
                 chainable,
@@ -222,6 +259,8 @@ impl Compiler {
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
         continuations: &[u64],
+        dead_flags: &[bool],
+        fused_flags: &[Option<usize>],
         aliases: aliases::Aliases,
         branch_layout: control::BranchLayout,
         chainable: bool,
@@ -318,7 +357,8 @@ impl Compiler {
             compiler.constant(16, binding.bridge_cache);
             compiler.store64(16, Frame::EXECUTION_BINDING + 8);
         }
-        let next_pc = compiler.emit_instructions(instructions, entry_pc)?;
+        let next_pc =
+            compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
         if instructions.last().is_none_or(|instruction| {
             !matches!(
                 instruction.operation,
@@ -356,6 +396,8 @@ impl Compiler {
         &mut self,
         instructions: &[Instruction],
         entry_pc: u64,
+        dead_flags: &[bool],
+        fused_flags: &[Option<usize>],
     ) -> Result<u64, CompileError> {
         if instructions
             .first()
@@ -364,11 +406,6 @@ impl Compiler {
             let label = self.labels[&entry_pc];
             dynasm!(self.code; .arch aarch64; b =>label);
         }
-        let (dead_flags, fused_flags) = if self.isa == Isa::X64 {
-            Self::x64_flag_plan(instructions)
-        } else {
-            (Vec::new(), Vec::new())
-        };
         // 区域内向后转移的目标是循环头。
         let loop_heads: BTreeSet<u64> = instructions
             .iter()
@@ -382,9 +419,10 @@ impl Compiler {
             })
             .collect();
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        // 融合比较之后的消费者被打断时从比较重做；带目的的生产者之后由结果重建
-        // 记录。两种情况下 x19–x22 都仍是生产者之前的记录。
-        let mut consumer: Option<(u64, u32)> = None;
+        // 紧邻融合比较的消费者被打断时直接回退到比较 PC；非紧邻融合比较与带目的生产者
+        // 通过 `recovery_base` 覆盖中间指令直到消费者提交。两种情况下 x19–x22 不变。
+        let mut fused_compare_pc: Option<u64> = None;
+        let mut fused_until: Option<usize> = None;
         // PLT 入口一次发射前三条，跳过其后两条再照常发射 BR。
         let mut skip = 0;
         for (position, instruction) in instructions.iter().enumerate() {
@@ -409,8 +447,8 @@ impl Compiler {
                 self.known_preserved_carry = false;
                 self.x64_deferred_dirty = true;
             }
-            let (pc, layout) = consumer.take().unwrap_or((instruction.pc, 0));
-            self.checkpoint(Pc::Guest(pc), layout, false);
+            let pc = fused_compare_pc.take().unwrap_or(instruction.pc);
+            self.checkpoint(Pc::Guest(pc), 0, false);
             self.shadow_load(position);
             if self.isa == Isa::A64
                 && let Some(plt) = Self::a64_plt(instructions, position)
@@ -424,17 +462,26 @@ impl Compiler {
                 next_pc = instructions[position + skip].next_pc();
                 continue;
             }
-            // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
-            if fused_flags.get(position).copied().unwrap_or(false)
-                && let Some(next) = instructions.get(position + 1)
-                && !self.labels.contains_key(&next.pc)
-            {
-                consumer = Some(if Self::x64_nzcv_producer(&instruction.operation) {
-                    (next.pc, self.x64_produce_nzcv(instruction)?)
-                } else {
-                    self.x64_compare_nzcv(instruction)?;
-                    (instruction.pc, 0)
-                });
+            if let Some(consumer_pos) = fused_flags.get(position).copied().flatten() {
+                if Self::x64_nzcv_producer(&instruction.operation) {
+                    let rebuilt = self.x64_produce_nzcv(instruction)?;
+                    self.recovery_base = rebuilt;
+                    self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+                    fused_until = Some(consumer_pos);
+                } else if self.x64_compare_nzcv(instruction)? {
+                    if consumer_pos == position + 1 {
+                        fused_compare_pc = Some(instruction.pc);
+                    } else {
+                        self.recovery_base = Layout {
+                            complete_binary: Some(Box::new(Self::x64_compare_completion(
+                                &instruction.operation,
+                            ))),
+                            ..Layout::default()
+                        };
+                        self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+                    }
+                    fused_until = Some(consumer_pos);
+                }
                 next_pc = instruction.next_pc();
                 continue;
             }
@@ -493,6 +540,12 @@ impl Compiler {
                 }
                 if !keeps {
                     self.x64_deferred_dirty = true;
+                }
+                if fused_until == Some(position) {
+                    fused_until = None;
+                    self.recovery_base = Layout::default();
+                    self.recovery_base_id = 0;
+                    self.known_flags = None;
                 }
             }
             if atomic {

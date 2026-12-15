@@ -53,11 +53,11 @@ impl Compiler {
     }
 
     /// 融合比较（[`Self::x64_flags_fused`]）：只设置 NZCV，延迟记录保持不变。内存操作数
-    /// 先读入 x24；读取故障、读取后到消费者提交前被打断，都从本条重做。
+    /// 先读入 x24；返回 `false` 表示常数非规范地址已直接发射 `#GP`，不建立融合恢复状态。
     pub(in crate::backend) fn x64_compare_nzcv(
         &mut self,
         instruction: &Instruction,
-    ) -> Result<(), CompileError> {
+    ) -> Result<bool, CompileError> {
         let Operation::Binary {
             kind,
             left,
@@ -72,40 +72,63 @@ impl Compiler {
             (Operand::Value(left), Operand::Value(right)) => (self.read(left, 16)?, right),
             (Operand::Memory(address), Operand::Value(right)) => {
                 if self.x64_constant_fault(instruction, address, u16::from(width.bits() / 8))? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 self.x64_load_source(instruction, address, width, 24)?;
                 (24, right)
             }
             (Operand::Value(left), Operand::Memory(address)) => {
                 if self.x64_constant_fault(instruction, address, u16::from(width.bits() / 8))? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 self.x64_load_source(instruction, address, width, 24)?;
                 let left = self.read(left, 16)?;
                 self.x64_compare_registers(kind, left, 24, width);
                 self.known_flags = Some(KnownFlags::Arithmetic(kind));
-                return Ok(());
+                return Ok(true);
             }
             _ => unreachable!("validated fused compare"),
         };
         if matches!(width, Width::Byte | Width::Half) {
             self.x64_narrow_compare(kind, left, right, width)?;
-        } else if kind == Binary::Sub
-            && let Value::Immediate(immediate) = right
-            && immediate < 4096
+        } else if let Value::Immediate(immediate) = right
             && left != 31
+            && let Some(word) = Self::x64_immediate_nzcv(kind, immediate, width)
         {
-            let wide = u32::from(width == Width::Double) << 31;
-            // SUBS XZR/WZR, Xn, #imm
-            self.code
-                .push_u32(0x7100_001f | wide | ((immediate as u32) << 10) | (u32::from(left) << 5));
+            // SUBS/ADDS(CMN)/ANDS(TST) XZR/WZR, Xn/Wn, #imm
+            self.code.push_u32(word | (u32::from(left) << 5) | 31);
         } else {
             let right = self.read(right, 17)?;
             self.register_binary(kind, 31, left, right, width, true);
         }
         self.known_flags = Some(KnownFlags::Arithmetic(kind));
-        Ok(())
+        Ok(true)
+    }
+
+    /// 非相邻融合比较的精确恢复描述：内存源取 `x24`，寄存器/立即数源取当前 Frame/常数。
+    pub(in crate::backend) fn x64_compare_completion(operation: &Operation) -> BinaryCompletion {
+        let Operation::Binary {
+            kind,
+            left,
+            right,
+            width,
+            ..
+        } = *operation
+        else {
+            unreachable!("validated fused compare");
+        };
+        let location = |operand| match operand {
+            Operand::Memory(_) => Location::Hardware(24),
+            Operand::Value(value) => value.into(),
+        };
+        BinaryCompletion {
+            kind,
+            destination: None,
+            left: location(left),
+            right: location(right),
+            width,
+            flags: Flags::X64,
+        }
     }
 
     /// 窄 CMP/TEST：与 x64_narrow 相同，对齐到 bit31 后 NZCV 正好对应窄运算。TEST 的
@@ -161,12 +184,12 @@ impl Compiler {
         }
     }
 
-    /// 融合生产者（[`Self::x64_flags_fused`]）：结果直接写目的，NZCV 交给紧邻的消费者，
-    /// 延迟记录不更新。返回消费者开头的恢复布局，由结果与右操作数重建本条的记录。
+    /// 融合生产者（[`Self::x64_flags_fused`]）：结果直接写目的，NZCV 交给消费者，
+    /// 延迟记录不更新。返回消费者前持续生效的基础恢复布局，由结果与右操作数重建记录。
     pub(in crate::backend) fn x64_produce_nzcv(
         &mut self,
         instruction: &Instruction,
-    ) -> Result<u32, CompileError> {
+    ) -> Result<Layout, CompileError> {
         let Operation::Binary {
             kind,
             destination: Some(BinaryDestination::Register(destination @ Register::Gpr(target))),
@@ -191,7 +214,7 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
-        let rebuilt = self.layout(Layout {
+        let rebuilt_layout = Layout {
             x64_flags: Some(Box::new(X64FlagsResult {
                 kind,
                 width,
@@ -199,7 +222,8 @@ impl Compiler {
                 right: right.into(),
             })),
             ..Layout::default()
-        });
+        };
+        let rebuilt = self.layout(rebuilt_layout.clone());
         let logical = matches!(kind, Binary::Or | Binary::Xor);
         if let Value::Immediate(immediate) = right
             && let Some(word) = Self::x64_immediate_nzcv(kind, immediate, width)
@@ -210,31 +234,45 @@ impl Compiler {
             let right = self.read(right, 17)?;
             self.register_binary(kind, target, target, right, width, !logical);
         }
-        // 目的已写：此后（OR/XOR 的 TST 与消费者）被打断都由结果重建记录。
+        // 目的已写：此后（OR/XOR 的 TST、中间指令与消费者）被打断都由结果重建记录。
         self.checkpoint(Pc::Guest(instruction.next_pc()), rebuilt, false);
         if logical {
             self.register_binary(Binary::And, 31, target, target, width, true);
         }
         self.known_flags = Some(KnownFlags::Arithmetic(kind));
-        Ok(rebuilt)
+        Ok(rebuilt_layout)
     }
 
     /// 立即数形式的运算（Rn/Rd 待填）：ADD/SUB/AND 设标志，OR/XOR 不设（之后另需
-    /// TST）。负的小立即数改用相反的加减：`ADDS r,#-k` 与 `SUBS r,#k`（k≠0）的 NZCV 相同。
+    /// TST）。先判正 12 位/左移 12 位（保证 `k == 0` 走 `SUBS #0`），再判负值翻转加减：
+    /// `ADDS r,#-k` 与 `SUBS r,#k`（`1 <= k < 2^24`）的 NZCV 完全相同。
     fn x64_immediate_nzcv(kind: Binary, immediate: u64, width: Width) -> Option<u32> {
         let wide = width == Width::Double;
         let sf = u32::from(wide) << 31;
         let value = immediate & width.mask();
         let negated = value.wrapping_neg() & width.mask();
-        let add_sub = |add: bool, amount: u64| {
-            sf | if add { 0x3100_0000 } else { 0x7100_0000 } | ((amount as u32) << 10)
+        let imm12 = |amount: u64| {
+            if amount < 4096 {
+                Some((amount as u32, 0u32))
+            } else if amount & 0xfff == 0 && amount < (1 << 24) {
+                Some(((amount >> 12) as u32, 1u32))
+            } else {
+                None
+            }
+        };
+        let add_sub = |add: bool, amount: u32, shift: u32| {
+            sf | if add { 0x3100_0000 } else { 0x7100_0000 } | (shift << 22) | (amount << 10)
         };
         match kind {
-            Binary::Add | Binary::Sub if value < 4096 => Some(add_sub(kind == Binary::Add, value)),
-            Binary::Add | Binary::Sub if negated < 4096 => {
-                Some(add_sub(kind == Binary::Sub, negated))
+            Binary::Add | Binary::Sub => {
+                if let Some((amount, shift)) = imm12(value) {
+                    Some(add_sub(kind == Binary::Add, amount, shift))
+                } else if let Some((amount, shift)) = imm12(negated) {
+                    Some(add_sub(kind == Binary::Sub, amount, shift))
+                } else {
+                    None
+                }
             }
-            Binary::Add | Binary::Sub => None,
             Binary::And | Binary::Or | Binary::Xor => {
                 let encoded = if wide {
                     dynasmrt::aarch64::encode_logical_immediate_64bit(value)
