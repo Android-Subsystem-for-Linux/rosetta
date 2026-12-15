@@ -1,0 +1,665 @@
+# 全仓代码质量、缺陷与架构设计深度审计（Agent 上下文）
+
+本文件属于 `docs/todo/`，记录由 8 组专业审计代理并行扫描全仓、并经 4 组独立红队复核代理逐条源码交叉自审后的代码缺陷、并发/内存/资源安全隐患、架构边界问题，以及**在等价逻辑下更优雅的工程设计方案**，供后续代理按优先级直接落地；全部收口或明确放弃后按仓库约定删除。
+
+> **审计基准**：仓库主分支（HEAD `983f4ebd` + 当前工作树）；仅统计自研代码（不含 `3rdparty/` 与生成物），覆盖 Rust（约 173.7k 行）、Go（约 75.1k 行）、Kotlin（约 35.1k 行）、Python（约 9.7k 行）、Starlark（约 7.5k 行）、C/C++（约 1.2k 行）、Protobuf（约 0.6k 行）及 Shell/JS 胶水脚本。
+>
+> **内部交叉自审结论**：4 组红队复核逐条对照真实源码核验了全部 P0 与关键 P1 条目——**驳回 2 项误报**（`SentryRole.exitReportJob` 竞态、`buildkitExecutor` `state.rootLayers` 字段竞态），**修正 5 项存在隐患或过度设计的修复方案**（包括避免 `SentryRole` `CompletableDeferred` 死锁与 SHC3 跨进程偶/奇 Seqlock 在写者被 OOM 杀死后的永久卡死），**将 `ExportFencesHostFD` FD UAF 升格为纯 P0**，校准了 14 项偏高评级，并新增 8 项“净减代码且更优雅”的结构级重构方案。
+
+## 0. 总览与分语言索引
+
+### 0.1 严重级别定义
+
+| 级别 | 含义 |
+|---|---|
+| **P0** | 经红队复核坐实的崩溃/Panic、堆越界写、未定义行为（UB）、死锁、跨进程 FD/句柄 Use-After-Free、误杀健康进程、单包 OOM 中止或 API 29 必现崩溃 |
+| **P1** | 高危并发竞态、永久挂死、活跃路径资源/FD/Goroutine/协程泄漏、安全/DoS 上限绕过、`unsafe` 健全性缺口、门禁绕过或高影响逻辑缺陷 |
+| **P2** | 边缘/低频触发缺陷、防御加固、重复状态机/样板代码、热路径冗余开销、超 600 行单文件/超 80 行单函数膨胀、协议与契约建模缺陷 |
+| **P3** | 局部代码整洁度、轻量微优化与命名/注释对齐 |
+
+### 0.2 分语言问题分布与快速索引
+
+| 语言 | 涉及模块 | 核心 P0/P1 热点（已自审校准） | 对应章节 |
+|---|---|---|---|
+| **Kotlin** | `framework/{binder,worker,startup,uds}`、`app/`、`runtime/{core,audio,display}/android`、`devtools/android`、`tools/*-bridge`、`tools/apk-packer` | `ServiceBinding.call` 误杀健康 Worker（**P0**）、`EngineRole` `lateinit daemon` 竞态（**P0**）、`VideoDecoderHost` API 29 `ByteBuffer.clear()` `NoSuchMethodError`（**P0**）；`BinderReplyRouter` 取消乱序孤儿协程、`BinderCallbackRegistry` `DeathRecipient` 泄漏、`BinderCodeGen` `oneway` 参数解包异常永挂、`WorkerTree.stop` 父活子生竞态、`TaskExecutionScope` 缓存毒化、`TaskCompute.reset` 失效丢失、`UnixServerSocket` 10Hz 轮询与 FD 复用竞态、`EngineContainerHost.exec`/`RunscCommand.exec` 缺 `DeathRecipient`、`RunscStdio` `EPIPE` 误判失败 | 第一章、第二章、第八章 §8.3 |
+| **Go** | `runtime/core/sentry`（`platform/asl`、`decorfs`、`gateway`、`extensions`、`hosted`、`boot`、`roles/sentry`、`pkg/engine`）、`tools/device` | `ExportFencesHostFD` `SCM_RIGHTS` 前提前 `DecRef` 导致 FD UAF（**P0**）、`pkg/engine` `(*task).Start` 并发 `stdio[0]` Panic（**P0**）、`runBuildkitProcess` `ioSet.Wait`/`task.Delete` 死锁（**P0**）、`decorfs` 桶锁 ABBA 死锁（**P0/P1**）；`ensureExecThread` 并发扩容永久活锁、`executorPool.sweepIdle` 永不淘汰空闲 executor、TCP DNS 绕过 `dnsSlots`、`Sentry` 多退出路径遗漏 `BeginShutdown`/`FinishShutdown`、`network.Host.Close()` 未等代理退出、`tools/device` `installed()` 越界 Panic | 第三章、第四章 §4.1、第八章 §8.3 |
+| **Rust** | `runtime/core/shim`、`runtime/audio/native`、`runtime/display/{native,activity-native}`、`guest/graphics`、`guest/xta64`、`contracts/shim-abi`、`framework/mimalloc`、`tools/xta64-elf-patch` | `display/native` 多线程 `set_var` POSIX UB（**P0**）、`display/native` 启动回滚与 `Drop` 缺失（**P0**）、`kumquat_client` 未校验 `num_in_fences` 单包 OOM（**P0**）；`shim/cache` 代际撕裂读与旧 inode 钉死、`shim` `Sync` 清理方法暴露为 safe `fn`、`code_aliases` 跨 VMA SMC 漏失效、`JumpTable::insert` 先发布后托管、`sync_code_after_edit` 漏推 `revision`、`gbm_bo_map` 越界 UB、`libasl-gles`/`egl` 运行期 `setenv` UB、`xta64` `dyna_call` 信号竞态与 `bridges` 槽位复用撕裂、`xta64-elf-patch` 跳过 `libc++` 审计 | 第一章 §1.6、第四章 §4.3、第五章、第六章、第七章、第八章 §8.3 |
+| **C / C++** | `framework/bionic-compat`、`runtime/audio/native`（PA C API）、`runtime/display/native/bridge` | `bionic_compat_backtrace_symbols` API 29–32 回退路径 `snprintf` 截断致无符号下溢与堆越界写（**P0**）、`android_window_bridge.cpp` 全局回调句柄缺 RAII 生命周期绑定 | 第一章 §1.5、第六章 |
+| **Python** | `devtools/cli`、`bazel/lint`、`bazel/rules/unpack_deb.py`、`guest/graphics/pack_bundle.py` | Win32 `NamedPipeConn`/`NamedPipeServer` 句柄 Use-After-Close（**P0**）；HTTP/2 漏确认 padding 流控字节、`H2ConnectPool`/`docker` 取消窗口连接泄漏、`unpack_deb.py` `lstrip("./")` 破坏点文件 | 第七章 §7.1、第八章 §8.1–§8.2 |
+| **Starlark** | `bazel/`、`.bazelrc`、`MODULE.bazel` | `bazel/overlays/` 违反通用命名硬编码 `@rosetta` 与 `/mnt/asl`（P1）；`.bazelrc` 无条件 Bash `workspace_status.sh`、`android_elf_audit` 伪参数 `api_level`、`hilt_transform` 漏传递 JAR、`uv_lock.bzl` 行级 TOML 解析缺陷 | 第八章 §8.2 |
+| **Protobuf** | `contracts/proto/` | `DescriptorImport.kind` 裸 `uint32` 且枚举泄露在 `shim-abi`（P1）；`oneof` 用 `bool` 表达空事件、`ExtractOptions` 手写 `has_chown`、重复消息 | 第四章 §4.2 |
+| **Shell / JS** | `guest/graphics/assets/` | `asl-desktop-session` `trap` 传空参数给 `kill`、GNOME Shell 扩展 `disable()` 泄漏 `GLib.timeout_add` 且剪贴板抑制竞态（P2） | 第七章 §7.1 |
+
+---
+
+## 第一章：通用框架层 `framework/`（Kotlin / C / Rust）
+
+### 1.1 `framework/binder/`（Kotlin）
+
+#### [P1][并发竞态] `BinderReplyRouter.call` 取消与发送乱序导致服务端协程永久孤儿
+- **位置**：`framework/binder/runtime/src/main/kotlin/com/github/rosetta/binder/BinderReplyRouter.kt:77-106`（`BinderReplyRouter.call`），关联 `BinderRpcStub.kt:60-69`
+- **现状与根因**：`cont.invokeOnCancellation` 在 L77–82 注册，早于 L90 的 `target.transact(txCode, data, null, FLAG_ONEWAY)`。若调用方协程在两步之间被其他线程取消，`invokeOnCancellation` 会立即发 `TX_CANCEL(callId)`；服务端此时尚未收到原请求，`activeCalls.remove(key) == null` 直接丢弃取消信号。随后发送线程继续执行 L90，服务端启动 `block()`，该远端任务失去取消通道成为永久孤儿。
+- **更优设计 / 修复方案**：在 `PendingCall` 上引入 3 态原子状态机（`PENDING_SEND` → `SENT` / `CANCELLED`）：`invokeOnCancellation` 先尝试 `CAS(PENDING_SEND, CANCELLED)`，成功则直接清理 `pending` 且不发 `TX_CANCEL`，仅在已 `SENT` 时发 `TX_CANCEL`；发送线程在 `transact` 前若见 `CANCELLED` 直接跳过，若 `transact` 期间被置为 `CANCELLED` 则在 `transact` 返回成功后再补发 `TX_CANCEL`，保证取消严格晚于请求入队。
+
+#### [P1][资源泄漏 / 并发竞态] `BinderCallbackRegistry.register` 与 `unregister`/`clear` 竞态泄漏 `DeathRecipient`
+- **位置**：`framework/binder/runtime/src/main/kotlin/com/github/rosetta/binder/BinderCallbackRegistry.kt:12, 18-39, 53-59`
+- **现状与根因**：`register` 先 `entries.put(binder, entry)`（L21），再 `binder.linkToDeath(entry.death, 0)`（L26）。若并发 `unregister`/`clear` 在两步间移除了 `entry`，其 `unlinkQuietly` 因尚未 link 而被吞掉，随后 `register` 仍挂上 `DeathRecipient`。因 `Entry` 为 `inner class`（L12），该 `DeathRecipient` 永久强引用整个注册表直至远端死亡。
+- **更优设计 / 修复方案**：使用 `entries.compute(binder)` 将 `linkToDeath` 与映射写入原子化（失败返回 `null`），并将 `Entry` 改为非 `inner` 静态嵌套类，显式传入清理回调切断隐式强引用。
+
+#### [P1][永久挂死] `suspend` 服务端 Stub 反序列化参数抛异常时客户端永久挂起
+- **位置**：`framework/binder/ksp/src/main/kotlin/com/github/rosetta/binder/ksp/BinderCodeGen.kt:231-266`（`buildStubBranch`）
+- **现状与根因**：`MethodKind.SUSPEND` 生成代码在 `onMethodTransact` 中先 `readAsyncHeader(data)`，再逐个反序列化参数，最后才进入 `dispatchAsync`。由于走 `FLAG_ONEWAY`，一旦参数解包抛 `BadParcelableException` 或非空校验异常，Binder 驱动直接吞掉异常，服务端不发 `TX_REPLY`，客户端永久挂起。
+- **更优设计 / 修复方案**：在 `BinderRpcStub` 提供 `inline fun dispatchAsyncWithArgs(header, readArgs, writeResult, block)`，在 `readAsyncHeader` 后立刻用 `try/catch` 包裹 `readArgs()`，任意异常均回传 `STATUS_ERROR`（`Error` 仍重抛）。
+
+#### [P1][资源泄漏 / 边界缺陷] 服务端未发送返回值漏关 `Closeable`；KSP `holdsFileDescriptor` 遗漏容器；`dispatchSync` 异常未清 `Parcel` 尺寸
+- **位置**：
+  - `framework/binder/runtime/src/main/kotlin/com/github/rosetta/binder/BinderRpcStub.kt:98-101, 145-154`
+  - `framework/binder/ksp/src/main/kotlin/com/github/rosetta/binder/ksp/BinderContractParser.kt:100-111, 250-261`
+- **现状与根因**：
+  1. `dispatchAsync` 中若 `replied.compareAndSet(false, true)` 为 `false` 或发送失败，已返回的 `Closeable`（如含 `ParcelFileDescriptor` 的结果）未被关闭，泄漏服务端 FD。
+  2. `holdsFileDescriptor` 仅递归 `decl.getAllProperties()`，漏检 `List<T>`/`Array<T>` 泛型实参；客户端 `BinderReplyRouter.deliverReply` 也仅检查 `as? Closeable`，取消时会漏关容器内 FD。
+  3. `dispatchSync` 的 `catch` 仅 `out.setDataPosition(0)` 未 `out.setDataSize(0)`，若 `writeResult` 中途抛异常会残留脏尾部数据。
+- **更优设计 / 修复方案**：`dispatchAsync` 在丢弃/失败路径关闭 `result as? Closeable`；`dispatchSync` 异常分支先 `out.setDataSize(0)` 再 `out.setDataPosition(0)`；`holdsFileDescriptor` 递归 `KSType.arguments`，编译期拒绝非 `Closeable` 容器承载 FD。
+
+#### [P2][等价更优雅设计] 抽取 `BinderDeathTracker` 与 `unlinkQuietly()` 消除重复的 `DeathRecipient` 引用计数样板
+- **位置**：`BinderReplyRouter.kt:53-56, 126-182`、`BinderRpcStub.kt:41-51, 166-210`、`BinderCallbackRegistry.kt:61-67`
+- **现状与根因**：`BinderReplyRouter` 与 `BinderRpcStub` 重复实现了多调用按 `IBinder` 复用的 `watchLock` + `HashMap<IBinder, Watch>` + `HashSet<T>` + 快照回调；`unlinkQuietly` 在三处重复复制。
+- **更优设计 / 修复方案**：抽取包级 `internal fun IBinder.unlinkQuietly(recipient)` 供三处共用，并仅将 `BinderReplyRouter` 与 `BinderRpcStub` 这两处真正同构的多调用引用计数表收口到 `internal class BinderDeathTracker<T>`（不强行套用至单映射的 `BinderCallbackRegistry`）。
+
+---
+
+### 1.2 `framework/worker/`（Kotlin）
+
+#### [P0][Bug / 误杀健康 Worker] `ServiceBinding.call` 捕获泛化 `CancellationException`，调用方取消误杀全集群健康 Worker
+- **位置**：`framework/worker/runtime/src/main/kotlin/com/github/rosetta/worker/ServiceBinding.kt:64-67, 182-189`（`onServiceConnected`、`call`），调用方 `WorkerTree.kt:258-264`（`reserveWithPressure`）
+- **现状与根因**：`ServiceBinding.call` 在 `withTimeout(timeout) { action() }` 外层捕获泛化 `CancellationException` 并直接调用 `stop()`。该 `catch` 同时拦截了本层超时与**外层调用方协程取消**。在 `WorkerTree.reserveWithPressure` 并发向全部 `READY` Worker 发送 `trim()` 时，一旦发起 `spawn()` 的调用方取消协程，所有正在响应 `trim()` 的健康 Worker 都会被误杀，引发雪崩。此外 `ServiceBinding.onServiceConnected`（L64–67）在 `linkToDeath` 失败调用 `finish()` 后未 `return`，仍继续 `connected.complete(remote)`。
+- **更优设计 / 修复方案**：使用结果包装 + `withTimeoutOrNull(timeout)` 严格区分本层超时与外部取消：仅本层返回 `null` 时调用 `stop()` 并抛超时异常，外部 `CancellationException` 原样透传；`onServiceConnected` 在 `finish()` 后立即 `return`。
+
+#### [P1][并发竞态 / 孤儿进程] `WorkerTree.stop` 先停子节点再置父节点 `STOPPING`；`SupervisorService.onDestroy` 与 `onCreate` 退出无协调
+- **位置**：`WorkerTree.kt:215-227`、`WorkerStore.kt:42-48`、`SupervisorService.kt:48-96, 171-191`
+- **现状与根因**：
+  1. `WorkerTree.stop(id)` 先串行停止所有 `store.children(id)`，之后才在 L222 把父节点置为 `STOPPING`。等待子节点死亡期间父节点仍为 `READY`，可继续派生新子 Worker 逃逸本次级联回收；且串行 `awaitDeath` 导致宽子树回收耗时线性放大。
+  2. `SupervisorService.onDestroy` 在 `onCreate` 尚未 `tree.complete(created)` 时，取消 `lifecycleScope` 会触发 `onCreate` 的 `catch` 与 `closeManagers()` 并发清理 `workers`/`database` 并重复调用 `invalidate`。
+- **更优设计 / 修复方案**：`WorkerTree.stop(id)` 入口立即 `store.stopping(id)` 阻断新子派生，再 `coroutineScope` 并发 `async` 停止全部子节点，最后停父节点；`SupervisorService` 保存 `startJob`，`closeManagers()` 先 `startJob.cancelAndJoin()` 再统一串行收尾。
+
+#### [P2][并发竞态 / 槽位调度 / 更优雅设计] `WorkerTree.reserveWithPressure` 消除多等待者唤醒丢失、冗余 DB 预检与低位热槽冲突
+- **位置**：`WorkerTree.kt:60, 229-231, 266-277`、`WorkerStore.kt:52-54`、`WorkerManager.kt:207-214`
+- **现状与根因**：
+  1. `slotReleased` 为默认 `SUSPEND` 策略且 `extraBufferCapacity = 1` 的 `MutableSharedFlow<Unit>`，多等待者并发时可能丢唤醒；且每次唤醒后先查一次 `store.occupiedCount() < WorkerServiceGroup.Count`，随后 `action()` 内再开 Room 事务查 `occupiedComponents()`，多一次冗余 SQL 往返且仍需 `catch (ComponentsExhausted)`。
+  2. `WorkerStore.reserve`（L52–54）固定从 `components[0]` 线性选槽，高频启停总是立即撞击刚被杀死的 0 号槽 AMS 异步回收窗口。
+- **更优设计 / 修复方案**：将 `slotReleased` 改为 `MutableStateFlow<Long>(0L)`，在 `WorkerManager.departed` 确认 `store.dead(id, component) == true` 后递增；`reserveWithPressure` 每次观测到版本号递增直接重试 `action()`（删去多余 `occupiedCount()` 预检）；`WorkerStore.reserve` 引入内存轮转游标优先分配最久未使用的槽位。
+
+#### [P2][中断破坏 / FD 所有权] `SharedByteStream` `FileChannel` 受 `runInterruptible` 永久关闭且 `read()`/`close()` 缺同步
+- **位置**：`framework/worker/runtime/src/main/kotlin/com/github/rosetta/worker/parcel/SharedByteStream.kt:36-40, 55-68, 118-120`
+- **现状与根因**：`read()` 通过 `runInterruptible(Dispatchers.IO)` 调用 `FileChannel.read`，因 `FileChannel` 为 `InterruptibleChannel`，单次协程取消触发 `Thread.interrupt()` 会直接永久关闭底层通道；且 `read()` 与 `close()` 无同步。（注：三层关闭器共享同一 Java `FileDescriptor` 实例，首次关闭即置 `-1`，不构成复用 OS FD 的 UAF。）
+- **更优设计 / 修复方案**：由 `ParcelFileDescriptor` 独占 FD 生命周期，数据面改用无状态的 `Os.pread(memory.fileDescriptor, ...)`，并用 `AtomicBoolean` + `Mutex` 清晰串行化 `read()` 与 `close()`（控制面改造时注意保留可中断阻塞读语义）。
+
+#### [P2][资源泄漏 / 死代码] `SupervisorAssetFiles` 缓存 FD 未在 `WorkerTree.close` 中释放；`WorkerManager.adopt` 无调用方
+- **位置**：`SupervisorAssetFiles.kt:26-30`、`WorkerTree.kt:303-307`、`WorkerManager.kt:153-156`
+- **更优设计 / 修复方案**：让 `SupervisorAssetFiles` 实现 `Closeable` 并在 `WorkerTree.close()` 统一关闭已缓存 FD；删除无消费者的 `WorkerManager.adopt`。
+
+---
+
+### 1.3 `framework/startup/`（Kotlin）
+
+#### [P1][Bug / 缓存毒化] `TaskExecutionScope.execute` 误捕获外部 `TimeoutCancellationException` 导致任务永久 `Failed`
+- **位置**：`framework/startup/core/src/main/kotlin/com/github/rosetta/startup/task/TaskExecutionScope.kt:44-50`、`TaskCompute.kt:130-135`
+- **现状与根因**：`catch (e: TimeoutCancellationException)` 无法区分本层 `withTimeout(timeoutMs)` 与外层调用方的 `withTimeout`。外层超时取消本应以 `CancellationException` 回滚到 `State.Idle`，却被包装成 `TaskTimeoutException` 将任务永久毒化为 `State.Failed`。
+- **更优设计 / 修复方案**：改用 `withTimeoutOrNull(timeoutMs) { ResultBox(body()) } ?: throw TaskTimeoutException(taskName, timeoutMs)`，让外层超时自然透传为 `CancellationException`。
+
+#### [P1][并发竞态 / 失效丢失] `TaskCompute.reset` 忽略 `State.Running`，`invalidate()` 后仍缓存过期对象
+- **位置**：`framework/startup/core/src/main/kotlin/com/github/rosetta/startup/task/TaskCompute.kt:50-56, 121, 135`
+- **现状与根因**：`reset()` 遇到 `State.Running` 直接返回 `false`，`runTask` 结束时无条件 `state.set(State.Completed(outcome))`。若 `invalidate()` 发生在任务运行期间，旧任务完成后仍把已关闭的过期对象写入缓存。
+- **更优设计 / 修复方案**：在 `State.Running` 上附加 `invalidated: AtomicBoolean`，`reset()` 将其置为 `true`；`runTask` 结束时用 `state.compareAndSet(running, if (running.invalidated.get()) State.Idle else State.Completed(outcome))`。
+
+#### [P2][性能与边界] `StartupEngine.invalidate` 为 $O(V(V+E))$ 重复 BFS；`TaskModelExtractor` 未转义 `Char`；`RunSession` 吞 `Error`
+- **位置**：`StartupEngine.kt:156-197`、`TaskModelExtractor.kt:344`、`RunSession.kt:20-28`
+- **更优设计 / 修复方案**：`invalidate()` 改为单次反向传播 $O(V+E)$；按 Kotlin 规则转义 `Char` 字面量；`notifyListeners` 重抛 `Error`。
+
+---
+
+### 1.4 `framework/uds/`（Kotlin）
+
+#### [P1][并发 FD 复用竞态 & 10 Hz 持续唤醒] `UnixServerSocket.awaitReadable` 每 100ms 轮询且 `close()` 与 `accept()` 存在 FD 复用竞态
+- **位置**：`framework/uds/src/main/java/com/github/rosetta/uds/UnixServerSocket.kt:113-208`
+- **现状与根因**：`soTimeout == 0` 时 `Os.poll(fds, 100)` 导致每个监听 socket 每秒唤醒 CPU 10 次；`close()` 不持 `acceptLock` 直接关闭底层整数 FD，若 `accept()` 刚通过 `closed` 检查准备 `Os.poll`/`accept`，并发复用的同号 FD 会被误操作。
+- **更优设计 / 修复方案**：在 `bind()` 中创建 self-pipe（`Os.pipe()`），`awaitReadable` 同时 `Os.poll` 监听 `fd` 与唤醒管道读端（无超时传 `-1` 实现零唤醒）；`close()` 置 `closed = true` 并写 1 字节立即唤醒，待引用归零（或持 `acceptLock`）后再真正关闭 FD 与管道。
+
+#### [P1][资源泄漏 / 竞态] `UnixSocket.connect` `timeout == 0` 失败泄漏 `LocalSocket`；`connect`/`close` 存在关闭窗口
+- **位置**：`framework/uds/src/main/java/com/github/rosetta/uds/UnixSocket.kt:150-204, 268-279, 524-534`
+- **更优设计 / 修复方案**：`conn = it` 赋值后立即二次检查 `closed.get()`；为 `timeout == 0` 分支补齐失败 `discardConn(c)`；`translateIo` 优先按 `(e.cause as? ErrnoException)?.errno` 判定 `EAGAIN`/`EWOULDBLOCK`。
+
+---
+
+### 1.5 `framework/bionic-compat/`（C）
+
+#### [P0][内存安全 / 堆越界写] `bionic_compat_backtrace_symbols` 未夹紧 `snprintf` 返回值，API 29–32 回退路径存在无符号下溢与堆缓冲区溢出
+- **位置**：`framework/bionic-compat/src/execinfo.c:54-69, 101-138`（`format_frame`、`bionic_compat_backtrace_symbols`）
+- **现状与根因**：在 API 29–32 回退路径（API 33+ 转发至 Bionic）中，`format_frame` 返回 `snprintf` 的理论总长度而非实际写入字节数。两遍循环之间若因并发 `dlopen`/`dlclose` 导致 `dladdr` 输出变长，`written = format_frame(...) + 1 > remaining` 会触发 `remaining -= written` 无符号下溢（绕回接近 `SIZE_MAX`），`cursor` 越过堆块末尾，下一轮 `snprintf` 直接堆越界写。
+- **更优设计 / 修复方案**：严格夹紧步长 `size_t step = (n < remaining) ? (n + 1) : remaining;`，或改为单遍动态扩容缓冲（同时省去两遍重复 `dladdr`）。
+
+#### [P2][异步信号安全] `bionic_compat_backtrace_symbols_fd` 首次调用才执行 `pthread_once` + `dlopen`
+- **位置**：`framework/bionic-compat/src/execinfo.c:25-33, 140-156`
+- **更优设计 / 修复方案**：用 `__attribute__((constructor))` 在库加载时预先 `resolve_bionic()`（优先 `dlsym(RTLD_DEFAULT, ...)` 或 `RTLD_NOLOAD`），避免在崩溃信号处理器内首次 `dlopen` 死锁。
+
+---
+
+### 1.6 `framework/mimalloc/`（Rust）
+
+#### [P3][契约对齐] `GlobalAlloc::dealloc` 可改用 `mi_free_size_aligned`
+- **位置**：`framework/mimalloc/src/lib.rs:23-47`
+- **更优设计 / 修复方案**：整体实现干净安全；将 `mi_free` 改为 `mi_free_size_aligned(ptr.cast(), layout.size(), layout.align())`，与 `alloc`/`realloc` 保持对称并在 debug/secure 构建下获得尺寸与对齐校验。
+
+---
+
+## 第二章：应用层与 Android Roles（Kotlin）
+
+> **边界核查结果**：`runtime/{core,audio,display}/android` 与 `devtools/android` 均无对 `//app` 的反向依赖；`app/src/main` 全文检索 `(?i)\basl\b` 零命中，App/框架边界与客体/宿主命名边界均保持干净。
+
+### 2.1 `app/`（Kotlin / Compose / Hilt）
+
+#### [P1][生命周期 / 主线程阻塞] `DisplaySessionClient.onSurfaceDestroyed()` 在异步 `Flow` 路径中无效使用主线程 `runBlocking(150ms)`
+- **位置**：`DisplaySessionClient.kt:156-172`、`DisplayController.kt:195-210`、`MainStage.kt:117-119`
+- **现状与根因**：`MainStage.onSurfaceDestroyed()` 仅更新 `surfaceFlow.value = null`，异步触发 `DisplayController` 协程再调 `DisplaySessionClient.onSurfaceDestroyed()`。此时早已脱离 `SurfaceHolder.Callback.surfaceDestroyed` 同步调用栈，内部 `runBlocking { withTimeoutOrNull(150ms) { ... } }` 既不能保证同步释放远端 `ANativeWindow`，又阻塞主线程 Looper。
+- **更优设计 / 修复方案**：若需同步保证，在 `MainStage.onSurfaceDestroyed()` 直接同步回调当前活跃会话；异步 `surfaceFlow.collect` 路径则直接 `suspend` 调用 `target.detachSurface(gen)`，移除主线程 `runBlocking`。
+
+#### [P1][生命周期 / 泄漏] `DisplaySessionClient` 缺失 `onBindingDied` 与 `DisplayControl` 死亡监听
+- **位置**：`app/src/main/java/com/github/rosetta/app/display/DisplaySessionClient.kt:99-109, 230-261`
+- **现状与根因**：未覆写 `onBindingDied` 导致 `:supervisor` 死亡后旧连接泄漏；`discover()` 未对 `DisplayControl` 绑定 `DeathRecipient`，独立的 `DisplayRole` 进程崩溃时 UI 永久冻帧；`registerListener` 之后抛 `RemoteException` 未调用 `detachEndpoint()`。
+- **更优设计 / 修复方案**：覆写 `onBindingDied` 主动解绑并清理；在 `discover()` 中为 `found` 绑定 `IBinder.DeathRecipient`，异常分支统一调用 `detachEndpoint()`。
+
+#### [P1][资源泄漏 / 竞态] `DashboardBridge` 复用永不取消的 `DashboardHost.mainScope`，重试后旧会话 IO 协程持续泄漏
+- **位置**：`DashboardHost.kt:55, 125-146, 273-280`、`DashboardBridge.kt:198-215`
+- **更优设计 / 修复方案**：为每个 `DashboardBridge` 分配挂在 `mainScope` 下的子 `SupervisorJob`，在 `retry()` 与重建会话时调用 `bridge?.close()` 取消旧会话所有在途请求。
+
+#### [P2][生命周期 / 异常竞态] `DisplayController.close()` 未等事件循环退出即销毁 `activityBridge`
+- **位置**：`app/src/main/java/com/github/rosetta/app/display/DisplayController.kt:146-157, 212-221`
+- **现状与根因**：UniFFI Kotlin `AutoCloseable` 有原子 `callCounter` 保护，不会引发底层内存 UAF，但在 `waitNextEvent()` 返回已入队事件后下一轮循环进入时会抛出 `IllegalStateException("Handle has already been destroyed")`。
+- **更优设计 / 修复方案**：将 `activityBridge.close()` 移至 `startNativeEventLoop()` 的 `finally { withContext(NonCancellable) { ... } }` 中统一收尾（无需额外改造 UniFFI 异步签名）。
+
+#### [P2][安全 / 原子性] `ArcaneCredentials.loadOrCreate()` 非原子落盘且先写后收紧权限；`DashboardPrompts` 未限同源 Cookie
+- **位置**：`app/src/main/java/com/github/rosetta/app/arcane/ArcaneCredentials.kt:22-46`、`DashboardPrompts.kt:80-115`
+- **更优设计 / 修复方案**：改为同目录临时文件 → `Os.chmod(tmp, 0600)` → `renameTo` 原子替换；`onDownloadStart()` 仅对同源 `ARCANE_ORIGIN` 附带 `Cookie`。
+
+#### [P2][更优雅 Kotlin / Compose 设计] `DisplayPreferences` 的手写 `@Volatile var current` 与 14 处双写样板可统一为 `StateFlow` 单一真相源
+- **位置**：`DisplayPreferences.kt:30-32, 74, 108-112`、`DisplayController.kt:433-594`
+- **现状与根因**：快速连续修改设置时，多个并发 `processScope.launch(Dispatchers.IO)` 回写 `@Volatile var current` 存在乱序回退风险，且 `DisplayController` 重复 14 份双写样板。
+- **更优设计 / 修复方案**：使用 `dataStore.data.map(::toSnapshot).stateIn(processScope, SharingStarted.Eagerly, null)`（以 `Snapshot? = null` 为初值或保留启动预热 `load()`，避免首帧默认 `Snapshot()` 闪烁），`DisplayController` 直接收集 `prefs.snapshot` 驱动 UI 状态。
+
+---
+
+### 2.2 `runtime/core/android/`（Kotlin）
+
+#### [P0][并发竞态 / 更优雅设计] `EngineRole.attachHost()` 后置初始化 `containers.daemon` 触发 `UninitializedPropertyAccessException`（双状态与双 `lateinit` 消除）
+- **位置**：`runtime/core/android/src/main/kotlin/com/github/rosetta/sys/core/EngineRole.kt:55-57, 75-94`、`EngineContainerHost.kt:25-28, 46-50, 85, 139`
+- **现状与根因**：`engine.go:280-287` 在后台 goroutine 启动 `runner.Run(ctx)` 后立即返回；`EngineRole.attachHost()` 在挂起恢复后才执行 `containers.daemon = started`（L91）。期间 dockerd 自动拉起的 `unless-stopped` 容器若快速退出或崩溃，`onExit`/`binderDied` 直接访问未初始化的 `lateinit var daemon` 导致引擎崩溃。同时 `EngineRole` 重复维护 `daemonReady: CompletableDeferred<Daemon>` 与 `private var daemon: Daemon?` 两份状态，`EngineContainerHost` 依赖两个外部按隐式顺序回填的 `lateinit var`。
+- **更优设计 / 修复方案**：直接将 `daemonReady: Deferred<Daemon>` 构造注入 `EngineContainerHost(sentryRole, daemonReady, scope)`，将 `host` 改为 `AtomicReference<WorkerHost?>`（支持 Supervisor 重连替换）；同步删除 `EngineRole` 冗余的 `private var daemon: Daemon?`，在 `close()` 中通过 `if (daemonReady.isCompleted && !daemonReady.isCancelled) daemonReady.getCompleted().stop()` 收尾——一次改动同时根治 P0 并消除全部重复状态。
+
+#### [P1][永久挂死] `EngineContainerHost.exec()` 未对 `ExecSessionControl` 注册 `DeathRecipient`，Sentry 崩溃时 `docker exec` 永久挂死
+- **位置**：`runtime/core/android/src/main/kotlin/com/github/rosetta/sys/core/EngineContainerHost.kt:250-269`
+- **更优设计 / 修复方案**：为 `BinderRpc.binderOf(session)` 注册 `IBinder.DeathRecipient`，用 `AtomicBoolean` 保证 `onExit` 仅触发一次（死亡报 `KILLED_EXIT_CODE`，正常退出 `unlinkToDeath`）。
+
+#### [P2][复用框架能力 & 统一序列化栈] `SentryRole` 手写 `listeners` 应复用 `BinderCallbackRegistry`；手拼 `org.json.JSONObject` 应统一到 `kotlinx.serialization`
+- **位置**：`SentryRole.kt:110, 162-171, 245-259, 286-317`
+
+---
+
+### 2.3 `runtime/audio/android/`（Kotlin）
+
+#### [P2][健壮性] `AudioSession` 常驻协程未隔离非取消异常，单次 UniFFI 异常击穿全局音频进程
+- **位置**：`runtime/audio/android/src/main/kotlin/com/github/rosetta/sys/audio/AudioSession.kt:37-54, 60-65`
+- **更优设计 / 修复方案**：在 `nextActivity()` 循环与 `applyFocus()` 显式捕获非 `CancellationException` 异常并记录 `Log.w`，确保常驻多容器混音进程不被单次瞬时错误击穿。
+
+#### [P3][设计对称性] `AudioRole.endpoint.socketPath()` 可对齐 `EngineRole` 生命周期契约
+- **位置**：`runtime/audio/android/src/main/kotlin/com/github/rosetta/sys/audio/AudioRole.kt:46-66`
+
+---
+
+### 2.4 `runtime/display/android/`（Kotlin）
+
+#### [P0][API 29 必现崩溃] `VideoDecoderHost.handleFeedInput()` 直接调用 `ByteBuffer.clear()` 触发 `NoSuchMethodError`
+- **位置**：`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/VideoDecoderHost.kt:155-160`
+- **现状与根因**：`compileSdk = 37` / `minSdk = 29` 下，JDK 9+ `ByteBuffer.clear()` 协变返回 `()Ljava/nio/ByteBuffer;` 在 Android 10 ART 上不存在（同仓 `RunscSession.kt:269-270` 已显式向上转型为 `Buffer` 规避）。
+- **更优设计 / 修复方案**：改为 `(dst as java.nio.Buffer).clear()`。
+
+#### [P1][资源泄漏] `VideoDecoderHost.createDecoder()` 未校验 `decoderId` 冲突，覆盖时泄漏硬件 `MediaCodec` 与 `Surface`
+- **位置**：`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/VideoDecoderHost.kt:232-326`
+- **更优设计 / 修复方案**：入口断言 `check(decoderId !in decoders)`（或先 `destroyDecoder(decoderId)`），避免覆盖泄漏稀缺硬件解码器槽位，并防止 `codec.start()` 异常分支误删已有映射。
+
+#### [P1][状态不一致] `DisplayClipboardSync` 提前污染 `lastSyncedText` 且 `pushAndroidClipboardToGuest()` 未捕获异常
+- **位置**：`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/DisplayClipboardSync.kt:49-69`
+- **更优设计 / 修复方案**：仅在 `pushToGuest` 成功后更新 `lastSyncedText`（或异常时回滚），并在后台协程中捕获非 `CancellationException` 异常。
+
+#### [P2][资源泄漏 / 关闭竞态] `DisplayRole.attachSurface()` Kotlin 侧移交前异常窗口与无锁 `@Oneway` 关闭竞态
+- **位置**：`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/DisplayRole.kt:98-103, 127-138, 167-188, 259-269`
+- **现状与根因**：Rust 侧 `session.rs:715-719` 已在入口第一时间用 `NativeWindow::from_ptr(ptr)` RAII 接管，但 Kotlin 侧在 `nativeWindowFromSurface(surface)` 与跨入 FFI 之间夹着 `updateState`，若异常或协程已取消会漏调 `ANativeWindow_release`；此外无锁 `@Oneway` 方法缺少关闭态拦截。
+- **更优设计 / 修复方案**：将 `updateState` 移至 `nativeWindowFromSurface(surface)` 之前，进入 FFI 失败时在 Kotlin 侧补释放；对关闭态增加 `closing: AtomicBoolean` 拦截。
+
+---
+
+### 2.5 `devtools/android/`（Kotlin）
+
+#### [P1][功能 Bug] `RunscStdio` 未区分 guest 提前关闭 stdin 触发的 `EPIPE`，导致正常命令异常失败
+- **位置**：`devtools/android/src/main/kotlin/com/github/rosetta/devtools/RunscStdio.kt:35-44`
+- **现状与根因**：如 `echo hi | runsc run ... true`，guest 退出关闭管道导致 `inputPump` 收到 `EPIPE`，因 `inputClosing` 为 `false` 直接向上抛异常取消父 `coroutineScope`，把原本 `exit 0` 的命令打成 `exit 1`。
+- **更优设计 / 修复方案**：识别根因为 `ErrnoException(EPIPE)` 时视为正常 stdin 结束，调用 `session.stopInput()` 并正常返回。
+
+#### [P1][永久挂死] `RunscCommand.exec()` 缺少 `IBinder.DeathRecipient`，Sentry 崩溃时 `runsc exec` 永久挂死
+- **位置**：`devtools/android/src/main/kotlin/com/github/rosetta/devtools/RunscCommand.kt:537-560`
+- **更优设计 / 修复方案**：复用 `ExitWatch` 模式为 `BinderRpc.binderOf(started)` 注册 `DeathRecipient`，死亡时 `exit.complete(KILLED_EXIT_CODE)`。
+
+#### [P2][可见性 / 健壮性与性能] `RunscSession.pendingStart` 补 `@Volatile`；`listContainers()` 容忍并发删除并并发查询；`SupervisorConnector.close()` 避免 `runBlocking(Main)`
+- **位置**：`RunscSession.kt:65, 309`（`owner.cancel` 会级联取消故不会永久挂死，但仍应补 `@Volatile`）、`RunscCommand.kt:309-328, 344-356`、`SupervisorConnector.kt:70-74`、`DevToolsProvider.kt:163-167`
+
+---
+
+## 第三章：Sentry 用户态内核 `runtime/core/sentry/`（Go，不含 `pkg/engine/`）
+
+### 3.1 `pkg/sentry/platform/asl/`（Go）
+
+#### [P1][并发活锁] `ensureExecThread` 并发创建线程失败导致 `threadID` 冲突与扩容永久活锁
+- **位置**：`runtime/core/sentry/pkg/sentry/platform/asl/address_space.go:235-257`、`pkg/hosted/host/host.go:369-373`
+- **现状与根因**：并发 goroutine A/B 分别取走 `id = 1` 与 `id = 2` 后解锁调用 `CreateThread`。若 A(`id=1`) 失败而 B(`id=2`) 成功，A 回滚执行 `as.createdThreads--`（回退为 2）；此后每次扩容都会再次取 `id = 2`，在 `host.go:369-373` 命中 `a.interrupts[2]` 已存在而失败并再次 `--`，导致**扩容永久活锁**且 `id = 1` 永久空洞。
+- **更优设计 / 修复方案**：用 `[2]uint64` 位图管理 `maxNativeThreads = 128` 槽位：锁内找首个 0 位并置 1，失败仅清对应位。
+
+#### [P1][资源泄漏 / 违背契约] `executorPool.sweepIdle` 在 `active > 0` 时永不淘汰空闲 executor
+- **位置**：`runtime/core/sentry/pkg/sentry/platform/asl/pool.go:172-188`
+- **现状与根因**：`if p.active > 0 { ...; return }` 仅将 `p.peak` 折半即早退，完全跳过 `p.available` 裁剪。有常驻 PID 1 的容器（`active >= 1` 恒成立）在突发并发后归还的最多 8 个空闲 executor 永不按 45s/90s 策略回收。
+- **更优设计 / 修复方案**：移除 `active > 0` 早退，在活跃态下同样按 `idleTargetLocked()` 与 `idleExecutorTTL` 淘汰超量或超期的空闲 executor。
+
+#### [P2][健壮性与去重] `reclaimFiles` 失败分支改调 `kill()`；`Context.submit` `waitDetaching` 重试收敛为单一循环
+- **位置**：`address_space.go:397-400`、`context.go:217-223, 246-252, 271-277`
+
+---
+
+### 3.2 `pkg/sentry/fsimpl/decorfs/`（Go）
+
+#### [P0/P1][死锁] `openRestrictedPath` / `searchRestrictedAncestor` 违反全局桶锁升序约定（ABBA 死锁）
+- **位置**：`runtime/core/sentry/pkg/sentry/fsimpl/decorfs/host_state.go:205-257`、`scrub.go:105, 167, 392`、`host_locks.go:146-169`
+- **现状与根因**：`quickScrub`/`scrubBucket` 持有 `buckets[idx]` 排他锁（含跨进程 `flock`）调用 `restoreDACLocked(idx)` → `openRestrictedPath` → `searchRestrictedAncestor`，后者直接对祖先目录执行 `fs.buckets[ancestorBucket].lock(true)`，未校验 `ancestorBucket > heldBucket`。与 `acquireBuckets` 的升序加锁协议存在真实 ABBA 死锁。
+- **更优设计 / 修复方案**：保持改动简洁（< 30 行）：仅在 `searchRestrictedAncestor` 发现 `ancestorBucket < heldBucket` 时返回哨兵错误，由外层 `quickScrub`/`scrubBucket` 释放当前桶锁后收集全部所需桶号经 `acquireBuckets` 升序重锁。
+
+#### [P1][并发竞态 / 权限语义] `Host.Scrub` 释放桶锁后盲目覆盖 `capTotal`，丢失并发 `security.capability` 计数
+- **位置**：`runtime/core/sentry/pkg/sentry/fsimpl/decorfs/scrub.go:225-235, 386, 412`、`host_metadata.go:115`
+- **现状与根因**：`Scrub` 逐桶解锁后无锁调用 `setCapTotal(totalCaps)`，会覆盖期间并发新增的 `security.capability` 计数（且任一桶 `scrubBucket` 报错返回 `0` 也会把有效计数清零），导致后续写文件时 `DropCapability()` 走 `capTotal == 0` 快速路径误跳过清除。
+- **更优设计 / 修复方案**：取消末尾盲目覆写，改为在持有每个桶锁期间按该桶清理前后差值增量调用 `addCap(delta)`。
+
+#### [P1][目录泄漏] `HostFile.birth` 回滚 `Mkdir` 失败调用 `UnlinkIfSame` 缺少 `AT_REMOVEDIR`
+- **位置**：`host_create.go:61-69, 127`、`host_name.go:172-178`
+- **更优设计 / 修复方案**：为 `UnlinkIfSame` 增加 `isDir bool`（或 `flags int`）参数，目录回滚传入 `unix.AT_REMOVEDIR`。
+
+#### [P2][状态不一致 & 内存序] `HostFile.SetStat` 部分失败漏调 `bumpAttr()` 且误报 `STATX_MODE`；`tableMapping.storeSlot` 对 `gen` 使用非原子写
+- **位置**：`host_metadata.go:179-184`、`metadata_table.go:237-239`
+- **更优设计 / 修复方案**：`setModeLocked` 成功后立即清除掩码位并由 `defer` 统一 `bumpAttr()`；`gen` 读写改用 `sync/atomic` 保证 ARM64 `STLR`/`LDAR` 屏障。
+
+---
+
+### 3.3 `pkg/sentry/gateway/`（Go）
+
+#### [P1][DoS / 并发上限绕过] TCP DNS 未受 `dnsSlots` 并发上限约束
+- **位置**：`runtime/core/sentry/pkg/sentry/gateway/dns.go:73-78, 93-131`
+- **更优设计 / 修复方案**：在 `serveDNSStream` 调用 `g.answer` 前同样获取/释放 `g.dnsSlots`（支持 `g.ctx.Done()` 中断）。
+
+#### [P1/P2][资源上限缺失 & 去重重构] `udpForwarder` 无上限且与 `engine/internal/network/proxy.go` 重复实现约 140 行 TCP/UDP 代理
+- **位置**：`pkg/sentry/gateway/publish.go:81-247`、`redirect.go:68-95`，对照 `pkg/engine/internal/network/proxy.go:77-238`
+- **现状与根因**：`proxy.go` 已导入 `gateway` 复用 `DialTCP`/`Relay`，却仍复制了整份 `acceptTCP`（同样存在 `time.Sleep(backoff)` 不响应 `ctx.Done()` 问题，P2）与按来源地址建连接并老化的 `udpProxy`（同样缺失 `clients` 数量上限，P1）。
+- **更优设计 / 修复方案**：在 `pkg/sentry/gateway` 暴露通用的 `ServeTCP(ctx, listener, onConn)`（内置 `time.NewTimer` + `select` 可取消退避）与带硬上限 LRU 淘汰的 `UDPForwarder`（通过回调注入 `read`/`write`/`dial`，`proxy.go` 仅在回调处理 `OOB` 源地址控制消息），一次性删除 ~140 行重复网络样板并在单一位置修复两处的 UDP 上限与关闭延迟。
+
+---
+
+### 3.4 `pkg/sentry/extensions/`（Go）
+
+#### [P0][跨进程 FD Use-After-Free & 去重重构] `ExportFencesHostFD` 返回未加引用的原始 `hostFD`，调用方在 `SCM_RIGHTS` 发送前即 `DecRef` 关闭 FD
+- **位置**：`pkg/sentry/extensions/internal/hostdev/syncfile.go:369-372`、`pkg/sentry/extensions/virtgpu/kms_atomic.go:419, 518-567`
+- **现状与根因**：单 fence 快速路径直接返回原始 `hostFD` 且 `finish == nil`、未 `IncRef()`。调用方 `buildWireCommitLocked` 在**显式 in-fence（L533–534）与隐式 write fence（L551–554）两条重复路径**均立即 `DecRef()`，随后才在 L419 经 `SCM_RIGHTS` 发送 FD。若是最后引用，FD 当场关闭（`EBADF`），更危险的是并发打开新文件复用该 FD 号会把无关宿主机 FD 误发给 `DisplayRole`。
+- **更优设计 / 修复方案**：
+  1. `ExportFencesHostFD` 单 fence 快速路径对 `pending[0]` 调用 `IncRef()` 并返回 `func(bool) { pending[0].DecRef() }`；
+  2. 将 `buildWireCommitLocked` 中显式与隐式两条重复的 fence 导出/回滚分支收口为单一出口（先统一产出 `(fences, release)`，再单处调 `ExportFencesHostFD` → `release()` → 失败回滚与追加切片），削减 ~25 行重复代码并从结构上锁定引用计数契约。
+
+#### [P1][并发竞态] `v4l2.videoFD.ensureDecoderLocked` 解锁创建解码器无串行化，且与 `REQBUFS(0)` 存在 TOCTOU
+- **位置**：`pkg/sentry/extensions/v4l2/device.go:501-536`、`ioctl_stream.go:25-67`
+- **更优设计 / 修复方案**：引入 `creatingDecoder`/`createDone` 串行化初始化，并在重获 `v.mu` 后复检 `outSlots`/`capSlots` 未被 `REQBUFS(0)` 释放。
+
+#### [P1/P2][Goroutine & FD 泄漏] `exportMergedFences` 在 fence 永不触发时永久阻塞
+- **位置**：`pkg/sentry/extensions/internal/hostdev/syncfile.go:379-414`
+- **更优设计 / 修复方案**：绑定设备/上下文关闭通道或合理超时，在关闭时唤醒 `eventfd` 并释放全部引用。
+
+#### [P2][资源/内存泄漏 & 超限文件] `virtgpu` / `v4l2` / `vinput` 多处资源回滚与边界缺陷
+- `virtgpu/kms_atomic.go:644-646`：legacy `SETCRTC` 每次泄漏匿名 `kmsBlob`（未清旧 `crtcModeID`）。
+- `virtgpu/kms_ioctl.go:700-712, 732-755` 与 `virtgpu/ioctl.go:201-204, 265-268`：`copyOutStruct` 失败未回滚已插入的 GEM handle。
+- `virtgpu/syncobj_wait.go:184-240`：`ioctlSyncobjEventfd` 未校验目标 FD 为 `eventfd` 且无并发 goroutine 上限。
+- `v4l2/ioctl_stream.go:162-167`：`ioctlExpBuf` 静默吞掉 `s.fenceFD` 的 `F_DUPFD_CLOEXEC` 错误导致无同步栅栏花屏。
+- `vinput/device.go:84-105, 412-438, 617-618`：`Hub.Close` 未等待 `pumpLoop`、`evdevFD.Read` 在 `CopyOut` 前弹出事件（`EFAULT` 丢事件）、末尾死代码。
+- **超 600 行文件**：`virtgpu/kms_ioctl.go`（1180 行）、`kms_atomic.go`（838 行）、`device.go`（746 行）、`kms_state.go`（701 行）、`kms_abi.go`（662 行）、`ioctl.go`（646 行）、`vinput/device.go`（618 行）、`hostdev/syncfile.go`（608 行）需按对象域拆分。
+
+---
+
+### 3.5 `pkg/hosted/` & `bind/`（Go）
+
+#### [P2][API 契约 / 生命周期 / cgo / 规模] `bytestream.Writer`、`ndkBinderClient` 与 `files/table.go`
+- `pkg/hosted/bytestream/writer.go:80-106, 140-150, 182-204`：当前生产调用方均派生自 `w.ctx` 故不触发死锁，但 `waitConsumed` 仍应增加 `case <-w.ctx.Done()` 加固 API 契约；`Writer.run` 通过 `recvDone` 等待 `receiveConsumed` 退出再返回。
+- `pkg/hosted/host/binder_android_arm64.go:188-191`：改为 `if readyPtr != nil { defer C.free(...) }` 与 `readyLen` 解耦。
+- `pkg/hosted/files/table.go`（900 行）：按职责拆分为 `table.go`、`policy.go`、`pressure.go`。
+
+---
+
+### 3.6 `pkg/sentry/boot/` & `pkg/roles/sentry/`（Go）
+
+#### [P1][生命周期 / 状态回退] `Sentry` 多处退出路径遗漏 `BeginShutdown`/`FinishShutdown`；`PauseAsync`/`ResumeAsync` 可能覆盖 `STOPPED` 终态
+- **位置**：`pkg/roles/sentry/server_android_arm64.go:325-338, 448-466, 537-560`、`subcontainer_android_arm64.go:96-102, 182-191`、`platform/asl/platform.go:178-187`
+- **更优设计 / 修复方案**：将三处关停路径统一收敛到单一幂等 `s.shutdown(runtime)`（配对调用 `BeginShutdown`/`FinishShutdown` 并置 `s.stopping = true`）；`PauseAsync`/`ResumeAsync` 回写 `s.status` 前校验 `!s.stopping && s.status != CONTAINER_STOPPED`。
+
+#### [P1/P2][竞态 / 泄漏] `Runtime.Redirect` 无锁访问 `r.Kernel` 且未检查关闭状态
+- **位置**：`pkg/sentry/boot/redirect.go:23-43`
+- **更优设计 / 修复方案**：先持 `r.mu.Lock()` 并调用 `r.requireKernelLocked()` 再操作 stack 与 `r.redirects`。
+
+#### [P2][一致性 / 取消 / 规模] `StartSubcontainer` 遗漏 `applyGraphicsEnv`；`ExtractToDirAsync` 关 `O_NONBLOCK` 无法取消；`boot/{container,mounts}.go` 超 600 行
+- **位置**：`boot/subcontainer.go:268`、`roles/sentry/archive_android_arm64.go:79-83`、`boot/container.go`（663 行）、`boot/mounts.go`（612 行）、`boot/filesystems.go:82-127`（P3 重复清理样板）
+
+---
+
+## 第四章：容器引擎与跨语言契约（Go / Protobuf / Rust）
+
+### 4.1 `runtime/core/sentry/pkg/engine/`（Go）
+
+#### [P0][并发竞态 / Panic] `(*task).Start` 并发调用或失败重试触发 `stdio[0]` 越界 Panic
+- **位置**：`runtime/core/sentry/pkg/engine/task.go:162-198`（对比 `exec.go:178-179`）
+- **现状与根因**：`Start` 持锁取出并清空 `t.stdio = nil` 却保留 `t.status == CreatedStatus`。二次并发进入或失败重试时访问 `stdio[0]` 直接触发 index out of range Panic。
+- **更优设计 / 修复方案**：锁内校验 `len(t.stdio) == 3` 并切换至显式 `starting` 中间态，禁止重入；失败时推进到终态而非保留伪 `CreatedStatus`。
+
+#### [P0][死锁] `runBuildkitProcess` 在 `p.Start(ctx)` 失败时 `ioSet.Wait()` 与 `task.Delete()` 顺序倒置
+- **位置**：`runtime/core/sentry/pkg/engine/buildkit_executor.go:224-239, 343-350`
+- **现状与根因**：`runBuildkitProcess` 在 `p.Start(ctx)` 之前注册 `defer ioSet.Wait()`。当 `p.Start` 失败时，内层 `defer ioSet.Wait()` 先于外层 `runContainer` 的 `defer task.Delete()` 运行，FIFO 对端仍被未删的 `task`/`execProc` 持有，`ioSet.Wait()` 永久死锁。
+- **更优设计 / 修复方案**：`p.Start(ctx)` 失败分支显式先 `ioSet.Cancel()` 再 `Wait(); Close()`，或仅在 `p.Start` 成功后注册常规 `Wait()`。
+
+#### [P1][资源泄漏 / 竞态集群] `pkg/engine` 6 项高危并发与资源泄漏缺陷
+1. **BuildKit `Exec` 漏调 `execProc.Delete()`**：`buildkit_executor.go:276-281` → 成功后立即 `defer execProc.Delete(context.WithoutCancel(ctx))`。
+2. **`network.Host.Close()` 未等代理 goroutine 退出即销毁 netstack**：`internal/network/host.go:98-109`、`proxy.go:46-75, 89-109, 132-178` → 在 `Host` 维护全局 `proxyWG` 于 `stack.Destroy()` 前 `Wait()`（并与 §3.3 合并复用 `gateway.ServeTCP`/`UDPForwarder`）。
+3. **`(*applier).replace` 替换目录未清子目录 FD 缓存**：`internal/layer/apply.go:185-210` → `RemoveAll` 前清理所有 `k == name || strings.HasPrefix(k, name+"/")` 的缓存句柄。
+4. **`containerFS.archiveRunning`/`extractRunning` 双向错误传播不对称**：`containerfs.go:186-283` → `archiveRunning` 下游失败时 `cancel()` 终止 Sentry；`extractRunning` 在 `<-copyDone` 与 `<-ctx.Done()` 间 `select` 避免慢输入流阻塞卡死。
+5. **`(*taskRuntime).Delete` 缺少并发去重**：`runtime.go:471-496` → 原子标记 `deleting`，避免重复下发 `DeleteAsync` 与重复 `TaskDelete` 事件。
+6. **`(*driver).deleteNetworkLocked` 未先撤回已发布端口且中途失败状态分裂**：`internal/network/bridge.go:166-182` → 先 `unpublish` 再 `deletePair`，用 `errors.Join` 汇总错误完成全部清理。
+
+#### [P2][生命周期 / 安全 / 清理 / 去重] `differ` 清理、`Daemon` 启停幂等性、`apiTunnel` 上行等待、`probeRegistry` TLS 范围与路径剪枝去重
+- **位置**：`differ.go:87-96`（切片 + 单 `defer` 逆序关闭中途失败的 processor 链）、`engine.go:164-170, 292-300`（`StopAsync` 加 `sync.Once`）、`tunnel.go:57-95`（关闭 `api` 后等 `uploadDone`）、`config.go:34-44`、`probe.go:247-255, 307`（`fetchProbeToken` 仅当 `realm` 在 `insecure-registries` 时跳过 TLS 校验）、`buildkit_fileop.go:458-467` vs `internal/layer/copy.go:310-318`（合并 include 前缀剪枝）、`exec.go:146-150, 241-246`（避免持子锁调父锁）。
+
+---
+
+### 4.2 `contracts/proto/`（Protobuf）
+
+#### [P1][跨语言契约边界错位] `DescriptorImport.kind` 为无类型 `uint32`，其唯一枚举值泄露在 guest `shim-abi` 中
+- **位置**：`contracts/proto/rosetta/hosted/executor.proto:29-33`、`contracts/shim-abi/src/lib.rs:288-289`
+- **更优设计 / 修复方案**：在 `executor.proto` 定义 `enum DescriptorKind` 替换裸 `uint32`，直接从 `shim-abi` 删除 `EXECUTION_RESOURCE_IMAGE`（无向后兼容包袱）。
+
+#### [P2][状态建模与契约一致性] `oneof` 布尔哨兵、手写 `has_chown`、重复消息
+- **位置**：`runsc/runsc.proto:7, 10-11, 218-221, 241, 253`、`hosted/stream.proto:14`、`hosted/bindings.proto:122, 178-200`、`display/agent.proto:35-38, 56-59`
+- **更优设计 / 修复方案**：无载荷 `oneof` 分支统一用 `google.protobuf.Empty` 并删 5 个自定义空消息；`ExtractOptions` 用嵌套 `Owner chown` 替代 `has_chown + uid + gid`；`SupervisorStartResult`/`PathStat` 改为 `oneof result`；合并 `ClipboardChanged`/`ClipboardSet` 为 `ClipboardPayload` 并删无用 `go_package`；`runsc.proto` 对齐 `java_multiple_files = true`。（注：不建议为迎合 `buf.yaml` 全局重开枚举前缀 lint 而批量重命名现有稳定枚举。）
+
+---
+
+### 4.3 `contracts/shim-abi/`（Rust）
+
+#### [P1][跨语言协议不一致 & 溢出] `ExecutionConfig::validate()` 漏检 `bridge_cache` 上界溢出；`encode_syscall`/`decode_syscall` 缺范围校验
+- **位置**：`contracts/shim-abi/src/lib.rs:234-268`（对照 `extensions/shim/device.go:83-98`）
+- **更优设计 / 修复方案**：`validate()` 补齐 `bridge_cache.checked_add(size_of::<ExecutionBridgeCache>() as u64).is_some()`；保持 `encode_syscall`/`decode_syscall` 为轻量 `const fn`——前者直接 `assert!(a64_nr < EXECUTION_SYSCALL_MAX)`（或返回 `Option<u16>`），后者判断 `encoded == 0 || encoded > EXECUTION_SYSCALL_MAX` 返回 `None`，不引入多余错误类型。
+
+#### [P2][ABI 健壮性] ioctl 尺寸硬编码、`nan_mode`/`round_mode` 裸整数、`ExecutionBridgeCache` 缺统一对齐常量、`flags` 缺合法位掩码
+- **位置**：`contracts/shim-abi/src/lib.rs:103, 124, 183-186, 215-216, 272-273, 286`（交叉影响 `hosted/code.rs:157-162`）
+- **更优设计 / 修复方案**：`SHIM_PREPARE_EXECUTION` 改为 `(size_of::<ExecutionConfig>() as u32) << 16`；为模式字段提供 `#[repr(u16)]` 枚举与 `TryFrom<u16>`；统一页对齐常量与 `EXECUTION_VIEW_FLAGS_MASK`。
+
+#### [P3][更优雅 Rust 设计] `validate()` 返回 `Result<(), ConfigError>` 并声明 `#![no_std]`，清理过期路径注释
+- **位置**：`contracts/shim-abi/src/lib.rs:3, 246-268`、`tools/xta64-bindings/src/execution.rs:95`
+
+---
+
+## 第五章：DBT 执行引擎 `runtime/core/shim/`（Rust）
+
+> **安全边界亮点**：全 crate 875 个 `.rs` 文件中，`frontend/`、`ir/`、`backend/`、`state/` 为 **0 `unsafe`**，`unsafe` 严格收敛在 `src/runtime/` 内。
+
+### 5.1 `runtime/cache/`（SHC3 持久缓存）
+
+#### [P1][并发竞态 & 更优雅无锁设计] `MappedStore::rotate` 与 `open_readonly` 代际撕裂读 → 用单一 `AtomicU64` 彻底消除 3 字段与重试循环
+- **位置**：`runtime/core/shim/src/runtime/cache/store.rs:419-446, 495-500, 590-611`
+- **现状与根因**：`rotate()` 先 `Relaxed` 写 `previous_gen`/`current_gen`，最后 `Release` 递增 `epoch`；读者 `open_readonly()` 可读到撕裂组合（如 `(1, 1)`）并通过校验（因 SHC3 代际文件不可变且下次 `needs_remap()` 会自愈，不致内存破坏，定 P1）。**红队关键警示**：不可改为“偶/奇 Seqlock”，因为在跨进程共享 mmap 上若写者置奇数后被 Android OOM Kill，`epoch` 将永久停在奇数导致所有读者永久失败。
+- **更优设计 / 修复方案**：源码存在严格不变量：`open_writable` 初始化 `current_gen = 1, previous_gen = 0, epoch = 1`，每次 `rotate()` 令 `next_gen = current_gen + 1, prev_gen = current_gen, epoch += 1`——即 **`previous_gen == current_gen - 1` 且 `epoch == current_gen` 恒成立**。将 3 个字段合并为**单一单调 `current_gen: AtomicU64`**，写者建好新代后单次 `store(next_gen, Release)`，读者单次 `load(Acquire)` 直接推导出 `previous_gen = current_gen - 1`（`> 0` 时打开）。彻底免疫撕裂读与跨进程写者崩溃，同时净删 Seqlock 与 4 次重试循环。
+
+#### [P1][跨进程一致性] Android 清理 `code_cache` 后只读进程永久钉死在已 unlink 的旧 `meta` inode
+- **位置**：`runtime/core/shim/src/runtime/cache.rs:190-217`、`cache/store.rs:531-533`
+- **更优设计 / 修复方案**：保持热路径零 syscall，但在连续冷 miss 达到固定内部阈值时执行一次轻量 `stat` 核对 `(st_dev, st_ino)`，不一致则重建只读映射。
+
+#### [P2][热路径冗余 & 文件拆分] `append_batch` 重复两次 64 槽线性探测；`cache/store.rs` 超 600 行（637 行）
+- **位置**：`runtime/core/shim/src/runtime/cache/store.rs:198-225, 279-335, 614-631`
+- **更优设计 / 修复方案**：删除 `append_batch` 中的 `contains_exact` 预检，直接消费 `try_append` 返回的 `Some(None)`；合并 `read_record` 与 `read_record_unchecked_key`；将 `Generation` 与 `MappedStore` 拆为两个子模块。
+
+---
+
+### 5.2 `runtime/{memory,arena,native,protocol,hosted,signal}/`
+
+#### [P1][`unsafe` Soundness] `Sync` 共享类型上的破坏性清理方法暴露为 safe `fn`
+- **位置**：`runtime/arena/owners.rs:179-206`（`Owners::truncate(&self, ...)`）、`runtime/native/table.rs:104-117, 195-224`（`Region::clear(&self)`、`JumpTables::clear`/`reset(&self)`）
+- **更优设计 / 修复方案**：标为 `unsafe fn` 并补齐 `# Safety`；更进一步将 `RunControl` 的暂停守卫 `&Suspension<'_>` 作为零成本排空凭证参数传入，编译期静态强制“所有执行线程已暂停”。
+
+#### [P1][逻辑 Bug / SMC 漏失效] `AddressSpace::code_aliases` 仅检查 `range.start` 所在映射
+- **位置**：`runtime/memory/address_space/source.rs:51-83`，调用方 `hosted/state/synchronization.rs:192-211`
+- **更优设计 / 修复方案**：遍历 `self.ledger.overlapping(range)` 对每个含 `resource` 的子区间分别收集同 `identity()` 的 `PROT_EXEC` 别名并去重。
+
+#### [P1][并发 / 异常安全] `JumpTable::insert` 先向原子根槽发布裸指针再加锁入队
+- **位置**：`runtime/native/table.rs:263-281`
+- **更优设计 / 修复方案**：冷路径先持 `leaves` 锁并二次检查 `slot.load(Acquire) == 0`，先 `leaves.push(leaf)` 托管所有权，最后再 `slot.store(base, Release)` 发布（热路径保持无锁）。
+
+#### [P1][并发竞态] `sync_code_after_edit` 在 `grants_exec && !paused` 路径未推进 `code.revision()`
+- **位置**：`runtime/hosted/state/mapping.rs:130-139`、`hosted/code/coherence.rs:82-88, 146-152`、`hosted/state/source.rs:333-335`
+- **现状与根因**：`Code::unadmit` 不递增 `self.revision`，仅授予 `PROT_EXEC` 时未调用 `code.synchronized()`，锁外并发编译线程仍能通过 L333 校验准入带过期 `deferred` 边的产物。
+- **更优设计 / 修复方案**：在 `if paused || grants_exec` 分支统一调用 `code.synchronized()?`。
+
+#### [P2][边界 / Drop 顺序 / 回滚泄漏 / 规范]
+- `hosted/code/coherence.rs:166-186`：`Code::readers` 缺逆序区间守卫（`BTreeSet::range` 可 Panic），`Code::window` 在 `u64::MAX` 饱和边界漏 `(u64::MAX, X64)`。
+- `hosted/state.rs:27-28`：`State` 中 `space` 先于 `protocol` 声明，与 `ProtocolRegion::map` 要求先 drop `protocol` 的契约相反。
+- `signal/install.rs:24-49`：`rollback` 未 `Box::from_raw` 回收 `OLD[i]` 泄漏堆内存；`runtime/execution.rs:188-191` `AtomicBegin` 缺重入断言；多处 `unsafe` 缺 `// SAFETY:`（`synchronization.rs:154`、`signal/{mask,forwarding,stack}.rs`、`filter.rs`、`address_space.rs:99`）。
+- `protocol/slot.rs:375-415, 440-475`：抽取公共 `finish_doorbell` 消除重复门铃状态机；`hosted/state/run.rs`（248 行）与 `hosted/attach.rs`（142 行）按职责拆分。
+
+---
+
+### 5.3 `backend/`、`frontend/` 与 `ir/`
+
+#### [P2][更优雅 Rust 设计] `compact_layout.rs`（599 行）镜像整套 `recovery` AST 仅为了重定位 `GuestPc`，且 `encode_pc` 与 `decode_pc` 溢出校验不对称
+- **位置**：`runtime/core/shim/src/backend/artifact/compact_layout.rs:12-599`（对照 `package.rs:68-70`）
+- **现状与根因**：复制了 8 个 `Compact*` 镜像类型和双向转换，唯一实质变化只是把 `GuestPc(u64)` 转为相对 `entry` 的 `i64`；`encode_pc` 直接 `wrapping_sub` 与 `decode_pc` 不对称（48-bit 用户态 VA 下不会溢出，定 P2）。
+- **更优设计 / 修复方案**：将 `Location<P = u64>` / `Value<P = u64>` 泛型参数化（或统一使用相对 `entry` 的偏移），并复用公共 `checked_delta(entry, pc)`，消除约 450–500 行镜像样板并杜绝双份定义漂移。
+
+#### [P2][结构拆分与可读性] `compile.rs` 7 元组、`memory.rs` 魔数与 5 个超 600 行前端/后端文件
+- **位置**：`backend/compile.rs:72-127`（引入私有 `AssembleInput<'a>` 替换 7 元组）、`backend/memory.rs`（671 行，抽 `const fn` 编码辅助替代 AArch64 魔数）、`backend/vector/upper.rs`（685 行，`vector_usage` 下沉为 `VectorOp::used_registers`）、`frontend/x64/simd.rs`（982 行）、`frontend/x64/operation.rs`（769 行）、`ir/vector.rs`（806 行）。
+
+---
+
+## 第六章：宿主音频与显示原生层（Rust / C / C++）
+
+### 6.1 `runtime/audio/native/`（Rust + PulseAudio C API）
+
+#### [P1][可靠性 / 状态机] 单例 `AudioRole` 在 Oboe 连续重试 1.55s 失败后永久死亡
+- **位置**：`runtime/audio/native/src/output.rs:281-302`、`src/pulse/sink.rs:239-256`
+- **现状与根因**：5 次退避（累计 1.55s）失败后 `SinkIo` 永久退出、将 sink 永久置为 `PA_SUSPEND_UNAVAILABLE`。Android `audioserver` 重启或蓝牙路由抖动超过 1.55s 即导致全容器永久无声。
+- **更优设计 / 修复方案**：降级为有界上限退避（50ms → 2s），无流时停止探测保持零空载 CPU，待 `activity` 再次活跃时自动重建 Oboe 流。
+
+#### [P2/P3][FFI 加固 / SPSC 不变量 / RAII]
+- `src/pulse.rs:100-103`、`src/pulse/sink.rs:44-49`、`src/pulse/limits.rs:77-78`（P2）：PA 内部 `pa_xnew0` OOM 默认 `abort()`，但仍建议统一 `NonNull::new` 加固（尤其 `pa_scache_get_name_by_id`）。
+- `src/ring.rs:17-23, 37-47`（P2）：`Ring::new` 断言 `is_power_of_two()`，`Ring::write` 按剩余容量截断。
+- `src/pulse.rs:47-53, 139-162`、`src/pulse/sink.rs:23-36, 141-173`（P3）：`Server`/`Sink` 裸 `*mut` 改为 `NonNull` RAII 包装，消除半初始化析构分支。
+
+---
+
+### 6.2 `runtime/display/native/`（Rust + C++）
+
+#### [P0][POSIX / Rust 2024 UB] 在多线程进程工作线程中调用 `std::env::set_var` / `remove_var`
+- **位置**：`runtime/display/native/src/kumquat.rs:235-244`（`init_kumquat`）
+- **现状与根因**：`init_kumquat` 运行在 `rosetta-kumquat` 线程，此时 ART/Binder/Tokio/`VideoServer` 均已多线程运行，改写全局 `environ` 构成真实 UB。
+- **更优设计 / 修复方案**：通过 `stream_renderer_init` 配置参数或 C++ 桥接传参，彻底移除运行期 `set_var`/`remove_var`。
+
+#### [P0][资源泄漏 / 生命周期 & 更优雅 RAII 组合] `start_display_stack` 部分失败未回滚，且 `RunningSession`/`NativeDisplaySession` 缺少 `Drop`
+- **位置**：`runtime/display/native/src/session.rs:276-285, 420-576`、`bridge/android_window_bridge.cpp:101-141`
+- **现状与根因**：`KmsServer::start`（L506）、`AgentBridge::start`（L519）、`InputHub::start`（L543）失败 `?` 早退时未回收 `Arc::into_raw(video_frames)` 与 C++ 全局 `gExternalAhbResolver`；且 `RunningSession`/`NativeDisplaySession` 均无 `Drop`。
+- **更优设计 / 修复方案**：定义零成本 RAII 类型 `struct ExternalAhbResolverGuard(*const VideoFrameStore)`（`Drop` 内注销回调并 `Arc::from_raw`），按结构体字段声明顺序（逆序析构：`kms` → `input` → `agent` → `presenter` → `kumquat` → `resolver_guard`）交由 Rust 编译器生成析构链，直接删除 `cleanup_failed_stack`、`resolver_owner: Mutex<Option<usize>>` 与全部手写回滚分支。
+
+#### [P0][单包 OOM DoS] Kumquat `handle_submit_3d_packet` 未校验 `num_in_fences` 上限
+- **位置**：`runtime/display/native/src/kumquat_client.rs:231-248`
+- **现状与根因**：L238 直接 `Vec::with_capacity(cmd.num_in_fences as usize)`，客体单包即可触发宿主机 `DisplayRole` 进程 OOM abort。
+- **更优设计 / 修复方案**：限制 `num_in_fences <= 64`（与 `SCM_RIGHTS` 上限一致）并改用 `try_reserve`。
+
+#### [P1][所有权泄漏 / 停机竞态 / Tokio 阻塞 / 状态失步 / 资源泄漏]
+1. **Kumquat 缺失 `ctx_id` 与 `syncobj` 所有权绑定**：`kumquat_client.rs:314-476`、`kumquat_sync.rs:45-63` → 校验 `self.contexts.contains(&ctx_id)` 并在 `ClientConnection` 记录 `owned_syncobjs` 于 `Drop` 统一清理。
+2. **停机 `abort()` 不等待导致 teardown 竞态**：`kms/server.rs:231-242`、`kms/input.rs:112-123`、`kms/agent.rs:189-205`、`session.rs:318-365` → 改为取消通知 + 有界 `await JoinHandle`，确保 `pending_fence_task` 及所有 gfxstream 访问结束后再 `kq.stop()`。
+3. **Tokio 异步任务及持锁期间同步 `poll(100ms) × 10`**：`kms/seqpacket.rs:180-219`、`video/conn.rs:579-614`、`kms/input.rs:275-286` → 合并两处重复 SEQPACKET 代码为统一 `AsyncFd::writable()` 异步发送，并在解锁后发送。
+4. **`SurfaceControlPresenter` 事务未 `apply` 先改槽位状态**：`presenter/surface_control.rs:387-400` → 先 `ensure_fallback_slot` 成功再 `detach_unused_slots`。
+5. **3 处错误路径泄漏（外加 1 处 P2）**：`syncobj_registry.rs:139-171`（`mmap` 泄漏 → 封装 `MappedSyncPage`）、`presenter/egl_shader.rs:41-43, 59-118`（`OffscreenTarget` 与 `EGLImageKHR` 泄漏）、`video/instance.rs:210-263`（提前 `pop_front` 失败吞掉 V4L2 capture 槽位）；另 `video/image_reader.rs:208-224`（P2，先将 `fence_fd` 包成 `OwnedFd` 再判 `raw_img.is_null()`）。
+
+#### [P2][性能与文件规模] 每帧重复导出 3D AHB；2D 上传 64 KiB 栈分配；5 个文件超 600 行
+- **位置**：`surface_control.rs:90-96, 237`（627 行）、`ahb_2d.rs:453`（改为结构体复用 `Vec<u8>`）、`session.rs`（995 行）、`kms/state.rs`（888 行）、`viewport.rs`（640 行）、`video/conn.rs`（614 行）。
+
+---
+
+### 6.3 `runtime/display/activity-native/`（Rust + NDK `GameActivity` C FFI）
+
+#### [P1][并发竞态 / 丢包卡键 / 手势状态机 / FFI 边界]
+1. **`detach_input_channel` 分两次加锁存在 TOCTOU**：`bridge.rs:58-64` → 在同一次 `inner.lock()` 内完成 `release_all` 与 `channel_fd = None`。
+2. **`FdPacketSink::send_packet` 遇 `EAGAIN` 静默丢包致卡键/卡触控**：`android_runtime.rs:231-244` → 区分可丢弃移动包与不可丢弃状态变更包，为后者引入有界队列 + `ALooper` `ALOOPER_EVENT_OUTPUT` 按需监听。
+3. **`PointerEngine` 手势 Bug**：`pointer.rs:327-364, 582-592` → `handle_secondary_down` 拦截 `Phase::WaitAllUp`；3→2 指抬起时同步重算 `two_last_span` 防止缩放瞬跳。
+4. **负 `pointerCount` 强转越界读**：`android_runtime.rs:468` → 改 `usize::try_from(ev.pointerCount).unwrap_or(0).min(max_ptrs)`。
+
+#### [P2/P3][边界 / IME 哨兵 / `Drop` / 去重与拆分]
+- `evdev.rs:96-125`、`engine.rs:399-415`（P2）：`EvdevBatch` 超过 255 事件（>63 组合键）时自动分段 flush，避免 `self.count as u8` 截断。
+- `ime.rs:169-198`：计算 `del_before_u16` 时剥离未发送给客体的 `\u{200B}` 哨兵，避免整段替换多删 1 字符。
+- `bridge.rs:12-30, 203-209`：为 `DisplayActivityBridge` 实现 `Drop` 调用 `self.queue.close()`。
+- 抽离 `pointer.rs`（742 行）与 `multitouch.rs` 重复的 `LongPressTimer` / `ThreeFingerTracker`；拆分 `android_runtime.rs`（704 行）与 `engine.rs`（662 行）。
+
+---
+
+## 第七章：客体图形栈与 x64 兼容层（Rust / C / Shell / JS / Python）
+
+> **客体命名边界核查**：运行期可见面（路径 `/mnt/asl/`、`/run/asl/`、二进制、共享库、D-Bus、XIM）严格遵守 `asl`/`ASL`；仅存 2 处构建期/未打补丁常量残留（P2）：`guest/xta64/src/lib.rs:25` 的 `INTERP_SLOT_MAGIC = b"ROSETTA_XTA64_INTERP_V1\0"`（建议与 `xta64-elf-patch` 同步改为 `ASL_XTA64_INTERP_V1\0`）与 `guest/graphics/agent/build.rs:22-41` 的 `ROSETTA_PROTO_ROOT`/`ROSETTA_AGENT_PROTO`。
+
+### 7.1 `guest/graphics/`（Rust / Shell / JS / Python）
+
+#### [P1][Bug / UB / 并发 / 资源耗尽]
+1. **`gbm_bo_map` 硬编码 4 Bpp 导致 16F 偏移错与 NV12/P010 越界 UB（Rust）**：`gbm/src/map.rs:116-118` → 在 `gbm/src/drm.rs:186-244` 建立单一只读 **`FormatInfo` 真值表**（`{ virgl, planes, bpp, plane0_bytes, uv_height_div }`），统一收口 `format_to_virgl`/`format_plane_count`/`format_bpp`/`format_plane0_stride_and_size` 及 `gbm_bo_map` 像素偏移（配合 `checked_mul`/`checked_add` 校验 `end_off <= bo_ref.size`），一次性消除 5 处分散格式分支。
+2. **`asl_gbm_surface_acquire_back_fd` 失败永久丢失 Ring 槽位（Rust）**：`gbm/src/surface.rs:285-299` → 先 `front()` + `gbm_bo_get_fd` 成功后再 `pop_front()` 迁移状态。
+3. **`libasl-gles.so` 与 `libasl-egl.so` 均在运行期惰性调用 `libc::setenv` 触发多线程 POSIX UB（Rust）**：`gles/src/lib.rs:96-117`、`egl/src/backend.rs:115` → `.init_array` 在 `dlopen` 场景同样处于多线程期；正确根治是在客体会话启动脚本预先导出 gfxstream 环境变量，库内仅 `getenv` 消费并删除两处运行期 `setenv`，同时抽取两处重复的 `library_dir`/`sibling_dir` 探测。
+4. **`egl/src/display.rs` 持全局 `REG` 锁调原生阻塞 EGL 且跨 FFI `unwrap()`（Rust）**：`egl/src/display.rs:287-297, 307-347`、`egl/src/platform/{surfaces,device,image}.rs`、`desktop_gl.rs:151` → 持锁仅 `mem::take` 句柄，释放 `REG` 后再调原生 EGL；统一安全解锁与 `if let Some(f)`。
+5. **`va_export_surface_handle` 解锁导出 dma-buf 未 pin `cap_index`（Rust）**：`vaapi/src/picture.rs:521-537` → 复用 `CapturePinGuard`（对齐 `image.rs:368-378`）。
+6. **`login1` 日志汇与 `wl_ime` 剪贴板无上限派生阻塞 OS 线程（Rust）**：`agent/src/login1.rs:459-481`、`agent/src/wl_ime.rs:320-336, 349-356` → 注意 `--session-broker` 使用 `zbus::block_on` 而非 Tokio，`wl_ime` 运行在独立 OS 线程未持有 Tokio `Handle`；应分别改为：`login1` 复用 `zbus`/async-io（或原子并发上限），`wl_ime` 将剪贴板管道设 `O_NONBLOCK` 直接接入自身 `poll` 事件循环（或显式传入主线程 Tokio `Handle`）并加读写超时。
+
+#### [P2][防御加固 / Shell & JS / 协议语义 / 性能 / 去重与文件规模]
+- `vaapi/src/driver.rs:176-179`：`get_driver(ctx)` 返回 `Option<&'a AslVaDriver>` 防御 `vaTerminate` 后误用。
+- `assets/bin/asl-desktop-session:287-288`（Shell）：封装 `cleanup_session()` 判非空后再 `kill`，`INT`/`TERM` 仅 `exit 130/143` 收口到单一 `EXIT` trap（避免非 GNOME 下 `IBUS_PID=""` 导致 `kill "" "$AGENT_PID"` 漏杀 `asl-guest-agent`）。
+- `egl/src/platform/image.rs:220-239, 346-378`：YUV 格式返回 `external_only = EGL_TRUE`；`collect_pairs` 用 `u32::try_from(k)` 拒绝高位截断。
+- `gbm/src/bo.rs:190-220`：多平面 `GBM_BO_IMPORT_FD_MODIFIER` 通过 `fstat` 校验 `fds[1..]` 与 `fds[0]` 同内核对象，不同则返回 `ENOTSUP` 而非静默丢弃。
+- `vaapi/src/v4l2.rs:450`：移除逐帧 `refresh_capture_geometry()` 冗余 ioctl，仅在 `streamon` 和 `SOURCE_CHANGE` 刷新。
+- `assets/share/gnome-shell/extensions/asl-bridge@asl.local/extension.js:46-49, 74-88`（JS）：保存并清理 `_suppressTimerId`，在 `disable()` 和重复 `SetClipboard` 时 `GLib.source_remove`。
+- **去重与超限拆分**：`egl/src/wayland.rs`（720 行）、`vaapi/src/picture.rs`（619 行）、`agent/src/wl_ime.rs`（741 行，合并 `ext`/`wlr` 镜像剪贴板状态机并抽公共 `poll_fd_with_wake`）；抽离 6 处重复 EGL 属性解析与 2 处 `sync_file` 导入；`pack_bundle.py:190-225`（Python）用 `realpath` 解析 SONAME 替代 34 处硬编码补丁版本号。
+
+---
+
+### 7.2 `guest/xta64/`（Rust + Box64 C）
+
+#### [P1][信号竞态] `callback::dyna_call` 在同步返回浮点状态前过早清除 `floating_live` 与 `CURRENT_RUN`
+- **位置**：`guest/xta64/src/callback.rs:72-81`（对比 `run.rs:115-119`、`signals.rs:49-59`）
+- **更优设计 / 修复方案**：将 `sync_returned_floating(...)` 移至清除 `floating_live = 0` 与恢复 `CURRENT_RUN` 之前（加 `compiler_fence(Ordering::Release)`）。
+
+#### [P1][UB / 并发竞态] `bridges::note_bridge` 存在 `rip <= 1` 下溢/空指针解引用，且与 `free_bridge` 存在无锁槽位复用撕裂竞态
+- **位置**：`guest/xta64/src/bridges.rs:84-91, 107-122, 163-185`（对照 `contracts/shim-abi/src/lib.rs:177-189`）
+- **更优设计 / 修复方案**：改用 `checked_sub(1)` 并拒绝 `pc == 0 || pc == u64::MAX`；槽位复用需与 `shim` 读侧契约同步改造（因 `EXECUTION_BRIDGE_SLOTS = 4096`、`PROBES = 8`，不可仅加永久墓碑以免频繁 `dlopen`/`dlclose` 耗尽探测链，应配合安全点/纪元整表回收或原子版本号校验）。
+
+#### [P2][FFI 健全性与去重] `exports::FreeBridge` 缺 `unsafe`；`run::run` 与 `callback::dyna_call_slow` 重复单步执行状态机
+- **位置**：`guest/xta64/src/exports.rs:48-52`、`run.rs:101-123`、`callback.rs:105-128`
+- **更优设计 / 修复方案**：`FreeBridge` 标为 `unsafe extern "C" fn`；提取统一 `step_execution` 收口双份状态机（一并根治浮点同步顺序分叉）。
+
+---
+
+## 第八章：开发者工具、构建系统与桥接工具（Python / Starlark / Kotlin / Go / Rust）
+
+### 8.1 `devtools/cli/`（Python）
+
+#### [P0][并发安全 / Win32 句柄 UAF] `NamedPipeConn`/`NamedPipeServer` `close()` 与 `read()`/`accept()` 存在 HANDLE Use-After-Close 竞态
+- **位置**：`devtools/cli/src/devtools_cli/npipe_win.py:235-285, 351-370, 434-499`
+- **现状与根因**：`read()`/`accept()` 释放锁后裸持 `handle`/`_cancel_event`/`_stop_event` 执行 `ReadFile`/`WaitForMultipleObjects`，而 `close()` 仅拿 `_write_lock`（`read()` 不拿）即直接 `DisconnectNamedPipe` + `CloseHandle`。
+- **更优设计 / 修复方案**：引入 in-flight I/O 引用计数 + `_lock`：`close()` 仅置 `_closed` 并触发 `SetEvent` + `CancelIoEx`，由最后一个离开的持有者统一 `DisconnectNamedPipe` 与 `CloseHandle`。
+
+#### [P1][HTTP/2 协议缺陷 / 连接泄漏]
+1. **HTTP/2 漏确认 padding 流控字节 & 正常关闭强发 `RST_STREAM(CANCEL)`**：`h2_connect.py:114, 135-145, 298-313`、`commands/docker.py:374-380` → 对 `flow_controlled_length - len(data)` 立即确认；跟踪双向 `END_STREAM` 清理 `_streams`，正常收尾不发 `RST_STREAM`。
+2. **`H2ConnectPool._acquire` 与 `docker.py:_on_conn` 取消窗口连接泄漏**：`h2_connect.py:418-436`、`commands/docker.py:250-266` → 对取消的 `dial` 挂 done callback 关闭同 tick 已完成的 `writer`；`_on_conn` 同步 `active_conns.add(conn)`。
+
+#### [P2][资源清理 / 状态机 / CLI 语义]
+- `commands/runsc.py:31-135, 239-282`、`session.py:164-178, 308-312`：在 `EdgeSession.run()` 外层 `finally` 兜底关闭 `_AsyncStdinInput` 并按需惰性创建（单次短命 CLI 退出由 OS 回收，定 P2）。
+- `session.py:328-332, 352-383`、`click_go.py:64-71`：保存 `_release` 后台 task 强引用；`start_rejected` 时置 `terminal = True`；`GoBoolFlag` 隐式支持 `--no-<name>` 对齐 Go `flag` 后写覆盖前写语义。
+
+---
+
+### 8.2 `bazel/` 与根构建配置（Starlark / Python）
+
+#### [P1][约定违背] `bazel/overlays/` 违反通用命名铁律，硬编码 `@rosetta` 与 `/mnt/asl/...`
+- **位置**：`bazel/overlays/box64.BUILD.bazel:2`、`pulseaudio.BUILD.bazel:2, 234-235, 554`、`mesa_linux_zink.BUILD.frag:24, 1538`
+- **更优设计 / 修复方案**：跨仓引用主仓规则统一改为 `@@//`；`execinfo`/`ltdl_stub` 与 `DEFAULT_DRIVER_DIR` 直接通过 repo rule 参数注入（不新增多余的全局 `label_flag`/`string_flag`）。
+
+#### [P1][路径破坏 Bug] `unpack_deb.py` `lstrip("./")` 误剥离点文件前导点
+- **位置**：`bazel/rules/unpack_deb.py:20-21, 118`
+- **更优设计 / 修复方案**：改为循环 `removeprefix("./")` + `lstrip("/")`。
+
+#### [P2][跨平台 / 门禁 / 传递依赖 / 解析器]
+- `.bazelrc:49`、`bazel/status/workspace_status.sh:1-25`：通过 `--enable_platform_specific_config` 为 Windows 宿主提供 `.cmd`/PowerShell 替代脚本。
+- `bazel/rules/deb_packages.bzl:157-167`、`remote_deps.bzl:16-29`：首次解析缺失 `facts` 时使用 `block = False` 并发下载并在校验后 `mctx.delete(...)` 清理探针文件（repo rule 不必强塞第二套封闭 Python，避免违背禁止重复 Python 铁律）。
+- `bazel/rules/elf_audit.bzl:16, 41-46, 63`：全仓 21 处调用均为 `ANDROID_MIN_SDK = 29`，直接删除不起作用的伪参数 `api_level`（而非建假想多版本查表）。
+- `bazel/rules/hilt.bzl:92-97`：`classpath_jars` 改用 `dep[JavaInfo].transitive_runtime_jars` 覆盖跨多层模块的 Hilt 基类。
+- `bazel/lint/no_duplicate_deps.py:108-120`、`bazel/lint/py_lint.py:59-67, 100-103`、`bazel/rules/uv_lock.bzl:21-108`：`no_duplicate_deps` 用 `ast.parse` 递归解析 `include()`；`py_lint` 仅在类型注解上下文提取字符串符号并接入 `_always_terminates`；`uv_lock.bzl` 按 `{ ... }` 切分内联表并以 `(name, version)` 索引。
+
+---
+
+### 8.3 `tools/`（Kotlin / Go / Rust）
+
+#### [P1][门禁绕过 / Panic / 转义缺失]
+1. **Rust `xta64-elf-patch` 缺 `DT_STRTAB` 时静默跳过 `libc++.so` 审计**：`tools/xta64-elf-patch/src/elf.rs:179-188, 240-242` → `!needed.is_empty() && strtab_vaddr.is_none()` 立即 `bail!`；所有偏移改用 `checked_mul`/`checked_add` 并清理过时 `zig cc` 注释。
+2. **Go `tools/device` `installed()` 越界 Panic & `owner()` 缺转义（附统一 `d.shell(...)` 更优雅收口）**：`tools/device/adb.go:20-38, 63-66, 75, 84-94, 104, 111-125` → `installed()` 校验 `len(fields) > 0`；同文件已有带 `quote(argv)` 与 `TrimSpace` 的 `d.shell(...)`，但 `open`/`close`/`apkPath`/`installed`/`push`/`owner` 全部绕开它手拼 `d.output("shell", ...)`。统一改调 `d.shell(...)` 即可零新增抽象、净减代码并一次性消除所有 `adb shell` 转义不一致（顺手在 `open()` 的 `chmod` 失败路径回滚 `rm -rf d.dir`，P2）。
+
+#### [P2][工具正确性 / 性能 / 去重 / 原子性]
+- **Kotlin `SplashPortraitsMain`**：`tools/apk-packer/SplashPortraitsMain.kt:23-31` → 校验正方形、按 `size` 降序排序后再渐进减半缩放，断言 `ImageIO.write` 返回 `true`。
+- **Kotlin `LintBridgeMain.prepareManifest`**：`tools/lint-bridge/LintBridgeMain.kt:159-198` → 改用 JDK `DocumentBuilderFactory`（禁外部实体）DOM 插入 `<uses-sdk>`，避免自闭合带属性 `<manifest .../>` 或注释破坏 XML。
+- **Go `tools/device`**：`build.go:102-153`、`install.go:21, 31, 48-52` → 合并为单次 `bazel build --build_event_json_file` 读取产物，消除冗余 `cquery` 与 4 次 Bazel 启动。
+- **Kotlin 5 个 JVM Bridge**：`tools/bridge-common/BridgeSupport.kt:44` 及 `ksp2/hilt/lint/apk-packer` → 抽取 `ArgParser` 消除 5 份手写参数解析，`zipDeterministic` 显式用 `StandardCharsets.UTF_8`，`Ksp2BridgeMain` 参数化 Room suppress 规则并处理 BOM。
+- **Kotlin `BazelIdeSync.materializeGenerated`**：`tools/gradle-bridge/src/main/kotlin/buildbridge/BazelIdeSync.kt:349-362` → 先解包到临时目录再原子替换 `.ide/generated`。
+
+---
+
+## 第九章：跨模块共性架构治理与优先修复路线图
+
+### 9.1 第一阶段：P0 紧急止血（10 项，全部经红队源码复核坐实）
+
+| 序号 | 模块 | 语言 | 核心问题 |
+|---|---|---|---|
+| 1 | `framework/worker` | Kotlin | `ServiceBinding.call` 捕获泛化 `CancellationException` 误杀全集群健康 Worker |
+| 2 | `framework/bionic-compat` | C | `bionic_compat_backtrace_symbols`（API 29–32）未夹紧 `snprintf` 致无符号下溢与堆越界写 |
+| 3 | `runtime/core/android` | Kotlin | `EngineRole.attachHost` 在 `engineStart` 返回后才赋值 `lateinit daemon` |
+| 4 | `runtime/display/android` | Kotlin | `VideoDecoderHost.handleFeedInput` 直接调 `ByteBuffer.clear()`（API 29 `NoSuchMethodError`） |
+| 5 | `runtime/core/sentry/extensions` | Go | `ExportFencesHostFD` 在 `SCM_RIGHTS` 发送前提前 `DecRef` 导致跨进程 FD Use-After-Free |
+| 6 | `runtime/core/sentry/pkg/engine` | Go | `(*task).Start` 并发/重试 `stdio[0]` Panic |
+| 7 | `runtime/core/sentry/pkg/engine` | Go | `runBuildkitProcess` `p.Start` 失败时 `ioSet.Wait()` 与 `task.Delete()` 顺序倒置死锁 |
+| 8 | `runtime/display/native` | Rust | `init_kumquat` 在多线程工作线程调用 `std::env::set_var`/`remove_var` 触发 POSIX UB |
+| 9 | `runtime/display/native` | Rust/C++ | `start_display_stack` 部分失败未回滚、`RunningSession` 缺 `Drop` + `kumquat_client` `num_in_fences` 单包 OOM |
+| 10 | `devtools/cli` | Python | Win32 `NamedPipeConn`/`NamedPipeServer` 句柄 Use-After-Close 竞态 |
+
+*(外加 1 项 P0/P1 临界死锁：`decorfs` `openRestrictedPath` / `searchRestrictedAncestor` 违反全局桶锁升序 ABBA 死锁)*
+
+### 9.2 第二阶段：高杠杆优雅重构与系统性工程战役
+
+1. **“删代码同时根治 Bug” 的 8 项高价值架构重构**：
+   - `shim/cache/store.rs`：单一 `current_gen: AtomicU64` 替代 3 字段 + Seqlock 重试循环（同时免疫撕裂读与写者 OOM 卡死）。
+   - `display/native/src/session.rs`：`ExternalAhbResolverGuard` + 字段析构顺序替代 `Mutex<Option<usize>>` 与手写 `cleanup_failed_stack`。
+   - `runtime/core/android`：`EngineRole` / `EngineContainerHost` 构造注入 `daemonReady` + `AtomicReference<WorkerHost?>`，删双状态与双 `lateinit`。
+   - `framework/worker`：`WorkerTree.reserveWithPressure` 改用 `MutableStateFlow<Long>` 版本号，删除冗余 `occupiedCount()` SQL 预检。
+   - `gateway` ↔ `engine/internal/network`：合并 `ServeTCP` / `UDPForwarder`，净删 ~140 行重复网络代码并一处修复两处缺陷。
+   - `virtgpu/kms_atomic.go`：统一 `buildWireCommitLocked` 显式/隐式 fence 导出出口，净删 ~25 行并结构化锁死引用计数。
+   - `guest/graphics/gbm/src/drm.rs`：单一 `FormatInfo` 真值表收口 5 处分散格式匹配，根治 `gbm_bo_map` 16F/NV12/P010 越界 UB。
+   - `tools/device/adb.go`：全部 `adb shell` 调用统一收口到已有的 `d.shell(...)`，净减代码并消除转义遗漏。
+2. **协程 / Goroutine / Tokio 优雅关闭与死亡感知战役**：
+   - 补齐 `EngineContainerHost.exec` 与 `RunscCommand.exec` 的 `DeathRecipient`、`DisplaySessionClient` 的 `onBindingDied` & `DisplayControl` 死亡监听、`KmsServer`/`InputHub`/`AgentBridge` 有界 `await` 停机、`network.Host.Close()` `proxyWG` 等待。
+3. **跨语言契约与命名边界收口战役**：
+   - `contracts/proto`（`DescriptorKind`、清理 `shim-abi` 越界常量）、`contracts/shim-abi`（补齐溢出校验、强类型枚举、`#![no_std]`）、`bazel/overlays/`（`@@//` + repo 参数消除 `@rosetta` 与 `/mnt/asl` 硬编码）、`guest/xta64`（`INTERP_SLOT_MAGIC` 去 `ROSETTA_` 前缀）。
+4. **超 600 行文件拆分与大样板消除战役**：
+   - 全仓当前共有 **38 个非测试生产文件超过 600 行**（最突出：`virtgpu/kms_ioctl.go` 1180 行、`display/native/src/session.rs` 995 行、`shim/frontend/x64/simd.rs` 982 行、`hosted/files/table.go` 900 行、`display/native/src/kms/state.rs` 888 行、`virtgpu/kms_atomic.go` 838 行、`shim/ir/vector.rs` 806 行、`shim/frontend/x64/operation.rs` 769 行），结合 `compact_layout.rs` 去镜像（-450 行）、`BinderDeathTracker` 抽取、`DisplayPreferences` `StateFlow` 化、EGL 属性解析与 `wl_ime` 剪贴板去重一并治理。
