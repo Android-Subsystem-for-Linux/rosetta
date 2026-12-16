@@ -211,7 +211,7 @@ func (p *imagePlan) addLayer(layer layerSpec) error {
 		}
 	}
 	for _, pair := range layer.Trees {
-		if err := addTree(pair[0], pair[1], addFile, addDir); err != nil {
+		if err := addTree(pair[0], pair[1], addFile, addDir, addSymlink); err != nil {
 			return err
 		}
 	}
@@ -279,29 +279,34 @@ func addTree(
 	srcRoot, rawPrefix string,
 	addFile func(src, rel string) error,
 	addDir func(rel string) error,
+	addSymlink func(link, target string) error,
 ) error {
 	treePrefix, err := normalizeRelPath(rawPrefix, true)
 	if err != nil {
 		return fmt.Errorf("tree prefix %q: %w", rawPrefix, err)
 	}
-	info, err := os.Stat(srcRoot)
+	resolvedRoot, err := filepath.EvalSymlinks(srcRoot)
+	if err != nil {
+		return fmt.Errorf("resolve tree %q: %w", srcRoot, err)
+	}
+	info, err := os.Stat(resolvedRoot)
 	if err != nil {
 		return fmt.Errorf("stat tree %q: %w", srcRoot, err)
 	}
 	if !info.IsDir() {
-		return addFile(srcRoot, joinRel(treePrefix, filepath.Base(srcRoot)))
+		return addFile(resolvedRoot, joinRel(treePrefix, filepath.Base(srcRoot)))
 	}
-	return filepath.WalkDir(srcRoot, func(full string, d fs.DirEntry, walkErr error) error {
+	return filepath.WalkDir(resolvedRoot, func(full string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if full == srcRoot {
+		if full == resolvedRoot {
 			if treePrefix != "" {
 				return addDir(treePrefix)
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(srcRoot, full)
+		rel, err := filepath.Rel(resolvedRoot, full)
 		if err != nil {
 			return err
 		}
@@ -313,9 +318,15 @@ func addTree(
 		case mode.IsRegular():
 			return addFile(full, dest)
 		case mode&fs.ModeSymlink != 0:
-			// Bazel local sandboxes materialize regular files inside tree artifacts as symlinks
-			// into the execroot. Dereference them as regular files; guest symlinks are declared
-			// explicitly via layer symlinks/manifests.
+			target, err := os.Readlink(full)
+			if err != nil {
+				return fmt.Errorf("readlink %q: %w", full, err)
+			}
+			if !filepath.IsAbs(target) {
+				return addSymlink(dest, filepath.ToSlash(target))
+			}
+			// Bazel local sandboxes materialize regular files inside tree artifacts as absolute
+			// symlinks into the execroot. Dereference them as regular files.
 			targetInfo, err := os.Stat(full)
 			if err != nil {
 				return fmt.Errorf("stat symlink %q: %w", full, err)

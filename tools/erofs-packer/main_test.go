@@ -28,6 +28,13 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	if err := os.Symlink(sandboxBacking, filepath.Join(treeDir, "lib", "sandbox-file.so")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("libdemo.so", filepath.Join(treeDir, "lib", "libdemo-tree.so.1")); err != nil {
+		t.Fatal(err)
+	}
+	treeLink := filepath.Join(tmp, "tree-link")
+	if err := os.Symlink(treeDir, treeLink); err != nil {
+		t.Fatal(err)
+	}
 	toolPath := filepath.Join(tmp, "tool")
 	if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -50,7 +57,7 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 			{
 				Prefix:             "opt/demo",
 				Files:              [][2]string{{toolPath, "bin/tool"}},
-				Trees:              [][2]string{{treeDir, ""}},
+				Trees:              [][2]string{{treeLink, ""}},
 				Manifests:          []string{manifestPath},
 				ExecutablePrefixes: []string{"lib/"},
 				Symlinks:           map[string]string{"lib/libdemo.so.1": "libdemo.so"},
@@ -143,8 +150,9 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 		t.Fatal("go-erofs fs does not implement ReadLink")
 	}
 	for link, want := range map[string]string{
-		"opt/demo/bin/tool-alias":   "tool",
-		"opt/demo/lib/libdemo.so.1": "libdemo.so",
+		"opt/demo/bin/tool-alias":        "tool",
+		"opt/demo/lib/libdemo.so.1":      "libdemo.so",
+		"opt/demo/lib/libdemo-tree.so.1": "libdemo.so",
 	} {
 		got, err := rl.ReadLink(link)
 		if err != nil || got != want {
