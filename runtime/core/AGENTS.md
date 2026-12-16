@@ -24,7 +24,7 @@
 - Worker 使用普通应用 UID，每个活进程只装一个固定角色（核心有 `engine`、`sentry`、`executor`，外挂可选角色有 `audio`、`display`），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
 - 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
-- 空闲 stub 属于原 sentry，仍占 Worker 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 4）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
+- 空闲 stub 属于原 sentry，仍占 Worker 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
 - Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、父进程与启动配置固定。WorkerService 提供共同的 `WorkerControl` 连接/自终止，业务走角色专属接口；每个 Worker 只凭自己的 `WorkerHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。认养沿进程树核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ## 资源

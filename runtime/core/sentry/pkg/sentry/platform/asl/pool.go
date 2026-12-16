@@ -14,7 +14,7 @@ import (
 
 const (
 	minIdleExecutors = 1
-	maxIdleExecutors = 4
+	maxIdleExecutors = 8
 	idleExecutorTTL  = 45 * time.Second
 	retireQueueDepth = 64
 )
