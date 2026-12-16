@@ -4,6 +4,7 @@ use oboe::{
     AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error, IsFormat,
     PerformanceMode, SharingMode, Stereo, Usage,
 };
+use std::io::Write;
 use std::marker::PhantomData;
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -16,6 +17,8 @@ const MAX_CAPACITY: usize = 32768;
 pub(crate) const MAX_TAIL: Duration = Duration::from_millis(500);
 const STALL_TIMEOUT: Duration = Duration::from_secs(1);
 const LATENCY_INTERVAL: Duration = Duration::from_millis(50);
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 trait Sample: IsFormat + Copy + Default + Send + Sync + 'static {
     fn from_float(value: f32) -> Self;
@@ -215,12 +218,45 @@ impl Device {
     }
 }
 
+#[derive(Default)]
+struct RetryBackoff {
+    next_at: Option<Instant>,
+    attempts: u32,
+}
+
+impl RetryBackoff {
+    fn reset(&mut self) {
+        self.next_at = None;
+        self.attempts = 0;
+    }
+
+    fn clear_deadline(&mut self) {
+        self.next_at = None;
+    }
+
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.next_at
+            .and_then(|at| at.checked_duration_since(now))
+            .filter(|delay| !delay.is_zero())
+    }
+
+    fn schedule(&mut self, now: Instant) -> (Duration, bool) {
+        let first_failure = self.attempts == 0;
+        let shift = self.attempts.min(6);
+        let delay = INITIAL_RETRY_DELAY
+            .saturating_mul(1u32 << shift)
+            .min(MAX_RETRY_DELAY);
+        self.attempts = self.attempts.saturating_add(1);
+        self.next_at = Some(now + delay);
+        (delay, first_failure)
+    }
+}
+
 /// Owned exclusively by the PA sink I/O thread.
 pub(crate) struct Playback {
     rate: u32,
     device: Option<Device>,
-    retry_at: Option<Instant>,
-    retries: u32,
+    backoff: RetryBackoff,
     idle_until: Option<Instant>,
 }
 
@@ -229,8 +265,7 @@ impl Playback {
         Self {
             rate: logical_rate,
             device: None,
-            retry_at: None,
-            retries: 0,
+            backoff: RetryBackoff::default(),
             idle_until: None,
         }
     }
@@ -240,11 +275,10 @@ impl Playback {
         active: bool,
         paused: bool,
         render: impl FnMut(&mut [f32]),
-    ) -> Result<Option<Duration>, String> {
+    ) -> Option<Duration> {
         let now = Instant::now();
         if paused || !active {
-            self.retry_at = None;
-            self.retries = 0;
+            self.backoff.reset();
             if !paused && let Some(device) = &self.device {
                 let deadline = self.idle_until.get_or_insert_with(|| {
                     now + device
@@ -253,18 +287,16 @@ impl Playback {
                         .min(MAX_TAIL)
                 });
                 if *deadline > now {
-                    return Ok(Some(*deadline - now));
+                    return Some(*deadline - now);
                 }
             }
             self.device = None;
             self.idle_until = None;
-            return Ok(None);
+            return None;
         }
         self.idle_until = None;
-        if let Some(retry) = self.retry_at
-            && retry > now
-        {
-            return Ok(Some(retry - now));
+        if let Some(remaining) = self.backoff.remaining(now) {
+            return Some(remaining);
         }
         if self.device.is_none() {
             let device = Device::open::<f32>(self.rate).or_else(|float_error| {
@@ -273,8 +305,11 @@ impl Playback {
                 })
             });
             match device {
-                Ok(device) => self.device = Some(device),
-                Err(error) => return self.retry(&error),
+                Ok(device) => {
+                    self.backoff.clear_deadline();
+                    self.device = Some(device);
+                }
+                Err(error) => return Some(self.schedule_retry(now, &error)),
             }
         }
         let device = self.device.as_mut().expect("opened above");
@@ -282,23 +317,24 @@ impl Playback {
             Ok(wait) => {
                 // A start followed immediately by a disconnect still counts as one failed attempt.
                 if device.played >= u64::from(self.rate) {
-                    self.retries = 0;
+                    self.backoff.reset();
                 }
-                Ok(Some(wait))
+                Some(wait)
             }
-            Err(error) => self.retry(&error),
+            Err(error) => Some(self.schedule_retry(now, &error)),
         }
     }
 
-    fn retry(&mut self, reason: &str) -> Result<Option<Duration>, String> {
+    fn schedule_retry(&mut self, now: Instant, reason: &str) -> Duration {
         self.device = None;
-        if self.retries >= 5 {
-            return Err(format!("Oboe output recovery exhausted: {reason}"));
+        let (delay, first_failure) = self.backoff.schedule(now);
+        if first_failure {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "rosetta audio output failed ({reason}); retrying with bounded backoff"
+            );
         }
-        let delay = Duration::from_millis(50 << self.retries);
-        self.retries += 1;
-        self.retry_at = Some(Instant::now() + delay);
-        Ok(Some(delay))
+        delay
     }
 
     pub(crate) fn latency_micros(&self) -> u64 {
@@ -311,6 +347,26 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_backoff_grows_exponentially_caps_at_two_seconds_and_resets() {
+        let mut backoff = RetryBackoff::default();
+        let now = Instant::now();
+        let expected_ms = [50, 100, 200, 400, 800, 1600, 2000, 2000, 2000];
+        for (idx, ms) in expected_ms.into_iter().enumerate() {
+            let (delay, first_failure) = backoff.schedule(now);
+            assert_eq!(delay, Duration::from_millis(ms));
+            assert_eq!(first_failure, idx == 0);
+            assert_eq!(backoff.remaining(now), Some(delay));
+            assert_eq!(backoff.remaining(now + delay), None);
+        }
+
+        backoff.reset();
+        assert_eq!(backoff.remaining(now), None);
+        let (delay, first_failure) = backoff.schedule(now);
+        assert_eq!(delay, INITIAL_RETRY_DELAY);
+        assert!(first_failure);
+    }
 
     #[test]
     fn callbacks_consume_rendered_pcm_before_pause() {
@@ -327,19 +383,13 @@ mod tests {
                     }
                     generated += samples.len() / 2;
                 })
-                .unwrap()
                 .unwrap();
             std::thread::sleep(delay);
             assert!(Instant::now() < deadline, "device did not consume PCM");
         }
         assert!(generated >= 4800);
         assert!(playback.latency_micros() > 0);
-        assert!(
-            playback
-                .pump(true, true, |_| unreachable!())
-                .unwrap()
-                .is_none()
-        );
+        assert!(playback.pump(true, true, |_| unreachable!()).is_none());
         assert_eq!(playback.latency_micros(), 0);
     }
 }

@@ -4,5 +4,5 @@ import com.github.rosetta.binder.annotations.BinderService
 
 @BinderService
 interface AudioControl {
-    fun socketPath(): String
+    suspend fun socketPath(): String
 }

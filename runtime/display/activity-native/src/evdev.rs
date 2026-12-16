@@ -1,9 +1,13 @@
 //! Linux 64-bit `struct input_event` SEQPACKET framing (`dev_idx 0..=3`), IME commit packet
-//! framing (`dev_idx == 0xFE`), Android `AKEYCODE_*` -> evdev translation, and ASCII fallback.
+//! framing (`dev_idx == 0xFE`), backpressure packet queueing, Android `AKEYCODE_*` -> evdev
+//! translation, and ASCII fallback.
+
+use std::collections::VecDeque;
 
 pub const PACKET_HEADER_BYTES: usize = 4;
 pub const EVENT_SIZE_BYTES: usize = 24;
 pub const MAX_EVENTS_PER_PACKET: usize = 255;
+pub const MAX_PENDING_PACKETS: usize = 256;
 pub const ABS_MAX: i32 = 65_535;
 pub const MAX_TOUCH_SLOTS: usize = 10;
 pub const WHEEL_HI_RES_STEP: i32 = 120;
@@ -72,7 +76,8 @@ pub struct EvdevBatch {
 
 impl EvdevBatch {
     pub fn new(dev_idx: u8, cap_events: usize) -> Self {
-        let mut buf = Vec::with_capacity(PACKET_HEADER_BYTES + cap_events * EVENT_SIZE_BYTES);
+        let cap = cap_events.min(MAX_EVENTS_PER_PACKET);
+        let mut buf = Vec::with_capacity(PACKET_HEADER_BYTES + cap * EVENT_SIZE_BYTES);
         buf.extend_from_slice(&[dev_idx, 0, 0, 0]);
         Self {
             dev_idx,
@@ -93,8 +98,15 @@ impl EvdevBatch {
         self.count == 0
     }
 
+    /// Flushes the current batch if appending `incoming` more events would exceed the single-packet
+    /// 255-event header limit, keeping atomic event groups (e.g. key + `SYN_REPORT`) intact.
+    pub fn flush_if_full(&mut self, incoming: usize, sink: &mut dyn crate::types::PacketSink) {
+        if self.count > 0 && self.count + incoming > MAX_EVENTS_PER_PACKET {
+            self.flush(sink);
+        }
+    }
+
     pub fn add(&mut self, ev_type: u16, code: u16, value: i32, time_ms: i64) -> &mut Self {
-        debug_assert!(self.count < MAX_EVENTS_PER_PACKET);
         let (sec, usec) = if time_ms > 0 {
             (time_ms / 1_000, (time_ms % 1_000) * 1_000)
         } else {
@@ -117,11 +129,174 @@ impl EvdevBatch {
         if self.count == 0 {
             return;
         }
-        self.buf[1] = self.count as u8;
-        sink.send_packet(&self.buf);
+        if self.count <= MAX_EVENTS_PER_PACKET {
+            self.buf[1] = self.count as u8;
+            sink.send_packet(&self.buf);
+        } else {
+            let max_chunk_bytes = MAX_EVENTS_PER_PACKET * EVENT_SIZE_BYTES;
+            let mut pkt = Vec::with_capacity(PACKET_HEADER_BYTES + max_chunk_bytes);
+            for chunk in self.buf[PACKET_HEADER_BYTES..].chunks(max_chunk_bytes) {
+                let events = chunk.len() / EVENT_SIZE_BYTES;
+                pkt.clear();
+                pkt.extend_from_slice(&[self.dev_idx, events as u8, 0, 0]);
+                pkt.extend_from_slice(chunk);
+                sink.send_packet(&pkt);
+            }
+        }
         self.buf.truncate(PACKET_HEADER_BYTES);
         self.buf[1] = 0;
         self.count = 0;
+    }
+}
+
+/// Returns `true` iff `bytes` is a valid evdev batch containing exclusively ephemeral motion or
+/// scroll updates (no key, mouse button, touch tracking-id, or IME state transitions) that can be
+/// safely dropped under `EAGAIN` backpressure without leaving stuck input state.
+pub fn is_droppable_motion_packet(bytes: &[u8]) -> bool {
+    if bytes.len() < PACKET_HEADER_BYTES {
+        return false;
+    }
+    let dev_idx = bytes[0];
+    if !matches!(dev_idx, DEV_TOUCH | DEV_REL_MOUSE | DEV_ABS_MOUSE) {
+        return false;
+    }
+    let count = usize::from(bytes[1]);
+    if count == 0 || bytes.len() != PACKET_HEADER_BYTES + count * EVENT_SIZE_BYTES {
+        return false;
+    }
+    let mut has_motion = false;
+    for i in 0..count {
+        let off = PACKET_HEADER_BYTES + i * EVENT_SIZE_BYTES;
+        let ev_type = u16::from_le_bytes([bytes[off + 16], bytes[off + 17]]);
+        let code = u16::from_le_bytes([bytes[off + 18], bytes[off + 19]]);
+        match ev_type {
+            EV_SYN => {}
+            EV_REL => match code {
+                REL_X | REL_Y | REL_WHEEL | REL_HWHEEL | REL_WHEEL_HI_RES | REL_HWHEEL_HI_RES => {
+                    has_motion = true;
+                }
+                _ => return false,
+            },
+            EV_ABS => match code {
+                ABS_X | ABS_Y | ABS_MT_SLOT | ABS_MT_POSITION_X | ABS_MT_POSITION_Y => {
+                    has_motion = true;
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+    has_motion
+}
+
+/// Result of a single non-blocking `SOCK_SEQPACKET` send attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendOutcome {
+    Sent,
+    WouldBlock,
+    TooLarge,
+    Fatal,
+}
+
+/// Follow-up action for the owning `ALooper` channel after a send or flush step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueEffect {
+    Idle,
+    NeedsWriteWatch,
+    DetachDeadFd,
+}
+
+/// Bounded FIFO backpressure queue for non-droppable input packets.
+///
+/// Ephemeral motion packets are dropped on `WouldBlock` (or while non-droppable packets are
+/// pending, preserving strict FIFO ordering), whereas state transitions (key/button/touch-id/IME)
+/// are buffered and flushed when `ALooper` reports `ALOOPER_EVENT_OUTPUT`.
+#[derive(Default)]
+pub struct OutboundPacketQueue {
+    pending: VecDeque<Vec<u8>>,
+}
+
+impl OutboundPacketQueue {
+    pub fn new() -> Self {
+        Self {
+            pending: VecDeque::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    pub fn send_with(
+        &mut self,
+        bytes: &[u8],
+        allow_queue: bool,
+        mut try_send: impl FnMut(&[u8]) -> SendOutcome,
+    ) -> QueueEffect {
+        if !self.pending.is_empty() {
+            match self.flush_with(&mut try_send) {
+                QueueEffect::Idle => {}
+                QueueEffect::DetachDeadFd => return QueueEffect::DetachDeadFd,
+                QueueEffect::NeedsWriteWatch => {
+                    if allow_queue && !is_droppable_motion_packet(bytes) {
+                        self.push_bounded(bytes);
+                    }
+                    return QueueEffect::NeedsWriteWatch;
+                }
+            }
+        }
+
+        match try_send(bytes) {
+            SendOutcome::Sent | SendOutcome::TooLarge => QueueEffect::Idle,
+            SendOutcome::WouldBlock => {
+                if allow_queue && !is_droppable_motion_packet(bytes) {
+                    self.push_bounded(bytes);
+                    QueueEffect::NeedsWriteWatch
+                } else {
+                    QueueEffect::Idle
+                }
+            }
+            SendOutcome::Fatal => {
+                self.pending.clear();
+                QueueEffect::DetachDeadFd
+            }
+        }
+    }
+
+    pub fn flush_with(&mut self, mut try_send: impl FnMut(&[u8]) -> SendOutcome) -> QueueEffect {
+        while let Some(front) = self.pending.front() {
+            match try_send(front) {
+                SendOutcome::Sent | SendOutcome::TooLarge => {
+                    self.pending.pop_front();
+                }
+                SendOutcome::WouldBlock => return QueueEffect::NeedsWriteWatch,
+                SendOutcome::Fatal => {
+                    self.pending.clear();
+                    return QueueEffect::DetachDeadFd;
+                }
+            }
+        }
+        QueueEffect::Idle
+    }
+
+    fn push_bounded(&mut self, bytes: &[u8]) {
+        if self.pending.len() >= MAX_PENDING_PACKETS {
+            self.pending.pop_front();
+            log::warn!(
+                "display input channel pending queue full ({MAX_PENDING_PACKETS}); \
+                 evicting oldest queued state packet"
+            );
+        }
+        self.pending.push_back(bytes.to_vec());
     }
 }
 

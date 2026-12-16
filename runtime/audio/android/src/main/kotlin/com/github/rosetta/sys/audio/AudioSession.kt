@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.util.Log
 import com.github.rosetta.worker.QueuedWork
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,10 @@ internal class AudioSession private constructor(
                     val active = server.nextActivity() ?: break
                     events.send(Event.Demand(active))
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(AudioRole.TAG, "Audio activity loop failed", error)
             } finally {
                 events.close()
             }
@@ -59,8 +64,14 @@ internal class AudioSession private constructor(
 
         suspend fun applyFocus(mode: FocusMode) {
             if (mode != applied) {
-                server.setFocus(mode)
-                applied = mode
+                try {
+                    server.setFocus(mode)
+                    applied = mode
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    Log.w(AudioRole.TAG, "Applying audio focus $mode failed", error)
+                }
             }
         }
 

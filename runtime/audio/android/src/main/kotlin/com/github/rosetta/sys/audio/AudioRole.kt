@@ -11,7 +11,9 @@ import com.github.rosetta.worker.WorkerEnvironment
 import com.github.rosetta.worker.parcel.RoleKey
 import com.google.auto.service.AutoService
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -40,18 +42,17 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun asClient(binder: IBinder): AudioControl = AudioControlBinder.asClient(binder)
 
         override fun asBinder(endpoint: AudioControl, scope: CoroutineScope): IBinder =
-            AudioControlBinder.asBinder(endpoint)
+            AudioControlBinder.asBinder(endpoint, scope)
     }
 
-    @Volatile
-    private var session: AudioSession? = null
+    private val sessionReady = CompletableDeferred<AudioSession>()
 
     // Keeps the shared PulseAudio server alive across Supervisor restarts.
     override val retainSelf: Boolean = true
 
     override val endpoint: AudioControl = object : AudioControl {
-        override fun socketPath(): String {
-            check(session != null) { "Audio session unavailable" }
+        override suspend fun socketPath(): String {
+            sessionReady.await()
             return socketFile(applicationContext).absolutePath
         }
     }
@@ -60,15 +61,26 @@ class AudioRole(arguments: Arguments, environment: WorkerEnvironment) :
         val manager = applicationContext.getSystemService(AudioManager::class.java)
         if (manager == null) {
             Log.w(TAG, "AudioManager unavailable")
+            sessionReady.completeExceptionally(IllegalStateException("AudioManager unavailable"))
             return
         }
-        session = AudioSession.open(manager, socketFile(applicationContext), scope)
+        val opened = try {
+            AudioSession.open(manager, socketFile(applicationContext), scope)
+        } catch (error: Throwable) {
+            sessionReady.completeExceptionally(error)
+            throw error
+        }
+        if (!sessionReady.complete(opened)) {
+            opened.close()
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {
-        val current = session ?: return
-        session = null
-        current.close()
+        sessionReady.cancel()
+        if (sessionReady.isCompleted && !sessionReady.isCancelled) {
+            sessionReady.getCompleted().close()
+        }
     }
 
     companion object {

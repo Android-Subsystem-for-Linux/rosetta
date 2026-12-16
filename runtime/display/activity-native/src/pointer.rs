@@ -2,16 +2,17 @@
 //! gesture recognizer ported from `DisplayPointerGestureRecognizer`, with deadline-based
 //! long-press timing, one-shot right-click, and 3-finger tap/swipe shortcuts.
 
+mod multi_finger;
+
 use crate::evdev::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_RIGHT, DEV_ABS_MOUSE, DEV_REL_MOUSE, EV_ABS, EV_KEY, EV_REL,
-    EvdevBatch, REL_X, REL_Y, WHEEL_HI_RES_STEP,
+    EvdevBatch, REL_X, REL_Y,
 };
-use crate::multitouch::{
-    MAX_VIEWPORT_ZOOM, THREE_FINGER_SLOP_DP, THREE_FINGER_TAP_TIMEOUT_MS, ThreeFingerSwipe,
-    Viewport, ZOOM_ACTIVE_EPS, ZOOM_SNAP_EPS, centroid, classify_three_finger_swipe,
+use crate::gesture::{
+    LongPressTimer, ThreeFingerSwipe, ThreeFingerTracker, Viewport, emit_right_click_ui,
 };
 use crate::types::{
-    ActivityUiEvent, GestureFeedback, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE,
+    ActivityUiEvent, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE,
     MOTION_ACTION_POINTER_DOWN, MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP, MotionSample,
     PacketSink, TouchMode, TouchPoint, TouchVisual, UiEventSink,
 };
@@ -23,12 +24,7 @@ const LONG_PRESS_MS: i64 = 420;
 
 const TAP_SLOP_DP: f32 = 10.0;
 const DOUBLE_TAP_SLOP_DP: f32 = 32.0;
-const SCROLL_SLOP_DP: f32 = 9.0;
-const PINCH_SLOP_DP: f32 = 14.0;
-const ZOOM_RESUME_SLOP_DP: f32 = 10.0;
-const SCROLL_DP_PER_NOTCH: f32 = 26.0;
 const BASE_POINTER_GAIN: f32 = 1.6;
-const MIN_SPAN_PX: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -44,14 +40,6 @@ enum Phase {
     WaitAllUp,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct PendingLongPress {
-    deadline_ms: i64,
-    mode: TouchMode,
-    x: f32,
-    y: f32,
-}
-
 /// Action returned from `PointerEngine::process` for `InputEngine` to dispatch on wheel/keyboard.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerOutcome {
@@ -65,7 +53,8 @@ pub struct PointerEngine {
     pub virtual_drag_locked: bool,
 
     phase: Phase,
-    pending_long_press: Option<PendingLongPress>,
+    long_press: LongPressTimer<TouchMode>,
+    three_finger: ThreeFingerTracker,
     gesture_left_down: bool,
     gesture_left_device: u8,
 
@@ -89,7 +78,6 @@ pub struct PointerEngine {
     two_last_cy: f32,
     two_start_span: f32,
     two_last_span: f32,
-    three_moved_past_tap: bool,
     scroll_accum_x: f32,
     scroll_accum_y: f32,
 }
@@ -107,7 +95,8 @@ impl PointerEngine {
             natural_scroll: true,
             virtual_drag_locked: false,
             phase: Phase::Idle,
-            pending_long_press: None,
+            long_press: LongPressTimer::new(),
+            three_finger: ThreeFingerTracker::new(),
             gesture_left_down: false,
             gesture_left_device: DEV_REL_MOUSE,
             down_time: 0,
@@ -128,14 +117,13 @@ impl PointerEngine {
             two_last_cy: 0.0,
             two_start_span: 0.0,
             two_last_span: 0.0,
-            three_moved_past_tap: false,
             scroll_accum_x: 0.0,
             scroll_accum_y: 0.0,
         }
     }
 
     pub fn next_deadline_ms(&self) -> Option<i64> {
-        self.pending_long_press.map(|lp| lp.deadline_ms)
+        self.long_press.next_deadline_ms()
     }
 
     pub fn on_timer(
@@ -145,31 +133,20 @@ impl PointerEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        let Some(lp) = self.pending_long_press else {
+        let Some(lp) = self.long_press.take_if_expired(now_ms) else {
             return;
         };
-        if now_ms < lp.deadline_ms {
-            return;
-        }
-        self.pending_long_press = None;
         if self.phase != Phase::OnePending {
             return;
         }
         self.phase = Phase::LongPressed;
-        let mut batch = EvdevBatch::new(pointer_device_for(lp.mode), 8);
-        if lp.mode == TouchMode::TouchPointer {
+        let mut batch = EvdevBatch::new(pointer_device_for(lp.payload), 8);
+        if lp.payload == TouchMode::TouchPointer {
             emit_absolute_move(&mut batch, viewport, lp.x, lp.y, now_ms);
         }
         emit_click(&mut batch, BTN_RIGHT, now_ms);
         batch.flush(packets);
-        ui.emit_ui(ActivityUiEvent::TouchVisual {
-            kind: TouchVisual::RightClick,
-            x: lp.x,
-            y: lp.y,
-        });
-        ui.emit_ui(ActivityUiEvent::GestureFeedback {
-            feedback: GestureFeedback::RightClick,
-        });
+        emit_right_click_ui(lp.x, lp.y, ui);
     }
 
     pub fn process(
@@ -225,15 +202,11 @@ impl PointerEngine {
                         ui,
                     );
                 } else {
-                    self.cancel_long_press(ui);
-                    self.release_gesture_left_if_held(sample.time_ms, packets);
-                    self.reset_state();
+                    self.release_active(sample.time_ms, packets, ui);
                 }
             }
             MOTION_ACTION_CANCEL => {
-                self.cancel_long_press(ui);
-                self.release_gesture_left_if_held(sample.time_ms, packets);
-                self.reset_state();
+                self.release_active(sample.time_ms, packets, ui);
             }
             _ => {}
         }
@@ -247,7 +220,7 @@ impl PointerEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        self.cancel_long_press(ui);
+        self.long_press.cancel(ui);
         self.release_gesture_left_if_held(ts, packets);
         self.reset_state();
     }
@@ -266,7 +239,8 @@ impl PointerEngine {
         batch: &mut EvdevBatch,
         ui: &mut dyn UiEventSink,
     ) {
-        self.cancel_long_press(ui);
+        self.long_press.cancel(ui);
+        self.three_finger.reset();
         self.down_time = ts;
         self.start_x = p.x;
         self.start_y = p.y;
@@ -285,14 +259,7 @@ impl PointerEngine {
                 emit_absolute_move(batch, viewport, p.x, p.y, ts);
             }
             emit_click(batch, BTN_RIGHT, ts);
-            ui.emit_ui(ActivityUiEvent::TouchVisual {
-                kind: TouchVisual::RightClick,
-                x: p.x,
-                y: p.y,
-            });
-            ui.emit_ui(ActivityUiEvent::GestureFeedback {
-                feedback: GestureFeedback::RightClick,
-            });
+            emit_right_click_ui(p.x, p.y, ui);
             ui.emit_ui(ActivityUiEvent::OneShotRightClickChanged { armed: false });
             return;
         }
@@ -310,57 +277,8 @@ impl PointerEngine {
 
         self.phase = Phase::OnePending;
         if !self.virtual_drag_locked {
-            self.pending_long_press = Some(PendingLongPress {
-                deadline_ms: ts + LONG_PRESS_MS,
-                mode,
-                x: p.x,
-                y: p.y,
-            });
-            ui.emit_ui(ActivityUiEvent::TouchVisual {
-                kind: TouchVisual::LongPressStart,
-                x: p.x,
-                y: p.y,
-            });
+            self.long_press.arm(ts + LONG_PRESS_MS, p.x, p.y, mode, ui);
         }
-    }
-
-    fn handle_secondary_down(
-        &mut self,
-        points: &[TouchPoint],
-        ts: i64,
-        packets: &mut dyn PacketSink,
-        ui: &mut dyn UiEventSink,
-    ) {
-        self.cancel_long_press(ui);
-        if matches!(self.phase, Phase::OneDoubleDrag | Phase::LongPressed) {
-            return;
-        }
-        if points.len() >= 3 {
-            if matches!(self.phase, Phase::OnePending | Phase::TwoPending) {
-                self.phase = Phase::ThreePending;
-                self.multi_down_time = ts;
-                let (cx, cy) = centroid(points, None);
-                self.two_start_cx = cx;
-                self.two_start_cy = cy;
-                self.three_moved_past_tap = false;
-            } else {
-                self.phase = Phase::WaitAllUp;
-            }
-            return;
-        }
-        self.release_gesture_left_if_held(ts, packets);
-        self.phase = Phase::TwoPending;
-        self.multi_down_time = ts;
-        let (cx, cy) = centroid(points, None);
-        let span = pointer_span(points);
-        self.two_start_cx = cx;
-        self.two_start_cy = cy;
-        self.two_last_cx = cx;
-        self.two_last_cy = cy;
-        self.two_start_span = span;
-        self.two_last_span = span;
-        self.scroll_accum_x = 0.0;
-        self.scroll_accum_y = 0.0;
     }
 
     fn handle_move(
@@ -392,14 +310,7 @@ impl PointerEngine {
                 self.handle_two_zoom(points, viewport, ui);
             }
             Phase::ThreePending => {
-                let (cx, cy) = centroid(points, None);
-                let dx = cx - self.two_start_cx;
-                let dy = cy - self.two_start_cy;
-                let d = viewport.px_per_dp();
-                if dx.hypot(dy) > THREE_FINGER_SLOP_DP * d {
-                    self.three_moved_past_tap = true;
-                }
-                if let Some(swipe) = classify_three_finger_swipe(dx, dy, d) {
+                if let Some(swipe) = self.three_finger.on_move(points, viewport) {
                     self.phase = Phase::WaitAllUp;
                     outcome.three_finger_swipe = Some(swipe);
                 }
@@ -425,7 +336,7 @@ impl PointerEngine {
         if (p.x - self.start_x).hypot(p.y - self.start_y) <= TAP_SLOP_DP * viewport.px_per_dp() {
             return;
         }
-        self.cancel_long_press(ui);
+        self.long_press.cancel(ui);
         self.phase = Phase::OneMoving;
         self.last_x = p.x;
         self.last_y = p.y;
@@ -482,115 +393,6 @@ impl PointerEngine {
         }
     }
 
-    fn handle_two_pending_move(&mut self, points: &[TouchPoint], viewport: &Viewport) {
-        let d = viewport.px_per_dp();
-        if points.len() < 2 {
-            if let Some(p) = points.first()
-                && (p.x - self.two_start_cx).hypot(p.y - self.two_start_cy) > TAP_SLOP_DP * d
-            {
-                self.phase = Phase::WaitAllUp;
-            }
-            return;
-        }
-        let (cx, cy) = centroid(points, None);
-        let span = pointer_span(points);
-        let span_delta = (span - self.two_start_span).abs();
-        let centroid_delta = (cx - self.two_start_cx).hypot(cy - self.two_start_cy);
-
-        if viewport.zoom > ZOOM_ACTIVE_EPS {
-            if span_delta > ZOOM_RESUME_SLOP_DP * d || centroid_delta > SCROLL_SLOP_DP * d {
-                self.phase = Phase::TwoZooming;
-                self.two_last_cx = cx;
-                self.two_last_cy = cy;
-                self.two_last_span = span.max(MIN_SPAN_PX);
-            }
-            return;
-        }
-
-        if span_delta > PINCH_SLOP_DP * d && span_delta > centroid_delta * 0.65 {
-            self.phase = Phase::TwoZooming;
-            self.two_last_cx = cx;
-            self.two_last_cy = cy;
-            self.two_last_span = span.max(MIN_SPAN_PX);
-        } else if centroid_delta > SCROLL_SLOP_DP * d {
-            self.phase = Phase::TwoScrolling;
-            self.two_last_cx = cx;
-            self.two_last_cy = cy;
-        }
-    }
-
-    fn handle_two_scroll(
-        &mut self,
-        points: &[TouchPoint],
-        viewport: &Viewport,
-    ) -> Option<(i32, i32)> {
-        let (cx, cy) = centroid(points, None);
-        let dx = cx - self.two_last_cx;
-        let dy = cy - self.two_last_cy;
-        self.two_last_cx = cx;
-        self.two_last_cy = cy;
-
-        let dir = if self.natural_scroll { 1.0 } else { -1.0 };
-        self.scroll_accum_x += dx * dir;
-        self.scroll_accum_y += dy * dir;
-        let hi_res_per_px = WHEEL_HI_RES_STEP as f32 / (SCROLL_DP_PER_NOTCH * viewport.px_per_dp());
-        let step_v = (self.scroll_accum_y * hi_res_per_px) as i32;
-        let step_h = (-self.scroll_accum_x * hi_res_per_px) as i32;
-        if step_v != 0 {
-            self.scroll_accum_y -= step_v as f32 / hi_res_per_px;
-        }
-        if step_h != 0 {
-            self.scroll_accum_x += step_h as f32 / hi_res_per_px;
-        }
-        if step_v != 0 || step_h != 0 {
-            Some((step_v, step_h))
-        } else {
-            None
-        }
-    }
-
-    fn handle_two_zoom(
-        &mut self,
-        points: &[TouchPoint],
-        viewport: &mut Viewport,
-        ui: &mut dyn UiEventSink,
-    ) {
-        let (cx, cy) = centroid(points, None);
-        let cur_span = pointer_span(points).max(MIN_SPAN_PX);
-        let prev_span = self.two_last_span.max(MIN_SPAN_PX);
-        let w = viewport.width.max(1) as f32;
-        let h = viewport.height.max(1) as f32;
-
-        let anchor_x = viewport.pan_x + (self.two_last_cx / w) / viewport.zoom;
-        let anchor_y = viewport.pan_y + (self.two_last_cy / h) / viewport.zoom;
-        let raw_zoom = (viewport.zoom * (cur_span / prev_span)).clamp(1.0, MAX_VIEWPORT_ZOOM);
-        let next_zoom = if raw_zoom < ZOOM_SNAP_EPS {
-            1.0
-        } else {
-            raw_zoom
-        };
-        let max_pan = (1.0 - 1.0 / next_zoom).max(0.0);
-        let next_pan_x = (anchor_x - (cx / w) / next_zoom).clamp(0.0, max_pan);
-        let next_pan_y = (anchor_y - (cy / h) / next_zoom).clamp(0.0, max_pan);
-
-        self.two_last_cx = cx;
-        self.two_last_cy = cy;
-        self.two_last_span = cur_span;
-        viewport.update(next_zoom, next_pan_x, next_pan_y, ui);
-    }
-
-    fn handle_secondary_up(&mut self, points: &[TouchPoint], action_index: usize) {
-        if matches!(self.phase, Phase::TwoScrolling | Phase::TwoZooming) {
-            if points.len().saturating_sub(1) < 2 {
-                self.phase = Phase::WaitAllUp;
-            } else {
-                let (cx, cy) = centroid(points, Some(action_index));
-                self.two_last_cx = cx;
-                self.two_last_cy = cy;
-            }
-        }
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "Primary touch-up finalizes taps and releases held gesture buttons"
@@ -605,7 +407,7 @@ impl PointerEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        self.cancel_long_press(ui);
+        self.long_press.cancel(ui);
         match self.phase {
             Phase::OnePending => {
                 if (ts - self.down_time) <= TAP_TIMEOUT_MS && !self.virtual_drag_locked {
@@ -640,22 +442,11 @@ impl PointerEngine {
                         );
                     }
                     emit_click(batch, BTN_RIGHT, ts);
-                    ui.emit_ui(ActivityUiEvent::TouchVisual {
-                        kind: TouchVisual::RightClick,
-                        x: self.two_start_cx,
-                        y: self.two_start_cy,
-                    });
-                    ui.emit_ui(ActivityUiEvent::GestureFeedback {
-                        feedback: GestureFeedback::RightClick,
-                    });
+                    emit_right_click_ui(self.two_start_cx, self.two_start_cy, ui);
                 }
             }
             Phase::ThreePending => {
-                if !self.three_moved_past_tap
-                    && (ts - self.multi_down_time) <= THREE_FINGER_TAP_TIMEOUT_MS
-                {
-                    ui.emit_ui(ActivityUiEvent::ThreeFingerTap);
-                }
+                self.three_finger.finish_up(ts, ui);
             }
             Phase::Idle
             | Phase::LongPressed
@@ -683,23 +474,13 @@ impl PointerEngine {
         }
     }
 
-    fn cancel_long_press(&mut self, ui: &mut dyn UiEventSink) {
-        if let Some(lp) = self.pending_long_press.take() {
-            ui.emit_ui(ActivityUiEvent::TouchVisual {
-                kind: TouchVisual::LongPressCancel,
-                x: lp.x,
-                y: lp.y,
-            });
-        }
-    }
-
     fn reset_state(&mut self) {
         self.phase = Phase::Idle;
+        self.three_finger.reset();
         self.rel_rem_x = 0.0;
         self.rel_rem_y = 0.0;
         self.scroll_accum_x = 0.0;
         self.scroll_accum_y = 0.0;
-        self.three_moved_past_tap = false;
     }
 }
 
@@ -719,14 +500,6 @@ fn emit_absolute_move(batch: &mut EvdevBatch, viewport: &Viewport, x: f32, y: f3
 fn emit_click(batch: &mut EvdevBatch, button: u16, ts: i64) {
     batch.add(EV_KEY, button, 1, ts).syn(ts);
     batch.add(EV_KEY, button, 0, ts).syn(ts);
-}
-
-fn pointer_span(points: &[TouchPoint]) -> f32 {
-    if points.len() >= 2 {
-        (points[1].x - points[0].x).hypot(points[1].y - points[0].y)
-    } else {
-        0.0
-    }
 }
 
 fn pointer_acceleration(speed_dp_per_sec: f32) -> f32 {

@@ -7,6 +7,7 @@ use crate::evdev::encode_ime_commit_packet;
 /// Leading sentinel character kept in `GameTextInput`'s buffer so tapping Backspace at the start
 /// of an empty guest field produces a measurable deletion instead of being swallowed by Android.
 pub const IME_SENTINEL: &str = "\u{200B}";
+const IME_SENTINEL_CHAR: char = '\u{200B}';
 const MAX_IDLE_BUFFER_BYTES: usize = 256;
 
 // Wayland `zwp_text_input_v3` content_purpose values.
@@ -165,12 +166,20 @@ impl ImeEngine {
             snap.text.clone()
         };
 
-        // Compute prefix diff between previous committed buffer and new committed text.
-        let common_bytes = common_prefix_bytes(&self.committed, &new_committed);
-        let removed_tail = &self.committed[common_bytes..];
-        let inserted_tail = &new_committed[common_bytes..];
-        let del_before_u16 = removed_tail.encode_utf16().count() as i32;
-        let del_before_chars = removed_tail.chars().count();
+        // Strip unsent `\u{200B}` sentinels before computing the prefix diff so full-buffer
+        // replacements that drop the sentinel do not over-delete by 1 UTF-16 unit / character.
+        let prev_clean = self.committed.replace(IME_SENTINEL, "");
+        let next_clean = new_committed.replace(IME_SENTINEL, "");
+        let common_bytes = common_prefix_bytes(&prev_clean, &next_clean);
+        let removed_clean = &prev_clean[common_bytes..];
+        let inserted_clean = &next_clean[common_bytes..];
+        let sentinel_deleted = prev_clean.is_empty()
+            && next_clean.is_empty()
+            && new_committed.is_empty()
+            && !has_composing
+            && self.committed.contains(IME_SENTINEL_CHAR);
+        let del_before_u16 = removed_clean.encode_utf16().count() as i32;
+        let del_before_chars = removed_clean.chars().count() + usize::from(sentinel_deleted);
         let preedit_changed = new_preedit != self.last_preedit;
         let clearing_preedit = !self.last_preedit.is_empty() && new_preedit.is_empty();
 
@@ -178,40 +187,37 @@ impl ImeEngine {
         // Pure deletions emit `KEY_BACKSPACE` even when `zwp_text_input_v3` is active so terminals
         // (VTE/kgx, which never expose surrounding text) and GTK/Qt text fields all handle
         // Backspace identically; in-place IME replacements keep atomic `delete_surrounding_text`.
-        let inserted_clean = inserted_tail.replace(IME_SENTINEL, "");
-        if del_before_u16 > 0 {
-            if self.guest_ime_active && !inserted_clean.is_empty() {
-                out.ime_packets.push(encode_ime_commit_packet(
-                    "",
-                    "",
-                    clearing_preedit,
-                    del_before_u16,
-                    0,
-                ));
-            } else {
-                if clearing_preedit {
-                    out.ime_packets
-                        .push(encode_ime_commit_packet("", "", true, 0, 0));
-                }
-                out.backspace_count += del_before_chars;
+        if del_before_u16 > 0 && self.guest_ime_active && !inserted_clean.is_empty() {
+            out.ime_packets.push(encode_ime_commit_packet(
+                "",
+                "",
+                clearing_preedit,
+                del_before_u16,
+                0,
+            ));
+        } else if del_before_chars > 0 {
+            if clearing_preedit {
+                out.ime_packets
+                    .push(encode_ime_commit_packet("", "", true, 0, 0));
             }
+            out.backspace_count += del_before_chars;
         }
 
         // 2. Handle newly committed text (ignoring our internal sentinel if somehow re-inserted).
         if !inserted_clean.is_empty() {
             let ascii_only = inserted_clean.is_ascii();
             if has_sticky_modifiers && ascii_only {
-                out.ascii_fallback.push(inserted_clean);
+                out.ascii_fallback.push(inserted_clean.to_owned());
             } else if self.guest_ime_active || !ascii_only {
                 out.ime_packets.push(encode_ime_commit_packet(
                     new_preedit,
-                    &inserted_clean,
+                    inserted_clean,
                     new_preedit.is_empty(),
                     0,
                     0,
                 ));
             } else {
-                out.ascii_fallback.push(inserted_clean);
+                out.ascii_fallback.push(inserted_clean.to_owned());
             }
         } else if preedit_changed {
             // Pure composing update (e.g. CJK pinyin preedit typed or cancelled).

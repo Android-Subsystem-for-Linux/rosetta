@@ -57,7 +57,7 @@ fn generate_game_activity_bindings() {
         .allowlist_function(
             "GameActivity_.*|GameActivityPointerAxes_.*|GameActivityMotionEvent_.*\
             |GameTextInput_.*|android_app_.*\
-            |ALooper_(pollOnce|pollAll|wake)",
+            |ALooper_(pollOnce|pollAll|wake|addFd|removeFd)",
         )
         .allowlist_type(
             "GameActivity.*|GameCommonInsetsType|GameTextInput.*|android_app|android_poll_source\
@@ -67,7 +67,8 @@ fn generate_game_activity_bindings() {
         .allowlist_var(
             "APP_CMD_.*|LOOPER_ID_.*|GAMECOMMON_INSETS_.*|GAMEACTIVITY_.*|GAME_ACTIVITY_.*\
             |SPAN_UNDEFINED|SHOW_.*|HIDE_.*|TYPE_.*|IME_.*\
-            |AMOTION_EVENT_.*|AKEY_EVENT_.*|AINPUT_SOURCE_.*|AKEYCODE_.*|ALOOPER_POLL_.*",
+            |AMOTION_EVENT_.*|AKEY_EVENT_.*|AINPUT_SOURCE_.*|AKEYCODE_.*\
+            |ALOOPER_POLL_.*|ALOOPER_EVENT_.*",
         )
         .generate()
         .expect("generate Jetpack GameActivity bindings")

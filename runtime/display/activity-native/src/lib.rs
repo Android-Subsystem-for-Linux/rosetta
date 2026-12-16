@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod evdev;
+pub mod gesture;
 pub mod ime;
 pub mod multitouch;
 pub mod pointer;

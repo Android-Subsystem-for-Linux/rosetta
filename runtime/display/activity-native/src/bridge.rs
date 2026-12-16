@@ -13,6 +13,12 @@ pub struct DisplayActivityBridge {
     queue: Arc<EventQueue>,
 }
 
+impl Drop for DisplayActivityBridge {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
 #[uniffi::export]
 impl DisplayActivityBridge {
     #[uniffi::constructor]
@@ -48,19 +54,11 @@ impl DisplayActivityBridge {
         }
         // SAFETY: Caller transfers exclusive ownership of the detached `ParcelFileDescriptor` fd.
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-        let mut guard = RuntimeState::global()
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.channel_fd = Some(owned);
+        RuntimeState::global().attach_input_channel(owned);
     }
 
     pub fn detach_input_channel(&self) {
-        let now = monotonic_ms();
-        let state = RuntimeState::global();
-        state.with_engine(|engine, pkts, ui| engine.release_all(now, pkts, ui));
-        let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.channel_fd = None;
+        RuntimeState::global().detach_input_channel(monotonic_ms());
     }
 
     pub fn set_view_metrics(&self, width: i32, height: i32, density: f32) {

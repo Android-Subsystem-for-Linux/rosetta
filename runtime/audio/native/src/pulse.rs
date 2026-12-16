@@ -6,7 +6,8 @@ use ffi::*;
 use sink::Sink;
 use std::{
     ffi::{CStr, c_void},
-    io, ptr,
+    io,
+    ptr::NonNull,
     sync::OnceLock,
 };
 
@@ -27,9 +28,211 @@ mod ffi {
     include!(concat!(env!("OUT_DIR"), "/pulse.rs"));
 }
 
+struct Mainloop(NonNull<pa_threaded_mainloop>);
+
+impl Mainloop {
+    fn new() -> Result<Self, i32> {
+        // SAFETY: `pa_threaded_mainloop_new` takes no arguments and returns a newly allocated
+        // mainloop or null on failure.
+        let ptr = unsafe { NonNull::new(pa_threaded_mainloop_new()) }.ok_or(libc::ENOMEM)?;
+        // SAFETY: `ptr` is uniquely owned before the mainloop thread starts.
+        unsafe {
+            pa_threaded_mainloop_set_name(ptr.as_ptr(), c"rosetta-pa".as_ptr());
+        }
+        Ok(Self(ptr))
+    }
+
+    fn as_ptr(&self) -> *mut pa_threaded_mainloop {
+        self.0.as_ptr()
+    }
+
+    fn api(&self) -> Result<NonNull<pa_mainloop_api>, i32> {
+        // SAFETY: `self.0` is live; the returned API table is owned by the mainloop.
+        unsafe { NonNull::new(pa_threaded_mainloop_get_api(self.0.as_ptr())) }.ok_or(libc::EIO)
+    }
+}
+
+impl Drop for Mainloop {
+    fn drop(&mut self) {
+        // SAFETY: `Server::drop` stops the mainloop thread and drops all core/protocol/sink
+        // handles before `Mainloop` drops.
+        unsafe {
+            pa_threaded_mainloop_free(self.0.as_ptr());
+        }
+    }
+}
+
+struct Core(NonNull<pa_core>);
+
+impl Core {
+    /// # Safety
+    /// `api` must be owned by a `Mainloop` that outlives `Core`.
+    unsafe fn new(api: NonNull<pa_mainloop_api>) -> Result<Self, i32> {
+        // SAFETY: Caller guarantees `api` outlives `Core`; setup runs exclusively before the
+        // mainloop starts.
+        let core = unsafe { NonNull::new(pa_core_new(api.as_ptr(), true, true, 4 * 1024 * 1024)) }
+            .ok_or(libc::ENOMEM)?;
+        // The CPU mixer function tables and the first memblock pool allocation
+        // initialize process-wide state. Publish both before any sink thread runs.
+        static CPU: OnceLock<pa_cpu_info> = OnceLock::new();
+        let cpu = CPU.get_or_init(|| {
+            // SAFETY: `pa_cpu_init` fills a zero-initialized `pa_cpu_info`; `core.mempool` is
+            // initialized by `pa_core_new`.
+            unsafe {
+                let mut info = std::mem::zeroed();
+                pa_cpu_init(&mut info);
+                if let Some(warm) = NonNull::new(pa_memblock_new_pool((*core.as_ptr()).mempool, 8))
+                {
+                    pa_memblock_unref(warm.as_ptr());
+                }
+                info
+            }
+        });
+        // SAFETY: `core` is uniquely owned before the mainloop starts.
+        unsafe {
+            let raw = core.as_ptr();
+            (*raw).cpu_info = *cpu;
+            (*raw).set_disallow_module_loading(true);
+            (*raw).set_disallow_exit(true);
+            (*raw).set_flat_volumes(false);
+            limits::install(core);
+        }
+        Ok(Self(core))
+    }
+
+    fn ptr(&self) -> NonNull<pa_core> {
+        self.0
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // SAFETY: The mainloop thread is stopped and listener/protocol/sink have already been
+        // dropped before `Core` drops.
+        unsafe {
+            pa_scache_free_all(self.0.as_ptr());
+            pa_object_unref(self.0.as_ptr().cast());
+        }
+    }
+}
+
+struct NativeProtocol(NonNull<pa_native_protocol>);
+
+impl NativeProtocol {
+    fn get(core: &Core) -> Result<Self, i32> {
+        // SAFETY: `core` is live and uniquely accessed during startup.
+        let ptr = unsafe { NonNull::new(pa_native_protocol_get(core.ptr().as_ptr())) }
+            .ok_or(libc::ENOMEM)?;
+        Ok(Self(ptr))
+    }
+
+    fn as_ptr(&self) -> *mut pa_native_protocol {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for NativeProtocol {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was retained by `pa_native_protocol_get` and outlives the listener.
+        unsafe {
+            pa_native_protocol_unref(self.0.as_ptr());
+        }
+    }
+}
+
+struct NativeOptions(NonNull<pa_native_options>);
+
+impl NativeOptions {
+    fn new() -> Result<Self, i32> {
+        // SAFETY: `pa_native_options_new` allocates options or returns null on OOM.
+        let ptr = unsafe { NonNull::new(pa_native_options_new()) }.ok_or(libc::ENOMEM)?;
+        // SAFETY: `ptr` is uniquely owned before being shared with `accept` callbacks.
+        unsafe {
+            (*ptr.as_ptr()).auth_anonymous = true;
+            (*ptr.as_ptr()).srbchannel = true;
+        }
+        Ok(Self(ptr))
+    }
+
+    fn as_ptr(&self) -> *mut pa_native_options {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for NativeOptions {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was allocated by `pa_native_options_new` and outlives the listener.
+        unsafe {
+            pa_native_options_unref(self.0.as_ptr());
+        }
+    }
+}
+
 struct Protocol {
-    native: *mut pa_native_protocol,
-    options: *mut pa_native_options,
+    native: NativeProtocol,
+    options: NativeOptions,
+}
+
+struct PinnedProtocol(NonNull<Protocol>);
+
+impl PinnedProtocol {
+    fn new(core: &Core) -> Result<Self, i32> {
+        let native = NativeProtocol::get(core)?;
+        let options = NativeOptions::new()?;
+        let raw = Box::into_raw(Box::new(Protocol { native, options }));
+        // SAFETY: `Box::into_raw` always returns a non-null pointer.
+        Ok(Self(unsafe { NonNull::new_unchecked(raw) }))
+    }
+
+    fn as_ptr(&self) -> *mut Protocol {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for PinnedProtocol {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` came from `Box::into_raw`; `SocketServer` is dropped before this field
+        // so no `accept` callback can dereference it again.
+        unsafe {
+            drop(Box::from_raw(self.0.as_ptr()));
+        }
+    }
+}
+
+struct SocketServer(NonNull<pa_socket_server>);
+
+impl SocketServer {
+    /// # Safety
+    /// `api` and `protocol` must outlive `SocketServer`.
+    unsafe fn new_unix(
+        api: NonNull<pa_mainloop_api>,
+        path: &CStr,
+        protocol: &PinnedProtocol,
+    ) -> Result<Self, i32> {
+        // SAFETY: `api` and `path` are valid for the call; `protocol` has a stable heap address.
+        let ptr = unsafe { NonNull::new(pa_socket_server_new_unix(api.as_ptr(), path.as_ptr())) }
+            .ok_or_else(|| {
+            io::Error::last_os_error()
+                .raw_os_error()
+                .filter(|errno| *errno > 0)
+                .unwrap_or(libc::EIO)
+        })?;
+        // SAFETY: `SocketServer` is dropped before `PinnedProtocol`, so `accept` only observes
+        // a live `Protocol`.
+        unsafe {
+            pa_socket_server_set_callback(ptr.as_ptr(), Some(accept), protocol.as_ptr().cast());
+        }
+        Ok(Self(ptr))
+    }
+}
+
+impl Drop for SocketServer {
+    fn drop(&mut self) {
+        // SAFETY: The mainloop thread is stopped before `SocketServer` drops.
+        unsafe {
+            pa_socket_server_unref(self.0.as_ptr());
+        }
+    }
 }
 
 unsafe extern "C" fn accept(
@@ -37,126 +240,74 @@ unsafe extern "C" fn accept(
     io: *mut pa_iochannel,
     userdata: *mut c_void,
 ) {
+    let Some(protocol) = NonNull::new(userdata.cast::<Protocol>()) else {
+        return;
+    };
     // SAFETY: Only the PA mainloop calls this callback. The listener is dropped before its Protocol.
     unsafe {
-        let protocol = &*userdata.cast::<Protocol>();
-        pa_native_protocol_connect(protocol.native, io, protocol.options);
+        let protocol = protocol.as_ref();
+        pa_native_protocol_connect(protocol.native.as_ptr(), io, protocol.options.as_ptr());
     }
 }
 
 pub(crate) struct Server {
-    mainloop: *mut pa_threaded_mainloop,
-    core: *mut pa_core,
-    protocol: Protocol,
-    listener: *mut pa_socket_server,
-    sink: Option<Sink>,
+    // Field drop order after `Server::drop` joins the PA mainloop thread:
+    // listener -> protocol -> sink -> core -> mainloop.
+    _listener: SocketServer,
+    _protocol: PinnedProtocol,
+    sink: Sink,
+    _core: Core,
+    mainloop: Mainloop,
 }
 
 impl Server {
-    pub(crate) fn start(path: &CStr, activity: ActivitySender) -> Result<Box<Self>, i32> {
-        // SAFETY: Setup is exclusive until the mainloop starts. The boxed Server stays
-        // at the same address while its listener points into protocol. Drop also unwinds
-        // partially constructed instances in reverse dependency order.
+    pub(crate) fn start(path: &CStr, activity: ActivitySender) -> Result<Self, i32> {
+        let mainloop = Mainloop::new()?;
+        let api = mainloop.api()?;
+        // SAFETY: `mainloop` is stored after `core` in `Server` and outlives all local handles on
+        // early return.
+        let core = unsafe { Core::new(api)? };
+        // SAFETY: Startup holds exclusive access to `core` before the mainloop starts, and `core`
+        // outlives `sink`.
+        let sink = unsafe { Sink::new(core.ptr(), activity)? };
+        let protocol = PinnedProtocol::new(&core)?;
+        // SAFETY: `api` and `protocol` outlive `listener`.
+        let listener = unsafe { SocketServer::new_unix(api, path, &protocol)? };
+        // SAFETY: `core` and `mainloop` are exclusively owned until `pa_threaded_mainloop_start`.
         unsafe {
-            let mainloop = pa_threaded_mainloop_new();
-            if mainloop.is_null() {
-                return Err(libc::ENOMEM);
-            }
-            let mut server = Box::new(Self {
-                mainloop,
-                core: ptr::null_mut(),
-                protocol: Protocol {
-                    native: ptr::null_mut(),
-                    options: ptr::null_mut(),
-                },
-                listener: ptr::null_mut(),
-                sink: None,
-            });
-            pa_threaded_mainloop_set_name(mainloop, c"rosetta-pa".as_ptr());
-            let api = pa_threaded_mainloop_get_api(mainloop);
-            let core = pa_core_new(api, true, true, 4 * 1024 * 1024);
-            if core.is_null() {
-                return Err(libc::ENOMEM);
-            }
-            server.core = core;
-            // The CPU mixer function tables and the first memblock pool allocation
-            // initialize process-wide state. Publish both before any sink thread runs.
-            static CPU: OnceLock<pa_cpu_info> = OnceLock::new();
-            let cpu = CPU.get_or_init(|| {
-                let mut info = std::mem::zeroed();
-                pa_cpu_init(&mut info);
-                let warm = pa_memblock_new_pool((*core).mempool, 8);
-                if !warm.is_null() {
-                    pa_memblock_unref(warm);
-                }
-                info
-            });
-            (*core).cpu_info = *cpu;
-            (*core).set_disallow_module_loading(true);
-            (*core).set_disallow_exit(true);
-            (*core).set_flat_volumes(false);
-            limits::install(core);
-            server.sink = Some(Sink::new(core, activity)?);
-            server.protocol.native = pa_native_protocol_get(core);
-            server.protocol.options = pa_native_options_new();
-            (*server.protocol.options).auth_anonymous = true;
-            (*server.protocol.options).srbchannel = true;
-            server.listener = pa_socket_server_new_unix(api, path.as_ptr());
-            if server.listener.is_null() {
-                return Err(io::Error::last_os_error()
-                    .raw_os_error()
-                    .filter(|errno| *errno > 0)
-                    .unwrap_or(libc::EIO));
-            }
-            pa_socket_server_set_callback(
-                server.listener,
-                Some(accept),
-                ptr::from_mut(&mut server.protocol).cast(),
-            );
-            (*core).state = pa_core_state_PA_CORE_RUNNING;
-            if pa_threaded_mainloop_start(mainloop) < 0 {
+            (*core.ptr().as_ptr()).state = pa_core_state_PA_CORE_RUNNING;
+            if pa_threaded_mainloop_start(mainloop.as_ptr()) < 0 {
                 return Err(libc::EAGAIN);
             }
-            Ok(server)
         }
+        Ok(Self {
+            _listener: listener,
+            _protocol: protocol,
+            sink,
+            _core: core,
+            mainloop,
+        })
     }
 
     pub(crate) fn set_focus(&self, mode: FocusMode) {
         // SAFETY: The caller serializes destruction. The mainloop lock protects the sink control queue.
         unsafe {
-            pa_threaded_mainloop_lock(self.mainloop);
+            pa_threaded_mainloop_lock(self.mainloop.as_ptr());
         }
-        if let Some(sink) = &self.sink {
-            sink.set_focus(mode);
-        }
+        self.sink.set_focus(mode);
         // SAFETY: Paired on the same thread.
         unsafe {
-            pa_threaded_mainloop_unlock(self.mainloop);
+            pa_threaded_mainloop_unlock(self.mainloop.as_ptr());
         }
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // SAFETY: No external control call overlaps destroy. Join the PA event loop,
-        // then disconnect clients before unlinking the sink and joining its renderer.
+        // SAFETY: No external control call overlaps destroy. Stop the PA mainloop thread before
+        // Rust drops the fields in reverse dependency order.
         unsafe {
-            pa_threaded_mainloop_stop(self.mainloop);
-            if !self.listener.is_null() {
-                pa_socket_server_unref(self.listener);
-            }
-            if !self.protocol.native.is_null() {
-                pa_native_protocol_unref(self.protocol.native);
-            }
-            if !self.protocol.options.is_null() {
-                pa_native_options_unref(self.protocol.options);
-            }
-            drop(self.sink.take());
-            if !self.core.is_null() {
-                pa_scache_free_all(self.core);
-                pa_object_unref(self.core.cast());
-            }
-            pa_threaded_mainloop_free(self.mainloop);
+            pa_threaded_mainloop_stop(self.mainloop.as_ptr());
         }
     }
 }

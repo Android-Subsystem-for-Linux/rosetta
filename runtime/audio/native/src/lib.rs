@@ -6,7 +6,7 @@ mod endpoint;
 mod output;
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod pulse;
-#[cfg(target_os = "android")]
+#[cfg(any(test, target_os = "android"))]
 mod ring;
 
 #[global_allocator]
@@ -53,7 +53,7 @@ mod api {
 
     struct RunningAudio {
         // Drop the listener and join its callbacks before releasing the directory inode.
-        server: Box<Server>,
+        server: Server,
         _endpoint: Endpoint,
     }
 
