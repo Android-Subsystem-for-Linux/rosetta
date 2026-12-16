@@ -9,7 +9,7 @@ use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 
-use log::debug;
+use log::{debug, warn};
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
     AsBorrowedDescriptor, Error as MagmaError, EventSignaler, Handle as MagmaHandle,
@@ -238,6 +238,12 @@ impl ClientConnection {
                     cmd.resource_id
                 ));
             };
+            if !res.attached_contexts.contains(&cmd.ctx_id) {
+                return Err(format!(
+                    "kumquat transfer_3d resource {} not attached to ctx {}",
+                    cmd.resource_id, cmd.ctx_id
+                ));
+            }
             res.mapping.as_ref().map(Arc::clone)
         };
         if to_host {
@@ -341,8 +347,9 @@ impl ClientConnection {
     ) -> Result<(), String> {
         let ctx_id = gpu.allocate_id();
         {
-            let _st = gpu.lock_renderer();
+            let mut st = gpu.lock_renderer();
             GfxstreamRenderer::create_context(ctx_id, cmd.context_init, &cmd.debug_name)?;
+            st.active_contexts.insert(ctx_id);
         }
         self.contexts.insert(ctx_id);
         self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE, ctx_id, Vec::new())
@@ -457,10 +464,21 @@ impl ClientConnection {
             size: cmd.size,
         };
         let raw_handle = {
-            let mut st = gpu.lock_renderer();
+            let _st = gpu.lock_renderer();
             GfxstreamRenderer::create_blob(cmd.ctx_id, resource_id, &blob)?;
             GfxstreamRenderer::ctx_attach_resource(cmd.ctx_id, resource_id);
-            let h = match GfxstreamRenderer::export_blob_raw(resource_id) {
+            match GfxstreamRenderer::export_blob_raw(resource_id) {
+                Ok(h) => h,
+                Err(err) => {
+                    GfxstreamRenderer::ctx_detach_resource(cmd.ctx_id, resource_id);
+                    GfxstreamRenderer::unref_resource(resource_id);
+                    return Err(err);
+                }
+            }
+        };
+
+        let magma_handle =
+            match GfxstreamRenderer::finalize_exported_blob(resource_id, raw_handle, cmd.size) {
                 Ok(h) => h,
                 Err(err) => {
                     GfxstreamRenderer::ctx_detach_resource(cmd.ctx_id, resource_id);
@@ -468,6 +486,9 @@ impl ClientConnection {
                     return Err(err);
                 }
             };
+
+        {
+            let mut st = gpu.lock_renderer();
             st.resources.insert(
                 resource_id,
                 TrackedResource {
@@ -475,22 +496,14 @@ impl ClientConnection {
                     mapping: None,
                 },
             );
-            h
-        };
+        }
 
-        let magma_handle =
-            match GfxstreamRenderer::finalize_exported_blob(resource_id, raw_handle, cmd.size) {
-                Ok(h) => h,
-                Err(err) => {
-                    gpu.detach_and_maybe_unref(cmd.ctx_id, resource_id);
-                    return Err(err);
-                }
-            };
-
-        if magma_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF {
-            let _ = gpu
+        if magma_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF
+            && let Err(err) = gpu
                 .registry
-                .register_fd(magma_handle.os_handle.as_fd(), resource_id);
+                .register_fd(magma_handle.os_handle.as_fd(), resource_id)
+        {
+            warn!("kumquat register_fd failed for blob resource {resource_id}: {err}");
         }
 
         let resp = kumquat_gpu_protocol_resp_resource_create {

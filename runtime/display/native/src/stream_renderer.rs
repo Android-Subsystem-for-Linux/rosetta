@@ -5,6 +5,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
+use log::warn;
 use magma_gpu::util::{
     Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
     OwnedDescriptor,
@@ -58,15 +59,12 @@ const STREAM_HANDLE_TYPE_MEM_SHM: u32 = sys::STREAM_HANDLE_TYPE_MEM_SHM;
 pub const STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD: u32 = sys::STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD;
 const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = sys::STREAM_HANDLE_TYPE_PLATFORM_AHB;
 
-const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
-const DMA_BUF_SYNC_READ: u64 = 1 << 0;
-const DMA_BUF_SYNC_START: u64 = 0 << 2;
-const DMA_BUF_SYNC_END: u64 = 1 << 2;
+const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
+const HAL_PIXEL_FORMAT_YCBCR_420_888: i32 = 0x23;
+const HAL_PIXEL_FORMAT_YCBCR_P010: i32 = 0x36;
 
-#[repr(C)]
-struct DmaBufSync {
-    flags: u64,
-}
+const NATIVE_HANDLE_MAX_FDS: c_int = 1024;
+const NATIVE_HANDLE_MAX_INTS: c_int = 1024;
 
 pub type StreamBox = sys::stream_renderer_box;
 pub type ResourceCreateArgs = sys::stream_renderer_resource_create_args;
@@ -96,8 +94,10 @@ pub struct GfxstreamRenderer {
     drop_cookie: fn(*mut c_void),
 }
 
-// SAFETY: Every `GfxstreamRenderer` FFI call is serialized under `RendererState`'s mutex,
-// and `stream_renderer_teardown` runs only after all client threads have exited.
+// SAFETY: `GfxstreamRenderer` lifecycle (`init` / `Drop::drop` -> `stream_renderer_teardown`)
+// is owned by `RendererState` and torn down only after all Kumquat client threads have exited.
+// Concurrent pipe transfers, resource unrefs, and context teardown rely on `VirtioGpuFrontend`'s
+// internal locking (`mStateMutex` and per-resource `IovState::mutex`).
 unsafe impl Send for GfxstreamRenderer {}
 
 impl GfxstreamRenderer {
@@ -378,20 +378,33 @@ type AhbGetNativeHandleFn =
 fn ahb_get_native_handle_fn() -> Result<AhbGetNativeHandleFn, String> {
     static GET_NATIVE_HANDLE: OnceLock<Option<AhbGetNativeHandleFn>> = OnceLock::new();
     let cached = *GET_NATIVE_HANDLE.get_or_init(|| {
-        // SAFETY: `libnativewindow.so` is an Android system library kept loaded for process lifetime.
+        // SAFETY: `libnativewindow.so` is an Android system library kept loaded when it provides
+        // the symbol, and closed immediately if lookup fails.
         let lib = unsafe {
             libc::dlopen(
                 c"libnativewindow.so".as_ptr(),
                 libc::RTLD_NOW | libc::RTLD_LOCAL,
             )
         };
-        let handle = if lib.is_null() {
-            libc::RTLD_DEFAULT
+        let mut sym = if !lib.is_null() {
+            // SAFETY: `lib` is a valid `dlopen` handle and the symbol name is NUL-terminated.
+            unsafe { libc::dlsym(lib, c"AHardwareBuffer_getNativeHandle".as_ptr()) }
         } else {
-            lib
+            std::ptr::null_mut()
         };
-        // SAFETY: `handle` is `RTLD_DEFAULT` or a valid `dlopen` handle, and the name is NUL-terminated.
-        let sym = unsafe { libc::dlsym(handle, c"AHardwareBuffer_getNativeHandle".as_ptr()) };
+        if sym.is_null() {
+            if !lib.is_null() {
+                // SAFETY: `lib` did not provide the symbol; release the unused handle.
+                unsafe { libc::dlclose(lib) };
+            }
+            // SAFETY: Fallback lookup in global symbol scope with NUL-terminated name.
+            sym = unsafe {
+                libc::dlsym(
+                    libc::RTLD_DEFAULT,
+                    c"AHardwareBuffer_getNativeHandle".as_ptr(),
+                )
+            };
+        }
         if sym.is_null() {
             None
         } else {
@@ -405,32 +418,33 @@ fn ahb_get_native_handle_fn() -> Result<AhbGetNativeHandleFn, String> {
 }
 
 fn min_expected_ahb_bytes(desc: &HardwareBufferDesc, expected_size: u64) -> u64 {
+    let layers = u64::from(desc.layers.max(1));
+    let pixels = u64::from(desc.stride.max(desc.width))
+        .saturating_mul(u64::from(desc.height))
+        .saturating_mul(layers);
     let ahb_min = if desc.format == HardwareBufferFormat::BLOB {
-        u64::from(desc.width).saturating_mul(u64::from(desc.layers.max(1)))
+        u64::from(desc.width).saturating_mul(layers)
+    } else if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_YCBCR_420_888) {
+        pixels.saturating_mul(3) / 2
+    } else if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_YCBCR_P010) {
+        pixels.saturating_mul(3)
     } else {
-        let bpp: u64 = match desc.format {
-            HardwareBufferFormat::R16G16B16A16_FLOAT => 8,
-            HardwareBufferFormat::R8G8B8A8_UNORM
-            | HardwareBufferFormat::R8G8B8X8_UNORM
-            | HardwareBufferFormat::R10G10B10A2_UNORM => 4,
-            HardwareBufferFormat::R8G8B8_UNORM => 3,
-            HardwareBufferFormat::R5G6B5_UNORM => 2,
-            _ => 1,
-        };
-        u64::from(desc.stride.max(desc.width))
-            .saturating_mul(u64::from(desc.height))
-            .saturating_mul(u64::from(desc.layers.max(1)))
-            .saturating_mul(bpp)
-    };
-    if expected_size > 0 {
-        if desc.format == HardwareBufferFormat::BLOB {
-            expected_size.max(ahb_min)
+        let bpp: u64 = if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888) {
+            4
         } else {
-            expected_size
-        }
-    } else {
-        ahb_min
-    }
+            match desc.format {
+                HardwareBufferFormat::R16G16B16A16_FLOAT => 8,
+                HardwareBufferFormat::R8G8B8A8_UNORM
+                | HardwareBufferFormat::R8G8B8X8_UNORM
+                | HardwareBufferFormat::R10G10B10A2_UNORM => 4,
+                HardwareBufferFormat::R8G8B8_UNORM => 3,
+                HardwareBufferFormat::R5G6B5_UNORM => 2,
+                _ => 1,
+            }
+        };
+        pixels.saturating_mul(bpp)
+    };
+    expected_size.max(ahb_min)
 }
 
 fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, String> {
@@ -447,8 +461,11 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
     if nh.is_null() {
         return Err("AHardwareBuffer_getNativeHandle returned null".into());
     }
+    if !(nh as usize).is_multiple_of(std::mem::align_of::<NativeHandle>()) {
+        return Err(format!("AHB native_handle pointer misaligned: {:p}", nh));
+    }
 
-    // SAFETY: `nh` is a non-null `native_handle_t*` owned by `ahb_guard`.
+    // SAFETY: `nh` is a non-null, properly aligned `native_handle_t*` owned by `ahb_guard`.
     let hdr = unsafe { std::ptr::read(nh) };
     let expected_version = std::mem::size_of::<NativeHandle>() as c_int;
     if hdr.version != expected_version {
@@ -457,10 +474,16 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
             hdr.version
         ));
     }
-    if hdr.num_fds <= 0 {
+    if hdr.num_fds <= 0 || hdr.num_fds > NATIVE_HANDLE_MAX_FDS {
         return Err(format!(
-            "AHB native_handle contained no file descriptors (numFds={})",
+            "AHB native_handle invalid numFds={} (expected 1..={NATIVE_HANDLE_MAX_FDS})",
             hdr.num_fds
+        ));
+    }
+    if hdr.num_ints < 0 || hdr.num_ints > NATIVE_HANDLE_MAX_INTS {
+        return Err(format!(
+            "AHB native_handle invalid numInts={} (expected 0..={NATIVE_HANDLE_MAX_INTS})",
+            hdr.num_ints
         ));
     }
 
@@ -475,13 +498,15 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
     // Scan in original handle order so the primary buffer FD (`fd[0]`) wins over
     // trailing vendor metadata DMA-BUF FDs (which can be larger than small Vulkan blobs).
     let mut selected_fd: Option<c_int> = None;
-    let mut first_dmabuf: Option<c_int> = None;
+    let mut largest_dmabuf: Option<(c_int, u64)> = None;
     for &fd in fds {
         if fd < 0 {
             continue;
         }
         if let Some(size) = probe_dmabuf_size(fd) {
-            first_dmabuf.get_or_insert(fd);
+            if largest_dmabuf.is_none_or(|(_, best)| size > best) {
+                largest_dmabuf = Some((fd, size));
+            }
             if size >= min_expected_bytes {
                 selected_fd = Some(fd);
                 break;
@@ -489,7 +514,15 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
         }
     }
 
-    let Some(primary_fd) = selected_fd.or(first_dmabuf) else {
+    let primary_fd = if let Some(fd) = selected_fd {
+        fd
+    } else if let Some((fd, size)) = largest_dmabuf {
+        warn!(
+            "AHB native_handle had no DMA-BUF >= {min_expected_bytes} bytes; \
+             falling back to largest DMA-BUF fd {fd} ({size} bytes)"
+        );
+        fd
+    } else {
         return Err(format!(
             "AHB native_handle contained no DMA-BUF fd (checked {num_fds} fds)"
         ));
@@ -509,39 +542,23 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
 }
 
 fn probe_dmabuf_size(fd: c_int) -> Option<u64> {
-    let mut start = DmaBufSync {
-        flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ,
-    };
-    loop {
-        // SAFETY: `fd` is a valid open descriptor and `start` is a `DmaBufSync` for `DMA_BUF_IOCTL_SYNC`.
-        let rc = unsafe { libc::ioctl(fd, DMA_BUF_IOCTL_SYNC as libc::Ioctl, &mut start) };
-        if rc == 0 {
-            break;
-        }
-        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-            continue;
+    let target = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+    if !target.to_string_lossy().contains("dmabuf") {
+        return None;
+    }
+    // SAFETY: `fd` is a valid DMA-BUF descriptor; `SEEK_END` queries its byte length without
+    // triggering `DMA_BUF_IOCTL_SYNC` CPU cache maintenance.
+    let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
+    if size <= 0 {
+        if size == 0 {
+            // SAFETY: Restores the file offset to 0 on the same valid descriptor.
+            let _ = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
         }
         return None;
     }
-    let mut end = DmaBufSync {
-        flags: DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ,
-    };
-    loop {
-        // SAFETY: Balances the `DMA_BUF_SYNC_START` above on the same valid DMA-BUF descriptor.
-        let rc = unsafe { libc::ioctl(fd, DMA_BUF_IOCTL_SYNC as libc::Ioctl, &mut end) };
-        if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            break;
-        }
-    }
-    // SAFETY: `fd` is a valid DMA-BUF descriptor; `SEEK_END` queries its byte length.
-    let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
-    if size >= 0 {
-        // SAFETY: Restores the file offset to 0 on the same valid descriptor.
-        let _ = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
-        Some(size as u64)
-    } else {
-        Some(0)
-    }
+    // SAFETY: Restores the file offset to 0 on the same valid descriptor.
+    let _ = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
+    Some(size as u64)
 }
 
 impl Drop for GfxstreamRenderer {

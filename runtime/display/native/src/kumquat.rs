@@ -37,11 +37,13 @@ struct FenceTable {
     pending: Mutex<BTreeMap<u64, EventSignaler>>,
 }
 
-/// Serializes calls into `libgfxstream_backend.so`'s `VirtioGpuFrontend` (whose internal
-/// context/resource maps are unlocked) alongside Kumquat's tracked resource table.
+/// Serializes Kumquat's resource/context tracking alongside non-transfer `VirtioGpuFrontend`
+/// operations. Pipe transfers, resource unrefs, and context teardown run outside this lock and
+/// synchronize inside `libgfxstream_backend.so` (`mStateMutex` and per-resource `IovState::mutex`).
 pub(crate) struct RendererState {
     pub(crate) renderer: GfxstreamRenderer,
     pub(crate) resources: BTreeMap<u32, TrackedResource>,
+    pub(crate) active_contexts: BTreeSet<u32>,
 }
 
 pub(crate) struct GpuState {
@@ -116,17 +118,24 @@ impl ClientTracker {
             .shutting_down
     }
 
-    fn shutdown_and_wait(&self) {
+    fn shutdown_and_wait(&self, on_shutdown: impl FnOnce()) {
+        {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.shutting_down = true;
+            for &fd in st.fds.values() {
+                // SAFETY: `fd` belongs to a live `ClientConnection` that cannot drop its socket
+                // until it acquires `self.state` and removes itself from `st.fds`.
+                unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+            }
+        }
+        on_shutdown();
         let mut st = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.shutting_down = true;
-        for &fd in st.fds.values() {
-            // SAFETY: `fd` belongs to a live `ClientConnection` that cannot drop its socket
-            // until it acquires `self.state` and removes itself from `st.fds`.
-            unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
-        }
         while !st.fds.is_empty() {
             st = self
                 .drained
@@ -295,7 +304,8 @@ impl KumquatRunner {
             };
             for event in events {
                 if event.connection_id == CONN_ID_SHUTDOWN {
-                    self.tracker.shutdown_and_wait();
+                    self.tracker
+                        .shutdown_and_wait(|| self.gpu.close_all_contexts());
                     return;
                 }
                 if event.connection_id == CONN_ID_LISTENER {
@@ -303,7 +313,8 @@ impl KumquatRunner {
                 }
             }
         }
-        self.tracker.shutdown_and_wait();
+        self.tracker
+            .shutdown_and_wait(|| self.gpu.close_all_contexts());
     }
 
     fn accept_client(&mut self) {
@@ -411,6 +422,7 @@ impl GpuState {
             renderer_state: Mutex::new(RendererState {
                 renderer,
                 resources: BTreeMap::new(),
+                active_contexts: BTreeSet::new(),
             }),
             registry,
             syncobjs,
@@ -469,14 +481,30 @@ impl GpuState {
         }
     }
 
+    fn close_all_contexts(&self) {
+        let to_destroy: Vec<u32> = {
+            let mut st = self.lock_renderer();
+            std::mem::take(&mut st.active_contexts)
+                .into_iter()
+                .collect()
+        };
+        for ctx_id in to_destroy {
+            GfxstreamRenderer::destroy_context(ctx_id);
+        }
+    }
+
     pub(crate) fn cleanup_contexts(&self, contexts: &BTreeSet<u32>) {
         if contexts.is_empty() {
             return;
         }
         let mut to_unref = Vec::new();
+        let mut to_destroy = Vec::new();
         {
             let mut st = self.lock_renderer();
             for &ctx_id in contexts {
+                if st.active_contexts.remove(&ctx_id) {
+                    to_destroy.push(ctx_id);
+                }
                 let attached_ids: Vec<u32> = st
                     .resources
                     .iter()
@@ -499,7 +527,7 @@ impl GpuState {
         for (res_id, _mapping) in to_unref {
             GfxstreamRenderer::unref_resource(res_id);
         }
-        for &ctx_id in contexts {
+        for ctx_id in to_destroy {
             GfxstreamRenderer::destroy_context(ctx_id);
         }
     }
