@@ -28,7 +28,7 @@ flowchart TB
         AB["AgentBridge（<dir>/s/agent）<br/>agent.proto（IME · 剪贴板 · 防休眠）"]
         KQ["多线程 KumquatServer + 无头 libgfxstream_backend.so<br/>GLES / Vulkan 统一 virtio-gpu-asg 共享环"]
         VS["VideoServer + MediaCodec + AImageReader"]
-        REG["GpuRegistry · SyncobjRegistry"]
+        REG["SyncobjRegistry · VideoFrameStore"]
         PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl · Tier 2: NativeEglPresenter"]
         KQ & VS --> REG
         KMSSrv <--> REG
