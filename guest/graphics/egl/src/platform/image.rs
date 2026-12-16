@@ -53,11 +53,12 @@ fn plane0_bytes_per_pixel(fourcc: u32) -> i32 {
     }
 }
 
+fn is_yuv_fourcc(fourcc: u32) -> bool {
+    matches!(fourcc, sys::ASL_DRM_NV12 | sys::ASL_DRM_P010)
+}
+
 fn max_planes_for_fourcc(fourcc: u32) -> usize {
-    match fourcc {
-        sys::ASL_DRM_NV12 | sys::ASL_DRM_P010 => 2,
-        _ => 1,
-    }
+    if is_yuv_fourcc(fourcc) { 2 } else { 1 }
 }
 
 struct DmabufAttrs {
@@ -176,19 +177,21 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
         return ptr::null();
     }
     let resource = {
-        let mut guard = IMPORT_DEVICE.lock().unwrap();
-        if guard.is_none() {
-            let dev = ffi::create_device(sys::VirtGpuCapset::kCapsetNone, -1);
-            if dev.is_null() {
+        let mut guard = backend::lock_unpoisoned(&IMPORT_DEVICE);
+        let dev = if let Some(d) = guard.as_mut() {
+            d
+        } else {
+            let raw_dev = ffi::create_device(sys::VirtGpuCapset::kCapsetNone, -1);
+            if raw_dev.is_null() {
                 // SAFETY: `dup_fd` is owned here and unused on error.
                 unsafe { libc::close(dup_fd) };
                 backend::error(e::BAD_ALLOC);
                 return ptr::null();
             }
             // SAFETY: `createPlatformVirtGpuDevice` returns a newly allocated device.
-            *guard = Some(ImportDevice(unsafe { UniquePtr::from_raw(dev) }));
-        }
-        ffi::import_dmabuf(guard.as_mut().unwrap().0.pin_mut(), dup_fd)
+            guard.insert(ImportDevice(unsafe { UniquePtr::from_raw(raw_dev) }))
+        };
+        ffi::import_dmabuf(dev.0.pin_mut(), dup_fd)
     };
     if resource.is_null() {
         backend::error(e::BAD_ALLOC);
@@ -217,27 +220,6 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
     img
 }
 
-unsafe fn collect_pairs<T: Copy + TryInto<i64>>(mut attrs: *const T) -> Vec<(u32, i64)> {
-    let mut pairs = Vec::new();
-    // SAFETY: EGL attribute lists are key-value pairs terminated by EGL_NONE.
-    unsafe {
-        while !attrs.is_null() {
-            let Ok(k) = (*attrs).try_into() else {
-                break;
-            };
-            if k == i64::from(e::NONE) {
-                break;
-            }
-            let Ok(v) = (*attrs.add(1)).try_into() else {
-                break;
-            };
-            pairs.push((k as u32, v));
-            attrs = attrs.add(2);
-        }
-    }
-    pairs
-}
-
 fn create_image_common(
     d: EGLDisplay,
     ctx: EGLContext,
@@ -259,11 +241,11 @@ fn create_image_common(
     }
     let mut int_attrs = Vec::with_capacity(pairs.len() * 2 + 1);
     for &(k, v) in pairs {
-        let Ok(v32) = i32::try_from(v) else {
+        let (Ok(k32), Ok(v32)) = (i32::try_from(k), i32::try_from(v)) else {
             backend::error(e::BAD_ATTRIBUTE);
             return ptr::null();
         };
-        int_attrs.push(k as i32);
+        int_attrs.push(k32);
         int_attrs.push(v32);
     }
     int_attrs.push(e::NONE as i32);
@@ -286,7 +268,13 @@ pub unsafe fn CreateImage(
     attrs: *const EGLAttrib,
 ) -> EGLImage {
     // SAFETY: caller supplies a valid EGL_NONE-terminated EGLAttrib list (or null).
-    let pairs = unsafe { collect_pairs(attrs) };
+    let pairs = match unsafe { collect_attr_pairs(attrs) } {
+        Ok(p) => p,
+        Err(err) => {
+            backend::error(err);
+            return ptr::null();
+        }
+    };
     create_image_common(d, ctx, target_kind, buffer, &pairs)
 }
 
@@ -298,7 +286,13 @@ pub unsafe fn CreateImageKHR(
     attrs: *const EGLint,
 ) -> EGLImageKHR {
     // SAFETY: caller supplies a valid EGL_NONE-terminated EGLint list (or null).
-    let pairs = unsafe { collect_pairs(attrs) };
+    let pairs = match unsafe { collect_attr_pairs(attrs) } {
+        Ok(p) => p,
+        Err(err) => {
+            backend::error(err);
+            return ptr::null();
+        }
+    };
     create_image_common(d, ctx, target_kind, buffer, &pairs)
 }
 
@@ -367,7 +361,11 @@ pub unsafe fn QueryDmaBufModifiersEXT(
         } else if max_modifiers >= 1 {
             *modifiers = DRM_FORMAT_MOD_LINEAR;
             if !external_only.is_null() {
-                *external_only = e::FALSE;
+                *external_only = if is_yuv_fourcc(format as u32) {
+                    e::TRUE
+                } else {
+                    e::FALSE
+                };
             }
             *num_modifiers = 1;
         } else {

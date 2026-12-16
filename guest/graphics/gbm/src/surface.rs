@@ -57,10 +57,9 @@ fn create_surface_inner(
     if gbm.is_null() || width == 0 || height == 0 || (flags & GBM_BO_USE_PROTECTED) != 0 {
         return ptr::null_mut();
     }
-    let canon = drm::canonicalize_format(format);
-    if drm::format_to_virgl(canon).is_none() {
+    let Some(fmt) = drm::format_info(format) else {
         return ptr::null_mut();
-    }
+    };
     if let Some(mods) = modifiers
         && !mods.is_empty()
         && !mods.iter().copied().any(drm::modifier_supported)
@@ -72,7 +71,7 @@ fn create_surface_inner(
         device: gbm,
         width,
         height,
-        format: canon,
+        format: fmt.fourcc,
         flags,
         linear,
         inner: Mutex::new(SurfaceInner {
@@ -259,42 +258,46 @@ pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let idx = if let Some(free_idx) = inner.slots.iter().position(|s| s.state == SlotState::Free) {
-        free_idx
-    } else if inner.slots.len() < SURFACE_RING_CAPACITY {
-        // SAFETY: `surf.device` is live while `surf` is alive.
-        let new_bo = unsafe {
-            bo::create_bo_inner(
-                surf.device,
-                surf.width,
-                surf.height,
-                surf.format,
-                surf.flags,
-                surf.linear,
-            )
-        };
-        if new_bo.is_null() {
+    let (idx, from_front_queue) =
+        if let Some(free_idx) = inner.slots.iter().position(|s| s.state == SlotState::Free) {
+            (free_idx, false)
+        } else if inner.slots.len() < SURFACE_RING_CAPACITY {
+            // SAFETY: `surf.device` is live while `surf` is alive.
+            let new_bo = unsafe {
+                bo::create_bo_inner(
+                    surf.device,
+                    surf.width,
+                    surf.height,
+                    surf.format,
+                    surf.flags,
+                    surf.linear,
+                )
+            };
+            if new_bo.is_null() {
+                return -1;
+            }
+            let new_idx = inner.slots.len();
+            inner.slots.push(SurfaceSlot {
+                bo: new_bo,
+                state: SlotState::Free,
+            });
+            (new_idx, false)
+        } else if let Some(&queued_idx) = inner.front_queue.front() {
+            // Overwrite oldest unconsumed front buffer so EGL swaps never deadlock when no
+            // consumer locks intermediate frames.
+            (queued_idx, true)
+        } else {
             return -1;
-        }
-        let new_idx = inner.slots.len();
-        inner.slots.push(SurfaceSlot {
-            bo: new_bo,
-            state: SlotState::Free,
-        });
-        new_idx
-    } else if let Some(queued_idx) = inner.front_queue.pop_front() {
-        // Overwrite oldest unconsumed front buffer so EGL swaps never deadlock when no
-        // consumer locks intermediate frames.
-        queued_idx
-    } else {
-        return -1;
-    };
+        };
 
     let bo_ptr = inner.slots[idx].bo;
     // SAFETY: exports a fresh caller-owned PRIME dma-buf FD for `libasl-egl`.
     let fd = unsafe { gbm_bo_get_fd(bo_ptr) };
     if fd < 0 {
         return -1;
+    }
+    if from_front_queue {
+        let _ = inner.front_queue.pop_front();
     }
     inner.slots[idx].state = SlotState::Back;
     // SAFETY: `slot_out` was checked non-null above.
@@ -405,5 +408,45 @@ mod tests {
             gbm_surface_release_buffer(surf, b1);
             gbm_surface_destroy(surf);
         }
+    }
+
+    #[test]
+    fn failed_acquire_back_fd_preserves_front_queue_slot() {
+        let mut dev = fake_device();
+        let surf = unsafe {
+            gbm_surface_create(
+                &mut dev,
+                640,
+                480,
+                drm::DRM_FORMAT_ARGB8888,
+                drm::GBM_BO_USE_LINEAR,
+            )
+        };
+        assert!(!surf.is_null());
+        {
+            let s = unsafe { &*surf };
+            let mut inner = s.inner.lock().unwrap();
+            for handle in 1..=(SURFACE_RING_CAPACITY as u32) {
+                inner.slots.push(SurfaceSlot {
+                    bo: fake_bo(&mut dev, handle),
+                    state: SlotState::Back,
+                });
+            }
+        }
+        for slot in 0..(SURFACE_RING_CAPACITY as u32) {
+            assert_eq!(unsafe { asl_gbm_surface_present_slot(surf, slot) }, 0);
+        }
+        let mut out_slot = u32::MAX;
+        // On non-Linux host (or failed PRIME export), `gbm_bo_get_fd` returns -1; the ring slot
+        // must remain in `front_queue` rather than being lost permanently.
+        assert_eq!(
+            unsafe { asl_gbm_surface_acquire_back_fd(surf, &mut out_slot) },
+            -1
+        );
+        for _ in 0..SURFACE_RING_CAPACITY {
+            assert!(!unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
+        }
+        assert!(unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
+        unsafe { gbm_surface_destroy(surf) };
     }
 }

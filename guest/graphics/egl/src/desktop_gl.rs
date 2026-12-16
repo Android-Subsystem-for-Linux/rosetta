@@ -148,7 +148,7 @@ pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
     if let Some(d) = active() {
         return Some(d);
     }
-    let _lock = LOAD_LOCK.lock().unwrap();
+    let _lock = backend::lock_unpoisoned(&LOAD_LOCK);
     if let Some(d) = active() {
         return Some(d);
     }

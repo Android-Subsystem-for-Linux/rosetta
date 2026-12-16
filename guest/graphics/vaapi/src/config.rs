@@ -59,8 +59,10 @@ pub(crate) unsafe extern "C" fn va_query_config_profiles(
     if list.is_null() || num.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     const ALL: [sys::VAProfile; 9] = [
         sys::VAProfileH264ConstrainedBaseline,
         sys::VAProfileH264Main,
@@ -94,8 +96,10 @@ pub(crate) unsafe extern "C" fn va_query_config_entrypoints(
     if list.is_null() || num.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     if !profile_supported(&d.caps, profile) {
         // SAFETY: `num` was checked non-null.
         unsafe { *num = 0 };
@@ -116,8 +120,10 @@ pub(crate) unsafe extern "C" fn va_get_config_attributes(
     attribs: *mut sys::VAConfigAttrib,
     num: c_int,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     if !profile_supported(&d.caps, profile) {
         return sys::VA_STATUS_ERROR_UNSUPPORTED_PROFILE as sys::VAStatus;
     }
@@ -162,8 +168,10 @@ pub(crate) unsafe extern "C" fn va_create_config(
     if config_id.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     if !profile_supported(&d.caps, profile) {
         return sys::VA_STATUS_ERROR_UNSUPPORTED_PROFILE as sys::VAStatus;
     }
@@ -206,8 +214,10 @@ pub(crate) unsafe extern "C" fn va_destroy_config(
     ctx: sys::VADriverContextP,
     config_id: sys::VAConfigID,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     if d.lock_state().configs.remove(&config_id).is_some() {
         sys::VA_STATUS_SUCCESS as sys::VAStatus
     } else {
@@ -223,8 +233,10 @@ pub(crate) unsafe extern "C" fn va_query_config_attributes(
     attribs: *mut sys::VAConfigAttrib,
     num_attribs: *mut c_int,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let st = d.lock_state();
     let Some(c) = st.configs.get(&config_id) else {
         return sys::VA_STATUS_ERROR_INVALID_CONFIG as sys::VAStatus;
@@ -270,8 +282,10 @@ pub(crate) unsafe extern "C" fn va_query_surface_attributes(
     if num_attribs.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let (prof, is_10bit) = {
         let st = d.lock_state();
         let Some(c) = st.configs.get(&config_id) else {

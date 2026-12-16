@@ -4,7 +4,7 @@
 #[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(all(target_os = "android", feature = "android-display"))]
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -255,6 +255,15 @@ pub fn set_vulkan_loader(handle: Option<NonNull<c_void>>) {
     let raw = handle.map_or(std::ptr::null_mut(), NonNull::as_ptr);
     // SAFETY: Caller keeps `handle` alive for gfxstream's process lifetime (or passes null).
     unsafe { sys::rosetta_gfxstream_set_vulkan_loader(raw) };
+}
+
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub fn set_gfxstream_env(key: &str, value: &str) {
+    let (Ok(c_key), Ok(c_val)) = (CString::new(key), CString::new(value)) else {
+        return;
+    };
+    // SAFETY: `c_key` and `c_val` are valid NUL-terminated C strings for the duration of the call.
+    unsafe { sys::rosetta_gfxstream_set_env(c_key.as_ptr(), c_val.as_ptr()) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

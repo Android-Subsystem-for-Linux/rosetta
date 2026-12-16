@@ -41,8 +41,8 @@ cargo_build_script(
     srcs = ["build.rs"],
     build_script_env = {
         "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
-        "ROSETTA_PROTO_ROOT": "contracts/proto",
+        "AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
+        "PROTO_ROOT": "contracts/proto",
     },
     crate_name = "build_script_build",
     data = [

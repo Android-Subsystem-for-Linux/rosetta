@@ -155,6 +155,7 @@ android_elf_audit(
         "rosetta_gfxstream_acquire_ahb",
         "rosetta_gfxstream_get_device_info",
         "rosetta_gfxstream_set_vulkan_loader",
+        "rosetta_gfxstream_set_env",
         "rosetta_gfxstream_set_external_ahb_resolver",
         "rosetta_adrenotools_open_libvulkan",
     ],

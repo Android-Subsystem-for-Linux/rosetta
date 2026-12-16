@@ -108,45 +108,28 @@ impl NotifyChannel {
     }
 }
 
-/// One timeline-capable DRM syncobj shared between Sentry `virtgpu` and host `WaylandServer`.
-pub struct TimelineSyncobj {
-    id: u32,
-    page: NonNull<SharedSyncPage>,
-    _carrier_fd: OwnedFd,
-    notify: NotifyChannel,
-    inner: Mutex<TimelineInner>,
-}
+struct MappedSyncPage(NonNull<SharedSyncPage>);
 
-// SAFETY: `page` points to a fixed 4 KiB `MAP_SHARED` mapping accessed exclusively through
-// `AtomicU64` fields and unmapped only in `Drop` when no references remain.
-unsafe impl Send for TimelineSyncobj {}
-// SAFETY: All interior state is synchronized via `AtomicU64` or `Mutex<TimelineInner>`.
-unsafe impl Sync for TimelineSyncobj {}
+// SAFETY: Points to a fixed 4 KiB `MAP_SHARED` mapping accessed exclusively through `AtomicU64`
+// fields and unmapped only in `Drop` when no references remain.
+unsafe impl Send for MappedSyncPage {}
+// SAFETY: All interior accesses through `as_ref` use `AtomicU64`.
+unsafe impl Sync for MappedSyncPage {}
 
-impl Drop for TimelineSyncobj {
-    fn drop(&mut self) {
-        // SAFETY: `self.page` was returned by `mmap(NULL, SHARED_PAGE_SIZE, ...)` in `new`.
-        unsafe {
-            let _ = libc::munmap(self.page.as_ptr().cast::<libc::c_void>(), SHARED_PAGE_SIZE);
-        }
-    }
-}
-
-impl TimelineSyncobj {
-    fn new(id: u32, initial_signaled: bool) -> Result<(Self, OwnedFd, OwnedFd), String> {
-        let carrier_fd = create_shared_sync_memfd()?;
-        // SAFETY: `carrier_fd` is a valid 4 KiB shared memory file descriptor.
+impl MappedSyncPage {
+    fn map(fd: BorrowedFd<'_>) -> Result<Self, String> {
+        // SAFETY: `fd` is a valid 4 KiB shared memory file descriptor.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 SHARED_PAGE_SIZE,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
-                carrier_fd.as_raw_fd(),
+                fd.as_raw_fd(),
                 0,
             )
         };
-        if ptr == libc::MAP_FAILED || ptr.is_null() {
+        if ptr == libc::MAP_FAILED {
             return Err(format!(
                 "mmap syncobj page failed: {}",
                 std::io::Error::last_os_error()
@@ -154,17 +137,39 @@ impl TimelineSyncobj {
         }
         let page = NonNull::new(ptr.cast::<SharedSyncPage>())
             .ok_or_else(|| "mmap syncobj page returned null".to_string())?;
+        Ok(Self(page))
+    }
+
+    fn as_ref(&self) -> &SharedSyncPage {
+        // SAFETY: `self.0` remains mapped for the entire lifetime of `self`.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for MappedSyncPage {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was returned by `mmap(NULL, SHARED_PAGE_SIZE, ...)` in `map`.
+        let _ = unsafe { libc::munmap(self.0.as_ptr().cast(), SHARED_PAGE_SIZE) };
+    }
+}
+
+/// One timeline-capable DRM syncobj shared between Sentry `virtgpu` and host `WaylandServer`.
+pub struct TimelineSyncobj {
+    id: u32,
+    page: MappedSyncPage,
+    _carrier_fd: OwnedFd,
+    notify: NotifyChannel,
+    inner: Mutex<TimelineInner>,
+}
+
+impl TimelineSyncobj {
+    fn new(id: u32, initial_signaled: bool) -> Result<(Self, OwnedFd, OwnedFd), String> {
+        let carrier_fd = create_shared_sync_memfd()?;
+        let page = MappedSyncPage::map(carrier_fd.as_fd())?;
         let init_val = u64::from(initial_signaled);
-        // SAFETY: The newly mapped 4 KiB page is zero-initialized, page-aligned, and exclusively
-        // accessed through atomic loads/stores of `SharedSyncPage`.
-        unsafe {
-            page.as_ref()
-                .materialized_point
-                .store(init_val, Ordering::Release);
-            page.as_ref()
-                .signaled_point
-                .store(init_val, Ordering::Release);
-        }
+        let shared = page.as_ref();
+        shared.materialized_point.store(init_val, Ordering::Release);
+        shared.signaled_point.store(init_val, Ordering::Release);
 
         let (notify, notify_peer_fd) = NotifyChannel::new()?;
         let carrier_peer_fd = dup_cloexec(carrier_fd.as_fd())?;
@@ -191,8 +196,7 @@ impl TimelineSyncobj {
     }
 
     fn page(&self) -> &SharedSyncPage {
-        // SAFETY: `self.page` remains mapped for the entire lifetime of `self`.
-        unsafe { self.page.as_ref() }
+        self.page.as_ref()
     }
 
     pub fn materialized_point(&self) -> u64 {

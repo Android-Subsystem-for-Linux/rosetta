@@ -27,6 +27,7 @@ const BridgeProxy = Gio.DBusProxy.makeProxyWrapper(IFACE_XML);
 export default class AslBridgeExtension extends Extension {
     enable() {
         this._suppressingHostSync = false;
+        this._suppressTimerId = 0;
         this._lastHostText = '';
         this._proxy = new BridgeProxy(
             Gio.DBus.session,
@@ -43,7 +44,12 @@ export default class AslBridgeExtension extends Extension {
                 this._suppressingHostSync = true;
                 this._lastHostText = text;
                 St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+                if (this._suppressTimerId) {
+                    GLib.source_remove(this._suppressTimerId);
+                    this._suppressTimerId = 0;
+                }
+                this._suppressTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+                    this._suppressTimerId = 0;
                     this._suppressingHostSync = false;
                     return GLib.SOURCE_REMOVE;
                 });
@@ -72,6 +78,11 @@ export default class AslBridgeExtension extends Extension {
     }
 
     disable() {
+        if (this._suppressTimerId) {
+            GLib.source_remove(this._suppressTimerId);
+            this._suppressTimerId = 0;
+        }
+        this._suppressingHostSync = false;
         if (this._origKeyboardOpen) {
             Main.keyboard.open = this._origKeyboardOpen;
             this._origKeyboardOpen = null;

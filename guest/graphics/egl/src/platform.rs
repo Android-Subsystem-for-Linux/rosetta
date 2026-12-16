@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     ffi::{CStr, c_char, c_void},
+    ops::ControlFlow,
     ptr,
 };
 
@@ -38,6 +39,42 @@ pub use device::*;
 mod image;
 pub use image::*;
 
+pub(super) unsafe fn visit_attr_pairs<T: Copy + TryInto<i64>>(
+    mut attrs: *const T,
+    mut f: impl FnMut(u32, i64) -> Result<ControlFlow<()>, u32>,
+) -> Result<(), u32> {
+    // SAFETY: caller supplies null or a valid `EGL_NONE`-terminated attribute pair list.
+    unsafe {
+        while !attrs.is_null() {
+            let k = (*attrs).try_into().map_err(|_| e::BAD_ATTRIBUTE)?;
+            if k == i64::from(e::NONE) {
+                break;
+            }
+            let key = u32::try_from(k).map_err(|_| e::BAD_ATTRIBUTE)?;
+            let val = (*attrs.add(1)).try_into().map_err(|_| e::BAD_ATTRIBUTE)?;
+            if f(key, val)?.is_break() {
+                break;
+            }
+            attrs = attrs.add(2);
+        }
+    }
+    Ok(())
+}
+
+pub(super) unsafe fn collect_attr_pairs<T: Copy + TryInto<i64>>(
+    attrs: *const T,
+) -> Result<Vec<(u32, i64)>, u32> {
+    let mut pairs = Vec::new();
+    // SAFETY: forwards caller's `EGL_NONE`-terminated attribute pair list contract.
+    unsafe {
+        visit_attr_pairs(attrs, |k, v| {
+            pairs.push((k, v));
+            Ok(ControlFlow::Continue(()))
+        })?;
+    }
+    Ok(pairs)
+}
+
 pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
     let platform = if desktop_gl::in_init() {
         Platform::Probe
@@ -53,7 +90,7 @@ pub unsafe fn GetDisplay(id: EGLNativeDisplayType) -> EGLDisplay {
 unsafe fn platform_display<T: Copy + TryInto<i64>>(
     platform: EGLenum,
     id: *mut c_void,
-    mut attrs: *const T,
+    attrs: *const T,
 ) -> EGLDisplay {
     let kind = match platform {
         e::PLATFORM_WAYLAND_KHR => Platform::Wayland,
@@ -72,22 +109,17 @@ unsafe fn platform_display<T: Copy + TryInto<i64>>(
         }
     };
     // SAFETY: EGL platform attribute lists are key-value pairs terminated by EGL_NONE.
-    unsafe {
-        while !attrs.is_null() {
-            let Ok(key) = (*attrs).try_into() else {
-                backend::error(e::BAD_ATTRIBUTE);
-                return ptr::null();
-            };
-            if key == i64::from(e::NONE) {
-                break;
+    if let Err(err) = unsafe {
+        visit_attr_pairs(attrs, |key, _| {
+            if kind == Platform::Device && key == EGL_DRM_MASTER_FD_EXT {
+                Ok(ControlFlow::Continue(()))
+            } else {
+                Err(e::BAD_ATTRIBUTE)
             }
-            let allowed = kind == Platform::Device && key as u32 == EGL_DRM_MASTER_FD_EXT;
-            if !allowed {
-                backend::error(e::BAD_ATTRIBUTE);
-                return ptr::null();
-            }
-            attrs = attrs.add(2);
-        }
+        })
+    } {
+        backend::error(err);
+        return ptr::null();
     }
     display::acquire(kind, id).unwrap_or_else(|error| {
         backend::error(error);
@@ -280,16 +312,16 @@ const _: () = {
     );
 };
 
-unsafe fn normalize_gles_context_attrs(mut a: *const i32) -> (Vec<i32>, Option<usize>) {
+unsafe fn normalize_gles_context_attrs(a: *const i32) -> Result<(Vec<i32>, Option<usize>), u32> {
     let mut pairs = Vec::new();
     // SAFETY: `a` is either null or an EGL_NONE-terminated attribute list.
     unsafe {
-        while !a.is_null() && *a != e::NONE as i32 {
-            pairs.push((*a as u32, *a.add(1)));
-            a = a.add(2);
-        }
+        visit_attr_pairs(a, |k, v| {
+            pairs.push((k, v as i32));
+            Ok(ControlFlow::Continue(()))
+        })?;
     }
-    crate::logic::normalize_gles_context_attrs_pairs(&pairs)
+    Ok(crate::logic::normalize_gles_context_attrs_pairs(&pairs))
 }
 
 pub unsafe fn CreateContext(
@@ -306,7 +338,13 @@ pub unsafe fn CreateContext(
     }
     let raw = target!(d, share, &[], ptr::null());
     // SAFETY: `a` is an EGL_NONE-terminated attribute list (or null).
-    let (mut normalized, major_idx) = unsafe { normalize_gles_context_attrs(a) };
+    let (mut normalized, major_idx) = match unsafe { normalize_gles_context_attrs(a) } {
+        Ok(res) => res,
+        Err(err) => {
+            backend::error(err);
+            return ptr::null();
+        }
+    };
     // GLES 3.0+ is strictly backwards compatible with GLES 2.0 and enables gfxstream's
     // GL_UNPACK_ROW_LENGTH / GL_UNPACK_SKIP_{ROWS,PIXELS} support (`GL_EXT_unpack_subimage`),
     // required by unmodified wlroots/weston/Xwayland GLES2 compositors.

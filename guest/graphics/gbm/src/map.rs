@@ -40,6 +40,13 @@ pub unsafe extern "C" fn gbm_bo_map(
     {
         return ptr::null_mut();
     }
+    let Some(fmt) = drm::format_info(bo_ref.format) else {
+        return ptr::null_mut();
+    };
+    let Some(byte_off) = fmt.map_byte_offset(bo_ref.stride, bo_ref.size, x, y, width, height)
+    else {
+        return ptr::null_mut();
+    };
     if (flags & GBM_BO_TRANSFER_READ) != 0 {
         let mut xfer = drm::DrmVirtgpuTransfer {
             bo_handle: bo_ref.bo_handle,
@@ -113,8 +120,7 @@ pub unsafe extern "C" fn gbm_bo_map(
         *stride = bo_ref.stride;
         *map_data = region.cast();
     }
-    let byte_off = (y as usize) * (bo_ref.stride as usize) + (x as usize) * 4;
-    // SAFETY: `x + width <= bo_ref.width` and `y + height <= bo_ref.height`, so `byte_off < len`.
+    // SAFETY: `map_byte_offset` validated `byte_off < end_off <= len`.
     unsafe { base.cast::<u8>().add(byte_off).cast() }
 }
 

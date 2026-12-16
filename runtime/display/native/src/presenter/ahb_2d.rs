@@ -112,6 +112,7 @@ struct StoreInner {
 /// optionally attached to `VideoFrameStore` for zero-copy hardware-decoded video frames.
 pub struct Native2dStore {
     inner: Mutex<StoreInner>,
+    scratch: Mutex<Vec<u8>>,
     allow_gpu_swizzle: AtomicBool,
     video_frames: Option<Arc<VideoFrameStore>>,
 }
@@ -129,6 +130,7 @@ impl Native2dStore {
                 next_id: NATIVE_2D_ID_BASE,
                 entries: HashMap::new(),
             }),
+            scratch: Mutex::new(Vec::new()),
             allow_gpu_swizzle: AtomicBool::new(false),
             video_frames: None,
         }
@@ -140,6 +142,7 @@ impl Native2dStore {
                 next_id: NATIVE_2D_ID_BASE,
                 entries: HashMap::new(),
             }),
+            scratch: Mutex::new(Vec::new()),
             allow_gpu_swizzle: AtomicBool::new(false),
             video_frames: Some(video_frames),
         }
@@ -322,6 +325,7 @@ impl Native2dStore {
                         base_offset,
                         src_stride,
                         cpu_swizzle_rb,
+                        &self.scratch,
                     )
                 }
             }
@@ -407,6 +411,7 @@ unsafe fn upload_slice_into_locked(
 /// # Safety
 /// `base` must point to a writable locked AHB of at least `(rect.y + rect.height) * dst_stride_bytes` bytes
 /// with `(rect.x + rect.width) * 4 <= dst_stride_bytes`.
+#[allow(clippy::too_many_arguments)]
 unsafe fn upload_fd_into_locked(
     base: *mut u8,
     dst_stride_bytes: usize,
@@ -415,6 +420,7 @@ unsafe fn upload_fd_into_locked(
     base_offset: usize,
     src_stride: usize,
     cpu_swizzle_rb: bool,
+    scratch: &Mutex<Vec<u8>>,
 ) -> Result<(), ShmUploadError> {
     let row_bytes = rect.width * 4;
     let x_bytes = rect.x * 4;
@@ -446,29 +452,27 @@ unsafe fn upload_fd_into_locked(
         return Ok(());
     }
 
-    // Stream through a small L2-resident strip buffer so we never read back from write-combining
-    // gralloc memory when swizzling or repacking strided partial damage.
+    // Stream through a reusable heap strip buffer so we never allocate 64 KiB on the stack or
+    // read back from write-combining gralloc memory when swizzling or repacking strided damage.
     let rows_per_strip = (UNSEALED_STRIP_BYTES / src_stride).max(1).min(rect.height);
     let strip_bytes = rows_per_strip * src_stride;
-    let mut stack_strip = [MaybeUninit::<u8>::uninit(); UNSEALED_STRIP_BYTES];
-    let mut heap_strip: Vec<MaybeUninit<u8>> = Vec::new();
-    let strip: &mut [MaybeUninit<u8>] = if strip_bytes <= UNSEALED_STRIP_BYTES {
-        &mut stack_strip[..strip_bytes]
-    } else {
-        heap_strip.resize_with(strip_bytes, MaybeUninit::uninit);
-        heap_strip.as_mut_slice()
-    };
+    let mut scratch_guard = scratch
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scratch_guard.len() < strip_bytes {
+        scratch_guard.resize(strip_bytes, 0);
+    }
+    let strip = &mut scratch_guard[..strip_bytes];
 
     let mut row_start = 0usize;
     while row_start < rect.height {
         let chunk_rows = (rect.height - row_start).min(rows_per_strip);
         let chunk_bytes = chunk_rows * src_stride;
         let file_off = first_row_off + row_start * src_stride;
-        let initialized = pread_exact(fd, &mut strip[..chunk_bytes], file_off as u64)?;
+        pread_exact_bytes(fd, &mut strip[..chunk_bytes], file_off as u64)?;
         for r in 0..chunk_rows {
             let y = rect.y + row_start + r;
-            let src_row =
-                &initialized[r * src_stride + x_bytes..r * src_stride + x_bytes + row_bytes];
+            let src_row = &strip[r * src_stride + x_bytes..r * src_stride + x_bytes + row_bytes];
             // SAFETY: Destination row lies strictly within locked AHB bounds.
             let dst_row = unsafe {
                 std::slice::from_raw_parts_mut(base.add(y * dst_stride_bytes + x_bytes), row_bytes)
@@ -480,6 +484,27 @@ unsafe fn upload_fd_into_locked(
             }
         }
         row_start += chunk_rows;
+    }
+    Ok(())
+}
+
+fn pread_exact_bytes(
+    fd: BorrowedFd<'_>,
+    dst: &mut [u8],
+    offset: u64,
+) -> Result<(), ShmUploadError> {
+    let mut off = 0usize;
+    while off < dst.len() {
+        match pread(fd, &mut dst[off..], offset + off as u64) {
+            Ok(0) => {
+                return Err(ShmUploadError::InvalidSource(
+                    "shm fd truncated below declared pool size",
+                ));
+            }
+            Ok(n) => off += n,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return Err(ShmUploadError::InvalidSource("shm pread failed")),
+        }
     }
     Ok(())
 }

@@ -100,7 +100,7 @@ pub fn run_session_broker() -> Result<(), String> {
 
     // Populate /run/systemd/{seats,sessions,users} ONLY; never create /run/systemd/system.
     write_sd_login_state(Path::new("/run/systemd"), uid, &user, &runtime_dir)?;
-    start_journal_stdout_sink();
+    crate::journal_sink::start();
 
     type SessionEntry = (String, u32, String, String, OwnedObjectPath);
 
@@ -429,58 +429,6 @@ pub fn run_session_broker() -> Result<(), String> {
         std::future::pending::<()>().await;
         Ok(())
     })
-}
-
-/// Minimal `/run/systemd/journal/stdout` stream sink so unmodified session wrappers that call
-/// `systemd-cat` (such as Debian's `phosh-session`) work without a running systemd-journald.
-#[cfg(target_os = "linux")]
-fn start_journal_stdout_sink() {
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::net::{UnixListener, UnixStream};
-
-    const SOCKET_PATH: &str = "/run/systemd/journal/stdout";
-    if UnixStream::connect(SOCKET_PATH).is_ok() {
-        return;
-    }
-    if fs::create_dir_all("/run/systemd/journal").is_err() {
-        return;
-    }
-    let _ = fs::remove_file(SOCKET_PATH);
-    let Ok(listener) = UnixListener::bind(SOCKET_PATH) else {
-        return;
-    };
-    let _ = fs::set_permissions(
-        SOCKET_PATH,
-        std::os::unix::fs::PermissionsExt::from_mode(0o666),
-    );
-    let _ = std::thread::Builder::new()
-        .name("asl-journal-sink".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = std::thread::spawn(move || {
-                    let mut reader = BufReader::new(stream);
-                    let mut ident = String::new();
-                    let _ = reader.read_line(&mut ident);
-                    let ident = ident.trim();
-                    let tag = if ident.is_empty() { "session" } else { ident };
-                    // sd_journal_stream_fd writes a 7-line header before log lines.
-                    let mut line = String::new();
-                    for _ in 0..6 {
-                        line.clear();
-                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                            return;
-                        }
-                    }
-                    loop {
-                        line.clear();
-                        match reader.read_line(&mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => eprint!("[{tag}] {line}"),
-                        }
-                    }
-                });
-            }
-        });
 }
 
 #[cfg(test)]

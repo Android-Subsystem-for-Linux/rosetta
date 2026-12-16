@@ -3,7 +3,7 @@
 //! Accepts Sentry's `/dev/dri/card0` client connection, multiplexes KMS RPCs, display hotplug
 //! configuration updates, VSYNC/present-fence callbacks, and async eventfd acquire waits.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,11 +17,14 @@ use tokio::time::Sleep;
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::pixel::DmabufFormatSet;
+use crate::seqpacket::{accept_nonblocking, bind_listener, recv_packet_async, send_packet_async};
 
+use super::fb::PreparedCommit;
 use super::fence::wait_eventfds_async;
 use super::protocol::*;
-use super::seqpacket::{accept_nonblocking, bind_listener, recv_packet_async, send_packet};
-use super::state::{PreparedCommit, ServerState};
+use super::state::ServerState;
+
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct KmsDisplayConfig {
@@ -145,6 +148,7 @@ pub struct KmsServer {
     socket_path: PathBuf,
     control_tx: mpsc::UnboundedSender<ControlMsg>,
     stop_tx: watch::Sender<bool>,
+    rt_handle: tokio::runtime::Handle,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -191,6 +195,7 @@ impl KmsServer {
             socket_path,
             control_tx,
             stop_tx,
+            rt_handle: handle.clone(),
             task: Mutex::new(Some(task)),
         })
     }
@@ -228,7 +233,30 @@ impl KmsServer {
             .send(ControlMsg::SetOutputManagerActive(active));
     }
 
+    pub async fn shutdown(&self) {
+        let _ = self.stop_tx.send(true);
+        let handle = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut handle) = handle
+            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
+                .await
+                .is_err()
+        {
+            warn!("KmsServer shutdown timed out; aborting task");
+            handle.abort();
+            let _ = handle.await;
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+
     pub fn stop(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.rt_handle.block_on(self.shutdown());
+            return;
+        }
         let _ = self.stop_tx.send(true);
         if let Some(handle) = self
             .task
@@ -245,6 +273,47 @@ impl KmsServer {
 impl Drop for KmsServer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+struct PendingFence {
+    task: Option<JoinHandle<()>>,
+    commit_gen: u64,
+    tx: mpsc::UnboundedSender<(u64, PreparedCommit)>,
+}
+
+impl PendingFence {
+    fn new(tx: mpsc::UnboundedSender<(u64, PreparedCommit)>) -> Self {
+        Self {
+            task: None,
+            commit_gen: 0,
+            tx,
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.commit_gen = self.commit_gen.wrapping_add(1);
+        if let Some(prev) = self.task.take() {
+            prev.abort();
+        }
+    }
+
+    async fn cancel_and_join(&mut self) {
+        self.commit_gen = self.commit_gen.wrapping_add(1);
+        if let Some(prev) = self.task.take() {
+            prev.abort();
+            let _ = prev.await;
+        }
+    }
+
+    fn spawn(&mut self, wait_fds: Vec<OwnedFd>, commit: PreparedCommit) {
+        self.cancel();
+        let commit_gen = self.commit_gen;
+        let tx = self.tx.clone();
+        self.task = Some(tokio::spawn(async move {
+            wait_eventfds_async(wait_fds).await;
+            let _ = tx.send((commit_gen, commit));
+        }));
     }
 }
 
@@ -270,8 +339,8 @@ async fn run_kms_server(
 
     let mut active_conn: Option<AsyncFd<OwnedFd>> = None;
     let mut recv_buf = vec![0u8; KMS_WIRE_MAX_RECV];
-    let (ready_commit_tx, mut ready_commit_rx) = mpsc::unbounded_channel::<PreparedCommit>();
-    let mut pending_fence_task: Option<JoinHandle<()>> = None;
+    let (ready_commit_tx, mut ready_commit_rx) = mpsc::unbounded_channel::<(u64, PreparedCommit)>();
+    let mut pending_fence = PendingFence::new(ready_commit_tx);
 
     let pace_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(pace_sleep);
@@ -288,26 +357,29 @@ async fn run_kms_server(
             biased;
             _ = stop_rx.changed() => break,
             Some(msg) = control_rx.recv() => {
-                state.handle_control(msg, active_conn.as_ref());
+                state.handle_control(msg, active_conn.as_ref()).await;
                 if let Some(deadline) = state.mode_match_deadline() {
                     mode_match_sleep.as_mut().reset(deadline);
                 }
             }
             Some(res) = receivers.frame_result_rx.recv() => {
-                state.handle_frame_result(res, active_conn.as_ref(), &mut pace_sleep);
+                state.handle_frame_result(res, active_conn.as_ref(), &mut pace_sleep).await;
             }
             Some(ts_ns) = receivers.vblank_rx.recv() => {
-                state.handle_vblank(ts_ns, active_conn.as_ref());
+                state.handle_vblank(ts_ns, active_conn.as_ref()).await;
             }
             Some(()) = receivers.redraw_rx.recv() => {
                 state.resubmit_for_redraw();
             }
-            Some(commit) = ready_commit_rx.recv() => {
-                pending_fence_task = None;
+            Some((commit_gen, commit)) = ready_commit_rx.recv() => {
+                if commit_gen != pending_fence.commit_gen {
+                    continue;
+                }
+                pending_fence.task = None;
                 state.submit_prepared(commit, &mut pace_sleep);
             }
             () = &mut pace_sleep, if has_paced => {
-                state.fire_paced_completion(active_conn.as_ref());
+                state.fire_paced_completion(active_conn.as_ref()).await;
             }
             () = &mut mode_match_sleep, if has_mode_match => {
                 state.on_mode_match_timeout();
@@ -316,12 +388,16 @@ async fn run_kms_server(
                 let Ok(mut guard) = ready else { break };
                 match guard.try_io(|inner| accept_nonblocking(inner.get_ref())) {
                     Ok(Ok(conn_fd)) => {
-                        if let Some(t) = pending_fence_task.take() {
-                            t.abort();
-                        }
+                        pending_fence.cancel_and_join().await;
+                        while ready_commit_rx.try_recv().is_ok() {}
                         state.reset_client_state();
                         // SAFETY: `conn_fd` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-                        match unsafe { AsyncFd::register_with_interest(conn_fd, Interest::READABLE) } {
+                        match unsafe {
+                            AsyncFd::register_with_interest(
+                                conn_fd,
+                                Interest::READABLE | Interest::WRITABLE,
+                            )
+                        } {
                             Ok(afd) => active_conn = Some(afd),
                             Err(err) => {
                                 warn!("KmsServer AsyncFd(client) failed: {err}");
@@ -341,9 +417,8 @@ async fn run_kms_server(
                 recv_packet_async(conn, &mut pkt_stop_rx, &mut recv_buf).await
             }, if has_conn => {
                 let Some((nbytes, fds)) = pkt else {
-                    if let Some(t) = pending_fence_task.take() {
-                        t.abort();
-                    }
+                    pending_fence.cancel_and_join().await;
+                    while ready_commit_rx.try_recv().is_ok() {}
                     active_conn = None;
                     state.reset_client_state();
                     continue;
@@ -353,84 +428,86 @@ async fn run_kms_server(
                     fds,
                     &mut state,
                     active_conn.as_ref().expect("active"),
-                    &ready_commit_tx,
-                    &mut pending_fence_task,
+                    &mut pending_fence,
                     &mut pace_sleep,
-                );
+                )
+                .await;
             }
         }
     }
 
-    if let Some(t) = pending_fence_task.take() {
-        t.abort();
-    }
+    pending_fence.cancel_and_join().await;
+    while ready_commit_rx.try_recv().is_ok() {}
     state.reset_client_state();
     if state.ready_emitted {
         state.events.on_ready(false);
     }
 }
 
-fn handle_rpc_packet(
+async fn handle_rpc_packet(
     raw: &[u8],
     fds: Vec<OwnedFd>,
     state: &mut ServerState,
     conn: &AsyncFd<OwnedFd>,
-    ready_commit_tx: &mpsc::UnboundedSender<PreparedCommit>,
-    pending_fence_task: &mut Option<JoinHandle<()>>,
+    pending_fence: &mut PendingFence,
     pace_timer: &mut std::pin::Pin<&mut Sleep>,
 ) {
     let Some((hdr, payload)) = decode_header(raw) else {
         return;
     };
-    let sock = conn.get_ref().as_fd();
     match hdr.op {
         KMS_OP_GET_DISPLAY_INFO => {
             let body = encode_display_info_payload(&state.display_info());
-            let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, 0, &body), &[]);
+            let _ =
+                send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, 0, &body), &[]).await;
         }
         KMS_OP_ADD_FB => {
             let errno = match decode_add_fb(payload) {
                 Some(req) => state.handle_add_fb(req, fds),
                 None => libc::EINVAL as u32,
             };
-            let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]);
+            let _ =
+                send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         KMS_OP_RM_FB => {
             let errno = match decode_rm_fb(payload) {
                 Some(fb_id) => state.handle_rm_fb(fb_id),
                 None => libc::EINVAL as u32,
             };
-            let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]);
+            let _ =
+                send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         KMS_OP_ATOMIC_COMMIT => {
             let Some(req) = decode_atomic_commit(payload) else {
-                let _ = send_packet(
-                    sock,
+                let _ = send_packet_async(
+                    conn,
                     &encode_packet(hdr.op, hdr.req_id, libc::EINVAL as u32, &[]),
                     &[],
-                );
+                )
+                .await;
                 return;
             };
             match state.prepare_atomic_commit(req, &fds) {
                 Ok((maybe_commit, wait_fds)) => {
-                    let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, 0, &[]), &[]);
+                    let _ =
+                        send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, 0, &[]), &[])
+                            .await;
                     if let Some(commit) = maybe_commit {
                         if wait_fds.is_empty() {
+                            pending_fence.cancel();
                             state.submit_prepared(commit, pace_timer);
                         } else {
-                            if let Some(prev) = pending_fence_task.take() {
-                                prev.abort();
-                            }
-                            let tx = ready_commit_tx.clone();
-                            *pending_fence_task = Some(tokio::spawn(async move {
-                                wait_eventfds_async(wait_fds).await;
-                                let _ = tx.send(commit);
-                            }));
+                            pending_fence.spawn(wait_fds, commit);
                         }
                     }
                 }
                 Err(errno) => {
-                    let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]);
+                    let _ = send_packet_async(
+                        conn,
+                        &encode_packet(hdr.op, hdr.req_id, errno, &[]),
+                        &[],
+                    )
+                    .await;
                 }
             }
         }
@@ -446,21 +523,24 @@ fn handle_rpc_packet(
             } else {
                 libc::EINVAL as u32
             };
-            let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]);
+            let _ =
+                send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         KMS_OP_DIRTY_FB => {
             let errno = match decode_dirty_fb(payload) {
                 Some(req) => state.handle_dirty_fb(&req),
                 None => libc::EINVAL as u32,
             };
-            let _ = send_packet(sock, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]);
+            let _ =
+                send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         _ => {
-            let _ = send_packet(
-                sock,
+            let _ = send_packet_async(
+                conn,
                 &encode_packet(hdr.op, hdr.req_id, libc::EINVAL as u32, &[]),
                 &[],
-            );
+            )
+            .await;
         }
     }
 }

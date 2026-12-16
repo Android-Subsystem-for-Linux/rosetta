@@ -42,17 +42,36 @@ unsafe extern "C" fn image_available_trampoline(context: *mut c_void, _reader: *
     (listener.on_available)();
 }
 
+struct ImageReaderHandle {
+    reader: NonNull<AImageReader>,
+}
+
+// SAFETY: `AImageReader` NDK entry points are internally synchronized across threads.
+unsafe impl Send for ImageReaderHandle {}
+// SAFETY: `AImageReader` NDK entry points are internally synchronized across threads.
+unsafe impl Sync for ImageReaderHandle {}
+
+impl Drop for ImageReaderHandle {
+    fn drop(&mut self) {
+        // SAFETY: All `OwnedVideoImage` instances holding `Arc<ImageReaderHandle>` have already
+        // run `AImage_delete`/`AImage_deleteAsync`, and `VideoImageReader::drop` has cleared the
+        // image listener before this final reference drops.
+        unsafe { AImageReader_delete(self.reader.as_ptr()) };
+    }
+}
+
 /// Owns an `AImageReader*` and its listener callback lifetime.
 pub struct VideoImageReader {
-    reader: NonNull<AImageReader>,
+    handle: Arc<ImageReaderHandle>,
     listener_ctx: *mut ListenerBox,
     pub max_images: usize,
     pub cpu_readable: bool,
 }
 
-// SAFETY: `AImageReader` NDK entry points are internally synchronized across threads.
+// SAFETY: `handle` is `Send + Sync` and `listener_ctx` is only accessed via NDK listener callbacks
+// and freed in `Drop` after unregistering the listener.
 unsafe impl Send for VideoImageReader {}
-// SAFETY: `AImageReader` NDK entry points are internally synchronized across threads.
+// SAFETY: Shared access only invokes thread-safe NDK `AImageReader_*` entry points.
 unsafe impl Sync for VideoImageReader {}
 
 impl VideoImageReader {
@@ -147,6 +166,7 @@ impl VideoImageReader {
                 rc.0
             )
         })?;
+        let handle = Arc::new(ImageReaderHandle { reader });
 
         let listener_ctx = Box::into_raw(Box::new(ListenerBox {
             on_available: Box::new(on_available),
@@ -155,14 +175,12 @@ impl VideoImageReader {
             context: listener_ctx.cast(),
             onImageAvailable: Some(image_available_trampoline),
         };
-        // SAFETY: `reader` is live and `listener_ctx` remains valid until unregistered in Drop.
-        let set_rc = unsafe { AImageReader_setImageListener(reader.as_ptr(), &mut listener) };
+        // SAFETY: `handle.reader` is live and `listener_ctx` remains valid until unregistered in Drop.
+        let set_rc =
+            unsafe { AImageReader_setImageListener(handle.reader.as_ptr(), &mut listener) };
         if set_rc != media_status_t::AMEDIA_OK {
-            // SAFETY: Cleaning up on error before returning.
-            unsafe {
-                AImageReader_delete(reader.as_ptr());
-                drop(Box::from_raw(listener_ctx));
-            }
+            // SAFETY: Listener was not installed; free `listener_ctx` (`handle` drops the reader).
+            unsafe { drop(Box::from_raw(listener_ctx)) };
             return Err(format!(
                 "AImageReader_setImageListener failed (rc={})",
                 set_rc.0
@@ -170,7 +188,7 @@ impl VideoImageReader {
         }
 
         Ok(Self {
-            reader,
+            handle,
             listener_ctx,
             max_images: actual_pool as usize,
             cpu_readable: actual_format == ImageFormat::YUV_420_888,
@@ -180,12 +198,50 @@ impl VideoImageReader {
     /// Returns the unowned `ANativeWindow*` handle for `ANativeWindow_toSurface` (owned by reader).
     pub fn native_window_handle(&self) -> Result<u64, String> {
         let mut win: *mut ndk_sys::ANativeWindow = std::ptr::null_mut();
-        // SAFETY: `self.reader` is live and `win` is valid stack output storage.
-        let rc = unsafe { AImageReader_getWindow(self.reader.as_ptr(), &mut win) };
+        // SAFETY: `self.handle.reader` is live and `win` is valid stack output storage.
+        let rc = unsafe { AImageReader_getWindow(self.handle.reader.as_ptr(), &mut win) };
         if rc != media_status_t::AMEDIA_OK || win.is_null() {
             return Err(format!("AImageReader_getWindow failed (rc={})", rc.0));
         }
         Ok(win as usize as u64)
+    }
+
+    /// Discards any already-rendered images sitting in `AImageReader`'s BufferQueue (for example
+    /// after `MediaCodec.flush()` on seek) so they cannot misalign subsequent `awaiting_images`.
+    pub fn drain_stale_images(&self) -> usize {
+        let mut drained = 0usize;
+        loop {
+            let mut raw_img: *mut AImage = std::ptr::null_mut();
+            let mut fence_fd: i32 = -1;
+            // SAFETY: `self.handle.reader` is live and output pointers are valid.
+            let rc = unsafe {
+                AImageReader_acquireNextImageAsync(
+                    self.handle.reader.as_ptr(),
+                    &mut raw_img,
+                    &mut fence_fd,
+                )
+            };
+            let fence = if fence_fd >= 0 {
+                // SAFETY: `AImageReader_acquireNextImageAsync` transfers ownership of `fence_fd`.
+                Some(unsafe { OwnedFd::from_raw_fd(fence_fd) })
+            } else {
+                None
+            };
+            if rc != media_status_t::AMEDIA_OK {
+                break;
+            }
+            if !raw_img.is_null() {
+                // SAFETY: Releasing stale acquired `AImage*`, returning its acquire fence if any.
+                unsafe {
+                    match fence {
+                        Some(fd) => AImage_deleteAsync(raw_img, fd.into_raw_fd()),
+                        None => AImage_delete(raw_img),
+                    }
+                }
+                drained += 1;
+            }
+        }
+        drained
     }
 
     /// Acquires the next available decoded `AImage` and its hardware `acquire_fence` without blocking.
@@ -197,18 +253,24 @@ impl VideoImageReader {
     ) -> Result<Option<OwnedVideoImage>, String> {
         let mut raw_img: *mut AImage = std::ptr::null_mut();
         let mut fence_fd: i32 = -1;
-        // SAFETY: `self.reader` is live and output pointers are valid.
+        // SAFETY: `self.handle.reader` is live and output pointers are valid.
         let rc = unsafe {
-            AImageReader_acquireNextImageAsync(self.reader.as_ptr(), &mut raw_img, &mut fence_fd)
+            AImageReader_acquireNextImageAsync(
+                self.handle.reader.as_ptr(),
+                &mut raw_img,
+                &mut fence_fd,
+            )
+        };
+        let acquire_fence = if fence_fd >= 0 {
+            // SAFETY: `AImageReader_acquireNextImageAsync` transfers ownership of `fence_fd`.
+            Some(unsafe { OwnedFd::from_raw_fd(fence_fd) })
+        } else {
+            None
         };
         if rc == media_status_t::AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE {
             return Ok(None);
         }
         if rc != media_status_t::AMEDIA_OK {
-            if fence_fd >= 0 {
-                // SAFETY: Closing leaked fence FD on error.
-                unsafe { libc::close(fence_fd) };
-            }
             return Err(format!(
                 "AImageReader_acquireNextImageAsync failed (rc={})",
                 rc.0
@@ -216,12 +278,6 @@ impl VideoImageReader {
         }
         let image = NonNull::new(raw_img)
             .ok_or_else(|| "AImageReader_acquireNextImageAsync returned null image".to_string())?;
-        let acquire_fence = if fence_fd >= 0 {
-            // SAFETY: `AImageReader_acquireNextImageAsync` transfers ownership of `fence_fd`.
-            Some(unsafe { OwnedFd::from_raw_fd(fence_fd) })
-        } else {
-            None
-        };
 
         let mut ahb_ptr: *mut ndk_sys::AHardwareBuffer = std::ptr::null_mut();
         // SAFETY: `image` is live; `AImage_getHardwareBuffer` returns a borrowed AHB pointer.
@@ -280,6 +336,7 @@ impl VideoImageReader {
             cpu_readable: self.cpu_readable,
             in_flight,
             on_freed,
+            _reader: Arc::clone(&self.handle),
         }))
     }
 }
@@ -290,10 +347,11 @@ impl Drop for VideoImageReader {
             context: std::ptr::null_mut(),
             onImageAvailable: None,
         };
-        // SAFETY: Clearing listener before deleting reader guarantees callback never runs on freed box.
+        // SAFETY: Clearing the listener before freeing `listener_ctx` guarantees callbacks never
+        // observe freed memory; `self.handle` keeps `AImageReader*` alive until all outstanding
+        // `OwnedVideoImage` instances drop.
         unsafe {
-            let _ = AImageReader_setImageListener(self.reader.as_ptr(), &mut null_listener);
-            AImageReader_delete(self.reader.as_ptr());
+            let _ = AImageReader_setImageListener(self.handle.reader.as_ptr(), &mut null_listener);
             drop(Box::from_raw(self.listener_ctx));
         }
     }
@@ -313,6 +371,8 @@ pub struct OwnedVideoImage {
     pub cpu_readable: bool,
     in_flight: Arc<AtomicUsize>,
     on_freed: Arc<dyn Fn() + Send + Sync>,
+    // Dropped after `OwnedVideoImage::drop` calls `AImage_delete*`, keeping `AImageReader*` live.
+    _reader: Arc<ImageReaderHandle>,
 }
 
 // SAFETY: `AImage` pointer is exclusively released once in Drop after all Arc clones expire;

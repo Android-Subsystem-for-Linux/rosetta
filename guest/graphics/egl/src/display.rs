@@ -10,7 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
     ptr,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +67,10 @@ struct Registry {
 
 static REG: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
 
+fn lock_reg() -> MutexGuard<'static, Registry> {
+    backend::lock_unpoisoned(&REG)
+}
+
 #[derive(Default)]
 pub struct Binding {
     pub display: usize,
@@ -118,8 +122,7 @@ pub fn set_current(binding: Binding) {
 }
 
 pub fn get(handle: EGLDisplay) -> Option<Arc<Display>> {
-    REG.lock()
-        .unwrap()
+    lock_reg()
         .by_handle
         .get(&(handle as usize))
         .map(|e| Arc::clone(&e.display))
@@ -160,15 +163,14 @@ impl Registry {
 }
 
 pub fn target(d: EGLDisplay, ctx: EGLContext, surfaces: &[EGLSurface]) -> Option<EGLDisplay> {
-    REG.lock()
-        .unwrap()
+    lock_reg()
         .target(d, ctx, surfaces)
         .inspect_err(|&e| backend::error(e))
         .ok()
 }
 
 pub fn logical_target(d: EGLDisplay) -> Result<Option<Arc<Display>>, ()> {
-    let reg = REG.lock().unwrap();
+    let reg = lock_reg();
     let Some(entry) = reg.by_handle.get(&(d as usize)) else {
         return Ok(None);
     };
@@ -183,7 +185,7 @@ pub fn logical_target(d: EGLDisplay) -> Result<Option<Arc<Display>>, ()> {
 pub type WindowTarget = (EGLDisplay, bool, Option<Arc<Mutex<Window>>>);
 
 pub fn target_with_window(d: EGLDisplay, s: EGLSurface) -> Option<WindowTarget> {
-    let reg = REG.lock().unwrap();
+    let reg = lock_reg();
     let is_logical = reg.by_handle.contains_key(&(d as usize));
     let raw_dpy = match reg.target(d, ptr::null(), &[s]) {
         Ok(raw_dpy) => raw_dpy,
@@ -207,7 +209,7 @@ impl Binding {
         if ctx.is_null() {
             return Some((raw(d), Self::default()));
         }
-        let reg = REG.lock().unwrap();
+        let reg = lock_reg();
         let raw_dpy = reg
             .target(d, ctx, &[draw, read])
             .inspect_err(|&e| backend::error(e))
@@ -256,7 +258,7 @@ pub fn acquire(platform: Platform, native_id: *mut c_void) -> Result<EGLDisplay,
         Platform::Default | Platform::Wayland => id_key,
         Platform::Device | Platform::Gbm | Platform::Surfaceless | Platform::Probe => 0,
     };
-    let mut reg = REG.lock().unwrap();
+    let mut reg = lock_reg();
     if let Some(&h) = reg.by_native.get(&key) {
         return Ok(h as _);
     }
@@ -284,13 +286,16 @@ pub fn initialize(dpy: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoole
     let Some(f) = backend::get().and_then(|b| b.f.Initialize) else {
         return e::FALSE;
     };
-    let mut r = REG.lock().unwrap();
-    let d = r.by_handle.get_mut(&(dpy as usize));
-    let native = d.as_ref().map_or(dpy, |d| d.display.raw as _);
+    let native = {
+        let r = lock_reg();
+        r.by_handle
+            .get(&(dpy as usize))
+            .map_or(dpy, |d| d.display.raw as _)
+    };
     // SAFETY: the original arguments are EGL output pointers, native belongs to this backend.
     let result = unsafe { f(native, major, minor) };
     if result != e::FALSE
-        && let Some(d) = d
+        && let Some(d) = lock_reg().by_handle.get_mut(&(dpy as usize))
     {
         d.initialized = true;
     }
@@ -304,36 +309,49 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     let Some(term) = b.f.Terminate else {
         return e::FALSE;
     };
-    let mut r = REG.lock().unwrap();
-    let Some(d) = r.by_handle.get_mut(&(dpy as usize)) else {
-        // SAFETY: native EGL validates non-platform displays.
-        return unsafe { term(dpy) };
+    let taken = {
+        let mut r = lock_reg();
+        let Some(d) = r.by_handle.get_mut(&(dpy as usize)) else {
+            drop(r);
+            // SAFETY: native EGL validates non-platform displays.
+            return unsafe { term(dpy) };
+        };
+        if !d.initialized {
+            return e::TRUE;
+        }
+        let native = d.display.raw as EGLDisplay;
+        let contexts = std::mem::take(&mut d.contexts);
+        let surfaces = std::mem::take(&mut d.surfaces);
+        let images = std::mem::take(&mut d.images);
+        d.initialized = false;
+        let shared = r
+            .by_handle
+            .values()
+            .any(|other| other.initialized && other.display.raw == native as usize);
+        let detached_windows: Vec<_> = surfaces
+            .iter()
+            .filter_map(|s| r.windows.remove(s))
+            .collect();
+        (native, contexts, surfaces, images, shared, detached_windows)
     };
-    if !d.initialized {
-        return e::TRUE;
-    }
-    let native = d.display.raw as EGLDisplay;
-    let contexts = std::mem::take(&mut d.contexts);
-    let surfaces = std::mem::take(&mut d.surfaces);
-    let images = std::mem::take(&mut d.images);
-    d.initialized = false;
-    let shared = r
-        .by_handle
-        .values()
-        .any(|other| other.initialized && other.display.raw == native as usize);
+    let (native, contexts, surfaces, images, shared, detached_windows) = taken;
     // SAFETY: each handle is registered at successful creation on this display.
     let ok = unsafe {
         if shared {
-            for &img in images.keys() {
-                if let Some(destroy_img) = b.f.DestroyImageKHR {
+            if let Some(destroy_img) = b.f.DestroyImageKHR {
+                for &img in images.keys() {
                     destroy_img(native, img as _);
                 }
             }
-            for &s in &surfaces {
-                b.f.DestroySurface.unwrap()(native, s as _);
+            if let Some(destroy_surf) = b.f.DestroySurface {
+                for &s in &surfaces {
+                    destroy_surf(native, s as _);
+                }
             }
-            for c in contexts {
-                b.f.DestroyContext.unwrap()(native, c as _);
+            if let Some(destroy_ctx) = b.f.DestroyContext {
+                for c in contexts {
+                    destroy_ctx(native, c as _);
+                }
             }
             e::TRUE
         } else {
@@ -341,15 +359,13 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
         }
     };
     drop(images);
-    for s in surfaces {
-        r.windows.remove(&s);
-    }
+    drop(detached_windows);
     ok
 }
 
 pub fn insert_image(d: EGLDisplay, img: EGLImageKHR, owned: ImportedImage) {
     if !img.is_null()
-        && let Some(entry) = REG.lock().unwrap().by_handle.get_mut(&(d as usize))
+        && let Some(entry) = lock_reg().by_handle.get_mut(&(d as usize))
     {
         entry.images.insert(img as usize, owned);
     }
@@ -357,7 +373,7 @@ pub fn insert_image(d: EGLDisplay, img: EGLImageKHR, owned: ImportedImage) {
 
 pub fn remove_image(d: EGLDisplay, img: EGLImageKHR) {
     if !img.is_null()
-        && let Some(entry) = REG.lock().unwrap().by_handle.get_mut(&(d as usize))
+        && let Some(entry) = lock_reg().by_handle.get_mut(&(d as usize))
     {
         entry.images.remove(&(img as usize));
     }
@@ -365,7 +381,7 @@ pub fn remove_image(d: EGLDisplay, img: EGLImageKHR) {
 
 pub fn context(d: EGLDisplay, ctx: EGLContext, add: bool) {
     if !ctx.is_null()
-        && let Some(entry) = REG.lock().unwrap().by_handle.get_mut(&(d as usize))
+        && let Some(entry) = lock_reg().by_handle.get_mut(&(d as usize))
     {
         if add {
             entry.contexts.insert(ctx as _);
@@ -379,7 +395,7 @@ pub fn surface(d: EGLDisplay, s: EGLSurface, window: Option<Window>) {
     if s.is_null() {
         return;
     }
-    let mut reg = REG.lock().unwrap();
+    let mut reg = lock_reg();
     if let Some(entry) = reg.by_handle.get_mut(&(d as usize)) {
         entry.surfaces.insert(s as _);
     }
@@ -389,7 +405,7 @@ pub fn surface(d: EGLDisplay, s: EGLSurface, window: Option<Window>) {
 }
 
 pub fn remove(d: EGLDisplay, s: EGLSurface) {
-    let mut reg = REG.lock().unwrap();
+    let mut reg = lock_reg();
     if let Some(entry) = reg.by_handle.get_mut(&(d as usize)) {
         entry.surfaces.remove(&(s as usize));
     }

@@ -57,18 +57,20 @@ fn supports_window(d: &Display, c: EGLConfig) -> bool {
     }
 }
 
-fn requests_desktop_gl(mut a: *const i32) -> bool {
+fn requests_desktop_gl(a: *const i32) -> bool {
+    let mut found = false;
     // SAFETY: `a` is null or an EGL_NONE-terminated attribute list.
-    unsafe {
-        while !a.is_null() && *a != e::NONE as i32 {
-            let (k, v) = (*a as u32, *a.add(1) as u32);
-            a = a.add(2);
-            if (k == e::RENDERABLE_TYPE || k == e::CONFORMANT) && (v & e::OPENGL_BIT) != 0 {
-                return true;
+    let _ = unsafe {
+        visit_attr_pairs(a, |k, v| {
+            if (k == e::RENDERABLE_TYPE || k == e::CONFORMANT) && ((v as u32) & e::OPENGL_BIT) != 0
+            {
+                found = true;
+                return Ok(ControlFlow::Break(()));
             }
-        }
-    }
-    false
+            Ok(ControlFlow::Continue(()))
+        })
+    };
+    found
 }
 
 pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32) -> EGLBoolean {
@@ -138,23 +140,25 @@ pub unsafe fn ChooseConfig(
     let mut attrs = Vec::new();
     let mut surface = e::WINDOW_BIT as i32;
     let mut requested_visual: Option<u32> = None;
-    let mut at = a;
     // SAFETY: eglChooseConfig takes pairs terminated by EGL_NONE.
-    unsafe {
-        while !at.is_null() && *at != e::NONE as i32 {
-            let (k, v) = (*at, *at.add(1));
-            at = at.add(2);
-            if k == e::NATIVE_VISUAL_ID as i32 {
-                if v != 0 && v != e::DONT_CARE {
-                    requested_visual = Some(v as u32);
+    if let Err(err) = unsafe {
+        visit_attr_pairs(a, |k, v| {
+            let v32 = v as i32;
+            if k == e::NATIVE_VISUAL_ID {
+                if v32 != 0 && v32 != e::DONT_CARE {
+                    requested_visual = Some(v32 as u32);
                 }
-                continue;
+                return Ok(ControlFlow::Continue(()));
             }
-            if k == e::SURFACE_TYPE as i32 {
-                surface = v
+            if k == e::SURFACE_TYPE {
+                surface = v32;
             }
-            attrs.extend([k, v]);
-        }
+            attrs.extend([k as i32, v32]);
+            Ok(ControlFlow::Continue(()))
+        })
+    } {
+        backend::error(err);
+        return e::FALSE;
     }
     attrs.push(e::NONE as _);
     if count.is_null() || (!out.is_null() && capacity < 0) {

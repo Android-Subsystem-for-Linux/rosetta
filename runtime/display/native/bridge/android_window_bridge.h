@@ -32,6 +32,12 @@ int32_t rosetta_gfxstream_get_device_info(const char** vendor, const char** rend
 void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle);
 
 /*
+ * Sets a gfxstream-internal environment override without calling POSIX setenv()/unsetenv().
+ * Passing NULL or "" for `value` clears/masks any inherited process environment variable.
+ */
+void rosetta_gfxstream_set_env(const char* key, const char* value);
+
+/*
  * Opens an isolated libvulkan.so instance redirected to a custom Android Vulkan HAL driver via
  * libadrenotools. `custom_driver_dir` must end with '/'. On success writes `vkGetInstanceProcAddr`
  * to `*out_get_instance_proc_addr` (if non-NULL) and returns the dlopen handle; returns NULL on

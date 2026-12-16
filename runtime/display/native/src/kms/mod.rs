@@ -2,10 +2,10 @@
 //! and guest agent bridge (`<dir>/s/agent`).
 
 pub mod agent;
+mod fb;
 pub mod fence;
 pub mod input;
 pub mod protocol;
-mod seqpacket;
 pub mod server;
 mod state;
 

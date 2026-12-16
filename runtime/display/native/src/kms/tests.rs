@@ -15,10 +15,11 @@ use tokio::net::UnixStream;
 use crate::bridge::{DisplayBackend, FrameResult, RosettaComposeLayer, ShmSource, ShmUploadError};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
 
+use crate::seqpacket::{connect_client, recv_packet_blocking, send_packet_blocking};
+
 use super::agent::{AgentBridge, encode_frame, pb};
 use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
 use super::protocol::*;
-use super::seqpacket::{connect_client, recv_packet_blocking, send_packet};
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
 
 struct TestDir(PathBuf);
@@ -162,7 +163,7 @@ fn send_rpc_and_recv(
     fds: &[std::os::fd::BorrowedFd<'_>],
 ) -> (KmsHeader, Vec<u8>) {
     let pkt = encode_packet(op, req_id, 0, payload);
-    send_packet(sock.as_fd(), &pkt, fds).expect("send rpc");
+    send_packet_blocking(sock.as_fd(), &pkt, fds).expect("send rpc");
     let mut buf = vec![0u8; 4096];
     let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv resp");
     let (hdr, body) = decode_header(&buf[..n]).expect("valid resp header");
@@ -333,7 +334,7 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
     assert!(backend.open_cbs.lock().unwrap().is_empty());
     assert!(!events.kms_active.load(Ordering::Acquire));
     assert!(!events.surface_presented.load(Ordering::Acquire));
-    server.stop();
+    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -496,7 +497,7 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
     assert!(!backend.open_cbs.lock().unwrap().contains_key(&0x1001));
     assert!(backend.open_cbs.lock().unwrap().contains_key(&0x1002));
     drop(sock);
-    server.stop();
+    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -551,7 +552,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
     let mut key_pkt = vec![0u8; 28];
     key_pkt[0] = INPUT_DEV_KEYBOARD;
     key_pkt[1] = 1;
-    send_packet(client_fd.as_fd(), &key_pkt, &[]).expect("send key pkt");
+    send_packet_blocking(client_fd.as_fd(), &key_pkt, &[]).expect("send key pkt");
 
     // Send IME commit packet over the same direct SOCK_SEQPACKET channel.
     let preedit = "ni";
@@ -564,7 +565,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
     ime_pkt.extend_from_slice(&(commit.len() as u32).to_le_bytes());
     ime_pkt.extend_from_slice(preedit.as_bytes());
     ime_pkt.extend_from_slice(commit.as_bytes());
-    send_packet(client_fd.as_fd(), &ime_pkt, &[]).expect("send ime pkt");
+    send_packet_blocking(client_fd.as_fd(), &ime_pkt, &[]).expect("send ime pkt");
 
     reader.await.expect("input reader");
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -579,7 +580,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
             del_after: 0,
         }]
     );
-    hub.stop();
+    hub.shutdown().await;
 }
 
 #[tokio::test]
@@ -641,7 +642,7 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
         },
         pb::GuestToHost {
             payload: Some(pb::guest_to_host::Payload::ClipboardChanged(
-                pb::ClipboardChanged {
+                pb::ClipboardPayload {
                     mime_type: "text/plain;charset=utf-8".into(),
                     data: b"hello".to_vec(),
                 },
@@ -718,7 +719,7 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     assert!(!events.ime_active.load(Ordering::Acquire));
     assert!(!events.idle_inhibited.load(Ordering::Acquire));
     assert!(!output_mgr_active.load(Ordering::Acquire));
-    bridge.stop();
+    bridge.shutdown().await;
 }
 
 #[tokio::test]
@@ -890,5 +891,5 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
     .unwrap();
     assert!(events.surface_presented.load(Ordering::Acquire));
     assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 2);
-    server.stop();
+    server.shutdown().await;
 }

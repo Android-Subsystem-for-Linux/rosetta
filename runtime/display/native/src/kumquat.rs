@@ -232,15 +232,12 @@ fn init_kumquat(
     // via upstream's ANDROID_EGL_ON_EGL switch so native Android GLES drivers use ESSL shaders.
     // When a real hardware Vulkan GPU was probed, pin its physical device index explicitly so
     // gfxstream's version-weighted heuristic cannot prefer a software Vulkan ICD.
-    // SAFETY: Called during single-threaded Kumquat initialization before gfxstream spawns threads.
-    unsafe {
-        std::env::set_var("ANDROID_EMU_RENDERER", "host");
-        std::env::set_var("ANDROID_EGL_ON_EGL", "1");
-        if let Some(vk) = vulkan {
-            std::env::set_var("ANDROID_EMU_VK_GPU_SELECT", vk.device_index.to_string());
-        } else {
-            std::env::remove_var("ANDROID_EMU_VK_GPU_SELECT");
-        }
+    bridge::set_gfxstream_env("ANDROID_EMU_RENDERER", "host");
+    bridge::set_gfxstream_env("ANDROID_EGL_ON_EGL", "1");
+    if let Some(vk) = vulkan {
+        bridge::set_gfxstream_env("ANDROID_EMU_VK_SELECT_GPU", &vk.device_index.to_string());
+    } else {
+        bridge::set_gfxstream_env("ANDROID_EMU_VK_SELECT_GPU", "");
     }
 
     let _ = std::fs::remove_file(socket_path);
@@ -314,7 +311,7 @@ impl KumquatRunner {
             Ok(tube) => {
                 let conn_id = self.next_conn_id;
                 self.next_conn_id += 1;
-                let client = ClientConnection::new(tube);
+                let client = ClientConnection::new(tube, Arc::clone(&self.gpu.syncobjs));
                 let raw_fd = client.as_borrowed_descriptor().as_fd().as_raw_fd();
                 if !self.tracker.register(conn_id, raw_fd) {
                     return;

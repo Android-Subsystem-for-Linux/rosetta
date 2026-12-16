@@ -11,6 +11,8 @@ pub mod libyuv;
 pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]
+pub(crate) mod seqpacket;
+#[cfg(unix)]
 pub mod syncobj_registry;
 #[cfg(unix)]
 pub mod video;

@@ -172,10 +172,44 @@ impl Driver {
     }
 }
 
-/// Returns the driver state attached to an initialized `VADriverContextP`.
-pub(crate) unsafe fn get_driver<'a>(ctx: sys::VADriverContextP) -> &'a Driver {
-    // SAFETY: `ctx` and `ctx.pDriverData` were initialized in `va_driver_init` and remain valid until `vaTerminate`.
-    unsafe { &*(*ctx).pDriverData.cast::<Driver>() }
+pub(crate) struct CapturePinGuard<'a> {
+    driver: &'a Driver,
+    ctx_id: sys::VAContextID,
+    cap_index: u32,
+}
+
+impl<'a> CapturePinGuard<'a> {
+    pub(crate) fn new(driver: &'a Driver, ctx_id: sys::VAContextID, cap_index: u32) -> Self {
+        Self {
+            driver,
+            ctx_id,
+            cap_index,
+        }
+    }
+}
+
+impl Drop for CapturePinGuard<'_> {
+    fn drop(&mut self) {
+        self.driver
+            .lock_state()
+            .unpin_capture(self.ctx_id, self.cap_index);
+    }
+}
+
+/// Returns the driver state attached to an initialized `VADriverContextP`, or `None` if `ctx`
+/// is null or has already been torn down by `vaTerminate`.
+pub(crate) unsafe fn get_driver<'a>(ctx: sys::VADriverContextP) -> Option<&'a Driver> {
+    if ctx.is_null() {
+        return None;
+    }
+    // SAFETY: `ctx` is non-null; `pDriverData` is null before init / after `vaTerminate` or points
+    // to the live `Driver` boxed in `va_driver_init`.
+    let data = unsafe { (*ctx).pDriverData };
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: `pDriverData` is non-null and stays valid until `vaTerminate`.
+    Some(unsafe { &*data.cast::<Driver>() })
 }
 
 unsafe extern "C" fn va_terminate(ctx: sys::VADriverContextP) -> sys::VAStatus {
@@ -209,8 +243,10 @@ unsafe extern "C" fn va_create_surfaces2(
     if surfaces.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     // SAFETY: `surfaces` is non-null and points to `num_surfaces` writable `VASurfaceID` slots.
     let out = unsafe { std::slice::from_raw_parts_mut(surfaces, num_surfaces as usize) };
@@ -264,8 +300,10 @@ unsafe extern "C" fn va_destroy_surfaces(
     if list.is_null() || num <= 0 {
         return sys::VA_STATUS_SUCCESS as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     // SAFETY: `list` is non-null and points to `num` surface IDs.
     let ids = unsafe { std::slice::from_raw_parts(list, num as usize) };
@@ -289,8 +327,10 @@ unsafe extern "C" fn va_create_context(
     if context.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     let Some(cfg) = st.configs.get(&config_id) else {
         return sys::VA_STATUS_ERROR_INVALID_CONFIG as sys::VAStatus;
@@ -331,8 +371,10 @@ unsafe extern "C" fn va_destroy_context(
     ctx: sys::VADriverContextP,
     context_id: sys::VAContextID,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     if st.contexts.remove(&context_id).is_none() {
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;

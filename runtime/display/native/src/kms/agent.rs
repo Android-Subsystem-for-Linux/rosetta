@@ -27,6 +27,7 @@ pub mod pb {
 
 const MAX_AGENT_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const CLIPBOARD_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct OutboundFrame {
     bytes: Vec<u8>,
@@ -48,6 +49,7 @@ pub struct AgentBridge {
     socket_path: PathBuf,
     state: Arc<Mutex<AgentState>>,
     stop_tx: watch::Sender<bool>,
+    rt_handle: tokio::runtime::Handle,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -88,16 +90,16 @@ impl AgentBridge {
             socket_path,
             state,
             stop_tx,
+            rt_handle: handle.clone(),
             task: Mutex::new(Some(task)),
         })
     }
 
     pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
         let frame = encode_frame(&pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::ClipboardSet(pb::ClipboardSet {
-                mime_type,
-                data,
-            })),
+            payload: Some(pb::host_to_guest::Payload::ClipboardSet(
+                pb::ClipboardPayload { mime_type, data },
+            )),
         });
         let mut waiters = Vec::new();
         {
@@ -186,7 +188,35 @@ impl AgentBridge {
         });
     }
 
+    pub async fn shutdown(&self) {
+        let _ = self.stop_tx.send(true);
+        let handle = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut handle) = handle
+            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
+                .await
+                .is_err()
+        {
+            warn!("AgentBridge shutdown timed out; aborting task");
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clients
+            .clear();
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+
     pub fn stop(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.rt_handle.block_on(self.shutdown());
+            return;
+        }
         let _ = self.stop_tx.send(true);
         if let Some(handle) = self
             .task
@@ -253,8 +283,12 @@ async fn run_agent_listener(
             }
         }
     }
-    for task in client_tasks {
-        task.abort();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    for mut task in client_tasks {
+        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 

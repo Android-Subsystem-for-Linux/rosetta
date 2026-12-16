@@ -80,7 +80,7 @@ pub unsafe fn CreatePlatformWindowSurface(
     d: EGLDisplay,
     c: EGLConfig,
     win: *mut c_void,
-    mut a: *const EGLAttrib,
+    a: *const EGLAttrib,
 ) -> EGLSurface {
     let Ok(logical) = display::logical_target(d) else {
         return ptr::null();
@@ -94,19 +94,18 @@ pub unsafe fn CreatePlatformWindowSurface(
     }
     let mut attrs = Vec::new();
     // SAFETY: EGL_KHR_platform_wayland passes struct wl_egl_window* directly and EGL_NONE-terminated pairs.
-    unsafe {
-        while !a.is_null() && *a != e::NONE as isize {
-            for v in [*a, *a.add(1)] {
-                let Ok(v) = i32::try_from(v) else {
-                    backend::error(e::BAD_ATTRIBUTE);
-                    return ptr::null();
-                };
-                attrs.push(v);
-            }
-            a = a.add(2);
-        }
-        attrs.push(e::NONE as _);
+    if let Err(err) = unsafe {
+        visit_attr_pairs(a, |k, v| {
+            let k32 = i32::try_from(k).map_err(|_| e::BAD_ATTRIBUTE)?;
+            let v32 = i32::try_from(v).map_err(|_| e::BAD_ATTRIBUTE)?;
+            attrs.extend([k32, v32]);
+            Ok(ControlFlow::Continue(()))
+        })
+    } {
+        backend::error(err);
+        return ptr::null();
     }
+    attrs.push(e::NONE as _);
     create_window_surface_for(d, &logical, c, win, attrs.as_ptr())
 }
 
@@ -210,11 +209,7 @@ fn swap_buffers_resolved(
         return e::FALSE;
     };
     // SAFETY: the locked window retains its native buffers through the swap on this display.
-    match window
-        .lock()
-        .unwrap()
-        .swap(damage, || unsafe { f(raw, s) } != e::FALSE)
-    {
+    match backend::lock_unpoisoned(&window).swap(damage, || unsafe { f(raw, s) } != e::FALSE) {
         Ok(()) => e::TRUE,
         Err(err) => {
             eprintln!("asl-egl: presenting EGL surface {s:p}: {err}");
@@ -281,7 +276,7 @@ pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
             return e::FALSE;
         }
         if let Some(w) = window {
-            w.lock().unwrap().interval(n);
+            backend::lock_unpoisoned(&w).interval(n);
             return e::TRUE;
         }
     }
@@ -298,6 +293,10 @@ pub unsafe fn QuerySurface(
         return e::FALSE;
     };
     if is_logical && attribute as u32 == e::BUFFER_AGE_EXT {
+        if s.is_null() {
+            backend::error(e::BAD_SURFACE);
+            return e::FALSE;
+        }
         if value.is_null() {
             backend::error(e::BAD_PARAMETER);
             return e::FALSE;
@@ -312,7 +311,7 @@ pub unsafe fn QuerySurface(
             backend::error(e::BAD_SURFACE);
             return e::FALSE;
         }
-        let age = window.map_or(0, |w| w.lock().unwrap().buffer_age());
+        let age = window.map_or(0, |w| backend::lock_unpoisoned(&w).buffer_age());
         // SAFETY: `value` is verified non-null above.
         unsafe { *value = age };
         return e::TRUE;

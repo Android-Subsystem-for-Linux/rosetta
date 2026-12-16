@@ -27,10 +27,10 @@ impl WaylandWindow {
         interval_bounds: RangeInclusive<i32>,
     ) -> Result<Self> {
         let display = Display::open(wl_display, wl_egl_window)?;
-        let (w, h) = display.size();
+        let size = display.size();
         let linear = display.prefer_linear();
-        let mut native = native::Window::new(w, h)?;
-        let mut first = display.slot(native.allocate((w, h), linear)?)?;
+        let mut native = native::Window::new(size.0, size.1)?;
+        let mut first = display.slot(native.allocate(size, linear)?, size)?;
         native.queue(&mut first.buffer);
         let mut window = Self {
             display,
@@ -81,10 +81,14 @@ impl WaylandWindow {
         let size = self.display.size();
         let linear = self.display.prefer_linear();
         if next == self.slots.len() {
-            self.slots
-                .push(self.display.slot(self.native.allocate(size, linear)?)?);
+            self.slots.push(
+                self.display
+                    .slot(self.native.allocate(size, linear)?, size)?,
+            );
         } else if self.slots[next].size != size {
-            let new = self.display.slot(self.native.allocate(size, linear)?)?;
+            let new = self
+                .display
+                .slot(self.native.allocate(size, linear)?, size)?;
             self.display.release(&self.slots[next]);
             self.slots[next] = new;
         }

@@ -175,6 +175,142 @@ const _: () = {
     assert!(size_of::<DrmVirtgpuWait>() == 8);
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatInfo {
+    pub fourcc: u32,
+    pub virgl: u32,
+    pub planes: u32,
+    pub bpp: u32,
+    pub plane0_bytes: u32,
+    pub uv_height_div: u32,
+}
+
+const FORMAT_TABLE: &[FormatInfo] = &[
+    FormatInfo {
+        fourcc: DRM_FORMAT_ABGR8888,
+        virgl: VIRGL_FORMAT_R8G8B8A8_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_XBGR8888,
+        virgl: VIRGL_FORMAT_R8G8B8X8_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_ARGB8888,
+        virgl: VIRGL_FORMAT_B8G8R8A8_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_XRGB8888,
+        virgl: VIRGL_FORMAT_B8G8R8X8_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_ABGR2101010,
+        virgl: VIRGL_FORMAT_R10G10B10A2_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_XBGR2101010,
+        virgl: VIRGL_FORMAT_R10G10B10A2_UNORM,
+        planes: 1,
+        bpp: 32,
+        plane0_bytes: 4,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_ABGR16161616F,
+        virgl: VIRGL_FORMAT_R16G16B16A16_FLOAT,
+        planes: 1,
+        bpp: 64,
+        plane0_bytes: 8,
+        uv_height_div: 0,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_NV12,
+        virgl: VIRGL_FORMAT_NV12,
+        planes: 2,
+        bpp: 12,
+        plane0_bytes: 1,
+        uv_height_div: 2,
+    },
+    FormatInfo {
+        fourcc: DRM_FORMAT_P010,
+        virgl: VIRGL_FORMAT_P010,
+        planes: 2,
+        bpp: 24,
+        plane0_bytes: 2,
+        uv_height_div: 2,
+    },
+];
+
+impl FormatInfo {
+    pub fn total_size_for_stride(self, stride: u32, height: u32) -> Option<u32> {
+        let plane0_size = stride.checked_mul(height)?;
+        if self.uv_height_div == 0 {
+            Some(plane0_size)
+        } else {
+            let uv_h = height.div_ceil(self.uv_height_div);
+            let uv_size = stride.checked_mul(uv_h)?;
+            plane0_size.checked_add(uv_size)
+        }
+    }
+
+    pub fn stride_and_size(self, width: u32, height: u32) -> Option<(u32, u32)> {
+        let stride = width.checked_mul(self.plane0_bytes)?;
+        let size = self.total_size_for_stride(stride, height)?;
+        Some((stride, size))
+    }
+
+    pub fn map_byte_offset(
+        self,
+        stride: u32,
+        bo_size: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<usize> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let stride_u = stride as usize;
+        let pixel_bytes = self.plane0_bytes as usize;
+        let x_end = x.checked_add(width)?;
+        let y_end = y.checked_add(height)?;
+        let row_end_bytes = (x_end as usize).checked_mul(pixel_bytes)?;
+        if row_end_bytes > stride_u {
+            return None;
+        }
+        let start_off = (y as usize)
+            .checked_mul(stride_u)?
+            .checked_add((x as usize).checked_mul(pixel_bytes)?)?;
+        let end_off = ((y_end - 1) as usize)
+            .checked_mul(stride_u)?
+            .checked_add(row_end_bytes)?;
+        if end_off > bo_size as usize {
+            return None;
+        }
+        Some(start_off)
+    }
+}
+
 pub fn canonicalize_format(format: u32) -> u32 {
     match format {
         GBM_BO_FORMAT_XRGB8888 => DRM_FORMAT_XRGB8888,
@@ -183,64 +319,9 @@ pub fn canonicalize_format(format: u32) -> u32 {
     }
 }
 
-pub fn format_to_virgl(format: u32) -> Option<u32> {
-    match canonicalize_format(format) {
-        DRM_FORMAT_ABGR8888 => Some(VIRGL_FORMAT_R8G8B8A8_UNORM),
-        DRM_FORMAT_XBGR8888 => Some(VIRGL_FORMAT_R8G8B8X8_UNORM),
-        DRM_FORMAT_ARGB8888 => Some(VIRGL_FORMAT_B8G8R8A8_UNORM),
-        DRM_FORMAT_XRGB8888 => Some(VIRGL_FORMAT_B8G8R8X8_UNORM),
-        DRM_FORMAT_ABGR2101010 | DRM_FORMAT_XBGR2101010 => Some(VIRGL_FORMAT_R10G10B10A2_UNORM),
-        DRM_FORMAT_ABGR16161616F => Some(VIRGL_FORMAT_R16G16B16A16_FLOAT),
-        DRM_FORMAT_NV12 => Some(VIRGL_FORMAT_NV12),
-        DRM_FORMAT_P010 => Some(VIRGL_FORMAT_P010),
-        _ => None,
-    }
-}
-
-pub fn format_plane_count(format: u32) -> u32 {
-    match canonicalize_format(format) {
-        DRM_FORMAT_NV12 | DRM_FORMAT_P010 => 2,
-        _ => 1,
-    }
-}
-
-pub fn format_bpp(format: u32) -> u32 {
-    match canonicalize_format(format) {
-        DRM_FORMAT_ABGR16161616F => 64,
-        DRM_FORMAT_NV12 => 12,
-        DRM_FORMAT_P010 => 24,
-        _ => 32,
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub fn format_plane0_stride_and_size(format: u32, width: u32, height: u32) -> Option<(u32, u32)> {
-    match canonicalize_format(format) {
-        DRM_FORMAT_ABGR16161616F => {
-            let stride = width.checked_mul(8)?;
-            let size = stride.checked_mul(height)?;
-            Some((stride, size))
-        }
-        DRM_FORMAT_NV12 => {
-            let stride = width;
-            let y_bytes = stride.checked_mul(height)?;
-            let uv_h = height.div_ceil(2);
-            let uv_bytes = stride.checked_mul(uv_h)?;
-            Some((stride, y_bytes.checked_add(uv_bytes)?))
-        }
-        DRM_FORMAT_P010 => {
-            let stride = width.checked_mul(2)?;
-            let y_bytes = stride.checked_mul(height)?;
-            let uv_h = height.div_ceil(2);
-            let uv_bytes = stride.checked_mul(uv_h)?;
-            Some((stride, y_bytes.checked_add(uv_bytes)?))
-        }
-        _ => {
-            let stride = width.checked_mul(4)?;
-            let size = stride.checked_mul(height)?;
-            Some((stride, size))
-        }
-    }
+pub fn format_info(format: u32) -> Option<FormatInfo> {
+    let canon = canonicalize_format(format);
+    FORMAT_TABLE.iter().copied().find(|f| f.fourcc == canon)
 }
 
 pub fn modifier_supported(modifier: u64) -> bool {
@@ -283,23 +364,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stride_size_and_linear_layout_selection() {
+    fn stride_size_map_offset_and_linear_layout_selection() {
+        let abgr = format_info(DRM_FORMAT_ABGR8888).unwrap();
+        let f16 = format_info(DRM_FORMAT_ABGR16161616F).unwrap();
+        let nv12 = format_info(DRM_FORMAT_NV12).unwrap();
+        let p010 = format_info(DRM_FORMAT_P010).unwrap();
+
+        assert_eq!(abgr.stride_and_size(100, 50), Some((400, 20_000)));
+        assert_eq!(f16.stride_and_size(100, 50), Some((800, 40_000)));
         assert_eq!(
-            format_plane0_stride_and_size(DRM_FORMAT_ABGR8888, 100, 50),
-            Some((400, 20_000))
-        );
-        assert_eq!(
-            format_plane0_stride_and_size(DRM_FORMAT_ABGR16161616F, 100, 50),
-            Some((800, 40_000))
-        );
-        assert_eq!(
-            format_plane0_stride_and_size(DRM_FORMAT_NV12, 640, 480),
+            nv12.stride_and_size(640, 480),
             Some((640, 640 * 480 + 640 * 240))
         );
         assert_eq!(
-            format_plane0_stride_and_size(DRM_FORMAT_P010, 640, 480),
+            p010.stride_and_size(640, 480),
             Some((1280, 1280 * 480 + 1280 * 240))
         );
+
+        // Pixel offsets respect per-format plane0_bytes and reject out-of-bounds rectangles.
+        assert_eq!(
+            f16.map_byte_offset(800, 40_000, 5, 2, 10, 4),
+            Some(2 * 800 + 5 * 8)
+        );
+        assert_eq!(
+            nv12.map_byte_offset(640, 640 * 720, 100, 10, 200, 20),
+            Some(10 * 640 + 100)
+        );
+        assert_eq!(
+            p010.map_byte_offset(1280, 1280 * 720, 100, 10, 200, 20),
+            Some(10 * 1280 + 200)
+        );
+        assert_eq!(f16.map_byte_offset(800, 1_000, 0, 0, 100, 50), None);
+        assert_eq!(nv12.map_byte_offset(640, 640 * 480, 0, 479, 641, 1), None);
+
         assert!(!select_linear_layout(0, None));
         assert!(select_linear_layout(GBM_BO_USE_LINEAR, None));
         assert!(select_linear_layout(0, Some(&[DRM_FORMAT_MOD_LINEAR])));

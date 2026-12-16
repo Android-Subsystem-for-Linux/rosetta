@@ -1,127 +1,27 @@
-//! KMS server framebuffer table, atomic commit preparation, and flip lifecycle state machine.
+//! KMS server display configuration, hotplug, and flip lifecycle state machine.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
-use log::warn;
-use rustix::io::dup;
 use tokio::io::unix::AsyncFd;
 use tokio::time::{Instant, Sleep};
 
-use crate::bridge::{
-    DisplayBackend, FrameResult, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED,
-    ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer, ShmSource,
-};
-use crate::pixel::{PixelRect, is_opaque_fourcc, is_supported_fourcc};
+use crate::bridge::{DisplayBackend, FrameResult};
+use crate::seqpacket::send_packet_async;
 
-use super::fence::{AcquireFence, classify_acquire_fence};
+use super::fb::{KmsFb, OwnedBackendBuffer, PreparedCommit, SavedPlaneSpec};
 use super::protocol::*;
-use super::seqpacket::send_packet;
 use super::server::{ControlMsg, KmsDisplayConfig, KmsEvents};
 
-const DUMB_RING_SLOTS: usize = 4;
 const MODE_MATCH_TIMEOUT: Duration = Duration::from_millis(1_200);
 
-struct OwnedBackendBuffer {
-    backend: Arc<dyn DisplayBackend>,
-    cb_handle: u32,
-}
-
-impl Drop for OwnedBackendBuffer {
-    fn drop(&mut self) {
-        self.backend.close_color_buffer(self.cb_handle);
-    }
-}
-
-enum FbBacking {
-    Dumb {
-        memfd: OwnedFd,
-        pitch: u32,
-        offset: u32,
-        ring: [Option<Arc<OwnedBackendBuffer>>; DUMB_RING_SLOTS],
-        next_slot: usize,
-    },
-    External {
-        buf: Arc<OwnedBackendBuffer>,
-    },
-}
-
-struct KmsFb {
-    width: u32,
-    height: u32,
-    fourcc: u32,
-    backing: FbBacking,
-}
-
-#[derive(Clone)]
-struct SavedPlaneSpec {
-    plane_idx: u32,
-    fb_id: u32,
-    buf: Arc<OwnedBackendBuffer>,
-    dst_left: i32,
-    dst_top: i32,
-    dst_right: i32,
-    dst_bottom: i32,
-    src_left: f32,
-    src_top: f32,
-    src_right: f32,
-    src_bottom: f32,
-    blend_mode: i32,
-    alpha: f32,
-    drm_fourcc: u32,
-    flags: u32,
-}
-
-impl SavedPlaneSpec {
-    fn to_layer(
-        &self,
-        damage_rect: Option<PixelRect>,
-        acquire_fence: Option<OwnedFd>,
-    ) -> RosettaComposeLayer {
-        RosettaComposeLayer {
-            plane_id: self.plane_idx,
-            cb_handle: self.buf.cb_handle,
-            compose_mode: ROSETTA_COMPOSE_DEVICE,
-            dst_left: self.dst_left,
-            dst_top: self.dst_top,
-            dst_right: self.dst_right,
-            dst_bottom: self.dst_bottom,
-            src_left: self.src_left,
-            src_top: self.src_top,
-            src_right: self.src_right,
-            src_bottom: self.src_bottom,
-            blend_mode: self.blend_mode,
-            alpha: self.alpha,
-            color_r: 0,
-            color_g: 0,
-            color_b: 0,
-            color_a: 0,
-            transform: 0,
-            drm_fourcc: self.drm_fourcc,
-            dataspace: 0,
-            hdr_metadata: Default::default(),
-            damage_rect,
-            flags: self.flags,
-            acquire_fence,
-        }
-    }
-}
-
-pub(super) struct PreparedCommit {
-    commit_id: u64,
-    active: bool,
-    layers: Vec<RosettaComposeLayer>,
-    saved_planes: Vec<SavedPlaneSpec>,
-    buffers: Vec<Arc<OwnedBackendBuffer>>,
-}
-
-struct InFlightCommit {
-    seq: u64,
-    commit_id: u64,
-    saved_planes: Vec<SavedPlaneSpec>,
-    buffers: Vec<Arc<OwnedBackendBuffer>>,
+pub(super) struct InFlightCommit {
+    pub(super) seq: u64,
+    pub(super) commit_id: u64,
+    pub(super) saved_planes: Vec<SavedPlaneSpec>,
+    pub(super) buffers: Vec<Arc<OwnedBackendBuffer>>,
 }
 
 struct PacedCompletion {
@@ -144,12 +44,12 @@ pub(super) struct ServerState {
     mode_match_deadline: Option<Instant>,
     next_frame_seq: u64,
     vblank_seq: u64,
-    fbs: HashMap<u32, KmsFb>,
-    current_displayed: Vec<Arc<OwnedBackendBuffer>>,
-    /// Displaced buffers whose `OnCommit` fired before `OnComplete` released HWC references.
-    pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
-    last_active_planes: Vec<SavedPlaneSpec>,
-    in_flight: Option<InFlightCommit>,
+    pub(super) fbs: HashMap<u32, KmsFb>,
+    pub(super) current_displayed: Vec<Arc<OwnedBackendBuffer>>,
+    /// Displaced buffers whose `OnCommit` (or `DIRTY_FB`) fired before `OnComplete` released HWC references.
+    pub(super) pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
+    pub(super) last_active_planes: Vec<SavedPlaneSpec>,
+    pub(super) in_flight: Option<InFlightCommit>,
     pub(super) pending_vblank_wait: bool,
     paced_completion: Option<PacedCompletion>,
     pub(super) ready_emitted: bool,
@@ -186,6 +86,12 @@ impl ServerState {
             paced_completion: None,
             ready_emitted: false,
         }
+    }
+
+    pub(super) fn alloc_frame_seq(&mut self) -> u64 {
+        let seq = self.next_frame_seq;
+        self.next_frame_seq = self.next_frame_seq.wrapping_add(1).max(1);
+        seq
     }
 
     pub(super) fn has_paced_completion(&self) -> bool {
@@ -254,253 +160,6 @@ impl ServerState {
         self.set_kms_active(false);
     }
 
-    pub(super) fn handle_add_fb(&mut self, req: AddFbRequest, mut fds: Vec<OwnedFd>) -> u32 {
-        if req.fb_id == 0 || req.width == 0 || req.height == 0 {
-            return libc::EINVAL as u32;
-        }
-        let backing = match req.buf_kind {
-            KMS_BUF_KIND_DUMB => {
-                if !is_supported_fourcc(req.fourcc) || fds.is_empty() {
-                    return libc::EINVAL as u32;
-                }
-                FbBacking::Dumb {
-                    memfd: fds.remove(0),
-                    pitch: req.pitch,
-                    offset: req.offset,
-                    ring: std::array::from_fn(|_| None),
-                    next_slot: 0,
-                }
-            }
-            KMS_BUF_KIND_VIRTGPU_RES | KMS_BUF_KIND_VIDEO_FRAME => {
-                if req.res_handle == 0 || !self.backend.open_color_buffer(req.res_handle) {
-                    return libc::ENOENT as u32;
-                }
-                FbBacking::External {
-                    buf: Arc::new(OwnedBackendBuffer {
-                        backend: Arc::clone(&self.backend),
-                        cb_handle: req.res_handle,
-                    }),
-                }
-            }
-            _ => return libc::EINVAL as u32,
-        };
-        self.fbs.insert(
-            req.fb_id,
-            KmsFb {
-                width: req.width,
-                height: req.height,
-                fourcc: req.fourcc,
-                backing,
-            },
-        );
-        0
-    }
-
-    pub(super) fn handle_rm_fb(&mut self, fb_id: u32) -> u32 {
-        if self.fbs.remove(&fb_id).is_some() {
-            0
-        } else {
-            libc::ENOENT as u32
-        }
-    }
-
-    fn acquire_fb_buffer(
-        &mut self,
-        fb_id: u32,
-    ) -> Result<(Arc<OwnedBackendBuffer>, u32, u32, u32), u32> {
-        let pinned_handles: Vec<u32> = self
-            .current_displayed
-            .iter()
-            .map(|b| b.cb_handle)
-            .chain(
-                self.pending_release
-                    .iter()
-                    .flat_map(|(_, bufs)| bufs.iter().map(|b| b.cb_handle)),
-            )
-            .chain(
-                self.in_flight
-                    .iter()
-                    .flat_map(|f| f.buffers.iter().map(|b| b.cb_handle)),
-            )
-            .collect();
-
-        let Some(fb) = self.fbs.get_mut(&fb_id) else {
-            return Err(libc::ENOENT as u32);
-        };
-        let (width, height, fourcc) = (fb.width, fb.height, fb.fourcc);
-        match &mut fb.backing {
-            FbBacking::External { buf } => Ok((Arc::clone(buf), width, height, fourcc)),
-            FbBacking::Dumb {
-                memfd,
-                pitch,
-                offset,
-                ring,
-                next_slot,
-            } => {
-                let slot_idx = pick_free_dumb_slot(ring, *next_slot, &pinned_handles);
-                *next_slot = (slot_idx + 1) % DUMB_RING_SLOTS;
-                if ring[slot_idx].is_none() {
-                    let Some(cb) =
-                        self.backend
-                            .create_2d_buffer(width as i32, height as i32, fourcc)
-                    else {
-                        return Err(libc::ENOMEM as u32);
-                    };
-                    ring[slot_idx] = Some(Arc::new(OwnedBackendBuffer {
-                        backend: Arc::clone(&self.backend),
-                        cb_handle: cb,
-                    }));
-                }
-                let buf = Arc::clone(ring[slot_idx].as_ref().expect("initialized above"));
-                let rect = PixelRect {
-                    x: 0,
-                    y: 0,
-                    width: width as usize,
-                    height: height as usize,
-                };
-                let src = ShmSource::Fd {
-                    fd: memfd.as_fd(),
-                    base_offset: *offset as usize,
-                    src_stride: *pitch as usize,
-                };
-                if let Err(err) = self.backend.upload_2d_buffer(buf.cb_handle, rect, src) {
-                    warn!("KmsServer dumb FB upload failed for fb={fb_id}: {err:?}");
-                    return Err(libc::EIO as u32);
-                }
-                Ok((buf, width, height, fourcc))
-            }
-        }
-    }
-
-    pub(super) fn prepare_atomic_commit(
-        &mut self,
-        req: AtomicCommitRequest,
-        fds: &[OwnedFd],
-    ) -> Result<(Option<PreparedCommit>, Vec<OwnedFd>), u32> {
-        if (req.flags & KMS_COMMIT_FLAG_TEST_ONLY) != 0 {
-            for plane in &req.planes {
-                if plane.plane_idx as usize >= KMS_NUM_PLANES {
-                    return Err(libc::EINVAL as u32);
-                }
-                if plane.fb_id != 0 && !self.fbs.contains_key(&plane.fb_id) {
-                    return Err(libc::ENOENT as u32);
-                }
-            }
-            return Ok((None, Vec::new()));
-        }
-
-        let mut planes = req.planes;
-        planes.sort_by_key(|p| p.plane_idx);
-
-        let mut layers = Vec::with_capacity(planes.len());
-        let mut saved_planes = Vec::with_capacity(planes.len());
-        let mut buffers = Vec::with_capacity(planes.len());
-        let mut wait_fds = Vec::new();
-
-        if req.active {
-            for plane in &planes {
-                if plane.plane_idx as usize >= KMS_NUM_PLANES {
-                    return Err(libc::EINVAL as u32);
-                }
-                if plane.fb_id == 0 {
-                    continue;
-                }
-                let (spec, damage_rect, sync_fence) =
-                    self.build_plane_layer(plane, fds, &mut wait_fds)?;
-                layers.push(spec.to_layer(damage_rect, sync_fence));
-                buffers.push(Arc::clone(&spec.buf));
-                saved_planes.push(spec);
-            }
-        }
-
-        Ok((
-            Some(PreparedCommit {
-                commit_id: req.commit_id,
-                active: req.active,
-                layers,
-                saved_planes,
-                buffers,
-            }),
-            wait_fds,
-        ))
-    }
-
-    fn build_plane_layer(
-        &mut self,
-        plane: &KmsWirePlane,
-        fds: &[OwnedFd],
-        wait_fds: &mut Vec<OwnedFd>,
-    ) -> Result<(SavedPlaneSpec, Option<PixelRect>, Option<OwnedFd>), u32> {
-        let is_dumb = matches!(
-            self.fbs.get(&plane.fb_id).map(|f| &f.backing),
-            Some(FbBacking::Dumb { .. })
-        );
-        let (buf, fb_w, fb_h, fourcc) = self.acquire_fb_buffer(plane.fb_id)?;
-        let sync_fence = extract_plane_fence(plane.fence_idx, fds, wait_fds);
-        let alpha = (plane.alpha.min(0xffff) as f32) / 65535.0;
-        let blend_mode = if plane.plane_idx == 0
-            || plane.blend_mode == KMS_BLEND_NONE
-            || (is_opaque_fourcc(fourcc) && plane.alpha >= 0xffff)
-        {
-            ROSETTA_BLEND_NONE
-        } else {
-            ROSETTA_BLEND_PREMULTIPLIED
-        };
-        let damage_rect = if is_dumb {
-            None
-        } else {
-            merge_damage_rects(&plane.damage, fb_w, fb_h)
-        };
-        let flags = if plane.plane_idx == 0 {
-            ROSETTA_LAYER_FLAG_DIRECT_SCANOUT
-        } else {
-            0
-        };
-        let spec = SavedPlaneSpec {
-            plane_idx: plane.plane_idx,
-            fb_id: plane.fb_id,
-            buf,
-            dst_left: plane.crtc_x,
-            dst_top: plane.crtc_y,
-            dst_right: plane.crtc_x.saturating_add(plane.crtc_w as i32),
-            dst_bottom: plane.crtc_y.saturating_add(plane.crtc_h as i32),
-            src_left: (plane.src_x as f32) / 65536.0,
-            src_top: (plane.src_y as f32) / 65536.0,
-            src_right: ((u64::from(plane.src_x) + u64::from(plane.src_w)) as f32) / 65536.0,
-            src_bottom: ((u64::from(plane.src_y) + u64::from(plane.src_h)) as f32) / 65536.0,
-            blend_mode,
-            alpha,
-            drm_fourcc: fourcc,
-            flags,
-        };
-        Ok((spec, damage_rect, sync_fence))
-    }
-
-    pub(super) fn handle_dirty_fb(&mut self, req: &DirtyFbRequest) -> u32 {
-        if !self.fbs.contains_key(&req.fb_id) {
-            return libc::ENOENT as u32;
-        }
-        let is_active = self.last_active_planes.iter().any(|p| p.fb_id == req.fb_id);
-        if !is_active || !self.attached || self.in_flight.is_some() {
-            return 0;
-        }
-        let Ok((new_buf, _, _, _)) = self.acquire_fb_buffer(req.fb_id) else {
-            return libc::EIO as u32;
-        };
-        let mut new_displayed = Vec::with_capacity(self.last_active_planes.len());
-        let mut layers = Vec::with_capacity(self.last_active_planes.len());
-        for plane in &mut self.last_active_planes {
-            if plane.fb_id == req.fb_id {
-                plane.buf = Arc::clone(&new_buf);
-            }
-            new_displayed.push(Arc::clone(&plane.buf));
-            layers.push(plane.to_layer(None, None));
-        }
-        self.current_displayed = new_displayed;
-        self.backend.submit_scene(0, layers);
-        0
-    }
-
     pub(super) fn submit_prepared(
         &mut self,
         commit: PreparedCommit,
@@ -531,8 +190,12 @@ impl ServerState {
             }
         }
 
-        let seq = self.next_frame_seq;
-        self.next_frame_seq = self.next_frame_seq.wrapping_add(1).max(1);
+        if let Some(prev) = self.in_flight.take()
+            && !prev.buffers.is_empty()
+        {
+            self.pending_release.push_back((prev.seq, prev.buffers));
+        }
+        let seq = self.alloc_frame_seq();
         self.in_flight = Some(InFlightCommit {
             seq,
             commit_id: commit.commit_id,
@@ -583,7 +246,7 @@ impl ServerState {
             .reset(Instant::now() + self.config.frame_period());
     }
 
-    fn complete_in_flight(
+    async fn complete_in_flight(
         &mut self,
         seq: u64,
         vsync_time_ns: u64,
@@ -611,11 +274,11 @@ impl ServerState {
                 vsync_time_ns as i64,
             );
             let fds: Vec<_> = present_fence.into_iter().map(OwnedFd::as_fd).collect();
-            let _ = send_packet(c.get_ref().as_fd(), &pkt, &fds);
+            let _ = send_packet_async(c, &pkt, &fds).await;
             if self.pending_vblank_wait {
                 self.pending_vblank_wait = false;
                 let vb = encode_event_vblank(self.vblank_seq, vsync_time_ns as i64);
-                let _ = send_packet(c.get_ref().as_fd(), &vb, &[]);
+                let _ = send_packet_async(c, &vb, &[]).await;
             }
         }
     }
@@ -641,7 +304,7 @@ impl ServerState {
         }
     }
 
-    pub(super) fn handle_frame_result(
+    pub(super) async fn handle_frame_result(
         &mut self,
         res: FrameResult,
         conn: Option<&AsyncFd<OwnedFd>>,
@@ -652,7 +315,8 @@ impl ServerState {
             FrameResult::Committed { seq, vsync_time_ns } => {
                 self.maybe_mark_surface_presented(seq);
                 if seq != 0 {
-                    self.complete_in_flight(seq, vsync_time_ns, None, true, conn);
+                    self.complete_in_flight(seq, vsync_time_ns, None, true, conn)
+                        .await;
                 }
             }
             FrameResult::Presented {
@@ -670,7 +334,8 @@ impl ServerState {
                         present_fence.as_ref(),
                         false,
                         conn,
-                    );
+                    )
+                    .await;
                 }
             }
             FrameResult::Discarded { seq } => {
@@ -692,7 +357,11 @@ impl ServerState {
         }
     }
 
-    pub(super) fn handle_vblank(&mut self, vsync_ts_ns: u64, conn: Option<&AsyncFd<OwnedFd>>) {
+    pub(super) async fn handle_vblank(
+        &mut self,
+        vsync_ts_ns: u64,
+        conn: Option<&AsyncFd<OwnedFd>>,
+    ) {
         if !self.pending_vblank_wait {
             return;
         }
@@ -700,11 +369,11 @@ impl ServerState {
         self.vblank_seq = self.vblank_seq.wrapping_add(1);
         if let Some(c) = conn {
             let pkt = encode_event_vblank(self.vblank_seq, vsync_ts_ns as i64);
-            let _ = send_packet(c.get_ref().as_fd(), &pkt, &[]);
+            let _ = send_packet_async(c, &pkt, &[]).await;
         }
     }
 
-    pub(super) fn fire_paced_completion(&mut self, conn: Option<&AsyncFd<OwnedFd>>) {
+    pub(super) async fn fire_paced_completion(&mut self, conn: Option<&AsyncFd<OwnedFd>>) {
         let Some(paced) = self.paced_completion.take() else {
             return;
         };
@@ -713,17 +382,21 @@ impl ServerState {
         if let Some(c) = conn {
             if let Some(commit_id) = paced.commit_id {
                 let pkt = encode_event_flip_complete(commit_id, self.vblank_seq, ts);
-                let _ = send_packet(c.get_ref().as_fd(), &pkt, &[]);
+                let _ = send_packet_async(c, &pkt, &[]).await;
             }
             if paced.also_vblank || self.pending_vblank_wait {
                 self.pending_vblank_wait = false;
                 let pkt = encode_event_vblank(self.vblank_seq, ts);
-                let _ = send_packet(c.get_ref().as_fd(), &pkt, &[]);
+                let _ = send_packet_async(c, &pkt, &[]).await;
             }
         }
     }
 
-    pub(super) fn handle_control(&mut self, msg: ControlMsg, conn: Option<&AsyncFd<OwnedFd>>) {
+    pub(super) async fn handle_control(
+        &mut self,
+        msg: ControlMsg,
+        conn: Option<&AsyncFd<OwnedFd>>,
+    ) {
         let mut trigger_redraw = false;
         let changed = match msg {
             ControlMsg::Configure { config, attached } => {
@@ -807,77 +480,13 @@ impl ServerState {
             self.generation = self.generation.wrapping_add(1);
             if let Some(c) = conn {
                 let pkt = encode_event_display_changed(&self.display_info());
-                let _ = send_packet(c.get_ref().as_fd(), &pkt, &[]);
+                let _ = send_packet_async(c, &pkt, &[]).await;
             }
         }
         if trigger_redraw {
             self.resubmit_for_redraw();
         }
     }
-}
-
-fn extract_plane_fence(
-    fence_idx: i32,
-    fds: &[OwnedFd],
-    wait_fds: &mut Vec<OwnedFd>,
-) -> Option<OwnedFd> {
-    if fence_idx < 0 {
-        return None;
-    }
-    let raw_fd = fds.get(fence_idx as usize)?;
-    let cloned = dup(raw_fd).ok()?;
-    match classify_acquire_fence(cloned) {
-        AcquireFence::SyncFile(sf) => Some(sf),
-        AcquireFence::WaitFd(ev) => {
-            wait_fds.push(ev);
-            None
-        }
-    }
-}
-
-fn pick_free_dumb_slot(
-    ring: &[Option<Arc<OwnedBackendBuffer>>; DUMB_RING_SLOTS],
-    start: usize,
-    pinned: &[u32],
-) -> usize {
-    for i in 0..DUMB_RING_SLOTS {
-        let idx = (start + i) % DUMB_RING_SLOTS;
-        match &ring[idx] {
-            None => return idx,
-            Some(buf) if !pinned.contains(&buf.cb_handle) => return idx,
-            Some(_) => {}
-        }
-    }
-    start % DUMB_RING_SLOTS
-}
-
-fn merge_damage_rects(rects: &[KmsWireRect], fb_w: u32, fb_h: u32) -> Option<PixelRect> {
-    if rects.is_empty() || fb_w == 0 || fb_h == 0 {
-        return None;
-    }
-    let w = fb_w as i32;
-    let h = fb_h as i32;
-    let mut merged: Option<PixelRect> = None;
-    for r in rects {
-        let x1 = r.x1.clamp(0, w);
-        let y1 = r.y1.clamp(0, h);
-        let x2 = r.x2.clamp(0, w);
-        let y2 = r.y2.clamp(0, h);
-        if x2 <= x1 || y2 <= y1 {
-            continue;
-        }
-        let pr = PixelRect {
-            x: x1 as usize,
-            y: y1 as usize,
-            width: (x2 - x1) as usize,
-            height: (y2 - y1) as usize,
-        };
-        merged = Some(match merged {
-            Some(acc) => acc.union(pr),
-            None => pr,
-        });
-    }
-    merged
 }
 
 fn monotonic_time_ns() -> u64 {

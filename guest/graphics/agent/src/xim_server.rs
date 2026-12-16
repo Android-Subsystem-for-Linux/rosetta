@@ -31,16 +31,20 @@ use xim::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::proto::{WakeReceiver, make_ime_state, pb};
+use crate::proto::{WakeReceiver, make_ime_state, pb, poll_fd_with_wake};
 
 const FAMILY_LOCAL: u16 = 256;
 const FAMILY_LOCAL_HOST: u16 = 252;
 const FAMILY_WILD: u16 = 65535;
 const MIT_MAGIC_COOKIE_1: &[u8] = b"MIT-MAGIC-COOKIE-1";
 
-/// Parses a local X11 display string (`":0"`, `":1.0"`, `"unix/:0"`) into `(display_num, screen)`.
+/// Parses a local X11 display string (`":0"`, `":1.0"`, `"unix:0"`, `"unix/:0"`) into
+/// `(display_num, screen)`. Rejects remote TCP displays such as `"host:0"`.
 pub(crate) fn parse_local_display(display: &str) -> Option<(u16, usize)> {
-    let tail = display.rsplit_once(':')?.1;
+    let (host, tail) = display.split_once(':')?;
+    if !matches!(host, "" | "unix" | "unix/") {
+        return None;
+    }
     let (disp_str, screen_str) = match tail.split_once('.') {
         Some((d, s)) => (d, Some(s)),
         None => (tail, None),
@@ -68,20 +72,37 @@ fn read_xauth_bytes<'a>(bytes: &'a [u8], off: &mut usize) -> Option<&'a [u8]> {
     Some(slice)
 }
 
-/// Extracts a local `MIT-MAGIC-COOKIE-1` `(name, data)` pair for `display_num` from raw Xauthority
-/// bytes. Prefers an exact display-number match and falls back to wildcard display numbers.
-pub(crate) fn parse_xauth_cookie(bytes: &[u8], display_num: u16) -> Option<(Vec<u8>, Vec<u8>)> {
+fn push_unique_cookie(out: &mut Vec<(Vec<u8>, Vec<u8>)>, cookie: (Vec<u8>, Vec<u8>)) {
+    if !out.contains(&cookie) {
+        out.push(cookie);
+    }
+}
+
+/// Extracts all local `MIT-MAGIC-COOKIE-1` `(name, data)` pairs for `display_num` from raw
+/// Xauthority bytes, ordering exact display-number matches before wildcard matches.
+pub(crate) fn parse_xauth_cookies(bytes: &[u8], display_num: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
     let display_str = display_num.to_string();
     let display_bytes = display_str.as_bytes();
     let mut off = 0usize;
-    let mut wildcard_match: Option<(Vec<u8>, Vec<u8>)> = None;
+    let mut exact = Vec::new();
+    let mut wildcards = Vec::new();
 
     while off < bytes.len() {
-        let family = read_be_u16(bytes, &mut off)?;
-        let _address = read_xauth_bytes(bytes, &mut off)?;
-        let number = read_xauth_bytes(bytes, &mut off)?;
-        let name = read_xauth_bytes(bytes, &mut off)?;
-        let data = read_xauth_bytes(bytes, &mut off)?;
+        let Some(family) = read_be_u16(bytes, &mut off) else {
+            break;
+        };
+        let Some(_address) = read_xauth_bytes(bytes, &mut off) else {
+            break;
+        };
+        let Some(number) = read_xauth_bytes(bytes, &mut off) else {
+            break;
+        };
+        let Some(name) = read_xauth_bytes(bytes, &mut off) else {
+            break;
+        };
+        let Some(data) = read_xauth_bytes(bytes, &mut off) else {
+            break;
+        };
 
         if !matches!(family, FAMILY_LOCAL | FAMILY_LOCAL_HOST | FAMILY_WILD) {
             continue;
@@ -89,32 +110,41 @@ pub(crate) fn parse_xauth_cookie(bytes: &[u8], display_num: u16) -> Option<(Vec<
         if name != MIT_MAGIC_COOKIE_1 || data.is_empty() {
             continue;
         }
+        let pair = (name.to_vec(), data.to_vec());
         if number == display_bytes {
-            return Some((name.to_vec(), data.to_vec()));
-        }
-        if number.is_empty() && wildcard_match.is_none() {
-            wildcard_match = Some((name.to_vec(), data.to_vec()));
+            push_unique_cookie(&mut exact, pair);
+        } else if number.is_empty() {
+            push_unique_cookie(&mut wildcards, pair);
         }
     }
-    wildcard_match
+    for cookie in wildcards {
+        push_unique_cookie(&mut exact, cookie);
+    }
+    exact
 }
 
-/// Discovers the newest Xauthority cookie for `display_num`, checking explicit `xauthority` first
-/// and then KWin-style `xauth_*` files inside `runtime_dir` (created after `asl-guest-agent` starts).
-pub(crate) fn find_xauth_cookie_for_display(
+/// Discovers all candidate Xauthority cookies for `display_num`, ordered from explicit
+/// `xauthority` first and then newest-to-oldest KWin-style `xauth_*` files inside `runtime_dir`.
+pub(crate) fn find_xauth_cookies_for_display(
     display_num: u16,
     xauthority: Option<&Path>,
     runtime_dir: Option<&Path>,
-) -> Option<(Vec<u8>, Vec<u8>)> {
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut cookies = Vec::new();
     if let Some(path) = xauthority
         && let Ok(bytes) = fs::read(path)
-        && let Some(cookie) = parse_xauth_cookie(&bytes, display_num)
     {
-        return Some(cookie);
+        for cookie in parse_xauth_cookies(&bytes, display_num) {
+            push_unique_cookie(&mut cookies, cookie);
+        }
     }
 
-    let dir = runtime_dir?;
-    let entries = fs::read_dir(dir).ok()?;
+    let Some(dir) = runtime_dir else {
+        return cookies;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return cookies;
+    };
     let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -136,13 +166,13 @@ pub(crate) fn find_xauth_cookie_for_display(
     // Try newest first so a restarted KWin/Xwayland session's cookie wins over stale leftovers.
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in candidates {
-        if let Ok(bytes) = fs::read(&path)
-            && let Some(cookie) = parse_xauth_cookie(&bytes, display_num)
-        {
-            return Some(cookie);
+        if let Ok(bytes) = fs::read(&path) {
+            for cookie in parse_xauth_cookies(&bytes, display_num) {
+                push_unique_cookie(&mut cookies, cookie);
+            }
         }
     }
-    None
+    cookies
 }
 
 #[cfg(target_os = "linux")]
@@ -352,19 +382,21 @@ fn connect_x11(display: &str) -> Result<(RustConnection, usize), String> {
     if let Some((disp_num, screen)) = parse_local_display(display) {
         let xauth_env = std::env::var_os("XAUTHORITY").map(PathBuf::from);
         let runtime_env = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        if let Some((auth_name, auth_data)) =
-            find_xauth_cookie_for_display(disp_num, xauth_env.as_deref(), runtime_env.as_deref())
-        {
-            let sock_path = format!("/tmp/.X11-unix/X{disp_num}");
-            let unix = UnixStream::connect(&sock_path)
-                .map_err(|e| format!("X11 connect {sock_path}: {e}"))?;
-            let (stream, _) =
-                DefaultStream::from_unix_stream(unix).map_err(|e| format!("X11 stream: {e}"))?;
-            let conn = RustConnection::connect_to_stream_with_auth_info(
+        let cookies =
+            find_xauth_cookies_for_display(disp_num, xauth_env.as_deref(), runtime_env.as_deref());
+        let sock_path = format!("/tmp/.X11-unix/X{disp_num}");
+        for (auth_name, auth_data) in cookies {
+            let Ok(unix) = UnixStream::connect(&sock_path) else {
+                break;
+            };
+            let Ok((stream, _)) = DefaultStream::from_unix_stream(unix) else {
+                continue;
+            };
+            if let Ok(conn) = RustConnection::connect_to_stream_with_auth_info(
                 stream, screen, auth_name, auth_data,
-            )
-            .map_err(|e| format!("X11 auth connect: {e}"))?;
-            return Ok((conn, screen));
+            ) {
+                return Ok((conn, screen));
+            }
         }
     }
     RustConnection::connect(Some(display)).map_err(|e| format!("X11 connect: {e}"))
@@ -407,22 +439,8 @@ fn serve_x11_display(
                 .map_err(|e| format!("XIM filter_event: {e}"))?;
         }
         let _ = conn.flush();
-
-        let x11_fd = conn.stream().as_fd();
-        let wake_fd = host_rx.wake_fd();
-        let mut pfds = [
-            rustix::event::PollFd::new(&x11_fd, rustix::event::PollFlags::IN),
-            rustix::event::PollFd::new(&wake_fd, rustix::event::PollFlags::IN),
-        ];
-        match rustix::event::poll(&mut pfds, None) {
-            Ok(_) => {
-                if pfds[1].revents().contains(rustix::event::PollFlags::IN) {
-                    host_rx.drain_wake();
-                }
-            }
-            Err(rustix::io::Errno::INTR) => {}
-            Err(err) => return Err(format!("X11 poll: {err}")),
-        }
+        poll_fd_with_wake(conn.stream().as_fd(), host_rx)
+            .map_err(|err| format!("X11 poll: {err}"))?;
     }
 }
 
@@ -448,16 +466,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_local_display_handles_standard_forms() {
+    fn parse_local_display_handles_standard_forms_and_rejects_remote_tcp() {
         assert_eq!(parse_local_display(":0"), Some((0, 0)));
         assert_eq!(parse_local_display(":1.2"), Some((1, 2)));
+        assert_eq!(parse_local_display("unix:0"), Some((0, 0)));
         assert_eq!(parse_local_display("unix/:3"), Some((3, 0)));
+        assert_eq!(parse_local_display("remotehost:0"), None);
+        assert_eq!(parse_local_display("127.0.0.1:0.0"), None);
+        assert_eq!(parse_local_display("[::1]:0"), None);
         assert_eq!(parse_local_display("bad"), None);
         assert_eq!(parse_local_display(":abc"), None);
     }
 
     #[test]
-    fn parse_xauth_cookie_prefers_exact_display_over_wildcard() {
+    fn parse_xauth_cookies_orders_exact_display_before_wildcard() {
         let mut bytes =
             encode_xauth_entry(FAMILY_WILD, b"", b"", MIT_MAGIC_COOKIE_1, b"wildcookie");
         bytes.extend_from_slice(&encode_xauth_entry(
@@ -468,17 +490,20 @@ mod tests {
             b"exactcookie0",
         ));
         assert_eq!(
-            parse_xauth_cookie(&bytes, 0),
-            Some((MIT_MAGIC_COOKIE_1.to_vec(), b"exactcookie0".to_vec()))
+            parse_xauth_cookies(&bytes, 0),
+            vec![
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"exactcookie0".to_vec()),
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"wildcookie".to_vec()),
+            ]
         );
         assert_eq!(
-            parse_xauth_cookie(&bytes, 1),
-            Some((MIT_MAGIC_COOKIE_1.to_vec(), b"wildcookie".to_vec()))
+            parse_xauth_cookies(&bytes, 1),
+            vec![(MIT_MAGIC_COOKIE_1.to_vec(), b"wildcookie".to_vec())]
         );
     }
 
     #[test]
-    fn find_xauth_cookie_discovers_newest_kwin_file_in_runtime_dir() {
+    fn find_xauth_cookies_returns_all_candidates_in_priority_order() {
         let root = std::env::temp_dir().join(format!("asl-xim-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
@@ -505,10 +530,13 @@ mod tests {
         .unwrap();
         fs::write(&ignored, b"not xauth").unwrap();
 
-        let found = find_xauth_cookie_for_display(0, None, Some(&root));
+        let found = find_xauth_cookies_for_display(0, None, Some(&root));
         assert_eq!(
             found,
-            Some((MIT_MAGIC_COOKIE_1.to_vec(), b"new_cookie".to_vec()))
+            vec![
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"new_cookie".to_vec()),
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"old_cookie".to_vec()),
+            ]
         );
 
         let explicit = root.join("explicit.xauth");
@@ -518,8 +546,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            find_xauth_cookie_for_display(0, Some(&explicit), Some(&root)),
-            Some((MIT_MAGIC_COOKIE_1.to_vec(), b"explicit".to_vec()))
+            find_xauth_cookies_for_display(0, Some(&explicit), Some(&root)),
+            vec![
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"explicit".to_vec()),
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"new_cookie".to_vec()),
+                (MIT_MAGIC_COOKIE_1.to_vec(), b"old_cookie".to_vec()),
+            ]
         );
 
         let _ = fs::remove_dir_all(&root);

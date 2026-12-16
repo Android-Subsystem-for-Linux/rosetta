@@ -5,18 +5,19 @@
 //! `open_channel()` — forwarding evdev batches (`dev_idx 0..=3`) straight to Sentry with zero
 //! re-encoding and routing IME commits (`dev_idx == 0xFE`) directly to `AgentBridge`.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use log::{info, warn};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::seqpacket::{
-    accept_nonblocking, bind_listener, create_socketpair, recv_packet_async, send_packet,
+use crate::seqpacket::{
+    accept_nonblocking, bind_listener, create_socketpair, recv_packet_async, send_packet_async,
 };
 
 pub const INPUT_DEV_TOUCH: u8 = 0;
@@ -28,11 +29,12 @@ pub const INPUT_DEV_GEOMETRY: u8 = 0xFF;
 
 const CHANNEL_BUF_BYTES: usize = 16 * 1024;
 const IME_HEADER_BYTES: usize = 20;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub type ImeCommitFn = Arc<dyn Fn(String, String, bool, i32, i32) + Send + Sync>;
 
 struct HubInner {
-    active_conn: Option<OwnedFd>,
+    active_conn: Option<Arc<AsyncFd<OwnedFd>>>,
     geometry_mm: Option<(u32, u32)>,
 }
 
@@ -42,6 +44,7 @@ pub struct InputHub {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     channel_tx: mpsc::UnboundedSender<OwnedFd>,
     stop_tx: watch::Sender<bool>,
+    rt_handle: tokio::runtime::Handle,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -77,6 +80,7 @@ impl InputHub {
             tx,
             channel_tx,
             stop_tx,
+            rt_handle: handle.clone(),
             task: Mutex::new(Some(task)),
         })
     }
@@ -109,7 +113,30 @@ impl InputHub {
         let _ = self.tx.send(encode_geometry_packet(width_mm, height_mm));
     }
 
+    pub async fn shutdown(&self) {
+        let _ = self.stop_tx.send(true);
+        let handle = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut handle) = handle
+            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
+                .await
+                .is_err()
+        {
+            warn!("InputHub shutdown timed out; aborting task");
+            handle.abort();
+            let _ = handle.await;
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+
     pub fn stop(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.rt_handle.block_on(self.shutdown());
+            return;
+        }
         let _ = self.stop_tx.send(true);
         if let Some(handle) = self
             .task
@@ -181,6 +208,7 @@ async fn run_input_hub(
             }
         };
 
+    let send_lock = Arc::new(AsyncMutex::new(()));
     let mut channel_task: Option<JoinHandle<()>> = None;
 
     while !*stop_rx.borrow() {
@@ -191,16 +219,26 @@ async fn run_input_hub(
                 let Ok(mut guard) = ready else { break };
                 match guard.try_io(|inner_fd| accept_nonblocking(inner_fd.get_ref())) {
                     Ok(Ok(conn)) => {
+                        // SAFETY: `conn` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
+                        let async_conn = match unsafe {
+                            AsyncFd::register_with_interest(conn, Interest::WRITABLE)
+                        } {
+                            Ok(fd) => Arc::new(fd),
+                            Err(err) => {
+                                warn!("InputHub AsyncFd(client) failed: {err}");
+                                continue;
+                            }
+                        };
                         let geom = {
                             let mut st = inner
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            st.active_conn = Some(conn);
+                            st.active_conn = Some(async_conn);
                             st.geometry_mm
                         };
                         if let Some((w_mm, h_mm)) = geom {
                             let pkt = encode_geometry_packet(w_mm, h_mm);
-                            flush_packet(&inner, &pkt);
+                            flush_packet(&inner, &send_lock, &pkt).await;
                         }
                     }
                     Ok(Err(err)) => {
@@ -214,23 +252,30 @@ async fn run_input_hub(
                 let Some(server_fd) = maybe_channel else { break };
                 if let Some(prev) = channel_task.take() {
                     prev.abort();
+                    let _ = prev.await;
                 }
                 channel_task = Some(tokio::spawn(run_app_channel(
                     server_fd,
                     Arc::clone(&inner),
+                    Arc::clone(&send_lock),
                     Arc::clone(&on_ime_commit),
                     stop_rx.clone(),
                 )));
             }
             maybe_pkt = rx.recv() => {
                 let Some(pkt) = maybe_pkt else { break };
-                flush_packet(&inner, &pkt);
+                flush_packet(&inner, &send_lock, &pkt).await;
             }
         }
     }
 
-    if let Some(prev) = channel_task.take() {
+    if let Some(mut prev) = channel_task.take()
+        && tokio::time::timeout(Duration::from_millis(500), &mut prev)
+            .await
+            .is_err()
+    {
         prev.abort();
+        let _ = prev.await;
     }
     inner
         .lock()
@@ -241,6 +286,7 @@ async fn run_input_hub(
 async fn run_app_channel(
     server_fd: OwnedFd,
     inner: Arc<Mutex<HubInner>>,
+    send_lock: Arc<AsyncMutex<()>>,
     on_ime_commit: ImeCommitFn,
     mut stop_rx: watch::Receiver<bool>,
 ) {
@@ -267,20 +313,32 @@ async fn run_app_channel(
                 warn!("InputHub ignored malformed IME commit packet ({n} bytes)");
             }
         } else if pkt[0] <= INPUT_DEV_ABS_MOUSE {
-            flush_packet(&inner, pkt);
+            flush_packet(&inner, &send_lock, pkt).await;
         }
     }
 }
 
-fn flush_packet(inner: &Mutex<HubInner>, pkt: &[u8]) {
-    let mut st = inner
+async fn flush_packet(inner: &Mutex<HubInner>, send_lock: &AsyncMutex<()>, pkt: &[u8]) {
+    let conn = inner
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(conn) = st.active_conn.as_ref() else {
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active_conn
+        .clone();
+    let Some(conn) = conn else {
         return;
     };
-    if let Err(err) = send_packet(conn.as_fd(), pkt, &[]) {
+    let _send_guard = send_lock.lock().await;
+    if let Err(err) = send_packet_async(&conn, pkt, &[]).await {
         warn!("InputHub send failed, dropping stale client: {err}");
-        st.active_conn = None;
+        let mut st = inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st
+            .active_conn
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, &conn))
+        {
+            st.active_conn = None;
+        }
     }
 }

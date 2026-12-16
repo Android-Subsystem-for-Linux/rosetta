@@ -188,47 +188,47 @@ def main():
     # Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
     # and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
     xta64_sysroot_rts = [
-        ("libvulkan.so.1", "libvulkan.so.1.3.275"),
-        ("libwayland-cursor.so.0", "libwayland-cursor.so.0.22.0"),
-        ("libwayland-egl.so.1", "libwayland-egl.so.1.22.0"),
-        ("libwayland-server.so.0", "libwayland-server.so.0.22.0"),
-        ("libX11.so.6", "libX11.so.6.4.0"),
-        ("libX11-xcb.so.1", "libX11-xcb.so.1.0.0"),
-        ("libXext.so.6", "libXext.so.6.4.0"),
-        ("libXfixes.so.3", "libXfixes.so.3.1.0"),
-        ("libXrender.so.1", "libXrender.so.1.3.0"),
-        ("libXxf86vm.so.1", "libXxf86vm.so.1.0.0"),
-        ("libXau.so.6", "libXau.so.6.0.0"),
-        ("libXdmcp.so.6", "libXdmcp.so.6.0.0"),
-        ("libxcb.so.1", "libxcb.so.1.1.0"),
-        ("libxcb-glx.so.0", "libxcb-glx.so.0.0.0"),
-        ("libxcb-dri3.so.0", "libxcb-dri3.so.0.1.0"),
-        ("libxcb-present.so.0", "libxcb-present.so.0.0.0"),
-        ("libxcb-sync.so.1", "libxcb-sync.so.1.0.0"),
-        ("libxcb-xfixes.so.0", "libxcb-xfixes.so.0.0.0"),
-        ("libxcb-shm.so.0", "libxcb-shm.so.0.0.0"),
-        ("libxcb-randr.so.0", "libxcb-randr.so.0.1.0"),
-        ("libxcb-render.so.0", "libxcb-render.so.0.0.0"),
-        ("libxcb-shape.so.0", "libxcb-shape.so.0.0.0"),
-        ("libxcb-composite.so.0", "libxcb-composite.so.0.0.0"),
-        ("libxcb-res.so.0", "libxcb-res.so.0.0.0"),
-        ("libxcb-cursor.so.0", "libxcb-cursor.so.0.0.0"),
-        ("libxcb-render-util.so.0", "libxcb-render-util.so.0.0.0"),
-        ("libxcb-image.so.0", "libxcb-image.so.0.0.0"),
-        ("libxcb-util.so.1", "libxcb-util.so.1.0.0"),
-        ("libxshmfence.so.1", "libxshmfence.so.1.0.0"),
-        ("libbsd.so.0", "libbsd.so.0.11.7"),
-        ("libmd.so.0", "libmd.so.0.0.5"),
-        ("libva.so.2", "libva.so.2.2000.0"),
-        ("libva-drm.so.2", "libva-drm.so.2.2000.0"),
-        ("libva-wayland.so.2", "libva-wayland.so.2.2000.0"),
+        "libvulkan.so.1",
+        "libwayland-cursor.so.0",
+        "libwayland-egl.so.1",
+        "libwayland-server.so.0",
+        "libX11.so.6",
+        "libX11-xcb.so.1",
+        "libXext.so.6",
+        "libXfixes.so.3",
+        "libXrender.so.1",
+        "libXxf86vm.so.1",
+        "libXau.so.6",
+        "libXdmcp.so.6",
+        "libxcb.so.1",
+        "libxcb-glx.so.0",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-sync.so.1",
+        "libxcb-xfixes.so.0",
+        "libxcb-shm.so.0",
+        "libxcb-randr.so.0",
+        "libxcb-render.so.0",
+        "libxcb-shape.so.0",
+        "libxcb-composite.so.0",
+        "libxcb-res.so.0",
+        "libxcb-cursor.so.0",
+        "libxcb-render-util.so.0",
+        "libxcb-image.so.0",
+        "libxcb-util.so.1",
+        "libxshmfence.so.1",
+        "libbsd.so.0",
+        "libmd.so.0",
+        "libva.so.2",
+        "libva-drm.so.2",
+        "libva-wayland.so.2",
     ]
-    for soname, src_name in xta64_sysroot_rts:
-        copy_and_strip(
-            strip_bin,
-            os.path.join(sysroot, "usr", "lib", "aarch64-linux-gnu", src_name),
-            os.path.join(xta64_dir, soname),
-        )
+    sysroot_lib_dir = os.path.join(sysroot, "usr", "lib", "aarch64-linux-gnu")
+    for soname in xta64_sysroot_rts:
+        src_path = os.path.realpath(os.path.join(sysroot_lib_dir, soname))
+        if not os.path.isfile(src_path):
+            raise RuntimeError(f"missing sysroot library for {soname}: {src_path}")
+        copy_and_strip(strip_bin, src_path, os.path.join(xta64_dir, soname))
 
     private_libs = spec["private_libs"]
     for name, src in sorted(private_libs.items()):
@@ -250,7 +250,7 @@ def main():
     verify_elf_common(readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
     for rt, _ in sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
-    for soname, _ in xta64_sysroot_rts:
+    for soname in xta64_sysroot_rts:
         verify_elf_common(readelf_bin, os.path.join(xta64_dir, soname), "")
     for name in sorted(private_libs):
         verify_elf_common(readelf_bin, os.path.join(private_dir, name), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
@@ -341,7 +341,7 @@ def main():
         [f"lib/private/{name}" for name in ["libmobileglues.so"] + list(private_libs.keys()) + [rt for rt, _ in sysroot_rts]]
         + [f"lib/zink/private/{name}" for name in zink_libs.keys()]
         + [f"lib/dri/{name}" for name in dri_libs.keys()]
-        + [f"lib/xta64/{soname}" for soname, _ in xta64_sysroot_rts]
+        + [f"lib/xta64/{soname}" for soname in xta64_sysroot_rts]
         + [f"bin/{name}" for name in ["asl-desktop-session"] + sorted(bin_exes.keys())]
     )
     symlinks = {

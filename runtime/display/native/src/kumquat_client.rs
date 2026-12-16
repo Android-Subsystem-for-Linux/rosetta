@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd};
+use std::sync::Arc;
 
 use log::debug;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
@@ -24,8 +25,10 @@ use crate::stream_renderer::{
     STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD, StreamBox, StreamCreateBlob, StreamFence, StreamHandle,
     TransferRequest,
 };
+use crate::syncobj_registry::SyncobjRegistry;
 
 pub(crate) const MAX_COMMAND_SIZE: usize = 4096;
+const MAX_SUBMIT_IN_FENCES: usize = 64;
 
 macro_rules! send_obj {
     ($conn:expr, $cmd:expr, $fds:expr) => {{
@@ -56,14 +59,34 @@ pub(crate) struct ClientConnection {
     tube: Tube,
     write_buf: [u8; MAX_COMMAND_SIZE],
     pub(crate) contexts: BTreeSet<u32>,
+    pub(crate) owned_syncobjs: BTreeSet<u32>,
+    syncobjs: Arc<SyncobjRegistry>,
+}
+
+impl Drop for ClientConnection {
+    fn drop(&mut self) {
+        for &syncobj_id in &self.owned_syncobjs {
+            self.syncobjs.remove(syncobj_id);
+        }
+    }
 }
 
 impl ClientConnection {
-    pub(crate) fn new(tube: Tube) -> Self {
+    pub(crate) fn new(tube: Tube, syncobjs: Arc<SyncobjRegistry>) -> Self {
         Self {
             tube,
             write_buf: [0; MAX_COMMAND_SIZE],
             contexts: BTreeSet::new(),
+            owned_syncobjs: BTreeSet::new(),
+            syncobjs,
+        }
+    }
+
+    fn ensure_owned_context(&self, ctx_id: u32, op: &str) -> Result<(), String> {
+        if self.contexts.contains(&ctx_id) {
+            Ok(())
+        } else {
+            Err(format!("kumquat {op}: unowned ctx_id {ctx_id}"))
         }
     }
 
@@ -143,20 +166,19 @@ impl ClientConnection {
             }
             KUMQUAT_GPU_PROTOCOL_CTX_DESTROY => {
                 reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
-                self.handle_ctx_destroy(gpu, hdr.payload);
-                Ok(())
+                self.handle_ctx_destroy(gpu, hdr.payload)
             }
             KUMQUAT_GPU_PROTOCOL_CTX_ATTACH_RESOURCE => {
                 let cmd: kumquat_gpu_protocol_ctx_resource = reader
                     .read_obj()
                     .map_err(|e| format!("kumquat ctx_attach: {e}"))?;
-                Self::handle_ctx_attach(gpu, cmd.ctx_id, cmd.resource_id);
-                Ok(())
+                self.handle_ctx_attach(gpu, cmd.ctx_id, cmd.resource_id)
             }
             KUMQUAT_GPU_PROTOCOL_CTX_DETACH_RESOURCE => {
                 let cmd: kumquat_gpu_protocol_ctx_resource = reader
                     .read_obj()
                     .map_err(|e| format!("kumquat ctx_detach: {e}"))?;
+                self.ensure_owned_context(cmd.ctx_id, "ctx_detach")?;
                 gpu.detach_and_maybe_unref(cmd.ctx_id, cmd.resource_id);
                 Ok(())
             }
@@ -173,10 +195,10 @@ impl ClientConnection {
                 self.handle_resource_create_blob(gpu, cmd)
             }
             KUMQUAT_GPU_PROTOCOL_TRANSFER_TO_HOST_3D => {
-                Self::handle_transfer_3d(gpu, reader, descriptors, true)
+                self.handle_transfer_3d(gpu, reader, descriptors, true)
             }
             KUMQUAT_GPU_PROTOCOL_TRANSFER_FROM_HOST_3D => {
-                Self::handle_transfer_3d(gpu, reader, descriptors, false)
+                self.handle_transfer_3d(gpu, reader, descriptors, false)
             }
             KUMQUAT_GPU_PROTOCOL_SUBMIT_3D => {
                 self.handle_submit_3d_packet(gpu, reader, descriptors, cmd_buf)
@@ -192,6 +214,7 @@ impl ClientConnection {
     }
 
     fn handle_transfer_3d(
+        &self,
         gpu: &GpuState,
         reader: &mut Reader<'_>,
         descriptors: &mut VecDeque<OwnedDescriptor>,
@@ -200,6 +223,7 @@ impl ClientConnection {
         let cmd: kumquat_gpu_protocol_transfer_host_3d = reader
             .read_obj()
             .map_err(|e| format!("kumquat transfer_3d: {e}"))?;
+        self.ensure_owned_context(cmd.ctx_id, "transfer_3d")?;
         let os_handle = descriptors
             .pop_front()
             .ok_or_else(|| "transfer_3d missing fence fd".to_string())?;
@@ -228,14 +252,23 @@ impl ClientConnection {
         let cmd: kumquat_gpu_protocol_cmd_submit = reader
             .read_obj()
             .map_err(|e| format!("kumquat submit_3d: {e}"))?;
+        self.ensure_owned_context(cmd.ctx_id, "submit_3d")?;
         let num_in_fences = cmd.num_in_fences as usize;
+        if num_in_fences > MAX_SUBMIT_IN_FENCES {
+            return Err(format!(
+                "kumquat submit_3d num_in_fences {num_in_fences} > {MAX_SUBMIT_IN_FENCES}"
+            ));
+        }
         let cmd_size = cmd.size as usize;
         if cmd_size > MAX_COMMAND_SIZE {
             return Err(format!(
                 "kumquat submit_3d cmd_size {cmd_size} > {MAX_COMMAND_SIZE}"
             ));
         }
-        let mut in_fence_fds: Vec<OwnedDescriptor> = Vec::with_capacity(num_in_fences);
+        let mut in_fence_fds: Vec<OwnedDescriptor> = Vec::new();
+        in_fence_fds
+            .try_reserve_exact(num_in_fences)
+            .map_err(|e| format!("kumquat submit_3d reserve {num_in_fences} fences: {e}"))?;
         for _ in 0..num_in_fences {
             if let Some(fd) = descriptors.pop_front() {
                 in_fence_fds.push(fd);
@@ -306,12 +339,21 @@ impl ClientConnection {
         self.send_ctrl(KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE, ctx_id, Vec::new())
     }
 
-    fn handle_ctx_destroy(&mut self, gpu: &GpuState, ctx_id: u32) {
-        self.contexts.remove(&ctx_id);
+    fn handle_ctx_destroy(&mut self, gpu: &GpuState, ctx_id: u32) -> Result<(), String> {
+        if !self.contexts.remove(&ctx_id) {
+            return Err(format!("kumquat ctx_destroy: unowned ctx_id {ctx_id}"));
+        }
         gpu.cleanup_contexts(&BTreeSet::from([ctx_id]));
+        Ok(())
     }
 
-    fn handle_ctx_attach(gpu: &GpuState, ctx_id: u32, resource_id: u32) {
+    fn handle_ctx_attach(
+        &self,
+        gpu: &GpuState,
+        ctx_id: u32,
+        resource_id: u32,
+    ) -> Result<(), String> {
+        self.ensure_owned_context(ctx_id, "ctx_attach")?;
         let mut st = gpu.lock_renderer();
         if let Some(res) = st.resources.get_mut(&resource_id) {
             GfxstreamRenderer::ctx_attach_resource(ctx_id, resource_id);
@@ -319,6 +361,7 @@ impl ClientConnection {
         } else {
             debug!("ignoring attach of unknown kumquat resource {resource_id} to ctx {ctx_id}");
         }
+        Ok(())
     }
 
     fn handle_resource_create_3d(
@@ -326,6 +369,7 @@ impl ClientConnection {
         gpu: &GpuState,
         cmd: kumquat_gpu_protocol_resource_create_3d,
     ) -> Result<(), String> {
+        self.ensure_owned_context(cmd.ctx_id, "resource_create_3d")?;
         let size = cmd.size as usize;
         let descriptor: OwnedDescriptor = SharedMemory::new("rosetta_kumquat", size as u64)
             .map_err(|e| format!("SharedMemory::new({size}): {e}"))?
@@ -395,6 +439,7 @@ impl ClientConnection {
         gpu: &GpuState,
         cmd: kumquat_gpu_protocol_resource_create_blob,
     ) -> Result<(), String> {
+        self.ensure_owned_context(cmd.ctx_id, "resource_create_blob")?;
         let resource_id = gpu.allocate_id();
         let blob = StreamCreateBlob {
             blob_mem: cmd.blob_mem,

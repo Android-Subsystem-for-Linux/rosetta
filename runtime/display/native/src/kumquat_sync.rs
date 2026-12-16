@@ -46,6 +46,7 @@ pub(crate) fn dispatch_extension_opcode(
             reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
             let signaled = hdr.payload & SYNC_CREATE_FLAG_SIGNALED != 0;
             let (syncobj_id, carrier_fd, notify_fd) = gpu.syncobjs.create(signaled)?;
+            conn.owned_syncobjs.insert(syncobj_id);
             conn.send_ctrl(
                 KUMQUAT_RESP_SYNC_CREATE,
                 syncobj_id,
@@ -58,6 +59,7 @@ pub(crate) fn dispatch_extension_opcode(
         }
         KUMQUAT_CMD_SYNC_DESTROY => {
             reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
+            conn.owned_syncobjs.remove(&hdr.payload);
             gpu.syncobjs.remove(hdr.payload);
             Ok(true)
         }

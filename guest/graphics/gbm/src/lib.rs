@@ -155,7 +155,7 @@ pub unsafe extern "C" fn gbm_device_is_format_supported(
     if gbm.is_null() || (flags & GBM_BO_USE_PROTECTED) != 0 {
         return 0;
     }
-    i32::from(drm::format_to_virgl(format).is_some())
+    i32::from(drm::format_info(format).is_some())
 }
 
 #[unsafe(no_mangle)]
@@ -164,11 +164,13 @@ pub unsafe extern "C" fn gbm_device_get_format_modifier_plane_count(
     format: u32,
     modifier: u64,
 ) -> c_int {
-    if gbm.is_null() || drm::format_to_virgl(format).is_none() || !drm::modifier_supported(modifier)
-    {
+    if gbm.is_null() || !drm::modifier_supported(modifier) {
         return -1;
     }
-    drm::format_plane_count(format) as c_int
+    let Some(info) = drm::format_info(format) else {
+        return -1;
+    };
+    info.planes as c_int
 }
 
 #[unsafe(no_mangle)]
@@ -199,39 +201,44 @@ mod tests {
     #[test]
     fn canonicalizes_legacy_hdr_and_yuv_formats() {
         assert_eq!(
-            drm::format_to_virgl(drm::GBM_BO_FORMAT_ARGB8888),
+            drm::format_info(drm::GBM_BO_FORMAT_ARGB8888).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_B8G8R8A8_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::GBM_BO_FORMAT_XRGB8888),
+            drm::format_info(drm::GBM_BO_FORMAT_XRGB8888).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_B8G8R8X8_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_ABGR8888),
+            drm::format_info(drm::DRM_FORMAT_ABGR8888).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_R8G8B8A8_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_XBGR8888),
+            drm::format_info(drm::DRM_FORMAT_XBGR8888).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_R8G8B8X8_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_ABGR2101010),
+            drm::format_info(drm::DRM_FORMAT_ABGR2101010).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_R10G10B10A2_UNORM)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_ABGR16161616F),
+            drm::format_info(drm::DRM_FORMAT_ABGR16161616F).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_R16G16B16A16_FLOAT)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_NV12),
+            drm::format_info(drm::DRM_FORMAT_NV12).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_NV12)
         );
         assert_eq!(
-            drm::format_to_virgl(drm::DRM_FORMAT_P010),
+            drm::format_info(drm::DRM_FORMAT_P010).map(|f| f.virgl),
             Some(drm::VIRGL_FORMAT_P010)
         );
-        assert_eq!(drm::format_plane_count(drm::DRM_FORMAT_NV12), 2);
-        assert_eq!(drm::format_plane_count(drm::DRM_FORMAT_ABGR16161616F), 1);
+        assert_eq!(drm::format_info(drm::DRM_FORMAT_NV12).unwrap().planes, 2);
+        assert_eq!(
+            drm::format_info(drm::DRM_FORMAT_ABGR16161616F)
+                .unwrap()
+                .planes,
+            1
+        );
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub fn make_ime_state(
 pub fn make_clipboard_changed(mime_type: String, data: Vec<u8>) -> pb::GuestToHost {
     pb::GuestToHost {
         payload: Some(pb::guest_to_host::Payload::ClipboardChanged(
-            pb::ClipboardChanged { mime_type, data },
+            pb::ClipboardPayload { mime_type, data },
         )),
     }
 }
@@ -293,6 +293,37 @@ pub fn wake_channel<T>() -> Result<(WakeSender<T>, WakeReceiver<T>), String> {
         },
         WakeReceiver { rx, wake_fd },
     ))
+}
+
+#[cfg(target_os = "linux")]
+pub struct PollReady {
+    pub primary: bool,
+}
+
+/// Blocks until either `primary_fd` has events or `host_rx`'s wake eventfd is signaled.
+/// Drains the wake eventfd automatically when triggered; returns `primary = false` on `EINTR`.
+#[cfg(target_os = "linux")]
+pub fn poll_fd_with_wake<T>(
+    primary_fd: std::os::fd::BorrowedFd<'_>,
+    host_rx: &WakeReceiver<T>,
+) -> Result<PollReady, rustix::io::Errno> {
+    let wake_fd = host_rx.wake_fd();
+    let mut pfds = [
+        rustix::event::PollFd::new(&primary_fd, rustix::event::PollFlags::IN),
+        rustix::event::PollFd::new(&wake_fd, rustix::event::PollFlags::IN),
+    ];
+    match rustix::event::poll(&mut pfds, None) {
+        Ok(_) => {
+            if pfds[1].revents().contains(rustix::event::PollFlags::IN) {
+                host_rx.drain_wake();
+            }
+            Ok(PollReady {
+                primary: !pfds[0].revents().is_empty(),
+            })
+        }
+        Err(rustix::io::Errno::INTR) => Ok(PollReady { primary: false }),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(target_os = "linux")]

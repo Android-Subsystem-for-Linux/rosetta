@@ -2,12 +2,10 @@ syntax = "proto3";
 
 package rosetta.display;
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/display;displaypb";
-
 message GuestToHost {
   oneof payload {
     ImeState ime_state = 1;
-    ClipboardChanged clipboard_changed = 2;
+    ClipboardPayload clipboard_changed = 2;
     IdleInhibit idle_inhibit = 3;
     ManualImeToggle manual_ime_toggle = 4;
     OutputManagerState output_manager_state = 5;
@@ -17,7 +15,7 @@ message GuestToHost {
 message HostToGuest {
   oneof payload {
     ImeUpdate ime_update = 1;
-    ClipboardSet clipboard_set = 2;
+    ClipboardPayload clipboard_set = 2;
     DisplayConfig display_config = 3;
   }
 }
@@ -32,7 +30,7 @@ message ImeState {
   uint32 content_hint = 7;
 }
 
-message ClipboardChanged {
+message ClipboardPayload {
   string mime_type = 1;
   bytes data = 2;
 }
@@ -51,11 +49,6 @@ message ImeUpdate {
   bool clear_preedit = 3;
   uint32 delete_before_utf16 = 4;
   uint32 delete_after_utf16 = 5;
-}
-
-message ClipboardSet {
-  string mime_type = 1;
-  bytes data = 2;
 }
 
 message OutputManagerState {

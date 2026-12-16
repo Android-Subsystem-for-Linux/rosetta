@@ -17,6 +17,7 @@ use crate::pixel::is_opaque_fourcc;
 
 use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
 use super::egl_api::*;
+pub use super::egl_shader::ComposedAhbFrame;
 use super::egl_shader::{
     OffscreenRing, ShaderProgram, choose_egl_config, compile_program, create_draw_done_fence,
     create_egl_context, create_egl_image_for_ahb, egl_err, has_egl_extension,
@@ -143,22 +144,21 @@ impl NativeEglPresenter {
         Ok(())
     }
 
-    fn destroy_cached_image(&self, img: &CachedImage) {
-        // SAFETY: Context is current; destroying GL texture and EGLImage owned by cache entry.
+    fn destroy_cached_image(&self, img: &CachedImage, context_current: bool) {
+        // SAFETY: `eglDestroyImageKHR` is display-scoped; `glDeleteTextures` runs only when current.
         unsafe {
-            glDeleteTextures(1, &img.gl_tex);
+            if context_current {
+                glDeleteTextures(1, &img.gl_tex);
+            }
             (self.api.egl_destroy_image_khr)(self.display, img.egl_image);
         }
     }
 
     fn clear_image_cache(&mut self) {
-        if self.make_current(self.pbuffer).is_ok() {
-            let entries: Vec<CachedImage> = self.image_cache.drain().map(|(_, v)| v).collect();
-            for img in entries {
-                self.destroy_cached_image(&img);
-            }
-        } else {
-            self.image_cache.clear();
+        let current = self.make_current(self.pbuffer).is_ok();
+        let entries: Vec<CachedImage> = self.image_cache.drain().map(|(_, v)| v).collect();
+        for img in entries {
+            self.destroy_cached_image(&img, current);
         }
     }
 
@@ -182,7 +182,7 @@ impl NativeEglPresenter {
             return Some((entry.gl_tex, entry.width, entry.height));
         }
         if let Some(stale) = self.image_cache.remove(&cb_handle) {
-            self.destroy_cached_image(&stale);
+            self.destroy_cached_image(&stale, true);
         }
 
         if self.image_cache.len() >= MAX_IMAGE_CACHE
@@ -193,7 +193,7 @@ impl NativeEglPresenter {
                 .map(|(&k, _)| k)
             && let Some(evicted) = self.image_cache.remove(&oldest_key)
         {
-            self.destroy_cached_image(&evicted);
+            self.destroy_cached_image(&evicted, true);
         }
 
         let desc = ahb.describe();
@@ -440,9 +440,13 @@ impl NativeEglPresenter {
         height: i32,
     ) -> Result<ComposedAhbFrame, String> {
         self.make_current(self.pbuffer)?;
-        let (fbo, out_ahb) = self
-            .offscreen
-            .acquire_next(self.api, self.display, width, height)?;
+        let (fbo, out_ahb, target_release_slot) = self.offscreen.acquire_next(
+            self.api,
+            self.display,
+            self.has_native_fence,
+            width,
+            height,
+        )?;
 
         // SAFETY: Binding our offscreen FBO on current context.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, fbo) };
@@ -456,14 +460,9 @@ impl NativeEglPresenter {
             ahb: out_ahb,
             acquire_fence,
             release_fences,
+            target_release_slot,
         })
     }
-}
-
-pub struct ComposedAhbFrame {
-    pub ahb: OwnedAhb,
-    pub acquire_fence: Option<OwnedFd>,
-    pub release_fences: HashMap<u32, OwnedFd>,
 }
 
 impl FramePresenter for NativeEglPresenter {
@@ -573,9 +572,10 @@ impl FramePresenter for NativeEglPresenter {
                 to_destroy.push(img);
             }
         }
-        if !to_destroy.is_empty() && self.make_current(self.pbuffer).is_ok() {
+        if !to_destroy.is_empty() {
+            let current = self.make_current(self.pbuffer).is_ok();
             for img in to_destroy {
-                self.destroy_cached_image(&img);
+                self.destroy_cached_image(&img, current);
             }
         }
     }

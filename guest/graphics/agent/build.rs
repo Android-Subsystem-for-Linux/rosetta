@@ -19,19 +19,19 @@ fn main() {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| manifest_dir.clone());
     let proto_root = resolve_path(
-        env::var_os("ROSETTA_PROTO_ROOT")
+        env::var_os("PROTO_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace.join("contracts/proto")),
     );
     let agent_proto = resolve_path(
-        env::var_os("ROSETTA_AGENT_PROTO")
+        env::var_os("AGENT_PROTO")
             .map(PathBuf::from)
             .unwrap_or_else(|| proto_root.join("rosetta/display/agent.proto")),
     );
     println!("cargo:rerun-if-changed={}", agent_proto.display());
     println!("cargo:rerun-if-env-changed=PROTOC");
-    println!("cargo:rerun-if-env-changed=ROSETTA_PROTO_ROOT");
-    println!("cargo:rerun-if-env-changed=ROSETTA_AGENT_PROTO");
+    println!("cargo:rerun-if-env-changed=PROTO_ROOT");
+    println!("cargo:rerun-if-env-changed=AGENT_PROTO");
 
     let mut cfg = prost_build::Config::new();
     if let Some(protoc) = env::var_os("PROTOC") {

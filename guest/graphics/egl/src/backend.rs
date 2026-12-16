@@ -2,11 +2,15 @@ use crate::egl;
 use libloading::Library;
 use std::{
     cell::Cell,
-    ffi::{CStr, CString, OsStr, c_void},
+    ffi::{CStr, OsStr, c_void},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
+
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub struct Backend {
     pub f: egl::Functions,
@@ -59,32 +63,6 @@ pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
     Ok(library_dir()?.join(name))
 }
 
-/// Ensures gfxstream guest GLES defaults (`GFXSTREAM_TRANSPORT` and `GFXSTREAM_TESTDATA_PATH`)
-/// are populated relative to `$ORIGIN` when not explicitly overridden by the caller.
-fn ensure_gfxstream_env() -> Result<(), String> {
-    let dir = library_dir()?;
-    let dir_c = CString::new(dir.as_os_str().as_bytes())
-        .map_err(|_| "library directory contains interior NUL")?;
-    // SAFETY: NUL-terminated C strings passed to `setenv(..., 0)` (no overwrite).
-    unsafe {
-        libc::setenv(
-            c"GFXSTREAM_TRANSPORT".as_ptr(),
-            c"virtio-gpu-pipe".as_ptr(),
-            0,
-        );
-        libc::setenv(c"GFXSTREAM_TESTDATA_PATH".as_ptr(), dir_c.as_ptr(), 0);
-    }
-    Ok(())
-}
-
-extern "C" fn init_gfxstream_env() {
-    let _ = ensure_gfxstream_env();
-}
-
-#[used]
-#[unsafe(link_section = ".init_array")]
-static INIT_GFXSTREAM_ENV: extern "C" fn() = init_gfxstream_env;
-
 impl Backend {
     fn provider(name: &str) -> Result<Library, String> {
         let path = library_path(name)?;
@@ -112,7 +90,6 @@ impl Backend {
     }
 
     fn open() -> Result<Self, String> {
-        ensure_gfxstream_env()?;
         let lib = Self::provider("libEGL_emulation.so")?;
         // The guest EGL initializer opens the GLES client itself. Bind that client's own
         // gl* calls before initialization can load it into the outer ELF symbol scope.

@@ -9,11 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use log::{info, warn};
 use rustix::io::pread;
-use rustix::net::{
-    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
-};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
+
+use crate::seqpacket::bind_listener;
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::conn::accept_loop;
@@ -49,19 +48,7 @@ impl VideoServer {
         frame_store: Arc<VideoFrameStore>,
         bridge: Arc<VideoCommandBridge>,
     ) -> Result<Self, String> {
-        let _ = std::fs::remove_file(&socket_path);
-        let listener = socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            None,
-        )
-        .map_err(|e| format!("video socket(): {e}"))?;
-        let addr =
-            SocketAddrUnix::new(&socket_path).map_err(|e| format!("video socket addr: {e}"))?;
-        bind(&listener, &addr)
-            .map_err(|e| format!("video bind({}): {e}", socket_path.display()))?;
-        listen(&listener, 16).map_err(|e| format!("video listen(): {e}"))?;
+        let listener = bind_listener(&socket_path)?;
 
         let (stop_tx, stop_rx) = watch::channel(false);
         let decoders: Arc<Mutex<HashMap<u64, Arc<DecoderInstance>>>> =
@@ -139,7 +126,7 @@ impl VideoServer {
                 }
             }
             if let Some(buf_idx) = input.buf_index {
-                inst.send_msg(&encode_evt_input_done(buf_idx, status), &[]);
+                inst.send_msg(&encode_evt_input_done(buf_idx, status), Vec::new());
             }
             if status != 0 {
                 return None;
@@ -212,7 +199,7 @@ impl VideoServer {
                 st.take_ready_eos()
             };
             if emit_now {
-                inst.send_msg(&encode_evt_eos(), &[]);
+                inst.send_msg(&encode_evt_eos(), Vec::new());
             }
             return;
         }
@@ -293,7 +280,7 @@ impl VideoServer {
                 min_capture_bufs: 4,
             })
         };
-        inst.send_msg(&payload, &[]);
+        inst.send_msg(&payload, Vec::new());
     }
 
     pub fn on_error(&self, decoder_id: u64, generation: u64, reason: &str) {
@@ -310,7 +297,7 @@ impl VideoServer {
             return;
         }
         warn!("video decoder {decoder_id} MediaCodec error: {reason}");
-        inst.send_msg(&encode_evt_error(-libc::EIO), &[]);
+        inst.send_msg(&encode_evt_error(-libc::EIO), Vec::new());
     }
 
     pub fn on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
@@ -330,7 +317,7 @@ impl VideoServer {
                 .and_then(|inp| inp.buf_index)
         };
         if let Some(buf_idx) = removed_buf_idx {
-            inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EIO), &[]);
+            inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EIO), Vec::new());
         }
         inst.dispatch_ready_inputs();
     }
@@ -361,7 +348,7 @@ impl VideoServer {
             st.take_ready_eos()
         };
         if emit_eos {
-            inst.send_msg(&encode_evt_eos(), &[]);
+            inst.send_msg(&encode_evt_eos(), Vec::new());
         }
         inst.dispatch_ready_outputs();
     }

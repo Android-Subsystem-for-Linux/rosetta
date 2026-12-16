@@ -93,28 +93,11 @@ fn sibling_dir() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn ensure_gfxstream_env(dir: &Path) -> Result<(), String> {
-    let dir_c = CString::new(dir.as_os_str().as_bytes())
-        .map_err(|_| "library directory contains interior NUL")?;
-    // SAFETY: NUL-terminated C strings passed to `setenv(..., 0)` (no overwrite).
-    unsafe {
-        libc::setenv(
-            c"GFXSTREAM_TRANSPORT".as_ptr(),
-            c"virtio-gpu-pipe".as_ptr(),
-            0,
-        );
-        libc::setenv(c"GFXSTREAM_TESTDATA_PATH".as_ptr(), dir_c.as_ptr(), 0);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 pub(crate) fn backend() -> Option<&'static Backend> {
     static INSTANCE: OnceLock<Result<Backend, String>> = OnceLock::new();
     INSTANCE
         .get_or_init(|| {
             let dir = sibling_dir()?;
-            ensure_gfxstream_env(&dir)?;
             let path = dir.join("libGLESv2_emulation.so");
             // SAFETY: `libGLESv2_emulation.so` is the packaged gfxstream GLES library kept
             // alive inside `INSTANCE`. `RTLD_LOCAL` shares the link_map with `libEGL_emulation.so`.
@@ -190,7 +173,9 @@ pub(crate) unsafe fn override_GetString(name: GLenum) -> *const GLubyte {
         return raw;
     }
     let key = raw as usize;
-    let mut cache = EXT_CACHE.lock().unwrap();
+    let mut cache = EXT_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(cached) = cache.get(&key) {
         return cached.as_ptr().cast();
     }

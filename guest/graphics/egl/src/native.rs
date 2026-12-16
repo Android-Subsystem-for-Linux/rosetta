@@ -1,10 +1,21 @@
 use crate::bridge::{ffi, sys};
 use cxx::{SharedPtr, UniquePtr};
 use std::{
+    io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     pin::Pin,
     ptr::{self, NonNull},
 };
+
+const DMA_BUF_SYNC_WRITE: u32 = 2;
+// _IOW('b', 3, struct dma_buf_import_sync_file) on Linux aarch64/x86_64.
+const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: libc::c_ulong = 0x4008_6203;
+
+#[repr(C)]
+struct DmaBufImportSyncFile {
+    flags: u32,
+    fd: i32,
+}
 
 pub(super) struct Window {
     device: UniquePtr<ffi::VirtGpuDevice>,
@@ -170,5 +181,28 @@ impl Buffer {
 
     pub fn is_linear(&self) -> bool {
         self.linear
+    }
+
+    pub fn import_write_sync_file(&self, fence: BorrowedFd<'_>) -> Result<(), String> {
+        let mut import = DmaBufImportSyncFile {
+            flags: DMA_BUF_SYNC_WRITE,
+            fd: fence.as_raw_fd(),
+        };
+        // SAFETY: `self.dmabuf_fd` is a live PRIME dma-buf FD and `import` matches Linux's
+        // `dma_buf_import_sync_file` ABI for `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
+        let ret = unsafe {
+            libc::ioctl(
+                self.dmabuf_fd.as_raw_fd(),
+                DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
+                &raw mut import,
+            )
+        };
+        if ret < 0 {
+            return Err(format!(
+                "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(())
     }
 }

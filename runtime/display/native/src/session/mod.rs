@@ -2,33 +2,27 @@
 //! server, Tokio async `VideoServer`, virtual DRM/KMS server (`<dir>/kms`), evdev `InputHub`
 //! (`<dir>/input`), guest `AgentBridge` (`<dir>/s/agent`), and `AChoreographer` VSYNC presenter.
 
-use std::ffi::c_void;
+mod stack;
+
 use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
-use log::info;
 use ndk::native_window::NativeWindow;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
-use tokio::task;
 
-use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
 use crate::gpu_registry::GpuRegistry;
-use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
-use crate::kumquat::KumquatServer;
-use crate::pixel::PixelRect;
-use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
-use crate::presenter::formats::probe_dmabuf_formats;
-use crate::probe;
+use crate::kms::KmsDisplayConfig;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
 use crate::video::protocol::NativeVideoCodecCap;
 use crate::video::server::{NativeVideoInputMeta, VideoServer};
-use crate::video::store::{VideoFrameStore, is_video_frame_handle};
-use crate::vsync::{PendingScene, VsyncPresenter};
+use crate::video::store::VideoFrameStore;
 
 pub use crate::probe::NativeVulkanDriver;
+
+use self::stack::{DisplayStackConfig, RunningSession, start_display_stack};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DisplayError {
@@ -37,7 +31,7 @@ pub enum DisplayError {
 }
 
 impl DisplayError {
-    fn msg(reason: impl Into<String>) -> Self {
+    pub(super) fn msg(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
         }
@@ -136,443 +130,20 @@ pub enum NativeDisplayEvent {
     },
 }
 
-struct KmsEventChannel(mpsc::UnboundedSender<NativeDisplayEvent>);
-
-impl KmsEvents for KmsEventChannel {
-    fn on_ready(&self, ready: bool) {
-        let _ = self.0.send(NativeDisplayEvent::Ready { ready });
-    }
-
-    fn on_kms_active(&self, active: bool) {
-        let _ = self.0.send(NativeDisplayEvent::KmsActive { active });
-    }
-
-    fn on_surface_presented(&self, presented: bool) {
-        let _ = self
-            .0
-            .send(NativeDisplayEvent::SurfacePresented { presented });
-    }
-
-    fn on_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let _ = self
-            .0
-            .send(NativeDisplayEvent::Clipboard { mime_type, data });
-    }
-
-    fn on_ime_state(
-        &self,
-        active: bool,
-        cursor_x: i32,
-        cursor_y: i32,
-        width: i32,
-        height: i32,
-        content_purpose: i32,
-        content_hint: i32,
-    ) {
-        let _ = self.0.send(NativeDisplayEvent::ImeState {
-            active,
-            cursor_x,
-            cursor_y,
-            width,
-            height,
-            content_purpose,
-            content_hint,
-        });
-    }
-
-    fn on_idle_inhibit(&self, inhibited: bool) {
-        let _ = self.0.send(NativeDisplayEvent::IdleInhibit { inhibited });
-    }
-
-    fn on_manual_ime_toggle(&self, show: bool) {
-        let _ = self.0.send(NativeDisplayEvent::ManualImeToggle { show });
-    }
-}
-
-/// Callback invoked by gfxstream when a guest GLES context imports a hardware-decoded `v4l2`
-/// video dmabuf (`0xC000_xxxx`) as an `EGLImage`.
-///
-/// # Safety
-/// `opaque` must be a valid `*const VideoFrameStore` kept alive until `set_external_ahb_resolver(None, null)`.
-unsafe extern "C" fn resolve_external_video_ahb(
-    opaque: *mut c_void,
-    cb_handle: u32,
-    out: *mut bridge::RosettaExternalAhbInfo,
-) -> i32 {
-    if opaque.is_null() || out.is_null() || !is_video_frame_handle(cb_handle) {
-        return 0;
-    }
-    // SAFETY: `opaque` is an owned `Arc::into_raw` pointer released only after `KumquatServer::stop`.
-    let store = unsafe { &*opaque.cast::<VideoFrameStore>() };
-    let Some((ahb, acquire_fence, width, height, drm_fourcc)) =
-        store.resolve_for_gfxstream(cb_handle)
-    else {
-        return 0;
-    };
-    // SAFETY: `out` is a valid non-null output struct pointer provided by gfxstream.
-    unsafe {
-        (*out).ahb = ahb.into_raw();
-        (*out).width = width;
-        (*out).height = height;
-        (*out).drm_fourcc = drm_fourcc;
-        (*out).acquire_fence_fd = acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
-    }
-    1
-}
-
-struct AndroidDisplayBackend {
-    ahb_2d: Arc<Native2dStore>,
-    video_frames: Arc<VideoFrameStore>,
-    presenter: Arc<VsyncPresenter>,
-}
-
-impl DisplayBackend for AndroidDisplayBackend {
-    fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32> {
-        self.ahb_2d.create(width, height, drm_fourcc)
-    }
-
-    fn upload_2d_buffer(
-        &self,
-        cb_handle: u32,
-        rect: PixelRect,
-        source: ShmSource<'_>,
-    ) -> Result<(), ShmUploadError> {
-        self.ahb_2d.upload(cb_handle, rect, source)
-    }
-
-    fn open_color_buffer(&self, cb_handle: u32) -> bool {
-        if is_video_frame_handle(cb_handle) {
-            self.video_frames.inc_ref(cb_handle)
-        } else if is_native_2d_handle(cb_handle) {
-            true
-        } else {
-            bridge::open_color_buffer(cb_handle)
-        }
-    }
-
-    fn close_color_buffer(&self, cb_handle: u32) {
-        self.presenter.evict_handle(cb_handle);
-        if is_video_frame_handle(cb_handle) {
-            self.video_frames.release(cb_handle, None);
-        } else if is_native_2d_handle(cb_handle) {
-            self.ahb_2d.destroy(cb_handle);
-        } else {
-            bridge::close_color_buffer(cb_handle);
-        }
-    }
-
-    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
-        self.presenter.submit_scene(PendingScene {
-            frame_seq: seq,
-            layers,
-        });
-    }
-
-    fn request_vblank(&self) {
-        self.presenter.request_vblank();
-    }
-}
-
-struct RunningSession {
-    socket_dir: PathBuf,
-    kms: RwLock<Option<Arc<KmsServer>>>,
-    input: RwLock<Option<InputHub>>,
-    agent: RwLock<Option<Arc<AgentBridge>>>,
-    last_config: Mutex<KmsDisplayConfig>,
-    presenter: Arc<VsyncPresenter>,
-    kumquat: Mutex<Option<KumquatServer>>,
-    resolver_owner: Mutex<Option<usize>>,
-}
-
-impl RunningSession {
-    fn with_kms(&self, f: impl FnOnce(&KmsServer)) {
-        let guard = self
-            .kms
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kms) = guard.as_ref() {
-            f(kms);
-        }
-    }
-
-    fn with_input(&self, f: impl FnOnce(&InputHub)) {
-        let guard = self
-            .input
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(input) = guard.as_ref() {
-            f(input);
-        }
-    }
-
-    fn with_agent(&self, f: impl FnOnce(&AgentBridge)) {
-        let guard = self
-            .agent
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(agent) = guard.as_ref() {
-            f(agent);
-        }
-    }
-
-    fn stop_blocking(&self) {
-        // Strict teardown order: stop KMS/Input/Agent first so all frame references and channels
-        // release before stopping VSYNC, Kumquat, and finally unregistering the external AHB resolver.
-        if let Some(kms) = self
-            .kms
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            kms.stop();
-        }
-        if let Some(input) = self
-            .input
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            input.stop();
-        }
-        if let Some(agent) = self
-            .agent
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            agent.stop();
-        }
-        self.presenter.stop();
-        if let Some(mut kq) = self
-            .kumquat
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            kq.stop();
-        }
-        // SAFETY: Clearing the resolver with `None` and null pointer is always valid.
-        unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
-        if let Some(raw_ptr) = self
-            .resolver_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // SAFETY: Reclaims the single `Arc::into_raw` reference registered during startup.
-            unsafe { drop(Arc::from_raw(raw_ptr as *const VideoFrameStore)) };
-        }
-    }
-}
-
-struct DisplayStackConfig {
-    dir: PathBuf,
-    initial_config: KmsDisplayConfig,
-    gpu_registry: Arc<GpuRegistry>,
-    syncobj_registry: Arc<SyncobjRegistry>,
-    video_frames: Arc<VideoFrameStore>,
-    video_decode_supported: bool,
-    vulkan_driver: Option<NativeVulkanDriver>,
-    events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
-    rt_handle: tokio::runtime::Handle,
-}
-
-fn start_display_stack(
-    cfg: DisplayStackConfig,
-) -> Result<(NativeGpuInfo, RunningSession), DisplayError> {
-    let DisplayStackConfig {
-        dir,
-        initial_config,
-        gpu_registry,
-        syncobj_registry,
-        video_frames,
-        video_decode_supported,
-        vulkan_driver,
-        events_tx,
-        rt_handle,
-    } = cfg;
-    let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
-    info!(
-        "probed host GPU: vendor='{}' renderer='{}' version='{}'",
-        probed.vendor, probed.renderer, probed.version
-    );
-    let probed_vulkan =
-        probe::probe_hardware_vulkan(vulkan_driver.as_ref()).map_err(DisplayError::msg)?;
-
-    let resolver_ptr = Arc::into_raw(Arc::clone(&video_frames));
-    // SAFETY: `resolver_ptr` stays alive via `RunningSession::resolver_owner` until cleared on teardown.
-    unsafe {
-        bridge::set_external_ahb_resolver(
-            Some(resolve_external_video_ahb),
-            resolver_ptr.cast_mut().cast(),
-        );
-    }
-
-    let kumquat = match KumquatServer::start(
-        dir.join("gpu"),
-        Arc::clone(&gpu_registry),
-        Arc::clone(&syncobj_registry),
-        probed_vulkan.clone(),
-        video_decode_supported,
-    ) {
-        Ok(k) => k,
-        Err(err) => {
-            // SAFETY: Clearing the resolver before reclaiming `resolver_ptr`.
-            unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
-            // SAFETY: Reclaiming resolver Arc on startup error.
-            unsafe { drop(Arc::from_raw(resolver_ptr)) };
-            return Err(DisplayError::msg(err));
-        }
-    };
-    let gpu_info = kumquat.gpu_info().clone();
-    let resolved_info = NativeGpuInfo {
-        vendor: if !probed.vendor.is_empty() {
-            probed.vendor
-        } else {
-            gpu_info.vendor
-        },
-        renderer: if !probed.renderer.is_empty() {
-            probed.renderer
-        } else {
-            gpu_info.renderer
-        },
-        version: if !probed.version.is_empty() {
-            probed.version
-        } else {
-            gpu_info.version
-        },
-        vulkan_supported: probed_vulkan.is_some(),
-        vulkan_device: probed_vulkan
-            .as_ref()
-            .map_or_default(|v| v.device_name.clone()),
-        vulkan_version: probed_vulkan
-            .as_ref()
-            .map_or_default(|v| v.api_version_string.clone()),
-        zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
-        video_decode_supported,
-    };
-
-    let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
-    let (kms_senders, kms_receivers) = KmsServer::prepare_channels();
-    let raw_frame_result = kms_senders.frame_result_sender();
-    let video_frames_for_rel = Arc::clone(&video_frames);
-    let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
-        if let crate::bridge::FrameResult::Presented {
-            ref release_fences, ..
-        } = res
-        {
-            for (&cb_handle, fence) in release_fences {
-                if is_video_frame_handle(cb_handle)
-                    && let Ok(dup_fence) = rustix::io::dup(fence)
-                {
-                    video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
-                }
-            }
-        }
-        raw_frame_result(res);
-    });
-    let presenter = match VsyncPresenter::start(
-        Arc::clone(&ahb_2d),
-        wrapped_frame_result,
-        kms_senders.vblank_notifier(),
-        kms_senders.redraw_notifier(),
-    ) {
-        Ok(p) => Arc::new(p),
-        Err(err) => {
-            cleanup_failed_stack(kumquat, resolver_ptr);
-            return Err(DisplayError::msg(err));
-        }
-    };
-
-    let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
-        ahb_2d,
-        video_frames,
-        presenter: Arc::clone(&presenter),
-    });
-    let dmabuf_formats = probe_dmabuf_formats();
-    let events: Arc<dyn KmsEvents> = Arc::new(KmsEventChannel(events_tx));
-
-    let (touch_w_mm, touch_h_mm) = initial_config.touch_geometry_mm();
-    let kms = Arc::new(
-        KmsServer::start(
-            dir.join("kms"),
-            backend,
-            Arc::clone(&events),
-            initial_config.clone(),
-            &dmabuf_formats,
-            kms_receivers,
-            &rt_handle,
-        )
-        .map_err(DisplayError::msg)?,
-    );
-
-    let kms_for_agent = Arc::clone(&kms);
-    let agent = Arc::new(
-        AgentBridge::start(
-            dir.join("s").join("agent"),
-            events,
-            Arc::new(move |active| {
-                kms_for_agent.set_output_manager_active(active);
-            }),
-            &rt_handle,
-        )
-        .map_err(DisplayError::msg)?,
-    );
-    agent.set_display_config(
-        initial_config.width,
-        initial_config.height,
-        initial_config.refresh_mhz,
-        initial_config.scale,
-    );
-    let agent_for_ime = Arc::clone(&agent);
-    let input = InputHub::start(
-        dir.join("input"),
-        Arc::new(
-            move |preedit, commit, clear_preedit, del_before, del_after| {
-                agent_for_ime.send_ime_commit(
-                    preedit,
-                    commit,
-                    clear_preedit,
-                    del_before,
-                    del_after,
-                );
-            },
-        ),
-        &rt_handle,
-    )
-    .map_err(DisplayError::msg)?;
-    input.update_geometry_mm(touch_w_mm, touch_h_mm);
-
-    Ok((
-        resolved_info,
-        RunningSession {
-            socket_dir: dir,
-            kms: RwLock::new(Some(kms)),
-            input: RwLock::new(Some(input)),
-            agent: RwLock::new(Some(agent)),
-            last_config: Mutex::new(initial_config),
-            presenter,
-            kumquat: Mutex::new(Some(kumquat)),
-            resolver_owner: Mutex::new(Some(resolver_ptr as usize)),
-        },
-    ))
-}
-
-fn cleanup_failed_stack(mut kumquat: KumquatServer, resolver_ptr: *const VideoFrameStore) {
-    kumquat.stop();
-    // SAFETY: Clearing the resolver before reclaiming `resolver_ptr`.
-    unsafe { bridge::set_external_ahb_resolver(None, std::ptr::null_mut()) };
-    // SAFETY: Reclaiming resolver Arc after stopping Kumquat on startup error.
-    unsafe { drop(Arc::from_raw(resolver_ptr)) };
-}
-
 #[derive(uniffi::Object)]
 pub struct NativeDisplaySession {
     gpu_info: NativeGpuInfo,
+    // Ordered so an implicit Drop closes video before dropping `RunningSession`.
+    video: RwLock<Option<Arc<VideoServer>>>,
+    video_bridge: Arc<VideoCommandBridge>,
     inner: RwLock<Option<Arc<RunningSession>>>,
     display_events: AsyncMutex<mpsc::UnboundedReceiver<NativeDisplayEvent>>,
-    video_bridge: Arc<VideoCommandBridge>,
-    video: RwLock<Option<Arc<VideoServer>>>,
+}
+
+impl Drop for NativeDisplaySession {
+    fn drop(&mut self) {
+        self.video_bridge.close();
+    }
 }
 
 impl NativeDisplaySession {
@@ -637,21 +208,18 @@ impl NativeDisplaySession {
         let rt_handle = tokio::runtime::Handle::current();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let initial_kms_config = initial_config.to_kms_config();
-        let stack_result = task::spawn_blocking(move || {
-            start_display_stack(DisplayStackConfig {
-                dir,
-                initial_config: initial_kms_config,
-                gpu_registry,
-                syncobj_registry,
-                video_frames,
-                video_decode_supported,
-                vulkan_driver,
-                events_tx,
-                rt_handle,
-            })
+        let stack_result = start_display_stack(DisplayStackConfig {
+            dir,
+            initial_config: initial_kms_config,
+            gpu_registry,
+            syncobj_registry,
+            video_frames,
+            video_decode_supported,
+            vulkan_driver,
+            events_tx,
+            rt_handle,
         })
-        .await
-        .map_err(|e| DisplayError::msg(format!("display startup task failed: {e}")))?;
+        .await;
 
         let (resolved_info, running) = match stack_result {
             Ok(pair) => pair,
@@ -666,10 +234,10 @@ impl NativeDisplaySession {
 
         Ok(Arc::new(Self {
             gpu_info: resolved_info,
+            video: RwLock::new(video_server),
+            video_bridge,
             inner: RwLock::new(Some(Arc::new(running))),
             display_events: AsyncMutex::new(events_rx),
-            video_bridge,
-            video: RwLock::new(video_server),
         }))
     }
 
@@ -976,7 +544,7 @@ impl NativeDisplaySession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(running) = running {
-            let _ = task::spawn_blocking(move || running.stop_blocking()).await;
+            running.shutdown().await;
         }
     }
 }

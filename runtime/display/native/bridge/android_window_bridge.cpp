@@ -8,10 +8,16 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <string>
 
 #include "gfxstream/host/external_object_manager.h"
 
 namespace gfxstream {
+namespace base {
+__attribute__((visibility("default"))) void setEnvironmentVariable(const std::string& key,
+                                                                   const std::string& value);
+}  // namespace base
+
 namespace host {
 
 // Forward declaration matching the exact non-virtual exported methods in libgfxstream_backend.so.
@@ -66,6 +72,14 @@ ROSETTA_EXPORT void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle) {
   if (!fb) {
     return nullptr;
   }
+  if (fb->openColorBuffer(cb_handle) != 0) {
+    return nullptr;
+  }
+  struct ColorBufferRefGuard {
+    gfxstream::host::FrameBuffer* fb;
+    uint32_t handle;
+    ~ColorBufferRefGuard() { fb->closeColorBuffer(handle); }
+  } guard{fb, cb_handle};
   auto exported = fb->exportColorBuffer(cb_handle);
   if (!exported || exported->descriptorInfo.streamHandleType != STREAM_HANDLE_TYPE_PLATFORM_AHB) {
     return nullptr;
@@ -95,6 +109,13 @@ ROSETTA_EXPORT int32_t rosetta_gfxstream_get_device_info(const char** vendor, co
 
 ROSETTA_EXPORT void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle) {
   gfxstream::host::vk::setVulkanLibraryHandle(dlopen_handle);
+}
+
+ROSETTA_EXPORT void rosetta_gfxstream_set_env(const char* key, const char* value) {
+  if (!key || key[0] == '\0') {
+    return;
+  }
+  gfxstream::base::setEnvironmentVariable(key, value ? value : "");
 }
 
 namespace {

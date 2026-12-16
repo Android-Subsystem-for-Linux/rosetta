@@ -1,8 +1,10 @@
 //! EGL config/context bootstrap, `EGLImageKHR` import helper, and single-pass GLSL ES 1.00
 //! external-OES composition shader for `NativeEglPresenter`.
 
+use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_uint};
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::sync::{Arc, Mutex};
 
 use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
@@ -12,11 +14,132 @@ use super::egl_api::*;
 
 const OFFSCREEN_RING_LEN: usize = 3;
 
+pub type ReleaseFenceSlot = Arc<Mutex<Option<OwnedFd>>>;
+
+pub struct ComposedAhbFrame {
+    pub ahb: OwnedAhb,
+    pub acquire_fence: Option<OwnedFd>,
+    pub release_fences: HashMap<u32, OwnedFd>,
+    pub target_release_slot: ReleaseFenceSlot,
+}
+
 pub struct OffscreenTarget {
     pub ahb: OwnedAhb,
     pub egl_image: EglImageKhr,
     pub gl_tex: c_uint,
     pub fbo: c_uint,
+    pub release_fence: ReleaseFenceSlot,
+}
+
+fn destroy_offscreen_target(
+    api: &EglApi,
+    display: EglDisplay,
+    target: &OffscreenTarget,
+    context_current: bool,
+) {
+    // SAFETY: `eglDestroyImageKHR` is display-scoped; GL deletions run only when context is current.
+    unsafe {
+        if context_current {
+            glDeleteFramebuffers(1, &target.fbo);
+            glDeleteTextures(1, &target.gl_tex);
+        }
+        (api.egl_destroy_image_khr)(display, target.egl_image);
+    }
+}
+
+fn create_offscreen_target(
+    api: &EglApi,
+    display: EglDisplay,
+    width: i32,
+    height: i32,
+) -> Result<OffscreenTarget, String> {
+    let mut desc = HardwareBufferDesc {
+        width: width as u32,
+        height: height as u32,
+        layers: 1,
+        format: HardwareBufferFormat::R8G8B8A8_UNORM,
+        usage: HardwareBufferUsage::GPU_FRAMEBUFFER
+            | HardwareBufferUsage::GPU_SAMPLED_IMAGE
+            | HardwareBufferUsage::COMPOSER_OVERLAY,
+        stride: 0,
+    };
+    let ahb = OwnedAhb::allocate(desc)
+        .or_else(|| {
+            desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
+            OwnedAhb::allocate(desc)
+        })
+        .ok_or_else(|| format!("allocate offscreen compose AHB {width}x{height} failed"))?;
+    let egl_image = create_egl_image_for_ahb(api, display, &ahb)?;
+    let mut gl_tex: c_uint = 0;
+    let mut fbo: c_uint = 0;
+    // SAFETY: Context is current; binding target AHB EGLImage to GL_TEXTURE_2D + FBO.
+    unsafe {
+        glGenTextures(1, &mut gl_tex);
+        if gl_tex == 0 {
+            (api.egl_destroy_image_khr)(display, egl_image);
+            return Err(format!("glGenTextures failed for {width}x{height}"));
+        }
+        glBindTexture(GL_TEXTURE_2D, gl_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        (api.gl_egl_image_target_texture_2d_oes)(GL_TEXTURE_2D, egl_image);
+        glGenFramebuffers(1, &mut fbo);
+        if fbo == 0 {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glDeleteTextures(1, &gl_tex);
+            (api.egl_destroy_image_khr)(display, egl_image);
+            return Err(format!("glGenFramebuffers failed for {width}x{height}"));
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(
+            GL_FRAMEBUFFER,
+            GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D,
+            gl_tex,
+            0,
+        );
+        let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if status != GL_FRAMEBUFFER_COMPLETE {
+            glDeleteFramebuffers(1, &fbo);
+            glDeleteTextures(1, &gl_tex);
+            (api.egl_destroy_image_khr)(display, egl_image);
+            return Err(format!(
+                "offscreen AHB FBO incomplete (status=0x{status:x}) for {width}x{height}"
+            ));
+        }
+    }
+    Ok(OffscreenTarget {
+        ahb,
+        egl_image,
+        gl_tex,
+        fbo,
+        release_fence: Arc::new(Mutex::new(None)),
+    })
+}
+
+fn wait_release_fence(api: &EglApi, display: EglDisplay, has_native_fence: bool, fence: OwnedFd) {
+    if has_native_fence
+        && api.egl_create_sync_khr.is_some()
+        && api.egl_wait_sync_khr.is_some()
+        && api.egl_destroy_sync_khr.is_some()
+    {
+        wait_acquire_fence_on_gpu(api, display, true, fence);
+        return;
+    }
+    let fd = fence.as_fd();
+    let mut pfds = [rustix::event::PollFd::new(
+        &fd,
+        rustix::event::PollFlags::IN,
+    )];
+    let timeout = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 500_000_000,
+    };
+    let _ = rustix::event::poll(&mut pfds, Some(&timeout));
 }
 
 #[derive(Default)]
@@ -29,17 +152,8 @@ pub struct OffscreenRing {
 
 impl OffscreenRing {
     pub fn clear(&mut self, api: &EglApi, display: EglDisplay, context_current: bool) {
-        if context_current {
-            for t in self.targets.drain(..) {
-                // SAFETY: Context is current; destroying offscreen FBO, texture, and EGLImage.
-                unsafe {
-                    glDeleteFramebuffers(1, &t.fbo);
-                    glDeleteTextures(1, &t.gl_tex);
-                    (api.egl_destroy_image_khr)(display, t.egl_image);
-                }
-            }
-        } else {
-            self.targets.clear();
+        for t in self.targets.drain(..) {
+            destroy_offscreen_target(api, display, &t, context_current);
         }
         self.width = 0;
         self.height = 0;
@@ -50,71 +164,24 @@ impl OffscreenRing {
         &mut self,
         api: &EglApi,
         display: EglDisplay,
+        has_native_fence: bool,
         width: i32,
         height: i32,
-    ) -> Result<(c_uint, OwnedAhb), String> {
+    ) -> Result<(c_uint, OwnedAhb, ReleaseFenceSlot), String> {
         if self.width != width || self.height != height || self.targets.len() != OFFSCREEN_RING_LEN
         {
             self.clear(api, display, true);
             let mut targets = Vec::with_capacity(OFFSCREEN_RING_LEN);
             for _ in 0..OFFSCREEN_RING_LEN {
-                let mut desc = HardwareBufferDesc {
-                    width: width as u32,
-                    height: height as u32,
-                    layers: 1,
-                    format: HardwareBufferFormat::R8G8B8A8_UNORM,
-                    usage: HardwareBufferUsage::GPU_FRAMEBUFFER
-                        | HardwareBufferUsage::GPU_SAMPLED_IMAGE
-                        | HardwareBufferUsage::COMPOSER_OVERLAY,
-                    stride: 0,
-                };
-                let ahb = OwnedAhb::allocate(desc)
-                    .or_else(|| {
-                        desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
-                        OwnedAhb::allocate(desc)
-                    })
-                    .ok_or_else(|| {
-                        format!("allocate offscreen compose AHB {width}x{height} failed")
-                    })?;
-                let egl_image = create_egl_image_for_ahb(api, display, &ahb)?;
-                let mut gl_tex: c_uint = 0;
-                let mut fbo: c_uint = 0;
-                // SAFETY: Context is current; binding target AHB EGLImage to GL_TEXTURE_2D + FBO.
-                unsafe {
-                    glGenTextures(1, &mut gl_tex);
-                    glBindTexture(GL_TEXTURE_2D, gl_tex);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                    (api.gl_egl_image_target_texture_2d_oes)(GL_TEXTURE_2D, egl_image);
-                    glGenFramebuffers(1, &mut fbo);
-                    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-                    glFramebufferTexture2D(
-                        GL_FRAMEBUFFER,
-                        GL_COLOR_ATTACHMENT0,
-                        GL_TEXTURE_2D,
-                        gl_tex,
-                        0,
-                    );
-                    let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                    glBindTexture(GL_TEXTURE_2D, 0);
-                    if status != GL_FRAMEBUFFER_COMPLETE {
-                        glDeleteFramebuffers(1, &fbo);
-                        glDeleteTextures(1, &gl_tex);
-                        (api.egl_destroy_image_khr)(display, egl_image);
-                        return Err(format!(
-                            "offscreen AHB FBO incomplete (status=0x{status:x}) for {width}x{height}"
-                        ));
+                match create_offscreen_target(api, display, width, height) {
+                    Ok(target) => targets.push(target),
+                    Err(err) => {
+                        for t in &targets {
+                            destroy_offscreen_target(api, display, t, true);
+                        }
+                        return Err(err);
                     }
                 }
-                targets.push(OffscreenTarget {
-                    ahb,
-                    egl_image,
-                    gl_tex,
-                    fbo,
-                });
             }
             self.targets = targets;
             self.width = width;
@@ -123,7 +190,20 @@ impl OffscreenRing {
         }
         let idx = self.next_idx;
         self.next_idx = (self.next_idx + 1) % self.targets.len();
-        Ok((self.targets[idx].fbo, self.targets[idx].ahb.clone_ref()))
+        let target = &self.targets[idx];
+        let prev_fence = target
+            .release_fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(fence) = prev_fence {
+            wait_release_fence(api, display, has_native_fence, fence);
+        }
+        Ok((
+            target.fbo,
+            target.ahb.clone_ref(),
+            Arc::clone(&target.release_fence),
+        ))
     }
 }
 

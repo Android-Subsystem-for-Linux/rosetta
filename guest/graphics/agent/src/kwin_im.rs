@@ -10,7 +10,10 @@ use wayland_protocols::wp::input_method::zv1::client::{
     zwp_input_method_v1::{self, ZwpInputMethodV1},
 };
 
-use crate::proto::{make_ime_state, pb, spawn_host_client_wake_thread, utf16_delete_to_utf8_bytes};
+use crate::proto::{
+    make_ime_state, pb, poll_fd_with_wake, spawn_host_client_wake_thread,
+    utf16_delete_to_utf8_bytes,
+};
 
 pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
     let conn =
@@ -41,29 +44,14 @@ pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
         let _ = conn.flush();
 
         if let Some(read_guard) = queue.prepare_read() {
-            let wl_fd = read_guard.connection_fd();
-            let wake_fd = host_rx.wake_fd();
-            let mut pfds = [
-                rustix::event::PollFd::new(&wl_fd, rustix::event::PollFlags::IN),
-                rustix::event::PollFd::new(&wake_fd, rustix::event::PollFlags::IN),
-            ];
-            match rustix::event::poll(&mut pfds, None) {
-                Ok(_) => {
-                    let wake_ready = pfds[1].revents().contains(rustix::event::PollFlags::IN);
-                    let wl_ready = !pfds[0].revents().is_empty();
-                    if wl_ready {
-                        if let Err(err) = read_guard.read() {
-                            return Err(format!("kwin_im wayland read: {err}"));
-                        }
-                    } else {
-                        drop(read_guard);
-                    }
-                    if wake_ready {
-                        host_rx.drain_wake();
-                    }
+            let ready = poll_fd_with_wake(read_guard.connection_fd(), &host_rx)
+                .map_err(|err| format!("kwin_im poll: {err}"))?;
+            if ready.primary {
+                if let Err(err) = read_guard.read() {
+                    return Err(format!("kwin_im wayland read: {err}"));
                 }
-                Err(rustix::io::Errno::INTR) => drop(read_guard),
-                Err(err) => return Err(format!("kwin_im poll: {err}")),
+            } else {
+                drop(read_guard);
             }
         }
         queue

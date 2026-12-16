@@ -7,6 +7,7 @@ set -eu
 
 AGENT_BIN="/mnt/asl/opt/graphics/bin/asl-guest-agent"
 GRAPHICS_SHARE="/mnt/asl/opt/graphics/share"
+GRAPHICS_PRIVATE_LIB="/mnt/asl/opt/graphics/lib/private"
 AGENT_SOCK="/mnt/asl/run/display/agent"
 
 if [ ! -c /dev/dri/card0 ]; then
@@ -31,13 +32,22 @@ if [ "$(id -u)" -eq 0 ] && [ -n "${ASL_SESSION_USER:-}" ]; then
         SESSION_HOME="$(awk -F: -v u="${SESSION_USER}" '$1 == u { print $6; exit }' /etc/passwd)"
     fi
     SESSION_HOME="${SESSION_HOME:-/home/${SESSION_USER}}"
+    # Isolate XDG user paths from inherited root environment before modifying ownership or
+    # launching the unprivileged session.
+    export XDG_CONFIG_HOME="${SESSION_HOME}/.config"
+    export XDG_DATA_HOME="${SESSION_HOME}/.local/share"
+    export XDG_CACHE_HOME="${SESSION_HOME}/.cache"
+    export XDG_RUNTIME_DIR="/run/user/${SESSION_UID}"
+else
+    unset ASL_SESSION_USER 2>/dev/null || true
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${SESSION_UID}}"
 fi
 export ASL_SESSION_UID="${SESSION_UID}"
 
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${SESSION_UID}}"
 mkdir -p "${XDG_RUNTIME_DIR}" /tmp/.X11-unix
 if [ -n "${SESSION_USER}" ]; then
-    chown "${SESSION_UID}:${SESSION_GID}" "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+    mkdir -p "${SESSION_HOME}"
+    chown "${SESSION_UID}:${SESSION_GID}" "${SESSION_HOME}" "${XDG_RUNTIME_DIR}" 2>/dev/null || true
 fi
 chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
@@ -58,6 +68,8 @@ export MOZ_ENABLE_WAYLAND=1
 export WLR_DRM_DEVICES=/dev/dri/card0
 export KWIN_DRM_DEVICES=/dev/dri/card0
 export MUTTER_DEBUG_KMS_THREAD_TYPE=user
+export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
+export GFXSTREAM_TESTDATA_PATH="${GFXSTREAM_TESTDATA_PATH:-${GRAPHICS_PRIVATE_LIB}}"
 
 if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
@@ -118,11 +130,9 @@ esac
 
 DBUS_SYS_PID=""
 BROKER_PID=""
-AGENT_PID=""
-IBUS_PID=""
 
 cleanup() {
-    for pid in "${IBUS_PID}" "${AGENT_PID}" "${BROKER_PID}" "${DBUS_SYS_PID}"; do
+    for pid in "${BROKER_PID}" "${DBUS_SYS_PID}"; do
         if [ -n "${pid}" ]; then
             kill "${pid}" 2>/dev/null || true
             wait "${pid}" 2>/dev/null || true
@@ -291,7 +301,15 @@ fi
 SESSION_BODY='
     AGENT_BIN="$1"; DESKTOP_KIND="$2"; AGENT_SOCK="$3"; GRAPHICS_SHARE="$4"; shift 4
     AGENT_PID=""; IBUS_PID=""
-    trap '\''kill "${IBUS_PID}" "${AGENT_PID}" 2>/dev/null || true'\'' EXIT INT TERM
+    cleanup_session() {
+        for pid in "${IBUS_PID}" "${AGENT_PID}"; do
+            if [ -n "${pid}" ]; then
+                kill "${pid}" 2>/dev/null || true
+                wait "${pid}" 2>/dev/null || true
+            fi
+        done
+    }
+    trap cleanup_session EXIT INT TERM
     if [ -S "${AGENT_SOCK}" ]; then
         "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
         AGENT_PID=$!

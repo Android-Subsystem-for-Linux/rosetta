@@ -2,14 +2,15 @@
 //! and NDK `AImageReader` zero-copy frame acquisition.
 
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use log::warn;
+use log::{debug, warn};
+use tokio::sync::mpsc;
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
-use super::conn::{create_video_token_memfd, send_seqpacket};
+use super::conn::{OutboundPacket, create_video_token_memfd};
 use super::image_reader::VideoImageReader;
 use super::protocol::*;
 use super::store::VideoFrameStore;
@@ -85,21 +86,23 @@ pub(super) struct DecoderInstance {
     pub(super) id: u64,
     pub(super) reader: VideoImageReader,
     pub(super) in_flight_images: Arc<AtomicUsize>,
-    pub(super) conn_fd: OwnedFd,
-    pub(super) send_lock: Mutex<()>,
+    pub(super) out_tx: mpsc::UnboundedSender<OutboundPacket>,
     pub(super) state: Mutex<DecoderState>,
     pub(super) bridge: Arc<VideoCommandBridge>,
     pub(super) frame_store: Arc<VideoFrameStore>,
 }
 
 impl DecoderInstance {
-    pub(super) fn send_msg(&self, payload: &[u8], fds: &[BorrowedFd<'_>]) {
-        let _guard = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(err) = send_seqpacket(self.conn_fd.as_fd(), payload, fds) {
-            warn!("video decoder {}: send_msg failed: {err}", self.id);
+    pub(super) fn send_msg(&self, payload: &[u8], fds: Vec<OwnedFd>) {
+        if self
+            .out_tx
+            .send(OutboundPacket {
+                payload: payload.to_vec(),
+                fds,
+            })
+            .is_err()
+        {
+            debug!("video decoder {}: client outbound channel closed", self.id);
         }
     }
 
@@ -202,7 +205,7 @@ impl DecoderInstance {
                 }
             };
 
-            let (awaiting, fourcc, color, crop_meta) = {
+            let (awaiting, generation, fourcc, color, crop_meta) = {
                 let mut st = self
                     .state
                     .lock()
@@ -214,7 +217,7 @@ impl DecoderInstance {
                 };
                 st.sending_outputs += 1;
                 let crop_meta = (st.crop_left, st.crop_top, st.crop_width, st.crop_height);
-                (aw, st.fourcc, st.color, crop_meta)
+                (aw, st.generation, st.fourcc, st.color, crop_meta)
             };
             // Pipelining: release the next frame to AImageReader immediately now that this frame
             // is acquired, overlapping MediaCodec render with CPU readback / socket send.
@@ -243,21 +246,40 @@ impl DecoderInstance {
                     Ok((fd, handle))
                 }) {
                     Ok((fd, handle)) => {
-                        let prev_handle = {
+                        let (stale, prev_handle) = {
                             let mut st = self
                                 .state
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            st.active_handles.insert(awaiting.cap_index, handle)
+                            if st.generation != generation {
+                                (true, None)
+                            } else {
+                                (false, st.active_handles.insert(awaiting.cap_index, handle))
+                            }
                         };
-                        if let Some(old) = prev_handle {
-                            self.frame_store.release(old, None);
+                        if stale {
+                            self.frame_store.release(handle, None);
+                            None
+                        } else {
+                            if let Some(old) = prev_handle {
+                                self.frame_store.release(old, None);
+                            }
+                            let fence = img.dup_acquire_fence();
+                            Some((fd, handle, img_w, img_w, img_w * img_h, fence))
                         }
-                        let fence = img.dup_acquire_fence();
-                        Some((fd, handle, img_w, img_w, img_w * img_h, fence))
                     }
                     Err(err) => {
                         warn!("video decoder {}: register frame failed: {err}", self.id);
+                        let mut st = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if st.generation == generation {
+                            st.queued_captures.push_front(QueuedCapture {
+                                cap_index: awaiting.cap_index,
+                                cpu_memfd: None,
+                            });
+                        }
                         None
                     }
                 }
@@ -292,11 +314,12 @@ impl DecoderInstance {
                     color,
                     has_fence: fence.is_some(),
                 });
-                if let Some(ref f) = fence {
-                    self.send_msg(&payload, &[token_fd.as_fd(), f.as_fd()]);
-                } else {
-                    self.send_msg(&payload, &[token_fd.as_fd()]);
+                let mut fds = Vec::with_capacity(2);
+                fds.push(token_fd);
+                if let Some(f) = fence {
+                    fds.push(f);
                 }
+                self.send_msg(&payload, fds);
             }
 
             let emit_eos = {
@@ -308,7 +331,7 @@ impl DecoderInstance {
                 st.take_ready_eos()
             };
             if emit_eos {
-                self.send_msg(&encode_evt_eos(), &[]);
+                self.send_msg(&encode_evt_eos(), Vec::new());
             }
         }
         self.dispatch_ready_outputs();
@@ -340,7 +363,7 @@ impl DecoderInstance {
             (st.generation, drained)
         };
         for idx in drained_inputs {
-            self.send_msg(&encode_evt_input_done(idx, 0), &[]);
+            self.send_msg(&encode_evt_input_done(idx, 0), Vec::new());
         }
         if let Err(err) = self
             .bridge
@@ -352,6 +375,13 @@ impl DecoderInstance {
             .await
         {
             warn!("video decoder {} flush command failed: {err}", self.id);
+        }
+        let drained = self.reader.drain_stale_images();
+        if drained > 0 {
+            debug!(
+                "video decoder {} flush drained {drained} stale reader images",
+                self.id
+            );
         }
         new_gen
     }

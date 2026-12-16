@@ -45,22 +45,26 @@ pub(crate) fn augmented_display_extensions(dpy: EGLDisplay, raw: *const c_char) 
     }
     // SAFETY: `raw` is a NUL-terminated EGL extension string from the native backend.
     let base = unsafe { CStr::from_ptr(raw) }.to_string_lossy();
-    let mut cache = DISPLAY_EXT_CACHE.lock().unwrap();
-    let entry = cache.entry(dpy as usize).or_insert_with(|| {
-        let mut merged = base.into_owned();
-        for &ext in EXTRA_DISPLAY_EXTENSIONS {
-            if !has_ext(&merged, ext) {
-                if !merged.is_empty() && !merged.ends_with(' ') {
-                    merged.push(' ');
-                }
-                merged.push_str(ext);
+    let mut cache = backend::lock_unpoisoned(&DISPLAY_EXT_CACHE);
+    if let Some(entry) = cache.get(&(dpy as usize)) {
+        return entry.as_ptr();
+    }
+    let mut merged = base.into_owned();
+    for &ext in EXTRA_DISPLAY_EXTENSIONS {
+        if !has_ext(&merged, ext) {
+            if !merged.is_empty() && !merged.ends_with(' ') {
+                merged.push(' ');
             }
+            merged.push_str(ext);
         }
-        CString::new(merged)
-            .expect("EGL extension names contain no interior NUL")
-            .into_boxed_c_str()
-    });
-    entry.as_ptr()
+    }
+    let Ok(cs) = CString::new(merged) else {
+        return raw;
+    };
+    cache
+        .entry(dpy as usize)
+        .or_insert_with(|| cs.into_boxed_c_str())
+        .as_ptr()
 }
 
 pub unsafe fn QueryDevicesEXT(

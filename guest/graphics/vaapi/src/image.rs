@@ -1,7 +1,7 @@
 //! VABuffer and VAImage management plus on-demand CPU NV12/P010 readback via dma-buf mmap.
 
 use crate::{
-    driver::{Buffer, Driver, Image, SurfState, get_driver, lock_decoder},
+    driver::{Buffer, CapturePinGuard, Driver, Image, SurfState, get_driver, lock_decoder},
     picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
@@ -49,8 +49,10 @@ pub(crate) unsafe extern "C" fn va_create_buffer(
             std::ptr::copy_nonoverlapping(data.cast::<u8>(), mem.as_mut_ptr(), raw_bytes);
         }
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     let id = st.alloc_id();
     st.buffers.insert(
@@ -72,8 +74,10 @@ pub(crate) unsafe extern "C" fn va_buffer_set_num_elements(
     buf_id: sys::VABufferID,
     num: c_uint,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     let Some(b) = st.buffers.get_mut(&buf_id) else {
         return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
@@ -96,8 +100,10 @@ pub(crate) unsafe extern "C" fn va_map_buffer(
     if pbuf.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     let Some(b) = st.buffers.get_mut(&buf_id) else {
         return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
@@ -118,8 +124,10 @@ pub(crate) unsafe extern "C" fn va_destroy_buffer(
     ctx: sys::VADriverContextP,
     buf_id: sys::VABufferID,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     if d.lock_state().buffers.remove(&buf_id).is_some() {
         sys::VA_STATUS_SUCCESS as sys::VAStatus
     } else {
@@ -134,8 +142,10 @@ pub(crate) unsafe extern "C" fn va_buffer_info(
     size: *mut c_uint,
     num: *mut c_uint,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let st = d.lock_state();
     let Some(b) = st.buffers.get(&buf_id) else {
         return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
@@ -163,8 +173,10 @@ pub(crate) unsafe extern "C" fn va_query_image_formats(
     if list.is_null() || num.is_null() {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx` and `list` (size >= max_image_formats = 4).
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` and `list` (size >= max_image_formats = 4); `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut n = 0usize;
     let mut push_fmt = |fourcc: u32, bpp: u32| {
         // SAFETY: `VAImageFormat` is a POD struct where all-zero is valid; `n < 4`.
@@ -240,8 +252,10 @@ pub(crate) unsafe extern "C" fn va_create_image(
         return st;
     }
 
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut state = d.lock_state();
     let id = state.alloc_id();
     state.images.insert(
@@ -284,8 +298,10 @@ pub(crate) unsafe extern "C" fn va_destroy_image(
     ctx: sys::VADriverContextP,
     image_id: sys::VAImageID,
 ) -> sys::VAStatus {
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let mut st = d.lock_state();
     let Some(img) = st.images.remove(&image_id) else {
         return sys::VA_STATUS_ERROR_INVALID_IMAGE as sys::VAStatus;
@@ -301,20 +317,6 @@ struct ReadbackTarget<'a> {
     img_w: u32,
     img_h: u32,
     dst_buf_id: sys::VABufferID,
-}
-
-struct CapturePinGuard<'a> {
-    driver: &'a Driver,
-    ctx_id: sys::VAContextID,
-    cap_index: u32,
-}
-
-impl Drop for CapturePinGuard<'_> {
-    fn drop(&mut self) {
-        self.driver
-            .lock_state()
-            .unpin_capture(self.ctx_id, self.cap_index);
-    }
 }
 
 fn prepare_image_readback<'a>(
@@ -368,11 +370,7 @@ fn prepare_image_readback<'a>(
         st.pin_capture(owner_ctx, frame.cap_index);
         (frame, owner_ctx, img_w, img_h, dst_buf_id, dec)
     };
-    let pin_guard = CapturePinGuard {
-        driver: d,
-        ctx_id: owner_ctx,
-        cap_index: frame.cap_index,
-    };
+    let pin_guard = CapturePinGuard::new(d, owner_ctx, frame.cap_index);
     let Ok(dmabuf_fd) = lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) else {
         return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     };
@@ -437,8 +435,10 @@ pub(crate) unsafe extern "C" fn va_get_image(
     if x < 0 || y < 0 {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
-    // SAFETY: Caller passes valid `ctx`.
-    let d = unsafe { get_driver(ctx) };
+    // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
+    let Some(d) = (unsafe { get_driver(ctx) }) else {
+        return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
+    };
     let target = match prepare_image_readback(d, surface, image_id) {
         Ok(t) => t,
         Err(status) => return status,

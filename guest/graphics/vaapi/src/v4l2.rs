@@ -447,7 +447,6 @@ impl V4l2Decoder {
                         let _ = self.requeue_capture(buf.index);
                         return DequeueResult::EosOrError;
                     }
-                    self.refresh_capture_geometry();
                     return DequeueResult::Frame(V4l2Frame {
                         cap_index: buf.index,
                         pts_us: buf.timestamp.tv_sec * 1_000_000 + buf.timestamp.tv_usec,

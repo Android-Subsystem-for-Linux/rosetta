@@ -1,9 +1,10 @@
-//! Async `AF_UNIX` message-framed socket helpers (`SOCK_SEQPACKET` on Linux/Android,
+//! Shared async `AF_UNIX` message-framed socket helpers (`SOCK_SEQPACKET` on Linux/Android,
 //! length-prefixed `SOCK_STREAM` fallback on macOS host unit tests) with `SCM_RIGHTS` support.
 
 use std::io::{self, IoSlice, IoSliceMut};
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::time::Duration;
 
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -11,6 +12,8 @@ use rustix::net::{
 };
 use tokio::io::unix::AsyncFd;
 use tokio::sync::watch;
+
+const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
     let _ = std::fs::remove_file(path);
@@ -37,7 +40,7 @@ pub fn bind_listener(path: &Path) -> Result<OwnedFd, String> {
     let addr =
         SocketAddrUnix::new(path).map_err(|e| format!("unix addr {}: {e}", path.display()))?;
     bind(&fd, &addr).map_err(|e| format!("bind({}): {e}", path.display()))?;
-    listen(&fd, 8).map_err(|e| format!("listen({}): {e}", path.display()))?;
+    listen(&fd, 16).map_err(|e| format!("listen({}): {e}", path.display()))?;
     Ok(fd)
 }
 
@@ -121,33 +124,77 @@ pub async fn recv_packet_async(
     }
 }
 
-pub fn send_packet(
-    sock: BorrowedFd<'_>,
+/// Asynchronously sends one framed packet (plus optional `SCM_RIGHTS` FDs) over `async_conn`
+/// (which must be registered with `Interest::WRITABLE`) without blocking a Tokio worker thread.
+pub async fn send_packet_async(
+    async_conn: &AsyncFd<OwnedFd>,
     payload: &[u8],
     fds: &[BorrowedFd<'_>],
 ) -> Result<(), String> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
+    let send_fut = async {
         let iov = [IoSlice::new(payload)];
-        sendmsg_with_retry(sock, &iov, fds)
-    }
+        loop {
+            let mut guard = async_conn
+                .writable()
+                .await
+                .map_err(|e| format!("seqpacket writable: {e}"))?;
+            match guard.try_io(|inner| sendmsg_once(inner.get_ref().as_fd(), &iov, fds)) {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(err)) => return Err(format!("seqpacket sendmsg: {err}")),
+                Err(_would_block) => {}
+            }
+        }
+    };
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
+    let send_fut = async {
         let len_hdr = (payload.len() as u32).to_le_bytes();
         let mut framed = Vec::with_capacity(4 + payload.len());
         framed.extend_from_slice(&len_hdr);
         framed.extend_from_slice(payload);
         let mut sent = 0usize;
         while sent < framed.len() {
+            let mut guard = async_conn
+                .writable()
+                .await
+                .map_err(|e| format!("seqpacket writable: {e}"))?;
             let chunk_fds = if sent == 0 { fds } else { &[] };
             let iov = [IoSlice::new(&framed[sent..])];
-            let n = sendmsg_once_retry(sock, &iov, chunk_fds)?;
-            if n == 0 {
-                return Err("short unix sendmsg".into());
+            match guard.try_io(|inner| sendmsg_once(inner.get_ref().as_fd(), &iov, chunk_fds)) {
+                Ok(Ok(0)) => return Err("short unix sendmsg".into()),
+                Ok(Ok(n)) => sent += n,
+                Ok(Err(err)) => return Err(format!("seqpacket sendmsg: {err}")),
+                Err(_would_block) => {}
             }
-            sent += n;
         }
         Ok(())
+    };
+    tokio::time::timeout(SEND_TIMEOUT, send_fut)
+        .await
+        .map_err(|_| "seqpacket send timed out".to_string())?
+}
+
+fn sendmsg_once(
+    sock: BorrowedFd<'_>,
+    iov: &[IoSlice<'_>],
+    fds: &[BorrowedFd<'_>],
+) -> io::Result<usize> {
+    let mut cmsg_buf = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = SendFlags::NOSIGNAL;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = SendFlags::empty();
+
+    loop {
+        let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
+        if !fds.is_empty() {
+            anc.push(SendAncillaryMessage::ScmRights(fds));
+        }
+        match sendmsg(sock, iov, &mut anc, flags) {
+            Ok(n) => return Ok(n),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
+        }
     }
 }
 
@@ -165,57 +212,6 @@ fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usi
         }
     }
     Ok((msg.bytes, fds))
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn sendmsg_with_retry(
-    sock: BorrowedFd<'_>,
-    iov: &[IoSlice<'_>],
-    fds: &[BorrowedFd<'_>],
-) -> Result<(), String> {
-    let _ = sendmsg_once_retry(sock, iov, fds)?;
-    Ok(())
-}
-
-fn sendmsg_once_retry(
-    sock: BorrowedFd<'_>,
-    iov: &[IoSlice<'_>],
-    fds: &[BorrowedFd<'_>],
-) -> Result<usize, String> {
-    let mut cmsg_buf = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
-    let mut retries = 0u32;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let flags = SendFlags::NOSIGNAL;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let flags = SendFlags::empty();
-
-    loop {
-        let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
-        if !fds.is_empty() {
-            anc.push(SendAncillaryMessage::ScmRights(fds));
-        }
-        match sendmsg(sock, iov, &mut anc, flags) {
-            Ok(n) => return Ok(n),
-            Err(rustix::io::Errno::INTR) => {}
-            Err(rustix::io::Errno::AGAIN) if retries < 10 => {
-                retries += 1;
-                let mut pfds = [rustix::event::PollFd::new(
-                    &sock,
-                    rustix::event::PollFlags::OUT,
-                )];
-                let timeout = rustix::event::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 100_000_000,
-                };
-                if let Err(err) = rustix::event::poll(&mut pfds, Some(&timeout))
-                    && err != rustix::io::Errno::INTR
-                {
-                    return Err(format!("seqpacket poll(POLLOUT): {err}"));
-                }
-            }
-            Err(err) => return Err(format!("seqpacket sendmsg: {err}")),
-        }
-    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -302,6 +298,69 @@ pub fn connect_client(path: &Path) -> Result<OwnedFd, String> {
     let addr = SocketAddrUnix::new(path).map_err(|e| format!("client addr: {e}"))?;
     connect(&fd, &addr).map_err(|e| format!("client connect: {e}"))?;
     Ok(fd)
+}
+
+#[cfg(test)]
+pub fn send_packet_blocking(
+    sock: BorrowedFd<'_>,
+    payload: &[u8],
+    fds: &[BorrowedFd<'_>],
+) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let iov = [IoSlice::new(payload)];
+        let _ = sendmsg_blocking_retry(sock, &iov, fds)?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let len_hdr = (payload.len() as u32).to_le_bytes();
+        let mut framed = Vec::with_capacity(4 + payload.len());
+        framed.extend_from_slice(&len_hdr);
+        framed.extend_from_slice(payload);
+        let mut sent = 0usize;
+        while sent < framed.len() {
+            let chunk_fds = if sent == 0 { fds } else { &[] };
+            let iov = [IoSlice::new(&framed[sent..])];
+            let n = sendmsg_blocking_retry(sock, &iov, chunk_fds)?;
+            if n == 0 {
+                return Err("short unix sendmsg".into());
+            }
+            sent += n;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn sendmsg_blocking_retry(
+    sock: BorrowedFd<'_>,
+    iov: &[IoSlice<'_>],
+    fds: &[BorrowedFd<'_>],
+) -> Result<usize, String> {
+    let mut retries = 0u32;
+    loop {
+        match sendmsg_once(sock, iov, fds) {
+            Ok(n) => return Ok(n),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock && retries < 10 => {
+                retries += 1;
+                let mut pfds = [rustix::event::PollFd::new(
+                    &sock,
+                    rustix::event::PollFlags::OUT,
+                )];
+                let timeout = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 100_000_000,
+                };
+                if let Err(pe) = rustix::event::poll(&mut pfds, Some(&timeout))
+                    && pe != rustix::io::Errno::INTR
+                {
+                    return Err(format!("seqpacket poll(POLLOUT): {pe}"));
+                }
+            }
+            Err(err) => return Err(format!("seqpacket sendmsg: {err}")),
+        }
+    }
 }
 
 #[cfg(test)]

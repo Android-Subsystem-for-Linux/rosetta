@@ -9,15 +9,6 @@ use std::{
 };
 
 pub(super) const WL_EGL_WINDOW_VERSION: isize = 3;
-pub(super) const DMA_BUF_SYNC_WRITE: u32 = 2;
-// _IOW('b', 3, struct dma_buf_import_sync_file) on Linux aarch64/x86_64.
-pub(super) const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: libc::c_ulong = 0x4008_6203;
-
-#[repr(C)]
-pub(super) struct DmaBufImportSyncFile {
-    pub flags: u32,
-    pub fd: i32,
-}
 
 /// Frozen Wayland `wayland-egl-backend.h` ABI (`WL_EGL_WINDOW_VERSION == 3`).
 #[repr(C)]

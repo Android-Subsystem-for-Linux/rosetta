@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::bridge::{ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, RosettaComposeLayer};
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
 use super::ahb_2d::{ARect, OwnedAhb};
+use super::egl_shader::ReleaseFenceSlot;
 
 #[allow(
     non_camel_case_types,
@@ -164,7 +165,46 @@ pub(super) struct OnCompleteContext {
     pub(super) fallback_time_ns: u64,
     pub(super) replaced_by_sc: HashMap<usize, u32>,
     pub(super) extra_release_fences: HashMap<u32, OwnedFd>,
+    pub(super) fallback_release: Option<(usize, ReleaseFenceSlot)>,
     pub(super) on_frame_result: FrameResultFn,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_transaction(
+    tx: *mut ASurfaceTransaction,
+    seq: u64,
+    fallback_time_ns: u64,
+    replaced_by_sc: HashMap<usize, u32>,
+    extra_release_fences: HashMap<u32, OwnedFd>,
+    fallback_release: Option<(usize, ReleaseFenceSlot)>,
+    on_frame_result: &FrameResultFn,
+) {
+    let ctx = Box::new(OnCompleteContext {
+        seq,
+        fallback_time_ns,
+        replaced_by_sc,
+        extra_release_fences,
+        fallback_release,
+        on_frame_result: Arc::clone(on_frame_result),
+    });
+    let raw_ctx = Box::into_raw(ctx).cast::<c_void>();
+    // SAFETY: `raw_ctx` transfers ownership to `on_surface_tx_complete`, and optional
+    // `raw_commit_ctx` transfers ownership to `on_surface_tx_commit`; SurfaceFlinger invokes
+    // each registered callback exactly once per applied transaction.
+    unsafe {
+        if let Some(set_on_commit) = api31_on_commit() {
+            let commit_ctx = Box::new(OnCommitContext {
+                seq,
+                fallback_time_ns,
+                on_frame_result: Arc::clone(on_frame_result),
+            });
+            let raw_commit_ctx = Box::into_raw(commit_ctx).cast::<c_void>();
+            set_on_commit(tx, raw_commit_ctx, Some(on_surface_tx_commit));
+        }
+        ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_surface_tx_complete));
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+    }
 }
 
 /// Callback invoked once by SurfaceFlinger when an applied `ASurfaceTransaction` completes.
@@ -210,8 +250,15 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
                 if rel_fd >= 0 {
                     // SAFETY: `rel_fd` is a newly owned kernel `sync_file` FD.
                     let owned = unsafe { OwnedFd::from_raw_fd(rel_fd) };
-                    if let Some(old_cb) = ctx.replaced_by_sc.remove(&(sc as usize)) {
+                    let sc_key = sc as usize;
+                    if let Some(old_cb) = ctx.replaced_by_sc.remove(&sc_key) {
                         release_fences.insert(old_cb, owned);
+                    } else if let Some((fb_sc, ref slot)) = ctx.fallback_release
+                        && fb_sc == sc_key
+                    {
+                        *slot
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(owned);
                     }
                 }
             }
