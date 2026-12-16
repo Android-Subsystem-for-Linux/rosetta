@@ -25,8 +25,13 @@ struct CompactExitSlot {
 /// 相对偏移存储；`recovery` 直接复用位置无关的 `CompactPayload`。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedPackage {
+    isa: Isa,
     entry: u64,
     rebase_safe: bool,
+    /// 各源码段相对 `entry` 的有符号起始偏移与字节长，供预扫描快路径精确核对。
+    source_segments: Vec<(i64, u32)>,
+    /// 各 deferred 目标 PC 相对 `entry` 的有符号偏移。
+    deferred_deltas: Vec<i64>,
     #[serde(with = "crate::source::bytes")]
     code: Vec<u8>,
     #[serde(with = "crate::source::bytes")]
@@ -68,6 +73,22 @@ impl CachedPackage {
     /// 消费已编译产物与已编码恢复表构造磁盘包，避免复制机器码和恢复表。
     pub(crate) fn from_compiled(artifact: Artifact, recovery: Box<[u8]>) -> Option<Self> {
         let entry = artifact.entry;
+        let isa = artifact.source.isa();
+        let source_segments = artifact
+            .source
+            .segments()
+            .iter()
+            .map(|seg| {
+                let delta = checked_delta(entry, seg.start())?;
+                let len = u32::try_from(seg.bytes().len()).ok()?;
+                Some((delta, len))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let deferred_deltas = artifact
+            .deferred
+            .iter()
+            .map(|&pc| checked_delta(entry, pc))
+            .collect::<Option<Vec<_>>>()?;
         let atomic_resumes = artifact
             .atomic_resumes
             .into_iter()
@@ -96,8 +117,11 @@ impl CachedPackage {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
+            isa,
             entry,
             rebase_safe: artifact.rebase_safe,
+            source_segments,
+            deferred_deltas,
             code: artifact.code,
             recovery,
             chain_offset: artifact.chain_offset,
@@ -105,6 +129,39 @@ impl CachedPackage {
             guest_pc_relocations,
             exit_slots,
         })
+    }
+
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "consumed by the A64 Linux/Android runtime")
+    )]
+    pub(crate) fn isa(&self) -> Isa {
+        self.isa
+    }
+
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "consumed by the A64 Linux/Android runtime")
+    )]
+    pub(crate) fn source_segments(&self) -> &[(i64, u32)] {
+        &self.source_segments
+    }
+
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "consumed by the A64 Linux/Android runtime")
+    )]
+    pub(crate) fn deferred_deltas(&self) -> &[i64] {
+        &self.deferred_deltas
     }
 
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {

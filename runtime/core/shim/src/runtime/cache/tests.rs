@@ -1,10 +1,10 @@
 use super::{
     codec::CODEC_ZSTD_DICT,
-    store::{ENTRY_BYTES, Generation, HEADER_BYTES},
+    store::{Generation, HEADER_BYTES},
     *,
 };
 use crate::{
-    backend::{Compiler, RecoveryTable},
+    backend::{Artifact, Compiler, RecoveryTable},
     source::{Bridge, Isa, Reads},
     target::{A64Features, X64AddressWidth},
 };
@@ -59,7 +59,8 @@ fn lookup(
     deferred: &[u64],
 ) -> Option<MaterializedPackage> {
     let key = Cache::key(entry, source, deferred);
-    cache.candidate(key, entry, source, deferred)
+    let fast_key = Cache::fast_key_for_source(entry, source);
+    cache.candidate(key, fast_key, entry, source, deferred)
 }
 
 fn hit(cache: &Cache, artifact: &Artifact) -> Option<MaterializedPackage> {
@@ -116,28 +117,90 @@ fn packages_survive_reconstruction_and_require_the_complete_key() {
 }
 
 #[test]
-fn a_package_published_by_another_process_is_found_on_the_next_miss() {
+fn a_package_published_by_another_process_is_found_without_refresh() {
     let directory = Directory::new();
     let target = target();
-    let reader = Cache::start(target, directory.path()).unwrap();
-    reader.flush();
-    let published = artifact(0x1000, 0xd503_201f);
     let writer = Cache::start(target, directory.path()).unwrap();
+    let published = artifact(0x1000, 0xd503_201f);
     writer.store_artifact(published.clone());
     writer.flush();
+
+    // 新进程同步 mmap 附加，无需等待后台线程即可立即命中。
+    let reader = Cache::start(target, directory.path()).unwrap();
     assert!(hit(&reader, &published).is_some());
 
-    // 写者在索引项中途崩溃：读者忽略半项，下一个写者把它截掉。
-    let index = Generation::path(&directory.group(target), 1, "index");
-    let mut torn = fs::read(&index).unwrap();
-    torn.extend_from_slice(&[0xff; 10]);
-    fs::write(&index, &torn).unwrap();
+    // 模拟写者在数据文件追加中途崩溃：在 data_tail 之后留下残缺尾部，
+    // 读者忽略未发布字节，下一个写者从 data_tail 对齐位置覆盖续写。
+    let data_path = Generation::path(&directory.group(target), 1, "data");
+    let mut torn = fs::read(&data_path).unwrap();
+    torn.extend_from_slice(&[0xff; 17]);
+    fs::write(&data_path, &torn).unwrap();
     let next = artifact(0x2000, 0xd503_203f);
     writer.store_artifact(next.clone());
     writer.flush();
-    assert_eq!(fs::metadata(&index).unwrap().len(), 2 * ENTRY_BYTES as u64);
     assert!(hit(&reader, &next).is_some());
     assert!(hit(&reader, &published).is_some());
+}
+
+#[test]
+fn fast_prescan_verifies_exact_bytes_and_handles_prefix_collisions() {
+    let directory = Directory::new();
+    let target = target();
+    // 构造两个共享相同前 16 B（4 条 NOP）但第 5 条指令不同的 A64 块。
+    let make = |tail_word: u32| {
+        let mut words = vec![0xd503_201fu32; 4];
+        words.push(tail_word);
+        words.push(0xd65f_03c0);
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap(), target).unwrap()
+    };
+    let a = make(0x9100_0400);
+    let b = make(0x9100_0800);
+    let prefix = &a.source().segments()[0].bytes()[..FAST_PREFIX_BYTES];
+    assert_eq!(
+        prefix,
+        &b.source().segments()[0].bytes()[..FAST_PREFIX_BYTES]
+    );
+
+    let cache = Cache::start(target, directory.path()).unwrap();
+    cache.store_artifact(a.clone());
+    cache.store_artifact(b.clone());
+    cache.flush();
+
+    let fast_key = Cache::fast_key(Isa::A64, 0x9000, prefix);
+    let b_bytes = b.source().segments()[0].bytes().to_vec();
+    let loaded = cache
+        .candidate_fast(Isa::A64, 0x9000, fast_key, |specs| {
+            assert_eq!(specs, &[(0, b_bytes.len() as u32)]);
+            Source::new(Isa::A64, 0x9000, b_bytes.clone()).ok()
+        })
+        .expect("fast pre-scan should resolve colliding prefix to exact package b");
+    assert_eq!(loaded.entry, 0x9000);
+    assert_eq!(loaded.code, b.code());
+
+    // 若实际字节与两个已存包均不匹配，必须返回 None 回退正常编译。
+    let mut modified = b_bytes.clone();
+    modified[16] ^= 0xff;
+    let miss = cache.candidate_fast(Isa::A64, 0x9000, fast_key, |_| {
+        Source::new(Isa::A64, 0x9000, modified.clone()).ok()
+    });
+    assert!(miss.is_none());
+}
+
+#[test]
+fn truncated_data_file_is_rejected_without_sigbus() {
+    let directory = Directory::new();
+    let target = target();
+    let pkg = artifact(0x1000, 0xd503_201f);
+    {
+        let cache = Cache::start(target, directory.path()).unwrap();
+        cache.store_artifact(pkg.clone());
+        cache.flush();
+    }
+    let data_path = Generation::path(&directory.group(target), 1, "data");
+    fs::write(&data_path, &[]).unwrap();
+    let fresh = Cache::start(target, directory.path()).unwrap();
+    assert!(hit(&fresh, &pkg).is_none());
 }
 
 #[test]
@@ -391,9 +454,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
+    let tail_pc = 0x9000 + (MIN_INSTRUCTIONS as u64) * 4;
     assert_eq!(rebased.entry, 0x9000);
     assert_ne!(rebased.code, dependent.code());
-    crate::runtime::tests::assert_cached_jump(&rebased, 0xa020);
+    crate::runtime::tests::assert_cached_jump(&rebased, tail_pc + 0x1000);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0x9400_0400);
@@ -407,7 +471,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     cache.flush();
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
-    crate::runtime::tests::assert_cached_call(&rebased, 0xa020, 0x9024);
+    crate::runtime::tests::assert_cached_call(&rebased, tail_pc + 0x1000, tail_pc + 4);
 
     let mut words = vec![0xd503_201fu32; MIN_INSTRUCTIONS];
     words.push(0x5800_0040);
@@ -422,7 +486,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     let source = Source::new(Isa::A64, 0x9000, bytes).unwrap();
     let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
     assert_eq!(rebased.entry, 0x9000);
-    crate::runtime::tests::assert_cached_load(&rebased, 0x9028, 0x1122_3344_5566_7788);
+    crate::runtime::tests::assert_cached_load(&rebased, tail_pc + 8, 0x1122_3344_5566_7788);
 
     for (word, expected) in [(0x1000_0080, 0x9010), (0xb000_0000, 0xa000)] {
         let mut words = vec![word];
@@ -469,8 +533,8 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
         panic!("complete rebased local call region");
     };
     assert_eq!(
-        Artifact::identity(dependent.entry(), dependent.source(), dependent.deferred()),
-        Artifact::identity(block.entry(), block.source(), block.deferred())
+        Cache::key(dependent.entry(), dependent.source(), dependent.deferred()),
+        Cache::key(block.entry(), block.source(), block.deferred())
     );
     let cached = lookup(&cache, block.entry(), block.source(), block.deferred())
         .expect("local call region remains in the persistent index");
@@ -479,7 +543,10 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     let target = target.with_x64_address_width(X64AddressWidth::Bits48);
     let cache = Cache::start(target, directory.path()).unwrap();
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
-    bytes.extend_from_slice(&[0xe8, 0xf3, 0x0f, 0, 0]);
+    let x64_ret = 0x9000 + MIN_INSTRUCTIONS as u64 + 5;
+    let disp = i32::try_from(0xa000u64 - x64_ret).expect("x64 call disp");
+    bytes.push(0xe8);
+    bytes.extend_from_slice(&disp.to_le_bytes());
     let dependent = Compiler::compile(
         Source::new(Isa::X64, 0x1000, bytes.clone()).unwrap(),
         target,
@@ -489,7 +556,7 @@ fn safe_artifacts_rebase_and_execute_but_address_dependent_ones_do_not() {
     cache.flush();
     let source = Source::new(Isa::X64, 0x9000, bytes).unwrap();
     let rebased = lookup(&cache, 0x9000, &source, &[]).unwrap();
-    crate::runtime::tests::assert_cached_x64_call(&rebased, 0xa000, 0x900d);
+    crate::runtime::tests::assert_cached_x64_call(&rebased, 0xa000, x64_ret);
 
     let mut bytes = vec![0x90; MIN_INSTRUCTIONS];
     bytes.extend_from_slice(&[0xa1, 0x00, 0x10, 0, 0, 0, 0, 0, 0]);

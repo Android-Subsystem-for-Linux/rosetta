@@ -319,7 +319,7 @@ pub(in crate::runtime) fn assert_cached_return_value(
 }
 
 pub(in crate::runtime) fn assert_cached_return(package: &crate::backend::MaterializedPackage) {
-    let mut words = vec![0xd503_201fu32; 8];
+    let mut words = vec![0xd503_201fu32; crate::runtime::cache::MIN_INSTRUCTIONS];
     words.push(0xd65f_03c0);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     assert_eq!(

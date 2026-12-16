@@ -129,3 +129,31 @@ fn pair_and_simd_branch_entries_do_not_inherit_skipped_sp_proofs() {
         }
     }
 }
+
+#[test]
+fn indexed_simd_writeback_invalidates_cached_mapped_base() {
+    let mut harness = Harness::new("indexed-simd-cached-base");
+    let mut window = Window::new();
+    // str xzr, [x2, #0x10] -> str q31, [x2, #0x18]! / [x2], #0x18 -> str xzr, [x2, #0x10]
+    for (indexed_simd, q_offset) in [(0x3c81_8c5fu32, 0x18usize), (0x3c81_845fu32, 0x00usize)] {
+        window.reset();
+        let mut state = initial();
+        let base = 0x100usize;
+        state.gpr[2] = base as u64;
+        state.q[31] = 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128.to_le_bytes();
+        let mut expected_memory = window.bytes().to_vec();
+        expected_memory[base + 0x10..base + 0x18].fill(0);
+        expected_memory[base + q_offset..base + q_offset + 16].copy_from_slice(&state.q[31]);
+        expected_memory[base + 0x28..base + 0x30].fill(0);
+        let executable = program(&mut harness, &[0xf900_085f, indexed_simd, 0xf900_085f]);
+        let result = unsafe {
+            harness
+                .thread
+                .run(&executable, &mut state, window.base as u64)
+        }
+        .unwrap();
+        assert_eq!(result, Stop::Boundary(ExitKind::Fallthrough));
+        assert_eq!(state.gpr[2], (base + 0x18) as u64);
+        assert_eq!(window.bytes(), expected_memory);
+    }
+}

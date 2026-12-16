@@ -15,7 +15,7 @@ impl Code {
         }
         let target = self.target_for(block.source().isa());
         let persistent = self.persistent(block.source(), target);
-        let prepared = self.translator.translate(block, target, persistent)?;
+        let prepared = self.translator.translate(block, target, persistent, None)?;
         self.publish_prepared(prepared)
     }
 }

@@ -98,11 +98,7 @@ impl Compiler {
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         self.commit_base(instruction, &operand, &mut bindings)?;
-        self.a64_mapped_base = if operand.native_base {
-            self.a64_reuse_base
-        } else {
-            operand.cached_base
-        };
+        self.a64_mapped_base = operand.cached_base;
         Ok(())
     }
 }

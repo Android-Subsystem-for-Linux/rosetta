@@ -8,16 +8,18 @@
 flowchart TB
     PC["guest PC 与 ISA"] --> J{"已有准入入口？"}
     J -->|是| Run["执行产物"]
-    J -->|否| Read["读取权限与来源字节"]
+    J -->|否| Pre["栈上读 16 B 前缀 · 预扫描无锁查共享 mmap"]
+    Pre -->|快速命中| V["核对 128 位精确键 · 解压直通 L1 并准入"]
+    Pre -->|未命中| Read["读取完整来源页并扫描 Block"]
     Read --> E{"已有可复用产物？"}
-    E -->|进程内命中| V["核对来源并准入"]
-    E -->|磁盘包命中| P["释锁后解压 · 5 项校验 · 零解码直通 L1"]
+    E -->|进程内命中| V
+    E -->|共享 mmap 命中| P["释锁后解压 · 5 项校验 · 零解码直通 L1"]
     E -->|未命中| B["编译 + 编码恢复表并发布"]
     P --> V
     B --> V
     V --> Run
     B -.-> Q["后台线程批量拉取 · 锁外 Zstd+字典压缩"]
-    Q -->|"校验 inode 后目录 flock 批量追加"| R["code_cache/shim 的当前代"]
+    Q -->|"校验 inode 后目录 flock 批量追加并原子发布槽位"| R["code_cache/shim 共享 mmap 当前代"]
 ```
 
 ---
@@ -39,32 +41,45 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    X["executor A：进程内键表"] -->|"读索引 · pread 单个包"| I1 & I2
-    Y["executor B：后台缓存线程"] -->|"持目录 flock 追加写入"| I2
-    subgraph Dir["code_cache/shim/&lt;group&gt;/（两代 Bitcask）"]
+    X["executor A：只读 MAP_SHARED"] -->|"无锁开放寻址查表 · 零拷贝切片"| M & I1 & I2
+    Y["executor B：后台缓存线程"] -->|"持目录 flock 追加 .data 并原子写 .table/.meta"| M & I2
+    subgraph Dir["code_cache/shim/&lt;group&gt;/（两代共享 mmap SHC3）"]
         L["lock：写者排他 flock"]
-        I1["N-1.index / N-1.data<br/>上一代（命中时前移）"]
-        I2["N.index / N.data<br/>当前追加代"]
+        M["meta：4 KiB 原子代际头（epoch / current / previous）"]
+        I1["N-1.table / N-1.data<br/>上一代（命中时前移）"]
+        I2["N.table / N.data<br/>当前追加代"]
     end
 ```
 
 | 环节 | 做法 |
 |---|---|
-| 文件布局 | `<代>.data` 为 24 B 包头（`SHC2` 魔数、负载长度、键，8 字节对齐，单包上限 1 MiB）+ `CachedPackage` 信封（`[xxh3_128(16B) \| codec(1B) \| ...]`：`codec = 0` 原样、`codec = 1` 附 4 B `raw_len` + 无魔数 Zstd L3 静态 64 KiB A64+x64 统一字典帧；原始载荷 `< 128 B` 或压缩后含 4 B `raw_len` 未严格缩小时自动回退 `codec = 0`）；`<代>.index` 每项 32 B（XXH3-128 键、偏移、长度）。`CachedPackage` 不存 `Source`/`Target` 与展开恢复表，直接携带位置无关的差分压缩恢复表与相对偏移重定位表 |
-| 打开、查询与写入 | 缓存线程 attach 后读最新两代索引建键表（每包约 40 B 进程内内存，不阻塞 attach），删除更早残留。编译前在 `Code` 锁外 `try_lock` 查键表并 `pread` 单包，立即释锁再校验 XXH3-128、解压、执行 5 项结构校验（`code` 非空且 4 B 对齐、`chain_offset` 合法、`atomic_resumes` 递增且 4 B 对齐、全部 `guest_pc_relocations` 合法并按需原地 patch、`exit_slots` 8 B 对齐且全 0）后跳过恢复表解码直通 L1 `Executable`；未命中先增量读入其他 executor 新追加索引再查一次。≥ 8 条 guest 指令的产物经容量 256 的有界非阻塞队列交付后台线程，每次批量拉取最多 32 条在锁外编码并压缩，再单次目录 `flock` 批量追加到当前代（队满丢弃） |
-| 淘汰与崩溃恢复 | 预算 256 MiB / 524,288 包，每代一半（128 MiB / 262,144 包，匹配压缩后 ~500–700 B 单包，满载时键表上限约 20 MiB）；超额时开新一代并删更早代，上一代命中的包按原始磁盘压缩字节零解压零重压透传到当前代。写者中途死亡时 `flock` 自动释放，半个索引项由下一个写者截断；获取 `flock` 后核对 `(st_dev, st_ino)` 与 `nlink > 0`，平台清空 `code_cache` 后自动重建目录并重开新 `lock` 文件保证多 executor 互斥有效 |
-| 兼容身份与重定位 | 编译器指纹（含内置静态字典 `runtime/core/shim/src/runtime/cache/dict.zstd`，由 `//tools/shim-cache-dict` 离线训练）与完整 `Target` 决定 group，字典或格式变动自动切换目录、不做旧版兼容；`Source` 按首段基址归一化后与相对入口、deferred 组成包键。跨页重定位平移入口、原子续点、常数出口槽与指令相对数据（MOVZ/MOVK），位置无关恢复表（`CompactLayout` 将 `Location::GuestPc`、`Value::GuestPc` 与 `X64AtomicCompletion.{pc, next_pc}` 全部按相对入口 `i64` 偏移编码，解码以 `checked_add_signed` 校验）无需重定位。普通绝对数据地址仍要求精确 PC |
+| 文件布局 | `meta`（4 KiB）保存原子 `magic`/`epoch`/`current_gen`/`previous_gen`；`<代>.table` 为 64 B `TableHeader`（每代单调递增 `data_tail`/`count`/`slot_mask`）+ 固定容量开放寻址槽数组（每槽 32 B：`key_lo` Release/Acquire 发布锚点、`key_hi`、64 位前缀 `fast_key`、压缩偏移与长度 `loc`）；`<代>.data` 为 24 B 包头（`SHC3` 魔数、负载长度、128 位精确键，8 字节对齐，单包上限 1 MiB）+ `CachedPackage` 信封（`[xxh3_128(16B) \| codec(1B) \| ...]`：`codec = 0` 原样、`codec = 1` 附 4 B `raw_len` + 无魔数 Zstd L3 静态 64 KiB A64+x64 统一字典帧；原始载荷 `< 128 B` 或压缩未严格缩小时自动回退 `codec = 0`）。`CachedPackage` 携带 `isa`、相对段规格 `source_segments`、`deferred_deltas`、位置无关差分恢复表与相对重定位表 |
+| 同步打开与无锁预扫描快路径 | `Cache::start` 同步 `MAP_SHARED` 只读映射 `meta` 与活跃两代 `<代>.table`/`.data`（< 0.1 ms，无进程内私有 `HashMap`，不阻塞 attach；`Native Heap` 仅 ~3 MiB）。冷入口跳过可折叠前缀（A64 `ADRP x16` PLT、x64 `INT3`/`JMP/CALL [m64]`）后，先零分配读取入口 16 B 前缀计算 `fast_key`，在 `Block::scan` 之前无锁探测 `.table` 并按 `TableHeader.data_tail` 边界零拷贝读取 `.data` 切片：解码 `CachedPackage` 后按 `source_segments` 读出实际 guest 代码段并流式核对 128 位精确键 `Cache::key`，命中即跳过整页取码与前端反汇编，执行 5 项结构校验并原地重定位直通 L1；未命中或含 `deferred` 块回退完整 `Block::scan` + 精确查表。≥ 3 条 guest 指令（`MIN_INSTRUCTIONS = 3`）的产物经容量 256 的有界非阻塞队列交付后台线程，每次批量拉取最多 32 条在锁外编码压缩，再单次目录 `flock` 追加 `.data`、Release 发布 `data_tail` 与槽位 `key_lo` |
+| 淘汰、并发与崩溃恢复 | 预算 256 MiB / 524,288 包，每代一半（128 MiB / 262,144 包，哈希表 524,288 槽、装载率 ≤ 50%）；超额或探测满时开新一代并推进 `meta.epoch`，读者按 `epoch` 变化惰性重映射，上一代命中的包按原始磁盘压缩字节零解压透传到当前代。每代独立 `TableHeader.data_tail` 彻底杜绝跨代轮换 ABA 与截断文件 `SIGBUS`（打开时校验 `data_tail <= file_len`）。写者中途死亡时 `flock` 自动释放；获取 `flock` 后核对 `lock` 与 `meta` 的 `(st_dev, st_ino)` 及 `nlink > 0`，平台清空 `code_cache` 后自动重建目录与共享映射 |
+| 兼容身份与重定位 | 编译器指纹（含内置静态字典 `runtime/core/shim/src/runtime/cache/dict.zstd`，由 `//tools/shim-cache-dict` 离线训练）与完整 `Target` 决定 group，字典或格式变动自动切换目录、不做旧版兼容；流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对 `entry` 的偏移与字节以及 `deferred` 相对偏移。跨页重定位（4096 B 对齐平移）平移入口、原子续点、常数出口槽与指令相对数据（MOVZ/MOVK），位置无关恢复表无需重定位；普通绝对数据地址仍要求精确 PC |
 | 动态代码与折叠豁免 | 曾因来源失效撤销产物的页（JIT 运行时改写代码）、执行映像入口以及含 `Source.reads()`（折叠数据段或 bridge 槽）的产物不查询也不写入持久缓存（对应 Box64 DynaCache 只序列化文件映射）；改写页标记在满额回收时保留，整窗 `munmap`（如 `execve`）时清除 |
 | 容错与边界 | 目录不可用时仅记一条警告并继续本地编译。支持无普通绝对数据地址依赖的产物重定位；多块组合缓存未实现 |
 
-实测（Redmi 22101317C / Android 14 / Release `hosted_peer` / `taskset c0` 双大核，`7c7e19f0` `SHC1` 对比 `a6507539` `SHC2`，热启动取 3 轮中位数）：
+实测（Redmi 22101317C / Snapdragon 695 / Android 14 / `rosetta-release.apk`，ARM64 8 核，热 `SHC2` `c4289226` 对比热 `SHC3` 预扫描快路径与 `MIN_INSTRUCTIONS = 3`）：
 
-| 负载 | 旧 `SHC1` 磁盘占用（均长） | 现 `SHC2` 磁盘占用（均长） | 体积缩减 | 热启动 `wait_ms` | `libzstd.so` 解压 CPU |
-|---|---|---|---|---|---|
-| A64 `speedtest1 --size 2` | 11.82 MiB / 4,254 包（2,881 B） | 3.04 MiB / 4,374 包（696 B） | **-74.3%（单包 4.14×）** | 601.4 → **594.7 ms** | 2.42% |
-| x64 `speedtest1 --size 2` | 14.93 MiB / 5,956 包（2,596 B） | 4.15 MiB / 5,958 包（697 B） | **-72.2%（单包 3.72×）** | 1039.7 → **959.3 ms（-7.7%）** | 2.52% |
-| A64 `7zz` | 2.01 MiB / 948 包（2,195 B） | 0.53 MiB / 948 包（556 B） | **-73.6%（单包 3.95×）** | 10,935 → **10,905 ms** | — |
-| x64 `7zz` | 4.87 MiB / 2,460 包（2,045 B） | 1.32 MiB / 2,460 包（530 B） | **-72.9%（单包 3.86×）** | 13,282 → **13,254 ms** | — |
+| 进程内冷 L1 子系统（同进程热 L2） | 旧 `SHC2` 冷 L1 | 现 `SHC3` 冷 L1 | 降幅 | 同进程热 L1 |
+|---|---|---|---|---|
+| `fontconfig_init` | 111.8 ms | **62.9 ms** | **-43.7%** | 22.3 ms |
+| `xkb_keymap` | 143.3 ms | **75.3 ms** | **-47.5%** | 18.9 ms |
+| `rsvg_folder_svg` | 197.7 ms | **101.6 ms** | **-48.6%** | 1.9 ms |
+| `dlopen(libgtk-4.so.1)` | 77.4 ms | **55.0 ms** | **-28.9%** | — |
+
+说明：共享 `mmap` 同时消除了每 executor 约 20–30 MiB 的私有键表堆占用（实测 7 个空闲 executor 的 `Native Heap` 均稳定在 **2.8–3.8 MiB**）。端到端桌面应用冷启实测见[图形与桌面实测](../../results/graphics-and-desktop.md)。
+
+`MIN_INSTRUCTIONS` 取值对照（同机 release APK，每个取值单独构建、使用全新缓存 group；Plasma Mobile 开机后依次启动 `dolphin /usr` 与 `kwrite` 各 4 次，计时到 `wl_shm` 首次 `attach`，首次为冷 L2，之后为热 L2）：
+
+| `MIN_INSTRUCTIONS` | `plasmashell` 冷 L2 开机 | `dolphin` 首次 / 第 2 次 / 稳态（第 3–4 次均值） | `kwrite` 首次 / 稳态（第 2–4 次中位数） |
+|---|---:|---:|---:|
+| 2 | 42 s | 11,596 / 8,784 / **5,320 ms** | 3,776 / **3,325 ms** |
+| 3 | 41 s | 11,267 / 9,243 / **5,360 ms** | 3,902 / **3,324 ms** |
+| 4 | 39 s | 12,147 / 8,648 / **5,799 ms** | 3,900 / **3,510 ms** |
+
+取 3：降到 2 的稳态启动与 3 持平（差值在单次波动内），却要多存全部 2 条指令的短块；升到 4 时 `dolphin` 稳态慢 8%、`kwrite` 慢 6%。
 
 ---
 

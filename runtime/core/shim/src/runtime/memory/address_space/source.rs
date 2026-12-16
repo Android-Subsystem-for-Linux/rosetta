@@ -92,6 +92,44 @@ impl AddressSpace {
         self.read_source(start, maximum, libc::PROT_READ | libc::PROT_EXEC)
     }
 
+    /// 零分配读取可执行 guest 代码前缀到栈缓冲，返回实际写入的字节数。
+    pub(in crate::runtime) fn read_code_into(
+        &self,
+        start: u64,
+        dst: &mut [u8],
+    ) -> io::Result<usize> {
+        let (address, length) =
+            self.source_range(start, dst.len(), libc::PROT_READ | libc::PROT_EXEC)?;
+        if crate::runtime::signal::Registration::has_source_fixup() {
+            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
+            // `source_range` 保证了 `address..address + length` 位于活 guest 窗口内，
+            // `dst[..length]` 为已初始化可写切片，转成 `MaybeUninit<u8>` 写入完全安全。
+            let uninit = unsafe {
+                std::slice::from_raw_parts_mut(
+                    dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+                    length,
+                )
+            };
+            if unsafe { crate::runtime::asm::source_copy_uninit(uninit, address) }.is_ok() {
+                return Ok(length);
+            }
+        }
+        let local = libc::iovec {
+            iov_base: dst.as_mut_ptr().cast(),
+            iov_len: length,
+        };
+        let remote = libc::iovec {
+            iov_base: address as *mut libc::c_void,
+            iov_len: length,
+        };
+        // SAFETY: `local` 指向 `dst` 的前 `length` 字节，`self.pid` 为当前进程。
+        let copied = unsafe { libc::process_vm_readv(self.pid, &local, 1, &remote, 1, 0) };
+        if copied < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(copied as usize)
+    }
+
     /// 冷 cache 维护允许合法 RW 阶段核对字节，不能把暂时无 EXEC 当作变化。
     pub(in crate::runtime) fn read_source_bytes(
         &self,

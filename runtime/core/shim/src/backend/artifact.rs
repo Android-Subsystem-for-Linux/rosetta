@@ -173,39 +173,6 @@ impl Artifact {
         &self.layouts
     }
 
-    #[cfg_attr(
-        not(all(
-            target_arch = "aarch64",
-            any(target_os = "android", target_os = "linux")
-        )),
-        expect(
-            dead_code,
-            reason = "relative cache identity is consumed by the native runtime"
-        )
-    )]
-    pub(crate) fn identity(
-        entry: u64,
-        source: &Source,
-        deferred: &[u64],
-    ) -> Option<(u64, Source, Vec<u64>)> {
-        let base = source.start();
-        let entry = entry.checked_sub(base)?;
-        let source = Source::from_segments(
-            source.isa(),
-            source
-                .segments()
-                .iter()
-                .map(|segment| Some((segment.start().checked_sub(base)?, segment.bytes().into())))
-                .collect::<Option<Vec<_>>>()?,
-        )
-        .ok()?;
-        let deferred = deferred
-            .iter()
-            .map(|pc| pc.checked_sub(base))
-            .collect::<Option<Vec<_>>>()?;
-        Some((entry, source, deferred))
-    }
-
     /// memory_fault 由同步 SEGV/BUS 交付方明确提供；BRK 与控制通知传 false。
     /// 仅实际 guest 访存点接受故障专属的 flags 恢复规则。
     pub fn recover(

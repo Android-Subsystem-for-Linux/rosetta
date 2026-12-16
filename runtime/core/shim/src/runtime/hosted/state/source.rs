@@ -2,10 +2,13 @@ mod compile;
 mod fault;
 mod fold;
 
+use super::super::code::Prepared;
 use super::*;
 use crate::{
-    frontend::{Block, DecodeError, Scan},
-    runtime::{Executable, ExecutionThread, Fault, JumpTables, Stop},
+    frontend::{Block, DecodeError, MAX_SOURCE_BYTES, Scan},
+    runtime::{
+        Cache, Executable, ExecutionThread, Fault, JumpTables, Stop, cache::FAST_PREFIX_BYTES,
+    },
     source::{Isa, Source},
 };
 
@@ -86,11 +89,158 @@ impl State {
             persistent: compile == code.target && !code.rewritten_page(pc),
         };
         drop(code);
+        let mut fast_key = None;
+        if conditions.persistent && !space.is_execution_mapping(pc)? {
+            let page_rem = (page + AddressSpace::PAGE_SIZE - pc) as usize;
+            let want = FAST_PREFIX_BYTES.min(page_rem);
+            let mut prefix = [0u8; FAST_PREFIX_BYTES];
+            if let Ok(mut got) = space.read_code_into(pc, &mut prefix[..want]) {
+                if isa == Isa::A64 {
+                    got &= !3;
+                }
+                let min_bytes = if isa == Isa::A64 { 4 } else { 1 };
+                if got >= min_bytes {
+                    let slice = &prefix[..got];
+                    let key = Cache::fast_key(isa, pc, slice);
+                    fast_key = Some(key);
+                    if !Self::may_fold_prefix(isa, slice) {
+                        drop(space);
+                        if let Some(entry) =
+                            self.try_fast_cached_entry(isa, pc, key, &conditions, base)?
+                        {
+                            return Ok(entry);
+                        }
+                        space = self.space.lock().expect("hosted address space poisoned");
+                    }
+                }
+            }
+        }
         let source = match self.initial_source(execution, space, pc, isa)? {
             Ok(source) => source,
             Err(stop) => return Ok(Entry::Event(stop)),
         };
-        self.compile_source(source, pc, &conditions, base)
+        self.compile_source(source, pc, &conditions, base, fast_key)
+    }
+
+    /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3` 或 `JMP/CALL [m64]`）。
+    fn may_fold_prefix(isa: Isa, prefix: &[u8]) -> bool {
+        match isa {
+            Isa::A64 => {
+                prefix.len() >= 4
+                    && (u32::from_le_bytes(prefix[..4].try_into().expect("four byte A64 word"))
+                        & 0x9f00_001f)
+                        == 0x9000_0010
+            }
+            Isa::X64 => match prefix.first().copied() {
+                Some(0xcc | 0xff) => true,
+                Some(b) if (b & 0xf0) == 0x40 => prefix.get(1) == Some(&0xff),
+                _ => false,
+            },
+        }
+    }
+
+    fn read_candidate_segments(
+        space: &AddressSpace,
+        entry: u64,
+        isa: Isa,
+        specs: &[(i64, u32)],
+    ) -> Option<Source> {
+        if specs.is_empty() {
+            return None;
+        }
+        let mut segments = Vec::with_capacity(specs.len());
+        let mut min_start = u64::MAX;
+        let mut max_end = 0u64;
+        for &(delta, len) in specs {
+            if len == 0 {
+                return None;
+            }
+            let start = entry.checked_add_signed(delta)?;
+            let end = start.checked_add(u64::from(len))?;
+            min_start = min_start.min(start);
+            max_end = max_end.max(end);
+            if max_end - min_start > MAX_SOURCE_BYTES as u64 {
+                return None;
+            }
+            let first_page = start / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+            let last_page = (end - 1) / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+            let mut p = first_page;
+            loop {
+                if space.is_execution_mapping(p).ok()? {
+                    return None;
+                }
+                if p == last_page {
+                    break;
+                }
+                p = p.checked_add(AddressSpace::PAGE_SIZE)?;
+            }
+            let bytes = space.read_code(start, len as usize).ok()?;
+            if bytes.len() != len as usize {
+                return None;
+            }
+            segments.push((start, Arc::from(bytes)));
+        }
+        Source::from_segments(isa, segments).ok()
+    }
+
+    fn try_fast_cached_entry(
+        &self,
+        isa: Isa,
+        pc: u64,
+        fast_key: u64,
+        conditions: &Conditions,
+        base: u64,
+    ) -> io::Result<Option<Entry>> {
+        let Some(prepared) = self.translator.try_fast_cached(isa, pc, fast_key, |specs| {
+            let space = self.space.lock().expect("hosted address space poisoned");
+            Self::read_candidate_segments(&space, pc, isa, specs)
+        }) else {
+            return Ok(None);
+        };
+        let mut space = self.space.lock().expect("hosted address space poisoned");
+        let mut code = self.code.lock().expect("hosted code poisoned");
+        if code.revision() != conditions.revision {
+            return Ok(Some(Entry::Retry));
+        }
+        if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
+            return Ok(Some(Entry::Code(current, base, code.tables())));
+        }
+        if code.has_rewritten_source(prepared.source()) {
+            return Ok(None);
+        }
+        Self::finish_publish(space, code, prepared, base).map(Some)
+    }
+
+    fn finish_publish(
+        mut space: std::sync::MutexGuard<'_, AddressSpace>,
+        mut code: std::sync::MutexGuard<'_, Code>,
+        prepared: Prepared,
+        base: u64,
+    ) -> io::Result<Entry> {
+        let isa = prepared.source().isa();
+        if isa.watches_code_writes() {
+            // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
+            for segment in prepared.source().segments() {
+                space.watch_code(segment.start()..segment.end())?;
+            }
+            let fixup = crate::runtime::signal::Registration::source_fixup();
+            let unchanged = prepared.source().segments().iter().all(|segment| {
+                space.source_bytes_match_with(segment.start(), segment.bytes(), fixup)
+            });
+            if !unchanged {
+                return Ok(Entry::Retry);
+            }
+        }
+        // permit 已阻止映射编辑；发布不持 AS，Code 发布不再反取 AS。
+        drop(space);
+        let executable = match code.publish_prepared(prepared) {
+            Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
+                return Ok(Entry::Full(code.arena_epoch()));
+            }
+            result => result?,
+        };
+        code.admit_native(&executable)?;
+        Ok(Entry::Code(executable, base, code.tables()))
     }
 
     fn initial_source(
@@ -149,6 +299,7 @@ impl State {
         pc: u64,
         conditions: &Conditions,
         base: u64,
+        fast_key: Option<u64>,
     ) -> io::Result<Entry> {
         let isa = source.isa();
         let block = match self.source_block(pc, source, conditions.target) {
@@ -175,7 +326,7 @@ impl State {
             let persistent = conditions.persistent && block.source().reads().is_empty();
             Ok(self
                 .translator
-                .translate(block, conditions.compile, persistent)?)
+                .translate(block, conditions.compile, persistent, fast_key)?)
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
@@ -191,32 +342,11 @@ impl State {
                 let block = Self::fold(&mut space, code.bridge_cache(), block)?;
                 let target = code.target_for(isa);
                 let persistent = code.persistent(block.source(), target);
-                self.translator.translate(block, target, persistent)?
+                self.translator
+                    .translate(block, target, persistent, fast_key)?
             }
         };
-        if isa.watches_code_writes() {
-            // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
-            for segment in prepared.source().segments() {
-                space.watch_code(segment.start()..segment.end())?;
-            }
-            let fixup = crate::runtime::signal::Registration::source_fixup();
-            let unchanged = prepared.source().segments().iter().all(|segment| {
-                space.source_bytes_match_with(segment.start(), segment.bytes(), fixup)
-            });
-            if !unchanged {
-                return Ok(Entry::Retry);
-            }
-        }
-        // permit 已阻止映射编辑；发布不持 AS，Code 发布不再反取 AS。
-        drop(space);
-        let executable = match code.publish_prepared(prepared) {
-            Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
-                return Ok(Entry::Full(code.arena_epoch()));
-            }
-            result => result?,
-        };
-        code.admit_native(&executable)?;
-        Ok(Entry::Code(executable, base, code.tables()))
+        Self::finish_publish(space, code, prepared, base)
     }
 
     /// 目录中的产物仍成立时准入并返回。仍在跳转表中的产物自准入以来没有

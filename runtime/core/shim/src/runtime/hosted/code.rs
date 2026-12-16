@@ -271,15 +271,19 @@ impl Code {
                 crate::runtime::emission::capture(&artifact);
                 let executable = self.arena.publish_encoded(&artifact, &recovery)?;
                 // 锁外准备的产物只按入口页判断过改写，来源的其余页在这里核对。
-                if let Some(key) = store_key
+                if let Some((key, fast_key)) = store_key
                     && !self.rewritten_source(artifact.source())
                 {
                     let source = artifact.source().clone();
                     let instruction_count = artifact.instruction_count();
                     if let Some(package) = CachedPackage::from_compiled(artifact, recovery) {
-                        self.translator
-                            .cache
-                            .store(key, &source, instruction_count, package);
+                        self.translator.cache.store(
+                            key,
+                            fast_key,
+                            &source,
+                            instruction_count,
+                            package,
+                        );
                     }
                 }
                 executable
@@ -305,6 +309,10 @@ impl Code {
             .contains(&(pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE))
     }
 
+    pub(super) fn has_rewritten_source(&self, source: &Source) -> bool {
+        self.rewritten_source(source)
+    }
+
     /// 只执行一次的产物：不进目录、不准入跳转表，也不写持久缓存。保留到
     /// 下一次排空，使代码区登记表中的产物始终存活。
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
@@ -327,8 +335,8 @@ enum PreparedBody {
     Compiled {
         artifact: Artifact,
         recovery: Box<[u8]>,
-        /// 新编译且可写入持久缓存时的预计算键。
-        store_key: Option<u128>,
+        /// 新编译且可写入持久缓存时的预计算精确键与预扫描快速键。
+        store_key: Option<(u128, u64)>,
     },
     Cached(MaterializedPackage),
 }
@@ -348,11 +356,28 @@ impl Prepared {
 }
 
 impl Translator {
+    /// `Block::scan` 前置快速查询：按入口前缀键在无锁共享 `mmap` 表探测并精确校验源码字节。
+    pub(super) fn try_fast_cached(
+        &self,
+        isa: Isa,
+        entry: u64,
+        fast_key: u64,
+        read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
+    ) -> Option<Prepared> {
+        let package = self
+            .cache
+            .candidate_fast(isa, entry, fast_key, read_segments)?;
+        Some(Prepared {
+            body: PreparedBody::Cached(package),
+        })
+    }
+
     pub(super) fn translate(
         &self,
         block: Block,
         target: Target,
         persistent: bool,
+        fast_key: Option<u64>,
     ) -> io::Result<Prepared> {
         let source = block.source();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
@@ -365,11 +390,16 @@ impl Translator {
             && Cache::holds(block.instructions().len())
             && source.execution_entry().is_none()
             && source.reads().is_empty();
-        let key = persistent.then(|| Cache::key(block.entry(), source, block.deferred()));
-        if let Some(key) = key
+        let keys = persistent.then(|| {
+            let exact = Cache::key(block.entry(), source, block.deferred());
+            let fast =
+                fast_key.unwrap_or_else(|| Cache::fast_key_for_source(block.entry(), source));
+            (exact, fast)
+        });
+        if let Some((key, fast)) = keys
             && let Some(package) =
                 self.cache
-                    .candidate(key, block.entry(), source, block.deferred())
+                    .candidate(key, fast, block.entry(), source, block.deferred())
         {
             return Ok(Prepared {
                 body: PreparedBody::Cached(package),
@@ -381,7 +411,7 @@ impl Translator {
             body: PreparedBody::Compiled {
                 artifact,
                 recovery,
-                store_key: key,
+                store_key: keys,
             },
         })
     }

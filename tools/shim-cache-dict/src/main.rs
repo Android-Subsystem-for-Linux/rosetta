@@ -25,7 +25,7 @@ const PT_LOAD: u32 = 1;
 const PF_X: u32 = 1;
 
 const PIE_BASE: u64 = 0x0000_5510_0000_0000;
-const MIN_INSTRUCTIONS: usize = 8;
+const MIN_INSTRUCTIONS: usize = 3;
 const SCAN_WINDOW: usize = 4096;
 
 struct Args {
