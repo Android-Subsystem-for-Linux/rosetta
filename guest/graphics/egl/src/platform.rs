@@ -38,6 +38,8 @@ mod device;
 pub use device::*;
 mod image;
 pub use image::*;
+mod sync;
+pub use sync::*;
 
 pub(super) unsafe fn visit_attr_pairs<T: Copy + TryInto<i64>>(
     mut attrs: *const T,
@@ -204,10 +206,16 @@ pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
         });
     }
     let raw_dpy = target!(d, ptr::null(), &[], ptr::null());
+    let raw_str = call!(QueryString, ptr::null(), raw_dpy, k);
+    if raw_str.is_null() {
+        return raw_str;
+    }
+    if k == e::VERSION as i32 {
+        return c"1.5".as_ptr();
+    }
     if k == e::CLIENT_APIS as i32 && desktop_gl::is_available() {
         return c"OpenGL OpenGL_ES".as_ptr();
     }
-    let raw_str = call!(QueryString, ptr::null(), raw_dpy, k);
     if k == e::EXTENSIONS as i32 {
         return device::augmented_display_extensions(d, raw_str);
     }
@@ -288,6 +296,16 @@ pub unsafe fn QueryContext(
 
 const _: () = {
     assert!(crate::logic::EGL_NONE == e::NONE);
+    assert!(crate::logic::EGL_BAD_ATTRIBUTE == e::BAD_ATTRIBUTE);
+    assert!(crate::logic::EGL_BAD_MATCH == e::BAD_MATCH);
+    assert!(crate::logic::EGL_BAD_PARAMETER == e::BAD_PARAMETER);
+    assert!(crate::logic::EGL_GL_COLORSPACE == e::GL_COLORSPACE);
+    assert!(crate::logic::EGL_GL_COLORSPACE_SRGB == e::GL_COLORSPACE_SRGB);
+    assert!(crate::logic::EGL_GL_COLORSPACE_LINEAR == e::GL_COLORSPACE_LINEAR);
+    assert!(crate::logic::EGL_SYNC_FENCE == e::SYNC_FENCE);
+    assert!(crate::logic::EGL_SYNC_CL_EVENT == e::SYNC_CL_EVENT);
+    assert!(crate::logic::EGL_SYNC_NATIVE_FENCE_ANDROID == e::SYNC_NATIVE_FENCE_ANDROID);
+    assert!(crate::logic::EGL_SYNC_FLUSH_COMMANDS_BIT == e::SYNC_FLUSH_COMMANDS_BIT);
     assert!(crate::logic::EGL_CONTEXT_MAJOR_VERSION_KHR == e::CONTEXT_MAJOR_VERSION_KHR);
     assert!(crate::logic::EGL_CONTEXT_FLAGS_KHR == e::CONTEXT_FLAGS_KHR);
     assert!(crate::logic::EGL_CONTEXT_OPENGL_DEBUG == e::CONTEXT_OPENGL_DEBUG);

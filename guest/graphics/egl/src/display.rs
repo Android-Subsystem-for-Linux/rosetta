@@ -294,10 +294,19 @@ pub fn initialize(dpy: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoole
     };
     // SAFETY: the original arguments are EGL output pointers, native belongs to this backend.
     let result = unsafe { f(native, major, minor) };
-    if result != e::FALSE
-        && let Some(d) = lock_reg().by_handle.get_mut(&(dpy as usize))
-    {
-        d.initialized = true;
+    if result != e::FALSE {
+        if let Some(d) = lock_reg().by_handle.get_mut(&(dpy as usize)) {
+            d.initialized = true;
+        }
+        // SAFETY: caller supplies optional output pointers per eglInitialize contract.
+        unsafe {
+            if !major.is_null() {
+                *major = 1;
+            }
+            if !minor.is_null() {
+                *minor = 5;
+            }
+        }
     }
     result
 }

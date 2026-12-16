@@ -13,6 +13,16 @@ pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
 pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
 
 pub const EGL_NONE: u32 = 0x3038;
+pub const EGL_BAD_ATTRIBUTE: u32 = 0x3004;
+pub const EGL_BAD_MATCH: u32 = 0x3009;
+pub const EGL_BAD_PARAMETER: u32 = 0x300C;
+pub const EGL_GL_COLORSPACE: u32 = 0x309D;
+pub const EGL_GL_COLORSPACE_SRGB: u32 = 0x3089;
+pub const EGL_GL_COLORSPACE_LINEAR: u32 = 0x308A;
+pub const EGL_SYNC_FENCE: u32 = 0x30F9;
+pub const EGL_SYNC_CL_EVENT: u32 = 0x30FE;
+pub const EGL_SYNC_NATIVE_FENCE_ANDROID: u32 = 0x3144;
+pub const EGL_SYNC_FLUSH_COMMANDS_BIT: u32 = 0x0001;
 pub const EGL_CONTEXT_MAJOR_VERSION_KHR: u32 = 0x3098;
 pub const EGL_CONTEXT_FLAGS_KHR: u32 = 0x30FC;
 pub const EGL_CONTEXT_OPENGL_DEBUG: u32 = 0x31B0;
@@ -123,6 +133,69 @@ pub fn normalize_gles_context_attrs_pairs(pairs: &[(u32, i32)]) -> (Vec<i32>, Op
     (out, major_idx)
 }
 
+/// Validates and narrows surface creation attributes for gfxstream's EGL 1.4 backend.
+///
+/// Accepts `EGL_GL_COLORSPACE_LINEAR` (stripping it before forwarding), rejects unsupported
+/// `EGL_GL_COLORSPACE_SRGB` with `EGL_BAD_MATCH`, rejects invalid colorspace values or out-of-range
+/// attributes with `EGL_BAD_ATTRIBUTE`, and always terminates with `EGL_NONE`.
+pub fn filter_surface_attrs_pairs(pairs: &[(u32, i64)]) -> Result<Vec<i32>, u32> {
+    let mut out = Vec::with_capacity(pairs.len() * 2 + 1);
+    for &(k, v) in pairs {
+        if k == EGL_GL_COLORSPACE {
+            if v == i64::from(EGL_GL_COLORSPACE_LINEAR) {
+                continue;
+            }
+            if v == i64::from(EGL_GL_COLORSPACE_SRGB) {
+                return Err(EGL_BAD_MATCH);
+            }
+            return Err(EGL_BAD_ATTRIBUTE);
+        }
+        let k32 = i32::try_from(k).map_err(|_| EGL_BAD_ATTRIBUTE)?;
+        let v32 = i32::try_from(v).map_err(|_| EGL_BAD_ATTRIBUTE)?;
+        out.extend([k32, v32]);
+    }
+    out.push(EGL_NONE as i32);
+    Ok(out)
+}
+
+/// Validates EGL 1.5 `eglCreateSync` type/attributes and narrows attributes for `eglCreateSyncKHR`.
+///
+/// Returns `Ok(None)` for `EGL_SYNC_FENCE` (empty attribute list required by EGL 1.5 §3.8.1) and
+/// `Ok(Some(int_attrs))` (`EGL_NONE`-terminated) for `EGL_SYNC_NATIVE_FENCE_ANDROID`.
+pub fn prepare_create_sync_attrs(
+    sync_type: u32,
+    pairs: &[(u32, i64)],
+) -> Result<Option<Vec<i32>>, u32> {
+    match sync_type {
+        EGL_SYNC_FENCE => {
+            if !pairs.is_empty() {
+                return Err(EGL_BAD_ATTRIBUTE);
+            }
+            Ok(None)
+        }
+        EGL_SYNC_NATIVE_FENCE_ANDROID => {
+            let mut int_attrs = Vec::with_capacity(pairs.len() * 2 + 1);
+            for &(k, v) in pairs {
+                let k32 = i32::try_from(k).map_err(|_| EGL_BAD_ATTRIBUTE)?;
+                let v32 = i32::try_from(v).map_err(|_| EGL_BAD_ATTRIBUTE)?;
+                int_attrs.extend([k32, v32]);
+            }
+            int_attrs.push(EGL_NONE as i32);
+            Ok(Some(int_attrs))
+        }
+        EGL_SYNC_CL_EVENT => Err(EGL_BAD_MATCH),
+        _ => Err(EGL_BAD_ATTRIBUTE),
+    }
+}
+
+/// Validates EGL 1.5 `eglClientWaitSync` flags, accepting only `0` or `EGL_SYNC_FLUSH_COMMANDS_BIT`.
+pub fn validate_client_wait_sync_flags(flags: i32) -> Result<(), u32> {
+    if (flags as u32) & !EGL_SYNC_FLUSH_COMMANDS_BIT != 0 {
+        return Err(EGL_BAD_PARAMETER);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +296,66 @@ mod tests {
                 EGL_NONE as i32,
             ]
         );
+    }
+
+    #[test]
+    fn filter_surface_attrs_handles_colorspace_and_empty_lists() {
+        assert_eq!(filter_surface_attrs_pairs(&[]), Ok(vec![EGL_NONE as i32]));
+        assert_eq!(
+            filter_surface_attrs_pairs(&[
+                (0x3057, 64),
+                (EGL_GL_COLORSPACE, i64::from(EGL_GL_COLORSPACE_LINEAR)),
+                (0x3056, 32),
+            ]),
+            Ok(vec![0x3057, 64, 0x3056, 32, EGL_NONE as i32])
+        );
+        assert_eq!(
+            filter_surface_attrs_pairs(&[(EGL_GL_COLORSPACE, i64::from(EGL_GL_COLORSPACE_SRGB))]),
+            Err(EGL_BAD_MATCH)
+        );
+        assert_eq!(
+            filter_surface_attrs_pairs(&[(EGL_GL_COLORSPACE, 0x9999)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            filter_surface_attrs_pairs(&[(0x3057, i64::from(i32::MAX) + 1)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+    }
+
+    #[test]
+    fn create_sync_attrs_and_wait_flags_enforce_egl15_rules() {
+        assert_eq!(prepare_create_sync_attrs(EGL_SYNC_FENCE, &[]), Ok(None));
+        assert_eq!(
+            prepare_create_sync_attrs(EGL_SYNC_FENCE, &[(0x3145, 7)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            prepare_create_sync_attrs(EGL_SYNC_NATIVE_FENCE_ANDROID, &[(0x3145, 7)]),
+            Ok(Some(vec![0x3145, 7, EGL_NONE as i32]))
+        );
+        assert_eq!(
+            prepare_create_sync_attrs(
+                EGL_SYNC_NATIVE_FENCE_ANDROID,
+                &[(0x3145, i64::from(i32::MAX) + 1)]
+            ),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            prepare_create_sync_attrs(EGL_SYNC_CL_EVENT, &[]),
+            Err(EGL_BAD_MATCH)
+        );
+        assert_eq!(
+            prepare_create_sync_attrs(0xdead_beef, &[]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+
+        assert_eq!(validate_client_wait_sync_flags(0), Ok(()));
+        assert_eq!(
+            validate_client_wait_sync_flags(EGL_SYNC_FLUSH_COMMANDS_BIT as i32),
+            Ok(())
+        );
+        assert_eq!(validate_client_wait_sync_flags(0x2), Err(EGL_BAD_PARAMETER));
+        assert_eq!(validate_client_wait_sync_flags(-1), Err(EGL_BAD_PARAMETER));
     }
 }

@@ -61,6 +61,19 @@ fn create_window_surface_for(
     surface
 }
 
+unsafe fn filter_surface_attrs<T: Copy + TryInto<i64>>(attrs: *const T) -> Option<Vec<i32>> {
+    // SAFETY: caller supplies null or an EGL_NONE-terminated attribute pair list.
+    match unsafe { collect_attr_pairs(attrs) }
+        .and_then(|pairs| crate::logic::filter_surface_attrs_pairs(&pairs))
+    {
+        Ok(filtered) => Some(filtered),
+        Err(err) => {
+            backend::error(err);
+            None
+        }
+    }
+}
+
 pub unsafe fn CreateWindowSurface(
     d: EGLDisplay,
     c: EGLConfig,
@@ -71,9 +84,28 @@ pub unsafe fn CreateWindowSurface(
         return ptr::null();
     };
     let Some(logical) = logical else {
-        return call!(CreateWindowSurface, ptr::null(), d, c, win, a);
+        if d.is_null() {
+            backend::error(e::BAD_DISPLAY);
+            return ptr::null();
+        }
+        // SAFETY: caller supplies null or an EGL_NONE-terminated attribute list.
+        let Some(filtered) = (unsafe { filter_surface_attrs(a) }) else {
+            return ptr::null();
+        };
+        return call!(
+            CreateWindowSurface,
+            ptr::null(),
+            d,
+            c,
+            win,
+            filtered.as_ptr()
+        );
     };
-    create_window_surface_for(d, &logical, c, win, a)
+    // SAFETY: caller supplies null or an EGL_NONE-terminated attribute list.
+    let Some(filtered) = (unsafe { filter_surface_attrs(a) }) else {
+        return ptr::null();
+    };
+    create_window_surface_for(d, &logical, c, win, filtered.as_ptr())
 }
 
 pub unsafe fn CreatePlatformWindowSurface(
@@ -92,20 +124,10 @@ pub unsafe fn CreatePlatformWindowSurface(
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
-    let mut attrs = Vec::new();
     // SAFETY: EGL_KHR_platform_wayland passes struct wl_egl_window* directly and EGL_NONE-terminated pairs.
-    if let Err(err) = unsafe {
-        visit_attr_pairs(a, |k, v| {
-            let k32 = i32::try_from(k).map_err(|_| e::BAD_ATTRIBUTE)?;
-            let v32 = i32::try_from(v).map_err(|_| e::BAD_ATTRIBUTE)?;
-            attrs.extend([k32, v32]);
-            Ok(ControlFlow::Continue(()))
-        })
-    } {
-        backend::error(err);
+    let Some(attrs) = (unsafe { filter_surface_attrs(a) }) else {
         return ptr::null();
-    }
-    attrs.push(e::NONE as _);
+    };
     create_window_surface_for(d, &logical, c, win, attrs.as_ptr())
 }
 
@@ -125,7 +147,11 @@ pub unsafe fn CreatePlatformWindowSurfaceEXT(
         backend::error(e::BAD_NATIVE_WINDOW);
         return ptr::null();
     }
-    create_window_surface_for(d, &logical, c, win, a)
+    // SAFETY: caller supplies null or an EGL_NONE-terminated attribute list.
+    let Some(attrs) = (unsafe { filter_surface_attrs(a) }) else {
+        return ptr::null();
+    };
+    create_window_surface_for(d, &logical, c, win, attrs.as_ptr())
 }
 
 macro_rules! pixmap {
@@ -144,13 +170,16 @@ pixmap!(CreatePlatformPixmapSurface, *mut c_void, EGLAttrib);
 pixmap!(CreatePlatformPixmapSurfaceEXT, *mut c_void, i32);
 
 pub unsafe fn CreatePbufferSurface(d: EGLDisplay, c: EGLConfig, a: *const i32) -> EGLSurface {
-    let s = call!(
-        CreatePbufferSurface,
-        ptr::null(),
-        target!(d, ptr::null(), &[], ptr::null()),
-        c,
-        a
-    );
+    if d.is_null() {
+        backend::error(e::BAD_DISPLAY);
+        return ptr::null();
+    }
+    let raw = target!(d, ptr::null(), &[], ptr::null());
+    // SAFETY: caller supplies null or an EGL_NONE-terminated attribute list.
+    let Some(filtered) = (unsafe { filter_surface_attrs(a) }) else {
+        return ptr::null();
+    };
+    let s = call!(CreatePbufferSurface, ptr::null(), raw, c, filtered.as_ptr());
     display::surface(d, s, None);
     s
 }
@@ -292,6 +321,37 @@ pub unsafe fn QuerySurface(
     let Some((raw, is_logical, _window)) = display::target_with_window(d, s) else {
         return e::FALSE;
     };
+    if attribute as u32 == e::GL_COLORSPACE {
+        if d.is_null() {
+            backend::error(e::BAD_DISPLAY);
+            return e::FALSE;
+        }
+        if s.is_null() {
+            backend::error(e::BAD_SURFACE);
+            return e::FALSE;
+        }
+        if value.is_null() {
+            backend::error(e::BAD_PARAMETER);
+            return e::FALSE;
+        }
+        if !is_logical {
+            let mut dummy = 0;
+            if call!(
+                QuerySurface,
+                e::FALSE,
+                raw,
+                s,
+                e::CONFIG_ID as EGLint,
+                &mut dummy
+            ) == e::FALSE
+            {
+                return e::FALSE;
+            }
+        }
+        // SAFETY: `value` is verified non-null above.
+        unsafe { *value = e::GL_COLORSPACE_LINEAR as EGLint };
+        return e::TRUE;
+    }
     if is_logical && attribute as u32 == e::BUFFER_AGE_EXT {
         if s.is_null() {
             backend::error(e::BAD_SURFACE);
