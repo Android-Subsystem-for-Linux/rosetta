@@ -66,3 +66,27 @@ export_artifacts = rule(
         "out_dir": attr.string(default = "build/outputs"),
     },
 )
+
+def _exposed_files_impl(ctx):
+    prefix = ctx.attr.prefix or ctx.label.name
+    outs = []
+    for src in ctx.files.srcs:
+        rel = src.short_path
+        if rel.startswith("../"):
+            parts = rel.split("/", 2)
+            rel = parts[2] if len(parts) == 3 else src.basename
+        out = ctx.actions.declare_file(prefix + "/" + rel)
+        ctx.actions.symlink(output = out, target_file = src)
+        outs.append(out)
+    return [DefaultInfo(files = depset(outs))]
+
+exposed_files = rule(
+    implementation = _exposed_files_impl,
+    attrs = {
+        "prefix": attr.string(default = ""),
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+        ),
+    },
+)

@@ -357,17 +357,17 @@ cc_binary(
     name = "7zz",
     srcs = _CPP_SRCS + _HDRS,
     copts = _COMMON_COPTS,
-    # Link libc++/libc++abi statically so 7zz only requires glibc + libgcc_s at runtime
+    # Link libc++/libc++abi/libunwind statically so 7zz only requires glibc + libm at runtime
     # on both native ARM64 and Box64/xta64 x86_64 guest paths.
     linkopts = [
         "-Wl,-Bstatic",
         "-lc++",
         "-lc++abi",
+        "-lunwind",
         "-Wl,-Bdynamic",
         "-lpthread",
         "-ldl",
         "-lm",
-        "-lgcc_s",
     ],
     tags = ["manual"],
     deps = [":7zip_c"],

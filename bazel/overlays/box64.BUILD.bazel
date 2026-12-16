@@ -1,4 +1,5 @@
 load("@@//bazel/overlays:box64_codegen.bzl", "box64_codegen", "box64_tests_manifest")
+load("@@//bazel/rules:export_artifacts.bzl", "exposed_files")
 load("@@//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 
@@ -461,7 +462,7 @@ cc_library(
 # ---------------------------------------------------------------------------
 # Upstream official 64-bit Linux test suite manifest & data (zero CMake/CTest)
 # ---------------------------------------------------------------------------
-filegroup(
+exposed_files(
     name = "official_tests_data",
     srcs = glob(
         [

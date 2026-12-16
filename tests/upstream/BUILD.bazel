@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel/rules:export_artifacts.bzl", "exposed_files")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
 load(":upstream_bundle.bzl", "upstream_transitioned_files")
 
@@ -50,9 +51,9 @@ filegroup(
     srcs = [":" + name + "_test" for name in _UPSTREAM_PROBES],
 )
 
-alias(
+exposed_files(
     name = "policy_json",
-    actual = "@gvisor_upstream_tests//:policy_json",
+    srcs = ["@gvisor_upstream_tests//:policy_json"],
 )
 
 [
@@ -71,9 +72,10 @@ alias(
             platform = platform,
             tags = ["manual"],
         ),
-        alias(
+        exposed_files(
             name = "rootfs_" + arch,
-            actual = "@upstream_rootfs_" + arch + "//:files",
+            srcs = ["@upstream_rootfs_" + arch + "//:files"],
+            prefix = "upstream_rootfs_" + arch,
         ),
         filegroup(
             name = "runtime_" + arch,

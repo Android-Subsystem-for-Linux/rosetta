@@ -56,10 +56,25 @@ upstream_target_binary = rule(
 )
 
 def _upstream_filegroup_impl(ctx):
-    src_files = []
+    outs = []
+    seen = {}
     for target in ctx.attr.srcs:
-        src_files.extend(target.files.to_list())
-    return [DefaultInfo(files = depset(src_files))]
+        for src in target.files.to_list():
+            rel = src.short_path
+            if rel.startswith("../"):
+                parts = rel.split("/", 2)
+                rel = parts[2] if len(parts) == 3 else src.basename
+            if rel in seen:
+                continue
+            seen[rel] = True
+            out = ctx.actions.declare_file(ctx.label.name + "/" + rel)
+            ctx.actions.symlink(
+                output = out,
+                target_file = src,
+                is_executable = True,
+            )
+            outs.append(out)
+    return [DefaultInfo(files = depset(outs))]
 
 upstream_transitioned_files = rule(
     implementation = _upstream_filegroup_impl,
