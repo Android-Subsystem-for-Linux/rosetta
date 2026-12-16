@@ -44,9 +44,10 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:defs.bzl", _cc_binary = "cc_binary", _cc_library = "cc_library", _cc_test = "cc_test")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("//:_upstream_meta.bzl", "MORE_SHARDS", "MOST_SHARDS")
 
-more_shards = 4
-most_shards = 8
+more_shards = MORE_SHARDS
+most_shards = MOST_SHARDS
 
 cc_toolchain = "@bazel_tools//tools/cpp:toolchain_type"
 gbenchmark = "@com_google_benchmark//:benchmark"
@@ -228,7 +229,22 @@ def go_test(**kwargs):
 
 _TEST_RUNNER_DEFS_BZL = '''"""Syscall test policy collector replacing upstream test/runner/defs.bzl."""
 
-load("//:_upstream_meta.bzl", "BAZEL_VERSION", "BINARY_TARGETS", "COMMIT", "DECLARATION_LINES", "RELEASE", "SOURCE_SHA256")
+load(
+    "//:_upstream_meta.bzl",
+    "BAZEL_VERSION",
+    "BINARY_TARGETS",
+    "COMMIT",
+    "DECLARATION_LINES",
+    "DEFAULT_ADD_DIRECTFS",
+    "DEFAULT_NFTABLES",
+    "DEFAULT_ONE_SANDBOX",
+    "DEFAULT_OVERLAY",
+    "DEFAULT_SHARD_COUNT",
+    "DEFAULT_SIZE",
+    "DEFAULT_TIMEOUT",
+    "RELEASE",
+    "SOURCE_SHA256",
+)
 
 _BAZEL_TIMEOUTS = {
     "short": 60,
@@ -293,8 +309,8 @@ def syscall_test(
         add_host_fifo = False,
         add_host_tty = False,
         add_hostinet = False,
-        add_directfs = True,
-        one_sandbox = True,
+        add_directfs = DEFAULT_ADD_DIRECTFS,
+        one_sandbox = DEFAULT_ONE_SANDBOX,
         iouring = False,
         allow_native = True,
         leak_check = True,
@@ -302,14 +318,14 @@ def syscall_test(
         container = None,
         tags = None,
         save = None,
-        size = "medium",
-        overlay = False,
-        nftables = False,
+        size = DEFAULT_SIZE,
+        overlay = DEFAULT_OVERLAY,
+        nftables = DEFAULT_NFTABLES,
         perf = False,
         kvm_use_cpu_nums = False,
         in_sandbox_cgroup = "v1",
-        timeout = None,
-        shard_count = 1,
+        timeout = DEFAULT_TIMEOUT,
+        shard_count = DEFAULT_SHARD_COUNT,
         **_kwargs):
     _ = (
         use_tmpfs,

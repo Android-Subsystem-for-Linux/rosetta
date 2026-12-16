@@ -89,8 +89,10 @@ def extract_sysroot(tars, out_dir, extra_symlinks=None):
                     os.link(src, target)
                 elif member.isfile():
                     os.makedirs(os.path.dirname(target), exist_ok=True)
-                    if os.path.lexists(target):
+                    if os.path.islink(target):
                         os.unlink(target)
+                    elif os.path.exists(target):
+                        os.chmod(target, 0o644)
                     with tf.extractfile(member) as src_f, open(target, "wb") as dst_f:
                         dst_f.write(src_f.read())
                     mode = 0o755 if (member.mode & 0o111) else 0o644

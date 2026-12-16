@@ -36,12 +36,32 @@ def _gfxstream_impl(rctx):
         "BUILD.bazel": True,
         "MODULE.bazel": True,
         "REPO.bazel": True,
+        "build_variables.bzl": True,
         "third_party": True,
     }
     for entry in gfx.readdir():
         if entry.basename in skip_top:
             continue
         rctx.symlink(entry, entry.basename)
+
+    # Upstream gfxstream assumes Clang + lld on Linux; strip lld-only linker
+    # flags and GCC-only warnings (-Wshadow on ctor params, -Winvalid-offsetof)
+    # so host tests build with GCC + GNU ld on RBE and Linux CI runners.
+    _rewrite_gfxstream_build(
+        rctx,
+        gfx.get_child("build_variables.bzl"),
+        "build_variables.bzl",
+        extra_replaces = (
+            (
+                '    "@platforms//os:linux": [\n        "-Werror",\n    ],',
+                '    "@platforms//os:linux": [\n        "-Werror",\n        "-Wno-shadow",\n        "-Wno-invalid-offsetof",\n    ],',
+            ),
+            (
+                '    "@platforms//os:linux": [\n        "-Wl,--warn-backrefs",\n        "-Wl,--warn-backrefs-exclude=*llvm*",\n        "-Wl,--fatal-warnings",\n    ],',
+                '    "@platforms//os:linux": [\n        "-Wl,--fatal-warnings",\n    ],',
+            ),
+        ),
+    )
 
     tp_src = gfx.get_child("third_party")
     rewrite_subpkgs = {
@@ -93,7 +113,10 @@ def _gfxstream_impl(rctx):
             ),
             "BUILD.drm.bazel": (
                 (
+                    # Matches literal make-variable syntax inside upstream Mesa's BUILD.drm.bazel.
+                    # buildifier: disable=make-location
                     '"python3 $(location :',
+                    # buildifier: disable=make-location
                     '"$(location :',
                 ),
             ),

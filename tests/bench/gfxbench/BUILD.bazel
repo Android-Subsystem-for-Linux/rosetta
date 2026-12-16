@@ -11,6 +11,11 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["include/drm_wrapper.h"],
+)
+
 _SRCS = glob(["src/**/*.rs"])
 
 cargo_build_script(
@@ -25,13 +30,13 @@ cargo_build_script(
     crate_name = "build_script_build",
     data = [
         "include/drm_wrapper.h",
-        "@mesa//:meson.build",
-        "@mesa//:winsys_window_hdrs",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "@linux_arm64_gnu_sysroot//:sysroot",
         "@linux_arm64_gnu_sysroot//:sysroot_marker",
+        "@mesa//:meson.build",
+        "@mesa//:winsys_window_hdrs",
     ],
     edition = "2024",
     rundir = ".",
@@ -94,16 +99,16 @@ rust_binary(
 
 platform_binary(
     name = "gfxbench",
+    src = ":gfxbench_linux_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_gnu",
-    src = ":gfxbench_linux_raw",
 )
 
 platform_binary(
     name = "gfxbench_android",
+    src = ":gfxbench_android_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:android_arm64_api29",
-    src = ":gfxbench_android_raw",
 )
 
 rust_test(
@@ -113,10 +118,12 @@ rust_test(
     crate_root = "src/main.rs",
     edition = "2024",
     deps = [
-        ":build_script_android",
         "@crates//:libc",
         "@crates//:libloading",
-    ],
+    ] + select({
+        "@platforms//os:linux": [":build_script_linux"],
+        "//conditions:default": [":build_script_android"],
+    }),
 )
 
 rust_clippy_test(
