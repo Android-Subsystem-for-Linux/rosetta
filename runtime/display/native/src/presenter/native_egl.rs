@@ -402,6 +402,12 @@ impl NativeEglPresenter {
         (fence, used_cbs)
     }
 
+    /// Drains any pending per-ColorBuffer read release fences accumulated by fallback EGL
+    /// composition when `SurfaceControlPresenter` transitions back to direct scanout.
+    pub fn drain_release_fences(&mut self) -> HashMap<u32, OwnedFd> {
+        self.collect_replaced_fences(&[], None)
+    }
+
     fn collect_replaced_fences(
         &mut self,
         used_cbs: &[u32],

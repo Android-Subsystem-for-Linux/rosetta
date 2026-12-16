@@ -12,7 +12,6 @@ use std::sync::{Arc, RwLock};
 use ndk::native_window::NativeWindow;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use crate::gpu_registry::GpuRegistry;
 use crate::kms::KmsDisplayConfig;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
@@ -180,9 +179,8 @@ impl NativeDisplaySession {
             DisplayError::msg(format!("create display socket dir {socket_dir}: {e}"))
         })?;
 
-        let gpu_registry = Arc::new(GpuRegistry::new());
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
-        let video_frames = Arc::new(VideoFrameStore::new(Arc::clone(&gpu_registry)));
+        let video_frames = Arc::new(VideoFrameStore::new());
         let video_bridge = Arc::new(VideoCommandBridge::new());
         let video_server = if !video_caps.is_empty() {
             match VideoServer::start(
@@ -211,7 +209,6 @@ impl NativeDisplaySession {
         let stack_result = start_display_stack(DisplayStackConfig {
             dir,
             initial_config: initial_kms_config,
-            gpu_registry,
             syncobj_registry,
             video_frames,
             video_decode_supported,
@@ -224,10 +221,12 @@ impl NativeDisplaySession {
         let (resolved_info, running) = match stack_result {
             Ok(pair) => pair,
             Err(err) => {
+                // Close bridge before shutting down `VideoServer` so any pending client RPCs fail
+                // immediately instead of blocking forever before `VideoDecoderHost` has started.
+                video_bridge.close();
                 if let Some(srv) = video_server {
                     srv.shutdown().await;
                 }
-                video_bridge.close();
                 return Err(err);
             }
         };

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_uint};
-use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
 use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
@@ -121,16 +121,7 @@ fn create_offscreen_target(
     })
 }
 
-fn wait_release_fence(api: &EglApi, display: EglDisplay, has_native_fence: bool, fence: OwnedFd) {
-    if has_native_fence
-        && api.egl_create_sync_khr.is_some()
-        && api.egl_wait_sync_khr.is_some()
-        && api.egl_destroy_sync_khr.is_some()
-    {
-        wait_acquire_fence_on_gpu(api, display, true, fence);
-        return;
-    }
-    let fd = fence.as_fd();
+fn poll_sync_fd_cpu(fd: BorrowedFd<'_>) {
     let mut pfds = [rustix::event::PollFd::new(
         &fd,
         rustix::event::PollFlags::IN,
@@ -140,6 +131,10 @@ fn wait_release_fence(api: &EglApi, display: EglDisplay, has_native_fence: bool,
         tv_nsec: 500_000_000,
     };
     let _ = rustix::event::poll(&mut pfds, Some(&timeout));
+}
+
+fn wait_release_fence(api: &EglApi, display: EglDisplay, has_native_fence: bool, fence: OwnedFd) {
+    wait_acquire_fence_on_gpu(api, display, has_native_fence, fence);
 }
 
 #[derive(Default)]
@@ -349,6 +344,7 @@ pub fn wait_acquire_fence_on_gpu(
     fence: OwnedFd,
 ) {
     if !has_native_fence {
+        poll_sync_fd_cpu(fence.as_fd());
         return;
     }
     let (Some(create_sync), Some(wait_sync), Some(destroy_sync)) = (
@@ -356,6 +352,7 @@ pub fn wait_acquire_fence_on_gpu(
         api.egl_wait_sync_khr,
         api.egl_destroy_sync_khr,
     ) else {
+        poll_sync_fd_cpu(fence.as_fd());
         return;
     };
     let raw_fd = fence.into_raw_fd();
@@ -363,8 +360,9 @@ pub fn wait_acquire_fence_on_gpu(
     // SAFETY: `raw_fd` is a valid kernel `sync_file` FD; EGL takes ownership on success.
     let sync = unsafe { create_sync(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
     if sync == EGL_NO_SYNC_KHR {
-        // SAFETY: EGL did not adopt `raw_fd` on error; close it to avoid leaking.
-        unsafe { libc::close(raw_fd) };
+        // SAFETY: EGL did not adopt `raw_fd` on error; fall back to CPU wait and close it.
+        let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        poll_sync_fd_cpu(owned.as_fd());
         return;
     }
     // SAFETY: Enqueueing GPU-side wait and immediately deleting client handle.
@@ -438,7 +436,8 @@ fn compile_shader(kind: c_uint, src: &str) -> Result<c_uint, String> {
             );
             glDeleteShader(shader);
         }
-        let msg = String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned();
+        let used = (len.max(0) as usize).min(log.len());
+        let msg = String::from_utf8_lossy(&log[..used]).into_owned();
         return Err(format!("shader compile failed: {msg}"));
     }
     Ok(shader)
@@ -488,7 +487,8 @@ pub fn compile_program() -> Result<ShaderProgram, String> {
             );
             glDeleteProgram(program);
         }
-        let msg = String::from_utf8_lossy(&log[..len.max(0) as usize]).into_owned();
+        let used = (len.max(0) as usize).min(log.len());
+        let msg = String::from_utf8_lossy(&log[..used]).into_owned();
         return Err(format!("program link failed: {msg}"));
     }
 

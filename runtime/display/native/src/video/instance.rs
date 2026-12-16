@@ -239,13 +239,21 @@ impl DecoderInstance {
                     }
                 };
                 drop(img);
-                Some((cpu_fd, 0u32, sy, suv, uv_off, None))
+                let stale = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .generation
+                    != generation;
+                if stale {
+                    None
+                } else {
+                    Some((cpu_fd, 0u32, sy, suv, uv_off, None))
+                }
             } else {
-                match create_video_token_memfd().and_then(|fd| {
-                    let handle = self.frame_store.insert(Arc::clone(&img), fd.as_fd())?;
-                    Ok((fd, handle))
-                }) {
-                    Ok((fd, handle)) => {
+                match create_video_token_memfd() {
+                    Ok(fd) => {
+                        let handle = self.frame_store.insert(Arc::clone(&img));
                         let (stale, prev_handle) = {
                             let mut st = self
                                 .state

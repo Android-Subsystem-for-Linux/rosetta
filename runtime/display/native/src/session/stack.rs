@@ -10,7 +10,6 @@ use tokio::sync::mpsc;
 use tokio::task;
 
 use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
-use crate::gpu_registry::GpuRegistry;
 use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
@@ -300,7 +299,6 @@ impl RunningSession {
 pub(super) struct DisplayStackConfig {
     pub(super) dir: PathBuf,
     pub(super) initial_config: KmsDisplayConfig,
-    pub(super) gpu_registry: Arc<GpuRegistry>,
     pub(super) syncobj_registry: Arc<SyncobjRegistry>,
     pub(super) video_frames: Arc<VideoFrameStore>,
     pub(super) video_decode_supported: bool,
@@ -321,7 +319,6 @@ struct BlockingCoreResult {
 
 fn start_blocking_core(
     dir: &std::path::Path,
-    gpu_registry: Arc<GpuRegistry>,
     syncobj_registry: Arc<SyncobjRegistry>,
     video_frames: Arc<VideoFrameStore>,
     video_decode_supported: bool,
@@ -337,7 +334,6 @@ fn start_blocking_core(
     let resolver_guard = ExternalAhbResolverGuard::register(&video_frames);
     let kumquat = KumquatServer::start(
         dir.join("gpu"),
-        gpu_registry,
         syncobj_registry,
         probed_vulkan.clone(),
         video_decode_supported,
@@ -383,7 +379,7 @@ fn start_blocking_core(
         {
             for (&cb_handle, fence) in release_fences {
                 if is_video_frame_handle(cb_handle)
-                    && let Ok(dup_fence) = rustix::io::dup(fence)
+                    && let Ok(dup_fence) = rustix::io::fcntl_dupfd_cloexec(fence, 0)
                 {
                     video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
                 }
@@ -426,7 +422,6 @@ pub(super) async fn start_display_stack(
     let DisplayStackConfig {
         dir,
         initial_config,
-        gpu_registry,
         syncobj_registry,
         video_frames,
         video_decode_supported,
@@ -445,7 +440,6 @@ pub(super) async fn start_display_stack(
     } = task::spawn_blocking(move || {
         start_blocking_core(
             &dir_for_core,
-            gpu_registry,
             syncobj_registry,
             video_frames,
             video_decode_supported,

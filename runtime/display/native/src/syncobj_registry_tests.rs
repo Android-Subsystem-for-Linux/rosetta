@@ -1,7 +1,5 @@
 use super::*;
 use std::os::fd::FromRawFd;
-use std::sync::mpsc;
-use std::time::Duration;
 
 fn make_pipe_pair() -> (OwnedFd, OwnedFd) {
     let mut fds = [-1 as libc::c_int; 2];
@@ -15,7 +13,7 @@ fn make_pipe_pair() -> (OwnedFd, OwnedFd) {
 fn shared_page_tracks_materialized_and_signaled_points() {
     let reg = SyncobjRegistry::new();
     let (id, carrier_fd, _notify_fd) = reg.create(false).expect("create syncobj");
-    let timeline = reg.lookup_fd(carrier_fd.as_fd()).expect("lookup by fd");
+    let timeline = reg.lookup_id(id).expect("lookup by id");
     assert_eq!(timeline.id(), id);
     assert_eq!(timeline.materialized_point(), 0);
     assert_eq!(timeline.signaled_point(), 0);
@@ -40,15 +38,16 @@ fn shared_page_tracks_materialized_and_signaled_points() {
     timeline.signal_point(3, Some(fence_r));
     assert_eq!(peer_page.materialized_point.load(Ordering::Acquire), 3);
     assert_eq!(peer_page.signaled_point.load(Ordering::Acquire), 0);
+    assert!(timeline.export_point_fd(3).expect("export").is_some());
 
-    // Signal the host fence pipe and mark signaled.
+    // Signal the host fence pipe; export observes POLLIN and advances signaled_point.
     let one: u8 = 1;
     // SAFETY: Valid pipe write end.
     assert_eq!(
         unsafe { libc::write(fence_w.as_raw_fd(), (&one as *const u8).cast(), 1) },
         1
     );
-    timeline.mark_point_signaled(3);
+    assert!(timeline.export_point_fd(3).expect("export ready").is_none());
     assert_eq!(peer_page.signaled_point.load(Ordering::Acquire), 3);
 
     // SAFETY: Unmapping `peer_ptr` mapped above.
@@ -57,39 +56,42 @@ fn shared_page_tracks_materialized_and_signaled_points() {
     }
     reg.remove(id);
     assert!(reg.lookup_id(id).is_none());
-    assert!(reg.lookup_fd(carrier_fd.as_fd()).is_none());
 }
 
 #[test]
-fn out_of_order_materialization_wakes_waiter() {
+fn out_of_order_timeline_points_preserve_monotonic_signaled_point() {
     let reg = SyncobjRegistry::new();
-    let (id, carrier_fd, _notify_fd) = reg.create(false).expect("create");
-    let timeline = reg.lookup_fd(carrier_fd.as_fd()).expect("lookup");
+    let (id, _carrier_fd, _notify_fd) = reg.create(false).expect("create");
+    let timeline = reg.lookup_id(id).expect("lookup");
 
-    let (tx, rx) = mpsc::channel();
-    let sub = timeline.take_or_subscribe_point(5, move |fd| {
-        let _ = tx.send(fd.is_some());
-    });
-    assert!(sub.is_err());
-
+    // Materialize point 2 with an unsignaled fence, then point 5 as already signaled.
+    // Querying point 5 must NOT advance signaled_point past the still-pending point 2.
     let (fence_r, fence_w) = make_pipe_pair();
-    timeline.signal_point(5, Some(fence_r));
-    let got_fence = rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("waiter must fire on materialization");
-    assert!(got_fence);
+    timeline.signal_point(2, Some(fence_r));
+    timeline.signal_point(5, None);
+    assert_eq!(timeline.materialized_point(), 5);
+    assert_eq!(timeline.signaled_point(), 0);
+    assert!(
+        timeline
+            .export_point_fd(5)
+            .expect("point 5 ready")
+            .is_none()
+    );
+    assert_eq!(timeline.signaled_point(), 0);
 
-    // Once the fence becomes readable, immediate query sees signaled state.
+    // Once point 2's fence signals, signaled_point advances through 5.
     let one: u8 = 1;
     // SAFETY: Valid pipe write end.
     assert_eq!(
         unsafe { libc::write(fence_w.as_raw_fd(), (&one as *const u8).cast(), 1) },
         1
     );
-    let ready = timeline
-        .take_or_subscribe_point(5, |_| panic!("already ready"))
-        .expect("must be ready");
-    assert!(ready.is_none());
+    assert!(
+        timeline
+            .export_point_fd(2)
+            .expect("point 2 ready")
+            .is_none()
+    );
     assert_eq!(timeline.signaled_point(), 5);
     reg.remove(id);
 }
@@ -97,8 +99,8 @@ fn out_of_order_materialization_wakes_waiter() {
 #[test]
 fn binary_signal_and_reset() {
     let reg = SyncobjRegistry::new();
-    let (_id, carrier_fd, _notify_fd) = reg.create(true).expect("create signaled");
-    let timeline = reg.lookup_fd(carrier_fd.as_fd()).expect("lookup");
+    let (id, _carrier_fd, _notify_fd) = reg.create(true).expect("create signaled");
+    let timeline = reg.lookup_id(id).expect("lookup");
     assert_eq!(timeline.materialized_point(), 1);
     assert_eq!(timeline.signaled_point(), 1);
     assert!(timeline.export_point_fd(0).expect("export").is_none());

@@ -357,7 +357,7 @@ async fn run_kms_server(
             biased;
             _ = stop_rx.changed() => break,
             Some(msg) = control_rx.recv() => {
-                state.handle_control(msg, active_conn.as_ref()).await;
+                state.handle_control(msg, active_conn.as_ref(), &mut pace_sleep).await;
                 if let Some(deadline) = state.mode_match_deadline() {
                     mode_match_sleep.as_mut().reset(deadline);
                 }
@@ -366,7 +366,7 @@ async fn run_kms_server(
                 state.handle_frame_result(res, active_conn.as_ref(), &mut pace_sleep).await;
             }
             Some(ts_ns) = receivers.vblank_rx.recv() => {
-                state.handle_vblank(ts_ns, active_conn.as_ref()).await;
+                state.handle_vblank(ts_ns, active_conn.as_ref(), &mut pace_sleep).await;
             }
             Some(()) = receivers.redraw_rx.recv() => {
                 state.resubmit_for_redraw();
@@ -379,7 +379,7 @@ async fn run_kms_server(
                 state.submit_prepared(commit, &mut pace_sleep);
             }
             () = &mut pace_sleep, if has_paced => {
-                state.fire_paced_completion(active_conn.as_ref()).await;
+                state.fire_paced_completion(active_conn.as_ref(), &mut pace_sleep).await;
             }
             () = &mut mode_match_sleep, if has_mode_match => {
                 state.on_mode_match_timeout();
@@ -512,13 +512,8 @@ async fn handle_rpc_packet(
             }
         }
         KMS_OP_WAIT_VBLANK => {
-            let errno = if decode_wait_vblank(payload).is_some() {
-                state.pending_vblank_wait = true;
-                if state.attached {
-                    state.backend.request_vblank();
-                } else {
-                    state.arm_paced_completion(None, true, pace_timer);
-                }
+            let errno = if let Some(target_seq) = decode_wait_vblank(payload) {
+                state.request_vblank_until(target_seq, pace_timer);
                 0
             } else {
                 libc::EINVAL as u32

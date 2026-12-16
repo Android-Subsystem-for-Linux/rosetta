@@ -1,15 +1,14 @@
 //! Shared handle store mapping `0xC000_0000..=0xFFFF_FFFF` handles to zero-copy hardware-decoded
-//! `OwnedVideoImage` frames so V4L2, `GpuRegistry`, `WaylandServer`, `SurfaceControlPresenter`,
-//! and `NativeEglPresenter` share a single refcounted lifetime.
+//! `OwnedVideoImage` frames so V4L2, `KmsServer`, `SurfaceControlPresenter`, and
+//! `NativeEglPresenter` share a single refcounted lifetime.
 
 use std::collections::HashMap;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 use crate::bridge;
-use crate::gpu_registry::GpuRegistry;
 use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
@@ -34,14 +33,18 @@ struct StoreInner {
 }
 
 pub struct VideoFrameStore {
-    gpu_registry: Arc<GpuRegistry>,
     inner: Mutex<StoreInner>,
 }
 
+impl Default for VideoFrameStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VideoFrameStore {
-    pub fn new(gpu_registry: Arc<GpuRegistry>) -> Self {
+    pub fn new() -> Self {
         Self {
-            gpu_registry,
             inner: Mutex::new(StoreInner {
                 next_id: VIDEO_FRAME_ID_BASE,
                 entries: HashMap::new(),
@@ -49,34 +52,23 @@ impl VideoFrameStore {
         }
     }
 
-    /// Registers a freshly acquired video frame alongside its host `memfd` token in `GpuRegistry`.
-    /// Initial refcount is 1 (owned by the V4L2 capture slot until released or re-queued).
-    pub fn insert(
-        &self,
-        image: Arc<OwnedVideoImage>,
-        token_fd: BorrowedFd<'_>,
-    ) -> Result<u32, String> {
-        let id = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let id = alloc_video_id(&mut guard);
-            guard.entries.insert(
-                id,
-                VideoFrameEntry {
-                    image,
-                    refs: 1,
-                    imported_to_gl: false,
-                },
-            );
-            id
-        };
-        if let Err(err) = self.gpu_registry.register_fd(token_fd, id) {
-            self.release(id, None);
-            return Err(err);
-        }
-        Ok(id)
+    /// Registers a freshly acquired video frame with initial refcount 1 (owned by the V4L2 capture
+    /// slot until released or re-queued).
+    pub fn insert(&self, image: Arc<OwnedVideoImage>) -> u32 {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = alloc_video_id(&mut guard);
+        guard.entries.insert(
+            id,
+            VideoFrameEntry {
+                image,
+                refs: 1,
+                imported_to_gl: false,
+            },
+        );
+        id
     }
 
     pub fn inc_ref(&self, handle: u32) -> bool {
@@ -114,7 +106,6 @@ impl VideoFrameStore {
             }
         };
         if let Some((img, imported_to_gl)) = dropped {
-            self.gpu_registry.remove_handle(handle);
             if imported_to_gl {
                 bridge::close_color_buffer(handle);
             }

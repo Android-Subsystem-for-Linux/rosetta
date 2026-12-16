@@ -106,7 +106,18 @@ impl VideoServer {
             });
         }
 
-        let copy_len = (input.len as usize).min(dst.len());
+        if (input.len as usize) > dst.len() {
+            warn!(
+                "video decoder {decoder_id}: input frame ({} bytes) exceeds MediaCodec buffer ({} bytes)",
+                input.len,
+                dst.len()
+            );
+            if let Some(buf_idx) = input.buf_index {
+                inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EINVAL), Vec::new());
+            }
+            return None;
+        }
+        let copy_len = input.len as usize;
         let mut status = 0i32;
         if let Some(ref fd) = input.fd {
             let mut filled = 0usize;
@@ -118,6 +129,7 @@ impl VideoServer {
                 ) {
                     Ok(0) => break,
                     Ok(n) => filled += n,
+                    Err(rustix::io::Errno::INTR) => {}
                     Err(err) => {
                         warn!("video decoder {decoder_id}: pread input failed: {err}");
                         status = -libc::EIO;
@@ -146,6 +158,9 @@ impl VideoServer {
                 pts_us: input.pts_us,
                 flags: mc_flags,
             });
+        }
+        if let Some(buf_idx) = input.buf_index {
+            inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EINVAL), Vec::new());
         }
         None
     }
@@ -312,9 +327,14 @@ impl VideoServer {
             if st.generation != generation {
                 return;
             }
-            st.in_flight_fills
+            let buf_idx = st
+                .in_flight_fills
                 .remove(&mc_index)
-                .and_then(|inp| inp.buf_index)
+                .and_then(|inp| inp.buf_index);
+            if !st.idle_mc_inputs.contains(&mc_index) {
+                st.idle_mc_inputs.push_back(mc_index);
+            }
+            buf_idx
         };
         if let Some(buf_idx) = removed_buf_idx {
             inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EIO), Vec::new());
@@ -354,8 +374,15 @@ impl VideoServer {
     }
 
     pub async fn shutdown(&self) {
+        const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
         let _ = self.stop_tx.send(true);
-        if let Some(handle) = self.accept_task.lock().await.take() {
+        if let Some(mut handle) = self.accept_task.lock().await.take()
+            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
+                .await
+                .is_err()
+        {
+            self.bridge.close();
+            handle.abort();
             let _ = handle.await;
         }
         let active: Vec<Arc<DecoderInstance>> = {
@@ -366,13 +393,15 @@ impl VideoServer {
             map.drain().map(|(_, v)| v).collect()
         };
         for inst in active {
-            let _ = self
-                .bridge
-                .request(|request_id| NativeVideoCommand::Destroy {
-                    request_id,
-                    decoder_id: inst.id,
-                })
-                .await;
+            let _ = tokio::time::timeout(
+                SHUTDOWN_TIMEOUT,
+                self.bridge
+                    .request(|request_id| NativeVideoCommand::Destroy {
+                        request_id,
+                        decoder_id: inst.id,
+                    }),
+            )
+            .await;
             inst.release_all_captures();
         }
         self.bridge.close();

@@ -52,19 +52,31 @@ pub fn probe_hardware_vulkan(
 ) -> Result<Option<VulkanDeviceInfo>, String> {
     if let Some(cfg) = custom {
         let (loader, dev_id, ino) = open_custom_vulkan_loader(cfg)?;
-        let static_fn = StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr())
-            .map_err(|e| format!("custom Vulkan driver missing vkGetInstanceProcAddr: {e}"))?;
+        let static_fn = match StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr()) {
+            Ok(f) => f,
+            Err(e) => {
+                // SAFETY: `loader.handle` was opened by `open_adrenotools_vulkan` and never published.
+                unsafe { libc::dlclose(loader.handle.as_ptr()) };
+                return Err(format!(
+                    "custom Vulkan driver missing vkGetInstanceProcAddr: {e}"
+                ));
+            }
+        };
         // SAFETY: `loader.handle` stays loaded for the DisplayRole process lifetime and exports
         // Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
         let entry = unsafe { Entry::from_static_fn(static_fn) };
-        let selected =
-            probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))).map_err(|reason| {
+        let selected = match probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))) {
+            Ok(selected) => selected,
+            Err(reason) => {
                 set_vulkan_loader(None);
-                format!(
+                // SAFETY: `entry` has no live VkInstance and `loader.handle` was never published.
+                unsafe { libc::dlclose(loader.handle.as_ptr()) };
+                return Err(format!(
                     "custom Vulkan driver '{}' failed probe: {reason}",
                     cfg.driver_path
-                )
-            })?;
+                ));
+            }
+        };
         // Keep `loader.handle` alive for gfxstream's process lifetime so it reuses the exact
         // isolated libvulkan.so instance without creating a second linker namespace.
         set_vulkan_loader(Some(loader.handle));
@@ -131,7 +143,7 @@ fn open_custom_vulkan_loader(
 
 fn verify_custom_driver_mapped(driver_path: &str, dev_id: u64, ino: u64) -> Result<(), String> {
     let dev_major = ((dev_id >> 8) & 0xfff) | ((dev_id >> 32) & !0xfff);
-    let dev_minor = (dev_id & 0xff) | ((dev_id >> 12) & !0xff);
+    let dev_minor = (dev_id & 0xff) | ((dev_id >> 12) & 0xffff_ff00);
     let maps = std::fs::read_to_string("/proc/self/maps")
         .map_err(|e| format!("read /proc/self/maps to verify custom driver: {e}"))?;
     if !proc_maps_contains_file(&maps, dev_major, dev_minor, ino) {

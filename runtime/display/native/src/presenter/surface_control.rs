@@ -250,12 +250,16 @@ impl SurfaceControlPresenter {
 
         let fallback_release =
             self.detach_unused_slots(tx, &used_buf_slots, color_idx, false, &mut replaced_by_sc);
+        let extra_release_fences = self
+            .fallback_egl
+            .as_mut()
+            .map_or_default(NativeEglPresenter::drain_release_fences);
         apply_transaction(
             tx,
             seq,
             vsync_time_ns,
             replaced_by_sc,
-            HashMap::new(),
+            extra_release_fences,
             fallback_release,
             on_frame_result,
         );

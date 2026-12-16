@@ -454,11 +454,37 @@ unsafe fn upload_fd_into_locked(
 
     // Stream through a reusable heap strip buffer so we never allocate 64 KiB on the stack or
     // read back from write-combining gralloc memory when swizzling or repacking strided damage.
-    let rows_per_strip = (UNSEALED_STRIP_BYTES / src_stride).max(1).min(rect.height);
-    let strip_bytes = rows_per_strip * src_stride;
     let mut scratch_guard = scratch
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if src_stride > UNSEALED_STRIP_BYTES {
+        if scratch_guard.len() < row_bytes {
+            scratch_guard.resize(row_bytes, 0);
+        }
+        let row_buf = &mut scratch_guard[..row_bytes];
+        for r in 0..rect.height {
+            let row_off = r
+                .checked_mul(src_stride)
+                .and_then(|v| first_row_off.checked_add(v))
+                .and_then(|v| v.checked_add(x_bytes))
+                .ok_or(ShmUploadError::InvalidSource("shm offset overflow"))?;
+            pread_exact_bytes(fd, row_buf, row_off as u64)?;
+            let y = rect.y + r;
+            // SAFETY: Destination row lies strictly within locked AHB bounds.
+            let dst_row = unsafe {
+                std::slice::from_raw_parts_mut(base.add(y * dst_stride_bytes + x_bytes), row_bytes)
+            };
+            if cpu_swizzle_rb {
+                copy_swizzle_bgra_to_rgba_row(row_buf, dst_row);
+            } else {
+                dst_row.copy_from_slice(row_buf);
+            }
+        }
+        return Ok(());
+    }
+
+    let rows_per_strip = (UNSEALED_STRIP_BYTES / src_stride).max(1).min(rect.height);
+    let strip_bytes = rows_per_strip * src_stride;
     if scratch_guard.len() < strip_bytes {
         scratch_guard.resize(strip_bytes, 0);
     }
@@ -468,7 +494,10 @@ unsafe fn upload_fd_into_locked(
     while row_start < rect.height {
         let chunk_rows = (rect.height - row_start).min(rows_per_strip);
         let chunk_bytes = chunk_rows * src_stride;
-        let file_off = first_row_off + row_start * src_stride;
+        let file_off = row_start
+            .checked_mul(src_stride)
+            .and_then(|v| first_row_off.checked_add(v))
+            .ok_or(ShmUploadError::InvalidSource("shm offset overflow"))?;
         pread_exact_bytes(fd, &mut strip[..chunk_bytes], file_off as u64)?;
         for r in 0..chunk_rows {
             let y = rect.y + row_start + r;
@@ -514,19 +543,23 @@ fn pread_exact<'a>(
     dst: &'a mut [MaybeUninit<u8>],
     mut offset: u64,
 ) -> Result<&'a [u8], ShmUploadError> {
-    let mut rem = &mut dst[..];
-    while !rem.is_empty() {
-        let (init, rest) = pread(fd, rem, offset)
-            .map_err(|_| ShmUploadError::InvalidSource("shm pread failed"))?;
+    let mut pos = 0usize;
+    while pos < dst.len() {
+        let (init, _) = match pread(fd, &mut dst[pos..], offset) {
+            Ok(pair) => pair,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return Err(ShmUploadError::InvalidSource("shm pread failed")),
+        };
         if init.is_empty() {
             return Err(ShmUploadError::InvalidSource(
                 "shm fd truncated below declared pool size",
             ));
         }
-        offset += init.len() as u64;
-        rem = rest;
+        let n = init.len();
+        pos += n;
+        offset += n as u64;
     }
-    // SAFETY: The loop exited only when `rem.is_empty()`, so every byte in `dst` was written by
+    // SAFETY: The loop exited only when `pos == dst.len()`, so every byte in `dst` was written by
     // `rustix::io::pread`.
     Ok(unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), dst.len()) })
 }

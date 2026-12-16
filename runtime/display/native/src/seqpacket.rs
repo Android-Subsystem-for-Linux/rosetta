@@ -187,8 +187,11 @@ fn sendmsg_once(
 
     loop {
         let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
-        if !fds.is_empty() {
-            anc.push(SendAncillaryMessage::ScmRights(fds));
+        if !fds.is_empty() && !anc.push(SendAncillaryMessage::ScmRights(fds)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("seqpacket SCM_RIGHTS exceeds 8-FD limit ({})", fds.len()),
+            ));
         }
         match sendmsg(sock, iov, &mut anc, flags) {
             Ok(n) => return Ok(n),
@@ -200,6 +203,8 @@ fn sendmsg_once(
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    use rustix::net::ReturnFlags;
+
     let mut cmsg_space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut iov = [IoSliceMut::new(buf)];
     let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
@@ -210,6 +215,15 @@ fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usi
         if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
             fds.extend(iter);
         }
+    }
+    if msg
+        .flags
+        .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "seqpacket message or ancillary FD list truncated",
+        ));
     }
     Ok((msg.bytes, fds))
 }

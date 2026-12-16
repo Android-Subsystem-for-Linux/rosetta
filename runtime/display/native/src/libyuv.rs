@@ -235,9 +235,14 @@ pub unsafe fn android420_to_nv12(
         .width
         .checked_mul(crop.height)
         .ok_or_else(|| "NV12 Y plane size overflow".to_string())?;
-    let uv_row_bytes = uv_w * 2;
+    let uv_row_bytes = uv_w
+        .checked_mul(2)
+        .ok_or_else(|| "NV12 UV stride overflow".to_string())?;
+    let uv_size = uv_row_bytes
+        .checked_mul(uv_h)
+        .ok_or_else(|| "NV12 UV plane size overflow".to_string())?;
     let total = y_size
-        .checked_add(uv_row_bytes * uv_h)
+        .checked_add(uv_size)
         .ok_or_else(|| "NV12 total buffer size overflow".to_string())?;
     if dst.len() < total {
         return Err(format!(

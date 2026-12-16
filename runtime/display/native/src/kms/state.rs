@@ -50,7 +50,7 @@ pub(super) struct ServerState {
     pub(super) pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
     pub(super) last_active_planes: Vec<SavedPlaneSpec>,
     pub(super) in_flight: Option<InFlightCommit>,
-    pub(super) pending_vblank_wait: bool,
+    pub(super) vblank_wait_target_seq: Option<u64>,
     paced_completion: Option<PacedCompletion>,
     pub(super) ready_emitted: bool,
 }
@@ -82,7 +82,7 @@ impl ServerState {
             pending_release: VecDeque::new(),
             last_active_planes: Vec::new(),
             in_flight: None,
-            pending_vblank_wait: false,
+            vblank_wait_target_seq: None,
             paced_completion: None,
             ready_emitted: false,
         }
@@ -152,7 +152,7 @@ impl ServerState {
         self.pending_release.clear();
         self.last_active_planes.clear();
         self.in_flight = None;
-        self.pending_vblank_wait = false;
+        self.vblank_wait_target_seq = None;
         self.paced_completion = None;
         self.redraw_pending_since_attach = false;
         self.mode_match_deadline = None;
@@ -246,6 +246,53 @@ impl ServerState {
             .reset(Instant::now() + self.config.frame_period());
     }
 
+    pub(super) fn request_vblank_until(
+        &mut self,
+        target_seq: u64,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
+    ) {
+        let next = self.vblank_seq.saturating_add(1);
+        let max_goal = self.vblank_seq.saturating_add(240);
+        let goal = target_seq.clamp(next, max_goal);
+        self.vblank_wait_target_seq = Some(
+            self.vblank_wait_target_seq
+                .map_or(goal, |prev| prev.max(goal)),
+        );
+        if self.attached {
+            self.backend.request_vblank();
+        } else {
+            self.arm_paced_completion(None, true, pace_timer);
+        }
+    }
+
+    async fn emit_vblank_if_waiting(
+        &mut self,
+        ts_ns: i64,
+        force_emit: bool,
+        conn: Option<&AsyncFd<OwnedFd>>,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
+    ) {
+        let target = self.vblank_wait_target_seq;
+        if !force_emit && target.is_none() {
+            return;
+        }
+        if let Some(c) = conn {
+            let vb = encode_event_vblank(self.vblank_seq, ts_ns);
+            let _ = send_packet_async(c, &vb, &[]).await;
+        }
+        if let Some(goal) = target {
+            if self.vblank_seq < goal {
+                if self.attached {
+                    self.backend.request_vblank();
+                } else {
+                    self.arm_paced_completion(None, true, pace_timer);
+                }
+            } else {
+                self.vblank_wait_target_seq = None;
+            }
+        }
+    }
+
     async fn complete_in_flight(
         &mut self,
         seq: u64,
@@ -253,6 +300,7 @@ impl ServerState {
         present_fence: Option<&OwnedFd>,
         pin_replaced_until_presented: bool,
         conn: Option<&AsyncFd<OwnedFd>>,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
     ) {
         let Some(in_flight) = self.in_flight.take() else {
             return;
@@ -275,12 +323,9 @@ impl ServerState {
             );
             let fds: Vec<_> = present_fence.into_iter().map(OwnedFd::as_fd).collect();
             let _ = send_packet_async(c, &pkt, &fds).await;
-            if self.pending_vblank_wait {
-                self.pending_vblank_wait = false;
-                let vb = encode_event_vblank(self.vblank_seq, vsync_time_ns as i64);
-                let _ = send_packet_async(c, &vb, &[]).await;
-            }
         }
+        self.emit_vblank_if_waiting(vsync_time_ns as i64, false, conn, pace_timer)
+            .await;
     }
 
     fn drain_pending_release(&mut self, up_to_seq: u64) {
@@ -315,7 +360,7 @@ impl ServerState {
             FrameResult::Committed { seq, vsync_time_ns } => {
                 self.maybe_mark_surface_presented(seq);
                 if seq != 0 {
-                    self.complete_in_flight(seq, vsync_time_ns, None, true, conn)
+                    self.complete_in_flight(seq, vsync_time_ns, None, true, conn, pace_timer)
                         .await;
                 }
             }
@@ -334,6 +379,7 @@ impl ServerState {
                         present_fence.as_ref(),
                         false,
                         conn,
+                        pace_timer,
                     )
                     .await;
                 }
@@ -361,41 +407,41 @@ impl ServerState {
         &mut self,
         vsync_ts_ns: u64,
         conn: Option<&AsyncFd<OwnedFd>>,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
     ) {
-        if !self.pending_vblank_wait {
+        if self.vblank_wait_target_seq.is_none() {
             return;
         }
-        self.pending_vblank_wait = false;
         self.vblank_seq = self.vblank_seq.wrapping_add(1);
-        if let Some(c) = conn {
-            let pkt = encode_event_vblank(self.vblank_seq, vsync_ts_ns as i64);
-            let _ = send_packet_async(c, &pkt, &[]).await;
-        }
+        self.emit_vblank_if_waiting(vsync_ts_ns as i64, false, conn, pace_timer)
+            .await;
     }
 
-    pub(super) async fn fire_paced_completion(&mut self, conn: Option<&AsyncFd<OwnedFd>>) {
+    pub(super) async fn fire_paced_completion(
+        &mut self,
+        conn: Option<&AsyncFd<OwnedFd>>,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
+    ) {
         let Some(paced) = self.paced_completion.take() else {
             return;
         };
         let ts = monotonic_time_ns() as i64;
         self.vblank_seq = self.vblank_seq.wrapping_add(1);
-        if let Some(c) = conn {
-            if let Some(commit_id) = paced.commit_id {
-                let pkt = encode_event_flip_complete(commit_id, self.vblank_seq, ts);
-                let _ = send_packet_async(c, &pkt, &[]).await;
-            }
-            if paced.also_vblank || self.pending_vblank_wait {
-                self.pending_vblank_wait = false;
-                let pkt = encode_event_vblank(self.vblank_seq, ts);
-                let _ = send_packet_async(c, &pkt, &[]).await;
-            }
+        if let Some(c) = conn
+            && let Some(commit_id) = paced.commit_id
+        {
+            let pkt = encode_event_flip_complete(commit_id, self.vblank_seq, ts);
+            let _ = send_packet_async(c, &pkt, &[]).await;
         }
+        self.emit_vblank_if_waiting(ts, paced.also_vblank, conn, pace_timer)
+            .await;
     }
 
     pub(super) async fn handle_control(
         &mut self,
         msg: ControlMsg,
         conn: Option<&AsyncFd<OwnedFd>>,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
     ) {
         let mut trigger_redraw = false;
         let changed = match msg {
@@ -423,6 +469,9 @@ impl ServerState {
                     }
                 } else {
                     self.mode_match_deadline = None;
+                    if self.vblank_wait_target_seq.is_some() {
+                        self.arm_paced_completion(None, true, pace_timer);
+                    }
                 }
                 diff
             }
@@ -468,6 +517,9 @@ impl ServerState {
                     }
                 } else {
                     self.mode_match_deadline = None;
+                    if self.vblank_wait_target_seq.is_some() {
+                        self.arm_paced_completion(None, true, pace_timer);
+                    }
                 }
                 diff
             }

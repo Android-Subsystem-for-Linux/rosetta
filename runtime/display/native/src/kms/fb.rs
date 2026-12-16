@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
 use log::warn;
-use rustix::io::dup;
+use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::bridge::{
     DisplayBackend, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED, ROSETTA_COMPOSE_DEVICE,
@@ -113,12 +113,28 @@ pub(super) struct PreparedCommit {
 
 impl ServerState {
     pub(super) fn handle_add_fb(&mut self, req: AddFbRequest, mut fds: Vec<OwnedFd>) -> u32 {
+        const MAX_DUMB_DIM: u32 = 16_384;
+        const MAX_DUMB_STRIDE: u32 = 64 * 1024;
         if req.fb_id == 0 || req.width == 0 || req.height == 0 {
             return libc::EINVAL as u32;
         }
         let backing = match req.buf_kind {
             KMS_BUF_KIND_DUMB => {
                 if !is_supported_fourcc(req.fourcc) || fds.is_empty() {
+                    return libc::EINVAL as u32;
+                }
+                let Some(min_pitch) = req.width.checked_mul(4) else {
+                    return libc::EINVAL as u32;
+                };
+                if req.width > MAX_DUMB_DIM
+                    || req.height > MAX_DUMB_DIM
+                    || req.pitch < min_pitch
+                    || req.pitch > MAX_DUMB_STRIDE
+                    || (req.pitch as u64)
+                        .checked_mul(req.height as u64)
+                        .and_then(|bytes| bytes.checked_add(req.offset as u64))
+                        .is_none()
+                {
                     return libc::EINVAL as u32;
                 }
                 FbBacking::Dumb {
@@ -373,7 +389,7 @@ fn extract_plane_fence(
         return None;
     }
     let raw_fd = fds.get(fence_idx as usize)?;
-    let cloned = dup(raw_fd).ok()?;
+    let cloned = fcntl_dupfd_cloexec(raw_fd, 0).ok()?;
     match classify_acquire_fence(cloned) {
         AcquireFence::SyncFile(sf) => Some(sf),
         AcquireFence::WaitFd(ev) => {

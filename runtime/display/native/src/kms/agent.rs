@@ -38,7 +38,7 @@ struct OutboundFrame {
 struct AgentState {
     clients: HashMap<u64, mpsc::UnboundedSender<OutboundFrame>>,
     ime_owner: Option<u64>,
-    inhibit_owner: Option<u64>,
+    inhibit_clients: HashSet<u64>,
     output_mgr_clients: HashSet<u64>,
     last_display_config: Option<pb::DisplayConfig>,
 }
@@ -384,12 +384,9 @@ async fn serve_agent(
         } else {
             false
         };
-        let clear_inhibit = if guard.inhibit_owner == Some(client_id) {
-            guard.inhibit_owner = None;
-            true
-        } else {
-            false
-        };
+        let had_inhibit = !guard.inhibit_clients.is_empty();
+        guard.inhibit_clients.remove(&client_id);
+        let clear_inhibit = had_inhibit && guard.inhibit_clients.is_empty();
         let had_om = !guard.output_mgr_clients.is_empty();
         guard.output_mgr_clients.remove(&client_id);
         let clear_output_mgr = had_om && guard.output_mgr_clients.is_empty();
@@ -475,39 +472,52 @@ fn dispatch_guest_frame(
     };
     match payload {
         pb::guest_to_host::Payload::ImeState(st) => {
-            let mut guard = state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if st.active {
-                guard.ime_owner = Some(client_id);
-            } else if guard.ime_owner == Some(client_id) {
-                guard.ime_owner = None;
+            let forward = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.active {
+                    guard.ime_owner = Some(client_id);
+                    true
+                } else if guard.ime_owner == Some(client_id) || guard.ime_owner.is_none() {
+                    guard.ime_owner = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if forward {
+                events.on_ime_state(
+                    st.active,
+                    st.cursor_x,
+                    st.cursor_y,
+                    st.cursor_w,
+                    st.cursor_h,
+                    st.content_purpose as i32,
+                    st.content_hint as i32,
+                );
             }
-            drop(guard);
-            events.on_ime_state(
-                st.active,
-                st.cursor_x,
-                st.cursor_y,
-                st.cursor_w,
-                st.cursor_h,
-                st.content_purpose as i32,
-                st.content_hint as i32,
-            );
         }
         pb::guest_to_host::Payload::ClipboardChanged(cb) => {
             events.on_clipboard(cb.mime_type, cb.data);
         }
         pb::guest_to_host::Payload::IdleInhibit(idle) => {
-            let mut guard = state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if idle.inhibited {
-                guard.inhibit_owner = Some(client_id);
-            } else if guard.inhibit_owner == Some(client_id) {
-                guard.inhibit_owner = None;
+            let changed_to = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let prev = !guard.inhibit_clients.is_empty();
+                if idle.inhibited {
+                    guard.inhibit_clients.insert(client_id);
+                } else {
+                    guard.inhibit_clients.remove(&client_id);
+                }
+                let next = !guard.inhibit_clients.is_empty();
+                (prev != next).then_some(next)
+            };
+            if let Some(inhibited) = changed_to {
+                events.on_idle_inhibit(inhibited);
             }
-            drop(guard);
-            events.on_idle_inhibit(idle.inhibited);
         }
         pb::guest_to_host::Payload::ManualImeToggle(toggle) => {
             events.on_manual_ime_toggle(toggle.show);

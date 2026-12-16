@@ -15,7 +15,6 @@ use magma_gpu::util::{
 };
 
 use crate::bridge::{self, GpuDeviceInfo};
-use crate::gpu_registry::GpuRegistry;
 use crate::kumquat_client::ClientConnection;
 use crate::probe::VulkanDeviceInfo;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
@@ -48,7 +47,6 @@ pub(crate) struct RendererState {
 
 pub(crate) struct GpuState {
     renderer_state: Mutex<RendererState>,
-    pub(crate) registry: Arc<GpuRegistry>,
     pub(crate) syncobjs: Arc<SyncobjRegistry>,
     pub(crate) host_caps: u32,
     fences: Arc<FenceTable>,
@@ -155,7 +153,6 @@ pub struct KumquatServer {
 impl KumquatServer {
     pub fn start(
         socket_path: PathBuf,
-        registry: Arc<GpuRegistry>,
         syncobjs: Arc<SyncobjRegistry>,
         vulkan: Option<VulkanDeviceInfo>,
         video_decode: bool,
@@ -172,7 +169,6 @@ impl KumquatServer {
                 match init_kumquat(
                     &thread_path,
                     loop_shutdown,
-                    registry,
                     syncobjs,
                     vulkan.as_ref(),
                     video_decode,
@@ -231,7 +227,6 @@ struct KumquatRunner {
 fn init_kumquat(
     socket_path: &PathBuf,
     shutdown_event: EventWaiter,
-    registry: Arc<GpuRegistry>,
     syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
     video_decode: bool,
@@ -253,7 +248,6 @@ fn init_kumquat(
     let enable_vulkan = vulkan.is_some();
     let zink_capable = vulkan.is_some_and(|v| v.zink_capable);
     let gpu = Arc::new(GpuState::new(
-        registry,
         syncobjs,
         enable_vulkan,
         zink_capable,
@@ -322,7 +316,7 @@ impl KumquatRunner {
             Ok(tube) => {
                 let conn_id = self.next_conn_id;
                 self.next_conn_id += 1;
-                let client = ClientConnection::new(tube, Arc::clone(&self.gpu.syncobjs));
+                let client = ClientConnection::new(tube);
                 let raw_fd = client.as_borrowed_descriptor().as_fd().as_raw_fd();
                 if !self.tracker.register(conn_id, raw_fd) {
                     return;
@@ -396,7 +390,6 @@ fn drop_fence_cookie(ptr: *mut c_void) {
 
 impl GpuState {
     fn new(
-        registry: Arc<GpuRegistry>,
         syncobjs: Arc<SyncobjRegistry>,
         enable_vulkan: bool,
         zink_capable: bool,
@@ -424,7 +417,6 @@ impl GpuState {
                 resources: BTreeMap::new(),
                 active_contexts: BTreeSet::new(),
             }),
-            registry,
             syncobjs,
             host_caps,
             fences,
@@ -474,7 +466,7 @@ impl GpuState {
     pub(crate) fn detach_and_maybe_unref(&self, ctx_id: u32, resource_id: u32) {
         let to_unref = {
             let mut st = self.lock_renderer();
-            detach_resource_locked(&mut st, &self.registry, ctx_id, resource_id)
+            detach_resource_locked(&mut st, ctx_id, resource_id)
         };
         if let Some((res_id, _mapping)) = to_unref {
             GfxstreamRenderer::unref_resource(res_id);
@@ -513,9 +505,7 @@ impl GpuState {
                     })
                     .collect();
                 for res_id in attached_ids {
-                    if let Some(entry) =
-                        detach_resource_locked(&mut st, &self.registry, ctx_id, res_id)
-                    {
+                    if let Some(entry) = detach_resource_locked(&mut st, ctx_id, res_id) {
                         to_unref.push(entry);
                     }
                 }
@@ -535,7 +525,6 @@ impl GpuState {
 
 fn detach_resource_locked(
     st: &mut RendererState,
-    registry: &GpuRegistry,
     ctx_id: u32,
     resource_id: u32,
 ) -> Option<(u32, Option<Arc<MemoryMapping>>)> {
@@ -551,7 +540,6 @@ fn detach_resource_locked(
     GfxstreamRenderer::ctx_detach_resource(ctx_id, resource_id);
     res.attached_contexts.remove(&ctx_id);
     if res.attached_contexts.is_empty() {
-        registry.remove_handle(resource_id);
         if res.mapping.is_some() {
             GfxstreamRenderer::detach_backing(resource_id);
         }

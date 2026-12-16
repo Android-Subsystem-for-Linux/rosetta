@@ -2,11 +2,12 @@
 //! for zero-copy hardware video decode (`AHardwareBuffer` + hardware `acquire_fence` + NV12
 //! plane extraction when CPU readback is explicitly requested).
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ndk::hardware_buffer::{HardwareBuffer, HardwareBufferUsage};
 use ndk::media::image_reader::ImageFormat;
@@ -17,29 +18,48 @@ use ndk_sys::{
     AImageReader_acquireNextImageAsync, AImageReader_delete, AImageReader_getWindow,
     AImageReader_newWithUsage, AImageReader_setImageListener, media_status_t,
 };
-use rustix::io::{dup, pwrite};
+use rustix::io::{Errno, fcntl_dupfd_cloexec, pwrite};
 
 use crate::libyuv::{YuvPlane, android420_to_nv12};
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
-struct ListenerBox {
-    on_available: Box<dyn Fn() + Send + Sync>,
+type ListenerCallback = Arc<dyn Fn() + Send + Sync>;
+
+fn listener_registry() -> &'static Mutex<HashMap<usize, ListenerCallback>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<usize, ListenerCallback>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_listener_id() -> usize {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+    loop {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
 }
 
 /// Trampoline invoked by `libmediandk` on its internal binder/listener thread when a decoded
 /// frame arrives in `AImageReader`.
 ///
 /// # Safety
-/// `context` must point to a live `ListenerBox` registered via `VideoImageReader::new` and
-/// unregistered before drop.
+/// `context` is an opaque non-zero registry key registered via `VideoImageReader::new`; stale
+/// callbacks racing with `Drop` safely miss the registry without dereferencing freed memory.
 unsafe extern "C" fn image_available_trampoline(context: *mut c_void, _reader: *mut AImageReader) {
-    if context.is_null() {
+    let key = context as usize;
+    if key == 0 {
         return;
     }
-    // SAFETY: `context` stays valid until `AImageReader_setImageListener(reader, null)` in Drop.
-    let listener = unsafe { &*context.cast::<ListenerBox>() };
-    (listener.on_available)();
+    let cb = listener_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .cloned();
+    if let Some(cb) = cb {
+        cb();
+    }
 }
 
 struct ImageReaderHandle {
@@ -60,16 +80,15 @@ impl Drop for ImageReaderHandle {
     }
 }
 
-/// Owns an `AImageReader*` and its listener callback lifetime.
+/// Owns an `AImageReader*` and its listener registration.
 pub struct VideoImageReader {
     handle: Arc<ImageReaderHandle>,
-    listener_ctx: *mut ListenerBox,
+    listener_id: usize,
     pub max_images: usize,
     pub cpu_readable: bool,
 }
 
-// SAFETY: `handle` is `Send + Sync` and `listener_ctx` is only accessed via NDK listener callbacks
-// and freed in `Drop` after unregistering the listener.
+// SAFETY: `handle` is `Send + Sync` and `listener_id` is an opaque integer key.
 unsafe impl Send for VideoImageReader {}
 // SAFETY: Shared access only invokes thread-safe NDK `AImageReader_*` entry points.
 unsafe impl Sync for VideoImageReader {}
@@ -168,19 +187,23 @@ impl VideoImageReader {
         })?;
         let handle = Arc::new(ImageReaderHandle { reader });
 
-        let listener_ctx = Box::into_raw(Box::new(ListenerBox {
-            on_available: Box::new(on_available),
-        }));
+        let listener_id = next_listener_id();
+        listener_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(listener_id, Arc::new(on_available));
         let mut listener = AImageReader_ImageListener {
-            context: listener_ctx.cast(),
+            context: listener_id as *mut c_void,
             onImageAvailable: Some(image_available_trampoline),
         };
-        // SAFETY: `handle.reader` is live and `listener_ctx` remains valid until unregistered in Drop.
+        // SAFETY: `handle.reader` is live and `listener_id` is looked up safely in the global map.
         let set_rc =
             unsafe { AImageReader_setImageListener(handle.reader.as_ptr(), &mut listener) };
         if set_rc != media_status_t::AMEDIA_OK {
-            // SAFETY: Listener was not installed; free `listener_ctx` (`handle` drops the reader).
-            unsafe { drop(Box::from_raw(listener_ctx)) };
+            listener_registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&listener_id);
             return Err(format!(
                 "AImageReader_setImageListener failed (rc={})",
                 set_rc.0
@@ -189,7 +212,7 @@ impl VideoImageReader {
 
         Ok(Self {
             handle,
-            listener_ctx,
+            listener_id,
             max_images: actual_pool as usize,
             cpu_readable: actual_format == ImageFormat::YUV_420_888,
         })
@@ -347,13 +370,15 @@ impl Drop for VideoImageReader {
             context: std::ptr::null_mut(),
             onImageAvailable: None,
         };
-        // SAFETY: Clearing the listener before freeing `listener_ctx` guarantees callbacks never
-        // observe freed memory; `self.handle` keeps `AImageReader*` alive until all outstanding
-        // `OwnedVideoImage` instances drop.
+        // SAFETY: Clearing the listener prevents future callbacks while removing the key ensures
+        // any concurrent in-flight `libmediandk` callback safely observes a registry miss.
         unsafe {
             let _ = AImageReader_setImageListener(self.handle.reader.as_ptr(), &mut null_listener);
-            drop(Box::from_raw(self.listener_ctx));
         }
+        listener_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.listener_id);
     }
 }
 
@@ -387,7 +412,9 @@ impl OwnedVideoImage {
     }
 
     pub fn dup_acquire_fence(&self) -> Option<OwnedFd> {
-        self.acquire_fence.as_ref().and_then(|fd| dup(fd).ok())
+        self.acquire_fence
+            .as_ref()
+            .and_then(|fd| fcntl_dupfd_cloexec(fd, 0).ok())
     }
 
     pub fn record_release_fence(&self, fence: OwnedFd) {
@@ -447,8 +474,11 @@ impl OwnedVideoImage {
 
         let mut written = 0usize;
         while written < nv12.len() {
-            let n = pwrite(dst_fd, &nv12[written..], written as u64)
-                .map_err(|e| format!("pwrite NV12 to capture memfd: {e}"))?;
+            let n = match pwrite(dst_fd, &nv12[written..], written as u64) {
+                Ok(n) => n,
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(format!("pwrite NV12 to capture memfd: {e}")),
+            };
             if n == 0 {
                 return Err("short pwrite to capture memfd".into());
             }

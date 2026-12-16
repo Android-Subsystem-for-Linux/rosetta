@@ -46,9 +46,6 @@ enum ControlCmd {
     SetViewport {
         viewport: DisplayViewport,
     },
-    Stop {
-        reply: oneshot::Sender<()>,
-    },
 }
 
 struct SharedState {
@@ -172,6 +169,7 @@ impl VsyncPresenter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(cb_handle);
+        self.wake_looper();
     }
 
     pub fn is_attached(&self) -> bool {
@@ -221,9 +219,8 @@ impl VsyncPresenter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(handle) = handle {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            self.push_command(ControlCmd::Stop { reply: reply_tx });
-            let _ = reply_rx.blocking_recv();
+            self.shared.stop.store(true, Ordering::Release);
+            self.wake_looper();
             let _ = handle.join();
         }
     }
@@ -275,56 +272,59 @@ fn vsync_thread_main(
         return;
     }
 
-    let mut state = Box::new(ThreadState {
+    let state_ptr = Box::into_raw(Box::new(ThreadState {
         shared: Arc::clone(shared),
         presenter,
         window: None,
         width: 0,
         height: 0,
         viewport: DisplayViewport::default(),
-    });
-    let state_ptr = (&mut *state as *mut ThreadState).cast::<c_void>();
+    }));
 
     while !shared.stop.load(Ordering::Acquire) {
-        if process_control_commands(&mut state) {
-            break;
-        }
-        drain_evictions(&mut state);
-
-        // `ASurfaceControl` transactions are latched atomically by SurfaceFlinger at the next
-        // hardware VSYNC; applying immediately avoids an extra 0..1 VSYNC client queueing delay.
-        if state.presenter.tier() == PresenterTier::SurfaceControl
-            && let Some(scene) = take_pending_scene(shared)
         {
-            present_scene(&mut state, scene, monotonic_time_ns());
-        }
+            // SAFETY: `state_ptr` is uniquely accessed on the VSYNC thread outside `poll_once()`,
+            // keeping its borrow strictly disjoint from `choreographer_frame_callback`.
+            let state = unsafe { &mut *state_ptr };
+            process_control_commands(state);
+            drain_evictions(state);
 
-        let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
-            || (state.presenter.tier() != PresenterTier::SurfaceControl
-                && shared
-                    .pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some());
-        if need_choreographer && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
-            // SAFETY: `choreographer` belongs to this thread's ALooper and `state` lives
-            // until after this thread exits (no further `poll_once` runs after break).
-            unsafe {
-                ndk_sys::AChoreographer_postFrameCallback(
-                    choreographer,
-                    Some(choreographer_frame_callback),
-                    state_ptr,
-                );
+            // `ASurfaceControl` transactions are latched atomically by SurfaceFlinger at the next
+            // hardware VSYNC; applying immediately avoids an extra 0..1 VSYNC client queueing delay.
+            if state.presenter.tier() == PresenterTier::SurfaceControl
+                && let Some(scene) = take_pending_scene(shared)
+            {
+                present_scene(state, scene, monotonic_time_ns());
+            }
+
+            let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
+                || (state.presenter.tier() != PresenterTier::SurfaceControl
+                    && shared
+                        .pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some());
+            if need_choreographer && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
+                // SAFETY: `choreographer` belongs to this thread's ALooper and `state_ptr` stays
+                // valid until after this loop exits and no further `poll_once` runs.
+                unsafe {
+                    ndk_sys::AChoreographer_postFrameCallback(
+                        choreographer,
+                        Some(choreographer_frame_callback),
+                        state_ptr.cast::<c_void>(),
+                    );
+                }
             }
         }
         let _ = thread_looper.poll_once();
     }
 
+    // SAFETY: Loop has exited and no further `poll_once()` or Choreographer callback will run.
+    let mut state = unsafe { Box::from_raw(state_ptr) };
     detach_state(&mut state);
 }
 
-fn process_control_commands(state: &mut ThreadState) -> bool {
-    let mut should_stop = false;
+fn process_control_commands(state: &mut ThreadState) {
     loop {
         let cmd = state
             .shared
@@ -357,15 +357,8 @@ fn process_control_commands(state: &mut ThreadState) -> bool {
                     }
                 }
             }
-            ControlCmd::Stop { reply } => {
-                detach_state(state);
-                state.shared.stop.store(true, Ordering::Release);
-                let _ = reply.send(());
-                should_stop = true;
-            }
         }
     }
-    should_stop
 }
 
 fn attach_state(
@@ -377,9 +370,13 @@ fn attach_state(
     if width <= 0 || height <= 0 {
         return Err(format!("attach_window invalid dimensions {width}x{height}"));
     }
-    state
+    if let Err(err) = state
         .presenter
-        .attach(new_win.ptr().cast::<c_void>(), width, height)?;
+        .attach(new_win.ptr().cast::<c_void>(), width, height)
+    {
+        detach_state(state);
+        return Err(err);
+    }
     let _prev = state.window.replace(new_win);
     if state.width != width || state.height != height {
         state.viewport = DisplayViewport::default();
@@ -430,9 +427,7 @@ unsafe extern "C" fn choreographer_frame_callback(
     if state.shared.stop.load(Ordering::Acquire) {
         return;
     }
-    if process_control_commands(state) {
-        return;
-    }
+    process_control_commands(state);
     drain_evictions(state);
 
     let vsync_ts = if frame_time_nanos > 0 {

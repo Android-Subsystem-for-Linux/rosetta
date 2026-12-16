@@ -9,13 +9,13 @@ use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 
-use log::{debug, warn};
+use log::debug;
 use magma_gpu::protocols::kumquat_gpu_protocol::*;
 use magma_gpu::util::{
     AsBorrowedDescriptor, Error as MagmaError, EventSignaler, Handle as MagmaHandle,
-    MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
-    MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD, MAGMA_MAP_ACCESS_RW, MAGMA_MAP_CACHE_CACHED,
-    MemoryMapping, OwnedDescriptor, Reader, SharedMemory, Tube, Writer, create_event_pair,
+    MAGMA_GPU_HANDLE_TYPE_MEM_SHM, MAGMA_GPU_HANDLE_TYPE_SIGNAL_EVENT_FD, MAGMA_MAP_ACCESS_RW,
+    MAGMA_MAP_CACHE_CACHED, MemoryMapping, OwnedDescriptor, Reader, SharedMemory, Tube, Writer,
+    create_event_pair,
 };
 
 use crate::kumquat::{GpuState, TrackedResource};
@@ -25,7 +25,6 @@ use crate::stream_renderer::{
     STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD, StreamBox, StreamCreateBlob, StreamFence, StreamHandle,
     TransferRequest,
 };
-use crate::syncobj_registry::SyncobjRegistry;
 
 pub(crate) const MAX_COMMAND_SIZE: usize = 4096;
 const MAX_SUBMIT_IN_FENCES: usize = 64;
@@ -69,26 +68,14 @@ pub(crate) struct ClientConnection {
     tube: Tube,
     write_buf: [u8; MAX_COMMAND_SIZE],
     pub(crate) contexts: BTreeSet<u32>,
-    pub(crate) owned_syncobjs: BTreeSet<u32>,
-    syncobjs: Arc<SyncobjRegistry>,
-}
-
-impl Drop for ClientConnection {
-    fn drop(&mut self) {
-        for &syncobj_id in &self.owned_syncobjs {
-            self.syncobjs.remove(syncobj_id);
-        }
-    }
 }
 
 impl ClientConnection {
-    pub(crate) fn new(tube: Tube, syncobjs: Arc<SyncobjRegistry>) -> Self {
+    pub(crate) fn new(tube: Tube) -> Self {
         Self {
             tube,
             write_buf: [0; MAX_COMMAND_SIZE],
             contexts: BTreeSet::new(),
-            owned_syncobjs: BTreeSet::new(),
-            syncobjs,
         }
     }
 
@@ -412,10 +399,9 @@ impl ClientConnection {
         let raw = mapping.as_raw_mapping();
 
         let resource_id = gpu.allocate_id();
-        gpu.registry.register_fd(descriptor.as_fd(), resource_id)?;
         {
             let mut st = gpu.lock_renderer();
-            if let Err(err) = GfxstreamRenderer::resource_create_3d(ResourceCreateArgs {
+            GfxstreamRenderer::resource_create_3d(ResourceCreateArgs {
                 handle: resource_id,
                 target: cmd.target,
                 format: cmd.format,
@@ -427,14 +413,10 @@ impl ClientConnection {
                 last_level: cmd.last_level,
                 nr_samples: cmd.nr_samples,
                 flags: cmd.flags,
-            }) {
-                gpu.registry.remove_handle(resource_id);
-                return Err(err);
-            }
+            })?;
             if let Err(err) =
                 GfxstreamRenderer::attach_backing(resource_id, raw.ptr as *mut c_void, size)
             {
-                gpu.registry.remove_handle(resource_id);
                 GfxstreamRenderer::unref_resource(resource_id);
                 return Err(err);
             }
@@ -506,14 +488,6 @@ impl ClientConnection {
                     mapping: None,
                 },
             );
-        }
-
-        if magma_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF
-            && let Err(err) = gpu
-                .registry
-                .register_fd(magma_handle.os_handle.as_fd(), resource_id)
-        {
-            warn!("kumquat register_fd failed for blob resource {resource_id}: {err}");
         }
 
         let resp = kumquat_gpu_protocol_resp_resource_create {

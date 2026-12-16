@@ -1,16 +1,14 @@
-//! Shared host DRM syncobj timeline registry bridging `KumquatServer` (Sentry `virtgpu`
-//! `drm_syncobj` ioctls) and `WaylandServer` (`wp_linux_drm_syncobj_v1`).
+//! Shared host DRM syncobj timeline registry serving `KumquatServer` (Sentry `virtgpu`
+//! `drm_syncobj` ioctls).
 //!
 //! Each `TimelineSyncobj` owns:
-//! - A 4 KiB shared `memfd` (`carrier_fd`) registered by `(st_dev, st_ino)` for O(1) lookup when
-//!   Wayland clients pass a `drm_syncobj` FD to `wp_linux_drm_syncobj_manager_v1.import_timeline`.
-//!   Its first 16 bytes store lock-free atomic `(materialized_point, signaled_point)` counters
-//!   mapped by both Host `DisplayRole` and Sentry `virtgpu` (never mappable by guest userspace),
-//!   allowing zero-IPC `DRM_IOCTL_SYNCOBJ_QUERY` and fast-path `TIMELINE_WAIT`.
+//! - A 4 KiB shared `memfd` (`carrier_fd`) whose first 16 bytes store lock-free atomic
+//!   `(materialized_point, signaled_point)` counters mapped by both Host `DisplayRole` and
+//!   Sentry `virtgpu` (never mappable by guest userspace), allowing zero-IPC
+//!   `DRM_IOCTL_SYNCOBJ_QUERY` and fast-path `TIMELINE_WAIT`.
 //! - A `notify` descriptor (`eventfd` on Linux/Android) signaled whenever a point is materialized,
 //!   signaled, or reset so Sentry wakes waiting guest tasks via `fdnotifier` without polling.
-//! - Per-point host fence FDs (`eventfd` or native Android `sync_file`) and out-of-order
-//!   materialization waiters required by `wp_linux_drm_syncobj_v1`.
+//! - Per-point host fence FDs (`eventfd` or native Android `sync_file`).
 
 use std::collections::{BTreeMap, HashMap};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -23,8 +21,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::fcntl_dupfd_cloexec;
 
-use crate::gpu_registry::fd_identity;
-
 const SHARED_PAGE_SIZE: usize = 4096;
 
 #[repr(C)]
@@ -33,18 +29,8 @@ struct SharedSyncPage {
     signaled_point: AtomicU64,
 }
 
-type MaterializeCallback = Box<dyn FnOnce(Option<OwnedFd>) + Send>;
-
-struct TimelineWaiter {
-    waiter_id: u64,
-    point: u64,
-    on_materialized: MaterializeCallback,
-}
-
 struct TimelineInner {
     points: BTreeMap<u64, Option<OwnedFd>>,
-    waiters: Vec<TimelineWaiter>,
-    next_waiter_id: u64,
 }
 
 struct NotifyChannel {
@@ -153,7 +139,7 @@ impl Drop for MappedSyncPage {
     }
 }
 
-/// One timeline-capable DRM syncobj shared between Sentry `virtgpu` and host `WaylandServer`.
+/// One timeline-capable DRM syncobj shared between Sentry `virtgpu` and host `KumquatServer`.
 pub struct TimelineSyncobj {
     id: u32,
     page: MappedSyncPage,
@@ -182,11 +168,7 @@ impl TimelineSyncobj {
             page,
             _carrier_fd: carrier_fd,
             notify,
-            inner: Mutex::new(TimelineInner {
-                points,
-                waiters: Vec::new(),
-                next_waiter_id: 1,
-            }),
+            inner: Mutex::new(TimelineInner { points }),
         };
         Ok((syncobj, carrier_peer_fd, notify_peer_fd))
     }
@@ -224,21 +206,18 @@ impl TimelineSyncobj {
     ///
     /// Passing `fence_fd = None` marks the point immediately signaled; passing `Some(fd)` attaches
     /// a host pollable fence (`eventfd` or Android `sync_file`) that becomes `POLLIN` on GPU
-    /// completion. Any waiting Wayland surface commits whose required point is now satisfied are
-    /// dispatched outside the internal mutex.
+    /// completion.
     pub fn signal_point(&self, point: u64, fence_fd: Option<OwnedFd>) {
         let fence_fd = match fence_fd {
             Some(fd) if poll_fd_ready(fd.as_fd()) => None,
             other => other,
         };
 
-        let ready_callbacks: Vec<(MaterializeCallback, Option<OwnedFd>)> = {
+        {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let effective_point = if point == 0 { 1 } else { point };
-
             if point == 0 {
                 guard.points.clear();
                 let is_signaled = fence_fd.is_none();
@@ -254,96 +233,9 @@ impl TimelineSyncobj {
                     .fetch_max(point, Ordering::Release);
                 self.recompute_signaled_locked(&mut guard);
             }
-
-            let mut ready = Vec::new();
-            let waiters = std::mem::take(&mut guard.waiters);
-            let mut remaining = Vec::with_capacity(waiters.len());
-            for waiter in waiters {
-                if waiter.point <= effective_point {
-                    let fd = find_point_fd_locked(&guard, waiter.point);
-                    ready.push((waiter.on_materialized, fd));
-                } else {
-                    remaining.push(waiter);
-                }
-            }
-            guard.waiters = remaining;
-            ready
-        };
+        }
 
         self.notify.wake();
-        for (cb, fd) in ready_callbacks {
-            cb(fd);
-        }
-    }
-
-    /// Records that a host fence previously returned for `point` has become readable (`POLLIN`),
-    /// advancing the shared-page `signaled_point` and waking Sentry waiters.
-    pub fn mark_point_signaled(&self, point: u64) {
-        let changed = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if point == 0 {
-                if let Some(entry) = guard.points.get_mut(&0) {
-                    *entry = None;
-                }
-                let prev = self.page().signaled_point.swap(1, Ordering::Release);
-                prev == 0
-            } else {
-                if let Some(entry) = guard.points.get_mut(&point) {
-                    *entry = None;
-                }
-                let prev = self.page().signaled_point.load(Ordering::Acquire);
-                self.recompute_signaled_locked(&mut guard);
-                self.page().signaled_point.load(Ordering::Acquire) > prev
-            }
-        };
-        if changed {
-            self.notify.wake();
-        }
-    }
-
-    /// Queries whether `point` is already materialized/signaled, or subscribes `on_materialized`
-    /// to fire once `signal_point(p >= point, ...)` arrives (supporting `wp_linux_drm_syncobj_v1`
-    /// out-of-order commits where `wl_surface.commit` arrives before GPU submission).
-    ///
-    /// Returns:
-    /// - `Ok(None)`: `point` is already signaled (zero-syscall fast path).
-    /// - `Ok(Some(fd))`: `point` is materialized with an in-flight host fence FD to wait on.
-    /// - `Err(waiter_id)`: `point` is not yet materialized; `on_materialized` will be invoked
-    ///   when it arrives (or can be cancelled with `cancel_waiter(waiter_id)`).
-    pub fn take_or_subscribe_point(
-        &self,
-        point: u64,
-        on_materialized: impl FnOnce(Option<OwnedFd>) + Send + 'static,
-    ) -> Result<Option<OwnedFd>, u64> {
-        if self.signaled_point() >= point {
-            return Ok(None);
-        }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(res) = self.query_timeline_point_locked(&mut guard, point) {
-            return Ok(res.ok().flatten());
-        }
-        let waiter_id = guard.next_waiter_id;
-        guard.next_waiter_id += 1;
-        guard.waiters.push(TimelineWaiter {
-            waiter_id,
-            point,
-            on_materialized: Box::new(on_materialized),
-        });
-        Err(waiter_id)
-    }
-
-    pub fn cancel_waiter(&self, waiter_id: u64) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.waiters.retain(|w| w.waiter_id != waiter_id);
     }
 
     /// Exports a duplicated host fence FD for `point` (`Ok(None)` if already signaled, `Err` if
@@ -385,12 +277,9 @@ impl TimelineSyncobj {
         if self.signaled_point() >= point {
             return Some(Ok(None));
         }
-        let (&k, entry) = guard.points.range_mut(point..).next()?;
+        let (_k, entry) = guard.points.range_mut(point..).next()?;
         match entry {
-            None => {
-                self.page().signaled_point.fetch_max(k, Ordering::Release);
-                Some(Ok(None))
-            }
+            None => Some(Ok(None)),
             Some(fd) => {
                 if poll_fd_ready(fd.as_fd()) {
                     *entry = None;
@@ -439,35 +328,11 @@ impl TimelineSyncobj {
     }
 }
 
-fn find_point_fd_locked(guard: &TimelineInner, point: u64) -> Option<OwnedFd> {
-    if point == 0 {
-        return guard
-            .points
-            .get(&0)
-            .and_then(|opt| opt.as_ref())
-            .filter(|fd| !poll_fd_ready(fd.as_fd()))
-            .and_then(|fd| dup_cloexec(fd.as_fd()).ok());
-    }
-    guard
-        .points
-        .range(point..)
-        .next()
-        .and_then(|(_, opt)| opt.as_ref())
-        .filter(|fd| !poll_fd_ready(fd.as_fd()))
-        .and_then(|fd| dup_cloexec(fd.as_fd()).ok())
-}
-
-/// Thread-safe registry mapping syncobj IDs and carrier memfd `(st_dev, st_ino)` identities to
-/// shared `TimelineSyncobj` instances inside one `DisplayRole` process.
+/// Thread-safe registry mapping syncobj IDs to shared `TimelineSyncobj` instances inside one
+/// `DisplayRole` process.
 pub struct SyncobjRegistry {
     next_id: AtomicU32,
-    inner: RwLock<RegistryInner>,
-}
-
-#[derive(Default)]
-struct RegistryInner {
-    by_id: HashMap<u32, (Arc<TimelineSyncobj>, (u64, u64))>,
-    by_inode: HashMap<(u64, u64), Arc<TimelineSyncobj>>,
+    by_id: RwLock<HashMap<u32, Arc<TimelineSyncobj>>>,
 }
 
 impl Default for SyncobjRegistry {
@@ -480,11 +345,11 @@ impl SyncobjRegistry {
     pub fn new() -> Self {
         Self {
             next_id: AtomicU32::new(1),
-            inner: RwLock::new(RegistryInner::default()),
+            by_id: RwLock::new(HashMap::new()),
         }
     }
 
-    /// Creates a new `TimelineSyncobj`, registers its `carrier_fd` inode and `id`, and returns
+    /// Creates a new `TimelineSyncobj`, registers it by `id`, and returns
     /// `(syncobj_id, carrier_fd_dup, notify_fd_dup)` to pass over Kumquat IPC.
     pub fn create(&self, initial_signaled: bool) -> Result<(u32, OwnedFd, OwnedFd), String> {
         let id = loop {
@@ -494,44 +359,26 @@ impl SyncobjRegistry {
             }
         };
         let (syncobj, carrier_peer, notify_peer) = TimelineSyncobj::new(id, initial_signaled)?;
-        let key = fd_identity(carrier_peer.as_fd())?;
-        let arc = Arc::new(syncobj);
-        let mut guard = self
-            .inner
+        self.by_id
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.by_id.insert(id, (Arc::clone(&arc), key));
-        guard.by_inode.insert(key, arc);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, Arc::new(syncobj));
         Ok((id, carrier_peer, notify_peer))
     }
 
     pub fn lookup_id(&self, id: u32) -> Option<Arc<TimelineSyncobj>> {
-        self.inner
+        self.by_id
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .by_id
             .get(&id)
-            .map(|(arc, _)| Arc::clone(arc))
-    }
-
-    pub fn lookup_fd(&self, fd: BorrowedFd<'_>) -> Option<Arc<TimelineSyncobj>> {
-        let key = fd_identity(fd).ok()?;
-        self.inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .by_inode
-            .get(&key)
             .map(Arc::clone)
     }
 
     pub fn remove(&self, id: u32) {
-        let mut guard = self
-            .inner
+        self.by_id
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, key)) = guard.by_id.remove(&id) {
-            guard.by_inode.remove(&key);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
     }
 }
 
