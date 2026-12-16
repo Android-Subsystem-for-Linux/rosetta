@@ -14,7 +14,6 @@ const (
 	guestVulkanDriverFilesEnv     = "VK_DRIVER_FILES=" + assets.OptMountPath + "/graphics/share/vulkan/icd.d/asl_icd.aarch64.json"
 	guestGraphicsLibDir           = assets.OptMountPath + "/graphics/lib"
 	guestGraphicsZinkLibDir       = guestGraphicsLibDir + "/zink"
-	guestGfxstreamTransportEnv    = "GFXSTREAM_TRANSPORT=virtio-gpu-pipe"
 	guestGfxstreamTestdataPathEnv = "GFXSTREAM_TESTDATA_PATH=" + guestGraphicsLibDir + "/private"
 	guestLibvaDriverNameEnv       = "LIBVA_DRIVER_NAME=asl"
 	guestLibvaDriversPathEnv      = "LIBVA_DRIVERS_PATH=" + guestGraphicsLibDir + "/dri"
@@ -50,9 +49,6 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	out := make([]string, len(env))
 	copy(out, env)
 
-	if !hasEnvVar(out, "GFXSTREAM_TRANSPORT") {
-		out = append(out, guestGfxstreamTransportEnv)
-	}
 	if !hasEnvVar(out, "GFXSTREAM_TESTDATA_PATH") {
 		out = append(out, guestGfxstreamTestdataPathEnv)
 	}

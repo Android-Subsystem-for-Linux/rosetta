@@ -54,7 +54,7 @@ def _gfxstream_impl(rctx):
         extra_replaces = (
             (
                 '    "@platforms//os:linux": [\n        "-Werror",\n    ],',
-                '    "@platforms//os:linux": [\n        "-Werror",\n        "-Wno-shadow",\n        "-Wno-invalid-offsetof",\n    ],',
+                '    "@platforms//os:linux": [\n        "-Werror",\n        "-Wno-shadow",\n        "-Wno-invalid-offsetof",\n        "-Wno-attributes",\n    ],',
             ),
             (
                 '    "@platforms//os:linux": [\n        "-Wl,--warn-backrefs",\n        "-Wl,--warn-backrefs-exclude=*llvm*",\n        "-Wl,--fatal-warnings",\n    ],',

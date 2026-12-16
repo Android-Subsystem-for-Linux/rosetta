@@ -331,7 +331,7 @@ func (r *gfxbenchRunner) runGuestSuite() ([]string, error) {
 func (r *gfxbenchRunner) runOneShotContainer(tag string, cmd []string) (string, string, error) {
 	id, err := r.docker.createContainer(r.image, cmd, map[string]string{
 		"dev.rosetta.display": "true",
-	}, []string{"GFXSTREAM_TRANSPORT=virtio-gpu-pipe"})
+	}, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("create %s container: %w", tag, err)
 	}
@@ -360,7 +360,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 		var err error
 		cid, err = r.docker.createContainer(r.image, []string{"/bin/sh", "-c", "sleep 600"}, map[string]string{
 			"dev.rosetta.display": "true",
-		}, []string{"GFXSTREAM_TRANSPORT=virtio-gpu-pipe"})
+		}, nil)
 		if err != nil {
 			return nil, fmt.Errorf("create kms container: %w", err)
 		}
@@ -920,7 +920,6 @@ func (dt *dockerTunnel) execContainerStream(
 		"AttachStderr": true,
 		"Tty":          false,
 		"Cmd":          cmd,
-		"Env":          []string{"GFXSTREAM_TRANSPORT=virtio-gpu-pipe"},
 	}
 	data, code, err := dt.doJSON(http.MethodPost, "/containers/"+cid+"/exec", createPayload, 15*time.Second)
 	if err != nil {

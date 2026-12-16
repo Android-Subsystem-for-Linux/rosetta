@@ -96,8 +96,7 @@ pub struct GfxstreamRenderer {
 
 // SAFETY: `GfxstreamRenderer` lifecycle (`init` / `Drop::drop` -> `stream_renderer_teardown`)
 // is owned by `RendererState` and torn down only after all Kumquat client threads have exited.
-// Concurrent pipe transfers, resource unrefs, and context teardown rely on `VirtioGpuFrontend`'s
-// internal locking (`mStateMutex` and per-resource `IovState::mutex`).
+// Concurrent resource operations and context teardown rely on `VirtioGpuFrontend::mStateMutex`.
 unsafe impl Send for GfxstreamRenderer {}
 
 impl GfxstreamRenderer {
@@ -107,10 +106,12 @@ impl GfxstreamRenderer {
         drop_cookie: fn(*mut c_void),
         enable_vulkan: bool,
     ) -> Result<Self, String> {
-        let mut flags =
-            RENDERER_FLAG_USE_EGL | RENDERER_FLAG_USE_SURFACELESS | RENDERER_FLAG_USE_GLES;
+        let mut flags = RENDERER_FLAG_USE_EGL
+            | RENDERER_FLAG_USE_SURFACELESS
+            | RENDERER_FLAG_USE_GLES
+            | RENDERER_FLAG_USE_EXTERNAL_BLOB;
         if enable_vulkan {
-            flags |= RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB;
+            flags |= RENDERER_FLAG_USE_VK;
         }
         let mut params = [
             StreamParam {

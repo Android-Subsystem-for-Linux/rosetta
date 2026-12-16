@@ -68,7 +68,6 @@ export MOZ_ENABLE_WAYLAND=1
 export WLR_DRM_DEVICES=/dev/dri/card0
 export KWIN_DRM_DEVICES=/dev/dri/card0
 export MUTTER_DEBUG_KMS_THREAD_TYPE=user
-export GFXSTREAM_TRANSPORT="${GFXSTREAM_TRANSPORT:-virtio-gpu-pipe}"
 export GFXSTREAM_TESTDATA_PATH="${GFXSTREAM_TESTDATA_PATH:-${GRAPHICS_PRIVATE_LIB}}"
 
 if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then

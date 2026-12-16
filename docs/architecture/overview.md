@@ -109,4 +109,4 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | `stat`/`open` 逐级重验宿主路径并合成共享属性，名字操作需取跨进程桶锁；创建加删除约原生 3.3 倍，见[宿主文件系统性能](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |
-| 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；客体桌面直接独占虚拟 DRM/KMS（`/dev/dri/card0`）运行，纯 2D `wl_shm` 经 32 MiB 共享暂存环加速纹理上传，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；客体桌面直接独占虚拟 DRM/KMS（`/dev/dri/card0`）运行，GLES 与 Vulkan 统一经 `virtio-gpu-asg` 共享环传输，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |

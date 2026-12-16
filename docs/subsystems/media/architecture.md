@@ -26,7 +26,7 @@ flowchart TB
         KMSSrv["KmsServer（<dir>/kms）<br/>4 平面提交 · 3 槽 Dumb AHB · 热插拔"]
         InHub["InputHub（<dir>/input）<br/>evdev 事件路由"]
         AB["AgentBridge（<dir>/s/agent）<br/>agent.proto（IME · 剪贴板 · 防休眠）"]
-        KQ["多线程 KumquatServer + 无头 libgfxstream_backend.so<br/>+ 32 MiB GLES 共享纹理上传环"]
+        KQ["多线程 KumquatServer + 无头 libgfxstream_backend.so<br/>GLES / Vulkan 统一 virtio-gpu-asg 共享环"]
         VS["VideoServer + MediaCodec + AImageReader"]
         REG["GpuRegistry · SyncobjRegistry"]
         PRES["VsyncPresenter（AChoreographer）<br/>Tier 1: ASurfaceControl · Tier 2: NativeEglPresenter"]
@@ -70,13 +70,13 @@ flowchart TB
 3. **VSYNC 流水线完成与释放反馈**：API 31+ 上，`SurfaceControlPresenter` 在 `ASurfaceTransaction_setOnCommit` 触发即回传 `FrameResult::Committed`，`KmsServer` 立刻向客体发出 `KMS_EVENT_FLIP_COMPLETE`（触发 `DRM_EVENT_FLIP_COMPLETE` 与 `OUT_FENCE_PTR`）并将旧平面缓冲记入 `pending_release` 队列，待 `OnComplete` 回调携带真实硬件 `previousReleaseFenceFd` 到达后再释放引用，使客体合成器能在单个 VSYNC 周期内持续推进下一帧（API 29–30 回退至 `OnComplete` 单阶段完成）；附着窗口后的首帧锁存还会置位 `DisplayState.firstFramePresented`，供前端无缝转场精确对齐撤罩时机；
 4. **窗口分离回落**：当 Android `DisplayScreen` 离开前台（`attached=false`）时，`KmsServer` 按真实屏幕刷新周期驱动定时翻页回执，确保后台运行的桌面会话不卡死、重新打开 `DisplayScreen` 瞬时恢复画面。
 
-## Kumquat 并发模型与 32 MiB 共享纹理上传环
+## Kumquat 并发模型与统一 `virtio-gpu-asg` 共享环
 
 每个客体 `/dev/dri/{card0,renderD128}` 渲染连接独占一条到宿主 `<dir>/gpu` 的 `AF_UNIX SOCK_SEQPACKET` 连接：
 
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径堆分配；
-- **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`。`VirtioGpuFrontend` 内部以表锁 `mStateMutex` 与单资源 `shared_mutex`（`IovState::mutex`）解耦全部 `PIPE` 传输与 `attachIov`/`detachIov`/`Destroy` 排空（`VirtioGpuPipe` 拆分读写互斥锁支持全双工并发，并在上下文销毁、最后附着 `PIPE` 资源解绑或服务停机关闭全部活跃上下文时唤醒阻塞读写）；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行 `transfer_read`/`transfer_write`、`unref_resource`、`destroy_context` 以及经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑（避免 `DMA_BUF_IOCTL_SYNC` 缓存维护副作用与多连接渲染阻塞）；
-- **GLES 32 MiB 共享环形暂存区、`virtio-gpu-pipe` 写合批与零拷贝 3D 资源**：针对客体原生合成器把纯 2D `wl_shm` 窗口经 `glTexImage2D`/`glTexSubImage2D` 上传到 GLES 纹理的高频热路径，在 `3rdparty/gfxstream` 宿客体两侧构建 32 MiB 共享内存环形缓冲区（`glTexImage2DSharedData` / `glTexSubImage2DSharedData`，支持 `GL_EXT_read_format_bgra` 直通），以零拷贝共享页替代 `virtio-gpu-pipe` 1 MiB 串行切片拷贝；同时在 `VirtioGpuPipeStream` 的 4 MiB `m_virtio_mapped` 中对未满 256 KiB 的单向 GL 命令流合批暂存（在读回、`glFlush`、`eglSwapBuffers`、共享暂存环等待以及上下文/表面/同步对象销毁与异步解绑前显式刷出），配合单线程 `GLSharedGroup` 异步 `glBufferData` 与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`），消除逐绘制调用的同步 `TRANSFER_TO_HOST` 往返；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
+- **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`，无条件启用 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 使无硬件 Vulkan 设备也可通过 `RingBlob::CreateWithShmem` 导出 ASG memfd；`VirtioGpuFrontend` 使用 `mStateMutex` 保护资源/上下文表并在锁外执行销毁；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行资源回收与经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑；
+- **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环，消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，小包 `writeFully`（≤ 256 KiB）走 Type-1 异步合批快径，宿客体全路径使用 Dekker `SEQ_CST` 握手、分级退避（防音频线程饥饿）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
 
 ## 关键架构边界与决策依据
 
@@ -92,9 +92,9 @@ flowchart TB
 
 宿主硬件 Vulkan 探测强制要求物理设备同时满足 `INTEGRATED_GPU`/`DISCRETE_GPU`、API ≥ **1.1**、存在图形队列，且支持 `VK_ANDROID_external_memory_android_hardware_buffer` 及其前置扩展（`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`），明确拒绝 Vulkan 1.0 与 SwiftShader/Lavapipe 等软件驱动。在仅支持 Vulkan 1.0 或无硬件 Vulkan 的设备上，宿主不下发 `CAPSET_GFXSTREAM_VULKAN` 与 `VK_DRIVER_FILES`，容器自动运行硬件 GLES 3.2 与 MobileGlues 桌面 GL 4.0。
 
-### 为什么 GLES 保留 `virtio-gpu-pipe` + 共享纹理上传环，而 Vulkan / Zink 使用 ASG
+### 为什么 GLES 与 Vulkan 统一使用上游 `virtio-gpu-asg`
 
-`GFXSTREAM_TRANSPORT` 在客体环境默认保持 `virtio-gpu-pipe`，并将大纹理 `glTexImage2D`/`glTexSubImage2D` 卸载到独立的 32 MiB 共享暂存环；Vulkan 与 Mesa Zink 在 `libasl-vulkan.so` 内直接使用 gfxstream Vulkan ASG。不将整个 GLES 命令流切到上游 `virtio-gpu-asg`，是因为上游 GLES ASG 在并发 `glReadPixels`/`glFinish` 与频繁 `eglMakeCurrent` 上仍存在同步刷出边界问题；保留 `virtio-gpu-pipe` 命令流叠加 32 MiB 共享纹理上传环，既解决了 2D `wl_shm` 吞吐瓶颈，又保持全量 GLES/MobileGlues 客户端的确定性与零死锁。
+客体默认不注入 `GFXSTREAM_TRANSPORT`，由 `HostConnection` 统一使用上游 `virtio-gpu-asg`（GLES 走 `kCapsetGfxStreamGles`，Vulkan 走 `kCapsetGfxStreamVulkan`），不再维护私有 32 MiB 共享纹理上传环与 `PipeWriteCoalescer`。上游原本在 GLES 禁用 ASG 源于 50M 次 `sched_yield()` 忙等导致音频线程饥饿与缺少维护；通过在宿客体两侧补齐分级退避、Dekker `SEQ_CST` 握手、只读附着初始化、客体强杀退出通知与小包 Type-1 异步合批快径，GLES 与 Vulkan 共享同一套高吞吐、零死锁的共享环传输。
 
 ## 容器接入与命名边界
 
@@ -112,7 +112,7 @@ flowchart TB
 
 引擎按宿主 Kumquat `QUERY_HOST_CAPS` 能力位为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
 
-- **始终注入**：`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TRANSPORT=virtio-gpu-pipe`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（不再预注入 `WAYLAND_DISPLAY`）。
+- **始终注入**：`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（不再预注入 `WAYLAND_DISPLAY` 或 `GFXSTREAM_TRANSPORT`，GLES/Vulkan 统一默认走 `virtio-gpu-asg`）。
 - **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；`HOST_CAP_VIDEO_DECODE` 注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`。
 - **隔离保证**：未声明 `dev.rosetta.display=true` 的容器不暴露任何图形/输入/视频设备节点或环境变量。
 

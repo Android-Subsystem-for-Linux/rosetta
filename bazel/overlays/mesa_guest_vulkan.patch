@@ -94,7 +94,25 @@ index 39da870..fb81160 100644
      get_caps.cap_set_id = static_cast<uint32_t>(capset);
      switch (capset) {
          case kCapsetGfxStreamVulkan:
-@@ -264,7 +263,7 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
+@@ -244,7 +243,17 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
+     uint64_t guest_page_size = 4096;
+     os_get_page_size(&guest_page_size);
+     mCaps.vulkanCapset.blobAlignment =
+         std::max((uint32_t)guest_page_size, mCaps.vulkanCapset.blobAlignment);
++    if (!mCaps.glesCapset.blobAlignment) {
++        mCaps.glesCapset.blobAlignment = 4096;
++    }
++    mCaps.glesCapset.blobAlignment =
++        std::max((uint32_t)guest_page_size, mCaps.glesCapset.blobAlignment);
++    if (!mCaps.composerCapset.blobAlignment) {
++        mCaps.composerCapset.blobAlignment = 4096;
++    }
++    mCaps.composerCapset.blobAlignment =
++        std::max((uint32_t)guest_page_size, mCaps.composerCapset.blobAlignment);
+ 
+     ctx_set_params[0].param = VIRTGPU_CONTEXT_PARAM_NUM_RINGS;
+     ctx_set_params[0].value = 2;
+@@ -264,7 +273,7 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
  
      init.ctx_set_params = (unsigned long long)&ctx_set_params[0];
      ret = drmIoctl(mDeviceHandle, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
@@ -1640,3 +1658,888 @@ index 57ebdc5..79803a0 100644
  #define __THREAD_INITIAL_EXEC thread_local __attribute__((tls_model("initial-exec")))
  #define REALLY_INITIAL_EXEC
  #else
+diff --git a/src/gfxstream/aemu/ring_buffer.cpp b/src/gfxstream/aemu/ring_buffer.cpp
+index 576bc5a..b34d33e 100644
+--- a/src/gfxstream/aemu/ring_buffer.cpp
++++ b/src/gfxstream/aemu/ring_buffer.cpp
+@@ -42,15 +42,15 @@ void ring_buffer_init(struct ring_buffer* r) {
+ static uint32_t get_ring_pos(uint32_t index) { return index & RING_BUFFER_MASK; }
+ 
+ bool ring_buffer_can_write(const struct ring_buffer* r, uint32_t bytes) {
+-    uint32_t read_view;
+-    __atomic_load(&r->read_pos, &read_view, __ATOMIC_SEQ_CST);
+-    return get_ring_pos(read_view - r->write_pos - 1) >= bytes;
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++    return get_ring_pos(read_view - write_view - 1) >= bytes;
+ }
+ 
+ bool ring_buffer_can_read(const struct ring_buffer* r, uint32_t bytes) {
+-    uint32_t write_view;
+-    __atomic_load(&r->write_pos, &write_view, __ATOMIC_SEQ_CST);
+-    return get_ring_pos(write_view - r->read_pos) >= bytes;
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++    return get_ring_pos(write_view - read_view) >= bytes;
+ }
+ 
+ long ring_buffer_write(struct ring_buffer* r, const void* data, uint32_t step_size,
+@@ -64,17 +64,19 @@ long ring_buffer_write(struct ring_buffer* r, const void* data, uint32_t step_si
+             return (long)i;
+         }
+ 
++        uint32_t write_pos = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++
+         // Needs to be split up into 2 writes for the edge case.
+-        uint32_t available_at_end = RING_BUFFER_SIZE - get_ring_pos(r->write_pos);
++        uint32_t available_at_end = RING_BUFFER_SIZE - get_ring_pos(write_pos);
+ 
+         if (step_size > available_at_end) {
+             uint32_t remaining = step_size - available_at_end;
+-            memcpy(&r->buf[get_ring_pos(r->write_pos)], data_bytes + i * step_size,
++            memcpy(&r->buf[get_ring_pos(write_pos)], data_bytes + i * step_size,
+                    available_at_end);
+-            memcpy(&r->buf[get_ring_pos(r->write_pos + available_at_end)],
++            memcpy(&r->buf[get_ring_pos(write_pos + available_at_end)],
+                    data_bytes + i * step_size + available_at_end, remaining);
+         } else {
+-            memcpy(&r->buf[get_ring_pos(r->write_pos)], data_bytes + i * step_size, step_size);
++            memcpy(&r->buf[get_ring_pos(write_pos)], data_bytes + i * step_size, step_size);
+         }
+ 
+         __atomic_add_fetch(&r->write_pos, step_size, __ATOMIC_SEQ_CST);
+@@ -94,17 +96,19 @@ long ring_buffer_read(struct ring_buffer* r, void* data, uint32_t step_size, uin
+             return (long)i;
+         }
+ 
++        uint32_t read_pos = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++
+         // Needs to be split up into 2 reads for the edge case.
+-        uint32_t available_at_end = RING_BUFFER_SIZE - get_ring_pos(r->read_pos);
++        uint32_t available_at_end = RING_BUFFER_SIZE - get_ring_pos(read_pos);
+ 
+         if (step_size > available_at_end) {
+             uint32_t remaining = step_size - available_at_end;
+-            memcpy(data_bytes + i * step_size, &r->buf[get_ring_pos(r->read_pos)],
++            memcpy(data_bytes + i * step_size, &r->buf[get_ring_pos(read_pos)],
+                    available_at_end);
+             memcpy(data_bytes + i * step_size + available_at_end,
+-                   &r->buf[get_ring_pos(r->read_pos + available_at_end)], remaining);
++                   &r->buf[get_ring_pos(read_pos + available_at_end)], remaining);
+         } else {
+-            memcpy(data_bytes + i * step_size, &r->buf[get_ring_pos(r->read_pos)], step_size);
++            memcpy(data_bytes + i * step_size, &r->buf[get_ring_pos(read_pos)], step_size);
+         }
+ 
+         __atomic_add_fetch(&r->read_pos, step_size, __ATOMIC_SEQ_CST);
+@@ -184,48 +188,49 @@ uint32_t ring_buffer_view_get_ring_pos(const struct ring_buffer_view* v, uint32_
+ 
+ bool ring_buffer_view_can_write(const struct ring_buffer* r, const struct ring_buffer_view* v,
+                                 uint32_t bytes) {
+-    uint32_t read_view;
+-    __atomic_load(&r->read_pos, &read_view, __ATOMIC_SEQ_CST);
+-    return ring_buffer_view_get_ring_pos(v, read_view - r->write_pos - 1) >= bytes;
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++    return ring_buffer_view_get_ring_pos(v, read_view - write_view - 1) >= bytes;
+ }
+ 
+ bool ring_buffer_view_can_read(const struct ring_buffer* r, const struct ring_buffer_view* v,
+                                uint32_t bytes) {
+-    uint32_t write_view;
+-    __atomic_load(&r->write_pos, &write_view, __ATOMIC_SEQ_CST);
+-    return ring_buffer_view_get_ring_pos(v, write_view - r->read_pos) >= bytes;
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++    return ring_buffer_view_get_ring_pos(v, write_view - read_view) >= bytes;
+ }
+ 
+ uint32_t ring_buffer_available_read(const struct ring_buffer* r, const struct ring_buffer_view* v) {
+-    uint32_t write_view;
+-    __atomic_load(&r->write_pos, &write_view, __ATOMIC_SEQ_CST);
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
+     if (v) {
+-        return ring_buffer_view_get_ring_pos(v, write_view - r->read_pos);
++        return ring_buffer_view_get_ring_pos(v, write_view - read_view);
+     } else {
+-        return get_ring_pos(write_view - r->read_pos);
++        return get_ring_pos(write_view - read_view);
+     }
+ }
+ 
+ uint32_t ring_buffer_available_write(const struct ring_buffer* r,
+                                      const struct ring_buffer_view* v) {
+-    uint32_t read_view;
+-    __atomic_load(&r->read_pos, &read_view, __ATOMIC_SEQ_CST);
++    uint32_t read_view = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++    uint32_t write_view = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
+     if (v) {
+-        return ring_buffer_view_get_ring_pos(v, read_view - r->write_pos - 1);
++        return ring_buffer_view_get_ring_pos(v, read_view - write_view - 1);
+     } else {
+-        return get_ring_pos(read_view - r->write_pos - 1);
++        return get_ring_pos(read_view - write_view - 1);
+     }
+ }
+ 
+ int ring_buffer_copy_contents(const struct ring_buffer* r, const struct ring_buffer_view* v,
+                               uint32_t wanted_bytes, uint8_t* res) {
+     uint32_t total_available = ring_buffer_available_read(r, v);
++    uint32_t read_pos = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
+     uint32_t available_at_end = 0;
+ 
+     if (v) {
+-        available_at_end = v->size - ring_buffer_view_get_ring_pos(v, r->read_pos);
++        available_at_end = v->size - ring_buffer_view_get_ring_pos(v, read_pos);
+     } else {
+-        available_at_end = RING_BUFFER_SIZE - get_ring_pos(r->write_pos);
++        available_at_end = RING_BUFFER_SIZE - get_ring_pos(read_pos);
+     }
+ 
+     if (total_available < wanted_bytes) {
+@@ -235,21 +240,21 @@ int ring_buffer_copy_contents(const struct ring_buffer* r, const struct ring_buf
+     if (v) {
+         if (wanted_bytes > available_at_end) {
+             uint32_t remaining = wanted_bytes - available_at_end;
+-            memcpy(res, &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos)], available_at_end);
++            memcpy(res, &v->buf[ring_buffer_view_get_ring_pos(v, read_pos)], available_at_end);
+             memcpy(res + available_at_end,
+-                   &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos + available_at_end)],
++                   &v->buf[ring_buffer_view_get_ring_pos(v, read_pos + available_at_end)],
+                    remaining);
+         } else {
+-            memcpy(res, &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos)], wanted_bytes);
++            memcpy(res, &v->buf[ring_buffer_view_get_ring_pos(v, read_pos)], wanted_bytes);
+         }
+     } else {
+         if (wanted_bytes > available_at_end) {
+             uint32_t remaining = wanted_bytes - available_at_end;
+-            memcpy(res, &r->buf[get_ring_pos(r->read_pos)], available_at_end);
+-            memcpy(res + available_at_end, &r->buf[get_ring_pos(r->read_pos + available_at_end)],
++            memcpy(res, &r->buf[get_ring_pos(read_pos)], available_at_end);
++            memcpy(res + available_at_end, &r->buf[get_ring_pos(read_pos + available_at_end)],
+                    remaining);
+         } else {
+-            memcpy(res, &r->buf[get_ring_pos(r->read_pos)], wanted_bytes);
++            memcpy(res, &r->buf[get_ring_pos(read_pos)], wanted_bytes);
+         }
+     }
+     return 0;
+@@ -266,17 +271,19 @@ long ring_buffer_view_write(struct ring_buffer* r, struct ring_buffer_view* v, c
+             return (long)i;
+         }
+ 
++        uint32_t write_pos = __atomic_load_n(&r->write_pos, __ATOMIC_SEQ_CST);
++
+         // Needs to be split up into 2 writes for the edge case.
+-        uint32_t available_at_end = v->size - ring_buffer_view_get_ring_pos(v, r->write_pos);
++        uint32_t available_at_end = v->size - ring_buffer_view_get_ring_pos(v, write_pos);
+ 
+         if (step_size > available_at_end) {
+             uint32_t remaining = step_size - available_at_end;
+-            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, r->write_pos)],
++            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, write_pos)],
+                    data_bytes + i * step_size, available_at_end);
+-            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, r->write_pos + available_at_end)],
++            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, write_pos + available_at_end)],
+                    data_bytes + i * step_size + available_at_end, remaining);
+         } else {
+-            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, r->write_pos)],
++            memcpy(&v->buf[ring_buffer_view_get_ring_pos(v, write_pos)],
+                    data_bytes + i * step_size, step_size);
+         }
+ 
+@@ -298,19 +305,21 @@ long ring_buffer_view_read(struct ring_buffer* r, struct ring_buffer_view* v, vo
+             return (long)i;
+         }
+ 
++        uint32_t read_pos = __atomic_load_n(&r->read_pos, __ATOMIC_SEQ_CST);
++
+         // Needs to be split up into 2 reads for the edge case.
+-        uint32_t available_at_end = v->size - ring_buffer_view_get_ring_pos(v, r->read_pos);
++        uint32_t available_at_end = v->size - ring_buffer_view_get_ring_pos(v, read_pos);
+ 
+         if (step_size > available_at_end) {
+             uint32_t remaining = step_size - available_at_end;
+             memcpy(data_bytes + i * step_size,
+-                   &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos)], available_at_end);
++                   &v->buf[ring_buffer_view_get_ring_pos(v, read_pos)], available_at_end);
+             memcpy(data_bytes + i * step_size + available_at_end,
+-                   &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos + available_at_end)],
++                   &v->buf[ring_buffer_view_get_ring_pos(v, read_pos + available_at_end)],
+                    remaining);
+         } else {
+             memcpy(data_bytes + i * step_size,
+-                   &v->buf[ring_buffer_view_get_ring_pos(v, r->read_pos)], step_size);
++                   &v->buf[ring_buffer_view_get_ring_pos(v, read_pos)], step_size);
+         }
+         __atomic_add_fetch(&r->read_pos, step_size, __ATOMIC_SEQ_CST);
+     }
+@@ -356,6 +365,8 @@ bool ring_buffer_wait_write(const struct ring_buffer* r, const struct ring_buffe
+     while (!can_write) {
+ #ifdef __x86_64
+         _mm_pause();
++#elif defined(__aarch64__)
++        asm volatile("yield" ::: "memory");
+ #endif
+         curr_wait_us = ring_buffer_curr_us() - start_us;
+ 
+@@ -385,9 +396,10 @@ bool ring_buffer_wait_read(const struct ring_buffer* r, const struct ring_buffer
+     bool can_read = v ? ring_buffer_view_can_read(r, v, bytes) : ring_buffer_can_read(r, bytes);
+ 
+     while (!can_read) {
+-        // TODO(bohu): find aarch64 equivalent
+ #ifdef __x86_64
+         _mm_pause();
++#elif defined(__aarch64__)
++        asm volatile("yield" ::: "memory");
+ #endif
+         curr_wait_us = ring_buffer_curr_us() - start_us;
+ 
+@@ -472,6 +484,8 @@ uint32_t ring_buffer_read_fully_with_abort(struct ring_buffer* r, struct ring_bu
+     while (processed < bytes) {
+ #ifdef __x86_64
+         _mm_pause();
++#elif defined(__aarch64__)
++        asm volatile("yield" ::: "memory");
+ #endif
+         if (bytes - processed < candidate_step) {
+             candidate_step = bytes - processed;
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp b/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
+index 07aa215..497ca8d 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
++++ b/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
+@@ -5,11 +5,17 @@
+ #include "AddressSpaceStream.h"
+ 
+ #include <errno.h>
++#include <sched.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <unistd.h>
+ 
++#ifdef __x86_64__
++#include <emmintrin.h>
++#endif
++
+ #include "VirtGpu.h"
+ #include "util/log.h"
+ #include "util/perf/cpu_trace.h"
+@@ -42,7 +47,7 @@ AddressSpaceStream::AddressSpaceStream(address_space_handle_t handle, uint32_t v
+       m_notifs(0),
+       m_written(0),
+       m_backoffIters(0),
+-      m_backoffFactor(1),
++      m_backoffFactor(50),
+       m_ringStorageSize(sizeof(struct asg_ring_storage) + m_writeBufferSize) {
+     // We'll use this in the future, but at the moment,
+     // it's a potential compile Werror.
+@@ -102,7 +107,7 @@ void* AddressSpaceStream::allocBuffer(size_t minSize) {
+         return m_tmpBuf;
+     } else {
+         if (m_usingTmpBuf) {
+-            writeFully(m_tmpBuf, m_tmpBufXferSize);
++            writeFullyLarge(m_tmpBuf, m_tmpBufXferSize);
+             m_usingTmpBuf = false;
+             m_tmpBufXferSize = 0;
+         }
+@@ -115,10 +120,10 @@ int AddressSpaceStream::commitBuffer(size_t size) {
+     if (size == 0) return 0;
+ 
+     if (m_usingTmpBuf) {
+-        writeFully(m_tmpBuf, size);
++        int res = writeFullyLarge(m_tmpBuf, size);
+         m_tmpBufXferSize = 0;
+         m_usingTmpBuf = false;
+-        return 0;
++        return res;
+     } else {
+         int res = type1Write(m_writeStart - m_buf, size);
+         advanceWrite();
+@@ -165,7 +170,7 @@ const unsigned char* AddressSpaceStream::readFully(void* ptr, size_t totalReadSi
+             m_read = m_readLeft = actual;
+         }
+ 
+-        if (actual == 0) {
++        if (actual <= 0) {
+             mesa_logd("%s: end of pipe", __FUNCTION__);
+             return NULL;
+         }
+@@ -184,7 +189,7 @@ const unsigned char* AddressSpaceStream::readFully(void* ptr, size_t totalReadSi
+ 
+         actual = speculativeRead(m_readBuf, kReadSize);
+ 
+-        if (actual == 0) {
++        if (actual <= 0) {
+             mesa_logd("%s: Failed reading from pipe: %d", __FUNCTION__, errno);
+             return NULL;
+         }
+@@ -214,19 +219,43 @@ const unsigned char* AddressSpaceStream::read(void* buf, size_t* inout_len) {
+ }
+ 
+ int AddressSpaceStream::writeFully(const void* buf, size_t size) {
++    if (size == 0) {
++        return 0;
++    }
++    if (!m_usingTmpBuf && size <= m_writeStep) {
++        unsigned char* dst = alloc(size);
++        if (!dst) {
++            return -1;
++        }
++        memcpy(dst, buf, size);
++        return 0;
++    }
++    if (flush() < 0) {
++        return -1;
++    }
++    return writeFullyLarge(buf, size);
++}
++
++int AddressSpaceStream::writeFullyLarge(const void* buf, size_t size) {
+     MESA_TRACE_SCOPE("writeFully");
++    if (size == 0) {
++        return 0;
++    }
+     ensureType3Finished();
+     ensureType1Finished();
++    if (isInError() || isHostExited()) {
++        return -1;
++    }
+ 
+-    m_context.ring_config->transfer_size = size;
+-    m_context.ring_config->transfer_mode = 3;
++    __atomic_store_n(&m_context.ring_config->transfer_size, static_cast<uint32_t>(size),
++                     __ATOMIC_RELEASE);
++    __atomic_store_n(&m_context.ring_config->transfer_mode, 3, __ATOMIC_RELEASE);
+ 
+     size_t sent = 0;
+     size_t preferredChunkSize = m_writeBufferSize / 4;
+     size_t chunkSize = size < preferredChunkSize ? size : preferredChunkSize;
+     const uint8_t* bufferBytes = (const uint8_t*)buf;
+ 
+-    bool hostPinged = false;
+     while (sent < size) {
+         size_t remaining = size - sent;
+         size_t sendThisTime = remaining < chunkSize ? remaining : chunkSize;
+@@ -235,35 +264,29 @@ int AddressSpaceStream::writeFully(const void* buf, size_t size) {
+                                                  &m_context.to_host_large_xfer.view,
+                                                  bufferBytes + sent, sendThisTime, 1);
+ 
+-        if (!hostPinged && *(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-            hostPinged = true;
+-        }
++        maybeNotifyHost();
+ 
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            if (isInError() || isHostExited()) {
++                return -1;
++            }
+             backoff();
++            continue;
+         }
+ 
+         sent += sentChunks * sendThisTime;
++        resetBackoff();
+ 
+-        if (isInError()) {
++        if (isInError() || isHostExited()) {
+             return -1;
+         }
+     }
+ 
+-    bool isRenderingAfter =
+-        ASG_HOST_STATE_RENDERING == __atomic_load_n(m_context.host_state, __ATOMIC_ACQUIRE);
+-
+-    if (!isRenderingAfter) {
+-        notifyAvailable();
+-    }
+-
++    maybeNotifyHost();
+     ensureType3Finished();
+ 
+     resetBackoff();
+-    m_context.ring_config->transfer_mode = 1;
++    __atomic_store_n(&m_context.ring_config->transfer_mode, 1, __ATOMIC_RELEASE);
+     m_written += size;
+ 
+     float mb = (float)m_written / 1048576.0f;
+@@ -278,19 +301,35 @@ int AddressSpaceStream::writeFully(const void* buf, size_t size) {
+ 
+ int AddressSpaceStream::writeFullyAsync(const void* buf, size_t size) {
+     MESA_TRACE_SCOPE("writeFullyAsync");
++    if (size == 0) {
++        return 0;
++    }
++    if (!m_usingTmpBuf && size <= m_writeStep) {
++        unsigned char* dst = alloc(size);
++        if (!dst) {
++            return -1;
++        }
++        memcpy(dst, buf, size);
++        return 0;
++    }
++    if (flush() < 0) {
++        return -1;
++    }
+     ensureType3Finished();
+     ensureType1Finished();
++    if (isInError() || isHostExited()) {
++        return -1;
++    }
+ 
+-    __atomic_store_n(&m_context.ring_config->transfer_size, size, __ATOMIC_RELEASE);
+-    m_context.ring_config->transfer_mode = 3;
++    __atomic_store_n(&m_context.ring_config->transfer_size, static_cast<uint32_t>(size),
++                     __ATOMIC_RELEASE);
++    __atomic_store_n(&m_context.ring_config->transfer_mode, 3, __ATOMIC_RELEASE);
+ 
+     size_t sent = 0;
+     size_t preferredChunkSize = m_writeBufferSize / 2;
+     size_t chunkSize = size < preferredChunkSize ? size : preferredChunkSize;
+     const uint8_t* bufferBytes = (const uint8_t*)buf;
+ 
+-    bool pingedHost = false;
+-
+     while (sent < size) {
+         size_t remaining = size - sent;
+         size_t sendThisTime = remaining < chunkSize ? remaining : chunkSize;
+@@ -299,35 +338,28 @@ int AddressSpaceStream::writeFullyAsync(const void* buf, size_t size) {
+                                                  &m_context.to_host_large_xfer.view,
+                                                  bufferBytes + sent, sendThisTime, 1);
+ 
+-        uint32_t hostState = __atomic_load_n(m_context.host_state, __ATOMIC_ACQUIRE);
+-
+-        if (!pingedHost && hostState != ASG_HOST_STATE_CAN_CONSUME &&
+-            hostState != ASG_HOST_STATE_RENDERING) {
+-            pingedHost = true;
+-            notifyAvailable();
+-        }
++        maybeNotifyHost();
+ 
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            if (isInError() || isHostExited()) {
++                return -1;
++            }
+             backoff();
++            continue;
+         }
+ 
+         sent += sentChunks * sendThisTime;
++        resetBackoff();
+ 
+-        if (isInError()) {
++        if (isInError() || isHostExited()) {
+             return -1;
+         }
+     }
+ 
+-    bool isRenderingAfter =
+-        ASG_HOST_STATE_RENDERING == __atomic_load_n(m_context.host_state, __ATOMIC_ACQUIRE);
+-
+-    if (!isRenderingAfter) {
+-        notifyAvailable();
+-    }
++    maybeNotifyHost();
+ 
+     resetBackoff();
+-    m_context.ring_config->transfer_mode = 1;
++    __atomic_store_n(&m_context.ring_config->transfer_mode, 1, __ATOMIC_RELEASE);
+     m_written += size;
+ 
+     float mb = (float)m_written / 1048576.0f;
+@@ -344,30 +376,52 @@ const unsigned char* AddressSpaceStream::commitBufferAndReadFully(size_t writeSi
+                                                                   void* userReadBufPtr,
+                                                                   size_t totalReadSize) {
+     if (m_usingTmpBuf) {
+-        writeFully(m_tmpBuf, writeSize);
++        int res = writeFullyLarge(m_tmpBuf, writeSize);
+         m_usingTmpBuf = false;
+         m_tmpBufXferSize = 0;
++        if (res < 0) return nullptr;
+         return readFully(userReadBufPtr, totalReadSize);
+     } else {
+-        commitBuffer(writeSize);
++        if (commitBuffer(writeSize) < 0) return nullptr;
+         return readFully(userReadBufPtr, totalReadSize);
+     }
+ }
+ 
+-bool AddressSpaceStream::isInError() const { return 1 == m_context.ring_config->in_error; }
++bool AddressSpaceStream::isInError() const {
++    return 1 == __atomic_load_n(&m_context.ring_config->in_error, __ATOMIC_ACQUIRE);
++}
++
++bool AddressSpaceStream::isHostExited() const {
++    const uint32_t state = __atomic_load_n(m_context.host_state, __ATOMIC_ACQUIRE);
++    return state == ASG_HOST_STATE_EXIT || state == ASG_HOST_STATE_ERROR;
++}
++
++void AddressSpaceStream::maybeNotifyHost() {
++    if (ASG_HOST_STATE_NEED_NOTIFY ==
++        __atomic_load_n(m_context.host_state, __ATOMIC_SEQ_CST)) {
++        notifyAvailable();
++    }
++}
+ 
+ ssize_t AddressSpaceStream::speculativeRead(unsigned char* readBuffer, size_t trySize) {
++    if (flush() < 0) {
++        return -1;
++    }
+     ensureType3Finished();
+     ensureType1Finished();
+ 
+     size_t actuallyRead = 0;
+ 
+     while (!actuallyRead) {
++        if (isInError() || isHostExited()) {
++            return -1;
++        }
++
+         uint32_t readAvail = ring_buffer_available_read(m_context.from_host_large_xfer.ring,
+                                                         &m_context.from_host_large_xfer.view);
+ 
+         if (!readAvail) {
+-            ring_buffer_yield();
++            maybeNotifyHost();
+             backoff();
+             continue;
+         }
+@@ -380,7 +434,8 @@ ssize_t AddressSpaceStream::speculativeRead(unsigned char* readBuffer, size_t tr
+ 
+         actuallyRead += stepsRead * toRead;
++        resetBackoff();
+ 
+-        if (isInError()) {
++        if (isInError() || isHostExited()) {
+             return -1;
+         }
+     }
+@@ -400,9 +455,9 @@ void AddressSpaceStream::notifyAvailable() {
+ uint32_t AddressSpaceStream::getRelativeBufferPos(uint32_t pos) { return pos & m_writeBufferMask; }
+ 
+ void AddressSpaceStream::advanceWrite() {
+-    m_writeStart += m_context.ring_config->flush_interval;
++    m_writeStart += m_writeStep;
+ 
+-    if (m_writeStart == m_buf + m_context.ring_config->buffer_size) {
++    if (m_writeStart == m_buf + m_writeBufferSize) {
+         m_writeStart = m_buf;
+     }
+ }
+@@ -411,20 +466,16 @@ void AddressSpaceStream::ensureConsumerFinishing() {
+     uint32_t currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+ 
+     while (currAvailRead) {
+-        ring_buffer_yield();
+-        uint32_t nextAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+-
+-        if (nextAvailRead != currAvailRead) {
++        if (isInError() || isHostExited()) {
+             break;
+         }
++        maybeNotifyHost();
++        backoff();
++        uint32_t nextAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+ 
+-        if (*(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
++        if (nextAvailRead != currAvailRead) {
+             break;
+         }
+-
+-        backoff();
+     }
+ }
+ 
+@@ -434,12 +485,13 @@ void AddressSpaceStream::ensureType1Finished() {
+     uint32_t currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+ 
+     while (currAvailRead) {
+-        backoff();
+-        ring_buffer_yield();
+-        currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+-        if (isInError()) {
++        if (isInError() || isHostExited()) {
+             return;
+         }
++        maybeNotifyHost();
++        backoff();
++        currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+     }
++    resetBackoff();
+ }
+ 
+@@ -448,17 +500,14 @@ void AddressSpaceStream::ensureType3Finished() {
+     uint32_t availReadLarge = ring_buffer_available_read(m_context.to_host_large_xfer.ring,
+                                                          &m_context.to_host_large_xfer.view);
+     while (availReadLarge) {
+-        ring_buffer_yield();
++        if (isInError() || isHostExited()) {
++            return;
++        }
++        maybeNotifyHost();
+         backoff();
+         availReadLarge = ring_buffer_available_read(m_context.to_host_large_xfer.ring,
+                                                     &m_context.to_host_large_xfer.view);
+-        if (*(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-        }
+-        if (isInError()) {
+-            return;
+-        }
+     }
++    resetBackoff();
+ }
+ 
+@@ -478,45 +527,45 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+     uint8_t* writeBufferBytes = (uint8_t*)(&xfer);
+ 
+     uint32_t maxOutstanding = 1;
+-    uint32_t maxSteps = m_context.ring_config->buffer_size / m_context.ring_config->flush_interval;
++    uint32_t maxSteps = m_writeBufferSize / m_writeStep;
+ 
+     if (maxSteps > 1) maxOutstanding = maxSteps - 1;
+ 
+     uint32_t ringAvailReadNow = ring_buffer_available_read(m_context.to_host, 0);
+ 
+     while (ringAvailReadNow >= maxOutstanding * sizeForRing) {
++        if (isInError() || isHostExited()) {
++            return -1;
++        }
++        maybeNotifyHost();
++        backoff();
+         ringAvailReadNow = ring_buffer_available_read(m_context.to_host, 0);
+     }
++    resetBackoff();
+ 
+-    bool hostPinged = false;
+     while (sent < sizeForRing) {
+         long sentChunks =
+             ring_buffer_write(m_context.to_host, writeBufferBytes + sent, sizeForRing - sent, 1);
+ 
+-        if (!hostPinged && *(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-            hostPinged = true;
+-        }
++        maybeNotifyHost();
+ 
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            if (isInError() || isHostExited()) {
++                return -1;
++            }
+             backoff();
++            continue;
+         }
+ 
+         sent += sentChunks * (sizeForRing - sent);
++        resetBackoff();
+ 
+-        if (isInError()) {
++        if (isInError() || isHostExited()) {
+             return -1;
+         }
+     }
+ 
+-    bool isRenderingAfter =
+-        ASG_HOST_STATE_RENDERING == __atomic_load_n(m_context.host_state, __ATOMIC_ACQUIRE);
+-
+-    if (!isRenderingAfter) {
+-        notifyAvailable();
+-    }
++    maybeNotifyHost();
+ 
+     m_written += size;
+ 
+@@ -533,22 +583,48 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+ }
+ 
+ void AddressSpaceStream::backoff() {
+-    static const uint32_t kBackoffItersThreshold = 50000000;
+-    static const uint32_t kBackoffFactorDoublingIncrement = 50000000;
++    static constexpr uint64_t kSpinPauseIters = 64;
++    static constexpr uint64_t kYieldBudgetNs = 2000000ULL;
++    static constexpr uint64_t kMaxSleepUs = 1000;
+     ++m_backoffIters;
+ 
+-    if (m_backoffIters > kBackoffItersThreshold) {
+-        usleep(m_backoffFactor);
+-        uint32_t itersSoFarAfterThreshold = m_backoffIters - kBackoffItersThreshold;
+-        if (itersSoFarAfterThreshold > kBackoffFactorDoublingIncrement) {
+-            m_backoffFactor = m_backoffFactor << 1;
+-            if (m_backoffFactor > 1000) m_backoffFactor = 1000;
+-            m_backoffIters = kBackoffItersThreshold;
++    if (m_backoffIters <= kSpinPauseIters) {
++#ifdef __x86_64__
++        _mm_pause();
++#elif defined(__aarch64__)
++        asm volatile("yield" ::: "memory");
++#endif
++        return;
++    }
++
++    if (m_backoffStartNs == UINT64_MAX) {
++        usleep(static_cast<useconds_t>(m_backoffFactor));
++        if ((m_backoffIters & 7U) == 0 && m_backoffFactor < kMaxSleepUs) {
++            m_backoffFactor <<= 1;
++            if (m_backoffFactor > kMaxSleepUs) m_backoffFactor = kMaxSleepUs;
+         }
++        return;
++    }
++
++    if (m_backoffStartNs == 0) {
++        struct timespec ts = {};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        m_backoffStartNs =
++            static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
++    } else if ((m_backoffIters & 31U) == 0) {
++        struct timespec ts = {};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        const uint64_t nowNs =
++            static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
++        if (nowNs >= m_backoffStartNs && (nowNs - m_backoffStartNs) >= kYieldBudgetNs) {
++            m_backoffStartNs = UINT64_MAX;
++        }
+     }
++    sched_yield();
+ }
+ 
+ void AddressSpaceStream::resetBackoff() {
+     m_backoffIters = 0;
+-    m_backoffFactor = 1;
++    m_backoffFactor = 50;
++    m_backoffStartNs = 0;
+ }
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/VirtioGpuAddressSpaceStream.cpp b/src/gfxstream/guest/GoldfishAddressSpace/VirtioGpuAddressSpaceStream.cpp
+index 0822a67..68dd2a3 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/VirtioGpuAddressSpaceStream.cpp
++++ b/src/gfxstream/guest/GoldfishAddressSpace/VirtioGpuAddressSpaceStream.cpp
+@@ -126,11 +126,21 @@ AddressSpaceStream* createVirtioGpuAddressSpaceStream(enum VirtGpuCapset capset)
+     blobAddr = reinterpret_cast<char*>(blobMapping->asRawPtr());
+ 
+     bufferPtr = blobAddr + sizeof(struct asg_ring_storage);
+-    struct asg_context context = asg_context_create(blobAddr, bufferPtr, bufferSize);
+-
+-    context.ring_config->transfer_mode = 1;
+-    context.ring_config->host_consumed_pos = 0;
+-    context.ring_config->guest_write_pos = 0;
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    auto* toHost = reinterpret_cast<struct ring_buffer*>(
++        blobAddr + offsetof(struct asg_ring_storage, to_host));
++    auto* ringConfig = reinterpret_cast<struct asg_ring_config*>(toHost->config);
++    const uint32_t hostBufferSize =
++        __atomic_load_n(&ringConfig->buffer_size, __ATOMIC_ACQUIRE);
++    const uint32_t hostFlushInterval =
++        __atomic_load_n(&ringConfig->flush_interval, __ATOMIC_ACQUIRE);
++    if (hostBufferSize == 0 || hostFlushInterval == 0 || hostBufferSize > bufferSize ||
++        hostFlushInterval > hostBufferSize) {
++        mesa_loge("Invalid host ASG ring config: buffer_size=%u flush_interval=%u (alloc=%u)",
++                  hostBufferSize, hostFlushInterval, bufferSize);
++        return nullptr;
++    }
++    struct asg_context context = asg_context_attach(blobAddr, bufferPtr, hostBufferSize);
+ 
+     struct address_space_ops ops = {
+         .open = virtgpu_address_space_open,
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h b/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
+index eddcd43..94bf894 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
++++ b/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
+@@ -35,6 +35,9 @@ class AddressSpaceStream : public IOStream {
+ 
+    private:
+     bool isInError() const;
++    bool isHostExited() const;
++    void maybeNotifyHost();
++    int writeFullyLarge(const void* buf, size_t size);
+     ssize_t speculativeRead(unsigned char* readBuffer, size_t trySize);
+     void notifyAvailable();
+     uint32_t getRelativeBufferPos(uint32_t pos);
+@@ -77,6 +80,7 @@ class AddressSpaceStream : public IOStream {
+ 
+     uint64_t m_backoffIters;
+     uint64_t m_backoffFactor;
++    uint64_t m_backoffStartNs = 0;
+ 
+     size_t m_ringStorageSize;
+     uint32_t m_resourceId = 0;
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h b/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
+index 37108f0..0269ea0 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
++++ b/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
+@@ -145,6 +145,29 @@ static inline struct asg_context asg_context_create(char* ring_storage, char* bu
+     return res;
+ }
+ 
++// Attaches to ring storage already initialized by the host without mutating shared ring headers
++// or config fields (avoids racing with an already-started host RenderThread).
++static inline struct asg_context asg_context_attach(char* ring_storage, char* buffer,
++                                                    uint32_t buffer_size) {
++    struct asg_context res;
++
++    res.to_host = reinterpret_cast<struct ring_buffer*>(ring_storage +
++                                                        offsetof(struct asg_ring_storage, to_host));
++    res.to_host_large_xfer.ring = reinterpret_cast<struct ring_buffer*>(
++        ring_storage + offsetof(struct asg_ring_storage, to_host_large_xfer));
++    res.from_host_large_xfer.ring = reinterpret_cast<struct ring_buffer*>(
++        ring_storage + offsetof(struct asg_ring_storage, from_host_large_xfer));
++
++    res.buffer = buffer;
++    res.host_state = reinterpret_cast<asg_host_state*>(&res.to_host->state);
++    res.ring_config = reinterpret_cast<asg_ring_config*>(res.to_host->config);
++
++    ring_buffer_init_view_only(&res.to_host_large_xfer.view, (uint8_t*)res.buffer, buffer_size);
++    ring_buffer_init_view_only(&res.from_host_large_xfer.view, (uint8_t*)res.buffer, buffer_size);
++
++    return res;
++}
++
+ // During operation, the guest sends commands and data over the auxiliary
+ // buffer while using the |to_host| ring to communicate what parts of the auxiliary
+ // buffer is outstanding traffic needing to be consumed by the host.
+diff --git a/src/gfxstream/guest/platform/VirtGpu.cpp b/src/gfxstream/guest/platform/VirtGpu.cpp
+index 754215f..91da573 100644
+--- a/src/gfxstream/guest/platform/VirtGpu.cpp
++++ b/src/gfxstream/guest/platform/VirtGpu.cpp
+@@ -6,6 +6,7 @@
+ #include "VirtGpu.h"
+ 
+ #include <cstdlib>
++#include <mutex>
+ 
+ #include "Sync.h"
+ #include "util/log.h"
+@@ -13,6 +14,7 @@
+ 
+ namespace {
+ 
++static std::mutex sDeviceMutex;
+ static VirtGpuDevice* sDevice = nullptr;
+ 
+ }  // namespace
+@@ -26,6 +28,7 @@ VirtGpuDevice* createPlatformVirtGpuDevice(enum VirtGpuCapset capset, int32_t de
+ }
+ 
+ VirtGpuDevice* VirtGpuDevice::getInstance(enum VirtGpuCapset capset, int32_t descriptor) {
++    std::lock_guard<std::mutex> lock(sDeviceMutex);
+     // If kCapsetNone is passed, we return a device that was created with any capset.
+     // Otherwise, the created device's capset must match the requested capset.
+     // We could support multiple capsets with a map of devices but that case isn't needed
+@@ -42,6 +45,7 @@ VirtGpuDevice* VirtGpuDevice::getInstance(enum VirtGpuCapset capset, int32_t des
+ }
+ 
+ void VirtGpuDevice::resetInstance() {
++    std::lock_guard<std::mutex> lock(sDeviceMutex);
+     if (sDevice) {
+         delete sDevice;
+         sDevice = nullptr;

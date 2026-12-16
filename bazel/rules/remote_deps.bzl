@@ -118,7 +118,7 @@ def _remote_deps_impl(mctx):
             "strip_prefix": tag.strip_prefix,
             "urls": [tag.url],
         }
-        if tag.build_file_substitutions:
+        if tag.build_file_substitutions or (tag.patches and tag.build_file):
             if not tag.build_file:
                 fail("remote_deps.archive '{}': build_file_substitutions requires build_file".format(tag.name))
             content = mctx.read(tag.build_file)
@@ -130,6 +130,19 @@ def _remote_deps_impl(mctx):
                         tag.build_file,
                     ))
                 content = content.replace(placeholder, replacement)
+            if tag.patches:
+                # Bazel 9's http_archive repo_contents_cache omits patch files from
+                # .recorded_inputs; bind each patch's length and Starlark hash into
+                # build_file_content so editing any patch deterministically busts the cache.
+                fingerprints = []
+                for idx, patch in enumerate(tag.patches):
+                    patch_text = mctx.read(patch)
+                    fingerprints.append("# patch[{}]: len={} hash={}".format(
+                        idx,
+                        len(patch_text),
+                        hash(patch_text),
+                    ))
+                content = content + "\n" + "\n".join(fingerprints) + "\n"
             kwargs["build_file_content"] = content
         elif tag.build_file:
             kwargs["build_file"] = tag.build_file

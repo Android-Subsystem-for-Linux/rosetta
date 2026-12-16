@@ -549,7 +549,6 @@ func (r *gfxmarkRunner) runOne(suite, side string, round int) (markRunResult, er
 		}
 	} else {
 		env := []string{
-			"GFXSTREAM_TRANSPORT=virtio-gpu-pipe",
 			"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64",
 		}
 		id, err := r.docker.createContainer(gfxmarkImageRef, argv, map[string]string{

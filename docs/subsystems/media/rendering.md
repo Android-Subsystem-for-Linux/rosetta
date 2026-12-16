@@ -16,11 +16,11 @@ flowchart LR
         ZINK -->|"GL→VK"| VK
     end
     subgraph Host["宿主 DisplayRole（无头 libgfxstream_backend.so）"]
-        PIPE["virtio-gpu-pipe + 32 MiB 共享环<br/>宿主 GLES 转译器"]
+        GLES_ASG["GLES ASG 共享环<br/>宿主 GLES 转译器"]
         ASG["Vulkan ASG 共享环<br/>宿主 Vulkan 驱动（系统 / Turnip）"]
         AHB["AHardwareBuffer<br/>COMPOSER_OVERLAY 零拷贝导出"]
     end
-    GLES --> PIPE --> AHB
+    GLES --> GLES_ASG --> AHB
     VK --> ASG --> AHB
 ```
 
@@ -65,7 +65,7 @@ flowchart LR
 
 | 客体路径 | 选择方式 | 链路 |
 | --- | --- | --- |
-| **GLES 直通**（GLES 程序，默认） | 不设置 `ASL_GL_BACKEND` | GLES → gfxstream GLES 编码（`virtio-gpu-pipe`）→ 宿主 GLES 转译器 → 原厂 GLES |
+| **GLES 直通**（GLES 程序，默认） | 不设置 `ASL_GL_BACKEND` | GLES → gfxstream GLES 编码（`virtio-gpu-asg`）→ 宿主 GLES 转译器 → 原厂 GLES |
 | **MobileGlues**（桌面 GL 程序，默认） | 不设置 `ASL_GL_BACKEND` | 桌面 GL 4.0 → MobileGlues 翻译为 GLES 3.2（`libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`）→ GLES 直通 |
 | **Zink**（桌面 GL 与 GLES） | `-e ASL_GL_BACKEND=zink` | GL 4.6 / GLES 3.1 → Mesa Zink → gfxstream Vulkan（ASG）→ 宿主 Vulkan 驱动 |
 
