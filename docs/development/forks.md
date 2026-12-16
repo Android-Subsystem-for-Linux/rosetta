@@ -22,7 +22,7 @@ flowchart TB
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 4 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建、独占 KMS 显示状态栏适配） |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 11 个提交（`$ORIGIN` 配置目录解析与惰性初始化、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 9 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 10 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费、`GFXSTREAM_CONTEXT_PING` 读写锁与锁外唤醒解耦） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
@@ -109,6 +109,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`asg,gles: enable GLES virtio-gpu-asg, fix RingStream teardown/Dekker sync, and skip redundant ProcessPipe`**：修复 Linux 客体 `HostConnection` GLES ASG 路由与 `kCapsetGfxStreamGles` 透传；在 ASG 路径跳过无用 `GLProcessPipe` 并修复 `ProcessPipe` 线程竞态；在宿主 `RingStream` / `AddressSpaceGraphicsContext` / `RenderThread` 补齐客体崩溃退出通知、Dekker `SEQ_CST` 握手、分级退避与 ARM64 `yield`（附 `ring_stream_sync_test`）。
 - **`guest/egl: validate display on sync calls, fix sync status/condition, and guard null pbuffer attrs`**：为 `eglCreateSyncKHR` / `eglDestroySyncKHR` / `eglClientWaitSyncKHR` / `eglGetSyncAttribKHR` / `eglWaitSyncKHR` 补齐 `VALIDATE_DISPLAY_INIT`；修复 `eglClientWaitSyncKHR` 在超时时误置 signaled 及对 `EGL_SYNC_NATIVE_FENCE_ANDROID` 错写 condition 枚举值的问题；补齐 `EGL_SYNC_CONDITION_KHR` 原生 fence 条件值并防护 `eglCreatePbufferSurface` 传入空 `attrib_list`。
 - **`host/asg: batch Type-1 transfers in RingStream::type1Read`**：移除 `RingStream::type1Read` 单条提前返回并批量消费连续 Type-1 传输，在返回前统一一次提交 `ring_buffer_advance_read` 与 `host_consumed_pos`（含缓冲满提前退出与中途非法 xfer 的精确提交），并在 `ring_stream_sync_test` 补充回绕、溢出、大包回退与异常单测。
+- **`host/asg,virtgpu: decouple GFXSTREAM_CONTEXT_PING from exclusive frontend and ASG locks`**：在 `VirtioGpuFrontend` 对 `GFXSTREAM_CONTEXT_PING` 改为 `std::shared_lock<std::shared_mutex>` 查询 `asgId` 后锁外通知；在 `AddressSpaceDeviceState::pingAtHva` 对 `ASG_NOTIFY_AVAILABLE` 使用 `mContexts.find()` 与 `mActivePings` 活跃计数锁外执行 `perform()` 并在 `destroyHandle`/快照/清理等待 `mActivePings == 0`，消除跨客户端控制面排他锁阻塞与销毁竞态（附 4 线程并发压测）。
 
 ### `3rdparty/oboe-rs`
 

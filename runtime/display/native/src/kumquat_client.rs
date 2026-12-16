@@ -29,6 +29,16 @@ use crate::syncobj_registry::SyncobjRegistry;
 
 pub(crate) const MAX_COMMAND_SIZE: usize = 4096;
 const MAX_SUBMIT_IN_FENCES: usize = 64;
+// Matches `GFXSTREAM_CONTEXT_PING` in `3rdparty/gfxstream/host/virtgpu_gfxstream_protocol.h`.
+const GFXSTREAM_CONTEXT_PING: u32 = 0x1002;
+
+fn is_unlocked_context_ping(need_fence: bool, in_handles: &[StreamHandle], cmd_buf: &[u8]) -> bool {
+    !need_fence
+        && in_handles.is_empty()
+        && cmd_buf.len() >= 4
+        && u32::from_le_bytes([cmd_buf[0], cmd_buf[1], cmd_buf[2], cmd_buf[3]])
+            == GFXSTREAM_CONTEXT_PING
+}
 
 macro_rules! send_obj {
     ($conn:expr, $cmd:expr, $fds:expr) => {{
@@ -546,6 +556,10 @@ impl ClientConnection {
         } else {
             None
         };
+
+        if is_unlocked_context_ping(need_fence, &in_handles, cmd_buf) {
+            return GfxstreamRenderer::submit_command(cmd.ctx_id, cmd_buf, &mut in_handles);
+        }
 
         let fence_handle: Option<MagmaHandle> = {
             let _st = gpu.lock_renderer();
