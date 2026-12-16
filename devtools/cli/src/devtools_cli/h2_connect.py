@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -64,9 +65,11 @@ class H2ConnectStream:
         self._conn = conn
         self.id = stream_id
         self._response_fut: asyncio.Future[HeaderList] = asyncio.get_running_loop().create_future()
-        self._chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._chunks: deque[bytes | None] = deque()
+        self._data_ready = asyncio.Event()
         self._window_event = asyncio.Event()
-        self._recv_eof = False
+        self._local_closed = False
+        self._remote_closed = False
         self._closed = False
         self._writable_ended = False
         self._error: H2StreamError | None = None
@@ -91,33 +94,39 @@ class H2ConnectStream:
                 can_task.cancel()
 
     async def read(self, cancel: CancelToken | None = None) -> bytes:
-        if self._chunks.empty() and self._recv_eof:
-            return b""
-        if self._chunks.empty() and self._closed:
-            if self._error is not None:
+        while not self._chunks:
+            if self._remote_closed:
+                return b""
+            if self._closed:
+                if self._error is not None:
+                    raise self._error
+                return b""
+            if cancel is not None and cancel.cancelled:
+                raise H2StreamError("context canceled")
+            self._data_ready.clear()
+            if cancel is None:
+                await self._data_ready.wait()
+                continue
+            wait_task = asyncio.create_task(self._data_ready.wait())
+            can_task = asyncio.create_task(cancel.wait())
+            wait_set: set[asyncio.Task[object]] = {wait_task, can_task}
+            try:
+                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                if wait_task not in done:
+                    raise H2StreamError("context canceled")
+            finally:
+                if not wait_task.done():
+                    wait_task.cancel()
+                if not can_task.done():
+                    can_task.cancel()
+
+        chunk = self._chunks.popleft()
+        if chunk is None:
+            if self._error is not None and not self._remote_closed:
                 raise self._error
             return b""
-
-        get_task = asyncio.create_task(self._chunks.get())
-        can_task = asyncio.create_task(cancel.wait()) if cancel is not None else None
-        wait_set: set[asyncio.Task[object]] = {get_task}
-        if can_task is not None:
-            wait_set.add(can_task)
-        try:
-            done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
-            if get_task in done:
-                chunk = get_task.result()
-                if chunk is None:
-                    if self._error is not None and not self._recv_eof:
-                        raise self._error
-                    return b""
-                self._conn.ack_data(self.id, len(chunk))
-                return chunk
-            get_task.cancel()
-            raise H2StreamError("context canceled")
-        finally:
-            if can_task is not None and not can_task.done():
-                can_task.cancel()
+        self._conn.ack_data(self.id, len(chunk))
+        return chunk
 
     async def write(self, data: bytes) -> bool:
         if self._closed or self._writable_ended:
@@ -132,16 +141,33 @@ class H2ConnectStream:
         self._writable_ended = True
         await self._conn.send_data(self, data, end_stream=True)
 
-    def close(self, error_code: int = int(ErrorCodes.CANCEL)) -> None:
+    def close(self, error_code: int | None = None) -> None:
         if self._closed:
             return
         self._closed = True
         self._writable_ended = True
         self._window_event.set()
         if not self._response_fut.done():
-            self._response_fut.set_exception(H2StreamError("stream closed", error_code))
-        self._chunks.put_nowait(None)
-        self._conn.reset_stream(self.id, error_code)
+            err_code = int(ErrorCodes.CANCEL) if error_code is None else error_code
+            self._response_fut.set_exception(H2StreamError("stream closed", err_code))
+        unread = 0
+        while self._chunks:
+            item = self._chunks.popleft()
+            if item is not None:
+                unread += len(item)
+        if unread > 0:
+            self._conn.ack_data(self.id, unread)
+        self._chunks.append(None)
+        self._data_ready.set()
+        if self._local_closed and self._remote_closed:
+            self._conn.drop_stream(self.id)
+            return
+        if self._remote_closed and not self._local_closed and error_code is None:
+            self._local_closed = True
+            self._conn.end_stream_nowait(self.id)
+            return
+        code = int(ErrorCodes.CANCEL) if error_code is None else error_code
+        self._conn.reset_stream(self.id, code)
 
     def _on_response(self, headers: HeaderList) -> None:
         if not self._response_fut.done():
@@ -149,11 +175,13 @@ class H2ConnectStream:
 
     def _on_data(self, data: bytes) -> None:
         if data:
-            self._chunks.put_nowait(data)
+            self._chunks.append(data)
+            self._data_ready.set()
 
     def _on_end_stream(self) -> None:
-        self._recv_eof = True
-        self._chunks.put_nowait(None)
+        self._remote_closed = True
+        self._chunks.append(None)
+        self._data_ready.set()
 
     def _on_close(self, error_code: int, message: str = "") -> None:
         if self._closed:
@@ -171,7 +199,8 @@ class H2ConnectStream:
             self._response_fut.set_exception(
                 err or H2StreamError("HTTP/2 stream closed before response headers")
             )
-        self._chunks.put_nowait(None)
+        self._chunks.append(None)
+        self._data_ready.set()
 
 
 class _H2ClientConnection:
@@ -237,16 +266,39 @@ class _H2ClientConnection:
                     bytes(view[offset : offset + chunk_len]),
                     end_stream=is_last,
                 )
+                if is_last:
+                    stream._local_closed = True
+                    self._maybe_drop_stream(stream)
                 offset += chunk_len
                 self._flush_nowait()
                 await self._writer.drain()
             if end_stream and total == 0 and not self._closed and not stream._closed:
                 self._h2.end_stream(stream.id)
+                stream._local_closed = True
+                self._maybe_drop_stream(stream)
                 self._flush_nowait()
                 await self._writer.drain()
             return True
         except (H2Error, OSError, ConnectionError):
             return False
+
+    def _maybe_drop_stream(self, stream: H2ConnectStream) -> None:
+        if stream._local_closed and stream._remote_closed:
+            if self._streams.get(stream.id) is stream:
+                self._streams.pop(stream.id, None)
+
+    def drop_stream(self, stream_id: int) -> None:
+        self._streams.pop(stream_id, None)
+
+    def end_stream_nowait(self, stream_id: int) -> None:
+        self._streams.pop(stream_id, None)
+        if self._closed:
+            return
+        try:
+            self._h2.end_stream(stream_id)
+            self._flush_nowait()
+        except H2Error:
+            pass
 
     def ack_data(self, stream_id: int, size: int) -> None:
         if self._closed or size <= 0:
@@ -298,19 +350,18 @@ class _H2ClientConnection:
         elif isinstance(event, DataReceived):
             stream = self._streams.get(event.stream_id)
             if stream is not None:
+                padding = event.flow_controlled_length - len(event.data)
+                if padding > 0:
+                    self.ack_data(event.stream_id, padding)
                 if event.data:
                     stream._on_data(event.data)
-                else:
-                    self.ack_data(event.stream_id, event.flow_controlled_length)
             elif event.flow_controlled_length > 0:
-                try:
-                    self._h2.increment_flow_control_window(event.flow_controlled_length)
-                except H2Error:
-                    pass
+                self.ack_data(event.stream_id, event.flow_controlled_length)
         elif isinstance(event, StreamEnded):
             stream = self._streams.get(event.stream_id)
             if stream is not None:
                 stream._on_end_stream()
+                self._maybe_drop_stream(stream)
         elif isinstance(event, StreamReset):
             stream = self._streams.pop(event.stream_id, None)
             if stream is not None:
@@ -348,6 +399,18 @@ class _H2ClientConnection:
         self._shutdown("connection closed")
         if not self._reader_task.done():
             self._reader_task.cancel()
+
+
+def _close_abandoned_dial(
+    task: asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+) -> None:
+    if task.cancelled():
+        return
+    if task.exception() is not None:
+        return
+    _reader, writer = task.result()
+    if not writer.is_closing():
+        writer.close()
 
 
 @dataclass(frozen=True)
@@ -415,28 +478,38 @@ class H2ConnectPool:
                 raise RuntimeError("cancelled")
             if self._active is not None and not self._active.closed:
                 return self._active, True
-            dial = asyncio.create_task(asyncio.open_connection(self._host, self._port))
+            dial: asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = (
+                asyncio.create_task(asyncio.open_connection(self._host, self._port))
+            )
             can = asyncio.create_task(cancel.wait()) if cancel is not None else None
             wait_set: set[asyncio.Task[object]] = {dial}
             if can is not None:
                 wait_set.add(can)
+            claimed = False
             try:
                 done, _ = await asyncio.wait(
                     wait_set, timeout=5.0, return_when=asyncio.FIRST_COMPLETED
                 )
                 if dial not in done:
-                    dial.cancel()
                     raise RuntimeError(
                         "cancelled" if (can is not None and can in done) else "connect timed out"
                     )
                 reader, writer = dial.result()
+                claimed = True
             finally:
                 if can is not None and not can.done():
                     can.cancel()
-            conn = _H2ClientConnection(reader, writer, self._on_conn_closed)
-            if self._is_closed():
-                conn.close()
+                if not claimed:
+                    if dial.done():
+                        _close_abandoned_dial(dial)
+                    else:
+                        dial.cancel()
+                        dial.add_done_callback(_close_abandoned_dial)
+            if self._is_closed() or (cancel is not None and cancel.cancelled):
+                if not writer.is_closing():
+                    writer.close()
                 raise RuntimeError("cancelled")
+            conn = _H2ClientConnection(reader, writer, self._on_conn_closed)
             self._active = conn
             return conn, False
 

@@ -14,17 +14,28 @@ GO_CONTEXT_SETTINGS: dict[str, object] = {
 }
 
 
-def _collect_option_specs(cmd: click.Command) -> tuple[dict[str, bool], set[str]]:
-    """Return (long_name -> is_flag, short_chars) for registered options on `cmd`."""
-    long_opts: dict[str, bool] = {"help": True}
+def _collect_option_specs(
+    cmd: click.Command,
+) -> tuple[dict[str, tuple[str, str | None] | None], set[str]]:
+    """Return (long_name -> (true_opt, false_opt) if bool flag else None, short_chars)."""
+    long_opts: dict[str, tuple[str, str | None] | None] = {"help": ("--help", None)}
     short_chars: set[str] = {"h"}
     for param in cmd.params:
         if not isinstance(param, click.Option):
             continue
         is_bool = bool(param.is_flag)
-        for opt in (*param.opts, *param.secondary_opts):
+        primary_long = next((o for o in param.opts if o.startswith("--") and len(o) > 2), None)
+        secondary_long = next(
+            (o for o in param.secondary_opts if o.startswith("--") and len(o) > 2), None
+        )
+        for opt in param.opts:
             if opt.startswith("--") and len(opt) > 2:
-                long_opts[opt[2:]] = is_bool
+                long_opts[opt[2:]] = (opt, secondary_long) if is_bool else None
+            elif opt.startswith("-") and not opt.startswith("--") and len(opt) == 2:
+                short_chars.add(opt[1])
+        for opt in param.secondary_opts:
+            if opt.startswith("--") and len(opt) > 2:
+                long_opts[opt[2:]] = (opt, primary_long) if is_bool else None
             elif opt.startswith("-") and not opt.startswith("--") and len(opt) == 2:
                 short_chars.add(opt[1])
     return long_opts, short_chars
@@ -36,7 +47,7 @@ def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
     Examples:
       - `-device foo runsc -version` -> `--device foo runsc -version`
       - `-network=none run -detach demo` -> `--network=none run -detach demo`
-      - `-detach=false demo` -> `demo`
+      - `-detach -detach=false demo` -> `--detach --no-detach demo`
       - Stops immediately at `--` or at the first non-option positional token so guest args are untouched.
     """
     long_opts, short_chars = _collect_option_specs(cmd)
@@ -61,11 +72,16 @@ def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
                 i += 1
                 continue
 
-        if has_eq and long_opts.get(name_part):
+        bool_pair = long_opts.get(name_part)
+        if has_eq and bool_pair is not None:
+            true_opt, false_opt = bool_pair
             low = val_part.lower()
             if low in ("1", "t", "true"):
-                out_args.append(f"--{name_part}")
-            elif low not in ("0", "f", "false"):
+                out_args.append(true_opt)
+            elif low in ("0", "f", "false"):
+                if false_opt is not None:
+                    out_args.append(false_opt)
+            else:
                 raise UsageError(f'invalid boolean value "{val_part}" for -{name_part}')
             i += 1
             continue
@@ -75,7 +91,7 @@ def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
         rewritten = f"--{name_part}={val_part}" if has_eq else f"--{name_part}"
         out_args.append(rewritten)
         i += 1
-        if not has_eq and name_part in long_opts and not long_opts[name_part] and i < n:
+        if not has_eq and name_part in long_opts and long_opts[name_part] is None and i < n:
             out_args.append(args[i])
             i += 1
 
@@ -83,12 +99,23 @@ def normalize_go_args(cmd: click.Command, args: Sequence[str]) -> list[str]:
 
 
 class GoBoolFlag(click.Option):
-    """Boolean option supporting `--flag`, `-flag`, `--flag=true`, and `--flag=false` like Go flag."""
+    """Boolean option supporting `--flag`, `-flag`, `--no-flag`, and `--flag=true|false` like Go flag."""
 
     def __init__(self, param_decls: Sequence[str], **attrs: object) -> None:
         attrs.setdefault("is_flag", True)
         attrs.setdefault("default", False)
-        super().__init__(param_decls, **attrs)  # type: ignore[arg-type]
+        expanded: list[str] = []
+        for decl in param_decls:
+            if (
+                decl.startswith("--")
+                and len(decl) > 2
+                and "/" not in decl
+                and not decl.startswith("--no-")
+            ):
+                expanded.append(f"{decl}/--no-{decl[2:]}")
+            else:
+                expanded.append(decl)
+        super().__init__(expanded, **attrs)  # type: ignore[arg-type]
 
 
 class _GoFlagMixin:

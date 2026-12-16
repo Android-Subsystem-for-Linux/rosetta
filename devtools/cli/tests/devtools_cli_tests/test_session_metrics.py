@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import unittest
 from collections.abc import Coroutine
 from typing import TypeVar
+from unittest import mock
 
 from grpclib.client import Channel
 from grpclib.const import Status
@@ -15,6 +17,7 @@ from grpclib.exceptions import GRPCError
 from rosetta.runsc import runsc_grpc, runsc_pb2
 
 from devtools_cli.adb import parse_attach_result
+from devtools_cli.commands.runsc import _AsyncStdinInput
 from devtools_cli.metrics import MetricServer, MetricServerConfig
 from devtools_cli.platform_util import CancelToken, new_poll_event_loop
 from devtools_cli.prometheus import (
@@ -44,11 +47,13 @@ def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
 class _AsyncMockInput:
     def __init__(self) -> None:
         self._q: asyncio.Queue[bytes] = asyncio.Queue()
+        self.closed = False
 
     def push(self, data: bytes) -> None:
         self._q.put_nowait(data)
 
     def close(self) -> None:
+        self.closed = True
         self._q.put_nowait(b"")
 
     async def read(self, _size: int) -> bytes:
@@ -332,6 +337,105 @@ class SessionMetricsTest(unittest.TestCase):
                 await session.stop_server()
 
         _run_poll(_scenario())
+
+    def test_edge_session_start_rejected_eof_is_terminal(self) -> None:
+        async def _scenario() -> None:
+            async def _failing_start(_c: CancelToken) -> None:
+                raise RuntimeError("FGS start denied")
+
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="boot-eof")),
+                    serial="test-dev",
+                    token="11223344556677889900aabbccddeeff",
+                    input_source=None,
+                    write_stdout=lambda _: None,
+                    write_stderr=lambda _: None,
+                    start_supervisor=_failing_start,
+                )
+            )
+            session.mark_accepted()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = runsc_grpc.RunscEdgeStub(channel)
+            try:
+                with self.assertRaises(GRPCError) as ctx_err:
+                    async with stub.Attach.open(
+                        metadata=[("x-rosetta-token", session.token)]
+                    ) as stream:
+                        await stream.send_message(
+                            runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                        )
+                        reply = await stream.recv_message()
+                        assert reply is not None
+                        self.assertFalse(reply.supervisor_start_result.success)
+                        await stream.end()
+                        await stream.recv_message()
+                self.assertEqual(ctx_err.exception.status, Status.UNAVAILABLE)
+                self.assertEqual(
+                    await asyncio.wait_for(session.wait_finished(cancel), timeout=3.0),
+                    1,
+                )
+                self.assertTrue(session._terminal)
+                self.assertFalse(session._retry_pending)
+            finally:
+                channel.close()
+                await session.stop_server()
+
+        _run_poll(_scenario())
+
+    def test_edge_session_run_closes_input_source_on_early_failure(self) -> None:
+        async def _scenario() -> None:
+            mock_in = _AsyncMockInput()
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="fail")),
+                    serial="test-dev",
+                    input_source=mock_in,
+                    write_stdout=lambda _: None,
+                    write_stderr=lambda _: None,
+                )
+            )
+            with mock.patch.object(session, "start_server", side_effect=OSError("bind failed")):
+                with self.assertRaises(OSError):
+                    await session.run(CancelToken())
+            self.assertTrue(mock_in.closed)
+
+        _run_poll(_scenario())
+
+    def test_async_stdin_input_lazy_start_and_closed_loop_enqueue(self) -> None:
+        async def _scenario() -> _AsyncStdinInput:
+            unused = _AsyncStdinInput()
+            self.assertFalse(unused._started)
+            self.assertEqual(unused._wake_r, -1)
+            unused.close()
+            self.assertFalse(unused._started)
+            self.assertEqual(await unused.read(64), b"")
+
+            r_fd, w_fd = os.pipe()
+            inp = _AsyncStdinInput(fd=r_fd)
+            try:
+                self.assertFalse(inp._started)
+                os.write(w_fd, b"stdin-data")
+                os.close(w_fd)
+                w_fd = -1
+                self.assertEqual(await asyncio.wait_for(inp.read(64), timeout=3.0), b"stdin-data")
+                self.assertTrue(inp._started)
+                self.assertEqual(await asyncio.wait_for(inp.read(64), timeout=3.0), b"")
+                inp.close()
+                if inp._thread is not None:
+                    inp._thread.join(timeout=3.0)
+                    self.assertFalse(inp._thread.is_alive())
+            finally:
+                if w_fd >= 0:
+                    os.close(w_fd)
+                os.close(r_fd)
+            return inp
+
+        started_inp = _run_poll(_scenario())
+        # Event loop is now closed; _enqueue must swallow RuntimeError cleanly.
+        started_inp._enqueue(b"late")
 
     def test_prometheus_client_parse_merge_conflict_and_sort(self) -> None:
         snap1 = parse_prometheus_text(

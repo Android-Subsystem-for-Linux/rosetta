@@ -14,6 +14,7 @@ import unittest
 from . import (
     test_ape_packaging,
     test_cli,
+    test_h2_docker,
     test_runtime_net,
     test_session_metrics,
     test_spec_statefile,
@@ -30,6 +31,7 @@ def main() -> int:
         test_cli,
         test_spec_statefile,
         test_runtime_net,
+        test_h2_docker,
         test_session_metrics,
         test_ape_packaging,
     ):

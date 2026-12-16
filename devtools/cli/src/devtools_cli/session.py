@@ -91,6 +91,7 @@ class EdgeSession:
         self._retry_pending = False
         self._finished = False
         self._finished_code = 1
+        self._release_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def is_committed(self) -> bool:
@@ -161,15 +162,31 @@ class EdgeSession:
                     t.cancel()
         return self._finished_code if self._finished_event.is_set() else 1
 
+    def _close_input_source(self) -> None:
+        if self._options.input_source is not None:
+            try:
+                self._options.input_source.close()
+            except Exception:
+                pass
+
+    def _schedule_release(self, code: int, terminal: bool, error: str) -> None:
+        def _spawn() -> None:
+            task = asyncio.create_task(self._release(code, terminal, error))
+            self._release_tasks.add(task)
+            task.add_done_callback(self._release_tasks.discard)
+
+        asyncio.get_running_loop().call_soon(_spawn)
+
     async def run(self, cancel: CancelToken) -> int:
         self._session_cancel = cancel
-        port = await self.start_server(0)
         graceful = False
         try:
+            port = await self.start_server(0)
             code = await self._run_session(cancel, port)
             graceful = self._finished and not cancel.cancelled
             return code
         finally:
+            self._close_input_source()
             await self.stop_server(graceful=graceful)
             try:
                 await self._bridge.close()
@@ -305,11 +322,7 @@ class EdgeSession:
         async def _finish_and_release(status: Status, status_msg: str = "") -> None:
             nonlocal completed
             completed = True
-            if self._options.input_source is not None:
-                try:
-                    self._options.input_source.close()
-                except Exception:
-                    pass
+            self._close_input_source()
             if input_task is not None and not input_task.done():
                 input_task.cancel()
                 try:
@@ -325,11 +338,7 @@ class EdgeSession:
                 pass
             # Defer release until the next loop tick so Attach() returns cleanly out of grpclib's
             # request_handler before EdgeSession.run() calls server.close().
-            loop = asyncio.get_running_loop()
-            rel_code, rel_terminal, rel_err = code, terminal, release_error
-            loop.call_soon(
-                lambda: asyncio.create_task(self._release(rel_code, rel_terminal, rel_err))
-            )
+            self._schedule_release(code, terminal, release_error)
 
         try:
             while True:
@@ -366,7 +375,7 @@ class EdgeSession:
                         success = False
                         start_error = message_of(exc)
                         start_rejected = True
-                    terminal = False
+                    terminal = start_rejected
                     try:
                         await stream.send_message(
                             runsc_pb2.DownFrame(
@@ -477,14 +486,10 @@ class EdgeSession:
                     await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
                     return
 
-                terminal = failing
+                terminal = failing or start_rejected
         except asyncio.CancelledError:
             if not completed:
-                if self._options.input_source is not None:
-                    try:
-                        self._options.input_source.close()
-                    except Exception:
-                        pass
+                self._close_input_source()
                 if input_task is not None and not input_task.done():
                     input_task.cancel()
                 await self._release(1, terminal, release_error or "context canceled")

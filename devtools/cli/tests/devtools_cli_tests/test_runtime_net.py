@@ -11,7 +11,8 @@ import tempfile
 import threading
 import unittest
 from collections.abc import Coroutine
-from typing import TypeVar
+from typing import Any, TypeVar
+from unittest import mock
 
 from h2.config import H2Configuration
 from h2.connection import H2Connection
@@ -19,7 +20,14 @@ from h2.events import DataReceived, RequestReceived, StreamEnded
 
 from devtools_cli.h2_connect import H2ConnectPool, H2ConnectStream, HeaderList, header_value
 from devtools_cli.net_addr import listen_tcp_socket, listen_unix_socket, remove_unix_socket
-from devtools_cli.npipe_win import OVERLAPPED, SECURITY_ATTRIBUTES, _utf16z
+from devtools_cli.npipe_win import (
+    OVERLAPPED,
+    SECURITY_ATTRIBUTES,
+    STATUS_PENDING,
+    NamedPipeConn,
+    NamedPipeServer,
+    _utf16z,
+)
 from devtools_cli.platform_util import (
     CancelToken,
     install_cancel_signals,
@@ -304,3 +312,150 @@ class RuntimeNetTest(unittest.TestCase):
         self.assertEqual(ctypes.sizeof(OVERLAPPED), 32)
         self.assertEqual(ctypes.sizeof(SECURITY_ATTRIBUTES), 24)
         self.assertEqual(_utf16z("AB"), b"A\x00B\x00\x00\x00")
+
+    def test_win32_npipe_close_waits_for_inflight_io(self) -> None:
+        class _FakeWin32Api:
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self._next_handle = 0x100
+                self.open_handles: set[int] = set()
+                self.disconnected: list[int] = []
+                self.uaf_errors: list[str] = []
+                self.double_close_errors: list[str] = []
+                self.events: dict[int, threading.Event] = {}
+                self.in_wait = threading.Event()
+                self.release_after_cancel = threading.Event()
+
+            def _alloc_handle(self, *, is_event: bool = False) -> int:
+                with self._lock:
+                    h = self._next_handle
+                    self._next_handle += 4
+                    self.open_handles.add(h)
+                    if is_event:
+                        self.events[h] = threading.Event()
+                    return h
+
+            def _require_open(self, op: str, h: int) -> None:
+                with self._lock:
+                    if h not in self.open_handles:
+                        self.uaf_errors.append(f"{op} on closed handle {h:#x}")
+
+            def _ptr_val(self, ptr: Any) -> int:
+                return int(ptr.value or 0) if isinstance(ptr, ctypes.c_void_p) else int(ptr)
+
+            def create_event(self, _sa: Any, _manual: int, _init: int, _name: Any) -> int:
+                return self._alloc_handle(is_event=True)
+
+            def set_event(self, ptr: Any) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("SetEvent", h)
+                ev = self.events.get(h)
+                if ev is not None:
+                    ev.set()
+                return 1
+
+            def close_handle(self, ptr: Any) -> int:
+                h = self._ptr_val(ptr)
+                with self._lock:
+                    if h not in self.open_handles:
+                        self.double_close_errors.append(f"CloseHandle on closed handle {h:#x}")
+                        return 0
+                    self.open_handles.remove(h)
+                return 1
+
+            def convert_sddl(self, _sddl: Any, _rev: int, out_sd: Any, _out_len: Any) -> int:
+                out_sd._obj.value = 0xDEAD
+                return 1
+
+            def local_free(self, _ptr: Any) -> None:
+                return None
+
+            def create_named_pipe(self, *_args: Any) -> int:
+                return self._alloc_handle()
+
+            def connect_named_pipe(self, ptr: Any, ov_ptr: Any) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("ConnectNamedPipe", h)
+                ov_ptr._obj.Internal = STATUS_PENDING
+                return 0
+
+            def disconnect_named_pipe(self, ptr: Any) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("DisconnectNamedPipe", h)
+                self.disconnected.append(h)
+                return 1
+
+            def read_file(self, ptr: Any, _buf: Any, _cap: int, _got: Any, ov_ptr: Any) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("ReadFile", h)
+                ov_ptr._obj.Internal = STATUS_PENDING
+                return 0
+
+            def cancel_io_ex(self, ptr: Any, _ov: Any) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("CancelIoEx", h)
+                return 1
+
+            def wait_multiple(self, count: int, handles: Any, _all: int, _timeout: int) -> int:
+                h_list = [int(handles[i] or 0) for i in range(count)]
+                for h in h_list:
+                    self._require_open("WaitForMultipleObjects", h)
+                self.in_wait.set()
+                self.events[h_list[1]].wait(timeout=3.0)
+                self.release_after_cancel.wait(timeout=3.0)
+                for h in h_list:
+                    self._require_open("WaitForMultipleObjects(after)", h)
+                return 1
+
+            def get_overlapped_result(
+                self, ptr: Any, _ov: Any, _transferred: Any, _wait: int
+            ) -> int:
+                h = self._ptr_val(ptr)
+                self._require_open("GetOverlappedResult", h)
+                return 0
+
+        # 1. NamedPipeConn: close() during blocked read() defers Disconnect/CloseHandle until exit.
+        conn_api = _FakeWin32Api()
+        pipe_h = conn_api._alloc_handle()
+        conn = NamedPipeConn(conn_api, pipe_h)  # type: ignore[arg-type]
+        cancel_h = conn._cancel_event
+        read_out: list[bytes] = []
+
+        t_read = threading.Thread(target=lambda: read_out.append(conn.read()))
+        t_read.start()
+        self.assertTrue(conn_api.in_wait.wait(timeout=3.0))
+
+        conn.close()
+        self.assertIn(pipe_h, conn_api.open_handles)
+        self.assertIn(cancel_h, conn_api.open_handles)
+
+        conn_api.release_after_cancel.set()
+        t_read.join(timeout=3.0)
+        self.assertFalse(t_read.is_alive())
+        self.assertEqual(read_out, [b""])
+        self.assertEqual(conn_api.uaf_errors, [])
+        self.assertEqual(conn_api.double_close_errors, [])
+        self.assertEqual(conn_api.disconnected, [pipe_h])
+        self.assertEqual(conn_api.open_handles, set())
+
+        # 2. NamedPipeServer: close() during blocked accept() keeps stop_event alive until exit.
+        srv_api = _FakeWin32Api()
+        with mock.patch("devtools_cli.npipe_win._api", return_value=srv_api):
+            srv = NamedPipeServer(r"\\.\pipe\test-pipe")
+        stop_h = srv._stop_event
+        accept_out: list[NamedPipeConn | None] = []
+
+        t_acc = threading.Thread(target=lambda: accept_out.append(srv.accept()))
+        t_acc.start()
+        self.assertTrue(srv_api.in_wait.wait(timeout=3.0))
+
+        srv.close()
+        self.assertIn(stop_h, srv_api.open_handles)
+
+        srv_api.release_after_cancel.set()
+        t_acc.join(timeout=3.0)
+        self.assertFalse(t_acc.is_alive())
+        self.assertEqual(accept_out, [None])
+        self.assertEqual(srv_api.uaf_errors, [])
+        self.assertEqual(srv_api.double_close_errors, [])
+        self.assertEqual(srv_api.open_handles, set())

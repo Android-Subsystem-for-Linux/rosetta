@@ -29,40 +29,80 @@ _OCI_SPEC_VERSION = "1.3.0"
 
 
 class _AsyncStdinInput:
-    """Poll-driven daemon thread reading fd 0 without mutating O_NONBLOCK or blocking exit."""
+    """Poll-driven daemon thread reading fd 0 lazily on first read without mutating O_NONBLOCK."""
 
-    def __init__(self) -> None:
-        self._fd = sys.stdin.fileno()
-        self._loop = asyncio.get_running_loop()
-        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+    def __init__(self, fd: int | None = None) -> None:
+        self._fd = fd
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue[bytes] | None = None
         self._slots = threading.Semaphore(16)
         self._closed = False
+        self._started = False
         self._lock = threading.Lock()
-        self._wake_r, self._wake_w = os.pipe()
-        os.set_blocking(self._wake_r, False)
-        os.set_blocking(self._wake_w, False)
-        self._thread = threading.Thread(
-            target=self._run_reader,
-            name="devtools-stdin-reader",
-            daemon=True,
-        )
-        self._thread.start()
+        self._wake_r = -1
+        self._wake_w = -1
+        self._thread: threading.Thread | None = None
+
+    def _start(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            if self._started:
+                return True
+            fd = sys.stdin.fileno() if self._fd is None else self._fd
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[bytes] = asyncio.Queue()
+            wake_r, wake_w = os.pipe()
+            try:
+                os.set_blocking(wake_r, False)
+                os.set_blocking(wake_w, False)
+                self._fd = fd
+                self._loop = loop
+                self._queue = queue
+                self._wake_r = wake_r
+                self._wake_w = wake_w
+                self._started = True
+                self._thread = threading.Thread(
+                    target=self._run_reader,
+                    name="devtools-stdin-reader",
+                    daemon=True,
+                )
+                self._thread.start()
+            except Exception:
+                self._started = False
+                self._wake_r = -1
+                self._wake_w = -1
+                for pfd in (wake_r, wake_w):
+                    try:
+                        os.close(pfd)
+                    except OSError:
+                        pass
+                raise
+            return True
 
     def _enqueue(self, data: bytes) -> None:
-        if not self._loop.is_closed():
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, data)
+        loop = self._loop
+        queue = self._queue
+        if loop is None or queue is None:
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, data)
+        except RuntimeError:
+            pass
 
     def _run_reader(self) -> None:
+        assert self._fd is not None
+        fd = self._fd
         sel = selectors.PollSelector()
         try:
             sel.register(self._wake_r, selectors.EVENT_READ, "wake")
             try:
-                sel.register(self._fd, selectors.EVENT_READ, "stdin")
+                sel.register(fd, selectors.EVENT_READ, "stdin")
                 pollable = True
             except (OSError, ValueError):
                 pollable = False
 
-            while not self._closed:
+            while not self._is_closed():
                 if pollable:
                     try:
                         ready = sel.select()
@@ -76,7 +116,7 @@ class _AsyncStdinInput:
                 if self._is_closed():
                     break
                 try:
-                    chunk = os.read(self._fd, 16 * 1024)
+                    chunk = os.read(fd, 16 * 1024)
                 except InterruptedError:
                     self._slots.release()
                     continue
@@ -107,9 +147,12 @@ class _AsyncStdinInput:
         return self._closed
 
     async def read(self, _size: int) -> bytes:
-        if self._closed and self._queue.empty():
+        if not self._start():
             return b""
-        chunk = await self._queue.get()
+        queue = self._queue
+        if queue is None or (self._closed and queue.empty()):
+            return b""
+        chunk = await queue.get()
         if chunk:
             self._slots.release()
         return chunk
@@ -121,6 +164,9 @@ class _AsyncStdinInput:
             self._closed = True
             w_fd = self._wake_w
             self._wake_w = -1
+            started = self._started
+        if not started:
+            return
         self._slots.release()
         if w_fd >= 0:
             try:

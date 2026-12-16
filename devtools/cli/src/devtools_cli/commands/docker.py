@@ -236,6 +236,61 @@ class _TunnelForward:
             return True
 
 
+class _ActiveConns:
+    """Tracks accepted local connections synchronously so shutdown never misses unstarted tasks."""
+
+    def __init__(
+        self,
+        cancel: CancelToken,
+        relay: Callable[[AsyncLocalConn], Awaitable[None]],
+    ) -> None:
+        self._cancel = cancel
+        self._relay = relay
+        self.conns: set[AsyncLocalConn] = set()
+        self.tasks: set[asyncio.Task[None]] = set()
+
+    def on_conn(self, conn: AsyncLocalConn) -> None:
+        self.conns.add(conn)
+        if self._cancel.cancelled:
+
+            async def _close_now() -> None:
+                try:
+                    await conn.close()
+                finally:
+                    self.conns.discard(conn)
+
+            self._track(asyncio.create_task(_close_now()), conn)
+            return
+
+        async def _worker() -> None:
+            try:
+                await self._relay(conn)
+            finally:
+                self.conns.discard(conn)
+                await conn.close()
+
+        self._track(asyncio.create_task(_worker()), conn)
+
+    def _track(self, task: asyncio.Task[None], conn: AsyncLocalConn) -> None:
+        self.tasks.add(task)
+
+        def _done(done: asyncio.Task[None]) -> None:
+            self.tasks.discard(done)
+            self.conns.discard(conn)
+
+        task.add_done_callback(_done)
+
+    async def shutdown(self, on_conns_closed: Callable[[], None] | None = None) -> None:
+        for conn in list(self.conns):
+            await conn.close()
+        if on_conns_closed is not None:
+            on_conns_closed()
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
+
+
 async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelToken) -> int:
     device = Device(serial)
     await device.resolve(cancel)
@@ -244,30 +299,14 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
 
     pool = H2ConnectPool("127.0.0.1", forward_port)
     forward = _TunnelForward(device, forward_port, pool)
-    active_tasks: set[asyncio.Task[None]] = set()
-    active_conns: set[AsyncLocalConn] = set()
-
-    def _on_conn(conn: AsyncLocalConn) -> None:
-        if cancel.cancelled:
-            close_task = asyncio.create_task(conn.close())
-            active_tasks.add(close_task)
-            close_task.add_done_callback(active_tasks.discard)
-            return
-
-        async def _worker() -> None:
-            active_conns.add(conn)
-            try:
-                await _relay_docker_conn(conn, pool, forward, cancel)
-            finally:
-                active_conns.discard(conn)
-
-        task = asyncio.create_task(_worker())
-        active_tasks.add(task)
-        task.add_done_callback(active_tasks.discard)
+    active = _ActiveConns(
+        cancel,
+        lambda conn: _relay_docker_conn(conn, pool, forward, cancel),
+    )
 
     try:
         endpoint, close_listener = await _start_local_listener(
-            spec.socket_address, _on_conn, cancel
+            spec.socket_address, active.on_conn, cancel
         )
     except Exception as exc:
         await _safe_remove_forward(device, forward.port)
@@ -289,13 +328,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
         return 0
     finally:
         await close_listener()
-        for conn in list(active_conns):
-            await conn.close()
-        pool.close_all()
-        for task in list(active_tasks):
-            task.cancel()
-        if active_tasks:
-            await asyncio.gather(*active_tasks, return_exceptions=True)
+        await active.shutdown(pool.close_all)
         await _safe_remove_forward(device, forward.port)
 
 
@@ -349,35 +382,55 @@ async def _relay_docker_conn(
             return
 
         async def _remote_to_local() -> None:
-            try:
-                while not conn_cancel.cancelled:
-                    chunk = await stream.read(conn_cancel)
-                    if not chunk:
-                        await local.shutdown_write()
-                        return
-                    await local.write(chunk)
-            except Exception:
-                conn_cancel.cancel("remote error")
+            while not conn_cancel.cancelled:
+                chunk = await stream.read(conn_cancel)
+                if not chunk:
+                    await local.shutdown_write()
+                    return
+                await local.write(chunk)
 
         async def _local_to_remote() -> None:
-            try:
-                while not conn_cancel.cancelled:
-                    chunk = await local.read(_RELAY_CHUNK_BYTES)
-                    if not chunk:
-                        await stream.end()
-                        return
-                    if not await stream.write(chunk):
-                        return
-            except Exception:
-                conn_cancel.cancel("local error")
+            while not conn_cancel.cancelled:
+                chunk = await local.read(_RELAY_CHUNK_BYTES)
+                if not chunk:
+                    await stream.end()
+                    return
+                if not await stream.write(chunk):
+                    raise H2StreamError("remote write failed")
 
         unreg_abort = conn_cancel.add_callback(stream.close)
+        r2l = asyncio.create_task(_remote_to_local())
+        l2r = asyncio.create_task(_local_to_remote())
+        can_task = asyncio.create_task(conn_cancel.wait())
         try:
-            await asyncio.gather(_remote_to_local(), _local_to_remote(), return_exceptions=True)
+            pending: set[asyncio.Task[None]] = {r2l, l2r}
+            while pending:
+                wait_set: set[asyncio.Task[None]] = set(pending)
+                if not can_task.done():
+                    wait_set.add(can_task)
+                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                if can_task in done:
+                    break
+                failed = False
+                for task in done:
+                    pending.discard(task)
+                    if task.cancelled() or task.exception() is not None:
+                        failed = True
+                if failed:
+                    conn_cancel.cancel("relay error")
+                    break
         finally:
             unreg_abort()
+            if not can_task.done():
+                can_task.cancel()
+            for task in (r2l, l2r):
+                if not task.done():
+                    task.cancel()
             stream.close()
-            await local.close()
+            try:
+                await local.close()
+            finally:
+                await asyncio.gather(r2l, l2r, can_task, return_exceptions=True)
     finally:
         unlink()
 

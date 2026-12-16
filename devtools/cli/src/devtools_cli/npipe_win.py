@@ -229,93 +229,137 @@ class NamedPipeConn:
             api.close_handle(ctypes.c_void_p(handle))
             raise OSError("CreateEventW failed for named pipe connection")
         self._write_lock = threading.Lock()
-        self._close_lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._closed = False
+        self._active_ops = 0
+        self._handles_closed = False
+
+    def _is_closed(self) -> bool:
+        return self._closed
+
+    def _begin_io(self) -> tuple[int, int] | None:
+        with self._io_lock:
+            if self._closed or self._handle is None or not self._cancel_event:
+                return None
+            self._active_ops += 1
+            return self._handle, self._cancel_event
+
+    def _end_io(self) -> None:
+        handle_to_close: int | None = None
+        event_to_close = 0
+        with self._io_lock:
+            self._active_ops -= 1
+            if self._closed and self._active_ops == 0 and not self._handles_closed:
+                self._handles_closed = True
+                handle_to_close = self._handle
+                self._handle = None
+                event_to_close = self._cancel_event
+                self._cancel_event = 0
+        if handle_to_close is not None:
+            self._api.disconnect_named_pipe(ctypes.c_void_p(handle_to_close))
+            self._api.close_handle(ctypes.c_void_p(handle_to_close))
+        if event_to_close:
+            self._api.close_handle(ctypes.c_void_p(event_to_close))
 
     def read(self, size: int = _PIPE_BUFFER_SIZE) -> bytes:
         """Read next chunk from named pipe; returns b'' on EOF or cancellation."""
-        with self._close_lock:
-            if self._closed or self._handle is None:
-                return b""
-            handle = self._handle
-
-        cap = max(1, min(size, _PIPE_BUFFER_SIZE))
-        io_event = int(self._api.create_event(None, 1, 0, None) or 0)
-        if not io_event:
-            raise OSError("CreateEventW failed for named pipe read")
+        acquired = self._begin_io()
+        if acquired is None:
+            return b""
+        handle, cancel_event = acquired
         try:
-            buf = ctypes.create_string_buffer(cap)
-            ov = OVERLAPPED()
-            ov.hEvent = ctypes.c_void_p(io_event)
-            got = ctypes.c_uint32(0)
-            ok = int(
-                self._api.read_file(
-                    ctypes.c_void_p(handle),
-                    buf,
-                    cap,
-                    ctypes.byref(got),
-                    ctypes.byref(ov),
+            cap = max(1, min(size, _PIPE_BUFFER_SIZE))
+            io_event = int(self._api.create_event(None, 1, 0, None) or 0)
+            if not io_event:
+                raise OSError("CreateEventW failed for named pipe read")
+            try:
+                buf = ctypes.create_string_buffer(cap)
+                ov = OVERLAPPED()
+                ov.hEvent = ctypes.c_void_p(io_event)
+                got = ctypes.c_uint32(0)
+                ok = int(
+                    self._api.read_file(
+                        ctypes.c_void_p(handle),
+                        buf,
+                        cap,
+                        ctypes.byref(got),
+                        ctypes.byref(ov),
+                    )
                 )
-            )
-            if ok != 0:
-                count = int(got.value)
-                return bytes(buf.raw[:count]) if count > 0 else b""
-
-            status = int(ov.Internal) & 0xFFFFFFFF
-            if status == STATUS_PENDING:
-                status, count, cancelled = _wait_overlapped(
-                    self._api, handle, ov, io_event, self._cancel_event
-                )
-                if cancelled:
-                    return b""
-                if status in (STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW):
+                if ok != 0:
+                    count = int(got.value)
                     return bytes(buf.raw[:count]) if count > 0 else b""
-                if status in _EOF_STATUSES:
+
+                status = int(ov.Internal) & 0xFFFFFFFF
+                if status == STATUS_PENDING:
+                    status, count, cancelled = _wait_overlapped(
+                        self._api, handle, ov, io_event, cancel_event
+                    )
+                    if cancelled:
+                        return b""
+                    if status in (STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW):
+                        return bytes(buf.raw[:count]) if count > 0 else b""
+                    if status in _EOF_STATUSES:
+                        return b""
+                    raise OSError(f"Named pipe ReadFile failed: NTSTATUS=0x{status:08x}")
+
+                if status == STATUS_BUFFER_OVERFLOW:
+                    count = int(got.value) if got.value else int(ov.InternalHigh)
+                    return bytes(buf.raw[:count])
+                if status in _EOF_STATUSES or status == STATUS_CANCELLED:
                     return b""
                 raise OSError(f"Named pipe ReadFile failed: NTSTATUS=0x{status:08x}")
-
-            if status == STATUS_BUFFER_OVERFLOW:
-                count = int(got.value) if got.value else int(ov.InternalHigh)
-                return bytes(buf.raw[:count])
-            if status in _EOF_STATUSES or status == STATUS_CANCELLED:
-                return b""
-            raise OSError(f"Named pipe ReadFile failed: NTSTATUS=0x{status:08x}")
+            finally:
+                self._api.close_handle(ctypes.c_void_p(io_event))
         finally:
-            self._api.close_handle(ctypes.c_void_p(io_event))
+            self._end_io()
 
     def write(self, data: bytes) -> None:
         if not data:
             return
         with self._write_lock:
-            handle = self._handle
-            if self._closed or handle is None:
+            acquired = self._begin_io()
+            if acquired is None:
                 raise BrokenPipeError("named pipe is closed")
-            offset = 0
-            total = len(data)
-            while offset < total:
-                chunk = data[offset : offset + _PIPE_BUFFER_SIZE]
-                n = self._write_raw(handle, chunk)
-                if n <= 0:
-                    raise BrokenPipeError("named pipe write returned 0 bytes")
-                offset += n
+            handle, cancel_event = acquired
+            try:
+                offset = 0
+                total = len(data)
+                while offset < total:
+                    if self._is_closed():
+                        raise BrokenPipeError("named pipe is closed")
+                    chunk = data[offset : offset + _PIPE_BUFFER_SIZE]
+                    n = self._write_raw(handle, cancel_event, chunk)
+                    if n <= 0:
+                        raise BrokenPipeError("named pipe write returned 0 bytes")
+                    offset += n
+            finally:
+                self._end_io()
 
     def shutdown_write(self) -> None:
         """Send 0-byte message representing write half-close (go-winio convention)."""
         with self._write_lock:
-            handle = self._handle
-            if self._closed or handle is None:
+            acquired = self._begin_io()
+            if acquired is None:
                 return
+            handle, cancel_event = acquired
             try:
-                self._write_raw(handle, b"")
+                self._write_raw(handle, cancel_event, b"")
             except OSError:
                 pass
+            finally:
+                self._end_io()
 
-    def _write_raw(self, handle: int, chunk: bytes) -> int:
+    def _write_raw(self, handle: int, cancel_event: int, chunk: bytes) -> int:
         io_event = int(self._api.create_event(None, 1, 0, None) or 0)
         if not io_event:
             raise OSError("CreateEventW failed for named pipe write")
         try:
-            buf = ctypes.create_string_buffer(chunk, len(chunk)) if chunk else ctypes.create_string_buffer(1)
+            buf = (
+                ctypes.create_string_buffer(chunk, len(chunk))
+                if chunk
+                else ctypes.create_string_buffer(1)
+            )
             ov = OVERLAPPED()
             ov.hEvent = ctypes.c_void_p(io_event)
             written = ctypes.c_uint32(0)
@@ -334,7 +378,7 @@ class NamedPipeConn:
             status = int(ov.Internal) & 0xFFFFFFFF
             if status == STATUS_PENDING:
                 status, count, cancelled = _wait_overlapped(
-                    self._api, handle, ov, io_event, self._cancel_event
+                    self._api, handle, ov, io_event, cancel_event
                 )
                 if cancelled:
                     raise BrokenPipeError("named pipe write cancelled")
@@ -349,24 +393,20 @@ class NamedPipeConn:
             self._api.close_handle(ctypes.c_void_p(io_event))
 
     def close(self) -> None:
-        with self._close_lock:
+        with self._io_lock:
             if self._closed:
                 return
             self._closed = True
+            self._active_ops += 1
             handle = self._handle
             cancel_event = self._cancel_event
-        if cancel_event:
-            self._api.set_event(ctypes.c_void_p(cancel_event))
-        if handle is not None:
-            self._api.cancel_io_ex(ctypes.c_void_p(handle), None)
-        with self._write_lock:
-            if self._handle is not None:
-                self._api.disconnect_named_pipe(ctypes.c_void_p(self._handle))
-                self._api.close_handle(ctypes.c_void_p(self._handle))
-                self._handle = None
-        if cancel_event:
-            self._api.close_handle(ctypes.c_void_p(cancel_event))
-            self._cancel_event = 0
+        try:
+            if cancel_event:
+                self._api.set_event(ctypes.c_void_p(cancel_event))
+            if handle is not None:
+                self._api.cancel_io_ex(ctypes.c_void_p(handle), None)
+        finally:
+            self._end_io()
 
 
 class NamedPipeServer:
@@ -379,8 +419,10 @@ class NamedPipeServer:
         self._stop_event: int = int(self._api.create_event(None, 1, 0, None) or 0)
         if not self._stop_event:
             raise OSError("CreateEventW failed for NamedPipeServer")
-        self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._closed = False
+        self._active_ops = 0
+        self._handles_closed = False
         try:
             self._pending_handle: int | None = self._create_instance(first=True)
         except Exception:
@@ -431,69 +473,117 @@ class NamedPipeServer:
     def _is_closed(self) -> bool:
         return self._closed
 
+    def _end_op(self) -> None:
+        pending_to_close: int | None = None
+        stop_to_close = 0
+        with self._io_lock:
+            self._active_ops -= 1
+            if self._closed and self._active_ops == 0 and not self._handles_closed:
+                self._handles_closed = True
+                pending_to_close = self._pending_handle
+                self._pending_handle = None
+                stop_to_close = self._stop_event
+                self._stop_event = 0
+        if pending_to_close is not None:
+            self._api.close_handle(ctypes.c_void_p(pending_to_close))
+        if stop_to_close:
+            self._api.close_handle(ctypes.c_void_p(stop_to_close))
+
+    def _stash_pending(self, next_handle: int | None) -> tuple[bool, int | None]:
+        with self._io_lock:
+            if self._closed:
+                return True, next_handle
+            if next_handle is not None:
+                if self._pending_handle is None:
+                    self._pending_handle = next_handle
+                else:
+                    return False, next_handle
+            return False, None
+
     def accept(self) -> NamedPipeConn | None:
         """Accept next client connection; returns None once server is closed."""
-        with self._lock:
-            if self._is_closed():
+        with self._io_lock:
+            if self._closed or not self._stop_event:
                 return None
+            self._active_ops += 1
             handle = self._pending_handle
             self._pending_handle = None
-
-        if handle is None:
-            handle = self._create_instance(first=False)
-
-        io_event = int(self._api.create_event(None, 1, 0, None) or 0)
-        if not io_event:
-            self._api.close_handle(ctypes.c_void_p(handle))
-            raise OSError("CreateEventW failed for ConnectNamedPipe")
+            stop_event = self._stop_event
 
         try:
-            ov = OVERLAPPED()
-            ov.hEvent = ctypes.c_void_p(io_event)
-            ok = int(self._api.connect_named_pipe(ctypes.c_void_p(handle), ctypes.byref(ov)))
-            if ok == 0:
-                status = int(ov.Internal) & 0xFFFFFFFF
-                if status == STATUS_PENDING:
-                    status, _, cancelled = _wait_overlapped(
-                        self._api, handle, ov, io_event, self._stop_event
-                    )
-                    if cancelled:
-                        self._api.close_handle(ctypes.c_void_p(handle))
-                        return None
-                    if status not in (STATUS_SUCCESS, STATUS_PIPE_CONNECTED):
+            if handle is None:
+                if self._is_closed():
+                    return None
+                handle = self._create_instance(first=False)
+                if self._is_closed():
+                    self._api.close_handle(ctypes.c_void_p(handle))
+                    return None
+
+            io_event = int(self._api.create_event(None, 1, 0, None) or 0)
+            if not io_event:
+                self._api.close_handle(ctypes.c_void_p(handle))
+                raise OSError("CreateEventW failed for ConnectNamedPipe")
+
+            try:
+                ov = OVERLAPPED()
+                ov.hEvent = ctypes.c_void_p(io_event)
+                ok = int(self._api.connect_named_pipe(ctypes.c_void_p(handle), ctypes.byref(ov)))
+                if ok == 0:
+                    status = int(ov.Internal) & 0xFFFFFFFF
+                    if status == STATUS_PENDING:
+                        status, _, cancelled = _wait_overlapped(
+                            self._api, handle, ov, io_event, stop_event
+                        )
+                        if cancelled:
+                            self._api.close_handle(ctypes.c_void_p(handle))
+                            return None
+                        if status not in (STATUS_SUCCESS, STATUS_PIPE_CONNECTED):
+                            self._api.close_handle(ctypes.c_void_p(handle))
+                            raise OSError(f"ConnectNamedPipe failed: NTSTATUS=0x{status:08x}")
+                    elif status not in (STATUS_SUCCESS, STATUS_PIPE_CONNECTED):
                         self._api.close_handle(ctypes.c_void_p(handle))
                         raise OSError(f"ConnectNamedPipe failed: NTSTATUS=0x{status:08x}")
-                elif status not in (STATUS_SUCCESS, STATUS_PIPE_CONNECTED):
-                    self._api.close_handle(ctypes.c_void_p(handle))
-                    raise OSError(f"ConnectNamedPipe failed: NTSTATUS=0x{status:08x}")
-        finally:
-            self._api.close_handle(ctypes.c_void_p(io_event))
+            finally:
+                self._api.close_handle(ctypes.c_void_p(io_event))
 
-        with self._lock:
             if self._is_closed():
                 self._api.disconnect_named_pipe(ctypes.c_void_p(handle))
                 self._api.close_handle(ctypes.c_void_p(handle))
                 return None
-            try:
-                self._pending_handle = self._create_instance(first=False)
-            except OSError:
-                self._pending_handle = None
 
-        return NamedPipeConn(self._api, handle)
+            next_handle: int | None = None
+            try:
+                next_handle = self._create_instance(first=False)
+            except OSError:
+                next_handle = None
+
+            drop_handle, drop_next = self._stash_pending(next_handle)
+
+            if drop_next is not None:
+                self._api.close_handle(ctypes.c_void_p(drop_next))
+            if drop_handle:
+                self._api.disconnect_named_pipe(ctypes.c_void_p(handle))
+                self._api.close_handle(ctypes.c_void_p(handle))
+                return None
+
+            return NamedPipeConn(self._api, handle)
+        finally:
+            self._end_op()
 
     def close(self) -> None:
-        with self._lock:
+        with self._io_lock:
             if self._closed:
                 return
             self._closed = True
+            self._active_ops += 1
             pending = self._pending_handle
             self._pending_handle = None
             stop_event = self._stop_event
-        if stop_event:
-            self._api.set_event(ctypes.c_void_p(stop_event))
-        if pending is not None:
-            self._api.cancel_io_ex(ctypes.c_void_p(pending), None)
-            self._api.close_handle(ctypes.c_void_p(pending))
-        if stop_event:
-            self._api.close_handle(ctypes.c_void_p(stop_event))
-            self._stop_event = 0
+        try:
+            if stop_event:
+                self._api.set_event(ctypes.c_void_p(stop_event))
+            if pending is not None:
+                self._api.cancel_io_ex(ctypes.c_void_p(pending), None)
+                self._api.close_handle(ctypes.c_void_p(pending))
+        finally:
+            self._end_op()

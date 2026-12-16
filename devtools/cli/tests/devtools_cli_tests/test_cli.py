@@ -7,7 +7,10 @@ import os
 import tempfile
 import unittest
 
+import click
+
 from devtools_cli.cli import parse_devtools_args
+from devtools_cli.click_go import GoBoolFlag, GoFlagCommand, invoke_click
 from devtools_cli.commands.docker import DockerCommandSpec
 from devtools_cli.commands.runsc import parse_runsc_args
 from devtools_cli.commands.runsc_inspect import parse_go_duration_nanos
@@ -237,3 +240,37 @@ class CliTest(unittest.TestCase):
         syscalls = parse_runsc_args(["help", "syscalls", "--format", "json", "c1"], "")
         assert syscalls.start is not None
         self.assertEqual(syscalls.start.syscalls.container_id, "c1")
+
+    def test_go_bool_flag_last_write_wins_and_negation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"ociVersion": "1.0.2"}, f)
+
+            cases: list[tuple[list[str], bool]] = [
+                (["run", "-bundle", tmp, "--detach", "--detach=false", "c1"], False),
+                (["run", "-bundle", tmp, "-detach=true", "-detach=false", "c1"], False),
+                (["run", "-bundle", tmp, "-detach=false", "-detach=true", "c1"], True),
+                (["run", "-bundle", tmp, "--detach", "--no-detach", "c1"], False),
+                (["run", "-bundle", tmp, "-no-detach", "-detach", "c1"], True),
+                (["run", "-bundle", tmp, "--no-detach=false", "c1"], True),
+                (["run", "-bundle", tmp, "--detach", "--no-detach=true", "c1"], False),
+            ]
+            for argv, expected in cases:
+                parsed = parse_runsc_args(argv, "")
+                assert parsed.start is not None
+                self.assertEqual(parsed.start.run.detach, expected, f"argv={argv}")
+
+            with self.assertRaises(UsageError):
+                parse_runsc_args(["run", "-bundle", tmp, "--detach=maybe", "c1"], "")
+
+        @click.command(name="sample", cls=GoFlagCommand)
+        @click.option("--enabled", cls=GoBoolFlag, default=True)
+        def sample_cmd(enabled: bool) -> bool:
+            return enabled
+
+        self.assertIs(invoke_click(sample_cmd, "sample", []), True)
+        self.assertIs(invoke_click(sample_cmd, "sample", ["--enabled=false"]), False)
+        self.assertIs(invoke_click(sample_cmd, "sample", ["--no-enabled"]), False)
+        self.assertIs(
+            invoke_click(sample_cmd, "sample", ["--enabled=false", "--enabled=true"]), True
+        )
