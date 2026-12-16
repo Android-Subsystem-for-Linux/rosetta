@@ -64,26 +64,36 @@ class DisplayTransitionHost @Inject constructor(
 
     fun enter(dark: Boolean, oled: Boolean, onCommitOpen: () -> Unit) {
         if (state !is State.Idle) return
+        state = State.Entering
         val scope = activity.lifecycleScope
         transitionJob = scope.launch(AndroidUiDispatcher.Main) {
-            val picture = captureDashboardPixels()
-            val overlay = DisplayTransitionOverlay(
-                context = activity,
-                scope = scope,
-                picture = picture,
-                dark = dark,
-                oled = oled,
-                insets = bars.currentInsets(),
-            )
-            enterOverlay?.dispose()
-            enterOverlay = overlay
-            state = State.Entering
-            // Wait two vsyncs so SurfaceFlinger latches the opaque Dashboard cover before hiding
-            // system bars and revealing the Display surface underneath.
-            withFrameNanos { }
-            withFrameNanos { }
-            bars.enterImmersive()
-            onCommitOpen()
+            var committed = false
+            try {
+                val picture = captureDashboardPixels()
+                val overlay = DisplayTransitionOverlay(
+                    context = activity,
+                    scope = scope,
+                    picture = picture,
+                    dark = dark,
+                    oled = oled,
+                    insets = bars.currentInsets(),
+                )
+                enterOverlay?.dispose()
+                enterOverlay = overlay
+                // Wait two vsyncs so SurfaceFlinger latches the opaque Dashboard cover before
+                // hiding system bars and revealing the Display surface underneath.
+                withFrameNanos { }
+                withFrameNanos { }
+                bars.enterImmersive()
+                committed = true
+                onCommitOpen()
+            } finally {
+                if (!committed && state is State.Entering) {
+                    enterOverlay?.dispose()
+                    enterOverlay = null
+                    state = State.Idle
+                }
+            }
         }
     }
 
@@ -163,32 +173,34 @@ class DisplayTransitionHost @Inject constructor(
         container.visibility = View.VISIBLE
         container.invalidate()
 
-        host.awaitVisualStateReady(EXIT_VISUAL_STATE_TIMEOUT_MS)
-        withFrameNanos { }
+        try {
+            host.awaitVisualStateReady(EXIT_VISUAL_STATE_TIMEOUT_MS)
+            withFrameNanos { }
 
-        if (!ValueAnimator.areAnimatorsEnabled()) {
-            resetContainerTransform(container)
-            bars.applyDashboardBars(host.pageDark)
-            return
-        }
-        var midFired = false
-        DashboardLaunchScreen.animateDuration(EXIT_REVEAL_MS) { ms ->
-            val t = DashboardLaunchScreen.STANDARD.transform(
-                DashboardLaunchScreen.phase(ms, 0f, EXIT_REVEAL_MS.toFloat()),
-            )
-            if (!midFired && ms >= EXIT_MID_BARS_MS) {
-                midFired = true
+            if (!ValueAnimator.areAnimatorsEnabled()) {
                 bars.applyDashboardBars(host.pageDark)
+                return
             }
-            val scale = EXIT_START_SCALE + (1f - EXIT_START_SCALE) * t
-            currentCornerPx = maxCornerPx * (1f - t)
-            container.scaleX = scale
-            container.scaleY = scale
-            container.alpha = t.coerceIn(0f, 1f)
-            container.invalidateOutline()
+            var midFired = false
+            DashboardLaunchScreen.animateDuration(EXIT_REVEAL_MS) { ms ->
+                val t = DashboardLaunchScreen.STANDARD.transform(
+                    DashboardLaunchScreen.phase(ms, 0f, EXIT_REVEAL_MS.toFloat()),
+                )
+                if (!midFired && ms >= EXIT_MID_BARS_MS) {
+                    midFired = true
+                    bars.applyDashboardBars(host.pageDark)
+                }
+                val scale = EXIT_START_SCALE + (1f - EXIT_START_SCALE) * t
+                currentCornerPx = maxCornerPx * (1f - t)
+                container.scaleX = scale
+                container.scaleY = scale
+                container.alpha = t.coerceIn(0f, 1f)
+                container.invalidateOutline()
+            }
+            if (!midFired) bars.applyDashboardBars(host.pageDark)
+        } finally {
+            resetContainerTransform(container)
         }
-        if (!midFired) bars.applyDashboardBars(host.pageDark)
-        resetContainerTransform(container)
     }
 
     private fun resetContainerTransform(container: FrameLayout) {

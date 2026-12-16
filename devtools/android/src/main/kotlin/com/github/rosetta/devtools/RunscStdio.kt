@@ -1,6 +1,8 @@
 package com.github.rosetta.devtools
 
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
@@ -37,7 +39,11 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
                 session.relayInput(ends.input.channel)
             } catch (error: IOException) {
                 currentCoroutineContext().ensureActive()
-                if (!inputClosing.get()) throw error
+                if (isBrokenPipe(error)) {
+                    session.stopInput()
+                } else if (!inputClosing.get()) {
+                    throw error
+                }
             } finally {
                 runCatching { ends.input.close() }.onFailure {}
             }
@@ -93,6 +99,9 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         }
         close()
     }
+
+    private fun isBrokenPipe(error: Throwable): Boolean = generateSequence(error) { it.cause }
+        .any { it is ErrnoException && it.errno == OsConstants.EPIPE }
 
     private fun closeDescriptors() {
         ends.descriptors.forEach { runCatching { it?.close() }.onFailure {} }

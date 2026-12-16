@@ -29,11 +29,15 @@ import com.github.rosetta.sys.display.activity.TouchMode
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,13 +64,14 @@ internal class DisplayController(
     private var uiState by mutableStateOf(
         DisplayUiState(
             containerName = target.name,
-            prefs = prefs.current ?: DisplayPreferences.Snapshot(),
+            prefs = prefs.snapshot.value ?: DisplayPreferences.Snapshot(),
             displayDensity = activity.resources.displayMetrics.density,
         ),
     )
     private val sessionClient = DisplaySessionClient(
         context = activity,
         scope = scope,
+        cleanupScope = activity.lifecycleScope,
         containerId = target.containerId,
         refreshMhzProvider = ::displayRefreshMhz,
         callbacks = createSessionCallbacks(),
@@ -77,14 +82,13 @@ internal class DisplayController(
     private val actions = createActions()
     private val zoomState = mutableFloatStateOf(1.0f)
     private val touchVisualState = mutableStateOf<DisplayUiState.TouchVisualEvent?>(null)
-    private var resumed by mutableStateOf(false)
 
+    private var appliedPrefs: DisplayPreferences.Snapshot? = null
     private var toastJob: Job? = null
     private var idleRevealJob: Job? = null
     private var firstFrameTimeoutJob: Job? = null
     private var revealed = false
     private var showedBackHint = false
-    private var lastImeVisible = false
 
     fun start() {
         activity.lifecycle.addObserver(this)
@@ -92,15 +96,11 @@ internal class DisplayController(
         startNativeEventLoop()
         startSurfaceObserver()
         scope.launch {
-            val loaded = prefs.current ?: prefs.load()
-            applyOrientation(loaded.orientation)
-            activityBridge.setTouchMode(loaded.touchMode)
-            activityBridge.setSensitivity(loaded.sensitivity)
-            activityBridge.setNaturalScroll(loaded.naturalScroll)
-            activityBridge.setMultitouchLongPress(loaded.multitouchLongPress)
-            uiState = uiState.copy(prefs = loaded)
+            val loaded = prefs.snapshot.value ?: prefs.load()
+            applyPreferences(loaded)
             sessionClient.updateSafeInsets(activityBridge.currentSafeInsets())
             sessionClient.start(uiState.resolvedScale)
+            prefs.snapshot.filterNotNull().collect(::applyPreferences)
         }
     }
 
@@ -120,13 +120,16 @@ internal class DisplayController(
     }
 
     override fun onResume(owner: LifecycleOwner) {
-        resumed = true
         if (revealed) bars.enterImmersive()
         clipboardSync.start()
         sessionClient.reattachIfNeeded()
     }
 
     override fun onPause(owner: LifecycleOwner) = pauseInput()
+
+    fun onSurfaceDestroyed() {
+        sessionClient.detachSurfaceBlocking()
+    }
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
         if (hasFocus) {
@@ -145,13 +148,12 @@ internal class DisplayController(
 
     fun close() {
         activity.lifecycle.removeObserver(this)
-        if (resumed) pauseInput()
+        pauseInput()
         activityBridge.setDisplayActive(false)
         activityBridge.detachInputChannel()
         activityBridge.closeEventStream()
         sessionClient.close()
         scope.coroutineContext.job.cancel()
-        activityBridge.close()
         applyKeepScreenOn(false)
         applyOrientation(DisplayPreferences.OrientationMode.AUTO)
     }
@@ -210,11 +212,19 @@ internal class DisplayController(
     }
 
     private fun startNativeEventLoop() {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                val event = activityBridge.waitNextEvent() ?: break
-                withContext(Dispatchers.Main.immediate) {
-                    handleNativeUiEvent(event)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(Dispatchers.IO) {
+                    while (isActive) {
+                        val event = activityBridge.waitNextEvent() ?: break
+                        withContext(Dispatchers.Main.immediate) {
+                            handleNativeUiEvent(event)
+                        }
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    activityBridge.close()
                 }
             }
         }
@@ -223,7 +233,7 @@ internal class DisplayController(
     private fun handleNativeUiEvent(event: ActivityUiEvent) {
         when (event) {
             is ActivityUiEvent.ViewportChanged -> {
-                sessionClient.send { it.setViewport(event.zoom, event.panX, event.panY) }
+                sessionClient.setViewport(event.zoom, event.panX, event.panY)
                 zoomState.floatValue = event.zoom
             }
 
@@ -269,11 +279,10 @@ internal class DisplayController(
             is ActivityUiEvent.SoftKeyboardVisibilityChanged -> {
                 val visible = event.visible
                 val nextKeyboard = when {
-                    lastImeVisible && !visible && uiState.keyboardOpen -> false
+                    uiState.imeVisible && !visible && uiState.keyboardOpen -> false
                     visible && !uiState.keyboardOpen -> true
                     else -> uiState.keyboardOpen
                 }
-                lastImeVisible = visible
                 if (uiState.imeVisible != visible || uiState.keyboardOpen != nextKeyboard) {
                     uiState = uiState.copy(imeVisible = visible, keyboardOpen = nextKeyboard)
                 }
@@ -295,9 +304,33 @@ internal class DisplayController(
     }
 
     private fun pauseInput() {
-        resumed = false
         clipboardSync.stop()
         activityBridge.releaseAll()
+    }
+
+    private fun applyPreferences(next: DisplayPreferences.Snapshot) {
+        val prev = appliedPrefs
+        if (prev == next) return
+        appliedPrefs = next
+        uiState = uiState.copy(prefs = next)
+        if (prev == null || prev.orientation != next.orientation) {
+            applyOrientation(next.orientation)
+        }
+        if (prev == null || prev.touchMode != next.touchMode) {
+            activityBridge.setTouchMode(next.touchMode)
+        }
+        if (prev == null || prev.sensitivity != next.sensitivity) {
+            activityBridge.setSensitivity(next.sensitivity)
+        }
+        if (prev == null || prev.naturalScroll != next.naturalScroll) {
+            activityBridge.setNaturalScroll(next.naturalScroll)
+        }
+        if (prev == null || prev.multitouchLongPress != next.multitouchLongPress) {
+            activityBridge.setMultitouchLongPress(next.multitouchLongPress)
+        }
+        if (prev != null && prev.scaleChoice != next.scaleChoice) {
+            sessionClient.updateScale(uiState.resolvedScale)
+        }
     }
 
     private fun requestExit() {
@@ -432,9 +465,7 @@ internal class DisplayController(
 
         override fun onSelectTouchMode(mode: TouchMode) {
             if (uiState.prefs.touchMode == mode) return
-            activityBridge.setTouchMode(mode)
             prefs.setTouchMode(mode)
-            updatePrefs { copy(touchMode = mode) }
             val (nameRes, descRes) = when (mode) {
                 TouchMode.TOUCHPAD ->
                     R.string.display_mode_pad to R.string.display_mode_pad_desc
@@ -468,18 +499,12 @@ internal class DisplayController(
 
         override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.prefs.showVirtualMouse)
 
-        override fun onSetVirtualMouse(enabled: Boolean) {
-            prefs.setShowVirtualMouse(enabled)
-            updatePrefs { copy(showVirtualMouse = enabled) }
-        }
+        override fun onSetVirtualMouse(enabled: Boolean) = prefs.setShowVirtualMouse(enabled)
 
         override fun onCycleOrientation() = onSelectOrientation(uiState.prefs.orientation.next())
 
-        override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) {
+        override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) =
             prefs.setOrientation(mode)
-            updatePrefs { copy(orientation = mode) }
-            applyOrientation(mode)
-        }
 
         override fun onToggleQuickZoom() = if (zoomState.floatValue > 1.02f) {
             activityBridge.resetViewport()
@@ -508,6 +533,10 @@ internal class DisplayController(
                         showToast(activity.getString(R.string.display_clipboard_too_large))
                     }
 
+                    DisplayClipboardSync.SyncResult.FAILED -> {
+                        showToast(activity.getString(R.string.display_clipboard_failed))
+                    }
+
                     DisplayClipboardSync.SyncResult.SYNCED,
                     DisplayClipboardSync.SyncResult.UNCHANGED,
                     -> {
@@ -519,44 +548,24 @@ internal class DisplayController(
             }
         }
 
-        override fun onSelectScale(scaleChoice: Float) {
-            prefs.setScaleChoice(scaleChoice)
-            updatePrefs { copy(scaleChoice = scaleChoice) }
-            sessionClient.updateScale(uiState.resolvedScale)
-        }
+        override fun onSelectScale(scaleChoice: Float) = prefs.setScaleChoice(scaleChoice)
 
         override fun onSetSensitivity(sensitivity: Float) {
+            if (uiState.prefs.sensitivity == sensitivity) return
             prefs.setSensitivity(sensitivity)
-            activityBridge.setSensitivity(sensitivity)
-            updatePrefs { copy(sensitivity = sensitivity) }
         }
 
-        override fun onSetNaturalScroll(enabled: Boolean) {
-            prefs.setNaturalScroll(enabled)
-            activityBridge.setNaturalScroll(enabled)
-            updatePrefs { copy(naturalScroll = enabled) }
-        }
+        override fun onSetNaturalScroll(enabled: Boolean) = prefs.setNaturalScroll(enabled)
 
-        override fun onSetAutoShowKeyboard(enabled: Boolean) {
-            prefs.setAutoShowKeyboard(enabled)
-            updatePrefs { copy(autoShowKeyboard = enabled) }
-        }
+        override fun onSetAutoShowKeyboard(enabled: Boolean) = prefs.setAutoShowKeyboard(enabled)
 
-        override fun onSetEdgePeekHandle(enabled: Boolean) {
-            prefs.setEdgePeekHandle(enabled)
-            updatePrefs { copy(edgePeekHandle = enabled) }
-        }
+        override fun onSetEdgePeekHandle(enabled: Boolean) = prefs.setEdgePeekHandle(enabled)
 
-        override fun onSetMultitouchLongPress(enabled: Boolean) {
+        override fun onSetMultitouchLongPress(enabled: Boolean) =
             prefs.setMultitouchLongPress(enabled)
-            activityBridge.setMultitouchLongPress(enabled)
-            updatePrefs { copy(multitouchLongPress = enabled) }
-        }
 
-        override fun onSelectBackKeyAction(action: DisplayPreferences.BackKeyAction) {
+        override fun onSelectBackKeyAction(action: DisplayPreferences.BackKeyAction) =
             prefs.setBackKeyAction(action)
-            updatePrefs { copy(backKeyAction = action) }
-        }
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
             activityBridge.setVirtualMouseButton(evdevButton, pressed)
@@ -572,25 +581,15 @@ internal class DisplayController(
         override fun onSendCombo(vararg evdevCodes: Int) =
             activityBridge.sendKeyCombo(evdevCodes.toList())
 
-        override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) {
+        override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) =
             prefs.setOrbPosition(onRight, yFraction)
-            updatePrefs { copy(orbOnRight = onRight, orbYFraction = yFraction) }
-        }
 
-        override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) {
+        override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) =
             prefs.setMousePodPosition(xFraction, yFraction)
-            updatePrefs { copy(mousePodXFraction = xFraction, mousePodYFraction = yFraction) }
-        }
 
         override fun onRetryConnect() = sessionClient.retry()
 
         override fun onExit() = requestExit()
-    }
-
-    private inline fun updatePrefs(
-        transform: DisplayPreferences.Snapshot.() -> DisplayPreferences.Snapshot,
-    ) {
-        uiState = uiState.copy(prefs = uiState.prefs.transform())
     }
 
     private companion object {

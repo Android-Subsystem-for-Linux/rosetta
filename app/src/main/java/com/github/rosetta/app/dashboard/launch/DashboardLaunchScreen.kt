@@ -57,6 +57,30 @@ internal class DashboardLaunchScreen(
     private val onSurface: () -> Unit,
     private val onRetry: () -> Unit,
 ) {
+    private sealed interface Phase {
+        data object SplashHold : Phase
+
+        data class AwaitingSplashExit(val afterGather: (() -> Unit)? = null) : Phase
+
+        data class AwaitingLayout(val afterGather: (() -> Unit)? = null) : Phase
+
+        data class Gathering(val afterGather: (() -> Unit)? = null) : Phase
+
+        data object Gathered : Phase
+
+        data object Revealing : Phase
+
+        data object Disposed : Phase
+    }
+
+    private sealed interface SplashOverlay {
+        val provider: SplashScreenViewProvider
+
+        class Holding(override val provider: SplashScreenViewProvider) : SplashOverlay
+
+        class Fading(override val provider: SplashScreenViewProvider) : SplashOverlay
+    }
+
     private val density: Float
         get() = context.resources.displayMetrics.density
     private val skeletonTitle = context.getString(R.string.containers)
@@ -110,29 +134,25 @@ internal class DashboardLaunchScreen(
 
     private var iconOffsetX = 0f
     private var iconOffsetY = 0f
-    private var splash: SplashScreenViewProvider? = null
-    private var splashReleaseJob: Job? = null
-    private var splashExitJob: Job? = null
-    private var gatherDelayJob: Job? = null
-    private var gatherJob: Job? = null
+    private var phase: Phase = if (fromSplash) Phase.SplashHold else Phase.Gathered
+    private var phaseJob: Job? = null
+    private var splash: SplashOverlay? = null
+    private var splashJob: Job? = null
     private var dimJob: Job? = null
-    private var revealJob: Job? = null
-    private var gathered = !fromSplash
-    private var gatherDue = false
-    private var gatherPendingLayout = false
-    private var afterGather: (() -> Unit)? = null
-    private var failedShown = false
-    private var disposed = false
+
+    private val isBeforeGather: Boolean
+        get() = phase is Phase.SplashHold ||
+            phase is Phase.AwaitingSplashExit ||
+            phase is Phase.AwaitingLayout
 
     init {
-        if (gathered) {
+        if (phase is Phase.Gathered) {
             onSurface()
         }
     }
 
     /** Starts, or after a failure restarts, preparing with [firstStage] in the capsule. */
     fun begin(firstStage: Int) {
-        failedShown = false
         stageRes = firstStage
         val note = context.getString(R.string.status_image_hint)
             .takeIf { firstStage == R.string.status_loading_image }
@@ -144,17 +164,26 @@ internal class DashboardLaunchScreen(
             failure = null,
         )
         dim(1f)
-        if (gathered) {
-            shimmering = true
-        } else {
-            gatherDelayJob?.cancel()
-            gatherDelayJob = scope.launch(AndroidUiDispatcher.Main) {
-                // Count the hold after the first composed frame is attached so cold startup
-                // work cannot expire the delay before takeSystemSplash() arrives.
-                firstFrame.await()
-                delay(GATHER_DELAY)
-                gather()
+        when (phase) {
+            Phase.Gathered -> shimmering = true
+
+            Phase.SplashHold -> {
+                phaseJob?.cancel()
+                phaseJob = scope.launch(AndroidUiDispatcher.Main) {
+                    // Count the hold after the first composed frame is attached so cold startup
+                    // work cannot expire the delay before takeSystemSplash() arrives.
+                    firstFrame.await()
+                    delay(GATHER_DELAY)
+                    gather()
+                }
             }
+
+            is Phase.AwaitingSplashExit,
+            is Phase.AwaitingLayout,
+            is Phase.Gathering,
+            Phase.Revealing,
+            Phase.Disposed,
+            -> Unit
         }
     }
 
@@ -174,8 +203,10 @@ internal class DashboardLaunchScreen(
     }
 
     fun failed(error: Throwable) {
-        gatherDelayJob?.cancel()
-        failedShown = true
+        if (phase is Phase.SplashHold) {
+            phaseJob?.cancel()
+            phaseJob = null
+        }
         whenGathered {
             shimmering = false
             dim(FAILED_DIM)
@@ -198,27 +229,27 @@ internal class DashboardLaunchScreen(
     fun setSafeArea(bars: Insets, separatingHinge: Rect?) {
         insets = bars
         hinge = separatingHinge
-        if (!gathered) {
+        if (isBeforeGather) {
             updateRestingPortraitOffset()
         }
     }
 
     fun takeSystemSplash(provider: SplashScreenViewProvider) {
-        if (disposed || gathered || revealJob != null) {
+        if (phase !is Phase.SplashHold) {
             provider.remove()
             return
         }
-        splash = provider
+        splash = SplashOverlay.Holding(provider)
         computeIconOffset(provider)
         portraitAlpha = 0f
         provider.view.setBackgroundColor(Color.TRANSPARENT)
         val end = provider.iconAnimationStartMillis + provider.iconAnimationDurationMillis
         val waitMs = (end - System.currentTimeMillis()).coerceAtLeast(0L)
-        if (failedShown || waitMs == 0L || !ValueAnimator.areAnimatorsEnabled()) {
+        if (waitMs == 0L || !ValueAnimator.areAnimatorsEnabled()) {
             fadeSystemSplash()
         } else {
-            splashReleaseJob?.cancel()
-            splashReleaseJob = scope.launch(AndroidUiDispatcher.Main) {
+            splashJob?.cancel()
+            splashJob = scope.launch(AndroidUiDispatcher.Main) {
                 delay(waitMs)
                 fadeSystemSplash()
             }
@@ -231,11 +262,24 @@ internal class DashboardLaunchScreen(
      * as the cover fades. Other layouts, prompts and pages ready before the gather fade through.
      */
     fun handOff(frame: DashboardBridge.Frame, onBars: () -> Unit, done: () -> Unit) {
-        gatherDelayJob?.cancel()
-        if (gatherJob != null) {
-            afterGather = { handOff(frame, onBars, done) }
-            return
+        when (phase) {
+            Phase.Revealing, Phase.Disposed -> return
+
+            is Phase.Gathering -> {
+                phase = Phase.Gathering(afterGather = { handOff(frame, onBars, done) })
+                return
+            }
+
+            Phase.SplashHold,
+            is Phase.AwaitingSplashExit,
+            is Phase.AwaitingLayout,
+            Phase.Gathered,
+            -> Unit
         }
+        val wasGathered = phase is Phase.Gathered
+        phaseJob?.cancel()
+        phaseJob = null
+        phase = Phase.Revealing
         fadeSystemSplash()
         shimmering = false
         if (!ValueAnimator.areAnimatorsEnabled()) {
@@ -245,7 +289,7 @@ internal class DashboardLaunchScreen(
         }
         val titleTop = frame.titleTop
         val nav = frame.nav
-        val docked = gathered && !frame.reduceMotion && frame.compact && hinge == null &&
+        val docked = wasGathered && !frame.reduceMotion && frame.compact && hinge == null &&
             rootWidth < rootHeight && frame.title == skeletonTitle && titleTop != null &&
             nav != null
         val duration = when {
@@ -258,8 +302,7 @@ internal class DashboardLaunchScreen(
             morphTargetRadius = frame.navRadius
         }
         var switchedBars = false
-        revealJob?.cancel()
-        revealJob = scope.launch(AndroidUiDispatcher.Main) {
+        phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(duration) { ms ->
                 val fraction = if (duration > 0L) (ms / duration).coerceIn(0f, 1f) else 1f
                 when {
@@ -276,7 +319,7 @@ internal class DashboardLaunchScreen(
 
                     else -> {
                         rootAlpha = 1f - phase(fraction, 0f, 0.7f)
-                        if (!gathered) {
+                        if (!wasGathered) {
                             val settle = EMPHASIZED_DECELERATE.transform(fraction)
                             portraitScale = 1f + 0.06f * settle
                         }
@@ -287,27 +330,21 @@ internal class DashboardLaunchScreen(
                     onBars()
                 }
             }
-            revealJob = null
+            phaseJob = null
             if (!switchedBars) onBars()
             done()
         }
     }
 
     fun dispose() {
-        disposed = true
-        gatherDelayJob?.cancel()
-        splashReleaseJob?.cancel()
-        splashExitJob?.cancel()
-        gatherJob?.cancel()
+        phase = Phase.Disposed
+        phaseJob?.cancel()
+        phaseJob = null
+        splashJob?.cancel()
+        splashJob = null
         dimJob?.cancel()
-        revealJob?.cancel()
-        gatherDelayJob = null
-        splashReleaseJob = null
-        splashExitJob = null
-        gatherJob = null
         dimJob = null
-        revealJob = null
-        splash?.remove()
+        splash?.provider?.remove()
         splash = null
     }
 
@@ -337,13 +374,13 @@ internal class DashboardLaunchScreen(
                     rootWindowY = pos.y
                     rootWidth = sz.width
                     rootHeight = sz.height
-                    if (changed && !gathered) {
-                        splash?.let(::computeIconOffset)
+                    if (changed && isBeforeGather) {
+                        splash?.provider?.let(::computeIconOffset)
                         updateRestingPortraitOffset()
                     }
-                    if (gatherPendingLayout && sz.width > 0 && sz.height > 0) {
-                        gatherPendingLayout = false
-                        gather()
+                    val awaiting = phase as? Phase.AwaitingLayout
+                    if (awaiting != null && sz.width > 0 && sz.height > 0) {
+                        gather(awaiting.afterGather)
                     }
                 },
         ) {
@@ -474,27 +511,38 @@ internal class DashboardLaunchScreen(
     }
 
     private fun whenGathered(action: () -> Unit) {
-        if (gathered && gatherJob == null) return action()
-        afterGather = action
-        gather()
+        when (phase) {
+            Phase.Gathered -> action()
+            is Phase.Gathering -> phase = Phase.Gathering(afterGather = action)
+            is Phase.AwaitingSplashExit -> phase = Phase.AwaitingSplashExit(afterGather = action)
+            is Phase.AwaitingLayout -> phase = Phase.AwaitingLayout(afterGather = action)
+            Phase.SplashHold -> gather(afterGather = action)
+            Phase.Revealing, Phase.Disposed -> Unit
+        }
     }
 
     /** Cross-fades the system icon to the same still portrait, then removes the system layer. */
     private fun fadeSystemSplash() {
-        splashReleaseJob?.cancel()
-        splashReleaseJob = null
-        val provider = splash ?: return
-        if (splashExitJob != null) return
+        val active = splash ?: return
+        if (active is SplashOverlay.Fading) return
+        splashJob?.cancel()
+        splashJob = null
+        val provider = active.provider
         val icon = provider.iconView
         val released = {
             provider.remove()
             splash = null
-            splashExitJob = null
-            if (gatherDue) gather()
+            splashJob = null
+            val awaiting = phase as? Phase.AwaitingSplashExit
+            if (awaiting != null) gather(awaiting.afterGather)
         }
         portraitAlpha = 1f
-        if (icon.width == 0 || !ValueAnimator.areAnimatorsEnabled()) return released()
-        splashExitJob = scope.launch(AndroidUiDispatcher.Main) {
+        if (icon.width == 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            released()
+            return
+        }
+        splash = SplashOverlay.Fading(provider)
+        splashJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(100L) { ms ->
                 icon.alpha = (1f - ms / 100f).coerceIn(0f, 1f)
             }
@@ -515,23 +563,24 @@ internal class DashboardLaunchScreen(
      * The portrait drops into the capsule's avatar along an arc while the pink cover clears and
      * the skeleton rows rise. A system icon still on screen is released first; it cannot move.
      */
-    private fun gather() {
-        val pendingDelay = gatherDelayJob
-        gatherDelayJob = null
-        pendingDelay?.cancel()
-        if (gathered || disposed) return
+    private fun gather(afterGather: (() -> Unit)? = null) {
+        phaseJob?.cancel()
+        phaseJob = null
+        if (!isBeforeGather) return
         if (splash != null) {
-            gatherDue = true
+            phase = Phase.AwaitingSplashExit(afterGather)
             fadeSystemSplash()
             return
         }
         if (rootWidth <= 0 || rootHeight <= 0) {
-            gatherPendingLayout = true
+            phase = Phase.AwaitingLayout(afterGather)
             return
         }
-        gathered = true
-        gatherDue = false
-        if (!ValueAnimator.areAnimatorsEnabled()) return finishGather()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            finishGather(afterGather)
+            return
+        }
+        phase = Phase.Gathering(afterGather)
         capsuleReveal = 0f
         capsuleContentAlpha = 0f
         capsuleAlpha = 0f
@@ -552,7 +601,7 @@ internal class DashboardLaunchScreen(
         var surfaced = false
         var landed = false
 
-        gatherJob = scope.launch(AndroidUiDispatcher.Main) {
+        phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(GATHER_MS.toLong()) { ms ->
                 val end = expectedAvatarCenter()
                 coverAlpha = 1f - STANDARD.transform(phase(ms, 0f, 320f))
@@ -582,12 +631,14 @@ internal class DashboardLaunchScreen(
                 capsuleReveal = STANDARD.transform(phase(ms, 240f, GATHER_MS))
                 capsuleContentAlpha = phase(ms, LAND_MS, GATHER_MS)
             }
-            gatherJob = null
-            finishGather()
+            val pending = (phase as? Phase.Gathering)?.afterGather
+            phaseJob = null
+            finishGather(pending)
         }
     }
 
-    private fun finishGather() {
+    private fun finishGather(afterGather: (() -> Unit)?) {
+        phase = Phase.Gathered
         coverVisible = false
         portraitVisible = false
         glintVisible = false
@@ -599,9 +650,7 @@ internal class DashboardLaunchScreen(
         capsuleAvatarAlpha = 1f
         capsuleReady = true
         onSurface()
-        val next = afterGather
-        afterGather = null
-        if (next != null) next() else shimmering = true
+        if (afterGather != null) afterGather() else shimmering = true
     }
 
     companion object {

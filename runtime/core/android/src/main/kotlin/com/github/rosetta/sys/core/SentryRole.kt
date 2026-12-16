@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.Process
 import android.util.Log
+import com.github.rosetta.binder.BinderCallbackRegistry
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
@@ -48,7 +49,7 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 
 class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<SentryRole.Arguments, SentryControl>(arguments, environment) {
@@ -107,7 +108,8 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val ready = CompletableDeferred<NativeSentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
-    private val listeners = mutableListOf<SentryListener>()
+    private val listeners = BinderCallbackRegistry<SentryListener>()
+    private val exitLock = Any()
     private var exited: Int? = null
 
     @Volatile private var host: WorkerHost? = null
@@ -135,6 +137,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             runtime?.stop()
         }
         children.close()
+        listeners.clear()
     }
 
     override suspend fun attachHost(host: WorkerHost) {
@@ -160,14 +163,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     internal fun addExitListener(listener: SentryListener) {
-        val code = synchronized(listeners) {
-            exited.also { if (it == null) listeners.add(listener) }
+        val code = synchronized(exitLock) {
+            exited.also { if (it == null) listeners.register(listener) }
         }
         code?.let { runCatching { listener.onExit(it) }.onFailure {} }
     }
 
     internal fun removeExitListener(listener: SentryListener) {
-        synchronized(listeners) { listeners.remove(listener) }
+        listeners.unregister(listener)
     }
 
     internal fun currentState(): SentryState = stateOf(native)
@@ -243,10 +246,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     )
 
     private fun exitedWith(code: Int) {
-        val targets = synchronized(listeners) {
+        synchronized(exitLock) {
             if (exited != null) return
             exited = code
-            listeners.toList().also { listeners.clear() }
         }
         val currentHost = host
         exitReportJob = scope.launch {
@@ -255,7 +257,8 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 runCatching { currentHost.exited(code) }
                     .onFailure { error -> Log.w(TAG, "Reporting exit code $code failed", error) }
             }
-            targets.forEach { runCatching { it.onExit(code) }.onFailure {} }
+            listeners.broadcast { it.onExit(code) }
+            listeners.clear()
         }
     }
 
@@ -277,34 +280,43 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         return SentryState(state, value.exitCode().toInt(), Process.myPid())
     }
 
+    @Serializable
+    private data class SpecAnnotations(val annotations: Map<String, String>? = null)
+
+    @Serializable
+    private data class DisplayLaunchPayload(
+        val containerId: String,
+        val vulkanDriverPath: String? = null,
+    )
+
     companion object {
         private const val TAG = "RosettaSentry"
         internal const val DISPLAY_ANNOTATION = "dev.rosetta.display"
         internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.rosetta.display.vulkan-driver"
         private val DISPLAY_ROLE = RoleKey("display")
+        private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         internal fun resolveDisplayArgument(
             containerId: String,
             specJson: String,
         ): StringArgument? {
-            val annotations = JSONObject(specJson).optJSONObject("annotations") ?: return null
-            val hasDriver = annotations.has(DISPLAY_VULKAN_DRIVER_ANNOTATION)
-            val enabled = annotations.optString(DISPLAY_ANNOTATION) == "true"
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            val annotations = spec.annotations ?: return null
+            val driverPath = annotations[DISPLAY_VULKAN_DRIVER_ANNOTATION]
+            val enabled = annotations[DISPLAY_ANNOTATION] == "true"
             if (!enabled) {
-                require(!hasDriver) {
+                require(driverPath == null) {
                     "$DISPLAY_VULKAN_DRIVER_ANNOTATION requires $DISPLAY_ANNOTATION=true"
                 }
                 return null
             }
-            val payload = JSONObject().put("containerId", containerId)
-            if (hasDriver) {
-                val driverPath = annotations.getString(DISPLAY_VULKAN_DRIVER_ANNOTATION)
+            if (driverPath != null) {
                 require(isValidAbsoluteFilePath(driverPath)) {
                     "Invalid $DISPLAY_VULKAN_DRIVER_ANNOTATION path: '$driverPath'"
                 }
-                payload.put("vulkanDriverPath", driverPath)
             }
-            return StringArgument(payload.toString())
+            val payload = Json.encodeToString(DisplayLaunchPayload(containerId, driverPath))
+            return StringArgument(payload)
         }
 
         private fun isValidAbsoluteFilePath(path: String): Boolean {

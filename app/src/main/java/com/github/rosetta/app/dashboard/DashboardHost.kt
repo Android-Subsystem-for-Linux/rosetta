@@ -21,6 +21,12 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -41,7 +47,6 @@ class DashboardHost @Inject constructor(
     class UiHost(
         val activity: ComponentActivity,
         val prompts: DashboardPrompts,
-        val onPageFailed: (Exception) -> Unit,
         val onRestoring: () -> Unit,
         val onPainted: () -> Unit,
         val onOpenDisplay: (
@@ -52,32 +57,57 @@ class DashboardHost @Inject constructor(
         ) -> Unit,
     )
 
+    /** Single source of truth for WebView interactivity, pause state, and page theme. */
+    data class BrowserSurfaceState(
+        val interactive: Boolean = false,
+        val paused: Boolean = false,
+        val dark: Boolean = false,
+        val oled: Boolean = false,
+        val schemeKnown: Boolean = false,
+    )
+
+    /** Safe-area, hinge, posture, and typography scale CSS state sent to the dashboard document. */
+    data class ViewportState(
+        val insets: Map<String, String> = emptyMap(),
+        val hinge: Map<String, String> = emptyMap(),
+        val posture: String = "flat",
+        val systemDark: Boolean = false,
+        val fontScale: Float = DEFAULT_FONT_SCALE,
+    ) {
+        fun toMessage(): JsonObject = buildJsonObject {
+            put("type", "viewport")
+            putJsonObject("properties") {
+                for ((key, value) in insets + hinge) put(key, value)
+                put("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
+            }
+            put("posture", posture)
+            put("systemDark", systemDark)
+        }
+    }
+
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _surfaceState = MutableStateFlow(BrowserSurfaceState())
+    private val _viewportState = MutableStateFlow(ViewportState())
+    private val _pageFailure = MutableStateFlow<Exception?>(null)
+
     private var ui: UiHost? = null
-    private var pendingContainer: FrameLayout? = null
-    private var pendingInteractive = false
-    private var pendingPaused = false
+    private var container: FrameLayout? = null
     private var browser: DashboardBrowser? = null
     private var activeSession: ArcaneBootstrap.Session? = null
     private var bridge: DashboardBridge? = null
     private var freshSessionPending = false
-    private var pendingPageFailure: Exception? = null
-    private var insetCss: Map<String, String> = emptyMap()
-    private var hingeCss: Map<String, String> = emptyMap()
-    private var posture = "flat"
-    private var systemDark = false
-    private var fontScale = DEFAULT_FONT_SCALE
+    private var handedOver = false
+
+    val surfaceState: StateFlow<BrowserSurfaceState> = _surfaceState.asStateFlow()
+    val viewportState: StateFlow<ViewportState> = _viewportState.asStateFlow()
+    val pageFailure: StateFlow<Exception?> = _pageFailure.asStateFlow()
 
     var page: DashboardBridge.Frame? = null
         private set
 
-    var pageDark by mutableStateOf(false)
-        private set
+    val pageDark: Boolean get() = _surfaceState.value.dark
 
-    var pageOled by mutableStateOf(false)
-        private set
-
-    private var handedOver = false
+    val pageOled: Boolean get() = _surfaceState.value.oled
 
     val isReady: Boolean
         get() {
@@ -93,22 +123,35 @@ class DashboardHost @Inject constructor(
     var hasOverlay by mutableStateOf(false)
         private set
 
+    init {
+        mainScope.launch {
+            _viewportState.drop(1).collect { viewport ->
+                bridge?.post(viewport.toMessage())
+            }
+        }
+    }
+
     /** Called on the main thread by [DashboardStartupTasks.warmDashboardBrowser]. */
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
         val activeContext = ui?.activity ?: context
-        systemDark = isNightMode(activeContext)
-        fontScale = clampFontScale(activeContext.resources.configuration.fontScale)
+        _viewportState.update {
+            it.copy(
+                systemDark = isNightMode(activeContext),
+                fontScale = clampFontScale(activeContext.resources.configuration.fontScale),
+            )
+        }
         val created = DashboardBrowser(
             context = context,
+            scope = mainScope,
+            surfaceState = surfaceState,
+            containerProvider = { container },
             onBackStack = { canGoBack = it },
             onFailed = ::onBrowserFailure,
             onRestoring = ::onRestoring,
             onPainted = ::onPainted,
         )
         browser = created
-        created.setInteractive(pendingInteractive)
-        created.setPaused(pendingPaused)
         ui?.let { active ->
             created.attachActivity(
                 DashboardBrowser.ActivityHost(
@@ -117,7 +160,6 @@ class DashboardHost @Inject constructor(
                 ),
             )
         }
-        pendingContainer?.let(created::attachContainer)
         return created
     }
 
@@ -128,11 +170,12 @@ class DashboardHost @Inject constructor(
     ): DashboardBridge {
         activeSession = session
         hasOverlay = false
+        bridge?.close()
         val nextBridge = DashboardBridge(
-            scope = mainScope,
+            parentScope = mainScope,
             session = session,
             viewportSize = browser::viewportSize,
-            viewport = ::viewportMessage,
+            viewport = { _viewportState.value.toMessage() },
             onScheme = ::onPageScheme,
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
@@ -153,10 +196,6 @@ class DashboardHost @Inject constructor(
                 prompts = next.prompts,
             ),
         )
-        pendingPageFailure?.let { error ->
-            pendingPageFailure = null
-            next.onPageFailed(error)
-        }
     }
 
     fun detachUi(activity: ComponentActivity) {
@@ -166,25 +205,28 @@ class DashboardHost @Inject constructor(
         ui = null
     }
 
-    fun attachContainer(container: FrameLayout) {
-        pendingContainer = container
-        browser?.attachContainer(container)
+    fun attachContainer(next: FrameLayout) {
+        if (container === next) return
+        container?.let { browser?.unmountFrom(it) }
+        container = next
+        browser?.mountInto(next)
     }
 
-    fun detachContainer(container: FrameLayout) {
-        if (pendingContainer === container) pendingContainer = null
-        browser?.detachContainer(container)
+    fun detachContainer(target: FrameLayout) {
+        if (container !== target) return
+        container = null
+        browser?.unmountFrom(target)
     }
 
     fun setInteractive(value: Boolean) {
-        pendingInteractive = value
-        browser?.setInteractive(value)
+        _surfaceState.update { it.copy(interactive = value) }
     }
 
     fun setPaused(value: Boolean) {
-        pendingPaused = value
-        browser?.setPaused(value)
+        _surfaceState.update { it.copy(paused = value) }
     }
+
+    fun consumePageFailure(): Exception? = _pageFailure.getAndUpdate { null }
 
     fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
         val activeBrowser = browser ?: return onResult(null)
@@ -196,7 +238,6 @@ class DashboardHost @Inject constructor(
     }
 
     fun focusForAccessibility() {
-        pendingInteractive = true
         browser?.focusForAccessibility()
     }
 
@@ -207,10 +248,7 @@ class DashboardHost @Inject constructor(
     fun onConfigurationChanged(config: Configuration) {
         browser?.onConfigurationChanged(config)
         val clamped = clampFontScale(config.fontScale)
-        if (clamped != fontScale) {
-            fontScale = clamped
-            bridge?.post(viewportMessage())
-        }
+        _viewportState.update { it.copy(fontScale = clamped) }
     }
 
     fun handleBack() {
@@ -232,19 +270,20 @@ class DashboardHost @Inject constructor(
         dark: Boolean,
         fontScale: Float,
     ) {
-        systemDark = dark
-        insetCss = insets
-        hingeCss = hinge
-        this.posture = posture
-        this.fontScale = clampFontScale(fontScale)
-        bridge?.post(viewportMessage())
+        _viewportState.value = ViewportState(
+            insets = insets,
+            hinge = hinge,
+            posture = posture,
+            systemDark = dark,
+            fontScale = clampFontScale(fontScale),
+        )
     }
 
     fun markHandedOver(frame: DashboardBridge.Frame) {
         page = frame
-        pageDark = frame.dark
-        pageOled = frame.oled
-        browser?.setPageScheme(frame.dark, frame.oled)
+        _surfaceState.update {
+            it.copy(dark = frame.dark, oled = frame.oled, schemeKnown = true)
+        }
         handedOver = true
     }
 
@@ -272,9 +311,10 @@ class DashboardHost @Inject constructor(
     /** Invalidates only the affected startup subgraph and requests a fresh WebView on reload. */
     fun retry() {
         freshSessionPending = true
-        pendingPageFailure = null
+        _pageFailure.value = null
         handedOver = false
         hasOverlay = false
+        bridge?.close()
         bridge = null
         resetBackend(forceRebindEngine = false)
     }
@@ -296,12 +336,7 @@ class DashboardHost @Inject constructor(
         Log.e(TAG, "Dashboard page failed", error)
         if (bridge?.fail(error) == true) return
         handedOver = false
-        val active = ui
-        if (active != null) {
-            active.onPageFailed(error)
-        } else {
-            pendingPageFailure = error
-        }
+        _pageFailure.value = error
     }
 
     private fun onRestoring() {
@@ -313,9 +348,7 @@ class DashboardHost @Inject constructor(
     }
 
     private fun onPageScheme(dark: Boolean, oled: Boolean) {
-        pageDark = dark
-        pageOled = oled
-        browser?.setPageScheme(dark, oled)
+        _surfaceState.update { it.copy(dark = dark, oled = oled, schemeKnown = true) }
     }
 
     private fun onDownload(name: String, data: ByteArray) {
@@ -329,17 +362,6 @@ class DashboardHost @Inject constructor(
         oled: Boolean,
     ) {
         ui?.onOpenDisplay?.invoke(containerId, containerName, dark, oled)
-    }
-
-    /** Safe-area, hinge, and typography scale CSS variables sent to the dashboard document. */
-    private fun viewportMessage(): JsonObject = buildJsonObject {
-        put("type", "viewport")
-        putJsonObject("properties") {
-            for ((key, value) in insetCss + hingeCss) put(key, value)
-            put("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
-        }
-        put("posture", posture)
-        put("systemDark", systemDark)
     }
 
     private fun clampFontScale(scale: Float): Float = scale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)

@@ -149,21 +149,24 @@ internal object DisplayVirtualMousePod {
                             var py = latestStoredY
                             dragXState.floatValue = px
                             dragYState.floatValue = py
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) {
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        ch.consume()
+                                        break
+                                    }
+                                    val d = ch.position - ch.previousPosition
                                     ch.consume()
-                                    break
+                                    px = (px + d.x).coerceIn(latestMinX, latestMaxX)
+                                    py = (py + d.y).coerceIn(latestMinY, latestMaxY)
+                                    dragXState.floatValue = px
+                                    dragYState.floatValue = py
                                 }
-                                val d = ch.position - ch.previousPosition
-                                ch.consume()
-                                px = (px + d.x).coerceIn(latestMinX, latestMaxX)
-                                py = (py + d.y).coerceIn(latestMinY, latestMaxY)
-                                dragXState.floatValue = px
-                                dragYState.floatValue = py
+                            } finally {
+                                draggingState.value = false
                             }
-                            draggingState.value = false
                             val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
                             val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
                             latestOnPosChanged(

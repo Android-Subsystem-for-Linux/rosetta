@@ -272,7 +272,7 @@ def metric_server_cmd(
 def platforms_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc help platforms: 不接受位置参数，收到 [{' '.join(pos)}]")
-    return ParsedCommand(start=runsc_pb2.Start(list_platforms=runsc_pb2.ListPlatforms()))
+    return ParsedCommand(start=runsc_pb2.Start(list_platforms=empty_pb2.Empty()))
 
 
 @click.command(name="syscalls", cls=GoFlagCommand, help="查询目标容器 Sentry 的 syscall 兼容表。")

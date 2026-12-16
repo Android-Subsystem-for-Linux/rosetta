@@ -1,6 +1,8 @@
 package com.github.rosetta.app.arcane
 
 import android.content.Context
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.security.SecureRandom
 import kotlinx.serialization.Serializable
@@ -20,7 +22,8 @@ object ArcaneCredentials {
     private const val ALL_CHARS = UPPER + LOWER + DIGITS + SYMBOLS
 
     fun loadOrCreate(context: Context): Secrets {
-        val file = File(context.filesDir, FILE_NAME)
+        val dir = context.filesDir
+        val file = File(dir, FILE_NAME)
         if (file.isFile) {
             return Json.decodeFromString<Secrets>(file.readText())
         }
@@ -37,11 +40,16 @@ object ArcaneCredentials {
         val keyBytes = ByteArray(32).also(random::nextBytes)
         val encryptionKey = "hex:" + keyBytes.joinToString("") { "%02x".format(it) }
         val secrets = Secrets(DEFAULT_USERNAME, password, encryptionKey)
-        file.writeText(Json.encodeToString(secrets) + "\n")
-        file.setReadable(false, false)
-        file.setWritable(false, false)
-        file.setReadable(true, true)
-        file.setWritable(true, true)
+        val payload = Json.encodeToString(secrets) + "\n"
+        val tmp = File.createTempFile("$FILE_NAME.", ".tmp", dir)
+        try {
+            Os.chmod(tmp.path, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+            tmp.writeText(payload)
+            check(tmp.renameTo(file)) { "Cannot rename ${tmp.path} to ${file.path}" }
+        } catch (error: Throwable) {
+            tmp.delete()
+            throw error
+        }
         return secrets
     }
 }

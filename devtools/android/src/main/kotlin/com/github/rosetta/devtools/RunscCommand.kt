@@ -33,6 +33,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
@@ -52,7 +54,7 @@ internal class RunscCommand(
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
-    suspend fun execute(start: RunscEdgeProto.Start): Int = try {
+    suspend fun execute(start: Start): Int = try {
         dispatch(start)
     } catch (error: CancellationException) {
         throw error
@@ -60,60 +62,60 @@ internal class RunscCommand(
         val message = "runsc: ${error.message ?: error}"
         Log.w(TAG, message)
         session.output.send(
-            RunscEdgeProto.UpFrame.newBuilder()
-                .setError(RunscEdgeProto.EdgeError.newBuilder().setMessage(message)).build(),
+            UpFrame.newBuilder()
+                .setError(EdgeError.newBuilder().setMessage(message)).build(),
         )
         1
     }
 
-    private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
-        RunscEdgeProto.Start.CommandCase.RUN ->
+    private suspend fun dispatch(start: Start): Int = when (start.commandCase) {
+        Start.CommandCase.RUN ->
             run(start.run.container, start.run.detach) { container, stdio ->
                 container.start(stdio)
             }
 
-        RunscEdgeProto.Start.CommandCase.RESTORE ->
+        Start.CommandCase.RESTORE ->
             run(start.restore.container, start.restore.detach) { container, stdio ->
                 container.restore(start.restore.imagePath, stdio)
             }
 
-        RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
+        Start.CommandCase.EXEC -> exec(start.exec)
 
-        RunscEdgeProto.Start.CommandCase.PORT_FORWARD -> {
+        Start.CommandCase.PORT_FORWARD -> {
             val request = start.portForward
             val socket = container(request.containerId).connect("tcp", "127.0.0.1:${request.port}")
             session.relaySocket(socket)
             0
         }
 
-        RunscEdgeProto.Start.CommandCase.WAIT -> waitForContainer(start.wait.containerId)
+        Start.CommandCase.WAIT -> waitForContainer(start.wait.containerId)
 
-        RunscEdgeProto.Start.CommandCase.EVENTS -> events(start.events)
+        Start.CommandCase.EVENTS -> events(start.events)
 
-        RunscEdgeProto.Start.CommandCase.READ_FILE -> stream {
+        Start.CommandCase.READ_FILE -> stream {
             val request = start.readFile
             container(request.containerId).readFile(request.path, request.offset, request.size)
         }
 
-        RunscEdgeProto.Start.CommandCase.DEBUG -> debug(start.debug)
+        Start.CommandCase.DEBUG -> debug(start.debug)
 
-        RunscEdgeProto.Start.CommandCase.PROFILE -> stream {
+        Start.CommandCase.PROFILE -> stream {
             val command = start.profile
             container(command.containerId).profile(command.request.toByteArray())
         }
 
-        RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> stream {
+        Start.CommandCase.METRIC_METADATA -> stream {
             container(start.metricMetadata.containerId).metricMetadata()
         }
 
-        RunscEdgeProto.Start.CommandCase.EXPORT_METRICS -> stream {
+        Start.CommandCase.EXPORT_METRICS -> stream {
             val command = start.exportMetrics
             container(command.containerId).exportMetrics(command.prefix, command.filter)
         }
 
-        RunscEdgeProto.Start.CommandCase.TRACE -> trace(start.trace)
+        Start.CommandCase.TRACE -> trace(start.trace)
 
-        RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
+        Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
         else -> {
             control(start)
@@ -122,76 +124,76 @@ internal class RunscCommand(
     }
 
     /** Commands that complete with their Binder call and exit with 0. */
-    private suspend fun control(start: RunscEdgeProto.Start) {
+    private suspend fun control(start: Start) {
         when (start.commandCase) {
-            RunscEdgeProto.Start.CommandCase.CREATE -> {
+            Start.CommandCase.CREATE -> {
                 session.stopInput()
                 create(start.create)
             }
 
-            RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
+            Start.CommandCase.START_CONTAINER -> {
                 session.stopInput()
                 container(start.startContainer.containerId).start(DETACHED_STDIO)
             }
 
-            RunscEdgeProto.Start.CommandCase.KILL -> {
+            Start.CommandCase.KILL -> {
                 val request = start.kill
                 container(request.containerId)
                     .signal(request.containerId, request.signal, request.all)
             }
 
-            RunscEdgeProto.Start.CommandCase.STATE -> state(start.state.containerId)
+            Start.CommandCase.STATE -> state(start.state.containerId)
 
-            RunscEdgeProto.Start.CommandCase.DELETE -> {
+            Start.CommandCase.DELETE -> {
                 val id = named(start.delete.containerId).info.id
                 supervisor.stopWorker(id)
             }
 
-            RunscEdgeProto.Start.CommandCase.PAUSE ->
+            Start.CommandCase.PAUSE ->
                 container(start.pause.containerId).pause()
 
-            RunscEdgeProto.Start.CommandCase.RESUME ->
+            Start.CommandCase.RESUME ->
                 container(start.resume.containerId).resume()
 
-            RunscEdgeProto.Start.CommandCase.CHECKPOINT -> {
+            Start.CommandCase.CHECKPOINT -> {
                 val command = start.checkpoint
                 container(command.containerId).checkpoint(command.imagePath, command.leaveRunning)
             }
 
-            RunscEdgeProto.Start.CommandCase.PS -> processes(start.ps)
+            Start.CommandCase.PS -> processes(start.ps)
 
-            RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
+            Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
 
-            RunscEdgeProto.Start.CommandCase.FEATURES ->
+            Start.CommandCase.FEATURES ->
                 stdout("${RunscFormatter.featuresJson(FEATURES)}\n")
 
-            RunscEdgeProto.Start.CommandCase.CPU_FEATURES -> cpuFeatures(start.cpuFeatures)
+            Start.CommandCase.CPU_FEATURES -> cpuFeatures(start.cpuFeatures)
 
-            RunscEdgeProto.Start.CommandCase.SYSCALLS -> syscalls(start.syscalls)
+            Start.CommandCase.SYSCALLS -> syscalls(start.syscalls)
 
-            RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
+            Start.CommandCase.UPDATE_PIDS_LIMIT -> {
                 val request = start.updatePidsLimit
                 container(request.containerId).updatePidsLimit(request.limit)
             }
 
-            RunscEdgeProto.Start.CommandCase.READ_CONTROL -> {
+            Start.CommandCase.READ_CONTROL -> {
                 val file = start.readControl
                 val value = container(file.containerId)
                     .readCgroupControl(file.controller, file.path, file.name)
                 stdout("$value\n")
             }
 
-            RunscEdgeProto.Start.CommandCase.WRITE_CONTROL -> {
+            Start.CommandCase.WRITE_CONTROL -> {
                 val command = start.writeControl
                 val file = command.file
                 container(file.containerId)
                     .writeCgroupControl(file.controller, file.path, file.name, command.value)
             }
 
-            RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
+            Start.CommandCase.LIST_PLATFORMS ->
                 stdout(PLATFORMS.joinToString("") { "$it\n" })
 
-            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
+            Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
 
             else -> error("runsc: 命令 ${start.commandCase} 不是控制命令")
         }
@@ -250,13 +252,13 @@ internal class RunscCommand(
         }
 
         override fun close() {
-            BinderRpc.binderOf(sentry).unlinkToDeath(death, 0)
+            runCatching { BinderRpc.binderOf(sentry).unlinkToDeath(death, 0) }.onFailure {}
             // The run owner may already have deleted the container after exit.
             runCatching { sentry.removeListener(listener) }.onFailure {}
         }
     }
 
-    private suspend fun create(config: RunscEdgeProto.ContainerConfig): Created {
+    private suspend fun create(config: ContainerConfig): Created {
         val arguments = SentryRole.Arguments(
             config.containerId,
             config.specJson,
@@ -275,7 +277,7 @@ internal class RunscCommand(
     }
 
     private suspend fun runDetached(
-        config: RunscEdgeProto.ContainerConfig,
+        config: ContainerConfig,
         launch: suspend (SentryControl, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int {
         session.stopInput()
@@ -294,32 +296,42 @@ internal class RunscCommand(
         runCatching { supervisor.stopWorker(id) }.onFailure {}
     }
 
-    private suspend fun processes(request: RunscEdgeProto.Ps) {
+    private suspend fun processes(request: Ps) {
         val processes = ProcessList.parseFrom(
             container(request.containerId).processes(request.containerId),
         ).processesList
         val text = when (request.format) {
-            RunscEdgeProto.Ps.Format.TABLE -> RunscFormatter.processTable(processes)
-            RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
+            Ps.Format.TABLE -> RunscFormatter.processTable(processes)
+            Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
             else -> error("runsc ps: 不支持的格式 ${request.formatValue}")
         }
         stdout(text + "\n")
     }
 
-    private suspend fun listContainers(request: RunscEdgeProto.ListContainers) {
-        val workers = supervisor.listWorkers()
-        val containers = workers
-            .filter { it.role == SENTRY && it.parent == null && it.name != null }
-            .map { summary(requireNotNull(it.name)) }
+    private suspend fun listContainers(request: ListContainers) {
+        val ids = supervisor.listWorkers()
+            .filter { it.role == SENTRY && it.parent == null }
+            .mapNotNull { it.name }
+        val containers = coroutineScope {
+            ids.map { id ->
+                async {
+                    runCatching { summaryOrNull(id) }.getOrElse { error ->
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Skipping container $id during list", error)
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
         val text = when (request.format) {
-            RunscEdgeProto.ListContainers.Format.TEXT -> containers.joinToString("\n") {
+            ListContainers.Format.TEXT -> containers.joinToString("\n") {
                 "${it.id} ${it.state} ${it.exitCode}"
             } + "\n"
 
-            RunscEdgeProto.ListContainers.Format.JSON ->
+            ListContainers.Format.JSON ->
                 Json.encodeToString(containers.map(Summary::json)) + "\n"
 
-            RunscEdgeProto.ListContainers.Format.IDS ->
+            ListContainers.Format.IDS ->
                 containers.joinToString("") { "${it.id}\n" }
 
             else -> error("runsc list: 不支持的格式 ${request.formatValue}")
@@ -341,8 +353,8 @@ internal class RunscCommand(
         fun json() = ContainerSummary(id, statusName(state), exitCode)
     }
 
-    private suspend fun summary(id: String): Summary {
-        val worker = named(id)
+    private suspend fun summaryOrNull(id: String): Summary? {
+        val worker = supervisor.find(id) ?: return null
         val arguments = worker.launch.arguments as SentryRole.Arguments
         val endpoint = worker.endpoint ?: return Summary(
             id,
@@ -351,9 +363,23 @@ internal class RunscCommand(
             null,
             arguments,
         )
-        val state = SentryControlBinder.asClient(endpoint).state()
-        return Summary(id, state.state, state.exitCode, state.pid, arguments)
+        return try {
+            val state = SentryControlBinder.asClient(endpoint).state()
+            Summary(id, state.state, state.exitCode, state.pid, arguments)
+        } catch (_: DeadObjectException) {
+            val refreshed = supervisor.find(id) ?: return null
+            Summary(
+                id,
+                SentryState.STATE_STOPPED,
+                refreshed.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE,
+                null,
+                arguments,
+            )
+        }
     }
+
+    private suspend fun summary(id: String): Summary =
+        checkNotNull(summaryOrNull(id)) { "容器不存在: $id" }
 
     private suspend fun state(id: String) {
         val summary = summary(id)
@@ -378,14 +404,14 @@ internal class RunscCommand(
         stdout("$text\n")
     }
 
-    private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
+    private suspend fun memoryUsage(request: MemoryUsageRequest) {
         val usage = MemoryUsage.parseFrom(
             container(request.containerId).memoryUsage(request.full),
         )
         stdout("${RunscFormatter.memoryUsageJson(usage)}\n")
     }
 
-    private suspend fun cpuFeatures(request: RunscEdgeProto.CpuFeaturesRequest) {
+    private suspend fun cpuFeatures(request: CpuFeaturesRequest) {
         val features = CpuFeatures.parseFrom(container(request.containerId).cpuFeatures())
         val values = if (request.bitmask) {
             features.bitmaskList.joinToString(",") {
@@ -397,16 +423,16 @@ internal class RunscCommand(
         stdout("$values\n")
     }
 
-    private suspend fun syscalls(request: RunscEdgeProto.SyscallsRequest) {
+    private suspend fun syscalls(request: SyscallsRequest) {
         val table = SyscallCompatibility.parseFrom(
             container(request.containerId).syscallCompatibility(request.os, request.arch),
         )
         val text = when (request.format) {
-            RunscEdgeProto.SyscallsRequest.Format.TABLE -> RunscFormatter.syscallTable(table)
+            SyscallsRequest.Format.TABLE -> RunscFormatter.syscallTable(table)
 
-            RunscEdgeProto.SyscallsRequest.Format.CSV -> RunscFormatter.syscallCsv(table)
+            SyscallsRequest.Format.CSV -> RunscFormatter.syscallCsv(table)
 
-            RunscEdgeProto.SyscallsRequest.Format.JSON -> RunscFormatter.syscallJson(
+            SyscallsRequest.Format.JSON -> RunscFormatter.syscallJson(
                 table,
             ).toString()
 
@@ -415,7 +441,7 @@ internal class RunscCommand(
         stdout("$text\n")
     }
 
-    private suspend fun events(request: RunscEdgeProto.Events): Int {
+    private suspend fun events(request: Events): Int {
         require(request.intervalSeconds > 0) { "runsc events: 非法采集间隔 ${request.intervalSeconds} 秒" }
         session.stopInput()
         val target = container(request.containerId)
@@ -430,7 +456,7 @@ internal class RunscCommand(
 
     private suspend fun stdout(text: String) {
         session.output.send(
-            RunscEdgeProto.UpFrame.newBuilder().setStdout(ByteString.copyFromUtf8(text)).build(),
+            UpFrame.newBuilder().setStdout(ByteString.copyFromUtf8(text)).build(),
         )
     }
 
@@ -440,21 +466,21 @@ internal class RunscCommand(
         return 0
     }
 
-    private suspend fun trace(request: RunscEdgeProto.Trace): Int {
+    private suspend fun trace(request: Trace): Int {
         val target = container(request.containerId)
         session.stopInput()
         when (request.operationCase) {
-            RunscEdgeProto.Trace.OperationCase.CREATE -> {
+            Trace.OperationCase.CREATE -> {
                 target.createTrace(request.create.toByteArray())
                 stdout("Trace session \"${request.create.session.name}\" created.\n")
             }
 
-            RunscEdgeProto.Trace.OperationCase.DELETE_NAME -> {
+            Trace.OperationCase.DELETE_NAME -> {
                 target.deleteTrace(request.deleteName)
                 stdout("Trace session \"${request.deleteName}\" deleted.\n")
             }
 
-            RunscEdgeProto.Trace.OperationCase.LIST -> {
+            Trace.OperationCase.LIST -> {
                 val snapshots = TraceSessionList.parseFrom(target.listTrace())
                 val text = buildString {
                     appendLine("SESSIONS (${snapshots.sessionsCount})")
@@ -468,17 +494,17 @@ internal class RunscCommand(
                 stdout(text)
             }
 
-            RunscEdgeProto.Trace.OperationCase.METADATA ->
+            Trace.OperationCase.METADATA ->
                 session.relayOutput(target.traceMetadata())
 
-            RunscEdgeProto.Trace.OperationCase.STREAM -> session.relayOutput(target.streamTrace())
+            Trace.OperationCase.STREAM -> session.relayOutput(target.streamTrace())
 
-            RunscEdgeProto.Trace.OperationCase.OPERATION_NOT_SET, null -> error("runsc trace: 缺操作")
+            Trace.OperationCase.OPERATION_NOT_SET, null -> error("runsc trace: 缺操作")
         }
         return 0
     }
 
-    private suspend fun debug(request: RunscEdgeProto.Debug): Int {
+    private suspend fun debug(request: Debug): Int {
         session.stopInput()
         val target = container(request.containerId)
         if (request.hasLogLevel()) target.setLogLevel(request.logLevel)
@@ -512,7 +538,7 @@ internal class RunscCommand(
 
     /** Owns a new container until foreground completion or successful detached launch. */
     private suspend fun run(
-        config: RunscEdgeProto.ContainerConfig,
+        config: ContainerConfig,
         detach: Boolean,
         launch: suspend (SentryControl, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
@@ -534,10 +560,11 @@ internal class RunscCommand(
         }
     }
 
-    private suspend fun exec(request: RunscEdgeProto.Exec): Int = coroutineScope {
+    private suspend fun exec(request: Exec): Int = coroutineScope {
         val target = container(request.containerId)
         val stdio = RunscStdio(session, this)
         var running: ExecSessionControl? = null
+        var death: IBinder.DeathRecipient? = null
         var completed = false
         try {
             val started = stdio.handoff { fds ->
@@ -545,15 +572,31 @@ internal class RunscCommand(
             }
             running = started
             val exit = CompletableDeferred<Int>()
-            started.addListener(object : ExecSessionListener {
-                override fun onExit(code: Int) {
-                    exit.complete(code)
-                }
-            })
+            val recipient = IBinder.DeathRecipient {
+                exit.complete(WorkerInfo.KILLED_EXIT_CODE)
+            }
+            death = recipient
+            try {
+                BinderRpc.binderOf(started).linkToDeath(recipient, 0)
+                started.addListener(object : ExecSessionListener {
+                    override fun onExit(code: Int) {
+                        exit.complete(code)
+                    }
+                })
+            } catch (_: DeadObjectException) {
+                exit.complete(WorkerInfo.KILLED_EXIT_CODE)
+            }
             exit.await().also { completed = true }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                if (!completed) runCatching { running?.signal(OsConstants.SIGKILL) }.onFailure {}
+                val active = running
+                val recipient = death
+                if (active != null && recipient != null) {
+                    runCatching {
+                        BinderRpc.binderOf(active).unlinkToDeath(recipient, 0)
+                    }.onFailure {}
+                }
+                if (!completed) runCatching { active?.signal(OsConstants.SIGKILL) }.onFailure {}
                 stdio.finish()
             }
         }

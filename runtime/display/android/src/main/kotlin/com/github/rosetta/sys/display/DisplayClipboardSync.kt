@@ -14,9 +14,9 @@ import kotlinx.coroutines.launch
 class DisplayClipboardSync(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val pushToGuest: suspend (mimeType: String, data: ByteArray) -> Unit,
+    private val pushToGuest: suspend (mimeType: String, data: ByteArray) -> Boolean,
 ) {
-    enum class SyncResult { SYNCED, UNCHANGED, EMPTY, TOO_LARGE }
+    enum class SyncResult { SYNCED, UNCHANGED, EMPTY, TOO_LARGE, FAILED }
 
     private val manager: ClipboardManager? = context.getSystemService(ClipboardManager::class.java)
     private val lock = Any()
@@ -62,9 +62,13 @@ class DisplayClipboardSync(
         }
         synchronized(lock) {
             if (!force && text == lastSyncedText) return SyncResult.UNCHANGED
+        }
+        if (!pushToGuest(MIME_UTF8, bytes)) {
+            return SyncResult.FAILED
+        }
+        synchronized(lock) {
             lastSyncedText = text
         }
-        pushToGuest(MIME_UTF8, bytes)
         return SyncResult.SYNCED
     }
 

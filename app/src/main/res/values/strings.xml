@@ -54,6 +54,7 @@
     <string name="display_clipboard_pasted">Clipboard synced &amp; pasted</string>
     <string name="display_clipboard_empty">Clipboard is empty</string>
     <string name="display_clipboard_too_large">Clipboard exceeds 128 KB limit</string>
+    <string name="display_clipboard_failed">Couldn’t sync clipboard</string>
     <string name="display_mouse_left">L</string>
     <string name="display_mouse_middle">M</string>
     <string name="display_mouse_right">R</string>

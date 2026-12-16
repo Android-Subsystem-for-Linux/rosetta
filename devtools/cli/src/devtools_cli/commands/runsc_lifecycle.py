@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 import click
+from google.protobuf import empty_pb2
 from rosetta.hosted import bindings_pb2
 from rosetta.runsc import runsc_pb2
 
@@ -269,7 +270,7 @@ def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedComman
 def features_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc features: 不接受位置参数，收到 [{' '.join(pos)}]")
-    return ParsedCommand(start=runsc_pb2.Start(features=runsc_pb2.FeaturesRequest()))
+    return ParsedCommand(start=runsc_pb2.Start(features=empty_pb2.Empty()))
 
 
 @click.command(name="cpu-features", cls=GoFlagCommand, help="查询目标容器 Sentry 看到的宿主 CPU 特征。")

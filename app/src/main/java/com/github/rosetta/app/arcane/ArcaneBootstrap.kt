@@ -67,7 +67,10 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         fun isAlive(): Boolean =
             BinderRpc.binderOf(supervisor).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
 
-        override fun close() = unbindAction()
+        override fun close() {
+            docker.close()
+            unbindAction()
+        }
     }
 
     /** A running Arcane container and the credentials its admin account was created with. */
@@ -237,6 +240,20 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
             override fun onServiceDisconnected(name: ComponentName) {
                 if (!ready.isCompleted) {
                     ready.completeExceptionally(IllegalStateException("Supervisor disconnected"))
+                }
+            }
+
+            override fun onBindingDied(name: ComponentName) {
+                if (!ready.isCompleted) {
+                    ready.completeExceptionally(IllegalStateException("Supervisor binding died"))
+                }
+            }
+
+            override fun onNullBinding(name: ComponentName) {
+                if (!ready.isCompleted) {
+                    ready.completeExceptionally(
+                        IllegalStateException("Supervisor returned null binding"),
+                    )
                 }
             }
         }

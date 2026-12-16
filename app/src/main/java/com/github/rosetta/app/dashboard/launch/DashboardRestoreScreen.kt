@@ -42,6 +42,20 @@ internal class DashboardRestoreScreen(
     private val picture: Bitmap?,
     private val page: DashboardBridge.Frame,
 ) {
+    private sealed interface Phase {
+        data object WaitingDelay : Phase
+
+        data object PendingLayout : Phase
+
+        data class Entering(val onComplete: (() -> Unit)? = null) : Phase
+
+        data object Showing : Phase
+
+        data object Leaving : Phase
+
+        data object Disposed : Phase
+    }
+
     private val imageBitmap = picture?.asImageBitmap()
     private val capsuleState = DashboardStatusCapsule.State(
         statusLabel = context.getString(R.string.status_restoring_page),
@@ -62,15 +76,11 @@ internal class DashboardRestoreScreen(
     private var morphTarget by mutableStateOf<RectF?>(null)
     private var morphProgress by mutableFloatStateOf(0f)
 
-    private var enterPendingLayout = false
-    private var statusDelayJob: Job? = null
-    private var enterJob: Job? = null
-    private var afterEnter: (() -> Unit)? = null
-    private var leaveJob: Job? = null
-    private var disposed = false
+    private var phase: Phase = Phase.WaitingDelay
+    private var phaseJob: Job? = null
 
     init {
-        statusDelayJob = scope.launch(AndroidUiDispatcher.Main) {
+        phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             delay(STATUS_DELAY)
             enter()
         }
@@ -82,11 +92,21 @@ internal class DashboardRestoreScreen(
 
     /** The page painted: the capsule settles back onto the navigation and the cover fades. */
     fun reveal(done: () -> Unit) {
-        statusDelayJob?.cancel()
-        if (leaveJob != null || disposed) return
-        if (enterJob != null) {
-            afterEnter = { reveal(done) }
-            return
+        when (phase) {
+            Phase.Leaving, Phase.Disposed -> return
+
+            is Phase.Entering -> {
+                phase = Phase.Entering(onComplete = { reveal(done) })
+                return
+            }
+
+            Phase.WaitingDelay,
+            Phase.PendingLayout,
+            Phase.Showing,
+            -> {
+                phaseJob?.cancel()
+                phaseJob = null
+            }
         }
         val status = capsuleVisible
         val nav = navigation()?.takeIf { status && !page.reduceMotion }
@@ -115,22 +135,18 @@ internal class DashboardRestoreScreen(
 
     /** Fades out over the failure screen that takes its place. */
     fun dismiss(done: () -> Unit) {
-        statusDelayJob?.cancel()
-        afterEnter = null
-        if (leaveJob != null || disposed) return
+        if (phase is Phase.Leaving || phase is Phase.Disposed) return
+        phaseJob?.cancel()
+        phaseJob = null
         leave(DashboardLaunchScreen.FADE_MS, done) { ms ->
             rootAlpha = 1f - ms / DashboardLaunchScreen.FADE_MS
         }
     }
 
     fun dispose() {
-        disposed = true
-        statusDelayJob?.cancel()
-        enterJob?.cancel()
-        leaveJob?.cancel()
-        statusDelayJob = null
-        enterJob = null
-        leaveJob = null
+        phase = Phase.Disposed
+        phaseJob?.cancel()
+        phaseJob = null
     }
 
     @Composable
@@ -149,8 +165,7 @@ internal class DashboardRestoreScreen(
                 .onSizeChanged { sz ->
                     rootWidth = sz.width
                     rootHeight = sz.height
-                    if (enterPendingLayout && sz.width > 0 && sz.height > 0) {
-                        enterPendingLayout = false
+                    if (phase is Phase.PendingLayout && sz.width > 0 && sz.height > 0) {
                         enter()
                     }
                 },
@@ -194,14 +209,17 @@ internal class DashboardRestoreScreen(
     }
 
     private fun enter() {
-        if (disposed) return
+        if (phase is Phase.Leaving || phase is Phase.Disposed) return
         if (rootWidth <= 0 || rootHeight <= 0) {
-            enterPendingLayout = true
+            phase = Phase.PendingLayout
+            phaseJob = null
             return
         }
         if (!ValueAnimator.areAnimatorsEnabled()) {
             scrim = SCRIM
             capsuleVisible = true
+            phase = Phase.Showing
+            phaseJob = null
             return
         }
         val nav = navigation()?.takeIf { !page.reduceMotion }
@@ -217,7 +235,8 @@ internal class DashboardRestoreScreen(
             capsuleReveal = if (page.reduceMotion) 1f else 0f
         }
         capsuleVisible = true
-        enterJob = scope.launch(AndroidUiDispatcher.Main) {
+        phase = Phase.Entering()
+        phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             DashboardLaunchScreen.animateDuration(ENTER_MS.toLong()) { ms ->
                 scrim = SCRIM * DashboardLaunchScreen.phase(ms, 0f, 200f)
                 val settle = DashboardLaunchScreen.STANDARD.transform(
@@ -233,18 +252,22 @@ internal class DashboardRestoreScreen(
                 capsuleContentAlpha = DashboardLaunchScreen.phase(ms, 120f, ENTER_MS)
                 capsuleAvatarAlpha = capsuleContentAlpha
             }
-            enterJob = null
-            val next = afterEnter
-            afterEnter = null
-            next?.invoke()
+            val pending = (phase as? Phase.Entering)?.onComplete
+            phaseJob = null
+            phase = Phase.Showing
+            pending?.invoke()
         }
     }
 
     private fun leave(duration: Long, done: () -> Unit, update: (ms: Float) -> Unit) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return done()
-        leaveJob = scope.launch(AndroidUiDispatcher.Main) {
+        phase = Phase.Leaving
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            done()
+            return
+        }
+        phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             DashboardLaunchScreen.animateDuration(duration, update)
-            leaveJob = null
+            phaseJob = null
             done()
         }
     }

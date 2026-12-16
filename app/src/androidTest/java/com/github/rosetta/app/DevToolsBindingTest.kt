@@ -12,8 +12,8 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.binder.BinderRpc
+import com.github.rosetta.devtools.AttachResult
 import com.github.rosetta.devtools.DevToolsProvider
-import com.github.rosetta.devtools.RunscEdgeProto
 import com.github.rosetta.devtools.SupervisorConnector
 import com.github.rosetta.worker.SupervisorService
 import java.io.FileNotFoundException
@@ -214,9 +214,9 @@ class DevToolsBindingTest {
         assertEquals(1, empty.unbinds.get())
     }
 
-    private fun readAttachResult(descriptor: ParcelFileDescriptor): RunscEdgeProto.AttachResult {
+    private fun readAttachResult(descriptor: ParcelFileDescriptor): AttachResult {
         val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
-        return RunscEdgeProto.AttachResult.parseFrom(bytes)
+        return AttachResult.parseFrom(bytes)
     }
 
     private suspend fun await(condition: () -> Boolean) = withTimeout(15.seconds) {

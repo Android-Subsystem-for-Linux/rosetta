@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.github.rosetta.worker.IOUtils
+import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
@@ -79,11 +80,11 @@ class DevToolsProvider : ContentProvider() {
             val port = requireNotNull(segments[1].toIntOrNull()) { "非法接入端口: ${segments[1]}" }
             require(port in MIN_PORT..MAX_PORT) { "非法接入端口: ${segments[1]}" }
             attach(port, segments[2])
-            RunscEdgeProto.AttachResult.newBuilder()
-                .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
+            AttachResult.newBuilder()
+                .setAccepted(Empty.getDefaultInstance())
                 .build()
         } catch (error: Exception) {
-            RunscEdgeProto.AttachResult.newBuilder().setError(error.stackTraceToString()).build()
+            AttachResult.newBuilder().setError(error.stackTraceToString()).build()
         }
         return IOUtils.openPipe(scope, ByteArrayInputStream(result.toByteArray()))
     }

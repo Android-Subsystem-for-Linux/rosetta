@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.splashscreen.SplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.MainViewModel
 import com.github.rosetta.app.R
@@ -30,6 +31,7 @@ import com.github.rosetta.app.ui.theme.RosettaTheme
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
@@ -55,7 +57,8 @@ class DashboardScreen @Inject constructor(
     ) -> Unit
     private var launchScreen by mutableStateOf<DashboardLaunchScreen?>(null)
     private var restoreScreen by mutableStateOf<DashboardRestoreScreen?>(null)
-    private var lateFailure: Exception? = null
+    private var pendingAccessibilityFocus by mutableStateOf(false)
+    private var bootstrapJob: Job? = null
 
     val launching: Boolean get() = launchScreen != null
 
@@ -88,6 +91,7 @@ class DashboardScreen @Inject constructor(
 
     @Composable
     fun Content(covered: Boolean = false) {
+        val surface by host.surfaceState.collectAsStateWithLifecycle()
         val interactive = !covered && !launching && restoreScreen == null
         ReportDrawnWhen { !launching }
         BackHandler(
@@ -97,11 +101,18 @@ class DashboardScreen @Inject constructor(
         if (!covered) {
             DashboardViewport.Observe(activity, host, launchScreen, restoreScreen)
         }
-        BindDashboard(interactive, covered)
-        LaunchedEffect(interactive) { host.setInteractive(interactive) }
-        val dark = if (launching) isSystemInDarkTheme() else host.pageDark
+        BindDashboard(interactive, covered, surface.dark)
+        LaunchedEffect(interactive, pendingAccessibilityFocus) {
+            host.setInteractive(interactive)
+            if (interactive && pendingAccessibilityFocus) {
+                pendingAccessibilityFocus = false
+                host.focusForAccessibility()
+                host.focusTitle()
+            }
+        }
+        val dark = if (launching) isSystemInDarkTheme() else surface.dark
         if (!covered && (launchScreen != null || restoreScreen != null)) {
-            RosettaTheme(dark = dark, oled = !launching && host.pageOled) {
+            RosettaTheme(dark = dark, oled = !launching && surface.oled) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -116,26 +127,29 @@ class DashboardScreen @Inject constructor(
             DashboardNotificationDialog.Offer(
                 activity,
                 model,
-                host.pageDark,
-                host.pageOled,
+                surface.dark,
+                surface.oled,
             )
         }
     }
 
     @Composable
-    private fun BindDashboard(interactive: Boolean, covered: Boolean) {
+    private fun BindDashboard(interactive: Boolean, covered: Boolean, pageDark: Boolean) {
+        val pageFailure by host.pageFailure.collectAsStateWithLifecycle()
         DisposableEffect(host) {
             host.attachUi(
                 DashboardHost.UiHost(
                     activity = activity,
                     prompts = prompts,
-                    onPageFailed = ::onPageFailed,
                     onRestoring = ::cover,
                     onPainted = { restoreScreen?.reveal(::uncover) },
                     onOpenDisplay = onRequestOpenDisplay,
                 ),
             )
             onDispose {
+                bootstrapJob?.cancel()
+                bootstrapJob = null
+                pendingAccessibilityFocus = false
                 host.setInteractive(false)
                 host.detachUi(activity)
                 launchScreen?.dispose()
@@ -150,8 +164,13 @@ class DashboardScreen @Inject constructor(
                 onDispose { snapshot.detach(activity) }
             }
         }
-        LaunchedEffect(launching, host.pageDark, covered) {
-            if (!launching && !covered) bars.syncAppearance(host.pageDark)
+        LaunchedEffect(launching, pageDark, covered) {
+            if (!launching && !covered) bars.syncAppearance(pageDark)
+        }
+        LaunchedEffect(launching, pageFailure) {
+            if (!launching && pageFailure != null) {
+                host.consumePageFailure()?.let(::showPageFailure)
+            }
         }
         launchScreen?.let { screen ->
             LaunchedEffect(screen) { model.launchState.stageLabel.collect(screen::stage) }
@@ -193,11 +212,12 @@ class DashboardScreen @Inject constructor(
 
     private fun startBootstrap(retry: Boolean) {
         val opening = checkNotNull(launchScreen)
-        lateFailure = null
+        pendingAccessibilityFocus = false
+        bootstrapJob?.cancel()
         if (retry) host.retry()
         opening.begin(model.launchState.stageLabel.value)
         model.launchState.importProgress.value?.let(opening::progress)
-        activity.lifecycleScope.launch {
+        bootstrapJob = activity.lifecycleScope.launch {
             try {
                 val frame = host.awaitFirstFrame(activity.lifecycle)
                 opening.handOff(frame, { bars.syncAppearance(frame.dark) }) {
@@ -216,22 +236,20 @@ class DashboardScreen @Inject constructor(
     private fun handedOver(opening: DashboardLaunchScreen, frame: DashboardBridge.Frame) {
         opening.dispose()
         launchScreen = null
+        val failure = host.consumePageFailure()
+        if (failure != null) {
+            showPageFailure(failure)
+            return
+        }
         host.markHandedOver(frame)
         if (frame.containers &&
             activity.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
         ) {
-            host.focusForAccessibility()
-            host.focusTitle()
+            pendingAccessibilityFocus = true
         }
-        lateFailure?.let(::onPageFailed)
     }
 
-    private fun onPageFailed(error: Exception) {
-        if (launching) {
-            lateFailure = error
-            return
-        }
-        lateFailure = null
+    private fun showPageFailure(error: Exception) {
         val screen = openLaunchScreen(fromSplash = false)
         screen.begin(R.string.status_opening_page)
         screen.failed(error)

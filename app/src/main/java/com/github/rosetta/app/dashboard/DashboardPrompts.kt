@@ -1,5 +1,6 @@
 package com.github.rosetta.app.dashboard
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.os.FileUtils
 import android.util.Log
@@ -15,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.app.R
+import com.github.rosetta.app.arcane.ArcaneBootstrap
 import dagger.hilt.android.scopes.ActivityScoped
 import java.io.IOException
 import java.io.OutputStream
@@ -22,6 +24,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,6 +37,7 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
     /** A download waiting for the user to pick where it goes. */
     private class Download(val name: String, val write: (OutputStream) -> Unit)
 
+    private val arcaneOrigin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
     private var files: ValueCallback<Array<Uri>>? = null
     private var download: Download? = null
 
@@ -68,10 +72,15 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
         }
         val filter = types.filterNotNull().takeIf { it.isNotEmpty() && it.size == types.size }
             ?: listOf("*/*")
-        if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-            openDocuments.launch(filter.toTypedArray())
-        } else {
-            openDocument.launch(filter.toTypedArray())
+        try {
+            if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                openDocuments.launch(filter.toTypedArray())
+            } else {
+                openDocument.launch(filter.toTypedArray())
+            }
+        } catch (error: ActivityNotFoundException) {
+            Log.w(TAG, "No activity can handle file chooser", error)
+            answerFiles(emptyList())
         }
         return true
     }
@@ -84,13 +93,22 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
         mimetype: String,
         contentLength: Long,
     ) {
+        val parsed = url.toUri()
+        if (parsed.scheme != "http" && parsed.scheme != "https") {
+            Log.w(TAG, "Ignoring non-HTTP download URL (scheme=${parsed.scheme})")
+            return
+        }
+        val sameOrigin = isSameOrigin(parsed)
         save(fileName(contentDisposition, url)) { output ->
-            val connection = URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            val connection = URL(url).openConnection(Proxy.NO_PROXY) as? HttpURLConnection
+                ?: throw IOException("Unsupported download URL: $url")
             connection.connectTimeout = DOWNLOAD_TIMEOUT_MS
             connection.readTimeout = DOWNLOAD_TIMEOUT_MS
             if (userAgent.isNotEmpty()) connection.setRequestProperty("User-Agent", userAgent)
-            CookieManager.getInstance().getCookie(url)
-                ?.let { connection.setRequestProperty("Cookie", it) }
+            if (sameOrigin) {
+                CookieManager.getInstance().getCookie(url)
+                    ?.let { connection.setRequestProperty("Cookie", it) }
+            }
             try {
                 val status = connection.responseCode
                 if (status !in 200..299) throw IOException("GET $url returned HTTP $status")
@@ -111,7 +129,17 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
 
     private fun save(name: String, write: (OutputStream) -> Unit) {
         download = Download(name, write)
-        createDocument.launch(name)
+        try {
+            createDocument.launch(name)
+        } catch (error: ActivityNotFoundException) {
+            download = null
+            Log.e(TAG, "No activity can save $name", error)
+            Toast.makeText(
+                activity,
+                activity.getString(R.string.download_failed, name),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private fun answerFiles(uris: List<Uri>) {
@@ -129,7 +157,9 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
                 val output = activity.contentResolver.openOutputStream(target)
                     ?: throw IOException("No output stream for $target")
                 output.use(pending.write)
-            } catch (error: IOException) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 Log.e(TAG, "Saving ${pending.name} to $target failed", error)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
@@ -141,6 +171,10 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
             }
         }
     }
+
+    private fun isSameOrigin(uri: Uri): Boolean = uri.scheme == arcaneOrigin.scheme &&
+        uri.host == arcaneOrigin.host &&
+        uri.port == arcaneOrigin.port
 
     private fun fileName(disposition: String, url: String): String =
         FILE_NAME.find(disposition)?.groupValues?.get(1)?.let(Uri::decode)

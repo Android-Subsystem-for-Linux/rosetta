@@ -49,13 +49,16 @@ import com.github.rosetta.app.arcane.ArcaneBootstrap
 import com.github.rosetta.app.ui.theme.RosettaTheme
 import java.io.IOException
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
  * Process-scoped WebView host: prewarms and owns the active [WebView] across `MainActivity`
- * lifecycles while Activity delegates and the Compose host container attach and detach with UI.
+ * lifecycles while observing [surfaceState] from [DashboardHost] as the single source of truth.
  *
  * Adapts the JS bridge across three WebView capability tiers down to stock Android 10 (API 29,
  * Chromium 74): `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT` (106+), `WEB_MESSAGE_LISTENER`
@@ -63,6 +66,9 @@ import org.json.JSONObject
  */
 class DashboardBrowser(
     context: Context,
+    scope: CoroutineScope,
+    private val surfaceState: StateFlow<DashboardHost.BrowserSurfaceState>,
+    private val containerProvider: () -> FrameLayout?,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
     private val onFailed: (Exception) -> Unit,
     private val onRestoring: () -> Unit,
@@ -72,17 +78,35 @@ class DashboardBrowser(
     /** Activity-bound delegates attached while `MainActivity` is alive. */
     class ActivityHost(val activity: ComponentActivity, val prompts: DashboardPrompts)
 
-    private val appContext = context.applicationContext
-    val cookieManager: CookieManager = CookieManager.getInstance()
+    /** Applies pause/resume transitions idempotently per [WebView] instance. */
+    internal class PauseApplier {
+        private var pausedView: WebView? = null
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
-    private val supportsDocumentStartScript =
-        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-    private val script by lazy {
-        appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
+        val isViewPaused: Boolean
+            get() = pausedView != null
+
+        fun apply(paused: Boolean, target: WebView?) {
+            if (target == null) {
+                pausedView = null
+                return
+            }
+            if (paused) {
+                if (pausedView === target) return
+                pausedView = target
+                target.onPause()
+                target.pauseTimers()
+            } else {
+                if (pausedView !== target) return
+                pausedView = null
+                target.resumeTimers()
+                target.onResume()
+            }
+        }
+
+        fun clear(target: WebView) {
+            if (pausedView === target) pausedView = null
+        }
     }
-    private val documentInjector = DashboardDocumentInjector(cookieManager) { script }
 
     private data class ConfigFingerprint(
         val nightMode: Int,
@@ -104,47 +128,32 @@ class DashboardBrowser(
         }
     }
 
-    /** Tracks WebView pause state idempotently across pause/resume toggles and view recreation. */
-    internal class PauseState {
-        var isPaused: Boolean = false
-            private set
+    private val appContext = context.applicationContext
+    val cookieManager: CookieManager = CookieManager.getInstance()
 
-        fun setPaused(value: Boolean, target: WebView?) {
-            if (isPaused == value) return
-            isPaused = value
-            target?.let(::applyTo)
-        }
-
-        fun onViewReplaced(target: WebView) {
-            if (isPaused) applyTo(target)
-        }
-
-        private fun applyTo(target: WebView) {
-            if (isPaused) {
-                target.onPause()
-                target.pauseTimers()
-            } else {
-                target.resumeTimers()
-                target.onResume()
-            }
-        }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
+    private val supportsDocumentStartScript =
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+    private val script by lazy {
+        appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
     }
+    private val documentInjector = DashboardDocumentInjector(cookieManager) { script }
+    private val pauseApplier = PauseApplier()
 
     private var host: ActivityHost? = null
-    private var attachedContainer: FrameLayout? = null
     private var view: WebView? = null
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
     private var state: Bundle? = null
+    private var lastUrl: String? = null
     private var stage = Stage.Blank
     private var restorePending = false
-    private var interactive = false
-    private val pauseState = PauseState()
+    private var loadGeneration = 0L
     private var visualStateRequest = 0L
     private var readyVisualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
     private var lastConfig: ConfigFingerprint? = null
-    private var pageBackgroundColor: Int? = null
 
     private val renderProcessClient = object : WebViewRenderProcessClient() {
         override fun onRenderProcessUnresponsive(
@@ -153,14 +162,14 @@ class DashboardBrowser(
         ) {
             if (target !== view) return
             Log.w(TAG, "Dashboard renderer unresponsive (stage=$stage)")
-            if (pauseState.isPaused || stage != Stage.Showing || renderer == null ||
+            if (surfaceState.value.paused || stage != Stage.Showing || renderer == null ||
                 unresponsiveWatchdog != null
             ) {
                 return
             }
             val terminate = Runnable {
                 unresponsiveWatchdog = null
-                if (target === view && stage == Stage.Showing) {
+                if (target === view && stage == Stage.Showing && !surfaceState.value.paused) {
                     Log.w(TAG, "Terminating unresponsive dashboard renderer for recovery")
                     renderer.terminate()
                 }
@@ -195,6 +204,11 @@ class DashboardBrowser(
         }
         cookieManager.setAcceptCookie(true)
         replaceView()
+        scope.launch {
+            surfaceState.collect { next ->
+                view?.let { applySurfaceState(it, next) }
+            }
+        }
     }
 
     /** Binds `MainActivity` context and delegates without disturbing the running [WebView]. */
@@ -208,14 +222,12 @@ class DashboardBrowser(
             current.webChromeClient = next.prompts
             current.setDownloadListener(next.prompts)
             applyConfiguration(current, config)
-            current.setBackgroundColor(
-                pageBackgroundColor ?: next.activity.getColor(R.color.dashboard_page),
-            )
+            applyBackgroundColor(current, surfaceState.value)
         }
         if (restorePending &&
             next.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
-            restore()
+            restore(loadGeneration)
         }
     }
 
@@ -237,16 +249,23 @@ class DashboardBrowser(
     }
 
     private fun recreateForDensityChange(current: WebView) {
-        val currentUrl = current.url
+        val currentUrl = current.url?.takeIf { it.isNotBlank() } ?: lastUrl
         val saved = Bundle().also(current::saveState)
         state = saved
-        if (!saved.isEmpty || !currentUrl.isNullOrBlank()) {
+        val canReload = !saved.isEmpty || !currentUrl.isNullOrBlank()
+        if (canReload) {
             onRestoring()
         }
         val next = replaceView()
+        if (!canReload) return
         stage = Stage.Loading
         if (!saved.isEmpty && next.restoreState(saved) != null) return
-        if (!currentUrl.isNullOrBlank()) next.loadUrl(currentUrl)
+        if (!currentUrl.isNullOrBlank()) {
+            next.loadUrl(currentUrl)
+        } else {
+            stage = Stage.Blank
+            onFailed(IOException("Failed to restore dashboard WebView after density change"))
+        }
     }
 
     /** Detaches `MainActivity` references and resets the wrapper context while keeping the page. */
@@ -263,37 +282,27 @@ class DashboardBrowser(
         host = null
     }
 
-    /** Hosts the active [WebView] inside the Compose-owned [container]. */
-    fun attachContainer(container: FrameLayout) {
-        if (attachedContainer === container) return
-        attachedContainer = container
-        view?.let { attachViewToContainer(it, container) }
+    /** Mounts the active [WebView] inside [container]. */
+    fun mountInto(container: FrameLayout) {
+        val current = view ?: return
+        if (current.parent === container) return
+        (current.parent as? ViewGroup)?.removeView(current)
+        container.addView(
+            current,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        if (current.width > 0) bridge?.onViewportReady()
     }
 
-    /** Removes the [WebView] from [container] when the `AndroidView` leaves composition. */
-    fun detachContainer(container: FrameLayout) {
-        if (attachedContainer !== container) return
-        view?.let(container::removeView)
-        attachedContainer = null
-    }
-
-    fun setInteractive(value: Boolean) {
-        if (interactive == value) return
-        interactive = value
-        view?.let(::expose)
-    }
-
-    /** Pauses or resumes WebView rendering and JS timers while covered by the full-screen display. */
-    fun setPaused(value: Boolean) {
-        pauseState.setPaused(value, view)
-    }
-
-    /** Keeps the native WebView backing color aligned with the active page scheme. */
-    fun setPageScheme(dark: Boolean, oled: Boolean) {
-        val color = RosettaTheme.tokensFor(dark, oled).page.toArgb()
-        if (pageBackgroundColor == color) return
-        pageBackgroundColor = color
-        view?.setBackgroundColor(color)
+    /** Removes the active [WebView] from [container] when the host container detaches. */
+    fun unmountFrom(container: FrameLayout) {
+        val current = view ?: return
+        if (current.parent === container) {
+            container.removeView(current)
+        }
     }
 
     fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
@@ -357,10 +366,9 @@ class DashboardBrowser(
     }
 
     fun focusForAccessibility() {
-        val current = view ?: return
-        interactive = true
-        expose(current)
-        current.requestFocus()
+        if (surfaceState.value.interactive) {
+            view?.requestFocus()
+        }
     }
 
     /**
@@ -368,8 +376,10 @@ class DashboardBrowser(
      * [freshSession] = true on retry to discard prior history/state.
      */
     fun load(url: String, page: DashboardBridge, freshSession: Boolean = false) {
+        loadGeneration++
         restorePending = false
         state = null
+        lastUrl = url
         onBackStack(false)
         val current = if (freshSession) replaceView() else (view ?: replaceView())
         bridge = page
@@ -388,24 +398,23 @@ class DashboardBrowser(
         val next = WebView(wrapper)
         configureView(next)
         installBridge(next)
-        expose(next)
-        pauseState.onViewReplaced(next)
         next.addOnLayoutChangeListener(layoutListener)
         viewContext = wrapper
         view = next
         stage = Stage.Blank
-        attachedContainer?.let { attachViewToContainer(next, it) }
+        applySurfaceState(next, surfaceState.value)
+        containerProvider()?.let(::mountInto)
         return next
     }
 
     // SetJavaScriptEnabled: the dashboard is a local JavaScript SPA on 127.0.0.1.
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureView(target: WebView) {
-        target.setBackgroundColor(
-            pageBackgroundColor ?: (host?.activity ?: appContext).getColor(R.color.dashboard_page),
-        )
+        applyBackgroundColor(target, surfaceState.value)
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
+        target.settings.allowFileAccess = false
+        target.settings.allowContentAccess = false
         // Disable Chromium's heuristic TextAutosizer and lock internal textZoom so every rem value
         // scales proportionally and predictably via CSS --rosetta-font-scale from DashboardViewport.
         target.settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
@@ -454,23 +463,12 @@ class DashboardBrowser(
         }
     }
 
-    private fun attachViewToContainer(target: WebView, container: FrameLayout) {
-        (target.parent as? ViewGroup)?.removeView(target)
-        container.addView(
-            target,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        if (target.width > 0) bridge?.onViewportReady()
-    }
-
     private fun discardView() {
         val old = view ?: return
         view = null
         viewContext?.baseContext = appContext
         viewContext = null
+        pauseApplier.clear(old)
         detachAndDestroy(old)
     }
 
@@ -489,12 +487,32 @@ class DashboardBrowser(
         target.destroy()
     }
 
-    private fun expose(target: WebView) {
-        target.importantForAccessibility = if (interactive) {
+    private fun applySurfaceState(target: WebView, state: DashboardHost.BrowserSurfaceState) {
+        applyBackgroundColor(target, state)
+        applyInteractive(target, state.interactive)
+        if (state.paused) cancelUnresponsiveWatchdog()
+        pauseApplier.apply(state.paused, target)
+    }
+
+    private fun applyBackgroundColor(target: WebView, state: DashboardHost.BrowserSurfaceState) {
+        val color = if (state.schemeKnown) {
+            RosettaTheme.tokensFor(state.dark, state.oled).page.toArgb()
+        } else {
+            (host?.activity ?: appContext).getColor(R.color.dashboard_page)
+        }
+        target.setBackgroundColor(color)
+    }
+
+    private fun applyInteractive(target: WebView, interactive: Boolean) {
+        val importance = if (interactive) {
             View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         } else {
             View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
+        val changed = target.isFocusable != interactive ||
+            target.importantForAccessibility != importance
+        if (!changed) return
+        target.importantForAccessibility = importance
         target.isFocusable = interactive
         target.isFocusableInTouchMode = interactive
         if (interactive && target.isAttachedToWindow) {
@@ -556,6 +574,7 @@ class DashboardBrowser(
      */
     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
         if (view !== this.view || stage == Stage.Blank) return
+        if (!url.isNullOrBlank()) lastUrl = url
         onBackStack(view.canGoBack())
         state = Bundle().also(view::saveState)
     }
@@ -563,7 +582,7 @@ class DashboardBrowser(
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
         if (isSameOrigin(uri)) return false
-        if (uri.scheme != "http" && uri.scheme != "https") return false
+        if (uri.scheme != "http" && uri.scheme != "https") return true
         try {
             host?.activity?.startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (error: ActivityNotFoundException) {
@@ -637,31 +656,42 @@ class DashboardBrowser(
     }
 
     private fun scheduleRestore() {
+        val generation = loadGeneration
         val active = host
         if (active != null &&
             active.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
             // Open the replacement view once WebView finishes dispatching the death callback.
-            mainHandler.post { restore() }
+            mainHandler.post { restore(generation) }
         } else {
             restorePending = true
         }
     }
 
-    private fun restore() {
+    private fun restore(expectedGeneration: Long) {
+        if (expectedGeneration != loadGeneration) return
         restorePending = false
         if (bridge == null) return
-        val saved = state ?: return onFailed(
-            IOException("The dashboard renderer exited before its page was recorded"),
-        )
+        val saved = state
+        val fallbackUrl = lastUrl
+        if (saved == null && fallbackUrl.isNullOrBlank()) {
+            onFailed(IOException("The dashboard renderer exited before its page was recorded"))
+            return
+        }
         onRestoring()
         val next = replaceView()
         stage = Stage.Loading
-        next.restoreState(saved)
+        if (saved != null && !saved.isEmpty && next.restoreState(saved) != null) return
+        if (!fallbackUrl.isNullOrBlank()) {
+            next.loadUrl(fallbackUrl)
+        } else {
+            stage = Stage.Blank
+            onFailed(IOException("Failed to restore dashboard WebView state"))
+        }
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        if (restorePending) restore()
+        if (restorePending) restore(loadGeneration)
     }
 
     private fun isSameOrigin(uri: Uri): Boolean =

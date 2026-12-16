@@ -18,8 +18,12 @@ import com.github.rosetta.worker.parcel.WorkerRef
 import com.google.auto.service.AutoService
 import go.Seq
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -52,9 +56,9 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     private val sentryRole = environment.roles.get(SentryRole.Factory::class.java).key
-    private val containers = EngineContainerHost(sentryRole)
     private val daemonReady = CompletableDeferred<Daemon>()
-    private var daemon: Daemon? = null
+    private val containers = EngineContainerHost(sentryRole, daemonReady, scope)
+    private val started = AtomicBoolean(false)
 
     // Keeps dockerd and its containers running while Supervisor restarts.
     override val retainSelf: Boolean = true
@@ -73,10 +77,10 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     override suspend fun attachHost(host: WorkerHost) {
-        containers.host = host
-        if (daemon != null) return
+        containers.attachHost(host)
+        if (daemonReady.isCancelled || !started.compareAndSet(false, true)) return
         Seq.setContext(applicationContext)
-        val started = try {
+        val daemon = try {
             engineStart(
                 File(applicationContext.dataDir, "engine").path,
                 applicationContext.dataDir.path,
@@ -88,16 +92,21 @@ class EngineRole(arguments: Arguments, environment: WorkerEnvironment) :
             daemonReady.completeExceptionally(error)
             throw error
         }
-        containers.daemon = started
-        daemon = started
-        daemonReady.complete(started)
+        if (!daemonReady.complete(daemon)) {
+            withContext(NonCancellable) {
+                runCatching { daemon.stop() }.onFailure {}
+            }
+        }
     }
 
     override suspend fun children(): List<WorkerRef> = containers.workers()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {
         daemonReady.cancel()
-        daemon?.stop()
+        if (daemonReady.isCompleted && !daemonReady.isCancelled) {
+            daemonReady.getCompleted().stop()
+        }
     }
 
     private companion object {

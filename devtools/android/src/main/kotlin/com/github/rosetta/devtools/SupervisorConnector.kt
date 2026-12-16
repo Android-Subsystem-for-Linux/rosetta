@@ -4,11 +4,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.Supervisor
 import com.github.rosetta.worker.SupervisorBinder
 import com.github.rosetta.worker.SupervisorService
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -18,7 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -29,6 +31,8 @@ class SupervisorConnector(
     private val probeTimeout: Duration = PROBE_TIMEOUT,
     private val rebindTimeout: Duration = REBIND_TIMEOUT,
 ) {
+    private val closed = AtomicBoolean(false)
+
     // Accessed only on Dispatchers.Main.immediate, including all ServiceConnection callbacks.
     private var binding: Binding? = null
 
@@ -68,12 +72,18 @@ class SupervisorConnector(
     }
 
     fun close() {
-        runBlocking(Dispatchers.Main.immediate) {
+        if (!closed.compareAndSet(false, true)) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             binding?.close(CancellationException("Provider 已关闭"))
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                binding?.close(CancellationException("Provider 已关闭"))
+            }
         }
     }
 
     private fun acquireState(): State {
+        if (closed.get()) throw CancellationException("Provider 已关闭")
         val current = binding ?: Binding().also {
             binding = it
             it.open()
@@ -96,6 +106,7 @@ class SupervisorConnector(
 
     private suspend fun accept(target: Binding, candidate: Supervisor): Boolean =
         withContext(Dispatchers.Main.immediate) {
+            if (closed.get()) throw CancellationException("Provider 已关闭")
             target.failure?.let { error ->
                 if (error is RetryBinding) return@withContext false
                 throw error
@@ -142,6 +153,10 @@ class SupervisorConnector(
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (binding !== this) return
+            if (closed.get()) {
+                close(CancellationException("Provider 已关闭"))
+                return
+            }
             value = SupervisorBinder.asClient(binder)
             connected.complete(requireNotNull(value))
         }

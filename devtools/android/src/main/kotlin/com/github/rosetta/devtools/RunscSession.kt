@@ -9,6 +9,7 @@ import com.github.rosetta.worker.QueuedWork
 import com.github.rosetta.worker.Supervisor
 import com.github.rosetta.worker.parcel.SharedByteStream
 import com.google.protobuf.ByteString
+import com.google.protobuf.Empty
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel
 import io.grpc.ClientCall
@@ -53,8 +54,8 @@ internal class RunscSession(
     private val port: Int,
     private val token: String,
 ) {
-    val output = Channel<RunscEdgeProto.UpFrame>(OUTPUT_QUEUE_CAPACITY)
-    val input = Channel<RunscEdgeProto.DownFrame>(INPUT_QUEUE_CAPACITY)
+    val output = Channel<UpFrame>(OUTPUT_QUEUE_CAPACITY)
+    val input = Channel<DownFrame>(INPUT_QUEUE_CAPACITY)
     private val exitQueued = AtomicBoolean(false)
     private val inputStopped = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -62,7 +63,9 @@ internal class RunscSession(
     private lateinit var endpoint: CompletableDeferred<Supervisor>
     private lateinit var startReceived: CompletableDeferred<Unit>
     private val controlMutex = Mutex()
-    private var pendingStart: CompletableDeferred<RunscEdgeProto.SupervisorStartResult>? = null
+
+    @Volatile
+    private var pendingStart: CompletableDeferred<SupervisorStartResult>? = null
 
     @Volatile
     var commandStarted = false
@@ -84,7 +87,7 @@ internal class RunscSession(
             var command: Job? = null
             stub.attach(output.consumeAsFlow(), headers).collect { frame ->
                 when (frame.kindCase) {
-                    RunscEdgeProto.DownFrame.KindCase.SUPERVISOR_START_RESULT -> {
+                    DownFrame.KindCase.SUPERVISOR_START_RESULT -> {
                         check(!commandStarted) { "runsc 业务阶段收到启动结果" }
                         val pending = controlMutex.withLock { pendingStart }
                         check(pending != null && pending.complete(frame.supervisorStartResult)) {
@@ -92,7 +95,7 @@ internal class RunscSession(
                         }
                     }
 
-                    RunscEdgeProto.DownFrame.KindCase.START -> {
+                    DownFrame.KindCase.START -> {
                         check(endpoint.isCompleted) { "runsc Start 早于 SupervisorConnected" }
                         val supervisor = endpoint.await()
                         controlMutex.withLock {
@@ -131,10 +134,9 @@ internal class RunscSession(
                 val supervisor = connector.connect { requestSupervisorStart() }
                 endpoint.complete(supervisor)
                 output.send(
-                    RunscEdgeProto.UpFrame.newBuilder()
-                        .setSupervisorConnected(
-                            RunscEdgeProto.SupervisorConnected.getDefaultInstance(),
-                        ).build(),
+                    UpFrame.newBuilder()
+                        .setSupervisorConnected(Empty.getDefaultInstance())
+                        .build(),
                 )
                 startReceived.await()
             }
@@ -149,21 +151,23 @@ internal class RunscSession(
     }
 
     private suspend fun requestSupervisorStart() {
-        val result = CompletableDeferred<RunscEdgeProto.SupervisorStartResult>(owner)
+        val result = CompletableDeferred<SupervisorStartResult>(owner)
         controlMutex.withLock {
             check(pendingStart == null) { "runsc 已有未完成启动请求" }
             pendingStart = result
         }
         try {
             output.send(
-                RunscEdgeProto.UpFrame.newBuilder()
-                    .setStartSupervisor(
-                        RunscEdgeProto.StartSupervisor.getDefaultInstance(),
-                    ).build(),
+                UpFrame.newBuilder()
+                    .setStartSupervisor(Empty.getDefaultInstance())
+                    .build(),
             )
             val reply = result.await()
-            require(reply.success == reply.error.isEmpty()) { "runsc 启动结果矛盾" }
-            check(reply.success) { reply.error }
+            when (reply.resultCase) {
+                SupervisorStartResult.ResultCase.OK -> Unit
+                SupervisorStartResult.ResultCase.ERROR -> error(reply.error)
+                else -> error("runsc 启动结果缺少状态")
+            }
         } finally {
             controlMutex.withLock { if (pendingStart === result) pendingStart = null }
             result.cancel()
@@ -177,8 +181,8 @@ internal class RunscSession(
             exitQueued.set(true)
         }
         output.send(
-            RunscEdgeProto.UpFrame.newBuilder()
-                .setError(RunscEdgeProto.EdgeError.newBuilder().setMessage(message)).build(),
+            UpFrame.newBuilder()
+                .setError(EdgeError.newBuilder().setMessage(message)).build(),
         )
         finish(1)
     }
@@ -187,8 +191,8 @@ internal class RunscSession(
         stopInput()
         exitQueued.set(true)
         output.send(
-            RunscEdgeProto.UpFrame.newBuilder()
-                .setExit(RunscEdgeProto.Exit.newBuilder().setCode(code)).build(),
+            UpFrame.newBuilder()
+                .setExit(Exit.newBuilder().setCode(code)).build(),
         )
         output.close()
     }
@@ -207,7 +211,7 @@ internal class RunscSession(
     suspend fun relayInput(channel: FileChannel, end: () -> Unit = { channel.close() }) {
         var ended = false
         for (frame in input) {
-            if (frame.kindCase == RunscEdgeProto.DownFrame.KindCase.STDIN_EOF) {
+            if (frame.kindCase == DownFrame.KindCase.STDIN_EOF) {
                 if (!ended) {
                     end()
                     ended = true
@@ -237,7 +241,9 @@ internal class RunscSession(
                     }
                     try {
                         relayOutput(source.channel, false)
-                        output.send(RunscEdgeProto.UpFrame.newBuilder().setStdoutEof(true).build())
+                        output.send(
+                            UpFrame.newBuilder().setStdoutEof(Empty.getDefaultInstance()).build(),
+                        )
                         awaitSocketClose(fd)
                     } finally {
                         sender.cancel()
@@ -275,19 +281,15 @@ internal class RunscSession(
             if (count == 0) continue
             state.flip()
             val payload = ByteString.copyFrom(bytes)
-            val frame = RunscEdgeProto.UpFrame.newBuilder()
+            val frame = UpFrame.newBuilder()
             if (stderr) frame.stderr = payload else frame.stdout = payload
             output.send(frame.build())
         }
     }
 
-    private suspend fun receive(frame: RunscEdgeProto.DownFrame) {
+    private suspend fun receive(frame: DownFrame) {
         when (frame.kindCase) {
-            RunscEdgeProto.DownFrame.KindCase.STDIN -> Unit
-
-            RunscEdgeProto.DownFrame.KindCase.STDIN_EOF ->
-                require(frame.stdinEof) { "runsc stdin_eof 必须为 true" }
-
+            DownFrame.KindCase.STDIN, DownFrame.KindCase.STDIN_EOF -> Unit
             else -> error("runsc 输入消息非法: ${frame.kindCase}")
         }
         if (inputStopped.get()) return

@@ -20,9 +20,11 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +76,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     private val listeners = BinderCallbackRegistry<DisplaySessionListener>()
     private val surfaceMutex = Mutex()
     private val stateRef = AtomicReference(DisplayState())
+    private val closing = AtomicBoolean(false)
     private val sessionScope = CoroutineScope(
         scope.coroutineContext + SupervisorJob(scope.coroutineContext.job),
     )
@@ -89,14 +92,14 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
 
     override val endpoint: DisplayControl = object : DisplayControl {
         override fun socketDirectory(): String {
-            check(nativeSession != null) { "Display session unavailable for $containerId" }
+            check(activeSession() != null) { "Display session unavailable for $containerId" }
             return socketDir.absolutePath
         }
 
         override fun state(): DisplayState = stateRef.get()
 
         override fun openInputChannel(): ParcelFileDescriptor {
-            val session = checkNotNull(nativeSession) {
+            val session = checkNotNull(activeSession()) {
                 "Display session unavailable for $containerId"
             }
             return ParcelFileDescriptor.adoptFd(session.openInputChannel())
@@ -114,7 +117,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         ) {
             try {
                 surfaceMutex.withLock {
-                    val session = checkNotNull(nativeSession) {
+                    val session = checkNotNull(activeSession()) {
                         "Display session unavailable for $containerId"
                     }
                     if (generation < surfaceGeneration) {
@@ -124,17 +127,27 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                         )
                         return@withLock
                     }
-                    val nativeWindow = nativeWindowFromSurface(surface)
                     updateState { copy(firstFramePresented = false) }
-                    session.attachWindow(
-                        nativeWindow,
-                        width,
-                        height,
-                        refreshMhz,
-                        scale,
-                        physWidthMm,
-                        physHeightMm,
-                    )
+                    currentCoroutineContext().ensureActive()
+                    val nativeWindow = nativeWindowFromSurface(surface)
+                    try {
+                        session.attachWindow(
+                            nativeWindow,
+                            width,
+                            height,
+                            refreshMhz,
+                            scale,
+                            physWidthMm,
+                            physHeightMm,
+                        )
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: IllegalStateException) {
+                        // UniFFI throws IllegalStateException before crossing FFI if the handle
+                        // was already destroyed; once FFI is entered Rust owns ANativeWindow*.
+                        releaseNativeWindow(nativeWindow)
+                        throw error
+                    }
                     surfaceGeneration = generation
                     updateState {
                         copy(
@@ -159,32 +172,37 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     )
                     return@withLock
                 }
-                nativeSession?.detachWindow()
+                activeSession()?.detachWindow()
                 updateState { copy(surfaceAttached = false, firstFramePresented = false) }
             }
         }
 
         override fun updateScale(scale: Float) {
-            nativeSession?.updateScale(scale)
+            val session = activeSession() ?: return
+            session.updateScale(scale)
         }
 
         override fun updateDisplayMetrics(refreshMhz: Int, physWidthMm: Int, physHeightMm: Int) {
-            nativeSession?.updateDisplayMetrics(refreshMhz, physWidthMm, physHeightMm)
+            val session = activeSession() ?: return
+            session.updateDisplayMetrics(refreshMhz, physWidthMm, physHeightMm)
             if (refreshMhz >= 1_000) {
                 updateState { copy(refreshMhz = refreshMhz) }
             }
         }
 
         override fun updateSafeInsets(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int) {
-            nativeSession?.updateSafeInsets(topPx, bottomPx, leftPx, rightPx)
+            val session = activeSession() ?: return
+            session.updateSafeInsets(topPx, bottomPx, leftPx, rightPx)
         }
 
         override fun setViewport(zoom: Float, panX: Float, panY: Float) {
-            nativeSession?.setViewport(zoom, panX, panY)
+            val session = activeSession() ?: return
+            session.setViewport(zoom, panX, panY)
         }
 
         override suspend fun setClipboard(mimeType: String, data: ByteArray) {
-            nativeSession?.setClipboard(mimeType, data)
+            val session = activeSession() ?: return
+            session.setClipboard(mimeType, data)
         }
 
         override fun registerListener(listener: DisplaySessionListener) {
@@ -218,6 +236,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         )
         try {
             currentCoroutineContext().ensureActive()
+            check(!closing.get()) { "Display session closing for $containerId" }
             nativeSession = opened
             val cutout = applicationContext
                 .getSystemService(DisplayManager::class.java)
@@ -257,6 +276,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
     }
 
     override suspend fun close() = withContext(NonCancellable) {
+        closing.set(true)
         val current = surfaceMutex.withLock {
             nativeSession.also { nativeSession = null }
         }
@@ -369,6 +389,8 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
         error("Unable to locate $HOOK_LIB_NAME in nativeLibraryDir or installed APKs")
     }
 
+    private fun activeSession(): NativeDisplaySession? = if (closing.get()) null else nativeSession
+
     private fun updateState(transform: DisplayState.() -> DisplayState) {
         val next = stateRef.updateAndGet(transform)
         broadcast { it.onStateChanged(next) }
@@ -404,10 +426,16 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             return config
         }
 
+        private val androidLibrary by lazy {
+            NativeLibrary.getInstance("android", mapOf(Library.OPTION_ALLOW_OBJECTS to true))
+        }
+
         private val fromSurface by lazy {
-            NativeLibrary
-                .getInstance("android", mapOf(Library.OPTION_ALLOW_OBJECTS to true))
-                .getFunction("ANativeWindow_fromSurface")
+            androidLibrary.getFunction("ANativeWindow_fromSurface")
+        }
+
+        private val releaseWindow by lazy {
+            androidLibrary.getFunction("ANativeWindow_release")
         }
 
         internal fun nativeWindowFromSurface(surface: Surface): ULong {
@@ -415,6 +443,12 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
             val handle = Pointer.nativeValue(pointer)
             check(handle != 0L) { "ANativeWindow_fromSurface returned null for $surface" }
             return handle.toULong()
+        }
+
+        private fun releaseNativeWindow(handle: ULong) {
+            if (handle != 0UL) {
+                releaseWindow.invokeVoid(arrayOf(Pointer(handle.toLong())))
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ import "google/protobuf/empty.proto";
 
 option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc;runscpb";
 option java_package = "com.github.rosetta.devtools";
-option java_outer_classname = "RunscEdgeProto";
+option java_multiple_files = true;
 
 // CLI 已解析好的命令。命令行语法与 bundle 读取都在宿主 CLI 完成，
 // DevToolsProvider 接入会话只按命令类型分派，不再解析 argv。
@@ -28,12 +28,12 @@ message Start {
     Ps ps = 12;
     ContainerConfig create = 13;
     ContainerRef start_container = 14;
-    ListPlatforms list_platforms = 15;
+    google.protobuf.Empty list_platforms = 15;
     MemoryUsageRequest memory_usage = 16;
     CgroupControlRef read_control = 17;
     CgroupControlWrite write_control = 18;
     Events events = 19;
-    FeaturesRequest features = 20;
+    google.protobuf.Empty features = 20;
     UpdatePidsLimit update_pids_limit = 21;
     ReadFile read_file = 22;
     Debug debug = 23;
@@ -125,8 +125,6 @@ message ListContainers {
   Format format = 1;
 }
 
-message ListPlatforms {}
-
 message MemoryUsageRequest {
   string container_id = 1;
   bool full = 2;
@@ -149,8 +147,6 @@ message Events {
   bool stats = 2;
   int32 interval_seconds = 3;
 }
-
-message FeaturesRequest {}
 
 message UpdatePidsLimit {
   string container_id = 1;
@@ -213,22 +209,18 @@ message EdgeError {
   string message = 1;
 }
 
-message StartSupervisor {}
-
 message SupervisorStartResult {
-  bool success = 1;
-  string error = 2;
+  oneof result {
+    google.protobuf.Empty ok = 1;
+    string error = 2;
+  }
 }
-
-message SupervisorConnected {}
-
-message AttachAccepted {}
 
 // content read 的同步回执：accepted 表示 Provider 已接受接入，
 // error 是完整 Java 异常文本（消息与堆栈）。
 message AttachResult {
   oneof result {
-    AttachAccepted accepted = 1;
+    google.protobuf.Empty accepted = 1;
     string error = 2;
   }
 }
@@ -238,19 +230,19 @@ message DownFrame {
     SupervisorStartResult supervisor_start_result = 1;
     Start start = 2;
     bytes stdin = 3;
-    bool stdin_eof = 4;
+    google.protobuf.Empty stdin_eof = 4;
   }
 }
 
 message UpFrame {
   oneof kind {
-    StartSupervisor start_supervisor = 1;
-    SupervisorConnected supervisor_connected = 2;
+    google.protobuf.Empty start_supervisor = 1;
+    google.protobuf.Empty supervisor_connected = 2;
     bytes stdout = 3;
     bytes stderr = 4;
     Exit exit = 5;
     EdgeError error = 6;
-    bool stdout_eof = 7;
+    google.protobuf.Empty stdout_eof = 7;
   }
 }
 

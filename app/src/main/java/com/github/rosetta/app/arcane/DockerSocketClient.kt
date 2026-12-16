@@ -3,6 +3,7 @@ package com.github.rosetta.app.arcane
 import com.github.rosetta.uds.UnixAddress
 import com.github.rosetta.uds.UnixSocketFactory
 import java.io.InputStream
+import java.net.Proxy
 import kotlin.time.Duration.Companion.seconds
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,10 +14,11 @@ import okio.BufferedSink
 import okio.source
 
 /** Docker Engine API client speaking HTTP over dockerd's filesystem Unix domain socket. */
-class DockerSocketClient(socketPath: String) {
+class DockerSocketClient(socketPath: String) : AutoCloseable {
     data class Response(val code: Int, val body: String)
 
     private val client = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
         .socketFactory(UnixSocketFactory(UnixAddress.ofFilesystem(socketPath)))
         .readTimeout(DEFAULT_TIMEOUT)
         .writeTimeout(DEFAULT_TIMEOUT)
@@ -55,6 +57,10 @@ class DockerSocketClient(socketPath: String) {
     }
 
     fun delete(path: String): Response = execute(client, request(path).delete())
+
+    override fun close() {
+        client.connectionPool.evictAll()
+    }
 
     // The socket factory ignores the host; localhost keeps the URL within the cleartext policy.
     private fun request(path: String) = Request.Builder().url("http://localhost$path")

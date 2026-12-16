@@ -8,11 +8,13 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.sys.display.DisplayControl
 import com.github.rosetta.sys.display.DisplayControlBinder
 import com.github.rosetta.sys.display.DisplaySessionListener
@@ -41,6 +43,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class DisplaySessionClient(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val cleanupScope: CoroutineScope,
     private val containerId: String,
     private val refreshMhzProvider: () -> Int,
     private val callbacks: Callbacks,
@@ -65,6 +68,28 @@ internal class DisplaySessionClient(
         fun onManualImeToggle(show: Boolean)
     }
 
+    private sealed interface ConnectionPhase {
+        data object Disconnected : ConnectionPhase
+
+        data object Binding : ConnectionPhase
+
+        data class Bound(val supervisor: Supervisor) : ConnectionPhase
+
+        data class Connected(
+            val supervisor: Supervisor,
+            val endpoint: DisplayControl,
+            val binder: IBinder,
+            val deathRecipient: IBinder.DeathRecipient,
+        ) : ConnectionPhase
+    }
+
+    private data class SurfaceAttachment(
+        val surface: Surface,
+        val width: Int,
+        val height: Int,
+        val generation: Long = NO_GENERATION,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager = context.getSystemService(DisplayManager::class.java)
     private var displayListenerRegistered = false
@@ -75,36 +100,63 @@ internal class DisplaySessionClient(
 
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != Display.DEFAULT_DISPLAY) return
-            if (lastWidth <= 0 || lastHeight <= 0) return
+            val current = surfaceAttachment ?: return
+            if (current.width <= 0 || current.height <= 0) return
             val refreshMhz = refreshMhzProvider()
-            val (physW, physH) = physicalSizeMm(lastWidth, lastHeight)
+            val (physW, physH) = physicalSizeMm(current.width, current.height)
             send { it.updateDisplayMetrics(refreshMhz, physW, physH) }
         }
     }
 
-    private var supervisor: Supervisor? = null
-    private var supervisorBound = false
-    private var connectJob: Job? = null
-
     @Volatile
-    private var endpoint: DisplayControl? = null
+    private var connectionPhase: ConnectionPhase = ConnectionPhase.Disconnected
 
-    private var activeGeneration = -1L
-    private var lastSurface: Surface? = null
-    private var lastWidth = 0
-    private var lastHeight = 0
+    private var connectJob: Job? = null
+    private var surfaceAttachment: SurfaceAttachment? = null
     private var currentScale = 2.0f
     private var lastSafeInsets = SafeInsets(0, 0, 0, 0)
 
+    private val endpoint: DisplayControl?
+        get() = (connectionPhase as? ConnectionPhase.Connected)?.endpoint
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            supervisor = SupervisorBinder.asClient(service)
-            discover()
+            val sup = SupervisorBinder.asClient(service)
+            detachEndpoint(nextPhase = ConnectionPhase.Bound(sup))
+            discover(sup)
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            supervisor = null
-            detachEndpoint()
+            connectJob?.cancel()
+            connectJob = null
+            detachEndpoint(
+                nextPhase = ConnectionPhase.Binding,
+                notifyUnavailable = UnavailableReason.DISCONNECTED,
+            )
+        }
+
+        override fun onBindingDied(name: ComponentName) {
+            Log.w(TAG, "Supervisor binding died for container=$containerId")
+            connectJob?.cancel()
+            connectJob = null
+            val wasBound = connectionPhase !is ConnectionPhase.Disconnected
+            detachEndpoint(
+                nextPhase = ConnectionPhase.Disconnected,
+                notifyUnavailable = UnavailableReason.DISCONNECTED,
+            )
+            if (wasBound) unbindQuietly()
+        }
+
+        override fun onNullBinding(name: ComponentName) {
+            Log.w(TAG, "Supervisor returned null binding for container=$containerId")
+            connectJob?.cancel()
+            connectJob = null
+            val wasBound = connectionPhase !is ConnectionPhase.Disconnected
+            detachEndpoint(
+                nextPhase = ConnectionPhase.Disconnected,
+                notifyUnavailable = UnavailableReason.BIND_FAILED,
+            )
+            if (wasBound) unbindQuietly()
         }
     }
 
@@ -134,45 +186,66 @@ internal class DisplaySessionClient(
     }
 
     fun retry() {
-        if (supervisor == null) {
-            bindSupervisor()
-        } else {
-            discover()
-        }
-    }
+        when (val phase = connectionPhase) {
+            ConnectionPhase.Disconnected -> bindSupervisor()
 
-    fun onSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
-        val sizeChanged = width != lastWidth || height != lastHeight
-        val surfaceChanged = lastSurface !== surface || sizeChanged || activeGeneration < 0L
-        lastSurface = surface
-        lastWidth = width
-        lastHeight = height
-        if (surfaceChanged) {
-            attachCurrentSurface()
-        }
-        return sizeChanged
-    }
+            ConnectionPhase.Binding -> Unit
 
-    fun onSurfaceDestroyed() {
-        val gen = activeGeneration
-        activeGeneration = -1L
-        lastSurface = null
-        val target = endpoint ?: return
-        if (gen >= 0L) {
-            runBlocking {
-                try {
-                    withTimeoutOrNull(DETACH_TIMEOUT) {
-                        target.detachSurface(gen)
-                    }
-                } catch (error: RemoteException) {
-                    Log.w(TAG, "detachSurface failed on surfaceDestroyed", error)
-                }
+            is ConnectionPhase.Bound -> discover(phase.supervisor)
+
+            is ConnectionPhase.Connected -> {
+                detachEndpoint(nextPhase = ConnectionPhase.Bound(phase.supervisor))
+                discover(phase.supervisor)
             }
         }
     }
 
+    fun onSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
+        val previous = surfaceAttachment
+        if (previous != null &&
+            previous.surface === surface &&
+            previous.width == width &&
+            previous.height == height &&
+            previous.generation != NO_GENERATION
+        ) {
+            return false
+        }
+        val sizeChanged = previous == null || previous.width != width || previous.height != height
+        surfaceAttachment = SurfaceAttachment(surface = surface, width = width, height = height)
+        attachCurrentSurface()
+        return sizeChanged
+    }
+
+    /**
+     * Synchronously detaches the remote surface inside `SurfaceHolder.Callback.surfaceDestroyed`
+     * so `DisplayRole` releases its cross-process `ANativeWindow` before Android tears it down.
+     */
+    fun detachSurfaceBlocking() {
+        val previous = surfaceAttachment
+        surfaceAttachment = null
+        val target = endpoint ?: return
+        val generation = previous?.generation ?: NO_GENERATION
+        if (generation != NO_GENERATION) {
+            runBlocking {
+                detachRemoteSurface(target, generation)
+            }
+        }
+    }
+
+    /** Non-blocking surface detach for asynchronous `surfaceFlow` null emissions. */
+    suspend fun onSurfaceDestroyed() {
+        val previous = surfaceAttachment
+        surfaceAttachment = null
+        val target = endpoint ?: return
+        val generation = previous?.generation ?: NO_GENERATION
+        if (generation != NO_GENERATION) {
+            detachRemoteSurface(target, generation)
+        }
+    }
+
     fun reattachIfNeeded() {
-        if (lastSurface != null && endpoint != null && activeGeneration < 0L) {
+        val current = surfaceAttachment ?: return
+        if (endpoint != null && current.generation == NO_GENERATION) {
             attachCurrentSurface()
         }
     }
@@ -187,15 +260,34 @@ internal class DisplaySessionClient(
         send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
-    suspend fun setClipboard(mimeType: String, data: ByteArray) {
-        val target = endpoint ?: return
-        try {
+    fun setViewport(zoom: Float, panX: Float, panY: Float) {
+        send { it.setViewport(zoom, panX, panY) }
+    }
+
+    suspend fun setClipboard(mimeType: String, data: ByteArray): Boolean {
+        val target = endpoint ?: return false
+        return try {
             target.setClipboard(mimeType, data)
+            true
         } catch (_: RemoteException) {
+            false
         }
     }
 
-    inline fun send(block: (DisplayControl) -> Unit) {
+    fun close() {
+        connectJob?.cancel()
+        connectJob = null
+        if (displayListenerRegistered && displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener)
+            displayListenerRegistered = false
+        }
+        val wasBound = connectionPhase !is ConnectionPhase.Disconnected
+        detachEndpoint(nextPhase = ConnectionPhase.Disconnected)
+        surfaceAttachment = null
+        if (wasBound) unbindQuietly()
+    }
+
+    private inline fun send(block: (DisplayControl) -> Unit) {
         val target = endpoint ?: return
         try {
             block(target)
@@ -203,71 +295,107 @@ internal class DisplaySessionClient(
         }
     }
 
-    fun close() {
-        onSurfaceDestroyed()
-        connectJob?.cancel()
-        connectJob = null
-        if (displayListenerRegistered && displayManager != null) {
-            displayManager.unregisterDisplayListener(displayListener)
-            displayListenerRegistered = false
-        }
-        detachEndpoint()
-        if (supervisorBound) {
-            supervisorBound = false
-            runCatching { context.unbindService(connection) }.onFailure {}
-        }
-    }
-
     private fun bindSupervisor() {
+        if (connectionPhase !is ConnectionPhase.Disconnected) return
         val intent = Intent(context, SupervisorService::class.java)
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        supervisorBound = context.bindService(intent, connection, flags)
-        if (!supervisorBound) {
+        if (context.bindService(intent, connection, flags)) {
+            connectionPhase = ConnectionPhase.Binding
+        } else {
             callbacks.onUnavailable(UnavailableReason.BIND_FAILED)
         }
     }
 
-    private fun discover() {
+    private fun unbindQuietly() {
+        runCatching { context.unbindService(connection) }.onFailure {}
+    }
+
+    private fun discover(supervisor: Supervisor) {
         connectJob?.cancel()
         callbacks.onUnavailable(null)
         connectJob = scope.launch {
-            val found = findDisplayWithRetry()
+            val found = findDisplayWithRetry(supervisor)
             if (found == null) {
-                callbacks.onUnavailable(UnavailableReason.NOT_FOUND)
+                if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor === supervisor) {
+                    callbacks.onUnavailable(UnavailableReason.NOT_FOUND)
+                }
                 return@launch
             }
-            endpoint = found
+            val binder = BinderRpc.binderOf(found)
+            val deathRecipient = IBinder.DeathRecipient {
+                scope.launch {
+                    val active = connectionPhase as? ConnectionPhase.Connected ?: return@launch
+                    if (active.endpoint === found) {
+                        Log.w(TAG, "Display endpoint process died for container=$containerId")
+                        detachEndpoint(
+                            nextPhase = ConnectionPhase.Bound(active.supervisor),
+                            notifyUnavailable = UnavailableReason.DISCONNECTED,
+                        )
+                    }
+                }
+            }
+            var pfd: ParcelFileDescriptor? = null
+            var handedOff = false
+            var linked = false
             try {
+                binder.linkToDeath(deathRecipient, 0)
+                linked = true
                 found.registerListener(listener)
-                val pfd = runCatching { found.openInputChannel() }.getOrNull()
-                val fd = pfd?.detachFd()
+                if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor !== supervisor) {
+                    runCatching { found.unregisterListener(listener) }.onFailure {}
+                    return@launch
+                }
+                connectionPhase = ConnectionPhase.Connected(
+                    supervisor = supervisor,
+                    endpoint = found,
+                    binder = binder,
+                    deathRecipient = deathRecipient,
+                )
+                linked = false
+                pfd = runCatching { found.openInputChannel() }.getOrNull()
                 found.updateSafeInsets(
                     lastSafeInsets.top,
                     lastSafeInsets.bottom,
                     lastSafeInsets.left,
                     lastSafeInsets.right,
                 )
-                callbacks.onStateChanged(found.state())
+                val initialState = found.state()
+                if ((connectionPhase as? ConnectionPhase.Connected)?.endpoint !== found) {
+                    return@launch
+                }
+                callbacks.onStateChanged(initialState)
+                val fd = pfd?.detachFd()
+                handedOff = true
                 callbacks.onEndpointConnected(fd)
                 callbacks.onUnavailable(null)
-                if (lastSurface != null && lastWidth > 0 && lastHeight > 0) {
-                    attachCurrentSurface()
-                }
+                attachCurrentSurface()
             } catch (error: RemoteException) {
                 Log.w(TAG, "Display endpoint disconnected during attach", error)
-                callbacks.onUnavailable(UnavailableReason.DISCONNECTED)
+                detachEndpoint(
+                    nextPhase = ConnectionPhase.Bound(supervisor),
+                    notifyUnavailable = UnavailableReason.DISCONNECTED,
+                )
+            } finally {
+                if (!handedOff) {
+                    runCatching { pfd?.close() }.onFailure {}
+                    val current = connectionPhase as? ConnectionPhase.Connected
+                    if (current != null && current.endpoint === found) {
+                        detachEndpoint(nextPhase = ConnectionPhase.Bound(current.supervisor))
+                    } else if (linked) {
+                        runCatching { binder.unlinkToDeath(deathRecipient, 0) }.onFailure {}
+                    }
+                }
             }
         }
     }
 
-    private suspend fun findDisplayWithRetry(): DisplayControl? {
-        val sup = supervisor ?: return null
+    private suspend fun findDisplayWithRetry(supervisor: Supervisor): DisplayControl? {
         val candidates = DisplaySockets.workerNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
-                val endpoint = runCatching { sup.find(name) }.getOrNull()?.endpoint
-                if (endpoint != null) {
-                    return DisplayControlBinder.asClient(endpoint)
+                val foundBinder = runCatching { supervisor.find(name) }.getOrNull()?.endpoint
+                if (foundBinder != null) {
+                    return DisplayControlBinder.asClient(foundBinder)
                 }
             }
             delay(DISCOVERY_POLL)
@@ -275,39 +403,57 @@ internal class DisplaySessionClient(
         return null
     }
 
-    private fun detachEndpoint() {
-        val current = endpoint
-        endpoint = null
-        callbacks.onEndpointDisconnected()
-        if (current != null) {
-            runCatching { current.unregisterListener(listener) }.onFailure {}
-            val gen = activeGeneration
-            activeGeneration = -1L
-            if (gen >= 0L) {
-                scope.launch {
-                    runCatching { current.detachSurface(gen) }.onFailure {}
+    private fun detachEndpoint(
+        nextPhase: ConnectionPhase,
+        notifyUnavailable: UnavailableReason? = null,
+    ) {
+        val previous = connectionPhase
+        connectionPhase = nextPhase
+        val connected = previous as? ConnectionPhase.Connected
+        if (connected != null) {
+            runCatching {
+                connected.binder.unlinkToDeath(connected.deathRecipient, 0)
+            }.onFailure {}
+            callbacks.onEndpointDisconnected()
+            runCatching { connected.endpoint.unregisterListener(listener) }.onFailure {}
+            val currentSurface = surfaceAttachment
+            if (currentSurface != null && currentSurface.generation != NO_GENERATION) {
+                surfaceAttachment = currentSurface.copy(generation = NO_GENERATION)
+                cleanupScope.launch {
+                    detachRemoteSurface(connected.endpoint, currentSurface.generation)
                 }
             }
+        }
+        if (notifyUnavailable != null) {
+            callbacks.onUnavailable(notifyUnavailable)
+        }
+    }
+
+    private suspend fun detachRemoteSurface(target: DisplayControl, generation: Long) {
+        try {
+            withTimeoutOrNull(DETACH_TIMEOUT) {
+                target.detachSurface(generation)
+            }
+        } catch (error: RemoteException) {
+            Log.w(TAG, "detachSurface failed (generation=$generation)", error)
         }
     }
 
     private fun attachCurrentSurface() {
-        val surface = lastSurface ?: return
+        val current = surfaceAttachment ?: return
         val target = endpoint ?: return
-        val width = lastWidth
-        val height = lastHeight
-        if (!surface.isValid || width <= 0 || height <= 0) return
+        if (!current.surface.isValid || current.width <= 0 || current.height <= 0) return
         val gen = surfaceGeneration.incrementAndGet()
-        activeGeneration = gen
+        surfaceAttachment = current.copy(generation = gen)
         val refreshMhz = refreshMhzProvider()
         val scale = currentScale
-        val (physW, physH) = physicalSizeMm(width, height)
+        val (physW, physH) = physicalSizeMm(current.width, current.height)
         scope.launch {
             try {
                 target.attachSurface(
-                    surface,
-                    width,
-                    height,
+                    current.surface,
+                    current.width,
+                    current.height,
                     refreshMhz,
                     scale,
                     physW,
@@ -315,7 +461,7 @@ internal class DisplaySessionClient(
                     gen,
                 )
             } catch (error: RemoteException) {
-                Log.w(TAG, "attachSurface failed", error)
+                Log.w(TAG, "attachSurface failed (generation=$gen)", error)
             }
         }
     }
@@ -332,6 +478,7 @@ internal class DisplaySessionClient(
 
     private companion object {
         const val TAG = "DisplaySessionClient"
+        const val NO_GENERATION = -1L
         const val DISCOVERY_ATTEMPTS = 80
         val DISCOVERY_POLL = 100.milliseconds
         val DETACH_TIMEOUT = 150.milliseconds

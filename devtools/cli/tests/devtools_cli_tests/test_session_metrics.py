@@ -11,6 +11,7 @@ from collections.abc import Coroutine
 from typing import TypeVar
 from unittest import mock
 
+from google.protobuf import empty_pb2
 from grpclib.client import Channel
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
@@ -85,7 +86,7 @@ class SessionMetricsTest(unittest.TestCase):
     def test_edge_session_auth_conflict_stdio_via_runsc_edge_stub(self) -> None:
         async def _scenario() -> None:
             encoded_ok = runsc_pb2.AttachResult(
-                accepted=runsc_pb2.AttachAccepted()
+                accepted=empty_pb2.Empty()
             ).SerializeToString()
             parse_attach_result(encoded_ok)
 
@@ -138,17 +139,19 @@ class SessionMetricsTest(unittest.TestCase):
                     metadata=[("x-rosetta-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                        runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                     )
                     start_reply = await stream.recv_message()
                     assert start_reply is not None
                     self.assertEqual(start_reply.WhichOneof("kind"), "supervisor_start_result")
-                    self.assertTrue(start_reply.supervisor_start_result.success)
+                    self.assertEqual(
+                        start_reply.supervisor_start_result.WhichOneof("result"), "ok"
+                    )
                     self.assertEqual(start_reply.supervisor_start_result.error, "")
                     self.assertEqual(len(start_calls), 1)
 
                     await stream.send_message(
-                        runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
+                        runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                     )
                     await asyncio.sleep(0.05)
 
@@ -191,7 +194,7 @@ class SessionMetricsTest(unittest.TestCase):
 
                     # Binary stdout + stdout_eof + stderr + Exit(42)
                     await stream.send_message(runsc_pb2.UpFrame(stdout=bytes([0, 9, 255])))
-                    await stream.send_message(runsc_pb2.UpFrame(stdout_eof=True))
+                    await stream.send_message(runsc_pb2.UpFrame(stdout_eof=empty_pb2.Empty()))
                     await stream.send_message(runsc_pb2.UpFrame(stderr=b"warn\n"))
                     await stream.send_message(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=42)))
                     await stream.end()
@@ -267,7 +270,7 @@ class SessionMetricsTest(unittest.TestCase):
                     metadata=[("x-rosetta-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        runsc_pb2.UpFrame(supervisor_connected=runsc_pb2.SupervisorConnected())
+                        runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                     )
                     start_down = await stream.recv_message()
                     assert start_down is not None
@@ -315,18 +318,16 @@ class SessionMetricsTest(unittest.TestCase):
                         metadata=[("x-rosetta-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                            runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
                         self.assertEqual(reply.WhichOneof("kind"), "supervisor_start_result")
-                        self.assertFalse(reply.supervisor_start_result.success)
+                        self.assertEqual(reply.supervisor_start_result.WhichOneof("result"), "error")
                         self.assertIn("FGS start denied", reply.supervisor_start_result.error)
                         # After start failure, SupervisorConnected must be rejected.
                         await stream.send_message(
-                            runsc_pb2.UpFrame(
-                                supervisor_connected=runsc_pb2.SupervisorConnected()
-                            )
+                            runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                         )
                         await stream.end()
                         await stream.recv_message()
@@ -365,11 +366,11 @@ class SessionMetricsTest(unittest.TestCase):
                         metadata=[("x-rosetta-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            runsc_pb2.UpFrame(start_supervisor=runsc_pb2.StartSupervisor())
+                            runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
-                        self.assertFalse(reply.supervisor_start_result.success)
+                        self.assertEqual(reply.supervisor_start_result.WhichOneof("result"), "error")
                         await stream.end()
                         await stream.recv_message()
                 self.assertEqual(ctx_err.exception.status, Status.UNAVAILABLE)

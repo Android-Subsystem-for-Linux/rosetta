@@ -16,9 +16,12 @@ import com.github.rosetta.sys.display.DisplayState
 import com.github.rosetta.worker.Supervisor
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,7 +46,7 @@ import kotlinx.serialization.json.put
  * requests go to [EngineControl] and [Supervisor], while the host sends viewport and layout commands.
  */
 class DashboardBridge(
-    private val scope: CoroutineScope,
+    parentScope: CoroutineScope,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
     private val viewport: () -> JsonObject,
@@ -56,7 +59,7 @@ class DashboardBridge(
         dark: Boolean,
         oled: Boolean,
     ) -> Unit,
-) {
+) : AutoCloseable {
     /** Delivers a JSON message string back to the page (WebMessageListener or JS bridge). */
     fun interface HostChannel {
         fun postMessage(message: String)
@@ -103,13 +106,24 @@ class DashboardBridge(
     @Serializable
     private class Download(val name: String, val data: String)
 
+    private sealed interface FirstPagePhase {
+        data object AwaitingReport : FirstPagePhase
+
+        data class PendingMeasure(val containers: Boolean) : FirstPagePhase
+
+        data class Measuring(val containers: Boolean) : FirstPagePhase
+
+        data object Completed : FirstPagePhase
+    }
+
+    private val job = SupervisorJob(parentScope.coroutineContext[Job])
+    private val scope = CoroutineScope(parentScope.coroutineContext + job)
     private val supervisor: Supervisor = session.supervisor
     private val engine: EngineControl = session.engine
     private val docker = session.docker
     private val frame = CompletableDeferred<Frame>()
     private var host: HostChannel? = null
-    private var reported: Boolean? = null
-    private var measurePending = false
+    private var firstPagePhase: FirstPagePhase = FirstPagePhase.AwaitingReport
 
     /**
      * Waits for the page's first painted frame. Only started foreground time counts against
@@ -132,14 +146,26 @@ class DashboardBridge(
 
     /** Retries the first-frame measurement once the WebView has been laid out with a size. */
     fun onViewportReady() {
-        if (measurePending && !frame.isCompleted && viewportSize().width > 0 && host != null) {
-            measurePending = false
+        val pending = firstPagePhase as? FirstPagePhase.PendingMeasure ?: return
+        if (!frame.isCompleted && viewportSize().width > 0 && host != null) {
+            firstPagePhase = FirstPagePhase.Measuring(pending.containers)
             post(buildJsonObject { put("type", "measure") })
         }
     }
 
     /** Fails the wait for the first frame; false once the page has been handed over. */
-    fun fail(error: Exception): Boolean = frame.completeExceptionally(error)
+    fun fail(error: Exception): Boolean {
+        val completed = frame.completeExceptionally(error)
+        if (completed) firstPagePhase = FirstPagePhase.Completed
+        return completed
+    }
+
+    override fun close() {
+        firstPagePhase = FirstPagePhase.Completed
+        frame.cancel()
+        job.cancel()
+        host = null
+    }
 
     fun post(message: JsonObject) {
         host?.postMessage(message.toString())
@@ -202,6 +228,8 @@ class DashboardBridge(
                     put("ok", true)
                     put("result", dispatch(method, params))
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 buildJsonObject {
                     put("id", id)
@@ -218,13 +246,8 @@ class DashboardBridge(
         if (frame.isCompleted) return
         when (val kind = (params["kind"] as? JsonPrimitive)?.content) {
             "containers", "prompt" -> {
-                reported = kind == "containers"
-                if (viewportSize().width > 0 && host != null) {
-                    measurePending = false
-                    post(buildJsonObject { put("type", "measure") })
-                } else {
-                    measurePending = true
-                }
+                firstPagePhase = FirstPagePhase.PendingMeasure(containers = kind == "containers")
+                onViewportReady()
             }
 
             "error" -> fail(
@@ -240,10 +263,18 @@ class DashboardBridge(
 
     /** The hand-off waits until the WebView's next draw shows the measured page. */
     private fun measured(view: WebView, content: Measurement) {
-        val containers = reported ?: return
+        val containers = when (val phase = firstPagePhase) {
+            is FirstPagePhase.PendingMeasure -> phase.containers
+
+            is FirstPagePhase.Measuring -> phase.containers
+
+            FirstPagePhase.AwaitingReport,
+            FirstPagePhase.Completed,
+            -> return
+        }
         val size = viewportSize()
         if (size.width <= 0 || content.width <= 0f) {
-            measurePending = true
+            firstPagePhase = FirstPagePhase.PendingMeasure(containers)
             return
         }
         val scale = size.width / content.width
@@ -266,6 +297,7 @@ class DashboardBridge(
             0,
             object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) {
+                    firstPagePhase = FirstPagePhase.Completed
                     frame.complete(measuredFrame)
                 }
             },

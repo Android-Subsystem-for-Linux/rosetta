@@ -84,6 +84,7 @@ class MainStage @Inject constructor(
 
     override fun onDestroy(owner: LifecycleOwner) {
         transitions.dispose()
+        host.setPaused(false)
         dashboardContainer?.let(host::detachContainer)
         dashboardContainer = null
         gameSurface = null
@@ -115,16 +116,18 @@ class MainStage @Inject constructor(
     }
 
     fun onSurfaceDestroyed() {
+        activeDisplay?.onSurfaceDestroyed()
         surfaceFlow.value = null
     }
 
     @Composable
     private fun Content(model: MainViewModel, webContainer: FrameLayout) {
         val active by model.display.collectAsStateWithLifecycle()
+        val surface by host.surfaceState.collectAsStateWithLifecycle()
         val showingDisplay = active != null && !dashboard.launching
 
-        LaunchedEffect(showingDisplay, transitions.isExiting, host.pageDark, host.pageOled) {
-            val pageColor = RosettaTheme.tokensFor(host.pageDark, host.pageOled).page.toArgb()
+        LaunchedEffect(showingDisplay, transitions.isExiting, surface.dark, surface.oled) {
+            val pageColor = RosettaTheme.tokensFor(surface.dark, surface.oled).page.toArgb()
             webContainer.setBackgroundColor(pageColor)
             if (!transitions.isExiting) {
                 webContainer.visibility = if (showingDisplay) View.INVISIBLE else View.VISIBLE
@@ -183,7 +186,6 @@ class MainStage @Inject constructor(
         transitions.exit(
             dashboardContainer = webContainer,
             onPrepareExit = {
-                host.setPaused(false)
                 activeDisplay?.prepareExit()
             },
             onCommitClose = {

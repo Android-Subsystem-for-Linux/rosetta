@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol, override
 
+from google.protobuf import empty_pb2
 from grpclib.config import Configuration
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
@@ -363,7 +364,6 @@ class EdgeSession:
                         release_error = "runsc 启动请求阶段非法"
                         await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
                         return
-                    success = True
                     start_error = ""
                     start_cancel = self._session_cancel or CancelToken()
                     try:
@@ -372,18 +372,17 @@ class EdgeSession:
                         else:
                             await self._bridge.device.start_supervisor(start_cancel)
                     except Exception as exc:
-                        success = False
                         start_error = message_of(exc)
                         start_rejected = True
                     terminal = start_rejected
+                    start_result = (
+                        runsc_pb2.SupervisorStartResult(error=start_error)
+                        if start_rejected
+                        else runsc_pb2.SupervisorStartResult(ok=empty_pb2.Empty())
+                    )
                     try:
                         await stream.send_message(
-                            runsc_pb2.DownFrame(
-                                supervisor_start_result=runsc_pb2.SupervisorStartResult(
-                                    success=success,
-                                    error=start_error,
-                                )
-                            )
+                            runsc_pb2.DownFrame(supervisor_start_result=start_result)
                         )
                     except Exception:
                         release_error = "runsc 下发启动结果失败"
@@ -421,12 +420,7 @@ class EdgeSession:
                         return
 
                 elif kind == "stdout_eof":
-                    if (
-                        not started
-                        or stdout_closed
-                        or self._options.close_stdout is None
-                        or frame.stdout_eof is not True
-                    ):
+                    if not started or stdout_closed or self._options.close_stdout is None:
                         release_error = "runsc stdout_eof 阶段非法"
                         await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
                         return
@@ -504,7 +498,7 @@ class EdgeSession:
         async def _pump() -> None:
             if src is None:
                 try:
-                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                 except Exception:
                     pass
                 return
@@ -512,14 +506,14 @@ class EdgeSession:
                 while True:
                     chunk = await src.read(STDIN_CHUNK_BYTES)
                     if not chunk:
-                        await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                        await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                         return
                     await stream.send_message(runsc_pb2.DownFrame(stdin=chunk))
             except asyncio.CancelledError:
                 raise
             except Exception:
                 try:
-                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=True))
+                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                 except Exception:
                     pass
 

@@ -2,15 +2,19 @@ package com.github.rosetta.sys.core
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.ServiceBinding
 import com.github.rosetta.worker.WorkerManager
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerRef
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,8 +108,28 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
             closed = true
             executors.values.map { it.connection } + auxiliary.values.map { it.connection }
         }
-        bindings.forEach { it.stop() }
-        bindings.forEach { it.awaitDeath() }
-        scope.coroutineContext.job.cancelAndJoin()
+        try {
+            bindings.forEach { binding ->
+                runCatching { binding.stop() }
+                    .onFailure { error -> Log.w(TAG, "Failed to stop child binding", error) }
+            }
+            bindings.forEach { binding ->
+                runCatching { binding.awaitDeath() }
+                    .onFailure { error ->
+                        if (error is CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                        }
+                        Log.w(TAG, "Timed out waiting for child binding death", error)
+                    }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                scope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "SentryChildBindings"
     }
 }

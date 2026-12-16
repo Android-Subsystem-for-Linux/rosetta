@@ -14,8 +14,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
@@ -27,9 +31,9 @@ class DisplayPreferences @Inject constructor(
     private val dataStore: DataStore<Preferences>,
     @ProcessScope private val processScope: CoroutineScope,
 ) {
-    @Volatile
-    var current: Snapshot? = null
-        private set
+    val snapshot: StateFlow<Snapshot?> = dataStore.data
+        .map(::toSnapshot)
+        .stateIn(processScope, SharingStarted.Eagerly, null)
 
     enum class OrientationMode {
         AUTO,
@@ -71,7 +75,7 @@ class DisplayPreferences @Inject constructor(
             if (scaleChoice > 0f) scaleChoice else autoScaleForDensity(density)
     }
 
-    suspend fun load(): Snapshot = dataStore.data.map(::toSnapshot).first().also { current = it }
+    suspend fun load(): Snapshot = snapshot.filterNotNull().first()
 
     fun setScaleChoice(value: Float) = update { it[KEY_SCALE] = value }
 
@@ -107,7 +111,7 @@ class DisplayPreferences @Inject constructor(
 
     private fun update(block: (MutablePreferences) -> Unit) {
         processScope.launch(Dispatchers.IO) {
-            current = toSnapshot(dataStore.edit(block))
+            dataStore.edit(block)
         }
     }
 

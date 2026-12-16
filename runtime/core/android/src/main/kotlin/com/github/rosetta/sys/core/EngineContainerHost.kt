@@ -3,6 +3,7 @@ package com.github.rosetta.sys.core
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.proto.hosted.Rootfs
 import com.github.rosetta.sys.core.gobind.engine.Daemon
 import com.github.rosetta.sys.core.gobind.engine.ExecSession
@@ -16,17 +17,30 @@ import com.github.rosetta.worker.parcel.WorkerRef
 import com.github.rosetta.worker.parcel.WorkerRequest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
-internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHost {
-    @Volatile lateinit var host: WorkerHost
-
-    @Volatile lateinit var daemon: Daemon
+internal class EngineContainerHost(
+    private val sentryRole: RoleKey,
+    private val daemonReady: Deferred<Daemon>,
+    private val scope: CoroutineScope,
+) : SuspendHost {
+    private val host = AtomicReference<WorkerHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
+
+    fun attachHost(host: WorkerHost) {
+        this.host.set(host)
+    }
 
     // A Sentry that dies without reporting init's exit was killed. The task keeps the first
     // exit, and a normal exit reaches the listener long before the process ends.
@@ -44,9 +58,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         }
 
         override fun binderDied() {
-            members.toList().forEach { id ->
-                daemon.containerExited(id, WorkerInfo.KILLED_EXIT_CODE)
-            }
+            notifyExited(members.toList(), WorkerInfo.KILLED_EXIT_CODE)
         }
     }
 
@@ -72,7 +84,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             )
         }
         val arguments = SentryRole.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
-        val spawned = host.spawn(WorkerRequest(sentryRole, arguments))
+        val spawned = requireHost().spawn(WorkerRequest(sentryRole, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {
@@ -82,7 +94,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
             sandbox.spawned.endpoint.linkToDeath(sandbox, 0)
             sandbox.sentry.addListener(
                 object : SentryListener {
-                    override fun onExit(code: Int) = daemon.containerExited(containerID, code)
+                    override fun onExit(code: Int) = notifyExited(containerID, code)
                 },
             )
             val pid = sandbox.sentry.initialize().pid.toLong()
@@ -136,7 +148,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
                     containerID,
                     stdio,
                     object : SentryListener {
-                        override fun onExit(code: Int) = daemon.containerExited(containerID, code)
+                        override fun onExit(code: Int) = notifyExited(containerID, code)
                     },
                 )
             }
@@ -213,7 +225,7 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
     private suspend fun stop(sandbox: Sandbox) {
         // A deleted task has no exit to report. The link is gone if the Sentry already died.
         runCatching { sandbox.spawned.endpoint.unlinkToDeath(sandbox, 0) }.onFailure {}
-        host.stop(sandbox.spawned.id)
+        requireHost().stop(sandbox.spawned.id)
     }
 
     override suspend fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) {
@@ -256,11 +268,34 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         listener: GobindExecSessionListener,
     ): ExecSession = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
         val session = sentry(containerID).exec(containerID, request, stdio)
-        session.addListener(
-            object : ExecSessionListener {
-                override fun onExit(code: Int) = listener.onExit(code)
-            },
-        )
+        val binder = BinderRpc.binderOf(session)
+        val reported = AtomicBoolean(false)
+        val death = IBinder.DeathRecipient {
+            if (reported.compareAndSet(false, true)) {
+                listener.onExit(WorkerInfo.KILLED_EXIT_CODE)
+            }
+        }
+        try {
+            binder.linkToDeath(death, 0)
+            session.addListener(
+                object : ExecSessionListener {
+                    override fun onExit(code: Int) {
+                        if (reported.compareAndSet(false, true)) {
+                            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+                            listener.onExit(code)
+                        }
+                    }
+                },
+            )
+        } catch (_: DeadObjectException) {
+            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+            if (reported.compareAndSet(false, true)) {
+                listener.onExit(WorkerInfo.KILLED_EXIT_CODE)
+            }
+        } catch (error: Throwable) {
+            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+            throw error
+        }
         object : ExecSession {
             override fun signal(signal: Int) = session.signal(signal)
 
@@ -316,6 +351,34 @@ internal class EngineContainerHost(private val sentryRole: RoleKey) : SuspendHos
         } finally {
             // Binder hands copies to the Sentry; these are this side's.
             stdio.forEach { it?.close() }
+        }
+    }
+
+    private fun requireHost(): WorkerHost =
+        checkNotNull(host.get()) { "Engine has no Supervisor host" }
+
+    private fun notifyExited(containerID: String, code: Int) =
+        notifyExited(listOf(containerID), code)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun notifyExited(ids: List<String>, code: Int) {
+        if (ids.isEmpty()) return
+        if (daemonReady.isCompleted) {
+            if (!daemonReady.isCancelled) {
+                val daemon = daemonReady.getCompleted()
+                ids.forEach { daemon.containerExited(it, code) }
+            }
+            return
+        }
+        scope.launch {
+            val daemon = try {
+                daemonReady.await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                return@launch
+            }
+            ids.forEach { daemon.containerExited(it, code) }
         }
     }
 
