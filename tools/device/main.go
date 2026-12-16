@@ -38,8 +38,6 @@ var commands = map[string]command{
 	"baseline-profile": {"collect ART Baseline & Startup Profiles into app/profiles/ on a connected device", runBaselineProfile},
 	"instrument":       {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
 	"upstream":         {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
-	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",
-		runUpstreamBuild},
 	"upstream-compare": {"check a baseline against a reference run and the historical pass sets; no device",
 		runUpstreamCompare},
 	"ntsync":           {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},

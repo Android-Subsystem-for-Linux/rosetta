@@ -48,6 +48,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gfxmark/` 离屏 WSI 插件，不进入正式 APK） |
 | `@glm` | `1.0.1` | 头文件数学库（`bazel/overlays/glm.BUILD.bazel`，供 `@vkmark` 基准编译使用，不进入正式 APK） |
 | `@assimp` | `5.4.3` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |
+| `@gvisor_upstream_tests` | `release-20261207.0`（`78acc7ac`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |
 
 Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)），通过 `MODULE.bazel` 原生 Bzlmod 模块 `@oboe_rs` 直接编译 `sys/oboe`（[Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)）为独立 16 KB 对齐的 `liboboe.so`。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
 

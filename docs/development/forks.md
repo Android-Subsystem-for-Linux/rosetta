@@ -49,7 +49,7 @@ flowchart TB
 ### 升级 gVisor
 
 1. 在子模块找到目标 release 在 `go` 分支上的首个合并点并新建分支，按顺序 cherry-pick 全部补丁。
-2. 更新 `tools/stateify` 的 gVisor 版本与 `MODULE.bazel` 锁，同步更新 `tools/device/upstream_policy.go` 并用 `bazel run //tools/device -- upstream-build` 重建测试件。
+2. 更新 `tools/stateify` 的 gVisor 版本与 `MODULE.bazel`（含 `gvisor_upstream.tests` 的 release/commit）锁文件；执行 `upstream` 时由 Bazel 按声明式目标（`//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json`）自动交叉编译测试件与冻结策略，不依赖 Docker。
 3. 运行 `bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_android_test` 及完整设备 baseline，用 `upstream-compare` 逐项核对零回退；旧分支头推成 `archive/*` tag 后同提交更新主仓指针。
 
 ---

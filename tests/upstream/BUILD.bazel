@@ -1,7 +1,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
+load(":upstream_bundle.bzl", "upstream_transitioned_files")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["upstream_bundle.bzl"])
 
 # Libc-free AArch64 guest instruction probes run by `tools/device` in probe mode.
 _UPSTREAM_PROBES = [
@@ -46,3 +49,54 @@ filegroup(
     name = "probes",
     srcs = [":" + name + "_test" for name in _UPSTREAM_PROBES],
 )
+
+alias(
+    name = "policy_json",
+    actual = "@gvisor_upstream_tests//:policy_json",
+)
+
+[
+    (
+        upstream_transitioned_files(
+            name = "bins_" + arch,
+            testonly = True,
+            platform = platform,
+            srcs = ["@gvisor_upstream_tests//:all_test_binaries"],
+            tags = ["manual"],
+        ),
+        upstream_transitioned_files(
+            name = "aux_" + arch,
+            testonly = True,
+            platform = platform,
+            srcs = ["@gvisor_upstream_tests//:all_aux_binaries"],
+            tags = ["manual"],
+        ),
+        alias(
+            name = "rootfs_" + arch,
+            actual = "@upstream_rootfs_" + arch + "//:files",
+        ),
+        filegroup(
+            name = "runtime_" + arch,
+            testonly = True,
+            srcs = [
+                ":aux_" + arch,
+                ":policy_json",
+                ":rootfs_" + arch,
+            ],
+            tags = ["manual"],
+        ),
+        filegroup(
+            name = "bundle_" + arch,
+            testonly = True,
+            srcs = [
+                ":bins_" + arch,
+                ":runtime_" + arch,
+            ],
+            tags = ["manual"],
+        ),
+    )
+    for arch, platform in [
+        ("arm64", "//bazel/platforms:linux_arm64_gnu"),
+        ("x86_64", "//bazel/platforms:linux_x86_64_gnu"),
+    ]
+]

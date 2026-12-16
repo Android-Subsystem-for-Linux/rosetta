@@ -27,7 +27,6 @@ go_library(
         "ntsync.go",
         "shim.go",
         "upstream.go",
-        "upstream_build.go",
         "upstream_compare.go",
         "upstream_fixtures.go",
         "upstream_policy.go",
@@ -43,8 +42,6 @@ go_library(
     }),
     deps = [
         "@io_bazel_rules_go//go/runfiles",
-        "@net_starlark_go//starlark",
-        "@net_starlark_go//syntax",
     ],
 )
 

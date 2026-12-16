@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -16,10 +17,6 @@ var upstreamEtc = map[string]string{
 	"hosts":         "127.0.0.1 localhost\n::1 localhost\n",
 	"nsswitch.conf": "passwd: files\ngroup: files\nhosts: files dns\n",
 }
-
-// The build container's own bash and sleep replace BusyBox in /bin; the other auxiliary
-// programs go where Bazel runfiles put them.
-var auxInBin = map[string]bool{"bash": true, "sleep": true}
 
 // rootfsArchive collects the guest rootfs as one tar, owned by the app user that extracts it.
 type rootfsArchive struct {
@@ -126,12 +123,12 @@ func (r *upstreamRun) stage() error {
 func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 	if err := a.directories("bin", "etc", "sbin", "usr", "usr/bin", "usr/lib", "lib", "lib/aarch64-linux-gnu",
 		"lib/x86_64-linux-gnu", "lib64", "home", "root", "var", "out", "tmp", "proc", "sys", "dev",
-		"_main", "_main/test", "_main/test/syscalls", "_main/test/syscalls/linux", "_main/test/cmd",
-		"_main/test/cmd/test_app"); err != nil {
+		"_main", "_main/test", "_main/test/syscalls", "_main/test/syscalls/linux",
+		"_main/test/syscalls/linux/rseq", "_main/test/cmd", "_main/test/cmd/test_app"); err != nil {
 		return err
 	}
-	for name, text := range upstreamEtc {
-		if err := a.file("etc/"+name, []byte(text), 0o644); err != nil {
+	for _, name := range sortedMapKeys(upstreamEtc) {
+		if err := a.file("etc/"+name, []byte(upstreamEtc[name]), 0o644); err != nil {
 			return err
 		}
 	}
@@ -145,10 +142,9 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 			return err
 		}
 	}
-	aux := filepath.Join(r.build, "aux")
 	for _, applet := range []string{"true", "false", "sleep", "sh", "cat", "uname", "ls", "stat", "touch", "mkdir",
 		"rm", "cp", "mv", "readlink", "id"} {
-		if _, err := os.Stat(filepath.Join(aux, applet)); err == nil && auxInBin[applet] {
+		if _, provided := r.rootfsFiles["bin/"+applet]; provided {
 			continue
 		}
 		if err := a.symlink("bin/"+applet, "busybox"); err != nil {
@@ -158,37 +154,13 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 	if err := a.symlink("usr/bin/env", "../../bin/busybox"); err != nil {
 		return err
 	}
-	libraries, err := filepath.Glob(filepath.Join(r.build, "lib*", "*"))
-	if err != nil {
-		return err
-	}
-	nested, err := filepath.Glob(filepath.Join(r.build, "lib", "*", "*"))
-	if err != nil {
-		return err
-	}
-	for _, path := range append(libraries, nested...) {
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		relative, _ := filepath.Rel(r.build, path)
-		if err := a.copy(filepath.ToSlash(relative), path, 0o755); err != nil {
+	for _, guestPath := range sortedMapKeys(r.rootfsFiles) {
+		if err := a.copy(guestPath, r.rootfsFiles[guestPath], 0o755); err != nil {
 			return err
 		}
 	}
-	programs, err := os.ReadDir(aux)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, program := range programs {
-		name := program.Name()
-		destination := "_main/test/syscalls/linux/" + name
-		switch {
-		case auxInBin[name]:
-			destination = "bin/" + name
-		case name == "test_app":
-			destination = "_main/test/cmd/test_app/test_app"
-		}
-		if err := a.copy(destination, filepath.Join(aux, name), 0o755); err != nil {
+	for _, guestPath := range sortedMapKeys(r.auxFiles) {
+		if err := a.copy(guestPath, r.auxFiles[guestPath], 0o755); err != nil {
 			return err
 		}
 	}
@@ -198,4 +170,13 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 		}
 	}
 	return nil
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

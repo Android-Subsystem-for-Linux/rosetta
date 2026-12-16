@@ -18,6 +18,8 @@ exports_files([
     "gfxstream.MODULE.bazel",
     "glm.BUILD.bazel",
     "glmark2.BUILD.bazel",
+    "gvisor_upstream.bzl",
+    "gvisor_upstream_prepare.py",
     "harmonyos_sans.BUILD.bazel",
     "khronos_api.patch",
     "libdrm.BUILD.bazel",
@@ -41,6 +43,7 @@ filegroup(
     srcs = [
         "box64_codegen.py",
         "box64_tests_manifest.py",
+        "gvisor_upstream_prepare.py",
     ],
 )
 

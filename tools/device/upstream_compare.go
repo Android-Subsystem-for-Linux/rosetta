@@ -49,7 +49,7 @@ func runUpstreamCompare(t *tool, arguments []string) error {
 		set.Usage()
 		return exitCode(2)
 	}
-	policy, err := loadUpstreamPolicy(filepath.Join(t.root, "3rdparty/gvisor"))
+	policy, err := t.loadUpstreamPolicy()
 	if err != nil {
 		return err
 	}

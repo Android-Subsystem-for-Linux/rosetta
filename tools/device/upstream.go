@@ -57,24 +57,25 @@ type plannedShard struct {
 
 // upstreamRun is one baseline run on one device; its results go to t.report.
 type upstreamRun struct {
-	t        *tool
-	d        *device
-	arch     string
-	build    string // tests/build/upstream/ARCH
-	bin      string
-	binFiles map[string]string
-	private  string // app-relative guest rootfs
-	root     string
-	cli      string
-	id       string
-	jobs     int
-	filter   string
-	probe    bool
-	env      []string
-	targets  []string
-	upstream *upstreamPolicy
-	policies map[string]targetPolicy
-	epoch    time.Time
+	t           *tool
+	d           *device
+	arch        string
+	bin         string
+	binFiles    map[string]string
+	rootfsFiles map[string]string
+	auxFiles    map[string]string
+	private     string // app-relative guest rootfs
+	root        string
+	cli         string
+	id          string
+	jobs        int
+	filter      string
+	probe       bool
+	env         []string
+	targets     []string
+	upstream    *upstreamPolicy
+	policies    map[string]targetPolicy
+	epoch       time.Time
 }
 
 // runUpstream runs the original gVisor syscall tests on the device through the installed APK
@@ -93,7 +94,7 @@ func runUpstreamWithBins(t *tool, arguments []string, binFiles map[string]string
 	supplemental := set.Int("supplemental-timeout", 0,
 		"seconds for each binary without an upstream syscall_test declaration")
 	set.BoolVar(&r.probe, "probe", false, "run standalone guest programs of -bin instead of GTest binaries")
-	set.StringVar(&r.bin, "bin", "", "directory of the guest programs (default tests/build/upstream/ARCH/bin)")
+	set.StringVar(&r.bin, "bin", "", "directory of custom guest programs (default: Bazel //tests/upstream targets)")
 	probeTimeout := set.Int("probe-timeout", 300, "seconds for each standalone program")
 	set.Var((*values)(&r.env), "env", "NAME=VALUE for the guest; repeatable")
 	if err := t.parse(set, arguments); err != nil {
@@ -108,50 +109,18 @@ func runUpstreamWithBins(t *tool, arguments []string, binFiles map[string]string
 	if r.jobs != 1 && r.jobs != 2 {
 		return fmt.Errorf("-jobs must be 1 or 2")
 	}
-	r.build = filepath.Join(t.root, "tests/build/upstream", r.arch)
-	switch {
-	case len(r.binFiles) > 0:
-	case r.probe && r.bin == "":
-		binaries, err := t.bazelBuild("", "//tests/upstream:probes")
-		if err != nil {
-			return err
-		}
-		r.binFiles = make(map[string]string, len(binaries))
-		for _, path := range binaries {
-			r.binFiles[filepath.Base(path)] = path
-		}
-	case r.bin == "":
-		r.bin = filepath.Join(r.build, "bin")
-	default:
-		r.bin = t.path(r.bin)
-	}
 	r.private = "files/upstream-rootfs-" + r.arch
 	r.root = "/data/user/0/" + appPackage + "/" + r.private
 	r.cli = t.cli()
 	r.id = strconv.FormatInt(time.Now().UnixNano(), 10)
-	if r.targets = set.Args(); len(r.targets) == 0 {
-		if len(r.binFiles) > 0 {
-			for name := range r.binFiles {
-				r.targets = append(r.targets, name)
-			}
-			sort.Strings(r.targets)
-		} else {
-			names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
-			if err != nil || len(names) == 0 {
-				return fmt.Errorf("no test binaries in %s; build them with bazel run //tools/device -- upstream-build", r.bin)
-			}
-			for _, name := range names {
-				r.targets = append(r.targets, filepath.Base(name))
-			}
-		}
-	}
-	var err error
-	if r.upstream, err = loadUpstreamPolicy(filepath.Join(t.root, "3rdparty/gvisor")); err != nil {
+	r.targets = set.Args()
+	if err := r.prepareInputs(); err != nil {
 		return err
 	}
 	if err := r.resolvePolicies(*supplemental, *probeTimeout); err != nil {
 		return err
 	}
+	var err error
 	if r.d, err = t.open(); err != nil {
 		return err
 	}
@@ -161,6 +130,173 @@ func runUpstreamWithBins(t *tool, arguments []string, binFiles map[string]string
 		return err
 	}
 	return status(min(failed, 1))
+}
+
+func (r *upstreamRun) prepareInputs() error {
+	r.rootfsFiles = map[string]string{}
+	r.auxFiles = map[string]string{}
+	policyTarget := "//tests/upstream:policy_json"
+
+	switch {
+	case len(r.binFiles) > 0:
+		policy, err := r.t.loadUpstreamPolicy()
+		if err != nil {
+			return err
+		}
+		r.upstream = policy
+		if len(r.targets) == 0 {
+			for name := range r.binFiles {
+				r.targets = append(r.targets, name)
+			}
+			sort.Strings(r.targets)
+		}
+		return nil
+
+	case r.probe && r.bin == "":
+		byTarget, _, err := r.t.bazelBuildOutputs("", policyTarget, "//tests/upstream:probes")
+		if err != nil {
+			return err
+		}
+		policyPath, err := firstTargetOutput(byTarget, policyTarget)
+		if err != nil {
+			return err
+		}
+		if r.upstream, err = loadUpstreamPolicyFile(policyPath); err != nil {
+			return err
+		}
+		probes, err := targetOutputs(byTarget, "//tests/upstream:probes")
+		if err != nil {
+			return err
+		}
+		r.binFiles = make(map[string]string, len(probes))
+		for _, path := range probes {
+			r.binFiles[filepath.Base(path)] = path
+		}
+		if len(r.targets) == 0 {
+			for name := range r.binFiles {
+				r.targets = append(r.targets, name)
+			}
+			sort.Strings(r.targets)
+		}
+		return nil
+
+	case r.probe:
+		r.bin = r.t.path(r.bin)
+		policy, err := r.t.loadUpstreamPolicy()
+		if err != nil {
+			return err
+		}
+		r.upstream = policy
+		return r.discoverCustomBins()
+
+	default:
+		auxTarget := "//tests/upstream:aux_" + r.arch
+		rootfsTarget := "//tests/upstream:rootfs_" + r.arch
+		buildTargets := []string{policyTarget, auxTarget, rootfsTarget}
+		binsTarget := "//tests/upstream:bins_" + r.arch
+		switch {
+		case r.bin != "":
+			r.bin = r.t.path(r.bin)
+		case len(r.targets) == 0:
+			buildTargets = append(buildTargets, binsTarget)
+		default:
+			for _, name := range r.targets {
+				buildTargets = append(buildTargets, "@gvisor_upstream_tests//:"+r.arch+"_"+name)
+			}
+		}
+		byTarget, _, err := r.t.bazelBuildOutputs("", buildTargets...)
+		if err != nil {
+			return err
+		}
+		policyPath, err := firstTargetOutput(byTarget, policyTarget)
+		if err != nil {
+			return err
+		}
+		if r.upstream, err = loadUpstreamPolicyFile(policyPath); err != nil {
+			return err
+		}
+		rootfsPaths, err := targetOutputs(byTarget, rootfsTarget)
+		if err != nil {
+			return err
+		}
+		for _, path := range rootfsPaths {
+			rel, err := upstreamRootfsGuestPath(r.arch, path)
+			if err != nil {
+				return err
+			}
+			r.rootfsFiles[rel] = path
+		}
+		auxPaths, err := targetOutputs(byTarget, auxTarget)
+		if err != nil {
+			return err
+		}
+		for _, path := range auxPaths {
+			r.auxFiles[upstreamAuxGuestPath(filepath.Base(path))] = path
+		}
+		switch {
+		case r.bin != "":
+			return r.discoverCustomBins()
+		case len(r.targets) == 0:
+			bins, err := targetOutputs(byTarget, binsTarget)
+			if err != nil {
+				return err
+			}
+			r.binFiles = make(map[string]string, len(bins))
+			for _, path := range bins {
+				name := filepath.Base(path)
+				r.binFiles[name] = path
+				r.targets = append(r.targets, name)
+			}
+			sort.Strings(r.targets)
+			return nil
+		default:
+			r.binFiles = make(map[string]string, len(r.targets))
+			for _, name := range r.targets {
+				path, err := firstTargetOutput(byTarget, "@gvisor_upstream_tests//:"+r.arch+"_"+name)
+				if err != nil {
+					return err
+				}
+				r.binFiles[name] = path
+			}
+			return nil
+		}
+	}
+}
+
+func (r *upstreamRun) discoverCustomBins() error {
+	if len(r.targets) > 0 {
+		return nil
+	}
+	names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
+	if err != nil || len(names) == 0 {
+		return fmt.Errorf("no test binaries in %s", r.bin)
+	}
+	for _, name := range names {
+		r.targets = append(r.targets, filepath.Base(name))
+	}
+	sort.Strings(r.targets)
+	return nil
+}
+
+func upstreamRootfsGuestPath(arch, hostPath string) (string, error) {
+	marker := "upstream_rootfs_" + arch + "/"
+	slash := filepath.ToSlash(hostPath)
+	_, rel, ok := strings.Cut(slash, marker)
+	if !ok || rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+		return "", fmt.Errorf("cannot derive guest rootfs path from %s (expected %s)", hostPath, marker)
+	}
+	return rel, nil
+}
+
+func upstreamAuxGuestPath(name string) string {
+	switch name {
+	case "test_app":
+		return "_main/test/cmd/test_app/test_app"
+	case "rseq":
+		return "_main/test/syscalls/linux/rseq/rseq"
+	default:
+		return "_main/test/syscalls/linux/" + name
+	}
 }
 
 func (r *upstreamRun) resolvePolicies(supplemental, probeTimeout int) error {
@@ -332,21 +468,13 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 		elf[target] = sum
 	}
 	inputs := map[string]string{}
-	for _, directory := range []string{"lib", "aux"} {
-		dirPath := filepath.Join(r.build, directory)
-		if _, err := os.Stat(dirPath); os.IsNotExist(err) && r.probe {
-			continue
-		}
-		err := filepath.WalkDir(dirPath, func(path string, entry os.DirEntry, err error) error {
-			if err != nil || !entry.Type().IsRegular() {
-				return err
+	for _, collection := range []map[string]string{r.rootfsFiles, r.auxFiles} {
+		for guestPath, hostPath := range collection {
+			sum, err := fileDigest(hostPath)
+			if err != nil {
+				return nil, err
 			}
-			relative, _ := filepath.Rel(r.t.root, path)
-			inputs[relative], err = fileDigest(path)
-			return err
-		})
-		if err != nil {
-			return nil, err
+			inputs[guestPath] = sum
 		}
 	}
 	cli, err := fileDigest(r.cli)

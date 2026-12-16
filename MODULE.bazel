@@ -18,7 +18,9 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_python", version = "2.5.2")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "protobuf", version = "37.0")
+bazel_dep(name = "abseil-cpp", version = "20260526.0", repo_name = "com_google_absl")
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1", repo_name = "com_google_googletest")
+bazel_dep(name = "google_benchmark", version = "1.10.0", repo_name = "com_google_benchmark")
 
 bazel_dep(name = "rules_rust", version = "0.75.0")
 
@@ -536,6 +538,75 @@ deb_packages.sysroot(
     },
 )
 
+# Runtime rootfs libraries and GNU bash/sleep for upstream gVisor syscall tests
+# (reuses the exact same pinned Debian .deb packages as each cross-compilation sysroot).
+deb_packages.members(
+    name = "upstream_rootfs_arm64",
+    executable_prefixes = [
+        "bin/",
+        "lib/",
+    ],
+    members = {
+        "bash-5.2.21-2-arm64.deb!bin/bash": "bin/bash",
+        "coreutils-9.4-3.1-arm64.deb!usr/bin/sleep": "bin/sleep",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/ld-linux-aarch64.so.1": "lib/ld-linux-aarch64.so.1",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libc.so.6": "lib/aarch64-linux-gnu/libc.so.6",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libm.so.6": "lib/aarch64-linux-gnu/libm.so.6",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libnss_dns.so.2": "lib/aarch64-linux-gnu/libnss_dns.so.2",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libnss_files.so.2": "lib/aarch64-linux-gnu/libnss_files.so.2",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libresolv.so.2": "lib/aarch64-linux-gnu/libresolv.so.2",
+        "libgcc-s1-14-20240330-1.deb!usr/lib/aarch64-linux-gnu/libgcc_s.so.1": "lib/aarch64-linux-gnu/libgcc_s.so.1",
+        "libc++1-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libc++.so.1.0": "lib/aarch64-linux-gnu/libc++.so.1",
+        "libc++abi1-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libc++abi.so.1.0": "lib/aarch64-linux-gnu/libc++abi.so.1",
+        "libunwind-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libunwind.so.1.0": "lib/aarch64-linux-gnu/libunwind.so.1",
+        "libtinfo6-6.4+20240113-1-arm64.deb!usr/lib/aarch64-linux-gnu/libtinfo.so.6.4": "lib/aarch64-linux-gnu/libtinfo.so.6",
+    },
+    urls = {
+        "bash-5.2.21-2-arm64.deb": _DEBIAN_2024 + "/b/bash/bash_5.2.21-2_arm64.deb",
+        "coreutils-9.4-3.1-arm64.deb": _DEBIAN_2024 + "/c/coreutils/coreutils_9.4-3.1_arm64.deb",
+        "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
+        "libgcc-s1-14-20240330-1.deb": _DEBIAN_2024 + "/g/gcc-14/libgcc-s1_14-20240330-1_arm64.deb",
+        "libc++1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_arm64.deb",
+        "libc++abi1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_arm64.deb",
+        "libunwind-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_arm64.deb",
+        "libtinfo6-6.4+20240113-1-arm64.deb": _DEBIAN_2024 + "/n/ncurses/libtinfo6_6.4%2B20240113-1_arm64.deb",
+    },
+)
+
+deb_packages.members(
+    name = "upstream_rootfs_x86_64",
+    executable_prefixes = [
+        "bin/",
+        "lib/",
+        "lib64/",
+    ],
+    members = {
+        "bash-5.3-4-amd64.deb!usr/bin/bash": "bin/bash",
+        "coreutils-9.10-1-amd64.deb!usr/bin/sleep": "bin/sleep",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "lib64/ld-linux-x86-64.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libc.so.6": "lib/x86_64-linux-gnu/libc.so.6",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libm.so.6": "lib/x86_64-linux-gnu/libm.so.6",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libnss_dns.so.2": "lib/x86_64-linux-gnu/libnss_dns.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libnss_files.so.2": "lib/x86_64-linux-gnu/libnss_files.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libresolv.so.2": "lib/x86_64-linux-gnu/libresolv.so.2",
+        "libgcc-s1-16.2.0-3-amd64.deb!usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "lib/x86_64-linux-gnu/libgcc_s.so.1",
+        "libc++1-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libc++.so.1.0": "lib/x86_64-linux-gnu/libc++.so.1",
+        "libc++abi1-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libc++abi.so.1.0": "lib/x86_64-linux-gnu/libc++abi.so.1",
+        "libunwind-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libunwind.so.1.0": "lib/x86_64-linux-gnu/libunwind.so.1",
+        "libtinfo6-6.6+20260608-2-amd64.deb!usr/lib/x86_64-linux-gnu/libtinfo.so.6.6": "lib/x86_64-linux-gnu/libtinfo.so.6",
+    },
+    urls = {
+        "bash-5.3-4-amd64.deb": _DEBIAN_2026 + "/b/bash/bash_5.3-4_amd64.deb",
+        "coreutils-9.10-1-amd64.deb": _DEBIAN_2026 + "/c/coreutils/coreutils_9.10-1_amd64.deb",
+        "libc6-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_amd64.deb",
+        "libgcc-s1-16.2.0-3-amd64.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-s1_16.2.0-3_amd64.deb",
+        "libc++1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_amd64.deb",
+        "libc++abi1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_amd64.deb",
+        "libunwind-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_amd64.deb",
+        "libtinfo6-6.6+20260608-2-amd64.deb": _DEBIAN_2026 + "/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb",
+    },
+)
+
 use_repo(
     deb_packages,
     "guest_busybox",
@@ -543,7 +614,20 @@ use_repo(
     "linux_arm64_gnu_sysroot",
     "linux_arm64_musl_sysroot",
     "linux_x86_64_gnu_sysroot",
+    "upstream_rootfs_arm64",
+    "upstream_rootfs_x86_64",
 )
+
+gvisor_upstream = use_extension("//bazel/overlays:gvisor_upstream.bzl", "gvisor_upstream")
+gvisor_upstream.tests(
+    name = "gvisor_upstream_tests",
+    bazel_version = "9.3.3",
+    commit = "78acc7acc9a0a988c2326cef75bda80f69c59723",
+    release = "release-20261207.0",
+    strip_prefix = "gvisor-78acc7acc9a0a988c2326cef75bda80f69c59723",
+    url = "https://github.com/google/gvisor/archive/78acc7acc9a0a988c2326cef75bda80f69c59723.tar.gz",
+)
+use_repo(gvisor_upstream, "gvisor_upstream_tests")
 
 # ---------------------------------------------------------------------------
 # 2. Unified Android NDK + SDK repo (reuses NDK LLVM 21 + libclang + Python 3.11.4;
@@ -582,6 +666,21 @@ use_repo(go_sdk, "go_sdk")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
+go_deps.module(
+    path = "github.com/cenkalti/backoff",
+    sum = "h1:tNowT99t7UNflLxfYYSlKYsBpXdEet03Pg2g16Swow4=",
+    version = "v2.2.1+incompatible",
+)
+go_deps.module(
+    path = "github.com/creack/pty",
+    sum = "h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=",
+    version = "v1.1.24",
+)
+go_deps.module(
+    path = "github.com/google/subcommands",
+    sum = "h1:8nlgEAjIalk6uj/CGKCdOO8CQqTeysvcW4RFZ6HbkGM=",
+    version = "v1.0.2-0.20190508160503-636abe8753b8",
+)
 go_deps.gazelle_default_attributes(
     directives = [
         "gazelle:proto disable_global",
@@ -610,6 +709,7 @@ go_deps.module_override(
 )
 use_repo(
     go_deps,
+    "com_github_cenkalti_backoff",
     "com_github_containerd_cgroups_v3",
     "com_github_containerd_containerd_api",
     "com_github_containerd_containerd_v2",
@@ -619,8 +719,10 @@ use_repo(
     "com_github_containerd_platforms",
     "com_github_containerd_plugin",
     "com_github_containerd_typeurl_v2",
+    "com_github_creack_pty",
     "com_github_erofs_go_erofs",
     "com_github_google_btree",
+    "com_github_google_subcommands",
     "com_github_hashicorp_golang_lru_v2",
     "com_github_moby_buildkit",
     "com_github_moby_go_archive",
@@ -636,7 +738,6 @@ use_repo(
     "com_github_tonistiigi_dchapes_mode",
     "com_github_tonistiigi_fsutil",
     "dev_gvisor_gvisor",
-    "net_starlark_go",
     "org_golang_google_grpc",
     "org_golang_google_grpc_cmd_protoc_gen_go_grpc",
     "org_golang_google_protobuf",

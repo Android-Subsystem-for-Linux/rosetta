@@ -1,6 +1,6 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261207.0`（`78acc7acc9a0a988c2326cef75bda80f69c59723`，固定于 `tools/device/upstream_policy.go`，与 `3rdparty/gvisor` 同一 release）的原版 syscall ELF。验收环境为 API36、4 KiB、Jobs2；超时、分片、隔离目标与单跑复验口径统一见[上游系统调用测试](../../docs/testing/upstream-tests.md)。
+使用 gVisor `release-20261207.0`（`78acc7acc9a0a988c2326cef75bda80f69c59723`，固定于 `MODULE.bazel` 的 `gvisor_upstream.tests`，与 `3rdparty/gvisor` 同一 release）的原版 syscall ELF，由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 经 Bazel（支持本地或 BuildBuddy RBE，不依赖 Docker）声明式交叉编译并导出执行策略。验收环境为 API36、4 KiB、Jobs2；超时、分片、隔离目标与单跑复验口径统一见[上游系统调用测试](../../docs/testing/upstream-tests.md)。
 
 这套 baseline 用于 **ARM64 验收**。保留 `-arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。设备规则（清数据、安装时机、前台条件）见[测试总览](../../docs/testing/overview.md#设备规则)。
 
@@ -13,18 +13,18 @@ adb -s <设备> uninstall com.github.rosetta.app
 adb -s <设备> install bazel-bin/app/outputs/apk/debug/rosetta-debug.apk
 adb -s <设备> install bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-bazel run --config=local //tools/device -- upstream-build
-bazel run --config=local //tools/device -- upstream -serial <设备> -supplemental-timeout 900
-# 需要复验时，单独运行一个完整目标并把原始结果放入本轮目录
-bazel run --config=local //tools/device -- upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test
-bazel run --config=local //tools/device -- upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json
+# upstream 会按需经 Bazel 构建 //tests/upstream 下的原版测试件、aux、运行库与 policy.json（开启 RBE 时推荐 --config=rbe_run）
+bazel run --config=rbe_run //tools/device -- upstream -serial <设备> -supplemental-timeout 900
+# 需要复验时，单独运行一个完整目标（仅构建对应单个目标与运行库）并把原始结果放入本轮目录
+bazel run --config=rbe_run //tools/device -- upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test
+bazel run --config=rbe_run //tools/device -- upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json
 ```
 
 ## 常用子命令与参数
 
 | 子命令 / 参数 | 作用与约束 |
 |---|---|
-| `upstream-build` | 在 arm64 Linux 容器内按 `upstream_policy.go` 固定版本构建测试件至 `tests/build/upstream/<架构>/`；宿主 Docker 须挂载仓库目录（colima 需 `--mount`），已有产物无需重跑 |
+| `bazel build //tests/upstream:bundle_{arm64,x86_64}` | 声明式预热全部 266 项原版测试件、辅助程序（`rseq`/`test_app` 等）、Debian 运行库与 `policy.json`（兼容 `--config=rbe`）；`upstream` 运行时也会按需自动触发 |
 | `-supplemental-timeout 900` | 仅为缺少上游测试声明的补充诊断 ELF 设置超时预算，不覆盖上游目标；缺省时拒绝运行 |
 | `-report <目录>` | 指定新的结果目录（缺省 `tests/build/reports/upstream-<时间>`）；已冻结目录不可覆盖 |
 | 末尾 `<目标名...>` / `-filter` | 选择部分目标或定点过滤诊断；`-filter` 结果会记录过滤条件，不能冒充完整目标 |

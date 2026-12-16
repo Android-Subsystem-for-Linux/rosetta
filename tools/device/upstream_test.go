@@ -119,3 +119,27 @@ func TestReportsWithoutCLIFingerprintAreRejected(t *testing.T) {
 		t.Fatal("identical inputs were rejected")
 	}
 }
+
+func TestUpstreamRootfsAndAuxGuestPaths(t *testing.T) {
+	got, err := upstreamRootfsGuestPath("arm64", "/cache/external/+deb_packages+upstream_rootfs_arm64/lib/aarch64-linux-gnu/libc++.so.1")
+	if err != nil || got != "lib/aarch64-linux-gnu/libc++.so.1" {
+		t.Fatalf("arm64 rootfs path = %q, %v", got, err)
+	}
+	got, err = upstreamRootfsGuestPath("x86_64", "/cache/external/+deb_packages+upstream_rootfs_x86_64/lib64/ld-linux-x86-64.so.2")
+	if err != nil || got != "lib64/ld-linux-x86-64.so.2" {
+		t.Fatalf("x86_64 rootfs path = %q, %v", got, err)
+	}
+	if _, err := upstreamRootfsGuestPath("arm64", "/unrelated/path/libc.so.6"); err == nil {
+		t.Fatal("expected error for unrelated path")
+	}
+	for name, want := range map[string]string{
+		"test_app":            "_main/test/cmd/test_app/test_app",
+		"rseq":                "_main/test/syscalls/linux/rseq/rseq",
+		"exec_basic_workload": "_main/test/syscalls/linux/exec_basic_workload",
+		"exit_script":         "_main/test/syscalls/linux/exit_script",
+	} {
+		if got := upstreamAuxGuestPath(name); got != want {
+			t.Errorf("upstreamAuxGuestPath(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
