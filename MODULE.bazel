@@ -437,7 +437,7 @@ deb_packages.sysroot(
     },
 )
 
-# Linux ARM64 static musl sysroot (a64bench, static guest tests; replaces Zig)
+# Linux ARM64 static musl sysroot (static guest tests & ntsync; replaces Zig)
 deb_packages.sysroot(
     name = "linux_arm64_musl_sysroot",
     extra_symlinks = {
@@ -686,22 +686,6 @@ crate.from_cargo(
     ],
 )
 use_repo(crate, "crates")
-
-# Isolated crate universe for the standalone a64bench Linux ARM64 musl guest benchmark.
-a64bench_crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
-a64bench_crate.render_config(
-    generate_target_compatible_with = False,
-)
-a64bench_crate.from_cargo(
-    name = "a64bench_crates",
-    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
-    cargo_lockfile = "//tests/bench/a64bench:Cargo.lock",
-    manifests = ["//tests/bench/a64bench:Cargo.toml"],
-    supported_platform_triples = [
-        "aarch64-unknown-linux-musl",
-    ],
-)
-use_repo(a64bench_crate, "a64bench_crates")
 
 # ---------------------------------------------------------------------------
 # 5. Single Node.js 26.15.0 hermetic toolchain (digests locked in MODULE.bazel.lock)

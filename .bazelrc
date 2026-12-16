@@ -73,7 +73,7 @@ build:android_release --stamp
 build:linux_arm64_gnu --platforms=//bazel/platforms:linux_arm64_gnu
 build:linux_arm64_gnu --compilation_mode=opt
 
-# Linux ARM64 static musl builds (a64bench, guest tests)
+# Linux ARM64 static musl builds (static guest tests & ntsync)
 build:linux_arm64_musl --platforms=//bazel/platforms:linux_arm64_musl
 build:linux_arm64_musl --compilation_mode=opt
 

@@ -10,13 +10,9 @@ exports_files([
 go_library(
     name = "device_lib",
     srcs = [
-        "a64bench.go",
-        "a64dispatch.go",
         "adb.go",
         "audio.go",
         "box64.go",
-        "box64bench.go",
-        "box64bench_summary.go",
         "build.go",
         "cpubench.go",
         "cpubench_run.go",

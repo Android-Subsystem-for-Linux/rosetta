@@ -393,3 +393,14 @@ func (c *cpubench) summarize() error {
 	}
 	return writeJSON(filepath.Join(c.t.report, "summary.json"), summary)
 }
+
+func median(values []float64) float64 {
+	sorted := slices.Sorted(slices.Values(values))
+	if len(sorted) == 0 {
+		return 0
+	}
+	if middle := len(sorted) / 2; len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[len(sorted)/2-1] + sorted[len(sorted)/2]) / 2
+}

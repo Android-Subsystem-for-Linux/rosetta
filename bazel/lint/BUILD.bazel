@@ -59,12 +59,8 @@ py_test(
     ] + [
         "$(locations %s)" % t
         for t in _RUST_2024_TARGETS
-    ] + [
-        "--edition-2021",
-        "$(locations //tests/bench/a64bench:rust_srcs)",
     ],
     data = _RUST_2024_TARGETS + [
-        "//tests/bench/a64bench:rust_srcs",
         "@rules_rust//tools/upstream_wrapper:rustfmt",
     ],
     main = "format.py",
@@ -79,12 +75,9 @@ py_test(
     ] + [
         "$(locations %s)" % t
         for t in _RUST_2024_TARGETS
-    ] + [
-        "$(locations //tests/bench/a64bench:rust_srcs)",
     ],
     data = _RUST_2024_TARGETS + [
         "//runtime/core/shim:asm_srcs",
-        "//tests/bench/a64bench:rust_srcs",
     ],
     main = "no_handwritten_c_ffi.py",
 )

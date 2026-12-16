@@ -43,12 +43,10 @@ def main() -> int:
     parser.add_argument("--clang-format", default="")
     parser.add_argument("--ktlint", default="")
     parser.add_argument("--edition-2024", nargs="*", default=[])
-    parser.add_argument("--edition-2021", nargs="*", default=[])
     args = parser.parse_args()
 
     if args.check_rustfmt:
         rc = run_rustfmt(args.rustfmt, "2024", args.edition_2024, check=True)
-        rc |= run_rustfmt(args.rustfmt, "2021", args.edition_2021, check=True)
         return 1 if rc != 0 else 0
 
     ws = os.environ.get("BUILD_WORKSPACE_DIRECTORY")
@@ -61,7 +59,6 @@ def main() -> int:
         ["bazel/overlays", "contracts", "framework", "guest", "runtime", "tests/bench/gfxbench", "tools"],
         (".rs",),
     )
-    rust_2021 = collect_files(ws, ["tests/bench/a64bench/src"], (".rs",))
     go_files = collect_files(
         ws,
         ["runtime/core/sentry", "tests", "tools"],
@@ -83,7 +80,6 @@ def main() -> int:
     )
 
     rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False)
-    rc |= run_rustfmt(args.rustfmt, "2021", rust_2021, check=False)
     if args.gofmt and go_files:
         rc |= subprocess.run([args.gofmt, "-w"] + go_files, check=False).returncode
     if args.clang_format and cpp_files:

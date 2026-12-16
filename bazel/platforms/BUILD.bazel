@@ -104,7 +104,7 @@ platform(
     ],
 )
 
-# Linux ARM64 静态 musl 平台（a64bench、静态客体测试，LLVM + Debian musl-dev sysroot）
+# Linux ARM64 静态 musl 平台（ntsync、静态客体测试，LLVM + Debian musl-dev sysroot）
 platform(
     name = "linux_arm64_musl",
     constraint_values = [
@@ -114,7 +114,7 @@ platform(
     ],
 )
 
-# Linux x86_64 glibc 平台（cpubench/box64bench/jitbench 与 xta64 裸机汇编测试，LLVM + Debian amd64 sysroot）
+# Linux x86_64 glibc 平台（cpubench、上游 x64 测试与 xta64 裸机汇编测试，LLVM + Debian amd64 sysroot）
 platform(
     name = "linux_x86_64_gnu",
     constraint_values = [
