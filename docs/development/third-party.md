@@ -38,7 +38,6 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@libyuv` | `1993`（`8fde69a1`） | Chromium `libyuv`（BSD-3-Clause，不含 `libjpeg_turbo`），Android ARM64 开启 NEON/SVE2 编为独立 16 KB 对齐 `libyuv.so` 并随 `runtime/display` 打包入 APK（`licenses/display/libyuv-LICENSE.txt`），宿主提供 `.so`/`.dylib` 供单测，经 `bindgen` 生成绑定供 `librosetta_display.so` 完成 BGRA↔RGBA 通道交换与 `YUV_420_888 → NV12` 转换 |
 | `@wayland` | `1.26.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.50` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
-| `@mesa` | `6e4a7708` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 固定；搭配 `bazel/overlays/mesa_guest_vulkan.patch` 与 `bazel/overlays/mesa_linux_vulkan.BUILD.frag` 交叉编译 Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）与无 LLVM Mesa Zink 桌面 GL 4.6 后端（动态链接 `libdrm.so.2` 与 Debian sysroot `libz.so.1`） |
 | `@libdrm` | `2.4.124` | 按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
 | `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库（裁剪保留 UI 实际使用的 6 个字重：SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩）与官方 `LICENSE.txt`，打包于 APK `assets/fonts/harmonyos-sans/` 与 `assets/licenses/app/`，仅供 Android Compose UI 与 Arcane WebUI 使用 |
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），由 `//guest/init:payload` 打入 `assets/mnt.erofs` 的 `opt/init/tini`（随镜像只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 只读 bind 到 `/sbin/docker-init`） |
@@ -81,6 +80,7 @@ Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-r
 | `arcane` | getarcaneapp/arcane | fork | App 内置的容器管理界面（原生 Bzlmod 构建） | [arcane 补丁](forks.md#3rdpartyarcane) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/media/rendering.md) |
 | `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/media/rendering.md) |
+| `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
 | `oboe-rs` | katyo/oboe-rs | fork | Android 音频 Oboe 绑定与独立 `liboboe.so` 构建 | [oboe-rs 补丁](forks.md#3rdpartyoboe-rs) · [音频系统](../subsystems/media/audio.md) |
 | `box64` | ptitSeb/box64 | 原版（`v0.4.4`） | `guest/xta64` 的兼容层源码与官方测试集 | [x64 验收](../testing/x64-validation.md) |
 

@@ -877,14 +877,15 @@ uv_lock.from_file(
 use_repo(uv_lock, "devtools_py")
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
-submodules.gfxstream(
-    mesa_zink_driver_dir = "/mnt/asl/opt/graphics/lib/zink/private",
+submodules.mesa(
+    zink_driver_dir = "/mnt/asl/opt/graphics/lib/zink/private",
 )
 use_repo(
     submodules,
     "box64_src",
     "gfxstream",
     "gvisor_sandbox_options",
+    "mesa",
 )
 
 bazel_dep(name = "arcane", version = "3.2.1")

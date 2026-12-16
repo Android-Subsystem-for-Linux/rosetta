@@ -7187,8 +7187,7 @@
       "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz": "ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379",
       "https://github.com/pallets/markupsafe/archive/63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a.tar.gz": "c8e927cd94c15c119b0271d29832b39b0025678e7d6aa3b4a21b94e8a87574ea",
       "https://github.com/sqlalchemy/mako/archive/51505647100b7cf20a79b496bc12dec379ac9cdc.tar.gz": "6fa66e35a38b666b1ff9a9ed1af98d3bdb713a44ad33c9fa7c84a9654d35f21e",
-      "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz": "93770ddc907957b37cefeeac25a80a2b9ae98821fded5b357d61648e67fd71c6",
-      "https://gitlab.freedesktop.org/mesa/mesa/-/archive/6e4a77089e1db6cb6269ec694de3a1a131f96689/mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689.tar.gz": "e9740d99da5212a66799c467a2ca584d804a447c5d2419832f1e455cc9170cd8"
+      "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz": "93770ddc907957b37cefeeac25a80a2b9ae98821fded5b357d61648e67fd71c6"
     },
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
       "37.2:37.0.0": {

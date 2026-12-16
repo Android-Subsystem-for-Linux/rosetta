@@ -1,5 +1,5 @@
-# External dependencies required by @gfxstream guest libraries (Mesa guest platform,
-# libdrm, Mako/MarkupSafe/PyYAML, and Mesa's isolated magma-gpu Rust crates).
+# External dependencies required by @gfxstream and @mesa guest libraries (libdrm,
+# Mako/MarkupSafe/PyYAML, and Mesa's isolated magma-gpu Rust crates).
 # Reuses @protobuf, @rules_rust, @rules_python, and @ndk_tools from root.
 
 gfxstream_remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps", isolate = True)
@@ -27,23 +27,11 @@ gfxstream_remote_deps.archive(
     strip_prefix = "pyyaml-41309b0bcb4559edb1d691d47199035ef539d785",
     url = "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz",
 )
-gfxstream_remote_deps.archive(
-    name = "mesa",
-    build_file = "@gfxstream//third_party/mesa:BUILD.mesa.bazel",
-    extra_patch_args = ["--ignore-whitespace"],
-    patches = [
-        "@gfxstream//third_party/mesa:PATCH.0001_disable_vk_envvar_modification_for_testing.patch",
-        "//bazel/overlays:mesa_guest_vulkan.patch",
-    ],
-    strip_prefix = "mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689",
-    url = "https://gitlab.freedesktop.org/mesa/mesa/-/archive/6e4a77089e1db6cb6269ec694de3a1a131f96689/mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689.tar.gz",
-)
 use_repo(
     gfxstream_remote_deps,
     "libdrm",
     "mako",
     "markupsafe",
-    "mesa",
     "pyyaml",
 )
 

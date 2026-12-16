@@ -15,6 +15,10 @@
 	path = 3rdparty/gvisor
 	url = https://github.com/Android-Subsystem-for-Linux/gvisor.git
 	branch = rosetta
+[submodule "3rdparty/mesa"]
+	path = 3rdparty/mesa
+	url = https://github.com/Android-Subsystem-for-Linux/mesa.git
+	branch = rosetta
 [submodule "3rdparty/mobileglues"]
 	path = 3rdparty/mobileglues
 	url = https://github.com/Android-Subsystem-for-Linux/MobileGlues.git
@@ -22,6 +26,10 @@
 [submodule "3rdparty/moby"]
 	path = 3rdparty/moby
 	url = https://github.com/Android-Subsystem-for-Linux/moby.git
+	branch = rosetta
+[submodule "3rdparty/oboe-rs"]
+	path = 3rdparty/oboe-rs
+	url = https://github.com/Android-Subsystem-for-Linux/oboe-rs.git
 	branch = rosetta
 [submodule "3rdparty/platforms"]
 	path = 3rdparty/platforms
@@ -35,7 +43,3 @@
 [submodule "3rdparty/box64"]
 	path = 3rdparty/box64
 	url = https://github.com/ptitSeb/box64.git
-[submodule "3rdparty/oboe-rs"]
-	path = 3rdparty/oboe-rs
-	url = https://github.com/Android-Subsystem-for-Linux/oboe-rs.git
-	branch = rosetta

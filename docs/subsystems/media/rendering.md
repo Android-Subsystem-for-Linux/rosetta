@@ -48,11 +48,12 @@ flowchart LR
    - 经 `rosetta_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 
-客体 `libasl-vulkan.so` 通过仓外补丁 [mesa_guest_vulkan.patch](../../../bazel/overlays/mesa_guest_vulkan.patch) 落地四项关键契约：
+客体 `libasl-vulkan.so` 通过 `3rdparty/mesa`（`rosetta` fork，详见 [mesa 补丁](../../development/forks.md#3rdpartymesa)）落地五项关键契约：
 
 - **硬件能力硬校验**：强制核对 `CAPSET_GFXSTREAM_VULKAN`，无硬件 Vulkan 时直接返回不可用；
 - **全链路显式同步零拷贝 WSI**：Wayland WSI 启用 `WSI_WL_BUFFER_NATIVE`（`zwp_linux_dmabuf_v1`）与 `wp_linux_drm_syncobj_v1` + `vk_drm_syncobj`（无 `wait_before_present` CPU 停顿）；同时编译开启 X11/XCB DRI3 WSI（`VK_KHR_xcb_surface` / `VK_KHR_xlib_surface`），支持 `Xwayland` 下的 Vulkan 应用；
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
+- **异步对象重置与外部围栏保序**：通过 `vulkanCapset::hasAsyncResets` 对普通 `vkReset{Fences,CommandPool,DescriptorPool,Event}` 启用无回包 `*AsyncGOOGLE` 编码与 `AddressSpaceStream` Type-1 及时冲刷，同时对外部 `SYNC_FD` 围栏保留同步重置，避免与跨通道 `GFXSTREAM_CREATE_EXPORT_SYNC_VK` 竞态；
 - **最小容器自足回退**：`libasl-vulkan.so` 与 Mesa Zink/gfxstream 客体库声明标准 `DT_NEEDED`（`libdrm.so.2`、`libz.so.1`、`libwayland-client.so.0` 与 `libxcb*.so`），并在 `lib/private/` 与 `lib/xta64/` 随包提供单份回退库——完整容器经 glibc SONAME 去重优先共享系统库，无系统库的最小容器自动回落到随包库。
 
 宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出（含非 blob `RESOURCE_CREATE_3D` `B8G8R8A8`/`B8G8R8X8` 统一以标准 NDK `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM` AHB 支撑并由 `ColorBufferGl` 处理 CPU `subUpdate`/`readPixels` R/B 字节序转换）、按客体共享组隔离的宿主原生 EGL 共享组与跨共享组 `EGLImage`/`EGLSyncKHR` 同步、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。

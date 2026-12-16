@@ -26,7 +26,6 @@ exports_files([
     "libsndfile.BUILD.bazel",
     "linkernsbypass.BUILD.bazel",
     "linux_ntsync.BUILD.bazel",
-    "mesa_guest_vulkan.patch",
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",
     "mimalloc.BUILD.bazel",

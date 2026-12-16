@@ -26,6 +26,41 @@ def _rewrite_gfxstream_build(rctx, src_path, dst_rel, extra_replaces = (), appen
         content = content + "\n" + append_text
     rctx.file(dst_rel, content, executable = False)
 
+_MESA_BUILD_REPLACES = (
+    (
+        '"@rutabaga//:__subpackages__",',
+        "",
+    ),
+    (
+        '"@gfxstream//:gfxstream",',
+        '"//visibility:public",',
+    ),
+    (
+        '"python3 $(execpath :',
+        '"$(execpath :',
+    ),
+    (
+        "CEREAL_VARIANT=guest python3 $(execpath :",
+        "CEREAL_VARIANT=guest $(execpath :",
+    ),
+    (
+        "@glslang//:glslangValidator",
+        "@mobileglues//:glslangValidator",
+    ),
+    (
+        'load("@rules_cc//cc:cc_binary.bzl", "cc_binary")',
+        'load("@rules_bison//bison:bison.bzl", "bison")\nload("@rules_cc//cc:cc_binary.bzl", "cc_binary")\nload("@rules_cc//cc:cc_import.bzl", "cc_import")\nload("@rules_flex//flex:flex.bzl", "flex")',
+    ),
+    (
+        '"VK_USE_PLATFORM_DISPLAY_KHR",',
+        '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",\n        "VK_USE_PLATFORM_XCB_KHR",\n        "VK_USE_PLATFORM_XLIB_KHR",',
+    ),
+    (
+        '"@zlib",',
+        '"@@//bazel/overlays:guest_zlib",',
+    ),
+)
+
 def _gfxstream_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     gfx = ws_root.get_child("3rdparty/gfxstream")
@@ -77,40 +112,6 @@ def _gfxstream_impl(rctx):
             ),
         },
         "mesa": {
-            "BUILD.mesa.bazel": (
-                (
-                    '"@rutabaga//:__subpackages__",',
-                    "",
-                ),
-                (
-                    '"@gfxstream//:gfxstream",',
-                    '"//visibility:public",',
-                ),
-                (
-                    '"python3 $(execpath :',
-                    '"$(execpath :',
-                ),
-                (
-                    "CEREAL_VARIANT=guest python3 $(execpath :",
-                    "CEREAL_VARIANT=guest $(execpath :",
-                ),
-                (
-                    "@glslang//:glslangValidator",
-                    "@mobileglues//:glslangValidator",
-                ),
-                (
-                    'load("@rules_cc//cc:cc_binary.bzl", "cc_binary")',
-                    'load("@rules_bison//bison:bison.bzl", "bison")\nload("@rules_cc//cc:cc_binary.bzl", "cc_binary")\nload("@rules_cc//cc:cc_import.bzl", "cc_import")\nload("@rules_flex//flex:flex.bzl", "flex")',
-                ),
-                (
-                    '"VK_USE_PLATFORM_DISPLAY_KHR",',
-                    '"VK_USE_PLATFORM_DISPLAY_KHR",\n        "VK_USE_PLATFORM_WAYLAND_KHR",\n        "VK_USE_PLATFORM_XCB_KHR",\n        "VK_USE_PLATFORM_XLIB_KHR",',
-                ),
-                (
-                    '"@zlib",',
-                    '"@@//bazel/overlays:guest_zlib",',
-                ),
-            ),
             "BUILD.drm.bazel": (
                 (
                     # Matches literal make-variable syntax inside upstream Mesa's BUILD.drm.bazel.
@@ -154,16 +155,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """
-                elif name == "mesa" and sub_name == "BUILD.mesa.bazel":
-                    frag_path = rctx.path(rctx.attr._mesa_linux_vulkan_frag)
-                    zink_frag_path = rctx.path(rctx.attr._mesa_linux_zink_frag)
-                    rctx.watch(frag_path)
-                    rctx.watch(zink_frag_path)
-                    zink_frag = rctx.read(zink_frag_path).replace(
-                        "@@MESA_ZINK_DRIVER_DIR@@",
-                        rctx.attr.mesa_zink_driver_dir,
-                    )
-                    append_text = rctx.read(frag_path) + "\n" + zink_frag
                 _rewrite_gfxstream_build(
                     rctx,
                     sub_entry,
@@ -213,7 +204,46 @@ licenses(["notice"])
 _gfxstream_repo = repository_rule(
     implementation = _gfxstream_impl,
     attrs = {
-        "mesa_zink_driver_dir": attr.string(mandatory = True),
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+    },
+)
+
+def _mesa_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    mesa = ws_root.get_child("3rdparty/mesa")
+
+    skip_top = {
+        ".git": True,
+        "BUILD.bazel": True,
+        "MODULE.bazel": True,
+        "REPO.bazel": True,
+    }
+    for entry in mesa.readdir():
+        if entry.basename in skip_top:
+            continue
+        rctx.symlink(entry, entry.basename)
+
+    frag_path = rctx.path(rctx.attr._mesa_linux_vulkan_frag)
+    zink_frag_path = rctx.path(rctx.attr._mesa_linux_zink_frag)
+    rctx.watch(frag_path)
+    rctx.watch(zink_frag_path)
+    zink_frag = rctx.read(zink_frag_path).replace(
+        "@@MESA_ZINK_DRIVER_DIR@@",
+        rctx.attr.zink_driver_dir,
+    )
+    append_text = rctx.read(frag_path) + "\n" + zink_frag
+    _rewrite_gfxstream_build(
+        rctx,
+        ws_root.get_child("3rdparty/gfxstream/third_party/mesa/BUILD.mesa.bazel"),
+        "BUILD.bazel",
+        extra_replaces = _MESA_BUILD_REPLACES,
+        append_text = append_text,
+    )
+
+_mesa_repo = repository_rule(
+    implementation = _mesa_impl,
+    attrs = {
+        "zink_driver_dir": attr.string(mandatory = True),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_mesa_linux_vulkan_frag": attr.label(
             default = Label("//bazel/overlays:mesa_linux_vulkan.BUILD.frag"),
@@ -240,20 +270,21 @@ _box64_repo = repository_rule(
 )
 
 def _submodules_ext_impl(mctx):
-    mesa_zink_driver_dir = ""
+    zink_driver_dir = ""
     for mod in mctx.modules:
         if not mod.is_root:
             continue
-        for tag in mod.tags.gfxstream:
-            if mesa_zink_driver_dir:
-                fail("submodules.gfxstream may only be declared once")
-            mesa_zink_driver_dir = tag.mesa_zink_driver_dir
-    if not mesa_zink_driver_dir:
-        fail("submodules.gfxstream(mesa_zink_driver_dir = ...) is required")
+        for tag in mod.tags.mesa:
+            if zink_driver_dir:
+                fail("submodules.mesa may only be declared once")
+            zink_driver_dir = tag.zink_driver_dir
+    if not zink_driver_dir:
+        fail("submodules.mesa(zink_driver_dir = ...) is required")
     _gvisor_sandbox_options_repo(name = "gvisor_sandbox_options")
-    _gfxstream_repo(
-        name = "gfxstream",
-        mesa_zink_driver_dir = mesa_zink_driver_dir,
+    _gfxstream_repo(name = "gfxstream")
+    _mesa_repo(
+        name = "mesa",
+        zink_driver_dir = zink_driver_dir,
     )
     _box64_repo(name = "box64_src")
     return mctx.extension_metadata(reproducible = True)
@@ -261,8 +292,8 @@ def _submodules_ext_impl(mctx):
 submodules = module_extension(
     implementation = _submodules_ext_impl,
     tag_classes = {
-        "gfxstream": tag_class(attrs = {
-            "mesa_zink_driver_dir": attr.string(mandatory = True),
+        "mesa": tag_class(attrs = {
+            "zink_driver_dir": attr.string(mandatory = True),
         }),
     },
 )
