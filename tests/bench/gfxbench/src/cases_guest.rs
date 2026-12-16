@@ -110,6 +110,14 @@ fn run_gbm_xrgb_inner(
         unsafe { gbm_lib.gbm_bo_destroy(bo) };
         return Err("gbm_bo_map(WRITE) failed".to_string());
     }
+    if stride < W * 4 {
+        // SAFETY: unmaps and destroys BO when driver reports undersized pitch.
+        unsafe {
+            gbm_lib.gbm_bo_unmap(bo, map_data);
+            gbm_lib.gbm_bo_destroy(bo);
+        }
+        return Err(format!("gbm_bo_map(WRITE) stride {stride} < {}", W * 4));
+    }
     for y in 0..H {
         for x in 0..W {
             let bgra: [u8; 4] = if y < H / 2 {
@@ -323,6 +331,14 @@ fn read_and_verify_gbm_cpu(
     if rptr.is_null() {
         return (cpu_bytes, Err("gbm_bo_map(READ) failed".to_string()));
     }
+    if read_stride < w * 4 {
+        // SAFETY: unmaps BO when driver reports undersized pitch.
+        unsafe { gbm_lib.gbm_bo_unmap(bo, read_map) };
+        return (
+            cpu_bytes,
+            Err(format!("gbm_bo_map(READ) stride {read_stride} < {}", w * 4)),
+        );
+    }
     for y in 0..h {
         for x in 0..w {
             let src_off = (y as usize) * (read_stride as usize) + (x as usize) * 4;
@@ -381,6 +397,34 @@ const MG_FS: &str = concat!(
     "void main() { fragColor = clamp(_14.color + _23.bias, 0.0, 1.0); }\n",
 );
 
+struct DesktopGlGuard<'a> {
+    e: &'a egl::Egl,
+    dpy: egl::types::EGLDisplay,
+    surf: egl::types::EGLSurface,
+    ctx: egl::types::EGLContext,
+    restore_gles_api: bool,
+}
+
+impl Drop for DesktopGlGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: tears down any live Desktop GL handles and restores EGL_OPENGL_ES_API on this thread.
+        unsafe {
+            if !self.ctx.is_null() {
+                let _ = self
+                    .e
+                    .MakeCurrent(self.dpy, ptr::null(), ptr::null(), ptr::null());
+                let _ = self.e.DestroyContext(self.dpy, self.ctx);
+            }
+            if !self.surf.is_null() {
+                let _ = self.e.DestroySurface(self.dpy, self.surf);
+            }
+            if self.restore_gles_api {
+                let _ = self.e.BindAPI(egl::OPENGL_ES_API);
+            }
+        }
+    }
+}
+
 pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchRecord {
     let case = "desktop_gl_mobileglues";
     let e = &loaded_egl.api;
@@ -398,6 +442,13 @@ pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchR
     if unsafe { e.BindAPI(egl::OPENGL_API) } == egl::FALSE {
         return BenchRecord::failure(case, "eglBindAPI(EGL_OPENGL_API) failed");
     }
+    let mut guard = DesktopGlGuard {
+        e,
+        dpy,
+        surf: ptr::null(),
+        ctx: ptr::null(),
+        restore_gles_api: true,
+    };
     let cfg_attribs = [
         egl::SURFACE_TYPE as egl::types::EGLint,
         egl::PBUFFER_BIT as egl::types::EGLint,
@@ -431,8 +482,8 @@ pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchR
         egl::NONE as egl::types::EGLint,
     ];
     // SAFETY: creates 128x128 Desktop GL pbuffer.
-    let surf = unsafe { e.CreatePbufferSurface(dpy, cfg, pbuf_attribs.as_ptr()) };
-    if surf.is_null() {
+    guard.surf = unsafe { e.CreatePbufferSurface(dpy, cfg, pbuf_attribs.as_ptr()) };
+    if guard.surf.is_null() {
         return BenchRecord::failure(case, "eglCreatePbufferSurface failed");
     }
     let ctx_attribs = [
@@ -450,18 +501,16 @@ pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchR
         ctx = unsafe { e.CreateContext(dpy, cfg, ptr::null(), fallback.as_ptr()) };
     }
     if ctx.is_null() {
-        // SAFETY: cleans up pbuffer and reads EGL error.
-        let err = unsafe {
-            let _ = e.DestroySurface(dpy, surf);
-            e.GetError()
-        };
+        // SAFETY: reads EGL error; `guard` destroys `surf` and restores GLES API on drop.
+        let err = unsafe { e.GetError() };
         return BenchRecord::failure(
             case,
             format!("eglCreateContext(EGL_OPENGL_API) failed 0x{err:x}"),
         );
     }
+    guard.ctx = ctx;
     // SAFETY: binds Desktop GL context before resolving Desktop GL symbols.
-    if unsafe { e.MakeCurrent(dpy, surf, surf, ctx) } == egl::FALSE {
+    if unsafe { e.MakeCurrent(dpy, guard.surf, guard.surf, guard.ctx) } == egl::FALSE {
         return BenchRecord::failure(case, "eglMakeCurrent(Desktop GL) failed");
     }
 
@@ -559,17 +608,14 @@ pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchR
         None
     };
 
-    // SAFETY: tears down Desktop GL resources and restores EGL_OPENGL_ES_API.
+    // SAFETY: releases Desktop GL objects while context is current; `guard` drops EGL handles and restores GLES API.
     unsafe {
         dgl.DeleteBuffers(1, &raw const ubo0);
         dgl.DeleteBuffers(1, &raw const ubo1);
         dgl.DeleteVertexArrays(1, &raw const vao);
         dgl.DeleteProgram(prog);
-        let _ = e.MakeCurrent(dpy, ptr::null(), ptr::null(), ptr::null());
-        let _ = e.DestroyContext(dpy, ctx);
-        let _ = e.DestroySurface(dpy, surf);
-        let _ = e.BindAPI(egl::OPENGL_ES_API);
     }
+    drop(guard);
 
     BenchRecord {
         case: case.to_string(),
@@ -667,7 +713,7 @@ fn run_kms_scanout_inner(
     let h = u32::from(kms.mode.vdisplay);
 
     // SAFETY: creates GBM device and scanout surface matching active virtual DRM mode.
-    let gbm_dev = unsafe { gbm_lib.gbm_create_device(kms.fd) };
+    let gbm_dev = unsafe { gbm_lib.gbm_create_device(kms.raw_fd()) };
     if gbm_dev.is_null() {
         return Err("gbm_create_device(/dev/dri/card0) failed".to_string());
     }

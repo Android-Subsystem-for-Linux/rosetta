@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,7 +99,54 @@ func TestParsers_SurfaceFlingerAndEglMtrack(t *testing.T) {
 		t.Fatalf("parseSurfaceFlingerLayers got (%d, %d), want (1, 0) (hidden RosettaFallback outside HWC layers must be ignored)", layers, fallbacks)
 	}
 	mem := "  Native Heap    12000\n  EGL mtrack     49152    49152        0\n"
-	if got := parseEglMtrackKiB(mem); got != 49152 {
-		t.Fatalf("parseEglMtrackKiB got %d, want 49152", got)
+	got, ok, err := parseEglMtrackKiB(mem)
+	if err != nil || !ok || got != 49152 {
+		t.Fatalf("parseEglMtrackKiB got (%d, %v, %v), want (49152, true, nil)", got, ok, err)
+	}
+	if _, ok, err := parseEglMtrackKiB("  Native Heap    12000\n"); err != nil || ok {
+		t.Fatalf("parseEglMtrackKiB missing line got ok=%v err=%v, want (false, nil)", ok, err)
+	}
+}
+
+func TestCompareGfxBench_RejectsZeroedAndMissingAuditFields(t *testing.T) {
+	base := writeTempJSONL(t, "before.jsonl", strings.Join([]string{
+		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0,"gbm_checksum":777}`,
+		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":60.0,"p50_ms":14.0,"p95_ms":16.0,"p99_ms":17.0,"max_ms":18.0,"gl_errors":0}`,
+		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":10240,"mtrack_delta_kib":0}`,
+	}, "\n")+"\n")
+
+	cand := writeTempJSONL(t, "after.jsonl", strings.Join([]string{
+		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0,"gbm_checksum":0}`,
+		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":0.0,"p50_ms":14.0,"p95_ms":16.0,"p99_ms":17.0,"max_ms":18.0,"gl_errors":0}`,
+		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0}`,
+	}, "\n")+"\n")
+
+	_, fails, err := compareGfxBench(base, cand)
+	if err != nil {
+		t.Fatalf("compareGfxBench unexpected err: %v", err)
+	}
+	joined := strings.Join(fails, "\n")
+	for _, want := range []string{
+		"gbm_checksum mismatch",
+		"FPS regressed",
+		"missing mtrack_delta_kib",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected failure containing %q, got:\n%s", want, joined)
+		}
+	}
+}
+
+func TestDemuxDockerStream_RejectsCorruptAndOversizedFrames(t *testing.T) {
+	badHeader := []byte(`{"message":"No such container"}`)
+	if _, _, err := demuxDockerStream(bytes.NewReader(badHeader), nil); err == nil {
+		t.Fatal("expected error for non-multiplexed JSON body, got nil")
+	}
+
+	var oversized [8]byte
+	oversized[0] = 1
+	binary.BigEndian.PutUint32(oversized[4:8], maxDockerFrameBytes+1)
+	if _, _, err := demuxDockerStream(bytes.NewReader(oversized[:]), nil); err == nil {
+		t.Fatal("expected error for oversized docker stream frame, got nil")
 	}
 }

@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use std::mem::size_of;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 #[allow(
@@ -44,7 +45,7 @@ pub fn load_gbm() -> Result<gbm::GbmLib, String> {
 }
 
 pub struct KmsDisplay {
-    pub fd: i32,
+    fd: OwnedFd,
     pub crtc_id: u32,
     pub connector_id: u32,
     pub mode: sys::drm_mode_modeinfo,
@@ -66,22 +67,28 @@ fn ioctl_retry<T>(fd: i32, req: libc::c_ulong, arg: &mut T) -> Result<(), String
 }
 
 impl KmsDisplay {
+    pub fn raw_fd(&self) -> i32 {
+        self.fd.as_raw_fd()
+    }
+
     pub fn open_card0() -> Result<Self, String> {
         let path = std::ffi::CString::new("/dev/dri/card0").map_err(|e| e.to_string())?;
         // SAFETY: `path` is NUL-terminated.
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
-        if fd < 0 {
+        let raw_fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+        if raw_fd < 0 {
             return Err(format!(
                 "open /dev/dri/card0 failed: {}",
                 std::io::Error::last_os_error()
             ));
         }
+        // SAFETY: `raw_fd` is a newly opened descriptor exclusively owned by `fd`.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let mut res = sys::drm_mode_card_res::default();
-        if let Err(e) = ioctl_retry(fd, sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES, &mut res) {
-            // SAFETY: closes owned fd on failure.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
+        ioctl_retry(
+            fd.as_raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES,
+            &mut res,
+        )?;
         let mut crtcs = vec![0u32; res.count_crtcs as usize];
         let mut conns = vec![0u32; res.count_connectors as usize];
         let mut fbs = vec![0u32; res.count_fbs as usize];
@@ -90,11 +97,11 @@ impl KmsDisplay {
         res.connector_id_ptr = conns.as_mut_ptr() as u64;
         res.fb_id_ptr = fbs.as_mut_ptr() as u64;
         res.encoder_id_ptr = encs.as_mut_ptr() as u64;
-        if let Err(e) = ioctl_retry(fd, sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES, &mut res) {
-            // SAFETY: closes owned fd on failure.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
+        ioctl_retry(
+            fd.as_raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES,
+            &mut res,
+        )?;
         let crtc_id = *crtcs
             .first()
             .ok_or_else(|| "no DRM CRTC available".to_string())?;
@@ -106,11 +113,11 @@ impl KmsDisplay {
             connector_id,
             ..Default::default()
         };
-        if let Err(e) = ioctl_retry(fd, sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) {
-            // SAFETY: closes owned fd on failure.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
+        ioctl_retry(
+            fd.as_raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR,
+            &mut conn,
+        )?;
         let mut modes = vec![sys::drm_mode_modeinfo::default(); conn.count_modes.max(1) as usize];
         let mut prop_ids = vec![0u32; conn.count_props.max(1) as usize];
         let mut prop_vals = vec![0u64; conn.count_props.max(1) as usize];
@@ -119,14 +126,12 @@ impl KmsDisplay {
         conn.props_ptr = prop_ids.as_mut_ptr() as u64;
         conn.prop_values_ptr = prop_vals.as_mut_ptr() as u64;
         conn.encoders_ptr = conn_encs.as_mut_ptr() as u64;
-        if let Err(e) = ioctl_retry(fd, sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR, &mut conn) {
-            // SAFETY: closes owned fd on failure.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
+        ioctl_retry(
+            fd.as_raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR,
+            &mut conn,
+        )?;
         if conn.count_modes == 0 || modes[0].hdisplay == 0 || modes[0].vdisplay == 0 {
-            // SAFETY: closes owned fd on failure.
-            unsafe { libc::close(fd) };
             return Err("DRM connector reported zero valid modes".to_string());
         }
         Ok(Self {
@@ -153,12 +158,12 @@ impl KmsDisplay {
             pitches: [pitch, 0, 0, 0],
             ..Default::default()
         };
-        ioctl_retry(self.fd, sys::GFXBENCH_DRM_IOCTL_MODE_ADDFB2, &mut cmd)?;
+        ioctl_retry(self.raw_fd(), sys::GFXBENCH_DRM_IOCTL_MODE_ADDFB2, &mut cmd)?;
         Ok(cmd.fb_id)
     }
 
     pub fn rm_fb(&self, mut fb_id: u32) {
-        let _ = ioctl_retry(self.fd, sys::GFXBENCH_DRM_IOCTL_MODE_RMFB, &mut fb_id);
+        let _ = ioctl_retry(self.raw_fd(), sys::GFXBENCH_DRM_IOCTL_MODE_RMFB, &mut fb_id);
     }
 
     pub fn set_crtc(&self, fb_id: u32) -> Result<(), String> {
@@ -172,7 +177,11 @@ impl KmsDisplay {
             mode: self.mode,
             ..Default::default()
         };
-        ioctl_retry(self.fd, sys::GFXBENCH_DRM_IOCTL_MODE_SETCRTC, &mut crtc)
+        ioctl_retry(
+            self.raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_SETCRTC,
+            &mut crtc,
+        )
     }
 
     pub fn page_flip_and_wait(&self, fb_id: u32, seq: u64, timeout_ms: i32) -> Result<(), String> {
@@ -183,7 +192,11 @@ impl KmsDisplay {
             reserved: 0,
             user_data: seq,
         };
-        ioctl_retry(self.fd, sys::GFXBENCH_DRM_IOCTL_MODE_PAGE_FLIP, &mut flip)?;
+        ioctl_retry(
+            self.raw_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_PAGE_FLIP,
+            &mut flip,
+        )?;
         self.wait_flip_event(seq, timeout_ms)
     }
 
@@ -201,7 +214,7 @@ impl KmsDisplay {
                 ));
             }
             let mut pfd = libc::pollfd {
-                fd: self.fd,
+                fd: self.raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
@@ -226,7 +239,7 @@ impl KmsDisplay {
                 ));
             }
             // SAFETY: `buf` is valid writable memory of length `buf.len()`.
-            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+            let n = unsafe { libc::read(self.raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EINTR) {
@@ -254,15 +267,6 @@ impl KmsDisplay {
                 }
                 offset += ev.base.length as usize;
             }
-        }
-    }
-}
-
-impl Drop for KmsDisplay {
-    fn drop(&mut self) {
-        if self.fd >= 0 {
-            // SAFETY: `self.fd` is exclusively owned by `KmsDisplay`.
-            unsafe { libc::close(self.fd) };
         }
     }
 }

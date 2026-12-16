@@ -207,18 +207,22 @@ func auditCandidateRecord(name string, base gfxRecord, hasBase bool, cand gfxRec
 				name, *cand.SFRosettaLayer, *cand.SFRosettaFallback))
 		}
 	}
-	if name == "egl_mtrack_leak" && cand.MtrackDeltaKiB != nil && *cand.MtrackDeltaKiB > gfxMaxMtrackLeakKiB {
-		fails = append(fails, fmt.Sprintf("%s: EGL mtrack leaked +%d KiB (limit %d KiB)",
-			name, *cand.MtrackDeltaKiB, gfxMaxMtrackLeakKiB))
+	if name == "egl_mtrack_leak" {
+		if cand.MtrackDeltaKiB == nil {
+			fails = append(fails, fmt.Sprintf("%s: missing mtrack_delta_kib audit field", name))
+		} else if *cand.MtrackDeltaKiB > gfxMaxMtrackLeakKiB {
+			fails = append(fails, fmt.Sprintf("%s: EGL mtrack leaked +%d KiB (limit %d KiB)",
+				name, *cand.MtrackDeltaKiB, gfxMaxMtrackLeakKiB))
+		}
 	}
 	if hasBase && base.OK && cand.OK {
 		if base.Checksum != 0 && cand.Checksum != base.Checksum {
 			fails = append(fails, fmt.Sprintf("%s: checksum mismatch (base=%d, cand=%d)", name, base.Checksum, cand.Checksum))
 		}
-		if base.GBMChecksum != 0 && cand.GBMChecksum != 0 && cand.GBMChecksum != base.GBMChecksum {
+		if base.GBMChecksum != 0 && cand.GBMChecksum != base.GBMChecksum {
 			fails = append(fails, fmt.Sprintf("%s: gbm_checksum mismatch (base=%d, cand=%d)", name, base.GBMChecksum, cand.GBMChecksum))
 		}
-		if base.FPS > 0 && cand.FPS > 0 && cand.FPS < base.FPS*(1.0-gfxMaxFpsDropRatio) {
+		if base.FPS > 0 && cand.FPS < base.FPS*(1.0-gfxMaxFpsDropRatio) {
 			fails = append(fails, fmt.Sprintf("%s: FPS regressed %.2f -> %.2f (>%.0f%% drop)",
 				name, base.FPS, cand.FPS, gfxMaxFpsDropRatio*100))
 		}

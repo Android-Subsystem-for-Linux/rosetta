@@ -8,6 +8,7 @@ import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.google.androidgamesdk.GameActivity
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.UUID
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -31,13 +32,29 @@ class MainActivity : GameActivity() {
             model = model,
             splash = splash,
         )
-        stage.handleIntent(intent)
+        handleDisplayIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        stage.handleIntent(intent)
+        handleDisplayIntent(intent)
+    }
+
+    private fun handleDisplayIntent(intent: Intent?) {
+        if (intent == null) return
+        val hasDisplayExtra = intent.hasExtra(EXTRA_DISPLAY_CONTROL_TOKEN) ||
+            intent.hasExtra(EXTRA_CLOSE_DISPLAY) ||
+            intent.hasExtra(EXTRA_DISPLAY_CONTAINER_ID) ||
+            intent.hasExtra(EXTRA_DISPLAY_CONTAINER_NAME)
+        if (!hasDisplayExtra) return
+        if (intent.getStringExtra(EXTRA_DISPLAY_CONTROL_TOKEN) == displayControlToken) {
+            stage.handleIntent(intent)
+        }
+        intent.removeExtra(EXTRA_DISPLAY_CONTROL_TOKEN)
+        intent.removeExtra(EXTRA_CLOSE_DISPLAY)
+        intent.removeExtra(EXTRA_DISPLAY_CONTAINER_ID)
+        intent.removeExtra(EXTRA_DISPLAY_CONTAINER_NAME)
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -72,6 +89,9 @@ class MainActivity : GameActivity() {
     }
 
     companion object {
+        internal val displayControlToken: String = UUID.randomUUID().toString()
+        internal const val EXTRA_DISPLAY_CONTROL_TOKEN =
+            "com.github.rosetta.app.extra.DISPLAY_CONTROL_TOKEN"
         const val EXTRA_DISPLAY_CONTAINER_ID = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_ID"
         const val EXTRA_DISPLAY_CONTAINER_NAME =
             "com.github.rosetta.app.extra.DISPLAY_CONTAINER_NAME"

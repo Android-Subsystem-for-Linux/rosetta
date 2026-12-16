@@ -6,7 +6,7 @@ use crate::stats::{BenchRecord, FNV1A_INIT, TimingStats, fnv1a64, fnv1a64_extend
 use std::ffi::CString;
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -715,6 +715,12 @@ pub fn sample_image_to_fbo(
         }
         g.DrawArrays(gles::TRIANGLE_STRIP, 0, 4);
         g.Finish();
+        if a_pos >= 0 {
+            g.DisableVertexAttribArray(a_pos as u32);
+        }
+        if a_uv >= 0 {
+            g.DisableVertexAttribArray(a_uv as u32);
+        }
     }
 }
 
@@ -749,75 +755,143 @@ fn verify_rgb_quadrants(pixels: &[u8], w: usize, h: usize) -> Result<(), String>
     Ok(())
 }
 
+fn run_pipe_contender(
+    loaded_egl: &'static LoadedEgl,
+    loaded_gles: &'static LoadedGles,
+    dpy_usize: usize,
+    cfg_usize: usize,
+    es3: bool,
+    ready: &AtomicUsize,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let e = &loaded_egl.api;
+    let g = &loaded_gles.api;
+    let bg_env = EglEnv {
+        dpy: dpy_usize as egl::types::EGLDisplay,
+        cfg: cfg_usize as egl::types::EGLConfig,
+        es3,
+    };
+    // SAFETY: binds OpenGL ES API on contender thread.
+    unsafe {
+        let _ = e.BindAPI(egl::OPENGL_ES_API);
+    }
+    let surf = bg_env.create_pbuffer(loaded_egl, 512, 512)?;
+    let ctx = match bg_env.create_context(loaded_egl, ptr::null()) {
+        Ok(c) => c,
+        Err(err) => {
+            // SAFETY: destroys pbuffer on context creation failure.
+            unsafe {
+                let _ = e.DestroySurface(bg_env.dpy, surf);
+                let _ = e.ReleaseThread();
+            }
+            return Err(err);
+        }
+    };
+    // SAFETY: binds contender context.
+    if unsafe { e.MakeCurrent(bg_env.dpy, surf, surf, ctx) } == egl::FALSE {
+        // SAFETY: cleans up context and surface on bind failure.
+        unsafe {
+            let _ = e.DestroyContext(bg_env.dpy, ctx);
+            let _ = e.DestroySurface(bg_env.dpy, surf);
+            let _ = e.ReleaseThread();
+        }
+        return Err("bg eglMakeCurrent failed".to_string());
+    }
+    let mut readbuf = vec![0u8; 512 * 512 * 4];
+    let mut step = 0u32;
+    let mut signaled = false;
+    while !stop.load(Ordering::Relaxed) {
+        let v = ((step & 0xff) as f32) / 255.0;
+        // SAFETY: heavy draw + readback + finish contending the host GPU pipe.
+        unsafe {
+            g.Viewport(0, 0, 512, 512);
+            g.ClearColor(v, 1.0 - v, 0.25, 1.0);
+            g.Clear(gles::COLOR_BUFFER_BIT);
+            g.Finish();
+            g.ReadPixels(
+                0,
+                0,
+                512,
+                512,
+                gles::RGBA,
+                gles::UNSIGNED_BYTE,
+                readbuf.as_mut_ptr().cast(),
+            );
+        }
+        if !signaled {
+            ready.fetch_add(1, Ordering::Release);
+            signaled = true;
+        }
+        step = step.wrapping_add(1);
+    }
+    // SAFETY: tears down contender thread context and surface.
+    unsafe {
+        let _ = e.MakeCurrent(bg_env.dpy, ptr::null(), ptr::null(), ptr::null());
+        let _ = e.DestroyContext(bg_env.dpy, ctx);
+        let _ = e.DestroySurface(bg_env.dpy, surf);
+        let _ = e.ReleaseThread();
+    }
+    Ok(())
+}
+
+fn join_contenders(
+    stop: &AtomicBool,
+    handles: Vec<thread::JoinHandle<Result<(), String>>>,
+) -> Option<String> {
+    stop.store(true, Ordering::Relaxed);
+    let mut first_err: Option<String> = None;
+    for h in handles {
+        let err = match h.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some("background contender thread panicked".to_string()),
+        };
+        if first_err.is_none() {
+            first_err = err;
+        }
+    }
+    first_err
+}
+
 pub fn run_concurrent_pipe_latency(
     loaded_egl: &'static LoadedEgl,
     loaded_gles: &'static LoadedGles,
     env: &EglEnv,
     frames: u32,
 ) -> BenchRecord {
+    const CONTENDERS: usize = 4;
     let case = "concurrent_pipe_latency";
     let dpy_usize = env.dpy as usize;
     let cfg_usize = env.cfg as usize;
     let es3 = env.es3;
 
-    let ready = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    let ready_bg = Arc::clone(&ready);
-    let stop_bg = Arc::clone(&stop);
-
-    let bg = thread::spawn(move || -> Result<(), String> {
-        let e = &loaded_egl.api;
-        let g = &loaded_gles.api;
-        let bg_env = EglEnv {
-            dpy: dpy_usize as egl::types::EGLDisplay,
-            cfg: cfg_usize as egl::types::EGLConfig,
-            es3,
-        };
-        // SAFETY: binds OpenGL ES API on contender thread.
-        unsafe {
-            let _ = e.BindAPI(egl::OPENGL_ES_API);
-        }
-        let surf = bg_env.create_pbuffer(loaded_egl, 512, 512)?;
-        let ctx = bg_env.create_context(loaded_egl, ptr::null())?;
-        // SAFETY: binds contender context.
-        if unsafe { e.MakeCurrent(bg_env.dpy, surf, surf, ctx) } == egl::FALSE {
-            return Err("bg eglMakeCurrent failed".to_string());
-        }
-        let mut readbuf = vec![0u8; 512 * 512 * 4];
-        let mut step = 0u32;
-        while !stop_bg.load(Ordering::Relaxed) {
-            let v = ((step & 0xff) as f32) / 255.0;
-            // SAFETY: heavy draw + readback + finish contending the host GPU pipe.
-            unsafe {
-                g.Viewport(0, 0, 512, 512);
-                g.ClearColor(v, 1.0 - v, 0.25, 1.0);
-                g.Clear(gles::COLOR_BUFFER_BIT);
-                g.Finish();
-                g.ReadPixels(
-                    0,
-                    0,
-                    512,
-                    512,
-                    gles::RGBA,
-                    gles::UNSIGNED_BYTE,
-                    readbuf.as_mut_ptr().cast(),
-                );
+    let mut contenders = Vec::with_capacity(CONTENDERS);
+    for _ in 0..CONTENDERS {
+        let ready_bg = Arc::clone(&ready);
+        let stop_bg = Arc::clone(&stop);
+        contenders.push(thread::spawn(move || {
+            let res = run_pipe_contender(
+                loaded_egl,
+                loaded_gles,
+                dpy_usize,
+                cfg_usize,
+                es3,
+                &ready_bg,
+                &stop_bg,
+            );
+            if res.is_err() {
+                ready_bg.fetch_add(1, Ordering::Release);
             }
-            ready_bg.store(true, Ordering::Release);
-            step = step.wrapping_add(1);
-        }
-        // SAFETY: tears down contender thread context and surface.
-        unsafe {
-            let _ = e.MakeCurrent(bg_env.dpy, ptr::null(), ptr::null(), ptr::null());
-            let _ = e.DestroyContext(bg_env.dpy, ctx);
-            let _ = e.DestroySurface(bg_env.dpy, surf);
-            let _ = e.ReleaseThread();
-        }
-        Ok(())
-    });
+            res
+        }));
+    }
 
     let wait_start = Instant::now();
-    while !ready.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(5) {
+    while ready.load(Ordering::Acquire) < CONTENDERS
+        && wait_start.elapsed() < Duration::from_secs(5)
+    {
         thread::sleep(Duration::from_millis(5));
     }
 
@@ -826,8 +900,7 @@ pub fn run_concurrent_pipe_latency(
     let surf = match env.create_pbuffer(loaded_egl, 64, 64) {
         Ok(s) => s,
         Err(err) => {
-            stop.store(true, Ordering::Relaxed);
-            let _ = bg.join();
+            let _ = join_contenders(&stop, contenders);
             return BenchRecord::failure(case, err);
         }
     };
@@ -838,15 +911,18 @@ pub fn run_concurrent_pipe_latency(
             unsafe {
                 let _ = e.DestroySurface(env.dpy, surf);
             }
-            stop.store(true, Ordering::Relaxed);
-            let _ = bg.join();
+            let _ = join_contenders(&stop, contenders);
             return BenchRecord::failure(case, err);
         }
     };
     // SAFETY: binds foreground context on main thread.
     if unsafe { e.MakeCurrent(env.dpy, surf, surf, ctx) } == egl::FALSE {
-        stop.store(true, Ordering::Relaxed);
-        let _ = bg.join();
+        // SAFETY: destroys foreground handles on bind failure.
+        unsafe {
+            let _ = e.DestroyContext(env.dpy, ctx);
+            let _ = e.DestroySurface(env.dpy, surf);
+        }
+        let _ = join_contenders(&stop, contenders);
         return BenchRecord::failure(case, "fg eglMakeCurrent failed");
     }
 
@@ -879,12 +955,7 @@ pub fn run_concurrent_pipe_latency(
     let total_ns = t_all.elapsed().as_nanos() as u64;
     let gl_errors = loaded_gles.drain_errors();
 
-    stop.store(true, Ordering::Relaxed);
-    let bg_err = match bg.join() {
-        Ok(Ok(())) => None,
-        Ok(Err(err)) => Some(err),
-        Err(_) => Some("background contender thread panicked".to_string()),
-    };
+    let bg_err = join_contenders(&stop, contenders);
 
     // SAFETY: cleans up foreground context and surface.
     unsafe {

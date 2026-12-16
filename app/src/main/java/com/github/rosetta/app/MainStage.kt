@@ -96,9 +96,12 @@ class MainStage @Inject constructor(
         if (intent == null) return
         val vm = model ?: return
         if (intent.getBooleanExtra(MainActivity.EXTRA_CLOSE_DISPLAY, false)) {
+            transitions.dispose()
             if (vm.display.value != null) {
+                activeDisplay?.prepareExit()
                 vm.closeDisplay()
                 setSurfaceActive(false)
+                bars.applyDashboardBars(host.surfaceState.value.dark)
             }
             return
         }
@@ -108,6 +111,7 @@ class MainStage @Inject constructor(
             ?.trim()
             .orEmpty()
         val surface = host.surfaceState.value
+        transitions.dispose()
         setSurfaceActive(true)
         vm.openDisplay(containerId, containerName, surface.dark, surface.oled)
     }

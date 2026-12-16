@@ -23,13 +23,14 @@ import (
 )
 
 const (
-	gfxbenchImageRepo  = "rosetta-gfxbench"
-	gfxbenchImageTag   = "latest"
-	gfxbenchImageRef   = gfxbenchImageRepo + ":" + gfxbenchImageTag
-	extraDisplayID     = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_ID"
-	extraDisplayName   = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_NAME"
-	extraCloseDisplay  = "com.github.rosetta.app.extra.CLOSE_DISPLAY"
-	gfxbenchDefaultCtx = 48
+	gfxbenchImageRepo   = "rosetta-gfxbench"
+	gfxbenchImageTag    = "latest"
+	gfxbenchImageRef    = gfxbenchImageRepo + ":" + gfxbenchImageTag
+	extraDisplayID      = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_ID"
+	extraDisplayName    = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_NAME"
+	extraCloseDisplay   = "com.github.rosetta.app.extra.CLOSE_DISPLAY"
+	gfxbenchDefaultCtx  = 48
+	maxDockerFrameBytes = 16 * 1024 * 1024
 )
 
 var (
@@ -360,7 +361,7 @@ func (r *gfxbenchRunner) runOneShotContainer(tag string, cmd []string) (string, 
 
 func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	cid := r.container
-	owned := false
+	gfxBin := "/bin/gfxbench"
 	if cid == "" {
 		var err error
 		cid, err = r.docker.createContainer(r.image, []string{"/bin/sh", "-c", "sleep 600"}, map[string]string{
@@ -369,16 +370,19 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create kms container: %w", err)
 		}
-		owned = true
 		defer r.docker.removeContainer(cid)
 		if err := r.docker.startContainer(cid); err != nil {
 			return nil, fmt.Errorf("start kms container: %w", err)
 		}
 	} else {
-		// Copy latest gfxbench ELF into reused container's /bin if -container was provided.
-		if err := r.copyGfxbenchIntoContainer(cid); err != nil {
+		// Copy latest gfxbench ELF into reused container's /tmp and remove it on exit.
+		if err := r.copyGfxbenchIntoContainer(cid, "/tmp"); err != nil {
 			return nil, err
 		}
+		gfxBin = "/tmp/gfxbench"
+		defer func() {
+			_, _, _ = r.docker.execContainer(cid, []string{"/bin/rm", "-f", gfxBin}, 15*time.Second)
+		}()
 	}
 
 	r.ensureScreenAwake()
@@ -392,7 +396,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 
 	var lines []string
 	for _, caseName := range []string{"kms_scanout_xrgb8888", "kms_scanout_abgr8888"} {
-		line, err := r.execKmsCaseWithSFAudit(cid, caseName)
+		line, err := r.execKmsCaseWithSFAudit(cid, gfxBin, caseName)
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +404,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	}
 
 	// Measure :worker EGL mtrack delta across 8 create/draw/destroy cycles (after 1 warmup cycle).
-	if _, _, err := r.docker.execContainer(cid, []string{"/bin/gfxbench", "--suite", "leak-cycles", "--leak-cycles", "1"}, 60*time.Second); err != nil {
+	if _, _, err := r.docker.execContainer(cid, []string{gfxBin, "--suite", "leak-cycles", "--leak-cycles", "1"}, 60*time.Second); err != nil {
 		return nil, fmt.Errorf("leak warmup cycle: %w", err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -408,7 +412,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := r.docker.execContainer(cid, []string{"/bin/gfxbench", "--suite", "leak-cycles", "--leak-cycles", "8"}, 120*time.Second); err != nil {
+	if _, _, err := r.docker.execContainer(cid, []string{gfxBin, "--suite", "leak-cycles", "--leak-cycles", "8"}, 120*time.Second); err != nil {
 		return nil, fmt.Errorf("8x leak cycles: %w", err)
 	}
 	time.Sleep(1000 * time.Millisecond)
@@ -427,11 +431,10 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	}
 	raw, _ := json.Marshal(leakRec)
 	lines = append(lines, string(raw))
-	_ = owned
 	return lines, nil
 }
 
-func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid string) error {
+func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
@@ -441,15 +444,13 @@ func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid string) error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	return r.docker.putArchive(cid, "/bin", buf.Bytes())
+	return r.docker.putArchive(cid, dstDir, buf.Bytes())
 }
 
 func (r *gfxbenchRunner) attachDisplayActivity(containerID string) error {
 	_, err := r.d.shell(
 		"am", "start", "-W",
-		"--activity-single-top",
-		"--activity-clear-top",
-		"-n", appPackage+"/"+appPackage+".MainActivity",
+		"-n", appPackage+"/"+appPackage+".DisplayControlActivity",
 		"--es", extraDisplayID, containerID,
 		"--es", extraDisplayName, "gfxbench",
 	)
@@ -459,9 +460,7 @@ func (r *gfxbenchRunner) attachDisplayActivity(containerID string) error {
 func (r *gfxbenchRunner) closeDisplayActivity() {
 	_, _ = r.d.shell(
 		"am", "start", "-W",
-		"--activity-single-top",
-		"--activity-clear-top",
-		"-n", appPackage+"/"+appPackage+".MainActivity",
+		"-n", appPackage+"/"+appPackage+".DisplayControlActivity",
 		"--ez", extraCloseDisplay, "true",
 	)
 }
@@ -481,9 +480,11 @@ func (r *gfxbenchRunner) waitForDisplaySurfaceAttached(timeout time.Duration) er
 	return fmt.Errorf("timed out after %s waiting for %s to attach in SurfaceFlinger", timeout, marker)
 }
 
-func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, caseName string) (string, error) {
+func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (string, error) {
 	var (
 		sfMu        sync.Mutex
+		sfOnce      sync.Once
+		sfWG        sync.WaitGroup
 		layerMax    int
 		fallbackMax int
 		audited     bool
@@ -492,43 +493,50 @@ func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, caseName string) (string, e
 		if !strings.Contains(line, "KMS_ACTIVE "+caseName) {
 			return
 		}
-		go func() {
-			for range 3 {
-				layers, fallbacks := r.sampleSurfaceFlingerLayers()
-				sfMu.Lock()
-				audited = true
-				if layers > layerMax {
-					layerMax = layers
+		sfOnce.Do(func() {
+			sfWG.Add(1)
+			go func() {
+				defer sfWG.Done()
+				for range 3 {
+					layers, fallbacks := r.sampleSurfaceFlingerLayers()
+					sfMu.Lock()
+					audited = true
+					if layers > layerMax {
+						layerMax = layers
+					}
+					if fallbacks > fallbackMax {
+						fallbackMax = fallbacks
+					}
+					sfMu.Unlock()
+					time.Sleep(150 * time.Millisecond)
 				}
-				if fallbacks > fallbackMax {
-					fallbackMax = fallbacks
-				}
-				sfMu.Unlock()
-				time.Sleep(150 * time.Millisecond)
-			}
-		}()
+			}()
+		})
 	}
 
-	stdout, stderr, err := r.docker.execContainerStream(
+	stdout, stderr, execErr := r.docker.execContainerStream(
 		cid,
 		[]string{
-			"/bin/gfxbench",
+			gfxBin,
 			"--suite", "case:" + caseName,
 			"--kms-frames", strconv.Itoa(r.kmsFrames),
 		},
 		120*time.Second,
 		onStderrLine,
 	)
-	// Wait briefly if the async SurfaceFlinger audit goroutine is still finishing its 3rd sample.
-	time.Sleep(500 * time.Millisecond)
+	sfWG.Wait()
 
 	lines := extractGfxJSONL(stdout)
 	if len(lines) == 0 {
-		return "", fmt.Errorf("%s produced no JSONL (err=%v, stderr=%s)", caseName, err, stderr)
+		return "", fmt.Errorf("%s produced no JSONL (err=%v, stderr=%s)", caseName, execErr, stderr)
 	}
 	var rec gfxRecord
 	if uErr := json.Unmarshal([]byte(lines[0]), &rec); uErr != nil {
 		return "", fmt.Errorf("%s invalid JSONL: %w", caseName, uErr)
+	}
+	if execErr != nil && rec.OK {
+		rec.OK = false
+		rec.Error = execErr.Error()
 	}
 	sfMu.Lock()
 	wasAudited, lCount, fCount := audited, layerMax, fallbackMax
@@ -605,30 +613,46 @@ func (r *gfxbenchRunner) sampleWorkerEglMtrackKiB() (int64, error) {
 		return 0, fmt.Errorf("ps worker processes: %w", err)
 	}
 	var total int64
+	workers := 0
+	matched := 0
 	for _, line := range strings.Split(psOut, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || !strings.HasPrefix(fields[1], appPackage+":worker") {
 			continue
 		}
+		workers++
 		memOut, err := r.d.shell("dumpsys", "meminfo", fields[0])
 		if err != nil {
-			continue
+			return 0, fmt.Errorf("dumpsys meminfo %s (%s): %w", fields[0], fields[1], err)
 		}
-		total += parseEglMtrackKiB(memOut)
+		val, ok, err := parseEglMtrackKiB(memOut)
+		if err != nil {
+			return 0, fmt.Errorf("parse EGL mtrack for %s (%s): %w", fields[0], fields[1], err)
+		}
+		if ok {
+			matched++
+			total += val
+		}
+	}
+	if workers == 0 {
+		return 0, fmt.Errorf("no %s:worker processes found while sampling EGL mtrack", appPackage)
+	}
+	if matched == 0 {
+		return 0, fmt.Errorf("none of %d %s:worker processes reported EGL mtrack in dumpsys meminfo", workers, appPackage)
 	}
 	return total, nil
 }
 
-func parseEglMtrackKiB(meminfo string) int64 {
+func parseEglMtrackKiB(meminfo string) (int64, bool, error) {
 	m := reEglMtrack.FindStringSubmatch(meminfo)
 	if len(m) < 2 {
-		return 0
+		return 0, false, nil
 	}
 	v, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return 0
+		return 0, false, err
 	}
-	return v
+	return v, true, nil
 }
 
 type desktopAuditReport struct {
@@ -735,7 +759,7 @@ func (dt *dockerTunnel) close() {
 	}
 	if dt.cmd != nil && dt.cmd.Process != nil {
 		_ = dt.cmd.Process.Kill()
-		_, _ = dt.cmd.Process.Wait()
+		_ = dt.cmd.Wait()
 	}
 	_ = os.Remove(dt.sock)
 }
@@ -873,6 +897,10 @@ func (dt *dockerTunnel) containerLogs(cid string) (string, string, error) {
 		return "", "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", "", fmt.Errorf("container logs status=%d body=%s", resp.StatusCode, string(body))
+	}
 	return demuxDockerStream(resp.Body, nil)
 }
 
@@ -924,6 +952,10 @@ func (dt *dockerTunnel) execContainerStream(
 		return "", "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", "", fmt.Errorf("exec start status=%d body=%s", resp.StatusCode, string(body))
+	}
 	stdout, stderr, err := demuxDockerStream(resp.Body, onStderrLine)
 	if err != nil {
 		return stdout, stderr, err
@@ -955,15 +987,20 @@ func demuxDockerStream(r io.Reader, onStderrLine func(string)) (string, string, 
 			return stdout.String(), stderr.String(), err
 		}
 		streamType := hdr[0]
+		if (streamType != 1 && streamType != 2) || hdr[1] != 0 || hdr[2] != 0 || hdr[3] != 0 {
+			return stdout.String(), stderr.String(), fmt.Errorf("corrupt docker stream frame header: %x", hdr)
+		}
 		size := binary.BigEndian.Uint32(hdr[4:8])
+		if size > maxDockerFrameBytes {
+			return stdout.String(), stderr.String(), fmt.Errorf("docker stream frame size %d exceeds limit %d", size, maxDockerFrameBytes)
+		}
 		payload := make([]byte, size)
 		if _, err := io.ReadFull(br, payload); err != nil {
 			return stdout.String(), stderr.String(), err
 		}
-		switch streamType {
-		case 1:
+		if streamType == 1 {
 			stdout.Write(payload)
-		case 2:
+		} else {
 			stderr.Write(payload)
 			if onStderrLine != nil {
 				stderrPending.Write(payload)
@@ -976,8 +1013,6 @@ func demuxDockerStream(r io.Reader, onStderrLine func(string)) (string, string, 
 					stderrPending.WriteString(text[idx+1:])
 				}
 			}
-		default:
-			stdout.Write(payload)
 		}
 	}
 	if onStderrLine != nil && stderrPending.Len() > 0 {

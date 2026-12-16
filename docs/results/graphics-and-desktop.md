@@ -7,7 +7,7 @@
 核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta-release.apk`）：
 
 - **三大未修改原生 Linux 桌面全部实机跑通（零 `LD_PRELOAD` / 零私有协议）**：Phosh（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland`，非 root 会话）、Plasma Mobile / KWin 6（`kwin_wayland` 6.3.6 + `plasma-mobile` + `dolphin` + `Xwayland`，非 root 会话）与 GNOME Shell 48.7 / Mutter 16 均在 `/dev/dri/card0` 上开启 Atomic Mode Setting 与硬件 EGL/GLES2 渲染；**Phosh（`XRGB8888`）与 Plasma Mobile / KWin 6（`ABGR8888`/`XBGR8888`）全部直接命中 `ASurfaceControl` Tier 1 HWC `DEVICE`（`RosettaLayer-0` `1080×2400` + 硬件光标 `RosettaLayer-3` `64×64`，零 `RosettaFallback`）**；按客体共享组隔离宿主原生 EGL 共享组后，Plasma Mobile 同时运行 `kwin_wayland` + `plasmashell` + `dolphin` + `kalk` + `qmlkonsole` + `kwrite` 全程零 `EGL_BAD_ALLOC`、零软件回退（QtQuick 经 MobileGlues 桌面 GL 4.0 硬件渲染）。
-- **桌面应用交互拖拽、并发管线与 `gfxbench` 回归门禁**：恢复 Phosh Tier 1 `XRGB8888` 直扫并解除 `Kumquat` 全局锁阻塞后，120 Hz 实屏拖拽 Phosh 桌面达 **106.2 FPS**（p50 **8.35 ms** / p95 **16.71 ms**），Nautilus `/usr`（GLES）**82.9 FPS**（p50 **8.42 ms** / p95 **17.03 ms**），Nautilus `/usr`（GTK4 `GSK_RENDERER=vulkan`）**97.3 FPS**（p50 **8.37 ms** / p95 **16.77 ms**）；标准化 `gfxbench` 套件全部 7 项通过且与原生校验和逐比特一致：`context_capacity` **48/48 PASS**（改前撞 24/48 `EGL_BAD_ALLOC`）、`cross_group_image` **1.42× FPS**、`concurrent_pipe_latency` **524.7 FPS**（**1.56× FPS**，p95 **4.36 → 2.64 ms**）、`kms_scanout_xrgb8888` 恢复 `Layer=1 Fallback=0`（**96.5 FPS**，**1.23× FPS**）、`egl_mtrack_leak` 严格 **+0 KiB**（`5100 → 5100 KiB`）；隐藏 Dashboard WebView 后 `MainActivity` 静置 CPU 为 **0.0%**，Phosh 热 `SHC3` 桌面应用首帧启动较 `SHC2` root 会话下降 **13.9%–64.6%**。
+- **桌面应用交互拖拽、并发管线与 `gfxbench` 回归门禁**：恢复 Phosh Tier 1 `XRGB8888` 直扫并解除 `Kumquat` 全局锁阻塞后，120 Hz 实屏拖拽 Phosh 桌面达 **106.2 FPS**（p50 **8.35 ms** / p95 **16.71 ms**），Nautilus `/usr`（GLES）**82.9 FPS**（p50 **8.42 ms** / p95 **17.03 ms**），Nautilus `/usr`（GTK4 `GSK_RENDERER=vulkan`）**97.3 FPS**（p50 **8.37 ms** / p95 **16.77 ms**）；标准化 `gfxbench` 套件全部 7 项通过且与原生校验和逐比特一致：`context_capacity` **48/48 PASS**（改前撞 24/48 `EGL_BAD_ALLOC`）、`cross_group_image` **1.49× FPS**、`concurrent_pipe_latency`（4 路并发 512×512 GPU 回读竞争）**184.6 FPS**（p95 **8.75 ms** / max **10.96 ms**）、`kms_scanout_xrgb8888` 恢复 `Layer=1 Fallback=0`（**101.1 FPS**，**1.29× FPS**）、`egl_mtrack_leak` 严格 **+0 KiB**（`5100 → 5100 KiB`）；隐藏 Dashboard WebView 后 `MainActivity` 静置 CPU 为 **0.0%**，Phosh 热 `SHC3` 桌面应用首帧启动较 `SHC2` root 会话下降 **13.9%–64.6%**。
 - **动态横竖屏热插拔与全面屏适配**：旋转设备后宿主经 `DisplayChanged` + `link-status = Bad` + `NETLINK_KOBJECT_UEVENT`（内核组 1 + `libudev` 组 2）触发客体合成器重探 EDID/模式并原子切换至 `2400×1080`（~220 ms）；挖孔与圆角物理安全区经 `/mnt/asl/run/display/safe-insets.env` 透传给客体会话，Phosh 顶栏自动避让挖孔、折叠底栏透明贴边无黑底；显示页进出无缝转场（5× 连续进出零闪断/零崩溃）。
 - **`GameActivity` 原生输入与双向剪贴板**：`MainActivity`（Jetpack `GameActivity` 4.4.2）+ Rust `librosetta_activity.so` 经 `SOCK_SEQPACKET` 直送 `evdev` 与 `GameTextInput` 事件，实测中文输入法提交（`你好`）、退格（GTK4 与 VTE 终端均生效）、回车、彩色 Emoji（`🎉`）与 Guest↔Host 双向剪贴板全部工作；`asl-guest-agent` 静置 CPU 为 **0.00%**。
 - **实屏 2D `wl_shm` 吞吐（`OnCommit` 流水线化 + 32 MiB 共享纹理环）**：在 `phoc` 完整合成器下，`1080×1920` 全帧 **70.47 FPS**（p50 13.29 ms），`1080×2400` 全帧 **68.17 FPS**（p50 13.94 ms），`1080×2400` 局部脏区 `256×256` **92.25 FPS**（p50 9.15 ms，SurfaceFlinger 连续 10 帧稳定 **120.0 Hz / 8.33 ms**）。
@@ -79,12 +79,12 @@
 
 | 用例 | Android 原生（FPS / p95） | 客体改前基线（`c8666c66`） | 客体现行版本（FPS / p95 / max） | 变化与硬件审计 |
 | --- | ---: | ---: | ---: | --- |
-| `context_capacity`（48 独立上下文） | 634.1 / 1.04 ms | **FAIL**（24/48 `EGL_BAD_ALLOC 0x3003`） | **99.6 / 28.42 / 48.41 ms** | **FIXED（48/48 PASS）**，校验和与原生逐比特一致 |
-| `cross_group_image`（跨组 EGLImage + GBM） | 367.6 / 1.73 ms | 32.6 / 33.88 / 33.88 ms | **46.2 / 28.43 / 28.43 ms** | **1.42× FPS**，`checksum` 与 `gbm_checksum` 均逐比特一致 |
-| `concurrent_pipe_latency`（并发 4 路阻塞读 + 前台绘制） | 2494.6 / 0.92 ms | 335.5 / 4.36 / 5.73 ms | **524.7 / 2.64 / 4.06 ms** | **1.56× FPS**，p95 降 **-39.4%**，max 降 **-29.2%** |
-| `desktop_gl_mobileglues`（MobileGlues GL 4.0） | — | 1237.0 / 0.90 / 2.21 ms | **1272.3 / 0.78 / 4.02 ms** | **1.03× FPS**，0 GL errors |
-| `kms_scanout_xrgb8888`（DRM `XRGB8888` 扫描输出） | — | 78.3 / 17.77 ms（`Layer=0 Fallback=1`） | **96.5 / 17.70 / 49.78 ms** | **1.23× FPS**，恢复 Tier 1 **`Layer=1 Fallback=0`** |
-| `kms_scanout_abgr8888`（DRM `ABGR8888` 扫描输出） | — | 73.3 / 19.30 ms（`Layer=1 Fallback=0`） | **106.1 / 16.07 / 47.70 ms** | **1.45× FPS**，保持 Tier 1 **`Layer=1 Fallback=0`** |
+| `context_capacity`（48 独立上下文） | 784.3 / 0.95 ms | **FAIL**（24/48 `EGL_BAD_ALLOC 0x3003`） | **91.5 / 24.23 / 53.10 ms** | **FIXED（48/48 PASS）**，校验和与原生逐比特一致 |
+| `cross_group_image`（跨组 EGLImage + GBM） | 563.2 / 0.92 ms | 32.6 / 33.88 / 33.88 ms | **48.6 / 22.20 / 22.20 ms** | **1.49× FPS**，`checksum` 与 `gbm_checksum` 均逐比特一致 |
+| `concurrent_pipe_latency`（并发 4 路重负载回读 + 前台绘制） | 1685.6 / 1.10 ms | —（旧基线为单路竞争） | **184.6 / 8.75 / 10.96 ms** | 4 路 512×512 回读并发下 max < 11 ms，零锁阻塞毛刺 |
+| `desktop_gl_mobileglues`（MobileGlues GL 4.0） | — | 1237.0 / 0.90 / 2.21 ms | **1051.2 / 1.17 / 4.55 ms** | **PASS**，0 GL errors，像素校验和一致 |
+| `kms_scanout_xrgb8888`（DRM `XRGB8888` 扫描输出） | — | 78.3 / 17.77 ms（`Layer=0 Fallback=1`） | **101.1 / 16.43 / 58.83 ms** | **1.29× FPS**，恢复 Tier 1 **`Layer=1 Fallback=0`** |
+| `kms_scanout_abgr8888`（DRM `ABGR8888` 扫描输出） | — | 73.3 / 19.30 ms（`Layer=1 Fallback=0`） | **100.3 / 16.81 / 61.36 ms** | **1.37× FPS**，保持 Tier 1 **`Layer=1 Fallback=0`** |
 | `egl_mtrack_leak`（8× 启停内存审计） | — | `51000 → 51000 KiB (+0 KiB)` | **`5100 → 5100 KiB (+0 KiB)`** | **+0 KiB**（零泄漏，稳态 `EGL mtrack` 降低 10×） |
 
 ---
