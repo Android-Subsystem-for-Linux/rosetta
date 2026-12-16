@@ -274,25 +274,20 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 	if len(events) == 0 {
 		return
 	}
-	var monoSec, monoUsec, realSec, realUsec int64
+	var hostTS unix.Timespec
+	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &hostTS)
+	hostMonoUs := int64(hostTS.Sec)*1_000_000 + int64(hostTS.Nsec)/1_000
+
+	var guestMonoUs, guestRealUs int64
 	if d.hub.monoClock != nil {
-		ns := max(int64(0), d.hub.monoClock.Now().Nanoseconds())
-		monoSec = ns / 1_000_000_000
-		monoUsec = (ns % 1_000_000_000) / 1_000
+		guestMonoUs = max(int64(0), d.hub.monoClock.Now().Nanoseconds()) / 1_000
 	} else {
-		var monoTS unix.Timespec
-		_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &monoTS)
-		monoSec = int64(monoTS.Sec)
-		monoUsec = int64(monoTS.Nsec / 1000)
+		guestMonoUs = hostMonoUs
 	}
 	if d.hub.realClock != nil {
-		ns := max(int64(0), d.hub.realClock.Now().Nanoseconds())
-		realSec = ns / 1_000_000_000
-		realUsec = (ns % 1_000_000_000) / 1_000
+		guestRealUs = max(int64(0), d.hub.realClock.Now().Nanoseconds()) / 1_000
 	} else {
-		realNow := time.Now()
-		realSec = realNow.Unix()
-		realUsec = int64(realNow.Nanosecond() / 1000)
+		guestRealUs = time.Now().UnixMicro()
 	}
 
 	d.mu.Lock()
@@ -337,7 +332,7 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 	d.mu.Unlock()
 
 	for _, c := range targets {
-		c.enqueue(events, monoSec, monoUsec, realSec, realUsec)
+		c.enqueue(events, hostMonoUs, guestMonoUs, guestRealUs)
 	}
 }
 
@@ -352,6 +347,7 @@ type evdevFD struct {
 
 	mu      sync.Mutex                  `state:"nosave"`
 	clockID int32                       `state:"nosave"`
+	lastUs  int64                       `state:"nosave"`
 	ring    [ringCapacity]rawInputEvent `state:"nosave"`
 	head    int                         `state:"nosave"`
 	count   int                         `state:"nosave"`
@@ -369,19 +365,14 @@ func (c *evdevFD) Release(context.Context) {
 	c.dev.mu.Unlock()
 }
 
-func (c *evdevFD) enqueue(events []rawInputEvent, monoSec, monoUsec, realSec, realUsec int64) {
+func (c *evdevFD) enqueue(events []rawInputEvent, hostMonoUs, guestMonoUs, guestRealUs int64) {
 	c.mu.Lock()
-	clockID := c.clockID
+	guestNowUs := guestRealUs
+	if c.clockID == linux.CLOCK_MONOTONIC || c.clockID == linux.CLOCK_BOOTTIME {
+		guestNowUs = guestMonoUs
+	}
 	for _, ev := range events {
-		if ev.sec == 0 && ev.usec == 0 {
-			if clockID == linux.CLOCK_MONOTONIC || clockID == linux.CLOCK_BOOTTIME {
-				ev.sec = monoSec
-				ev.usec = monoUsec
-			} else {
-				ev.sec = realSec
-				ev.usec = realUsec
-			}
-		}
+		ev.sec, ev.usec, c.lastUs = translateEventTime(ev.sec, ev.usec, hostMonoUs, guestNowUs, c.lastUs)
 		if c.count == ringCapacity {
 			c.head = (c.head + 1) % ringCapacity
 			c.count--
@@ -505,7 +496,10 @@ func (c *evdevFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 			return 0, linuxerr.EINVAL
 		}
 		c.mu.Lock()
-		c.clockID = cid
+		if c.clockID != cid {
+			c.clockID = cid
+			c.lastUs = 0
+		}
 		c.mu.Unlock()
 		return 0, nil
 	default:

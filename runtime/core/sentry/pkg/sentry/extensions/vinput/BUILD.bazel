@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 _VINPUT_SRCS = [
@@ -17,6 +17,7 @@ go_stateify(
 go_library(
     name = "vinput",
     srcs = _VINPUT_SRCS + [
+        "clock.go",
         ":vinput_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput",
@@ -41,5 +42,13 @@ go_library(
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "vinput_clock_test",
+    srcs = [
+        "clock.go",
+        "clock_test.go",
     ],
 )
