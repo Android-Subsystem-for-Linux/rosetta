@@ -80,6 +80,7 @@ class BinderRpcTest {
                 serverScope,
             )
             val client = SupervisorBinder.asClient(stub)
+            assertEquals(SupervisorBinder.DESCRIPTOR, stub.interfaceDescriptor)
             assertEquals(listOf(workerInfo), client.listWorkers())
             assertNull(client.find("missing"))
             client.stopWorker(workerInfo.id)

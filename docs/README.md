@@ -114,7 +114,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE 宿主 CLI、`devtools docker`/`runsc`/`display` 命令与 `:supervisor` 内 `DevToolsProvider` |
-| [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`DevToolsEdge.Attach` 双向 h2c gRPC 流、`AppEvent` 通知、stdio 与取消语义 |
+| [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`DevToolsEdge.Attach` 双向 h2c gRPC 流、跨进程扩展点注册、stdio 与取消语义 |
 
 ## 4. 开发与构建（`development/`，4 篇）
 

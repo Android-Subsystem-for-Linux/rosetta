@@ -70,19 +70,19 @@ display_group.add_command(_close_cmd)
 
 async def run_display_spec(spec: DisplayCommandSpec, serial: str, cancel: CancelToken) -> int:
     if spec.close:
-        event = edge_pb2.AppEvent(display_close=empty_pb2.Empty())
+        display = edge_pb2.Display(close=empty_pb2.Empty())
     else:
         device = Device(serial)
         await device.start_main_activity(cancel)
-        event = edge_pb2.AppEvent(
-            display_open=edge_pb2.DisplayOpen(
+        display = edge_pb2.Display(
+            open=edge_pb2.DisplayOpen(
                 container_id=spec.container_id,
                 container_name=spec.container_name,
             )
         )
     session = EdgeSession(
         EdgeSessionOptions(
-            start=edge_pb2.Start(app_event=event),
+            start=edge_pb2.Start(display=display),
             serial=serial,
             input_source=None,
             write_stdout=out_bytes,

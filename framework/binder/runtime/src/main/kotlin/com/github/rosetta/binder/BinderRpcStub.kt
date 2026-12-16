@@ -23,9 +23,11 @@ import kotlinx.coroutines.launch
 abstract class BinderRpcStub(
     private val descriptor: String,
     private val scope: CoroutineScope? = null,
-) : Binder(),
+) : Binder(descriptor),
     BinderProxy {
     final override val binder: IBinder get() = this
+
+    override fun getInterfaceDescriptor(): String = descriptor
 
     protected class AsyncHeader internal constructor(
         internal val callId: Long,

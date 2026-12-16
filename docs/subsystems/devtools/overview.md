@@ -4,7 +4,7 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 操作容器，并通过 `DevToolsHostChannel`（同 UID 非导出有序广播）向主进程投递 `AppEvent` 宿主通知。
+Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
 
 ```mermaid
 flowchart TB
@@ -14,10 +14,11 @@ flowchart TB
         S["SupervisorService<br/>（:supervisor 唯一 FGS）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineRole<br/>dockerd + containerd"]
-        App["主进程宿主<br/>DevToolsHostChannel"]
+        App["主进程宿主<br/>DisplayExtension (@BinderService)"]
         P -->|"Supervisor"| S
         P -->|"SentryControl"| W
-        P -->|"AppEvent 有序广播"| App
+        App -->|"call() 注册扩展 Binder"| P
+        P -->|"DisplayExtension 协程 RPC"| App
         S --> W
         S --> Eng
     end
@@ -51,10 +52,10 @@ flowchart TB
 
 ## `devtools display`
 
-`devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `AppEvent`（`DisplayOpen` / `display_close`）：
+`devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
-- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.rosetta.app/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `AppEvent` 交给 `:supervisor` 内的 `DevToolsCommand`；
-- `DevToolsCommand` 调用 `DevToolsHostChannel.dispatch` 以同包名非导出有序广播（`RECEIVER_NOT_EXPORTED` + `sendOrderedBroadcast`）投递至主进程动态注册的 `DevToolsEventHandler` 并同步等待回执，无需额外导出 Activity、清单组件或 Intent Extra。
+- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.rosetta.app/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:supervisor` 内的 `DevToolsCommand`；
+- 主进程 `MainStage` 实现 `@BinderService` 扩展点 `DisplayExtension`，由 `DevToolsExtensions.register` 经 unstable `ContentProviderClient.call()` 注册至 `DevToolsProvider`（通过 `IBinder.linkToDeath` 自动清理死进程、借助 `ContentObserver` + `pingBinder()` 在 `:supervisor` 重启后自愈补注册）；`DevToolsCommand` 直接通过 `framework/binder` 协程 RPC 调用 `DisplayExtension.open` / `close`，无需额外导出 Activity、清单组件或有序广播。
 
 ---
 

@@ -3,9 +3,12 @@ package com.github.rosetta.devtools
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
@@ -40,13 +43,71 @@ import kotlinx.coroutines.launch
 class DevToolsProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
+    private val extensions = DevToolsExtensionRegistry()
+    private val providerToken = Binder()
     private lateinit var application: Context
     private lateinit var connector: SupervisorConnector
+
+    @Volatile
+    private var published = false
+
+    override fun attachInfo(context: Context?, info: ProviderInfo?) {
+        published = !info?.authority.isNullOrBlank()
+        super.attachInfo(context, info)
+    }
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
         connector = SupervisorConnector(application, scope)
+        if (published) {
+            scope.launch {
+                runCatching {
+                    application.contentResolver.notifyChange(registryUri(application), null)
+                }.onFailure { error ->
+                    Log.w(TAG, "通知 DevTools 扩展注册表就绪失败", error)
+                }
+            }
+        }
         return true
+    }
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val caller = Binder.getCallingUid()
+        if (caller != Process.myUid()) {
+            throw SecurityException("DevTools 扩展注册仅限同 UID 进程: $caller")
+        }
+        return when (method) {
+            METHOD_REGISTER -> {
+                val pointId = requirePointId(method, arg)
+                val binder = requireBinder(method, pointId, extras)
+                check(scope.isActive) { "Provider 已关闭" }
+                extensions.register(pointId, binder)
+                Bundle(1).apply { putBinder(EXTRA_PROVIDER, providerToken) }
+            }
+
+            METHOD_UNREGISTER -> {
+                val pointId = requirePointId(method, arg)
+                val binder = requireBinder(method, pointId, extras)
+                extensions.unregister(pointId, binder)
+                Bundle.EMPTY
+            }
+
+            else -> throw UnsupportedOperationException("未知 DevToolsProvider call 方法: $method")
+        }
+    }
+
+    fun <T : Any> findExtension(point: DevToolsExtensionPoint<T>): T? = extensions.find(point)
+
+    private fun requirePointId(method: String, arg: String?): String =
+        requireNotNull(arg?.takeIf(String::isNotBlank)) {
+            "DevTools call($method) 缺少扩展点 id"
+        }
+
+    private fun requireBinder(method: String, pointId: String, extras: Bundle?): IBinder {
+        val payload = requireNotNull(extras) { "DevTools call($method) 缺少参数 Bundle: $pointId" }
+        return requireNotNull(payload.getBinder(EXTRA_BINDER)) {
+            "DevTools call($method) 缺少扩展 Binder: $pointId"
+        }
     }
 
     // Synchronous Provider boundary; validate Binder identity before entering the process scope.
@@ -116,7 +177,7 @@ class DevToolsProvider : ContentProvider() {
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
         }
-        val authority = "${application.packageName}.devtools"
+        val authority = authority(application)
         val text = application.getString(R.string.devtools_provider_help, authority)
         return IOUtils.openPipe(scope, text.toByteArray().inputStream())
     }
@@ -140,7 +201,7 @@ class DevToolsProvider : ContentProvider() {
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = DevToolsSession(application, connector, port, token)
+                val session = DevToolsSession(connector, extensions, port, token)
                 try {
                     session.run(remaining)
                     return
@@ -163,6 +224,7 @@ class DevToolsProvider : ContentProvider() {
 
     override fun shutdown() {
         scope.cancel("Provider 已关闭")
+        extensions.close()
         if (::connector.isInitialized) connector.close()
         super.shutdown()
     }
@@ -191,6 +253,19 @@ class DevToolsProvider : ContentProvider() {
     ): Int = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
 
     companion object {
+        const val METHOD_REGISTER = "register_extension"
+        const val METHOD_UNREGISTER = "unregister_extension"
+        const val EXTRA_BINDER = "binder"
+        const val EXTRA_PROVIDER = "provider"
+
+        fun authority(context: Context): String = "${context.packageName}.devtools"
+
+        fun registryUri(context: Context): Uri = Uri.Builder()
+            .scheme("content")
+            .authority(authority(context))
+            .path("/extensions")
+            .build()
+
         private val STARTUP_TIMEOUT = 90.seconds
         private val RETRY_DELAY = 0.25.seconds
         private val RETRY_CODES =

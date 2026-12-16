@@ -1,6 +1,5 @@
 package com.github.rosetta.devtools
 
-import android.content.Context
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -47,10 +46,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-/** Adapts the single gRPC command contract to public Binder RPCs and main-process host events. */
+/** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
 internal class DevToolsCommand(
-    private val application: Context,
     private val supervisor: Supervisor,
+    private val extensions: DevToolsExtensionRegistry,
     private val session: DevToolsSession,
 ) {
 
@@ -197,12 +196,27 @@ internal class DevToolsCommand(
 
             Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
 
-            Start.CommandCase.APP_EVENT -> {
-                session.stopInput()
-                DevToolsHostChannel.dispatch(application, start.appEvent)
-            }
+            Start.CommandCase.DISPLAY -> display(start.display)
 
             else -> error("devtools: 命令 ${start.commandCase} 不是控制命令")
+        }
+    }
+
+    private suspend fun display(request: Display) {
+        session.stopInput()
+        when (request.operationCase) {
+            Display.OperationCase.OPEN -> {
+                val open = request.open
+                extensions.invoke(DisplayExtension.POINT) {
+                    it.open(open.containerId, open.containerName)
+                }
+            }
+
+            Display.OperationCase.CLOSE ->
+                extensions.invoke(DisplayExtension.POINT) { it.close() }
+
+            Display.OperationCase.OPERATION_NOT_SET, null ->
+                error("devtools display: 缺少操作类型")
         }
     }
 

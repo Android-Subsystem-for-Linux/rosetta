@@ -12,12 +12,14 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 
+private const val REPLY_ROUTER_DESCRIPTOR: String = "com.github.rosetta.binder.IReplyRouter"
+
 /**
  * Process-wide singleton reply router multiplexing all in-flight `suspend` Binder RPCs onto one
  * [Binder] node, keeping server-side `BinderProxy` counts strictly O(1) per client process.
  */
-internal object BinderReplyRouter : Binder() {
-    const val DESCRIPTOR: String = "com.github.rosetta.binder.IReplyRouter"
+internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
+    const val DESCRIPTOR: String = REPLY_ROUTER_DESCRIPTOR
     const val TX_REPLY: Int = FIRST_CALL_TRANSACTION
 
     private const val STATE_PENDING_SEND = 0
@@ -124,6 +126,8 @@ internal object BinderReplyRouter : Binder() {
             data.recycle()
         }
     }
+
+    override fun getInterfaceDescriptor(): String = DESCRIPTOR
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (code == INTERFACE_TRANSACTION) {

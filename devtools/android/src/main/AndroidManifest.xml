@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- CLI 只经 shell(UID 2000)与 root 访问,Provider 因此导出并声明 DUMP;
-     运行在 :supervisor 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结,
-     代码上仍仅经公开 AIDL 接入,与 App 主进程及 Supervisor 内部作用域隔离。 -->
+<!-- CLI 只经 shell(UID 2000)与 root 访问 openFile，Provider 因此导出并声明 DUMP；
+     同 UID 进程可经 call() 注册 @BinderService 扩展点（由运行时 CallingUid 严格限制同 UID）。
+     运行在 :supervisor 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，
+     代码上仍仅经公开 Binder RPC 接入，与 App 主进程及 Supervisor 内部作用域隔离。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>

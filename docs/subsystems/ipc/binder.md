@@ -38,6 +38,7 @@ flowchart TB
 | `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`startThread`、`filesUpdated` 与 `setProcessName`（`oneway`）；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 | `DisplayControl` / `DisplaySessionListener` | App / Engine ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、剪贴板与回调事件 |
 | `AudioControl` | App / Engine → `AudioRole` | 同步 `socketPath()` |
+| `DisplayExtension` | `DevToolsProvider`（`:supervisor`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的强类型 DevTools 扩展点，由 `IBinder.linkToDeath` 自动清理并在 `:supervisor` 重启时借 `ContentObserver` + `pingBinder()` 补注册 |
 
 `WorkerControl` 只承载进程层公共动作，不接受 role 字符串或通用命令；`WorkerConnection` 携带业务 `IBinder`，再由 `RoleFactory.asClient` / `asBinder` 在角色边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 

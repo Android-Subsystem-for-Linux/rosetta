@@ -549,19 +549,11 @@ class SessionMetricsTest(unittest.TestCase):
 
         _run_poll(_scenario())
 
-    def test_edge_session_app_event_display_open_and_close(self) -> None:
-        async def _scenario() -> None:
-            open_start = edge_pb2.Start(
-                app_event=edge_pb2.AppEvent(
-                    display_open=edge_pb2.DisplayOpen(
-                        container_id="cid-9",
-                        container_name="desktop",
-                    )
-                )
-            )
+    def test_edge_session_display_open_and_close(self) -> None:
+        async def _round_trip(start: edge_pb2.Start) -> edge_pb2.Start:
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=open_start,
+                    start=start,
                     serial="test-dev",
                     token="11223344556677889900aabbccddeeff",
                     input_source=None,
@@ -584,18 +576,35 @@ class SessionMetricsTest(unittest.TestCase):
                     down = await stream.recv_message()
                     assert down is not None
                     self.assertEqual(down.WhichOneof("kind"), "start")
-                    self.assertEqual(down.start.WhichOneof("command"), "app_event")
-                    self.assertEqual(
-                        down.start.app_event.WhichOneof("event"),
-                        "display_open",
-                    )
-                    self.assertEqual(down.start.app_event.display_open.container_id, "cid-9")
-                    self.assertEqual(down.start.app_event.display_open.container_name, "desktop")
+                    received = down.start
                     await stream.send_message(edge_pb2.UpFrame(exit=edge_pb2.Exit(code=0)))
                     await stream.end()
                 self.assertEqual(await session.wait_finished(cancel), 0)
+                return received
             finally:
                 channel.close()
                 await session.stop_server()
+
+        async def _scenario() -> None:
+            open_received = await _round_trip(
+                edge_pb2.Start(
+                    display=edge_pb2.Display(
+                        open=edge_pb2.DisplayOpen(
+                            container_id="cid-9",
+                            container_name="desktop",
+                        )
+                    )
+                )
+            )
+            self.assertEqual(open_received.WhichOneof("command"), "display")
+            self.assertEqual(open_received.display.WhichOneof("operation"), "open")
+            self.assertEqual(open_received.display.open.container_id, "cid-9")
+            self.assertEqual(open_received.display.open.container_name, "desktop")
+
+            close_received = await _round_trip(
+                edge_pb2.Start(display=edge_pb2.Display(close=empty_pb2.Empty()))
+            )
+            self.assertEqual(close_received.WhichOneof("command"), "display")
+            self.assertEqual(close_received.display.WhichOneof("operation"), "close")
 
         _run_poll(_scenario())

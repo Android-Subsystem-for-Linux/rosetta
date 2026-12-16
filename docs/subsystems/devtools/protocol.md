@@ -91,7 +91,7 @@ stateDiagram-v2
 | 进程与调试（`exec`/`ps`/`debug`/`profile`/`trace`） | `exec` 复用 `bindings.proto` 的 `ExecRequest`（CLI 填 `overrides` 保留空格与空参数）；`ps` 的 `format`（`TABLE`/`JSON`）未指定或未知报错；`profile --output` 留宿主机写文件；`trace` 复用 `TraceCreateRequest` |
 | 指标与文件（`usage`/`events`/`read-control`/`write-control`/`update`/`read`/`metric-metadata`/`export-metrics`） | `update` 要求正数 `limit`、`read` 要求非负 `offset`/`size`、`events` 要求正数 `interval_seconds` |
 | 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls --filename` 同上严格校验 |
-| 主进程宿主通知（`app_event`：`display_open` / `display_close`） | `:supervisor` 侧 `DevToolsCommand` 经 `DevToolsHostChannel.dispatch` 以同包名非导出有序广播投递到主进程动态注册的 `DevToolsEventHandler`，消费成功返 `RESULT_OK`，异常/无人消费/超时均经 `EdgeError` + 非零退出码回传宿主机 |
+| 显示控制扩展点（`display`：`open` / `close`） | 同 UID 进程经 `DevToolsExtensions.register` 通过 unstable `ContentProviderClient.call()` 向 `:supervisor` 的 `DevToolsProvider` 注册强类型 `@BinderService` 扩展（`DisplayExtension`），服务端校验 `CallingUid == myUid` 与 `interfaceDescriptor` 并挂接 `IBinder.linkToDeath`；`DevToolsCommand` 经 `DevToolsExtensionRegistry.invoke` 发起 `framework/binder` 协程 RPC（支持取消传播、冷启动短等待与 `DeadObjectException` 失效摘除），异常/未注册/超时均经 `EdgeError` + 非零退出码回传宿主机 |
 
 ---
 

@@ -1,6 +1,5 @@
 package com.github.rosetta.devtools
 
-import android.content.Context
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -51,8 +50,8 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class DevToolsSession(
-    private val application: Context,
     private val connector: SupervisorConnector,
+    private val extensions: DevToolsExtensionRegistry,
     private val port: Int,
     private val token: String,
 ) {
@@ -108,8 +107,8 @@ internal class DevToolsSession(
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
                             val code = DevToolsCommand(
-                                application,
                                 supervisor,
+                                extensions,
                                 this@DevToolsSession,
                             ).execute(frame.start)
                             finish(code)

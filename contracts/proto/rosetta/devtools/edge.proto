@@ -44,7 +44,7 @@ message Start {
     SyscallsRequest syscalls = 28;
     PortForward port_forward = 29;
     Trace trace = 30;
-    AppEvent app_event = 31;
+    Display display = 31;
   }
 }
 
@@ -53,11 +53,10 @@ message DisplayOpen {
   string container_name = 2;
 }
 
-// 发往主进程宿主（如 Activity/UI 层）的通用控制通知，经 DevToolsHostChannel 投递并回执。
-message AppEvent {
-  oneof event {
-    DisplayOpen display_open = 1;
-    google.protobuf.Empty display_close = 2;
+message Display {
+  oneof operation {
+    DisplayOpen open = 1;
+    google.protobuf.Empty close = 2;
   }
 }
 

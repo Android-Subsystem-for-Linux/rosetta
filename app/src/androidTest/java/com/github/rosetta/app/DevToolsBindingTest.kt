@@ -8,16 +8,21 @@ import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.devtools.AttachResult
+import com.github.rosetta.devtools.DevToolsExtensions
 import com.github.rosetta.devtools.DevToolsProvider
+import com.github.rosetta.devtools.DisplayExtension
+import com.github.rosetta.devtools.DisplayExtensionBinder
 import com.github.rosetta.devtools.SupervisorConnector
 import com.github.rosetta.worker.SupervisorService
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +38,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -97,6 +104,178 @@ class DevToolsBindingTest {
             }
         } finally {
             withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+        }
+    }
+
+    @Test
+    fun extensionPointCallRegistrationAndLifecycle() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val provider = withContext(Dispatchers.Main) {
+            DevToolsProvider().also { it.attachInfo(app, ProviderInfo()) }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val unknownError = runCatching {
+                provider.call("unknown_method", "display", Bundle.EMPTY)
+            }.exceptionOrNull()
+            assertTrue(
+                "expected UnsupportedOperationException, got $unknownError",
+                unknownError is UnsupportedOperationException,
+            )
+
+            val missingArgsError = runCatching {
+                provider.call(DevToolsProvider.METHOD_REGISTER, null, Bundle.EMPTY)
+            }.exceptionOrNull()
+            assertTrue(
+                "expected IllegalArgumentException, got $missingArgsError",
+                missingArgsError is IllegalArgumentException,
+            )
+
+            val lastOpen = AtomicReference<Pair<String, String>?>(null)
+            val closes = AtomicInteger(0)
+            val firstStub = DisplayExtensionBinder.asBinder(
+                object : DisplayExtension {
+                    override suspend fun open(containerId: String, containerName: String) {
+                        require(containerId.isNotBlank()) { "missing containerId" }
+                        lastOpen.set(containerId to containerName)
+                    }
+
+                    override suspend fun close() {
+                        closes.incrementAndGet()
+                    }
+                },
+                scope,
+            )
+            val registerReply = provider.call(
+                DevToolsProvider.METHOD_REGISTER,
+                DisplayExtension.POINT.id,
+                Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, firstStub) },
+            )
+            val providerToken =
+                requireNotNull(registerReply.getBinder(DevToolsProvider.EXTRA_PROVIDER))
+            assertTrue(providerToken.pingBinder())
+
+            // Reject a conflicting Binder interface under an already-occupied extension point.
+            val mismatchError = runCatching {
+                provider.call(
+                    DevToolsProvider.METHOD_REGISTER,
+                    DisplayExtension.POINT.id,
+                    Bundle(1).apply {
+                        putBinder(DevToolsProvider.EXTRA_BINDER, Binder("com.example.Other"))
+                    },
+                )
+            }.exceptionOrNull()
+            assertTrue(
+                "expected IllegalArgumentException, got $mismatchError",
+                mismatchError is IllegalArgumentException,
+            )
+
+            val resolvedFirst = requireNotNull(provider.findExtension(DisplayExtension.POINT))
+            resolvedFirst.open("cid-1", "desktop")
+            assertEquals("cid-1" to "desktop", lastOpen.get())
+            resolvedFirst.close()
+            assertEquals(1, closes.get())
+            val invalidOpen = runCatching { resolvedFirst.open("", "") }.exceptionOrNull()
+            assertTrue(
+                "expected IllegalArgumentException, got $invalidOpen",
+                invalidOpen is IllegalArgumentException,
+            )
+
+            // Activity recreation order: new registration arrives before old registration closes.
+            val secondOpens = AtomicInteger(0)
+            val secondStub = DisplayExtensionBinder.asBinder(
+                object : DisplayExtension {
+                    override suspend fun open(containerId: String, containerName: String) {
+                        secondOpens.incrementAndGet()
+                    }
+
+                    override suspend fun close() = Unit
+                },
+                scope,
+            )
+            provider.call(
+                DevToolsProvider.METHOD_REGISTER,
+                DisplayExtension.POINT.id,
+                Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, secondStub) },
+            )
+            provider.call(
+                DevToolsProvider.METHOD_UNREGISTER,
+                DisplayExtension.POINT.id,
+                Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, firstStub) },
+            )
+            requireNotNull(provider.findExtension(DisplayExtension.POINT)).open("cid-2", "")
+            assertEquals(1, secondOpens.get())
+
+            provider.call(
+                DevToolsProvider.METHOD_UNREGISTER,
+                DisplayExtension.POINT.id,
+                Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, secondStub) },
+            )
+            assertNull(provider.findExtension(DisplayExtension.POINT))
+
+            // Shutdown clears active extensions and rejects subsequent registrations.
+            provider.call(
+                DevToolsProvider.METHOD_REGISTER,
+                DisplayExtension.POINT.id,
+                Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, firstStub) },
+            )
+            withContext(Dispatchers.Main) { provider.shutdown() }
+            assertNull(provider.findExtension(DisplayExtension.POINT))
+            val afterShutdown = runCatching {
+                provider.call(
+                    DevToolsProvider.METHOD_REGISTER,
+                    DisplayExtension.POINT.id,
+                    Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, firstStub) },
+                )
+            }.exceptionOrNull()
+            assertTrue(
+                "expected IllegalStateException, got $afterShutdown",
+                afterShutdown is IllegalStateException,
+            )
+        } finally {
+            scope.cancel()
+            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+        }
+    }
+
+    @Test
+    fun crossProcessExtensionRegistrationOverUnstableClient() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val noop = object : DisplayExtension {
+            override suspend fun open(containerId: String, containerName: String) = Unit
+
+            override suspend fun close() = Unit
+        }
+        try {
+            val stub = DisplayExtensionBinder.asBinder(noop, scope)
+            val authority = DevToolsProvider.authority(app)
+            val client = requireNotNull(
+                app.contentResolver.acquireUnstableContentProviderClient(authority),
+            ) { "Failed to connect to $authority" }
+            client.use { provider ->
+                val reply = provider.call(
+                    DevToolsProvider.METHOD_REGISTER,
+                    DisplayExtension.POINT.id,
+                    Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, stub) },
+                )
+                val token = reply?.getBinder(DevToolsProvider.EXTRA_PROVIDER)
+                assertNotNull("Expected provider token from :supervisor", token)
+                assertTrue(requireNotNull(token).pingBinder())
+                provider.call(
+                    DevToolsProvider.METHOD_UNREGISTER,
+                    DisplayExtension.POINT.id,
+                    Bundle(1).apply { putBinder(DevToolsProvider.EXTRA_BINDER, stub) },
+                )
+            }
+
+            // Exercise the high-level DevToolsExtensions facade and idempotent close.
+            val handle = DevToolsExtensions.register(app, DisplayExtension.POINT, noop, scope)
+            delay(100.milliseconds)
+            handle.close()
+            handle.close()
+        } finally {
+            scope.cancel()
         }
     }
 
