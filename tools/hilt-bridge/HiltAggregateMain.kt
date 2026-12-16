@@ -1,5 +1,6 @@
 package buildtools.hilt
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import com.squareup.javapoet.ClassName
 import dagger.hilt.processor.internal.root.ir.AggregatedDepsIr
@@ -15,7 +16,6 @@ import dagger.hilt.processor.internal.root.ir.DefineComponentClassesIr
 import dagger.hilt.processor.internal.root.ir.ProcessedRootSentinelIr
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.Path
 import org.objectweb.asm.Opcodes
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -27,27 +27,15 @@ import org.slf4j.LoggerFactory
 object HiltAggregateMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val args = BridgeSupport.expandArgs(rawArgs)
-        val inputJars = mutableListOf<File>()
-        var outSrcJar: Path? = null
-        var disableCrossCompilationRootValidation = false
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--input-jar" -> inputJars.add(File(args[++i]))
-
-                "--out-srcjar" -> outSrcJar = Path.of(args[++i])
-
-                "--disable-cross-compilation-root-validation" ->
-                    disableCrossCompilationRootValidation =
-                        true
-
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        val targetJar = requireNotNull(outSrcJar) { "Missing --out-srcjar" }
+        val parser = ArgParser.parse(
+            rawArgs,
+            switches = setOf("--disable-cross-compilation-root-validation"),
+        )
+        val inputJars = parser.files("--input-jar")
+        val targetJar = parser.requirePath("--out-srcjar")
+        val disableCrossCompilationRootValidation =
+            parser.hasSwitch("--disable-cross-compilation-root-validation")
+        parser.requireAllConsumed()
 
         val workDir = Files.createTempDirectory("hilt-aggregate-")
         try {

@@ -21,13 +21,18 @@ def check_elf_16k(name: str, data: bytes) -> None:
     e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
     loads = 0
     for i in range(e_phnum):
-        p_type, _, _, _, _, _, _, p_align = struct.unpack_from(
+        p_type, _, p_offset, p_vaddr, _, _, _, p_align = struct.unpack_from(
             "<IIQQQQQQ", data, e_phoff + i * e_phentsize
         )
         if p_type == 1:
             loads += 1
-            if p_align < 0x4000:
-                sys.exit(f"{name}: PT_LOAD p_align 0x{p_align:x} < 0x4000")
+            if p_align < 0x4000 or (p_align % 0x4000) != 0:
+                sys.exit(f"{name}: PT_LOAD p_align 0x{p_align:x} < 0x4000 or not 16 KB aligned")
+            if (p_offset % 0x4000) != (p_vaddr % 0x4000):
+                sys.exit(
+                    f"{name}: PT_LOAD #{loads} violates 16 KB congruence: "
+                    f"p_offset=0x{p_offset:x}, p_vaddr=0x{p_vaddr:x}"
+                )
     if loads == 0:
         sys.exit(f"{name}: no PT_LOAD segments")
 

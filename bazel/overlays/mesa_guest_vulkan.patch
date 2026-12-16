@@ -1,16 +1,21 @@
 diff --git a/src/gfxstream/codegen/scripts/cereal/functable.py b/src/gfxstream/codegen/scripts/cereal/functable.py
-index fad0084..cc35bdc 100644
+index fad0084..7c6603f 100644
 --- a/src/gfxstream/codegen/scripts/cereal/functable.py
 +++ b/src/gfxstream/codegen/scripts/cereal/functable.py
-@@ -34,6 +34,7 @@ RESOURCE_TRACKER_ENTRIES = [
+@@ -32,8 +32,12 @@ RESOURCE_TRACKER_ENTRIES = [
+     "vkGetPhysicalDeviceProperties2KHR",
+     "vkCreateSemaphore",
      "vkDestroySemaphore",
++    "vkGetSemaphoreCounterValue",
++    "vkWaitSemaphores",
++    "vkSignalSemaphore",
      "vkQueueSubmit",
      "vkQueueSubmit2",
 +    "vkQueueSubmit2KHR",
      "vkQueueWaitIdle",
      "vkImportSemaphoreFdKHR",
      "vkGetSemaphoreFdKHR",
-@@ -69,6 +70,7 @@ RESOURCE_TRACKER_ENTRIES = [
+@@ -69,6 +73,7 @@ RESOURCE_TRACKER_ENTRIES = [
      "vkGetPhysicalDeviceExternalFenceProperties",
      "vkGetPhysicalDeviceExternalBufferProperties",
      "vkCreateFence",
@@ -18,7 +23,7 @@ index fad0084..cc35bdc 100644
      "vkResetFences",
      "vkImportFenceFdKHR",
      "vkGetFenceFdKHR",
-@@ -143,6 +145,8 @@ NON_AUTOGEN_ENTRYPOINTS = [
+@@ -143,6 +148,8 @@ NON_AUTOGEN_ENTRYPOINTS = [
      # Special cases to handle struct translations in the pNext chain
      # TODO: Make a codegen module (use deepcopy as reference) to make this more robust
      "vkAllocateMemory",
@@ -28,9 +33,10 @@ index fad0084..cc35bdc 100644
  
      # Use vk_common_* entrypoints; usually just dispatches to the "vk*2()" API variant
 diff --git a/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp b/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp
+index 7d579bf..6978836 100644
 --- a/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp
 +++ b/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp
-@@ -25,30 +25,36 @@
+@@ -25,7 +25,11 @@
  // internal to this implementation. Otherwise, a GEM handle which is active in another Vulkan object
  // in the same process, may be erroneously closed in the desctructor of one of the shared ptrs.
  static std::mutex sDrmObjectRefMutex;
@@ -43,26 +49,20 @@ diff --git a/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp b/src/gfxstream
  
  DrmVirtGpuResource::DrmVirtGpuResource(int64_t deviceHandle, uint32_t blobHandle,
                                         uint32_t resourceHandle, uint64_t size)
-     : mDeviceHandle(deviceHandle),
-       mBlobHandle(blobHandle),
+@@ -34,9 +38,10 @@ DrmVirtGpuResource::DrmVirtGpuResource(int64_t deviceHandle, uint32_t blobHandle
        mResourceHandle(resourceHandle),
        mSize(size) {
      const std::lock_guard<std::mutex> lock(sDrmObjectRefMutex);
 -    auto refMapIt = sDrmObjectRefMap.find(blobHandle);
--    if (refMapIt == sDrmObjectRefMap.end()) {
--        sDrmObjectRefMap[blobHandle] = 1;
 +    const uint64_t key = drmObjectRefKey(deviceHandle, blobHandle);
 +    auto refMapIt = sDrmObjectRefMap.find(key);
-+    if (refMapIt == sDrmObjectRefMap.end()) {
+     if (refMapIt == sDrmObjectRefMap.end()) {
+-        sDrmObjectRefMap[blobHandle] = 1;
 +        sDrmObjectRefMap[key] = 1;
      } else {
          refMapIt->second++;
      }
- }
- 
- DrmVirtGpuResource::~DrmVirtGpuResource() {
-     if (mBlobHandle == static_cast<uint32_t>(INVALID_DESCRIPTOR)) {
-         return;
+@@ -48,7 +53,8 @@ DrmVirtGpuResource::~DrmVirtGpuResource() {
      }
  
      const std::lock_guard<std::mutex> lock(sDrmObjectRefMutex);
@@ -73,7 +73,7 @@ diff --git a/src/gfxstream/guest/platform/drm/DrmVirtGpuBlob.cpp b/src/gfxstream
          mesa_logw(
              "DrmVirtGpuResource::~DrmVirtGpuResource() could not find the blobHandle: %d in "
 diff --git a/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp b/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp
-index 39da870..025172d 100644
+index 39da870..fb81160 100644
 --- a/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp
 +++ b/src/gfxstream/guest/platform/drm/DrmVirtGpuDevice.cpp
 @@ -203,14 +203,13 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
@@ -94,7 +94,8 @@ index 39da870..025172d 100644
      get_caps.cap_set_id = static_cast<uint32_t>(capset);
      switch (capset) {
          case kCapsetGfxStreamVulkan:
-@@ -265,6 +264,6 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
+@@ -264,7 +263,7 @@ int32_t DrmVirtGpuDevice::init(int32_t descriptor) {
+ 
      init.ctx_set_params = (unsigned long long)&ctx_set_params[0];
      ret = drmIoctl(mDeviceHandle, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
 -    if (ret) {
@@ -103,7 +104,7 @@ index 39da870..025172d 100644
                    strerror(errno));
      }
 diff --git a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
-index a56d328..c664657 100644
+index a56d328..1f21ae8 100644
 --- a/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
 +++ b/src/gfxstream/guest/vulkan/gfxstream_vk_device.cpp
 @@ -19,6 +19,9 @@
@@ -164,20 +165,30 @@ index a56d328..c664657 100644
      gfxstream::vk::ResourceTracker::get()->unregister_VkPhysicalDevice(handle);
      delete_gfxstream_vk_physical_device(handle);
  }
-@@ -646,6 +680,12 @@ VkResult gfxstream_vk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -664,6 +698,22 @@ VkResult gfxstream_vk_CreateDevice(VkPhysicalDevice physicalDevice,
+         return result;
+     }
  
-     gfxstream_device->physical_device = gfxstream_physicalDevice;
-     gfxstream_device->base.command_dispatch_table = &gfxstream_device->cmd_dispatch;
 +#if defined(LINUX_GUEST_BUILD)
 +    if (gfxstream_physicalDevice->sync_provider) {
 +        gfxstream_device->base.sync = gfxstream_physicalDevice->sync_provider->clone(
 +            gfxstream_physicalDevice->sync_provider);
++        if (!gfxstream_device->base.sync) {
++            vk_foreach_queue_safe(queue, &gfxstream_device->base) {
++                gfxstream_vk_queue_fini((struct gfxstream_vk_queue*)queue);
++            }
++            gfxstream_vk_device_queue_family_fini(gfxstream_device);
++            vkEnc->vkDestroyDevice(*pDevice, pAllocator, true /* do lock */);
++            *pDevice = VK_NULL_HANDLE;
++            return VK_ERROR_OUT_OF_HOST_MEMORY;
++        }
 +    }
 +#endif
++
+     return VK_SUCCESS;
+ }
  
-     adjust_entrypoints_by_api_version(gfxstream_device);
- 
-@@ -718,6 +758,23 @@ VkResult gfxstream_vk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo
+@@ -718,6 +768,23 @@ VkResult gfxstream_vk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo
      return vkAllocateMemory_VkResult_return;
  }
  
@@ -220,7 +231,7 @@ index f45a199..71790ab 100644
      physical_device->base.wsi_device = &physical_device->wsi_device;
  
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
-index 7978011..f5fc4b3 100644
+index 7978011..8301f2e 100644
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 @@ -52,6 +52,19 @@ PERFETTO_DEFINE_CATEGORIES(perfetto::Category(GFXSTREAM_TRACE_DEFAULT_CATEGORY))
@@ -243,7 +254,7 @@ index 7978011..f5fc4b3 100644
  
  #ifndef VK_USE_PLATFORM_FUCHSIA
  static void zx_handle_close(zx_handle_t) {}
-@@ -238,6 +251,59 @@ static VkSemaphore getSignalSemaphore(const VkSubmitInfo2& pSubmit, int i) {
+@@ -238,6 +251,103 @@ static VkSemaphore getSignalSemaphore(const VkSubmitInfo2& pSubmit, int i) {
      return pSubmit.pSignalSemaphoreInfos[i].semaphore;
  }
  
@@ -298,12 +309,56 @@ index 7978011..f5fc4b3 100644
 +    args.handle = handle;
 +    drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_DESTROY, &args);
 +}
++
++static int64_t clampAbsTimeoutToInt64(uint64_t absNs) {
++    return (absNs >= static_cast<uint64_t>(INT64_MAX)) ? INT64_MAX : static_cast<int64_t>(absNs);
++}
++
++static int64_t toDrmAbsTimeout(uint64_t relTimeoutNs) {
++    if (relTimeoutNs == 0) return 0;
++    if (relTimeoutNs == UINT64_MAX) return INT64_MAX;
++    return clampAbsTimeoutToInt64(static_cast<uint64_t>(os_time_get_absolute_timeout(relTimeoutNs)));
++}
++
++static VkResult waitDrmSyncobjTimeline(int drmFd, const std::vector<uint32_t>& handles,
++                                       const std::vector<uint64_t>& points, bool waitAll,
++                                       int64_t timeoutNsec) {
++    struct drm_syncobj_timeline_wait waitArgs = {};
++    waitArgs.handles = reinterpret_cast<uintptr_t>(handles.data());
++    waitArgs.points = reinterpret_cast<uintptr_t>(points.data());
++    waitArgs.timeout_nsec = timeoutNsec;
++    waitArgs.count_handles = static_cast<uint32_t>(handles.size());
++    waitArgs.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT |
++                     (waitAll ? DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL : 0);
++    if (drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &waitArgs) < 0) {
++        if (errno == ETIME) return VK_TIMEOUT;
++        mesa_loge("%s: DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT failed: %s", __func__, strerror(errno));
++        return VK_ERROR_DEVICE_LOST;
++    }
++    return VK_SUCCESS;
++}
++
++static bool isDrmSyncobjSignaled(int drmFd, uint32_t handle) {
++    struct drm_syncobj_wait waitArgs = {};
++    waitArgs.handles = reinterpret_cast<uintptr_t>(&handle);
++    waitArgs.timeout_nsec = 0;
++    waitArgs.count_handles = 1;
++    waitArgs.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
++    return drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_WAIT, &waitArgs) == 0;
++}
++
++static bool resetDrmSyncobjHandle(int drmFd, uint32_t handle) {
++    struct drm_syncobj_array resetArgs = {};
++    resetArgs.handles = reinterpret_cast<uintptr_t>(&handle);
++    resetArgs.count_handles = 1;
++    return drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_RESET, &resetArgs) == 0;
++}
 +#endif
 +
  static VkCommandBuffer getCommandBuffer(const VkSubmitInfo& pSubmit, int i) {
      return pSubmit.pCommandBuffers[i];
  }
-@@ -759,6 +825,7 @@ CoherentMemoryPtr ResourceTracker::freeCoherentMemoryLocked(VkDeviceMemory memor
+@@ -759,6 +869,7 @@ CoherentMemoryPtr ResourceTracker::freeCoherentMemoryLocked(VkDeviceMemory memor
          }
  
          info.coherentMemory->release(info.coherentMemoryOffset);
@@ -311,7 +366,7 @@ index 7978011..f5fc4b3 100644
  
          return std::move(info.coherentMemory);
      }
-@@ -821,6 +888,39 @@ static VkResult createFence(VkDevice device, uint64_t hostFenceHandle, int64_t&
+@@ -821,6 +932,39 @@ static VkResult createFence(VkDevice device, uint64_t hostFenceHandle, int64_t&
      return VK_SUCCESS;
  }
  
@@ -351,7 +406,7 @@ index 7978011..f5fc4b3 100644
  static void collectAllPendingDescriptorSetsBottomUp(const std::vector<VkCommandBuffer>& workingSet,
                                                      std::unordered_set<VkDescriptorSet>& allDs) {
      if (workingSet.empty()) return;
-@@ -1219,6 +1319,13 @@ void ResourceTracker::unregister_VkDeviceMemory(VkDeviceMemory mem) {
+@@ -1219,6 +1363,13 @@ void ResourceTracker::unregister_VkDeviceMemory(VkDeviceMemory mem) {
          zx_handle_close(memInfo.vmoHandle);
      }
  
@@ -365,7 +420,91 @@ index 7978011..f5fc4b3 100644
      info_VkDeviceMemory.erase(mem);
  }
  
-@@ -3406,6 +3513,7 @@ VkResult ResourceTracker::allocateCoherentMemory(VkDevice device,
+@@ -1416,6 +1567,38 @@ void ResourceTracker::setDeviceInfo(VkDevice device, VkPhysicalDevice physdev,
+     info.physdev = physdev;
+     info.props = props;
+     info.memProps = memProps;
++#if defined(LINUX_GUEST_BUILD)
++    bool hostSupportsTimeline = props.apiVersion >= VK_API_VERSION_1_2;
++    if (!hostSupportsTimeline && ppEnabledExtensionNames) {
++        for (uint32_t i = 0; i < enabledExtensionCount; ++i) {
++            if (ppEnabledExtensionNames[i] &&
++                strcmp(ppEnabledExtensionNames[i], VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0) {
++                hostSupportsTimeline = true;
++                break;
++            }
++        }
++    }
++    bool timelineFeatureEnabled = false;
++    const VkBaseInStructure* featureIter = reinterpret_cast<const VkBaseInStructure*>(pNext);
++    while (featureIter) {
++        if (featureIter->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
++            if (reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(featureIter)
++                    ->timelineSemaphore) {
++                timelineFeatureEnabled = true;
++                break;
++            }
++        } else if (featureIter->sType ==
++                   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) {
++            if (reinterpret_cast<const VkPhysicalDeviceTimelineSemaphoreFeatures*>(featureIter)
++                    ->timelineSemaphore) {
++                timelineFeatureEnabled = true;
++                break;
++            }
++        }
++        featureIter = featureIter->pNext;
++    }
++    info.hostTimelineSemaphoreEnabled = hostSupportsTimeline && timelineFeatureEnabled;
++#endif
+ 
+     const VkBaseInStructure* extensionCreateInfo =
+         reinterpret_cast<const VkBaseInStructure*>(pNext);
+@@ -2444,20 +2627,35 @@ VkResult ResourceTracker::on_vkCreateDevice(void* context, VkResult input_result
+ 
+ void ResourceTracker::on_vkDestroyDevice_pre(void* context, VkDevice device,
+                                              const VkAllocationCallbacks*) {
++#if defined(LINUX_GUEST_BUILD)
++    std::vector<VkDevice_Info::ExportFenceSlot> exportFencePool;
++#else
+     (void)context;
+-    std::lock_guard<std::recursive_mutex> lock(mLock);
++#endif
++    {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
+ 
+-    auto it = info_VkDevice.find(device);
+-    if (it == info_VkDevice.end()) return;
++        auto it = info_VkDevice.find(device);
++        if (it == info_VkDevice.end()) return;
+ 
+-    for (auto itr = info_VkDeviceMemory.cbegin(); itr != info_VkDeviceMemory.cend();) {
+-        auto& memInfo = itr->second;
+-        if (memInfo.device == device) {
+-            itr = info_VkDeviceMemory.erase(itr);
+-        } else {
+-            itr++;
++#if defined(LINUX_GUEST_BUILD)
++        exportFencePool = std::move(it->second.exportFencePool);
++#endif
++
++        for (auto itr = info_VkDeviceMemory.cbegin(); itr != info_VkDeviceMemory.cend();) {
++            auto& memInfo = itr->second;
++            if (memInfo.device == device) {
++                itr = info_VkDeviceMemory.erase(itr);
++            } else {
++                itr++;
++            }
+         }
+     }
++#if defined(LINUX_GUEST_BUILD)
++    for (const auto& slot : exportFencePool) {
++        destroyExportFenceSlot(context, device, slot, false /* already locked by vkDestroyDevice */);
++    }
++#endif
+ }
+ 
+ #if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
+@@ -3406,6 +3604,7 @@ VkResult ResourceTracker::allocateCoherentMemory(VkDevice device,
          coherentMemory->subAllocate(pAllocateInfo->allocationSize, &ptr, offset);
          info.coherentMemoryOffset = offset;
          info.coherentMemory = coherentMemory;
@@ -373,7 +512,7 @@ index 7978011..f5fc4b3 100644
          gfxstream_memory->mapped = ptr;
      }
  
-@@ -4327,6 +4435,12 @@ void ResourceTracker::on_vkFreeMemory(void* context, VkDevice device, VkDeviceMe
+@@ -4327,6 +4526,12 @@ void ResourceTracker::on_vkFreeMemory(void* context, VkDevice device, VkDeviceMe
          close(info.importedFd);
          info.importedFd = -1;
      }
@@ -386,7 +525,7 @@ index 7978011..f5fc4b3 100644
  
      emitDeviceMemoryReport(info_VkDevice[device],
                             info.imported ? VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_UNIMPORT_EXT
-@@ -4427,6 +4541,7 @@ VkResult ResourceTracker::on_vkMapMemory(void* context, VkResult host_result, Vk
+@@ -4427,6 +4632,7 @@ VkResult ResourceTracker::on_vkMapMemory(void* context, VkResult host_result, Vk
  
          deviceMemoryInfo.coherentMemoryOffset = offset;
          deviceMemoryInfo.coherentMemory = coherentMemory;
@@ -394,7 +533,7 @@ index 7978011..f5fc4b3 100644
          gfxstream_memory->mapped = ptr;
      }
  
-@@ -4468,6 +4583,93 @@ VkResult ResourceTracker::on_vkUnmapMemory2(void* context, VkResult host_result,
+@@ -4468,6 +4674,95 @@ VkResult ResourceTracker::on_vkUnmapMemory2(void* context, VkResult host_result,
      return host_result;
  }
  
@@ -438,6 +577,8 @@ index 7978011..f5fc4b3 100644
 +                fdsToSync.push_back(info.syncDmabufFd);
 +            }
 +        }
++    }
++    if (!fdsToSync.empty()) {
 +        struct dma_buf_sync sync = {};
 +        sync.flags = isFlush ? (DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE)
 +                             : (DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
@@ -488,7 +629,7 @@ index 7978011..f5fc4b3 100644
  void ResourceTracker::transformImageMemoryRequirements2ForGuest(VkImage image,
                                                                  VkMemoryRequirements2* reqs2) {
      std::lock_guard<std::recursive_mutex> lock(mLock);
-@@ -4990,12 +5192,33 @@ VkResult ResourceTracker::on_vkCreateFence(void* context, VkResult input_result,
+@@ -4990,12 +5285,33 @@ VkResult ResourceTracker::on_vkCreateFence(void* context, VkResult input_result,
  
  void ResourceTracker::on_vkDestroyFence(void* context, VkDevice device, VkFence fence,
                                          const VkAllocationCallbacks* pAllocator) {
@@ -522,7 +663,7 @@ index 7978011..f5fc4b3 100644
      VkEncoder* enc = (VkEncoder*)context;
      VkResult res = enc->vkResetFences(device, fenceCount, pFences, true /* do lock */);
  
-@@ -5182,6 +5405,18 @@ VkResult ResourceTracker::on_vkGetFenceStatus(void* context, VkResult input_resu
+@@ -5182,6 +5498,18 @@ VkResult ResourceTracker::on_vkGetFenceStatus(void* context, VkResult input_resu
                                                VkFence fence) {
      VkEncoder* enc = (VkEncoder*)context;
  
@@ -541,7 +682,7 @@ index 7978011..f5fc4b3 100644
  #if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
      {
          std::unique_lock<std::recursive_mutex> lock(mLock);
-@@ -5218,10 +5453,24 @@ VkResult ResourceTracker::on_vkWaitForFences(void* context, VkResult, VkDevice d
+@@ -5218,10 +5546,24 @@ VkResult ResourceTracker::on_vkWaitForFences(void* context, VkResult, VkDevice d
      (void)context;
      std::vector<int> fencesExternalSyncFds;
      std::vector<VkFence> fencesNonExternal;
@@ -566,7 +707,7 @@ index 7978011..f5fc4b3 100644
          auto it = info_VkFence.find(pFences[i]);
          if (it == info_VkFence.end()) continue;
          const auto& info = it->second;
-@@ -5236,6 +5485,32 @@ VkResult ResourceTracker::on_vkWaitForFences(void* context, VkResult, VkDevice d
+@@ -5236,6 +5578,82 @@ VkResult ResourceTracker::on_vkWaitForFences(void* context, VkResult, VkDevice d
  
      lock.unlock();
  
@@ -585,13 +726,63 @@ index 7978011..f5fc4b3 100644
 +                                             tempSyncWaits.data(), VK_SYNC_WAIT_COMPLETE,
 +                                             absTimeoutNs);
 +            if (res != VK_SUCCESS) return res;
-+            if (timeout != UINT64_MAX) {
++            if (absTimeoutNs != OS_TIMEOUT_INFINITE) {
 +                uint64_t now = os_time_get_nano();
 +                timeout = (now < absTimeoutNs) ? (absTimeoutNs - now) : 0;
 +            }
-+        } else if (vk_sync_wait_many(&gdev->base, static_cast<uint32_t>(tempSyncWaits.size()),
-+                                     tempSyncWaits.data(), VK_SYNC_WAIT_ANY, 0) == VK_SUCCESS) {
-+            return VK_SUCCESS;
++        } else {
++            auto hostConn = ResourceTracker::threadingCallbacks.hostConnectionGetFunc();
++            auto vkEncoder = ResourceTracker::threadingCallbacks.vkEncoderGetFunc(hostConn);
++            uint64_t sliceNs = 1000000ULL;
++            for (;;) {
++                VkResult res = vk_sync_wait_many(
++                    &gdev->base, static_cast<uint32_t>(tempSyncWaits.size()),
++                    tempSyncWaits.data(), VK_SYNC_WAIT_ANY, 0);
++                if (res != VK_TIMEOUT) return res;
++
++                for (auto fd : fencesExternalSyncFds) {
++                    if (mSyncHelper->wait(fd, 0) == 0) {
++                        return VK_SUCCESS;
++                    }
++                }
++                if (!fencesNonExternal.empty()) {
++                    res = vkEncoder->vkWaitForFences(device, fencesNonExternal.size(),
++                                                     fencesNonExternal.data(), VK_FALSE, 0,
++                                                     true /* do lock */);
++                    if (res != VK_TIMEOUT) return res;
++                }
++
++                uint64_t now = os_time_get_nano();
++                if (absTimeoutNs != OS_TIMEOUT_INFINITE && now >= absTimeoutNs) {
++                    return VK_TIMEOUT;
++                }
++                uint64_t waitSlice = (absTimeoutNs == OS_TIMEOUT_INFINITE)
++                                         ? sliceNs
++                                         : std::min(sliceNs, absTimeoutNs - now);
++                uint64_t waitDeadline =
++                    static_cast<uint64_t>(os_time_get_absolute_timeout(waitSlice));
++                res = vk_sync_wait_many(
++                    &gdev->base, static_cast<uint32_t>(tempSyncWaits.size()),
++                    tempSyncWaits.data(), VK_SYNC_WAIT_ANY, waitDeadline);
++                if (res != VK_TIMEOUT) return res;
++
++                now = os_time_get_nano();
++                if (absTimeoutNs != OS_TIMEOUT_INFINITE && now >= absTimeoutNs) {
++                    return VK_TIMEOUT;
++                }
++                if (!fencesNonExternal.empty()) {
++                    uint64_t hostSlice = (absTimeoutNs == OS_TIMEOUT_INFINITE)
++                                             ? sliceNs
++                                             : std::min(sliceNs, absTimeoutNs - now);
++                    res = vkEncoder->vkWaitForFences(device, fencesNonExternal.size(),
++                                                     fencesNonExternal.data(), VK_FALSE, hostSlice,
++                                                     true /* do lock */);
++                    if (res != VK_TIMEOUT) return res;
++                }
++                if (sliceNs < 4000000ULL) {
++                    sliceNs *= 2;
++                }
++            }
 +        }
 +    }
 +#endif
@@ -599,7 +790,7 @@ index 7978011..f5fc4b3 100644
      for (auto fd : fencesExternalSyncFds) {
          MESA_TRACE_SCOPE("Waiting on sync fd: %d", fd);
  
-@@ -6082,7 +6357,17 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
+@@ -6082,7 +6500,27 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
  #elif defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
      bool exportSyncFd = exportSemaphoreInfoPtr && (exportSemaphoreInfoPtr->handleTypes &
                                                     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
@@ -609,7 +800,17 @@ index 7978011..f5fc4b3 100644
 +    bool exportOpaqueTimeline =
 +        isTimeline && exportSemaphoreInfoPtr &&
 +        (exportSemaphoreInfoPtr->handleTypes & VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT);
-+    if (exportOpaqueTimeline) {
++    bool hostTimelineSemaphoreEnabled = false;
++    if (isTimeline) {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
++        auto devIt = info_VkDevice.find(device);
++        if (devIt != info_VkDevice.end()) {
++            hostTimelineSemaphoreEnabled = devIt->second.hostTimelineSemaphoreEnabled;
++        }
++    }
++    bool useDrmSyncobjTimeline =
++        isTimeline && (exportOpaqueTimeline || !hostTimelineSemaphoreEnabled);
++    if (useDrmSyncobjTimeline) {
 +        // Backed by a guest Linux DRM timeline syncobj; never submit timeline
 +        // semantics to the host (which may be Vulkan 1.1 without timeline semaphores).
 +        finalCreateInfo.pNext = nullptr;
@@ -618,7 +819,7 @@ index 7978011..f5fc4b3 100644
      if (exportSyncFd) {
          finalCreateInfo.pNext = nullptr;
          // If we have timeline semaphores externally, leave it there.
-@@ -6091,6 +6376,7 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
+@@ -6091,6 +6529,7 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
  #endif
      input_result = enc->vkCreateSemaphore(device, &finalCreateInfo, pAllocator, pSemaphore,
                                            true /* do lock */);
@@ -626,13 +827,13 @@ index 7978011..f5fc4b3 100644
  
      zx_handle_t event_handle = ZX_HANDLE_INVALID;
  
-@@ -6100,10 +6386,50 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
+@@ -6100,10 +6539,50 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
      }
  #endif
  
 +#if defined(LINUX_GUEST_BUILD)
 +    uint32_t drmSyncobjHandle = 0;
-+    if (exportOpaqueTimeline) {
++    if (useDrmSyncobjTimeline) {
 +        int drmFd = getVirtGpuDrmFd();
 +        if (drmFd < 0) {
 +            enc->vkDestroySemaphore(device, *pSemaphore, pAllocator, true /* do lock */);
@@ -678,7 +879,7 @@ index 7978011..f5fc4b3 100644
  
      auto& info = it->second;
  
-@@ -6113,6 +6439,9 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
+@@ -6113,6 +6592,9 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
      info.eventKoid = getEventKoid(info.eventHandle);
  #endif
      info.isTimeline = typeCi && (typeCi->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE);
@@ -688,7 +889,7 @@ index 7978011..f5fc4b3 100644
  
  #if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
      if (exportSyncFd) {
-@@ -6150,6 +6479,31 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
+@@ -6150,9 +6632,195 @@ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_res
  void ResourceTracker::on_vkDestroySemaphore(void* context, VkDevice device, VkSemaphore semaphore,
                                              const VkAllocationCallbacks* pAllocator) {
      VkEncoder* enc = (VkEncoder*)context;
@@ -700,27 +901,191 @@ index 7978011..f5fc4b3 100644
 +            vk_semaphore_reset_temporary(&gdev->base, &gsem->base);
 +        }
 +        uint32_t drmSyncobjHandle = 0;
-+        VkFence exportFence = VK_NULL_HANDLE;
 +        {
 +            std::lock_guard<std::recursive_mutex> lock(mLock);
 +            auto it = info_VkSemaphore.find(semaphore);
 +            if (it != info_VkSemaphore.end()) {
 +                drmSyncobjHandle = it->second.drmSyncobjHandle;
 +                it->second.drmSyncobjHandle = 0;
-+                exportFence = it->second.exportFence;
-+                it->second.exportFence = VK_NULL_HANDLE;
 +            }
 +        }
 +        destroyDrmSyncobjHandle(drmSyncobjHandle);
-+        if (exportFence != VK_NULL_HANDLE) {
-+            enc->vkDestroyFence(device, exportFence, nullptr, true /* do lock */);
-+        }
 +    }
 +#endif
      enc->vkDestroySemaphore(device, semaphore, pAllocator, true /* do lock */);
  }
  
-@@ -6198,6 +6552,29 @@ VkResult ResourceTracker::on_vkGetSemaphoreFdKHR(void* context, VkResult, VkDevi
++VkResult ResourceTracker::on_vkGetSemaphoreCounterValue(void* context, VkResult input_result,
++                                                        VkDevice device, VkSemaphore semaphore,
++                                                        uint64_t* pValue) {
++    (void)input_result;
++#if defined(LINUX_GUEST_BUILD)
++    uint32_t drmSyncobjHandle = 0;
++    {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
++        auto it = info_VkSemaphore.find(semaphore);
++        if (it != info_VkSemaphore.end()) {
++            drmSyncobjHandle = it->second.drmSyncobjHandle;
++        }
++    }
++    if (drmSyncobjHandle != 0) {
++        int drmFd = getVirtGpuDrmFd();
++        if (drmFd < 0) return VK_ERROR_DEVICE_LOST;
++        uint64_t point = 0;
++        struct drm_syncobj_timeline_array queryArgs = {};
++        queryArgs.handles = reinterpret_cast<uintptr_t>(&drmSyncobjHandle);
++        queryArgs.points = reinterpret_cast<uintptr_t>(&point);
++        queryArgs.count_handles = 1;
++        queryArgs.flags = 0;
++        if (drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_QUERY, &queryArgs) < 0) {
++            mesa_loge("%s: DRM_IOCTL_SYNCOBJ_QUERY(handle=%u) failed: %s", __func__,
++                      drmSyncobjHandle, strerror(errno));
++            return VK_ERROR_DEVICE_LOST;
++        }
++        *pValue = point;
++        return VK_SUCCESS;
++    }
++#endif
++    VkEncoder* enc = (VkEncoder*)context;
++    return enc->vkGetSemaphoreCounterValue(device, semaphore, pValue, true /* do lock */);
++}
++
++VkResult ResourceTracker::on_vkSignalSemaphore(void* context, VkResult input_result,
++                                               VkDevice device,
++                                               const VkSemaphoreSignalInfo* pSignalInfo) {
++    (void)input_result;
++#if defined(LINUX_GUEST_BUILD)
++    if (pSignalInfo) {
++        uint32_t drmSyncobjHandle = 0;
++        {
++            std::lock_guard<std::recursive_mutex> lock(mLock);
++            auto it = info_VkSemaphore.find(pSignalInfo->semaphore);
++            if (it != info_VkSemaphore.end()) {
++                drmSyncobjHandle = it->second.drmSyncobjHandle;
++            }
++        }
++        if (drmSyncobjHandle != 0) {
++            int drmFd = getVirtGpuDrmFd();
++            if (drmFd < 0) return VK_ERROR_DEVICE_LOST;
++            uint64_t point = pSignalInfo->value;
++            struct drm_syncobj_timeline_array sigArgs = {};
++            sigArgs.handles = reinterpret_cast<uintptr_t>(&drmSyncobjHandle);
++            sigArgs.points = reinterpret_cast<uintptr_t>(&point);
++            sigArgs.count_handles = 1;
++            sigArgs.flags = 0;
++            if (drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &sigArgs) < 0) {
++                mesa_loge("%s: DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL(handle=%u, point=%llu) failed: %s",
++                          __func__, drmSyncobjHandle, (unsigned long long)point, strerror(errno));
++                return VK_ERROR_OUT_OF_HOST_MEMORY;
++            }
++            return VK_SUCCESS;
++        }
++    }
++#endif
++    VkEncoder* enc = (VkEncoder*)context;
++    return enc->vkSignalSemaphore(device, pSignalInfo, true /* do lock */);
++}
++
++VkResult ResourceTracker::on_vkWaitSemaphores(void* context, VkResult input_result,
++                                              VkDevice device,
++                                              const VkSemaphoreWaitInfo* pWaitInfo,
++                                              uint64_t timeout) {
++    (void)input_result;
++    VkEncoder* enc = (VkEncoder*)context;
++#if defined(LINUX_GUEST_BUILD)
++    if (!pWaitInfo || pWaitInfo->semaphoreCount == 0) {
++        return VK_SUCCESS;
++    }
++    std::vector<uint32_t> drmHandles;
++    std::vector<uint64_t> drmPoints;
++    std::vector<VkSemaphore> hostSemaphores;
++    std::vector<uint64_t> hostValues;
++    {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
++        for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; ++i) {
++            VkSemaphore sem = pWaitInfo->pSemaphores[i];
++            uint64_t val = pWaitInfo->pValues ? pWaitInfo->pValues[i] : 0;
++            auto it = info_VkSemaphore.find(sem);
++            if (it != info_VkSemaphore.end() && it->second.drmSyncobjHandle != 0) {
++                drmHandles.push_back(it->second.drmSyncobjHandle);
++                drmPoints.push_back(val);
++            } else {
++                hostSemaphores.push_back(sem);
++                hostValues.push_back(val);
++            }
++        }
++    }
++    if (!drmHandles.empty()) {
++        int drmFd = getVirtGpuDrmFd();
++        if (drmFd < 0) return VK_ERROR_DEVICE_LOST;
++        const bool waitAll = (pWaitInfo->flags & VK_SEMAPHORE_WAIT_ANY_BIT) == 0;
++        if (hostSemaphores.empty()) {
++            return waitDrmSyncobjTimeline(drmFd, drmHandles, drmPoints, waitAll,
++                                          toDrmAbsTimeout(timeout));
++        }
++
++        VkSemaphoreWaitInfo hostWaitInfo = *pWaitInfo;
++        hostWaitInfo.semaphoreCount = static_cast<uint32_t>(hostSemaphores.size());
++        hostWaitInfo.pSemaphores = hostSemaphores.data();
++        hostWaitInfo.pValues = hostValues.data();
++
++        const uint64_t absTimeoutNs = static_cast<uint64_t>(os_time_get_absolute_timeout(timeout));
++        if (waitAll) {
++            int64_t drmTimeout = (timeout == 0) ? 0 : clampAbsTimeoutToInt64(absTimeoutNs);
++            VkResult res =
++                waitDrmSyncobjTimeline(drmFd, drmHandles, drmPoints, true, drmTimeout);
++            if (res != VK_SUCCESS) return res;
++            uint64_t hostTimeout = timeout;
++            if (absTimeoutNs != OS_TIMEOUT_INFINITE) {
++                uint64_t now = os_time_get_nano();
++                hostTimeout = (now < absTimeoutNs) ? (absTimeoutNs - now) : 0;
++            }
++            return enc->vkWaitSemaphores(device, &hostWaitInfo, hostTimeout, true /* do lock */);
++        }
++
++        uint64_t sliceNs = 1000000ULL;
++        for (;;) {
++            VkResult res = waitDrmSyncobjTimeline(drmFd, drmHandles, drmPoints, false, 0);
++            if (res != VK_TIMEOUT) return res;
++
++            res = enc->vkWaitSemaphores(device, &hostWaitInfo, 0, true /* do lock */);
++            if (res != VK_TIMEOUT) return res;
++
++            uint64_t now = os_time_get_nano();
++            if (absTimeoutNs != OS_TIMEOUT_INFINITE && now >= absTimeoutNs) {
++                return VK_TIMEOUT;
++            }
++            uint64_t drmSlice = (absTimeoutNs == OS_TIMEOUT_INFINITE)
++                                    ? sliceNs
++                                    : std::min(sliceNs, absTimeoutNs - now);
++            int64_t drmDeadline = clampAbsTimeoutToInt64(
++                static_cast<uint64_t>(os_time_get_absolute_timeout(drmSlice)));
++            res = waitDrmSyncobjTimeline(drmFd, drmHandles, drmPoints, false, drmDeadline);
++            if (res != VK_TIMEOUT) return res;
++
++            now = os_time_get_nano();
++            if (absTimeoutNs != OS_TIMEOUT_INFINITE && now >= absTimeoutNs) {
++                return VK_TIMEOUT;
++            }
++            uint64_t hostSlice = (absTimeoutNs == OS_TIMEOUT_INFINITE)
++                                     ? sliceNs
++                                     : std::min(sliceNs, absTimeoutNs - now);
++            res = enc->vkWaitSemaphores(device, &hostWaitInfo, hostSlice, true /* do lock */);
++            if (res != VK_TIMEOUT) return res;
++
++            if (sliceNs < 4000000ULL) {
++                sliceNs *= 2;
++            }
++        }
++    }
++#endif
++    return enc->vkWaitSemaphores(device, pWaitInfo, timeout, true /* do lock */);
++}
++
+ // https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html
+ // Each call to vkGetSemaphoreFdKHR must create a new file descriptor and transfer ownership
+ // of it to the application. To avoid leaking resources, the application must release ownership
+@@ -6198,6 +6866,29 @@ VkResult ResourceTracker::on_vkGetSemaphoreFdKHR(void* context, VkResult, VkDevi
          }
      } else {
          // opaque fd
@@ -750,7 +1115,7 @@ index 7978011..f5fc4b3 100644
          int hostFd = 0;
          int32_t size = 0;
          VkResult result = enc->vkGetSemaphoreFdKHR(device, pGetFdInfo, &hostFd, true /* do lock */);
-@@ -6241,6 +6618,42 @@ VkResult ResourceTracker::on_vkImportSemaphoreFdKHR(
+@@ -6241,6 +6932,42 @@ VkResult ResourceTracker::on_vkImportSemaphoreFdKHR(
  
          return VK_SUCCESS;
      } else {
@@ -793,7 +1158,7 @@ index 7978011..f5fc4b3 100644
          int fd = pImportSemaphoreFdInfo->fd;
          int err = lseek(fd, 0, SEEK_SET);
          if (err == -1) {
-@@ -6509,6 +6922,12 @@ VkResult ResourceTracker::on_vkQueueSubmit2(void* context, VkResult input_result
+@@ -6509,6 +7236,12 @@ VkResult ResourceTracker::on_vkQueueSubmit2(void* context, VkResult input_result
          context, input_result, queue, submitCount, pSubmits, fence);
  }
  
@@ -806,7 +1171,7 @@ index 7978011..f5fc4b3 100644
  VkResult ResourceTracker::vkQueueSubmitEnc(VkEncoder* enc, VkQueue queue, uint32_t submitCount,
                                             const VkSubmitInfo* pSubmits, VkFence fence) {
      if (supportsAsyncQueueSubmit()) {
-@@ -6594,7 +7013,7 @@ static void pruneWaitSemaphores(const std::vector<VkSemaphore>& toRemove, VkSubm
+@@ -6594,7 +7327,7 @@ static void pruneWaitSemaphores(const std::vector<VkSemaphore>& toRemove, VkSubm
          }
      }
      submitInfo.waitSemaphoreInfoCount = static_cast<uint32_t>(newSemList.size());
@@ -815,30 +1180,118 @@ index 7978011..f5fc4b3 100644
  }
  
  static void pruneSignalSemaphores(const std::vector<VkSemaphore>& toRemove,
-@@ -6653,7 +7072,7 @@ static void pruneSignalSemaphores(const std::vector<VkSemaphore>& toRemove,
+@@ -6653,9 +7386,95 @@ static void pruneSignalSemaphores(const std::vector<VkSemaphore>& toRemove,
          }
      }
      submitInfo.signalSemaphoreInfoCount = static_cast<uint32_t>(newSemList.size());
 -    submitInfo.pSignalSemaphoreInfos = newSemList.data();
 +    submitInfo.pSignalSemaphoreInfos = newSemList.empty() ? nullptr : newSemList.data();
++}
++
++#if defined(LINUX_GUEST_BUILD)
++VkResult ResourceTracker::acquireExportFence(void* context, VkDevice device,
++                                             VkDevice_Info::ExportFenceSlot& outSlot) {
++    int drmFd = getVirtGpuDrmFd();
++    if (drmFd < 0) return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++    VkDevice_Info::ExportFenceSlot reused = {};
++    {
++        std::lock_guard<std::recursive_mutex> lock(mLock);
++        auto devIt = info_VkDevice.find(device);
++        if (devIt != info_VkDevice.end()) {
++            auto& pool = devIt->second.exportFencePool;
++            for (size_t i = 0; i < pool.size(); ++i) {
++                if (isDrmSyncobjSignaled(drmFd, pool[i].doneSyncobj)) {
++                    reused = pool[i];
++                    pool[i] = pool.back();
++                    pool.pop_back();
++                    break;
++                }
++            }
++        }
++    }
++
++    VkEncoder* enc = (VkEncoder*)context;
++    if (reused.fence != VK_NULL_HANDLE) {
++        if (!resetDrmSyncobjHandle(drmFd, reused.doneSyncobj)) {
++            mesa_loge("%s: DRM_IOCTL_SYNCOBJ_RESET(handle=%u) failed: %s", __func__,
++                      reused.doneSyncobj, strerror(errno));
++            destroyExportFenceSlot(context, device, reused, true);
++            return VK_ERROR_OUT_OF_HOST_MEMORY;
++        }
++        VkResult res = enc->vkResetFences(device, 1, &reused.fence, true /* do lock */);
++        if (res != VK_SUCCESS) {
++            destroyExportFenceSlot(context, device, reused, true);
++            return res;
++        }
++        outSlot = reused;
++        return VK_SUCCESS;
++    }
++
++    struct drm_syncobj_create createArgs = {};
++    if (drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_CREATE, &createArgs) < 0) {
++        mesa_loge("%s: DRM_IOCTL_SYNCOBJ_CREATE failed: %s", __func__, strerror(errno));
++        return VK_ERROR_OUT_OF_HOST_MEMORY;
++    }
++
++    VkExportFenceCreateInfo exportCi = {};
++    exportCi.sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO;
++    exportCi.handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
++    VkFenceCreateInfo fenceCi = {};
++    fenceCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++    fenceCi.pNext = &exportCi;
++    VkFence fence = VK_NULL_HANDLE;
++    VkResult res = on_vkCreateFence(context, VK_SUCCESS, device, &fenceCi, nullptr, &fence);
++    if (res != VK_SUCCESS) {
++        destroyDrmSyncobjHandle(createArgs.handle);
++        return res;
++    }
++
++    outSlot.fence = fence;
++    outSlot.doneSyncobj = createArgs.handle;
++    return VK_SUCCESS;
  }
  
++void ResourceTracker::releaseExportFence(VkDevice device,
++                                         const VkDevice_Info::ExportFenceSlot& slot) {
++    std::lock_guard<std::recursive_mutex> lock(mLock);
++    auto devIt = info_VkDevice.find(device);
++    if (devIt != info_VkDevice.end()) {
++        devIt->second.exportFencePool.push_back(slot);
++    } else {
++        destroyDrmSyncobjHandle(slot.doneSyncobj);
++    }
++}
++
++void ResourceTracker::destroyExportFenceSlot(void* context, VkDevice device,
++                                             const VkDevice_Info::ExportFenceSlot& slot,
++                                             bool doLock) {
++    destroyDrmSyncobjHandle(slot.doneSyncobj);
++    if (slot.fence != VK_NULL_HANDLE && context) {
++        VkEncoder* enc = (VkEncoder*)context;
++        enc->vkDestroyFence(device, slot.fence, nullptr, doLock);
++    }
++}
++#endif
++
  template <typename VkSubmitInfoType, typename VkSemaphoreInfoType>
-@@ -6670,6 +7089,13 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
+ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input_result,
+                                                    VkQueue queue, uint32_t submitCount,
+@@ -6670,6 +7489,13 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
  #if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
      std::vector<int> preSignalSyncFds;
  #endif
 +#if defined(LINUX_GUEST_BUILD)
-+    std::vector<gfxstream_vk_semaphore*> tempWaitSems;
-+    std::vector<uint32_t> drmWaitHandles;
-+    std::vector<uint64_t> drmWaitPoints;
-+    std::vector<struct drm_virtgpu_execbuffer_syncobj> outSyncobjs;
-+    VkSemaphore firstSignalSyncobjSem = VK_NULL_HANDLE;
++    std::vector<std::vector<gfxstream_vk_semaphore*>> batchTempWaitSems(submitCount);
++    std::vector<std::vector<uint32_t>> batchDrmWaitHandles(submitCount);
++    std::vector<std::vector<uint64_t>> batchDrmWaitPoints(submitCount);
++    std::vector<std::vector<struct drm_virtgpu_execbuffer_syncobj>> batchOutSyncobjs(submitCount);
++    bool hasAnyDrmOrTempSync = false;
 +#endif
  
      std::vector<std::pair<zx_handle_t, zx_koid_t>> post_wait_events;
      std::vector<int> post_wait_sync_fds;
-@@ -6693,18 +7119,35 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
+@@ -6693,18 +7519,37 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
          // VkTimelineSemaphoreSubmitInfo must be ignored if there are no timeline semaphores given
          // with the submit.
          // Test: dEQP-VK.synchronization.timeline_semaphore.misc.ignore_timeline_semaphore_info
@@ -855,7 +1308,8 @@ index 7978011..f5fc4b3 100644
 +#if defined(LINUX_GUEST_BUILD)
 +                VK_FROM_HANDLE(gfxstream_vk_semaphore, gsem, semaphore);
 +                if (hasActiveTempSync(gsem->base.temporary)) {
-+                    tempWaitSems.push_back(gsem);
++                    batchTempWaitSems[i].push_back(gsem);
++                    hasAnyDrmOrTempSync = true;
 +                    waitSemsToRemove.push_back(semaphore);
 +                    continue;
 +                }
@@ -865,8 +1319,9 @@ index 7978011..f5fc4b3 100644
                      auto& semInfo = it->second;
 +#if defined(LINUX_GUEST_BUILD)
 +                    if (semInfo.drmSyncobjHandle != 0) {
-+                        drmWaitHandles.push_back(semInfo.drmSyncobjHandle);
-+                        drmWaitPoints.push_back(getWaitSemaphoreValue(pSubmits[i], rawTssi, j));
++                        batchDrmWaitHandles[i].push_back(semInfo.drmSyncobjHandle);
++                        batchDrmWaitPoints[i].push_back(getWaitSemaphoreValue(pSubmits[i], rawTssi, j));
++                        hasAnyDrmOrTempSync = true;
 +                        waitSemsToRemove.push_back(semaphore);
 +                        continue;
 +                    }
@@ -877,7 +1332,7 @@ index 7978011..f5fc4b3 100644
                      }
  #ifdef VK_USE_PLATFORM_FUCHSIA
                      if (semInfo.eventHandle) {
-@@ -6725,8 +7168,21 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
+@@ -6725,8 +7570,19 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
                  auto it = info_VkSemaphore.find(semaphore);
                  if (it != info_VkSemaphore.end()) {
                      auto& semInfo = it->second;
@@ -886,11 +1341,9 @@ index 7978011..f5fc4b3 100644
 +                        struct drm_virtgpu_execbuffer_syncobj spec = {};
 +                        spec.handle = semInfo.drmSyncobjHandle;
 +                        spec.point = getSignalSemaphoreValue(pSubmits[i], rawTssi, j);
-+                        outSyncobjs.push_back(spec);
++                        batchOutSyncobjs[i].push_back(spec);
++                        hasAnyDrmOrTempSync = true;
 +                        signalSemsToRemove.push_back(semaphore);
-+                        if (firstSignalSyncobjSem == VK_NULL_HANDLE) {
-+                            firstSignalSyncobjSem = semaphore;
-+                        }
 +                        continue;
 +                    }
 +#endif
@@ -900,7 +1353,7 @@ index 7978011..f5fc4b3 100644
                      }
  #ifdef VK_USE_PLATFORM_FUCHSIA
                      if (semInfo.eventHandle) {
-@@ -6754,9 +7210,7 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
+@@ -6754,9 +7610,7 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
              // Get the current TSSI from the unorphaned submitInfo, the prune functions may need
              // this.
              const VkTimelineSemaphoreSubmitInfo* currTssi =
@@ -911,117 +1364,89 @@ index 7978011..f5fc4b3 100644
              // Start with an orphan copy of the current submitInfo
              prunedSubmitInfos[i] = vk_make_orphan_copy(pSubmits[i]);
              // Do initial setup for the new tssi struct; prune functions may or may not actually add
-@@ -6807,9 +7261,117 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
-     }
+@@ -6808,8 +7662,89 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
  #endif
  
-+#if defined(LINUX_GUEST_BUILD)
-+    if (!tempWaitSems.empty()) {
-+        struct vk_device* vkDev = &gfxstream_vk_queue_from_handle(queue)->device->base;
-+        std::vector<struct vk_sync_wait> waits;
-+        waits.reserve(tempWaitSems.size());
-+        for (auto* gsem : tempWaitSems) {
-+            waits.push_back({.sync = gsem->base.temporary, .stage_mask = 0, .wait_value = 0});
-+        }
-+        VkResult waitRes = vk_sync_wait_many(vkDev, static_cast<uint32_t>(waits.size()),
-+                                             waits.data(), VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
-+        if (waitRes != VK_SUCCESS) return waitRes;
-+        for (auto* gsem : tempWaitSems) {
-+            vk_semaphore_reset_temporary(vkDev, &gsem->base);
-+        }
-+    }
-+    if (!drmWaitHandles.empty()) {
-+        int drmFd = getVirtGpuDrmFd();
-+        if (drmFd < 0) return VK_ERROR_DEVICE_LOST;
-+        struct drm_syncobj_timeline_wait waitArgs = {};
-+        waitArgs.handles = reinterpret_cast<uintptr_t>(drmWaitHandles.data());
-+        waitArgs.points = reinterpret_cast<uintptr_t>(drmWaitPoints.data());
-+        waitArgs.timeout_nsec = INT64_MAX;
-+        waitArgs.count_handles = static_cast<uint32_t>(drmWaitHandles.size());
-+        waitArgs.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
-+        if (drmIoctlRetry(drmFd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &waitArgs) < 0) {
-+            mesa_loge("%s: DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT failed: %s", __func__, strerror(errno));
-+            return VK_ERROR_DEVICE_LOST;
-+        }
-+    }
-+#endif
-+
      // The main queue submission
 -    input_result = vkQueueSubmitEnc(enc, queue, submitCount, prunedSubmitInfos.data(), fence);
 -    if (input_result != VK_SUCCESS) return input_result;
 +#if defined(LINUX_GUEST_BUILD)
-+    if (!outSyncobjs.empty()) {
-+        VkDevice vkDev = gfxstream_vk_device_to_handle(gfxstream_vk_queue_from_handle(queue)->device);
-+        VkFence exportFence = VK_NULL_HANDLE;
-+        bool useCallerFence = false;
-+        {
-+            std::lock_guard<std::recursive_mutex> lock(mLock);
-+            if (fence != VK_NULL_HANDLE) {
-+                auto fit = info_VkFence.find(fence);
-+                if (fit != info_VkFence.end() && fit->second.external) {
-+                    useCallerFence = true;
-+                    exportFence = fence;
++    if (hasAnyDrmOrTempSync) {
++        struct gfxstream_vk_device* gdev = gfxstream_vk_queue_from_handle(queue)->device;
++        VkDevice vkDev = gfxstream_vk_device_to_handle(gdev);
++        for (uint32_t i = 0; i < submitCount; ++i) {
++            if (!batchTempWaitSems[i].empty()) {
++                std::vector<struct vk_sync_wait> waits;
++                waits.reserve(batchTempWaitSems[i].size());
++                for (auto* gsem : batchTempWaitSems[i]) {
++                    waits.push_back(
++                        {.sync = gsem->base.temporary, .stage_mask = 0, .wait_value = 0});
++                }
++                VkResult waitRes =
++                    vk_sync_wait_many(&gdev->base, static_cast<uint32_t>(waits.size()),
++                                      waits.data(), VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
++                if (waitRes != VK_SUCCESS) return waitRes;
++                for (auto* gsem : batchTempWaitSems[i]) {
++                    vk_semaphore_reset_temporary(&gdev->base, &gsem->base);
 +                }
 +            }
-+        }
-+        if (useCallerFence) {
-+            input_result =
-+                vkQueueSubmitEnc(enc, queue, submitCount, prunedSubmitInfos.data(), fence);
-+            if (input_result != VK_SUCCESS) return input_result;
-+        } else {
-+            bool needReset = false;
-+            {
-+                std::lock_guard<std::recursive_mutex> lock(mLock);
-+                auto sit = info_VkSemaphore.find(firstSignalSyncobjSem);
-+                if (sit != info_VkSemaphore.end()) {
-+                    exportFence = sit->second.exportFence;
-+                    needReset = sit->second.exportFenceSubmitted;
-+                }
++            if (!batchDrmWaitHandles[i].empty()) {
++                int drmFd = getVirtGpuDrmFd();
++                if (drmFd < 0) return VK_ERROR_DEVICE_LOST;
++                VkResult waitRes = waitDrmSyncobjTimeline(
++                    drmFd, batchDrmWaitHandles[i], batchDrmWaitPoints[i], true, INT64_MAX);
++                if (waitRes != VK_SUCCESS) return waitRes;
 +            }
-+            if (exportFence == VK_NULL_HANDLE) {
-+                VkExportFenceCreateInfo exportCi = {};
-+                exportCi.sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO;
-+                exportCi.handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
-+                VkFenceCreateInfo fenceCi = {};
-+                fenceCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-+                fenceCi.pNext = &exportCi;
-+                input_result =
-+                    on_vkCreateFence(context, VK_SUCCESS, vkDev, &fenceCi, nullptr, &exportFence);
++
++            VkFence batchCallerFence = (i + 1 == submitCount) ? fence : VK_NULL_HANDLE;
++            if (!batchOutSyncobjs[i].empty()) {
++                VkDevice_Info::ExportFenceSlot slot = {};
++                input_result = acquireExportFence(context, vkDev, slot);
 +                if (input_result != VK_SUCCESS) return input_result;
-+                std::lock_guard<std::recursive_mutex> lock(mLock);
-+                auto sit = info_VkSemaphore.find(firstSignalSyncobjSem);
-+                if (sit != info_VkSemaphore.end()) {
-+                    sit->second.exportFence = exportFence;
++
++                if (batchCallerFence == VK_NULL_HANDLE) {
++                    input_result =
++                        vkQueueSubmitEnc(enc, queue, 1, &prunedSubmitInfos[i], slot.fence);
++                    if (input_result != VK_SUCCESS) {
++                        destroyExportFenceSlot(context, vkDev, slot, true);
++                        return input_result;
++                    }
++                } else {
++                    input_result =
++                        vkQueueSubmitEnc(enc, queue, 1, &prunedSubmitInfos[i], batchCallerFence);
++                    if (input_result != VK_SUCCESS) {
++                        destroyExportFenceSlot(context, vkDev, slot, true);
++                        return input_result;
++                    }
++                    VkSubmitInfo emptySubmit = {};
++                    emptySubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++                    input_result = vkQueueSubmitEnc(enc, queue, 1, &emptySubmit, slot.fence);
++                    if (input_result != VK_SUCCESS) {
++                        destroyExportFenceSlot(context, vkDev, slot, true);
++                        return input_result;
++                    }
 +                }
-+            } else if (needReset) {
-+                input_result = enc->vkResetFences(vkDev, 1, &exportFence, true /* do lock */);
-+                if (input_result != VK_SUCCESS) return input_result;
-+            }
-+            if (fence == VK_NULL_HANDLE) {
-+                input_result =
-+                    vkQueueSubmitEnc(enc, queue, submitCount, prunedSubmitInfos.data(), exportFence);
-+                if (input_result != VK_SUCCESS) return input_result;
++                // Flush async ASG queue submission before issuing the virtgpu sync
++                // export so host SyncThread observes the fence submission promptly.
++                enc->flush();
++                struct drm_virtgpu_execbuffer_syncobj doneSpec = {};
++                doneSpec.handle = slot.doneSyncobj;
++                batchOutSyncobjs[i].push_back(doneSpec);
++                input_result = exportSyncVkToSyncobjs(
++                    vkDev, gfxstream_vk_fence_to_host_u64(slot.fence), batchOutSyncobjs[i]);
++                if (input_result != VK_SUCCESS) {
++                    enc->vkWaitForFences(vkDev, 1, &slot.fence, VK_TRUE, UINT64_MAX,
++                                         true /* do lock */);
++                    destroyExportFenceSlot(context, vkDev, slot, true);
++                    return input_result;
++                }
++                releaseExportFence(vkDev, slot);
 +            } else {
 +                input_result =
-+                    vkQueueSubmitEnc(enc, queue, submitCount, prunedSubmitInfos.data(), fence);
++                    vkQueueSubmitEnc(enc, queue, 1, &prunedSubmitInfos[i], batchCallerFence);
 +                if (input_result != VK_SUCCESS) return input_result;
-+                VkSubmitInfo emptySubmit = {};
-+                emptySubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-+                input_result = vkQueueSubmitEnc(enc, queue, 1, &emptySubmit, exportFence);
-+                if (input_result != VK_SUCCESS) return input_result;
-+            }
-+            std::lock_guard<std::recursive_mutex> lock(mLock);
-+            auto sit = info_VkSemaphore.find(firstSignalSyncobjSem);
-+            if (sit != info_VkSemaphore.end()) {
-+                sit->second.exportFenceSubmitted = true;
 +            }
 +        }
-+        // Flush async ASG queue submission before issuing the virtgpu sync
-+        // export so host SyncThread observes the fence submission promptly.
-+        enc->flush();
-+        input_result = exportSyncVkToSyncobjs(
-+            vkDev, gfxstream_vk_fence_to_host_u64(exportFence), outSyncobjs);
-+        if (input_result != VK_SUCCESS) return input_result;
 +    } else
 +#endif
 +    {
@@ -1031,7 +1456,7 @@ index 7978011..f5fc4b3 100644
  
      int externalFenceFdToSignal = -1;
  #if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
-@@ -7812,6 +8374,19 @@ void ResourceTracker::on_vkGetPhysicalDeviceExternalSemaphoreProperties(
+@@ -7812,6 +8747,19 @@ void ResourceTracker::on_vkGetPhysicalDeviceExternalSemaphoreProperties(
      bool isSemaphoreTimeline =
          semaphoreTypeCi != nullptr && semaphoreTypeCi->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
      if (isSemaphoreTimeline) {
@@ -1052,7 +1477,7 @@ index 7978011..f5fc4b3 100644
          // dEQP-VK.api.external.semaphore.sync_fd#info_timeline
          pExternalSemaphoreProperties->compatibleHandleTypes = 0;
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
-index b63c205..f1869de 100644
+index b63c205..b1ed8c4 100644
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 @@ -198,6 +198,12 @@ class ResourceTracker {
@@ -1068,7 +1493,20 @@ index b63c205..f1869de 100644
  
      VkResult on_vkCreateImage(void* context, VkResult input_result, VkDevice device,
                                const VkImageCreateInfo* pCreateInfo,
-@@ -258,6 +264,9 @@ class ResourceTracker {
+@@ -248,6 +254,12 @@ class ResourceTracker {
+                                   const VkAllocationCallbacks* pAllocator, VkSemaphore* pSemaphore);
+     void on_vkDestroySemaphore(void* context, VkDevice device, VkSemaphore semaphore,
+                                const VkAllocationCallbacks* pAllocator);
++    VkResult on_vkGetSemaphoreCounterValue(void* context, VkResult input_result, VkDevice device,
++                                           VkSemaphore semaphore, uint64_t* pValue);
++    VkResult on_vkWaitSemaphores(void* context, VkResult input_result, VkDevice device,
++                                 const VkSemaphoreWaitInfo* pWaitInfo, uint64_t timeout);
++    VkResult on_vkSignalSemaphore(void* context, VkResult input_result, VkDevice device,
++                                  const VkSemaphoreSignalInfo* pSignalInfo);
+     VkResult on_vkGetSemaphoreFdKHR(void* context, VkResult, VkDevice device,
+                                     const VkSemaphoreGetFdInfoKHR* pGetFdInfo, int* pFd);
+     VkResult on_vkImportSemaphoreFdKHR(void* context, VkResult, VkDevice device,
+@@ -258,6 +270,9 @@ class ResourceTracker {
  
      VkResult on_vkQueueSubmit2(void* context, VkResult input_result, VkQueue queue,
                                 uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence);
@@ -1078,7 +1516,22 @@ index b63c205..f1869de 100644
  
      VkResult on_vkQueueWaitIdle(void* context, VkResult input_result, VkQueue queue);
  
-@@ -782,6 +791,7 @@ class ResourceTracker {
+@@ -759,6 +774,14 @@ class ResourceTracker {
+         VkPhysicalDeviceMemoryProperties memProps;
+         std::vector<std::pair<PFN_vkDeviceMemoryReportCallbackEXT, void*>>
+             deviceMemoryReportCallbacks;
++#ifdef LINUX_GUEST_BUILD
++        struct ExportFenceSlot {
++            VkFence fence = VK_NULL_HANDLE;
++            uint32_t doneSyncobj = 0;
++        };
++        bool hostTimelineSemaphoreEnabled = false;
++        std::vector<ExportFenceSlot> exportFencePool;
++#endif
+     };
+ 
+     struct VkDeviceMemory_Info {
+@@ -782,6 +805,7 @@ class ResourceTracker {
          CoherentMemoryPtr coherentMemory = nullptr;
          VirtGpuResourcePtr blobPtr = nullptr;
          int importedFd = -1;
@@ -1086,24 +1539,29 @@ index b63c205..f1869de 100644
      };
  
      struct VkCommandBuffer_Info {
-@@ -840,6 +850,11 @@ class ResourceTracker {
+@@ -840,6 +864,9 @@ class ResourceTracker {
          zx_koid_t eventKoid = ZX_KOID_INVALID;
          std::optional<int> syncFd = {};
          bool isTimeline = false;
 +#ifdef LINUX_GUEST_BUILD
 +        uint32_t drmSyncobjHandle = 0;
-+        VkFence exportFence = VK_NULL_HANDLE;
-+        bool exportFenceSubmitted = false;
 +#endif
      };
  
      struct VkDescriptorUpdateTemplate_Info {
-@@ -937,6 +952,8 @@ class ResourceTracker {
+@@ -937,6 +964,15 @@ class ResourceTracker {
  
      void transformImageMemoryRequirementsForGuestLocked(VkImage image, VkMemoryRequirements* reqs);
      CoherentMemoryPtr freeCoherentMemoryLocked(VkDeviceMemory memory, VkDeviceMemory_Info& info);
 +    VkResult syncMappedMemoryRanges(void* context, VkDevice device, uint32_t memoryRangeCount,
 +                                    const VkMappedMemoryRange* pMemoryRanges, bool isFlush);
++#ifdef LINUX_GUEST_BUILD
++    VkResult acquireExportFence(void* context, VkDevice device,
++                                VkDevice_Info::ExportFenceSlot& outSlot);
++    void releaseExportFence(VkDevice device, const VkDevice_Info::ExportFenceSlot& slot);
++    void destroyExportFenceSlot(void* context, VkDevice device,
++                                const VkDevice_Info::ExportFenceSlot& slot, bool doLock);
++#endif
  
      void EmitGuestAndHostTraceMarker(VkEncoder* encoder);
  
@@ -1153,7 +1611,7 @@ index f40f078..a73e3d6 100644
           results[i] = wsi->CreateFence(vk_device_to_handle(dev), &fence_info,
                                         &swapchain->alloc,
 diff --git a/src/loader/loader.c b/src/loader/loader.c
-index 24f8872..f4a761c 100644
+index 0bbccbf..fdd2d41 100644
 --- a/src/loader/loader.c
 +++ b/src/loader/loader.c
 @@ -801,6 +801,12 @@ loader_get_driver_for_fd(int fd)
@@ -1170,7 +1628,7 @@ index 24f8872..f4a761c 100644
     return driver;
  }
 diff --git a/src/util/u_thread.h b/src/util/u_thread.h
-index d91d5b4..6a8b7ce 100644
+index 57ebdc5..79803a0 100644
 --- a/src/util/u_thread.h
 +++ b/src/util/u_thread.h
 @@ -50,7 +50,7 @@
@@ -1182,4 +1640,3 @@ index d91d5b4..6a8b7ce 100644
  #define __THREAD_INITIAL_EXEC thread_local __attribute__((tls_model("initial-exec")))
  #define REALLY_INITIAL_EXEC
  #else
-

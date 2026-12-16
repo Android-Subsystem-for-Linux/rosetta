@@ -6,12 +6,18 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_library(
     name = "bridge_common",
-    srcs = ["BridgeSupport.kt"],
+    srcs = [
+        "ArgParser.kt",
+        "BridgeSupport.kt",
+    ],
 )
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = ["BridgeSupport.kt"],
+    srcs = [
+        "ArgParser.kt",
+        "BridgeSupport.kt",
+    ],
 )
 
 detekt_test(

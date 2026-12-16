@@ -15,6 +15,12 @@ def _go_buf_proto_gen_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     buf_bin = ctx.toolchains["//bazel/toolchains/buf:toolchain_type"].binary
     proto_dir = ctx.file.buf_yaml.dirname
+    proto_prefix = proto_dir + "/"
+    proto_paths = [
+        f.path[len(proto_prefix):]
+        for f in ctx.files.protos
+        if f.extension == "proto" and f.path.startswith(proto_prefix)
+    ]
 
     ctx.actions.run(
         executable = py_exe,
@@ -25,7 +31,7 @@ def _go_buf_proto_gen_impl(ctx):
             ctx.executable._protoc_gen_go_grpc.path,
             proto_dir,
             out_root,
-        ],
+        ] + proto_paths,
         inputs = depset(
             direct = ctx.files.protos + [
                 ctx.file._script,

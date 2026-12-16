@@ -18,24 +18,24 @@ func runInstall(t *tool, arguments []string) error {
 	if *release {
 		appTarget = "//app:rosetta_release"
 	}
-	apk, err := t.bazelBuildSingle("", appTarget)
+	targets := []string{appTarget}
+	if *withTest {
+		targets = append(targets, "//app:rosetta_android_test")
+	}
+	outputs, _, err := t.bazelBuildOutputs("", targets...)
 	if err != nil {
 		return err
 	}
 	d := device{serial: t.serial}
-	if _, err := d.output("install", "-r", "-t", apk); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stdout, "Installed %s\n", apk)
-	if *withTest {
-		testApk, err := t.bazelBuildSingle("", "//app:rosetta_android_test")
+	for _, target := range targets {
+		apk, err := firstTargetOutput(outputs, target)
 		if err != nil {
 			return err
 		}
-		if _, err := d.output("install", "-r", "-t", testApk); err != nil {
+		if _, err := d.output("install", "-r", "-t", apk); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stdout, "Installed %s\n", testApk)
+		fmt.Fprintf(os.Stdout, "Installed %s\n", apk)
 	}
 	return nil
 }
@@ -45,11 +45,19 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	appApk, err := t.bazelBuildSingle("", "//app:rosetta_release")
+	const (
+		appTarget   = "//app:rosetta_release"
+		benchTarget = "//app/benchmark:benchmark_apk"
+	)
+	outputs, _, err := t.bazelBuildOutputs("", appTarget, benchTarget)
 	if err != nil {
 		return err
 	}
-	benchApk, err := t.bazelBuildSingle("", "//app/benchmark:benchmark_apk")
+	appApk, err := firstTargetOutput(outputs, appTarget)
+	if err != nil {
+		return err
+	}
+	benchApk, err := firstTargetOutput(outputs, benchTarget)
 	if err != nil {
 		return err
 	}
@@ -61,7 +69,7 @@ func runBaselineProfile(t *tool, arguments []string) error {
 		return err
 	}
 	const remoteDir = "/sdcard/Android/media/com.github.rosetta.baselineprofile"
-	if _, err := d.output("shell", "rm", "-rf", remoteDir); err != nil {
+	if _, err := d.shell("rm", "-rf", remoteDir); err != nil {
 		return fmt.Errorf("clear stale profiles in %s: %w", remoteDir, err)
 	}
 	logPath := filepath.Join(t.report, "baseline-profile.log")
@@ -87,7 +95,7 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
-	listing, err := d.output("shell", "ls", "-1", remoteDir)
+	listing, err := d.shell("ls", "-1", remoteDir)
 	if err != nil {
 		return fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)
 	}

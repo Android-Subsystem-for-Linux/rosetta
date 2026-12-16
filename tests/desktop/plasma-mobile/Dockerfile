@@ -59,7 +59,8 @@ export PLASMA_PLATFORM=phone:handset
 export PLASMA_DEFAULT_SHELL=org.kde.plasma.mobileshell
 export XDG_MENU_PREFIX=plasma-
 export XDG_CONFIG_DIRS="/home/user/.config/plasma-mobile:/etc/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
-su -s /bin/sh user -c 'QT_QPA_PLATFORM=offscreen plasma-mobile-envmanager --apply-settings' || true
+HOME=/home/user XDG_CONFIG_HOME=/home/user/.config XDG_DATA_HOME=/home/user/.local/share XDG_CACHE_HOME=/home/user/.cache \
+    su -s /bin/sh user -c 'QT_QPA_PLATFORM=offscreen plasma-mobile-envmanager --apply-settings' || true
 exec /mnt/asl/opt/graphics/bin/asl-desktop-session startplasma-wayland --xwayland
 EOF
 

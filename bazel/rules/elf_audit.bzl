@@ -11,7 +11,7 @@ def _android_elf_audit_impl(ctx):
     ctx.actions.write(
         output = spec,
         content = json.encode({
-            "api_level": ctx.attr.api_level,
+            "api_level": ANDROID_MIN_SDK,
             "elf": ctx.file.elf.path,
             "stubs_dir": ndk.android_api29_libc_stub.dirname,
             "extra_providers": {
@@ -49,7 +49,7 @@ def _android_elf_audit_impl(ctx):
         ),
         outputs = [stamp],
         mnemonic = "ElfAudit",
-        progress_message = "Auditing Android API %d ELF symbols for %s" % (ctx.attr.api_level, ctx.file.elf.basename),
+        progress_message = "Auditing Android API %d ELF symbols for %s" % (ANDROID_MIN_SDK, ctx.file.elf.basename),
     )
     return [
         DefaultInfo(files = depset([ctx.file.elf])),
@@ -60,7 +60,6 @@ android_elf_audit = rule(
     implementation = _android_elf_audit_impl,
     attrs = {
         "elf": attr.label(mandatory = True, allow_single_file = True),
-        "api_level": attr.int(default = ANDROID_MIN_SDK),
         "extra_providers": attr.label_list(allow_files = True),
         "required_exports": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),

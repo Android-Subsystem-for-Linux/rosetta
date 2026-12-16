@@ -127,7 +127,11 @@ filegroup(
                     zink_frag_path = rctx.path(rctx.attr._mesa_linux_zink_frag)
                     rctx.watch(frag_path)
                     rctx.watch(zink_frag_path)
-                    append_text = rctx.read(frag_path) + "\n" + rctx.read(zink_frag_path)
+                    zink_frag = rctx.read(zink_frag_path).replace(
+                        "@@MESA_ZINK_DRIVER_DIR@@",
+                        rctx.attr.mesa_zink_driver_dir,
+                    )
+                    append_text = rctx.read(frag_path) + "\n" + zink_frag
                 _rewrite_gfxstream_build(
                     rctx,
                     sub_entry,
@@ -177,6 +181,7 @@ licenses(["notice"])
 _gfxstream_repo = repository_rule(
     implementation = _gfxstream_impl,
     attrs = {
+        "mesa_zink_driver_dir": attr.string(mandatory = True),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_mesa_linux_vulkan_frag": attr.label(
             default = Label("//bazel/overlays:mesa_linux_vulkan.BUILD.frag"),
@@ -203,11 +208,29 @@ _box64_repo = repository_rule(
 )
 
 def _submodules_ext_impl(mctx):
+    mesa_zink_driver_dir = ""
+    for mod in mctx.modules:
+        if not mod.is_root:
+            continue
+        for tag in mod.tags.gfxstream:
+            if mesa_zink_driver_dir:
+                fail("submodules.gfxstream may only be declared once")
+            mesa_zink_driver_dir = tag.mesa_zink_driver_dir
+    if not mesa_zink_driver_dir:
+        fail("submodules.gfxstream(mesa_zink_driver_dir = ...) is required")
     _gvisor_sandbox_options_repo(name = "gvisor_sandbox_options")
-    _gfxstream_repo(name = "gfxstream")
+    _gfxstream_repo(
+        name = "gfxstream",
+        mesa_zink_driver_dir = mesa_zink_driver_dir,
+    )
     _box64_repo(name = "box64_src")
     return mctx.extension_metadata(reproducible = True)
 
 submodules = module_extension(
     implementation = _submodules_ext_impl,
+    tag_classes = {
+        "gfxstream": tag_class(attrs = {
+            "mesa_zink_driver_dir": attr.string(mandatory = True),
+        }),
+    },
 )

@@ -1,5 +1,6 @@
 package buildtools.apk
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import com.android.apksig.ApkSigner
 import com.android.apksig.KeyConfig
@@ -57,7 +58,7 @@ object ApkPackerMain {
 
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val cfg = parseArgs(BridgeSupport.expandArgs(rawArgs))
+        val cfg = parseArgs(rawArgs)
         val entries = TreeMap<String, EntryData>()
         val services = TreeMap<String, LinkedHashSet<String>>()
         val replaceDex = cfg.dexZip != null
@@ -83,77 +84,28 @@ object ApkPackerMain {
         }
     }
 
-    private fun parseArgs(args: List<String>): CliConfig {
-        var baseApk: Path? = null
-        var dexZip: Path? = null
-        var baselineProf: Path? = null
-        var zipalignBin: Path? = null
-        var keystore: Path? = null
-        var storePass = "android"
-        var keyAlias = "androiddebugkey"
-        var keyPass = "android"
-        var minSdk = 29
-        var outApk: Path? = null
-        val resourceJars = mutableListOf<Path>()
-        val abiFilters = linkedSetOf<String>()
-        val storedAssets = linkedMapOf<String, Path>()
-        val compressedAssets = linkedMapOf<String, Path>()
-        val storedAssetDirs = mutableListOf<Pair<String, Path>>()
-        val nativeLibs = linkedMapOf<String, Path>()
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--base-apk" -> baseApk = Path.of(args[++i])
-                "--dex-zip" -> dexZip = Path.of(args[++i])
-                "--resource-jar" -> resourceJars.add(Path.of(args[++i]))
-                "--abi-filter" -> abiFilters.add(args[++i])
-                "--stored-asset" -> putPair(storedAssets, args[++i], flag)
-                "--compressed-asset" -> putPair(compressedAssets, args[++i], flag)
-                "--stored-asset-dir" -> addPair(storedAssetDirs, args[++i], flag)
-                "--native-lib" -> putPair(nativeLibs, args[++i], flag)
-                "--baseline-prof" -> baselineProf = Path.of(args[++i])
-                "--zipalign" -> zipalignBin = Path.of(args[++i])
-                "--keystore" -> keystore = Path.of(args[++i])
-                "--store-pass" -> storePass = args[++i]
-                "--key-alias" -> keyAlias = args[++i]
-                "--key-pass" -> keyPass = args[++i]
-                "--min-sdk" -> minSdk = args[++i].toInt()
-                "--out-apk" -> outApk = Path.of(args[++i])
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        return CliConfig(
-            baseApk = requireNotNull(baseApk) { "Missing --base-apk" },
-            dexZip = dexZip,
-            baselineProf = baselineProf,
-            zipalignBin = requireNotNull(zipalignBin) { "Missing --zipalign" },
-            keystore = requireNotNull(keystore) { "Missing --keystore" },
-            storePass = storePass,
-            keyAlias = keyAlias,
-            keyPass = keyPass,
-            minSdk = minSdk,
-            outApk = requireNotNull(outApk) { "Missing --out-apk" },
-            resourceJars = resourceJars,
-            abiFilters = abiFilters,
-            storedAssets = storedAssets,
-            compressedAssets = compressedAssets,
-            storedAssetDirs = storedAssetDirs,
-            nativeLibs = nativeLibs,
+    private fun parseArgs(rawArgs: Array<String>): CliConfig {
+        val parser = ArgParser.parse(rawArgs)
+        val cfg = CliConfig(
+            baseApk = parser.requirePath("--base-apk"),
+            dexZip = parser.path("--dex-zip"),
+            baselineProf = parser.path("--baseline-prof"),
+            zipalignBin = parser.requirePath("--zipalign"),
+            keystore = parser.requirePath("--keystore"),
+            storePass = parser.string("--store-pass", "android"),
+            keyAlias = parser.string("--key-alias", "androiddebugkey"),
+            keyPass = parser.string("--key-pass", "android"),
+            minSdk = parser.int("--min-sdk", 29),
+            outApk = parser.requirePath("--out-apk"),
+            resourceJars = parser.paths("--resource-jar"),
+            abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
+            storedAssets = parser.keyPaths("--stored-asset"),
+            compressedAssets = parser.keyPaths("--compressed-asset"),
+            storedAssetDirs = parser.keyPathPairs("--stored-asset-dir"),
+            nativeLibs = parser.keyPaths("--native-lib"),
         )
-    }
-
-    private fun putPair(target: MutableMap<String, Path>, kv: String, flag: String) {
-        val eq = kv.indexOf('=')
-        require(eq >= 0) { "Invalid $flag: $kv" }
-        target[kv.substring(0, eq)] = Path.of(kv.substring(eq + 1))
-    }
-
-    private fun addPair(target: MutableList<Pair<String, Path>>, kv: String, flag: String) {
-        val eq = kv.indexOf('=')
-        require(eq >= 0) { "Invalid $flag: $kv" }
-        target.add(kv.substring(0, eq) to Path.of(kv.substring(eq + 1)))
+        parser.requireAllConsumed()
+        return cfg
     }
 
     private fun ingestBaseApk(
@@ -302,7 +254,10 @@ object ApkPackerMain {
     }
 
     private fun writeDeterministicZip(entries: TreeMap<String, EntryData>, outZip: Path) {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
+        ZipOutputStream(
+            BufferedOutputStream(FileOutputStream(outZip.toFile())),
+            StandardCharsets.UTF_8,
+        ).use { zos ->
             zos.setLevel(Deflater.BEST_COMPRESSION)
             for ((name, ed) in entries) {
                 val ze = ZipEntry(name).apply {

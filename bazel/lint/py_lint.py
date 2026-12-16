@@ -62,7 +62,7 @@ class _QualityVisitor(ast.NodeVisitor):
             if terminated:
                 self._report(stmt.lineno, "unreachable-code", "unreachable statement")
                 break
-            if isinstance(stmt, _TERMINATORS):
+            if _always_terminates([stmt]):
                 terminated = True
 
     def visit_Module(self, node: ast.Module) -> None:
@@ -97,9 +97,79 @@ class _QualityVisitor(ast.NodeVisitor):
             self._used_names.add(node.id)
         self.generic_visit(node)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and node.value.isidentifier():
-            self._used_names.add(node.value)
+    @staticmethod
+    def _annotation_base_name(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        return None
+
+    def _collect_parsed_annotation(self, node: ast.expr) -> None:
+        if isinstance(node, ast.Name):
+            self._used_names.add(node.id)
+            return
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                parsed = ast.parse(node.value, mode="eval").body
+            except SyntaxError:
+                return
+            self._collect_parsed_annotation(parsed)
+            return
+        if isinstance(node, ast.Subscript):
+            self._collect_parsed_annotation(node.value)
+            base = self._annotation_base_name(node.value)
+            if base == "Literal":
+                return
+            if base == "Annotated" and isinstance(node.slice, ast.Tuple) and node.slice.elts:
+                self._collect_parsed_annotation(node.slice.elts[0])
+                return
+            self._collect_parsed_annotation(node.slice)
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                self._collect_parsed_annotation(child)
+
+    def _extract_annotation_strings(self, node: ast.expr | None) -> None:
+        if node is None:
+            return
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                parsed = ast.parse(node.value, mode="eval").body
+            except SyntaxError:
+                return
+            self._collect_parsed_annotation(parsed)
+            return
+        if isinstance(node, ast.Subscript):
+            self._extract_annotation_strings(node.value)
+            base = self._annotation_base_name(node.value)
+            if base == "Literal":
+                return
+            if base == "Annotated" and isinstance(node.slice, ast.Tuple) and node.slice.elts:
+                self._extract_annotation_strings(node.slice.elts[0])
+                return
+            self._extract_annotation_strings(node.slice)
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                self._extract_annotation_strings(child)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._extract_annotation_strings(node.annotation)
+        if self._annotation_base_name(node.annotation) == "TypeAlias" and node.value is not None:
+            self._extract_annotation_strings(node.value)
+        self.generic_visit(node)
+
+    def visit_TypeAlias(self, node: ast.AST) -> None:
+        val = getattr(node, "value", None)
+        if isinstance(val, ast.expr):
+            self._extract_annotation_strings(val)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._annotation_base_name(node.func) == "cast" and node.args:
+            self._extract_annotation_strings(node.args[0])
+        self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if (
@@ -126,6 +196,13 @@ class _QualityVisitor(ast.NodeVisitor):
 
     def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._check_block(node.body)
+        for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
+            self._extract_annotation_strings(arg.annotation)
+        if node.args.vararg is not None:
+            self._extract_annotation_strings(node.args.vararg.annotation)
+        if node.args.kwarg is not None:
+            self._extract_annotation_strings(node.args.kwarg.annotation)
+        self._extract_annotation_strings(node.returns)
         for default in list(node.args.defaults) + [
             d for d in node.args.kw_defaults if d is not None
         ]:

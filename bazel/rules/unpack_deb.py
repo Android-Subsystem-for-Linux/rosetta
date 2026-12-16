@@ -18,7 +18,7 @@ import tarfile
 
 
 def normalize_usrmerge(raw):
-    cleaned = raw.lstrip("./").lstrip("/").rstrip("/")
+    cleaned = raw.removeprefix("./").lstrip("/").rstrip("/")
     if not cleaned or cleaned == ".":
         return None
     for prefix in ("lib", "lib64", "bin", "sbin"):
@@ -115,7 +115,7 @@ def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha25
             continue
         with tarfile.open(tar_path, "r:") as tf:
             for member in tf.getmembers():
-                norm = member.name.lstrip("./")
+                norm = member.name.removeprefix("./").lstrip("/")
                 dest_rel = wanted.pop(norm, None)
                 if dest_rel is None:
                     continue

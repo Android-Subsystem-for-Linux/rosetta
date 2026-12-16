@@ -14,6 +14,7 @@ import java.util.zip.ZipOutputStream
  */
 object BridgeSupport {
     val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+    private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
     fun expandArgs(rawArgs: Array<String>): List<String> = expandArgs(rawArgs.asIterable())
 
@@ -37,14 +38,29 @@ object BridgeSupport {
                 .sorted(compareBy { dir.relativize(it).toString().replace('\\', '/') })
                 .toList()
         }
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip.toFile()))).use { zos ->
+        ZipOutputStream(
+            BufferedOutputStream(FileOutputStream(outZip.toFile())),
+            StandardCharsets.UTF_8,
+        ).use { zos ->
             for (f in files) {
                 val rel = dir.relativize(f).toString().replace('\\', '/')
                 zos.putNextEntry(ZipEntry(rel).apply { timeLocal = FIXED_ZIP_TIME })
-                if (header != null) zos.write(header(rel).toByteArray())
-                zos.write(Files.readAllBytes(f))
+                val raw = Files.readAllBytes(f)
+                val prefix = header?.invoke(rel).orEmpty()
+                if (prefix.isNotEmpty()) {
+                    val offset = if (hasUtf8Bom(raw)) UTF8_BOM.size else 0
+                    zos.write(prefix.toByteArray(StandardCharsets.UTF_8))
+                    zos.write(raw, offset, raw.size - offset)
+                } else {
+                    zos.write(raw)
+                }
                 zos.closeEntry()
             }
         }
     }
+
+    private fun hasUtf8Bom(bytes: ByteArray): Boolean = bytes.size >= UTF8_BOM.size &&
+        bytes[0] == UTF8_BOM[0] &&
+        bytes[1] == UTF8_BOM[1] &&
+        bytes[2] == UTF8_BOM[2]
 }

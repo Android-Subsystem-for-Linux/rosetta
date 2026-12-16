@@ -19,26 +19,27 @@ type device struct {
 
 func (t *tool) open() (*device, error) {
 	d := &device{serial: t.serial}
-	out, err := d.output("shell", "mktemp", "-d", "/data/local/tmp/rosetta-"+t.name+".XXXXXX")
+	dir, err := d.shell("mktemp", "-d", "/data/local/tmp/rosetta-"+t.name+".XXXXXX")
 	if err != nil {
 		return nil, err
 	}
-	d.dir = strings.TrimSpace(out)
+	d.dir = dir
 	if !strings.HasPrefix(d.dir, "/data/local/tmp/rosetta-") {
 		return nil, fmt.Errorf("mktemp on the device returned %q", d.dir)
 	}
 	// The app copies its inputs from here with run-as; mktemp creates the directory 0700.
-	if _, err := d.output("shell", "chmod", "755", d.dir); err != nil {
+	if _, err := d.shell("chmod", "755", d.dir); err != nil {
+		d.close()
 		return nil, err
 	}
-	if properties, err := d.output("shell", "getprop"); err == nil {
-		_ = os.WriteFile(filepath.Join(t.report, "device-properties.txt"), []byte(properties), 0o644)
+	if properties, err := d.shell("getprop"); err == nil {
+		_ = os.WriteFile(filepath.Join(t.report, "device-properties.txt"), []byte(properties+"\n"), 0o644)
 	}
 	return d, nil
 }
 
 func (d *device) close() {
-	_ = d.adb("shell", "rm", "-rf", d.dir).Run()
+	_, _ = d.shell("rm", "-rf", d.dir)
 }
 
 func (d *device) adb(arguments ...string) *exec.Cmd {
@@ -72,7 +73,7 @@ func (d *device) runAs(pkg string, argv ...string) (string, error) {
 
 // apkPath returns the on-device base APK path of an installed package.
 func (d *device) apkPath(pkg string) (string, error) {
-	out, err := d.output("shell", "pm", "path", pkg)
+	out, err := d.shell("pm", "path", pkg)
 	paths := strings.Fields(out)
 	if err != nil || len(paths) != 1 || !strings.HasPrefix(paths[0], "package:") {
 		return "", fmt.Errorf("%s must be installed as exactly one APK: %q %v", pkg, out, err)
@@ -86,11 +87,15 @@ func (d *device) installed(pkg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum, err := d.output("shell", "sha256sum", path)
+	sum, err := d.shell("sha256sum", path)
 	if err != nil {
 		return "", err
 	}
-	return strings.Fields(sum)[0], nil
+	fields := strings.Fields(sum)
+	if len(fields) == 0 {
+		return "", fmt.Errorf("sha256sum %s returned empty output", path)
+	}
+	return fields[0], nil
 }
 
 // path names a file inside the device working directory.
@@ -101,7 +106,7 @@ func (d *device) push(local, name string) error {
 	if _, err := d.output("push", local, d.path(name)); err != nil {
 		return err
 	}
-	_, err := d.output("shell", "chmod", "755", d.path(name))
+	_, err := d.shell("chmod", "755", d.path(name))
 	return err
 }
 
@@ -113,11 +118,12 @@ func (d *device) owner(prefix ...string) (uid, gid int, err error) {
 		name  string
 		value *int
 	}{{"-u", &uid}, {"-g", &gid}} {
-		out, err := d.output(append(append([]string{"shell"}, prefix...), "id", flag.name)...)
+		argv := append(append([]string(nil), prefix...), "id", flag.name)
+		out, err := d.shell(argv...)
 		if err != nil {
 			return 0, 0, err
 		}
-		if *flag.value, err = strconv.Atoi(strings.TrimSpace(out)); err != nil {
+		if *flag.value, err = strconv.Atoi(out); err != nil {
 			return 0, 0, fmt.Errorf("id %s on the device: %w", flag.name, err)
 		}
 	}

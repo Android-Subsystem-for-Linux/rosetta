@@ -1,5 +1,6 @@
 package buildtools.apk
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import com.android.builder.internal.packaging.AabFlinger
 import com.android.bundle.Config
@@ -8,6 +9,7 @@ import com.android.tools.build.bundletool.commands.ValidateBundleCommand
 import com.google.common.collect.ImmutableList
 import java.io.BufferedOutputStream
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
@@ -54,7 +56,7 @@ object AabPackerMain {
 
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val cfg = parseArgs(BridgeSupport.expandArgs(rawArgs))
+        val cfg = parseArgs(rawArgs)
         val workDir = Files.createTempDirectory("aab-packer-")
         try {
             val resApk = workDir.resolve("res-only.apk")
@@ -95,41 +97,20 @@ object AabPackerMain {
         }
     }
 
-    private fun parseArgs(args: List<String>): CliConfig {
-        var inputApk: Path? = null
-        var aapt2Bin: Path? = null
-        var outAab: Path? = null
-        var minSdk = 29
-        var keystore: Path? = null
-        var storePass = "android"
-        var keyAlias = "androiddebugkey"
-        var keyPass = "android"
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--apk" -> inputApk = Path.of(args[++i])
-                "--aapt2" -> aapt2Bin = Path.of(args[++i])
-                "--out-aab" -> outAab = Path.of(args[++i])
-                "--min-sdk" -> minSdk = args[++i].toInt()
-                "--keystore" -> keystore = Path.of(args[++i])
-                "--store-pass" -> storePass = args[++i]
-                "--key-alias" -> keyAlias = args[++i]
-                "--key-pass" -> keyPass = args[++i]
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        return CliConfig(
-            inputApk = requireNotNull(inputApk) { "Missing --apk" },
-            aapt2Bin = requireNotNull(aapt2Bin) { "Missing --aapt2" },
-            outAab = requireNotNull(outAab) { "Missing --out-aab" },
-            minSdk = minSdk,
-            keystore = keystore,
-            storePass = storePass,
-            keyAlias = keyAlias,
-            keyPass = keyPass,
+    private fun parseArgs(rawArgs: Array<String>): CliConfig {
+        val parser = ArgParser.parse(rawArgs)
+        val cfg = CliConfig(
+            inputApk = parser.requirePath("--apk"),
+            aapt2Bin = parser.requirePath("--aapt2"),
+            outAab = parser.requirePath("--out-aab"),
+            minSdk = parser.int("--min-sdk", 29),
+            keystore = parser.path("--keystore"),
+            storePass = parser.string("--store-pass", "android"),
+            keyAlias = parser.string("--key-alias", "androiddebugkey"),
+            keyPass = parser.string("--key-pass", "android"),
         )
+        parser.requireAllConsumed()
+        return cfg
     }
 
     private fun extractResourcesApk(inputApk: Path, outResApk: Path) {
@@ -144,7 +125,10 @@ object AabPackerMain {
                 }
                 .sorted()
                 .toList()
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(outResApk.toFile()))).use { zos ->
+            ZipOutputStream(
+                BufferedOutputStream(FileOutputStream(outResApk.toFile())),
+                StandardCharsets.UTF_8,
+            ).use { zos ->
                 for (name in names) {
                     val ze = zf.getEntry(name)
                     val bytes = zf.getInputStream(ze).use { it.readAllBytes() }
@@ -177,6 +161,7 @@ object AabPackerMain {
             ZipFile(inputApk.toFile()).use { apkZf ->
                 ZipOutputStream(
                     BufferedOutputStream(FileOutputStream(baseZip.toFile())),
+                    StandardCharsets.UTF_8,
                 ).use { zos ->
                     zos.setLevel(Deflater.NO_COMPRESSION)
                     copyProtoEntries(protoZf, zos)

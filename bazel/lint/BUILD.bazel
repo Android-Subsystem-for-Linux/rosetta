@@ -19,6 +19,8 @@ py_test(
         "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
+        "//bazel/overlays:gfxstream.MODULE.bazel",
+        "//bazel/toolchains/rust:rust.MODULE.bazel",
         "//devtools/cli:uv.lock",
     ],
 )

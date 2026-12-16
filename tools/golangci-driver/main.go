@@ -152,7 +152,11 @@ func runLint(manifestPath string) error {
 	if len(m.BuildTags) > 0 {
 		args = append(args, "--build-tags", strings.Join(m.BuildTags, ","))
 	}
-	args = append(args, "./runtime/core/sentry/...")
+	patterns, err := targetPatterns(m.RootIDs)
+	if err != nil {
+		return err
+	}
+	args = append(args, patterns...)
 
 	cmd := exec.Command(golangciBin, args...)
 	cmd.Dir = root
@@ -299,7 +303,10 @@ func serveDriver(manifestPath string) error {
 		var matchedGo []string
 		for _, f := range pkg.GoFiles {
 			ok, err := buildCtx.MatchFile(filepath.Dir(f), filepath.Base(f))
-			if err == nil && ok {
+			if err != nil {
+				return fmt.Errorf("match go file %s (%s): %w", f, pkg.ID, err)
+			}
+			if ok {
 				matchedGo = append(matchedGo, f)
 			}
 		}
@@ -321,7 +328,10 @@ func serveDriver(manifestPath string) error {
 				continue
 			}
 			ok, err := buildCtx.MatchFile(filepath.Dir(f), filepath.Base(f))
-			if err == nil && ok {
+			if err != nil {
+				return fmt.Errorf("match compiled go file %s (%s): %w", f, pkg.ID, err)
+			}
+			if ok {
 				matchedCompiled = append(matchedCompiled, f)
 			}
 		}
@@ -331,7 +341,7 @@ func serveDriver(manifestPath string) error {
 		for _, f := range pkg.CompiledGoFiles {
 			parsed, err := parser.ParseFile(fset, f, nil, parser.ImportsOnly)
 			if err != nil {
-				continue
+				return fmt.Errorf("parse imports %s (%s): %w", f, pkg.ID, err)
 			}
 			if pkg.Name == "" && parsed.Name != nil {
 				pkg.Name = parsed.Name.Name
@@ -339,7 +349,7 @@ func serveDriver(manifestPath string) error {
 			for _, imp := range parsed.Imports {
 				impPath, err := strconv.Unquote(imp.Path.Value)
 				if err != nil {
-					continue
+					return fmt.Errorf("unquote import %s in %s (%s): %w", imp.Path.Value, f, pkg.ID, err)
 				}
 				if _, exists := pkg.Imports[impPath]; !exists {
 					if stdPkg, ok := stdlibByPath[impPath]; ok {
@@ -372,6 +382,32 @@ func serveDriver(manifestPath string) error {
 		Packages:   allPkgs,
 	}
 	return json.NewEncoder(os.Stdout).Encode(resp)
+}
+
+func targetPatterns(rootIDs []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(rootIDs))
+	patterns := make([]string, 0, len(rootIDs))
+	for _, id := range rootIDs {
+		trimmed := strings.TrimLeft(id, "@")
+		if !strings.HasPrefix(trimmed, "//") {
+			return nil, fmt.Errorf("unexpected root target label %q", id)
+		}
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "//"), ":")
+		pattern := "."
+		if pkg != "" {
+			pattern = "./" + pkg
+		}
+		if _, ok := seen[pattern]; ok {
+			continue
+		}
+		seen[pattern] = struct{}{}
+		patterns = append(patterns, pattern)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("manifest contains no root_ids")
+	}
+	sort.Strings(patterns)
+	return patterns, nil
 }
 
 var cgoLineDirectiveRE = regexp.MustCompile(`(//line |/\*line )([^:\s*]+)(:)`)

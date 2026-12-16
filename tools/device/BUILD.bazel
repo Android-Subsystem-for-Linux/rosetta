@@ -83,6 +83,9 @@ go_binary(
 
 go_test(
     name = "device_test",
-    srcs = ["upstream_test.go"],
+    srcs = [
+        "build_test.go",
+        "upstream_test.go",
+    ],
     embed = [":device_lib"],
 )

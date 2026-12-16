@@ -1,5 +1,5 @@
 //! 离线宿主工具：从真实 A64 与 x64 ELF 二进制采集代表性 `CachedPackage` 样本并训练
-//! 单一 64 KiB 统一 Zstd 字典，输出 `runtime/core/shim/src/runtime/cache/dict.rs`。
+//! 单一 64 KiB 统一 Zstd 字典，输出 `runtime/core/shim/src/runtime/cache/dict.zstd`。
 #![forbid(unsafe_code)]
 
 use std::{
@@ -244,7 +244,7 @@ fn evaluate(label: &str, cdict: &CDict, ddict: &DDict, samples: &[Vec<u8>]) -> R
     let avg_comp = comp_total as f64 / samples.len().max(1) as f64;
     let ratio = 100.0 * comp_total as f64 / raw_total.max(1) as f64;
     eprintln!(
-        "{label}: n={} raw_avg={avg_raw:.1}B shc2_avg={avg_comp:.1}B ratio={ratio:.2}% raw_fallback={raw_fallback}",
+        "{label}: n={} raw_avg={avg_raw:.1}B shc3_avg={avg_comp:.1}B ratio={ratio:.2}% raw_fallback={raw_fallback}",
         samples.len()
     );
     Ok(())
@@ -307,7 +307,7 @@ fn run() -> Result<(), String> {
     evaluate("A64 full", &cdict, &ddict, &a64_samples)?;
     evaluate("x64 full", &cdict, &ddict, &x64_samples)?;
 
-    if let Some(parent) = args.out.parent() {
+    if let Some(parent) = args.out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     fs::write(&args.out, &dict).map_err(|e| format!("write {}: {e}", args.out.display()))?;

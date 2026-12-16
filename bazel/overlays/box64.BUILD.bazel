@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
-load("@rosetta//bazel/overlays:box64_codegen.bzl", "box64_codegen")
+load("@@//bazel/overlays:box64_codegen.bzl", "box64_codegen")
 
 package(default_visibility = ["//visibility:public"])
 

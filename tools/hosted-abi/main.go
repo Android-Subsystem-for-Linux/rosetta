@@ -26,7 +26,8 @@ var rustTypes = map[string]string{
 }
 
 func main() {
-	pkgDir := flag.String("pkg-dir", "", "directory containing the Go wire package sources")
+	var srcFlags goexport.StringList
+	flag.Var(&srcFlags, "src", "Go source file in the wire package")
 	importPath := flag.String("import-path", "", "Go import path of the wire package")
 	stdlibPkgDir := flag.String("stdlib-pkg-dir", "", "rules_go GoStdLib pkg directory")
 	outputPath := flag.String("out", "", "output Rust file path")
@@ -36,11 +37,11 @@ func main() {
 	flag.Var(&exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
 	flag.Parse()
 
-	if *pkgDir == "" || *importPath == "" || *stdlibPkgDir == "" || *outputPath == "" {
-		fail(fmt.Errorf("usage: hosted-abi -pkg-dir DIR -import-path PATH -stdlib-pkg-dir DIR -out FILE [-tag TAG]... [-export pkg=file.x]..."))
+	if len(srcFlags) == 0 || *importPath == "" || *stdlibPkgDir == "" || *outputPath == "" {
+		fail(fmt.Errorf("usage: hosted-abi -src FILE... -import-path PATH -stdlib-pkg-dir DIR -out FILE [-tag TAG]... [-export pkg=file.x]..."))
 	}
 
-	output, err := generate(*pkgDir, *importPath, tagFlags, exportFlags, *stdlibPkgDir)
+	output, err := generate(srcFlags, *importPath, tagFlags, exportFlags, *stdlibPkgDir)
 	if err != nil {
 		fail(err)
 	}
@@ -57,35 +58,31 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-func parsePackage(fset *token.FileSet, dir string, buildTags []string) ([]*ast.File, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
+func parsePackage(fset *token.FileSet, srcPaths, buildTags []string) ([]*ast.File, error) {
 	ctx := build.Default
 	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "android", "arm64", false
 	ctx.BuildTags = buildTags
 	var files []*ast.File
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, srcPath := range srcPaths {
+		name := filepath.Base(srcPath)
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		matches, err := ctx.MatchFile(dir, name)
+		matches, err := ctx.MatchFile(filepath.Dir(srcPath), name)
 		if err != nil {
 			return nil, err
 		}
 		if !matches {
 			continue
 		}
-		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		file, err := parser.ParseFile(fset, srcPath, nil, 0)
 		if err != nil {
 			return nil, err
 		}
 		files = append(files, file)
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no matching Go source files in %s", dir)
+		return nil, fmt.Errorf("no matching Go source files in %v", srcPaths)
 	}
 	return files, nil
 }
@@ -99,13 +96,13 @@ type measure struct {
 	value int64
 }
 
-func generate(pkgDir, importPath string, buildTags, exportFlags []string, stdlibPkgDir string) ([]byte, error) {
+func generate(srcPaths []string, importPath string, buildTags, exportFlags []string, stdlibPkgDir string) ([]byte, error) {
 	fset := token.NewFileSet()
 	imp, err := goexport.NewImporter(fset, exportFlags, stdlibPkgDir)
 	if err != nil {
 		return nil, err
 	}
-	files, err := parsePackage(fset, pkgDir, buildTags)
+	files, err := parsePackage(fset, srcPaths, buildTags)
 	if err != nil {
 		return nil, err
 	}

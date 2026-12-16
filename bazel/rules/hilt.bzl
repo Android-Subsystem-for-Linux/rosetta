@@ -89,11 +89,11 @@ def _hilt_transform_impl(ctx):
         for jar in dep[JavaInfo].runtime_output_jars:
             direct_jars.append(jar)
 
-    classpath_jars = []
-    for dep in ctx.attr.deps:
-        if JavaInfo in dep:
-            for jar in dep[JavaInfo].runtime_output_jars:
-                classpath_jars.append(jar)
+    classpath_jars = depset(transitive = [
+        dep[JavaInfo].transitive_runtime_jars
+        for dep in ctx.attr.deps
+        if JavaInfo in dep
+    ])
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
@@ -107,7 +107,7 @@ def _hilt_transform_impl(ctx):
         progress_message = "Transforming Hilt entry-point bytecode for %{label}",
         executable = ctx.executable._hilt_transform,
         arguments = [args],
-        inputs = depset(direct_jars + classpath_jars),
+        inputs = depset(direct = direct_jars, transitive = [classpath_jars]),
         outputs = [out_jar],
     )
 

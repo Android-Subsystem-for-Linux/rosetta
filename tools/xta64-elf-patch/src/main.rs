@@ -19,7 +19,7 @@ fn main() -> Result<()> {
 
     let mut data = fs::read(&input).with_context(|| format!("读取 {}", input.display()))?;
     elf::patch_bytes_and_audit(&mut data, &interp)?;
-    if let Some(parent) = output.parent() {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
     }
     fs::write(&output, &data).with_context(|| format!("写入 {}", output.display()))?;

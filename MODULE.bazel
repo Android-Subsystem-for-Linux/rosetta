@@ -126,6 +126,11 @@ remote_deps.archive(
 remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
+    build_file_substitutions = {
+        "@@EXECINFO_DEP@@": "@@//framework/bionic-compat:execinfo",
+        "@@LTDL_STUB_DEP@@": "@@//runtime/audio/native/pulseaudio:ltdl_stub",
+        "@@LTDL_HEADER@@": "@@//runtime/audio/native/pulseaudio:ltdl.h",
+    },
     strip_prefix = "pulseaudio-17.0",
     url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
 )
@@ -700,6 +705,9 @@ uv_lock.from_file(
 use_repo(uv_lock, "devtools_py")
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
+submodules.gfxstream(
+    mesa_zink_driver_dir = "/mnt/asl/opt/graphics/lib/zink/private",
+)
 use_repo(
     submodules,
     "box64_src",

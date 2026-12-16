@@ -154,53 +154,77 @@ def _members_build(exports):
     ])
     return "\n".join(lines)
 
-def _resolve_deb_sha256s(mctx, facts, urls, counter):
-    sha256s = {}
-    for name, url in urls.items():
-        digest = facts.get(url) or mctx.facts.get(url)
-        if not digest:
-            counter[0] += 1
-            res = mctx.download(url = url, output = "_deb_probe_{}.deb".format(counter[0]))
-            digest = res.sha256
-        facts[url] = digest
-        sha256s[name] = digest
-    return sha256s
+def _validate_sha256(digest, url):
+    token = digest.lower()
+    if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
+        return token
+    fail("Invalid SHA-256 digest for {}: '{}'".format(url, digest))
+
+def _resolve_all_deb_sha256s(mctx, url_dicts):
+    facts = {}
+    pending = {}
+    idx = 0
+    for urls in url_dicts:
+        for url in urls.values():
+            if url in facts or url in pending:
+                continue
+            cached = mctx.facts.get(url)
+            if cached:
+                facts[url] = _validate_sha256(cached, url)
+            else:
+                idx += 1
+                pending[url] = mctx.download(
+                    url = url,
+                    output = "_deb_probe_{}.deb".format(idx),
+                    block = False,
+                )
+    for url in sorted(pending.keys()):
+        res = pending[url].wait()
+        facts[url] = _validate_sha256(res.sha256, url)
+    return facts
 
 def _deb_packages_ext_impl(mctx):
-    facts = {}
-    counter = [0]
+    sysroot_tags = []
+    members_tags = []
     for mod in mctx.modules:
         if not mod.is_root:
             continue
-        for tag in mod.tags.sysroot:
-            urls = dict(tag.urls)
-            sha256s = _resolve_deb_sha256s(mctx, facts, urls, counter)
-            _deb_repo(
-                name = tag.name,
-                mode = "sysroot",
-                urls = urls,
-                sha256s = sha256s,
-                out_subdir = "sysroot",
-                extra_symlinks = tag.extra_symlinks,
-                build_file_content = _sysroot_build(tag.filegroups),
-            )
-        for tag in mod.tags.members:
-            urls = dict(tag.urls)
-            sha256s = _resolve_deb_sha256s(mctx, facts, urls, counter)
-            exports = list(tag.members.values())
-            if tag.write_sha256sums:
-                exports.append("SHA256SUMS")
-            _deb_repo(
-                name = tag.name,
-                mode = "members",
-                urls = urls,
-                sha256s = sha256s,
-                members = tag.members,
-                out_subdir = ".",
-                executable_prefixes = tag.executable_prefixes,
-                write_sha256sums = tag.write_sha256sums,
-                build_file_content = _members_build(exports),
-            )
+        sysroot_tags.extend(mod.tags.sysroot)
+        members_tags.extend(mod.tags.members)
+
+    facts = _resolve_all_deb_sha256s(
+        mctx,
+        [tag.urls for tag in sysroot_tags] + [tag.urls for tag in members_tags],
+    )
+    for tag in sysroot_tags:
+        urls = dict(tag.urls)
+        sha256s = {name: facts[url] for name, url in urls.items()}
+        _deb_repo(
+            name = tag.name,
+            mode = "sysroot",
+            urls = urls,
+            sha256s = sha256s,
+            out_subdir = "sysroot",
+            extra_symlinks = tag.extra_symlinks,
+            build_file_content = _sysroot_build(tag.filegroups),
+        )
+    for tag in members_tags:
+        urls = dict(tag.urls)
+        sha256s = {name: facts[url] for name, url in urls.items()}
+        exports = list(tag.members.values())
+        if tag.write_sha256sums:
+            exports.append("SHA256SUMS")
+        _deb_repo(
+            name = tag.name,
+            mode = "members",
+            urls = urls,
+            sha256s = sha256s,
+            members = tag.members,
+            out_subdir = ".",
+            executable_prefixes = tag.executable_prefixes,
+            write_sha256sums = tag.write_sha256sums,
+            build_file_content = _members_build(exports),
+        )
     return mctx.extension_metadata(reproducible = True, facts = facts)
 
 deb_packages = module_extension(

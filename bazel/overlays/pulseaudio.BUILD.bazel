@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
-load("@rosetta//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("@@//bazel/rules:bundle_tree.bzl", "bundle_tree")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -231,8 +231,8 @@ cc_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        "@rosetta//framework/bionic-compat:execinfo",
-        "@rosetta//runtime/audio/native/pulseaudio:ltdl_stub",
+        "@@EXECINFO_DEP@@",
+        "@@LTDL_STUB_DEP@@",
     ],
 )
 
@@ -551,6 +551,6 @@ bundle_tree(
     } | {
         ":config_h": "pulseaudio/config.h",
         ":version_h": "pulse/version.h",
-        "@rosetta//runtime/audio/native/pulseaudio:ltdl.h": "pulseaudio/ltdl.h",
+        "@@LTDL_HEADER@@": "pulseaudio/ltdl.h",
     },
 )

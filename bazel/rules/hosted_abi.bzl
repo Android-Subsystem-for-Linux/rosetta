@@ -41,10 +41,11 @@ def _hosted_abi_rs_impl(ctx):
             export_files.append(item.export_file)
 
     args = ctx.actions.args()
-    args.add("-pkg-dir", wire_srcs[0].dirname)
     args.add("-import-path", wire_arc.data.importpath)
     args.add("-stdlib-pkg-dir", stdlib_pkg.path)
     args.add("-out", out.path)
+    for src in sorted(wire_srcs, key = lambda f: f.path):
+        args.add("-src", src.path)
     for tag in ctx.attr.gotags:
         args.add("-tag", tag)
     for imp_path in sorted(exports.keys()):

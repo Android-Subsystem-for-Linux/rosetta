@@ -20,14 +20,24 @@ object SplashPortraitsMain {
         var level = requireNotNull(ImageIO.read(File(args[0]))) {
             "Failed to decode image: ${args[0]}"
         }
-        for (i in 1 until args.size step 2) {
-            val size = args[i].toInt()
-            val out = Path.of(args[i + 1])
+        require(level.width == level.height && level.width > 0) {
+            "Portrait must be square: ${args[0]} (${level.width}x${level.height})"
+        }
+        val targets = (1 until args.size step 2)
+            .map { i ->
+                val size = args[i].toInt()
+                require(size > 0) { "Target size must be positive: $size" }
+                size to Path.of(args[i + 1])
+            }
+            .sortedByDescending { it.first }
+        for ((size, out) in targets) {
             while (level.width / 2 >= size) {
                 level = resize(level, level.width / 2)
             }
             Files.createDirectories(out.toAbsolutePath().parent)
-            ImageIO.write(resize(level, size), "png", out.toFile())
+            check(ImageIO.write(resize(level, size), "png", out.toFile())) {
+                "No PNG ImageWriter available for $out"
+            }
         }
     }
 

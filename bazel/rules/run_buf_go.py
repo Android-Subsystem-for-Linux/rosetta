@@ -12,6 +12,7 @@ def main():
     protoc_gen_go_grpc = os.path.abspath(sys.argv[3])
     proto_dir = os.path.abspath(sys.argv[4])
     out_root = os.path.abspath(sys.argv[5])
+    proto_paths = sys.argv[6:]
 
     os.makedirs(out_root, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -19,8 +20,6 @@ def main():
         with open(template, "w", encoding="utf-8") as f:
             f.write(
                 f"version: v2\n"
-                f"inputs:\n"
-                f"  - directory: {proto_dir}\n"
                 f"plugins:\n"
                 f"  - local: {protoc_gen_go}\n"
                 f"    out: {out_root}\n"
@@ -32,8 +31,12 @@ def main():
         env = os.environ.copy()
         env["HOME"] = tmpdir
         env["XDG_CACHE_HOME"] = os.path.join(tmpdir, "cache")
+        cmd = [buf_bin, "generate", "--template", template, "."]
+        for rel in proto_paths:
+            cmd.extend(["--path", rel])
         subprocess.run(
-            [buf_bin, "generate", "--template", template],
+            cmd,
+            cwd=proto_dir,
             check=True,
             env=env,
         )

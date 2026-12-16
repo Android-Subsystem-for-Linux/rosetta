@@ -1,5 +1,6 @@
 """Guardrail preventing duplicate external toolchains and libraries in Bazel."""
 
+import ast
 import json
 import pathlib
 import sys
@@ -20,10 +21,7 @@ BANNED_MODULES = (
     "pkgconf",
 )
 
-BANNED_MODULE_SNIPPETS = (
-    'use_extension("@rules_python//python/extensions:python.bzl"',
-    "python.toolchain(",
-)
+BANNED_PYTHON_EXTENSION = "@rules_python//python/extensions:python.bzl"
 
 BANNED_PYTHON_PACKAGES = frozenset(
     {
@@ -104,19 +102,106 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
                     runtime_queue.append(nxt)
 
 
+def _str_arg(call: ast.Call, pos: int, kw: str) -> str | None:
+    for keyword in call.keywords:
+        if keyword.arg == kw:
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+                return keyword.value.value
+            return None
+    if pos < len(call.args):
+        arg = call.args[pos]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return arg.value
+    return None
+
+
+def _resolve_include_label(root_dir: pathlib.Path, label: str) -> pathlib.Path | None:
+    if not label.startswith("//") or ":" not in label:
+        return None
+    pkg, name = label[2:].split(":", 1)
+    if not name or ".." in pkg.split("/") or "/" in name:
+        return None
+    return (root_dir / pkg / name) if pkg else (root_dir / name)
+
+
+def _check_module_file(
+    path: pathlib.Path,
+    root_dir: pathlib.Path,
+    visited: set[pathlib.Path],
+    errors: list[str],
+) -> None:
+    key = path.resolve()
+    if key in visited:
+        return
+    visited.add(key)
+
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    banned_py_ext_vars: set[str] = {"python"}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            if (
+                isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "use_extension"
+                and _str_arg(node.value, 0, "extension_bzl_file") == BANNED_PYTHON_EXTENSION
+            ):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        banned_py_ext_vars.add(target.id)
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
+            fname = node.func.id
+            if fname == "include":
+                label = _str_arg(node, 0, "label")
+                if not label:
+                    errors.append(f"{path}:{node.lineno}: include() requires a string label")
+                    continue
+                inc_path = _resolve_include_label(root_dir, label)
+                if inc_path is None or not inc_path.is_file():
+                    errors.append(f"{path}:{node.lineno}: cannot read included module file '{label}'")
+                    continue
+                _check_module_file(inc_path, root_dir, visited, errors)
+            elif fname == "bazel_dep":
+                mod = _str_arg(node, 0, "name")
+                if mod in BANNED_MODULES:
+                    errors.append(f"{path}:{node.lineno}: declares banned duplicate module: {mod}")
+            elif fname in (
+                "single_version_override",
+                "git_override",
+                "archive_override",
+                "local_path_override",
+            ):
+                mod = _str_arg(node, 0, "module_name")
+                if mod in BANNED_MODULES:
+                    errors.append(f"{path}:{node.lineno}: overrides banned duplicate module: {mod}")
+            elif fname == "use_extension":
+                bzl = _str_arg(node, 0, "extension_bzl_file")
+                if bzl == BANNED_PYTHON_EXTENSION:
+                    errors.append(
+                        f"{path}:{node.lineno}: uses banned rules_python python.bzl extension "
+                        "(reuse NDK Python instead)"
+                    )
+        elif (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "toolchain"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in banned_py_ext_vars
+        ):
+            errors.append(
+                f"{path}:{node.lineno}: invokes banned {node.func.value.id}.toolchain(...) "
+                "(reuse NDK Python instead)"
+            )
+
+
 def main() -> None:
-    module_bazel = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+    module_path = pathlib.Path(sys.argv[1])
     errors: list[str] = []
 
-    for mod in BANNED_MODULES:
-        if f'name = "{mod}"' in module_bazel:
-            errors.append(f"MODULE.bazel declares banned duplicate module: {mod}")
-
-    for snippet in BANNED_MODULE_SNIPPETS:
-        if snippet in module_bazel:
-            errors.append(
-                f"MODULE.bazel contains banned snippet (reuse NDK Python instead): {snippet}"
-            )
+    _check_module_file(module_path, module_path.parent, set(), errors)
 
     if len(sys.argv) > 2:
         lock_path = pathlib.Path(sys.argv[2])

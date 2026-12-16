@@ -1,20 +1,31 @@
 package buildtools.lint
 
-import buildtools.common.BridgeSupport
+import buildtools.common.ArgParser
 import com.android.tools.lint.Main as LintMain
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 import kotlin.system.exitProcess
+import org.w3c.dom.Element
+import org.w3c.dom.Node
 
 /**
  * Generates an Android Lint project.xml descriptor from Bazel module inputs
  * and invokes com.android.tools.lint.Main with --exitcode and -Werror.
  */
 object LintBridgeMain {
+    private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    private const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
+
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val cfg = parseArgs(BridgeSupport.expandArgs(rawArgs))
+        val cfg = parseArgs(rawArgs)
         val workDir = Files.createTempDirectory("android-lint-bridge-")
         val exitCode = try {
             val projectXml = workDir.resolve("project.xml")
@@ -89,112 +100,102 @@ object LintBridgeMain {
         val lintChecks: List<Path>,
     )
 
-    private fun parseArgs(args: List<String>): Config {
-        var projectName = "module"
-        var moduleDir: Path? = null
-        var compileSdk = "37"
-        var minSdk = "29"
-        var targetSdk = "37"
-        var library = true
-        var werror = true
-        var manifest: Path? = null
-        var androidJar: Path? = null
-        var lintConfig: Path? = null
-        var outReport: Path? = null
-        val disabledIssues = mutableListOf<String>()
-        val enabledIssues = mutableListOf<String>()
-        val srcs = mutableListOf<Path>()
-        val testSrcs = mutableListOf<Path>()
-        val resDirs = mutableListOf<Path>()
-        val classpath = mutableListOf<Path>()
-        val lintChecks = mutableListOf<Path>()
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--name" -> projectName = args[++i]
-                "--module-dir" -> moduleDir = Path.of(args[++i]).toAbsolutePath()
-                "--compile-sdk" -> compileSdk = args[++i]
-                "--min-sdk" -> minSdk = args[++i]
-                "--target-sdk" -> targetSdk = args[++i]
-                "--library" -> library = args[++i].toBooleanStrict()
-                "--werror" -> werror = args[++i].toBooleanStrict()
-                "--manifest" -> manifest = Path.of(args[++i]).toAbsolutePath()
-                "--android-jar" -> androidJar = Path.of(args[++i]).toAbsolutePath()
-                "--lint-config" -> lintConfig = Path.of(args[++i]).toAbsolutePath()
-                "--disable" -> disabledIssues += args[++i]
-                "--enable" -> enabledIssues += args[++i]
-                "--src" -> srcs.add(Path.of(args[++i]).toAbsolutePath())
-                "--test-src" -> testSrcs.add(Path.of(args[++i]).toAbsolutePath())
-                "--res-dir" -> resDirs.add(Path.of(args[++i]).toAbsolutePath())
-                "--cp" -> classpath.add(Path.of(args[++i]).toAbsolutePath())
-                "--lint-check" -> lintChecks.add(Path.of(args[++i]).toAbsolutePath())
-                "--out-report" -> outReport = Path.of(args[++i]).toAbsolutePath()
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        return Config(
-            projectName = projectName,
-            moduleDir = moduleDir,
-            compileSdk = compileSdk,
-            minSdk = minSdk,
-            targetSdk = targetSdk,
-            library = library,
-            werror = werror,
-            manifest = manifest,
-            androidJar = androidJar,
-            lintConfig = lintConfig,
-            outReport = outReport,
-            disabledIssues = disabledIssues,
-            enabledIssues = enabledIssues,
-            srcs = srcs,
-            testSrcs = testSrcs,
-            resDirs = resDirs,
-            classpath = classpath,
-            lintChecks = lintChecks,
+    private fun parseArgs(rawArgs: Array<String>): Config {
+        val parser = ArgParser.parse(rawArgs)
+        val cfg = Config(
+            projectName = parser.string("--name", "module"),
+            moduleDir = parser.path("--module-dir", absolute = true),
+            compileSdk = parser.string("--compile-sdk", "37"),
+            minSdk = parser.string("--min-sdk", "29"),
+            targetSdk = parser.string("--target-sdk", "37"),
+            library = parser.boolean("--library", true),
+            werror = parser.boolean("--werror", true),
+            manifest = parser.path("--manifest", absolute = true),
+            androidJar = parser.path("--android-jar", absolute = true),
+            lintConfig = parser.path("--lint-config", absolute = true),
+            outReport = parser.path("--out-report", absolute = true),
+            disabledIssues = parser.strings("--disable"),
+            enabledIssues = parser.strings("--enable"),
+            srcs = parser.paths("--src", absolute = true),
+            testSrcs = parser.paths("--test-src", absolute = true),
+            resDirs = parser.paths("--res-dir", absolute = true),
+            classpath = parser.paths("--cp", absolute = true),
+            lintChecks = parser.paths("--lint-check", absolute = true),
         )
+        parser.requireAllConsumed()
+        return cfg
     }
 
     private fun prepareManifest(cfg: Config, workDir: Path): Path {
-        val usesSdk =
-            "<uses-sdk android:minSdkVersion=\"${cfg.minSdk}\" " +
-                "android:targetSdkVersion=\"${cfg.targetSdk}\" />"
-        val out = workDir.resolve("AndroidManifest.xml")
-        val src = cfg.manifest
-        if (src == null) {
-            Files.writeString(
-                out,
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
-                    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
-                    "    $usesSdk\n" +
-                    "</manifest>\n",
-                StandardCharsets.UTF_8,
+        val builder = DocumentBuilderFactory.newDefaultInstance().apply {
+            isNamespaceAware = true
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            setFeature(
+                "http://apache.org/xml/features/nonvalidating/load-external-dtd",
+                false,
             )
-            return out
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+        }.newDocumentBuilder()
+
+        val src = cfg.manifest
+        val doc = if (src == null) {
+            builder.newDocument().apply {
+                appendChild(createElement("manifest"))
+            }
+        } else {
+            Files.newInputStream(src).use { builder.parse(it) }
         }
-        val text = Files.readString(src, StandardCharsets.UTF_8)
-        if ("<uses-sdk" in text) {
+        val root: Element? = doc.documentElement
+        val manifest = requireNotNull(root) { "Empty XML manifest: $src" }
+        require(manifest.localName == "manifest" || manifest.nodeName == "manifest") {
+            "Expected <manifest> root element in $src, got <${manifest.nodeName}>"
+        }
+        if (src != null && hasChildElement(manifest, "uses-sdk")) {
             return src
         }
-        val patched = if (Regex("<manifest\\s*/>").containsMatchIn(text)) {
-            Regex("<manifest\\s*/>").replaceFirst(
-                text,
-                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
-                    "    $usesSdk\n</manifest>",
-            )
+
+        val existingPrefix: String? = manifest.lookupPrefix(ANDROID_NS)
+        val prefix = if (existingPrefix != null) {
+            existingPrefix
         } else {
-            val tagEnd = Regex("<manifest\\b[^>]*>").find(text)
-            if (tagEnd != null) {
-                text.substring(0, tagEnd.range.last + 1) +
-                    "\n    $usesSdk" +
-                    text.substring(tagEnd.range.last + 1)
-            } else {
-                text
-            }
+            manifest.setAttributeNS(XMLNS_NS, "xmlns:android", ANDROID_NS)
+            "android"
         }
-        Files.writeString(out, patched, StandardCharsets.UTF_8)
+        val usesSdk = doc.createElement("uses-sdk").apply {
+            setAttributeNS(ANDROID_NS, "$prefix:minSdkVersion", cfg.minSdk)
+            setAttributeNS(ANDROID_NS, "$prefix:targetSdkVersion", cfg.targetSdk)
+        }
+        manifest.insertBefore(usesSdk, manifest.firstChild)
+
+        val out = workDir.resolve("AndroidManifest.xml")
+        val transformer = TransformerFactory.newDefaultInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "")
+        }.newTransformer().apply {
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+        }
+        Files.newOutputStream(out).use { os ->
+            transformer.transform(DOMSource(doc), StreamResult(os))
+        }
         return out
+    }
+
+    private fun hasChildElement(parent: Element, localName: String): Boolean {
+        var node: Node? = parent.firstChild
+        while (node != null) {
+            if (node.nodeType == Node.ELEMENT_NODE &&
+                (node.localName == localName || node.nodeName == localName)
+            ) {
+                return true
+            }
+            node = node.nextSibling
+        }
+        return false
     }
 
     private fun renderProjectXml(cfg: Config, cacheDir: Path, manifest: Path): String =

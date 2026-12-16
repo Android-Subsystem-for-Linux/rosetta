@@ -21,7 +21,7 @@ _ZINK_COPTS = [
 _ZINK_DEFINES = [
     "ALLOW_KCMP",
     "AMD_LLVM_AVAILABLE=0",
-    "DEFAULT_DRIVER_DIR=\\\"/mnt/asl/opt/graphics/lib/zink/private\\\"",
+    "DEFAULT_DRIVER_DIR=\\\"@@MESA_ZINK_DRIVER_DIR@@\\\"",
     "DRAW_LLVM_AVAILABLE=0",
     "ENABLE_SHADER_CACHE",
     "ETIME=ETIMEDOUT",
@@ -1535,7 +1535,7 @@ cc_library(
         "src/gbm/main/gbm.c",
     ],
     copts = _ZINK_COPTS + [
-        "-DDEFAULT_BACKENDS_PATH=\\\"/mnt/asl/opt/graphics/lib/zink/private\\\"",
+        "-DDEFAULT_BACKENDS_PATH=\\\"@@MESA_ZINK_DRIVER_DIR@@\\\"",
     ],
     defines = _ZINK_DEFINES,
     features = [

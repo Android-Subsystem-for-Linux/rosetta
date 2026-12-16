@@ -1,5 +1,6 @@
 package buildtools.ksp2
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import com.google.devtools.ksp.impl.KotlinSymbolProcessing
 import com.google.devtools.ksp.processing.KSPJvmConfig
@@ -128,15 +129,8 @@ object Ksp2BridgeMain {
             }
 
             cfg.outKtSrcJar?.let { output ->
-                // KotlinPoet emits explicit public API. Room also emits mutable SQL bind indices
-                // for single-parameter statements, where the index never advances.
                 BridgeSupport.zipDeterministic(ktOut, output) { file ->
-                    if (!file.endsWith(".kt")) {
-                        ""
-                    } else {
-                        val room = if (file.endsWith("_Impl.kt")) ", \"CAN_BE_VAL\"" else ""
-                        "@file:Suppress(\"REDUNDANT_VISIBILITY_MODIFIER\"$room)\n"
-                    }
+                    ktSuppressHeader(file, cfg.ktSuppressRules)
                 }
             }
             cfg.outJavaSrcJar?.let { BridgeSupport.zipDeterministic(javaOut, it) }
@@ -145,6 +139,15 @@ object Ksp2BridgeMain {
             workDir.toFile().deleteRecursively()
         }
     }
+
+    private data class SuppressRule(val fileSuffix: String, val diagnostic: String)
+
+    private val DEFAULT_KT_SUPPRESS_RULES = listOf(
+        // KotlinPoet emits explicit public visibility modifiers on generated declarations.
+        SuppressRule(".kt", "REDUNDANT_VISIBILITY_MODIFIER"),
+        // Room emits mutable SQL bind indices for single-parameter statements.
+        SuppressRule("_Impl.kt", "CAN_BE_VAL"),
+    )
 
     private data class CliConfig(
         val moduleName: String,
@@ -156,75 +159,60 @@ object Ksp2BridgeMain {
         val classpath: List<File>,
         val processorClasspath: List<File>,
         val options: Map<String, String>,
+        val ktSuppressRules: List<SuppressRule>,
         val outKtSrcJar: Path?,
         val outJavaSrcJar: Path?,
         val outResJar: Path?,
     )
 
     private fun parseCliArgs(args: List<String>): CliConfig {
-        var moduleName = "module"
-        var jvmTarget = "17"
-        var languageVersion = "2.5"
-        var apiVersion = "2.5"
-        val srcFiles = mutableListOf<File>()
-        val srcJars = mutableListOf<File>()
-        val classpath = mutableListOf<File>()
-        val processorClasspath = mutableListOf<File>()
-        val options = linkedMapOf<String, String>()
-        var outKtSrcJar: Path? = null
-        var outJavaSrcJar: Path? = null
-        var outResJar: Path? = null
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--module-name" -> moduleName = args[++i]
-
-                "--jvm-target" -> jvmTarget = args[++i]
-
-                "--language-version" -> languageVersion = args[++i]
-
-                "--api-version" -> apiVersion = args[++i]
-
-                "--src" -> srcFiles += File(args[++i])
-
-                "--srcjar" -> srcJars += File(args[++i])
-
-                "--cp" -> classpath += File(args[++i])
-
-                "--processor-cp" -> processorClasspath += File(args[++i])
-
-                "--option" -> {
-                    val kv = args[++i]
-                    val eq = kv.indexOf('=')
-                    require(eq >= 0) { "Invalid --option: $kv" }
-                    options[kv.substring(0, eq)] = kv.substring(eq + 1)
-                }
-
-                "--out-kt-srcjar" -> outKtSrcJar = Path.of(args[++i])
-
-                "--out-java-srcjar" -> outJavaSrcJar = Path.of(args[++i])
-
-                "--out-res-jar" -> outResJar = Path.of(args[++i])
-
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        return CliConfig(
-            moduleName = moduleName,
-            jvmTarget = jvmTarget,
-            languageVersion = languageVersion,
-            apiVersion = apiVersion,
-            srcFiles = srcFiles,
-            srcJars = srcJars,
-            classpath = classpath,
-            processorClasspath = processorClasspath,
-            options = options,
-            outKtSrcJar = outKtSrcJar,
-            outJavaSrcJar = outJavaSrcJar,
-            outResJar = outResJar,
+        val parser = ArgParser.parse(args)
+        val suppressRules = parser.strings("--kt-suppress")
+            .map(::parseSuppressRule)
+            .ifEmpty { DEFAULT_KT_SUPPRESS_RULES }
+        val cfg = CliConfig(
+            moduleName = parser.string("--module-name", "module"),
+            jvmTarget = parser.string("--jvm-target", "17"),
+            languageVersion = parser.string("--language-version", "2.5"),
+            apiVersion = parser.string("--api-version", "2.5"),
+            srcFiles = parser.files("--src"),
+            srcJars = parser.files("--srcjar"),
+            classpath = parser.files("--cp"),
+            processorClasspath = parser.files("--processor-cp"),
+            options = parser.keyValues("--option"),
+            ktSuppressRules = suppressRules,
+            outKtSrcJar = parser.path("--out-kt-srcjar"),
+            outJavaSrcJar = parser.path("--out-java-srcjar"),
+            outResJar = parser.path("--out-res-jar"),
         )
+        parser.requireAllConsumed()
+        return cfg
+    }
+
+    private fun ktSuppressHeader(file: String, rules: List<SuppressRule>): String {
+        if (!file.endsWith(".kt")) return ""
+        val diagnostics = rules
+            .asSequence()
+            .filter { file.endsWith(it.fileSuffix) }
+            .map { it.diagnostic }
+            .distinct()
+            .toList()
+        if (diagnostics.isEmpty()) return ""
+        return diagnostics.joinToString(
+            prefix = "@file:Suppress(",
+            postfix = ")\n",
+            separator = ", ",
+        ) { "\"$it\"" }
+    }
+
+    private fun parseSuppressRule(raw: String): SuppressRule {
+        val eq = raw.indexOf('=')
+        val suffix = if (eq >= 0) raw.substring(0, eq) else ".kt"
+        val diagnostic = if (eq >= 0) raw.substring(eq + 1) else raw
+        require(suffix.isNotEmpty() && diagnostic.isNotEmpty()) {
+            "Invalid --kt-suppress rule: $raw"
+        }
+        return SuppressRule(suffix, diagnostic)
     }
 
     private fun stageSources(

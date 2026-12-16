@@ -2,60 +2,100 @@
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive", "http_file")
 
+def _validate_sha256(digest, source_url):
+    token = digest.lower()
+    if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
+        return token
+    fail("Invalid SHA-256 digest for {}: '{}'".format(source_url, digest))
+
 def _parse_sha256_text(text, source_url):
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
-        token = [p for p in line.replace("\t", " ").split(" ") if p][0].lower()
-        if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
-            return token
-        fail("Invalid SHA-256 digest in {}: '{}'".format(source_url, token))
+        token = [p for p in line.replace("\t", " ").split(" ") if p][0]
+        return _validate_sha256(token, source_url)
     fail("Empty SHA-256 file from {}".format(source_url))
 
-def _resolve_sha256(mctx, facts, url, sha256_url, idx):
-    cached = mctx.facts.get(url)
-    if cached:
-        facts[url] = cached
-        return cached
-    if sha256_url:
-        out = "_sha256_{}.txt".format(idx)
-        mctx.download(url = sha256_url, output = out)
-        digest = _parse_sha256_text(mctx.read(out), sha256_url)
-    else:
-        res = mctx.download(url = url, output = "_probe_{}".format(idx))
-        digest = res.sha256
-    facts[url] = digest
-    return digest
+def _resolve_all_sha256s(mctx, tags):
+    facts = {}
+    pending = {}
+    idx = 0
+    for tag in tags:
+        url = tag.url
+        if url in facts:
+            continue
+        cached = mctx.facts.get(url)
+        if cached:
+            facts[url] = _validate_sha256(cached, url)
+            continue
+        if url in pending:
+            if pending[url][0] != tag.sha256_url:
+                fail("Conflicting sha256_url values for {}".format(url))
+            continue
+        idx += 1
+        if tag.sha256_url:
+            out = "_sha256_{}.txt".format(idx)
+            token = mctx.download(url = tag.sha256_url, output = out, block = False)
+            pending[url] = (tag.sha256_url, out, token)
+        else:
+            out = "_probe_{}".format(idx)
+            token = mctx.download(url = url, output = out, block = False)
+            pending[url] = ("", out, token)
+
+    for url in sorted(pending.keys()):
+        sha256_url, out, token = pending[url]
+        res = token.wait()
+        if sha256_url:
+            digest = _parse_sha256_text(mctx.read(out), sha256_url)
+        else:
+            digest = _validate_sha256(res.sha256, url)
+        facts[url] = digest
+    return facts
 
 def _remote_deps_impl(mctx):
-    facts = {}
-    idx = 0
+    archive_tags = []
+    file_tags = []
     for mod in mctx.modules:
         if not mod.is_root:
             continue
-        for tag in mod.tags.archive:
-            idx += 1
-            sha256 = _resolve_sha256(mctx, facts, tag.url, tag.sha256_url, idx)
-            http_archive(
-                name = tag.name,
-                build_file = tag.build_file,
-                patch_args = ["-p{}".format(tag.patch_strip)] if tag.patches else [],
-                patches = tag.patches,
-                sha256 = sha256,
-                strip_prefix = tag.strip_prefix,
-                urls = [tag.url],
-            )
-        for tag in mod.tags.file:
-            idx += 1
-            sha256 = _resolve_sha256(mctx, facts, tag.url, tag.sha256_url, idx)
-            http_file(
-                name = tag.name,
-                downloaded_file_path = tag.downloaded_file_path,
-                executable = tag.executable,
-                sha256 = sha256,
-                urls = [tag.url],
-            )
+        archive_tags.extend(mod.tags.archive)
+        file_tags.extend(mod.tags.file)
+
+    facts = _resolve_all_sha256s(mctx, archive_tags + file_tags)
+    for tag in archive_tags:
+        kwargs = {
+            "name": tag.name,
+            "patch_args": ["-p{}".format(tag.patch_strip)] if tag.patches else [],
+            "patches": tag.patches,
+            "sha256": facts[tag.url],
+            "strip_prefix": tag.strip_prefix,
+            "urls": [tag.url],
+        }
+        if tag.build_file_substitutions:
+            if not tag.build_file:
+                fail("remote_deps.archive '{}': build_file_substitutions requires build_file".format(tag.name))
+            content = mctx.read(tag.build_file)
+            for placeholder, replacement in sorted(tag.build_file_substitutions.items()):
+                if placeholder not in content:
+                    fail("remote_deps.archive '{}': placeholder '{}' not found in {}".format(
+                        tag.name,
+                        placeholder,
+                        tag.build_file,
+                    ))
+                content = content.replace(placeholder, replacement)
+            kwargs["build_file_content"] = content
+        elif tag.build_file:
+            kwargs["build_file"] = tag.build_file
+        http_archive(**kwargs)
+    for tag in file_tags:
+        http_file(
+            name = tag.name,
+            downloaded_file_path = tag.downloaded_file_path,
+            executable = tag.executable,
+            sha256 = facts[tag.url],
+            urls = [tag.url],
+        )
     return mctx.extension_metadata(reproducible = True, facts = facts)
 
 remote_deps = module_extension(
@@ -67,6 +107,7 @@ remote_deps = module_extension(
             "sha256_url": attr.string(default = ""),
             "strip_prefix": attr.string(default = ""),
             "build_file": attr.label(),
+            "build_file_substitutions": attr.string_dict(default = {}),
             "patches": attr.label_list(default = []),
             "patch_strip": attr.int(default = 1),
         }),

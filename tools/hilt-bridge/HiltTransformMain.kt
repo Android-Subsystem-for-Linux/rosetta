@@ -1,5 +1,6 @@
 package buildtools.hilt
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import dagger.hilt.android.plugin.transform.AndroidEntryPointClassVisitor
 import java.io.BufferedOutputStream
@@ -26,22 +27,11 @@ import org.objectweb.asm.Type
 object HiltTransformMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val args = BridgeSupport.expandArgs(rawArgs)
-        val inputJars = mutableListOf<File>()
-        val classpathJars = mutableListOf<File>()
-        var outJar: Path? = null
-
-        var i = 0
-        while (i < args.size) {
-            when (val flag = args[i]) {
-                "--input-jar" -> inputJars += File(args[++i])
-                "--classpath-jar" -> classpathJars += File(args[++i])
-                "--out-jar" -> outJar = Path.of(args[++i])
-                else -> error("Unknown flag: $flag")
-            }
-            i++
-        }
-        val targetJar = requireNotNull(outJar) { "Missing --out-jar" }
+        val parser = ArgParser.parse(rawArgs)
+        val inputJars = parser.files("--input-jar")
+        val classpathJars = parser.files("--classpath-jar")
+        val targetJar = parser.requirePath("--out-jar")
+        parser.requireAllConsumed()
 
         val entries = TreeMap<String, ByteArray>()
         val allClassFqns = hashSetOf<String>()

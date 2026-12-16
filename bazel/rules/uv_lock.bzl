@@ -7,30 +7,189 @@ def _normalize_name(name):
     return name.lower().replace("-", "_").replace(".", "_")
 
 
+def _strip_comment(line):
+    in_str = False
+    escaped = False
+    for i in range(len(line)):
+        ch = line[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "#":
+            return line[:i].strip()
+    return line.strip()
+
+
+def _bracket_delta(text):
+    depth = 0
+    in_str = False
+    escaped = False
+    for i in range(len(text)):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+    return depth
+
+
+def _split_inline_tables(text):
+    tables = []
+    depth = 0
+    start = -1
+    in_str = False
+    escaped = False
+    for i in range(len(text)):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and start >= 0:
+                tables.append(text[start:i + 1])
+                start = -1
+    return tables
+
+
+def _is_ident_char(ch):
+    return ch.isalnum() or ch in ("_", "-")
+
+
 def _extract_quoted_value(text, key):
-    for needle in (key + ' = "', key + '="'):
-        idx = text.find(needle)
-        if idx >= 0:
-            start = idx + len(needle)
-            end = text.find('"', start)
-            if end > start:
-                return text[start:end]
+    key_len = len(key)
+    text_len = len(text)
+    in_str = False
+    escaped = False
+    for i in range(text_len):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if text[i:i + key_len] != key:
+            continue
+        if i > 0 and _is_ident_char(text[i - 1]):
+            continue
+        pos = i + key_len
+        # Skip whitespace after key, require '=', skip whitespace, then read quoted value.
+        eq_pos = -1
+        for j in range(pos, text_len):
+            c = text[j]
+            if c in (" ", "\t"):
+                continue
+            if c == "=":
+                eq_pos = j
+            break
+        if eq_pos < 0:
+            continue
+        quote_pos = -1
+        for j in range(eq_pos + 1, text_len):
+            c = text[j]
+            if c in (" ", "\t"):
+                continue
+            if c == '"':
+                quote_pos = j
+            break
+        if quote_pos < 0:
+            continue
+        chars = []
+        val_escaped = False
+        for j in range(quote_pos + 1, text_len):
+            c = text[j]
+            if val_escaped:
+                chars.append(c)
+                val_escaped = False
+            elif c == "\\":
+                val_escaped = True
+            elif c == '"':
+                return "".join(chars)
+            else:
+                chars.append(c)
     return ""
+
+
+def _record_list_tables(list_kind, list_buf, current):
+    for tbl in _split_inline_tables(list_buf):
+        if list_kind == "dependencies":
+            dep = _extract_quoted_value(tbl, "name")
+            if dep:
+                current["dependencies"].append((_normalize_name(dep), _extract_quoted_value(tbl, "version")))
+        elif list_kind == "dev_dependencies":
+            dep = _extract_quoted_value(tbl, "name")
+            if dep:
+                current["dev_dependencies"].append((_normalize_name(dep), _extract_quoted_value(tbl, "version")))
+        elif list_kind == "wheels":
+            url = _extract_quoted_value(tbl, "url")
+            h = _extract_quoted_value(tbl, "hash")
+            if url:
+                current["wheels"].append((url, h))
 
 
 def _parse_uv_lock(content, lock_label):
     packages = {}
+    by_name = {}
     current = None
     section = ""
     in_list = ""
+    list_depth = 0
+    list_buf = ""
 
     def _finish():
         if current != None and current["name"]:
-            packages[_normalize_name(current["name"])] = current
+            norm = _normalize_name(current["name"])
+            pkg_id = (norm, current["version"])
+            if pkg_id in packages:
+                fail("{}: duplicate package entry '{}=={}'".format(lock_label, current["name"], current["version"]))
+            packages[pkg_id] = current
+            if norm not in by_name:
+                by_name[norm] = []
+            by_name[norm].append(pkg_id)
 
     for raw_line in content.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        line = _strip_comment(raw_line)
+        if not line:
+            continue
+        if in_list:
+            list_buf = list_buf + " " + line
+            list_depth += _bracket_delta(line)
+            if list_depth <= 0:
+                _record_list_tables(in_list, list_buf, current)
+                in_list = ""
+                list_depth = 0
+                list_buf = ""
             continue
         if line == "[[package]]":
             _finish()
@@ -43,69 +202,56 @@ def _parse_uv_lock(content, lock_label):
                 "wheels": [],
             }
             section = "package"
-            in_list = ""
             continue
         if current == None:
             continue
         if line.startswith("[") and not line.startswith("[["):
             section = line
-            in_list = ""
             continue
 
         if section == "package":
-            if in_list == "":
-                if line.startswith("name ="):
-                    current["name"] = _extract_quoted_value(line, "name")
-                elif line.startswith("version ="):
-                    current["version"] = _extract_quoted_value(line, "version")
-                elif line.startswith("source ="):
-                    if "virtual =" in line or "editable =" in line:
-                        current["virtual"] = True
-                elif line.startswith("dependencies = ["):
-                    dep = _extract_quoted_value(line, "name")
-                    if dep:
-                        current["dependencies"].append(_normalize_name(dep))
-                    if not line.endswith("]"):
-                        in_list = "dependencies"
-                elif line.startswith("wheels = ["):
-                    url = _extract_quoted_value(line, "url")
-                    h = _extract_quoted_value(line, "hash")
-                    if url:
-                        current["wheels"].append((url, h))
-                    if not line.endswith("]"):
-                        in_list = "wheels"
-            elif in_list == "dependencies":
-                dep = _extract_quoted_value(line, "name")
-                if dep:
-                    current["dependencies"].append(_normalize_name(dep))
-                if line == "]" or line.endswith("]"):
-                    in_list = ""
-            elif in_list == "wheels":
-                url = _extract_quoted_value(line, "url")
-                h = _extract_quoted_value(line, "hash")
-                if url:
-                    current["wheels"].append((url, h))
-                if line == "]" or line.endswith("]"):
-                    in_list = ""
+            if line.startswith("name =") or line.startswith("name="):
+                current["name"] = _extract_quoted_value(line, "name")
+            elif line.startswith("version =") or line.startswith("version="):
+                current["version"] = _extract_quoted_value(line, "version")
+            elif line.startswith("source =") or line.startswith("source="):
+                if _extract_quoted_value(line, "virtual") or _extract_quoted_value(line, "editable"):
+                    current["virtual"] = True
+            elif (line.startswith("dependencies =") or line.startswith("dependencies=")) and "[" in line:
+                buf = line[line.find("["):]
+                depth = _bracket_delta(buf)
+                if depth <= 0:
+                    _record_list_tables("dependencies", buf, current)
+                else:
+                    in_list = "dependencies"
+                    list_depth = depth
+                    list_buf = buf
+            elif (line.startswith("wheels =") or line.startswith("wheels=")) and "[" in line:
+                buf = line[line.find("["):]
+                depth = _bracket_delta(buf)
+                if depth <= 0:
+                    _record_list_tables("wheels", buf, current)
+                else:
+                    in_list = "wheels"
+                    list_depth = depth
+                    list_buf = buf
         elif section == "[package.dev-dependencies]":
-            if in_list == "":
-                if "= [" in line:
-                    dep = _extract_quoted_value(line, "name")
-                    if dep:
-                        current["dev_dependencies"].append(_normalize_name(dep))
-                    if not line.endswith("]"):
-                        in_list = "dev_dependencies"
-            elif in_list == "dev_dependencies":
-                dep = _extract_quoted_value(line, "name")
-                if dep:
-                    current["dev_dependencies"].append(_normalize_name(dep))
-                if line == "]" or line.endswith("]"):
-                    in_list = ""
+            if "=" in line and "[" in line:
+                buf = line[line.find("["):]
+                depth = _bracket_delta(buf)
+                if depth <= 0:
+                    _record_list_tables("dev_dependencies", buf, current)
+                else:
+                    in_list = "dev_dependencies"
+                    list_depth = depth
+                    list_buf = buf
 
+    if in_list:
+        fail("{}: unterminated list '{}'".format(lock_label, in_list))
     _finish()
     if not packages:
         fail("{}: no [[package]] entries found".format(lock_label))
-    return packages
+    return packages, by_name
 
 
 def _pick_pure_python_wheel(pkg, lock_label):
@@ -122,12 +268,27 @@ def _pick_pure_python_wheel(pkg, lock_label):
     fail("{}: package '{}' has no pure-Python py3-none-any.whl wheel".format(lock_label, pkg["name"]))
 
 
-def _collect_closure(packages, seeds, exclude):
+def _resolve_pkg_id(packages, by_name, dep_name, dep_version, lock_label):
+    if dep_version:
+        pkg_id = (dep_name, dep_version)
+        if pkg_id not in packages:
+            fail("{}: references missing package '{}=={}'".format(lock_label, dep_name, dep_version))
+        return pkg_id
+    candidates = by_name.get(dep_name, [])
+    if not candidates:
+        fail("{}: references missing package '{}'".format(lock_label, dep_name))
+    if len(candidates) > 1:
+        versions = ", ".join([ver for _, ver in candidates])
+        fail("{}: ambiguous unversioned reference to '{}' (versions: {})".format(lock_label, dep_name, versions))
+    return candidates[0]
+
+
+def _collect_closure(packages, by_name, seeds, exclude, lock_label):
     visited = []
     seen = {}
     for s in exclude:
         seen[s] = True
-    queue = list(seeds)
+    queue = [_resolve_pkg_id(packages, by_name, dep_name, dep_ver, lock_label) for dep_name, dep_ver in seeds]
     # Starlark has no `while`; bound iterations safely by package count * 8.
     for _ in range(len(packages) * 8 + 16):
         if not queue:
@@ -135,15 +296,14 @@ def _collect_closure(packages, seeds, exclude):
         cur = queue.pop(0)
         if cur in seen:
             continue
-        if cur not in packages:
-            fail("uv.lock references missing package '{}'".format(cur))
         seen[cur] = True
         pkg = packages[cur]
         if not pkg["virtual"]:
             visited.append(cur)
-        for dep in pkg["dependencies"]:
-            if dep not in seen:
-                queue.append(dep)
+        for dep_name, dep_ver in pkg["dependencies"]:
+            nxt = _resolve_pkg_id(packages, by_name, dep_name, dep_ver, lock_label)
+            if nxt not in seen:
+                queue.append(nxt)
     if queue:
         fail("uv.lock dependency traversal exceeded iteration budget")
     return sorted(visited)
@@ -224,26 +384,47 @@ def _uv_lock_impl(mctx):
             continue
         for tag in mod.tags.from_file:
             content = mctx.read(tag.lock)
-            packages = _parse_uv_lock(content, str(tag.lock))
+            lock_label = str(tag.lock)
+            packages, by_name = _parse_uv_lock(content, lock_label)
             root_key = _normalize_name(tag.root_package)
-            if root_key not in packages:
-                fail("{}: root package '{}' not found".format(tag.lock, tag.root_package))
-            root_pkg = packages[root_key]
-            runtime_pkgs = _collect_closure(packages, root_pkg["dependencies"], [root_key])
-            dev_pkgs = _collect_closure(
+            root_id = _resolve_pkg_id(packages, by_name, root_key, "", lock_label)
+            root_pkg = packages[root_id]
+            runtime_ids = _collect_closure(
                 packages,
+                by_name,
+                root_pkg["dependencies"],
+                [root_id],
+                lock_label,
+            )
+            dev_ids = _collect_closure(
+                packages,
+                by_name,
                 root_pkg["dev_dependencies"],
-                [root_key] + runtime_pkgs,
+                [root_id] + runtime_ids,
+                lock_label,
             )
 
             urls = {}
             sha256s = {}
             filenames = {}
-            for pkg_key in runtime_pkgs + dev_pkgs:
-                url, digest, filename = _pick_pure_python_wheel(packages[pkg_key], str(tag.lock))
+            selected_versions = {}
+            for pkg_id in runtime_ids + dev_ids:
+                pkg_key, pkg_ver = pkg_id
+                if pkg_key in selected_versions and selected_versions[pkg_key] != pkg_ver:
+                    fail("{}: conflicting versions for '{}' in closure: '{}' and '{}'".format(
+                        lock_label,
+                        pkg_key,
+                        selected_versions[pkg_key],
+                        pkg_ver,
+                    ))
+                selected_versions[pkg_key] = pkg_ver
+                url, digest, filename = _pick_pure_python_wheel(packages[pkg_id], lock_label)
                 urls[pkg_key] = url
                 sha256s[pkg_key] = digest
                 filenames[pkg_key] = filename
+
+            runtime_pkgs = sorted([pkg_key for pkg_key, _ in runtime_ids])
+            dev_pkgs = sorted([pkg_key for pkg_key, _ in dev_ids])
 
             _uv_wheels_repo(
                 name = tag.name,

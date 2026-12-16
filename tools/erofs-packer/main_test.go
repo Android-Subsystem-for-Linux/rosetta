@@ -18,6 +18,12 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(treeDir, "lib"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(treeDir, "empty-sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/bin/sh", filepath.Join(treeDir, "lib", "tree-link")); err != nil {
+		t.Fatal(err)
+	}
 	toolPath := filepath.Join(tmp, "tool")
 	if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -100,6 +106,7 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 		{p: "opt/demo/bin/tool", mode: 0o555},
 		{p: "opt/demo/lib/libdemo.so", mode: 0o555},
 		{p: "opt/demo/README.txt", mode: 0o444},
+		{p: "opt/demo/empty-sub", mode: fs.ModeDir | 0o555},
 		{p: "run", mode: fs.ModeDir | 0o555},
 		{p: "run/empty", mode: fs.ModeDir | 0o555},
 	} {
@@ -129,6 +136,7 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	for link, want := range map[string]string{
 		"opt/demo/bin/tool-alias":   "tool",
 		"opt/demo/lib/libdemo.so.1": "libdemo.so",
+		"opt/demo/lib/tree-link":    "/bin/sh",
 	} {
 		got, err := rl.ReadLink(link)
 		if err != nil || got != want {

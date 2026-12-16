@@ -45,12 +45,16 @@ def _detekt_test_impl(ctx):
         for option in plugin.options:
             compiler_args.extend(["-P", "plugin:%s:%s=%s" % (plugin.id, option.key, option.value)])
     friends = depset(transitive = [t[KtJvmInfo].module_jars for t in ctx.attr.targets])
-    if friends:
-        compiler_args.append("-Xfriend-paths=" + ",".join([f.short_path for f in friends.to_list()]))
+    friends_list = friends.to_list()
+    if friends_list:
+        compiler_args.append("-Xfriend-paths=" + ",".join([f.short_path for f in friends_list]))
     if compiler_args:
         command.extend(["--"] + compiler_args)
     ctx.actions.write(runner, '#!/usr/bin/env bash\nexec "' + '" "'.join(command) + '"\n', is_executable = True)
-    runfiles = ctx.runfiles(files = srcs + [ctx.file._config], transitive_files = depset(transitive = [cp, plugin_jars]))
+    runfiles = ctx.runfiles(
+        files = srcs + [ctx.file._config],
+        transitive_files = depset(transitive = [cp, plugin_jars, friends]),
+    )
     return [DefaultInfo(executable = runner, runfiles = runfiles.merge(ctx.attr._cli[DefaultInfo].default_runfiles))]
 
 detekt_test = rule(

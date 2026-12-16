@@ -8,11 +8,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.TreeMap
 import java.util.TreeSet
+import java.util.UUID
 import java.util.zip.ZipFile
 import org.gradle.api.GradleException
 import org.gradle.api.initialization.Settings
@@ -351,13 +353,45 @@ internal object BazelIdeSync {
         generatedRoot: Path,
         modules: List<ModuleModel>,
     ) {
-        if (Files.exists(generatedRoot)) {
-            generatedRoot.toFile().deleteRecursively()
+        val target = generatedRoot.toAbsolutePath().normalize()
+        val parent = requireNotNull(target.parent) { "Generated root has no parent: $target" }
+        Files.createDirectories(parent)
+        val stagingDir = Files.createTempDirectory(parent, ".generated-tmp-")
+        var backupDir: Path? = null
+        try {
+            for (mod in modules) {
+                val modGen = stagingDir.resolve(mod.pkg)
+                unpackSrcjars(execRoot, mod.srcjars, modGen.resolve("src"))
+                copyGenResDirs(execRoot, mod.genResDirs, modGen.resolve("res"))
+            }
+            if (Files.exists(target)) {
+                val oldDir = parent.resolve(".generated-old-${UUID.randomUUID()}")
+                moveDirectory(target, oldDir)
+                backupDir = oldDir
+            }
+            try {
+                moveDirectory(stagingDir, target)
+            } catch (t: Throwable) {
+                backupDir?.let { oldDir ->
+                    if (!Files.exists(target) && Files.exists(oldDir)) {
+                        runCatching { moveDirectory(oldDir, target) }
+                    }
+                }
+                throw t
+            }
+            backupDir?.toFile()?.deleteRecursively()
+        } finally {
+            if (Files.exists(stagingDir)) {
+                stagingDir.toFile().deleteRecursively()
+            }
         }
-        for (mod in modules) {
-            val modGen = generatedRoot.resolve(mod.pkg)
-            unpackSrcjars(execRoot, mod.srcjars, modGen.resolve("src"))
-            copyGenResDirs(execRoot, mod.genResDirs, modGen.resolve("res"))
+    }
+
+    private fun moveDirectory(src: Path, dst: Path) {
+        try {
+            Files.move(src, dst, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(src, dst)
         }
     }
 
