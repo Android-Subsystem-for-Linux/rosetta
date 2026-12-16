@@ -11,15 +11,14 @@ use crate::pixel::{
     DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XRGB8888, DmabufFormatSet,
 };
 
-use super::ahb_2d::HAL_PIXEL_FORMAT_BGRA_8888;
-
 fn candidates() -> [(u32, HardwareBufferFormat); 9] {
-    let bgra = HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888);
     [
         (DRM_FORMAT_ABGR8888, HardwareBufferFormat::R8G8B8A8_UNORM),
         (DRM_FORMAT_XBGR8888, HardwareBufferFormat::R8G8B8X8_UNORM),
-        (DRM_FORMAT_ARGB8888, bgra),
-        (DRM_FORMAT_XRGB8888, bgra),
+        // Non-blob ARGB8888/XRGB8888 ColorBuffers are backed by standard NDK
+        // R8G8B8A8_UNORM AHBs in gfxstream host for Tier 1 HWC scanout.
+        (DRM_FORMAT_ARGB8888, HardwareBufferFormat::R8G8B8A8_UNORM),
+        (DRM_FORMAT_XRGB8888, HardwareBufferFormat::R8G8B8X8_UNORM),
         (
             DRM_FORMAT_ABGR2101010,
             HardwareBufferFormat::R10G10B10A2_UNORM,

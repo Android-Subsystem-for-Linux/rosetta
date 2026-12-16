@@ -30,7 +30,7 @@ const KUMQUAT_ID_LIMIT: u32 = 0x8000_0000;
 
 pub(crate) struct TrackedResource {
     pub(crate) attached_contexts: BTreeSet<u32>,
-    pub(crate) _mapping: Option<MemoryMapping>,
+    pub(crate) mapping: Option<Arc<MemoryMapping>>,
 }
 
 struct FenceTable {
@@ -460,37 +460,57 @@ impl GpuState {
     }
 
     pub(crate) fn detach_and_maybe_unref(&self, ctx_id: u32, resource_id: u32) {
-        let mut st = self.lock_renderer();
-        detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, resource_id);
+        let to_unref = {
+            let mut st = self.lock_renderer();
+            detach_resource_locked(&mut st, &self.registry, ctx_id, resource_id)
+        };
+        if let Some((res_id, _mapping)) = to_unref {
+            GfxstreamRenderer::unref_resource(res_id);
+        }
     }
 
     pub(crate) fn cleanup_contexts(&self, contexts: &BTreeSet<u32>) {
         if contexts.is_empty() {
             return;
         }
-        let mut st = self.lock_renderer();
-        for &ctx_id in contexts {
-            let attached_ids: Vec<u32> = st
-                .resources
-                .iter()
-                .filter_map(|(&res_id, res)| {
-                    res.attached_contexts.contains(&ctx_id).then_some(res_id)
-                })
-                .collect();
-            for res_id in attached_ids {
-                detach_and_maybe_unref_locked(&mut st, &self.registry, ctx_id, res_id);
+        let mut to_unref = Vec::new();
+        {
+            let mut st = self.lock_renderer();
+            for &ctx_id in contexts {
+                let attached_ids: Vec<u32> = st
+                    .resources
+                    .iter()
+                    .filter_map(|(&res_id, res)| {
+                        res.attached_contexts.contains(&ctx_id).then_some(res_id)
+                    })
+                    .collect();
+                for res_id in attached_ids {
+                    if let Some(entry) =
+                        detach_resource_locked(&mut st, &self.registry, ctx_id, res_id)
+                    {
+                        to_unref.push(entry);
+                    }
+                }
             }
+        }
+        // Unref resources and destroy contexts outside `renderer_state` so closing pipes
+        // and joining RenderThreads never blocks unrelated clients. Keep `Arc<MemoryMapping>`
+        // alive until after `unref_resource` completes.
+        for (res_id, _mapping) in to_unref {
+            GfxstreamRenderer::unref_resource(res_id);
+        }
+        for &ctx_id in contexts {
             GfxstreamRenderer::destroy_context(ctx_id);
         }
     }
 }
 
-fn detach_and_maybe_unref_locked(
+fn detach_resource_locked(
     st: &mut RendererState,
     registry: &GpuRegistry,
     ctx_id: u32,
     resource_id: u32,
-) {
+) -> Option<(u32, Option<Arc<MemoryMapping>>)> {
     let Some(mut res) = st.resources.remove(&resource_id) else {
         // A short-lived producer may exit and unref a resource before a consumer
         // detaches its imported dmabuf handle; ignore stale detaches so the
@@ -498,17 +518,18 @@ fn detach_and_maybe_unref_locked(
         debug!(
             "ignoring detach of already-released kumquat resource {resource_id} from ctx {ctx_id}"
         );
-        return;
+        return None;
     };
     GfxstreamRenderer::ctx_detach_resource(ctx_id, resource_id);
     res.attached_contexts.remove(&ctx_id);
     if res.attached_contexts.is_empty() {
         registry.remove_handle(resource_id);
-        if res._mapping.is_some() {
+        if res.mapping.is_some() {
             GfxstreamRenderer::detach_backing(resource_id);
         }
-        GfxstreamRenderer::unref_resource(resource_id);
+        Some((resource_id, res.mapping))
     } else {
         st.resources.insert(resource_id, res);
+        None
     }
 }

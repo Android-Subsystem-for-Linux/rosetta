@@ -2,18 +2,15 @@
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
 use std::ffi::{c_char, c_int, c_void};
-use std::io::IoSliceMut;
-use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::OnceLock;
 
 use magma_gpu::util::{
     Handle as MagmaHandle, MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF, MAGMA_GPU_HANDLE_TYPE_MEM_SHM,
     OwnedDescriptor,
 };
-use rustix::net::{
-    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketFlags, SocketType,
-    recvmsg, socketpair,
-};
+use ndk::hardware_buffer::HardwareBufferDesc;
+use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 #[allow(
     non_camel_case_types,
@@ -327,15 +324,23 @@ impl GfxstreamRenderer {
         check_rc("stream_renderer_create_blob", rc)
     }
 
-    pub fn export_blob(res_id: u32) -> Result<MagmaHandle, String> {
+    pub fn export_blob_raw(res_id: u32) -> Result<StreamHandle, String> {
         let mut handle = StreamHandle::default();
         // SAFETY: `handle` is a valid output struct.
         let rc = unsafe { stream_renderer_export_blob(res_id, &mut handle) };
         check_rc("stream_renderer_export_blob", rc)?;
+        Ok(handle)
+    }
+
+    pub fn finalize_exported_blob(
+        res_id: u32,
+        handle: StreamHandle,
+        expected_size: u64,
+    ) -> Result<MagmaHandle, String> {
         match handle.handle_type {
             STREAM_HANDLE_TYPE_PLATFORM_AHB => {
                 let ahb = handle.os_handle as usize as *mut c_void;
-                let dmabuf_fd = ahb_to_dmabuf_fd(ahb)?;
+                let dmabuf_fd = ahb_to_dmabuf_fd(ahb, expected_size)?;
                 Ok(MagmaHandle {
                     os_handle: OwnedDescriptor::from(dmabuf_fd),
                     handle_type: MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF,
@@ -358,62 +363,149 @@ impl GfxstreamRenderer {
     }
 }
 
-fn ahb_to_dmabuf_fd(ahb: *mut c_void) -> Result<OwnedFd, String> {
+/// Header prefix of AOSP `<cutils/native_handle.h>` `native_handle_t`,
+/// followed immediately in memory by `num_fds` file descriptors and `num_ints` ints.
+#[repr(C)]
+struct NativeHandle {
+    version: c_int,
+    num_fds: c_int,
+    num_ints: c_int,
+}
+
+type AhbGetNativeHandleFn =
+    unsafe extern "C" fn(buffer: *const ndk_sys::AHardwareBuffer) -> *const NativeHandle;
+
+fn ahb_get_native_handle_fn() -> Result<AhbGetNativeHandleFn, String> {
+    static GET_NATIVE_HANDLE: OnceLock<Option<AhbGetNativeHandleFn>> = OnceLock::new();
+    let cached = *GET_NATIVE_HANDLE.get_or_init(|| {
+        // SAFETY: `libnativewindow.so` is an Android system library kept loaded for process lifetime.
+        let lib = unsafe {
+            libc::dlopen(
+                c"libnativewindow.so".as_ptr(),
+                libc::RTLD_NOW | libc::RTLD_LOCAL,
+            )
+        };
+        let handle = if lib.is_null() {
+            libc::RTLD_DEFAULT
+        } else {
+            lib
+        };
+        // SAFETY: `handle` is `RTLD_DEFAULT` or a valid `dlopen` handle, and the name is NUL-terminated.
+        let sym = unsafe { libc::dlsym(handle, c"AHardwareBuffer_getNativeHandle".as_ptr()) };
+        if sym.is_null() {
+            None
+        } else {
+            // SAFETY: Matches AOSP `const native_handle_t* AHardwareBuffer_getNativeHandle(const AHardwareBuffer*)`.
+            Some(unsafe { std::mem::transmute_copy(&sym) })
+        }
+    });
+    cached.ok_or_else(|| {
+        "AHardwareBuffer_getNativeHandle symbol unavailable in libnativewindow.so".to_owned()
+    })
+}
+
+fn min_expected_ahb_bytes(desc: &HardwareBufferDesc, expected_size: u64) -> u64 {
+    let ahb_min = if desc.format == HardwareBufferFormat::BLOB {
+        u64::from(desc.width).saturating_mul(u64::from(desc.layers.max(1)))
+    } else {
+        let bpp: u64 = match desc.format {
+            HardwareBufferFormat::R16G16B16A16_FLOAT => 8,
+            HardwareBufferFormat::R8G8B8A8_UNORM
+            | HardwareBufferFormat::R8G8B8X8_UNORM
+            | HardwareBufferFormat::R10G10B10A2_UNORM => 4,
+            HardwareBufferFormat::R8G8B8_UNORM => 3,
+            HardwareBufferFormat::R5G6B5_UNORM => 2,
+            _ => 1,
+        };
+        u64::from(desc.stride.max(desc.width))
+            .saturating_mul(u64::from(desc.height))
+            .saturating_mul(u64::from(desc.layers.max(1)))
+            .saturating_mul(bpp)
+    };
+    if expected_size > 0 {
+        if desc.format == HardwareBufferFormat::BLOB {
+            expected_size.max(ahb_min)
+        } else {
+            expected_size
+        }
+    } else {
+        ahb_min
+    }
+}
+
+fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, String> {
     let Some(ahb_ptr) = std::ptr::NonNull::new(ahb.cast::<ndk_sys::AHardwareBuffer>()) else {
         return Err("exported AHardwareBuffer pointer is null".into());
     };
     // SAFETY: Every `STREAM_HANDLE_TYPE_PLATFORM_AHB` returned by `stream_renderer_export_blob`
-    // transfers one owned `AHardwareBuffer` reference to the VMM.
+    // transfers one owned `AHardwareBuffer` reference to the VMM; dropping `ahb_guard` releases it.
     let ahb_guard = unsafe { ndk::hardware_buffer::HardwareBufferRef::from_ptr(ahb_ptr) };
 
-    let (send_fd, recv_fd) = socketpair(
-        AddressFamily::UNIX,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(|err| format!("socketpair for AHB export failed: {err}"))?;
-
-    ahb_guard
-        .send_handle_to_unix_socket(send_fd.as_fd())
-        .map_err(|err| format!("AHardwareBuffer_sendHandleToUnixSocket failed: {err}"))?;
-
-    let mut payload = [0u8; 512];
-    let mut iov = [IoSliceMut::new(&mut payload)];
-    let mut cmsg_buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(16))];
-    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_buf);
-    recvmsg(&recv_fd, &mut iov, &mut anc, RecvFlags::CMSG_CLOEXEC)
-        .map_err(|err| format!("recvmsg for AHB native handle failed: {err}"))?;
-
-    let mut received: Vec<OwnedFd> = Vec::new();
-    for msg in anc.drain() {
-        if let RecvAncillaryMessage::ScmRights(fds) = msg {
-            received.extend(fds);
-        }
+    let get_native_handle = ahb_get_native_handle_fn()?;
+    // SAFETY: `ahb_guard` holds a live `AHardwareBuffer` reference across the call and handle scan.
+    let nh = unsafe { get_native_handle(ahb_guard.as_ptr()) };
+    if nh.is_null() {
+        return Err("AHardwareBuffer_getNativeHandle returned null".into());
     }
 
-    let mut best: Option<(OwnedFd, u64)> = None;
-    let total_fds = received.len();
-    for fd in received {
-        if let Some(size) = probe_dmabuf_size(fd.as_raw_fd()) {
-            let replace = match &best {
-                None => true,
-                // Strict `>` preserves the primary buffer FD (`fd[0]`) over equal-sized vendor metadata FDs.
-                Some((_, best_size)) => size > *best_size,
-            };
-            if replace {
-                best = Some((fd, size));
+    // SAFETY: `nh` is a non-null `native_handle_t*` owned by `ahb_guard`.
+    let hdr = unsafe { std::ptr::read(nh) };
+    let expected_version = std::mem::size_of::<NativeHandle>() as c_int;
+    if hdr.version != expected_version {
+        return Err(format!(
+            "AHB native_handle version mismatch: got {}, expected {expected_version}",
+            hdr.version
+        ));
+    }
+    if hdr.num_fds <= 0 {
+        return Err(format!(
+            "AHB native_handle contained no file descriptors (numFds={})",
+            hdr.num_fds
+        ));
+    }
+
+    let num_fds = hdr.num_fds as usize;
+    // SAFETY: Per `<cutils/native_handle.h>`, `data[0..numFds]` immediately follows `NativeHandle`
+    // and remains valid while `ahb_guard` is alive.
+    let fds = unsafe { std::slice::from_raw_parts(nh.add(1).cast::<c_int>(), num_fds) };
+
+    let desc = ahb_guard.describe();
+    let min_expected_bytes = min_expected_ahb_bytes(&desc, expected_size);
+
+    // Scan in original handle order so the primary buffer FD (`fd[0]`) wins over
+    // trailing vendor metadata DMA-BUF FDs (which can be larger than small Vulkan blobs).
+    let mut selected_fd: Option<c_int> = None;
+    let mut first_dmabuf: Option<c_int> = None;
+    for &fd in fds {
+        if fd < 0 {
+            continue;
+        }
+        if let Some(size) = probe_dmabuf_size(fd) {
+            first_dmabuf.get_or_insert(fd);
+            if size >= min_expected_bytes {
+                selected_fd = Some(fd);
+                break;
             }
         }
     }
 
-    if let Some((fd, _)) = best {
-        return Ok(fd);
-    }
+    let Some(primary_fd) = selected_fd.or(first_dmabuf) else {
+        return Err(format!(
+            "AHB native_handle contained no DMA-BUF fd (checked {num_fds} fds)"
+        ));
+    };
 
-    Err(format!(
-        "AHB native handle contained no DMA-BUF fd (checked {total_fds} fds)"
-    ))
+    // SAFETY: `primary_fd` is a valid borrowed FD from `nh->data[0..numFds]`; duplicate it without
+    // closing the borrowed descriptor so `ahb_guard` can release cleanly on return.
+    let dup_fd = unsafe { libc::fcntl(primary_fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(format!(
+            "fcntl(F_DUPFD_CLOEXEC) failed for AHB DMA-BUF fd {primary_fd}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `dup_fd` is a newly duplicated file descriptor owned by the caller.
+    Ok(unsafe { OwnedFd::from_raw_fd(dup_fd) })
 }
 
 fn probe_dmabuf_size(fd: c_int) -> Option<u64> {

@@ -42,6 +42,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 | ARM64 baseline | 固定 release 的全部 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
+| 图形堆栈基准与回归门禁 | `bazel run --config=local //tools/device -- gfxbench -serial <序列号>`（原生与容器同源 7 项用例，输出 JSONL 至 `tests/build/reports/`）及 `gfxbench-compare <基线.jsonl> <候选.jsonl>` |
 
 ### Guest 音频播放
 
@@ -93,6 +94,7 @@ shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例�
 | [tests/shim-device](../../tests/shim-device/README.md) | shim 的库测试与设备测试；[hosted-tests](../../tests/shim-device/hosted-tests/README.md)、[queue-tests](../../tests/shim-device/queue-tests/README.md)、[syscall-tests](../../tests/shim-device/syscall-tests/README.md) |
 | [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试 runner |
 | [tests/bench/a64bench](../../tests/bench/a64bench/README.md) | ARM64 原生/容器与纯 DBT 基准 |
+| `tests/bench/gfxbench` | 图形堆栈端到端回归与性能基准（48 上下文容量、跨组 EGLImage/GBM、并发 pipe 尾延迟、MobileGlues、DRM `XRGB8888`/`ABGR8888` Tier 1 直扫审计与 `EGL mtrack` 泄漏） |
 | [tests/bench/box64bench](../../tests/bench/box64bench/README.md) | Box64 分层性能输入 |
 | [tests/bench/cpubench](../../tests/bench/cpubench/README.md) | 公开 CPU 基准（CoreMark、SciMark2、7-Zip、SQLite speedtest1）的四路对照 |
 | [tests/bench/a64dispatch](../../tests/bench/a64dispatch/README.md) | 控制流候选的独立汇编实验 |

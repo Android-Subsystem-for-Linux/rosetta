@@ -228,13 +228,22 @@ impl ClientConnection {
             .pop_front()
             .ok_or_else(|| "transfer_3d missing fence fd".to_string())?;
         let req = to_transfer_request(&cmd);
-        {
-            let _st = gpu.lock_renderer();
-            if to_host {
-                GfxstreamRenderer::transfer_write(req)?;
-            } else {
-                GfxstreamRenderer::transfer_read(req)?;
-            }
+        // Pin the shared memory mapping across the unlocked transfer so concurrent detach/unref
+        // cannot munmap the backing range while VirtioGpuFrontend copies into or out of it.
+        let _pinned_mapping = {
+            let st = gpu.lock_renderer();
+            let Some(res) = st.resources.get(&cmd.resource_id) else {
+                return Err(format!(
+                    "kumquat transfer_3d unknown resource_id {}",
+                    cmd.resource_id
+                ));
+            };
+            res.mapping.as_ref().map(Arc::clone)
+        };
+        if to_host {
+            GfxstreamRenderer::transfer_write(req)?;
+        } else {
+            GfxstreamRenderer::transfer_read(req)?;
         }
         signal_fence_handle(MagmaHandle {
             os_handle,
@@ -417,7 +426,7 @@ impl ClientConnection {
                 resource_id,
                 TrackedResource {
                     attached_contexts: BTreeSet::from([cmd.ctx_id]),
-                    _mapping: Some(mapping),
+                    mapping: Some(Arc::new(mapping)),
                 },
             );
         }
@@ -447,11 +456,11 @@ impl ClientConnection {
             blob_id: cmd.blob_id,
             size: cmd.size,
         };
-        let magma_handle = {
+        let raw_handle = {
             let mut st = gpu.lock_renderer();
             GfxstreamRenderer::create_blob(cmd.ctx_id, resource_id, &blob)?;
             GfxstreamRenderer::ctx_attach_resource(cmd.ctx_id, resource_id);
-            let h = match GfxstreamRenderer::export_blob(resource_id) {
+            let h = match GfxstreamRenderer::export_blob_raw(resource_id) {
                 Ok(h) => h,
                 Err(err) => {
                     GfxstreamRenderer::ctx_detach_resource(cmd.ctx_id, resource_id);
@@ -463,11 +472,20 @@ impl ClientConnection {
                 resource_id,
                 TrackedResource {
                     attached_contexts: BTreeSet::from([cmd.ctx_id]),
-                    _mapping: None,
+                    mapping: None,
                 },
             );
             h
         };
+
+        let magma_handle =
+            match GfxstreamRenderer::finalize_exported_blob(resource_id, raw_handle, cmd.size) {
+                Ok(h) => h,
+                Err(err) => {
+                    gpu.detach_and_maybe_unref(cmd.ctx_id, resource_id);
+                    return Err(err);
+                }
+            };
 
         if magma_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF {
             let _ = gpu

@@ -55,7 +55,9 @@ flowchart LR
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
 - **最小容器自足回退**：`libasl-vulkan.so` 与 Mesa Zink/gfxstream 客体库声明标准 `DT_NEEDED`（`libdrm.so.2`、`libz.so.1`、`libwayland-client.so.0` 与 `libxcb*.so`），并在 `lib/private/` 与 `lib/xta64/` 随包提供单份回退库——完整容器经 glibc SONAME 去重优先共享系统库，无系统库的最小容器自动回落到随包库。
 
-宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
+宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出（含非 blob `RESOURCE_CREATE_3D` `B8G8R8A8`/`B8G8R8X8` 统一以标准 NDK `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM` AHB 支撑并由 `ColorBufferGl` 处理 CPU `subUpdate`/`readPixels` R/B 字节序转换）、按客体共享组隔离的宿主原生 EGL 共享组与跨共享组 `EGLImage`/`EGLSyncKHR` 同步、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
+
+**非 blob `B8G8R8A8`/`B8G8R8X8` 的 Vulkan 边界**：`wlroots`/`phoc` 通过非 blob `RESOURCE_CREATE_3D` 分配的 `XRGB8888`/`ARGB8888` `ColorBuffer` 在 Android GLES 宿主侧跳过 `ColorBufferVk`、直接分配标准 NDK `R8G8B8A8_UNORM` AHB，从而直通 Android HWC Tier 1 硬件叠加层（零 `RosettaFallback`）；该类非 blob `B8G8R8A8` 缓冲不支持再通过 `VkImportColorBufferGOOGLE` 导入 Vulkan（触发时宿主直接快失败；纯 Vulkan WSI 与跨 API Vulkan 消费者走 `RESOURCE_CREATE_BLOB` 或 `ABGR8888`/`XBGR8888`）。
 
 ## 桌面 OpenGL 双路径（MobileGlues 与 Zink）
 
@@ -73,9 +75,13 @@ flowchart LR
 
 MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 会把 `_23`、`_m0` 这类它自己保留的名字改写为 `_RESERVED_IDENTIFIER_FIXUP_*`，而 Qt 6 `qsb` 生成的 GLSL 正是用这类名字声明 uniform 块实例并按名 `glGetUniformLocation("_23.opacity")` 查询；转换后把出现在原始源码里的此类名字还原（同名的 SPIRV-Cross 临时变量先改到不冲突的 `_mg_spv*`），否则 QtQuick 的不透明度与颜色 uniform 全部取不到、纹理与文字绘制结果为全透明。
 
-### 宿主 GLES 上下文容量
+### 宿主 GLES 上下文容量与按客体共享组隔离
 
-gfxstream 宿主 EGL 转译器为每个客体 GLES 上下文创建一个原厂 GLES 上下文，并让它们全部共享同一个原生共享组（转译器的 EGLImage 与跨上下文纹理名都依赖这一点）。Adreno 619 原厂驱动单个共享组最多容纳 32 个上下文，超出时 `eglCreateContext` 返回 `EGL_BAD_ALLOC`（同进程不共享的上下文可建 120 个以上，所以这是共享组上限而非进程上限）。转译器把失败原样传回客体，并在日志里给出当时存活的原生上下文数（`createContext: eglCreateContext failed (err=0x3003, …, live=32)`）。客体合成器、Shell 与每个 Qt 窗口各占一个以上上下文，因此 Plasma Mobile 这类上下文密集的会话会先撞到这个上限，见[实测覆盖缺口](../../results/graphics-and-desktop.md#覆盖缺口)。
+当宿主 EGL 驱动同时支持 `EGL_KHR_image_base`、`EGL_KHR_gl_texture_2D_image`、`EGL_KHR_fence_sync` 与 `EGL_KHR_wait_sync` 时，gfxstream 宿主 EGL 转译器按客体共享组隔离宿主原生共享组：仅共享同一个客体 `ShareGroup` 的上下文才共用一个宿主原生 EGL 共享组，互不共享的客体应用（如桌面合成器、Shell 与各个 Qt/GTK 窗口）各自创建独立原生共享组，不再挂在单一全局 `m_globalSharedContext` 下。
+
+- **解除单共享组 32 上下文硬上限**：Adreno 619 原厂驱动单个共享组最多容纳 32 个上下文，但独立共享组上限在 120 个以上。隔离后在 Adreno 619 上通过 `gfxbench context_capacity` 48/48 并发独立上下文验证，且 Plasma Mobile 同时运行 `kwin_wayland`、`plasmashell`、`dolphin`、`kalk`、`qmlkonsole` 与 `kwrite` 时零 `EGL_BAD_ALLOC`、零软件回退；
+- **跨共享组图像与同步**：`ColorBuffer` 的 AHB `EGLImage` 与 `eglCreateImageKHR(EGL_GL_TEXTURE_2D_KHR)` 均通过宿主原生 `EGLImage` 在不同原生共享组间直接互操作；跨组 `EGLSyncKHR`、`eglSetImageFenceANDROID`/`eglWaitImageFenceANDROID` 转为宿主原生 `EGLSyncKHR` 围栏；`GLsync` 与离屏 PBuffer RBO 延迟回收队列均按 `ShareGroup` 隔离；
+- **显式失败与回退**：当宿主驱动缺少上述 4 项扩展时，自动回落到单全局共享组路径；若原厂 `eglCreateContext` 仍失败，转译器如实向客体返回 `EGL_BAD_ALLOC` 并在日志中给出错误码与当前存活原生上下文数。
 
 ## EGL / GBM / GLES 关键设计
 
