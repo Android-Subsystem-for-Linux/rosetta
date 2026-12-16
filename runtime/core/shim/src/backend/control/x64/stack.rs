@@ -86,8 +86,7 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
         let materialized = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0xfff);
-        self.zero_condition(16, false, false, materialized);
+        self.zero_condition(22, false, false, materialized);
         // 正常冷边界已有唯一物化实现；从原 PC 重入后走下面的直接路径。
         self.exit(ExitKind::Fallthrough, Value::Immediate(instruction.pc), 0)?;
         self.code.dynamic_label(materialized);
@@ -118,19 +117,21 @@ impl Compiler {
             and x24, x24, x16;
             orr x24, x24, x17;
             orr x24, x24, 2;
-            add x25, x4, u32::from(bytes)
+            add x4, x4, u32::from(bytes)
         );
         let before = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(4),
-                location: Location::Frame(Register::Gpr(4)),
+                location: Location::Displaced {
+                    hardware: 4,
+                    delta: -i64::from(bytes),
+                },
             }],
             preserve_deferred: true,
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), before, false);
         dynasm!(self.code; .arch aarch64;
-            mov x4, x25;
             mov x19, xzr;
             mov x20, xzr;
             mov x21, xzr;

@@ -3,13 +3,25 @@ use super::*;
 use crate::{
     ir::ExitKind,
     runtime::{
-        ExecutionThread, Fault, Stop,
+        Executable, ExecutionThread, Fault, JumpTables, Stop,
         protocol::{Context, Thread},
     },
     source::Isa,
     state::Frame,
 };
 use shim_abi::{ExecutionEvent, ExecutionExit};
+
+enum StepOutcome {
+    Stopping,
+    Continue,
+    Stopped(Stop),
+}
+
+enum X64Stop<'a, 'q> {
+    Continue(Context<'a, 'q>),
+    Done,
+    Unhandled(Context<'a, 'q>),
+}
 
 impl State {
     pub(in super::super) fn run<'q>(
@@ -26,239 +38,288 @@ impl State {
             if let Some(range) = self.take_sentry_write(context.id()) {
                 self.sentry_writes(range);
             }
-            let Some(mut context) = self.resume_writeback(context)? else {
+            let Some(context) = self.resume_writeback(context)? else {
                 continue;
             };
-            // 写故障后待重试 store 写入的页；见 [`State::entry`]。
-            let mut written = None;
-            loop {
-                let Some(permit) = self.control.enter()? else {
-                    return Ok(());
-                };
-                let pc = context.frame().pc;
-                let isa = context.frame().isa();
-                // 热路径：持执行许可直接借用跳转表准入产物，省去 4 次原子 Arc 引用计数操作；
-                // 保留 source.rs 的写重试与 A64 对齐前置守卫。
-                let stop = if written.is_none()
-                    && !(isa == Isa::A64 && !pc.is_multiple_of(4))
-                    // SAFETY: 整个借用期持续持 `permit`，至下方 `drop(permit)` 之前产物不被回收。
-                    && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
-                {
-                    let frame = context.frame_mut();
-                    frame.window_size = self.window_size;
-                    frame.syscall_map = self.syscall_map.as_ptr() as u64;
-                    // SAFETY: 当前持有 `permit` 且 `code` 来自本进程活跃跳转表，窗口与控制源在本次调用期间存活。
-                    unsafe {
-                        context.execute(
-                            execution,
-                            code,
-                            self.window_base,
-                            &self.control,
-                            Some(self.admissions.tables()),
-                        )
-                    }
-                    .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
-                } else {
-                    let entry = self.entry(execution, pc, isa, written);
-                    if let Ok(Entry::Code(..)) = entry {
-                        written = None;
-                    }
-                    match entry {
-                        Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
-                            if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
-                                stop
-                            } else {
-                                drop(permit);
-                                if let Entry::Full(epoch) = entry {
-                                    self.flush_code(epoch)?;
-                                }
-                                continue;
-                            }
-                        }
-                        Ok(Entry::Code(code, base, tables)) => {
-                            let frame = context.frame_mut();
-                            frame.window_size = self.window_size;
-                            frame.syscall_map = self.syscall_map.as_ptr() as u64;
-                            // SAFETY: 当前持有 `permit` 且 `code`/`tables` 在本次调用期间存活。
-                            unsafe {
-                                context.execute(execution, &code, base, &self.control, Some(&tables))
-                            }
-                            .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
-                        }
-                        Ok(Entry::Event(stop)) => context
-                            .poll_interrupt(execution, &self.control)?
-                            .unwrap_or(stop),
-                        Err(error) => {
-                            if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
-                                stop
-                            } else {
-                                log::error!(
-                                    "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
-                                    context.id(),
-                                    context.frame().pc,
-                                    context.frame().gpr[8]
-                                );
-                                return Err(error);
-                            }
-                        }
-                    }
-                };
-                drop(permit);
-                // 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
-                let pending = (context.frame().ic_count as usize).min(Frame::IC_LINES);
-                if pending != 0 {
-                    let mut lines = [0u64; Frame::IC_LINES];
-                    lines[..pending].copy_from_slice(&context.frame().ic_lines[..pending]);
-                    context.frame_mut().ic_count = 0;
-                    self.invalidate_lines(&lines[..pending])?;
-                }
-                if context.frame().isa() == Isa::X64 {
-                    if stop == Stop::Boundary(ExitKind::Syscall)
-                        && let Some(a64_nr) = self.direct_syscall_target(context.frame())
-                        && let Some((sp_rec, resume_pc)) =
-                            self.prepare_x64_direct_syscall(context.frame())?
-                    {
-                        let gpr = context.frame().gpr;
-                        self.mark_sentry_write(
-                            context.id(),
-                            u64::from(a64_nr),
-                            [gpr[7], gpr[6], gpr[2], gpr[10], gpr[8], gpr[9]],
-                        );
-                        context.complete_x64_direct_syscall(
-                            a64_nr,
-                            sp_rec,
-                            resume_pc,
-                            &self.control,
-                        )?;
-                        break;
-                    }
-                    if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn) {
-                        let detail = context.frame().gpr[0];
-                        let Some(resumed) = self.execution_exit(
-                            context,
-                            ExecutionEvent {
-                                exit: ExecutionExit::Returned,
-                                detail,
-                            },
-                            None,
-                        )?
-                        else {
-                            break;
-                        };
-                        context = resumed;
-                        continue;
-                    }
-                    if let Some(event) = Self::execution_boundary(stop) {
-                        let Some(resumed) = self.execution_exit(context, event, None)? else {
-                            break;
-                        };
-                        context = resumed;
-                        continue;
-                    }
-                }
-                match stop {
-                    Stop::Boundary(
-                        kind @ (ExitKind::ExecutionEnter
-                        | ExitKind::ExecutionReturn
-                        | ExitKind::ExecutionSyscallResume
-                        | ExitKind::ExecutionCall),
-                    ) => {
-                        if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
-                            Self::execution_park(context.frame_mut())?;
-                            context.complete(Stop::Fault(fault), &self.control)?;
-                            break;
-                        }
-                    }
-                    Stop::Boundary(ExitKind::ExecutionSyscallRestart) => {
-                        let cid = context.id();
-                        let frame = context.frame_mut();
-                        frame.pc = frame.pc.wrapping_add(4);
-                        let number = frame.gpr[8];
-                        let args = [
-                            frame.gpr[0],
-                            frame.gpr[1],
-                            frame.gpr[2],
-                            frame.gpr[3],
-                            frame.gpr[4],
-                            frame.gpr[5],
-                        ];
-                        self.mark_sentry_write(cid, number, args);
-                        Self::execution_park(frame)?;
-                        context.complete(Stop::Boundary(ExitKind::Syscall), &self.control)?;
-                        break;
-                    }
-                    Stop::Fault(fault) => {
-                        if let Some(page) = self.code_write(&fault)? {
-                            written = Some(page);
-                            continue;
-                        }
-                        if let Some(resumed) = self.complete_fault(context, fault)? {
-                            context = resumed;
-                        } else {
-                            break;
-                        }
-                    }
-                    Stop::Boundary(ExitKind::Syscall) => {
-                        let frame = context.frame();
-                        self.mark_sentry_write(
-                            context.id(),
-                            frame.gpr[8],
-                            [
-                                frame.gpr[0],
-                                frame.gpr[1],
-                                frame.gpr[2],
-                                frame.gpr[3],
-                                frame.gpr[4],
-                                frame.gpr[5],
-                            ],
-                        );
-                        Self::execution_park(context.frame_mut())?;
-                        context.complete(stop, &self.control)?;
-                        break;
-                    }
-                    Stop::Interrupted => {
-                        // 冷取码回退也可被内部通知打断；先确认，再检查权威状态。
-                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
-                            match stop {
-                                Stop::Fault(fault) => {
-                                    if let Some(resumed) = self.complete_fault(context, fault)? {
-                                        context = resumed;
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                Stop::Interrupted => {}
-                                Stop::Boundary(kind) => {
-                                    return Err(io::Error::other(format!(
-                                        "interrupt poll returned boundary: {kind:?}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    Stop::Boundary(ExitKind::UnsupportedInstruction) => {
-                        let pc = context.frame().pc;
-                        let word = self
-                            .space
-                            .lock()
-                            .expect("hosted address space poisoned")
-                            .read_code(pc, 4)?;
-                        let error = io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            format!("unimplemented instruction reached at {pc:#x}: {word:02x?}"),
-                        );
-                        log::error!(
-                            "hosted instruction failed before context release: cid={} pc={:#x} error={error}",
-                            context.id(),
-                            context.frame().pc
-                        );
-                        return Err(error);
-                    }
-                    Stop::Boundary(_) => (),
-                }
+            if !self.run_context(context, execution)? {
+                return Ok(());
             }
         }
         Ok(())
+    }
+
+    fn run_context<'q>(
+        &'q self,
+        mut context: Context<'_, 'q>,
+        execution: &mut ExecutionThread,
+    ) -> io::Result<bool> {
+        // 写故障后待重试 store 写入的页；见 [`State::entry`]。
+        let mut written = None;
+        loop {
+            let stop = match self.execute_step(&mut context, execution, &mut written)? {
+                StepOutcome::Stopping => return Ok(false),
+                StepOutcome::Continue => continue,
+                StepOutcome::Stopped(stop) => stop,
+            };
+            self.flush_pending_ic(&mut context)?;
+            if context.frame().isa() == Isa::X64 {
+                match self.handle_x64_stop(context, stop)? {
+                    X64Stop::Continue(resumed) => {
+                        context = resumed;
+                        continue;
+                    }
+                    X64Stop::Done => return Ok(true),
+                    X64Stop::Unhandled(unhandled) => context = unhandled,
+                }
+            }
+            let Some(resumed) = self.handle_stop(context, execution, stop, &mut written)? else {
+                return Ok(true);
+            };
+            context = resumed;
+        }
+    }
+
+    fn execute_step(
+        &self,
+        context: &mut Context<'_, '_>,
+        execution: &mut ExecutionThread,
+        written: &mut Option<u64>,
+    ) -> io::Result<StepOutcome> {
+        let Some(permit) = self.control.enter()? else {
+            return Ok(StepOutcome::Stopping);
+        };
+        let pc = context.frame().pc;
+        let isa = context.frame().isa();
+        // 热路径：持执行许可直接借用跳转表准入产物，省去 4 次原子 Arc 引用计数操作；
+        // 保留 source.rs 的写重试与 A64 对齐前置守卫。
+        let stop = if written.is_none()
+            && !(isa == Isa::A64 && !pc.is_multiple_of(4))
+            // SAFETY: 整个借用期持续持 `permit`，至下方 `drop(permit)` 之前产物不被回收。
+            && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
+        {
+            // SAFETY: 当前持有 `permit` 且 `code` 来自本进程活跃跳转表，窗口与控制源在本次调用期间存活。
+            unsafe {
+                self.execute_code(
+                    context,
+                    execution,
+                    code,
+                    self.window_base,
+                    self.admissions.tables(),
+                )
+            }?
+        } else {
+            let entry = self.entry(execution, pc, isa, *written);
+            if let Ok(Entry::Code(..)) = entry {
+                *written = None;
+            }
+            match entry {
+                Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
+                    let Some(stop) = context.poll_interrupt(execution, &self.control)? else {
+                        drop(permit);
+                        if let Entry::Full(epoch) = entry {
+                            self.flush_code(epoch)?;
+                        }
+                        return Ok(StepOutcome::Continue);
+                    };
+                    stop
+                }
+                Ok(Entry::Code(code, base, tables)) => {
+                    // SAFETY: 当前持有 `permit` 且 `code`/`tables` 在本次调用期间存活。
+                    unsafe { self.execute_code(context, execution, &code, base, &tables) }?
+                }
+                Ok(Entry::Event(stop)) => context
+                    .poll_interrupt(execution, &self.control)?
+                    .unwrap_or(stop),
+                Err(error) => {
+                    let Some(stop) = context.poll_interrupt(execution, &self.control)? else {
+                        log::error!(
+                            "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
+                            context.id(),
+                            context.frame().pc,
+                            context.frame().gpr[8]
+                        );
+                        return Err(error);
+                    };
+                    stop
+                }
+            }
+        };
+        drop(permit);
+        Ok(StepOutcome::Stopped(stop))
+    }
+
+    /// # Safety
+    /// 调用方当前持有 `ExecutionPermit`，且 `code`、`tables` 与 `base` 窗口在调用期间保持存活。
+    unsafe fn execute_code(
+        &self,
+        context: &mut Context<'_, '_>,
+        execution: &mut ExecutionThread,
+        code: &Executable,
+        base: u64,
+        tables: &JumpTables,
+    ) -> io::Result<Stop> {
+        let frame = context.frame_mut();
+        frame.window_size = self.window_size;
+        frame.syscall_map = self.syscall_map.as_ptr() as u64;
+        // SAFETY: 沿用 `execute_code` 前提。
+        unsafe { context.execute(execution, code, base, &self.control, Some(tables)) }.inspect_err(
+            |error| {
+                log::error!(
+                    "hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
+                    context.id(),
+                    context.frame().pc,
+                    context.frame().gpr[8]
+                );
+            },
+        )
+    }
+
+    /// 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
+    fn flush_pending_ic(&self, context: &mut Context<'_, '_>) -> io::Result<()> {
+        let pending = (context.frame().ic_count as usize).min(Frame::IC_LINES);
+        if pending != 0 {
+            let mut lines = [0u64; Frame::IC_LINES];
+            lines[..pending].copy_from_slice(&context.frame().ic_lines[..pending]);
+            context.frame_mut().ic_count = 0;
+            self.invalidate_lines(&lines[..pending])?;
+        }
+        Ok(())
+    }
+
+    fn handle_x64_stop<'a, 'q>(
+        &'q self,
+        context: Context<'a, 'q>,
+        stop: Stop,
+    ) -> io::Result<X64Stop<'a, 'q>> {
+        if stop == Stop::Boundary(ExitKind::Syscall)
+            && let Some(a64_nr) = self.direct_syscall_target(context.frame())
+            && let Some((sp_rec, resume_pc)) = self.prepare_x64_direct_syscall(context.frame())?
+        {
+            let gpr = context.frame().gpr;
+            self.mark_sentry_write(
+                context.id(),
+                u64::from(a64_nr),
+                [gpr[7], gpr[6], gpr[2], gpr[10], gpr[8], gpr[9]],
+            );
+            context.complete_x64_direct_syscall(a64_nr, sp_rec, resume_pc, &self.control)?;
+            return Ok(X64Stop::Done);
+        }
+        if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn) {
+            let detail = context.frame().gpr[0];
+            return Ok(self
+                .execution_exit(
+                    context,
+                    ExecutionEvent {
+                        exit: ExecutionExit::Returned,
+                        detail,
+                    },
+                    None,
+                )?
+                .map_or(X64Stop::Done, X64Stop::Continue));
+        }
+        if let Some(event) = Self::execution_boundary(stop) {
+            return Ok(self
+                .execution_exit(context, event, None)?
+                .map_or(X64Stop::Done, X64Stop::Continue));
+        }
+        Ok(X64Stop::Unhandled(context))
+    }
+
+    fn handle_stop<'a, 'q>(
+        &'q self,
+        mut context: Context<'a, 'q>,
+        execution: &mut ExecutionThread,
+        stop: Stop,
+        written: &mut Option<u64>,
+    ) -> io::Result<Option<Context<'a, 'q>>> {
+        match stop {
+            Stop::Boundary(
+                kind @ (ExitKind::ExecutionEnter
+                | ExitKind::ExecutionReturn
+                | ExitKind::ExecutionSyscallResume
+                | ExitKind::ExecutionCall),
+            ) => {
+                if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
+                    Self::execution_park(context.frame_mut())?;
+                    context.complete(Stop::Fault(fault), &self.control)?;
+                    return Ok(None);
+                }
+                Ok(Some(context))
+            }
+            Stop::Boundary(ExitKind::ExecutionSyscallRestart) => {
+                self.complete_syscall(context, true)?;
+                Ok(None)
+            }
+            Stop::Fault(fault) => {
+                if let Some(page) = self.code_write(&fault)? {
+                    *written = Some(page);
+                    return Ok(Some(context));
+                }
+                self.complete_fault(context, fault)
+            }
+            Stop::Boundary(ExitKind::Syscall) => {
+                self.complete_syscall(context, false)?;
+                Ok(None)
+            }
+            Stop::Interrupted => {
+                // 冷取码回退也可被内部通知打断；先确认，再检查权威状态。
+                if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                    match stop {
+                        Stop::Fault(fault) => return self.complete_fault(context, fault),
+                        Stop::Interrupted => {}
+                        Stop::Boundary(kind) => {
+                            return Err(io::Error::other(format!(
+                                "interrupt poll returned boundary: {kind:?}"
+                            )));
+                        }
+                    }
+                }
+                Ok(Some(context))
+            }
+            Stop::Boundary(ExitKind::UnsupportedInstruction) => {
+                let pc = context.frame().pc;
+                let word = self
+                    .space
+                    .lock()
+                    .expect("hosted address space poisoned")
+                    .read_code(pc, 4)?;
+                let error = io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unimplemented instruction reached at {pc:#x}: {word:02x?}"),
+                );
+                log::error!(
+                    "hosted instruction failed before context release: cid={} pc={:#x} error={error}",
+                    context.id(),
+                    context.frame().pc
+                );
+                Err(error)
+            }
+            Stop::Boundary(_) => Ok(Some(context)),
+        }
+    }
+
+    fn complete_syscall<'q>(
+        &'q self,
+        mut context: Context<'_, 'q>,
+        advance_pc: bool,
+    ) -> io::Result<()> {
+        let cid = context.id();
+        let frame = context.frame_mut();
+        if advance_pc {
+            frame.pc = frame.pc.wrapping_add(4);
+        }
+        let number = frame.gpr[8];
+        let args = [
+            frame.gpr[0],
+            frame.gpr[1],
+            frame.gpr[2],
+            frame.gpr[3],
+            frame.gpr[4],
+            frame.gpr[5],
+        ];
+        self.mark_sentry_write(cid, number, args);
+        Self::execution_park(frame)?;
+        context.complete(Stop::Boundary(ExitKind::Syscall), &self.control)
     }
 
     /// Some 表示仅完成 ISA 切换并返回原 token；None 表示 Context 已完成。

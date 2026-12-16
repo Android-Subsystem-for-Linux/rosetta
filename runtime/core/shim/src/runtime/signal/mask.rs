@@ -9,7 +9,9 @@ pub(super) struct Mask {
 
 impl Mask {
     fn members(signals: impl IntoIterator<Item = i32>) -> libc::sigset_t {
+        // SAFETY: `libc::sigset_t` 为纯 POD C 结构体，随后立即由 `sigemptyset` 初始化。
         let mut set = unsafe { std::mem::zeroed() };
+        // SAFETY: `set` 为有效局部栈变量，信号编号均来自 `SIGNALS`。
         unsafe {
             libc::sigemptyset(&mut set);
             for signal in signals {
@@ -20,17 +22,22 @@ impl Mask {
     }
 
     pub fn block() -> io::Result<Self> {
+        // SAFETY: `libc::sigset_t` 为纯 POD C 结构体，由下方 `pthread_sigmask` 完整写入。
         let mut previous = unsafe { std::mem::zeroed() };
         let members = Self::members(super::SIGNALS);
         let previous_managed = super::Registration::swap_managed_execution_mask(false);
+        // SAFETY: `members` 与 `previous` 均为有效的栈上 `sigset_t`。
         let error = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &members, &mut previous) };
         if error != 0 {
             super::Registration::set_managed_execution_mask(previous_managed);
             return Err(io::Error::from_raw_os_error(error));
         }
         Ok(Self {
-            blocked: super::SIGNALS
-                .map(|signal| unsafe { libc::sigismember(&previous, signal) } != 0),
+            blocked: super::SIGNALS.map(|signal| {
+                // SAFETY: `previous` 刚由 `pthread_sigmask` 写入，信号编号来自 `SIGNALS`。
+                let member = unsafe { libc::sigismember(&previous, signal) };
+                member != 0
+            }),
             previous_managed,
             restore: true,
         })
@@ -74,6 +81,7 @@ impl Mask {
     }
 
     fn apply(action: i32, members: &libc::sigset_t) -> io::Result<()> {
+        // SAFETY: `members` 为有效只读 `sigset_t`，`action` 为合法 `SIG_BLOCK`/`SIG_UNBLOCK`。
         let error = unsafe { libc::pthread_sigmask(action, members, std::ptr::null_mut()) };
         if error != 0 {
             Err(io::Error::from_raw_os_error(error))

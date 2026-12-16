@@ -509,19 +509,4 @@ impl X64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::redundant_prefix;
-
-    #[test]
-    fn only_an_actual_duplicate_can_be_removed() {
-        let mut duplicate = [0x66; 15];
-        duplicate[14] = 0x50;
-        assert_eq!(redundant_prefix(&duplicate), Some(0));
-        let unique = [
-            0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
-            0x50,
-        ];
-        assert_eq!(redundant_prefix(&unique), None);
-        assert_eq!(redundant_prefix(&[0x66; 16]), None);
-    }
-}
+mod tests;

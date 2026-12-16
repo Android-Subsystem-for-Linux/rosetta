@@ -28,10 +28,11 @@ pub(super) struct Mapping {
     pub(super) code_epoch: AtomicU64,
 }
 
-// 写视图只由唯一 Arena 在 &mut self 下访问，执行者只能观察已发布区间；
+// SAFETY: 写视图只由唯一 Arena 在 &mut self 下访问，执行者只能观察已发布区间；
 // 已发布的指令不再修改，只有常数出口槽经原子写入。Arc 保持两份映射活到最后
 // 一个执行者退出。
 unsafe impl Send for Mapping {}
+// SAFETY: 同上。
 unsafe impl Sync for Mapping {}
 
 /// 有界、追加发布的双映射代码区；一个代码区服务多份产物。满额返回
@@ -99,7 +100,7 @@ impl Arena {
     pub(super) fn host_features() -> A64Features {
         static FEATURES: OnceLock<A64Features> = OnceLock::new();
         *FEATURES.get_or_init(|| {
-            // 系统 HWCAP 跨核有效，不采用 target-feature=+dit 的编译期假设。
+            // SAFETY: getauxval(AT_HWCAP) 无内存安全前提。
             let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
             A64Features::new(
                 hwcap & libc::HWCAP_DIT != 0,
@@ -127,6 +128,7 @@ impl Arena {
     }
 
     fn create(budget: usize, links: Option<Links>) -> io::Result<Self> {
+        // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size =
             usize::try_from(page_size).map_err(|_| io::Error::other("invalid page size"))?;
@@ -137,6 +139,7 @@ impl Arena {
             ));
         }
         // API 29 的 bionic 未提供 memfd_create 符号（API 30+）；直接使用 Linux 系统调用。
+        // SAFETY: 传入静态以 NUL 结尾的名称与合法 MFD_CLOEXEC 标志。
         let raw = unsafe {
             libc::syscall(
                 libc::SYS_memfd_create,
@@ -147,12 +150,15 @@ impl Arena {
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: memfd_create 刚成功返回独占的新文件描述符。
         let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
         let size = libc::off_t::try_from(budget)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "code budget overflow"))?;
+        // SAFETY: `fd` 为刚创建的有效 memfd，`size` 已校验非负。
         if unsafe { libc::ftruncate(fd.as_raw_fd(), size) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `fd` 为刚按 `budget` 扩展的有效 memfd，映射独立虚拟区间。
         let write = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -166,6 +172,7 @@ impl Arena {
         if write == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: 同上；建立同一 memfd 的只读可执行别名映射。
         let execute = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -178,6 +185,7 @@ impl Arena {
         };
         if execute == libc::MAP_FAILED {
             let error = io::Error::last_os_error();
+            // SAFETY: `write` 刚由本次 `mmap` 成功返回且尚未对外暴露。
             unsafe {
                 libc::munmap(write, budget);
             }
@@ -186,6 +194,7 @@ impl Arena {
         let owners = match Owners::new(budget, page_size) {
             Ok(owners) => owners,
             Err(error) => {
+                // SAFETY: `write` 与 `execute` 刚由本次 `mmap` 成功返回且尚未对外暴露。
                 unsafe {
                     libc::munmap(write, budget);
                     libc::munmap(execute, budget);
@@ -259,6 +268,7 @@ impl Arena {
     /// 已撤销它们的目录与索引，且没有执行者处在原生代码中。仍存活的
     /// Executable 句柄只保持映射，不得再交给执行线程。
     pub(super) unsafe fn rewind(&mut self, mark: usize) -> io::Result<()> {
+        // SAFETY: 沿用 `rewind` 调用方保证的排空前提。
         unsafe { self.rewind_inner(mark, false) }
     }
 
@@ -267,6 +277,7 @@ impl Arena {
     /// # Safety
     /// 同 [`Self::rewind`]。
     pub(super) unsafe fn rewind_releasing_leaves(&mut self, mark: usize) -> io::Result<()> {
+        // SAFETY: 沿用 `rewind_releasing_leaves` 调用方保证的排空前提。
         unsafe { self.rewind_inner(mark, true) }
     }
 
@@ -274,9 +285,11 @@ impl Arena {
         assert!(mark <= self.used, "rewind beyond the published end");
         if let Some(links) = &mut self.links {
             if release_leaves {
-                links.tables.reset()?;
+                // SAFETY: 调用方已排空全部执行者，不再有任何线程读取跳转表或其叶映射。
+                unsafe { links.tables.reset() }?;
             } else {
-                links.tables.clear()?;
+                // SAFETY: 调用方已排空全部执行者，不再有任何线程读取跳转表。
+                unsafe { links.tables.clear() }?;
             }
             links.slots.retain(|_, slots| {
                 slots.retain(|&(slot, _)| slot < mark);
@@ -289,7 +302,8 @@ impl Arena {
                 Self::store_slot(&self.mapping, slot, vacant);
             }
         }
-        self.mapping.owners.truncate(mark, self.page_size)?;
+        // SAFETY: 调用方已排空全部执行者且 `mark` 之后的产物已撤销，无并发 `Owners::find`。
+        unsafe { self.mapping.owners.truncate(mark, self.page_size) }?;
         let page_start = mark.next_multiple_of(self.page_size);
         if page_start < self.mapping.bytes {
             let length = self.mapping.bytes - page_start;
@@ -415,9 +429,11 @@ impl Arena {
         }
         let offset = self.used;
         let executable = Arc::new(Executable::new(data, Arc::clone(&self.mapping), offset)?);
+        // SAFETY: `offset + length <= self.mapping.bytes`，两端偏移均位于映射内。
         let write = unsafe { self.mapping.write.as_ptr().cast::<u8>().add(offset) };
+        // SAFETY: 同上。
         let execute = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(offset) };
-        // 已发布的指令永不重写；只持有映射的私有写视图，不对外暴露写指针。
+        // SAFETY: 已发布的指令永不重写；只持有映射的私有写视图，`write..write + length` 不与 `data.code` 重叠。
         unsafe { std::ptr::copy_nonoverlapping(data.code.as_ptr(), write, length) };
         // 槽值只由代码区决定，不取产物里的字节（测试会在任意字放 BRK）。
         let mut links = self.links.as_mut().filter(|_| linked);
@@ -438,6 +454,7 @@ impl Arena {
                     .push((at, vacant));
             }
         }
+        // SAFETY: `write` 与 `execute` 指向同一 memfd 映射中刚写入的 `length` 字节范围。
         unsafe { asm::publish(write, execute, length) };
         self.used += consumed;
         // SAFETY: 只有本 Arena 在 &mut 下追加；起点按 ALIGN 对齐且严格递增，consumed > 0。

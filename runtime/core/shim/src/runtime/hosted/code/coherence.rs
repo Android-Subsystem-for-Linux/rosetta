@@ -1,6 +1,8 @@
 use super::*;
 use crate::runtime::memory::AddressSpace;
-use std::ops::Range;
+use std::ops::{Bound, Range};
+
+pub(super) type KeyWindow = (Bound<(u64, Isa)>, Bound<(u64, Isa)>);
 
 impl Code {
     fn deferred_ready_with(
@@ -21,17 +23,17 @@ impl Code {
         if space.execution_entry(code.entry(), code.isa()).ok() != Some(code.execution_entry()) {
             return false;
         }
-        code.source_segments()
-            .all(|(start, bytes)| unsafe { space.matches_code(start, bytes) })
-            && code
-                .source_reads()
-                .iter()
-                .all(|segment| unsafe { space.matches_data(segment.start(), segment.bytes()) })
-            && !code.deferred().iter().any(|&pc| {
-                !space.is_execution_mapping(pc).unwrap_or(false)
-                    // SAFETY: 调用方持有地址空间执行许可，已放行同步信号。
-                    && unsafe { space.code_readable(pc) }
-            })
+        code.source_segments().all(|(start, bytes)| {
+            // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
+            unsafe { space.matches_code(start, bytes) }
+        }) && code.source_reads().iter().all(|segment| {
+            // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
+            unsafe { space.matches_data(segment.start(), segment.bytes()) }
+        }) && !code.deferred().iter().any(|&pc| {
+            !space.is_execution_mapping(pc).unwrap_or(false)
+                // SAFETY: 调用方持有地址空间执行许可，已放行同步信号。
+                && unsafe { space.code_readable(pc) }
+        })
     }
 
     /// 入场核对：来源字节与执行权限仍成立时返回产物，否则撤销并返回 None，
@@ -46,6 +48,7 @@ impl Code {
         isa: Isa,
     ) -> Option<Arc<Executable>> {
         let current = self.get(entry, isa)?;
+        // SAFETY: 沿用 `validate` 前提。
         if unsafe { Self::runnable(space, &current) } {
             return Some(current);
         }
@@ -163,13 +166,19 @@ impl Code {
     }
 
     /// 入口可能与 range 相交的键范围：入口可在来源中间，按跨度预算向两侧放宽。
-    fn window(range: Range<u64>) -> Range<(u64, Isa)> {
+    pub(super) fn window(range: Range<u64>) -> KeyWindow {
         if range.start >= range.end {
-            return (0, Isa::A64)..(0, Isa::A64);
+            return (
+                Bound::Included((0, Isa::A64)),
+                Bound::Excluded((0, Isa::A64)),
+            );
         }
         let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
-        let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
-        (first, Isa::A64)..(last, Isa::A64)
+        let upper = range
+            .end
+            .checked_add(MAX_SOURCE_BYTES as u64)
+            .map_or(Bound::Unbounded, |last| Bound::Excluded((last, Isa::A64)));
+        (Bound::Included((first, Isa::A64)), upper)
     }
 
     /// 折叠了 range 内数据的产物；见 `readers`。
@@ -178,9 +187,14 @@ impl Code {
         readers: &'a BTreeSet<(u64, u64, Isa)>,
         range: Range<u64>,
     ) -> impl Iterator<Item = (&'a (u64, Isa), &'a Arc<Executable>)> {
-        let first = range.start & !(AddressSpace::PAGE_SIZE - 1);
+        let bounds = if range.start >= range.end {
+            (0, 0, Isa::A64)..(0, 0, Isa::A64)
+        } else {
+            let first = range.start & !(AddressSpace::PAGE_SIZE - 1);
+            (first, 0, Isa::A64)..(range.end, 0, Isa::A64)
+        };
         readers
-            .range((first, 0, Isa::A64)..(range.end, 0, Isa::A64))
+            .range(bounds)
             .filter_map(|&(_, entry, isa)| entries.get_key_value(&(entry, isa)))
             .filter(move |(_, code)| Self::reads_in(code, range.clone()))
     }

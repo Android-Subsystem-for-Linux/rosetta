@@ -4,9 +4,11 @@ use super::*;
 impl Registration {
     pub(super) fn install() -> Result<(), i32> {
         for (index, signal) in SIGNALS.into_iter().enumerate() {
+            // SAFETY: `libc::sigaction` 为纯 POD C 结构体，全零初始化有效。
             let mut old: libc::sigaction = unsafe { core::mem::zeroed() };
+            // SAFETY: 仅查询原处置，`old` 为有效可写栈对象。
             if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
-                return Self::rollback(index);
+                return Self::rollback(index, index);
             }
             let mut action = old;
             action.sa_sigaction = Self::handle as *const () as usize;
@@ -28,21 +30,32 @@ impl Registration {
                 })),
                 Ordering::Release,
             );
+            // SAFETY: `action` 为合法 `SA_SIGINFO` 处置且 `OLD[index]` 已先发布原处置。
             if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
-                return Self::rollback(index);
+                return Self::rollback(index, index + 1);
             }
         }
         Ok(())
     }
 
-    fn rollback(installed: usize) -> Result<(), i32> {
+    fn rollback(installed: usize, stored: usize) -> Result<(), i32> {
         let error = io::Error::last_os_error()
             .raw_os_error()
             .unwrap_or(libc::EIO);
-        for (index, signal) in SIGNALS.into_iter().enumerate().take(installed) {
-            if let Some(old) = unsafe { OLD[index].load(Ordering::Acquire).as_ref() } {
+        for (index, signal) in SIGNALS.into_iter().enumerate().take(stored) {
+            let ptr = OLD[index].load(Ordering::Acquire);
+            if !ptr.is_null() {
+                if index < installed {
+                    // SAFETY: `ptr` 指向 `install` 写入的有效 `Previous`，此处恢复原信号处置。
+                    unsafe {
+                        libc::sigaction(signal, &(*ptr).action, std::ptr::null_mut());
+                    }
+                }
+                OLD[index].store(std::ptr::null_mut(), Ordering::Release);
+                // SAFETY: 对应信号已恢复原处置（或从未安装），`ptr` 来自 `Box::into_raw`，
+                // 此处唯一回收以防止安装失败时泄漏堆内存。
                 unsafe {
-                    libc::sigaction(signal, &old.action, std::ptr::null_mut());
+                    drop(Box::from_raw(ptr));
                 }
             }
         }

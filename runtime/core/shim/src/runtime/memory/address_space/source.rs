@@ -46,37 +46,50 @@ impl AddressSpace {
             || self.has_folded_readonly(start..end)
     }
 
-    /// IC 可能使用 RW alias 的 VA，而产物依赖同一文件偏移的 RX 投影。
-    /// Private view 也只是候选：其 COW 字节须独立核对，不共用内容版本。
+    /// IC 可能使用 RW alias 的 VA，且合并区间可跨越空洞或多个文件映射，而产物依赖同一
+    /// 文件偏移的 RX 投影。Private view 也只是候选：其 COW 字节须独立核对，不共用内容版本。
     pub(in crate::runtime) fn code_aliases(
         &self,
         range: Range<u64>,
     ) -> io::Result<Vec<Range<u64>>> {
-        let mut ranges = vec![range.clone()];
-        let Some(origin) = self.mapping(range.start)? else {
-            return Ok(ranges);
-        };
-        let Some(resource) = origin.resource else {
-            return Ok(ranges);
-        };
-        let start = origin.offset + range.start - origin.range.start;
-        let end = start + range.end.min(origin.range.end) - range.start;
-        for mapping in self.mappings()? {
-            if mapping.protection & libc::PROT_EXEC == 0
-                || mapping
-                    .resource
-                    .is_none_or(|candidate| candidate.identity() != resource.identity())
-            {
+        self.live()?;
+        let ledger = self.ledger.as_ref().expect("live ledger");
+        let mut aliases = Vec::new();
+        for (origin_start, origin) in ledger.overlapping(range.clone()) {
+            let Some(resource) = origin.resource.as_ref() else {
                 continue;
-            }
-            let lo = start.max(mapping.offset);
-            let hi = end.min(mapping.offset + mapping.range.end - mapping.range.start);
-            if lo < hi {
-                let alias = (mapping.range.start + lo - mapping.offset)
-                    ..(mapping.range.start + hi - mapping.offset);
-                if alias != range {
-                    ranges.push(alias);
+            };
+            let sub_start = range.start.max(origin_start);
+            let sub_end = range.end.min(origin.end);
+            let file_start = origin.offset + (sub_start - origin_start);
+            let file_end = file_start + (sub_end - sub_start);
+            for (cand_start, candidate) in ledger.iter() {
+                if candidate.protection & libc::PROT_EXEC == 0
+                    || candidate
+                        .resource
+                        .as_ref()
+                        .is_none_or(|c| c.identity() != resource.identity())
+                {
+                    continue;
                 }
+                let lo = file_start.max(candidate.offset);
+                let hi = file_end.min(candidate.offset + (candidate.end - cand_start));
+                if lo < hi {
+                    let alias = (cand_start + (lo - candidate.offset))
+                        ..(cand_start + (hi - candidate.offset));
+                    if alias.start < range.start || alias.end > range.end {
+                        aliases.push(alias);
+                    }
+                }
+            }
+        }
+        aliases.sort_by_key(|alias| (alias.start, alias.end));
+        let mut ranges = Vec::with_capacity(1 + aliases.len());
+        ranges.push(range);
+        for alias in aliases {
+            match ranges[1..].last_mut() {
+                Some(last) if alias.start <= last.end => last.end = last.end.max(alias.end),
+                _ => ranges.push(alias),
             }
         }
         Ok(ranges)
@@ -110,6 +123,7 @@ impl AddressSpace {
                     length,
                 )
             };
+            // SAFETY: 同上；`source_copy_uninit` 仅写入 `uninit` 并在信号故障时精确返回 Err。
             if unsafe { crate::runtime::asm::source_copy_uninit(uninit, address) }.is_ok() {
                 return Ok(length);
             }
@@ -152,6 +166,7 @@ impl AddressSpace {
             return false;
         };
         length == expected.len()
+            // SAFETY: 沿用 `matches_code` 前提，`address..address + length` 在活 guest 窗口内。
             && unsafe { crate::runtime::asm::source_matches(address, expected) }
     }
 
@@ -165,6 +180,7 @@ impl AddressSpace {
             return false;
         };
         length == expected.len()
+            // SAFETY: 沿用 `matches_code` 前提，`address..address + length` 在活 guest 窗口内。
             && unsafe { crate::runtime::asm::source_matches(address, expected) }
     }
 
@@ -176,6 +192,7 @@ impl AddressSpace {
         let Ok((address, 4)) = self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC) else {
             return false;
         };
+        // SAFETY: 沿用 `code_readable` 前提，`address..address + 4` 在活 guest 窗口内。
         unsafe { crate::runtime::asm::source_readable(address) }
     }
 

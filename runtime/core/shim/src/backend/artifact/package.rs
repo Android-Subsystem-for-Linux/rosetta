@@ -1,7 +1,7 @@
 //! 精简持久缓存包与零解码 L1 物化：不存储源码与展开恢复表，命中时跳过恢复表解码直接发布。
 #![forbid(unsafe_code)]
 
-use super::{Artifact, ExitSlot, GuestPcRelocation};
+use super::{Artifact, ExitSlot, GuestPcRelocation, compact_layout::checked_delta};
 use crate::{
     source::{Isa, Source},
     target::Target,
@@ -63,10 +63,6 @@ pub(crate) struct MaterializedPackage {
     pub chain_offset: Option<u32>,
     pub atomic_resumes: Vec<(u64, u32)>,
     pub exit_slots: Vec<ExitSlot>,
-}
-
-fn checked_delta(origin: u64, pc: u64) -> Option<i64> {
-    i64::try_from(i128::from(pc) - i128::from(origin)).ok()
 }
 
 impl CachedPackage {

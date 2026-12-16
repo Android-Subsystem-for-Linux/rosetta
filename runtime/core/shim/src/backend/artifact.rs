@@ -119,7 +119,7 @@ impl Artifact {
         &self.atomic_resumes
     }
 
-    pub(crate) fn encode_recovery(&self) -> Result<Box<[u8]>, postcard::Error> {
+    pub(crate) fn encode_recovery(&self) -> Result<Box<[u8]>, RecoveryError> {
         RecoveryTable::encode(self.entry, &self.points, &self.layouts)
     }
 

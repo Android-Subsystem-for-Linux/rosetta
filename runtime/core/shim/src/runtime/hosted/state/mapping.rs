@@ -97,15 +97,21 @@ impl State {
         number: libc::c_long,
         args: [u64; 6],
     ) -> Result<i64, MappingError> {
-        // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
         match number {
-            libc::SYS_mmap => unsafe { space.map(args) }.map(|address| address as i64),
+            libc::SYS_mmap => {
+                // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
+                unsafe { space.map(args) }.map(|address| address as i64)
+            }
             libc::SYS_mprotect => i32::try_from(args[2])
                 .map_err(|_| MappingError::System(io::Error::from_raw_os_error(libc::EINVAL)))
                 .and_then(|protection| {
+                    // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
                     unsafe { space.protect(args[0], args[1], protection) }.map(|()| 0)
                 }),
-            libc::SYS_munmap => unsafe { space.unmap(args[0], args[1]) }.map(|()| 0),
+            libc::SYS_munmap => {
+                // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
+                unsafe { space.unmap(args[0], args[1]) }.map(|()| 0)
+            }
             _ => unreachable!(),
         }
     }
@@ -130,8 +136,10 @@ impl State {
         if paused || grants_exec {
             // 失败也可能已提交前缀或移除旧投影。只撤下与编辑范围相交的产物，
             // 它们下一次从 Rust 入场时按实际字节与权限重验；新可读的延迟边同理。
+            // 同步推进 revision，使 grants_exec && !paused 期间锁外并发编译出的陈旧 deferred 产物重试。
             let mut code = self.code.lock().expect("hosted code poisoned");
             code.unadmit(range);
+            code.synchronized()?;
             if paused {
                 // 写许可已排空全部执行者，已撤销产物不再被任何线程使用。
                 code.release_retired();

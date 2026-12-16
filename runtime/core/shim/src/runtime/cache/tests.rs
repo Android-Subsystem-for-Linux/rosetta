@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::{
     codec::CODEC_ZSTD_DICT,
     store::{Generation, HEADER_BYTES},
@@ -8,6 +10,7 @@ use crate::{
     source::{Bridge, Isa, Reads},
     target::{A64Features, X64AddressWidth},
 };
+use std::fs;
 
 /// 测试用的缓存根目录，离开作用域时删除。
 pub(in crate::runtime) struct Directory(PathBuf);

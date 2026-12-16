@@ -1,5 +1,6 @@
 //! 各访存族共享的有效地址编码；对齐证明和成功提交各自归属子模块。
 
+mod address;
 mod alignment;
 mod atomic;
 mod commit;
@@ -15,6 +16,11 @@ use super::{CompileError, Compiler};
 use crate::{
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
+};
+use address::{
+    MEM_POST_INDEX, MEM_PRE_INDEX, MEM_UNSCALED, PAIR_POST_INDEX, PAIR_PRE_INDEX,
+    PAIR_SIGNED_OFFSET, add_sub_imm, mem_imm9_fields, mem_reg_fields, mem_uimm12_fields,
+    pair_fields,
 };
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
@@ -119,17 +125,6 @@ impl Access {
     }
 }
 
-impl Extend {
-    fn encoding(self) -> u32 {
-        match self {
-            Self::Uxtw => 2,
-            Self::Lsl => 3,
-            Self::Sxtw => 6,
-            Self::Sxtx => 7,
-        }
-    }
-}
-
 #[expect(
     clippy::useless_conversion,
     reason = "dynasm dynamic register operands generate conversions"
@@ -146,136 +141,6 @@ impl Compiler {
             self.check_sp(value, hardware, instruction);
         }
         Ok(hardware)
-    }
-
-    /// x16 = guest 有效地址。
-    pub(super) fn address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
-        self.effective_address(address, base, false, 16)
-    }
-
-    /// X{result} = guest 有效地址（LEA）：只有最后一条写 result，之前的步骤在 x16。
-    /// result 不被打断成只写一半的值。
-    pub(super) fn address_into(
-        &mut self,
-        address: Address,
-        base: u8,
-        result: u8,
-    ) -> Result<(), CompileError> {
-        self.effective_address(address, base, false, result)
-    }
-
-    /// x16 = B + guest 有效地址：窗口加法并入最后一步，`[Xn]` 与 32 位截断各省一条。
-    pub(super) fn host_address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
-        self.effective_address(address, base, true, 16)
-    }
-
-    fn effective_address(
-        &mut self,
-        address: Address,
-        base: u8,
-        window: bool,
-        result: u8,
-    ) -> Result<(), CompileError> {
-        if let Some((_, relative)) = address.constant()
-            && !relative
-        {
-            self.rebase_safe = false;
-        }
-        // 各步骤写 x16；最后一步留在 last，结束时把 Rd 换成 result 再发射。其余直接
-        // 发射的代码之前先送出 last，保持原顺序。
-        let mut last: Option<u32> = None;
-        let flush = |compiler: &mut Self, last: &mut Option<u32>| {
-            if let Some(word) = last.take() {
-                compiler.code.push_u32(word);
-            }
-        };
-        // 第一条运算直接读基址寄存器，不先复制到 x16；寄存器 31 在这些编码里是 SP，
-        // 不是基址的 XZR，因此仍先复制。
-        let mut source = if base == 31 {
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
-            16
-        } else {
-            u32::from(base)
-        };
-        if let Some(index) = address.index {
-            if index.shift > 4 {
-                return Err(CompileError::Unsupported("address index shift"));
-            }
-            let register = self.read(Value::Register(index.register), 17)?;
-            // ADD (extended register) 也覆盖 X64 的 LSL；不修改 NZCV。
-            last = Some(
-                0x8b20_0000
-                    | (u32::from(register) << 16)
-                    | (index.extend.encoding() << 13)
-                    | (u32::from(index.shift) << 10)
-                    | (source << 5)
-                    | 16,
-            );
-            source = 16;
-        }
-        if address.displacement != 0 {
-            let amount = address.displacement.unsigned_abs();
-            // ADD/SUB (immediate)：12 位立即数，可左移 12 位；24 位以内至多两条。
-            let opcode = if address.displacement < 0 {
-                0xd100_0000
-            } else {
-                0x9100_0000
-            };
-            if amount < 1 << 24 {
-                for (shift, part) in [(1, amount >> 12), (0, amount & 0xfff)] {
-                    if part != 0 {
-                        flush(self, &mut last);
-                        last = Some(
-                            opcode | (shift << 22) | ((part as u32) << 10) | (source << 5) | 16,
-                        );
-                        source = 16;
-                    }
-                }
-            } else {
-                flush(self, &mut last);
-                self.constant(17, address.displacement as u64);
-                last = Some(0x8b11_0000 | (source << 5) | 16); // ADD x16, Xsource, x17
-                source = 16;
-            }
-        }
-        // 剩余的截断、段基址与窗口加法：ADD 的扩展寄存器形式同时完成 32 位零扩展。
-        if address.segment.is_some() {
-            flush(self, &mut last);
-        }
-        let tls = address
-            .segment
-            .map(|slot| u32::from(self.read_tls(slot, 17)));
-        let mut addends = tls.into_iter().chain(window.then_some(27));
-        let result = u32::from(result);
-        match addends.next() {
-            None if address.address32 => {
-                flush(self, &mut last);
-                dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8))
-            }
-            None => match last.take() {
-                Some(word) => self.code.push_u32(word & !31 | result),
-                None if source != result => {
-                    dynasm!(self.code; .arch aarch64; mov X(result as u8), X(source as u8))
-                }
-                None => {}
-            },
-            Some(first) => {
-                flush(self, &mut last);
-                // ADD Xd, Xn, Xm / ADD Xd, Xn, Wm, UXTW。
-                let extend = if address.address32 {
-                    0x8b20_4000
-                } else {
-                    0x8b00_0000
-                };
-                let mut word = extend | (source << 16) | (first << 5) | 16;
-                for addend in addends {
-                    self.code.push_u32(word);
-                    word = 0x8b00_0000 | (addend << 16) | (16 << 5) | 16;
-                }
-                self.code.push_u32(word & !31 | result);
-            }
-        }
-        Ok(())
     }
 
     /// 可安全参与 A64 直线段 x16 基址复用的硬件 GPR（普通未占用 GPR 或驻留别名载体）。
@@ -376,14 +241,17 @@ impl Compiler {
                 {
                     return Ok(operand);
                 }
-                let imm9 = (u32::from(offset as u16) & 511) << 12;
-                let indexed = (if mode == IndexMode::Pre { 3 } else { 1 }) << 10;
+                let indexed = if mode == IndexMode::Pre {
+                    MEM_PRE_INDEX
+                } else {
+                    MEM_POST_INDEX
+                };
                 let rn = self.register_base(Value::Register(base), instruction, access)?;
                 // SP: the native writeback is the commit. Reserved bases: native
                 // writeback into x16, committed to the Frame afterwards.
                 return Ok(MemoryOperand {
                     writeback: (rn == 16).then_some(base),
-                    ..MemoryOperand::direct(0x3800_0000 | imm9 | indexed | (rn << 5))
+                    ..MemoryOperand::direct(mem_imm9_fields(i32::from(offset), indexed, rn))
                 });
             }
         };
@@ -396,10 +264,10 @@ impl Compiler {
                 self.constant(16, value);
             }
             let fields = if register_form {
-                0x3820_6800 | (16 << 16) | (27 << 5)
+                mem_reg_fields(27, 16, Extend::Lsl, false)
             } else {
                 dynasm!(self.code; .arch aarch64; add x16, x27, x16);
-                0x3900_0000 | (16 << 5)
+                mem_uimm12_fields(0, 16)
             };
             return Ok(MemoryOperand {
                 original_base: false,
@@ -423,7 +291,12 @@ impl Compiler {
                 return Ok(MemoryOperand {
                     native_base: true,
                     cached_base: self.a64_reuse_base,
-                    ..MemoryOperand::direct(0x3820_6800 | (u32::from(index) << 16) | (27 << 5))
+                    ..MemoryOperand::direct(mem_reg_fields(
+                        27,
+                        u32::from(index),
+                        Extend::Lsl,
+                        false,
+                    ))
                 });
             }
             let (rn, cached_base) = match self.shadow_of(&address) {
@@ -457,13 +330,12 @@ impl Compiler {
             return Ok(MemoryOperand {
                 native_index: Some(index.register),
                 cached_base,
-                ..MemoryOperand::direct(
-                    0x3820_0800
-                        | (u32::from(register) << 16)
-                        | (index.extend.encoding() << 13)
-                        | (u32::from(index.shift != 0) << 12)
-                        | (rn << 5),
-                )
+                ..MemoryOperand::direct(mem_reg_fields(
+                    rn,
+                    u32::from(register),
+                    index.extend,
+                    index.shift != 0,
+                ))
             });
         }
         if let Some(shadow) = self.shadow_of(&address) {
@@ -490,7 +362,7 @@ impl Compiler {
             self.address(address, base)?;
             return Ok(MemoryOperand {
                 original_base: false,
-                ..MemoryOperand::direct(0x3820_6800 | (16 << 16) | (27 << 5))
+                ..MemoryOperand::direct(mem_reg_fields(27, 16, Extend::Lsl, false))
             });
         } else {
             let base = self.memory_base(address.base, instruction, access)?;
@@ -498,7 +370,7 @@ impl Compiler {
         }
         Ok(MemoryOperand {
             original_base: false,
-            ..MemoryOperand::direct(0x3900_0000 | (16 << 5))
+            ..MemoryOperand::direct(mem_uimm12_fields(0, 16))
         })
     }
 
@@ -508,11 +380,11 @@ impl Compiler {
             && offset.is_multiple_of(scale)
             && offset / scale < 4096
         {
-            return Some(0x3900_0000 | ((offset / scale) << 10));
+            return Some(mem_uimm12_fields(offset / scale, 0));
         }
         (-256..=255)
             .contains(&displacement)
-            .then_some(0x3800_0000 | (((displacement as u32) & 511) << 12))
+            .then_some(mem_imm9_fields(displacement as i32, MEM_UNSCALED, 0))
     }
 
     /// 单寄存器访存的普通 GPR 前/后索引改用 `[X27, Xn]` 寄存器偏移：前索引先
@@ -532,7 +404,7 @@ impl Compiler {
             return None;
         }
         // LDR/STR (register): option=LSL (011), S=0, Rn=X27, Rm=guest base hardware reg.
-        let fields = 0x3820_6800 | (u32::from(index) << 16) | (27 << 5);
+        let fields = mem_reg_fields(27, u32::from(index), Extend::Lsl, false);
         let cached_base = self
             .a64_reuse_base
             .filter(|&cached| offset == 0 || cached != index);
@@ -571,11 +443,13 @@ impl Compiler {
 
     /// `ADD/SUB Xn, Xn, #|delta|`，|delta| < 4096。
     fn add_immediate(index: u8, delta: i16) -> u32 {
-        let operation = if delta < 0 { 0xd100_0000 } else { 0x9100_0000 };
-        operation
-            | (u32::from(delta.unsigned_abs()) << 10)
-            | (u32::from(index) << 5)
-            | u32::from(index)
+        add_sub_imm(
+            delta < 0,
+            u32::from(index),
+            u32::from(index),
+            u32::from(delta.unsigned_abs()),
+            false,
+        )
     }
 
     /// 成对访存没有寄存器偏移形式：普通 GPR 的前/后索引先推进基址，再用 x16
@@ -609,9 +483,7 @@ impl Compiler {
         sources: &[Register],
     ) -> Result<MemoryOperand, CompileError> {
         let scale = i64::from(bytes);
-        let fields = |offset: i64, mode: u32, rn: u32| {
-            0x2800_0000 | (mode << 23) | (((offset / scale) as u32 & 127) << 15) | (rn << 5)
-        };
+        let fields = |offset: i64, mode: u32, rn: u32| pair_fields(offset / scale, mode, rn);
         let address = match address {
             MemoryAddress::Indexed { base, offset, mode } => {
                 if self.isa != crate::source::Isa::A64
@@ -620,7 +492,11 @@ impl Compiler {
                 {
                     return Err(CompileError::Unsupported("indexed pair memory address"));
                 }
-                let indexed = if mode == IndexMode::Pre { 3 } else { 1 };
+                let indexed = if mode == IndexMode::Pre {
+                    PAIR_PRE_INDEX
+                } else {
+                    PAIR_POST_INDEX
+                };
                 let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
                 if rn == 31 {
                     return Ok(MemoryOperand::direct(fields(
@@ -636,7 +512,7 @@ impl Compiler {
                             register: base,
                             location: Location::GuestAddress(16),
                         }),
-                        ..MemoryOperand::direct(fields(i64::from(offset), 2, 16))
+                        ..MemoryOperand::direct(fields(i64::from(offset), PAIR_SIGNED_OFFSET, 16))
                     });
                 }
                 return Ok(MemoryOperand {
@@ -658,14 +534,14 @@ impl Compiler {
             };
             return Ok(MemoryOperand {
                 cached_base,
-                ..MemoryOperand::direct(fields(address.displacement, 2, rn))
+                ..MemoryOperand::direct(fields(address.displacement, PAIR_SIGNED_OFFSET, rn))
             });
         }
         let base = self.memory_base(address.base, instruction, Access::Read)?;
         self.host_address(address, base)?;
         Ok(MemoryOperand {
             original_base: false,
-            ..MemoryOperand::direct(fields(0, 2, 16))
+            ..MemoryOperand::direct(fields(0, PAIR_SIGNED_OFFSET, 16))
         })
     }
 }

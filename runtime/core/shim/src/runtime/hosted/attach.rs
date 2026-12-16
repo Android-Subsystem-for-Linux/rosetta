@@ -23,6 +23,32 @@ impl Executor {
         if *attached {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
+        let (config, capacity) = Self::decode_bootstrap(config)?;
+        let kill = Self::attach_stage("bind termination pipe", KillReceiver::bind(kill))?;
+        let state = Self::build_state(config, capacity, memory, cache_directory)?;
+        let (proc_fd_dir, proc_limits_file) = Self::open_proc_handles()?;
+        let (syscall, syscall_tid) = Self::spawn_syscall_service(Arc::clone(&state))?;
+        let executor = Self {
+            state,
+            ready: Ready {
+                capacity: capacity as u64,
+                pid: std::process::id() as i32,
+                syscall_tid,
+            },
+            threads: Mutex::new(BTreeMap::new()),
+            services: Mutex::new(vec![syscall]),
+            close_serial: Mutex::new(()),
+            _kill: kill,
+        };
+        *attached = true;
+        Ok(Attached {
+            executor: Arc::new(executor),
+            proc_fd_dir,
+            proc_limits_file,
+        })
+    }
+
+    fn decode_bootstrap(config: &[u8]) -> io::Result<(Bootstrap, usize)> {
         let config = Bootstrap::decode(config)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         Self::attach_stage(
@@ -41,7 +67,15 @@ impl Executor {
         }
         let capacity =
             usize::try_from(capacity).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        let kill = Self::attach_stage("bind termination pipe", KillReceiver::bind(kill))?;
+        Ok((config, capacity))
+    }
+
+    fn build_state(
+        config: Bootstrap,
+        capacity: usize,
+        memory: OwnedFd,
+        cache_directory: Option<PathBuf>,
+    ) -> io::Result<Arc<State>> {
         let files = Arc::new(Self::attach_stage(
             "seed memory descriptor table",
             Table::seeded(
@@ -83,10 +117,13 @@ impl Executor {
         )
         .map_err(io::Error::other)?
         .with_x64_address_width(X64AddressWidth::Bits48);
-        let state = Arc::new(Self::attach_stage(
+        Ok(Arc::new(Self::attach_stage(
             "initialize executor state",
             State::new(config, space, protocol, files, target, cache_directory),
-        )?);
+        )?))
+    }
+
+    fn open_proc_handles() -> io::Result<(OwnedFd, OwnedFd)> {
         let proc_fd_dir = Self::attach_stage(
             "open /proc/self/fd",
             rustix::fs::openat(
@@ -109,20 +146,13 @@ impl Executor {
             )
             .map_err(io::Error::from),
         )?;
-        let mut executor = Self {
-            state,
-            ready: Ready {
-                capacity: capacity as u64,
-                pid: std::process::id() as i32,
-                syscall_tid: 0,
-            },
-            threads: Mutex::new(BTreeMap::new()),
-            services: Mutex::new(Vec::new()),
-            close_serial: Mutex::new(()),
-            _kill: kill,
-        };
+        Ok((proc_fd_dir, proc_limits_file))
+    }
+
+    fn spawn_syscall_service(
+        service: Arc<State>,
+    ) -> io::Result<(thread::JoinHandle<io::Result<()>>, i32)> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        let service = Arc::clone(&executor.state);
         let syscall = thread::Builder::new()
             .name("a64-syscall".into())
             .spawn(move || {
@@ -140,20 +170,10 @@ impl Executor {
                     }
                 })
             })?;
-        executor
-            .services
-            .get_mut()
-            .expect("new services")
-            .push(syscall);
-        executor.ready.syscall_tid = receive
+        let syscall_tid = receive
             .recv()
             .map_err(|_| io::Error::from_raw_os_error(libc::ECANCELED))?;
-        *attached = true;
-        Ok(Attached {
-            executor: Arc::new(executor),
-            proc_fd_dir,
-            proc_limits_file,
-        })
+        Ok((syscall, syscall_tid))
     }
 
     fn attach_stage<T>(stage: &str, result: io::Result<T>) -> io::Result<T> {

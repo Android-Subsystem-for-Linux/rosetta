@@ -260,3 +260,6 @@ impl Compiler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

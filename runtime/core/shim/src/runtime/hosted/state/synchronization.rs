@@ -21,7 +21,7 @@ impl State {
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
-        // 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
+        // SAFETY: 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
         unsafe { code.flush() }?;
         space.unwatch_all()?;
         drop(code);
@@ -151,6 +151,7 @@ impl State {
     pub(super) fn cache_geometry() -> io::Result<u64> {
         let ctr: u64;
         let dczid: u64;
+        // SAFETY: CTR_EL0 与 DCZID_EL0 是 EL0 可读的系统寄存器，无内存或标志副作用。
         unsafe {
             core::arch::asm!("mrs {ctr}, ctr_el0", "mrs {dczid}, dczid_el0",
                 ctr = out(reg) ctr, dczid = out(reg) dczid,

@@ -3,6 +3,10 @@
     clippy::too_many_arguments,
     reason = "发射入口直接接收 IR 的独立操作数，新增包装只会复制字段而没有实际职责"
 )]
+#![expect(
+    clippy::useless_conversion,
+    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
+)]
 use super::*;
 use crate::{recovery::Location, state::Frame};
 use dynasmrt::DynasmLabelApi;
@@ -58,6 +62,7 @@ impl Compiler {
                 );
             }
         }
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         let fast = self.x64_fast_round.float_to_integer();
         if fast {
             // 同 Box64：FRINT 的取整结果、SNaN quiet 化与 NaN payload 都与 x86 一致；
@@ -81,7 +86,10 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov x16, xzr);
         } else {
             self.vector_round_words(control, scalar, width);
-            self.vector_round_status(control, width)?;
+            self.vector_round_status(control, scalar, width)?;
+            if self.vector_state.upper_pass {
+                dynasm!(self.code; .arch aarch64; orr x16, x16, x26);
+            }
         }
         let result = if scalar {
             self.vector_move(18, left, SimdWidth::Quad)?;
@@ -90,26 +98,30 @@ impl Compiler {
         } else {
             17
         };
-        if !fast {
-            self.vector_fp_invalid(instruction);
-            self.vector_fp_inexact(instruction);
-        }
-        let completion = VectorCompletion::FpResult {
-            destination,
-            source: result,
-            status: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
-        if !fast {
-            self.vector_fp_status_commit();
+        if final_pass {
+            if !fast {
+                self.vector_fp_invalid(instruction);
+                self.vector_fp_inexact(instruction);
+            }
+            let completion = VectorCompletion::FpResult {
+                destination,
+                source: result,
+                status: Location::Hardware(16),
+            };
+            if memory {
+                self.vector_capture(instruction, completion);
+            } else {
+                let layout = self.layout(Layout {
+                    complete_vector: Some(Box::new(completion)),
+                    ..Layout::default()
+                });
+                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+            }
+            if !fast && !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
+        } else if !fast {
+            dynasm!(self.code; .arch aarch64; mov x26, x16);
         }
         self.vector_move(destination, result, SimdWidth::Quad)
     }
@@ -163,32 +175,51 @@ impl Compiler {
         self.vector_two_registers(words[usize::from(mode)], 17, 16);
     }
 
-    fn vector_round_status(&mut self, control: u8, width: Width) -> Result<(), CompileError> {
-        self.vector_nan_kind(16, width)?;
-        dynasm!(self.code; .arch aarch64; mov x24, x18; mov x25, x23);
-        match width {
-            Width::Word => dynasm!(self.code; .arch aarch64;
-                fmov w17, s16;
-                fmov w18, s17;
-                cmp w17, w18
-            ),
-            Width::Double => dynasm!(self.code; .arch aarch64;
-                fmov x17, d16;
-                fmov x18, d17;
-                cmp x17, x18
-            ),
-            _ => unreachable!("validated FP round width"),
-        }
-        dynasm!(self.code; .arch aarch64;
-            cset w17, ne;
-            mvn x18, x24;
-            and x17, x17, x18;
-            lsl x17, x17, 5;
-            and x16, x25, 1;
-            orr x16, x16, x17
-        );
-        if control & 8 != 0 {
-            dynasm!(self.code; .arch aarch64; and x16, x16, 1);
+    fn vector_round_status(
+        &mut self,
+        control: u8,
+        scalar: bool,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let lanes = if scalar { 1 } else { 16 / (width.bits() / 8) };
+        let size = if width == Width::Word { 2 } else { 3 };
+        let suppress_inexact = control & 8 != 0;
+        dynasm!(self.code; .arch aarch64; mov x16, xzr);
+        for lane in 0..lanes {
+            let (source, rounded) = if lane == 0 {
+                (16, 17)
+            } else {
+                self.vector_insert(18, 0, 16, lane, size);
+                if !suppress_inexact {
+                    self.vector_insert(19, 0, 17, lane, size);
+                }
+                (18, 19)
+            };
+            self.vector_nan_kind(source, width)?;
+            if suppress_inexact {
+                dynasm!(self.code; .arch aarch64; orr x16, x16, x23);
+                continue;
+            }
+            dynasm!(self.code; .arch aarch64; mov x24, x18; mov x25, x23);
+            match width {
+                Width::Word => dynasm!(self.code; .arch aarch64;
+                    fmov w17, S(source);
+                    fmov w18, S(rounded);
+                    cmp w17, w18
+                ),
+                Width::Double => dynasm!(self.code; .arch aarch64;
+                    fmov x17, D(source);
+                    fmov x18, D(rounded);
+                    cmp x17, x18
+                ),
+                _ => unreachable!("validated FP round width"),
+            }
+            dynasm!(self.code; .arch aarch64;
+                cset w17, ne;
+                bic x17, x17, x24;
+                orr x16, x16, x25;
+                orr x16, x16, x17, lsl 5
+            );
         }
         Ok(())
     }

@@ -106,6 +106,7 @@ impl Code {
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
         self.clear_entries();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
+        // SAFETY: 沿用 `flush` 前提：已排空全部执行者，且所有旧入口已从目录移除。
         unsafe { self.arena.rewind(self.reusable) }?;
         self.arena_epoch += 1;
         Ok(())
@@ -121,11 +122,13 @@ impl Code {
     pub(super) unsafe fn release_address_space(&mut self) -> io::Result<bool> {
         let flushed = if !self.is_empty() {
             self.clear_entries();
+            // SAFETY: 沿用 `release_address_space` 前提：已排空全部执行者。
             unsafe { self.arena.rewind_releasing_leaves(self.reusable) }?;
             self.arena_epoch += 1;
             true
         } else {
-            self.tables.reset()?;
+            // SAFETY: 沿用 `release_address_space` 前提：已排空全部执行者。
+            unsafe { self.tables.reset() }?;
             false
         };
         self.rewritten.clear();
@@ -377,7 +380,6 @@ impl Translator {
         block: Block,
         target: Target,
         persistent: bool,
-        fast_key: Option<u64>,
     ) -> io::Result<Prepared> {
         let source = block.source();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
@@ -390,10 +392,11 @@ impl Translator {
             && Cache::holds(block.instructions().len())
             && source.execution_entry().is_none()
             && source.reads().is_empty();
+        // 始终基于反汇编后的真实 Source 字节计算 fast_key，避免短于 FAST_PREFIX_BYTES 的块
+        // 把块尾后的相邻字节混入持久缓存键而导致未命中或重复写槽。
         let keys = persistent.then(|| {
             let exact = Cache::key(block.entry(), source, block.deferred());
-            let fast =
-                fast_key.unwrap_or_else(|| Cache::fast_key_for_source(block.entry(), source));
+            let fast = Cache::fast_key_for_source(block.entry(), source);
             (exact, fast)
         });
         if let Some((key, fast)) = keys

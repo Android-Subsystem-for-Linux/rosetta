@@ -96,6 +96,7 @@ impl AddressSpace {
     /// 此地址空间承接既定的 4KiB guest/shared ABI，不能在 16KiB 宿主页上
     /// 静默扩大两个权限不同的 4KiB 共享页。
     pub fn new(capacity: usize, stub: Range<u64>, files: Arc<Table>) -> io::Result<Self> {
+        // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if page_size < 0 {
             return Err(io::Error::last_os_error());

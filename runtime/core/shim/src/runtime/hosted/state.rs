@@ -24,8 +24,9 @@ const MAX_SENTRY_WRITE_SLOTS: usize = crate::runtime::abi::MAX_CONTEXT_SLOTS as 
 
 pub(super) struct State {
     pub config: Bootstrap,
-    pub space: Mutex<AddressSpace>,
+    // `protocol` 仅借用 `space` 固定的协议页，声明顺序必须早于 `space` 以保证先释放 `protocol`。
     pub protocol: ProtocolRegion,
+    pub space: Mutex<AddressSpace>,
     pub files: Arc<Table>,
     pub control: RunControl,
     pub code: Mutex<Code>,
@@ -70,8 +71,8 @@ impl State {
             .unwrap_or_else(|_| unreachable!("exact slot count"));
         Ok(Self {
             config,
-            space: Mutex::new(space),
             protocol,
+            space: Mutex::new(space),
             files,
             control: RunControl::default(),
             admissions: code.admissions(),

@@ -183,7 +183,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // No execute is alive when its exclusive Fixture borrow is returned.
-        self.tables.clear().unwrap();
+        // SAFETY: No execute is alive when its exclusive Fixture borrow is returned.
+        unsafe { self.tables.clear() }.unwrap();
     }
 }

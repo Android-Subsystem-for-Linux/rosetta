@@ -15,7 +15,7 @@ impl Code {
         }
         let target = self.target_for(block.source().isa());
         let persistent = self.persistent(block.source(), target);
-        let prepared = self.translator.translate(block, target, persistent, None)?;
+        let prepared = self.translator.translate(block, target, persistent)?;
         self.publish_prepared(prepared)
     }
 }
@@ -530,4 +530,24 @@ fn address_space_release_drops_jump_table_leaves_and_rewritten_history() {
             "released leaf mapping still present in /proc/self/maps: {prefix}"
         );
     }
+}
+
+#[test]
+fn coherence_window_covers_u64_max_and_unadmit_handles_reversed_range() {
+    use std::ops::RangeBounds;
+
+    let window = Code::window((u64::MAX - 16)..u64::MAX);
+    assert!(window.contains(&(u64::MAX, Isa::A64)));
+    assert!(window.contains(&(u64::MAX, Isa::X64)));
+
+    let features = A64Features::new(false, false);
+    let mut code = Code::new(
+        Target::new(features, features).unwrap(),
+        Code::ARENA_BYTES,
+        None,
+    )
+    .unwrap();
+    // 逆序/空区间不应在 BTreeSet::range 中触发 Panic。
+    code.unadmit(0x2000..0x1000);
+    code.unadmit(0x1000..0x1000);
 }

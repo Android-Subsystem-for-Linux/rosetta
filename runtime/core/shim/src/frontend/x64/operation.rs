@@ -1,10 +1,15 @@
-//! x64 操作码到共享 IR 的穷举分派表；多步骤译码沿用 X64 的各职责方法。
+//! x64 操作码到共享 IR 的穷举分派表；向量分派归属 `vector` 子模块。
+mod vector;
+
 use super::*;
 
 impl X64 {
     pub(super) fn operation(&self) -> Result<Operation, DecodeError> {
         if self.mmx_present() {
             return self.mmx_operation();
+        }
+        if let Some(result) = self.vector_dispatch() {
+            return result;
         }
         Ok(match self.vector.opcode {
             // `F3 90` 是 PAUSE：自旋等待提示，映射为 A64 的 YIELD。
@@ -41,7 +46,7 @@ impl X64 {
                     } else {
                         ExitKind::X64Interrupt {
                             vector: vector as u8,
-                            length: self.instruction.len().to_const() as u8,
+                            length: self.length,
                         }
                     },
                     target: Value::Immediate(if self.int3 { self.next_pc() } else { self.pc }),
@@ -149,252 +154,6 @@ impl X64 {
             Opcode::CLD => Operation::X64DirectionFlag { set: false },
             Opcode::STD => Operation::X64DirectionFlag { set: true },
             Opcode::MOV => self.mov()?,
-            Opcode::MOVSS | Opcode::MOVSD => self.vector_scalar_move()?,
-            Opcode::MOVDDUP | Opcode::MOVSHDUP | Opcode::MOVSLDUP => self.vector_duplicate()?,
-            Opcode::CVTSS2SD | Opcode::CVTSD2SS => self.vector_convert()?,
-            Opcode::CVTSI2SS | Opcode::CVTSI2SD => self.vector_from_integer()?,
-            Opcode::CVTSD2SI | Opcode::CVTSS2SI | Opcode::CVTTSD2SI | Opcode::CVTTSS2SI => {
-                self.vector_to_integer()?
-            }
-            Opcode::CVTPS2DQ | Opcode::CVTTPS2DQ | Opcode::CVTPD2DQ | Opcode::CVTTPD2DQ => {
-                self.vector_to_packed_integer()?
-            }
-            Opcode::CVTDQ2PS | Opcode::CVTPS2PD | Opcode::CVTDQ2PD | Opcode::CVTPD2PS => {
-                self.vector_packed_convert()?
-            }
-            Opcode::UCOMISS | Opcode::UCOMISD | Opcode::COMISS | Opcode::COMISD => {
-                self.vector_compare()?
-            }
-            Opcode::CMPSS | Opcode::CMPSD | Opcode::CMPPS | Opcode::CMPPD => {
-                self.vector_predicate()?
-            }
-            Opcode::MINSS | Opcode::MINSD | Opcode::MAXSS | Opcode::MAXSD => {
-                self.vector_minmax()?
-            }
-            Opcode::VPERM2F128
-            | Opcode::VPERM2I128
-            | Opcode::VPERMQ
-            | Opcode::VPERMPD
-            | Opcode::VPERMD
-            | Opcode::VPERMPS
-            | Opcode::VPERMILPS
-            | Opcode::VPERMILPD
-            | Opcode::VINSERTF128
-            | Opcode::VINSERTI128
-            | Opcode::VEXTRACTF128
-            | Opcode::VEXTRACTI128 => self.vector_permutation()?,
-            Opcode::VMASKMOVPS | Opcode::VMASKMOVPD | Opcode::VPMASKMOVD | Opcode::VPMASKMOVQ => {
-                self.vector_mask_memory()?
-            }
-            Opcode::VBROADCASTSS
-            | Opcode::VBROADCASTSD
-            | Opcode::VBROADCASTF128
-            | Opcode::VBROADCASTI128
-            | Opcode::VPBROADCASTB
-            | Opcode::VPBROADCASTW
-            | Opcode::VPBROADCASTD
-            | Opcode::VPBROADCASTQ => self.vector_broadcast()?,
-            Opcode::MOVLPS
-            | Opcode::MOVHPS
-            | Opcode::MOVLPD
-            | Opcode::MOVHPD
-            | Opcode::MOVLHPS
-            | Opcode::MOVHLPS => self.vector_partial_transfer()?,
-            Opcode::MOVDQA
-            | Opcode::MOVDQU
-            | Opcode::MOVAPS
-            | Opcode::MOVUPS
-            | Opcode::MOVAPD
-            | Opcode::MOVUPD
-            | Opcode::MOVNTDQ
-            | Opcode::MOVNTDQA
-            | Opcode::MOVNTPS
-            | Opcode::MOVNTPD => self.vector_transfer()?,
-            Opcode::MOVD | Opcode::MOVQ => self.vector_scalar()?,
-            Opcode::PMOVMSKB | Opcode::MOVMSKPS | Opcode::MOVMSKPD => self.vector_mask()?,
-            Opcode::PSHUFD
-            | Opcode::PSHUFHW
-            | Opcode::PSHUFLW
-            | Opcode::SHUFPS
-            | Opcode::SHUFPD => self.vector_shuffle()?,
-            Opcode::PSLLW
-            | Opcode::PSLLD
-            | Opcode::PSLLQ
-            | Opcode::PSRLW
-            | Opcode::PSRLD
-            | Opcode::PSRLQ
-            | Opcode::PSRAW
-            | Opcode::PSRAD
-            | Opcode::PSLLDQ
-            | Opcode::PSRLDQ
-            | Opcode::VPSLLVD
-            | Opcode::VPSLLVQ
-            | Opcode::VPSRLVD
-            | Opcode::VPSRLVQ
-            | Opcode::VPSRAVD => self.vector_shift()?,
-            Opcode::PAND
-            | Opcode::PANDN
-            | Opcode::POR
-            | Opcode::PXOR
-            | Opcode::ANDPS
-            | Opcode::ANDPD
-            | Opcode::ANDNPS
-            | Opcode::ANDNPD
-            | Opcode::ORPS
-            | Opcode::ORPD
-            | Opcode::XORPS
-            | Opcode::XORPD
-            | Opcode::PADDB
-            | Opcode::PADDW
-            | Opcode::PADDD
-            | Opcode::PADDQ
-            | Opcode::PSUBB
-            | Opcode::PSUBW
-            | Opcode::PSUBD
-            | Opcode::PSUBQ
-            | Opcode::PMULLW
-            | Opcode::PMULLD
-            | Opcode::PMULHW
-            | Opcode::PMULHUW
-            | Opcode::PMULDQ
-            | Opcode::PMULUDQ
-            | Opcode::PMADDWD
-            | Opcode::PCMPEQB
-            | Opcode::PCMPEQW
-            | Opcode::PCMPEQD
-            | Opcode::PCMPEQQ
-            | Opcode::PCMPGTB
-            | Opcode::PCMPGTW
-            | Opcode::PCMPGTD
-            | Opcode::PCMPGTQ
-            | Opcode::PUNPCKLBW
-            | Opcode::PUNPCKLWD
-            | Opcode::PUNPCKLDQ
-            | Opcode::PUNPCKLQDQ
-            | Opcode::PUNPCKHBW
-            | Opcode::PUNPCKHWD
-            | Opcode::PUNPCKHDQ
-            | Opcode::PUNPCKHQDQ
-            | Opcode::PSHUFB
-            | Opcode::PHADDW
-            | Opcode::PHADDD
-            | Opcode::PHADDSW
-            | Opcode::PHSUBW
-            | Opcode::PHSUBD
-            | Opcode::PHSUBSW
-            | Opcode::PMADDUBSW
-            | Opcode::PSIGNB
-            | Opcode::PSIGNW
-            | Opcode::PSIGND
-            | Opcode::PMULHRSW
-            | Opcode::PACKSSWB
-            | Opcode::PACKSSDW
-            | Opcode::PACKUSWB
-            | Opcode::PACKUSDW
-            | Opcode::PADDUSB
-            | Opcode::PADDUSW
-            | Opcode::PSUBUSB
-            | Opcode::PSUBUSW
-            | Opcode::PADDSB
-            | Opcode::PADDSW
-            | Opcode::PSUBSB
-            | Opcode::PSUBSW
-            | Opcode::PAVGB
-            | Opcode::PAVGW
-            | Opcode::PSADBW
-            | Opcode::UNPCKLPS
-            | Opcode::UNPCKHPS
-            | Opcode::UNPCKLPD
-            | Opcode::UNPCKHPD
-            | Opcode::PMINSB
-            | Opcode::PMINSW
-            | Opcode::PMINSD
-            | Opcode::PMINUB
-            | Opcode::PMINUW
-            | Opcode::PMINUD
-            | Opcode::PMAXSB
-            | Opcode::PMAXSW
-            | Opcode::PMAXSD
-            | Opcode::PMAXUB
-            | Opcode::PMAXUW
-            | Opcode::PMAXUD => self.vector_binary()?,
-            Opcode::BLENDVPS | Opcode::BLENDVPD | Opcode::PBLENDVB => self.vector_select()?,
-            Opcode::ADDPS
-            | Opcode::ADDPD
-            | Opcode::ADDSS
-            | Opcode::ADDSD
-            | Opcode::SUBPS
-            | Opcode::SUBPD
-            | Opcode::SUBSS
-            | Opcode::SUBSD
-            | Opcode::MULPS
-            | Opcode::MULPD
-            | Opcode::MULSS
-            | Opcode::MULSD
-            | Opcode::DIVPS
-            | Opcode::DIVPD
-            | Opcode::DIVSS
-            | Opcode::DIVSD
-            | Opcode::MINPS
-            | Opcode::MINPD
-            | Opcode::MAXPS
-            | Opcode::MAXPD
-            | Opcode::HADDPS
-            | Opcode::HADDPD
-            | Opcode::HSUBPS
-            | Opcode::HSUBPD
-            | Opcode::ADDSUBPS
-            | Opcode::ADDSUBPD => self.vector_fp_binary()?,
-            Opcode::VZEROUPPER => Operation::X64ZeroUpper { all: false },
-            Opcode::VZEROALL => Operation::X64ZeroUpper { all: true },
-            Opcode::PTEST | Opcode::VTESTPS | Opcode::VTESTPD => self.vector_test()?,
-            Opcode::ROUNDPS | Opcode::ROUNDPD | Opcode::ROUNDSS | Opcode::ROUNDSD => {
-                self.vector_round()?
-            }
-            Opcode::DPPS => self.vector_dot_product()?,
-            Opcode::PCMPESTRI | Opcode::PCMPESTRM | Opcode::PCMPISTRI | Opcode::PCMPISTRM => {
-                self.string_compare()?
-            }
-            Opcode::AESENC
-            | Opcode::AESENCLAST
-            | Opcode::AESDEC
-            | Opcode::AESDECLAST
-            | Opcode::PCLMULQDQ => self.vector_crypto_binary()?,
-            Opcode::AESIMC | Opcode::AESKEYGENASSIST => self.vector_crypto_unary()?,
-            Opcode::SHA1RNDS4
-            | Opcode::SHA1MSG1
-            | Opcode::SHA1MSG2
-            | Opcode::SHA1NEXTE
-            | Opcode::SHA256MSG1
-            | Opcode::SHA256MSG2
-            | Opcode::SHA256RNDS2 => self.vector_hash()?,
-            Opcode::PINSRB | Opcode::PINSRW | Opcode::PINSRD | Opcode::PINSRQ => {
-                self.vector_insert_general()?
-            }
-            Opcode::PEXTRB | Opcode::PEXTRW | Opcode::PEXTRD | Opcode::PEXTRQ => {
-                self.vector_extract_general()?
-            }
-            Opcode::SQRTPS | Opcode::SQRTPD | Opcode::SQRTSS | Opcode::SQRTSD | Opcode::RCPPS => {
-                self.vector_fp_unary()?
-            }
-            Opcode::PBLENDW
-            | Opcode::BLENDPS
-            | Opcode::BLENDPD
-            | Opcode::VPBLENDD
-            | Opcode::PALIGNR => self.vector_immediate_binary()?,
-            Opcode::PMOVSXBW
-            | Opcode::PMOVSXBD
-            | Opcode::PMOVSXBQ
-            | Opcode::PMOVSXWD
-            | Opcode::PMOVSXWQ
-            | Opcode::PMOVSXDQ
-            | Opcode::PMOVZXBW
-            | Opcode::PMOVZXBD
-            | Opcode::PMOVZXBQ
-            | Opcode::PMOVZXWD
-            | Opcode::PMOVZXWQ
-            | Opcode::PMOVZXDQ => self.vector_widen()?,
-            Opcode::PABSB | Opcode::PABSW | Opcode::PABSD => self.vector_unary()?,
             Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {
                 destination: self.destination()?,
@@ -402,12 +161,15 @@ impl X64 {
                 width: self.width(0)?,
             },
             Opcode::CRC32 => {
-                let width = if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                let source_width = self.width(1)?;
+                let width = if source_width == Width::Byte {
+                    Width::Byte
+                } else if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
                     Width::Double
                 } else if self.instruction.prefixes.operand_size() {
                     Width::Half
                 } else {
-                    self.width(1)?
+                    source_width
                 };
                 Operation::X64Crc32 {
                     destination: self.destination()?,

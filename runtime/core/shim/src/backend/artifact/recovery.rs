@@ -4,7 +4,9 @@
 
 use super::{
     StatePoint,
-    compact_layout::{CompactLayout, decode_pc, encode_pc},
+    compact_layout::{
+        decode_layout, decode_pc, encode_layout, encode_pc, zigzag_decode, zigzag_encode,
+    },
 };
 use crate::{
     recovery::{Layout, NativeState, Pc, RecoveryError},
@@ -60,7 +62,7 @@ struct CompactPayload {
     point_count: u32,
     #[serde(with = "crate::source::bytes")]
     points: Vec<u8>,
-    layouts: Vec<CompactLayout>,
+    layouts: Vec<Layout>,
 }
 
 fn write_u32_varint(out: &mut Vec<u8>, mut value: u32) {
@@ -72,7 +74,7 @@ fn write_u32_varint(out: &mut Vec<u8>, mut value: u32) {
 }
 
 fn write_i64_varint(out: &mut Vec<u8>, value: i64) {
-    let mut zigzag = ((value << 1) ^ (value >> 63)) as u64;
+    let mut zigzag = zigzag_encode(value);
     while zigzag >= 0x80 {
         out.push((zigzag as u8) | 0x80);
         zigzag >>= 7;
@@ -110,13 +112,13 @@ fn read_i64_varint(cursor: &mut &[u8]) -> Result<i64, RecoveryError> {
         }
         zigzag |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
-            return Ok(((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64));
+            return Ok(zigzag_decode(zigzag));
         }
     }
     Err(RecoveryError::Encoding)
 }
 
-fn encode_points(entry: u64, points: &[StatePoint]) -> Vec<u8> {
+fn encode_points(entry: u64, points: &[StatePoint]) -> Result<Vec<u8>, RecoveryError> {
     let mut out = Vec::with_capacity(points.len() * 3);
     let mut previous_end_words = 0u32;
     let mut previous_guest_pc = entry;
@@ -134,7 +136,7 @@ fn encode_points(entry: u64, points: &[StatePoint]) -> Vec<u8> {
         let mut target_reg = None;
         match point.pc {
             Pc::Guest(pc) => {
-                let delta = encode_pc(previous_guest_pc, pc);
+                let delta = encode_pc(previous_guest_pc, pc)?;
                 previous_guest_pc = pc;
                 if delta == 4 {
                     flags |= PC_GUEST_PLUS_4;
@@ -150,7 +152,7 @@ fn encode_points(entry: u64, points: &[StatePoint]) -> Vec<u8> {
             }
             Pc::TargetConstant(pc) => {
                 flags |= PC_TARGET_CONSTANT;
-                guest_delta = Some(encode_pc(entry, pc));
+                guest_delta = Some(encode_pc(entry, pc)?);
             }
             Pc::TargetHome(reg) => {
                 flags |= PC_TARGET_HOME;
@@ -199,7 +201,7 @@ fn encode_points(entry: u64, points: &[StatePoint]) -> Vec<u8> {
             write_u32_varint(&mut out, point.clear_vectors);
         }
     }
-    out
+    Ok(out)
 }
 
 fn decode_points(
@@ -303,16 +305,18 @@ impl RecoveryTable {
         entry: u64,
         points: &[StatePoint],
         layouts: &[Layout],
-    ) -> Result<Box<[u8]>, postcard::Error> {
+    ) -> Result<Box<[u8]>, RecoveryError> {
         let payload = CompactPayload {
-            point_count: u32::try_from(points.len()).expect("state point count fits u32"),
-            points: encode_points(entry, points),
+            point_count: u32::try_from(points.len()).map_err(|_| RecoveryError::Encoding)?,
+            points: encode_points(entry, points)?,
             layouts: layouts
                 .iter()
-                .map(|layout| CompactLayout::encode(entry, layout))
-                .collect(),
+                .map(|layout| encode_layout(entry, layout))
+                .collect::<Result<Vec<_>, _>>()?,
         };
-        Ok(postcard::to_stdvec(&payload)?.into_boxed_slice())
+        postcard::to_stdvec(&payload)
+            .map(Vec::into_boxed_slice)
+            .map_err(|_| RecoveryError::Encoding)
     }
 
     /// 按当前入口 PC 还原恢复点与布局；跨页重定位后直接以新入口 PC 解码即可。
@@ -333,8 +337,8 @@ impl RecoveryTable {
         let layouts = payload
             .layouts
             .into_iter()
-            .map(|layout| layout.decode(entry))
-            .collect::<Result<Vec<_>, RecoveryError>>()?;
+            .map(|layout| decode_layout(entry, layout))
+            .collect::<Result<Vec<_>, _>>()?;
         let points = decode_points(entry, payload.point_count, &payload.points, layouts.len())?;
         Ok(Self { points, layouts })
     }

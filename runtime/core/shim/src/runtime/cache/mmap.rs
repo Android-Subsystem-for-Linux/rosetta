@@ -19,10 +19,8 @@ pub(super) const TABLE_SLOT_BYTES: usize = 32;
 #[repr(C, align(64))]
 pub(super) struct MetaPage {
     pub magic: AtomicU64,
-    pub epoch: AtomicU64,
     pub current_gen: AtomicU64,
-    pub previous_gen: AtomicU64,
-    _pad: [u64; 4],
+    _pad: [u64; 6],
 }
 
 #[repr(C, align(64))]

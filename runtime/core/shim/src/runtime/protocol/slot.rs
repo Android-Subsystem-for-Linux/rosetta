@@ -371,47 +371,7 @@ impl<'a, 'q> Context<'a, 'q> {
             Stop::Fault(fault) => context.store_fault(fault.info(), fault.syndrome.unwrap_or(0)),
             _ => unreachable!(),
         }
-
-        let slot = context.pointer();
-        let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
-        let can_affine = context.thread.queue.deep_sleep() != 0
-            && !context.thread.queue.fast_path_disabled()
-            && context.thread.queue.is_empty();
-        let permit = if can_affine {
-            control.try_enter()
-        } else {
-            None
-        };
-
-        if let Some(permit) = permit {
-            let target = if is_syscall {
-                DOORBELL_DONE_SYSCALL_AFFINE
-            } else {
-                DOORBELL_DONE_FAULT_AFFINE
-            };
-            if publish_doorbell(slot, target, flags)? {
-                context.thread.affine = Some(AffineSlot {
-                    queue: context.thread.queue,
-                    cid: context.id,
-                    thread_id: context.thread.id,
-                    done_state: target,
-                    permit: Some(permit),
-                    armed: true,
-                });
-            }
-        } else {
-            // 立即脱绑路径：未入亲和自旋前先更新 LastOwnerTID 并清除 OwnerTID。
-            slot_word(slot, CONTEXT_SLOT_LAST_OWNER_TID_OFFSET)
-                .store(context.thread.id, Ordering::Relaxed);
-            slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET)
-                .store(INVALID_THREAD_ID, Ordering::Release);
-            let target = if is_syscall {
-                DOORBELL_DONE_SYSCALL_DETACHED
-            } else {
-                DOORBELL_DONE_FAULT_DETACHED
-            };
-            let _ = publish_doorbell(slot, target, flags)?;
-        }
+        let _ = context.finish_doorbell(is_syscall, control)?;
         Ok(())
     }
 
@@ -436,43 +396,53 @@ impl<'a, 'q> Context<'a, 'q> {
         }
         let mut context = ManuallyDrop::new(self);
         context.store_x64_direct_syscall(a64_nr, sp_rec, resume_pc);
-
-        let slot = context.pointer();
-        let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
-        let can_affine = context.thread.queue.deep_sleep() != 0
-            && !context.thread.queue.fast_path_disabled()
-            && context.thread.queue.is_empty();
-        let permit = if can_affine {
-            control.try_enter()
-        } else {
-            None
-        };
-
-        if let Some(permit) = permit {
-            if publish_doorbell(slot, DOORBELL_DONE_SYSCALL_AFFINE, flags)? {
-                context.thread.affine_direct_x64 = true;
-                context.thread.affine = Some(AffineSlot {
-                    queue: context.thread.queue,
-                    cid: context.id,
-                    thread_id: context.thread.id,
-                    done_state: DOORBELL_DONE_SYSCALL_AFFINE,
-                    permit: Some(permit),
-                    armed: true,
-                });
-            } else {
-                context.thread.affine_direct_x64 = false;
-                context.thread.last_cid = INVALID_CONTEXT_ID;
-            }
+        if context.finish_doorbell(true, control)? {
+            context.thread.affine_direct_x64 = true;
         } else {
             context.thread.affine_direct_x64 = false;
             context.thread.last_cid = INVALID_CONTEXT_ID;
-            slot_word(slot, CONTEXT_SLOT_LAST_OWNER_TID_OFFSET)
-                .store(context.thread.id, Ordering::Relaxed);
-            slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET)
-                .store(INVALID_THREAD_ID, Ordering::Release);
-            let _ = publish_doorbell(slot, DOORBELL_DONE_SYSCALL_DETACHED, flags)?;
         }
         Ok(())
+    }
+
+    /// 完成门铃状态发布：条件允许时进入亲和自旋并返回 `Ok(true)`，
+    /// 否则立即脱绑或遇 `UNEXPECTED_DEATH` 并返回 `Ok(false)`。
+    fn finish_doorbell(&mut self, is_syscall: bool, control: &'q RunControl) -> io::Result<bool> {
+        let slot = self.pointer();
+        let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
+        let can_affine = self.thread.queue.deep_sleep() != 0
+            && !self.thread.queue.fast_path_disabled()
+            && self.thread.queue.is_empty();
+        if let Some(permit) = can_affine.then(|| control.try_enter()).flatten() {
+            let target = if is_syscall {
+                DOORBELL_DONE_SYSCALL_AFFINE
+            } else {
+                DOORBELL_DONE_FAULT_AFFINE
+            };
+            if publish_doorbell(slot, target, flags)? {
+                self.thread.affine = Some(AffineSlot {
+                    queue: self.thread.queue,
+                    cid: self.id,
+                    thread_id: self.thread.id,
+                    done_state: target,
+                    permit: Some(permit),
+                    armed: true,
+                });
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        // 立即脱绑路径：未入亲和自旋前先更新 LastOwnerTID 并清除 OwnerTID。
+        slot_word(slot, CONTEXT_SLOT_LAST_OWNER_TID_OFFSET)
+            .store(self.thread.id, Ordering::Relaxed);
+        slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET).store(INVALID_THREAD_ID, Ordering::Release);
+        let target = if is_syscall {
+            DOORBELL_DONE_SYSCALL_DETACHED
+        } else {
+            DOORBELL_DONE_FAULT_DETACHED
+        };
+        let _ = publish_doorbell(slot, target, flags)?;
+        Ok(false)
     }
 
     pub(super) fn pointer(&self) -> *mut u8 {

@@ -121,6 +121,7 @@ impl ExecutionThread {
         }
         frame.window_base = window_base;
         frame.pc = executable.entry();
+        // SAFETY: `executable.offset` 位于 `mapping.execute` 已发布区间内。
         let address = unsafe {
             executable
                 .mapping
@@ -186,6 +187,11 @@ impl ExecutionThread {
             let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
             match kind {
                 ExitKind::AtomicBegin => {
+                    assert!(
+                        exclusive.is_none(),
+                        "reentrant AtomicBegin at pc={:#x} exit_code={exit_code:#x}",
+                        frame.pc
+                    );
                     frame.exit = original_exit;
                     exclusive = Some(self.registration.exclusive()?);
                 }

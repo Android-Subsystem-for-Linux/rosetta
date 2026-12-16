@@ -38,7 +38,9 @@ impl Compiler {
                 .displacement
                 .wrapping_add(i64::from(lane * (width.bits() / 8)));
             if !self.vector_address(instruction, lane_address, width.bits() / 8, false)? {
-                return Ok(());
+                self.code.dynamic_label(skip);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                continue;
             }
             match direction {
                 MemoryDirection::Load => {

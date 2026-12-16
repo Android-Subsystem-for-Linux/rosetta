@@ -89,37 +89,49 @@ impl State {
             persistent: compile == code.target && !code.rewritten_page(pc),
         };
         drop(code);
-        let mut fast_key = None;
-        if conditions.persistent && !space.is_execution_mapping(pc)? {
-            let page_rem = (page + AddressSpace::PAGE_SIZE - pc) as usize;
-            let want = FAST_PREFIX_BYTES.min(page_rem);
-            let mut prefix = [0u8; FAST_PREFIX_BYTES];
-            if let Ok(mut got) = space.read_code_into(pc, &mut prefix[..want]) {
-                if isa == Isa::A64 {
-                    got &= !3;
-                }
-                let min_bytes = if isa == Isa::A64 { 4 } else { 1 };
-                if got >= min_bytes {
-                    let slice = &prefix[..got];
-                    let key = Cache::fast_key(isa, pc, slice);
-                    fast_key = Some(key);
-                    if !Self::may_fold_prefix(isa, slice) {
-                        drop(space);
-                        if let Some(entry) =
-                            self.try_fast_cached_entry(isa, pc, key, &conditions, base)?
-                        {
-                            return Ok(entry);
-                        }
-                        space = self.space.lock().expect("hosted address space poisoned");
-                    }
-                }
+        if let Some(key) = Self::prescan_fast_key(&space, pc, page, isa, &conditions)? {
+            drop(space);
+            if let Some(entry) = self.try_fast_cached_entry(isa, pc, key, &conditions, base)? {
+                return Ok(entry);
             }
+            space = self.space.lock().expect("hosted address space poisoned");
         }
         let source = match self.initial_source(execution, space, pc, isa)? {
             Ok(source) => source,
             Err(stop) => return Ok(Entry::Event(stop)),
         };
-        self.compile_source(source, pc, &conditions, base, fast_key)
+        self.compile_source(source, pc, &conditions, base)
+    }
+
+    /// 预扫描入口前缀并生成快速探测键；若不满足持久缓存条件、命中执行映像或可能进入折叠路径则返回 `None`。
+    fn prescan_fast_key(
+        space: &AddressSpace,
+        pc: u64,
+        page: u64,
+        isa: Isa,
+        conditions: &Conditions,
+    ) -> io::Result<Option<u64>> {
+        if !conditions.persistent || space.is_execution_mapping(pc)? {
+            return Ok(None);
+        }
+        let page_rem = (page + AddressSpace::PAGE_SIZE - pc) as usize;
+        let want = FAST_PREFIX_BYTES.min(page_rem);
+        let mut prefix = [0u8; FAST_PREFIX_BYTES];
+        let Ok(mut got) = space.read_code_into(pc, &mut prefix[..want]) else {
+            return Ok(None);
+        };
+        if isa == Isa::A64 {
+            got &= !3;
+        }
+        let min_bytes = if isa == Isa::A64 { 4 } else { 1 };
+        if got < min_bytes {
+            return Ok(None);
+        }
+        let slice = &prefix[..got];
+        if Self::may_fold_prefix(isa, slice) {
+            return Ok(None);
+        }
+        Ok(Some(Cache::fast_key(isa, pc, slice)))
     }
 
     /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3` 或 `JMP/CALL [m64]`）。
@@ -299,7 +311,6 @@ impl State {
         pc: u64,
         conditions: &Conditions,
         base: u64,
-        fast_key: Option<u64>,
     ) -> io::Result<Entry> {
         let isa = source.isa();
         let block = match self.source_block(pc, source, conditions.target) {
@@ -326,7 +337,7 @@ impl State {
             let persistent = conditions.persistent && block.source().reads().is_empty();
             Ok(self
                 .translator
-                .translate(block, conditions.compile, persistent, fast_key)?)
+                .translate(block, conditions.compile, persistent)?)
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
@@ -342,8 +353,7 @@ impl State {
                 let block = Self::fold(&mut space, code.bridge_cache(), block)?;
                 let target = code.target_for(isa);
                 let persistent = code.persistent(block.source(), target);
-                self.translator
-                    .translate(block, target, persistent, fast_key)?
+                self.translator.translate(block, target, persistent)?
             }
         };
         Self::finish_publish(space, code, prepared, base)
@@ -376,7 +386,7 @@ impl State {
                 return Ok(None);
             }
         }
-        // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
+        // SAFETY: native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
         let current = unsafe { code.validate(space, pc, isa) };
         if let Some(current) = &current {
             code.admit_native(current)?;

@@ -221,6 +221,11 @@ impl Compiler {
             // 内存操作数只在读写成功后才提交标志；故障时整条重做。
             Binary {
                 flags: Flags::X64, ..
+            }
+            | Vector(VectorOp::Compare { .. } | VectorOp::Test { .. })
+            | Vex {
+                operation: VectorOp::Compare { .. } | VectorOp::Test { .. },
+                ..
             } => Effect::writes(ALL),
             X64Unary {
                 kind,

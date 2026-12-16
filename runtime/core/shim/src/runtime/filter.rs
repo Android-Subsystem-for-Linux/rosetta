@@ -28,11 +28,13 @@ const _: () = assert!(PROGRAM_LEN <= u16::MAX as usize);
 /// 失败保留真实 errno；NO_NEW_PRIVS 可能已经不可逆地设置，调用者须退役
 /// 此线程，不能发布 TID 或把失败当成无过滤运行。
 pub fn install() -> io::Result<()> {
+    // SAFETY: `getpid` 无内存安全前提，恒返回当前进程 PID。
     let mut instructions = program(unsafe { libc::getpid() } as u32);
     let filter = libc::sock_fprog {
         len: instructions.len() as u16,
         filter: instructions.as_mut_ptr(),
     };
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` 仅设置当前线程标志位，无指针解引用。
     if unsafe {
         libc::prctl(
             libc::PR_SET_NO_NEW_PRIVS,
@@ -47,6 +49,7 @@ pub fn install() -> io::Result<()> {
     }
     // 返回 0 才证明本次内核接受过滤。Android 可能原本已有 mode2，
     // PR_GET_SECCOMP 不能辨认本策略，更不能据它跳过追加。
+    // SAFETY: `filter` 指向栈上活的 `instructions` BPF 程序数组，长度与 `len` 一致。
     let installed = unsafe {
         libc::syscall(
             libc::SYS_seccomp,
@@ -64,6 +67,7 @@ pub fn install() -> io::Result<()> {
     }
     // 当前支持的旧内核可能没有 syscall/flag；prctl 安装同一份程序，
     // 仍无 TSYNC。该路径不保留 SPEC_ALLOW 的推测执行策略，不能宣称同性能。
+    // SAFETY: `filter` 指向有效的 BPF 程序描述符。
     if unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,

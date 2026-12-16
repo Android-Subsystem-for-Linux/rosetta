@@ -5,6 +5,18 @@ mod record;
 use super::*;
 use crate::state::Frame;
 
+/// 单次布局发射共享的只读编译输入。
+#[derive(Clone, Copy)]
+struct AssembleInput<'a> {
+    source: &'a Source,
+    entry_pc: u64,
+    instructions: &'a [Instruction],
+    targets: &'a BTreeSet<u64>,
+    continuations: &'a [u64],
+    dead_flags: &'a [bool],
+    fused_flags: &'a [Option<usize>],
+}
+
 impl Compiler {
     pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
         Self::compile_block(frontend::Block::linear(source, target.guest_a64())?, target)
@@ -54,15 +66,15 @@ impl Compiler {
                         aliases: aliases::Aliases,
                         shadows: &shadow::Shadows|
          -> Result<(Artifact, shadow::Shadows), CompileError> {
-            let input = (
-                &source,
+            let input = AssembleInput {
+                source: &source,
                 entry_pc,
-                &instructions[..],
-                &targets,
-                &continuations[..],
-                &dead_flags[..],
-                &fused_flags[..],
-            );
+                instructions: &instructions,
+                targets: &targets,
+                continuations: &continuations,
+                dead_flags: &dead_flags,
+                fused_flags: &fused_flags,
+            };
             let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows)?;
             let verified = compiler.shadows.clone();
             let artifact =
@@ -106,40 +118,15 @@ impl Compiler {
     }
 
     /// 先按短分支发射；放不下时按全长、再按实际需要的长分支重发。
-    #[expect(
-        clippy::type_complexity,
-        reason = "打包单次编译只读输入引用以避免重复传参"
-    )]
     fn assemble_fitting(
-        (source, entry_pc, instructions, targets, continuations, dead_flags, fused_flags): (
-            &Source,
-            u64,
-            &[Instruction],
-            &BTreeSet<u64>,
-            &[u64],
-            &[bool],
-            &[Option<usize>],
-        ),
+        input: AssembleInput<'_>,
         target: Target,
         aliases: aliases::Aliases,
         chainable: bool,
         shadows: &shadow::Shadows,
     ) -> Result<Self, CompileError> {
         let assemble = |aliases, layout| {
-            Self::assemble(
-                source,
-                target,
-                entry_pc,
-                instructions,
-                targets,
-                continuations,
-                dead_flags,
-                fused_flags,
-                aliases,
-                layout,
-                chainable,
-                shadows.clone(),
-            )
+            Self::assemble(input, target, aliases, layout, chainable, shadows.clone())
         };
         let mut compiler = assemble(aliases, control::BranchLayout::Short)?;
         if !compiler.branches_fit()? {
@@ -248,24 +235,23 @@ impl Compiler {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each layout pass consumes the same source, CFG labels, return continuations and alias plan"
-    )]
     fn assemble(
-        source: &Source,
+        input: AssembleInput<'_>,
         target: Target,
-        entry_pc: u64,
-        instructions: &[Instruction],
-        targets: &BTreeSet<u64>,
-        continuations: &[u64],
-        dead_flags: &[bool],
-        fused_flags: &[Option<usize>],
         aliases: aliases::Aliases,
         branch_layout: control::BranchLayout,
         chainable: bool,
         shadows: shadow::Shadows,
     ) -> Result<Self, CompileError> {
+        let AssembleInput {
+            source,
+            entry_pc,
+            instructions,
+            targets,
+            continuations,
+            dead_flags,
+            fused_flags,
+        } = input;
         // 按指令数预留，避免逐条发射时反复扩容；不足时仍按需增长。
         let count = instructions.len();
         let mut code = VecAssembler::new_with_capacity(

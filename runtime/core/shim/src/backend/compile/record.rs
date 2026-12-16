@@ -83,7 +83,10 @@ impl Compiler {
     }
 
     pub(super) fn x64_keeps_deferred(operation: &Operation) -> bool {
-        matches!(
+        !matches!(
+            operation,
+            Operation::Vector(VectorOp::Compare { .. } | VectorOp::Test { .. })
+        ) && matches!(
             operation,
             Operation::Vector(_)
                 | Operation::SimdMemory { .. }

@@ -51,10 +51,8 @@ impl VectorState {
             return Err(CompileError::Unsupported("256-bit vector operation"));
         }
         let destination = vector_destination(operation);
-        let mut used = vector_usage(operation)?;
-        if let Some(destination) = destination {
-            used |= 1 << destination;
-        }
+        let used = operation.used_registers().ok_or(CompileError::Register)?;
+        debug_assert!(destination.is_none_or(|d| used & (1 << d) != 0));
         if used.count_ones() > 4 {
             return Err(CompileError::Unsupported(
                 "256-bit vector register pressure",
@@ -101,7 +99,9 @@ impl VectorState {
             commit: false,
             commit_fp_status: matches!(
                 operation,
-                VectorOp::PackedConvert { .. } | VectorOp::ToPackedInteger { .. }
+                VectorOp::PackedConvert { .. }
+                    | VectorOp::ToPackedInteger { .. }
+                    | VectorOp::Round { .. }
             ),
             instruction_pc: instruction.pc,
             next_pc: instruction.next_pc(),
@@ -156,221 +156,6 @@ impl VectorState {
 
     pub(in crate::backend) fn publish_completion(&self) -> bool {
         !self.wide || self.commit
-    }
-}
-
-fn vector_bit(register: u8) -> Result<u32, CompileError> {
-    if register >= 32 {
-        return Err(CompileError::Register);
-    }
-    Ok(1 << register)
-}
-
-fn vector_source_mask(source: VectorSource) -> Result<u32, CompileError> {
-    match source {
-        VectorSource::Register(register) => vector_bit(register),
-        VectorSource::Memory { .. } => Ok(0),
-    }
-}
-
-fn vector_usage(operation: VectorOp) -> Result<u32, CompileError> {
-    match operation {
-        VectorOp::Shift {
-            destination,
-            left,
-            count,
-            ..
-        } => {
-            let mut mask = vector_bit(destination)? | vector_bit(left)?;
-            if let VectorCount::Source(source) | VectorCount::Lanes(source) = count {
-                mask |= vector_source_mask(source)?;
-            }
-            Ok(mask)
-        }
-        VectorOp::Move {
-            destination,
-            source,
-            ..
-        } => Ok(vector_bit(destination)? | vector_bit(source)?),
-        VectorOp::Permute32 {
-            destination,
-            indices,
-            source,
-        }
-        | VectorOp::PermuteWithin {
-            destination,
-            indices,
-            source,
-            ..
-        } => Ok(vector_bit(destination)? | vector_bit(indices)? | vector_source_mask(source)?),
-        VectorOp::PackedConvert {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::Broadcast {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::Duplicate {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::Permute64 {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::ToPackedInteger {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::Widen {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::Unary {
-            destination,
-            source,
-            ..
-        }
-        | VectorOp::CryptoUnary {
-            destination,
-            source,
-            ..
-        } => Ok(vector_bit(destination)? | vector_source_mask(source)?),
-        VectorOp::Permute128 {
-            destination,
-            left,
-            right,
-            ..
-        }
-        | VectorOp::Insert128 {
-            destination,
-            left,
-            right,
-            ..
-        }
-        | VectorOp::FpBinary {
-            destination,
-            left,
-            right,
-            ..
-        }
-        | VectorOp::DotProduct {
-            destination,
-            left,
-            right,
-            ..
-        }
-        | VectorOp::Binary {
-            destination,
-            left,
-            right,
-            ..
-        }
-        | VectorOp::CryptoBinary {
-            destination,
-            left,
-            right,
-            ..
-        } => Ok(vector_bit(destination)? | vector_bit(left)? | vector_source_mask(right)?),
-        VectorOp::Extract128 {
-            destination,
-            source,
-            ..
-        } => {
-            let dst = match destination {
-                VectorDestination::Register(register) => vector_bit(register)?,
-                VectorDestination::Memory(_) => 0,
-            };
-            Ok(dst | vector_bit(source)?)
-        }
-        VectorOp::ScalarInsert {
-            destination,
-            left,
-            source,
-            ..
-        }
-        | VectorOp::InsertLane {
-            destination,
-            left,
-            source,
-            ..
-        } => Ok(vector_bit(destination)? | vector_bit(left)? | vector_bit(source)?),
-        VectorOp::Convert {
-            destination,
-            left,
-            source,
-            ..
-        }
-        | VectorOp::Shuffle {
-            destination,
-            left,
-            source,
-            ..
-        }
-        | VectorOp::FpUnary {
-            destination,
-            left,
-            source,
-            ..
-        }
-        | VectorOp::Round {
-            destination,
-            left,
-            source,
-            ..
-        } => Ok(vector_bit(destination)? | vector_bit(left)? | vector_source_mask(source)?),
-        VectorOp::ToInteger { source, .. } => vector_source_mask(source),
-        VectorOp::FromGeneral { destination, .. } => vector_bit(destination),
-        VectorOp::InsertGeneral {
-            destination, left, ..
-        }
-        | VectorOp::FromInteger {
-            destination, left, ..
-        } => Ok(vector_bit(destination)? | vector_bit(left)?),
-        VectorOp::ExtractGeneral { source, .. }
-        | VectorOp::ToGeneral { source, .. }
-        | VectorOp::Mask { source, .. } => vector_bit(source),
-        VectorOp::Compare { left, right, .. }
-        | VectorOp::Predicate { left, right, .. }
-        | VectorOp::MinMax { left, right, .. }
-        | VectorOp::Test { left, right } => Ok(vector_bit(left)? | vector_source_mask(right)?),
-        VectorOp::MaskMemory { register, mask, .. } => {
-            Ok(vector_bit(register)? | vector_bit(mask)?)
-        }
-        VectorOp::PartialMemory { register, left, .. } => {
-            Ok(vector_bit(register)? | vector_bit(left)?)
-        }
-        VectorOp::Select {
-            destination,
-            left,
-            right,
-            mask,
-            ..
-        } => Ok(vector_bit(destination)?
-            | vector_bit(left)?
-            | vector_bit(mask)?
-            | vector_source_mask(right)?),
-        VectorOp::Hash {
-            destination,
-            left,
-            right,
-            third,
-            ..
-        } => {
-            let mut mask =
-                vector_bit(destination)? | vector_bit(left)? | vector_source_mask(right)?;
-            if let Some(third) = third {
-                mask |= vector_bit(third)?;
-            }
-            Ok(mask)
-        }
     }
 }
 

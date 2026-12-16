@@ -173,4 +173,25 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
         RecoveryTable::decode(0x20, &encoded).err(),
         Some(RecoveryError::Encoding)
     );
+
+    // 编码侧相对偏移超出 i64 范围同样对称报错。
+    let overflow_layout = Layout {
+        bindings: vec![Binding {
+            register: Register::Gpr(0),
+            location: Location::GuestPc(u64::MAX),
+        }],
+        ..Layout::default()
+    };
+    let single_point = [StatePoint {
+        start: 0,
+        end: 4,
+        pc: Pc::Guest(0),
+        layout: 0,
+        memory: false,
+        clear_vectors: 0,
+    }];
+    assert_eq!(
+        RecoveryTable::encode(0, &single_point, &[overflow_layout]).err(),
+        Some(RecoveryError::Encoding)
+    );
 }

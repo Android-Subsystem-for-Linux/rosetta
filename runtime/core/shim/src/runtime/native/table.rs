@@ -101,8 +101,11 @@ impl Region {
     }
 
     /// 匿名私有页丢弃后按需重新清零。
-    pub(super) fn clear(&self) -> io::Result<()> {
-        // SAFETY: 范围正是本 Region 的映射；调用方已排空全部读者。
+    ///
+    /// # Safety
+    /// 调用方须保证无并发读者依赖本区域中原有非零条目，且清零不会破坏调用方维护的不变量。
+    pub(super) unsafe fn clear(&self) -> io::Result<()> {
+        // SAFETY: 范围正是本 Region 的映射；调用方已满足并发排空前提。
         if unsafe {
             libc::madvise(
                 self.address.as_ptr().cast(),
@@ -191,8 +194,11 @@ impl JumpTables {
         }
     }
 
-    /// 调用方已排空全部执行者。保留叶映射供同一地址空间继续使用。
-    pub(in crate::runtime) fn clear(&self) -> io::Result<()> {
+    /// 清空全部跳转表条目与查找缓存；保留叶映射供同一地址空间继续使用。
+    ///
+    /// # Safety
+    /// 调用方须已排空全部使用本 `JumpTables` 的执行者，且没有并发插入/查找正在读取叶表。
+    pub(in crate::runtime) unsafe fn clear(&self) -> io::Result<()> {
         for table in &self.tables {
             for leaf in table
                 .leaves
@@ -200,23 +206,29 @@ impl JumpTables {
                 .expect("jump table leaves poisoned")
                 .iter()
             {
-                leaf.clear()?;
+                // SAFETY: 沿用 `clear` 前提：全部执行者已排空。
+                unsafe { leaf.clear() }?;
             }
         }
-        LookupCache::clear(self.id)
+        // SAFETY: 沿用 `clear` 前提：全部执行者已排空。
+        unsafe { LookupCache::clear(self.id) }
     }
 
-    /// 地址空间整窗释放（调用方已排空全部执行者）：先清查找缓存，再按表确认根槽
-    /// 归零后释放全部叶映射；根映射基址与 id 保持不变，跳过对即将解除映射的叶做
-    /// 重复 MADV_DONTNEED。
-    pub(in crate::runtime) fn reset(&self) -> io::Result<()> {
-        LookupCache::clear(self.id)?;
+    /// 地址空间整窗释放：先清查找缓存，再按表确认根槽归零后释放全部叶映射；
+    /// 根映射基址与 id 保持不变，跳过对即将解除映射的叶做重复 MADV_DONTNEED。
+    ///
+    /// # Safety
+    /// 调用方须已排空全部使用本 `JumpTables` 的执行者；叶映射释放后不得再被旧代码解引用。
+    pub(in crate::runtime) unsafe fn reset(&self) -> io::Result<()> {
+        // SAFETY: 沿用 `reset` 前提：全部执行者已排空。
+        unsafe { LookupCache::clear(self.id) }?;
         for table in &self.tables {
             let mut leaves = table.leaves.lock().expect("jump table leaves poisoned");
             if leaves.is_empty() {
                 continue;
             }
-            table.root.clear()?;
+            // SAFETY: 全部执行者已排空，先将根槽清零再释放叶映射。
+            unsafe { table.root.clear() }?;
             leaves.clear();
             leaves.shrink_to_fit();
         }
@@ -266,13 +278,14 @@ impl JumpTable {
         }
         let slot = self.root.entry(JumpLayout::root_index(pc));
         if slot.load(Ordering::Acquire) == 0 {
-            let leaf = Region::new(1 << JumpLayout::leaf_bits(self.isa))?;
-            // 新叶全为 0；Release 让生成码经地址依赖看到完整的叶。
-            slot.store(leaf.base(), Ordering::Release);
-            self.leaves
-                .lock()
-                .expect("jump table leaves poisoned")
-                .push(leaf);
+            let mut leaves = self.leaves.lock().expect("jump table leaves poisoned");
+            if slot.load(Ordering::Acquire) == 0 {
+                let leaf = Region::new(1 << JumpLayout::leaf_bits(self.isa))?;
+                let base = leaf.base();
+                // 先将叶托管进 leaves 再以 Release 发布根槽指针，确保异常或 OOM 时绝不留悬空槽。
+                leaves.push(leaf);
+                slot.store(base, Ordering::Release);
+            }
         }
         Ok(self
             .leaf(pc)

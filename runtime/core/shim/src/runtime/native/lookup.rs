@@ -82,7 +82,8 @@ impl LookupCache {
     /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 Frame.lookup 的基址。
     pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<[u64; 2]> {
         if self.tables.load(Ordering::Relaxed) != tables {
-            self.region.clear()?;
+            // SAFETY: 所属线程尚未进入生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
+            unsafe { self.region.clear() }?;
             self.reset_vacant();
             self.tables.store(tables, Ordering::Relaxed);
         }
@@ -122,16 +123,21 @@ impl LookupCache {
     }
 
     pub(in crate::runtime) fn invalidate(&self) -> io::Result<()> {
-        self.region.clear()?;
+        // SAFETY: 所属线程已退出生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
+        unsafe { self.region.clear() }?;
         self.reset_vacant();
         Ok(())
     }
 
-    /// tables 的代码区回收时调用，它的执行者已经全部排空。
-    pub(in crate::runtime) fn clear(tables: u64) -> io::Result<()> {
+    /// tables 的代码区回收时调用，清空所有绑定该组表的线程查找缓存。
+    ///
+    /// # Safety
+    /// 调用方须已排空全部使用 `tables` 的执行者，没有线程正在原生代码中读取对应缓存。
+    pub(in crate::runtime) unsafe fn clear(tables: u64) -> io::Result<()> {
         for cache in Self::live() {
             if cache.tables.load(Ordering::Relaxed) == tables {
-                cache.region.clear()?;
+                // SAFETY: 沿用 `clear` 前提：使用 `tables` 的全部执行者已排空。
+                unsafe { cache.region.clear() }?;
                 cache.reset_vacant();
             }
         }

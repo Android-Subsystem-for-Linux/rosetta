@@ -14,53 +14,35 @@ mod mmap;
 mod store;
 #[cfg(test)]
 pub(in crate::runtime) mod tests;
+mod worker;
 
 use self::{
-    codec::{decode_envelope, encode_envelope},
-    store::{Budget, MAX_PACKAGE, MappedStore},
+    codec::decode_envelope,
+    store::{Budget, MappedStore},
+    worker::Command,
 };
 use crate::{
     backend::{CachedPackage, MaterializedPackage},
     source::{Isa, Source},
     target::Target,
 };
-use rustix::fs::{FlockOperation, flock};
 use std::{
-    fs::{self, File},
     io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock, mpsc},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
 };
 
 const PENDING_COMMANDS: usize = 256;
-const WRITE_BATCH_MAX: usize = 32;
-const LOCK_REOPEN_LIMIT: usize = 8;
+/// 连续冷未命中达到该阈值时 `stat` 核对 `meta` inode，识别 `code_cache` 清空重建。
+const INODE_CHECK_MISS_THRESHOLD: u32 = 64;
 pub(super) const MIN_INSTRUCTIONS: usize = 3;
 /// 预扫描快速键取入口连续字节数（受入口页剩余字节裁剪）。
 pub(super) const FAST_PREFIX_BYTES: usize = 16;
-
-enum Command {
-    Store(u128, u64, Box<CachedPackage>),
-    /// 旧一代命中原样前移到当前代，零解压零重压。
-    Promote(u128, u64, Vec<u8>),
-    #[cfg(test)]
-    Flush(mpsc::SyncSender<()>),
-    Stop,
-}
-
-enum PendingWrite {
-    Store(u128, u64, Box<CachedPackage>),
-    Promote(u128, u64, Vec<u8>),
-}
-
-enum BatchEnd {
-    Continue,
-    #[cfg(test)]
-    Flush(mpsc::SyncSender<()>),
-    Stop,
-}
 
 struct ActiveCache {
     target: Target,
@@ -68,6 +50,7 @@ struct ActiveCache {
     budget: Budget,
     /// 读者共享只读视图（无锁探测），仅代际轮换或首次初始化时短暂取写锁重映射。
     reader: Arc<RwLock<Option<MappedStore>>>,
+    consecutive_misses: AtomicU32,
     sender: mpsc::SyncSender<Command>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -117,13 +100,14 @@ impl Cache {
         let worker_dir = directory.clone();
         let join = std::thread::Builder::new()
             .name("shim-cache".into())
-            .spawn(move || Self::run(&worker_dir, budget, &shared, &receiver))?;
+            .spawn(move || worker::run(&worker_dir, budget, &shared, &receiver))?;
         Ok(Self {
             active: Some(ActiveCache {
                 target,
                 directory,
                 budget,
                 reader,
+                consecutive_misses: AtomicU32::new(0),
                 sender,
                 join: Mutex::new(Some(join)),
             }),
@@ -170,7 +154,8 @@ impl Cache {
         if digest == 0 { 1 } else { digest }
     }
 
-    /// 从已有 `Source` 派生入口前缀快速键（用于单测或回退路径）。
+    /// 从反汇编后的真实 `Source` 字节派生入口前缀快速键（落盘与精确查表的唯一口径；
+    /// 当入口段长度覆盖 `FAST_PREFIX_BYTES.min(page_rem)` 时与预扫描快速键严格一致）。
     pub(super) fn fast_key_for_source(entry: u64, source: &Source) -> u64 {
         let page_rem = 4096usize - (entry as usize & 0xfff);
         let want = FAST_PREFIX_BYTES.min(page_rem);
@@ -186,9 +171,11 @@ impl Cache {
         Self::fast_key(source.isa(), entry, prefix)
     }
 
-    /// 在持有短读锁前同步代际（仅当 `epoch` 变化或尚未打开时取写锁重映射）。
-    fn with_reader<R>(&self, f: impl FnOnce(&MappedStore) -> Option<R>) -> Option<R> {
-        let active = self.active.as_ref()?;
+    /// 在持有短读锁前同步代际（仅当 `current_gen` 变化或尚未打开时取写锁重映射）。
+    fn with_reader<R>(
+        active: &ActiveCache,
+        f: impl FnOnce(&MappedStore) -> Option<R>,
+    ) -> Option<R> {
         {
             let guard = active.reader.read().ok()?;
             if let Some(store) = guard.as_ref()
@@ -216,8 +203,63 @@ impl Cache {
         f(store)
     }
 
-    /// `Block::scan` 前置快速查询：按入口前缀键在无锁共享表探测候选，解压后调用
-    /// `read_segments` 读取实际 guest 代码段并核对 128 位精确键，命中直通 L1。
+    #[inline]
+    fn note_hit(active: &ActiveCache) {
+        if active.consecutive_misses.load(Ordering::Relaxed) != 0 {
+            active.consecutive_misses.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// 连续冷未命中达阈值时执行一次轻量 `stat` 核对 `meta` inode，修复清空 `code_cache`
+    /// 后只读进程滞留于已 unlink inode 的问题；返回是否已重新映射到有效存储。
+    fn note_miss(active: &ActiveCache) -> bool {
+        if active.consecutive_misses.fetch_add(1, Ordering::Relaxed) + 1
+            < INODE_CHECK_MISS_THRESHOLD
+        {
+            return false;
+        }
+        if active.consecutive_misses.swap(0, Ordering::Relaxed) >= INODE_CHECK_MISS_THRESHOLD {
+            return Self::check_meta_inode(active);
+        }
+        false
+    }
+
+    fn check_meta_inode(active: &ActiveCache) -> bool {
+        let current_stat = MappedStore::meta_stat(&active.directory);
+        let needs_reopen = {
+            let Ok(guard) = active.reader.read() else {
+                return false;
+            };
+            match (guard.as_ref(), current_stat) {
+                (Some(store), Some(id)) => store.meta_id() != id,
+                (Some(_), None) | (None, Some(_)) => true,
+                (None, None) => false,
+            }
+        };
+        if !needs_reopen {
+            return false;
+        }
+        let Ok(mut guard) = active.reader.try_write() else {
+            return false;
+        };
+        let Some(id) = current_stat else {
+            *guard = None;
+            return false;
+        };
+        if guard.as_ref().map(MappedStore::meta_id) == Some(id) {
+            return true;
+        }
+        if let Ok(opened) = MappedStore::open_readonly(&active.directory, active.budget) {
+            let reopened = opened.is_some();
+            *guard = opened;
+            return reopened;
+        }
+        false
+    }
+
+    /// `Block::scan` 前置快速查询：先在短 `reader` 读锁内探测并拷贝匹配 `fast_key` 的
+    /// 候选压缩载荷，释放 `reader` 锁后再解码并调用 `read_segments` 校验 128 位精确键，
+    /// 避免 `reader` 与 `AddressSpace` 形成嵌套锁序。
     pub(super) fn candidate_fast(
         &self,
         isa: Isa,
@@ -226,37 +268,66 @@ impl Cache {
         mut read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
     ) -> Option<MaterializedPackage> {
         let active = self.active.as_ref()?;
-        let hit = self.with_reader(|store| {
-            let ((package, source), exact_key, payload, old) =
-                store.probe_fast(fast_key, |exact_key, payload| {
-                    let package = decode_envelope(payload).ok()?;
-                    if package.isa() != isa || !package.deferred_deltas().is_empty() {
-                        return None;
-                    }
-                    let source = read_segments(package.source_segments())?;
-                    if Self::key(entry, &source, &[]) != exact_key {
-                        return None;
-                    }
-                    Some((package, source))
-                })?;
-            let promote = old.then(|| (exact_key, payload.to_vec()));
-            Some((package, source, promote))
-        })?;
-        let (package, source, promote) = hit;
-        let materialized = package
-            .materialize(entry, source, Vec::new(), active.target)
-            .ok()?;
-        if let Some((exact_key, payload)) = promote {
-            active
-                .sender
-                .try_send(Command::Promote(exact_key, fast_key, payload))
-                .ok();
+        if let Some(hit) = Self::probe_fast_once(active, isa, entry, fast_key, &mut read_segments) {
+            Self::note_hit(active);
+            return Some(hit);
         }
-        log::debug!("persistent cache fast hit: isa={isa:?} entry={entry:#x}");
-        Some(materialized)
+        if Self::note_miss(active)
+            && let Some(hit) =
+                Self::probe_fast_once(active, isa, entry, fast_key, &mut read_segments)
+        {
+            Self::note_hit(active);
+            return Some(hit);
+        }
+        None
     }
 
-    /// 完整 `Source` 精确查询：用于回退路径（含 `deferred` 块）与单测。
+    fn probe_fast_once(
+        active: &ActiveCache,
+        isa: Isa,
+        entry: u64,
+        fast_key: u64,
+        read_segments: &mut impl FnMut(&[(i64, u32)]) -> Option<Source>,
+    ) -> Option<MaterializedPackage> {
+        let candidates = Self::with_reader(active, |store| {
+            let mut found: Vec<(u128, Vec<u8>, bool)> = Vec::new();
+            store.for_each_fast(fast_key, |exact_key, payload, old| {
+                if !found.iter().any(|(key, _, _)| *key == exact_key) {
+                    found.push((exact_key, payload.to_vec(), old));
+                }
+            });
+            (!found.is_empty()).then_some(found)
+        })?;
+        for (exact_key, payload, old) in candidates {
+            let Ok(package) = decode_envelope(&payload) else {
+                continue;
+            };
+            if package.isa() != isa || !package.deferred_deltas().is_empty() {
+                continue;
+            }
+            let Some(source) = read_segments(package.source_segments()) else {
+                continue;
+            };
+            if Self::key(entry, &source, &[]) != exact_key {
+                continue;
+            }
+            let Ok(materialized) = package.materialize(entry, source, Vec::new(), active.target)
+            else {
+                continue;
+            };
+            if old {
+                active
+                    .sender
+                    .try_send(Command::Promote(exact_key, fast_key, payload))
+                    .ok();
+            }
+            log::debug!("persistent cache fast hit: isa={isa:?} entry={entry:#x}");
+            return Some(materialized);
+        }
+        None
+    }
+
+    /// 完整 `Source` 精确查询：用于回退路径（含 `deferred` 块与短块）与单测。
     pub(super) fn candidate(
         &self,
         key: u128,
@@ -269,7 +340,28 @@ impl Cache {
         if source.execution_entry().is_some() || !source.reads().is_empty() {
             return None;
         }
-        let (package, promote) = self.with_reader(|store| {
+        if let Some(hit) = Self::find_candidate(active, key, fast_key, entry, source, deferred) {
+            Self::note_hit(active);
+            return Some(hit);
+        }
+        if Self::note_miss(active)
+            && let Some(hit) = Self::find_candidate(active, key, fast_key, entry, source, deferred)
+        {
+            Self::note_hit(active);
+            return Some(hit);
+        }
+        None
+    }
+
+    fn find_candidate(
+        active: &ActiveCache,
+        key: u128,
+        fast_key: u64,
+        entry: u64,
+        source: &Source,
+        deferred: &[u64],
+    ) -> Option<MaterializedPackage> {
+        let (package, promote) = Self::with_reader(active, |store| {
             let (payload, old) = store.find_exact(key, fast_key)?;
             let package = decode_envelope(payload).ok()?;
             let promote = old.then(|| payload.to_vec());
@@ -331,174 +423,6 @@ impl Cache {
         }
     }
 
-    fn collect_command(command: Command, pending: &mut Vec<PendingWrite>) -> BatchEnd {
-        match command {
-            Command::Store(key, fast_key, package) => {
-                pending.push(PendingWrite::Store(key, fast_key, package));
-                BatchEnd::Continue
-            }
-            Command::Promote(key, fast_key, payload) => {
-                pending.push(PendingWrite::Promote(key, fast_key, payload));
-                BatchEnd::Continue
-            }
-            #[cfg(test)]
-            Command::Flush(done) => BatchEnd::Flush(done),
-            Command::Stop => BatchEnd::Stop,
-        }
-    }
-
-    fn encode_batch(pending: &mut Vec<PendingWrite>) -> Vec<(u128, u64, Vec<u8>)> {
-        let mut encoded = Vec::with_capacity(pending.len());
-        for item in pending.drain(..) {
-            match item {
-                PendingWrite::Store(key, fast_key, package) => match encode_envelope(&package) {
-                    Ok(payload) if payload.len() <= MAX_PACKAGE => {
-                        encoded.push((key, fast_key, payload));
-                    }
-                    Ok(_) => {}
-                    Err(error) => log::debug!("persistent cache encode skipped: {error}"),
-                },
-                PendingWrite::Promote(key, fast_key, payload) if payload.len() <= MAX_PACKAGE => {
-                    encoded.push((key, fast_key, payload));
-                }
-                PendingWrite::Promote(_, _, _) => {}
-            }
-        }
-        encoded
-    }
-
-    fn run(
-        directory: &Path,
-        budget: Budget,
-        reader: &RwLock<Option<MappedStore>>,
-        receiver: &mpsc::Receiver<Command>,
-    ) {
-        let mut lock = match MappedStore::open_lock(directory) {
-            Ok(lock) => Some(lock),
-            Err(error) => {
-                log::warn!(
-                    "persistent cache {} unavailable: {error}",
-                    directory.display()
-                );
-                None
-            }
-        };
-        let mut writer: Option<MappedStore> = None;
-        if let Some(file) = lock.as_mut()
-            && Self::lock_directory(directory, file).is_ok()
-        {
-            match MappedStore::open_writable(directory, budget) {
-                Ok(opened) => {
-                    writer = Some(opened);
-                    if let Ok(Some(ro)) = MappedStore::open_readonly(directory, budget) {
-                        *reader.write().expect("cache reader poisoned") = Some(ro);
-                    }
-                }
-                Err(error) => {
-                    log::warn!(
-                        "persistent cache {} init skipped: {error}",
-                        directory.display()
-                    );
-                }
-            }
-            let _ = flock(&*file, FlockOperation::Unlock);
-        }
-
-        let mut pending = Vec::with_capacity(WRITE_BATCH_MAX);
-        while let Ok(first) = receiver.recv() {
-            pending.clear();
-            let mut end = Self::collect_command(first, &mut pending);
-            while matches!(end, BatchEnd::Continue) && pending.len() < WRITE_BATCH_MAX {
-                match receiver.try_recv() {
-                    Ok(command) => end = Self::collect_command(command, &mut pending),
-                    Err(_) => break,
-                }
-            }
-            if !pending.is_empty()
-                && let Some(file) = lock.as_mut()
-            {
-                let encoded = Self::encode_batch(&mut pending);
-                if !encoded.is_empty()
-                    && let Err(error) =
-                        Self::append_batch(directory, budget, file, &mut writer, reader, &encoded)
-                {
-                    log::debug!("persistent cache batch store skipped: {error}");
-                }
-            }
-            match end {
-                BatchEnd::Continue => {}
-                #[cfg(test)]
-                BatchEnd::Flush(done) => {
-                    let _ = done.send(());
-                }
-                BatchEnd::Stop => break,
-            }
-        }
-    }
-
-    /// 持锁后核对 `(st_dev, st_ino)` 是否仍指向当前目录里的 `lock` 文件：平台清空
-    /// `code_cache` 后旧 FD 指向已 unlink 的 inode，必须重建目录并重开 `lock` 再加锁。
-    fn lock_directory(directory: &Path, lock: &mut File) -> io::Result<()> {
-        for _ in 0..LOCK_REOPEN_LIMIT {
-            flock(&*lock, FlockOperation::LockExclusive)?;
-            let held = lock.metadata()?;
-            if held.nlink() > 0
-                && let Ok(current) = fs::metadata(directory.join("lock"))
-                && current.dev() == held.dev()
-                && current.ino() == held.ino()
-            {
-                return Ok(());
-            }
-            let _ = flock(&*lock, FlockOperation::Unlock);
-            fs::create_dir_all(directory)?;
-            *lock = MappedStore::open_lock(directory)?;
-        }
-        Err(io::Error::other(
-            "persistent cache lock replaced repeatedly",
-        ))
-    }
-
-    fn append_batch(
-        directory: &Path,
-        budget: Budget,
-        lock: &mut File,
-        writer: &mut Option<MappedStore>,
-        reader: &RwLock<Option<MappedStore>>,
-        batch: &[(u128, u64, Vec<u8>)],
-    ) -> io::Result<()> {
-        Self::lock_directory(directory, lock)?;
-        let result = (|| {
-            if writer.is_none() {
-                *writer = Some(MappedStore::open_writable(directory, budget)?);
-            }
-            if let Some(store) = writer.as_mut() {
-                store.append_batch(batch)?;
-                let writer_meta = store.meta_id();
-                if let Ok(mut guard) = reader.write() {
-                    match guard.as_mut() {
-                        Some(ro) if ro.meta_id() != writer_meta => {
-                            if let Ok(Some(fresh)) = MappedStore::open_readonly(directory, budget) {
-                                *guard = Some(fresh);
-                            }
-                        }
-                        Some(ro) if ro.needs_remap() => {
-                            let _ = ro.remap();
-                        }
-                        None => {
-                            if let Ok(Some(ro)) = MappedStore::open_readonly(directory, budget) {
-                                *guard = Some(ro);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(())
-        })();
-        let _ = flock(&*lock, FlockOperation::Unlock);
-        result
-    }
-
     #[cfg(test)]
     pub(super) fn flush(&self) {
         let Some(active) = &self.active else {
@@ -513,7 +437,10 @@ impl Cache {
     /// 两代里的包数。
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.with_reader(|store| Some(store.len())).unwrap_or(0)
+        self.active
+            .as_ref()
+            .and_then(|active| Self::with_reader(active, |store| Some(store.len())))
+            .unwrap_or(0)
     }
 }
 

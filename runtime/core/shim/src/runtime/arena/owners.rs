@@ -175,8 +175,12 @@ impl Owners {
         owners.get(index).copied()
     }
 
-    /// 起点不小于 `mark` 的产物都已撤销且没有执行者。
-    pub(super) fn truncate(&self, mark: usize, page_size: usize) -> io::Result<()> {
+    /// 截断 `mark` 之后的产物登记并重建保留前缀的页目录。
+    ///
+    /// # Safety
+    /// 调用方须已排空全部可能调用 `find` 的并发执行者与信号处理路径，且起点不小于
+    /// `mark` 的产物均已撤销。
+    pub(super) unsafe fn truncate(&self, mark: usize, page_size: usize) -> io::Result<()> {
         let keep = self.published().partition_point(|owner| owner.start < mark);
         self.len.store(keep, Ordering::Release);
         Self::dontneed_tail(

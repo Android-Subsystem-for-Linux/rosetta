@@ -1,0 +1,222 @@
+//! AArch64 访存与地址计算的指令字编码辅助及有效地址发射。
+
+use super::{CompileError, Compiler};
+use crate::ir::*;
+use dynasm::dynasm;
+use dynasmrt::DynasmApi;
+
+const ADD_IMM64: u32 = 0x9100_0000;
+const SUB_IMM64: u32 = 0xd100_0000;
+const ADD_SHIFTED_REG64: u32 = 0x8b00_0000;
+const ADD_EXTENDED_REG64: u32 = 0x8b20_0000;
+const MEM_IMM9_BASE: u32 = 0x3800_0000;
+const MEM_UIMM12_BASE: u32 = 0x3900_0000;
+const MEM_REG_OFFSET_BASE: u32 = 0x3820_0800;
+const PAIR_BASE: u32 = 0x2800_0000;
+
+pub(super) const MEM_UNSCALED: u32 = 0;
+pub(super) const MEM_POST_INDEX: u32 = 1;
+pub(super) const MEM_PRE_INDEX: u32 = 3;
+
+pub(super) const PAIR_POST_INDEX: u32 = 1;
+pub(super) const PAIR_SIGNED_OFFSET: u32 = 2;
+pub(super) const PAIR_PRE_INDEX: u32 = 3;
+
+const fn extend_encoding(extend: Extend) -> u32 {
+    match extend {
+        Extend::Uxtw => 2,
+        Extend::Lsl => 3,
+        Extend::Sxtw => 6,
+        Extend::Sxtx => 7,
+    }
+}
+
+/// `ADD/SUB Xd, Xn, #imm12{, LSL #12}`。
+pub(super) const fn add_sub_imm(
+    subtract: bool,
+    rd: u32,
+    rn: u32,
+    imm12: u32,
+    shift12: bool,
+) -> u32 {
+    let opcode = if subtract { SUB_IMM64 } else { ADD_IMM64 };
+    let shift = if shift12 { 1 << 22 } else { 0 };
+    opcode | shift | (imm12 << 10) | (rn << 5) | rd
+}
+
+/// `ADD Xd, Xn, Xm`（无移位）。
+pub(super) const fn add_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    ADD_SHIFTED_REG64 | (rm << 16) | (rn << 5) | rd
+}
+
+/// `ADD Xd, Xn, Wm/Xm, <extend> {#shift}`。
+pub(super) const fn add_extended_reg(rd: u32, rn: u32, rm: u32, extend: Extend, shift: u32) -> u32 {
+    ADD_EXTENDED_REG64
+        | (rm << 16)
+        | (extend_encoding(extend) << 13)
+        | (shift << 10)
+        | (rn << 5)
+        | rd
+}
+
+/// 替换指令字中的目的寄存器字段 `Rd`（bits 0..5）。
+pub(super) const fn with_rd(word: u32, rd: u32) -> u32 {
+    (word & !31) | rd
+}
+
+/// 单寄存器访存 9 位有符号位移（未缩放 / 前索引 / 后索引）寻址字段。
+pub(super) const fn mem_imm9_fields(offset: i32, mode: u32, rn: u32) -> u32 {
+    MEM_IMM9_BASE | (((offset as u32) & 511) << 12) | (mode << 10) | (rn << 5)
+}
+
+/// 单寄存器访存 12 位按宽度缩放无符号位移寻址字段。
+pub(super) const fn mem_uimm12_fields(scaled_offset: u32, rn: u32) -> u32 {
+    MEM_UIMM12_BASE | (scaled_offset << 10) | (rn << 5)
+}
+
+/// 单寄存器访存寄存器偏移 `[Xn, Wm/Xm, <extend> {#scale}]` 寻址字段。
+pub(super) const fn mem_reg_fields(rn: u32, rm: u32, extend: Extend, scaled: bool) -> u32 {
+    let s = if scaled { 1 << 12 } else { 0 };
+    MEM_REG_OFFSET_BASE | (rm << 16) | (extend_encoding(extend) << 13) | s | (rn << 5)
+}
+
+/// 成对访存 `LDP/STP` 7 位按宽度缩放有符号位移寻址字段。
+pub(super) const fn pair_fields(scaled_offset: i64, mode: u32, rn: u32) -> u32 {
+    PAIR_BASE | (mode << 23) | (((scaled_offset as u32) & 127) << 15) | (rn << 5)
+}
+
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate conversions"
+)]
+impl Compiler {
+    /// x16 = guest 有效地址。
+    pub(in crate::backend) fn address(
+        &mut self,
+        address: Address,
+        base: u8,
+    ) -> Result<(), CompileError> {
+        self.effective_address(address, base, false, 16)
+    }
+
+    /// X{result} = guest 有效地址（LEA）：只有最后一条写 result，之前的步骤在 x16。
+    /// result 不被打断成只写一半的值。
+    pub(in crate::backend) fn address_into(
+        &mut self,
+        address: Address,
+        base: u8,
+        result: u8,
+    ) -> Result<(), CompileError> {
+        self.effective_address(address, base, false, result)
+    }
+
+    /// x16 = B + guest 有效地址：窗口加法并入最后一步，`[Xn]` 与 32 位截断各省一条。
+    pub(in crate::backend) fn host_address(
+        &mut self,
+        address: Address,
+        base: u8,
+    ) -> Result<(), CompileError> {
+        self.effective_address(address, base, true, 16)
+    }
+
+    fn effective_address(
+        &mut self,
+        address: Address,
+        base: u8,
+        window: bool,
+        result: u8,
+    ) -> Result<(), CompileError> {
+        if let Some((_, relative)) = address.constant()
+            && !relative
+        {
+            self.rebase_safe = false;
+        }
+        // 各步骤写 x16；最后一步留在 last，结束时把 Rd 换成 result 再发射。其余直接
+        // 发射的代码之前先送出 last，保持原顺序。
+        let mut last: Option<u32> = None;
+        let flush = |compiler: &mut Self, last: &mut Option<u32>| {
+            if let Some(word) = last.take() {
+                compiler.code.push_u32(word);
+            }
+        };
+        // 第一条运算直接读基址寄存器，不先复制到 x16；寄存器 31 在这些编码里是 SP，
+        // 不是基址的 XZR，因此仍先复制。
+        let mut source = if base == 31 {
+            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+            16
+        } else {
+            u32::from(base)
+        };
+        if let Some(index) = address.index {
+            if index.shift > 4 {
+                return Err(CompileError::Unsupported("address index shift"));
+            }
+            let register = self.read(Value::Register(index.register), 17)?;
+            // ADD (extended register) 也覆盖 X64 的 LSL；不修改 NZCV。
+            last = Some(add_extended_reg(
+                16,
+                source,
+                u32::from(register),
+                index.extend,
+                u32::from(index.shift),
+            ));
+            source = 16;
+        }
+        if address.displacement != 0 {
+            let amount = address.displacement.unsigned_abs();
+            // ADD/SUB (immediate)：12 位立即数，可左移 12 位；24 位以内至多两条。
+            let subtract = address.displacement < 0;
+            if amount < 1 << 24 {
+                for (shift12, part) in [(true, amount >> 12), (false, amount & 0xfff)] {
+                    if part != 0 {
+                        flush(self, &mut last);
+                        last = Some(add_sub_imm(subtract, 16, source, part as u32, shift12));
+                        source = 16;
+                    }
+                }
+            } else {
+                flush(self, &mut last);
+                self.constant(17, address.displacement as u64);
+                last = Some(add_reg(16, source, 17));
+                source = 16;
+            }
+        }
+        // 剩余的截断、段基址与窗口加法：ADD 的扩展寄存器形式同时完成 32 位零扩展。
+        if address.segment.is_some() {
+            flush(self, &mut last);
+        }
+        let tls = address
+            .segment
+            .map(|slot| u32::from(self.read_tls(slot, 17)));
+        let mut addends = tls.into_iter().chain(window.then_some(27));
+        let result = u32::from(result);
+        match addends.next() {
+            None if address.address32 => {
+                flush(self, &mut last);
+                dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8))
+            }
+            None => match last.take() {
+                Some(word) => self.code.push_u32(with_rd(word, result)),
+                None if source != result => {
+                    dynasm!(self.code; .arch aarch64; mov X(result as u8), X(source as u8))
+                }
+                None => {}
+            },
+            Some(first) => {
+                flush(self, &mut last);
+                // ADD Xd, Xn, Xm / ADD Xd, Xn, Wm, UXTW。
+                let mut word = if address.address32 {
+                    add_extended_reg(16, first, source, Extend::Uxtw, 0)
+                } else {
+                    add_reg(16, first, source)
+                };
+                for addend in addends {
+                    self.code.push_u32(word);
+                    word = add_reg(16, 16, addend);
+                }
+                self.code.push_u32(with_rd(word, result));
+            }
+        }
+        Ok(())
+    }
+}
