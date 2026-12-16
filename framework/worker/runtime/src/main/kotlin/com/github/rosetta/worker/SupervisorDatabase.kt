@@ -95,9 +95,6 @@ abstract class SupervisorDatabase : RoomDatabase() {
         @Query("SELECT component FROM workers WHERE component IS NOT NULL")
         suspend fun occupiedComponents(): List<String>
 
-        @Query("SELECT COUNT(*) FROM workers WHERE component IS NOT NULL")
-        suspend fun occupiedCount(): Int
-
         @Insert suspend fun insert(row: WorkerRow)
 
         @Query(

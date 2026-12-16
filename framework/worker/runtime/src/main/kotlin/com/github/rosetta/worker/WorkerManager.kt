@@ -150,11 +150,6 @@ class WorkerManager(
         store.ready(id, connection.component)
     }
 
-    suspend fun adopt(value: WorkerRef) {
-        connect(value.launch, true, value)
-        ready(value.id)
-    }
-
     /** Calls the Worker's management interface, which every role shares. */
     suspend fun <Result> callWorker(
         id: WorkerId,

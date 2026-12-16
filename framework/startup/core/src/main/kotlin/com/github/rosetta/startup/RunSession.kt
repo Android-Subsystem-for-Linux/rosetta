@@ -21,6 +21,8 @@ internal class RunSession(
         listeners.forEach { listener ->
             try {
                 action(listener)
+            } catch (e: Error) {
+                throw e
             } catch (_: Throwable) {
                 // Isolate listener exceptions so observability hooks never break startup.
             }

@@ -17,14 +17,18 @@ import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerInfo
 import com.github.rosetta.worker.parcel.WorkerRequest
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,14 +43,17 @@ class SupervisorService : ComponentService() {
 
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val tree = CompletableDeferred<WorkerTree>()
+    private val cleanedUp = AtomicBoolean(false)
     private lateinit var workers: WorkerManager
+    private var startJob: Job? = null
+
+    @Volatile private var openedDatabase: SupervisorDatabase? = null
 
     // Startup owns partially created managers and must report failure to every waiter.
     @Suppress("TooGenericExceptionCaught")
     override fun onCreate() {
         super.onCreate()
-        scope.launch {
-            var database: SupervisorDatabase? = null
+        startJob = scope.launch {
             try {
                 val opened = coroutineScope {
                     val db = async {
@@ -60,7 +67,7 @@ class SupervisorService : ComponentService() {
                     cleanup.await()
                     db.await()
                 }
-                database = opened
+                openedDatabase = opened
                 workers = WorkerManager(
                     this@SupervisorService,
                     opened.workerStore(roles),
@@ -77,18 +84,14 @@ class SupervisorService : ComponentService() {
                 tree.complete(created)
                 Log.i(TAG, "Kotlin supervisor 就绪")
                 created.startPersistent()
+            } catch (cancel: CancellationException) {
+                tree.completeExceptionally(cancel)
+                throw cancel
             } catch (error: Throwable) {
                 tree.completeExceptionally(error)
                 Log.e(TAG, "supervisor 启动失败", error)
                 try {
-                    withContext(NonCancellable) {
-                        if (::workers.isInitialized) workers.close()
-                        database?.close()
-                        startupEngine.invalidate(
-                            SupervisorStartupTasks.TASK_DATABASE,
-                            SupervisorStartupTasks.TASK_ASSET_CLEANUP,
-                        )
-                    }
+                    withContext(NonCancellable) { closeManagers(awaitStartup = false) }
                 } finally {
                     stopSelf()
                 }
@@ -170,17 +173,32 @@ class SupervisorService : ComponentService() {
 
     override fun onDestroy() {
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable + Dispatchers.IO) { closeManagers() }
+            withContext(NonCancellable + Dispatchers.IO) { closeManagers(awaitStartup = true) }
         }
         super.onDestroy()
     }
 
-    private suspend fun closeManagers() {
+    private suspend fun closeManagers(awaitStartup: Boolean) {
+        if (awaitStartup) {
+            runCatching {
+                withTimeout(SHUTDOWN_TIMEOUT) { startJob?.cancelAndJoin() }
+            }.onFailure { error -> Log.e(TAG, "Waiting for supervisor startup failed", error) }
+        }
+        if (!cleanedUp.compareAndSet(false, true)) return
         runCatching {
             withTimeout(SHUTDOWN_TIMEOUT) {
-                val currentTree = if (tree.isCompleted && !tree.isCancelled) tree.await() else null
-                currentTree.use { _ ->
+                val currentTree = if (tree.isCompleted && !tree.isCancelled) {
+                    runCatching { tree.await() }.getOrNull()
+                } else {
+                    null
+                }
+                if (currentTree != null) {
+                    currentTree.use { _ ->
+                        if (::workers.isInitialized) workers.close()
+                    }
+                } else {
                     if (::workers.isInitialized) workers.close()
+                    openedDatabase?.close()
                 }
             }
         }.onFailure { error -> Log.e(TAG, "Supervisor shutdown failed", error) }

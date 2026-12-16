@@ -50,9 +50,24 @@ class UnixServerSocket private constructor() : ServerSocket() {
         fun newInstance(): UnixServerSocket = UnixServerSocket()
     }
 
-    /** first: bind 出的 fd 持有者;second: 监听者(同 fd,不持有)。 */
+    private class BoundState(
+        val holder: LocalSocket,
+        val server: LocalServerSocket,
+        val wakeRead: FileDescriptor,
+        val wakeWrite: FileDescriptor,
+    ) {
+        fun closeQuietly() {
+            runQuietly { holder.close() }
+            runQuietly { Os.close(wakeRead) }
+            runQuietly { Os.close(wakeWrite) }
+        }
+    }
+
+    /** 绑定后的监听 socket 与唤醒管道；生命周期由 activeAccepts 与 close() 协同回收。 */
     @Volatile
-    private var pair: Pair<LocalSocket, LocalServerSocket>? = null
+    private var state: BoundState? = null
+
+    private var activeAccepts = 0
 
     @Volatile
     private var local: UnixAddress? = null
@@ -87,6 +102,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
             if (bound) throw SocketException("Socket is already bound")
 
             val holder = LocalSocket()
+            var wakePipe: Array<FileDescriptor>? = null
             try {
                 holder.bind(endpoint.address)
                 val fd = holder.fileDescriptor
@@ -100,79 +116,112 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 // SO_RCVBUF 设在监听 socket 上,且逐个应用到 accept 产物(见 accept)。
                 receiveBufferSize?.let { holder.receiveBufferSize = it }
                 if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
-                pair = holder to server
+                wakePipe = Os.pipe()
+                state = BoundState(holder, server, wakePipe[0], wakePipe[1])
                 local = endpoint
                 bound = true
             } catch (t: Throwable) {
                 runQuietly { holder.close() }
+                wakePipe?.let { pipe ->
+                    runQuietly { Os.close(pipe[0]) }
+                    runQuietly { Os.close(pipe[1]) }
+                }
                 throw t
             }
         }
     }
 
     override fun accept(): Socket {
-        val s = pair ?: throw SocketException("Socket is not bound")
+        if (!bound) throw SocketException("Socket is not bound")
         if (closed.get()) throw SocketException("Socket is closed")
         synchronized(acceptLock) {
-            val fd = s.first.fileDescriptor ?: throw SocketException("Socket is closed")
-            while (true) {
-                awaitReadable(fd)
-                val c = try {
-                    s.second.accept()
-                } catch (e: IOException) {
-                    if (closed.get()) {
-                        throw SocketException("Socket is closed").also {
-                            it.initCause(e)
+            val boundState = synchronized(stateLock) {
+                if (closed.get()) throw SocketException("Socket is closed")
+                val st = state ?: throw SocketException("Socket is not bound")
+                activeAccepts++
+                st
+            }
+            try {
+                val fd = boundState.holder.fileDescriptor
+                    ?: throw SocketException("Socket is closed")
+                while (true) {
+                    awaitReadable(fd, boundState.wakeRead)
+                    if (closed.get()) throw SocketException("Socket is closed")
+                    val c = try {
+                        boundState.server.accept()
+                    } catch (e: IOException) {
+                        if (closed.get()) {
+                            throw SocketException("Socket is closed").also {
+                                it.initCause(e)
+                            }
                         }
+                        throw e
                     }
-                    throw e
+                    if (closed.get()) {
+                        runQuietly { c.close() }
+                        throw SocketException("Socket is closed")
+                    }
+                    // 抽象 UDS 名字可被其他应用猜到；只接受本应用 UID。
+                    val trusted = try {
+                        c.peerCredentials.uid == Process.myUid()
+                    } catch (_: IOException) {
+                        false
+                    }
+                    if (!trusted) {
+                        runQuietly { c.close() }
+                        continue
+                    }
+                    val accepted = UnixSocket.accepted(
+                        c,
+                        local ?: throw SocketException("Socket is not bound"),
+                    )
+                    receiveBufferSize?.let {
+                        runQuietly { accepted.receiveBufferSize = it }
+                    }
+                    return accepted
                 }
-                // 抽象 UDS 名字可被其他应用猜到；只接受本应用 UID。
-                val trusted = try {
-                    c.peerCredentials.uid == Process.myUid()
-                } catch (_: IOException) {
-                    false
+            } finally {
+                val toClose = synchronized(stateLock) {
+                    activeAccepts--
+                    if (activeAccepts == 0 && closed.get()) {
+                        state.also { state = null }
+                    } else {
+                        null
+                    }
                 }
-                if (!trusted) {
-                    runQuietly { c.close() }
-                    continue
-                }
-                val accepted = UnixSocket.accepted(
-                    c,
-                    local ?: throw SocketException("Socket is not bound"),
-                )
-                receiveBufferSize?.let {
-                    runQuietly { accepted.receiveBufferSize = it }
-                }
-                return accepted
+                toClose?.closeQuietly()
             }
         }
     }
 
     /**
-     * SO_TIMEOUT = accept 超时:poll(POLLIN, timeout)。
-     * timeout=0 → 无限等待;close → poll 返回 POLLNVAL → SocketException。
+     * SO_TIMEOUT = accept 超时:同时 poll 监听 fd 与关闭唤醒管道。
+     * timeout=0 → waitMs=-1 零空载唤醒;close() 写唤醒管道立即返回 SocketException。
      */
-    private fun awaitReadable(fd: FileDescriptor) {
+    private fun awaitReadable(fd: FileDescriptor, wakeRead: FileDescriptor) {
         val timeout = soTimeout
         val deadline = if (timeout > 0) {
             System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
         } else {
             0L
         }
-        val pollFd = StructPollfd().apply {
+        val listenPoll = StructPollfd().apply {
             this.fd = fd
             events = OsConstants.POLLIN.toShort()
         }
-        val fds = arrayOf(pollFd)
+        val wakePoll = StructPollfd().apply {
+            this.fd = wakeRead
+            events = OsConstants.POLLIN.toShort()
+        }
+        val fds = arrayOf(listenPoll, wakePoll)
         while (true) {
             if (closed.get()) throw SocketException("Socket is closed")
             val waitMs = if (timeout > 0) {
                 val remain = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (remain <= 0) throw SocketTimeoutException("Accept timed out")
-                remain.coerceIn(1, 100).toInt()
+                remain.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             } else {
-                100 // close() 跨线程关闭 fd 不保证立即唤醒 poll。
+                -1
             }
             val n = try {
                 Os.poll(fds, waitMs)
@@ -189,7 +238,10 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 }
                 continue
             }
-            if (pollFd.revents.toInt() and OsConstants.POLLNVAL != 0) {
+            if (wakePoll.revents.toInt() != 0 || closed.get()) {
+                throw SocketException("Socket is closed")
+            }
+            if (listenPoll.revents.toInt() and OsConstants.POLLNVAL != 0) {
                 throw SocketException("Socket is closed")
             }
             // POLLIN/POLLERR/其他:交给紧随的 accept 得出真实结果。
@@ -200,11 +252,21 @@ class UnixServerSocket private constructor() : ServerSocket() {
     override fun close() {
         val toClose = synchronized(stateLock) {
             if (!closed.compareAndSet(false, true)) return
-            pair?.first.also { pair = null }
+            val st = state ?: return
+            if (activeAccepts == 0) {
+                state = null
+                st
+            } else {
+                // 在锁内写入 1 字节唤醒阻塞中的 poll，并对监听 fd 执行 shutdown 唤醒可能正在执行的 accept；
+                // 真正的 FD 关闭延迟到最后一个 accept 退出，消除跨线程 FD 复用竞态。
+                runQuietly { Os.write(st.wakeWrite, byteArrayOf(1), 0, 1) }
+                runQuietly {
+                    st.holder.fileDescriptor?.let { Os.shutdown(it, OsConstants.SHUT_RDWR) }
+                }
+                null
+            }
         }
-        // LocalServerSocket(fd) 不持有 fd,关 holder 即关监听 fd;
-        // 阻塞中的 accept 经 POLLNVAL/EBADF 感知。
-        toClose?.close()
+        toClose?.closeQuietly()
     }
 
     override fun isClosed(): Boolean = closed.get()
@@ -233,21 +295,24 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (size <= 0) throw IllegalArgumentException("size 须为正: $size")
         synchronized(stateLock) {
             receiveBufferSize = size
-            pair?.first?.receiveBufferSize = size
+            if (!closed.get()) state?.holder?.receiveBufferSize = size
         }
     }
 
-    override fun getReceiveBufferSize(): Int =
-        receiveBufferSize ?: pair?.first?.receiveBufferSize ?: 0
+    override fun getReceiveBufferSize(): Int = receiveBufferSize ?: synchronized(stateLock) {
+        if (closed.get()) 0 else state?.holder?.receiveBufferSize ?: 0
+    }
 
     /** 真实 setsockopt,但 SO_REUSEADDR 对 AF_UNIX 无实际效果(内核忽略)。 */
     override fun setReuseAddress(on: Boolean) {
         synchronized(stateLock) {
             reuseAddress = on
-            pair?.first?.fileDescriptor?.setSockOpt(
-                OsConstants.SO_REUSEADDR,
-                if (on) 1 else 0,
-            )
+            if (!closed.get()) {
+                state?.holder?.fileDescriptor?.setSockOpt(
+                    OsConstants.SO_REUSEADDR,
+                    if (on) 1 else 0,
+                )
+            }
         }
     }
 
@@ -259,7 +324,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
 
     /** 监听 fd(未绑定/已关闭为 null)。 */
     val fileDescriptor: FileDescriptor?
-        get() = pair?.first?.fileDescriptor
+        get() = if (closed.get()) null else state?.holder?.fileDescriptor
 
     override fun toString(): String = "UnixServerSocket[addr=$local, closed=${closed.get()}]"
 }

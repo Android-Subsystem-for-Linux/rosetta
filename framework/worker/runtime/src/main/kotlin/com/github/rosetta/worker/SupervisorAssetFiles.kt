@@ -11,6 +11,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.worker.parcel.AssetFileResult
+import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -20,15 +21,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 
 /** One FD per canonical asset name, kept for the lifetime of :supervisor. */
 internal class SupervisorAssetFiles(
     private val context: Context,
     private val scope: CoroutineScope,
-) {
+) : Closeable {
     private val opened = ConcurrentHashMap<String, Deferred<ParcelFileDescriptor>>()
     private val reportedFallback = AtomicBoolean()
+    private val closed = AtomicBoolean()
 
     suspend fun open(name: String): AssetFileResult {
         require(
@@ -50,8 +53,23 @@ internal class SupervisorAssetFiles(
 
     // One creator per name, on the instance scope so a cancelled caller cannot
     // abort another request; different names never wait for each other.
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun share(name: String): ParcelFileDescriptor {
-        val file = opened.computeIfAbsent(name) { scope.async { create(name) } }
+        if (closed.get()) throw ErrnoException("open $name", OsConstants.ECANCELED)
+        val file = opened.computeIfAbsent(name) {
+            scope.async { create(name) }.also { deferred ->
+                deferred.invokeOnCompletion {
+                    if (closed.get() && !deferred.isCancelled) {
+                        runCatching { deferred.getCompleted().close() }.onFailure {}
+                    }
+                }
+            }
+        }
+        if (closed.get()) {
+            opened.remove(name, file)
+            file.cancel()
+            throw ErrnoException("open $name", OsConstants.ECANCELED)
+        }
         return try {
             file.await()
         } catch (error: CancellationException) {
@@ -60,6 +78,20 @@ internal class SupervisorAssetFiles(
             // A failed create is not worth caching; the next request retries.
             opened.remove(name, file)
             throw error
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val entries = opened.values.toList()
+        opened.clear()
+        for (deferred in entries) {
+            if (deferred.isCompleted && !deferred.isCancelled) {
+                runCatching { deferred.getCompleted().close() }.onFailure {}
+            } else {
+                deferred.cancel()
+            }
         }
     }
 

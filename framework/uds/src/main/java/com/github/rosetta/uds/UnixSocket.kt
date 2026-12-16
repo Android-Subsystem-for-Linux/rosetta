@@ -33,6 +33,7 @@ package com.github.rosetta.uds
 
 import android.net.Credentials
 import android.net.LocalSocket
+import android.system.ErrnoException
 import android.system.OsConstants
 import java.io.FileDescriptor
 import java.io.IOException
@@ -156,6 +157,10 @@ class UnixSocket private constructor(
             if (closed.get()) throw SocketException("Socket is closed")
             if (connected) throw SocketException("Socket is already connected")
             val c = conn ?: LocalSocket().also { conn = it }
+            if (closed.get()) {
+                discardConn(c)
+                throw SocketException("Socket is closed")
+            }
             if (timeout > 0) {
                 // 边界:LocalSocket.connect(addr, timeout) 未实现(直接 throw)。
                 // IO 调度器执行阻塞 connect；到期关闭 socket。
@@ -190,7 +195,12 @@ class UnixSocket private constructor(
                     throw it
                 }
             } else {
-                c.connect(address.address)
+                try {
+                    c.connect(address.address)
+                } catch (t: Throwable) {
+                    discardConn(c)
+                    throw t
+                }
                 if (closed.get()) {
                     discardConn(c)
                     throw SocketException("Socket is closed")
@@ -217,7 +227,16 @@ class UnixSocket private constructor(
                 throw IllegalArgumentException("Unsupported address type: $bindpoint")
             }
             val c = conn ?: LocalSocket().also { conn = it }
-            c.bind(bindpoint.address)
+            if (closed.get()) {
+                discardConn(c)
+                throw SocketException("Socket is closed")
+            }
+            try {
+                c.bind(bindpoint.address)
+            } catch (t: Throwable) {
+                discardConn(c)
+                throw t
+            }
             localBound = bindpoint
             bound = true
             applyOptions(c)
@@ -271,11 +290,22 @@ class UnixSocket private constructor(
         isWrite && outputShutdown ->
             SocketException("Socket output is shutdown").also { it.initCause(e) }
 
-        soTimeout > 0 && e.message?.contains("Try again") == true ->
+        soTimeout > 0 && isTimeoutError(e) ->
             SocketTimeoutException(if (isWrite) "Write timed out" else "Read timed out")
                 .also { it.initCause(e) }
 
         else -> e
+    }
+
+    private fun isTimeoutError(e: IOException): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is ErrnoException) {
+                return cur.errno == OsConstants.EAGAIN
+            }
+            cur = cur.cause
+        }
+        return e.message?.contains("Try again") == true
     }
 
     private inner class UnixInputStream(private val raw: InputStream) : InputStream() {

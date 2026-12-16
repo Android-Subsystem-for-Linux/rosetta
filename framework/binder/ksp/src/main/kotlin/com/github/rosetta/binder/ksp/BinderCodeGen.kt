@@ -234,6 +234,9 @@ internal object BinderCodeGen {
         body.addStatement("data.enforceInterface(DESCRIPTOR)")
         if (method.kind == MethodKind.SUSPEND) {
             body.addStatement("val header = readAsyncHeader(data)")
+            if (method.params.isNotEmpty()) {
+                body.beginControlFlow("dispatchAsyncRead(header)")
+            }
         }
         for ((idx, param) in method.params.withIndex()) {
             body.add("val p%L = %L\n", idx, BinderParcelCodecGen.emitRead("data", param.type))
@@ -263,6 +266,9 @@ internal object BinderCodeGen {
                 body.beginControlFlow("dispatchAsync(header, %L)", writeResult)
                 body.addStatement("impl.%L(%L)", method.name, callArgs)
                 body.endControlFlow()
+                if (method.params.isNotEmpty()) {
+                    body.endControlFlow()
+                }
             }
 
             MethodKind.SYNC -> {

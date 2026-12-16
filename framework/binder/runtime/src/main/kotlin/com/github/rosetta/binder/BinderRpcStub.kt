@@ -38,17 +38,14 @@ abstract class BinderRpcStub(
         lateinit var job: Job
     }
 
-    private class ClientWatch(
-        val replyBinder: IBinder,
-        val onDied: (IBinder, ClientWatch) -> Unit,
-    ) {
-        val calls = HashSet<ActiveCall>()
-        val recipient = IBinder.DeathRecipient { onDied(replyBinder, this) }
-    }
-
     private val activeCalls = ConcurrentHashMap<CallKey, ActiveCall>()
-    private val watchLock = Any()
-    private val clientWatches = HashMap<IBinder, ClientWatch>()
+    private val clientDeaths = BinderDeathTracker<ActiveCall> { toCancel ->
+        for (entry in toCancel) {
+            activeCalls.remove(entry.key, entry)
+            entry.cancelledByClient.set(true)
+            entry.job.cancel()
+        }
+    }
 
     protected abstract fun onMethodTransact(code: Int, data: Parcel, reply: Parcel?): Boolean
 
@@ -77,6 +74,15 @@ abstract class BinderRpcStub(
             "Missing reply router IBinder on $descriptor"
         },
     )
+
+    protected fun dispatchAsyncRead(header: AsyncHeader, block: () -> Unit) {
+        try {
+            block()
+        } catch (error: Throwable) {
+            sendReplyError(header.replyBinder, header.callId, error)
+            if (error is Error) throw error
+        }
+    }
 
     protected fun <T> dispatchAsync(
         header: AsyncHeader,
@@ -163,50 +169,18 @@ abstract class BinderRpcStub(
         }
     }
 
-    private fun registerCall(key: CallKey, replyBinder: IBinder, entry: ActiveCall): Boolean {
-        synchronized(watchLock) {
-            val existing = clientWatches[replyBinder]
-            if (existing != null) {
-                existing.calls.add(entry)
-                activeCalls[key] = entry
-                return true
-            }
-            val watch = ClientWatch(replyBinder, ::onClientDied)
-            try {
-                replyBinder.linkToDeath(watch.recipient, 0)
-            } catch (_: RemoteException) {
-                return false
-            }
-            watch.calls.add(entry)
-            clientWatches[replyBinder] = watch
+    private fun registerCall(key: CallKey, replyBinder: IBinder, entry: ActiveCall): Boolean = try {
+        clientDeaths.register(replyBinder, entry) {
             activeCalls[key] = entry
-            return true
         }
+        true
+    } catch (_: RemoteException) {
+        false
     }
 
     private fun unregisterCall(key: CallKey, replyBinder: IBinder, entry: ActiveCall) {
         activeCalls.remove(key, entry)
-        synchronized(watchLock) {
-            val watch = clientWatches[replyBinder] ?: return
-            watch.calls.remove(entry)
-            if (watch.calls.isEmpty()) {
-                clientWatches.remove(replyBinder)
-                unlinkQuietly(replyBinder, watch.recipient)
-            }
-        }
-    }
-
-    private fun onClientDied(replyBinder: IBinder, watch: ClientWatch) {
-        val toCancel = synchronized(watchLock) {
-            if (clientWatches[replyBinder] !== watch) return
-            clientWatches.remove(replyBinder)
-            watch.calls.toList().also { watch.calls.clear() }
-        }
-        for (entry in toCancel) {
-            activeCalls.remove(entry.key, entry)
-            entry.cancelledByClient.set(true)
-            entry.job.cancel()
-        }
+        clientDeaths.unregister(replyBinder, entry)
     }
 
     private fun <T> sendReplyOk(
@@ -248,14 +222,6 @@ abstract class BinderRpcStub(
             // Client died before receiving the error reply.
         } finally {
             parcel.recycle()
-        }
-    }
-
-    private fun unlinkQuietly(target: IBinder, recipient: IBinder.DeathRecipient) {
-        try {
-            target.unlinkToDeath(recipient, 0)
-        } catch (_: NoSuchElementException) {
-            // Already unlinked.
         }
     }
 

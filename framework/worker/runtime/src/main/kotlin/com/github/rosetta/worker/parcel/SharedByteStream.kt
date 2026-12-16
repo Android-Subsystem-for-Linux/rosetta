@@ -2,6 +2,9 @@ package com.github.rosetta.worker.parcel
 
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.github.rosetta.proto.hosted.StreamControl
 import java.io.Closeable
 import java.io.FileInputStream
@@ -11,8 +14,11 @@ import java.io.OutputStream
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.parcelize.IgnoredOnParcel
 import kotlinx.parcelize.Parcelize
 
@@ -30,12 +36,38 @@ class SharedByteStream(
     }
 
     @IgnoredOnParcel
+    private val readMutex = Mutex()
+
+    @IgnoredOnParcel
+    private val closeLock = Any()
+
+    @IgnoredOnParcel
+    private val closed = AtomicBoolean(false)
+
+    @IgnoredOnParcel
+    private var activeReads = 0
+
+    @IgnoredOnParcel
     private val reader = lazy { Reader() }
 
     /** Advances destination by the bytes read. A successful end of stream returns -1. */
     suspend fun read(destination: ByteBuffer): Int {
         if (!destination.hasRemaining()) return 0
-        return runInterruptible(Dispatchers.IO) { reader.value.read(destination) }
+        return readMutex.withLock {
+            synchronized(closeLock) {
+                if (closed.get()) throw IOException("Shared byte stream is closed")
+                activeReads++
+            }
+            try {
+                runInterruptible(Dispatchers.IO) { reader.value.read(destination) }
+            } finally {
+                val closeNow = synchronized(closeLock) {
+                    activeReads--
+                    activeReads == 0 && closed.get()
+                }
+                if (closeNow) closeDescriptors()
+            }
+        }
     }
 
     suspend fun copyTo(output: OutputStream): Long {
@@ -53,15 +85,29 @@ class SharedByteStream(
     }
 
     override fun close() {
-        control.use {
-            memory.use {
-                if (reader.isInitialized()) reader.value.close()
+        val closeNow = synchronized(closeLock) {
+            if (!closed.compareAndSet(false, true)) return
+            if (activeReads == 0) {
+                true
+            } else {
+                // Wake any blocked control-socket read without closing the FD number yet.
+                runCatching {
+                    Os.shutdown(control.fileDescriptor, OsConstants.SHUT_RDWR)
+                }.onFailure {}
+                false
             }
         }
+        if (closeNow) closeDescriptors()
     }
 
-    private inner class Reader : Closeable {
-        private val data = FileInputStream(memory.fileDescriptor).channel
+    private fun closeDescriptors() {
+        runCatching { control.close() }.onFailure {}
+        runCatching { memory.close() }.onFailure {}
+    }
+
+    private inner class Reader {
+        // ParcelFileDescriptor owns both FDs; control keeps interruptible blocking reads while
+        // data uses stateless Os.pread so cancelling one read never permanently closes `memory`.
         private val input = Channels.newInputStream(FileInputStream(control.fileDescriptor).channel)
             .buffered()
         private val output =
@@ -79,7 +125,7 @@ class SharedByteStream(
             val oldLimit = state.limit()
             state.limit(state.position() + count)
             val received = try {
-                data.read(destination, (slotOffset + consumed).toLong())
+                preadSlice(destination, (slotOffset + consumed).toLong())
             } finally {
                 state.limit(oldLimit)
             }
@@ -90,6 +136,17 @@ class SharedByteStream(
                 slotOffset = (slotOffset + slotBytes) % capacity
             }
             return received
+        }
+
+        private fun preadSlice(destination: ByteBuffer, offset: Long): Int {
+            while (true) {
+                try {
+                    return Os.pread(memory.fileDescriptor, destination, offset)
+                } catch (e: ErrnoException) {
+                    if (e.errno == OsConstants.EINTR && !closed.get()) continue
+                    throw IOException("Shared byte stream pread failed at $offset", e)
+                }
+            }
         }
 
         private fun nextSlot(): Boolean {
@@ -113,10 +170,6 @@ class SharedByteStream(
 
                 else -> throw IOException("Unexpected shared byte stream frame ${frame.kindCase}")
             }
-        }
-
-        override fun close() {
-            input.use { output.use { data.close() } }
         }
     }
 

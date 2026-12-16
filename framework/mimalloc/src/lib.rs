@@ -11,14 +11,14 @@ unsafe extern "C" {
     fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;
     fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void;
     fn mi_realloc_aligned(p: *mut c_void, newsize: usize, alignment: usize) -> *mut c_void;
-    fn mi_free(p: *mut c_void);
+    fn mi_free_size_aligned(p: *mut c_void, size: usize, alignment: usize);
     fn mi_collect(force: bool);
 }
 
 /// Process-shared `mimalloc` global allocator dynamically linked against `libmimalloc`.
 pub struct MiMalloc;
 
-// SAFETY: `mi_malloc_aligned`, `mi_zalloc_aligned`, `mi_realloc_aligned`, and `mi_free`
+// SAFETY: `mi_malloc_aligned`, `mi_zalloc_aligned`, `mi_realloc_aligned`, and `mi_free_size_aligned`
 // satisfy Rust's `GlobalAlloc` layout, alignment, null-pointer, and thread-safety contracts.
 unsafe impl GlobalAlloc for MiMalloc {
     #[inline]
@@ -34,9 +34,9 @@ unsafe impl GlobalAlloc for MiMalloc {
     }
 
     #[inline]
-    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        // SAFETY: Caller upholds `GlobalAlloc::dealloc` ownership of `ptr`.
-        unsafe { mi_free(ptr.cast()) };
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` ownership of `ptr` with matching `layout`.
+        unsafe { mi_free_size_aligned(ptr.cast(), layout.size(), layout.align()) };
     }
 
     #[inline]

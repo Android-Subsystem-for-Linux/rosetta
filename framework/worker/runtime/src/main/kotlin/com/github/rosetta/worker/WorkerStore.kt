@@ -5,6 +5,7 @@ import com.github.rosetta.worker.parcel.ProcessState
 import com.github.rosetta.worker.parcel.WorkerDescription
 import com.github.rosetta.worker.parcel.WorkerId
 import com.github.rosetta.worker.parcel.WorkerLaunch
+import java.util.concurrent.atomic.AtomicInteger
 
 class WorkerStore internal constructor(
     private val database: SupervisorDatabase,
@@ -29,6 +30,7 @@ class WorkerStore internal constructor(
     class ComponentsExhausted : IllegalStateException("Worker components exhausted")
 
     private val dao = database.workers()
+    private val nextComponentCursor = AtomicInteger(0)
 
     /** A child needs a live parent; any Worker name must be globally free, including dead holders. */
     suspend fun reserve(
@@ -50,9 +52,20 @@ class WorkerStore internal constructor(
                 throw NameTaken(name)
             }
             val occupied = dao.occupiedComponents().toSet()
-            val component = components.firstOrNull { it !in occupied }
-                ?: throw ComponentsExhausted()
+            val count = components.size
+            val start = if (count > 0) Math.floorMod(nextComponentCursor.get(), count) else 0
+            var chosenIdx = -1
+            for (offset in 0 until count) {
+                val idx = (start + offset) % count
+                if (components[idx] !in occupied) {
+                    chosenIdx = idx
+                    break
+                }
+            }
+            if (chosenIdx < 0) throw ComponentsExhausted()
+            val component = components[chosenIdx]
             dao.insert(WorkerRow(launch.id, launch.role, snapshot, component, parent, name))
+            nextComponentCursor.set((chosenIdx + 1) % count)
             component
         }
     }
@@ -66,8 +79,6 @@ class WorkerStore internal constructor(
     suspend fun children(parent: WorkerId): List<Record> = dao.children(parent).map(::record)
 
     suspend fun named(name: String): Record? = dao.named(name)?.let(::record)
-
-    suspend fun occupiedCount(): Int = dao.occupiedCount()
 
     suspend fun describe(value: WorkerDescription) {
         check(

@@ -9,10 +9,10 @@ import android.os.IBinder
 import android.os.RemoteException
 import com.github.rosetta.binder.BinderRpc
 import com.github.rosetta.worker.parcel.WorkerId
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Mechanical AMS connection; the birth ID guards stop requests, with no role/owner/DAO routing. */
 class ServiceBinding(
@@ -63,6 +64,7 @@ class ServiceBinding(
                 binder.linkToDeath(deathRecipient, 0)
             } catch (_: RemoteException) {
                 finish()
+                return
             }
             connected.complete(remote)
             if (stopRequested.get()) stop()
@@ -179,13 +181,15 @@ class ServiceBinding(
         }
     }
 
+    private class CallResult<R>(val value: R)
+
     suspend fun <R> call(timeout: Duration = CALL_TIMEOUT, action: suspend () -> R): R {
-        try {
-            return withTimeout(timeout) { action() }
-        } catch (error: CancellationException) {
+        val result = withTimeoutOrNull(timeout) { CallResult(action()) }
+        if (result == null) {
             stop()
-            throw error
+            throw TimeoutException("Worker call timed out after $timeout")
         }
+        return result.value
     }
 
     fun stop() {

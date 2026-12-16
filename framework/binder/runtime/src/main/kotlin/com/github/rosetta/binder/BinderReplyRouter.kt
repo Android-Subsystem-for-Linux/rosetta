@@ -7,6 +7,7 @@ import android.os.Parcel
 import android.os.RemoteException
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -19,16 +20,27 @@ internal object BinderReplyRouter : Binder() {
     const val DESCRIPTOR: String = "com.github.rosetta.binder.IReplyRouter"
     const val TX_REPLY: Int = FIRST_CALL_TRANSACTION
 
+    private const val STATE_PENDING_SEND = 0
+    private const val STATE_SENDING = 1
+    private const val STATE_SENT = 2
+    private const val STATE_CANCELLED = 3
+
     private val nextCallId = AtomicLong(1L)
     private val pending = ConcurrentHashMap<Long, PendingCall<*>>()
-    private val watchLock = Any()
-    private val watches = HashMap<IBinder, TargetWatch>()
+    private val deathTracker = BinderDeathTracker<Long> { ids ->
+        val error = DeadObjectException()
+        for (id in ids) {
+            pending.remove(id)?.fail(error)
+        }
+    }
 
     private class PendingCall<T>(
         val target: IBinder,
         private val cont: CancellableContinuation<T>,
         private val readResult: (Parcel) -> T,
     ) {
+        val sendState = AtomicInteger(STATE_PENDING_SEND)
+
         fun deliverReply(data: Parcel) {
             val status = data.readInt()
             val outcome = if (status == BinderRpc.STATUS_OK) {
@@ -50,11 +62,6 @@ internal object BinderReplyRouter : Binder() {
         }
     }
 
-    private class TargetWatch(val target: IBinder) {
-        val callIds = HashSet<Long>()
-        val recipient = IBinder.DeathRecipient { onTargetDied(target, this) }
-    }
-
     suspend fun <T> call(
         target: IBinder,
         descriptor: String,
@@ -67,7 +74,7 @@ internal object BinderReplyRouter : Binder() {
         pending[callId] = entry
 
         try {
-            registerWatch(target, callId)
+            deathTracker.register(target, callId)
         } catch (error: RemoteException) {
             pending.remove(callId, entry)
             cont.resumeWith(Result.failure(error))
@@ -76,8 +83,13 @@ internal object BinderReplyRouter : Binder() {
 
         cont.invokeOnCancellation {
             if (pending.remove(callId, entry)) {
-                unregisterWatch(target, callId)
-                sendCancel(target, descriptor, callId)
+                deathTracker.unregister(target, callId)
+                // Only send TX_CANCEL directly once the request has been queued; otherwise the
+                // sender either skips transact (PENDING_SEND) or sends TX_CANCEL right after
+                // transact returns (SENDING) so FIFO oneway ordering is preserved.
+                if (entry.sendState.getAndSet(STATE_CANCELLED) == STATE_SENT) {
+                    sendCancel(target, descriptor, callId)
+                }
             }
         }
 
@@ -87,17 +99,24 @@ internal object BinderReplyRouter : Binder() {
             data.writeLong(callId)
             data.writeStrongBinder(this)
             writeArgs(data)
+            if (!entry.sendState.compareAndSet(STATE_PENDING_SEND, STATE_SENDING)) {
+                return@suspendCancellableCoroutine
+            }
             val sent = target.transact(txCode, data, null, FLAG_ONEWAY)
             if (!sent) {
+                entry.sendState.set(STATE_CANCELLED)
                 if (pending.remove(callId, entry)) {
-                    unregisterWatch(target, callId)
+                    deathTracker.unregister(target, callId)
                     val error = RemoteException("Binder rejected tx=$txCode on $descriptor")
                     cont.resumeWith(Result.failure(error))
                 }
+            } else if (!entry.sendState.compareAndSet(STATE_SENDING, STATE_SENT)) {
+                sendCancel(target, descriptor, callId)
             }
         } catch (error: Throwable) {
+            entry.sendState.set(STATE_CANCELLED)
             if (pending.remove(callId, entry)) {
-                unregisterWatch(target, callId)
+                deathTracker.unregister(target, callId)
                 cont.resumeWith(Result.failure(error))
             }
             if (error is Error) throw error
@@ -117,47 +136,10 @@ internal object BinderReplyRouter : Binder() {
         data.enforceInterface(DESCRIPTOR)
         val callId = data.readLong()
         val entry = pending.remove(callId) ?: return true
-        unregisterWatch(entry.target, callId)
+        deathTracker.unregister(entry.target, callId)
         // Unparcel synchronously before onTransact returns so FD-bearing replies stay valid.
         entry.deliverReply(data)
         return true
-    }
-
-    private fun registerWatch(target: IBinder, callId: Long) {
-        synchronized(watchLock) {
-            val existing = watches[target]
-            if (existing != null) {
-                existing.callIds.add(callId)
-                return
-            }
-            val created = TargetWatch(target)
-            target.linkToDeath(created.recipient, 0)
-            created.callIds.add(callId)
-            watches[target] = created
-        }
-    }
-
-    private fun unregisterWatch(target: IBinder, callId: Long) {
-        synchronized(watchLock) {
-            val watch = watches[target] ?: return
-            watch.callIds.remove(callId)
-            if (watch.callIds.isEmpty()) {
-                watches.remove(target)
-                unlinkQuietly(target, watch.recipient)
-            }
-        }
-    }
-
-    private fun onTargetDied(target: IBinder, watch: TargetWatch) {
-        val ids = synchronized(watchLock) {
-            if (watches[target] !== watch) return
-            watches.remove(target)
-            watch.callIds.toList().also { watch.callIds.clear() }
-        }
-        val error = DeadObjectException()
-        for (id in ids) {
-            pending.remove(id)?.fail(error)
-        }
     }
 
     private fun sendCancel(target: IBinder, descriptor: String, callId: Long) {
@@ -170,14 +152,6 @@ internal object BinderReplyRouter : Binder() {
             // Target already dead; server-side jobs terminate with the process.
         } finally {
             data.recycle()
-        }
-    }
-
-    private fun unlinkQuietly(target: IBinder, recipient: IBinder.DeathRecipient) {
-        try {
-            target.unlinkToDeath(recipient, 0)
-        } catch (_: NoSuchElementException) {
-            // Already unlinked.
         }
     }
 }

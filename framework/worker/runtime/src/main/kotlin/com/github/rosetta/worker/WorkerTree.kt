@@ -28,9 +28,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -57,7 +57,7 @@ class WorkerTree(
     )
     private val assets = SupervisorAssetFiles(context, scope)
     private val mutex = Mutex()
-    private val slotReleased = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val slotGeneration = MutableStateFlow(0L)
 
     // Workers being stopped on request; their death removes the record instead of leaving one.
     private val reaping = mutableSetOf<WorkerId>()
@@ -215,9 +215,19 @@ class WorkerTree(
     suspend fun stop(id: WorkerId) {
         val record = store.get(id) ?: return
         val alive = record.state != ProcessState.DEAD
-        if (alive) mutex.withLock { reaping += id }
+        if (alive) {
+            mutex.withLock { reaping += id }
+            // Mark STOPPING before stopping children so the parent cannot spawn new children
+            // that escape this cascade.
+            store.stopping(id)
+        }
         // A dead Worker's children go too, in case its death is still being handled.
-        for (child in store.children(id)) stop(child.id)
+        val children = store.children(id)
+        if (children.isNotEmpty()) {
+            coroutineScope {
+                children.map { child -> async { stop(child.id) } }.awaitAll()
+            }
+        }
         if (alive) {
             workers.stop(id)
             workers.awaitDeath(id)
@@ -227,9 +237,14 @@ class WorkerTree(
     }
 
     private suspend fun died(id: WorkerId) {
-        slotReleased.tryEmit(Unit)
+        slotGeneration.update { it + 1L }
         val record = store.get(id) ?: return
-        for (child in store.children(id)) stop(child.id)
+        val children = store.children(id)
+        if (children.isNotEmpty()) {
+            coroutineScope {
+                children.map { child -> async { stop(child.id) } }.awaitAll()
+            }
+        }
         val requested = mutex.withLock { reaping.remove(id) }
         val persistentArgs = if (record.parent == null) {
             factories.get(record.launch.role).persistentArguments
@@ -264,15 +279,14 @@ class WorkerTree(
             }.awaitAll()
         }
         withTimeout(COMPONENT_RELEASE_TIMEOUT) {
+            var seen = slotGeneration.value
             while (true) {
-                slotReleased
-                    .onSubscription { emit(Unit) }
-                    .first { store.occupiedCount() < WorkerServiceGroup.Count }
                 try {
                     action()
                     return@withTimeout
                 } catch (_: WorkerStore.ComponentsExhausted) {
                 }
+                seen = slotGeneration.first { it != seen }
             }
         }
     }
@@ -303,6 +317,7 @@ class WorkerTree(
     override fun close() {
         closed = true
         scope.cancel()
+        assets.close()
         database.close()
     }
 

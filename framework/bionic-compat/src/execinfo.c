@@ -23,13 +23,20 @@ static backtrace_symbols_fn bionic_backtrace_symbols = NULL;
 static backtrace_symbols_fd_fn bionic_backtrace_symbols_fd = NULL;
 
 static void resolve_bionic(void) {
-  void* libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
+  void* libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+  if (!libc) {
+    libc = dlopen("libc.so", RTLD_NOW | RTLD_LOCAL);
+  }
   if (!libc) {
     return;
   }
   bionic_backtrace = (backtrace_fn)dlsym(libc, "backtrace");
   bionic_backtrace_symbols = (backtrace_symbols_fn)dlsym(libc, "backtrace_symbols");
   bionic_backtrace_symbols_fd = (backtrace_symbols_fd_fn)dlsym(libc, "backtrace_symbols_fd");
+}
+
+__attribute__((constructor)) static void preload_bionic(void) {
+  pthread_once(&bionic_once, resolve_bionic);
 }
 
 struct unwind_state {
@@ -51,14 +58,13 @@ static _Unwind_Reason_Code unwind_step(struct _Unwind_Context* ctx, void* arg) {
   return _URC_NO_REASON;
 }
 
-static size_t format_frame(void* addr, char* buf, size_t cap) {
-  Dl_info info;
-  memset(&info, 0, sizeof(info));
-  if (dladdr(addr, &info) != 0) {
-    const char* fname = info.dli_fname ? info.dli_fname : "";
-    if (info.dli_sname) {
-      uintptr_t delta = (uintptr_t)addr - (uintptr_t)info.dli_saddr;
-      int n = snprintf(buf, cap, "%s(%s+0x%zx) [%p]", fname, info.dli_sname, (size_t)delta, addr);
+static size_t format_frame_info(void* addr, int has_info, const Dl_info* info, char* buf,
+                                size_t cap) {
+  if (has_info) {
+    const char* fname = info->dli_fname ? info->dli_fname : "";
+    if (info->dli_sname) {
+      uintptr_t delta = (uintptr_t)addr - (uintptr_t)info->dli_saddr;
+      int n = snprintf(buf, cap, "%s(%s+0x%zx) [%p]", fname, info->dli_sname, (size_t)delta, addr);
       return n > 0 ? (size_t)n : 0;
     }
     int n = snprintf(buf, cap, "%s [%p]", fname, addr);
@@ -66,6 +72,13 @@ static size_t format_frame(void* addr, char* buf, size_t cap) {
   }
   int n = snprintf(buf, cap, " [%p]", addr);
   return n > 0 ? (size_t)n : 0;
+}
+
+static size_t format_frame(void* addr, char* buf, size_t cap) {
+  Dl_info info;
+  memset(&info, 0, sizeof(info));
+  int has_info = dladdr(addr, &info) != 0;
+  return format_frame_info(addr, has_info, &info, buf, cap);
 }
 
 static void write_all(int fd, const char* buf, size_t len) {
@@ -107,33 +120,64 @@ char** bionic_compat_backtrace_symbols(void* const* frames, int count) {
     return bionic_backtrace_symbols(frames, count);
   }
   size_t n = (size_t)count;
-  if (n > SIZE_MAX / sizeof(char*)) {
+  if (n > SIZE_MAX / sizeof(char*) || n > SIZE_MAX / sizeof(size_t)) {
     return NULL;
   }
   size_t table_bytes = n * sizeof(char*);
-  size_t text_bytes = 0;
+  size_t init_text = (n <= (SIZE_MAX - table_bytes) / 64) ? (n * 64) : 0;
+  size_t cap = table_bytes + init_text;
+  char* buf = (char*)malloc(cap);
+  if (!buf) {
+    return NULL;
+  }
+  size_t* offsets = (size_t*)malloc(n * sizeof(size_t));
+  if (!offsets) {
+    free(buf);
+    return NULL;
+  }
+  size_t used = table_bytes;
   for (size_t i = 0; i < n; i++) {
-    size_t len = format_frame(frames[i], NULL, 0) + 1;
-    if (len > SIZE_MAX - text_bytes) {
-      return NULL;
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    int has_info = dladdr(frames[i], &info) != 0;
+    size_t remaining = cap - used;
+    size_t needed =
+        format_frame_info(frames[i], has_info, &info, remaining > 0 ? buf + used : NULL, remaining);
+    if (needed >= remaining) {
+      if (needed > SIZE_MAX - 1 - used) {
+        free(offsets);
+        free(buf);
+        return NULL;
+      }
+      size_t required = used + needed + 1;
+      size_t next_cap = cap > 0 ? cap : required;
+      while (next_cap < required) {
+        if (next_cap > SIZE_MAX / 2) {
+          next_cap = required;
+          break;
+        }
+        next_cap *= 2;
+      }
+      char* grown = (char*)realloc(buf, next_cap);
+      if (!grown) {
+        free(offsets);
+        free(buf);
+        return NULL;
+      }
+      buf = grown;
+      cap = next_cap;
+      remaining = cap - used;
+      needed = format_frame_info(frames[i], has_info, &info, buf + used, remaining);
     }
-    text_bytes += len;
+    offsets[i] = used;
+    size_t step = (needed < remaining) ? (needed + 1) : remaining;
+    used += step;
   }
-  if (text_bytes > SIZE_MAX - table_bytes) {
-    return NULL;
-  }
-  char** table = (char**)malloc(table_bytes + text_bytes);
-  if (!table) {
-    return NULL;
-  }
-  char* cursor = (char*)(table + n);
-  size_t remaining = text_bytes;
+  char** table = (char**)buf;
   for (size_t i = 0; i < n; i++) {
-    table[i] = cursor;
-    size_t written = format_frame(frames[i], cursor, remaining) + 1;
-    cursor += written;
-    remaining -= written;
+    table[i] = buf + offsets[i];
   }
+  free(offsets);
   return table;
 }
 

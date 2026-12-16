@@ -2,6 +2,7 @@ package com.github.rosetta.startup.task
 
 import com.github.rosetta.startup.FailurePolicy
 import com.github.rosetta.startup.coroutines.RootContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +27,10 @@ class TaskCompute<T>(
     private sealed interface State<out T> {
         data object Idle : State<Nothing>
 
-        data class Running<T>(val deferred: CompletableDeferred<TaskOutcome<T>>) : State<T>
+        data class Running<T>(
+            val deferred: CompletableDeferred<TaskOutcome<T>>,
+            val invalidated: AtomicBoolean = AtomicBoolean(false),
+        ) : State<T>
 
         data class Completed<T>(val outcome: TaskOutcome<T>) : State<T>
 
@@ -46,12 +50,22 @@ class TaskCompute<T>(
     /** Returns the cached output if completed, or `null` otherwise. */
     fun completedOrNull(): T? = (state.get() as? State.Completed<T>)?.outcome?.result
 
-    /** Resets a settled (completed or failed) task back to idle; returns `true` if reset. */
+    /** Resets a settled task back to idle, or marks a running task so its result is not cached. */
     fun reset(): Boolean {
         while (true) {
-            val current: State<T> = state.get()
-            if (current is State.Idle || current is State.Running) return false
-            if (state.compareAndSet(current, State.Idle)) return true
+            when (val current: State<T> = state.get()) {
+                State.Idle -> return false
+
+                is State.Running -> {
+                    val marked = current.invalidated.compareAndSet(false, true)
+                    // Re-check in case runTask settled while we marked invalidated.
+                    if (state.get() === current) return marked
+                }
+
+                is State.Completed, is State.Failed -> {
+                    if (state.compareAndSet(current, State.Idle)) return true
+                }
+            }
         }
     }
 
@@ -118,7 +132,11 @@ class TaskCompute<T>(
                 threadId = threadId,
                 executedInRunId = runId,
             )
-            state.set(State.Completed(outcome))
+            val nextState = if (running.invalidated.get()) State.Idle else State.Completed(outcome)
+            state.compareAndSet(running, nextState)
+            if (nextState is State.Completed && running.invalidated.get()) {
+                state.compareAndSet(nextState, State.Idle)
+            }
             session?.recordSuccess(
                 name = name,
                 dependencies = dependencies,
@@ -132,7 +150,11 @@ class TaskCompute<T>(
             running.deferred.cancel(ce)
             throw ce
         } catch (t: Throwable) {
-            state.set(State.Failed(t))
+            val nextState = if (running.invalidated.get()) State.Idle else State.Failed(t)
+            state.compareAndSet(running, nextState)
+            if (nextState is State.Failed && running.invalidated.get()) {
+                state.compareAndSet(nextState, State.Idle)
+            }
             session?.let { activeSession ->
                 val endNanos = System.nanoTime()
                 val currentThread = Thread.currentThread()

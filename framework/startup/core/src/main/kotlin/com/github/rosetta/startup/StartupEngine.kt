@@ -165,9 +165,26 @@ class StartupEngine(
                 if (visited.add(child)) queue.addLast(child)
             }
         }
+        // Reverse-propagate from already-initialized tasks inside the closed downstream subgraph
+        // in a single O(V + E) pass so we never instantiate uninitialized tasks.
+        val constructed = HashSet<String>()
+        val reverseQueue = ArrayDeque<String>()
+        for (name in visited) {
+            if (registrations[name]?.getComputeIfInitialized() != null && constructed.add(name)) {
+                reverseQueue.addLast(name)
+            }
+        }
+        while (reverseQueue.isNotEmpty()) {
+            val current = reverseQueue.removeFirst()
+            for (dep in registrations[current]?.dependencies.orEmpty()) {
+                if (dep in visited && constructed.add(dep)) {
+                    reverseQueue.addLast(dep)
+                }
+            }
+        }
         val invalidated = LinkedHashSet<String>()
         for (name in visited) {
-            if (computeIfConstructed(name)?.reset() == true) {
+            if (name in constructed && registrations[name]?.getCompute()?.reset() == true) {
                 invalidated.add(name)
             }
         }

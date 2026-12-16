@@ -341,7 +341,7 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
 
         is String -> CodeBlock.of("%S", value)
 
-        is Char -> CodeBlock.of("'%L'", value)
+        is Char -> CodeBlock.of("'%L'", escapeCharLiteral(value))
 
         is Boolean, is Byte, is Short, is Int, is Double -> CodeBlock.of("%L", value)
 
@@ -375,6 +375,18 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
         }
 
         else -> null
+    }
+
+    private fun escapeCharLiteral(value: Char): String = when {
+        value == '\'' -> "\\'"
+        value == '\\' -> "\\\\"
+        value == '\n' -> "\\n"
+        value == '\r' -> "\\r"
+        value == '\t' -> "\\t"
+        value == '\b' -> "\\b"
+        value == '$' -> "\\$"
+        value.code < 0x20 || value.code == 0x7F -> "\\u%04x".format(value.code)
+        else -> value.toString()
     }
 
     private fun formatClassOrEnum(decl: KSClassDeclaration): CodeBlock? =

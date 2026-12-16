@@ -2,9 +2,8 @@ package com.github.rosetta.startup.task
 
 import com.github.rosetta.startup.RunSession
 import com.github.rosetta.startup.coroutines.TaskExecutionContext
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Execution scope passed to [TaskCompute]'s computation lambda to separate upstream dependency
@@ -15,6 +14,8 @@ class TaskExecutionScope internal constructor(
     private val timeoutMs: Long,
     private val session: RunSession?,
 ) {
+    private class ResultBox<T>(val value: T)
+
     internal var hasStartedExecution: Boolean = false
         private set
 
@@ -42,11 +43,9 @@ class TaskExecutionScope internal constructor(
 
         return withContext(TaskExecutionContext(taskName)) {
             if (timeoutMs > 0L) {
-                try {
-                    withTimeout(timeoutMs) { body() }
-                } catch (e: TimeoutCancellationException) {
-                    throw TaskTimeoutException(taskName, timeoutMs, e)
-                }
+                val boxed = withTimeoutOrNull(timeoutMs) { ResultBox(body()) }
+                    ?: throw TaskTimeoutException(taskName, timeoutMs)
+                boxed.value
             } else {
                 body()
             }

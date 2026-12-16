@@ -9,33 +9,45 @@ import java.util.concurrent.ConcurrentHashMap
  * Automatically removes dead callbacks via [IBinder.linkToDeath].
  */
 class BinderCallbackRegistry<T : Any> {
-    private inner class Entry(val binder: IBinder, val callback: T) {
-        val death = IBinder.DeathRecipient { entries.remove(binder, this) }
+    private class Entry<T : Any>(
+        val binder: IBinder,
+        val callback: T,
+        onDied: (Entry<T>) -> Unit,
+    ) {
+        val death = IBinder.DeathRecipient { onDied(this) }
     }
 
-    private val entries = ConcurrentHashMap<IBinder, Entry>()
+    private val entries = ConcurrentHashMap<IBinder, Entry<T>>()
 
     fun register(callback: T): Boolean {
         val binder = BinderRpc.binderOf(callback)
-        val entry = Entry(binder, callback)
-        val previous = entries.put(binder, entry)
-        if (previous != null) {
-            unlinkQuietly(binder, previous.death)
+        var registered = false
+        entries.compute(binder) { _, previous ->
+            if (previous != null) {
+                BinderDeathTracker.unlinkQuietly(binder, previous.death)
+            }
+            val map = entries
+            val entry = Entry(binder, callback) { dead -> map.remove(dead.binder, dead) }
+            try {
+                binder.linkToDeath(entry.death, 0)
+                registered = true
+                entry
+            } catch (_: RemoteException) {
+                null
+            }
         }
-        try {
-            binder.linkToDeath(entry.death, 0)
-        } catch (_: RemoteException) {
-            entries.remove(binder, entry)
-            return false
-        }
-        return true
+        return registered
     }
 
     fun unregister(callback: T): Boolean {
         val binder = BinderRpc.binderOrNull(callback) ?: return false
-        val removed = entries.remove(binder) ?: return false
-        unlinkQuietly(binder, removed.death)
-        return true
+        var removed = false
+        entries.computeIfPresent(binder) { _, entry ->
+            BinderDeathTracker.unlinkQuietly(binder, entry.death)
+            removed = true
+            null
+        }
+        return removed
     }
 
     fun broadcast(deliver: (T) -> Unit) {
@@ -43,26 +55,26 @@ class BinderCallbackRegistry<T : Any> {
             try {
                 deliver(entry.callback)
             } catch (_: RemoteException) {
-                if (!entry.binder.isBinderAlive && entries.remove(entry.binder, entry)) {
-                    unlinkQuietly(entry.binder, entry.death)
+                if (!entry.binder.isBinderAlive) {
+                    entries.computeIfPresent(entry.binder) { _, current ->
+                        if (current === entry) {
+                            BinderDeathTracker.unlinkQuietly(entry.binder, entry.death)
+                            null
+                        } else {
+                            current
+                        }
+                    }
                 }
             }
         }
     }
 
     fun clear() {
-        val snapshot = entries.values.toList()
-        entries.clear()
-        for (entry in snapshot) {
-            unlinkQuietly(entry.binder, entry.death)
-        }
-    }
-
-    private fun unlinkQuietly(binder: IBinder, death: IBinder.DeathRecipient) {
-        try {
-            binder.unlinkToDeath(death, 0)
-        } catch (_: NoSuchElementException) {
-            // Already unlinked.
+        for (binder in entries.keys) {
+            entries.computeIfPresent(binder) { _, entry ->
+                BinderDeathTracker.unlinkQuietly(binder, entry.death)
+                null
+            }
         }
     }
 }
