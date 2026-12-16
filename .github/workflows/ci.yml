@@ -102,24 +102,22 @@ jobs:
             echo "Bazel execution mode: local runner (BUILDBUDDY_API_KEY not configured)"
           fi
           bazel --version
-      - name: 安装 Android SDK 平台、Build-Tools、NDK 与 CMake（仅本地模式需要）
+      - name: 安装 Android SDK 平台、Build-Tools 与 NDK（仅本地模式需要）
         if: steps.bazel-rbe.outputs.rbe != 'true'
         run: |
           versions=bazel/toolchains/android_versions.bzl
           ndk=$(sed -n 's/^ANDROID_NDK_VERSION = "\(.*\)"/\1/p' "$versions")
-          cmake=$(sed -n 's/^ANDROID_CMAKE_VERSION = "\(.*\)"/\1/p' "$versions")
           sdk_full=$(sed -n 's/^ANDROID_COMPILE_SDK_FULL = "\(.*\)"/\1/p' "$versions")
           build_tools=$(sed -n 's/^ANDROID_BUILD_TOOLS_VERSION = "\(.*\)"/\1/p' "$versions")
           platform="android-${sdk_full}"
           if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
             find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
-            find "$ANDROID_HOME/cmake" -mindepth 1 -maxdepth 1 ! -name "$cmake" -exec rm -rf -- {} +
             find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "$platform" -exec rm -rf -- {} +
             find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 ! -name "$build_tools" -exec rm -rf -- {} +
           fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;$ndk" "cmake;$cmake" "platforms;$platform" "build-tools;$build_tools"
+            "ndk;$ndk" "platforms;$platform" "build-tools;$build_tools"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           df -h .
       - name: Bazel 全仓库质量门、单元测试与 APK/AAB 产物审计

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
@@ -133,13 +132,4 @@ func (t *tool) hostedOnce(rootfs string, argv ...string) error {
 		return err
 	}
 	return status(code)
-}
-
-// link places an existing file into a rootfs being assembled without copying its bytes.
-func link(source, destination string) error {
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
-	}
-	_ = os.Remove(destination)
-	return os.Link(source, destination)
 }

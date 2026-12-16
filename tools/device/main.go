@@ -42,8 +42,8 @@ var commands = map[string]command{
 		runUpstreamBuild},
 	"upstream-compare": {"check a baseline against a reference run and the historical pass sets; no device",
 		runUpstreamCompare},
-	"ntsync":       {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},
-	"ntsync-build": {"build the pinned Linux ntsync selftests in the upstream image; no device", runNtsyncBuild},
+	"ntsync":           {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},
+	"ntsync-build":     {"build the pinned Linux ntsync selftests in the upstream image; no device", runNtsyncBuild},
 	"cpubench":         {"public CPU benchmarks on native A64, native Box64 and shim Hosted peers", runCPUBench},
 	"cpubench-build":   {"fetch and build the pinned public CPU benchmarks; no device", runCPUBenchBuild},
 	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
@@ -52,12 +52,6 @@ var commands = map[string]command{
 }
 
 func main() {
-	if filepath.Base(os.Args[0]) == "box64" {
-		if err := box64Guest(os.Args[1:]); err != nil {
-			fail(err)
-		}
-		return
-	}
 	if len(os.Args) < 2 || commands[os.Args[1]].run == nil {
 		names := make([]string, 0, len(commands))
 		for name := range commands {

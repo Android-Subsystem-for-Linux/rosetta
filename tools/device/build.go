@@ -23,8 +23,6 @@ var (
 	rlocGuestLibc      string
 	rlocLLVMObjcopy    string
 	rlocLLVMObjdump    string
-	rlocSDKCMake       string
-	rlocSDKCTest       string
 	rlocNDKClang       string
 	rlocNDKClangXX     string
 	rlocArm64Sysroot   string
@@ -369,10 +367,29 @@ func resolveBEPFile(root string, file bepFile) (string, error) {
 	return filepath.Join(parts...), nil
 }
 
+func targetOutputs(outputs map[string][]string, target string) ([]string, error) {
+	if files := outputs[target]; len(files) > 0 {
+		return files, nil
+	}
+	trimmed := strings.TrimLeft(target, "@")
+	if files := outputs[trimmed]; len(files) > 0 {
+		return files, nil
+	}
+	if repo, rest, ok := strings.Cut(trimmed, "//"); ok && repo != "" {
+		suffix := "+" + repo + "//" + rest
+		for k, files := range outputs {
+			if (k == trimmed || strings.HasSuffix(k, suffix)) && len(files) > 0 {
+				return files, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("bazel build produced no output for %s", target)
+}
+
 func firstTargetOutput(outputs map[string][]string, target string) (string, error) {
-	files := outputs[target]
-	if len(files) == 0 {
-		return "", fmt.Errorf("bazel build produced no output for %s", target)
+	files, err := targetOutputs(outputs, target)
+	if err != nil {
+		return "", err
 	}
 	return files[0], nil
 }

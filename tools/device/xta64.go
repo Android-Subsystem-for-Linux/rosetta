@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,12 +10,13 @@ import (
 )
 
 // runX64Inputs assembles a rootfs with the xta64 loader at /boot, Box64's dynamic test01
-// at /dynamic and the raw guest programs; with -manifest it adds the official Box64 tests.
+// at /dynamic and the raw guest programs; with -official (or -manifest) it adds the official Box64 tests.
 // The A64 glibc closure comes from the runtime mount at /mnt/asl as in the product.
 func runX64Inputs(t *tool, arguments []string) error {
-	set := t.flags("-output DIR [-manifest FILE]")
+	set := t.flags("[-output DIR] [-official] [-manifest FILE]")
 	output := set.String("output", "tests/build/xta64", "directory that receives rootfs/")
-	manifest := set.String("manifest", "", "Box64 CTest manifest; also copies its test programs and x64lib")
+	official := set.Bool("official", false, "include @box64_src//:official_tests_manifest programs and x64lib")
+	manifest := set.String("manifest", "", "custom Box64 manifest JSON; also copies its test programs and x64lib")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
@@ -24,49 +24,64 @@ func runX64Inputs(t *tool, arguments []string) error {
 	if err := os.RemoveAll(rootfs); err != nil {
 		return err
 	}
-	bootElf, err := t.bazelBuildSingle("", "//guest/xta64:boot")
+	outputs, _, err := t.bazelBuildOutputs(
+		"",
+		"//guest/xta64:boot",
+		"//guest/xta64/tests/guest:all_probes",
+		"@box64_src//:official_tests_manifest",
+		"@box64_src//:official_tests_data",
+	)
+	if err != nil {
+		return err
+	}
+	bootElf, err := firstTargetOutput(outputs, "//guest/xta64:boot")
 	if err != nil {
 		return err
 	}
 	if err := copyFile(bootElf, filepath.Join(rootfs, "boot"), 0o755); err != nil {
 		return err
 	}
-	box64 := filepath.Join(t.root, "3rdparty/box64")
-	if err := link(filepath.Join(box64, "tests/test01"), filepath.Join(rootfs, "dynamic")); err != nil {
-		return err
-	}
-	probes, err := t.bazelBuild("", "//guest/xta64/tests/guest:all_probes")
+	dataPaths, err := targetOutputs(outputs, "@box64_src//:official_tests_data")
 	if err != nil {
 		return err
 	}
-	for _, probe := range probes {
+	dataFiles := indexBox64Data(dataPaths)
+	test01, ok := dataFiles["tests/test01"]
+	if !ok {
+		return fmt.Errorf("missing tests/test01 in @box64_src//:official_tests_data")
+	}
+	if err := copyFile(test01, filepath.Join(rootfs, "dynamic"), 0o755); err != nil {
+		return err
+	}
+	for _, probe := range outputs["//guest/xta64/tests/guest:all_probes"] {
 		if err := copyFile(probe, filepath.Join(rootfs, filepath.Base(probe)), 0o755); err != nil {
 			return err
 		}
 	}
-	if *manifest != "" {
-		tests, err := readManifest(t.path(*manifest))
+	if *official || *manifest != "" {
+		manifestPath := t.path(*manifest)
+		if *manifest == "" {
+			manifestPath, err = firstTargetOutput(outputs, "@box64_src//:official_tests_manifest")
+			if err != nil {
+				return err
+			}
+		}
+		tests, err := readBox64Manifest(manifestPath)
 		if err != nil {
 			return err
 		}
 		for _, test := range tests {
-			program := test.definitions()["TEST_ARGS"]
-			relative, err := filepath.Rel(box64, program)
-			if err != nil || strings.HasPrefix(relative, "..") {
-				return fmt.Errorf("%s: %s is outside 3rdparty/box64", test.Name, program)
+			src, ok := dataFiles[test.Program]
+			if !ok {
+				return fmt.Errorf("%s: missing %s in @box64_src//:official_tests_data", test.Name, test.Program)
 			}
-			if err := link(program, filepath.Join(rootfs, "box64", relative)); err != nil {
+			if err := copyFile(src, filepath.Join(rootfs, "box64", filepath.FromSlash(test.Program)), 0o755); err != nil {
 				return err
 			}
 		}
-		// Box64 keeps these libraries emulated on purpose; they are not the x64 glibc path.
-		libraries, err := filepath.Glob(filepath.Join(box64, "x64lib/*"))
-		if err != nil {
-			return err
-		}
-		for _, library := range libraries {
-			if info, err := os.Stat(library); err == nil && info.Mode().IsRegular() {
-				if err := link(library, filepath.Join(rootfs, "box64/x64lib", filepath.Base(library))); err != nil {
+		for rel, src := range dataFiles {
+			if strings.HasPrefix(rel, "x64lib/") {
+				if err := copyFile(src, filepath.Join(rootfs, "box64", filepath.FromSlash(rel)), 0o755); err != nil {
 					return err
 				}
 			}
@@ -74,47 +89,6 @@ func runX64Inputs(t *tool, arguments []string) error {
 	}
 	fmt.Println(rootfs)
 	return nil
-}
-
-// box64Test is one entry of the frozen Box64 CTest manifest.
-type box64Test struct {
-	Name       string   `json:"name"`
-	Command    []string `json:"command"`
-	Properties []struct {
-		Name  string          `json:"name"`
-		Value json.RawMessage `json:"value"` // a string or a list, depending on the property
-	} `json:"properties"`
-}
-
-func (b box64Test) definitions() map[string]string {
-	result := map[string]string{}
-	for _, item := range b.Command {
-		if name, value, ok := strings.Cut(item, "="); ok && strings.HasPrefix(name, "TEST_") {
-			result[name] = value
-		}
-	}
-	return result
-}
-
-func (b box64Test) environment() []string {
-	var result []string
-	for _, property := range b.Properties {
-		var values []string
-		if property.Name == "ENVIRONMENT" && json.Unmarshal(property.Value, &values) == nil {
-			result = append(result, values...)
-		}
-	}
-	return result
-}
-
-func readManifest(path string) ([]box64Test, error) {
-	var manifest struct {
-		Tests []box64Test `json:"tests"`
-	}
-	if err := readJSON(path, &manifest); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return manifest.Tests, nil
 }
 
 type suiteResult struct {
@@ -125,53 +99,56 @@ type suiteResult struct {
 	Environment    []string `json:"environment"`
 }
 
-// runBox64Suite runs every manifest test serially with the upstream environment and compares
-// the guest stdout byte for byte with the reference output.
+// runBox64Suite runs every official manifest test serially with the upstream environment and
+// compares the guest stdout byte for byte with the reference output through hosted runs.
 func runBox64Suite(t *tool, arguments []string) error {
-	set := t.flags("-manifest FILE -rootfs DIR")
-	manifest := set.String("manifest", "", "Box64 CTest manifest")
-	rootfs := set.String("rootfs", "", "rootfs from x64-inputs -manifest")
+	set := t.flags("-rootfs DIR [-manifest FILE]")
+	manifest := set.String("manifest", "", "optional Box64 manifest JSON (default @box64_src//:official_tests_manifest)")
+	rootfs := set.String("rootfs", "", "rootfs from x64-inputs -official")
 	timeout := set.Duration("timeout", 2*time.Minute, "per-test driver deadline")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	tests, err := readManifest(t.path(*manifest))
+	_, tests, dataFiles, err := t.loadBox64Suite()
 	if err != nil {
 		return err
+	}
+	if *manifest != "" {
+		if tests, err = readBox64Manifest(t.path(*manifest)); err != nil {
+			return err
+		}
 	}
 	h, err := t.prepareHosted(t.path(*rootfs), "", false)
 	if err != nil {
 		return err
 	}
 	defer h.d.close()
-	box64 := filepath.Join(t.root, "3rdparty/box64")
 	var results []suiteResult
 	passed := 0
 	for _, test := range tests {
-		definitions := test.definitions()
-		relative, err := filepath.Rel(box64, definitions["TEST_ARGS"])
-		if err != nil {
-			return err
-		}
-		argv := []string{"/boot", "/box64/" + filepath.ToSlash(relative)}
-		if extra := definitions["TEST_ARGS2"]; extra != "" {
-			argv = append(argv, extra)
-		}
-		environment := []string{"BOX64_NOBANNER=1", "BOX64_LOG=0", "BOX64_LD_LIBRARY_PATH=/box64/x64lib"}
-		for _, item := range test.environment() {
-			// The manifest's library path is a host directory; the guest uses /box64/x64lib.
-			if !strings.HasPrefix(item, "BOX64_LD_LIBRARY_PATH=") {
-				environment = append(environment, item)
-			}
-		}
+		argv := append([]string{"/boot", "/box64/" + test.Program}, test.Args...)
+		environment := append([]string{
+			"BOX64_NOBANNER=1",
+			"BOX64_LOG=0",
+			"BOX64_DYNACACHE=0",
+			"BOX64_LD_LIBRARY_PATH=/box64/x64lib",
+		}, test.Env...)
 		report := filepath.Join(t.report, test.Name)
 		started := time.Now()
-		code, err := h.run(report, hostedRun{data: "data-" + test.Name, environment: environment,
-			timeout: *timeout, argv: argv})
+		code, err := h.run(report, hostedRun{
+			data:        "data-" + test.Name,
+			environment: environment,
+			timeout:     *timeout,
+			argv:        argv,
+		})
 		if err != nil {
 			return err
 		}
-		reference, err := os.ReadFile(definitions["TEST_REFERENCE"])
+		refPath, ok := dataFiles[test.Reference]
+		if !ok {
+			return fmt.Errorf("%s: missing %s in @box64_src//:official_tests_data", test.Name, test.Reference)
+		}
+		reference, err := os.ReadFile(refPath)
 		if err != nil {
 			return err
 		}
@@ -180,10 +157,14 @@ func runBox64Suite(t *tool, arguments []string) error {
 		if code == 0 && match {
 			passed++
 		}
-		results = append(results, suiteResult{test.Name, code, match, time.Since(started).Seconds(), test.environment()})
+		results = append(results, suiteResult{test.Name, code, match, time.Since(started).Seconds(), test.Env})
 		fmt.Printf("%s: exit=%d reference=%v\n", test.Name, code, match)
 	}
-	if err := writeJSON(filepath.Join(t.report, "summary.json"), map[string]any{"passed": passed, "total": len(results), "tests": results}); err != nil {
+	if err := writeJSON(filepath.Join(t.report, "summary.json"), map[string]any{
+		"passed": passed,
+		"total":  len(results),
+		"tests":  results,
+	}); err != nil {
 		return err
 	}
 	fmt.Printf("Box64 hosted: %d/%d passed\n", passed, len(results))

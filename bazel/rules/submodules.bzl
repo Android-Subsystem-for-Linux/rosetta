@@ -204,7 +204,7 @@ _gfxstream_repo = repository_rule(
 def _box64_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     box64 = ws_root.get_child("3rdparty/box64")
-    for entry in ("LICENSE", "CMakeLists.txt", "rebuild_wrappers.py", "src", "system", "tools"):
+    for entry in ("LICENSE", "CMakeLists.txt", "rebuild_wrappers.py", "src", "system", "tests", "tools", "x64lib"):
         rctx.symlink(box64.get_child(entry), entry)
     rctx.symlink(rctx.path(rctx.attr._build_file), "BUILD.bazel")
 

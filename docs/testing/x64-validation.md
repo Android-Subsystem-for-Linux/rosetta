@@ -27,11 +27,11 @@ flowchart TB
 | 判定 | BOX64_LOG=0、BOX64_NOBANNER=1、BOX64_DYNACACHE=0；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
 | 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
-`3rdparty/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
+`3rdparty/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口直接消费 Bazel 规则 `@box64_src//:official_tests_manifest`（构建期解析只读 `tests/CMakeLists.txt` 产出 34 项确定性清单并由宿主单测锁死）与 `@box64_src//:official_tests_data`，按原版 `runTest.cmake` 语义执行退出码与逐字节参考输出判定，不依赖宿主 CMake/CTest，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
 
 ## 运行
 
-需要 CMake/CTest 3.22 及以上（由 `@ndk_tools` 提供）、adb 与已安装的产品 APK；宿主 CLI `devtools` 由入口经 `//devtools/cli:devtools` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
+只需 adb 与已安装的产品 APK（宿主 CLI `devtools` 与测试清单/数据均由 Bazel 自动提供，无需安装 CMake/CTest）。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 
@@ -45,7 +45,7 @@ bazel run //tools/device -- box64 -list
 bazel run //tools/device -- box64 -serial <设备序列号>
 ```
 
-结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`logs/<测试名>/` 保存实际 OCI 配置，`junit.xml` 保存 CTest 的原始 stdout/stderr 与判定，`summary.json` 汇总每项结果：只有 CTest 通过且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
+结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存上游清单与环境变量，`logs/<测试名>/` 保存实际 OCI 配置及原始 `stdout`/`stderr`，`summary.json` 汇总每项结果：只有退出码为 0、stdout 逐字节匹配参考输出且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
 
 测试入口以每项 600 秒作为防挂起上限；这是项目入口的选择，Box64 上游没有声明该时限，也没有把它作为正确性要求。超时先中止 CLI，再通过已有 kill/delete 回收该项容器；结果仍保留为超时。正常退出由 `runsc run` 自动删除容器，整套完成后再核对容器列表中没有本轮残留。测试环境只继承上游声明的 Box64 参数和 `runTest.cmake` 设置，不继承开发机的 `BOX64_*` 或 `INTERPRETER`。测试 rootfs 放在 App 私有目录，每轮使用新目录。
 

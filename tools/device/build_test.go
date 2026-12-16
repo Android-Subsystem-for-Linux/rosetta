@@ -77,3 +77,18 @@ func TestVerifyBazelVersionOutput(t *testing.T) {
 		t.Fatal("expected error for mismatched version, got nil")
 	}
 }
+
+func TestTargetOutputsCanonicalExternalRepo(t *testing.T) {
+	outputs := map[string][]string{
+		"+submodules+box64_src//:official_tests_manifest": {"/out/manifest.json"},
+		"//app:rosetta_debug":                             {"/out/app.apk"},
+	}
+	got, err := firstTargetOutput(outputs, "@box64_src//:official_tests_manifest")
+	if err != nil || got != "/out/manifest.json" {
+		t.Fatalf("firstTargetOutput external = %q, %v; want /out/manifest.json", got, err)
+	}
+	got, err = firstTargetOutput(outputs, "//app:rosetta_debug")
+	if err != nil || got != "/out/app.apk" {
+		t.Fatalf("firstTargetOutput local = %q, %v; want /out/app.apk", got, err)
+	}
+}

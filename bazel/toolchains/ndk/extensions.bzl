@@ -1,9 +1,9 @@
-"""Single-source Android NDK + SDK Bzlmod extension (`@ndk_tools` + lazy `@ndk_tools_linux_x86_64`).
+"""Single-source Android NDK Bzlmod extension (`@ndk_tools` + lazy `@ndk_tools_linux_x86_64`).
 
-Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) and SDK CMake (`ANDROID_CMAKE_VERSION`)
-pinned in `bazel/toolchains/android_versions.bzl`:
-- `@ndk_tools` (`local = True`): local host NDK/SDK for default `:local` builds on macOS, Linux,
-  and Windows (zero extra download, zero standalone LLVM/Python/CMake download).
+Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) pinned in
+`bazel/toolchains/android_versions.bzl`:
+- `@ndk_tools` (`local = True`): local host NDK for default `:local` builds on macOS, Linux,
+  and Windows (zero extra download, zero standalone LLVM/Python download).
 - `@ndk_tools_linux_x86_64` (lazy): Linux x86_64 NDK LLVM/sysroot used strictly when `:rbe`
   execution is selected (`--config=rbe`). On Linux x86_64 hosts with matching local NDK it symlinks
   locally with zero download; on macOS/Windows/Linux-arm64 hosts it downloads the official archive
@@ -12,7 +12,6 @@ pinned in `bazel/toolchains/android_versions.bzl`:
 
 load(
     "//bazel/toolchains:android_versions.bzl",
-    "ANDROID_CMAKE_VERSION",
     "ANDROID_NDK_VERSION",
 )
 load(
@@ -31,22 +30,6 @@ def _resolve_ndk_dir(rctx, sdk_dir, ndk_version):
     fail(
         "Unable to locate Android NDK {ver}. Set ANDROID_NDK_HOME, ANDROID_HOME, or sdk.dir in local.properties."
             .format(ver = ndk_version),
-    )
-
-def _resolve_sdk_cmake_bin(rctx, sdk_dir, ndk_dir, cmake_version):
-    candidates = []
-    if sdk_dir:
-        candidates.append(rctx.path(sdk_dir).get_child("cmake").get_child(cmake_version).get_child("bin"))
-    inferred_sdk = rctx.path(ndk_dir).dirname.dirname
-    candidates.append(inferred_sdk.get_child("cmake").get_child(cmake_version).get_child("bin"))
-
-    for cand in candidates:
-        if cand.exists:
-            return str(cand)
-
-    fail(
-        "Unable to locate Android SDK CMake {ver} (provides ninja/cmake/ctest). Install sdk;cmake;{ver}."
-            .format(ver = cmake_version),
     )
 
 def _find_linux_libclang(prebuilt):
@@ -395,7 +378,6 @@ cc_toolchain(
 def _ndk_tools_repo_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     ndk_version = ANDROID_NDK_VERSION
-    cmake_version = ANDROID_CMAKE_VERSION
 
     sdk_dir = resolve_sdk_dir(rctx, ws_root)
     ndk_root = rctx.path(_resolve_ndk_dir(rctx, sdk_dir, ndk_version)).realpath
@@ -408,11 +390,8 @@ def _ndk_tools_repo_impl(rctx):
     if not prebuilt:
         fail("Android NDK missing toolchains/llvm/prebuilt directory under {}".format(ndk_root))
 
-    sdk_cmake_bin = rctx.path(_resolve_sdk_cmake_bin(rctx, sdk_dir, str(ndk_root), cmake_version)).realpath
-
     rctx.symlink(prebuilt, "prebuilt")
     rctx.symlink(ndk_root, "ndk")
-    rctx.symlink(sdk_cmake_bin, "sdk_cmake_bin")
 
     is_windows = rctx.os.name.startswith("windows")
     exe = ".exe" if is_windows else ""
@@ -455,9 +434,6 @@ def _ndk_tools_repo_impl(rctx):
 load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
 
 filegroup(name = "python3", srcs = ["{py_rel}"])
-filegroup(name = "sdk_cmake", srcs = ["sdk_cmake_bin/cmake{exe}"])
-filegroup(name = "sdk_ctest", srcs = ["sdk_cmake_bin/ctest{exe}"])
-filegroup(name = "sdk_ninja", srcs = ["sdk_cmake_bin/ninja{exe}"])
 
 py_runtime(
     name = "ndk_py3_runtime",

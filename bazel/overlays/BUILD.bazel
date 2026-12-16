@@ -8,6 +8,7 @@ exports_files([
     "box64.BUILD.bazel",
     "box64_codegen.bzl",
     "box64_codegen.py",
+    "box64_tests_manifest.py",
     "detekt_core.BUILD.bazel",
     "expat.BUILD.bazel",
     "gfxstream.MODULE.bazel",
@@ -32,7 +33,10 @@ exports_files([
 
 filegroup(
     name = "py_srcs",
-    srcs = ["box64_codegen.py"],
+    srcs = [
+        "box64_codegen.py",
+        "box64_tests_manifest.py",
+    ],
 )
 
 cc_library(

@@ -44,9 +44,6 @@ filegroup(
         "//bazel/platforms:is_rbe": [],
         "//conditions:default": [
             "@ndk_tools//:python3",
-            "@ndk_tools//:sdk_cmake",
-            "@ndk_tools//:sdk_ctest",
-            "@ndk_tools//:sdk_ninja",
         ],
     }),
 )

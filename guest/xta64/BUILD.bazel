@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_static_library")
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
@@ -21,7 +22,10 @@ filegroup(
 
 filegroup(
     name = "py_srcs",
-    srcs = ["gen_simple_wrappers.py"],
+    srcs = [
+        "box64_manifest_test.py",
+        "gen_simple_wrappers.py",
+    ],
 )
 
 _BOX64_COPTS = [
@@ -295,4 +299,13 @@ rust_clippy_test(
     name = "xta64_clippy_linux_test",
     platform = "//bazel/platforms:linux_arm64_gnu",
     targets = [":xta64_lib"],
+)
+
+py_test(
+    name = "box64_official_tests_manifest_test",
+    size = "small",
+    srcs = ["box64_manifest_test.py"],
+    args = ["$(location @box64_src//:official_tests_manifest)"],
+    data = ["@box64_src//:official_tests_manifest"],
+    main = "box64_manifest_test.py",
 )

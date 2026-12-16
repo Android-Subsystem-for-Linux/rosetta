@@ -83,3 +83,33 @@ box64_codegen = rule(
     },
     toolchains = ["@rules_python//python:toolchain_type"],
 )
+
+def _box64_tests_manifest_impl(ctx):
+    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    out = ctx.actions.declare_file("official_tests_manifest.json")
+
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add(ctx.file.cmake_lists)
+    args.add(out)
+    args.add_all(ctx.files.data)
+
+    ctx.actions.run(
+        executable = py_exe,
+        arguments = [args],
+        inputs = depset(direct = [ctx.file._script, ctx.file.cmake_lists] + ctx.files.data),
+        outputs = [out],
+        mnemonic = "Box64TestsManifest",
+        progress_message = "Generating Box64 official tests manifest",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+box64_tests_manifest = rule(
+    implementation = _box64_tests_manifest_impl,
+    attrs = {
+        "cmake_lists": attr.label(mandatory = True, allow_single_file = True),
+        "data": attr.label_list(allow_files = True),
+        "_script": attr.label(default = Label("//bazel/overlays:box64_tests_manifest.py"), allow_single_file = True),
+    },
+    toolchains = ["@rules_python//python:toolchain_type"],
+)
