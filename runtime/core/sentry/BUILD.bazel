@@ -10,7 +10,7 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:build_file_name BUILD.bazel
 # gazelle:proto disable_global
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted //runtime/core/sentry/api:hosted
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc //runtime/core/sentry/api:runsc
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/devtools //runtime/core/sentry/api:devtools
 
 exports_files([
     "go.mod",

@@ -5,12 +5,12 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "buf.yaml",
+    "rosetta/devtools/edge.proto",
     "rosetta/display/agent.proto",
     "rosetta/hosted/bindings.proto",
     "rosetta/hosted/executor.proto",
     "rosetta/hosted/stream.proto",
     "rosetta/hosted/trace.proto",
-    "rosetta/runsc/runsc.proto",
 ])
 
 filegroup(
@@ -39,8 +39,8 @@ proto_library(
 )
 
 proto_library(
-    name = "runsc_proto",
-    srcs = ["rosetta/runsc/runsc.proto"],
+    name = "devtools_edge_proto",
+    srcs = ["rosetta/devtools/edge.proto"],
     strip_import_prefix = "",
     deps = [
         ":hosted_proto",
@@ -58,10 +58,10 @@ jvm_proto_library(
 jvm_grpc_kotlin_proto_library(
     name = "proto_jvm",
     srcs = [
+        "rosetta/devtools/edge.proto",
         "rosetta/hosted/bindings.proto",
         "rosetta/hosted/executor.proto",
         "rosetta/hosted/trace.proto",
-        "rosetta/runsc/runsc.proto",
     ],
     exports = [":stream_proto_jvm"],
     deps = [":stream_proto_jvm"],

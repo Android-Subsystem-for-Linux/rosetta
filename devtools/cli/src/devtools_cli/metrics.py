@@ -9,7 +9,7 @@ import urllib.parse
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from .adb import Device
 from .io_util import UsageError, message_of, out_line, trim_space
@@ -48,7 +48,7 @@ class MetricServerConfig:
     prefix: str
 
 
-MetricQueryFn = Callable[[runsc_pb2.Start, CancelToken], Awaitable[bytes]]
+MetricQueryFn = Callable[[edge_pb2.Start, CancelToken], Awaitable[bytes]]
 
 
 def validate_metric_server_config(config: MetricServerConfig) -> tuple[str, int]:
@@ -266,8 +266,8 @@ class MetricServer:
             self._scraping = False
 
     async def scrape(self, filter_expr: str, cancel: CancelToken) -> str:
-        list_start = runsc_pb2.Start(
-            list_containers=runsc_pb2.ListContainers(format=runsc_pb2.ListContainers.JSON)
+        list_start = edge_pb2.Start(
+            list_containers=edge_pb2.ListContainers(format=edge_pb2.ListContainers.JSON)
         )
         list_bytes = await self._query_fn(list_start, cancel)
         try:
@@ -298,8 +298,8 @@ class MetricServer:
             async with sem:
                 if local_cancel.cancelled:
                     return
-                req = runsc_pb2.Start(
-                    export_metrics=runsc_pb2.ExportMetrics(
+                req = edge_pb2.Start(
+                    export_metrics=edge_pb2.ExportMetrics(
                         container_id=cid,
                         prefix=self._config.prefix,
                         filter=filter_expr,
@@ -328,7 +328,7 @@ class MetricServer:
                 merge_metric_families(merged, snap)
         return format_prometheus_text(merged)
 
-    async def _default_query(self, start: runsc_pb2.Start, cancel: CancelToken) -> bytes:
+    async def _default_query(self, start: edge_pb2.Start, cancel: CancelToken) -> bytes:
         out_chunks: list[bytes] = []
         err_chunks: list[bytes] = []
         session = EdgeSession(

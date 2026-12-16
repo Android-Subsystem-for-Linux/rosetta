@@ -1,4 +1,4 @@
-"""EdgeSession grpclib RunscEdgeStub loopback, Prometheus client merge, and MetricServer tests."""
+"""EdgeSession grpclib DevToolsEdgeStub loopback, Prometheus client merge, and MetricServer tests."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from google.protobuf import empty_pb2
 from grpclib.client import Channel
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
-from rosetta.runsc import runsc_grpc, runsc_pb2
+from rosetta.devtools import edge_grpc, edge_pb2
 
 from devtools_cli.adb import parse_attach_result
 from devtools_cli.commands.runsc import _AsyncStdinInput
@@ -85,7 +85,7 @@ async def _http_get(port: int, req_path: str) -> tuple[int, str]:
 class SessionMetricsTest(unittest.TestCase):
     def test_edge_session_auth_conflict_stdio_via_runsc_edge_stub(self) -> None:
         async def _scenario() -> None:
-            encoded_ok = runsc_pb2.AttachResult(
+            encoded_ok = edge_pb2.AttachResult(
                 accepted=empty_pb2.Empty()
             ).SerializeToString()
             parse_attach_result(encoded_ok)
@@ -103,7 +103,7 @@ class SessionMetricsTest(unittest.TestCase):
                 nonlocal stdout_closed
                 stdout_closed = True
 
-            start = runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="demo"))
+            start = edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="demo"))
             session = EdgeSession(
                 EdgeSessionOptions(
                     start=start,
@@ -119,7 +119,7 @@ class SessionMetricsTest(unittest.TestCase):
             port = await session.start_server(0)
             cancel = CancelToken()
             channel = Channel("127.0.0.1", port)
-            stub = runsc_grpc.RunscEdgeStub(channel)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 # 1. Missing, wrong, and duplicate tokens return UNAUTHENTICATED.
                 bad_cases: list[list[tuple[str, str]]] = [
@@ -139,7 +139,7 @@ class SessionMetricsTest(unittest.TestCase):
                     metadata=[("x-rosetta-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                        edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                     )
                     start_reply = await stream.recv_message()
                     assert start_reply is not None
@@ -151,7 +151,7 @@ class SessionMetricsTest(unittest.TestCase):
                     self.assertEqual(len(start_calls), 1)
 
                     await stream.send_message(
-                        runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                     )
                     await asyncio.sleep(0.05)
 
@@ -193,10 +193,10 @@ class SessionMetricsTest(unittest.TestCase):
                     self.assertEqual(eof_frame.WhichOneof("kind"), "stdin_eof")
 
                     # Binary stdout + stdout_eof + stderr + Exit(42)
-                    await stream.send_message(runsc_pb2.UpFrame(stdout=bytes([0, 9, 255])))
-                    await stream.send_message(runsc_pb2.UpFrame(stdout_eof=empty_pb2.Empty()))
-                    await stream.send_message(runsc_pb2.UpFrame(stderr=b"warn\n"))
-                    await stream.send_message(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=42)))
+                    await stream.send_message(edge_pb2.UpFrame(stdout=bytes([0, 9, 255])))
+                    await stream.send_message(edge_pb2.UpFrame(stdout_eof=empty_pb2.Empty()))
+                    await stream.send_message(edge_pb2.UpFrame(stderr=b"warn\n"))
+                    await stream.send_message(edge_pb2.UpFrame(exit=edge_pb2.Exit(code=42)))
                     await stream.end()
                     self.assertIsNone(await stream.recv_message())
 
@@ -215,7 +215,7 @@ class SessionMetricsTest(unittest.TestCase):
         async def _scenario() -> None:
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="err")),
+                    start=edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="err")),
                     serial="test-dev",
                     token="abcdef0123456789abcdef0123456789",
                     input_source=None,
@@ -227,16 +227,16 @@ class SessionMetricsTest(unittest.TestCase):
             port = await session.start_server(0)
             cancel = CancelToken()
             channel = Channel("127.0.0.1", port)
-            stub = runsc_grpc.RunscEdgeStub(channel)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
                         metadata=[("x-rosetta-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            runsc_pb2.UpFrame(error=runsc_pb2.EdgeError(message="boom"))
+                            edge_pb2.UpFrame(error=edge_pb2.EdgeError(message="boom"))
                         )
-                        await stream.send_message(runsc_pb2.UpFrame(exit=runsc_pb2.Exit(code=0)))
+                        await stream.send_message(edge_pb2.UpFrame(exit=edge_pb2.Exit(code=0)))
                         await stream.end()
                         await stream.recv_message()
                 self.assertEqual(ctx_err.exception.status, Status.INVALID_ARGUMENT)
@@ -252,7 +252,7 @@ class SessionMetricsTest(unittest.TestCase):
             stderr_chunks: list[bytes] = []
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="fin")),
+                    start=edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="fin")),
                     serial="test-dev",
                     token="fedcba9876543210fedcba9876543210",
                     input_source=None,
@@ -264,13 +264,13 @@ class SessionMetricsTest(unittest.TestCase):
             port = await session.start_server(0)
             cancel = CancelToken()
             channel = Channel("127.0.0.1", port)
-            stub = runsc_grpc.RunscEdgeStub(channel)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 async with stub.Attach.open(
                     metadata=[("x-rosetta-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                     )
                     start_down = await stream.recv_message()
                     assert start_down is not None
@@ -298,7 +298,7 @@ class SessionMetricsTest(unittest.TestCase):
 
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="boot")),
+                    start=edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="boot")),
                     serial="test-dev",
                     token="00112233445566778899aabbccddeeff",
                     input_source=None,
@@ -311,14 +311,14 @@ class SessionMetricsTest(unittest.TestCase):
             port = await session.start_server(0)
             cancel = CancelToken()
             channel = Channel("127.0.0.1", port)
-            stub = runsc_grpc.RunscEdgeStub(channel)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
                         metadata=[("x-rosetta-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                            edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
@@ -327,7 +327,7 @@ class SessionMetricsTest(unittest.TestCase):
                         self.assertIn("FGS start denied", reply.supervisor_start_result.error)
                         # After start failure, SupervisorConnected must be rejected.
                         await stream.send_message(
-                            runsc_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                            edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
                         )
                         await stream.end()
                         await stream.recv_message()
@@ -346,7 +346,7 @@ class SessionMetricsTest(unittest.TestCase):
 
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="boot-eof")),
+                    start=edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="boot-eof")),
                     serial="test-dev",
                     token="11223344556677889900aabbccddeeff",
                     input_source=None,
@@ -359,14 +359,14 @@ class SessionMetricsTest(unittest.TestCase):
             port = await session.start_server(0)
             cancel = CancelToken()
             channel = Channel("127.0.0.1", port)
-            stub = runsc_grpc.RunscEdgeStub(channel)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
                         metadata=[("x-rosetta-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            runsc_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                            edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
@@ -391,7 +391,7 @@ class SessionMetricsTest(unittest.TestCase):
             mock_in = _AsyncMockInput()
             session = EdgeSession(
                 EdgeSessionOptions(
-                    start=runsc_pb2.Start(state=runsc_pb2.ContainerRef(container_id="fail")),
+                    start=edge_pb2.Start(state=edge_pb2.ContainerRef(container_id="fail")),
                     serial="test-dev",
                     input_source=mock_in,
                     write_stdout=lambda _: None,
@@ -491,7 +491,7 @@ class SessionMetricsTest(unittest.TestCase):
             entered_export = asyncio.Event()
             block_once = [False]
 
-            async def _query(start: runsc_pb2.Start, _cancel: CancelToken) -> bytes:
+            async def _query(start: edge_pb2.Start, _cancel: CancelToken) -> bytes:
                 cmd = start.WhichOneof("command")
                 if cmd == "list_containers":
                     return json.dumps(
@@ -546,5 +546,56 @@ class SessionMetricsTest(unittest.TestCase):
             finally:
                 cancel.cancel("test done")
                 await server.close()
+
+        _run_poll(_scenario())
+
+    def test_edge_session_app_event_display_open_and_close(self) -> None:
+        async def _scenario() -> None:
+            open_start = edge_pb2.Start(
+                app_event=edge_pb2.AppEvent(
+                    display_open=edge_pb2.DisplayOpen(
+                        container_id="cid-9",
+                        container_name="desktop",
+                    )
+                )
+            )
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=open_start,
+                    serial="test-dev",
+                    token="11223344556677889900aabbccddeeff",
+                    input_source=None,
+                    write_stdout=lambda _: None,
+                    write_stderr=lambda _: None,
+                )
+            )
+            session.mark_accepted()
+            port = await session.start_server(0)
+            cancel = CancelToken()
+            channel = Channel("127.0.0.1", port)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
+            try:
+                async with stub.Attach.open(
+                    metadata=[("x-rosetta-token", session.token)]
+                ) as stream:
+                    await stream.send_message(
+                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                    )
+                    down = await stream.recv_message()
+                    assert down is not None
+                    self.assertEqual(down.WhichOneof("kind"), "start")
+                    self.assertEqual(down.start.WhichOneof("command"), "app_event")
+                    self.assertEqual(
+                        down.start.app_event.WhichOneof("event"),
+                        "display_open",
+                    )
+                    self.assertEqual(down.start.app_event.display_open.container_id, "cid-9")
+                    self.assertEqual(down.start.app_event.display_open.container_name, "desktop")
+                    await stream.send_message(edge_pb2.UpFrame(exit=edge_pb2.Exit(code=0)))
+                    await stream.end()
+                self.assertEqual(await session.wait_finished(cancel), 0)
+            finally:
+                channel.close()
+                await session.stop_server()
 
         _run_poll(_scenario())

@@ -1,5 +1,6 @@
 package com.github.rosetta.devtools
 
+import android.content.Context
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -46,10 +47,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-/** Adapts the single gRPC command contract to the same public Binder RPC used by the UI. */
-internal class RunscCommand(
+/** Adapts the single gRPC command contract to public Binder RPCs and main-process host events. */
+internal class DevToolsCommand(
+    private val application: Context,
     private val supervisor: Supervisor,
-    private val session: RunscSession,
+    private val session: DevToolsSession,
 ) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
@@ -195,7 +197,12 @@ internal class RunscCommand(
 
             Start.CommandCase.LIST_CONTAINERS -> listContainers(start.listContainers)
 
-            else -> error("runsc: 命令 ${start.commandCase} 不是控制命令")
+            Start.CommandCase.APP_EVENT -> {
+                session.stopInput()
+                DevToolsHostChannel.dispatch(application, start.appEvent)
+            }
+
+            else -> error("devtools: 命令 ${start.commandCase} 不是控制命令")
         }
     }
 
@@ -609,7 +616,7 @@ internal class RunscCommand(
     private data class ContainerSummary(val id: String, val status: String, val exitCode: Int)
 
     private companion object {
-        const val TAG = "RunscCommand"
+        const val TAG = "DevToolsCommand"
         val SENTRY = SentryRole.Factory().key
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */

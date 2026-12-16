@@ -140,7 +140,7 @@ class DevToolsProvider : ContentProvider() {
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = RunscSession(connector, port, token)
+                val session = DevToolsSession(application, connector, port, token)
                 try {
                     session.run(remaining)
                     return

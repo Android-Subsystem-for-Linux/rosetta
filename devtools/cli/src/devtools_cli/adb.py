@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Sequence
 
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from .io_util import DevToolsError, trim_space
 from .net_addr import parse_port
@@ -14,6 +14,7 @@ from .subprocess_util import exec_file
 
 _AUTHORITY = "com.github.rosetta.app.devtools"
 _SUPERVISOR_COMPONENT = "com.github.rosetta.app/com.github.rosetta.worker.SupervisorService"
+_MAIN_ACTIVITY_COMPONENT = "com.github.rosetta.app/com.github.rosetta.app.MainActivity"
 _ADB_TIMEOUT_MS = 30_000
 
 
@@ -25,7 +26,7 @@ def parse_attach_result(data: bytes) -> None:
     if not data:
         raise DevToolsError("Android 接入回执为空")
     try:
-        result = runsc_pb2.AttachResult()
+        result = edge_pb2.AttachResult()
         result.ParseFromString(data)
     except Exception as exc:
         raise DevToolsError(f"解析 Android 接入回执失败: {exc}") from exc
@@ -78,6 +79,13 @@ class Device:
         await self.resolve(cancel)
         await self.run(
             ["shell", "-T", "am", "start-foreground-service", "-n", _SUPERVISOR_COMPONENT],
+            cancel,
+        )
+
+    async def start_main_activity(self, cancel: CancelToken | None = None) -> None:
+        await self.resolve(cancel)
+        await self.run(
+            ["shell", "-T", "am", "start", "-W", "-n", _MAIN_ACTIVITY_COMPONENT],
             cancel,
         )
 

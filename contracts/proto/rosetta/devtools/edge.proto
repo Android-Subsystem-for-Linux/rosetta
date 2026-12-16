@@ -1,12 +1,12 @@
 syntax = "proto3";
 
-package rosetta.runsc;
+package rosetta.devtools;
 
 import "rosetta/hosted/bindings.proto";
 import "rosetta/hosted/trace.proto";
 import "google/protobuf/empty.proto";
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc;runscpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/devtools;devtoolspb";
 option java_package = "com.github.rosetta.devtools";
 option java_multiple_files = true;
 
@@ -44,6 +44,20 @@ message Start {
     SyscallsRequest syscalls = 28;
     PortForward port_forward = 29;
     Trace trace = 30;
+    AppEvent app_event = 31;
+  }
+}
+
+message DisplayOpen {
+  string container_id = 1;
+  string container_name = 2;
+}
+
+// 发往主进程宿主（如 Activity/UI 层）的通用控制通知，经 DevToolsHostChannel 投递并回执。
+message AppEvent {
+  oneof event {
+    DisplayOpen display_open = 1;
+    google.protobuf.Empty display_close = 2;
   }
 }
 
@@ -246,6 +260,6 @@ message UpFrame {
   }
 }
 
-service RunscEdge {
+service DevToolsEdge {
   rpc Attach(stream UpFrame) returns (stream DownFrame);
 }

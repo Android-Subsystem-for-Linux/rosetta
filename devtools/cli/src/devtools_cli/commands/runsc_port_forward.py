@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import click
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from ..adb import Device
 from ..click_go import GoFlagCommand
@@ -54,7 +54,7 @@ def port_forward_cmd(stream: str | None, pos: tuple[str, ...]) -> ParsedCommand:
         local_port = parsed_local
 
     return ParsedCommand(
-        start=runsc_pb2.Start(port_forward=runsc_pb2.PortForward(container_id=pos[0], port=guest)),
+        start=edge_pb2.Start(port_forward=edge_pb2.PortForward(container_id=pos[0], port=guest)),
         port_forward=PortForwardConfig(unix_path=unix_path, local_port=local_port),
     )
 
@@ -74,7 +74,7 @@ class _StreamReaderInput:
 
 
 async def _relay_stream(
-    start: runsc_pb2.Start,
+    start: edge_pb2.Start,
     serial: str,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
@@ -124,7 +124,7 @@ async def _relay_stream(
 
 
 async def run_port_forward(
-    start: runsc_pb2.Start,
+    start: edge_pb2.Start,
     config: PortForwardConfig,
     serial: str,
     cancel: CancelToken,
@@ -187,7 +187,7 @@ async def run_port_forward(
         f"127.0.0.1:{pf.port}"
     )
 
-    wait_start = runsc_pb2.Start(wait=runsc_pb2.ContainerRef(container_id=pf.container_id))
+    wait_start = edge_pb2.Start(wait=edge_pb2.ContainerRef(container_id=pf.container_id))
     wait_session = EdgeSession(
         EdgeSessionOptions(
             start=wait_start,

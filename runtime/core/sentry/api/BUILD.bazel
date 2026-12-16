@@ -8,19 +8,19 @@ go_buf_proto_gen(
     name = "generated_protos",
     buf_yaml = "//contracts/proto:buf.yaml",
     outs = [
+        "rosetta/devtools/edge.pb.go",
+        "rosetta/devtools/edge_grpc.pb.go",
         "rosetta/hosted/bindings.pb.go",
         "rosetta/hosted/executor.pb.go",
         "rosetta/hosted/stream.pb.go",
         "rosetta/hosted/trace.pb.go",
-        "rosetta/runsc/runsc.pb.go",
-        "rosetta/runsc/runsc_grpc.pb.go",
     ],
     protos = [
+        "//contracts/proto:rosetta/devtools/edge.proto",
         "//contracts/proto:rosetta/hosted/bindings.proto",
         "//contracts/proto:rosetta/hosted/executor.proto",
         "//contracts/proto:rosetta/hosted/stream.proto",
         "//contracts/proto:rosetta/hosted/trace.proto",
-        "//contracts/proto:rosetta/runsc/runsc.proto",
     ],
 )
 
@@ -41,12 +41,12 @@ go_library(
 )
 
 go_library(
-    name = "runsc",
+    name = "devtools",
     srcs = [
-        "rosetta/runsc/runsc.pb.go",
-        "rosetta/runsc/runsc_grpc.pb.go",
+        "rosetta/devtools/edge.pb.go",
+        "rosetta/devtools/edge_grpc.pb.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/runsc",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/devtools",
     deps = [
         ":hosted",
         "@org_golang_google_grpc//:grpc",

@@ -9,11 +9,15 @@ kt_android_module(
     enable_serialization = True,
     manifest = "src/main/AndroidManifest.xml",
     resource_files = glob(["src/main/res/**"]),
+    exports = [
+        "//contracts/proto:proto_jvm",
+    ],
     deps = [
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
         "//framework/worker/runtime",
         "//runtime/core/android",
+        "@android_maven//:androidx_core_core",
         "@android_maven//:io_grpc_grpc_okhttp",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",

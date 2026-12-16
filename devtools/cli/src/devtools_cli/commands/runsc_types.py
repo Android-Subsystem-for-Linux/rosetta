@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from ..io_util import UsageError
 from ..metrics import MetricServerConfig
@@ -19,7 +19,7 @@ class PortForwardConfig:
 
 @dataclass
 class ParsedCommand:
-    start: runsc_pb2.Start | None = None
+    start: edge_pb2.Start | None = None
     retained_id: str | None = None
     stdout_path: str | None = None
     local: Callable[[], None] | None = None

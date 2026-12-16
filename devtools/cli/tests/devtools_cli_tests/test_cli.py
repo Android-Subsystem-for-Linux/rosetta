@@ -11,6 +11,7 @@ import click
 
 from devtools_cli.cli import parse_devtools_args
 from devtools_cli.click_go import GoBoolFlag, GoFlagCommand, invoke_click
+from devtools_cli.commands.display import DisplayCommandSpec
 from devtools_cli.commands.docker import DockerCommandSpec
 from devtools_cli.commands.runsc import parse_runsc_args
 from devtools_cli.commands.runsc_inspect import parse_go_duration_nanos
@@ -274,3 +275,33 @@ class CliTest(unittest.TestCase):
         self.assertIs(
             invoke_click(sample_cmd, "sample", ["--enabled=false", "--enabled=true"]), True
         )
+
+    def test_display_subcommands(self) -> None:
+        serial, open_spec = parse_devtools_args(
+            ["--device", "dev1", "display", "open", "cid-42", "--name", "gfxbench"]
+        )
+        self.assertEqual(serial, "dev1")
+        assert isinstance(open_spec, DisplayCommandSpec)
+        self.assertFalse(open_spec.close)
+        self.assertEqual(open_spec.container_id, "cid-42")
+        self.assertEqual(open_spec.container_name, "gfxbench")
+
+        serial_single, open_single = parse_devtools_args(["display", "open", "-name=desk", "cid-7"])
+        self.assertEqual(serial_single, "")
+        assert isinstance(open_single, DisplayCommandSpec)
+        self.assertFalse(open_single.close)
+        self.assertEqual(open_single.container_id, "cid-7")
+        self.assertEqual(open_single.container_name, "desk")
+
+        _, close_spec = parse_devtools_args(["display", "close"])
+        assert isinstance(close_spec, DisplayCommandSpec)
+        self.assertTrue(close_spec.close)
+
+        for bad in (
+            ["display"],
+            ["display", "open"],
+            ["display", "open", "a", "b"],
+            ["display", "close", "extra"],
+        ):
+            with self.assertRaises(UsageError):
+                parse_devtools_args(bad)

@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns exactly the local pipe references, including immediate post-Binder handoff closure. */
-internal class RunscStdio(private val session: RunscSession, scope: CoroutineScope) {
+internal class RunscStdio(private val session: DevToolsSession, scope: CoroutineScope) {
     private class Ends(
         val descriptors: Array<ParcelFileDescriptor?>,
         val input: ParcelFileDescriptor.AutoCloseOutputStream,

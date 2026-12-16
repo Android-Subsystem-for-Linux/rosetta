@@ -1,6 +1,5 @@
 package com.github.rosetta.app
 
-import android.content.Intent
 import android.content.res.Configuration
 import android.view.Surface
 import android.view.View
@@ -27,6 +26,8 @@ import com.github.rosetta.app.display.DisplayScreen
 import com.github.rosetta.app.display.DisplayTransitionHost
 import com.github.rosetta.app.ui.WindowSystemBars
 import com.github.rosetta.app.ui.theme.RosettaTheme
+import com.github.rosetta.devtools.AppEvent
+import com.github.rosetta.devtools.DevToolsHostChannel
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,7 @@ class MainStage @Inject constructor(
     private var gameSurface: View? = null
     private var dashboardContainer: FrameLayout? = null
     private var activeDisplay: DisplayController? = null
+    private var devToolsRegistration: AutoCloseable? = null
 
     val isDashboardReady: Boolean get() = host.isReady
 
@@ -81,9 +83,13 @@ class MainStage @Inject constructor(
         }
         root.addView(compose)
         setSurfaceActive(model.display.value != null)
+        devToolsRegistration?.close()
+        devToolsRegistration = DevToolsHostChannel.register(activity, ::onDevToolsEvent)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        devToolsRegistration?.close()
+        devToolsRegistration = null
         transitions.dispose()
         host.setPaused(false)
         dashboardContainer?.let(host::detachContainer)
@@ -92,10 +98,21 @@ class MainStage @Inject constructor(
         activeDisplay = null
     }
 
-    fun handleIntent(intent: Intent?) {
-        if (intent == null) return
-        val vm = model ?: return
-        if (intent.getBooleanExtra(MainActivity.EXTRA_CLOSE_DISPLAY, false)) {
+    private fun onDevToolsEvent(event: AppEvent): Boolean = when (event.eventCase) {
+        AppEvent.EventCase.DISPLAY_OPEN -> {
+            val open = event.displayOpen
+            val containerId = open.containerId.trim()
+            require(containerId.isNotEmpty()) { "display_open 缺少 container_id" }
+            val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
+            val surface = host.surfaceState.value
+            transitions.dispose()
+            setSurfaceActive(true)
+            vm.openDisplay(containerId, open.containerName.trim(), surface.dark, surface.oled)
+            true
+        }
+
+        AppEvent.EventCase.DISPLAY_CLOSE -> {
+            val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
             transitions.dispose()
             if (vm.display.value != null) {
                 activeDisplay?.prepareExit()
@@ -103,17 +120,10 @@ class MainStage @Inject constructor(
                 setSurfaceActive(false)
                 bars.applyDashboardBars(host.surfaceState.value.dark)
             }
-            return
+            true
         }
-        val containerId = intent.getStringExtra(MainActivity.EXTRA_DISPLAY_CONTAINER_ID)?.trim()
-        if (containerId.isNullOrEmpty()) return
-        val containerName = intent.getStringExtra(MainActivity.EXTRA_DISPLAY_CONTAINER_NAME)
-            ?.trim()
-            .orEmpty()
-        val surface = host.surfaceState.value
-        transitions.dispose()
-        setSurfaceActive(true)
-        vm.openDisplay(containerId, containerName, surface.dark, surface.oled)
+
+        else -> false
     }
 
     fun onTopResumedChanged(isTopResumedActivity: Boolean) {

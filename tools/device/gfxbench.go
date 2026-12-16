@@ -26,9 +26,6 @@ const (
 	gfxbenchImageRepo   = "rosetta-gfxbench"
 	gfxbenchImageTag    = "latest"
 	gfxbenchImageRef    = gfxbenchImageRepo + ":" + gfxbenchImageTag
-	extraDisplayID      = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_ID"
-	extraDisplayName    = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_NAME"
-	extraCloseDisplay   = "com.github.rosetta.app.extra.CLOSE_DISPLAY"
 	gfxbenchDefaultCtx  = 48
 	maxDockerFrameBytes = 16 * 1024 * 1024
 )
@@ -448,21 +445,21 @@ func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
 }
 
 func (r *gfxbenchRunner) attachDisplayActivity(containerID string) error {
-	_, err := r.d.shell(
-		"am", "start", "-W",
-		"-n", appPackage+"/"+appPackage+".DisplayControlActivity",
-		"--es", extraDisplayID, containerID,
-		"--es", extraDisplayName, "gfxbench",
-	)
-	return err
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	argv := apeArgv(r.t.cli(), "--device", r.t.serial, "display", "open", containerID, "--name", "gfxbench")
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("devtools display open %s: %w (%s)", containerID, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func (r *gfxbenchRunner) closeDisplayActivity() {
-	_, _ = r.d.shell(
-		"am", "start", "-W",
-		"-n", appPackage+"/"+appPackage+".DisplayControlActivity",
-		"--ez", extraCloseDisplay, "true",
-	)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	argv := apeArgv(r.t.cli(), "--device", r.t.serial, "display", "close")
+	_, _ = exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 }
 
 func (r *gfxbenchRunner) waitForDisplaySurfaceAttached(timeout time.Duration) error {

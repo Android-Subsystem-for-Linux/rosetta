@@ -1,4 +1,4 @@
-"""Top-level Click `devtools` group dispatching `--device`, `docker`, `runsc`, and `help`."""
+"""Top-level Click `devtools` group dispatching `--device`, `docker`, `runsc`, `display`, and `help`."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from collections.abc import Sequence
 import click
 
 from .click_go import GoFlagCommand, GoFlagGroup, emit_help, invoke_click
+from .commands.display import DisplayCommandSpec, display_group, run_display_spec
 from .commands.docker import DockerCommandSpec, docker_cmd, run_docker_spec
 from .commands.runsc import execute_runsc_parsed, runsc_group
 from .commands.runsc_types import ParseContext, ParsedCommand
@@ -18,7 +19,7 @@ from .platform_util import CancelToken
     name="devtools",
     cls=GoFlagGroup,
     invoke_without_command=True,
-    help="Rosetta 宿主机命令行工具：提供 devtools docker 隧道与 devtools runsc 容器管理。",
+    help="Rosetta 宿主机命令行工具：提供 devtools docker 隧道、devtools runsc 容器管理与 devtools display 显示控制。",
 )
 @click.option(
     "--device",
@@ -48,16 +49,19 @@ def _help_cmd() -> ParsedCommand:
 
 devtools_group.add_command(docker_cmd)
 devtools_group.add_command(runsc_group)
+devtools_group.add_command(display_group)
 devtools_group.add_command(_help_cmd)
 
 
-def parse_devtools_args(args: Sequence[str]) -> tuple[str, ParsedCommand | DockerCommandSpec | None]:
+def parse_devtools_args(
+    args: Sequence[str],
+) -> tuple[str, ParsedCommand | DockerCommandSpec | DisplayCommandSpec | None]:
     """Parse full `devtools` argv through the 3-level Click tree without executing I/O."""
     ctx_obj = ParseContext()
     result = invoke_click(devtools_group, "devtools", args, obj=ctx_obj)
     if result is None:
         return ctx_obj.serial, None
-    if isinstance(result, (ParsedCommand, DockerCommandSpec)):
+    if isinstance(result, (ParsedCommand, DockerCommandSpec, DisplayCommandSpec)):
         return ctx_obj.serial, result
     raise UsageError("devtools: 内部解析异常")
 
@@ -68,4 +72,6 @@ async def run_cli_main(args: Sequence[str], cancel: CancelToken) -> int:
         return 0
     if isinstance(parsed, DockerCommandSpec):
         return await run_docker_spec(parsed, serial, cancel)
+    if isinstance(parsed, DisplayCommandSpec):
+        return await run_display_spec(parsed, serial, cancel)
     return await execute_runsc_parsed(parsed, serial, cancel)

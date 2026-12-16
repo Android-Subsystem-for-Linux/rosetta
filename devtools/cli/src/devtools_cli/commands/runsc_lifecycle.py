@@ -10,7 +10,7 @@ from typing import Literal
 import click
 from google.protobuf import empty_pb2
 from rosetta.hosted import bindings_pb2
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import UsageError, message_of
@@ -63,7 +63,7 @@ def _read_bundle(
     bundle: str,
     pos: Sequence[str],
     network: str,
-) -> runsc_pb2.ContainerConfig:
+) -> edge_pb2.ContainerConfig:
     cid = require_container_id(cmd, pos)
     if not _CONTAINER_ID_RE.match(cid):
         raise UsageError(f'runsc {cmd}: 容器 ID "{cid}" 只能由字母、数字和 _+.- 组成')
@@ -71,7 +71,7 @@ def _read_bundle(
     try:
         _, raw_text = read_bundle_config(bundle_dir)
         spec_json = raw_text if network == "" else apply_network_to_bundle_json(raw_text, network)
-        return runsc_pb2.ContainerConfig(
+        return edge_pb2.ContainerConfig(
             container_id=cid,
             spec_json=spec_json,
             bundle_path=bundle_dir,
@@ -108,7 +108,7 @@ def _parse_linux_signal(value: str) -> int:
 @click.pass_obj
 def run_cmd(ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ...]) -> ParsedCommand:
     container = _read_bundle("run", bundle, pos, ctx_obj.network)
-    return ParsedCommand(start=runsc_pb2.Start(run=runsc_pb2.Run(container=container, detach=detach)))
+    return ParsedCommand(start=edge_pb2.Start(run=edge_pb2.Run(container=container, detach=detach)))
 
 
 @click.command(name="create", cls=GoFlagCommand, help="创建容器但不执行 init。")
@@ -117,7 +117,7 @@ def run_cmd(ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ..
 @click.pass_obj
 def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> ParsedCommand:
     container = _read_bundle("create", bundle, pos, ctx_obj.network)
-    return ParsedCommand(start=runsc_pb2.Start(create=container))
+    return ParsedCommand(start=edge_pb2.Start(create=container))
 
 
 @click.command(name="checkpoint", cls=GoFlagCommand, help="保存容器 checkpoint 镜像到 Android 目录。")
@@ -134,8 +134,8 @@ def checkpoint_cmd(image_path: str, leave_running: bool, pos: tuple[str, ...]) -
     if image_path == "":
         raise UsageError("runsc checkpoint: 缺 --image-path")
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            checkpoint=runsc_pb2.Checkpoint(
+        start=edge_pb2.Start(
+            checkpoint=edge_pb2.Checkpoint(
                 container_id=cid,
                 image_path=image_path,
                 leave_running=leave_running,
@@ -166,8 +166,8 @@ def restore_cmd(
         raise UsageError("runsc restore: 缺 --image-path")
     container = _read_bundle("restore", bundle, pos, ctx_obj.network)
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            restore=runsc_pb2.Restore(
+        start=edge_pb2.Start(
+            restore=edge_pb2.Restore(
                 container=container,
                 image_path=image_path,
                 detach=detach,
@@ -193,8 +193,8 @@ def exec_cmd(cwd: str, envs: tuple[str, ...], pos: tuple[str, ...]) -> ParsedCom
     if not argv:
         raise UsageError(f'runsc exec: 容器 "{cid}" 缺命令')
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            exec=runsc_pb2.Exec(
+        start=edge_pb2.Start(
+            exec=edge_pb2.Exec(
                 container_id=cid,
                 request=bindings_pb2.ExecRequest(
                     overrides=bindings_pb2.ExecOverrides(
@@ -216,8 +216,8 @@ def kill_cmd(all_procs: bool, pos: tuple[str, ...]) -> ParsedCommand:
         raise UsageError(f"runsc kill: 需要容器 ID 和可选信号，收到 [{' '.join(pos)}]")
     sig_num = _parse_linux_signal(pos[1]) if len(pos) == 2 else 15
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            kill=runsc_pb2.Kill(container_id=pos[0], all=all_procs, signal=sig_num)
+        start=edge_pb2.Start(
+            kill=edge_pb2.Kill(container_id=pos[0], all=all_procs, signal=sig_num)
         )
     )
 
@@ -228,12 +228,12 @@ def kill_cmd(all_procs: bool, pos: tuple[str, ...]) -> ParsedCommand:
 def ps_cmd(fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("ps", pos)
     if fmt_raw == "table":
-        fmt = runsc_pb2.Ps.TABLE
+        fmt = edge_pb2.Ps.TABLE
     elif fmt_raw == "json":
-        fmt = runsc_pb2.Ps.JSON
+        fmt = edge_pb2.Ps.JSON
     else:
         raise UsageError(f'runsc ps: 不支持的格式 "{fmt_raw}"')
-    return ParsedCommand(start=runsc_pb2.Start(ps=runsc_pb2.Ps(container_id=cid, format=fmt)))
+    return ParsedCommand(start=edge_pb2.Start(ps=edge_pb2.Ps(container_id=cid, format=fmt)))
 
 
 @click.command(name="usage", cls=GoFlagCommand, help="输出容器内存用量 JSON。")
@@ -241,8 +241,8 @@ def ps_cmd(fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def usage_cmd(full: bool, pos: tuple[str, ...]) -> ParsedCommand:
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            memory_usage=runsc_pb2.MemoryUsageRequest(
+        start=edge_pb2.Start(
+            memory_usage=edge_pb2.MemoryUsageRequest(
                 container_id=require_container_id("usage", pos),
                 full=full,
             )
@@ -259,8 +259,8 @@ def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedComman
     if interval <= 0 or interval > _INT32_MAX:
         raise UsageError(f"runsc events: 非法采集间隔 {interval} 秒")
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            events=runsc_pb2.Events(container_id=cid, stats=stats, interval_seconds=interval)
+        start=edge_pb2.Start(
+            events=edge_pb2.Events(container_id=cid, stats=stats, interval_seconds=interval)
         )
     )
 
@@ -270,7 +270,7 @@ def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedComman
 def features_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc features: 不接受位置参数，收到 [{' '.join(pos)}]")
-    return ParsedCommand(start=runsc_pb2.Start(features=empty_pb2.Empty()))
+    return ParsedCommand(start=edge_pb2.Start(features=empty_pb2.Empty()))
 
 
 @click.command(name="cpu-features", cls=GoFlagCommand, help="查询目标容器 Sentry 看到的宿主 CPU 特征。")
@@ -278,8 +278,8 @@ def features_cmd(pos: tuple[str, ...]) -> ParsedCommand:
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def cpu_features_cmd(bitmask: bool, pos: tuple[str, ...]) -> ParsedCommand:
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            cpu_features=runsc_pb2.CpuFeaturesRequest(
+        start=edge_pb2.Start(
+            cpu_features=edge_pb2.CpuFeaturesRequest(
                 container_id=require_container_id("cpu-features", pos),
                 bitmask=bitmask,
             )
@@ -295,8 +295,8 @@ def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
     if pids_limit <= 0:
         raise UsageError(f"runsc update: --pids-limit 须为正整数，收到 {pids_limit}")
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            update_pids_limit=runsc_pb2.UpdatePidsLimit(container_id=cid, limit=pids_limit)
+        start=edge_pb2.Start(
+            update_pids_limit=edge_pb2.UpdatePidsLimit(container_id=cid, limit=pids_limit)
         )
     )
 
@@ -311,8 +311,8 @@ def read_cmd(offset: int, size: int, pos: tuple[str, ...]) -> ParsedCommand:
     if offset < 0 or size < 0:
         raise UsageError(f"runsc read: 偏移和长度须为非负整数，收到 {offset}、{size}")
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            read_file=runsc_pb2.ReadFile(
+        start=edge_pb2.Start(
+            read_file=edge_pb2.ReadFile(
                 container_id=pos[0],
                 path=pos[1],
                 offset=offset,
@@ -351,10 +351,10 @@ def debug_cmd(
     cid = require_container_id("debug", pos)
     if not stacks and not ps and parsed_level is None:
         raise UsageError("runsc debug: 请指定 --stacks、--ps 或 --log-level")
-    debug_msg = runsc_pb2.Debug(container_id=cid, stacks=stacks, ps=ps)
+    debug_msg = edge_pb2.Debug(container_id=cid, stacks=stacks, ps=ps)
     if parsed_level is not None:
         debug_msg.log_level = parsed_level
-    return ParsedCommand(start=runsc_pb2.Start(debug=debug_msg))
+    return ParsedCommand(start=edge_pb2.Start(debug=debug_msg))
 
 
 def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Command:
@@ -366,17 +366,17 @@ def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Co
     def _cmd(pos: tuple[str, ...]) -> ParsedCommand:
         if len(pos) != expected or pos[0] == "":
             raise UsageError(f"runsc {name}: 需要 {expected} 个位置参数和非空容器 ID")
-        ref = runsc_pb2.CgroupControlRef(
+        ref = edge_pb2.CgroupControlRef(
             container_id=pos[0],
             controller=pos[1],
             path=pos[2],
             name=pos[3],
         )
         if name == "read-control":
-            return ParsedCommand(start=runsc_pb2.Start(read_control=ref))
+            return ParsedCommand(start=edge_pb2.Start(read_control=ref))
         return ParsedCommand(
-            start=runsc_pb2.Start(
-                write_control=runsc_pb2.CgroupControlWrite(file=ref, value=pos[4])
+            start=edge_pb2.Start(
+                write_control=edge_pb2.CgroupControlWrite(file=ref, value=pos[4])
             )
         )
 
@@ -391,15 +391,15 @@ def list_cmd(quiet: bool, fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc list: 不接受位置参数，收到 [{' '.join(pos)}]")
     if fmt_raw == "text":
-        fmt = runsc_pb2.ListContainers.TEXT
+        fmt = edge_pb2.ListContainers.TEXT
     elif fmt_raw == "json":
-        fmt = runsc_pb2.ListContainers.JSON
+        fmt = edge_pb2.ListContainers.JSON
     else:
         raise UsageError(f'runsc list: 不支持的格式 "{fmt_raw}"')
     if quiet:
-        fmt = runsc_pb2.ListContainers.IDS
+        fmt = edge_pb2.ListContainers.IDS
     return ParsedCommand(
-        start=runsc_pb2.Start(list_containers=runsc_pb2.ListContainers(format=fmt))
+        start=edge_pb2.Start(list_containers=edge_pb2.ListContainers(format=fmt))
     )
 
 
@@ -422,20 +422,20 @@ def _make_control_cmd(name: ControlCommand) -> click.Command:
     @click.command(name=name, cls=GoFlagCommand, help=help_map[name])
     @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
     def _cmd(pos: tuple[str, ...]) -> ParsedCommand:
-        ref = runsc_pb2.ContainerRef(container_id=require_container_id(name, pos))
+        ref = edge_pb2.ContainerRef(container_id=require_container_id(name, pos))
         if name == "start":
-            return ParsedCommand(start=runsc_pb2.Start(start_container=ref))
+            return ParsedCommand(start=edge_pb2.Start(start_container=ref))
         if name == "state":
-            return ParsedCommand(start=runsc_pb2.Start(state=ref))
+            return ParsedCommand(start=edge_pb2.Start(state=ref))
         if name == "delete":
-            return ParsedCommand(start=runsc_pb2.Start(delete=ref))
+            return ParsedCommand(start=edge_pb2.Start(delete=ref))
         if name == "pause":
-            return ParsedCommand(start=runsc_pb2.Start(pause=ref))
+            return ParsedCommand(start=edge_pb2.Start(pause=ref))
         if name == "resume":
-            return ParsedCommand(start=runsc_pb2.Start(resume=ref))
+            return ParsedCommand(start=edge_pb2.Start(resume=ref))
         if name == "wait":
-            return ParsedCommand(start=runsc_pb2.Start(wait=ref))
-        return ParsedCommand(start=runsc_pb2.Start(metric_metadata=ref))
+            return ParsedCommand(start=edge_pb2.Start(wait=ref))
+        return ParsedCommand(start=edge_pb2.Start(metric_metadata=ref))
 
     return _cmd
 

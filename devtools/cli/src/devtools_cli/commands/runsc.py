@@ -10,7 +10,7 @@ import threading
 from collections.abc import Sequence
 
 import click
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from .._version import REVISION
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
@@ -282,7 +282,7 @@ async def run_runsc(args: Sequence[str], serial: str, cancel: CancelToken) -> in
     return await execute_runsc_parsed(parsed, serial, cancel)
 
 
-async def _run_session(start: runsc_pb2.Start, serial: str, cancel: CancelToken) -> int:
+async def _run_session(start: edge_pb2.Start, serial: str, cancel: CancelToken) -> int:
     session = EdgeSession(
         EdgeSessionOptions(
             start=start,
@@ -296,7 +296,7 @@ async def _run_session(start: runsc_pb2.Start, serial: str, cancel: CancelToken)
 
 
 async def _run_session_to_file(
-    start: runsc_pb2.Start,
+    start: edge_pb2.Start,
     serial: str,
     file_path: str,
     cancel: CancelToken,

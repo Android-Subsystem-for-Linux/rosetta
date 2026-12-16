@@ -2,26 +2,29 @@
 
 [文档目录](../../README.md) · [启动握手与流协议](protocol.md) · [容器引擎](../engine/overview.md) · [术语表](../../guide/glossary.md)
 
-**宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker` 与 `devtools runsc` 两个二级命令。**
+**宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 gRPC 会话；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 操作容器。
+Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 操作容器，并通过 `DevToolsHostChannel`（同 UID 非导出有序广播）向主进程投递 `AppEvent` 宿主通知。
 
 ```mermaid
 flowchart TB
-    CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc（gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
+    CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc / display（DevToolsEdge gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
         P["DevToolsProvider<br/>（:supervisor 进程）"]
         S["SupervisorService<br/>（:supervisor 唯一 FGS）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineRole<br/>dockerd + containerd"]
+        App["主进程宿主<br/>DevToolsHostChannel"]
         P -->|"Supervisor"| S
         P -->|"SentryControl"| W
+        P -->|"AppEvent 有序广播"| App
         S --> W
         S --> Eng
     end
     CLI -->|"content read /attach"| P
-    CLI <-->|"runsc：adb reverse h2c gRPC"| P
+    CLI <-->|"runsc / display：adb reverse h2c gRPC"| P
     CLI -->|"冷启动：am start-foreground-service"| S
+    CLI -->|"display open：am start -W MainActivity"| App
     CLI <-->|"docker：adb forward 抽象 socket"| Eng
 ```
 
@@ -34,7 +37,7 @@ flowchart TB
 | 层 | 源码位置 | 职责 |
 |---|---|---|
 | `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 与裁剪标准库（内置 `asyncio`、`ssl`/CA、`_ctypes`、`zlib`）；`/zip/.args` 以 `-I -m devtools_cli` 隔离宿主机 Python，入口设纯 Python Protobuf 与 `MULTIDICT_NO_EXTENSIONS=1`、忽略 `SIGPIPE`，显式运行于 `SelectorEventLoop(PollSelector())` |
-| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_connect,session}.py` | 按 `os.uname().sysname` 判定 Windows；`subprocess_util` 统一管理子进程；`session` 继承 `RunscEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机；`h2_connect` 复用 `H2Connection` 实现 RFC 9113 §8.5 `CONNECT` 池；`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
+| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_connect,session}.py` | 按 `os.uname().sysname` 判定 Windows；`subprocess_util` 统一管理子进程；`session` 继承 `DevToolsEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机；`h2_connect` 复用 `H2Connection` 实现 RFC 9113 §8.5 `CONNECT` 池；`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
 | 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,click_go,adb,spec,statefile,prometheus,metrics}.py`、`commands/` | 基于 `click`（`allow_interspersed_args=False` + Go 风格单横杠长选项归一化）组织三层命令树；`text_format.Parse` 解析 `SandboxOptions`；`prometheus-client` 驱动 `MetricServer`；`*_pb2.py`/`*_pb2.pyi`/`*_grpc.py` 在输出树单步生成 |
 | 打包与依赖锁定 | `devtools/cli/{BUILD.bazel,pyproject.toml,uv.lock}`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 离线筛选 `uv.lock` 中的纯 Python `*-py3-none-any.whl`（`protobuf`、`grpclib`、`h2`/`hpack`/`hyperframe`/`multidict`、`click`、`prometheus-client` 及测试期 `mypy`/`types-protobuf`）；`pack_cosmo_ape.py` 预编译 `.pyc` 并输出确定性 ZIP 归档 |
 
@@ -43,6 +46,15 @@ flowchart TB
 ## `devtools docker`
 
 `devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.rosetta/docker.sock`，Windows 默认 `\\.\pipe\rosetta-docker`）并创建或更新指向它的 docker context（默认 `rosetta`），经 `adb forward` 直连设备端 `EngineRole` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+
+---
+
+## `devtools display`
+
+`devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `AppEvent`（`DisplayOpen` / `display_close`）：
+
+- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.rosetta.app/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `AppEvent` 交给 `:supervisor` 内的 `DevToolsCommand`；
+- `DevToolsCommand` 调用 `DevToolsHostChannel.dispatch` 以同包名非导出有序广播（`RECEIVER_NOT_EXPORTED` + `sendOrderedBroadcast`）投递至主进程动态注册的 `DevToolsEventHandler` 并同步等待回执，无需额外导出 Activity、清单组件或 Intent Extra。
 
 ---
 

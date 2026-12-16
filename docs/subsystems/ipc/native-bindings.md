@@ -115,14 +115,14 @@ flowchart TB
 
 - **Go（`runtime/core/sentry`）**：Bazel 通过 `//bazel/toolchains/buf`（跨平台惰性工具链）、`protoc-gen-go` 与 `protoc-gen-go-grpc` 直接生成 Go 代码喂给 `rules_go`。
 - **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/android` 与 `//devtools/android` 消费。
-- **Python（`devtools/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`RunscEdgeBase`/`RunscEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
+- **Python（`devtools/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
 - **Rust（`runtime/core/shim`）**：`build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
 
 工具版本分别由 [MODULE.bazel](../../../MODULE.bazel)、[bazel/toolchains/android_versions.bzl](../../../bazel/toolchains/android_versions.bzl)、[Cargo.lock](../../../Cargo.lock) 与 [devtools/cli/uv.lock](../../../devtools/cli/uv.lock) 固定。
 
 | schema（位于 `contracts/proto/rosetta/`） | 消费端与职责 |
 |---|---|
-| `runsc/runsc.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`RunscEdge` 双向流与命令帧，见[启动握手与流协议](../devtools/protocol.md) |
+| `devtools/edge.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`DevToolsEdge` 双向流、命令帧与 `AppEvent` 宿主通知，见[启动握手与流协议](../devtools/protocol.md) |
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |
 | `hosted/stream.proto` | Go / JVM（独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）；[`SharedByteStream`](binder.md#共享内存字节流sharedbytestream) 控制帧 |
 | `hosted/trace.proto` | Go / JVM / Python；gVisor seccheck 事件会话配置 |

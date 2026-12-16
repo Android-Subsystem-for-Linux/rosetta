@@ -59,7 +59,7 @@ flowchart TB
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
-| `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker`）；`android` 提供运行在 `:supervisor` 的 `DevToolsProvider` 与 `RunscSession` |
+| `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker` / `devtools display`）；`android` 提供运行在 `:supervisor` 的 `DevToolsProvider`、`DevToolsSession` 与跨进程 `DevToolsHostChannel` |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、KSP2/Hilt/Lint/APK 打包与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成与检查驱动（`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与测试，不进入产品 |
 | `3rdparty/` | — | 10 个只读子模块（组织 fork 与上游源码树，含 `oboe-rs`），见[第三方依赖](../development/third-party.md) |
 

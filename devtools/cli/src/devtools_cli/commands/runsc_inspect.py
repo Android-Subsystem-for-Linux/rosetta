@@ -9,7 +9,7 @@ from typing import override
 import click
 from google.protobuf import empty_pb2, json_format
 from rosetta.hosted import bindings_pb2, trace_pb2
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, emit_help
 from ..io_util import UsageError, message_of
@@ -75,8 +75,8 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
             if nanos < 0:
                 raise UsageError(f"runsc profile heap: 非法时长 {delay}")
             return ParsedCommand(
-                start=runsc_pb2.Start(
-                    profile=runsc_pb2.Profile(
+                start=edge_pb2.Start(
+                    profile=edge_pb2.Profile(
                         container_id=cid,
                         request=bindings_pb2.ProfileRequest(
                             kind=kind_enum,  # type: ignore[arg-type]
@@ -97,8 +97,8 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
         def _goroutine_cmd(output: str, pos: tuple[str, ...]) -> ParsedCommand:
             cid = require_container_id("profile goroutine", pos)
             return ParsedCommand(
-                start=runsc_pb2.Start(
-                    profile=runsc_pb2.Profile(
+                start=edge_pb2.Start(
+                    profile=edge_pb2.Profile(
                         container_id=cid,
                         request=bindings_pb2.ProfileRequest(
                             kind=kind_enum,  # type: ignore[arg-type]
@@ -121,8 +121,8 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
         if nanos <= 0:
             raise UsageError(f"runsc profile {kind_name}: 非法时长 {duration}")
         return ParsedCommand(
-            start=runsc_pb2.Start(
-                profile=runsc_pb2.Profile(
+            start=edge_pb2.Start(
+                profile=edge_pb2.Profile(
                     container_id=cid,
                     request=bindings_pb2.ProfileRequest(
                         kind=kind_enum,  # type: ignore[arg-type]
@@ -185,8 +185,8 @@ def trace_create_cmd(config_path: str, force: bool, pos: tuple[str, ...]) -> Par
     except Exception as exc:
         raise UsageError(f'runsc trace create: 解析 "{config_path}": {message_of(exc)}') from exc
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            trace=runsc_pb2.Trace(
+        start=edge_pb2.Start(
+            trace=edge_pb2.Trace(
                 container_id=cid,
                 create=trace_pb2.TraceCreateRequest(session=session_cfg, force=force),
             )
@@ -202,7 +202,7 @@ def trace_delete_cmd(name: str, pos: tuple[str, ...]) -> ParsedCommand:
     if name == "":
         raise UsageError("runsc trace delete: 需要 --name")
     return ParsedCommand(
-        start=runsc_pb2.Start(trace=runsc_pb2.Trace(container_id=cid, delete_name=name))
+        start=edge_pb2.Start(trace=edge_pb2.Trace(container_id=cid, delete_name=name))
     )
 
 
@@ -212,12 +212,12 @@ def _make_trace_simple_cmd(op: str) -> click.Command:
     def _cmd(pos: tuple[str, ...]) -> ParsedCommand:
         cid = require_container_id(f"trace {op}", pos)
         if op == "list":
-            trace_msg = runsc_pb2.Trace(container_id=cid, list=empty_pb2.Empty())
+            trace_msg = edge_pb2.Trace(container_id=cid, list=empty_pb2.Empty())
         elif op == "metadata":
-            trace_msg = runsc_pb2.Trace(container_id=cid, metadata=empty_pb2.Empty())
+            trace_msg = edge_pb2.Trace(container_id=cid, metadata=empty_pb2.Empty())
         else:
-            trace_msg = runsc_pb2.Trace(container_id=cid, stream=empty_pb2.Empty())
-        return ParsedCommand(start=runsc_pb2.Start(trace=trace_msg))
+            trace_msg = edge_pb2.Trace(container_id=cid, stream=empty_pb2.Empty())
+        return ParsedCommand(start=edge_pb2.Start(trace=trace_msg))
 
     return _cmd
 
@@ -236,8 +236,8 @@ def export_metrics_cmd(
     pos: tuple[str, ...],
 ) -> ParsedCommand:
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            export_metrics=runsc_pb2.ExportMetrics(
+        start=edge_pb2.Start(
+            export_metrics=edge_pb2.ExportMetrics(
                 container_id=require_container_id("export-metrics", pos),
                 prefix=exporter_prefix,
                 filter=sandbox_metrics_filter,
@@ -272,7 +272,7 @@ def metric_server_cmd(
 def platforms_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc help platforms: 不接受位置参数，收到 [{' '.join(pos)}]")
-    return ParsedCommand(start=runsc_pb2.Start(list_platforms=empty_pb2.Empty()))
+    return ParsedCommand(start=edge_pb2.Start(list_platforms=empty_pb2.Empty()))
 
 
 @click.command(name="syscalls", cls=GoFlagCommand, help="查询目标容器 Sentry 的 syscall 兼容表。")
@@ -291,16 +291,16 @@ def syscalls_cmd(
     cid = require_container_id("help syscalls", pos)
     upper = fmt_raw.upper()
     if upper == "TABLE":
-        fmt = runsc_pb2.SyscallsRequest.TABLE
+        fmt = edge_pb2.SyscallsRequest.TABLE
     elif upper == "CSV":
-        fmt = runsc_pb2.SyscallsRequest.CSV
+        fmt = edge_pb2.SyscallsRequest.CSV
     elif upper == "JSON":
-        fmt = runsc_pb2.SyscallsRequest.JSON
+        fmt = edge_pb2.SyscallsRequest.JSON
     else:
         raise UsageError(f'runsc help syscalls: 不支持的格式 "{fmt_raw}"')
     return ParsedCommand(
-        start=runsc_pb2.Start(
-            syscalls=runsc_pb2.SyscallsRequest(
+        start=edge_pb2.Start(
+            syscalls=edge_pb2.SyscallsRequest(
                 container_id=cid,
                 os=os_name,
                 arch=arch,

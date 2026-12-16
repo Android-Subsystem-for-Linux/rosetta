@@ -8,7 +8,7 @@ import secrets
 from collections.abc import Sequence
 
 import click
-from rosetta.runsc import runsc_pb2
+from rosetta.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import DevToolsError, UsageError, message_of
@@ -37,9 +37,9 @@ def _build_run_from_spec(name: str, spec: JsonDict, network: str, detach: bool) 
         ann: dict[str, str] = dict(existing) if isinstance(existing, dict) else {}
         spec["annotations"] = merge_network_annotation(ann, network)
     cid = f"{name}-{secrets.token_hex(8)}"
-    start = runsc_pb2.Start(
-        run=runsc_pb2.Run(
-            container=runsc_pb2.ContainerConfig(
+    start = edge_pb2.Start(
+        run=edge_pb2.Run(
+            container=edge_pb2.ContainerConfig(
                 container_id=cid,
                 spec_json=json.dumps(spec, separators=(",", ":"), ensure_ascii=False),
             ),

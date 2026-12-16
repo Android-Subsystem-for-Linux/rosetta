@@ -1,4 +1,4 @@
-"""RunscEdge/Attach session backed by grpclib.server.Server and generated RunscEdgeBase."""
+"""DevToolsEdge/Attach session backed by grpclib.server.Server and generated DevToolsEdgeBase."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from grpclib.config import Configuration
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
 from grpclib.server import Server, Stream
-from rosetta.runsc import runsc_grpc, runsc_pb2
+from rosetta.devtools import edge_grpc, edge_pb2
 
 from .adb import Device, ReverseBridge, token_hex
 from .io_util import err_line, message_of
@@ -40,7 +40,7 @@ class AsyncReadableInput(Protocol):
 
 @dataclass
 class EdgeSessionOptions:
-    start: runsc_pb2.Start
+    start: edge_pb2.Start
     serial: str
     input_source: AsyncReadableInput | None
     write_stdout: Callable[[bytes], None | Awaitable[None]]
@@ -55,8 +55,8 @@ async def _maybe_await_none(res: None | Awaitable[None]) -> None:
         await res
 
 
-class _RunscEdgeService(runsc_grpc.RunscEdgeBase):
-    """Generated RunscEdgeBase implementation delegating Attach to an EdgeSession."""
+class _DevToolsEdgeService(edge_grpc.DevToolsEdgeBase):
+    """Generated DevToolsEdgeBase implementation delegating Attach to an EdgeSession."""
 
     def __init__(self, session: EdgeSession) -> None:
         self._session = session
@@ -64,19 +64,19 @@ class _RunscEdgeService(runsc_grpc.RunscEdgeBase):
     @override
     async def Attach(
         self,
-        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+        stream: Stream[edge_pb2.UpFrame, edge_pb2.DownFrame],
     ) -> None:
         await self._session._handle_attach(stream)
 
 
 class EdgeSession:
-    """Manages one RunscEdge.Attach lifecycle with reconnect before Start commit."""
+    """Manages one DevToolsEdge.Attach lifecycle with reconnect before Start commit."""
 
     def __init__(self, options: EdgeSessionOptions) -> None:
         self._options = options
         self.token: str = options.token if options.token is not None else token_hex()
         self._bridge = ReverseBridge(Device(options.serial))
-        self._service = _RunscEdgeService(self)
+        self._service = _DevToolsEdgeService(self)
         self._server: Server | None = None
         self._listen_sock: socket.socket | None = None
         self._session_cancel: CancelToken | None = None
@@ -269,7 +269,7 @@ class EdgeSession:
     def _is_settled(self) -> bool:
         return self._committed or self._finished
 
-    def _claim(self, stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame]) -> None:
+    def _claim(self, stream: Stream[edge_pb2.UpFrame, edge_pb2.DownFrame]) -> None:
         raw_tokens: list[str] = []
         if stream.metadata is not None:
             for val in stream.metadata.getall("x-rosetta-token", []):
@@ -305,7 +305,7 @@ class EdgeSession:
 
     async def _handle_attach(
         self,
-        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+        stream: Stream[edge_pb2.UpFrame, edge_pb2.DownFrame],
     ) -> None:
         self._claim(stream)
 
@@ -376,13 +376,13 @@ class EdgeSession:
                         start_rejected = True
                     terminal = start_rejected
                     start_result = (
-                        runsc_pb2.SupervisorStartResult(error=start_error)
+                        edge_pb2.SupervisorStartResult(error=start_error)
                         if start_rejected
-                        else runsc_pb2.SupervisorStartResult(ok=empty_pb2.Empty())
+                        else edge_pb2.SupervisorStartResult(ok=empty_pb2.Empty())
                     )
                     try:
                         await stream.send_message(
-                            runsc_pb2.DownFrame(supervisor_start_result=start_result)
+                            edge_pb2.DownFrame(supervisor_start_result=start_result)
                         )
                     except Exception:
                         release_error = "runsc 下发启动结果失败"
@@ -400,7 +400,7 @@ class EdgeSession:
                     self._pulse()
                     started = True
                     try:
-                        await stream.send_message(runsc_pb2.DownFrame(start=self._options.start))
+                        await stream.send_message(edge_pb2.DownFrame(start=self._options.start))
                     except Exception:
                         release_error = "runsc 下发启动命令失败"
                         await _finish_and_release(Status.UNAVAILABLE, release_error)
@@ -491,14 +491,14 @@ class EdgeSession:
 
     def _start_input(
         self,
-        stream: Stream[runsc_pb2.UpFrame, runsc_pb2.DownFrame],
+        stream: Stream[edge_pb2.UpFrame, edge_pb2.DownFrame],
     ) -> asyncio.Task[None]:
         src = self._options.input_source
 
         async def _pump() -> None:
             if src is None:
                 try:
-                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
+                    await stream.send_message(edge_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                 except Exception:
                     pass
                 return
@@ -506,14 +506,14 @@ class EdgeSession:
                 while True:
                     chunk = await src.read(STDIN_CHUNK_BYTES)
                     if not chunk:
-                        await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
+                        await stream.send_message(edge_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                         return
-                    await stream.send_message(runsc_pb2.DownFrame(stdin=chunk))
+                    await stream.send_message(edge_pb2.DownFrame(stdin=chunk))
             except asyncio.CancelledError:
                 raise
             except Exception:
                 try:
-                    await stream.send_message(runsc_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
+                    await stream.send_message(edge_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
                 except Exception:
                     pass
 

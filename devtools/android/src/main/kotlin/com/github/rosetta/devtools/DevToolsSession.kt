@@ -1,5 +1,6 @@
 package com.github.rosetta.devtools
 
+import android.content.Context
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -49,7 +50,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
-internal class RunscSession(
+internal class DevToolsSession(
+    private val application: Context,
     private val connector: SupervisorConnector,
     private val port: Int,
     private val token: String,
@@ -82,7 +84,7 @@ internal class RunscSession(
             .usePlaintext().intercept(disconnectInterceptor()).build()
         try {
             val headers = Metadata().apply { put(TOKEN_METADATA, token) }
-            val stub = RunscEdgeGrpcKt.RunscEdgeCoroutineStub(channel)
+            val stub = DevToolsEdgeGrpcKt.DevToolsEdgeCoroutineStub(channel)
             val startup = launch { connect(startupTimeout) }
             var command: Job? = null
             stub.attach(output.consumeAsFlow(), headers).collect { frame ->
@@ -105,8 +107,11 @@ internal class RunscSession(
                         }
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
-                            val code = RunscCommand(supervisor, this@RunscSession)
-                                .execute(frame.start)
+                            val code = DevToolsCommand(
+                                application,
+                                supervisor,
+                                this@DevToolsSession,
+                            ).execute(frame.start)
                             finish(code)
                         }
                     }
@@ -336,10 +341,13 @@ internal class RunscSession(
                     override fun onClose(status: Status, trailers: Metadata) {
                         super.onClose(status, trailers)
                         if (commandStarted && (!status.isOk || !exitQueued.get())) {
-                            Log.w(TAG, "runsc 接入流终止: $status")
-                            this@RunscSession.close()
+                            Log.w(TAG, "devtools 接入流终止: $status")
+                            this@DevToolsSession.close()
                             owner.cancel(
-                                CancellationException("runsc 接入流终止", status.asRuntimeException()),
+                                CancellationException(
+                                    "devtools 接入流终止",
+                                    status.asRuntimeException(),
+                                ),
                             )
                         }
                     }
@@ -357,6 +365,6 @@ internal class RunscSession(
         private const val INPUT_QUEUE_CAPACITY = 16
         private const val OUTPUT_QUEUE_CAPACITY = 64
         private const val OUTPUT_CHUNK_BYTES = 16 * 1024
-        private const val TAG = "RunscSession"
+        private const val TAG = "DevToolsSession"
     }
 }

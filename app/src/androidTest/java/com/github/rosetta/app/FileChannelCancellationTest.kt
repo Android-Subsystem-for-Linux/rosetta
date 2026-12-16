@@ -21,7 +21,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The RunscEdge pumps rely on interruptible FileChannel I/O for actual pipe descriptors. */
+/** The DevToolsEdge pumps rely on interruptible FileChannel I/O for actual pipe descriptors. */
 class FileChannelCancellationTest {
     @Test
     fun blockedReaderCancelsWithItsParent() = runBlocking(Dispatchers.IO) {

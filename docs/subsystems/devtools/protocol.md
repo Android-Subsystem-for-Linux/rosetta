@@ -1,8 +1,8 @@
-# runsc 启动握手、流协议与取消契约
+# DevTools 启动握手、流协议与取消契约
 
 [文档目录](../../README.md) · [DevTools CLI 概览](overview.md) · [Binder 协议](../ipc/binder.md) · [术语表](../../guide/glossary.md)
 
-**宿主机 `devtools runsc` 通过 `content read /attach` 触发设备端 `DevToolsProvider`（角色与进程归属见[概览](overview.md)），再经 `adb reverse` 建立唯一一条认证 h2c gRPC 流。** 暖路径直接复用已有 `Supervisor` 绑定（或 100 ms 短探测取得已运行的 `SupervisorService`）；冷启动时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`，就绪后发送 `SupervisorConnected`。前台命令的 stdio 由宿主机持有，gRPC 保持二进制字节，`Exit` 决定 CLI 退出码。
+**宿主机 `devtools`（`runsc` / `display`）通过 `content read /attach` 触发设备端 `DevToolsProvider`（角色与进程归属见[概览](overview.md)），再经 `adb reverse` 建立唯一一条认证 h2c gRPC 流（`DevToolsEdge.Attach`）。** 暖路径直接复用已有 `Supervisor` 绑定（或 100 ms 短探测取得已运行的 `SupervisorService`）；冷启动时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`，就绪后发送 `SupervisorConnected`。前台命令的 stdio 由宿主机持有，gRPC 保持二进制字节，`Exit` 决定 CLI 退出码。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 sequenceDiagram
-    participant C as 宿主 devtools runsc · gRPC server
+    participant C as 宿主 devtools · gRPC server
     participant P as DevToolsProvider (:supervisor)
     participant A as Android AMS
     participant S as SupervisorService (:supervisor)
@@ -68,7 +68,7 @@ stateDiagram-v2
 
 ## gRPC 双向流与业务帧
 
-唯一 schema 为 `contracts/proto/rosetta/runsc/runsc.proto`。服务 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)` 运行于 h2c：Android 侧 `DevToolsProvider` 是 client，宿主机 CLI 是 server，经 `adb reverse` 连接宿主机回环，认证 metadata 为 `x-rosetta-token`。
+唯一 schema 为 `contracts/proto/rosetta/devtools/edge.proto`（`package rosetta.devtools`）。服务 `DevToolsEdge.Attach(stream UpFrame) returns (stream DownFrame)` 运行于 h2c：Android 侧 `DevToolsProvider` 是 client，宿主机 CLI 是 server，经 `adb reverse` 连接宿主机回环，认证 metadata 为 `x-rosetta-token`。
 
 宿主机只有在 `content` 返回 `accepted`、gRPC 认证通过并收到 `SupervisorConnected` 后才提交唯一业务 `Start`；`Start` 后不再接受启动控制帧，空帧、重复/提前 `Start`、乱序及未知值一律报错。
 
@@ -91,6 +91,7 @@ stateDiagram-v2
 | 进程与调试（`exec`/`ps`/`debug`/`profile`/`trace`） | `exec` 复用 `bindings.proto` 的 `ExecRequest`（CLI 填 `overrides` 保留空格与空参数）；`ps` 的 `format`（`TABLE`/`JSON`）未指定或未知报错；`profile --output` 留宿主机写文件；`trace` 复用 `TraceCreateRequest` |
 | 指标与文件（`usage`/`events`/`read-control`/`write-control`/`update`/`read`/`metric-metadata`/`export-metrics`） | `update` 要求正数 `limit`、`read` 要求非负 `offset`/`size`、`events` 要求正数 `interval_seconds` |
 | 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls --filename` 同上严格校验 |
+| 主进程宿主通知（`app_event`：`display_open` / `display_close`） | `:supervisor` 侧 `DevToolsCommand` 经 `DevToolsHostChannel.dispatch` 以同包名非导出有序广播投递到主进程动态注册的 `DevToolsEventHandler`，消费成功返 `RESULT_OK`，异常/无人消费/超时均经 `EdgeError` + 非零退出码回传宿主机 |
 
 ---
 
