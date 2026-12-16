@@ -131,6 +131,11 @@ class MainStage @Inject constructor(
             }
         }
 
+        val pauseWeb = showingDisplay && !transitions.isExiting && !transitions.isCoveringEnter
+        LaunchedEffect(pauseWeb) {
+            host.setPaused(pauseWeb)
+        }
+
         Box(Modifier.fillMaxSize()) {
             dashboard.Content(covered = showingDisplay)
             if (showingDisplay) {
@@ -177,7 +182,10 @@ class MainStage @Inject constructor(
         if (vm.display.value == null) return
         transitions.exit(
             dashboardContainer = webContainer,
-            onPrepareExit = { activeDisplay?.prepareExit() },
+            onPrepareExit = {
+                host.setPaused(false)
+                activeDisplay?.prepareExit()
+            },
             onCommitClose = {
                 vm.closeDisplay()
                 setSurfaceActive(false)

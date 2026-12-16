@@ -1,5 +1,5 @@
 load("@rules_android//android:rules.bzl", "android_binary", "android_library")
-load("@rules_java//java:defs.bzl", "java_import")
+load("@rules_java//java:defs.bzl", "java_import", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
@@ -16,6 +16,8 @@ load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARG
 package(default_visibility = ["//visibility:private"])
 
 _MAIN_SRCS = glob(["src/main/java/**/*.kt"])
+
+_UNIT_TEST_SRCS = glob(["src/test/java/**/*.kt"])
 
 _ANDROID_TEST_SRCS = glob(["src/androidTest/java/**/*.kt"])
 
@@ -486,14 +488,36 @@ android_lint_test(
     ] + _APP_DEPS,
 )
 
+kt_jvm_library(
+    name = "app_unit_tests_lib",
+    testonly = True,
+    srcs = _UNIT_TEST_SRCS,
+    associates = [":app_impl"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "dashboard_browser_pause_test",
+    test_class = "com.github.rosetta.app.dashboard.DashboardBrowserPauseTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
 ktlint_test(
     name = "app_ktlint_test",
-    srcs = _MAIN_SRCS + _ANDROID_TEST_SRCS,
+    srcs = _MAIN_SRCS + _UNIT_TEST_SRCS + _ANDROID_TEST_SRCS,
 )
 
 detekt_test(
     name = "app_detekt_test",
     targets = [":app_impl"],
+)
+
+detekt_test(
+    name = "app_unit_tests_lib_detekt_test",
+    targets = [":app_unit_tests_lib"],
 )
 
 detekt_test(

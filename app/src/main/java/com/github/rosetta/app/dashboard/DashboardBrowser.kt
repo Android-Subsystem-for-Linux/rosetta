@@ -104,6 +104,32 @@ class DashboardBrowser(
         }
     }
 
+    /** Tracks WebView pause state idempotently across pause/resume toggles and view recreation. */
+    internal class PauseState {
+        var isPaused: Boolean = false
+            private set
+
+        fun setPaused(value: Boolean, target: WebView?) {
+            if (isPaused == value) return
+            isPaused = value
+            target?.let(::applyTo)
+        }
+
+        fun onViewReplaced(target: WebView) {
+            if (isPaused) applyTo(target)
+        }
+
+        private fun applyTo(target: WebView) {
+            if (isPaused) {
+                target.onPause()
+                target.pauseTimers()
+            } else {
+                target.resumeTimers()
+                target.onResume()
+            }
+        }
+    }
+
     private var host: ActivityHost? = null
     private var attachedContainer: FrameLayout? = null
     private var view: WebView? = null
@@ -113,6 +139,7 @@ class DashboardBrowser(
     private var stage = Stage.Blank
     private var restorePending = false
     private var interactive = false
+    private val pauseState = PauseState()
     private var visualStateRequest = 0L
     private var readyVisualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
@@ -126,7 +153,11 @@ class DashboardBrowser(
         ) {
             if (target !== view) return
             Log.w(TAG, "Dashboard renderer unresponsive (stage=$stage)")
-            if (stage != Stage.Showing || renderer == null || unresponsiveWatchdog != null) return
+            if (pauseState.isPaused || stage != Stage.Showing || renderer == null ||
+                unresponsiveWatchdog != null
+            ) {
+                return
+            }
             val terminate = Runnable {
                 unresponsiveWatchdog = null
                 if (target === view && stage == Stage.Showing) {
@@ -252,6 +283,11 @@ class DashboardBrowser(
         view?.let(::expose)
     }
 
+    /** Pauses or resumes WebView rendering and JS timers while covered by the full-screen display. */
+    fun setPaused(value: Boolean) {
+        pauseState.setPaused(value, view)
+    }
+
     /** Keeps the native WebView backing color aligned with the active page scheme. */
     fun setPageScheme(dark: Boolean, oled: Boolean) {
         val color = RosettaTheme.tokensFor(dark, oled).page.toArgb()
@@ -353,6 +389,7 @@ class DashboardBrowser(
         configureView(next)
         installBridge(next)
         expose(next)
+        pauseState.onViewReplaced(next)
         next.addOnLayoutChangeListener(layoutListener)
         viewContext = wrapper
         view = next

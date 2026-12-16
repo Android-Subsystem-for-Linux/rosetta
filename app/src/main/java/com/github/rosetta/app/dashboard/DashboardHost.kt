@@ -56,6 +56,7 @@ class DashboardHost @Inject constructor(
     private var ui: UiHost? = null
     private var pendingContainer: FrameLayout? = null
     private var pendingInteractive = false
+    private var pendingPaused = false
     private var browser: DashboardBrowser? = null
     private var activeSession: ArcaneBootstrap.Session? = null
     private var bridge: DashboardBridge? = null
@@ -107,6 +108,7 @@ class DashboardHost @Inject constructor(
         )
         browser = created
         created.setInteractive(pendingInteractive)
+        created.setPaused(pendingPaused)
         ui?.let { active ->
             created.attachActivity(
                 DashboardBrowser.ActivityHost(
@@ -177,6 +179,11 @@ class DashboardHost @Inject constructor(
     fun setInteractive(value: Boolean) {
         pendingInteractive = value
         browser?.setInteractive(value)
+    }
+
+    fun setPaused(value: Boolean) {
+        pendingPaused = value
+        browser?.setPaused(value)
     }
 
     fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
