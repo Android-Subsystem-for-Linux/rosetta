@@ -7173,9 +7173,6 @@
         "windows_x86_64": "afa9d3ec29d0cfe48b6e93470b77391fe2416c24ed6428a39840fe55f1361a74"
       }
     },
-    "//bazel/toolchains/cosmocc:extensions.bzl%cosmocc": {
-      "https://github.com/jart/cosmopolitan/releases/download/4.0.2/cosmocc-4.0.2.zip": "85b8c37a406d862e656ad4ec14be9f6ce474c1b436b9615e91a55208aced3f44"
-    },
     "//bazel/toolchains/golangci:extensions.bzl%golangci": {
       "2.16.0": {
         "darwin_amd64": "7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073",

@@ -77,13 +77,6 @@ build:linux_arm64_gnu --compilation_mode=opt
 build:linux_arm64_musl --platforms=//bazel/platforms:linux_arm64_musl
 build:linux_arm64_musl --compilation_mode=opt
 
-# Cosmopolitan Fat APE builds
-build:cosmo_x64 --platforms=//bazel/platforms:cosmo_x64
-build:cosmo_x64 --compilation_mode=opt
-
-build:cosmo_arm64 --platforms=//bazel/platforms:cosmo_arm64
-build:cosmo_arm64 --compilation_mode=opt
-
 # RBE 远端执行（Ubuntu 24.04 x86_64，支持 macOS / Linux / Windows 任意宿主按需启用）
 # 默认不开启，开箱即用本地构建；配置 API key 后传 --config=rbe 或写入 .bazelrc.user 即可切换。
 build:rbe --bes_results_url=https://app.buildbuddy.io/invocation/

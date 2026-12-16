@@ -473,9 +473,8 @@ use_repo(
 )
 
 # ---------------------------------------------------------------------------
-# 2. Unified Android NDK + SDK repo (reuses NDK LLVM 21 + libclang + Python 3.11.4
-#    + SDK ninja/cmake/ctest; zero standalone LLVM/Python/CMake download)
-#    + Cosmocc (Fat APE). Host C/C++ uses Bazel's built-in rules_cc detection.
+# 2. Unified Android NDK + SDK repo (reuses NDK LLVM 21 + libclang + Python 3.11.4;
+#    zero standalone LLVM/Python download). Host C/C++ uses Bazel's built-in rules_cc detection.
 # ---------------------------------------------------------------------------
 ndk_tools = use_extension("//bazel/toolchains/ndk:extensions.bzl", "ndk_tools")
 use_repo(ndk_tools, "ndk_tools", "ndk_tools_linux_x86_64")
@@ -496,17 +495,6 @@ register_toolchains(
     "//bazel/toolchains/ndk:toolchain_local_linux_x86_64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_python",
     "//bazel/toolchains/ndk:toolchain_local_python_builtin",
-)
-
-cosmocc = use_extension("//bazel/toolchains/cosmocc:extensions.bzl", "cosmocc")
-cosmocc.toolchain(
-    name = "cosmocc",
-    version = "4.0.2",
-)
-use_repo(cosmocc, "cosmocc")
-register_toolchains(
-    "@cosmocc//:toolchain_x86_64",
-    "@cosmocc//:toolchain_aarch64",
 )
 
 # ---------------------------------------------------------------------------

@@ -32,11 +32,6 @@ cc_binary(
 )
 
 cc_binary(
-    name = "smoke_c.elf",
-    srcs = ["smoke.c"],
-)
-
-cc_binary(
     name = "smoke_cc",
     srcs = ["smoke.cc"],
 )
@@ -104,16 +99,4 @@ platform_target(
     name = "x86_64_gnu_c",
     actual = ":smoke_c",
     platform = "//bazel/platforms:linux_x86_64_gnu",
-)
-
-platform_target(
-    name = "cosmo_x64_c",
-    actual = ":smoke_c.elf",
-    platform = "//bazel/platforms:cosmo_x64",
-)
-
-platform_target(
-    name = "cosmo_arm64_c",
-    actual = ":smoke_c.elf",
-    platform = "//bazel/platforms:cosmo_arm64",
 )

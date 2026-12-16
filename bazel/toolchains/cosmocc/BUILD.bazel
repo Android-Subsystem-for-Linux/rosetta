@@ -1,6 +1,0 @@
-package(default_visibility = ["//visibility:public"])
-
-exports_files([
-    "cc_toolchain_config.bzl",
-    "extensions.bzl",
-])

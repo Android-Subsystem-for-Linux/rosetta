@@ -42,11 +42,6 @@ constraint_value(
     constraint_setting = ":libc",
 )
 
-constraint_value(
-    name = "cosmo",
-    constraint_setting = ":libc",
-)
-
 constraint_setting(
     name = "exec_env",
     default_constraint_value = ":local",
@@ -121,25 +116,5 @@ platform(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
         ":gnu",
-    ],
-)
-
-# Cosmopolitan Fat APE x86_64 平台（保留 os:linux 以兼容 BCR select）
-platform(
-    name = "cosmo_x64",
-    constraint_values = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        ":cosmo",
-    ],
-)
-
-# Cosmopolitan Fat APE aarch64 平台
-platform(
-    name = "cosmo_arm64",
-    constraint_values = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        ":cosmo",
     ],
 )
