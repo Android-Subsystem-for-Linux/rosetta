@@ -37,7 +37,7 @@
 
 ### 构建与依赖
 
-- 采用 **全仓库单一 Bazel 构建**（Bzlmod，`MODULE.bazel` + BuildBuddy RBE）：仓库根的 Bazel 统一构建全部语言、跨平台原生/客体产物与 Android APK（Go、Rust、C/C++、Cosmopolitan Python Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/glibc、Kotlin/KSP2/Room/Hilt/Android Lint/ktlint/D8/R8/Baseline Profile 与 APK 打包与产物审计）。仓库根仅保留极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`，零子模块 `build.gradle.kts`）：直接用 Android Studio 打开仓库根即可自动发现或按 `.bazelversion` 自包含下载并 SHA-256 校验 Bazel、同步全部模块索引，且点击 Run/Debug（`:app:assemble{Debug,Release,DebugAndroidTest}`）100% 委托 Bazel 出包并直交 AS 安装调试。构建系统能做的事不另写 sh/py 脚本，设备安装、Baseline Profile 采集与测试统一经 `bazel run --config=local //tools/device -- ...` 运行。
+- 采用 **全仓库单一 Bazel 构建**（Bzlmod，`MODULE.bazel` + BuildBuddy RBE）：仓库根的 Bazel 统一构建全部语言、跨平台原生/客体产物与 Android APK（Go、Rust、C/C++、Cosmopolitan Python Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/glibc、Kotlin/KSP2/Room/Hilt/Android Lint/ktlint/D8/R8/Baseline Profile 与 APK 打包与产物审计）。所有源码与公开测试语料拉取、交叉编译与 rootfs 制备均由 Bazel 声明式完成（Bzlmod 惰性拉取，兼容 RBE）；禁止在 `tools/device` 中手写下载、拼编译器参数或调用 `make`/`cmake`/`ar`/`docker` 编译；`tools/device` 只负责触发 Bazel 取产物与设备编排（经 `bazel run --config=local //tools/device -- ...` 或 `--config=rbe_run` 运行）。仓库根仅保留极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`，零子模块 `build.gradle.kts`）：直接用 Android Studio 打开仓库根即可自动发现或按 `.bazelversion` 自包含下载并 SHA-256 校验 Bazel、同步全部模块索引，且点击 Run/Debug（`:app:assemble{Debug,Release,DebugAndroidTest}`）100% 委托 Bazel 出包并直交 AS 安装调试。构建系统能做的事不另写 sh/py 脚本。
 - **外部依赖单一来源铁律**：同一类工具链或第三方原生库在整个依赖图中只允许一份来源，禁止出现重复的 LLVM/Clang、Python（禁止 `rules_python` `python.toolchain(...)`）、CMake、Ninja、Make、Vulkan-Headers、esbuild、bindgen、protoc（含 `protoc-bin-vendored`）、`aspect_rules_js`、Meson 或 pkgconf，由 `//bazel/lint:no_duplicate_deps` 强制门禁。
 - **原生动态库去重与上游对齐**：禁止将同一第三方原生库重复静态编译进 APK 内的多个 `.so`；凡被 ≥ 2 个 `.so` 共用或上游原生形态为独立共享库（`.so`）的第三方依赖，一律拆分为独立共享库并纳入常规 ELF 审计。
 - 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 `MODULE.bazel.lock` 摘要的归档搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链、JVM/Android/Python 依赖与客体运行库（如 `cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、`cosmocc`、Debian sysroot、`tini`、NDK/SDK、`rules_jvm_external` 锁文件）由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 集中固定版本；打过补丁的 fork（组织 `rosetta` 分支）以及需要完整源码树的上游项目留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
@@ -47,8 +47,8 @@
 ### 仓库卫生
 
 - 新增文件先确认真实职责与固定位置。源码、构建中间产物、实验与日志分别归位；实验和日志放在被忽略的 `tests/build/reports/` 等目录。
-- 报告与交接目录（`tests/build/reports/`、`.tools/handoffs/`）只保存文本证据、产物指纹（SHA-256、源码提交、构建命令）和压缩后的原始发射物；不复制 cargo target、CMake/Gradle 中间目录、AVD 或系统镜像、APK、测试可执行文件。实验期间为复用而冻结的二进制在结论写定后删除，结论以 SHA 绑定。
-- 临时 `CARGO_TARGET_DIR`、worktree、模拟器副本与 `/tmp` 下的实验目录在实验结束时删除；同一仓库的实验复用已有构建目录（如仓库根的 `target/`），不为每轮实验新建。
+- 报告与交接目录（`tests/build/reports/`、`.tools/handoffs/`）只保存文本证据、产物指纹（SHA-256、源码提交、构建命令）和压缩后的原始发射物；不复制构建中间目录、AVD 或系统镜像、APK、测试可执行文件。实验期间为复用而冻结的二进制在结论写定后删除，结论以 SHA 绑定。
+- 临时 worktree、模拟器副本与 `/tmp` 下的实验目录在实验结束时删除；构建输出一律留在 Bazel 输出树内，不为每轮实验新建独立输出根。
 
 ### 框架与应用的职责边界
 
@@ -98,7 +98,7 @@
 - 新增依赖必须与当次实现直接相关；已明确的 x64 依赖按交接清单保留，不为减少依赖清单而删除。无消费者的字段、空模块和整模块 `dead_code` allow 不提交。能力清单用于核对完整性与交接，不是添加无用途占位的理由。
 - 测试断言可观察行为与独立预期，不断言写死的说明文字，也不复制被测实现。按魔法编号分支的期望模型改为有名字的用例结构；修改行为时同步修正矛盾的旧断言。
 - 子进程重入、超时等待、默认 Target、机器码字提取等测试脚手架集中复用；测试路径用 `module_path!()` 等派生，不复制硬编码字符串。每个 `#[ignore]` 必须注明能运行它的命令，工具索引提供入口。
-- NDK/SDK 定位由 `bazel/toolchains/android_versions.bzl`、`@ndk_tools` 与 `@android_sdk_tools` 统一提供，构建产物解析、adb 安装、推送与取回只在 `tools/device` 实现一份。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
+- NDK/SDK 定位由 `bazel/toolchains/android_versions.bzl`、`@ndk_tools` 与 `@android_sdk_tools` 统一提供；源码拉取、交叉编译与 rootfs 制备均由 Bazel 声明式完成，Bazel 产物解析、adb 安装、推送与设备编排只在 `tools/device` 实现一份（禁止在 `tools/device` 内手写下载或调 `make`/`cmake`/`ar`/`docker` 编译）。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
 - `#[expect]`、`@Suppress`、`//nolint` 必须写具体原因；同一原因重复三次以上时，提升到适当的模块级声明一次，不在每个位置复制。
 
 ## 4. 质量

@@ -48,6 +48,5 @@ flowchart TB
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，以 `-probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
-bazel run //tools/device -- probes
-bazel run //tools/device -- upstream -serial <设备> -probe -bin tests/build/probes/arm64/bin exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test
+bazel run --config=local //tools/device -- upstream -serial <设备> -probe exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test
 ```

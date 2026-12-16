@@ -1,4 +1,21 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+
 package(default_visibility = ["//visibility:public"])
+
+string_flag(
+    name = "bazel_config",
+    build_setting_default = "",
+)
+
+config_setting(
+    name = "config_rbe",
+    flag_values = {":bazel_config": "rbe"},
+)
+
+config_setting(
+    name = "config_local",
+    flag_values = {":bazel_config": "local"},
+)
 
 constraint_setting(
     name = "libc",

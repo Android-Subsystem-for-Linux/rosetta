@@ -30,7 +30,6 @@ go_library(
         "interop.go",
         "main.go",
         "ntsync.go",
-        "probes.go",
         "shim.go",
         "upstream.go",
         "upstream_build.go",
@@ -42,6 +41,11 @@ go_library(
         "xta64.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/device",
+    x_defs = select({
+        "//bazel/platforms:config_rbe": {"main.defaultBazelConfig": "rbe"},
+        "//bazel/platforms:config_local": {"main.defaultBazelConfig": "local"},
+        "//conditions:default": {},
+    }),
     deps = [
         "@io_bazel_rules_go//go/runfiles",
         "@net_starlark_go//starlark",

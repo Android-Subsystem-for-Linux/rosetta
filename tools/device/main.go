@@ -37,7 +37,6 @@ var commands = map[string]command{
 	"install":          {"build and install the debug/release APK (and optional test APK) via Bazel + adb", runInstall},
 	"baseline-profile": {"collect ART Baseline & Startup Profiles into app/profiles/ on a connected device", runBaselineProfile},
 	"instrument":       {"run a JUnit class or method from the installed Android test APK", runInstrumentation},
-	"probes":           {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 	"upstream":         {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
 	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",
 		runUpstreamBuild},
@@ -111,10 +110,12 @@ func status(code int) error {
 }
 
 type tool struct {
-	root, name string
-	serial     string
-	report     string
-	mask       string
+	root, name    string
+	serial        string
+	report        string
+	mask          string
+	bazelConfig   string
+	resolvedBazel string
 }
 
 // flags registers the options every command shares.
@@ -127,6 +128,8 @@ func (t *tool) flags(usage string) *flag.FlagSet {
 	set.StringVar(&t.serial, "serial", os.Getenv("ANDROID_SERIAL"), "adb device serial")
 	set.StringVar(&t.report, "report", "", "report directory (default tests/build/reports/COMMAND-TIME)")
 	set.StringVar(&t.mask, "mask", "", "hexadecimal CPU affinity mask for taskset")
+	set.StringVar(&t.bazelConfig, "bazel-config", defaultBazelConfig,
+		"Bazel --config profile for inner builds (e.g. local, rbe)")
 	return set
 }
 
@@ -145,7 +148,7 @@ func (t *tool) parse(set *flag.FlagSet, arguments []string) error {
 	return os.MkdirAll(t.report, 0o755)
 }
 
-// path resolves a user path against the repository root, where Gradle was started.
+// path resolves a user path against the repository root.
 func (t *tool) path(name string) string {
 	if filepath.IsAbs(name) {
 		return name

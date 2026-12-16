@@ -15,19 +15,20 @@ import (
 	"github.com/bazelbuild/rules_go/go/runfiles"
 )
 
-// Runfile locations injected by Bazel x_defs on //tools/device:device.
+// Build-time defaults and runfile locations injected by Bazel x_defs on //tools/device.
 var (
-	rlocDevtools     string
-	rlocBusybox      string
-	rlocGuestLibc    string
-	rlocLLVMObjcopy  string
-	rlocLLVMObjdump  string
-	rlocSDKCMake     string
-	rlocSDKCTest     string
-	rlocNDKClang     string
-	rlocNDKClangXX   string
-	rlocArm64Sysroot string
-	rlocX64Sysroot   string
+	defaultBazelConfig string
+	rlocDevtools       string
+	rlocBusybox        string
+	rlocGuestLibc      string
+	rlocLLVMObjcopy    string
+	rlocLLVMObjdump    string
+	rlocSDKCMake       string
+	rlocSDKCTest       string
+	rlocNDKClang       string
+	rlocNDKClangXX     string
+	rlocArm64Sysroot   string
+	rlocX64Sysroot     string
 )
 
 func resolveRunfile(rloc string) (string, error) {
@@ -54,25 +55,73 @@ func run(command *exec.Cmd) error {
 	return nil
 }
 
-func (t *tool) bazelBin() string {
-	if bin := os.Getenv("BAZEL"); bin != "" {
-		return bin
+func (t *tool) bazelBin() (string, error) {
+	if t.resolvedBazel != "" {
+		return t.resolvedBazel, nil
 	}
-	if bin, err := exec.LookPath("bazelisk"); err == nil {
-		return bin
+	wantVersion, err := expectedBazelVersion(t.root)
+	if err != nil {
+		return "", err
 	}
-	if bin := cachedBazelBin(t.root); bin != "" {
-		return bin
+	var candidate string
+	switch {
+	case os.Getenv("BAZEL_REAL") != "":
+		candidate = os.Getenv("BAZEL_REAL")
+	case os.Getenv("BAZEL") != "":
+		candidate = os.Getenv("BAZEL")
+	default:
+		if bin, err := exec.LookPath("bazelisk"); err == nil {
+			candidate = bin
+		} else if bin := cachedBazelBin(t.root, wantVersion); bin != "" {
+			candidate = bin
+		} else if bin, err := exec.LookPath("bazel"); err == nil {
+			candidate = bin
+		} else {
+			return "", fmt.Errorf("no bazel binary found (need Bazel %s per .bazelversion); set BAZEL_REAL/BAZEL or install bazelisk", wantVersion)
+		}
 	}
-	return "bazel"
+	if wantVersion != "" {
+		cmd := exec.Command(candidate, "--version")
+		cmd.Dir = t.root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("check bazel version via %s --version: %w (%s)", candidate, err, strings.TrimSpace(string(out)))
+		}
+		if err := verifyBazelVersionOutput(candidate, string(out), wantVersion); err != nil {
+			return "", err
+		}
+	}
+	t.resolvedBazel = candidate
+	return candidate, nil
 }
 
-func cachedBazelBin(root string) string {
+func expectedBazelVersion(root string) (string, error) {
 	rawVer, err := os.ReadFile(filepath.Join(root, ".bazelversion"))
 	if err != nil {
-		return ""
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read .bazelversion: %w", err)
 	}
-	version := strings.TrimSpace(string(rawVer))
+	return strings.TrimSpace(string(rawVer)), nil
+}
+
+func verifyBazelVersionOutput(bin, output, wantVersion string) error {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "bazel") {
+			if fields[1] == wantVersion {
+				return nil
+			}
+			return fmt.Errorf("bazel binary %s reports version %s, want %s (.bazelversion); set BAZEL_REAL/BAZEL or install bazelisk",
+				bin, fields[1], wantVersion)
+		}
+	}
+	return fmt.Errorf("bazel binary %s returned unexpected --version output %q, want %s (.bazelversion)",
+		bin, strings.TrimSpace(output), wantVersion)
+}
+
+func cachedBazelBin(root, version string) string {
 	if version == "" {
 		return ""
 	}
@@ -136,10 +185,30 @@ type bepFile struct {
 	URI        string   `json:"uri"`
 }
 
+func bazelBuildArgs(baseConfig, targetConfig, bepPath string, targets ...string) []string {
+	args := []string{"build"}
+	if baseConfig != "" {
+		args = append(args, "--config="+baseConfig)
+	}
+	if targetConfig != "" && targetConfig != baseConfig {
+		args = append(args, "--config="+targetConfig)
+	}
+	// Place --remote_download_toplevel after all --config flags so it overrides
+	// --remote_download_minimal in developer-local RBE configs.
+	args = append(args,
+		"--remote_download_toplevel",
+		"--build_event_json_file="+bepPath,
+	)
+	return append(args, targets...)
+}
+
 // bazelBuildOutputs builds one or more Bazel targets in a single invocation and resolves their
 // absolute output paths directly from the Build Event Protocol JSON stream.
 func (t *tool) bazelBuildOutputs(config string, targets ...string) (map[string][]string, []string, error) {
-	bin := t.bazelBin()
+	bin, err := t.bazelBin()
+	if err != nil {
+		return nil, nil, err
+	}
 	bepFile, err := os.CreateTemp("", "bazel-bep-*.json")
 	if err != nil {
 		return nil, nil, err
@@ -151,15 +220,7 @@ func (t *tool) bazelBuildOutputs(config string, targets ...string) (map[string][
 	}
 	defer func() { _ = os.Remove(bepPath) }()
 
-	buildArgs := []string{
-		"build",
-		"--remote_download_toplevel",
-		"--build_event_json_file=" + bepPath,
-	}
-	if config != "" {
-		buildArgs = append(buildArgs, "--config="+config)
-	}
-	buildArgs = append(buildArgs, targets...)
+	buildArgs := bazelBuildArgs(t.bazelConfig, config, bepPath, targets...)
 
 	build := t.command("", bin, buildArgs...)
 	build.Stdout = os.Stderr

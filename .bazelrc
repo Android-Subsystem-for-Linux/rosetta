@@ -97,6 +97,7 @@ build:rbe --experimental_platform_in_output_dir
 build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
 build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
+build:rbe --//bazel/platforms:bazel_config=rbe
 build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_linux_x86_64//:core-for-system-modules-jar
 
 # Cross-build host-runnable tools (`//tools/device`, `//devtools/cli:devtools`)
@@ -112,6 +113,7 @@ build:local --bes_backend=
 build:local --host_platform=@platforms//host
 build:local --extra_execution_platforms=@platforms//host
 build:local --platforms=@platforms//host
+build:local --//bazel/platforms:bazel_config=local
 build:local --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_tools//:core-for-system-modules-jar
 
 # Optional developer-local overrides (disk cache, remote cache, etc.)

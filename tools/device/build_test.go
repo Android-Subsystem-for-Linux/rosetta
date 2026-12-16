@@ -53,3 +53,27 @@ func TestParseBEPOutputs(t *testing.T) {
 		t.Fatalf("flat paths = %v, want [%s %s]", paths, localApk, rbeApk)
 	}
 }
+
+func TestBazelBuildArgs(t *testing.T) {
+	got := bazelBuildArgs("rbe", "android_release", "/tmp/bep.json", "//app:rosetta_release")
+	want := []string{
+		"build",
+		"--config=rbe",
+		"--config=android_release",
+		"--remote_download_toplevel",
+		"--build_event_json_file=/tmp/bep.json",
+		"//app:rosetta_release",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bazelBuildArgs = %v, want %v", got, want)
+	}
+}
+
+func TestVerifyBazelVersionOutput(t *testing.T) {
+	if err := verifyBazelVersionOutput("/usr/bin/bazel", "bazel 9.3.3\n", "9.3.3"); err != nil {
+		t.Fatalf("unexpected error for matching version: %v", err)
+	}
+	if err := verifyBazelVersionOutput("/opt/homebrew/bin/bazel", "bazel 8.3.1\n", "9.3.3"); err == nil {
+		t.Fatal("expected error for mismatched version, got nil")
+	}
+}

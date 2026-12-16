@@ -116,7 +116,7 @@ func (r *upstreamRun) stage() error {
 		}
 	}
 	for _, target := range r.targets {
-		if sum, _ := fileDigest(filepath.Join(r.bin, target)); staged[target] != sum {
+		if sum, _ := fileDigest(r.targetPath(target)); staged[target] != sum {
 			return fmt.Errorf("staged %s differs from the original ELF", target)
 		}
 	}
@@ -193,7 +193,7 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 		}
 	}
 	for _, target := range r.targets {
-		if err := a.copy("bin/"+target, filepath.Join(r.bin, target), 0o755); err != nil {
+		if err := a.copy("bin/"+target, r.targetPath(target), 0o755); err != nil {
 			return err
 		}
 	}

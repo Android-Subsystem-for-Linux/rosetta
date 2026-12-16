@@ -23,8 +23,12 @@ func runRunscTests(t *tool, arguments []string) error {
 		return err
 	}
 	defer log.Close()
+	bin, err := t.bazelBin()
+	if err != nil {
+		return err
+	}
 	output := io.MultiWriter(log, os.Stdout)
-	command := t.command("", t.bazelBin(),
+	command := t.command("", bin,
 		"test", "--config=local", "--strategy=TestRunner=local",
 		"//tests/devtools:devtools_integration_test",
 		"--test_filter="+*filter,
@@ -50,7 +54,11 @@ func runGoTests(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	query := t.command("", t.bazelBin(), "query", "kind(go_test, //runtime/core/sentry/...)")
+	bin, err := t.bazelBin()
+	if err != nil {
+		return err
+	}
+	query := t.command("", bin, "query", "kind(go_test, //runtime/core/sentry/...)")
 	out, err := query.Output()
 	if err != nil {
 		return fmt.Errorf("bazel query runtime/core/sentry go_test targets: %w", err)

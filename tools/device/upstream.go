@@ -62,6 +62,7 @@ type upstreamRun struct {
 	arch     string
 	build    string // tests/build/upstream/ARCH
 	bin      string
+	binFiles map[string]string
 	private  string // app-relative guest rootfs
 	root     string
 	cli      string
@@ -106,7 +107,14 @@ func runUpstream(t *tool, arguments []string) error {
 	r.build = filepath.Join(t.root, "tests/build/upstream", r.arch)
 	switch {
 	case r.probe && r.bin == "":
-		return fmt.Errorf("-probe needs the -bin directory of its programs")
+		binaries, err := t.bazelBuild("", "//tests/upstream:probes")
+		if err != nil {
+			return err
+		}
+		r.binFiles = make(map[string]string, len(binaries))
+		for _, path := range binaries {
+			r.binFiles[filepath.Base(path)] = path
+		}
 	case r.bin == "":
 		r.bin = filepath.Join(r.build, "bin")
 	default:
@@ -117,12 +125,19 @@ func runUpstream(t *tool, arguments []string) error {
 	r.cli = t.cli()
 	r.id = strconv.FormatInt(time.Now().UnixNano(), 10)
 	if r.targets = set.Args(); len(r.targets) == 0 {
-		names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
-		if err != nil || len(names) == 0 {
-			return fmt.Errorf("no test binaries in %s; build them with bazel run //tools/device -- upstream-build", r.bin)
-		}
-		for _, name := range names {
-			r.targets = append(r.targets, filepath.Base(name))
+		if len(r.binFiles) > 0 {
+			for name := range r.binFiles {
+				r.targets = append(r.targets, name)
+			}
+			sort.Strings(r.targets)
+		} else {
+			names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
+			if err != nil || len(names) == 0 {
+				return fmt.Errorf("no test binaries in %s; build them with bazel run //tools/device -- upstream-build", r.bin)
+			}
+			for _, name := range names {
+				r.targets = append(r.targets, filepath.Base(name))
+			}
 		}
 	}
 	var err error
@@ -305,7 +320,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	elf := map[string]string{}
 	for _, target := range r.targets {
-		sum, err := fileDigest(filepath.Join(r.bin, target))
+		sum, err := fileDigest(r.targetPath(target))
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +328,11 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	inputs := map[string]string{}
 	for _, directory := range []string{"lib", "aux"} {
-		err := filepath.WalkDir(filepath.Join(r.build, directory), func(path string, entry os.DirEntry, err error) error {
+		dirPath := filepath.Join(r.build, directory)
+		if _, err := os.Stat(dirPath); os.IsNotExist(err) && r.probe {
+			continue
+		}
+		err := filepath.WalkDir(dirPath, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || !entry.Type().IsRegular() {
 				return err
 			}
@@ -399,11 +418,18 @@ func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
 		}
 	}
 	for target, digest := range frozen["elf"].(map[string]string) {
-		if sum, err := fileDigest(filepath.Join(r.bin, target)); err != nil || sum != digest {
+		if sum, err := fileDigest(r.targetPath(target)); err != nil || sum != digest {
 			return fmt.Errorf("original ELF %s changed during the run", target)
 		}
 	}
 	return nil
+}
+
+func (r *upstreamRun) targetPath(target string) string {
+	if path, ok := r.binFiles[target]; ok {
+		return path
+	}
+	return filepath.Join(r.bin, target)
 }
 
 func (r *upstreamRun) summarize(frozen map[string]any, reports []targetReport) (int, error) {
