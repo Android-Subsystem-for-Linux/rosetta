@@ -53,6 +53,8 @@ var commands = map[string]command{
 	"a64bench":         {"the a64bench DBT kernels natively and in a container of the installed APK", runA64Bench},
 	"a64bench-compare": {"compare native and container a64bench JSONL of one ELF; no device", runA64BenchCompare},
 	"a64dispatch":      {"standalone AArch64 control-flow candidates; no APK", runA64Dispatch},
+	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
+	"gfxbench-compare": {"compare baseline and candidate gfxbench JSONL against regression gates; no device", runGfxBenchCompare},
 }
 
 func main() {

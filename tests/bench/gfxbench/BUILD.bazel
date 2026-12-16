@@ -1,0 +1,137 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_SRCS = glob(["src/**/*.rs"])
+
+cargo_build_script(
+    name = "build_script_linux",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "GFXBENCH_MESA_MARKER": "$(execpath @mesa//:meson.build)",
+        "GFXBENCH_SYSROOT_MARKER": "$(execpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "include/drm_wrapper.h",
+        "@mesa//:meson.build",
+        "@mesa//:winsys_window_hdrs",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "@linux_arm64_gnu_sysroot//:sysroot",
+        "@linux_arm64_gnu_sysroot//:sysroot_marker",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "@crates//:bindgen",
+        "@crates//:gl_generator",
+    ],
+)
+
+cargo_build_script(
+    name = "build_script_android",
+    srcs = ["build.rs"],
+    crate_name = "build_script_build",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "@crates//:bindgen",
+        "@crates//:gl_generator",
+    ],
+)
+
+rust_binary(
+    name = "gfxbench_linux_raw",
+    srcs = _SRCS,
+    crate_name = "gfxbench",
+    edition = "2024",
+    rustc_flags = ["-Copt-level=3"],
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:gnu",
+    ],
+    deps = [
+        ":build_script_linux",
+        "@crates//:libc",
+        "@crates//:libloading",
+    ],
+)
+
+rust_binary(
+    name = "gfxbench_android_raw",
+    srcs = _SRCS,
+    crate_name = "gfxbench",
+    edition = "2024",
+    rustc_flags = ["-Copt-level=3"],
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:bionic",
+    ],
+    deps = [
+        ":build_script_android",
+        "@crates//:libc",
+        "@crates//:libloading",
+    ],
+)
+
+platform_binary(
+    name = "gfxbench",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    src = ":gfxbench_linux_raw",
+)
+
+platform_binary(
+    name = "gfxbench_android",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
+    src = ":gfxbench_android_raw",
+)
+
+rust_test(
+    name = "host_test",
+    srcs = _SRCS,
+    crate_name = "gfxbench",
+    crate_root = "src/main.rs",
+    edition = "2024",
+    deps = [
+        ":build_script_android",
+        "@crates//:libc",
+        "@crates//:libloading",
+    ],
+)
+
+rust_clippy_test(
+    name = "gfxbench_clippy_host_test",
+    targets = [":host_test"],
+)
+
+rust_clippy_test(
+    name = "gfxbench_clippy_linux_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":gfxbench_linux_raw"],
+)
+
+rust_clippy_test(
+    name = "gfxbench_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":gfxbench_android_raw"],
+)

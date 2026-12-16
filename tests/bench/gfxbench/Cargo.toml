@@ -1,0 +1,13 @@
+[package]
+name = "gfxbench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+libloading = "0.9"
+
+[build-dependencies]
+bindgen = "0.73"
+gl_generator = { version = "=0.14.0", features = ["unstable_generator_utils"] }

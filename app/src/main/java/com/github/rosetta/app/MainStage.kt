@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.view.Surface
 import android.view.View
@@ -89,6 +90,26 @@ class MainStage @Inject constructor(
         dashboardContainer = null
         gameSurface = null
         activeDisplay = null
+    }
+
+    fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val vm = model ?: return
+        if (intent.getBooleanExtra(MainActivity.EXTRA_CLOSE_DISPLAY, false)) {
+            if (vm.display.value != null) {
+                vm.closeDisplay()
+                setSurfaceActive(false)
+            }
+            return
+        }
+        val containerId = intent.getStringExtra(MainActivity.EXTRA_DISPLAY_CONTAINER_ID)?.trim()
+        if (containerId.isNullOrEmpty()) return
+        val containerName = intent.getStringExtra(MainActivity.EXTRA_DISPLAY_CONTAINER_NAME)
+            ?.trim()
+            .orEmpty()
+        val surface = host.surfaceState.value
+        setSurfaceActive(true)
+        vm.openDisplay(containerId, containerName, surface.dark, surface.oled)
     }
 
     fun onTopResumedChanged(isTopResumedActivity: Boolean) {

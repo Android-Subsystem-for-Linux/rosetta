@@ -56,7 +56,11 @@ def main() -> int:
         print("ERROR: BUILD_WORKSPACE_DIRECTORY is not set; run via `bazel run //bazel/lint:format`.", file=sys.stderr)
         return 2
 
-    rust_2024 = collect_files(ws, ["bazel/overlays", "contracts", "framework", "guest", "runtime", "tools"], (".rs",))
+    rust_2024 = collect_files(
+        ws,
+        ["bazel/overlays", "contracts", "framework", "guest", "runtime", "tests/bench/gfxbench", "tools"],
+        (".rs",),
+    )
     rust_2021 = collect_files(ws, ["tests/bench/a64bench/src"], (".rs",))
     go_files = collect_files(
         ws,

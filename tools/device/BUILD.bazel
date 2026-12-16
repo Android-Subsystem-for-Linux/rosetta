@@ -20,6 +20,8 @@ go_library(
         "build.go",
         "cpubench.go",
         "cpubench_run.go",
+        "gfxbench.go",
+        "gfxbench_compare.go",
         "gotest.go",
         "hosted.go",
         "install.go",
@@ -85,6 +87,7 @@ go_test(
     name = "device_test",
     srcs = [
         "build_test.go",
+        "gfxbench_test.go",
         "upstream_test.go",
     ],
     embed = [":device_lib"],

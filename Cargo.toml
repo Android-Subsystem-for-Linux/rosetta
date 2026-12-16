@@ -17,6 +17,7 @@ members = [
     "guest/graphics/gles",
     "guest/graphics/vaapi",
     "guest/xta64",
+    "tests/bench/gfxbench",
 ]
 # a64bench 是独立的 arm64 客体基准，保留自己的锁与 profile。
 exclude = ["tests/bench/a64bench"]

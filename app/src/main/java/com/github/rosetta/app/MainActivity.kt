@@ -1,5 +1,6 @@
 package com.github.rosetta.app
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.SurfaceHolder
@@ -30,6 +31,13 @@ class MainActivity : GameActivity() {
             model = model,
             splash = splash,
         )
+        stage.handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        stage.handleIntent(intent)
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -61,5 +69,12 @@ class MainActivity : GameActivity() {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         stage.onSurfaceDestroyed()
         super.surfaceDestroyed(holder)
+    }
+
+    companion object {
+        const val EXTRA_DISPLAY_CONTAINER_ID = "com.github.rosetta.app.extra.DISPLAY_CONTAINER_ID"
+        const val EXTRA_DISPLAY_CONTAINER_NAME =
+            "com.github.rosetta.app.extra.DISPLAY_CONTAINER_NAME"
+        const val EXTRA_CLOSE_DISPLAY = "com.github.rosetta.app.extra.CLOSE_DISPLAY"
     }
 }
