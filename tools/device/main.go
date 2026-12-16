@@ -44,7 +44,6 @@ var commands = map[string]command{
 		runUpstreamCompare},
 	"ntsync":           {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},
 	"cpubench":         {"public CPU benchmarks on native A64, native Box64 and shim Hosted peers", runCPUBench},
-	"cpubench-build":   {"fetch and build the pinned public CPU benchmarks; no device", runCPUBenchBuild},
 	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
 	"gfxbench-compare": {"compare baseline and candidate gfxbench JSONL against regression gates; no device", runGfxBenchCompare},
 	"gfxmark":          {"public glmark2 and vkmark suites natively and in a display container", runGfxMark},

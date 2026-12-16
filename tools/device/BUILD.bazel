@@ -14,7 +14,6 @@ go_library(
         "audio.go",
         "box64.go",
         "build.go",
-        "cpubench.go",
         "cpubench_run.go",
         "gfxbench.go",
         "gfxbench_compare.go",
@@ -57,14 +56,8 @@ go_binary(
         "@guest_glibc//:files",
         "@guest_glibc//:lib/libc.so.6",
         "@ndk_tools//:all_llvm_files",
-        "@ndk_tools//:clang",
-        "@ndk_tools//:clangxx",
         "@ndk_tools//:llvm_objcopy",
         "@ndk_tools//:llvm_objdump",
-        "@linux_arm64_gnu_sysroot//:sysroot",
-        "@linux_arm64_gnu_sysroot//:sysroot_marker",
-        "@linux_x86_64_gnu_sysroot//:sysroot",
-        "@linux_x86_64_gnu_sysroot//:sysroot_marker",
     ],
     embed = [":device_lib"],
     x_defs = {
@@ -73,10 +66,6 @@ go_binary(
         "main.rlocGuestLibc": "$(rlocationpath @guest_glibc//:lib/libc.so.6)",
         "main.rlocLLVMObjcopy": "$(rlocationpath @ndk_tools//:llvm_objcopy)",
         "main.rlocLLVMObjdump": "$(rlocationpath @ndk_tools//:llvm_objdump)",
-        "main.rlocNDKClang": "$(rlocationpath @ndk_tools//:clang)",
-        "main.rlocNDKClangXX": "$(rlocationpath @ndk_tools//:clangxx)",
-        "main.rlocArm64Sysroot": "$(rlocationpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
-        "main.rlocX64Sysroot": "$(rlocationpath @linux_x86_64_gnu_sysroot//:sysroot_marker)",
     },
 )
 

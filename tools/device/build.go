@@ -23,10 +23,6 @@ var (
 	rlocGuestLibc      string
 	rlocLLVMObjcopy    string
 	rlocLLVMObjdump    string
-	rlocNDKClang       string
-	rlocNDKClangXX     string
-	rlocArm64Sysroot   string
-	rlocX64Sysroot     string
 )
 
 func resolveRunfile(rloc string) (string, error) {

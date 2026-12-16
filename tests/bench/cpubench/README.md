@@ -9,7 +9,7 @@
 | `a64:LABEL` | A64 ELF 经 Go Sentry/decorfs 与指定的 shim Hosted peer 运行 |
 | `x64:LABEL` | x86_64 ELF 经 Go Sentry/decorfs、xta64 与指定的 shim Hosted peer 运行 |
 
-Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同一份 Box64 与 glibc；shim A64 的 rootfs 带同一份 glibc。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../shim-device/hosted-tests/README.md)。
+原版 Box64 对照直接由 Bazel 从与产品 `xta64` 同提交的 `@box64_src//:box64_native` 构建，运行库复用 `@guest_glibc`。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../shim-device/hosted-tests/README.md)。
 
 ## 基准
 
@@ -20,25 +20,22 @@ Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同�
 | 7-Zip | 7-Zip 26.00 的 `7zz` | `b 1 -mmt1 -md22`：单线程、4 MiB 字典的 LZMA 压缩与解压 | 总 MIPS，越大越好 | 程序核对解压数据的 CRC，出错时报告 `ERROR` |
 | SQLite speedtest1 | SQLite 3.54.1 合并源码与同版本 `test/speedtest1.c` | `--memdb --size 100 --verify` | TOTAL 秒，越小越好 | `--verify` 对全部查询结果求哈希，各路径、各轮必须一致 |
 
-四个程序都由 Bazel 管理的 `@ndk_tools` Clang/LLD（`-O2`）配合锁定的 Debian sysroot（`@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot`）交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF；7-Zip 用自带的 `cmpl_gcc.mak`。源码地址与 SHA-256 固定在 `tools/device/cpubench.go`，校验不符时停止。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
+四个程序都由根 [MODULE.bazel](../../../MODULE.bazel)（`remote_deps` 锁定 SHA-256 至 `MODULE.bazel.lock`）与 [tests/bench/cpubench/BUILD.bazel](BUILD.bazel) 声明式拉取，经 Bazel `@ndk_tools` Clang/LLD（`-O2`）配合 `@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot` 交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF（零 `make`/外部脚本，支持 RBE 并发编译）。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
 
-## 制备
+## 构建与运行
 
-需要 `make`、`tar` 与 `adb`（编译器与双架构 Linux sysroot 由 Bazel 自动提供）。先按 [box64bench](../box64bench/README.md#制备与运行) 制备原版 Box64 对照，再构建基准：
+只需 `adb` 与连接设备（全部双架构基准 ELF、`@box64_src//:box64_native` 与 `@guest_glibc` 均由 `cpubench` 命令自动经 Bazel 构建与推送）：
 
 ```sh
-bazel run --config=local //tools/device -- box64bench-build -box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb
-bazel run --config=local //tools/device -- cpubench-build
+# 可选：仅预先交叉编译全部双架构 ELF 与原生 Box64 对照
+bazel build --config=rbe //tests/bench/cpubench:all
 ```
-
-源码下载到 `tests/build/cpubench/downloads/`；离线时可以预先放入同名文件，SHA-256 仍须一致。产物、两个 rootfs 与 `identity.json`（源码 SHA、Clang 版本、全部编译命令、二进制 SHA）都在 `tests/build/cpubench/`。
 
 shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/hosted.go)）：peer 由 `//runtime/core/shim:hosted_peer`（`android_release`）产出，驱动由 `//tests/shim-device/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `rosetta_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
 
-## 运行
-
 ```sh
-bazel run --config=local //tools/device -- cpubench -serial <真机序列号> -mask c0   -driver <目录>/hosted-probe -peer current=<冻结的 hosted_peer>
+bazel run --config=rbe_run //tools/device -- cpubench -serial <真机序列号> -mask c0 \
+  -driver <目录>/hosted-probe -peer current=<冻结的 hosted_peer>
 ```
 
 `-peer LABEL=PATH` 可以重复，默认路径是 `native`、`box64` 加每个 peer 的 `a64:LABEL` 与 `x64:LABEL`；`-side` 与 `-bench` 可以重复，用于只测其中一部分。默认 3 轮。结果目录缺省为 `tests/build/reports/cpubench-<时间>`，`-report` 可指定新目录。

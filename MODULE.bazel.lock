@@ -7135,6 +7135,7 @@
       "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz": "66dfbaee288f2bc43172440a55d0235dfc7bf885dda6435c038e8000e79582cb",
       "https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e05301e43f37dea2df80.tar.gz": "ceffce971676d4cfdf348a082df06fc92a1dca6d95bea892a480d63f200961cb",
       "https://github.com/bylaws/liblinkernsbypass/archive/aa3975893d83ef1bc84c321ec60c65fbf1287887.tar.gz": "da1128c8aa771c4d24766b53a47822d0717baa5c536ca8491220402942b80638",
+      "https://github.com/eembc/coremark/archive/1f483d5b8316753a742cbf5590caf5bd0a4e4777.tar.gz": "4067e7f260218df13f2875d8f821a8ff32a84153c6e0759d7c89f96c0a8bf987",
       "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
       "https://github.com/g-truc/glm/archive/refs/tags/1.0.1.tar.gz": "9f3174561fd26904b23f0db5e560971cbf9b3cbda0b280f04d5c379d03bf234c",
       "https://github.com/glmark2/glmark2/archive/22c527cb0556f3a1ac4445aaa52cc532760928d5.tar.gz": "8db80edce05ad5da3bd0ced8a96993aa80d1cc263378da5ef08ded6aa3d8e3e8",
@@ -7148,6 +7149,8 @@
       "https://github.com/vkmark/vkmark/archive/83a128d65b1adddfacb4fa2e555a7e90817a7266.tar.gz": "353a105d7dc00fc1555db519099c72037caedbcde842a3959d34453d268f9d5d",
       "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5",
       "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz": "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3",
+      "https://math.nist.gov/scimark2/scimark2_1c.zip": "223464cd7e90b4c22e2af08dbae6f6faa33e65b01e1c58e5a176837bc67958be",
+      "https://raw.githubusercontent.com/sqlite/sqlite/version-3.54.1/test/speedtest1.c": "bcb4a3123b60db648e748837f5c46092e23a3b35d970f7da5e62c42809f18185",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/Documentation/userspace-api/ntsync.rst": "9948f77a371f7f3e2fbc793ad5b621def2d2ebd280db2a8a5b2f86cee0021cda",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/drivers/misc/ntsync.c": "32002e6c0467cdb385cef514f5fa8afff7d2632a35c0c98e2436bff834ca0675",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/include/uapi/linux/ntsync.h": "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262",
@@ -7163,7 +7166,9 @@
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-linux-x86_64.exe": "d3371fe26b3682a8c6b4d740e8db512e43cb5e80efdb7efe91b6b191bb1ce07e",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-aarch_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
-      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5"
+      "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5",
+      "https://www.7-zip.org/a/7z2600-src.tar.xz": "3e596155744af055a77fc433c703d54e3ea9212246287b5b1436a6beac060f16",
+      "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
     },
     "//bazel/rules:remote_deps.bzl%remote_deps%<root>+gfxstream_remote_deps": {
       "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz": "ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379",

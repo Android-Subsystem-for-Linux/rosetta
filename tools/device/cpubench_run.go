@@ -32,10 +32,14 @@ var cpubenchRuns = map[string]struct {
 
 var cpubenchBox64 = []string{"BOX64_LOG=0", "BOX64_NOBANNER=1", "BOX64_NORCFILES=1", "BOX64_DYNACACHE=0"}
 
+var cpubenchGuestLibs = []string{
+	"ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6", "libdl.so.2",
+	"libpthread.so.0", "libresolv.so.2", "librt.so.1", "libgcc_s.so.1",
+}
+
 type cpubench struct {
 	t          *tool
 	d          *device
-	build      string
 	peers      map[string]string
 	sides      []string
 	benchmarks []string
@@ -48,8 +52,7 @@ type cpubench struct {
 // peers, alternating the sides inside each benchmark and reversing them every other round.
 func runCPUBench(t *tool, arguments []string) error {
 	set := t.flags("-mask MASK [-driver HOSTED_PROBE -peer LABEL=PATH...] [-side SIDE]... [-bench NAME]... [-rounds 3]")
-	c := &cpubench{t: t, build: filepath.Join(t.root, "tests/build/cpubench"), peers: map[string]string{},
-		checks: map[string]string{}}
+	c := &cpubench{t: t, peers: map[string]string{}, checks: map[string]string{}}
 	driver := set.String("driver", "", "hosted-probe built from shim/tools/hosted-tests/cmd")
 	var peers, sides, benchmarks values
 	set.Func("peer", "LABEL=PATH of a hosted_peer to measure; repeatable", peers.Set)
@@ -165,17 +168,114 @@ func (c *cpubench) pushChecked(local, name string) error {
 
 func (c *cpubench) prepare(driver string) error {
 	hosted := len(c.peers) > 0
-	if err := c.pushChecked(filepath.Join(c.t.root, "tests/build/box64bench/native-reference"), "ref"); err != nil {
+	targets := make([]string, 0, len(c.benchmarks)*2+1)
+	for _, bench := range c.benchmarks {
+		targets = append(targets,
+			"//tests/bench/cpubench:"+bench+"_aarch64",
+			"//tests/bench/cpubench:"+bench+"_x86_64",
+		)
+	}
+	needBox64 := slices.Contains(c.sides, "box64")
+	if needBox64 {
+		targets = append(targets, "//tests/bench/cpubench:native_box64")
+	}
+	outputs, _, err := c.t.bazelBuildOutputs("", targets...)
+	if err != nil {
 		return err
 	}
-	if err := c.pushChecked(filepath.Join(c.build, "bin"), "bin"); err != nil {
+
+	libcPath, err := resolveRunfile(rlocGuestLibc)
+	if err != nil {
 		return err
 	}
-	identity := map[string]any{"device": c.t.serial, "kernel": c.shell("uname -r"), "cpu_mask": c.t.mask,
-		"rounds": c.rounds, "sides": c.sides, "box64_environment": cpubenchBox64, "peers": map[string]string{}}
+	glibcDir := filepath.Dir(libcPath)
+
+	stage, err := os.MkdirTemp("", "cpubench-stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+
+	refDir := filepath.Join(stage, "ref")
+	binDir := filepath.Join(stage, "bin")
+	binaries := map[string]string{}
+	guestLibs := map[string]string{}
+
+	for _, lib := range cpubenchGuestLibs {
+		src := filepath.Join(glibcDir, lib)
+		if err := copyFile(src, filepath.Join(refDir, "lib", lib), 0o755); err != nil {
+			return err
+		}
+		if guestLibs[lib], err = fileDigest(src); err != nil {
+			return err
+		}
+	}
+	var nativeBox64SHA string
+	if needBox64 {
+		box64Path, err := firstTargetOutput(outputs, "//tests/bench/cpubench:native_box64")
+		if err != nil {
+			return err
+		}
+		if err := copyFile(box64Path, filepath.Join(refDir, "box64"), 0o755); err != nil {
+			return err
+		}
+		if nativeBox64SHA, err = fileDigest(box64Path); err != nil {
+			return err
+		}
+	}
+	for _, bench := range c.benchmarks {
+		for _, isa := range []string{"aarch64", "x86_64"} {
+			src, err := firstTargetOutput(outputs, "//tests/bench/cpubench:"+bench+"_"+isa)
+			if err != nil {
+				return err
+			}
+			name := bench + "-" + isa
+			if err := copyFile(src, filepath.Join(binDir, name), 0o755); err != nil {
+				return err
+			}
+			if binaries[name], err = fileDigest(src); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := c.pushChecked(refDir, "ref"); err != nil {
+		return err
+	}
+	if err := c.pushChecked(binDir, "bin"); err != nil {
+		return err
+	}
+
+	identity := map[string]any{
+		"device":            c.t.serial,
+		"kernel":            c.shell("uname -r"),
+		"cpu_mask":          c.t.mask,
+		"rounds":            c.rounds,
+		"sides":             c.sides,
+		"box64_environment": cpubenchBox64,
+		"peers":             map[string]string{},
+		"binaries":          binaries,
+		"guest_glibc":       guestLibs,
+	}
+	if nativeBox64SHA != "" {
+		identity["native_box64_sha256"] = nativeBox64SHA
+	}
 	if hosted {
-		for _, name := range []string{"rootfs-a64", "rootfs-x64"} {
-			if err := c.pushChecked(filepath.Join(c.build, name), name); err != nil {
+		for isa, rootName := range map[string]string{"aarch64": "rootfs-a64", "x86_64": "rootfs-x64"} {
+			rootDir := filepath.Join(stage, rootName)
+			for _, bench := range c.benchmarks {
+				if err := copyFile(filepath.Join(binDir, bench+"-"+isa), filepath.Join(rootDir, "cpu", bench), 0o755); err != nil {
+					return err
+				}
+			}
+			if isa == "aarch64" {
+				for _, lib := range cpubenchGuestLibs {
+					if err := copyFile(filepath.Join(glibcDir, lib), filepath.Join(rootDir, "lib", lib), 0o755); err != nil {
+						return err
+					}
+				}
+			}
+			if err := c.pushChecked(rootDir, rootName); err != nil {
 				return err
 			}
 		}
@@ -203,11 +303,6 @@ func (c *cpubench) prepare(driver string) error {
 		benchmarks[name] = cpubenchRuns[name].arguments
 	}
 	identity["benchmarks"] = benchmarks
-	var inputs any
-	if err := readJSON(filepath.Join(c.build, "identity.json"), &inputs); err != nil {
-		return fmt.Errorf("%w; run bazel run //tools/device -- cpubench-build", err)
-	}
-	identity["inputs"] = inputs
 	head, _ := exec.Command("git", "-C", c.t.root, "rev-parse", "HEAD").Output()
 	identity["repository_head"] = strings.TrimSpace(string(head))
 	return writeJSON(filepath.Join(c.t.report, "identity.json"), identity)

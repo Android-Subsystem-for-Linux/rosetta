@@ -1,0 +1,55 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "speedtest1_raw",
+    srcs = ["@bench_sqlite_speedtest1//file"],
+    copts = [
+        "-O2",
+        "-DSQLITE_THREADSAFE=0",
+        "-DSQLITE_OMIT_LOAD_EXTENSION",
+        "-w",
+    ],
+    linkopts = ["-lm"],
+    tags = ["manual"],
+    deps = ["@bench_sqlite//:sqlite3"],
+)
+
+_BENCH_TARGETS = {
+    "coremark": "@bench_coremark//:coremark",
+    "scimark2": "@bench_scimark2//:scimark2",
+    "7zz": "@bench_7zip//:7zz",
+    "speedtest1": ":speedtest1_raw",
+}
+
+_PLATFORMS = {
+    "aarch64": "//bazel/platforms:linux_arm64_gnu",
+    "x86_64": "//bazel/platforms:linux_x86_64_gnu",
+}
+
+[
+    platform_binary(
+        name = "{}_{}".format(prog, isa),
+        out = "{}-{}".format(prog, isa),
+        platform = plat,
+        src = src,
+    )
+    for prog, src in _BENCH_TARGETS.items()
+    for isa, plat in _PLATFORMS.items()
+]
+
+alias(
+    name = "native_box64",
+    actual = "@box64_src//:box64_native",
+)
+
+filegroup(
+    name = "all_bins",
+    srcs = [
+        ":{}_{}".format(prog, isa)
+        for prog in _BENCH_TARGETS
+        for isa in _PLATFORMS
+    ],
+)

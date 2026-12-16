@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "coremark",
+    srcs = glob(["core_*.c"]) + ["posix/core_portme.c"] + glob([
+        "*.h",
+        "posix/*.h",
+    ]),
+    copts = [
+        "-O2",
+        "-DPERFORMANCE_RUN=1",
+        '-DFLAGS_STR=\\"-O2\\"',
+        "-w",
+    ],
+    includes = [
+        ".",
+        "posix",
+    ],
+    tags = ["manual"],
+)
