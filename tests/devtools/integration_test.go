@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -136,20 +137,24 @@ func TestAndroidProvider(t *testing.T) {
 	})
 	t.Run("parallel_clients", func(t *testing.T) {
 		results := make(chan error, 2)
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			command := fixture.newBundle(t, []string{"sh", "-c", "/bin/busybox sleep 1; printf parallel"}).runCmd(t)
 			go func() {
-				var output, errors bytes.Buffer
-				command.Stdout, command.Stderr = &output, &errors
+				var output, errBuf bytes.Buffer
+				command.Stdout, command.Stderr = &output, &errBuf
 				err := command.Run()
-				if err != nil || output.String() != "parallel" || errors.Len() != 0 {
-					results <- fmt.Errorf("parallel run: %v, stdout=%q stderr=%q", err, output.String(), errors.String())
+				if err != nil {
+					results <- fmt.Errorf("parallel run: stdout=%q stderr=%q: %w", output.String(), errBuf.String(), err)
+					return
+				}
+				if output.String() != "parallel" || errBuf.Len() != 0 {
+					results <- fmt.Errorf("parallel run: stdout=%q stderr=%q", output.String(), errBuf.String())
 					return
 				}
 				results <- nil
 			}()
 		}
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			if err := <-results; err != nil {
 				t.Error(err)
 			}
@@ -228,12 +233,12 @@ func (b *containerBundle) createCmd(t *testing.T) *exec.Cmd {
 	return b.f.runsc(t.Context(), "create", "--bundle", b.dir, b.id)
 }
 
-func (f *androidFixture) newBundle(t *testing.T, args []string, opts ...func(*specs.Spec)) *containerBundle {
+func (f *androidFixture) newBundle(t *testing.T, args []string) *containerBundle {
 	t.Helper()
 	return f.newBundleForProcess(t, specs.Process{
 		Args: append([]string{"/bin/busybox"}, args...),
 		Env:  []string{"PATH=/bin"}, Cwd: "/",
-	}, opts...)
+	})
 }
 
 func (f *androidFixture) newBundleForProcess(t *testing.T, process specs.Process, opts ...func(*specs.Spec)) *containerBundle {
@@ -272,8 +277,8 @@ func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte,
 	err := command.Run()
 	code := 0
 	if err != nil {
-		exit, ok := err.(*exec.ExitError)
-		if !ok {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
 			t.Fatal(err)
 		}
 		code = exit.ExitCode()
@@ -319,8 +324,8 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	} else {
 		execCommand := f.runsc(t.Context(), "exec", id, "/bin/busybox", "sh", "-c", "printf 'two words'; exit 23")
 		value, err := execCommand.Output()
-		exit, ok := err.(*exec.ExitError)
-		if !ok || exit.ExitCode() != 23 || string(value) != "two words" {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 23 || string(value) != "two words" {
 			t.Fatalf("exec: %q, %v", value, err)
 		}
 		for _, operation := range []string{"pause", "resume"} {

@@ -186,7 +186,7 @@ func (g *kotlinAsyncGen) emitPackage(p *types.Package) (bool, error) {
 func (g *kotlinAsyncGen) collectStructAsyncMethods(named *types.Named) []asyncMethodSpec {
 	mset := types.NewMethodSet(types.NewPointer(named))
 	var out []asyncMethodSpec
-	for i := 0; i < mset.Len(); i++ {
+	for i := range mset.Len() {
 		fn, ok := mset.At(i).Obj().(*types.Func)
 		if !ok || !fn.Exported() {
 			continue
@@ -201,7 +201,7 @@ func (g *kotlinAsyncGen) collectStructAsyncMethods(named *types.Named) []asyncMe
 func (g *kotlinAsyncGen) collectInterfaceMethods(iface *types.Interface) ([]asyncMethodSpec, []syncMethodSpec) {
 	var asyncs []asyncMethodSpec
 	var syncs []syncMethodSpec
-	for i := 0; i < iface.NumMethods(); i++ {
+	for i := range iface.NumMethods() {
 		m := iface.Method(i)
 		if !m.Exported() {
 			continue
@@ -240,7 +240,7 @@ func (g *kotlinAsyncGen) parseAsyncFunc(fn *types.Func) (asyncMethodSpec, bool) 
 		return asyncMethodSpec{}, false
 	}
 	parsedParams := make([]paramSpec, 0, params.Len()-1)
-	for i := 0; i < params.Len()-1; i++ {
+	for i := range params.Len() - 1 {
 		v := params.At(i)
 		if !g.isSupportedType(v.Type()) {
 			return asyncMethodSpec{}, false
@@ -268,7 +268,7 @@ func (g *kotlinAsyncGen) parseSyncFunc(fn *types.Func) (syncMethodSpec, bool) {
 	}
 	params := sig.Params()
 	parsedParams := make([]paramSpec, 0, params.Len())
-	for i := 0; i < params.Len(); i++ {
+	for i := range params.Len() {
 		v := params.At(i)
 		if !g.isSupportedType(v.Type()) {
 			return syncMethodSpec{}, false
@@ -342,7 +342,7 @@ func (g *kotlinAsyncGen) asCompletion(t types.Type) (completionSpec, bool) {
 		return completionSpec{}, false
 	}
 	var resolveFn, rejectFn *types.Func
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		m := iface.Method(i)
 		switch m.Name() {
 		case "Resolve":

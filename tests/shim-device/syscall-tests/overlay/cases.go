@@ -20,7 +20,7 @@ func shimProbeCall(ch *mappingChannel, dead *atomic.Bool, name string, number ui
 	}
 	value, err := ch.call(dead, number, args...)
 	if wantErr == 0 && (err != nil || value != want) || wantErr != 0 && !errors.Is(err, wantErr) {
-		return fmt.Errorf("%s: returned (%#x, %v), want (%#x, %v)", name, value, err, want, wantErr)
+		return fmt.Errorf("%s: returned (%#x, %w), want (%#x, %s)", name, value, err, want, wantErr.Error())
 	}
 	record := struct {
 		Name   string     `json:"name"`

@@ -95,7 +95,7 @@ func (g *kotlinAsyncGen) namedType(named *types.Named, curJavaPkg string) string
 	return targetPkg + "." + name
 }
 
-func (g *kotlinAsyncGen) localTypeName(pkg *types.Package, name string) string {
+func (*kotlinAsyncGen) localTypeName(pkg *types.Package, name string) string {
 	if name == bind.JavaClassName(pkg) {
 		return name + "_"
 	}

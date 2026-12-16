@@ -8,17 +8,17 @@
 """
 
 load(
-    "//bazel/toolchains:android_versions.bzl",
-    "ANDROID_BUILD_TOOLS_VERSION",
-    "ANDROID_COMPILE_SDK_FULL",
-    "ANDROID_NDK_VERSION",
-)
-load(
     "//bazel/toolchains:android_repo_common.bzl",
     "ANDROID_SDK_REPO_XML",
     "find_host_python_for_extract",
     "resolve_sdk_dir",
     "resolve_sdk_xml_archive",
+)
+load(
+    "//bazel/toolchains:android_versions.bzl",
+    "ANDROID_BUILD_TOOLS_VERSION",
+    "ANDROID_COMPILE_SDK_FULL",
+    "ANDROID_NDK_VERSION",
 )
 
 def _render_sdk_build(repo_name, api_level, build_tools_version):
@@ -291,6 +291,7 @@ def _linux_rbe_android_sdk_impl(rctx):
         fail("Failed extracting Linux x86_64 Android SDK:\n{}\n{}".format(res.stdout, res.stderr))
     rctx.delete("_platform.zip")
     rctx.delete("_build_tools_linux.zip")
+
     # RBE builds never invoke adb; provide an executable stub to satisfy android_sdk.
     rctx.file("platform-tools/adb", "#!/usr/bin/env bash\nexit 1\n", executable = True)
     _write_sdk_helpers(rctx, api, bt)

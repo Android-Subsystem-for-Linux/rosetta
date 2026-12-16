@@ -2,10 +2,8 @@
 
 _HEX_CHARS = "0123456789abcdef"
 
-
 def _normalize_name(name):
     return name.lower().replace("-", "_").replace(".", "_")
-
 
 def _strip_comment(line):
     in_str = False
@@ -24,7 +22,6 @@ def _strip_comment(line):
         elif ch == "#":
             return line[:i].strip()
     return line.strip()
-
 
 def _bracket_delta(text):
     depth = 0
@@ -46,7 +43,6 @@ def _bracket_delta(text):
         elif ch == "]":
             depth -= 1
     return depth
-
 
 def _split_inline_tables(text):
     tables = []
@@ -76,10 +72,8 @@ def _split_inline_tables(text):
                 start = -1
     return tables
 
-
 def _is_ident_char(ch):
     return ch.isalnum() or ch in ("_", "-")
-
 
 def _extract_quoted_value(text, key):
     key_len = len(key)
@@ -104,6 +98,7 @@ def _extract_quoted_value(text, key):
         if i > 0 and _is_ident_char(text[i - 1]):
             continue
         pos = i + key_len
+
         # Skip whitespace after key, require '=', skip whitespace, then read quoted value.
         eq_pos = -1
         for j in range(pos, text_len):
@@ -140,7 +135,6 @@ def _extract_quoted_value(text, key):
                 chars.append(c)
     return ""
 
-
 def _record_list_tables(list_kind, list_buf, current):
     for tbl in _split_inline_tables(list_buf):
         if list_kind == "dependencies":
@@ -156,7 +150,6 @@ def _record_list_tables(list_kind, list_buf, current):
             h = _extract_quoted_value(tbl, "hash")
             if url:
                 current["wheels"].append((url, h))
-
 
 def _parse_uv_lock(content, lock_label):
     packages = {}
@@ -253,7 +246,6 @@ def _parse_uv_lock(content, lock_label):
         fail("{}: no [[package]] entries found".format(lock_label))
     return packages, by_name
 
-
 def _pick_pure_python_wheel(pkg, lock_label):
     for url, h in pkg["wheels"]:
         if not (url.endswith("-py3-none-any.whl") or url.endswith("-py2.py3-none-any.whl")):
@@ -266,7 +258,6 @@ def _pick_pure_python_wheel(pkg, lock_label):
         filename = url.rsplit("/", 1)[-1]
         return (url, digest, filename)
     fail("{}: package '{}' has no pure-Python py3-none-any.whl wheel".format(lock_label, pkg["name"]))
-
 
 def _resolve_pkg_id(packages, by_name, dep_name, dep_version, lock_label):
     if dep_version:
@@ -282,13 +273,13 @@ def _resolve_pkg_id(packages, by_name, dep_name, dep_version, lock_label):
         fail("{}: ambiguous unversioned reference to '{}' (versions: {})".format(lock_label, dep_name, versions))
     return candidates[0]
 
-
 def _collect_closure(packages, by_name, seeds, exclude, lock_label):
     visited = []
     seen = {}
     for s in exclude:
         seen[s] = True
     queue = [_resolve_pkg_id(packages, by_name, dep_name, dep_ver, lock_label) for dep_name, dep_ver in seeds]
+
     # Starlark has no `while`; bound iterations safely by package count * 8.
     for _ in range(len(packages) * 8 + 16):
         if not queue:
@@ -307,7 +298,6 @@ def _collect_closure(packages, by_name, seeds, exclude, lock_label):
     if queue:
         fail("uv.lock dependency traversal exceeded iteration budget")
     return sorted(visited)
-
 
 def _uv_wheels_repo_impl(rctx):
     build_lines = [
@@ -365,7 +355,6 @@ def _uv_wheels_repo_impl(rctx):
     _emit_group("all", sorted(rctx.attr.runtime + rctx.attr.dev))
     rctx.file("BUILD.bazel", "\n".join(build_lines), executable = False)
 
-
 _uv_wheels_repo = repository_rule(
     implementation = _uv_wheels_repo_impl,
     attrs = {
@@ -376,7 +365,6 @@ _uv_wheels_repo = repository_rule(
         "dev": attr.string_list(mandatory = True),
     },
 )
-
 
 def _uv_lock_impl(mctx):
     for mod in mctx.modules:
@@ -435,7 +423,6 @@ def _uv_lock_impl(mctx):
                 dev = dev_pkgs,
             )
     return mctx.extension_metadata(reproducible = True)
-
 
 uv_lock = module_extension(
     implementation = _uv_lock_impl,

@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -34,4 +35,10 @@ go_binary(
     cgo = True,
     embed = [":hosted_probe_lib"],
     target_compatible_with = _ANDROID_ARM64,
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":hosted_probe_lib"],
 )

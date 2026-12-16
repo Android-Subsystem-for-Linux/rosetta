@@ -95,6 +95,7 @@ def _erofs_image_impl(ctx):
     input_sets = []
     validation_sets = []
     layer_specs = []
+
     # Sort by (mount_prefix, label) for deterministic spec generation.
     layer_items = sorted(
         ctx.attr.layers.items(),

@@ -128,7 +128,6 @@ genrule(
 cc_binary(
     name = "libsndfile.so",
     srcs = [
-        ":config_h",
         "include/sndfile.h",
         "include/sndfile.hh",
         "src/ALAC/ALACAudioTypes.h",
@@ -248,6 +247,7 @@ cc_binary(
         "src/wavlike.h",
         "src/wve.c",
         "src/xi.c",
+        ":config_h",
     ],
     additional_linker_inputs = [":sndfile_version_script"],
     copts = [

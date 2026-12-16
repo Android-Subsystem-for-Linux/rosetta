@@ -15,7 +15,7 @@ rust_binary(
     edition = "2024",
     deps = [
         "//framework/zstd:rosetta_zstd_dict",
-        "//runtime/core/shim:shim",
+        "//runtime/core/shim",
     ],
 )
 

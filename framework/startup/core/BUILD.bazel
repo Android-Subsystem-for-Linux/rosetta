@@ -10,14 +10,14 @@ kt_android_module(
     name = "core",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.rosetta.startup.core",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
     exports = [
         "//framework/startup/annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
-    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
-    manifest = None,
-    proguard_specs = ["consumer-rules.pro"],
     deps = [
         "//framework/startup/annotations",
         "@android_maven//:androidx_annotation_annotation",

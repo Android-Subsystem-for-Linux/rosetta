@@ -380,14 +380,14 @@ func (r *gfxmarkRunner) importImage() error {
 			continue
 		}
 		src := filepath.Join(libDir, entry.Name())
-		if err := arch.copy("lib/"+entry.Name(), src, 0o755); err != nil {
+		if err := arch.copy("lib/"+entry.Name(), src); err != nil {
 			return err
 		}
 		if err := arch.symlink("lib/aarch64-linux-gnu/"+entry.Name(), "../"+entry.Name()); err != nil {
 			return err
 		}
 	}
-	if err := arch.copy("bin/busybox", busyboxPath, 0o755); err != nil {
+	if err := arch.copy("bin/busybox", busyboxPath); err != nil {
 		return err
 	}
 	for _, applet := range []string{"sh", "sleep", "rm", "cat", "ls"} {
@@ -396,7 +396,7 @@ func (r *gfxmarkRunner) importImage() error {
 		}
 	}
 	if r.suite == "all" || r.suite == "glmark2" {
-		if err := arch.copy("bin/glmark2-es2-null", r.artifacts.glmark2Linux, 0o755); err != nil {
+		if err := arch.copy("bin/glmark2-es2-null", r.artifacts.glmark2Linux); err != nil {
 			return err
 		}
 		if err := copyTarIntoArchive(arch, r.artifacts.glmark2DataTar, "usr/share/glmark2"); err != nil {
@@ -404,10 +404,10 @@ func (r *gfxmarkRunner) importImage() error {
 		}
 	}
 	if r.suite == "all" || r.suite == "vkmark" {
-		if err := arch.copy("bin/vkmark", r.artifacts.vkmarkLinux, 0o755); err != nil {
+		if err := arch.copy("bin/vkmark", r.artifacts.vkmarkLinux); err != nil {
 			return err
 		}
-		if err := arch.copy("usr/lib/vkmark/offscreen.so", r.artifacts.offscreenLinux, 0o755); err != nil {
+		if err := arch.copy("usr/lib/vkmark/offscreen.so", r.artifacts.offscreenLinux); err != nil {
 			return err
 		}
 		if err := copyTarIntoArchive(arch, r.artifacts.vkmarkDataTar, "usr/share/vkmark"); err != nil {

@@ -2,7 +2,7 @@
 
 load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
 
-def _gobind_transition_impl(settings, attr):
+def _gobind_transition_impl(_settings, attr):
     return {
         "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
         "@io_bazel_rules_go//go/config:linkmode": "c-shared",

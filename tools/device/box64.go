@@ -156,12 +156,12 @@ func (t *tool) stageBox64(tests []box64Test, dataFiles map[string]string) (strin
 	if err := tarMappedFiles(archive, "box64", staged, uid, gid); err != nil {
 		return "", "", err
 	}
-	defer os.Remove(archive)
+	defer func() { _ = os.Remove(archive) }()
 	remote := "/data/local/tmp/" + id + ".tar"
 	if _, err := d.output("push", archive, remote); err != nil {
 		return "", "", err
 	}
-	defer d.output("shell", "rm", "-f", remote)
+	defer func() { _, _ = d.output("shell", "rm", "-f", remote) }()
 
 	directories := []string{"build", "proc", "sys", "dev", "tmp", "var/cache", "home"}
 	for i := range directories {
@@ -184,7 +184,7 @@ func tarMappedFiles(archive, prefix string, files map[string]string, uid, gid in
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	keys := make([]string, 0, len(files))
 	for k := range files {
 		keys = append(keys, k)
@@ -215,7 +215,7 @@ func tarMappedFiles(archive, prefix string, files map[string]string, uid, gid in
 			return err
 		}
 		_, err = io.Copy(writer, source)
-		source.Close()
+		_ = source.Close()
 		if err != nil {
 			return err
 		}

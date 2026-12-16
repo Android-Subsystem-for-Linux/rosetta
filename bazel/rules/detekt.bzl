@@ -8,10 +8,13 @@ load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LAN
 def _paths(ctx, files):
     return ctx.configuration.host_path_separator.join([f.short_path for f in files])
 
-_CompilerPlugins = provider(fields = ["plugins"])
+_CompilerPluginsInfo = provider(
+    doc = "Kotlin compiler plugins collected from a target's rule attributes.",
+    fields = ["plugins"],
+)
 
-def _plugins_impl(target, ctx):
-    return [_CompilerPlugins(plugins = [p[KtCompilerPluginInfo] for p in ctx.rule.attr.plugins])]
+def _plugins_impl(_target, ctx):
+    return [_CompilerPluginsInfo(plugins = [p[KtCompilerPluginInfo] for p in ctx.rule.attr.plugins])]
 
 _plugins = aspect(implementation = _plugins_impl)
 
@@ -20,7 +23,7 @@ def _detekt_test_impl(ctx):
     plugins = []
     for target in ctx.attr.targets:
         srcs.extend([f for f in target[KtJvmInfo].srcs if f.is_source and f.extension == "kt"])
-        plugins.extend(target[_CompilerPlugins].plugins)
+        plugins.extend(target[_CompilerPluginsInfo].plugins)
 
     # Include generated bindings as bytecode and use the same internal visibility as kotlinc.
     cp = depset(ctx.files._stdlib, transitive = [

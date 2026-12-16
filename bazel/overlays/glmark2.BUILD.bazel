@@ -92,6 +92,11 @@ cc_library(
         "src/libjpeg-turbo/jutils.c",
     ],
     hdrs = glob(["src/libjpeg-turbo/*.h"]),
+    copts = [
+        "-O2",
+        "-w",
+    ],
+    includes = ["src/libjpeg-turbo"],
     textual_hdrs = [
         "src/libjpeg-turbo/jccolext.c",
         "src/libjpeg-turbo/jdcol565.c",
@@ -100,11 +105,6 @@ cc_library(
         "src/libjpeg-turbo/jdmrgext.c",
         "src/libjpeg-turbo/jstdhuff.c",
     ],
-    copts = [
-        "-O2",
-        "-w",
-    ],
-    includes = ["src/libjpeg-turbo"],
 )
 
 cc_library(
@@ -124,8 +124,8 @@ cc_library(
 cc_binary(
     name = "glmark2-es2-null",
     srcs = [
-        "src/benchmark-collection.cpp",
         "src/benchmark.cpp",
+        "src/benchmark-collection.cpp",
         "src/canvas-generic.cpp",
         "src/gl-headers.cpp",
         "src/gl-state-egl.cpp",
@@ -136,13 +136,14 @@ cc_binary(
         "src/libmatrix/program.cc",
         "src/libmatrix/shader-source.cc",
         "src/libmatrix/util.cc",
-        "src/main-loop.cpp",
         "src/main.cpp",
+        "src/main-loop.cpp",
         "src/mesh.cpp",
         "src/model.cpp",
         "src/native-state-null.cpp",
         "src/options.cpp",
         "src/results-file.cpp",
+        "src/scene.cpp",
         "src/scene-buffer.cpp",
         "src/scene-build.cpp",
         "src/scene-bump.cpp",
@@ -185,7 +186,6 @@ cc_binary(
         "src/scene-terrain/terrain-renderer.cpp",
         "src/scene-terrain/texture-renderer.cpp",
         "src/scene-texture.cpp",
-        "src/scene.cpp",
         "src/shared-library.cpp",
         "src/text-renderer.cpp",
         "src/texture.cpp",

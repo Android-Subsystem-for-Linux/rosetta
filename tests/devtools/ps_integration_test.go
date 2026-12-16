@@ -3,6 +3,7 @@ package devtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"reflect"
 	"strconv"
@@ -27,8 +28,8 @@ func TestAndroidPS(t *testing.T) {
 	}
 	f.processOutput(t, "kill", "--all", id, "KILL")
 	client.finished(t)
-	exit, ok := client.err.(*exec.ExitError)
-	if !ok || exit.ExitCode() != 137 || client.stderr.Len() != 0 {
+	var exit *exec.ExitError
+	if !errors.As(client.err, &exit) || exit.ExitCode() != 137 || client.stderr.Len() != 0 {
 		t.Fatalf("guest exit: %v stderr=%q", client.err, &client.stderr)
 	}
 	fields := strings.Fields(client.stdout.String())
@@ -87,7 +88,7 @@ func (f *androidFixture) waitForProcesses(t *testing.T, id string, count int) []
 	}
 }
 
-func (f *androidFixture) checkProcessTable(t *testing.T, table string, pids []int) {
+func (*androidFixture) checkProcessTable(t *testing.T, table string, pids []int) {
 	t.Helper()
 	rows := strings.Split(strings.TrimSpace(table), "\n")
 	if len(rows) != len(pids)+1 {

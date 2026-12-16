@@ -32,9 +32,9 @@ _PLATFORMS = {
 [
     platform_binary(
         name = "{}_{}".format(prog, isa),
+        src = src,
         out = "{}-{}".format(prog, isa),
         platform = plat,
-        src = src,
     )
     for prog, src in _BENCH_TARGETS.items()
     for isa, plat in _PLATFORMS.items()

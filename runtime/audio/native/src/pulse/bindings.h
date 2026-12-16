@@ -1,6 +1,6 @@
 #include <config.h>
-#include <pulse/thread-mainloop.h>
 #include <pulse/rtclock.h>
+#include <pulse/thread-mainloop.h>
 #include <pulsecore/core-scache.h>
 #include <pulsecore/protocol-native.h>
 #include <pulsecore/socket-server.h>

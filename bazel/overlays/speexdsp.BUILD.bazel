@@ -32,7 +32,6 @@ EOF""",
 cc_binary(
     name = "libspeexdsp.so",
     srcs = [
-        ":speexdsp_config_types_h",
         "include/speex/speex_buffer.h",
         "include/speex/speex_echo.h",
         "include/speex/speex_jitter.h",
@@ -65,6 +64,7 @@ cc_binary(
         "libspeexdsp/smallft.c",
         "libspeexdsp/smallft.h",
         "libspeexdsp/vorbis_psy.h",
+        ":speexdsp_config_types_h",
     ],
     copts = [
         "-O2",
@@ -103,13 +103,13 @@ cc_import(
 cc_library(
     name = "speexdsp",
     hdrs = [
-        ":speexdsp_config_types_h",
         "include/speex/speex_buffer.h",
         "include/speex/speex_echo.h",
         "include/speex/speex_jitter.h",
         "include/speex/speex_preprocess.h",
         "include/speex/speex_resampler.h",
         "include/speex/speexdsp_types.h",
+        ":speexdsp_config_types_h",
     ],
     includes = [
         "include",

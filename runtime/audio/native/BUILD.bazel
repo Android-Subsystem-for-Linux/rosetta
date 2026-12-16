@@ -20,6 +20,11 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["src/pulse/bindings.h"],
+)
+
 _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",
@@ -146,11 +151,11 @@ cargo_build_script(
     crate_name = "build_script_build",
     data = [
         "src/pulse/bindings.h",
-        "@pulseaudio//:bindgen_include",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
+        "@pulseaudio//:bindgen_include",
     ],
     edition = "2024",
     rundir = ".",

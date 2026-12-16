@@ -52,21 +52,21 @@ _DECORFS_SRCS = [
 go_stateify(
     name = "decorfs_state_autogen",
     srcs = _DECORFS_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
     out = "decorfs_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
 )
 
 go_library(
     name = "decorfs",
+    srcs = _DECORFS_SRCS + [
+        ":decorfs_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = _DECORFS_SRCS + [
-        ":decorfs_state_autogen",  # keep
-    ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs",
     visibility = ["//visibility:public"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
@@ -155,13 +155,6 @@ go_library(
 
 go_test(
     name = "decorfs_test",
-    # RBE containers run as UID 0 (CAP_DAC_OVERRIDE), bypassing mode-0000 DAC checks in concurrency_test.go.
-    target_compatible_with = select({
-        "//bazel/platforms:is_rbe": ["@platforms//:incompatible"],
-        "@platforms//os:linux": [],
-        "@platforms//os:android": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
     srcs = [
         "buckets_test.go",
         "concurrency_test.go",
@@ -178,6 +171,13 @@ go_test(
         "state_page_test.go",
     ],
     embed = [":decorfs"],
+    # RBE containers run as UID 0 (CAP_DAC_OVERRIDE), bypassing mode-0000 DAC checks in concurrency_test.go.
+    target_compatible_with = select({
+        "//bazel/platforms:is_rbe": ["@platforms//:incompatible"],
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
             "@dev_gvisor_gvisor//pkg/abi/linux",

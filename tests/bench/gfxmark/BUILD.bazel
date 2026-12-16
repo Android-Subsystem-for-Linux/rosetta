@@ -9,6 +9,14 @@ filegroup(
     srcs = ["pack_data.py"],
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "android_vk_stub.c",
+        "offscreen_window_system_plugin.cpp",
+    ],
+)
+
 py_binary(
     name = "pack_data",
     srcs = ["pack_data.py"],
@@ -94,52 +102,52 @@ cc_binary(
 
 platform_binary(
     name = "glmark2_es2_android",
+    src = "@glmark2//:glmark2-es2-null",
     compilation_mode = "opt",
     platform = "//bazel/platforms:android_arm64_api29",
-    src = "@glmark2//:glmark2-es2-null",
 )
 
 platform_binary(
     name = "glmark2_es2_linux",
+    src = "@glmark2//:glmark2-es2-null",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_gnu",
-    src = "@glmark2//:glmark2-es2-null",
 )
 
 platform_binary(
     name = "vkmark_android",
+    src = ":vkmark_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:android_arm64_api29",
-    src = ":vkmark_raw",
 )
 
 platform_binary(
     name = "vkmark_linux",
+    src = ":vkmark_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_gnu",
-    src = ":vkmark_raw",
 )
 
 platform_binary(
     name = "vkmark_offscreen_android",
-    compilation_mode = "opt",
-    out = "offscreen_android.so",
-    platform = "//bazel/platforms:android_arm64_api29",
     src = ":offscreen_raw.so",
+    out = "offscreen_android.so",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_binary(
     name = "vkmark_offscreen_linux",
-    compilation_mode = "opt",
-    out = "offscreen_linux.so",
-    platform = "//bazel/platforms:linux_arm64_gnu",
     src = ":offscreen_raw.so",
+    out = "offscreen_linux.so",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_gnu",
 )
 
 platform_binary(
     name = "android_libcxx_shared",
-    compilation_mode = "opt",
-    out = "libc++_shared.so",
-    platform = "//bazel/platforms:android_arm64_api29",
     src = "//bazel/toolchains/ndk:libc++_shared_so",
+    out = "libc++_shared.so",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
 )

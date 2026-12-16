@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -102,7 +103,7 @@ func (t *tool) retrieveEmission(d *device, inspect bool) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	if err := untar(archive, scratch); err != nil {
 		return err
 	}
@@ -176,8 +177,11 @@ func inspectEmission(dir string) (*inspection, error) {
 		var stderr bytes.Buffer
 		objdump.Stderr = &stderr
 		listing, err := objdump.Output()
-		if err != nil || stderr.Len() > 0 {
-			return nil, fmt.Errorf("llvm-objdump %s: %v %s", path, err, stderr.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("llvm-objdump %s (%s): %w", path, stderr.Bytes(), err)
+		}
+		if stderr.Len() > 0 {
+			return nil, fmt.Errorf("llvm-objdump %s: %s", path, stderr.Bytes())
 		}
 		if bytes.Contains(listing, []byte("<unknown>")) {
 			return nil, fmt.Errorf("%s: LLVM cannot decode an emitted word", path)
@@ -195,7 +199,7 @@ func untar(archive, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	compressed, err := gzip.NewReader(file)
 	if err != nil {
 		return err
@@ -203,7 +207,7 @@ func untar(archive, dir string) error {
 	reader := tar.NewReader(compressed)
 	for {
 		header, err := reader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
@@ -218,9 +222,12 @@ func untar(archive, dir string) error {
 			return err
 		}
 		_, err = io.Copy(output, reader)
-		output.Close()
+		closeErr := output.Close()
 		if err != nil {
 			return err
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 }

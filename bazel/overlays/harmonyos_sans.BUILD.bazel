@@ -13,12 +13,12 @@ exports_files([
 filegroup(
     name = "font_files",
     srcs = [
-        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf",
-        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf",
-        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf",
-        "HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf",
-        "HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf",
         "HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf",
+        "HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf",
+        "HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf",
+        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf",
+        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf",
+        "HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf",
     ],
 )
 

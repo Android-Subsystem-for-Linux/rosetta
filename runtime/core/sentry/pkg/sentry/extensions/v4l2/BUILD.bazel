@@ -15,8 +15,8 @@ _V4L2_SRCS = [
 go_stateify(
     name = "v4l2_state_autogen",
     srcs = _V4L2_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/v4l2",
     out = "v4l2_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/v4l2",
 )
 
 go_library(

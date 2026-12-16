@@ -4,15 +4,16 @@ load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
 load("@io_bazel_rules_go//go/tools/gopackagesdriver:aspect.bzl", "GoPkgInfo", "go_pkg_info_aspect")
 
 def _golangci_transition_impl(settings, attr):
+    platform = settings["//command_line_option:platforms"] if attr.host else "//bazel/platforms:android_arm64_api29"
     return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
+        "//command_line_option:platforms": platform,
         "@io_bazel_rules_go//go/config:export_stdlib": True,
         "@io_bazel_rules_go//go/config:tags": list(attr.gotags),
     }
 
 _golangci_transition = transition(
     implementation = _golangci_transition_impl,
-    inputs = [],
+    inputs = ["//command_line_option:platforms"],
     outputs = [
         "//command_line_option:platforms",
         "@io_bazel_rules_go//go/config:export_stdlib",
@@ -61,6 +62,7 @@ def _golangci_lint_test_impl(ctx):
     path_map = {}
     for f in all_compiled + all_exports + all_stdlib_cache + sdk_srcs:
         path_map[f.path] = f.short_path
+
     # Also map the go_sdk root directory so any stdlib file under external/<sdk>/src resolves cleanly.
     path_map[go.sdk.root_file.dirname] = go.sdk.root_file.short_path.rsplit("/", 1)[0]
 
@@ -70,6 +72,8 @@ def _golangci_lint_test_impl(ctx):
         fail("Go SDK tools missing gofmt binary")
     gofmt_bin = gofmt_files[0]
 
+    goos = go.mode.goos if ctx.attr.host else "android"
+    goarch = go.mode.goarch if ctx.attr.host else "arm64"
     format_files = depset(direct = auto_format_srcs + ctx.files.format_srcs).to_list()
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".manifest.json")
     ctx.actions.write(
@@ -79,8 +83,8 @@ def _golangci_lint_test_impl(ctx):
             "gofmt_bin": gofmt_bin.short_path,
             "go_bin_dir": go.sdk.go.short_path.rsplit("/", 1)[0],
             "config_path": ctx.file.config.short_path,
-            "goos": "android",
-            "goarch": "arm64",
+            "goos": goos,
+            "goarch": goarch,
             "build_tags": list(ctx.attr.gotags),
             "stdlib_json": stdlib_json.short_path,
             "pkg_jsons": [f.short_path for f in all_pkg_jsons],
@@ -137,6 +141,7 @@ golangci_lint_test = go_rule(
             allow_files = [".go"],
         ),
         "gotags": attr.string_list(default = []),
+        "host": attr.bool(default = False),
         "_driver": attr.label(
             default = Label("//tools/golangci-driver:golangci_driver_tool"),
             executable = True,

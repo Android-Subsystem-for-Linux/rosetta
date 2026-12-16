@@ -3,6 +3,14 @@ load("//bazel/rules:platform_transition.bzl", "platform_binary")
 
 package(default_visibility = ["//visibility:public"])
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "bench.c",
+        "contract.c",
+    ],
+)
+
 cc_binary(
     name = "linux_ntsync_test_raw",
     srcs = ["@linux_ntsync_selftests//:tools/testing/selftests/drivers/ntsync/ntsync.c"],
@@ -18,9 +26,9 @@ cc_binary(
 
 platform_binary(
     name = "linux_ntsync_test",
+    src = ":linux_ntsync_test_raw",
     out = "linux_ntsync_test",
     platform = "//bazel/platforms:linux_arm64_musl",
-    src = ":linux_ntsync_test_raw",
 )
 
 cc_binary(
@@ -41,9 +49,9 @@ cc_binary(
 
 platform_binary(
     name = "ntsync_contract_test",
+    src = ":ntsync_contract_test_raw",
     out = "ntsync_contract_test",
     platform = "//bazel/platforms:linux_arm64_musl",
-    src = ":ntsync_contract_test_raw",
 )
 
 cc_binary(
@@ -64,9 +72,9 @@ cc_binary(
 
 platform_binary(
     name = "ntsync_bench_test",
+    src = ":ntsync_bench_test_raw",
     out = "ntsync_bench_test",
     platform = "//bazel/platforms:linux_arm64_musl",
-    src = ":ntsync_bench_test_raw",
 )
 
 filegroup(

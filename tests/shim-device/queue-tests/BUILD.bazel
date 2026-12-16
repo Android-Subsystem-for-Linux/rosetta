@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -11,12 +12,12 @@ _ANDROID_ARM64 = [
 go_library(
     name = "asl_queue_probe",
     srcs = [
-        "//runtime/core/sentry/pkg/sentry/platform/asl:asl_srcs",
         "overlay/cases.go",
         "overlay/events.go",
         "overlay/layout.go",
         "overlay/prepare.go",
         "overlay/session.go",
+        "//runtime/core/sentry/pkg/sentry/platform/asl:asl_srcs",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl",
     target_compatible_with = _ANDROID_ARM64,
@@ -48,4 +49,14 @@ go_binary(
     gotags = ["rosetta_mobile_assets"],
     target_compatible_with = _ANDROID_ARM64,
     deps = [":asl_queue_probe"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    gotags = ["rosetta_mobile_assets"],
+    targets = [
+        ":asl_queue_probe",
+        ":queue_probe",
+    ],
 )

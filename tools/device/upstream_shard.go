@@ -184,7 +184,7 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 			return runReport{}, "", err
 		}
 		cleanupRunsc(r.cli, r.t.serial, id, nil, cleanup)
-		cleanup.Close()
+		_ = cleanup.Close()
 	}
 	text, _ := os.ReadFile(log)
 	gtestResult(&report, string(text))
@@ -201,12 +201,12 @@ func (r *upstreamRun) execute(command []string, stdout, stderr string, deadline 
 	if err != nil {
 		return failure(err.Error())
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 	errs, err := os.Create(stderr)
 	if err != nil {
 		return failure(err.Error())
 	}
-	defer errs.Close()
+	defer func() { _ = errs.Close() }()
 	cli := exec.Command(command[0], command[1:]...)
 	cli.Stdout, cli.Stderr = out, errs
 	if err := cli.Start(); err != nil {

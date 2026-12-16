@@ -108,7 +108,6 @@ cc_library(
     hdrs = _LIBYUV_HDRS,
     copts = _LIBYUV_COMMON_COPTS,
     includes = ["include"],
-    alwayslink = True,
     deps = select({
         "@platforms//cpu:aarch64": [":libyuv_neon_objs"],
         "//conditions:default": [],
@@ -117,6 +116,7 @@ cc_library(
         ":linux_aarch64": [":libyuv_sve_objs"],
         "//conditions:default": [],
     }),
+    alwayslink = True,
 )
 
 cc_binary(

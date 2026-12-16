@@ -91,11 +91,11 @@ cc_library(
         '-DVKMARK_DATA_DIR=\\"/usr/share/vkmark\\"',
         '-DVKMARK_VERSION_STR=\\"2025.01\\"',
     ],
-    alwayslink = True,
     deps = [
         ":vkmark_headers",
-        "@assimp",
         "@@//bazel/overlays:vulkan_headers",
+        "@assimp",
         "@glm",
     ],
+    alwayslink = True,
 )

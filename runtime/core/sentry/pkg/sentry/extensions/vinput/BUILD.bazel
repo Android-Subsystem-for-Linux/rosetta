@@ -11,8 +11,8 @@ _VINPUT_SRCS = [
 go_stateify(
     name = "vinput_state_autogen",
     srcs = _VINPUT_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/vinput",
     out = "vinput_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/vinput",
 )
 
 go_library(

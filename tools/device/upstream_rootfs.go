@@ -46,12 +46,12 @@ func (a *rootfsArchive) file(name string, data []byte, mode int64) error {
 	return err
 }
 
-func (a *rootfsArchive) copy(name, path string, mode int64) error {
+func (a *rootfsArchive) copy(name, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	return a.file(name, data, mode)
+	return a.file(name, data, 0o755)
 }
 
 func (a *rootfsArchive) symlink(name, target string) error {
@@ -70,7 +70,7 @@ func (r *upstreamRun) stage() error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(local)
+	defer func() { _ = os.Remove(local) }()
 	archive := &rootfsArchive{writer: tar.NewWriter(file), uid: uid, gid: gid}
 	err = r.archiveRootfs(archive)
 	if closeErr := archive.writer.Close(); err == nil {
@@ -90,7 +90,7 @@ func (r *upstreamRun) stage() error {
 		{"mkdir", "-p", r.private},
 		{"tar", "xf", r.d.path("rootfs.tar"), "-C", r.private},
 	} {
-		if _, err := r.d.runAs(appPackage, step...); err != nil {
+		if _, err := r.d.runAs(step...); err != nil {
 			return err
 		}
 	}
@@ -102,7 +102,7 @@ func (r *upstreamRun) stage() error {
 	for i, target := range r.targets {
 		binaries[i] = r.private + "/bin/" + target
 	}
-	out, err := r.d.runAs(appPackage, append([]string{"sha256sum"}, binaries...)...)
+	out, err := r.d.runAs(append([]string{"sha256sum"}, binaries...)...)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 	}
 	// execveat(AT_SYMLINK_NOFOLLOW) tests need /bin/echo to be a regular file.
 	for _, name := range []string{"bin/busybox", "bin/echo"} {
-		if err := a.copy(name, busybox, 0o755); err != nil {
+		if err := a.copy(name, busybox); err != nil {
 			return err
 		}
 	}
@@ -155,17 +155,17 @@ func (r *upstreamRun) archiveRootfs(a *rootfsArchive) error {
 		return err
 	}
 	for _, guestPath := range sortedMapKeys(r.rootfsFiles) {
-		if err := a.copy(guestPath, r.rootfsFiles[guestPath], 0o755); err != nil {
+		if err := a.copy(guestPath, r.rootfsFiles[guestPath]); err != nil {
 			return err
 		}
 	}
 	for _, guestPath := range sortedMapKeys(r.auxFiles) {
-		if err := a.copy(guestPath, r.auxFiles[guestPath], 0o755); err != nil {
+		if err := a.copy(guestPath, r.auxFiles[guestPath]); err != nil {
 			return err
 		}
 	}
 	for _, target := range r.targets {
-		if err := a.copy("bin/"+target, r.targetPath(target), 0o755); err != nil {
+		if err := a.copy("bin/"+target, r.targetPath(target)); err != nil {
 			return err
 		}
 	}

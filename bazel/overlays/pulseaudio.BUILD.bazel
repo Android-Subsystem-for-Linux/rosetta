@@ -1,5 +1,5 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 load("@@//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -178,7 +178,7 @@ genrule(
           "-e 's/@PA_PROTOCOL_VERSION@/35/g' " +
           "-e 's/@PA_MAJOR@/17/g' " +
           "-e 's/@PA_MINOR@/0/g' " +
-          "$(location src/pulse/version.h.in) > $@",
+          "$(execpath src/pulse/version.h.in) > $@",
 )
 
 _PULSE_PUBLIC_HEADERS = [
@@ -219,11 +219,11 @@ _PULSECORE_HEADERS = glob(["src/pulsecore/**/*.h"])
 cc_library(
     name = "pulseaudio_headers",
     hdrs = [
-        ":config_h",
-        ":version_h",
         "src/pulse/client-conf.h",
         "src/pulse/fork-detect.h",
         "src/pulse/internal.h",
+        ":config_h",
+        ":version_h",
     ] + _PULSE_PUBLIC_HEADERS + _PULSECORE_HEADERS,
     includes = [
         ".",
@@ -293,8 +293,8 @@ cc_library(
         "src/pulsecore/pipe.c",
         "src/pulsecore/poll-posix.c",
         "src/pulsecore/proplist-util.c",
-        "src/pulsecore/pstream-util.c",
         "src/pulsecore/pstream.c",
+        "src/pulsecore/pstream-util.c",
         "src/pulsecore/queue.c",
         "src/pulsecore/random.c",
         "src/pulsecore/ratelimit.c",
@@ -316,11 +316,11 @@ cc_library(
     ],
     copts = _PA_COPTS,
     target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
     deps = [
         ":pulseaudio_headers",
         "@libsndfile//:sndfile",
     ],
+    alwayslink = True,
 )
 
 cc_binary(
@@ -359,9 +359,9 @@ cc_library(
         "src/pulse/ext-stream-restore.c",
         "src/pulse/format.c",
         "src/pulse/introspect.c",
+        "src/pulse/mainloop.c",
         "src/pulse/mainloop-api.c",
         "src/pulse/mainloop-signal.c",
-        "src/pulse/mainloop.c",
         "src/pulse/operation.c",
         "src/pulse/proplist.c",
         "src/pulse/rtclock.c",
@@ -378,8 +378,8 @@ cc_library(
     ],
     copts = _PA_COPTS,
     target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
     deps = [":pulseaudio_headers"],
+    alwayslink = True,
 )
 
 cc_binary(
@@ -387,7 +387,7 @@ cc_binary(
     additional_linker_inputs = ["src/pulse/map-file"],
     linkopts = _PA_COMMON_LINKOPTS + [
         "-Wl,-soname,libpulse.so",
-        "-Wl,-version-script=$(location src/pulse/map-file)",
+        "-Wl,-version-script=$(execpath src/pulse/map-file)",
         "-lm",
         "-ldl",
     ],
@@ -418,15 +418,15 @@ cc_library(
         "src/pulsecore/cli-command.c",
         "src/pulsecore/cli-text.c",
         "src/pulsecore/client.c",
+        "src/pulsecore/core.c",
         "src/pulsecore/core-scache.c",
         "src/pulsecore/core-subscribe.c",
-        "src/pulsecore/core.c",
+        "src/pulsecore/cpu.c",
         "src/pulsecore/cpu-arm.c",
         "src/pulsecore/cpu-orc.c",
         "src/pulsecore/cpu-x86.c",
-        "src/pulsecore/cpu.c",
-        "src/pulsecore/database-simple.c",
         "src/pulsecore/database.c",
+        "src/pulsecore/database-simple.c",
         "src/pulsecore/device-port.c",
         "src/pulsecore/ffmpeg/resample2.c",
         "src/pulsecore/filter/biquad.c",
@@ -451,18 +451,18 @@ cc_library(
         "src/pulsecore/resampler/speex.c",
         "src/pulsecore/resampler/trivial.c",
         "src/pulsecore/rtpoll.c",
+        "src/pulsecore/sconv.c",
         "src/pulsecore/sconv-s16be.c",
         "src/pulsecore/sconv-s16le.c",
-        "src/pulsecore/sconv.c",
         "src/pulsecore/shared.c",
-        "src/pulsecore/sink-input.c",
         "src/pulsecore/sink.c",
+        "src/pulsecore/sink-input.c",
         "src/pulsecore/sioman.c",
         "src/pulsecore/socket-server.c",
-        "src/pulsecore/sound-file-stream.c",
         "src/pulsecore/sound-file.c",
-        "src/pulsecore/source-output.c",
+        "src/pulsecore/sound-file-stream.c",
         "src/pulsecore/source.c",
+        "src/pulsecore/source-output.c",
         "src/pulsecore/start-child.c",
         "src/pulsecore/stream-util.c",
         "src/pulsecore/svolume_arm.c",
@@ -475,14 +475,14 @@ cc_library(
         "-D__INCLUDED_FROM_PULSE_AUDIO",
         "-DHAVE_SIMPLEDB",
     ],
-    textual_hdrs = ["src/pulsecore/sconv-s16le.c"],
     target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
+    textual_hdrs = ["src/pulsecore/sconv-s16le.c"],
     deps = [
         ":pulseaudio_headers",
         "@libsndfile//:sndfile",
-        "@speexdsp//:speexdsp",
+        "@speexdsp",
     ],
+    alwayslink = True,
 )
 
 cc_binary(
@@ -497,7 +497,7 @@ cc_binary(
         ":pulsecommon_lib",
         ":pulsecore_objs",
         "@libsndfile//:sndfile",
-        "@speexdsp//:speexdsp",
+        "@speexdsp",
     ],
 )
 
@@ -518,8 +518,8 @@ cc_library(
         "-DHAVE_SIMPLEDB",
     ],
     target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
     deps = [":pulseaudio_headers"],
+    alwayslink = True,
 )
 
 cc_binary(

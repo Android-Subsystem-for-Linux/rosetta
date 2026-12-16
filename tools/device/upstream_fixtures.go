@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,7 +17,7 @@ import (
 // Kernel per case, all in one instrumentation of the test APK: AMS kills the package whenever
 // an instrumentation starts or ends, so none may run between CLI targets.
 func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) ([]targetReport, error) {
-	if _, err := r.d.runAs(appPackage, "mkdir", "-p", "files/upstream-inputs"); err != nil {
+	if _, err := r.d.runAs("mkdir", "-p", "files/upstream-inputs"); err != nil {
 		return nil, err
 	}
 	var external, isolated []string
@@ -30,7 +31,7 @@ func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) 
 		if _, err := r.d.output("push", local, r.d.path(name)); err != nil {
 			return nil, err
 		}
-		if _, err := r.d.runAs(appPackage, "cp", r.d.path(name), "files/upstream-inputs/"+target+".json"); err != nil {
+		if _, err := r.d.runAs("cp", r.d.path(name), "files/upstream-inputs/"+target+".json"); err != nil {
 			return nil, err
 		}
 		if externalTargets[target] {
@@ -41,7 +42,7 @@ func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) 
 		policy := r.policies[target]
 		budget += time.Duration(policy.TimeoutSeconds*policy.ShardCount) * time.Second
 	}
-	if _, err := r.d.runAs(appPackage, "rm", "-rf", "files/upstream-fixtures"); err != nil {
+	if _, err := r.d.runAs("rm", "-rf", "files/upstream-fixtures"); err != nil {
 		return nil, err
 	}
 	var classes []string
@@ -76,7 +77,7 @@ func (r *upstreamRun) instrument(arguments []string, budget time.Duration) strin
 	if err != nil {
 		return err.Error()
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 	command := r.d.adb("shell", quote(arguments))
 	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
@@ -100,8 +101,12 @@ func (r *upstreamRun) retrieveFixtures(targets []string) error {
 	reader := tar.NewReader(&archive)
 	for {
 		header, err := reader.Next()
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			return nil
+		}
+		if err != nil {
+			// Truncated/missing tar leaves fixture reports missing, which fails the targets cleanly.
+			return nil //nolint:nilerr // missing fixture tar is handled downstream by missing result.json
 		}
 		parts := strings.Split(filepath.Clean(header.Name), "/")
 		if header.Typeflag != tar.TypeReg || len(parts) < 3 || parts[0] != "upstream-fixtures" ||

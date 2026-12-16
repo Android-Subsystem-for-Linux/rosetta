@@ -2,9 +2,63 @@
 """Workspace formatter & rustfmt checker driven by Bazel toolchains."""
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+import tempfile
+
+
+STARLARK_SKIP_DIRS = {"3rdparty", "build", "node_modules", "target", "__pycache__"}
+STARLARK_SKIP_REL_DIRS = {"tests/build"}
+
+
+def is_starlark_file(name: str) -> bool:
+    if name in ("BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel"):
+        return True
+    return name.endswith((".bzl", ".BUILD.bazel", ".MODULE.bazel"))
+
+
+def collect_starlark_files(root: str) -> list[str]:
+    result: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or d.startswith("bazel-") or d in STARLARK_SKIP_DIRS:
+                continue
+            child_rel = f"{rel_dir}/{d}" if rel_dir else d
+            if child_rel in STARLARK_SKIP_REL_DIRS:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            if is_starlark_file(name):
+                result.append(f"{rel_dir}/{name}" if rel_dir else name)
+    return result
+
+
+def check_buildifier(buildifier_bin: str, manifest_path: str, repo_dir: str, warnings: str) -> int:
+    with open(manifest_path, encoding="utf-8") as f:
+        manifest: dict[str, str] = json.load(f)
+    if not manifest:
+        return 0
+    tmp_base = os.environ.get("TEST_TMPDIR") or None
+    with tempfile.TemporaryDirectory(prefix="buildifier-ws-", dir=tmp_base) as tmp_dir:
+        rel_paths: list[str] = []
+        for staged_rel, ws_rel in sorted(manifest.items(), key=lambda kv: kv[1]):
+            src = os.path.realpath(os.path.join(repo_dir, staged_rel))
+            dst = os.path.join(tmp_dir, ws_rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.symlink(src, dst)
+            rel_paths.append(ws_rel)
+        cmd = [buildifier_bin, "-mode=check", "-lint=warn"]
+        if warnings:
+            cmd.append(f"-warnings={warnings}")
+        cmd.extend(rel_paths)
+        res = subprocess.run(cmd, cwd=tmp_dir, check=False)
+        return 1 if res.returncode != 0 else 0
 
 
 def collect_files(root: str, dirs: list[str], exts: tuple[str, ...], exclude_suffixes: tuple[str, ...] = ()) -> list[str]:
@@ -38,16 +92,44 @@ def run_rustfmt(rustfmt_bin: str, edition: str, files: list[str], check: bool) -
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-rustfmt", action="store_true")
-    parser.add_argument("--rustfmt", required=True)
+    parser.add_argument("--check-clang-format", action="store_true")
+    parser.add_argument("--check-buildifier", action="store_true")
+    parser.add_argument("--rustfmt", default="")
     parser.add_argument("--gofmt", default="")
     parser.add_argument("--clang-format", default="")
     parser.add_argument("--ktlint", default="")
+    parser.add_argument("--buildifier", default="")
+    parser.add_argument("--buildifier-warnings", default="")
+    parser.add_argument("--manifest", default="")
+    parser.add_argument("--repo-dir", default="")
     parser.add_argument("--edition-2024", nargs="*", default=[])
+    parser.add_argument("files", nargs="*")
     args = parser.parse_args()
 
     if args.check_rustfmt:
+        if not args.rustfmt:
+            print("ERROR: --rustfmt is required with --check-rustfmt", file=sys.stderr)
+            return 2
         rc = run_rustfmt(args.rustfmt, "2024", args.edition_2024, check=True)
         return 1 if rc != 0 else 0
+
+    if args.check_clang_format:
+        if not args.clang_format:
+            print("ERROR: --clang-format is required with --check-clang-format", file=sys.stderr)
+            return 2
+        if not args.files:
+            return 0
+        res = subprocess.run(
+            [args.clang_format, "--dry-run", "-Werror", "-style=file"] + args.files,
+            check=False,
+        )
+        return 1 if res.returncode != 0 else 0
+
+    if args.check_buildifier:
+        if not args.buildifier or not args.manifest or not args.repo_dir:
+            print("ERROR: --buildifier, --manifest, and --repo-dir are required with --check-buildifier", file=sys.stderr)
+            return 2
+        return check_buildifier(args.buildifier, args.manifest, args.repo_dir, args.buildifier_warnings)
 
     ws = os.environ.get("BUILD_WORKSPACE_DIRECTORY")
     if not ws:
@@ -56,36 +138,46 @@ def main() -> int:
 
     rust_2024 = collect_files(
         ws,
-        ["bazel/overlays", "contracts", "framework", "guest", "runtime", "tests/bench/gfxbench", "tools"],
+        ["bazel/overlays", "bazel/toolchains/smoke", "contracts", "framework", "guest", "runtime", "tests/bench/gfxbench", "tools"],
         (".rs",),
     )
     go_files = collect_files(
         ws,
-        ["runtime/core/sentry", "tests", "tools"],
+        ["bazel/toolchains/smoke", "runtime/core/sentry", "tests", "tools"],
         (".go",),
         exclude_suffixes=("_state_autogen.go", "abi_generated.go", ".pb.go"),
     )
     cpp_files = collect_files(
         ws,
         [
+            "bazel/toolchains/smoke",
             "framework/bionic-compat",
+            "guest/graphics",
+            "guest/xta64/interop",
+            "runtime/audio/native",
+            "runtime/core",
             "runtime/display/native/bridge",
+            "tests/bench",
+            "tests/ntsync",
         ],
         (".c", ".cc", ".cpp", ".h", ".hpp"),
     )
     kt_files = collect_files(
         ws,
-        ["app", "framework", "runtime", "devtools", "tools", "tests/android"],
+        ["app", "framework", "runtime", "devtools", "tools"],
         (".kt",),
     )
 
-    rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False)
+    rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False) if args.rustfmt else 0
     if args.gofmt and go_files:
         rc |= subprocess.run([args.gofmt, "-w"] + go_files, check=False).returncode
     if args.clang_format and cpp_files:
         rc |= subprocess.run([args.clang_format, "-i", "-style=file"] + cpp_files, cwd=ws, check=False).returncode
     if args.ktlint and kt_files:
         rc |= subprocess.run([args.ktlint, "--format"] + kt_files, cwd=ws, check=False).returncode
+    starlark_files = collect_starlark_files(ws)
+    if args.buildifier and starlark_files:
+        rc |= subprocess.run([args.buildifier, "-mode=fix"] + starlark_files, cwd=ws, check=False).returncode
     return 1 if rc != 0 else 0
 
 

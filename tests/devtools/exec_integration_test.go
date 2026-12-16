@@ -1,6 +1,7 @@
 package devtools
 
 import (
+	"errors"
 	"os/exec"
 	"testing"
 
@@ -73,8 +74,8 @@ done < /proc/self/status`},
 			}
 			f.processOutput(t, "kill", "--all", id, "KILL")
 			parent.finished(t)
-			exit, ok := parent.err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 137 || parent.stdout.Len() != 0 || parent.stderr.Len() != 0 {
+			var exit *exec.ExitError
+			if !errors.As(parent.err, &exit) || exit.ExitCode() != 137 || parent.stdout.Len() != 0 || parent.stderr.Len() != 0 {
 				t.Fatalf("init: %v stdout=%q stderr=%q", parent.err, &parent.stdout, &parent.stderr)
 			}
 			f.waitAbsent(t, id)

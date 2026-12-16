@@ -64,7 +64,9 @@ func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error
 			return err
 		}
 	}
-	argv := append(envArgs, t.taskset(append(append([]string{d.path("probe")}, flags...), d.path("peer")))...)
+	cmdArgs := append([]string{d.path("probe")}, flags...)
+	cmdArgs = append(cmdArgs, d.path("peer"))
+	argv := append(append([]string(nil), envArgs...), t.taskset(cmdArgs)...)
 	code, err := d.runLogged(argv, filepath.Join(t.report, "device.log"))
 	if err != nil {
 		return err

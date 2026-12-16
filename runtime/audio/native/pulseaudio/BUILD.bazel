@@ -6,6 +6,11 @@ exports_files([
     "ltdl.h",
 ])
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["ltdl.h"],
+)
+
 cc_library(
     name = "ltdl_stub",
     hdrs = [

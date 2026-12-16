@@ -63,7 +63,7 @@ func run(options options) (report result, runErr error) {
 	}
 	role, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, nil, host.openTransport)
 	if err != nil {
-		return report, fmt.Errorf("Sentry Boot: %w", err)
+		return report, fmt.Errorf("sentry boot: %w", err)
 	}
 	stopRole := func() { _ = goasync.AwaitVoid(context.Background(), role.StopAsync) }
 	defer stopRole()
@@ -76,14 +76,14 @@ func run(options options) (report result, runErr error) {
 			return role.RestoreAsync(options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
 		})
 		if err != nil {
-			return report, fmt.Errorf("Sentry Restore: %w", err)
+			return report, fmt.Errorf("sentry restore: %w", err)
 		}
 	} else {
 		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
 			return role.StartAsync(int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
 		})
 		if err != nil {
-			return report, fmt.Errorf("Sentry Start/normal ELF load: %w", err)
+			return report, fmt.Errorf("sentry start/normal ELF load: %w", err)
 		}
 	}
 	report.StartMS = float64(time.Since(begin).Nanoseconds()) / 1e6
@@ -99,7 +99,7 @@ func run(options options) (report result, runErr error) {
 			return role.CheckpointAsync(options.checkpoint, options.leaveRunning, cb)
 		})
 		if err != nil {
-			return report, fmt.Errorf("Sentry Checkpoint: %w", err)
+			return report, fmt.Errorf("sentry checkpoint: %w", err)
 		}
 		report.CheckpointMS = float64(time.Since(saving).Nanoseconds()) / 1e6
 	}

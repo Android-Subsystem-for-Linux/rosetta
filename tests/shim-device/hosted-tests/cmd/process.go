@@ -19,9 +19,9 @@ func spawn(ctx context.Context, path string, inherited []*os.File) (*process, er
 	if err != nil {
 		return nil, err
 	}
-	defer rpcRemote.Close()
+	defer func() { _ = rpcRemote.Close() }()
 	command := exec.CommandContext(ctx, path)
-	command.ExtraFiles = append(inherited, rpcRemote)
+	command.ExtraFiles = append(append([]*os.File(nil), inherited...), rpcRemote)
 	command.Stdout, command.Stderr = os.Stderr, os.Stderr
 	if err := command.Start(); err != nil {
 		_ = rpc.file.Close()

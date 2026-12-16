@@ -41,23 +41,25 @@ def _graphics_assets_bundle_impl(ctx):
     zink_map = _collect_single_files(ctx.attr.zink_libs, inputs)
     dri_map = _collect_single_files(ctx.attr.dri_libs, inputs)
     bin_map = _collect_single_files(ctx.attr.bin_exes, inputs)
-    license_map = _collect_single_files(ctx.attr.licenses, inputs)
+    license_map = _collect_single_files(ctx.attr.license_files, inputs)
 
+    # buildifier: disable=attr-licenses - JSON payload key, not a Bazel rule attribute.
+    spec = {
+        "strip": ndk.llvm_strip.path,
+        "readelf": ndk.llvm_readelf.path,
+        "sysroot_dir": ctx.file._sysroot_marker.dirname,
+        "mobileglues": ctx.file.mobileglues.path,
+        "private_libs": private_map,
+        "zink_libs": zink_map,
+        "dri_libs": dri_map,
+        "bin_exes": bin_map,
+        "config_json": ctx.file.config_json.path,
+        "licenses": license_map,
+        "static_assets": static_map,
+    }
     ctx.actions.write(
         output = spec_file,
-        content = json.encode({
-            "strip": ndk.llvm_strip.path,
-            "readelf": ndk.llvm_readelf.path,
-            "sysroot_dir": ctx.file._sysroot_marker.dirname,
-            "mobileglues": ctx.file.mobileglues.path,
-            "private_libs": private_map,
-            "zink_libs": zink_map,
-            "dri_libs": dri_map,
-            "bin_exes": bin_map,
-            "config_json": ctx.file.config_json.path,
-            "licenses": license_map,
-            "static_assets": static_map,
-        }),
+        content = json.encode(spec),
     )
 
     args = ctx.actions.args()
@@ -98,7 +100,7 @@ graphics_assets_bundle = rule(
         "dri_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "bin_exes": attr.label_keyed_string_dict(default = {}, allow_files = True),
         "config_json": attr.label(mandatory = True, allow_single_file = True),
-        "licenses": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        "license_files": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
         "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),

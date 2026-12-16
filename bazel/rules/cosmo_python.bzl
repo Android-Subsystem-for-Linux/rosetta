@@ -1,6 +1,5 @@
 """Deterministic Cosmopolitan Python (cosmo-python) Fat APE packaging rule."""
 
-
 def _strip_prefix(path, prefix):
     if not prefix:
         return path
@@ -9,7 +8,6 @@ def _strip_prefix(path, prefix):
         fail("source file '{}' does not start with expected prefix '{}'".format(path, norm))
     return path[len(norm):]
 
-
 def _cosmo_python_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.attr.name + ".pack_manifest.json")
@@ -17,14 +15,10 @@ def _cosmo_python_binary_impl(ctx):
 
     pkg_prefix = ctx.label.package
     src_prefix = (
-        (pkg_prefix + "/" + ctx.attr.src_strip_prefix).strip("/")
-        if ctx.attr.src_strip_prefix
-        else pkg_prefix
+        (pkg_prefix + "/" + ctx.attr.src_strip_prefix).strip("/") if ctx.attr.src_strip_prefix else pkg_prefix
     )
     extra_prefix = (
-        (pkg_prefix + "/" + ctx.attr.extra_src_strip_prefix).strip("/")
-        if ctx.attr.extra_src_strip_prefix
-        else pkg_prefix
+        (pkg_prefix + "/" + ctx.attr.extra_src_strip_prefix).strip("/") if ctx.attr.extra_src_strip_prefix else pkg_prefix
     )
 
     mapped_srcs = []
@@ -66,7 +60,6 @@ def _cosmo_python_binary_impl(ctx):
         files = depset([out]),
         executable = out,
     )]
-
 
 cosmo_python_binary = rule(
     implementation = _cosmo_python_binary_impl,

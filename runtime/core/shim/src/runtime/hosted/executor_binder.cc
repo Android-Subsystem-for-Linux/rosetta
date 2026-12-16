@@ -31,11 +31,11 @@ constexpr int32_t kErrorImportFailed = 2;
     case BinderErrorKind::IllegalArgument:
       return ::ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_ARGUMENT, msg.c_str());
     case BinderErrorKind::OutOfSync:
-      return ::ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
-          kErrorOutOfSync, msg.c_str());
+      return ::ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(kErrorOutOfSync,
+                                                                       msg.c_str());
     case BinderErrorKind::ImportFailed:
-      return ::ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
-          kErrorImportFailed, msg.c_str());
+      return ::ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(kErrorImportFailed,
+                                                                       msg.c_str());
     case BinderErrorKind::IllegalState:
     default:
       return ::ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_STATE, msg.c_str());
@@ -56,20 +56,15 @@ void close_if_valid(int fd) noexcept {
 
 class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnExecutor {
  public:
-  explicit RustBnExecutor(::rust::Box<EndpointState> state) noexcept
-      : state_(std::move(state)) {}
+  explicit RustBnExecutor(::rust::Box<EndpointState> state) noexcept : state_(std::move(state)) {}
 
   ::ndk::ScopedAStatus attach(
-      const std::vector<uint8_t>& in_config,
-      const ::ndk::ScopedFileDescriptor& in_memoryFile,
+      const std::vector<uint8_t>& in_config, const ::ndk::ScopedFileDescriptor& in_memoryFile,
       const ::ndk::ScopedFileDescriptor& in_kill,
       ::aidl::com::github::rosetta::sys::core::ExecutorAttachResult* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
-    AttachOutcome out = state_->attach(
-        calling_uid,
-        to_byte_slice(in_config),
-        in_memoryFile.get(),
-        in_kill.get());
+    AttachOutcome out =
+        state_->attach(calling_uid, to_byte_slice(in_config), in_memoryFile.get(), in_kill.get());
     if (out.status.ok && _aidl_return != nullptr) {
       _aidl_return->ready.assign(out.ready.begin(), out.ready.end());
       // ScopedFileDescriptor owns these FDs and closes the Executor's local copies
@@ -83,23 +78,20 @@ class RustBnExecutor final : public ::aidl::com::github::rosetta::sys::core::BnE
     return to_scoped_status(out.status);
   }
 
-  ::ndk::ScopedAStatus createThread(
-      int64_t in_threadId,
-      const ::ndk::ScopedFileDescriptor& in_interrupt,
-      int32_t* _aidl_return) override {
+  ::ndk::ScopedAStatus createThread(int64_t in_threadId,
+                                    const ::ndk::ScopedFileDescriptor& in_interrupt,
+                                    int32_t* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
-    CreateThreadOutcome out =
-        state_->create_thread(calling_uid, in_threadId, in_interrupt.get());
+    CreateThreadOutcome out = state_->create_thread(calling_uid, in_threadId, in_interrupt.get());
     if (out.status.ok && _aidl_return != nullptr) {
       *_aidl_return = out.tid;
     }
     return to_scoped_status(out.status);
   }
 
-  ::ndk::ScopedAStatus filesUpdated(
-      const std::vector<uint8_t>& in_update,
-      const std::vector<::ndk::ScopedFileDescriptor>& in_fds,
-      int64_t* _aidl_return) override {
+  ::ndk::ScopedAStatus filesUpdated(const std::vector<uint8_t>& in_update,
+                                    const std::vector<::ndk::ScopedFileDescriptor>& in_fds,
+                                    int64_t* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
     static constexpr int32_t kEmptyFd = -1;
     std::vector<int32_t> raw_fds;

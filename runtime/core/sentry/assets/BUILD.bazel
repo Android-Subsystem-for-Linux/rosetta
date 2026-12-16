@@ -12,6 +12,7 @@ config_setting(
 
 erofs_image(
     name = "mnt_erofs",
+    out = "mnt.erofs",
     block_size = 16384,
     empty_dirs = [
         "run/display",
@@ -23,7 +24,6 @@ erofs_image(
         "//guest/init:payload": "opt/init",
         "//guest/xta64:payload": "opt/xta64",
     },
-    out = "mnt.erofs",
 )
 
 go_library(

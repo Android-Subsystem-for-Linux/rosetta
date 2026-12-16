@@ -62,6 +62,7 @@ def _hilt_compile_components_impl(ctx):
         strict_deps = "OFF",
         java_toolchain = java_toolchain,
     )
+
     # Expose only the generated Hilt components JAR without re-exporting untransformed compile deps.
     return [
         DefaultInfo(files = depset([out_jar])),

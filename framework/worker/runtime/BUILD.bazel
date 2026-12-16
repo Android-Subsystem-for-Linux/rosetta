@@ -9,14 +9,6 @@ kt_android_module(
     enable_hilt = True,
     enable_parcelize = True,
     enable_serialization = True,
-    exports = [
-        "//framework/binder/runtime",
-        "//framework/worker/annotations",
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
-        "@android_maven//:androidx_room_room_runtime",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
-    ],
     ksp_extra_manifest_option = "manifest.out",
     ksp_plugins = [
         "//framework/binder/ksp",
@@ -27,6 +19,14 @@ kt_android_module(
     manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
     resource_files = glob(["src/main/res/**"]),
+    exports = [
+        "//framework/binder/runtime",
+        "//framework/worker/annotations",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_room_room_runtime",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
     deps = [
         "//contracts/proto:stream_proto_jvm",
         "//framework/binder/runtime",

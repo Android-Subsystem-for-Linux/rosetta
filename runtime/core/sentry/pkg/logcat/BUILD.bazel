@@ -2,10 +2,6 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "logcat",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = ["logcat_android_arm64.go"],
     cgo = True,
     clinkopts = select({
@@ -15,5 +11,9 @@ go_library(
         "//conditions:default": [],
     }),
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
 )

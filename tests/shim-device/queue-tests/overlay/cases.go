@@ -25,11 +25,10 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 	if reuse == "affine" {
 		state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
 		if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
-			var err error
-			state, err = f.as.waitDetaching(raw)
-			if err != nil {
+			if err := f.as.waitDetaching(raw); err != nil {
 				return err
 			}
+			state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
 		}
 		if state == wire.DoorbellDoneSyscallAffine || state == wire.DoorbellDoneFaultAffine {
 			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, wire.DoorbellRunAffineFull) {
@@ -38,11 +37,10 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 			} else {
 				state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
 				if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
-					var err error
-					state, err = f.as.waitDetaching(raw)
-					if err != nil {
+					if err := f.as.waitDetaching(raw); err != nil {
 						return err
 					}
+					state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
 				}
 			}
 		}
@@ -52,7 +50,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 			}
 			atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
 			if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
-				return fmt.Errorf("dispatchQueue.push: %v", err)
+				return fmt.Errorf("dispatchQueue.push: %w", err)
 			}
 			cmd = wire.DoorbellRunQueued
 			f.queuedFallbacks++
@@ -60,7 +58,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 	} else {
 		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
 		if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
-			return fmt.Errorf("dispatchQueue.push: %v", err)
+			return fmt.Errorf("dispatchQueue.push: %w", err)
 		}
 		cmd = wire.DoorbellRunQueued
 	}
@@ -125,7 +123,7 @@ func (f *shimQueueFixture) waitCompletion(deadline context.Context, sc *contextS
 		timeout := unix.NsecToTimespec((100 * time.Millisecond).Nanoseconds())
 		errno := futexWait(&raw.Doorbell, waitVal, &timeout)
 		if errno != 0 && errno != unix.ETIMEDOUT {
-			return fmt.Errorf("real Go futexWait: %v", errno)
+			return fmt.Errorf("real Go futexWait: %w", errno)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -48,7 +49,7 @@ func (p *packetConn) receive() ([]byte, []int, error) {
 	var err error
 	for {
 		n, controlN, flags, _, err = unix.Recvmsg(int(p.file.Fd()), body, rights, unix.MSG_CMSG_CLOEXEC)
-		if err != unix.EINTR {
+		if !errors.Is(err, unix.EINTR) {
 			break
 		}
 	}
@@ -95,13 +96,6 @@ func (p *packetConn) exchange(body []byte, fds []int) ([]byte, []int, error) {
 		return nil, nil, fmt.Errorf("hosted child: %s", reply[1:])
 	}
 	return reply[1:], received, nil
-}
-
-func (p *packetConn) reply(body []byte, fds []int, err error) error {
-	if err != nil {
-		return p.send(append([]byte{1}, []byte(err.Error())...), nil)
-	}
-	return p.send(append([]byte{0}, body...), fds)
 }
 
 func closeFDs(fds []int) {

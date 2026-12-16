@@ -35,7 +35,7 @@ func runInstall(t *tool, arguments []string) error {
 		if _, err := d.output("install", "-r", "-t", apk); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stdout, "Installed %s\n", apk)
+		fmt.Printf("Installed %s\n", apk)
 	}
 	return nil
 }
@@ -131,6 +131,6 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if pulled == 0 {
 		return fmt.Errorf("no generated profile files found under %s", remoteDir)
 	}
-	fmt.Fprintf(os.Stdout, "Updated %d profile file(s) under %s\n", pulled, outDir)
+	fmt.Printf("Updated %d profile file(s) under %s\n", pulled, outDir)
 	return nil
 }

@@ -1,25 +1,31 @@
 load("@rules_python//python:defs.bzl", "py_test")
-load(":format.bzl", "workspace_formatter")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+load(":format.bzl", "buildifier_test", "clang_format_test", "workspace_formatter")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["detekt.yml", "format.py"])
+exports_files([
+    "detekt.yml",
+    "format.py",
+])
 
 py_test(
     name = "no_duplicate_deps",
     size = "small",
     srcs = ["no_duplicate_deps.py"],
     args = [
-        "$(location //:MODULE.bazel)",
-        "$(location //:MODULE.bazel.lock)",
-        "$(location //devtools/cli:uv.lock)",
-        "$(location //:Cargo.lock)",
+        "$(rootpath //:MODULE.bazel)",
+        "$(rootpath //:MODULE.bazel.lock)",
+        "$(rootpath //devtools/cli:uv.lock)",
+        "$(rootpath //:Cargo.lock)",
+        "$(rootpath //bazel/toolchains:android_versions.bzl)",
     ],
     data = [
         "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
         "//bazel/overlays:gfxstream.MODULE.bazel",
+        "//bazel/toolchains:android_versions.bzl",
         "//bazel/toolchains/rust:rust.MODULE.bazel",
         "//devtools/cli:uv.lock",
     ],
@@ -54,10 +60,10 @@ py_test(
     args = [
         "--check-rustfmt",
         "--rustfmt",
-        "$(location @rules_rust//tools/upstream_wrapper:rustfmt)",
+        "$(rootpath @rules_rust//tools/upstream_wrapper:rustfmt)",
         "--edition-2024",
     ] + [
-        "$(locations %s)" % t
+        "$(rootpaths %s)" % t
         for t in _RUST_2024_TARGETS
     ],
     data = _RUST_2024_TARGETS + [
@@ -73,7 +79,7 @@ py_test(
     args = [
         "--allow-file=framework/mimalloc/src/lib.rs",
     ] + [
-        "$(locations %s)" % t
+        "$(rootpaths %s)" % t
         for t in _RUST_2024_TARGETS
     ],
     data = _RUST_2024_TARGETS + [
@@ -84,6 +90,52 @@ py_test(
 
 workspace_formatter(
     name = "format",
+)
+
+_CPP_FORMAT_TARGETS = [
+    "//bazel/toolchains/smoke:cpp_srcs",
+    "//framework/bionic-compat:cpp_srcs",
+    "//guest/graphics/egl:cpp_srcs",
+    "//guest/graphics/vaapi:cpp_srcs",
+    "//guest/xta64:cpp_srcs",
+    "//runtime/audio/native:cpp_srcs",
+    "//runtime/audio/native/pulseaudio:cpp_srcs",
+    "//runtime/core/sentry/pkg/hosted/host:cpp_srcs",
+    "//runtime/core/shim:cpp_srcs",
+    "//runtime/display/native:cpp_srcs",
+    "//tests/bench/gfxbench:cpp_srcs",
+    "//tests/bench/gfxmark:cpp_srcs",
+    "//tests/ntsync:cpp_srcs",
+]
+
+clang_format_test(
+    name = "clang_format_test",
+    size = "small",
+    srcs = _CPP_FORMAT_TARGETS,
+)
+
+buildifier_test(
+    name = "buildifier_test",
+    size = "small",
+    srcs = ["@workspace_starlark//:srcs"],
+    manifest = "@workspace_starlark//:manifest.json",
+    warnings = "-function-docstring,-function-docstring-args,-function-docstring-header,-function-docstring-return",
+)
+
+golangci_lint_test(
+    name = "go_tools_lint_test",
+    config = "//:.golangci.yml",
+    host = True,
+    targets = [
+        "//tests/devtools:devtools_integration_test",
+        "//tools/device:device_lib",
+        "//tools/erofs-packer:erofs-packer",
+        "//tools/gobind-bazel:gobind-bazel",
+        "//tools/goexport:goexport",
+        "//tools/golangci-driver:golangci-driver",
+        "//tools/hosted-abi:hosted-abi",
+        "//tools/stateify:stateify",
+    ],
 )
 
 _PY_LINT_TARGETS = [
@@ -103,12 +155,12 @@ py_test(
     size = "small",
     srcs = ["py_lint.py"],
     args = [
-        "$(location :format.py)",
-        "$(location :no_duplicate_deps.py)",
-        "$(location :no_handwritten_c_ffi.py)",
-        "$(location :py_lint.py)",
+        "$(rootpath :format.py)",
+        "$(rootpath :no_duplicate_deps.py)",
+        "$(rootpath :no_handwritten_c_ffi.py)",
+        "$(rootpath :py_lint.py)",
     ] + [
-        "$(locations %s)" % t
+        "$(rootpaths %s)" % t
         for t in _PY_LINT_TARGETS
     ],
     data = [

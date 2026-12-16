@@ -117,7 +117,7 @@ func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
 	if err := packRootfs(rootfs, archive, uid, gid); err != nil {
 		return err
 	}
-	defer os.Remove(archive)
+	defer func() { _ = os.Remove(archive) }()
 	for name, local := range map[string]string{"hosted_peer": peer, "hosted-probe": driver, "rootfs.tar": archive} {
 		if err := d.push(local, name); err != nil {
 			return err
@@ -157,7 +157,7 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer stdout.Close()
+	defer func() { _ = stdout.Close() }()
 	code, err := d.run(argv, stdout, stdout)
 	if err != nil {
 		return 0, err
@@ -168,7 +168,7 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 	}
 	for _, name := range []string{"hosted.log", "result.json"} {
 		if data, err := os.ReadFile(filepath.Join(report, r.prefix+name)); err == nil {
-			os.Stdout.Write(data)
+			_, _ = os.Stdout.Write(data)
 		}
 	}
 	fmt.Printf("%sexit=%d\n", r.prefix, code)
@@ -182,7 +182,7 @@ func packRootfs(root, archive string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	writer := tar.NewWriter(file)
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == root {
@@ -221,7 +221,7 @@ func packRootfs(root, archive string, uid, gid int) error {
 		if err != nil {
 			return err
 		}
-		defer source.Close()
+		defer func() { _ = source.Close() }()
 		_, err = io.Copy(writer, source)
 		return err
 	})

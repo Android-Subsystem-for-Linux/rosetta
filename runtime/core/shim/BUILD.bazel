@@ -23,6 +23,15 @@ filegroup(
     srcs = glob(["src/**/*.S"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "src/runtime/hosted/executor_binder.cc",
+        "src/runtime/hosted/executor_binder.hpp",
+        "tests/guest/execution_device.c",
+    ],
+)
+
 _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",
@@ -312,7 +321,7 @@ genrule(
     srcs = ["//contracts/shim-abi:src/lib.rs"],
     outs = ["include/shim_execution.h"],
     cmd = "$(execpath //tools/xta64-bindings:xta64-bindings) header $@ $(execpath //contracts/shim-abi:src/lib.rs)",
-    tools = ["//tools/xta64-bindings:xta64-bindings"],
+    tools = ["//tools/xta64-bindings"],
 )
 
 cc_binary(
@@ -338,7 +347,7 @@ cc_binary(
 
 platform_binary(
     name = "execution_probe",
+    src = ":execution_probe_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_musl",
-    src = ":execution_probe_raw",
 )

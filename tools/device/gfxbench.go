@@ -143,10 +143,7 @@ func runGfxBench(t *tool, arguments []string) error {
 	}
 
 	if *desktop != "" {
-		audit, err := r.auditDesktop(*desktop)
-		if err != nil {
-			return fmt.Errorf("desktop audit (%s): %w", *desktop, err)
-		}
+		audit := r.auditDesktop(*desktop)
 		if err := writeJSON(filepath.Join(t.report, "desktop-audit.json"), audit); err != nil {
 			return err
 		}
@@ -273,14 +270,14 @@ func (r *gfxbenchRunner) importMinimalImage() error {
 			continue
 		}
 		src := filepath.Join(libDir, entry.Name())
-		if err := arch.copy("lib/"+entry.Name(), src, 0o755); err != nil {
+		if err := arch.copy("lib/"+entry.Name(), src); err != nil {
 			return err
 		}
 		if err := arch.symlink("lib/aarch64-linux-gnu/"+entry.Name(), "../"+entry.Name()); err != nil {
 			return err
 		}
 	}
-	if err := arch.copy("bin/busybox", busyboxPath, 0o755); err != nil {
+	if err := arch.copy("bin/busybox", busyboxPath); err != nil {
 		return err
 	}
 	for _, applet := range []string{"sh", "sleep", "touch", "rm", "cat", "ls"} {
@@ -288,7 +285,7 @@ func (r *gfxbenchRunner) importMinimalImage() error {
 			return err
 		}
 	}
-	if err := arch.copy("bin/gfxbench", r.guestELF, 0o755); err != nil {
+	if err := arch.copy("bin/gfxbench", r.guestELF); err != nil {
 		return err
 	}
 	if err := tw.Close(); err != nil {
@@ -435,7 +432,7 @@ func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
-	if err := arch.copy("gfxbench", r.guestELF, 0o755); err != nil {
+	if err := arch.copy("gfxbench", r.guestELF); err != nil {
 		return err
 	}
 	if err := tw.Close(); err != nil {
@@ -525,7 +522,10 @@ func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (s
 
 	lines := extractGfxJSONL(stdout)
 	if len(lines) == 0 {
-		return "", fmt.Errorf("%s produced no JSONL (err=%v, stderr=%s)", caseName, execErr, stderr)
+		if execErr != nil {
+			return "", fmt.Errorf("%s produced no JSONL (stderr=%s): %w", caseName, stderr, execErr)
+		}
+		return "", fmt.Errorf("%s produced no JSONL (stderr=%s)", caseName, stderr)
 	}
 	var rec gfxRecord
 	if uErr := json.Unmarshal([]byte(lines[0]), &rec); uErr != nil {
@@ -670,7 +670,7 @@ func (a desktopAuditReport) summary() string {
 	)
 }
 
-func (r *gfxbenchRunner) auditDesktop(kind string) (desktopAuditReport, error) {
+func (r *gfxbenchRunner) auditDesktop(kind string) desktopAuditReport {
 	layers, fallbacks := r.sampleSurfaceFlingerLayers()
 	logOut, _ := r.d.shell("logcat", "-d", "-t", "500")
 	topOut, _ := r.d.shell("top", "-b", "-n", "1")
@@ -691,7 +691,7 @@ func (r *gfxbenchRunner) auditDesktop(kind string) (desktopAuditReport, error) {
 		NoFboHits:       strings.Count(logOut, "OffscreenQuickView has no fbo"),
 		GlErr500Hits:    strings.Count(logOut, "GL error 0x500"),
 		TopSnippet:      snippet,
-	}, nil
+	}
 }
 
 func extractGfxJSONL(raw string) []string {
@@ -783,7 +783,7 @@ func (dt *dockerTunnel) doJSON(method, path string, body any, timeout time.Durat
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(resp.Body)
 	return data, resp.StatusCode, err
 }
@@ -801,7 +801,7 @@ func (dt *dockerTunnel) importImage(repo, tag string, tarBytes []byte) error {
 	if err != nil {
 		return fmt.Errorf("docker image import: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"error"`) {
 		return fmt.Errorf("docker image import status=%d body=%s", resp.StatusCode, string(body))
@@ -822,7 +822,7 @@ func (dt *dockerTunnel) putArchive(cid, dstDir string, tarBytes []byte) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("put archive status=%d body=%s", resp.StatusCode, string(body))
@@ -893,7 +893,7 @@ func (dt *dockerTunnel) containerLogs(cid string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return "", "", fmt.Errorf("container logs status=%d body=%s", resp.StatusCode, string(body))
@@ -948,7 +948,7 @@ func (dt *dockerTunnel) execContainerStream(
 	if err != nil {
 		return "", "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return "", "", fmt.Errorf("exec start status=%d body=%s", resp.StatusCode, string(body))

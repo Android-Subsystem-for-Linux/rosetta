@@ -16,20 +16,20 @@ _SHIM_SRCS = [
 go_stateify(
     name = "shim_state_autogen",
     srcs = _SHIM_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/shim",
     out = "shim_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/shim",
 )
 
 go_library(
     name = "shim",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = _SHIM_SRCS + [
         ":shim_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/core/sentry/api:hosted",

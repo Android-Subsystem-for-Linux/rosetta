@@ -92,3 +92,29 @@ func TestTargetOutputsCanonicalExternalRepo(t *testing.T) {
 		t.Fatalf("firstTargetOutput local = %q, %v; want /out/app.apk", got, err)
 	}
 }
+
+func TestResolveAdbBinPrefersSDK(t *testing.T) {
+	sdk := t.TempDir()
+	pt := filepath.Join(sdk, "platform-tools")
+	if err := os.MkdirAll(pt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adbPath := filepath.Join(pt, "adb")
+	if err := os.WriteFile(adbPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_HOME", sdk)
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	if got := resolveAdbBin(""); got != adbPath {
+		t.Fatalf("resolveAdbBin(ANDROID_HOME) = %q, want %q", got, adbPath)
+	}
+
+	root := t.TempDir()
+	t.Setenv("ANDROID_HOME", "")
+	if err := os.WriteFile(filepath.Join(root, "local.properties"), []byte("sdk.dir="+sdk+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveAdbBin(root); got != adbPath {
+		t.Fatalf("resolveAdbBin(local.properties) = %q, want %q", got, adbPath)
+	}
+}

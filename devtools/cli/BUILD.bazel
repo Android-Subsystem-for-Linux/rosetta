@@ -12,8 +12,8 @@ exports_files([
 
 gvisor_descriptor(
     name = "sandbox_options_binpb",
-    out = "build/tmp/sandbox_options.binpb",
     src = "@gvisor_sandbox_options//:sandbox_options.pb.go",
+    out = "build/tmp/sandbox_options.binpb",
 )
 
 devtools_py_proto(
@@ -46,6 +46,7 @@ filegroup(
 
 cosmo_python_binary(
     name = "devtools",
+    srcs = _PY_SRCS,
     out = "devtools",
     base = "@cosmo_python//file",
     entry_module = "devtools_cli",
@@ -55,11 +56,11 @@ cosmo_python_binary(
     site_package_roots = ["@devtools_py//:runtime_roots"],
     site_packages = ["@devtools_py//:runtime"],
     src_strip_prefix = "src",
-    srcs = _PY_SRCS,
 )
 
 cosmo_python_binary(
     name = "devtools-tests",
+    srcs = _PY_SRCS,
     out = "devtools-tests",
     base = "@cosmo_python//file",
     entry_module = "devtools_cli_tests",
@@ -71,7 +72,6 @@ cosmo_python_binary(
     site_package_roots = ["@devtools_py//:runtime_roots"],
     site_packages = ["@devtools_py//:runtime"],
     src_strip_prefix = "src",
-    srcs = _PY_SRCS,
 )
 
 sh_test(

@@ -7,7 +7,7 @@ genrule(
     name = "LICENSE",
     srcs = ["meson.build"],
     outs = ["LICENSE.txt"],
-    cmd = "sed -n '1,20s/^# \\{0,1\\}//p' $(location meson.build) > $@",
+    cmd = "sed -n '1,20s/^# \\{0,1\\}//p' $(execpath meson.build) > $@",
 )
 
 cc_library(
@@ -50,7 +50,6 @@ _LIBDRM_PUBLIC_HDRS = [
 cc_binary(
     name = "libdrm.so.2",
     srcs = [
-        ":gen_generated_static_table_fourcc_h",
         "libdrm_macros.h",
         "util_math.h",
         "xf86drm.c",
@@ -58,6 +57,7 @@ cc_binary(
         "xf86drmMode.c",
         "xf86drmRandom.c",
         "xf86drmSL.c",
+        ":gen_generated_static_table_fourcc_h",
     ] + _LIBDRM_PUBLIC_HDRS,
     copts = [
         "-O2",

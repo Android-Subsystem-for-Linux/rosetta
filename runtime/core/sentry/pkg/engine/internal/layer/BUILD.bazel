@@ -2,11 +2,6 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "layer",
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:android": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
     srcs = [
         "apply.go",
         "archive.go",
@@ -18,6 +13,11 @@ go_library(
         "view.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     visibility = [
         "//runtime/core/sentry:__pkg__",
         "//runtime/core/sentry/pkg/engine:__subpackages__",
@@ -38,17 +38,17 @@ go_library(
 
 go_test(
     name = "layer_test",
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:android": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
     srcs = [
         "export_test.go",
         "ops_test.go",
         "view_test.go",
     ],
     embed = [":layer"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
         "@com_github_containerd_errdefs//:errdefs",

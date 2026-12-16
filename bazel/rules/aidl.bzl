@@ -4,6 +4,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 AidlInfo = provider(
+    doc = "Transitive AIDL import roots and source files.",
     fields = ["import_roots", "aidl_files"],
 )
 

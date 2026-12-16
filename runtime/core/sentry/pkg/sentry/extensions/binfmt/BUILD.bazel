@@ -10,21 +10,21 @@ _BINFMT_SRCS = [
 go_stateify(
     name = "binfmt_state_autogen",
     srcs = _BINFMT_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/binfmt",
     out = "binfmt_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/binfmt",
 )
 
 go_library(
     name = "binfmt",
+    srcs = _BINFMT_SRCS + [
+        ":binfmt_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = _BINFMT_SRCS + [
-        ":binfmt_state_autogen",  # keep
-    ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt",
     visibility = ["//visibility:public"],
     deps = [
         "@dev_gvisor_gvisor//pkg/abi/linux",
@@ -43,11 +43,11 @@ go_library(
 
 go_test(
     name = "binfmt_test",
+    srcs = ["registry_test.go"],
+    embed = [":binfmt"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = ["registry_test.go"],
-    embed = [":binfmt"],
 )

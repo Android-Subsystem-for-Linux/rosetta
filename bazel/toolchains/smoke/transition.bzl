@@ -1,6 +1,6 @@
 """Transition helper to cross-build smoke targets on a declared platform."""
 
-def _platform_transition_impl(settings, attr):
+def _platform_transition_impl(_settings, attr):
     return {"//command_line_option:platforms": str(attr.platform)}
 
 _platform_transition = transition(

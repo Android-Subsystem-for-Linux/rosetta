@@ -197,6 +197,117 @@ def _check_module_file(
             )
 
 
+def _parse_bzl_string_constants(path: pathlib.Path) -> dict[str, str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    values: dict[str, str] = {}
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            values[stmt.targets[0].id] = stmt.value.value
+    return values
+
+
+def _check_android_versions_sync(
+    module_path: pathlib.Path,
+    versions_path: pathlib.Path,
+    errors: list[str],
+) -> None:
+    versions = _parse_bzl_string_constants(versions_path)
+    module_src = module_path.read_text(encoding="utf-8")
+    tree = ast.parse(module_src, filename=str(module_path))
+
+    def require_eq(label: str, actual: str | None, key: str) -> None:
+        expected = versions.get(key)
+        if not expected:
+            errors.append(f"{versions_path}: missing expected constant {key}")
+            return
+        if actual != expected:
+            errors.append(
+                f"{module_path}: {label} has version {actual!r}, expected {key}={expected!r} "
+                f"from {versions_path}"
+            )
+
+    ktlint_ver = versions.get("KTLINT_VERSION", "")
+    if ktlint_ver and f"ktlint-cli/{ktlint_ver}/ktlint-cli-{ktlint_ver}-all.jar" not in module_src:
+        errors.append(
+            f"{module_path}: ktlint_cli_all URL does not match KTLINT_VERSION={ktlint_ver!r} "
+            f"from {versions_path}"
+        )
+
+    grpc_ver = versions.get("GRPC_VERSION", "")
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == "_GRPC_JAVA_VER"
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            require_eq("_GRPC_JAVA_VER", stmt.value.value, "GRPC_VERSION")
+
+    artifact_checks = {
+        "com.android.tools.build:apksig": "AGP_VERSION",
+        "com.android.tools.build:builder": "AGP_VERSION",
+        "com.android.tools.build:gradle": "AGP_VERSION",
+        "com.google.dagger:hilt-android": "HILT_VERSION",
+        "com.google.dagger:hilt-android-gradle-plugin": "HILT_VERSION",
+        "com.google.dagger:hilt-compiler": "HILT_VERSION",
+        "com.google.devtools.ksp:symbol-processing-aa-embeddable": "KSP_VERSION",
+        "com.google.devtools.ksp:symbol-processing-api": "KSP_VERSION",
+        "com.google.devtools.ksp:symbol-processing-common-deps": "KSP_VERSION",
+        "io.grpc:grpc-api": "GRPC_VERSION",
+        "io.grpc:grpc-kotlin-stub": "GRPC_KOTLIN_VERSION",
+        "io.grpc:grpc-okhttp": "GRPC_VERSION",
+        "io.grpc:grpc-protobuf": "GRPC_VERSION",
+        "io.grpc:grpc-stub": "GRPC_VERSION",
+        "org.jetbrains.kotlin:kotlin-bom": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-metadata-jvm": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-parcelize-runtime": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-reflect": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-stdlib": "KOTLIN_VERSION",
+        "org.jetbrains.kotlin:kotlin-test-junit": "KOTLIN_VERSION",
+    }
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "kotlinc_version":
+                require_eq("kt_ext.kotlinc_version", _str_arg(node, -1, "version"), "KOTLIN_VERSION")
+            elif node.func.attr == "artifact":
+                group = _str_arg(node, -1, "group")
+                artifact = _str_arg(node, -1, "artifact")
+                if group == "io.grpc" and artifact == "protoc-gen-grpc-kotlin":
+                    require_eq(
+                        "maven.artifact(io.grpc:protoc-gen-grpc-kotlin)",
+                        _str_arg(node, -1, "version"),
+                        "GRPC_KOTLIN_VERSION",
+                    )
+            elif node.func.attr == "install":
+                for kw in node.keywords:
+                    if kw.arg not in ("artifacts", "boms") or not isinstance(kw.value, ast.List):
+                        continue
+                    for elt in kw.value.elts:
+                        if not isinstance(elt, ast.Constant) or not isinstance(elt.value, str):
+                            continue
+                        parts = elt.value.split(":")
+                        if len(parts) < 3:
+                            continue
+                        coord = f"{parts[0]}:{parts[1]}"
+                        key = artifact_checks.get(coord)
+                        if key:
+                            require_eq(f"maven {coord}", parts[2], key)
+    if grpc_ver and f'_GRPC_JAVA_VER = "{grpc_ver}"' not in module_src:
+        errors.append(f"{module_path}: missing _GRPC_JAVA_VER matching GRPC_VERSION={grpc_ver!r}")
+
+
 def main() -> None:
     module_path = pathlib.Path(sys.argv[1])
     errors: list[str] = []
@@ -230,6 +341,9 @@ def main() -> None:
             errors.append(
                 "Cargo.lock must not contain protoc-bin-vendored (use @protobuf//:protoc instead)"
             )
+
+    if len(sys.argv) > 5:
+        _check_android_versions_sync(module_path, pathlib.Path(sys.argv[5]), errors)
 
     if errors:
         for err in errors:

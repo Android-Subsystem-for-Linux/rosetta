@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,7 +59,8 @@ func runNtsync(t *tool, arguments []string) error {
 	}
 	probe := append([]string{"-probe", "-jobs", "1", "-serial", t.serial, "-report", t.report}, ntsyncTargets...)
 	runErr := runUpstreamWithBins(t, probe, binFiles)
-	if _, ok := runErr.(exitCode); runErr != nil && !ok {
+	var code exitCode
+	if runErr != nil && !errors.As(runErr, &code) {
 		return runErr
 	}
 	failed := runErr != nil

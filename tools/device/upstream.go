@@ -542,12 +542,20 @@ func (r *upstreamRun) dexopt() (string, error) {
 }
 
 func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
-	if apk, err := r.d.installed(appPackage); err != nil || apk != frozen["apk"] {
-		return fmt.Errorf("the installed APK changed during the run: %v", err)
+	apk, err := r.d.installed(appPackage)
+	if err != nil {
+		return fmt.Errorf("check installed APK after run: %w", err)
+	}
+	if apk != frozen["apk"] {
+		return fmt.Errorf("the installed APK changed during the run")
 	}
 	if test, ok := frozen["test_apk"]; ok {
-		if apk, err := r.d.installed(testPackage); err != nil || apk != test {
-			return fmt.Errorf("the installed test APK changed during the run: %v", err)
+		testAPK, err := r.d.installed(testPackage)
+		if err != nil {
+			return fmt.Errorf("check installed test APK after run: %w", err)
+		}
+		if testAPK != test {
+			return fmt.Errorf("the installed test APK changed during the run")
 		}
 	}
 	for target, digest := range frozen["elf"].(map[string]string) {
@@ -611,7 +619,7 @@ func fileDigest(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	sum := sha256.New()
 	if _, err := io.Copy(sum, file); err != nil {
 		return "", err

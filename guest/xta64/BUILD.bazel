@@ -21,6 +21,11 @@ filegroup(
 )
 
 filegroup(
+    name = "cpp_srcs",
+    srcs = glob(["interop/*.h"]),
+)
+
+filegroup(
     name = "py_srcs",
     srcs = [
         "box64_manifest_test.py",
@@ -53,64 +58,64 @@ genrule(
           "$(execpath src/exports.rs) " +
           "guest/xta64/interop/signals.h " +
           "$(RULEDIR)",
-    tools = ["//tools/xta64-bindings:xta64-bindings"],
+    tools = ["//tools/xta64-bindings"],
 )
 
 # Step 3a: Box64 translation units compiled with Rosetta interop -include headers
 cc_library(
     name = "box64_signals",
     srcs = ["@box64_src//:src/libtools/signals.c"],
-    textual_hdrs = ["interop/signals.h"],
     copts = _BOX64_COPTS + [
         "-include",
         "guest/xta64/interop/signals.h",
     ],
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
+    textual_hdrs = ["interop/signals.h"],
     deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
 )
 
 cc_library(
     name = "box64_bridge",
     srcs = ["@box64_src//:src/tools/bridge.c"],
-    textual_hdrs = ["interop/bridge.h"],
     copts = _BOX64_COPTS + [
         "-include",
         "guest/xta64/interop/bridge.h",
     ],
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
+    textual_hdrs = ["interop/bridge.h"],
     deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
 )
 
 cc_library(
     name = "box64_sysinfo",
     srcs = ["@box64_src//:src/os/sysinfo.c"],
-    textual_hdrs = ["interop/sysinfo.h"],
     copts = _BOX64_COPTS + [
         "-include",
         "guest/xta64/interop/sysinfo.h",
     ],
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
+    textual_hdrs = ["interop/sysinfo.h"],
     deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
 )
 
 cc_library(
     name = "box64_dynarec",
     srcs = ["@box64_src//:src/dynarec/dynarec.c"],
-    textual_hdrs = ["interop/dynarec.h"],
     copts = _BOX64_COPTS + [
         "-include",
         "guest/xta64/interop/dynarec.h",
     ],
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
+    textual_hdrs = ["interop/dynarec.h"],
     deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
 )
 
 cc_library(
@@ -123,8 +128,8 @@ cc_library(
     copts = _BOX64_COPTS,
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
     deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
 )
 
 # Step 3b: Extract simple_wrappers.rs by preprocessing Box64 wrapper.c with -DARM64
@@ -152,17 +157,17 @@ cargo_build_script(
     crate_features = ["loader"],
     crate_name = "build_script_build",
     data = [
-        ":simple_wrappers",
         "interop/bridge.h",
         "interop/dynarec.h",
         "interop/signals.h",
+        ":simple_wrappers",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
         "@box64_src//:CMakeLists.txt",
         "@box64_src//:box64_bindgen_srcs",
         "@box64_src//:box64_gen_headers",
         "@box64_src//:box64_gen_marker",
-        "//bazel/toolchains/ndk:clang",
-        "//bazel/toolchains/ndk:libclang_files",
-        "//bazel/toolchains/ndk:libclang_runtime_files",
         "@linux_arm64_gnu_sysroot//:sysroot",
         "@linux_arm64_gnu_sysroot//:sysroot_marker",
     ],
@@ -226,12 +231,12 @@ cc_binary(
 
 linux_guest_opt_artifact(
     name = "boot_built",
+    src = ":boot_raw",
+    out = "boot_unpatched",
     extra_rustc_flags = [
         "-Cpanic=abort",
         "-Crelocation-model=static",
     ],
-    out = "boot_unpatched",
-    src = ":boot_raw",
 )
 
 genrule(
@@ -241,7 +246,7 @@ genrule(
     cmd = "$(execpath //tools/xta64-elf-patch:xta64-elf-patch) " +
           "$(execpath :boot_built) $@ /mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1",
     executable = True,
-    tools = ["//tools/xta64-elf-patch:xta64-elf-patch"],
+    tools = ["//tools/xta64-elf-patch"],
 )
 
 bundle_tree(
@@ -291,8 +296,8 @@ rust_binary(
 
 linux_guest_opt_artifact(
     name = "xta64_floating_test",
-    out = "xta64_floating_test",
     src = ":xta64_floating_test_raw",
+    out = "xta64_floating_test",
 )
 
 rust_clippy_test(
@@ -305,7 +310,7 @@ py_test(
     name = "box64_official_tests_manifest_test",
     size = "small",
     srcs = ["box64_manifest_test.py"],
-    args = ["$(location @box64_src//:official_tests_manifest)"],
+    args = ["$(rootpath @box64_src//:official_tests_manifest)"],
     data = ["@box64_src//:official_tests_manifest"],
     main = "box64_manifest_test.py",
 )

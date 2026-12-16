@@ -7,11 +7,11 @@ kt_android_module(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.rosetta.startup.hilt",
     enable_hilt = True,
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
     exports = [
         "//framework/startup/core",
     ],
-    manifest = None,
-    proguard_specs = ["consumer-rules.pro"],
     deps = [
         "//framework/startup/core",
         "@android_maven//:com_google_dagger_hilt_android",

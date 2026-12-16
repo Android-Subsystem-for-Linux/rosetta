@@ -1,6 +1,6 @@
 //go:build arm64
 
-// Test-only overlay: the real Go asl declarations remain the only wire definition.
+// Package asl test-only overlay: the real Go asl declarations remain the only wire definition.
 package asl
 
 import (
@@ -56,12 +56,12 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 	}
 	f.file = os.NewFile(uintptr(fd), "shim-queue-peer")
 	if err := f.file.Truncate(int64(f.codeOffset + page)); err != nil {
-		f.file.Close()
+		_ = f.file.Close()
 		return nil, err
 	}
 	f.data, err = unix.Mmap(fd, 0, f.codeOffset+page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
-		f.file.Close()
+		_ = f.file.Close()
 		return nil, err
 	}
 	rawQueue := (*wire.DispatchQueue)(unsafe.Pointer(&f.data[0]))
@@ -75,8 +75,8 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 }
 
 func (f *shimQueueFixture) close() {
-	unix.Munmap(f.data)
-	f.file.Close()
+	_ = unix.Munmap(f.data)
+	_ = f.file.Close()
 }
 
 func (f *shimQueueFixture) arguments() []string {

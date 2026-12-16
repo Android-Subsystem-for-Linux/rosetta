@@ -27,20 +27,20 @@ _BOOT_SRCS = [
 go_stateify(
     name = "boot_state_autogen",
     srcs = _BOOT_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/boot",
     out = "boot_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/boot",
 )
 
 go_library(
     name = "boot",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = _BOOT_SRCS + [
         ":boot_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/core/sentry/api:hosted",
@@ -266,10 +266,6 @@ go_library(
 
 go_test(
     name = "boot_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "connect_test.go",
         "decorfs_android_test.go",
@@ -290,6 +286,10 @@ go_test(
         "virtgpu_test.go",
     ],
     embed = [":boot"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
             "@com_github_erofs_go_erofs//:go-erofs",

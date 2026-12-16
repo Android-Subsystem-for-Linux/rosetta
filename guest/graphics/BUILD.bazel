@@ -16,152 +16,158 @@ filegroup(
 # 1. Native Bazel MobileGlues & shared guest libdrm.so.2 (zero CMake)
 linux_guest_cxx_so(
     name = "mobileglues_so",
-    out = "libmobileglues.so",
     src = "@mobileglues//:libmobileglues.so",
+    out = "libmobileglues.so",
 )
 
 linux_guest_opt_artifact(
     name = "drm_so",
-    out = "libdrm.so.2",
     src = "@libdrm//:libdrm.so.2",
+    out = "libdrm.so.2",
 )
 
 # 2. 7 upstream gfxstream Linux ARM64 guest shared libraries
 linux_guest_cxx_so(
     name = "egl_emulation_so",
-    out = "libEGL_emulation.so",
     src = "@gfxstream//guest/egl:gfxstream_guest_egl",
+    out = "libEGL_emulation.so",
 )
 
 linux_guest_cxx_so(
     name = "glesv1_cm_emulation_so",
-    out = "libGLESv1_CM_emulation.so",
     src = "@gfxstream//guest/GLESv1:gfxstream_guest_glesv1",
+    out = "libGLESv1_CM_emulation.so",
 )
 
 linux_guest_cxx_so(
     name = "glesv2_emulation_so",
-    out = "libGLESv2_emulation.so",
     src = "@gfxstream//guest/GLESv2:gfxstream_guest_glesv2",
+    out = "libGLESv2_emulation.so",
 )
 
 linux_guest_cxx_so(
     name = "glesv1_enc_so",
-    out = "libGLESv1_enc.so",
     src = "@gfxstream//guest/GLESv1_enc:gfxstream_guest_glesv1encoder_shared",
+    out = "libGLESv1_enc.so",
 )
 
 linux_guest_cxx_so(
     name = "glesv2_enc_so",
-    out = "libGLESv2_enc.so",
     src = "@gfxstream//guest/GLESv2_enc:gfxstream_guest_glesv2encoder_shared",
+    out = "libGLESv2_enc.so",
 )
 
 linux_guest_cxx_so(
     name = "opengl_codec_common_so",
-    out = "libOpenglCodecCommon.so",
     src = "@gfxstream//guest/OpenglCodecCommon:gfxstream_guest_openglcodeccommon_shared",
+    out = "libOpenglCodecCommon.so",
 )
 
 linux_guest_cxx_so(
     name = "opengl_system_common_so",
-    out = "libOpenglSystemCommon.so",
     src = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
+    out = "libOpenglSystemCommon.so",
 )
 
 # 3. Linux ARM64 guest EGL & GBM winsys libraries (`libasl-egl.so`, `libasl-gbm.so`)
 linux_guest_cxx_so(
     name = "asl_egl_so",
-    out = "libasl-egl.so",
     src = "//guest/graphics/egl:asl-egl",
+    out = "libasl-egl.so",
 )
 
 linux_guest_opt_artifact(
     name = "asl_gbm_so",
-    out = "libasl-gbm.so",
     src = "//guest/graphics/gbm:asl-gbm",
+    out = "libasl-gbm.so",
 )
 
 linux_guest_opt_artifact(
     name = "asl_gles_so",
-    out = "libasl-gles.so",
     src = "//guest/graphics/gles:asl-gles",
+    out = "libasl-gles.so",
 )
 
 linux_guest_opt_artifact(
     name = "asl_vaapi_so",
-    extra_rustc_flags = ["-Cpanic=abort"],
-    out = "asl_drv_video.so",
     src = "//guest/graphics/vaapi:asl-vaapi",
+    out = "asl_drv_video.so",
+    extra_rustc_flags = ["-Cpanic=abort"],
 )
 
 linux_guest_opt_artifact(
     name = "asl_guest_agent_bin",
-    out = "asl-guest-agent",
     src = "//guest/graphics/agent:asl-guest-agent",
+    out = "asl-guest-agent",
 )
 
 # 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
 linux_guest_cxx_so(
     name = "asl_vulkan_so",
-    out = "libasl-vulkan.so",
     src = "@mesa//:mesa_gfxstream_guest_vulkan_linux",
+    out = "libasl-vulkan.so",
 )
 
 # 5. Linux ARM64 guest Mesa Zink over Vulkan desktop GL/EGL/GBM/GLES stack (zero LLVM)
 linux_guest_cxx_so(
     name = "zink_gallium_so",
-    out = "libgallium_zink.so",
     src = "@mesa//:libgallium_zink.so",
+    out = "libgallium_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_gbm_so",
-    out = "libgbm_zink.so",
     src = "@mesa//:libgbm_zink.so",
+    out = "libgbm_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_dri_gbm_so",
-    out = "dri_gbm.so",
     src = "@mesa//:dri_gbm.so",
+    out = "dri_gbm.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_egl_so",
-    out = "libEGL_zink.so",
     src = "@mesa//:libEGL_zink.so",
+    out = "libEGL_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_gl_so",
-    out = "libGL_zink.so",
     src = "@mesa//:libGL_zink.so",
+    out = "libGL_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_opengl_so",
-    out = "libOpenGL_zink.so",
     src = "@mesa//:libOpenGL_zink.so",
+    out = "libOpenGL_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_glesv2_so",
-    out = "libGLESv2_zink.so",
     src = "@mesa//:libGLESv2_zink.so",
+    out = "libGLESv2_zink.so",
 )
 
 linux_guest_cxx_so(
     name = "zink_glesv1_cm_so",
-    out = "libGLESv1_CM_zink.so",
     src = "@mesa//:libGLESv1_CM_zink.so",
+    out = "libGLESv1_CM_zink.so",
 )
 
 # 6. Complete guest graphics EROFS layer (mounted at /mnt/asl/opt/graphics)
 graphics_assets_bundle(
     name = "payload",
+    bin_exes = {
+        ":asl_guest_agent_bin": "asl-guest-agent",
+    },
     config_json = ":config.json",
-    licenses = {
+    dri_libs = {
+        ":asl_vaapi_so": "asl_drv_video.so",
+    },
+    license_files = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
         "@libdrm//:LICENSE": "libdrm-LICENSE.txt",
@@ -178,12 +184,6 @@ graphics_assets_bundle(
         "@linux_arm64_gnu_sysroot//:wayland_license": "wayland-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:x11_license": "x11-LICENSE.txt",
         "@linux_arm64_gnu_sysroot//:zlib_license": "zlib-LICENSE.txt",
-    },
-    bin_exes = {
-        ":asl_guest_agent_bin": "asl-guest-agent",
-    },
-    dri_libs = {
-        ":asl_vaapi_so": "asl_drv_video.so",
     },
     mobileglues = ":mobileglues_so",
     private_libs = {

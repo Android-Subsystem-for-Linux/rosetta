@@ -1,6 +1,6 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@@//bazel/overlays:box64_codegen.bzl", "box64_codegen", "box64_tests_manifest")
 load("@@//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -330,16 +330,18 @@ filegroup(
     srcs = glob(
         [
             "src/**/*.h",
-            "src/libtools/signals.c",
-            "src/tools/bridge.c",
-            "src/dynarec/dynarec.c",
         ],
         exclude = [
             "src/wrapped/generated/**",
             "src/git_head.h",
             "src/dynacache_hashes.h",
         ],
-    ) + ["CMakeLists.txt"],
+    ) + [
+        "CMakeLists.txt",
+        "src/dynarec/dynarec.c",
+        "src/libtools/signals.c",
+        "src/tools/bridge.c",
+    ],
 )
 
 BOX64_COPTS = [
@@ -452,8 +454,8 @@ cc_library(
     srcs = _MAINOBJ_CORE_SRCS + [":box64_wrapper_c"] + _WRAPPEDS,
     copts = BOX64_COPTS,
     features = ["-external_include_paths"],
-    alwayslink = True,
     deps = [":box64_headers"],
+    alwayslink = True,
 )
 
 # ---------------------------------------------------------------------------
@@ -608,8 +610,8 @@ cc_library(
     copts = _BOX64_NATIVE_COPTS,
     features = ["-external_include_paths"],
     tags = ["manual"],
-    alwayslink = True,
     deps = [":box64_native_headers"],
+    alwayslink = True,
 )
 
 cc_library(
@@ -694,6 +696,6 @@ cc_binary(
 
 linux_guest_opt_artifact(
     name = "box64_native",
-    out = "box64",
     src = ":box64_native_raw",
+    out = "box64",
 )

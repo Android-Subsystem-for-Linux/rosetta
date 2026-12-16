@@ -16,6 +16,14 @@ filegroup(
     srcs = ["smoke.py"],
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "smoke.c",
+        "smoke.cc",
+    ],
+)
+
 py_test(
     name = "smoke_py",
     srcs = ["smoke.py"],

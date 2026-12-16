@@ -28,8 +28,8 @@ _VIRTGPU_SRCS = [
 go_stateify(
     name = "virtgpu_state_autogen",
     srcs = _VIRTGPU_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/virtgpu",
     out = "virtgpu_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/virtgpu",
 )
 
 go_library(

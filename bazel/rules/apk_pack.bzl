@@ -173,7 +173,7 @@ def pack_apk(name, out = None, visibility = None, tags = None, testonly = None, 
         tags = raw_tags,
         testonly = testonly,
         visibility = ["//visibility:private"],
-        **kwargs
+        **kwargs,
     )
     _expose_apk(
         name = name,

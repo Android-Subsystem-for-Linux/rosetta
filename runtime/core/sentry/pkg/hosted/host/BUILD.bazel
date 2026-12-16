@@ -1,5 +1,11 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["binder_bridge_android_arm64.cc"],
+    visibility = ["//visibility:public"],
+)
+
 go_library(
     name = "host",
     srcs = [
@@ -42,15 +48,15 @@ go_library(
 
 go_test(
     name = "host_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "pressure_test.go",
         "signals_test.go",
     ],
     embed = [":host"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//runtime/core/sentry/api:hosted",

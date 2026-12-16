@@ -7,10 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static inline FILE* xta64_sysinfo_popen(const char* command, const char* type)
-{
-    setenv("BOX64_SYSINFO_CACHED", "1", 1);
-    return popen(command, type);
+static inline FILE* xta64_sysinfo_popen(const char* command, const char* type) {
+  setenv("BOX64_SYSINFO_CACHED", "1", 1);
+  return popen(command, type);
 }
 
 #define popen(command, type) xta64_sysinfo_popen((command), (type))

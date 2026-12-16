@@ -12,21 +12,21 @@ _NTSYNC_SRCS = [
 go_stateify(
     name = "ntsync_state_autogen",
     srcs = _NTSYNC_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/ntsync",
     out = "ntsync_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/ntsync",
 )
 
 go_library(
     name = "ntsync",
+    srcs = _NTSYNC_SRCS + [
+        ":ntsync_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = _NTSYNC_SRCS + [
-        ":ntsync_state_autogen",  # keep
-    ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync",
     visibility = ["//visibility:public"],
     deps = [
         "@dev_gvisor_gvisor//pkg/abi/linux",
@@ -45,13 +45,13 @@ go_library(
 
 go_test(
     name = "ntsync_test",
+    srcs = ["ntsync_test.go"],
+    embed = [":ntsync"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = ["ntsync_test.go"],
-    embed = [":ntsync"],
     deps = [
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",

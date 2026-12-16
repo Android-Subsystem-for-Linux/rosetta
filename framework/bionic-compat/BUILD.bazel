@@ -2,6 +2,14 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "include/execinfo.h",
+        "src/execinfo.c",
+    ],
+)
+
 _COMPAT_COPTS = [
     "-std=gnu11",
     "-O2",

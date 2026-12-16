@@ -46,9 +46,9 @@ filegroup(
 
 cc_import(
     name = "game_activity_static_import",
-    alwayslink = True,
     static_library = ":game_activity_prefab_lib",
     target_compatible_with = _ANDROID_ARM64,
+    alwayslink = True,
 )
 
 cc_import(

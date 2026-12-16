@@ -6,7 +6,6 @@ package(default_visibility = ["//visibility:public"])
 
 go_buf_proto_gen(
     name = "generated_protos",
-    buf_yaml = "//contracts/proto:buf.yaml",
     outs = [
         "rosetta/devtools/edge.pb.go",
         "rosetta/devtools/edge_grpc.pb.go",
@@ -15,6 +14,7 @@ go_buf_proto_gen(
         "rosetta/hosted/stream.pb.go",
         "rosetta/hosted/trace.pb.go",
     ],
+    buf_yaml = "//contracts/proto:buf.yaml",
     protos = [
         "//contracts/proto:rosetta/devtools/edge.proto",
         "//contracts/proto:rosetta/hosted/bindings.proto",

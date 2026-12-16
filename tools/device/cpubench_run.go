@@ -80,7 +80,7 @@ func runCPUBench(t *tool, arguments []string) error {
 	}
 	for _, side := range c.sides {
 		isa, label, hosted := strings.Cut(side, ":")
-		if side != "native" && side != "box64" && !(hosted && (isa == "a64" || isa == "x64") && c.peers[label] != "") {
+		if side != "native" && side != "box64" && (!hosted || (isa != "a64" && isa != "x64") || c.peers[label] == "") {
 			return fmt.Errorf("unknown -side %s", side)
 		}
 	}
@@ -194,7 +194,7 @@ func (c *cpubench) prepare(driver string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer func() { _ = os.RemoveAll(stage) }()
 
 	refDir := filepath.Join(stage, "ref")
 	binDir := filepath.Join(stage, "bin")

@@ -66,7 +66,7 @@ func (t *tool) bazelBin() (string, error) {
 	default:
 		if bin, err := exec.LookPath("bazelisk"); err == nil {
 			candidate = bin
-		} else if bin := cachedBazelBin(t.root, wantVersion); bin != "" {
+		} else if bin := cachedBazelBin(wantVersion); bin != "" {
 			candidate = bin
 		} else if bin, err := exec.LookPath("bazel"); err == nil {
 			candidate = bin
@@ -115,7 +115,7 @@ func verifyBazelVersionOutput(bin, output, wantVersion string) error {
 		bin, strings.TrimSpace(output), wantVersion)
 }
 
-func cachedBazelBin(root, version string) string {
+func cachedBazelBin(version string) string {
 	if version == "" {
 		return ""
 	}

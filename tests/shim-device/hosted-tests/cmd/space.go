@@ -17,8 +17,8 @@ type spawnedPeer struct {
 	transport *packetTransport
 }
 
-func (p *spawnedPeer) ID() string        { return p.id }
-func (p *spawnedPeer) TakeBinder() int64 { return 0 }
+func (p *spawnedPeer) ID() string      { return p.id }
+func (*spawnedPeer) TakeBinder() int64 { return 0 }
 
 func (p *spawnedPeer) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 	return goasync.RunVoid(cb, func(context.Context) error {

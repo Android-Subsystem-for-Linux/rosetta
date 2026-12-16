@@ -2,10 +2,6 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "network",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "bridge.go",
         "firewall.go",
@@ -17,6 +13,10 @@ go_library(
         "store.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = [
         "//runtime/core/sentry:__pkg__",
         "//runtime/core/sentry/pkg/engine:__subpackages__",
@@ -56,15 +56,15 @@ go_library(
 
 go_test(
     name = "network_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "host_test.go",
         "ports_test.go",
     ],
     embed = [":network"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     deps = [
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_moby_moby_v2//daemon/libnetwork/portmapperapi",

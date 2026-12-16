@@ -38,7 +38,7 @@ func main() {
 	flag.Parse()
 
 	if len(srcFlags) == 0 || *importPath == "" || *stdlibPkgDir == "" || *outputPath == "" {
-		fail(fmt.Errorf("usage: hosted-abi -src FILE... -import-path PATH -stdlib-pkg-dir DIR -out FILE [-tag TAG]... [-export pkg=file.x]..."))
+		fail(fmt.Errorf("usage: hosted-abi -src FILE -import-path PATH -stdlib-pkg-dir DIR -out FILE [-tag TAG] [-export pkg=file.x]"))
 	}
 
 	output, err := generate(srcFlags, *importPath, tagFlags, exportFlags, *stdlibPkgDir)
@@ -159,7 +159,7 @@ func emitRust(lines []line) ([]byte, error) {
 	for _, c := range lines {
 		name := c.rust[:strings.IndexByte(c.rust, ':')]
 		if seen[name] {
-			return nil, fmt.Errorf("Rust constant name collision: %s", name)
+			return nil, fmt.Errorf("rust constant name collision: %s", name)
 		}
 		seen[name] = true
 		fmt.Fprintf(&out, "pub const %s;\n", c.rust)

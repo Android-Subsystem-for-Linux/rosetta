@@ -2,6 +2,7 @@ package devtools
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -105,8 +106,8 @@ func (f *androidFixture) restoredLifecycle(t *testing.T, bundle, image, id strin
 		f.controlOutput(t, "delete", id)
 	} else {
 		client.finished(t)
-		exit, ok := client.err.(*exec.ExitError)
-		if !ok || exit.ExitCode() != 37 || client.stdout.String() != strings.Repeat("\x00", 262144)+"resumed" || client.stderr.String() != "resumed-error" {
+		var exit *exec.ExitError
+		if !errors.As(client.err, &exit) || exit.ExitCode() != 37 || client.stdout.String() != strings.Repeat("\x00", 262144)+"resumed" || client.stderr.String() != "resumed-error" {
 			t.Fatalf("foreground restore: %v stdout bytes=%d stderr=%q", client.err, client.stdout.Len(), &client.stderr)
 		}
 	}

@@ -30,12 +30,16 @@ using ::aidl::com::github::rosetta::sys::core::IExecutor;
 class BorrowedScopedFd {
  public:
   explicit BorrowedScopedFd(int fd) : fd_(fd) {}
-  ~BorrowedScopedFd() { (void)fd_.release(); }
+  ~BorrowedScopedFd() {
+    (void)fd_.release();
+  }
 
   BorrowedScopedFd(const BorrowedScopedFd&) = delete;
   BorrowedScopedFd& operator=(const BorrowedScopedFd&) = delete;
 
-  const ::ndk::ScopedFileDescriptor& get() const { return fd_; }
+  const ::ndk::ScopedFileDescriptor& get() const {
+    return fd_;
+  }
 
  private:
   ::ndk::ScopedFileDescriptor fd_;
@@ -62,7 +66,9 @@ class BorrowedScopedFdVector {
   BorrowedScopedFdVector(const BorrowedScopedFdVector&) = delete;
   BorrowedScopedFdVector& operator=(const BorrowedScopedFdVector&) = delete;
 
-  const std::vector<::ndk::ScopedFileDescriptor>& get() const { return vec_; }
+  const std::vector<::ndk::ScopedFileDescriptor>& get() const {
+    return vec_;
+  }
 
  private:
   std::vector<::ndk::ScopedFileDescriptor> vec_;
@@ -104,7 +110,9 @@ class DeathRegistry {
     return *registry;
   }
 
-  AIBinder_DeathRecipient* recipient() const noexcept { return recipient_; }
+  AIBinder_DeathRecipient* recipient() const noexcept {
+    return recipient_;
+  }
 
   uint64_t register_slot(const std::shared_ptr<DeathState>& state) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -119,8 +127,7 @@ class DeathRegistry {
   }
 
  private:
-  DeathRegistry()
-      : recipient_(AIBinder_DeathRecipient_new(&DeathRegistry::on_binder_died)) {}
+  DeathRegistry() : recipient_(AIBinder_DeathRecipient_new(&DeathRegistry::on_binder_died)) {}
 
   static void on_binder_died(void* cookie) {
     const uint64_t token = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cookie));
@@ -182,12 +189,8 @@ ClientHolder* unwrap_holder(uintptr_t client, char* err_buf, size_t err_cap) {
 
 extern "C" {
 
-int rosetta_binder_open(
-    uintptr_t raw_binder,
-    int wake_eventfd,
-    uintptr_t* out_client,
-    char* err_buf,
-    size_t err_cap) {
+int rosetta_binder_open(uintptr_t raw_binder, int wake_eventfd, uintptr_t* out_client,
+                        char* err_buf, size_t err_cap) {
   *out_client = 0;
   if (raw_binder == 0) {
     set_error(err_buf, err_cap, "null executor AIBinder");
@@ -235,18 +238,10 @@ int rosetta_binder_open(
   return 0;
 }
 
-int rosetta_binder_attach(
-    uintptr_t client,
-    const uint8_t* config,
-    int32_t config_len,
-    int memory_fd,
-    int kill_fd,
-    uint8_t** out_ready,
-    int32_t* out_ready_len,
-    int* out_proc_fd_dir,
-    int* out_proc_limits_fd,
-    char* err_buf,
-    size_t err_cap) {
+int rosetta_binder_attach(uintptr_t client, const uint8_t* config, int32_t config_len,
+                          int memory_fd, int kill_fd, uint8_t** out_ready, int32_t* out_ready_len,
+                          int* out_proc_fd_dir, int* out_proc_limits_fd, char* err_buf,
+                          size_t err_cap) {
   *out_ready = nullptr;
   *out_ready_len = 0;
   *out_proc_fd_dir = -1;
@@ -268,8 +263,8 @@ int rosetta_binder_attach(
   BorrowedScopedFd kill(kill_fd);
   ExecutorAttachResult result;
 
-  ::ndk::ScopedAStatus status = holder->proxy->attach(
-      config_vec, memory.get(), kill.get(), &result);
+  ::ndk::ScopedAStatus status =
+      holder->proxy->attach(config_vec, memory.get(), kill.get(), &result);
   if (!status.isOk()) {
     set_status_error(status, err_buf, err_cap);
     return -1;
@@ -297,13 +292,8 @@ int rosetta_binder_attach(
   return 0;
 }
 
-int rosetta_binder_create_thread(
-    uintptr_t client,
-    uint32_t thread_id,
-    int interrupt_fd,
-    int32_t* out_tid,
-    char* err_buf,
-    size_t err_cap) {
+int rosetta_binder_create_thread(uintptr_t client, uint32_t thread_id, int interrupt_fd,
+                                 int32_t* out_tid, char* err_buf, size_t err_cap) {
   *out_tid = 0;
   ClientHolder* holder = unwrap_holder(client, err_buf, err_cap);
   if (holder == nullptr) {
@@ -321,15 +311,9 @@ int rosetta_binder_create_thread(
   return 0;
 }
 
-int rosetta_binder_files_updated(
-    uintptr_t client,
-    const uint8_t* update,
-    int32_t update_len,
-    const int* fds,
-    int32_t fds_len,
-    uint64_t* out_applied,
-    char* err_buf,
-    size_t err_cap) {
+int rosetta_binder_files_updated(uintptr_t client, const uint8_t* update, int32_t update_len,
+                                 const int* fds, int32_t fds_len, uint64_t* out_applied,
+                                 char* err_buf, size_t err_cap) {
   *out_applied = 0;
   if (update_len < 0 || fds_len < 0) {
     set_error(err_buf, err_cap, "negative filesUpdated payload length");
@@ -359,12 +343,8 @@ int rosetta_binder_files_updated(
   return 0;
 }
 
-int rosetta_binder_set_process_name(
-    uintptr_t client,
-    const uint8_t* name,
-    int32_t name_len,
-    char* err_buf,
-    size_t err_cap) {
+int rosetta_binder_set_process_name(uintptr_t client, const uint8_t* name, int32_t name_len,
+                                    char* err_buf, size_t err_cap) {
   if (name_len < 0) {
     set_error(err_buf, err_cap, "negative process name length");
     return -1;
@@ -404,8 +384,7 @@ void rosetta_binder_close(uintptr_t client) {
     reg.unregister_slot(holder->death_token);
     if (holder->binder.get() != nullptr) {
       (void)AIBinder_unlinkToDeath(
-          holder->binder.get(),
-          reg.recipient(),
+          holder->binder.get(), reg.recipient(),
           reinterpret_cast<void*>(static_cast<uintptr_t>(holder->death_token)));
     }
   }

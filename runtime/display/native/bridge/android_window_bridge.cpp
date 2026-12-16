@@ -78,7 +78,9 @@ ROSETTA_EXPORT void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle) {
   struct ColorBufferRefGuard {
     gfxstream::host::FrameBuffer* fb;
     uint32_t handle;
-    ~ColorBufferRefGuard() { fb->closeColorBuffer(handle); }
+    ~ColorBufferRefGuard() {
+      fb->closeColorBuffer(handle);
+    }
   } guard{fb, cb_handle};
   auto exported = fb->exportColorBuffer(cb_handle);
   if (!exported || exported->descriptorInfo.streamHandleType != STREAM_HANDLE_TYPE_PLATFORM_AHB) {

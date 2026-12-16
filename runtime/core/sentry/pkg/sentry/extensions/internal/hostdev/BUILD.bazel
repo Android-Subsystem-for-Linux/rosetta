@@ -13,8 +13,8 @@ _HOSTDEV_SRCS = [
 go_stateify(
     name = "hostdev_state_autogen",
     srcs = _HOSTDEV_SRCS,
-    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
     out = "hostdev_state_autogen.go",
+    fullpkg = "runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
 )
 
 go_library(

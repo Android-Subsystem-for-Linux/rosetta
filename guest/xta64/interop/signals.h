@@ -11,10 +11,9 @@ void my_box64signalhandler(int32_t, siginfo_t*, void*);
 void my_sigactionhandler(int32_t, siginfo_t*, void*);
 void xta64_before_siglongjmp(const void*);
 
-static inline __attribute__((noreturn)) void xta64_siglongjmp(sigjmp_buf env, int val)
-{
-    xta64_before_siglongjmp((const void*)env);
-    siglongjmp(env, val);
+static inline __attribute__((noreturn)) void xta64_siglongjmp(sigjmp_buf env, int val) {
+  xta64_before_siglongjmp((const void*)env);
+  siglongjmp(env, val);
 }
 
 #define my_box64signalhandler(...) xta64_box64_signal_handler(__VA_ARGS__)

@@ -38,18 +38,18 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	command.Stdout = writer
 	if err := command.Start(); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return err
 	}
-	writer.Close()
+	_ = writer.Close()
 	exited := make(chan error, 1)
 	go func() {
 		err := command.Wait()
@@ -66,16 +66,16 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	defer func() {
 		if !waited {
 			cancel()
-			<-exited
+			<-exited //nolint:errcheck // cleanup drain after context cancel
 		}
 	}()
 	output := bufio.NewReader(reader)
 	line, err := output.ReadString('\n')
 	if err != nil || line != "READY\n" {
-		return fmt.Errorf("peer readiness: %q %v", line, err)
+		return fmt.Errorf("peer readiness: %q %w", line, err)
 	}
 	start := atomic.LoadUint32(&f.as.queue.raw.Head)
-	for round := 0; round < rounds; round++ {
+	for round := range rounds {
 		if err := f.round(ctx, round, reuse); err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("Rust peer: %w", err)
+		return fmt.Errorf("rust peer: %w", err)
 	}
 	end := atomic.LoadUint32(&f.as.queue.raw.Tail)
 	head := atomic.LoadUint32(&f.as.queue.raw.Head)

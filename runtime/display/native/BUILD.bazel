@@ -19,6 +19,14 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "bridge/android_window_bridge.cpp",
+        "bridge/android_window_bridge.h",
+    ],
+)
+
 _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",
@@ -51,11 +59,11 @@ cc_library(
     ],
     includes = ["bridge"],
     target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
     deps = [
         "@gfxstream//host/common:gfxstream_host_common",
         "@libadrenotools//:adrenotools_headers",
     ],
+    alwayslink = True,
 )
 
 android_elf_audit(
@@ -140,8 +148,8 @@ cc_binary(
 
 android_gfxstream_so(
     name = "libgfxstream_backend_built",
-    out = "libgfxstream_backend.so",
     src = ":libgfxstream_backend_raw.so",
+    out = "libgfxstream_backend.so",
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -201,13 +209,13 @@ cargo_build_script(
         "bridge/android_window_bridge.h",
         ":gfxstream_backend_header_files",
         ":libyuv_header_files",
-        "@gfxstream//:LICENSE",
-        "@libyuv//:LICENSE",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
         "//contracts/proto:rosetta/display/agent.proto",
+        "@gfxstream//:LICENSE",
+        "@libyuv//:LICENSE",
     ],
     edition = "2024",
     rundir = ".",
@@ -236,12 +244,12 @@ cargo_build_script(
     crate_name = "build_script_build",
     data = [
         ":libyuv_header_files",
-        "@libyuv//:LICENSE",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
         "//contracts/proto:rosetta/display/agent.proto",
+        "@libyuv//:LICENSE",
     ],
     edition = "2024",
     rundir = ".",

@@ -73,7 +73,7 @@ func readGfxJSONL(path string) (map[string]gfxRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	records := map[string]gfxRecord{}
 	scanner := bufio.NewScanner(file)
@@ -198,11 +198,12 @@ func auditCandidateRecord(name string, base gfxRecord, hasBase bool, cand gfxRec
 		}
 	}
 	if strings.HasPrefix(name, "kms_scanout_") {
-		if cand.SFRosettaLayer == nil || cand.SFRosettaFallback == nil {
+		switch {
+		case cand.SFRosettaLayer == nil || cand.SFRosettaFallback == nil:
 			fails = append(fails, fmt.Sprintf("%s: missing SurfaceFlinger layer audit fields", name))
-		} else if *cand.SFRosettaLayer == 0 && *cand.SFRosettaFallback == 0 {
+		case *cand.SFRosettaLayer == 0 && *cand.SFRosettaFallback == 0:
 			fails = append(fails, fmt.Sprintf("%s: surface_not_attached (RosettaLayer=0, RosettaFallback=0)", name))
-		} else if *cand.SFRosettaLayer == 0 || *cand.SFRosettaFallback > 0 {
+		case *cand.SFRosettaLayer == 0 || *cand.SFRosettaFallback > 0:
 			fails = append(fails, fmt.Sprintf("%s: expected Tier 1 scanout (RosettaLayer=%d, RosettaFallback=%d)",
 				name, *cand.SFRosettaLayer, *cand.SFRosettaFallback))
 		}

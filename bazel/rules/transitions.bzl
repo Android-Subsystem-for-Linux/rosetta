@@ -17,7 +17,7 @@ _LINUX_GUEST_CXX_LINKOPT = [
 ]
 
 def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False):
-    def _impl(settings, attr):
+    def _impl(_settings, attr):
         res = {
             "//command_line_option:platforms": platform,
             "//command_line_option:compilation_mode": "opt",
@@ -76,7 +76,7 @@ linux_guest_opt_artifact = _make_single_file_rule(
     extra_attrs = {"extra_rustc_flags": attr.string_list()},
 )
 
-def _android_arm64_build_transition_impl(settings, attr):
+def _android_arm64_build_transition_impl(_settings, attr):
     is_release = attr.build_mode == "release"
     return {
         "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api29")],
@@ -96,7 +96,7 @@ android_arm64_build_transition = transition(
     ],
 )
 
-def _ensure_android_arm64_transition_impl(settings, attr):
+def _ensure_android_arm64_transition_impl(settings, _attr):
     current = settings["//command_line_option:platforms"]
     if current and str(current[0]).endswith(":android_arm64_api29"):
         return {

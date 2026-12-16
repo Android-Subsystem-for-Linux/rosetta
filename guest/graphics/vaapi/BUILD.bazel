@@ -10,6 +10,11 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["wrapper.h"],
+)
+
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],

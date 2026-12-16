@@ -1,6 +1,6 @@
 """Build a single optimized, stamped Linux ARM64 image for all APK variants."""
 
-def _arcane_transition_impl(settings, attr):
+def _arcane_transition_impl(_settings, _attr):
     return {
         "//command_line_option:platforms": "//bazel/platforms:linux_arm64_musl",
         "//command_line_option:compilation_mode": "opt",

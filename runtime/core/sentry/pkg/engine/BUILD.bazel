@@ -2,10 +2,6 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "engine",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "buildkit_executor.go",
         "buildkit_fileop.go",
@@ -25,6 +21,10 @@ go_library(
         "tunnel.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/core/sentry/api:hosted",
@@ -109,10 +109,6 @@ go_library(
 
 go_test(
     name = "engine_test",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "buildkit_fileop_test.go",
         "config_probe_test.go",
@@ -123,6 +119,10 @@ go_test(
         "task_test.go",
     ],
     embed = [":engine"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     deps = [
         "//runtime/core/sentry/api:hosted",
         "//runtime/core/sentry/pkg/engine/internal/layer",

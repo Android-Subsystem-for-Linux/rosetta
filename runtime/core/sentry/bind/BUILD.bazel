@@ -2,15 +2,15 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "bind",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "engine_android_arm64.go",
         "sentry_android_arm64.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/bind",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [

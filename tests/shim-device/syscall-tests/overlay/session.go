@@ -29,7 +29,7 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 		return fmt.Errorf("memfd: %w", err)
 	}
 	file := os.NewFile(uintptr(fd), "shim-syscall-peer")
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if err := file.Truncate(16384); err != nil {
 		return err
 	}
@@ -38,13 +38,13 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 		pattern[index] = byte(index*37 + 11)
 	}
 	if n, err := file.WriteAt(pattern, 8192); err != nil || n != len(pattern) {
-		return fmt.Errorf("initialize shared data: bytes=%d error=%v", n, err)
+		return fmt.Errorf("initialize shared data: bytes=%d error=%w", n, err)
 	}
 	message, err := unix.Mmap(fd, 0, int(2*wire.PageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("map request/reply: %w", err)
 	}
-	defer unix.Munmap(message)
+	defer func() { _ = unix.Munmap(message) }()
 
 	var ch mappingChannel
 	var dead atomic.Bool
@@ -62,18 +62,18 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	command.Stdout = writer
 	if err := command.Start(); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return fmt.Errorf("start Rust peer: %w", err)
 	}
-	writer.Close()
+	_ = writer.Close()
 	exited := make(chan error, 1)
 	go func() {
 		err := command.Wait()
@@ -85,13 +85,13 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	defer func() {
 		if !waited {
 			cancel()
-			<-exited
+			<-exited //nolint:errcheck // cleanup drain after context cancel
 		}
 	}()
 	output := bufio.NewReader(reader)
 	line, err := output.ReadString('\n')
 	if err != nil || line != "READY\n" {
-		return fmt.Errorf("Rust peer readiness: line=%q error=%v", line, err)
+		return fmt.Errorf("rust peer readiness: line=%q error=%w", line, err)
 	}
 	if err := shimProbeCalls(&ch, &dead); err != nil {
 		return err
@@ -108,11 +108,11 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 		return fmt.Errorf("syscall peer deadline: %w", ctx.Err())
 	}
 	if err != nil {
-		return fmt.Errorf("Rust peer exited: %w", err)
+		return fmt.Errorf("rust peer exited: %w", err)
 	}
 	page := make([]byte, 4096)
 	if n, err := file.ReadAt(page, 8192); err != nil || n != len(page) {
-		return fmt.Errorf("read shared result: bytes=%d error=%v", n, err)
+		return fmt.Errorf("read shared result: bytes=%d error=%w", n, err)
 	}
 	copy(pattern[:8], "SHIMSYNC")
 	if !bytes.Equal(page, pattern[:len(page)]) {

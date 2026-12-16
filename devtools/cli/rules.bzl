@@ -1,6 +1,5 @@
 """Build rules for devtools/cli (gVisor descriptor extraction, Python proto gen, revision, mypy)."""
 
-
 def _gvisor_descriptor_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
@@ -14,7 +13,6 @@ def _gvisor_descriptor_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
-
 gvisor_descriptor = rule(
     implementation = _gvisor_descriptor_impl,
     attrs = {
@@ -27,7 +25,6 @@ gvisor_descriptor = rule(
     },
     toolchains = ["@rules_python//python:toolchain_type"],
 )
-
 
 def _devtools_revision_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
@@ -55,7 +52,6 @@ def _devtools_revision_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
-
 devtools_revision = rule(
     implementation = _devtools_revision_impl,
     attrs = {
@@ -64,7 +60,6 @@ devtools_revision = rule(
     },
     toolchains = ["@rules_python//python:toolchain_type"],
 )
-
 
 def _devtools_py_proto_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.attr.out_dir)
@@ -148,12 +143,12 @@ for dirpath, _, filenames in os.walk(out_dir):
             ctx.file.binpb.path,
             out_dir.path,
             proto_dir,
-        ]
-        + wkt_roots
-        + ["--roots"]
-        + plugin_roots
-        + ["--protos"]
-        + [f.path for f in proto_files]
+        ] +
+        wkt_roots +
+        ["--roots"] +
+        plugin_roots +
+        ["--protos"] +
+        [f.path for f in proto_files]
     )
 
     ctx.actions.run(
@@ -171,7 +166,6 @@ for dirpath, _, filenames in os.walk(out_dir):
         progress_message = "Generating devtools Python protos, .pyi stubs, and grpclib services",
     )
     return [DefaultInfo(files = depset([out_dir]))]
-
 
 devtools_py_proto = rule(
     implementation = _devtools_py_proto_impl,

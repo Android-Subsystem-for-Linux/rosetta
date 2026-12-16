@@ -73,6 +73,7 @@ filegroup(
 go_binary(
     name = "libgojni_raw",
     srcs = [":gobind"],
+    out = "libgojni.so",
     cgo = True,
     clinkopts = [
         "-lbinder_ndk",
@@ -92,7 +93,6 @@ go_binary(
     }),
     gotags = _LIBGOJNI_TAGS,
     linkmode = "c-shared",
-    out = "libgojni.so",
     target_compatible_with = _ANDROID_ARM64,
     x_defs = {
         "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",

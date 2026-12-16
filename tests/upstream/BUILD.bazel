@@ -37,9 +37,9 @@ _UPSTREAM_PROBES = [
         ),
         platform_binary(
             name = name + "_test",
+            src = ":" + name + "_raw",
             out = name + "_test",
             platform = "//bazel/platforms:android_arm64_api29",
-            src = ":" + name + "_raw",
         ),
     )
     for name in _UPSTREAM_PROBES
@@ -60,15 +60,15 @@ alias(
         upstream_transitioned_files(
             name = "bins_" + arch,
             testonly = True,
-            platform = platform,
             srcs = ["@gvisor_upstream_tests//:all_test_binaries"],
+            platform = platform,
             tags = ["manual"],
         ),
         upstream_transitioned_files(
             name = "aux_" + arch,
             testonly = True,
-            platform = platform,
             srcs = ["@gvisor_upstream_tests//:all_aux_binaries"],
+            platform = platform,
             tags = ["manual"],
         ),
         alias(

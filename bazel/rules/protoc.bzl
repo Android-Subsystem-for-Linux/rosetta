@@ -5,7 +5,7 @@ because Bazel's `exec` transition drops Starlark flags, which would otherwise tr
 from-source C++ build of `protoc` + `abseil-cpp` when referenced via `cargo_build_script.tools`.
 """
 
-def _prefer_prebuilt_protoc_impl(settings, attr):
+def _prefer_prebuilt_protoc_impl(_settings, _attr):
     return {"@protobuf//bazel/toolchains:prefer_prebuilt_protoc": True}
 
 _prefer_prebuilt_protoc = transition(

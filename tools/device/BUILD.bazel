@@ -52,9 +52,9 @@ go_binary(
         "@guest_busybox//:busybox-aarch64",
         "@guest_glibc//:files",
         "@guest_glibc//:lib/libc.so.6",
-        "@ndk_tools//:all_llvm_files",
         "@ndk_tools//:llvm_objcopy",
         "@ndk_tools//:llvm_objdump",
+        "@ndk_tools//:llvm_runtime_libs",
     ],
     embed = [":device_lib"],
     x_defs = {

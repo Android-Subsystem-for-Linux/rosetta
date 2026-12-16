@@ -11,6 +11,11 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["include/window.hpp"],
+)
+
 cc_import(
     name = "opengl_system_common_import",
     shared_library = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
@@ -31,16 +36,16 @@ cargo_build_script(
     data = [
         "include/window.hpp",
         "src/bridge.rs",
-        "@gfxstream//:LICENSE",
-        "@gfxstream//third_party/android:all_hdrs",
-        "@gfxstream//third_party/opengl:all_hdrs",
-        "@mesa//:meson.build",
-        "@mesa//:winsys_window_hdrs",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
+        "@gfxstream//:LICENSE",
+        "@gfxstream//third_party/android:all_hdrs",
+        "@gfxstream//third_party/opengl:all_hdrs",
         "@linux_arm64_gnu_sysroot//:sysroot",
         "@linux_arm64_gnu_sysroot//:sysroot_marker",
+        "@mesa//:meson.build",
+        "@mesa//:winsys_window_hdrs",
     ],
     edition = "2024",
     rundir = ".",

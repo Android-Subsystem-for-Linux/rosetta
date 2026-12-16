@@ -11,16 +11,16 @@ Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) pinned in
 """
 
 load(
-    "//bazel/toolchains:android_versions.bzl",
-    "ANDROID_NDK_VERSION",
-)
-load(
     "//bazel/toolchains:android_repo_common.bzl",
     "ANDROID_SDK_REPO_XML",
     "find_host_python_for_extract",
     "resolve_sdk_dir",
     "resolve_sdk_xml_archive",
     "try_resolve_ndk_dir",
+)
+load(
+    "//bazel/toolchains:android_versions.bzl",
+    "ANDROID_NDK_VERSION",
 )
 
 def _resolve_ndk_dir(rctx, sdk_dir, ndk_version):
@@ -464,8 +464,8 @@ py_runtime_pair(
 
     # Place load() statements at top of BUILD.bazel (Starlark requires loads first).
     extra_lines = local_extra.splitlines()
-    extra_loads = [l for l in extra_lines if l.startswith("load(")]
-    extra_rest = [l for l in extra_lines if not l.startswith("load(")]
+    extra_loads = [line for line in extra_lines if line.startswith("load(")]
+    extra_rest = [line for line in extra_lines if not line.startswith("load(")]
     rctx.file(
         "BUILD.bazel",
         content = "\n".join(extra_loads) + "\n" + common_body + "\n" + "\n".join(extra_rest) + "\n",

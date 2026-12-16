@@ -2,10 +2,6 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "sentry",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
     srcs = [
         "archive_android_arm64.go",
         "capabilities_android_arm64.go",
@@ -21,6 +17,10 @@ go_library(
         "trace_android_arm64.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//visibility:public"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
@@ -59,12 +59,12 @@ go_library(
 
 go_test(
     name = "sentry_test",
+    srcs = ["server_android_arm64_test.go"],
+    embed = [":sentry"],
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
-    srcs = ["server_android_arm64_test.go"],
-    embed = [":sentry"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//runtime/core/sentry/pkg/sentry/boot",

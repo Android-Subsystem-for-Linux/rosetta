@@ -2,6 +2,8 @@ load("@rules_python//python:py_exec_tools_toolchain.bzl", "py_exec_tools_toolcha
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["android_versions.bzl"])
+
 # Execution-environment-agnostic Python exec tools (kept outside local @ndk_tools so --config=rbe
 # never evaluates host NDK/SDK repositories).
 py_exec_tools_toolchain(

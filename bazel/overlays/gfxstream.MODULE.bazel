@@ -3,35 +3,30 @@
 # Reuses @protobuf, @rules_rust, @rules_python, and @ndk_tools from root.
 
 gfxstream_remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps", isolate = True)
-
 gfxstream_remote_deps.archive(
     name = "libdrm",
     build_file = "//bazel/overlays:libdrm.BUILD.bazel",
     strip_prefix = "libdrm-2.4.124",
     url = "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz",
 )
-
 gfxstream_remote_deps.archive(
     name = "mako",
     build_file = "@gfxstream//third_party/mako:BUILD.mako.bazel",
     strip_prefix = "mako-51505647100b7cf20a79b496bc12dec379ac9cdc",
     url = "https://github.com/sqlalchemy/mako/archive/51505647100b7cf20a79b496bc12dec379ac9cdc.tar.gz",
 )
-
 gfxstream_remote_deps.archive(
     name = "markupsafe",
     build_file = "@gfxstream//third_party/markupsafe:BUILD.markupsafe.bazel",
     strip_prefix = "markupsafe-63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a",
     url = "https://github.com/pallets/markupsafe/archive/63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a.tar.gz",
 )
-
 gfxstream_remote_deps.archive(
     name = "pyyaml",
     build_file = "@gfxstream//third_party/pyyaml:BUILD.pyyaml.bazel",
     strip_prefix = "pyyaml-41309b0bcb4559edb1d691d47199035ef539d785",
     url = "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz",
 )
-
 gfxstream_remote_deps.archive(
     name = "mesa",
     build_file = "@gfxstream//third_party/mesa:BUILD.mesa.bazel",
@@ -43,7 +38,6 @@ gfxstream_remote_deps.archive(
     strip_prefix = "mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689",
     url = "https://gitlab.freedesktop.org/mesa/mesa/-/archive/6e4a77089e1db6cb6269ec694de3a1a131f96689/mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689.tar.gz",
 )
-
 use_repo(
     gfxstream_remote_deps,
     "libdrm",

@@ -34,7 +34,7 @@ func main() {
 	flag.Parse()
 
 	if *stateifyBin == "" || *fullPkg == "" || *outputPath == "" || flag.NArg() == 0 {
-		fail(fmt.Errorf("usage: stateify -stateify BIN -fullpkg PKG -output OUT -- SRC.go..."))
+		fail(fmt.Errorf("usage: stateify -stateify BIN -fullpkg PKG -output OUT -- <srcs>"))
 	}
 	if err := generate(*stateifyBin, *fullPkg, *outputPath, flag.Args()); err != nil {
 		fail(err)

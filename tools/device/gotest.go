@@ -22,14 +22,18 @@ func runRunscTests(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 	bin, err := t.bazelBin()
 	if err != nil {
 		return err
 	}
 	output := io.MultiWriter(log, os.Stdout)
-	command := t.command("", bin,
-		"test", "--config=local", "--strategy=TestRunner=local",
+	args := []string{"test"}
+	if t.bazelConfig != "" {
+		args = append(args, "--config="+t.bazelConfig)
+	}
+	args = append(args,
+		"--strategy=TestRunner=local",
 		"//tests/devtools:devtools_integration_test",
 		"--test_filter="+*filter,
 		"--test_output=streamed",
@@ -41,6 +45,7 @@ func runRunscTests(t *tool, arguments []string) error {
 		"--test_env=DEVTOOLS_ANDROID_CLI="+t.cli(),
 		"--test_env=DEVTOOLS_ANDROID_ROOTFS="+*rootfs,
 	)
+	command := t.command("", bin, args...)
 	command.Stdout, command.Stderr = output, output
 	return run(command)
 }
@@ -65,7 +70,7 @@ func runGoTests(t *tool, arguments []string) error {
 	}
 	targets := strings.Fields(string(out))
 	if len(targets) == 0 {
-		return fmt.Errorf("no go_test targets found under //runtime/core/sentry/...")
+		return fmt.Errorf("no go_test targets found under //runtime/core/sentry")
 	}
 	outputs, _, err := t.bazelBuildOutputs("android_debug", targets...)
 	if err != nil {
@@ -104,7 +109,7 @@ func (t *tool) runGoTest(d *device, binary, name, filter string, root bool) (int
 	if err := d.push(binary, name); err != nil {
 		return 0, err
 	}
-	defer d.output("shell", "rm", "-f", d.path(name))
+	defer func() { _, _ = d.output("shell", "rm", "-f", d.path(name)) }()
 	argv := []string{"./" + name, "-test.count=1"}
 	if filter != "" {
 		argv = append(argv, "-test.run", filter)
@@ -117,6 +122,6 @@ func (t *tool) runGoTest(d *device, binary, name, filter string, root bool) (int
 	if err != nil {
 		return 0, err
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 	return d.run([]string{"sh", "-c", "cd " + d.dir + " && " + quote(argv)}, log, log)
 }

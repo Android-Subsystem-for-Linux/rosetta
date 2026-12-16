@@ -3,8 +3,8 @@ load("@rules_java//java:defs.bzl", "java_import", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:erofs_image.bzl", "erofs_image")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
@@ -118,8 +118,8 @@ java_import(
 kt_android_library(
     name = "app_impl",
     srcs = _MAIN_SRCS + [
-        ":app_ksp_kt",
         ":app_ksp_java",
+        ":app_ksp_kt",
     ],
     custom_package = "com.github.rosetta.app.impl",
     plugins = [
@@ -227,6 +227,7 @@ _NATIVE_LIBS = {
 
 erofs_image(
     name = "mnt_erofs",
+    out = "mnt.erofs",
     block_size = 16384,
     empty_dirs = [
         "run/display",
@@ -240,7 +241,6 @@ erofs_image(
         "//guest/xta64:payload": "opt/xta64",
         "//runtime/audio/native:guest_payload": "opt/audio",
     },
-    out = "mnt.erofs",
 )
 
 _STORED_ASSET_FILES = {
@@ -274,11 +274,11 @@ _STORED_ASSET_DIRS = {
 # Debug APK: preserves rules_android per-JAR distributed D8 DEX + injects native .so & assets.
 pack_apk(
     name = "rosetta_debug",
+    out = "outputs/apk/debug/rosetta-debug.apk",
     base_apk = ":app_base.apk",
     build_mode = "debug",
     compressed_asset_files = _COMPRESSED_ASSET_FILES,
     native_libs = _NATIVE_LIBS,
-    out = "outputs/apk/debug/rosetta-debug.apk",
     stored_asset_dirs = _STORED_ASSET_DIRS,
     stored_asset_files = _STORED_ASSET_FILES,
     deps = _APP_PACK_DEPS,
@@ -303,13 +303,13 @@ filegroup(
 
 pack_apk(
     name = "rosetta_release",
+    out = "outputs/apk/release/rosetta-release.apk",
     base_apk = ":app_base.apk",
     baseline_profile = ":rosetta_release_rewritten_prof",
     build_mode = "release",
     compressed_asset_files = _COMPRESSED_ASSET_FILES,
     dex_zip = ":rosetta_release_dex",
     native_libs = _NATIVE_LIBS,
-    out = "outputs/apk/release/rosetta-release.apk",
     stored_asset_dirs = _STORED_ASSET_DIRS,
     stored_asset_files = _STORED_ASSET_FILES,
     deps = _APP_PACK_DEPS,
@@ -318,14 +318,14 @@ pack_apk(
 # Android App Bundles (.aab) derived from the contract-verified APKs (16 KB native libs + stored assets).
 pack_aab(
     name = "rosetta_debug_aab",
-    apk = ":rosetta_debug",
     out = "outputs/bundle/debug/rosetta-debug.aab",
+    apk = ":rosetta_debug",
 )
 
 pack_aab(
     name = "rosetta_release_aab",
-    apk = ":rosetta_release",
     out = "outputs/bundle/release/rosetta-release.aab",
+    apk = ":rosetta_release",
 )
 
 export_artifacts(
@@ -395,7 +395,7 @@ genrule(
     testonly = True,
     srcs = [":app_android_test_lib"],
     outs = ["app_android_test_classes.jar"],
-    cmd = "for f in $(locations :app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+    cmd = "for f in $(execpaths :app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
 )
 
 java_import(
@@ -421,9 +421,9 @@ android_binary(
 pack_apk(
     name = "rosetta_android_test",
     testonly = True,
+    out = "outputs/apk/androidTest/debug/rosetta-androidTest.apk",
     base_apk = ":app_android_test_base.apk",
     build_mode = "debug",
-    out = "outputs/apk/androidTest/debug/rosetta-androidTest.apk",
     stored_asset_files = {
         "@guest_busybox//:busybox-aarch64": "rootfs/busybox-aarch64",
     },

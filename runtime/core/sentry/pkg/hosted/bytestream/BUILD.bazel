@@ -2,13 +2,13 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "bytestream",
+    srcs = ["writer.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = ["writer.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream",
     visibility = ["//visibility:public"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
@@ -31,13 +31,13 @@ go_library(
 
 go_test(
     name = "bytestream_test",
+    srcs = ["writer_test.go"],
+    embed = [":bytestream"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = ["writer_test.go"],
-    embed = [":bytestream"],
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
             "//runtime/core/sentry/api:hosted",

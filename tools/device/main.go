@@ -6,6 +6,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -74,7 +75,8 @@ func main() {
 }
 
 func fail(err error) {
-	if code, ok := err.(exitCode); ok {
+	var code exitCode
+	if errors.As(err, &code) {
 		os.Exit(int(code))
 	}
 	fmt.Fprintln(os.Stderr, "device:", err)

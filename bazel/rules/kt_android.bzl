@@ -59,7 +59,7 @@ def kt_android_module(
             custom_package = custom_package,
             proguard_specs = proguard_specs,
             resource_files = resource_files,
-            **manifest_kwargs
+            **manifest_kwargs,
         )
         compile_deps.append(":" + res_name)
 
@@ -138,8 +138,10 @@ def kt_android_module(
     if enable_serialization:
         plugins.append("//bazel/toolchains/kotlin:serialization_plugin")
 
+    detekt_target = name
     if enable_hilt:
         impl_name = name + "_impl"
+        detekt_target = impl_name
         transformed_name = name + "_transformed"
         kt_android_library(
             name = impl_name,
@@ -170,7 +172,7 @@ def kt_android_module(
             resource_files = resource_files,
             visibility = visibility,
             deps = compile_deps + manifest_deps,
-            **manifest_kwargs
+            **manifest_kwargs,
         )
 
     if enable_lint:
@@ -184,14 +186,14 @@ def kt_android_module(
             resource_files = resource_files,
             test_srcs = lint_test_srcs,
             deps = [":" + name] + compile_deps,
-            **lint_kwargs
+            **lint_kwargs,
         )
 
     kt_srcs = [s for s in srcs if s.endswith(".kt")]
     if kt_srcs:
         detekt_test(
             name = name + "_detekt_test",
-            targets = [":" + (impl_name if enable_hilt else name)],
+            targets = [":" + detekt_target],
         )
     if enable_ktlint and kt_srcs:
         ktlint_test(
