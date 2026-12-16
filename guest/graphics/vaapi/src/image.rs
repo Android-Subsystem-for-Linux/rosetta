@@ -1,7 +1,7 @@
 //! VABuffer and VAImage management plus on-demand CPU NV12/P010 readback via dma-buf mmap.
 
 use crate::{
-    driver::{Buffer, CapturePinGuard, Driver, Image, SurfState, get_driver, lock_decoder},
+    driver::{Buffer, CapturePinGuard, Driver, Image, SurfState, get_driver},
     picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
@@ -371,7 +371,7 @@ fn prepare_image_readback<'a>(
         (frame, owner_ctx, img_w, img_h, dst_buf_id, dec)
     };
     let pin_guard = CapturePinGuard::new(d, owner_ctx, frame.cap_index);
-    let Ok(dmabuf_fd) = lock_decoder(&dec).export_capture_dmabuf(frame.cap_index) else {
+    let Ok(dmabuf_fd) = dec.export_capture_dmabuf(frame.cap_index) else {
         return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
     };
     Ok(ReadbackTarget {

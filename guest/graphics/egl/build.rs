@@ -110,6 +110,7 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
                 | "SwapInterval"
                 | "MakeCurrent"
                 | "GetCurrentDisplay"
+                | "GetCurrentSurface"
                 | "ReleaseThread"
                 | "CreateContext"
                 | "DestroyContext"
@@ -120,7 +121,9 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
                 | "DestroyImage"
                 | "DestroyImageKHR"
                 | "CreateSync"
+                | "CreateSyncKHR"
                 | "DestroySync"
+                | "DestroySyncKHR"
                 | "ClientWaitSync"
                 | "WaitSync"
                 | "GetSyncAttrib"
@@ -135,6 +138,9 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
             f,
             "#[unsafe(no_mangle)] pub unsafe extern \"system\" fn egl{n}({args})->{ret} {{"
         )?;
+        if n != "GetError" {
+            writeln!(f, "crate::backend::clear_error();")?;
+        }
         if custom {
             writeln!(
                 f,

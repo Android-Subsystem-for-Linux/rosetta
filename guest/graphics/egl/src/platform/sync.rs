@@ -35,14 +35,38 @@ pub unsafe fn CreateSync(
         None => (e::SYNC_FENCE_KHR, ptr::null()),
         Some(attrs) => (e::SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()),
     };
-    call!(CreateSyncKHR, ptr::null(), raw, khr_type, attr_ptr)
+    let sync = call!(CreateSyncKHR, ptr::null(), raw, khr_type, attr_ptr);
+    display::sync(d, sync, true);
+    sync
+}
+
+pub unsafe fn CreateSyncKHR(
+    d: EGLDisplay,
+    sync_type: EGLenum,
+    attrib_list: *const EGLint,
+) -> EGLSyncKHR {
+    let Some(raw) = resolve_display(d) else {
+        return ptr::null();
+    };
+    let sync = call!(CreateSyncKHR, ptr::null(), raw, sync_type, attrib_list);
+    display::sync(d, sync, true);
+    sync
 }
 
 pub unsafe fn DestroySync(d: EGLDisplay, sync: EGLSync) -> EGLBoolean {
     let Some(raw) = resolve_display(d) else {
         return e::FALSE;
     };
-    call!(DestroySyncKHR, e::FALSE, raw, sync)
+    let r = call!(DestroySyncKHR, e::FALSE, raw, sync);
+    if r != e::FALSE {
+        display::sync(d, sync, false);
+    }
+    r
+}
+
+pub unsafe fn DestroySyncKHR(d: EGLDisplay, sync: EGLSyncKHR) -> EGLBoolean {
+    // SAFETY: EGL 1.5 EGLSync shares handles with EGLSyncKHR in this implementation.
+    unsafe { DestroySync(d, sync) }
 }
 
 pub unsafe fn ClientWaitSync(

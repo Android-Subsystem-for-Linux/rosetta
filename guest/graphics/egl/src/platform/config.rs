@@ -62,7 +62,9 @@ fn requests_desktop_gl(a: *const i32) -> bool {
     // SAFETY: `a` is null or an EGL_NONE-terminated attribute list.
     let _ = unsafe {
         visit_attr_pairs(a, |k, v| {
-            if (k == e::RENDERABLE_TYPE || k == e::CONFORMANT) && ((v as u32) & e::OPENGL_BIT) != 0
+            if (k == e::RENDERABLE_TYPE || k == e::CONFORMANT)
+                && v != i64::from(e::DONT_CARE)
+                && ((v as u32) & e::OPENGL_BIT) != 0
             {
                 found = true;
                 return Ok(ControlFlow::Break(()));
@@ -74,6 +76,10 @@ fn requests_desktop_gl(a: *const i32) -> bool {
 }
 
 pub unsafe fn GetConfigAttrib(d: EGLDisplay, c: EGLConfig, k: i32, out: *mut i32) -> EGLBoolean {
+    if out.is_null() {
+        backend::error(e::BAD_PARAMETER);
+        return e::FALSE;
+    }
     if let Some(mg) = desktop_gl::active() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: MobileGlues forwards to us with `IN_MG` and ORs `EGL_OPENGL_BIT` if needed.

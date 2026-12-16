@@ -141,11 +141,13 @@ pub unsafe fn GetPlatformDisplayEXT(p: EGLenum, id: *mut c_void, a: *const EGLin
 
 pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionPointerType {
     if p.is_null() {
+        backend::success();
         return ptr::null_mut();
     }
     // SAFETY: EGL takes a NUL-terminated command name.
     let name = unsafe { CStr::from_ptr(p) };
     if name.to_bytes().starts_with(b"egl") {
+        backend::success();
         return e::exported(name.to_bytes()).cast();
     }
     if name.to_bytes().starts_with(b"gl") {
@@ -156,6 +158,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
                 unsafe { (d.query_api)() }
             });
             if api == e::OPENGL_API {
+                backend::success();
                 // SAFETY: `p` is a valid NUL-terminated GL proc name.
                 return unsafe { (mg.glx_get_proc_address)(p) }.cast();
             }
@@ -165,6 +168,7 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
             b"glGetString" | b"glGetStringi" | b"glGetIntegerv"
         ) && let Some(gles) = backend::get().and_then(|b| b.gles_proc(name))
         {
+            backend::success();
             return gles.cast();
         }
         let native = call!(GetProcAddress, ptr::null_mut(), p);
@@ -172,12 +176,15 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
             return native;
         }
         if let Some(gles) = backend::get().and_then(|b| b.gles_proc(name)) {
+            backend::success();
             return gles.cast();
         }
         if let Some(mg) = mg {
+            backend::success();
             // SAFETY: fallback for desktop-GL loaders probing GL procs before eglBindAPI(OPENGL).
             return unsafe { (mg.glx_get_proc_address)(p) }.cast();
         }
+        backend::success();
         return ptr::null_mut();
     }
     call!(GetProcAddress, ptr::null_mut(), p)
@@ -192,11 +199,12 @@ pub unsafe fn GetError() -> EGLint {
     }
     let ours = backend::take_error();
     let raw = call!(GetError, e::NOT_INITIALIZED as i32);
-    if ours != e::SUCCESS as i32 { ours } else { raw }
+    ours.unwrap_or(raw)
 }
 
 pub unsafe fn QueryString(d: EGLDisplay, k: EGLint) -> *const c_char {
     if d.is_null() && k == e::EXTENSIONS as i32 {
+        backend::success();
         return CLIENT_EXTENSIONS.as_ptr();
     }
     if let Some(mg) = desktop_gl::active() {
@@ -278,6 +286,10 @@ pub unsafe fn QueryContext(
     attr: EGLint,
     value: *mut EGLint,
 ) -> EGLBoolean {
+    if value.is_null() {
+        backend::error(e::BAD_PARAMETER);
+        return e::FALSE;
+    }
     if let Some(mg) = desktop_gl::active() {
         return desktop_gl::enter(mg, |mg| {
             // SAFETY: caller supplies valid `value` pointer; MobileGlues re-enters with `IN_MG`.
@@ -302,11 +314,15 @@ const _: () = {
     assert!(crate::logic::EGL_GL_COLORSPACE == e::GL_COLORSPACE);
     assert!(crate::logic::EGL_GL_COLORSPACE_SRGB == e::GL_COLORSPACE_SRGB);
     assert!(crate::logic::EGL_GL_COLORSPACE_LINEAR == e::GL_COLORSPACE_LINEAR);
+    assert!(crate::logic::EGL_RENDER_BUFFER == e::RENDER_BUFFER);
+    assert!(crate::logic::EGL_BACK_BUFFER == e::BACK_BUFFER);
+    assert!(crate::logic::EGL_SINGLE_BUFFER == e::SINGLE_BUFFER);
     assert!(crate::logic::EGL_SYNC_FENCE == e::SYNC_FENCE);
     assert!(crate::logic::EGL_SYNC_CL_EVENT == e::SYNC_CL_EVENT);
     assert!(crate::logic::EGL_SYNC_NATIVE_FENCE_ANDROID == e::SYNC_NATIVE_FENCE_ANDROID);
     assert!(crate::logic::EGL_SYNC_FLUSH_COMMANDS_BIT == e::SYNC_FLUSH_COMMANDS_BIT);
     assert!(crate::logic::EGL_CONTEXT_MAJOR_VERSION_KHR == e::CONTEXT_MAJOR_VERSION_KHR);
+    assert!(crate::logic::EGL_CONTEXT_MINOR_VERSION_KHR == e::CONTEXT_MINOR_VERSION_KHR);
     assert!(crate::logic::EGL_CONTEXT_FLAGS_KHR == e::CONTEXT_FLAGS_KHR);
     assert!(crate::logic::EGL_CONTEXT_OPENGL_DEBUG == e::CONTEXT_OPENGL_DEBUG);
     assert!(
@@ -339,7 +355,7 @@ unsafe fn normalize_gles_context_attrs(a: *const i32) -> Result<(Vec<i32>, Optio
             Ok(ControlFlow::Continue(()))
         })?;
     }
-    Ok(crate::logic::normalize_gles_context_attrs_pairs(&pairs))
+    crate::logic::normalize_gles_context_attrs_pairs(&pairs)
 }
 
 pub unsafe fn CreateContext(
@@ -378,6 +394,11 @@ pub unsafe fn CreateContext(
             normalized.as_ptr()
         );
         if ctx.is_null() {
+            // Drain the failed GLES 3.0 upgrade attempt's error before retrying GLES 2.0.
+            if let Some(get_err) = backend::get().and_then(|b| b.f.GetError) {
+                // SAFETY: `eglGetError` takes no arguments and resets the thread-local error.
+                unsafe { get_err() };
+            }
             normalized[idx] = 2;
         }
     }
@@ -434,9 +455,30 @@ pub unsafe fn MakeCurrent(
 pub unsafe fn GetCurrentDisplay() -> EGLDisplay {
     let current = display::current(|c| c.display);
     if current != 0 {
+        backend::success();
         return current as _;
     }
     call!(GetCurrentDisplay, ptr::null())
+}
+
+pub unsafe fn GetCurrentSurface(readdraw: EGLint) -> EGLSurface {
+    if readdraw != e::DRAW as EGLint && readdraw != e::READ as EGLint {
+        backend::error(e::BAD_PARAMETER);
+        return ptr::null();
+    }
+    if let Some(surface) = display::current(|c| {
+        (c.display != 0).then(|| {
+            if readdraw == e::DRAW as EGLint {
+                c.draw_surface() as EGLSurface
+            } else {
+                c.read_surface() as EGLSurface
+            }
+        })
+    }) {
+        backend::success();
+        return surface;
+    }
+    call!(GetCurrentSurface, ptr::null(), readdraw)
 }
 
 pub unsafe fn ReleaseThread() -> EGLBoolean {

@@ -19,14 +19,22 @@ pub struct Backend {
     gles: Library,
 }
 
-thread_local! {static ERROR: Cell<i32> = const { Cell::new(egl::SUCCESS as i32) };}
+thread_local! {static ERROR: Cell<Option<i32>> = const { Cell::new(None) };}
 
-pub fn error(code: u32) {
-    ERROR.set(code as i32);
+pub fn clear_error() {
+    ERROR.set(None);
 }
 
-pub fn take_error() -> i32 {
-    ERROR.replace(egl::SUCCESS as i32)
+pub fn success() {
+    ERROR.set(Some(egl::SUCCESS as i32));
+}
+
+pub fn error(code: u32) {
+    ERROR.set(Some(code as i32));
+}
+
+pub fn take_error() -> Option<i32> {
+    ERROR.replace(None)
 }
 
 pub fn get() -> Option<&'static Backend> {

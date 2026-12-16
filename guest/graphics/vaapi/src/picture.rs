@@ -7,14 +7,14 @@ pub(crate) use crate::bitstream::read_pod;
 use crate::{
     bitstream::append_annexb_slice,
     config::profile_to_v4l2_fourcc,
-    driver::{Buffer, Context, Driver, DriverState, SurfState, get_driver, lock_decoder},
+    driver::{Buffer, Context, Driver, DriverState, SurfState, get_driver},
     h264, hevc, sys,
-    v4l2::{DequeueResult, V4l2Decoder, V4l2Frame},
+    v4l2::{DequeueResult, V4l2DecoderHandle, V4l2Frame},
 };
 use std::{
     collections::HashMap,
     ffi::c_int,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -104,14 +104,7 @@ fn bind_dequeued_frame(st: &mut DriverState, ctx_id: sys::VAContextID, f: V4l2Fr
                 SurfState::Decoding { owner_ctx, pts } if owner_ctx == ctx_id && pts == f.pts_us
             )
         })
-        .map(|(&id, _)| id)
-        .or_else(|| {
-            let sid = (f.pts_us & 0xff_ffff) as sys::VASurfaceID;
-            st.surfaces
-                .get(&sid)
-                .filter(|s| s.owner_ctx() == Some(ctx_id))
-                .map(|_| sid)
-        });
+        .map(|(&id, _)| id);
 
     if let Some(sid) = matched_id {
         st.release_surface_capture(sid);
@@ -124,7 +117,7 @@ fn bind_dequeued_frame(st: &mut DriverState, ctx_id: sys::VAContextID, f: V4l2Fr
         }
     }
     if let Some(dec) = st.contexts.get(&ctx_id).and_then(|c| c.dec.as_ref()) {
-        let _ = lock_decoder(dec).requeue_capture(f.cap_index);
+        let _ = dec.requeue_capture(f.cap_index);
     }
     false
 }
@@ -139,7 +132,7 @@ fn poll_ready_captures(d: &Driver, ctx_id: sys::VAContextID, mut timeout: Durati
         else {
             break;
         };
-        let res = lock_decoder(&dec).dequeue_frame(timeout);
+        let res = dec.lock().dequeue_frame(timeout);
         match res {
             DequeueResult::Frame(f) => {
                 let mut st = d.lock_state();
@@ -252,11 +245,12 @@ pub(crate) unsafe extern "C" fn va_end_picture(
         } else {
             sys::ASL_V4L2_PIX_FMT_NV12
         };
-        let Ok(dec) = V4l2Decoder::open(out_fcc, cap_fcc, c.width, c.height, c.num_targets + 8)
+        let Ok(dec) =
+            V4l2DecoderHandle::open(out_fcc, cap_fcc, c.width, c.height, c.num_targets + 8)
         else {
             return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
         };
-        c.dec = Some(Arc::new(Mutex::new(dec)));
+        c.dec = Some(Arc::new(dec));
     }
     let Some(dec) = c.dec.as_ref().map(Arc::clone) else {
         return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
@@ -287,9 +281,7 @@ pub(crate) unsafe extern "C" fn va_end_picture(
     };
     drop(st);
 
-    let submit_ok = lock_decoder(&dec)
-        .submit_frame(&data, pts, keyframe)
-        .is_ok();
+    let submit_ok = dec.lock().submit_frame(&data, pts, keyframe).is_ok();
     {
         let mut st = d.lock_state();
         if let Some(c) = st.contexts.get_mut(&context)
@@ -375,7 +367,7 @@ pub(crate) fn sync_surface(
             }
             None => POLL_SLICE,
         };
-        let res = lock_decoder(&dec).dequeue_frame(poll_wait);
+        let res = dec.lock().dequeue_frame(poll_wait);
         match res {
             DequeueResult::Frame(f) => {
                 let mut st = d.lock_state();
@@ -385,7 +377,7 @@ pub(crate) fn sync_surface(
             DequeueResult::EosOrError => break,
             DequeueResult::WouldBlock => {
                 if !drained && idle_since.elapsed() >= DRAIN_IDLE_THRESHOLD {
-                    let _ = lock_decoder(&dec).drain();
+                    let _ = dec.lock().drain();
                     drained = true;
                 }
                 if let Some(budget) = timeout

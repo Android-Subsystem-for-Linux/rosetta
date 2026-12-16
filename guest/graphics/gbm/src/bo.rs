@@ -212,6 +212,10 @@ pub unsafe extern "C" fn gbm_bo_import(
             let Some(fmt) = drm::format_info(data.format) else {
                 return ptr::null_mut();
             };
+            if !drm::modifier_supported(data.modifier) {
+                set_errno(libc::ENOTSUP);
+                return ptr::null_mut();
+            }
             if data.num_fds == 0
                 || data.num_fds > fmt.planes.min(4)
                 || data.strides[0] <= 0

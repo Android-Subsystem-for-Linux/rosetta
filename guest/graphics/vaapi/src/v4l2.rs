@@ -8,7 +8,13 @@ use rustix::{
     io::Errno,
     mm::{MapFlags, ProtFlags, mmap, munmap},
 };
-use std::{ffi::c_void, mem::MaybeUninit, ptr::NonNull, time::Duration};
+use std::{
+    ffi::c_void,
+    mem::MaybeUninit,
+    ptr::NonNull,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 const MAX_OUT_BUFS: u32 = 6;
 const MAX_CAP_BUFS: u32 = 32;
@@ -77,7 +83,7 @@ impl Drop for OutBuf {
 }
 
 pub(crate) struct V4l2Decoder {
-    fd: OwnedFd,
+    fd: Arc<OwnedFd>,
     draining: bool,
     cap_fourcc: u32,
     cap_width: u32,
@@ -87,6 +93,44 @@ pub(crate) struct V4l2Decoder {
     crop_w: u32,
     crop_h: u32,
     out_bufs: Vec<OutBuf>,
+}
+
+/// Thread-safe handle to a V4L2 decoder that keeps capture `QBUF`/`EXPBUF` ioctls lock-free
+/// relative to `submit_frame`/`dequeue_frame`, avoiding lock-order inversions with `DriverState`.
+pub(crate) struct V4l2DecoderHandle {
+    fd: Arc<OwnedFd>,
+    inner: Mutex<V4l2Decoder>,
+}
+
+impl V4l2DecoderHandle {
+    pub(crate) fn open(
+        out_fourcc: u32,
+        cap_fourcc: u32,
+        width: u32,
+        height: u32,
+        cap_slots: u32,
+    ) -> Result<Self, Errno> {
+        let dec = V4l2Decoder::open(out_fourcc, cap_fourcc, width, height, cap_slots)?;
+        let fd = Arc::clone(&dec.fd);
+        Ok(Self {
+            fd,
+            inner: Mutex::new(dec),
+        })
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, V4l2Decoder> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn requeue_capture(&self, cap_index: u32) -> Result<(), Errno> {
+        requeue_capture_fd(&self.fd, cap_index)
+    }
+
+    pub(crate) fn export_capture_dmabuf(&self, cap_index: u32) -> Result<OwnedFd, Errno> {
+        export_capture_dmabuf_fd(&self.fd, cap_index)
+    }
 }
 
 fn xioctl<T>(fd: &OwnedFd, req: libc::c_ulong, arg: &mut T) -> Result<(), Errno> {
@@ -199,6 +243,17 @@ fn requeue_capture_fd(fd: &OwnedFd, cap_index: u32) -> Result<(), Errno> {
     xioctl(fd, sys::ASL_VIDIOC_QBUF, &mut buf)
 }
 
+fn export_capture_dmabuf_fd(fd: &OwnedFd, cap_index: u32) -> Result<OwnedFd, Errno> {
+    let mut exp: sys::v4l2_exportbuffer = zeroed();
+    exp.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    exp.index = cap_index;
+    exp.plane = 0;
+    exp.flags = (libc::O_CLOEXEC | libc::O_RDONLY) as u32;
+    xioctl(fd, sys::ASL_VIDIOC_EXPBUF, &mut exp)?;
+    // SAFETY: `VIDIOC_EXPBUF` succeeded and returned a fresh owned file descriptor in `exp.fd`.
+    Ok(unsafe { OwnedFd::from_raw_fd(exp.fd) })
+}
+
 impl V4l2Decoder {
     pub(crate) fn open(
         out_fourcc: u32,
@@ -239,7 +294,7 @@ impl V4l2Decoder {
 
         let out_bufs = Self::setup_queues(&fd, cap_slots)?;
         let mut dec = Self {
-            fd,
+            fd: Arc::new(fd),
             draining: false,
             cap_fourcc,
             cap_width: width,
@@ -391,7 +446,10 @@ impl V4l2Decoder {
                 slot_idx = Some(idx);
                 break;
             }
-            let mut pfd = [PollFd::new(&self.fd, PollFlags::OUT | PollFlags::PRI)];
+            let mut pfd = [PollFd::new(
+                self.fd.as_ref(),
+                PollFlags::OUT | PollFlags::PRI,
+            )];
             let timeout = Timespec {
                 tv_sec: 0,
                 tv_nsec: 10_000_000,
@@ -444,7 +502,7 @@ impl V4l2Decoder {
             match xioctl(&self.fd, sys::ASL_VIDIOC_DQBUF, &mut buf) {
                 Ok(()) => {
                     if pl.bytesused == 0 && (buf.flags & sys::V4L2_BUF_FLAG_LAST) != 0 {
-                        let _ = self.requeue_capture(buf.index);
+                        let _ = requeue_capture_fd(&self.fd, buf.index);
                         return DequeueResult::EosOrError;
                     }
                     return DequeueResult::Frame(V4l2Frame {
@@ -463,7 +521,10 @@ impl V4l2Decoder {
                 }
                 Err(Errno::AGAIN) if timeout.is_zero() => return DequeueResult::WouldBlock,
                 Err(Errno::AGAIN) => {
-                    let mut pfd = [PollFd::new(&self.fd, PollFlags::IN | PollFlags::PRI)];
+                    let mut pfd = [PollFd::new(
+                        self.fd.as_ref(),
+                        PollFlags::IN | PollFlags::PRI,
+                    )];
                     let ts = Timespec {
                         tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
                         tv_nsec: i64::from(timeout.subsec_nanos()),
@@ -486,21 +547,6 @@ impl V4l2Decoder {
                 Err(_) => return DequeueResult::EosOrError,
             }
         }
-    }
-
-    pub(crate) fn requeue_capture(&self, cap_index: u32) -> Result<(), Errno> {
-        requeue_capture_fd(&self.fd, cap_index)
-    }
-
-    pub(crate) fn export_capture_dmabuf(&self, cap_index: u32) -> Result<OwnedFd, Errno> {
-        let mut exp: sys::v4l2_exportbuffer = zeroed();
-        exp.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        exp.index = cap_index;
-        exp.plane = 0;
-        exp.flags = (libc::O_CLOEXEC | libc::O_RDONLY) as u32;
-        xioctl(&self.fd, sys::ASL_VIDIOC_EXPBUF, &mut exp)?;
-        // SAFETY: `VIDIOC_EXPBUF` succeeded and returned a fresh owned file descriptor in `exp.fd`.
-        Ok(unsafe { OwnedFd::from_raw_fd(exp.fd) })
     }
 
     pub(crate) fn drain(&mut self) -> Result<(), Errno> {

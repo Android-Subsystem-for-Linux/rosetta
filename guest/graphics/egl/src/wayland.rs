@@ -34,7 +34,6 @@ pub(super) struct Display {
     display_wrapper: *mut c_void,
     surface_wrapper: *mut c_void,
     surface_version: u32,
-    registry: *mut c_void,
     dmabuf: *mut c_void,
     dmabuf_version: u32,
     dmabuf_caps: Arc<DmabufCaps>,
@@ -73,7 +72,6 @@ impl Display {
             display_wrapper: ptr::null_mut(),
             surface_wrapper: ptr::null_mut(),
             surface_version: 0,
-            registry: ptr::null_mut(),
             dmabuf: ptr::null_mut(),
             dmabuf_version: 0,
             dmabuf_caps: Arc::new(DmabufCaps {
@@ -100,20 +98,20 @@ impl Display {
             return Err("wl_proxy_create_wrapper failed".into());
         }
         // SAFETY: both wrappers are newly created and belong exclusively to this Display.
-        unsafe {
+        let registry = unsafe {
             (self.client.proxy_set_queue)(self.display_wrapper, self.queue);
             (self.client.proxy_set_queue)(self.surface_wrapper, self.queue);
             self.surface_version = (self.client.proxy_get_version)(surface);
             let mut args = [WlArgument { o: ptr::null_mut() }];
-            self.registry = (self.client.proxy_marshal_array_constructor_versioned)(
+            (self.client.proxy_marshal_array_constructor_versioned)(
                 self.display_wrapper,
                 1,
                 args.as_mut_ptr(),
                 self.client.wl_registry_interface,
                 1,
-            );
-        }
-        if self.registry.is_null() {
+            )
+        };
+        if registry.is_null() {
             return Err("wl_display_get_registry failed".into());
         }
         let mut bind = RegistryBind {
@@ -122,14 +120,17 @@ impl Display {
             dmabuf_version: 0,
             syncobj_manager: ptr::null_mut(),
         };
-        // SAFETY: registry belongs to our private queue; roundtrip_queue runs synchronously.
+        // SAFETY: registry belongs to our private queue; roundtrip_queue runs synchronously and
+        // registry is destroyed before `bind` leaves scope so no later event can touch it.
         let roundtrip = unsafe {
             (self.client.proxy_add_listener)(
-                self.registry,
+                registry,
                 REGISTRY_LISTENER.0.as_ptr(),
                 ptr::from_mut(&mut bind).cast(),
             );
-            (self.client.display_roundtrip_queue)(self.wl_display, self.queue)
+            let r = (self.client.display_roundtrip_queue)(self.wl_display, self.queue);
+            (self.client.proxy_destroy)(registry);
+            r
         };
         self.dmabuf = bind.dmabuf;
         self.dmabuf_version = bind.dmabuf_version;
@@ -195,14 +196,28 @@ impl Display {
             (*self.egl_window).attached_height = i32::from(slot.size.1);
             (dx, dy)
         };
+        // wl_surface v5+ forbids non-zero (x, y) in attach; use wl_surface::offset (opcode 10).
+        let (attach_dx, attach_dy) = if self.surface_version >= 5 {
+            (0, 0)
+        } else {
+            (dx, dy)
+        };
         let mut attach_args = [
             WlArgument { o: slot.wl_buffer },
-            WlArgument { i: dx },
-            WlArgument { i: dy },
+            WlArgument { i: attach_dx },
+            WlArgument { i: attach_dy },
         ];
-        // SAFETY: wl_surface::attach is opcode 1 ("oii").
+        // SAFETY: wl_surface::attach is opcode 1 ("oii"); wl_surface::offset is opcode 10 ("ii") on v5+.
         unsafe {
             (self.client.proxy_marshal_array)(self.surface_wrapper, 1, attach_args.as_mut_ptr());
+            if self.surface_version >= 5 && (dx != 0 || dy != 0) {
+                let mut offset_args = [WlArgument { i: dx }, WlArgument { i: dy }];
+                (self.client.proxy_marshal_array)(
+                    self.surface_wrapper,
+                    10,
+                    offset_args.as_mut_ptr(),
+                );
+            }
         }
         if let (Some(ss), Some(sync)) = (self.surface_sync.as_ref(), slot.sync.as_mut()) {
             ss.submit_slot(sync, fence)?;
@@ -354,9 +369,6 @@ impl Drop for Display {
             if !self.dmabuf.is_null() {
                 (self.client.proxy_marshal_array)(self.dmabuf, 0, ptr::null_mut());
                 (self.client.proxy_destroy)(self.dmabuf);
-            }
-            if !self.registry.is_null() {
-                (self.client.proxy_destroy)(self.registry);
             }
             if !self.surface_wrapper.is_null() {
                 (self.client.proxy_wrapper_destroy)(self.surface_wrapper);

@@ -100,9 +100,13 @@ pub(crate) fn backend() -> Option<&'static Backend> {
             let dir = sibling_dir()?;
             let path = dir.join("libGLESv2_emulation.so");
             // SAFETY: `libGLESv2_emulation.so` is the packaged gfxstream GLES library kept
-            // alive inside `INSTANCE`. `RTLD_LOCAL` shares the link_map with `libEGL_emulation.so`.
+            // alive inside `INSTANCE`. `RTLD_DEEPBIND` keeps its internal symbols isolated from
+            // outer desktop GL/MobileGlues interposers while sharing the link_map with `libEGL_emulation.so`.
             let lib: Library = unsafe {
-                libloading::os::unix::Library::open(Some(&path), libc::RTLD_NOW | libc::RTLD_LOCAL)
+                libloading::os::unix::Library::open(
+                    Some(&path),
+                    libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_DEEPBIND,
+                )
             }
             .map(Into::into)
             .map_err(|e| format!("{}: {e}", path.display()))?;

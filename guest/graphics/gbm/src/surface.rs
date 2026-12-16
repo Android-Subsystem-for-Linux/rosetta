@@ -329,6 +329,31 @@ pub unsafe extern "C" fn asl_gbm_surface_present_slot(
     0
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asl_gbm_surface_cancel_slot(
+    surface: *mut gbm_surface,
+    slot_idx: u32,
+) -> c_int {
+    if surface.is_null() {
+        return -1;
+    }
+    // SAFETY: `surface` is a live `gbm_surface*`.
+    let surf = unsafe { &*surface };
+    let mut inner = surf
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(slot) = inner.slots.get_mut(slot_idx as usize) else {
+        return -1;
+    };
+    if slot.state == SlotState::Back {
+        slot.state = SlotState::Free;
+        0
+    } else {
+        -1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +472,39 @@ mod tests {
             assert!(!unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
         }
         assert!(unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
+        unsafe { gbm_surface_destroy(surf) };
+    }
+
+    #[test]
+    fn cancel_slot_releases_back_buffer_only() {
+        let mut dev = fake_device();
+        let surf = unsafe {
+            gbm_surface_create(
+                &mut dev,
+                640,
+                480,
+                drm::DRM_FORMAT_ARGB8888,
+                drm::GBM_BO_USE_LINEAR,
+            )
+        };
+        assert!(!surf.is_null());
+        {
+            let s = unsafe { &*surf };
+            let mut inner = s.inner.lock().unwrap();
+            for handle in 1..=(SURFACE_RING_CAPACITY as u32) {
+                inner.slots.push(SurfaceSlot {
+                    bo: fake_bo(&mut dev, handle),
+                    state: SlotState::Back,
+                });
+            }
+        }
+        assert_eq!(unsafe { gbm_surface_has_free_buffers(surf) }, 0);
+        assert_eq!(unsafe { asl_gbm_surface_cancel_slot(surf, 0) }, 0);
+        assert_eq!(unsafe { gbm_surface_has_free_buffers(surf) }, 1);
+        // Cancelling an already-Free slot or QueuedFront slot must fail.
+        assert_eq!(unsafe { asl_gbm_surface_cancel_slot(surf, 0) }, -1);
+        assert_eq!(unsafe { asl_gbm_surface_present_slot(surf, 1) }, 0);
+        assert_eq!(unsafe { asl_gbm_surface_cancel_slot(surf, 1) }, -1);
         unsafe { gbm_surface_destroy(surf) };
     }
 }

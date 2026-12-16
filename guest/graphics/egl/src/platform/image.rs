@@ -68,6 +68,43 @@ struct DmabufAttrs {
     fd: i32,
 }
 
+fn attr_to_i32(v: i64) -> Result<i32, u32> {
+    i32::try_from(v).map_err(|_| e::BAD_PARAMETER)
+}
+
+fn attr_to_u32(v: i64) -> Result<u32, u32> {
+    if (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&v) {
+        Ok(v as u32)
+    } else {
+        Err(e::BAD_PARAMETER)
+    }
+}
+
+fn fd_inode_id(fd: i32) -> Option<(libc::dev_t, libc::ino_t)> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` writes one `libc::stat` on success.
+    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: `fstat` returned 0, so `st` is initialized.
+    let st = unsafe { st.assume_init() };
+    Some((st.st_dev, st.st_ino))
+}
+
+fn parse_modifier(lo: Option<u32>, hi: Option<u32>) -> Result<Option<u64>, u32> {
+    if lo.is_some() != hi.is_some() {
+        return Err(e::BAD_PARAMETER);
+    }
+    let Some((lo, hi)) = lo.zip(hi) else {
+        return Ok(None);
+    };
+    let modifier = (u64::from(hi) << 32) | u64::from(lo);
+    if modifier != DRM_FORMAT_MOD_LINEAR && modifier != DRM_FORMAT_MOD_INVALID {
+        return Err(e::BAD_MATCH);
+    }
+    Ok(Some(modifier))
+}
+
 fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
     let mut width = None;
     let mut height = None;
@@ -77,31 +114,58 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
     let mut pitch = None;
     let mut mod_lo = None;
     let mut mod_hi = None;
+    let mut plane1_fd = None;
+    let mut plane1_offset = None;
+    let mut plane1_pitch = None;
+    let mut plane1_mod_lo = None;
+    let mut plane1_mod_hi = None;
     let mut extra_plane_idx: usize = 0;
 
     for &(k, v) in pairs {
         match k {
-            e::WIDTH => width = Some(v as i32),
-            e::HEIGHT => height = Some(v as i32),
-            e::LINUX_DRM_FOURCC_EXT => fourcc = Some(v as u32),
-            e::DMA_BUF_PLANE0_FD_EXT => fd = Some(v as i32),
-            e::DMA_BUF_PLANE0_OFFSET_EXT => offset = Some(v as i32),
-            e::DMA_BUF_PLANE0_PITCH_EXT => pitch = Some(v as i32),
-            e::DMA_BUF_PLANE0_MODIFIER_LO_EXT => mod_lo = Some(v as u32),
-            e::DMA_BUF_PLANE0_MODIFIER_HI_EXT => mod_hi = Some(v as u32),
+            e::WIDTH => width = Some(attr_to_i32(v)?),
+            e::HEIGHT => height = Some(attr_to_i32(v)?),
+            e::LINUX_DRM_FOURCC_EXT => fourcc = Some(attr_to_u32(v)?),
+            e::DMA_BUF_PLANE0_FD_EXT => fd = Some(attr_to_i32(v)?),
+            e::DMA_BUF_PLANE0_OFFSET_EXT => offset = Some(attr_to_i32(v)?),
+            e::DMA_BUF_PLANE0_PITCH_EXT => pitch = Some(attr_to_i32(v)?),
+            e::DMA_BUF_PLANE0_MODIFIER_LO_EXT => mod_lo = Some(attr_to_u32(v)?),
+            e::DMA_BUF_PLANE0_MODIFIER_HI_EXT => mod_hi = Some(attr_to_u32(v)?),
             e::IMAGE_PRESERVED_KHR
             | e::YUV_COLOR_SPACE_HINT_EXT
             | e::SAMPLE_RANGE_HINT_EXT
             | e::YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT
             | e::YUV_CHROMA_VERTICAL_SITING_HINT_EXT => {}
-            e::DMA_BUF_PLANE1_FD_EXT
-            | e::DMA_BUF_PLANE1_OFFSET_EXT
-            | e::DMA_BUF_PLANE1_PITCH_EXT
-            | e::DMA_BUF_PLANE1_MODIFIER_LO_EXT
-            | e::DMA_BUF_PLANE1_MODIFIER_HI_EXT => {
-                if k == e::DMA_BUF_PLANE1_FD_EXT && (v as i32) < 0 {
+            e::DMA_BUF_PLANE1_FD_EXT => {
+                let p1_fd = attr_to_i32(v)?;
+                if p1_fd < 0 {
                     return Err(e::BAD_PARAMETER);
                 }
+                plane1_fd = Some(p1_fd);
+                extra_plane_idx = extra_plane_idx.max(1);
+            }
+            e::DMA_BUF_PLANE1_OFFSET_EXT => {
+                let p1_off = attr_to_i32(v)?;
+                if p1_off < 0 {
+                    return Err(e::BAD_PARAMETER);
+                }
+                plane1_offset = Some(p1_off);
+                extra_plane_idx = extra_plane_idx.max(1);
+            }
+            e::DMA_BUF_PLANE1_PITCH_EXT => {
+                let p1_pitch = attr_to_i32(v)?;
+                if p1_pitch <= 0 {
+                    return Err(e::BAD_PARAMETER);
+                }
+                plane1_pitch = Some(p1_pitch);
+                extra_plane_idx = extra_plane_idx.max(1);
+            }
+            e::DMA_BUF_PLANE1_MODIFIER_LO_EXT => {
+                plane1_mod_lo = Some(attr_to_u32(v)?);
+                extra_plane_idx = extra_plane_idx.max(1);
+            }
+            e::DMA_BUF_PLANE1_MODIFIER_HI_EXT => {
+                plane1_mod_hi = Some(attr_to_u32(v)?);
                 extra_plane_idx = extra_plane_idx.max(1);
             }
             e::DMA_BUF_PLANE2_FD_EXT
@@ -133,15 +197,22 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
     if extra_plane_idx >= max_planes_for_fourcc(fourcc) {
         return Err(e::BAD_MATCH);
     }
-    if mod_lo.is_some() != mod_hi.is_some() {
-        return Err(e::BAD_PARAMETER);
+    let plane0_mod = parse_modifier(mod_lo, mod_hi)?;
+    let plane1_mod = parse_modifier(plane1_mod_lo, plane1_mod_hi)?;
+    if let (Some(m0), Some(m1)) = (plane0_mod, plane1_mod)
+        && m0 != m1
+    {
+        return Err(e::BAD_MATCH);
     }
-    if let (Some(lo), Some(hi)) = (mod_lo, mod_hi) {
-        let modifier = (u64::from(hi) << 32) | u64::from(lo);
-        if modifier != DRM_FORMAT_MOD_LINEAR && modifier != DRM_FORMAT_MOD_INVALID {
+    if let Some(p1_fd) = plane1_fd {
+        let (Some(id0), Some(id1)) = (fd_inode_id(fd), fd_inode_id(p1_fd)) else {
+            return Err(e::BAD_ACCESS);
+        };
+        if id0 != id1 {
             return Err(e::BAD_MATCH);
         }
     }
+    let _ = (plane1_offset, plane1_pitch);
     let min_pitch = width
         .checked_mul(plane0_bytes_per_pixel(fourcc))
         .ok_or(e::BAD_PARAMETER)?;
@@ -227,8 +298,10 @@ fn create_image_common(
     buffer: EGLClientBuffer,
     pairs: &[(u32, i64)],
 ) -> EGLImageKHR {
-    let raw = target!(d, ctx, &[], ptr::null());
     if target_kind == e::LINUX_DMA_BUF_EXT {
+        let Some(logical) = display::require_initialized(d) else {
+            return ptr::null();
+        };
         if !ctx.is_null() {
             backend::error(e::BAD_CONTEXT);
             return ptr::null();
@@ -237,8 +310,9 @@ fn create_image_common(
             backend::error(e::BAD_PARAMETER);
             return ptr::null();
         }
-        return import_dmabuf_image(d, raw, pairs);
+        return import_dmabuf_image(d, logical.raw as EGLDisplay, pairs);
     }
+    let raw = target!(d, ctx, &[], ptr::null());
     let mut int_attrs = Vec::with_capacity(pairs.len() * 2 + 1);
     for &(k, v) in pairs {
         let (Ok(k32), Ok(v32)) = (i32::try_from(k), i32::try_from(v)) else {
@@ -316,7 +390,9 @@ pub unsafe fn QueryDmaBufFormatsEXT(
     formats: *mut EGLint,
     num_formats: *mut EGLint,
 ) -> EGLBoolean {
-    let _raw = target!(d, ptr::null(), &[], e::FALSE);
+    if display::require_initialized(d).is_none() {
+        return e::FALSE;
+    }
     if num_formats.is_null() || (!formats.is_null() && max_formats < 0) {
         backend::error(e::BAD_PARAMETER);
         return e::FALSE;
@@ -334,6 +410,7 @@ pub unsafe fn QueryDmaBufFormatsEXT(
             *num_formats = copied as EGLint;
         }
     }
+    backend::success();
     e::TRUE
 }
 
@@ -345,7 +422,9 @@ pub unsafe fn QueryDmaBufModifiersEXT(
     external_only: *mut EGLBoolean,
     num_modifiers: *mut EGLint,
 ) -> EGLBoolean {
-    let _raw = target!(d, ptr::null(), &[], e::FALSE);
+    if display::require_initialized(d).is_none() {
+        return e::FALSE;
+    }
     if num_modifiers.is_null() || (!modifiers.is_null() && max_modifiers < 0) {
         backend::error(e::BAD_PARAMETER);
         return e::FALSE;
@@ -372,5 +451,6 @@ pub unsafe fn QueryDmaBufModifiersEXT(
             *num_modifiers = 0;
         }
     }
+    backend::success();
     e::TRUE
 }

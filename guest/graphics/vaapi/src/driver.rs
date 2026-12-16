@@ -2,7 +2,7 @@
 
 use crate::{
     config, image, picture, sys,
-    v4l2::{self, V4l2Caps, V4l2Decoder, V4l2Frame},
+    v4l2::{self, V4l2Caps, V4l2DecoderHandle, V4l2Frame},
 };
 use std::{
     collections::HashMap,
@@ -74,7 +74,7 @@ pub(crate) struct Context {
     pub height: u32,
     pub rt_format: u32,
     pub num_targets: u32,
-    pub dec: Option<Arc<Mutex<V4l2Decoder>>>,
+    pub dec: Option<Arc<V4l2DecoderHandle>>,
     pub submit_gen: u32,
     pub cur_target: Option<sys::VASurfaceID>,
     pub pic_bufs: Vec<sys::VABufferID>,
@@ -85,11 +85,6 @@ pub(crate) struct Context {
     pub last_def_l1: u8,
     pub staging: Vec<u8>,
     pub pinned_captures: HashMap<u32, CapturePin>,
-}
-
-pub(crate) fn lock_decoder(dec: &Mutex<V4l2Decoder>) -> MutexGuard<'_, V4l2Decoder> {
-    dec.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(crate) struct DriverState {
@@ -121,7 +116,7 @@ impl DriverState {
             if let Some(pin) = c.pinned_captures.get_mut(&frame.cap_index) {
                 pin.deferred_requeue = true;
             } else if let Some(dec) = c.dec.as_ref() {
-                let _ = lock_decoder(dec).requeue_capture(frame.cap_index);
+                let _ = dec.requeue_capture(frame.cap_index);
             }
         }
     }
@@ -154,7 +149,7 @@ impl DriverState {
             None => false,
         };
         if should_requeue && let Some(dec) = c.dec.as_ref() {
-            let _ = lock_decoder(dec).requeue_capture(cap_index);
+            let _ = dec.requeue_capture(cap_index);
         }
     }
 }

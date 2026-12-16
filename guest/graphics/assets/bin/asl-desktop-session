@@ -129,8 +129,11 @@ esac
 
 DBUS_SYS_PID=""
 BROKER_PID=""
+CLEANED=0
 
 cleanup() {
+    [ "${CLEANED}" -eq 0 ] || return 0
+    CLEANED=1
     for pid in "${BROKER_PID}" "${DBUS_SYS_PID}"; do
         if [ -n "${pid}" ]; then
             kill "${pid}" 2>/dev/null || true
@@ -142,7 +145,9 @@ cleanup() {
     fi
     rm -f /run/asl/login1.ready /run/asl/system-dbus.conf
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 # 1. Start container-local system D-Bus if no live daemon is listening on the system socket.
 mkdir -p /run/dbus /run/asl
@@ -299,8 +304,10 @@ fi
 # dropping privileges to ASL_SESSION_USER when requested.
 SESSION_BODY='
     AGENT_BIN="$1"; DESKTOP_KIND="$2"; AGENT_SOCK="$3"; GRAPHICS_SHARE="$4"; shift 4
-    AGENT_PID=""; IBUS_PID=""
+    AGENT_PID=""; IBUS_PID=""; SESSION_CLEANED=0
     cleanup_session() {
+        [ "${SESSION_CLEANED}" -eq 0 ] || return 0
+        SESSION_CLEANED=1
         for pid in "${IBUS_PID}" "${AGENT_PID}"; do
             if [ -n "${pid}" ]; then
                 kill "${pid}" 2>/dev/null || true
@@ -308,7 +315,9 @@ SESSION_BODY='
             fi
         done
     }
-    trap cleanup_session EXIT INT TERM
+    trap cleanup_session EXIT
+    trap '\''cleanup_session; exit 130'\'' INT
+    trap '\''cleanup_session; exit 143'\'' TERM
     if [ -S "${AGENT_SOCK}" ]; then
         "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
         AGENT_PID=$!
@@ -320,7 +329,7 @@ SESSION_BODY='
             ln -s "${GRAPHICS_SHARE}/gnome-shell/extensions/asl-bridge@asl.local" "${EXT_DST}" 2>/dev/null || true
         fi
         if command -v ibus-daemon >/dev/null 2>&1; then
-            ibus-daemon -drx &
+            ibus-daemon -rx &
             IBUS_PID=$!
         fi
         if command -v gsettings >/dev/null 2>&1; then
@@ -342,7 +351,7 @@ run_as_session_user() {
         fi
         if command -v su >/dev/null 2>&1; then
             HOME="${SESSION_HOME}" USER="${SESSION_USER}" LOGNAME="${SESSION_USER}" \
-                su -m -s /bin/sh "${SESSION_USER}" -c 'exec "$@"' -- asl-su "$@"
+                su -m -s /bin/sh -c 'exec "$@"' -- "${SESSION_USER}" asl-su "$@"
             return $?
         fi
         echo "asl-desktop-session: neither setpriv nor su found to drop privileges to ${SESSION_USER}" >&2

@@ -19,11 +19,15 @@ pub const EGL_BAD_PARAMETER: u32 = 0x300C;
 pub const EGL_GL_COLORSPACE: u32 = 0x309D;
 pub const EGL_GL_COLORSPACE_SRGB: u32 = 0x3089;
 pub const EGL_GL_COLORSPACE_LINEAR: u32 = 0x308A;
+pub const EGL_RENDER_BUFFER: u32 = 0x3086;
+pub const EGL_BACK_BUFFER: u32 = 0x3084;
+pub const EGL_SINGLE_BUFFER: u32 = 0x3085;
 pub const EGL_SYNC_FENCE: u32 = 0x30F9;
 pub const EGL_SYNC_CL_EVENT: u32 = 0x30FE;
 pub const EGL_SYNC_NATIVE_FENCE_ANDROID: u32 = 0x3144;
 pub const EGL_SYNC_FLUSH_COMMANDS_BIT: u32 = 0x0001;
 pub const EGL_CONTEXT_MAJOR_VERSION_KHR: u32 = 0x3098;
+pub const EGL_CONTEXT_MINOR_VERSION_KHR: u32 = 0x30FB;
 pub const EGL_CONTEXT_FLAGS_KHR: u32 = 0x30FC;
 pub const EGL_CONTEXT_OPENGL_DEBUG: u32 = 0x31B0;
 pub const EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE: u32 = 0x31B1;
@@ -80,40 +84,45 @@ pub fn gbm_visual_matches_rgba(visual: u32, r: i32, g: i32, b: i32, a: i32) -> b
 /// Normalizes EGL 1.5 GLES context attributes for gfxstream's EGL 1.4 backend: folds boolean
 /// debug/forward-compatible/robust attributes into `EGL_CONTEXT_FLAGS_KHR`, strips accepted
 /// reset-notification strategies, and returns the index of `EGL_CONTEXT_MAJOR_VERSION_KHR == 2`
-/// when present so `CreateContext` can upgrade GLES 2.0 requests to GLES 3.0.
-pub fn normalize_gles_context_attrs_pairs(pairs: &[(u32, i32)]) -> (Vec<i32>, Option<usize>) {
+/// (with minor version absent or 0) so `CreateContext` can upgrade GLES 2.0 requests to GLES 3.0.
+pub fn normalize_gles_context_attrs_pairs(
+    pairs: &[(u32, i32)],
+) -> Result<(Vec<i32>, Option<usize>), u32> {
     let mut out = Vec::with_capacity(pairs.len() * 2 + 3);
     let mut flags_idx: Option<usize> = None;
     let mut major_idx: Option<usize> = None;
+    let mut minor_version: Option<i32> = None;
     let mut extra_flags: i32 = 0;
 
     for &(k, v) in pairs {
         match k {
             EGL_CONTEXT_MAJOR_VERSION_KHR => {
-                if v == 2 {
-                    major_idx = Some(out.len() + 1);
-                }
+                major_idx = (v == 2).then_some(out.len() + 1);
+                out.extend([k as i32, v]);
+            }
+            EGL_CONTEXT_MINOR_VERSION_KHR => {
+                minor_version = Some(v);
                 out.extend([k as i32, v]);
             }
             EGL_CONTEXT_FLAGS_KHR => {
                 flags_idx = Some(out.len() + 1);
                 out.extend([k as i32, v]);
             }
-            EGL_CONTEXT_OPENGL_DEBUG => {
-                if v != 0 {
-                    extra_flags |= EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR as i32;
-                }
-            }
-            EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE => {
-                if v != 0 {
-                    extra_flags |= EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR as i32;
-                }
-            }
-            EGL_CONTEXT_OPENGL_ROBUST_ACCESS => {
-                if v != 0 {
-                    extra_flags |= EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR as i32;
-                }
-            }
+            EGL_CONTEXT_OPENGL_DEBUG => match v {
+                0 => {}
+                1 => extra_flags |= EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR as i32,
+                _ => return Err(EGL_BAD_ATTRIBUTE),
+            },
+            EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE => match v {
+                0 => {}
+                1 => extra_flags |= EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR as i32,
+                _ => return Err(EGL_BAD_ATTRIBUTE),
+            },
+            EGL_CONTEXT_OPENGL_ROBUST_ACCESS => match v {
+                0 => {}
+                1 => extra_flags |= EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR as i32,
+                _ => return Err(EGL_BAD_ATTRIBUTE),
+            },
             EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
                 if matches!(
                     v as u32,
@@ -121,6 +130,9 @@ pub fn normalize_gles_context_attrs_pairs(pairs: &[(u32, i32)]) -> (Vec<i32>, Op
                 ) => {}
             _ => out.extend([k as i32, v]),
         }
+    }
+    if minor_version.is_some_and(|m| m != 0) {
+        major_idx = None;
     }
     if extra_flags != 0 {
         if let Some(idx) = flags_idx {
@@ -130,7 +142,38 @@ pub fn normalize_gles_context_attrs_pairs(pairs: &[(u32, i32)]) -> (Vec<i32>, Op
         }
     }
     out.push(EGL_NONE as i32);
-    (out, major_idx)
+    Ok((out, major_idx))
+}
+
+/// Validates and narrows window surface creation attributes per EGL 1.5 §3.5.1.
+///
+/// Accepts `EGL_GL_COLORSPACE_LINEAR` (stripping it before forwarding) and `EGL_RENDER_BUFFER`
+/// (`EGL_BACK_BUFFER` or `EGL_SINGLE_BUFFER`), rejects unsupported `EGL_GL_COLORSPACE_SRGB` with
+/// `EGL_BAD_MATCH`, and rejects any other attribute or invalid value with `EGL_BAD_ATTRIBUTE`.
+pub fn filter_window_surface_attrs_pairs(pairs: &[(u32, i64)]) -> Result<Vec<i32>, u32> {
+    let mut out = Vec::with_capacity(pairs.len() * 2 + 1);
+    for &(k, v) in pairs {
+        match k {
+            EGL_GL_COLORSPACE => {
+                if v == i64::from(EGL_GL_COLORSPACE_LINEAR) {
+                    continue;
+                }
+                if v == i64::from(EGL_GL_COLORSPACE_SRGB) {
+                    return Err(EGL_BAD_MATCH);
+                }
+                return Err(EGL_BAD_ATTRIBUTE);
+            }
+            EGL_RENDER_BUFFER => {
+                if v != i64::from(EGL_BACK_BUFFER) && v != i64::from(EGL_SINGLE_BUFFER) {
+                    return Err(EGL_BAD_ATTRIBUTE);
+                }
+                out.extend([k as i32, v as i32]);
+            }
+            _ => return Err(EGL_BAD_ATTRIBUTE),
+        }
+    }
+    out.push(EGL_NONE as i32);
+    Ok(out)
 }
 
 /// Validates and narrows surface creation attributes for gfxstream's EGL 1.4 backend.
@@ -266,7 +309,8 @@ mod tests {
                 EGL_LOSE_CONTEXT_ON_RESET as i32,
             ),
             (EGL_CONTEXT_OPENGL_DEBUG, 1),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(major_idx, Some(1));
         assert_eq!(
             attrs,
@@ -280,11 +324,30 @@ mod tests {
             ]
         );
 
+        // Non-zero minor version with major == 2 must not trigger a silent GLES 3.0 upgrade.
+        let (_, minor_major) = normalize_gles_context_attrs_pairs(&[
+            (EGL_CONTEXT_MAJOR_VERSION_KHR, 2),
+            (EGL_CONTEXT_MINOR_VERSION_KHR, 1),
+        ])
+        .unwrap();
+        assert_eq!(minor_major, None);
+
+        // Invalid EGLBoolean context attributes must be rejected with EGL_BAD_ATTRIBUTE.
+        assert_eq!(
+            normalize_gles_context_attrs_pairs(&[(EGL_CONTEXT_OPENGL_DEBUG, 2)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            normalize_gles_context_attrs_pairs(&[(EGL_CONTEXT_OPENGL_ROBUST_ACCESS, -1)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+
         // Unknown reset notification strategy must not be silently swallowed.
         let (bad_attrs, bad_major) = normalize_gles_context_attrs_pairs(&[
             (EGL_CONTEXT_MAJOR_VERSION_KHR, 3),
             (EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY, 0x1234),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(bad_major, None);
         assert_eq!(
             bad_attrs,
@@ -295,6 +358,40 @@ mod tests {
                 0x1234,
                 EGL_NONE as i32,
             ]
+        );
+    }
+
+    #[test]
+    fn filter_window_surface_attrs_enforces_whitelist() {
+        assert_eq!(
+            filter_window_surface_attrs_pairs(&[]),
+            Ok(vec![EGL_NONE as i32])
+        );
+        assert_eq!(
+            filter_window_surface_attrs_pairs(&[
+                (EGL_GL_COLORSPACE, i64::from(EGL_GL_COLORSPACE_LINEAR)),
+                (EGL_RENDER_BUFFER, i64::from(EGL_BACK_BUFFER)),
+            ]),
+            Ok(vec![
+                EGL_RENDER_BUFFER as i32,
+                EGL_BACK_BUFFER as i32,
+                EGL_NONE as i32,
+            ])
+        );
+        assert_eq!(
+            filter_window_surface_attrs_pairs(&[(
+                EGL_GL_COLORSPACE,
+                i64::from(EGL_GL_COLORSPACE_SRGB)
+            )]),
+            Err(EGL_BAD_MATCH)
+        );
+        assert_eq!(
+            filter_window_surface_attrs_pairs(&[(EGL_RENDER_BUFFER, 0x9999)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            filter_window_surface_attrs_pairs(&[(0x3057, 64)]),
+            Err(EGL_BAD_ATTRIBUTE)
         );
     }
 

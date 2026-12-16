@@ -2,7 +2,7 @@
 
 use super::{DEFAULT_SYNC_TIMEOUT, sync_surface};
 use crate::{
-    driver::{CapturePinGuard, Driver, SurfState, get_driver, lock_decoder},
+    driver::{CapturePinGuard, Driver, SurfState, get_driver},
     sys,
     v4l2::V4l2Frame,
 };
@@ -94,7 +94,7 @@ fn export_surface_dmabuf(
         (f, owner_ctx, dec)
     };
     let _pin_guard = CapturePinGuard::new(d, owner_ctx, f.cap_index);
-    let fd = lock_decoder(&dec)
+    let fd = dec
         .export_capture_dmabuf(f.cap_index)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
     Ok((fd, f))

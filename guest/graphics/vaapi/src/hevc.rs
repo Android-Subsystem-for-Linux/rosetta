@@ -128,7 +128,7 @@ fn write_sps_ref_pic_sets(w: &mut BitWriter, pic: &sys::VAPictureParameterBuffer
             u32::from(pic.num_long_term_ref_pic_sps)
         };
         w.write_ue(num_lt);
-        let poc_bits = u32::from(pic.log2_max_pic_order_cnt_lsb_minus4) + 4;
+        let poc_bits = (u32::from(pic.log2_max_pic_order_cnt_lsb_minus4) + 4).min(16);
         for _ in 0..num_lt {
             w.write_bits(0, poc_bits);
             w.write_u1(1);
@@ -261,16 +261,15 @@ pub(crate) fn build_pps(pic: &sys::VAPictureParameterBufferHEVC, pps_id: u32) ->
     w.write_u1(pf.tiles_enabled_flag());
     w.write_u1(pf.entropy_coding_sync_enabled_flag());
     if pf.tiles_enabled_flag() != 0 {
-        let (cols, rows) = (pic.num_tile_columns_minus1, pic.num_tile_rows_minus1);
+        let cols = pic.num_tile_columns_minus1.min(19);
+        let rows = pic.num_tile_rows_minus1.min(21);
         w.write_ue(u32::from(cols));
         w.write_ue(u32::from(rows));
         w.write_u1(0); // uniform_spacing_flag = 0 -> explicit sizes
-        let max_cols = usize::from(cols).min(19);
-        for &col_w in pic.column_width_minus1.iter().take(max_cols) {
+        for &col_w in pic.column_width_minus1.iter().take(usize::from(cols)) {
             w.write_ue(u32::from(col_w));
         }
-        let max_rows = usize::from(rows).min(21);
-        for &row_h in pic.row_height_minus1.iter().take(max_rows) {
+        for &row_h in pic.row_height_minus1.iter().take(usize::from(rows)) {
             w.write_ue(u32::from(row_h));
         }
         w.write_u1(pf.loop_filter_across_tiles_enabled_flag());

@@ -15,12 +15,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type GetInfoFn = unsafe extern "C" fn(*mut c_void, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int;
 type AcquireBackFdFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int;
 type PresentSlotFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
+type CancelSlotFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
 
 struct GbmBridge {
     _lib: Option<Library>,
     get_info: GetInfoFn,
     acquire_back_fd: AcquireBackFdFn,
     present_slot: PresentSlotFn,
+    cancel_slot: CancelSlotFn,
 }
 
 // SAFETY: Resolved function pointers live for the process lifetime via retained DSO handle.
@@ -50,12 +52,16 @@ impl GbmBridge {
             let present = this
                 .get::<PresentSlotFn>(b"asl_gbm_surface_present_slot\0")
                 .ok();
-            match (get_info, acquire, present) {
-                (Some(g), Some(a), Some(p)) => Some(Self {
+            let cancel = this
+                .get::<CancelSlotFn>(b"asl_gbm_surface_cancel_slot\0")
+                .ok();
+            match (get_info, acquire, present, cancel) {
+                (Some(g), Some(a), Some(p), Some(c)) => Some(Self {
                     _lib: None,
                     get_info: *g,
                     acquire_back_fd: *a,
                     present_slot: *p,
+                    cancel_slot: *c,
                 }),
                 _ => None,
             }
@@ -68,13 +74,15 @@ impl GbmBridge {
             .or_else(|_| unsafe { Library::new("libgbm.so.1") })
             .map_err(|e| format!("failed to load libasl-gbm.so: {e}"))?;
         // SAFETY: Symbol signatures match `guest/graphics/gbm/src/surface.rs` exports.
-        let (get_info, acquire_back_fd, present_slot) = unsafe {
+        let (get_info, acquire_back_fd, present_slot, cancel_slot) = unsafe {
             (
                 *lib.get::<GetInfoFn>(b"asl_gbm_surface_get_info\0")
                     .map_err(|e| e.to_string())?,
                 *lib.get::<AcquireBackFdFn>(b"asl_gbm_surface_acquire_back_fd\0")
                     .map_err(|e| e.to_string())?,
                 *lib.get::<PresentSlotFn>(b"asl_gbm_surface_present_slot\0")
+                    .map_err(|e| e.to_string())?,
+                *lib.get::<CancelSlotFn>(b"asl_gbm_surface_cancel_slot\0")
                     .map_err(|e| e.to_string())?,
             )
         };
@@ -83,6 +91,7 @@ impl GbmBridge {
             get_info,
             acquire_back_fd,
             present_slot,
+            cancel_slot,
         })
     }
 }
@@ -166,7 +175,14 @@ impl GbmWindow {
         // SAFETY: `asl_gbm_surface_acquire_back_fd` transfers ownership of `raw_fd`.
         let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         if let std::collections::hash_map::Entry::Vacant(e) = slots.entry(slot_idx) {
-            let buf = native.import_fd(width, height, format, fd)?;
+            let buf = match native.import_fd(width, height, format, fd) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    // SAFETY: `slot_idx` was just acquired as `Back` on live `surface`.
+                    unsafe { (bridge.cancel_slot)(surface, slot_idx) };
+                    return Err(err.into());
+                }
+            };
             e.insert(buf);
         }
         Ok(slot_idx)
@@ -209,6 +225,8 @@ impl GbmWindow {
             .ok_or("acquired GBM slot missing")?;
         self.native.queue(next_buf);
         if !backend_swap() {
+            // SAFETY: `next` was acquired as `Back` above and was not presented.
+            unsafe { (self.bridge.cancel_slot)(self.surface, next) };
             return Err("gfxstream eglSwapBuffers failed on GBM surface".into());
         }
         self.frame_seq = self.frame_seq.saturating_add(1);
@@ -228,5 +246,13 @@ impl GbmWindow {
             return Err("asl_gbm_surface_present_slot failed".into());
         }
         Ok(())
+    }
+}
+
+impl Drop for GbmWindow {
+    fn drop(&mut self) {
+        // SAFETY: per EGL/GBM contract, `gbm_surface` outlives its `EGLSurface`;
+        // cancelling the unpresented back slot returns it to `Free` for future surfaces.
+        unsafe { (self.bridge.cancel_slot)(self.surface, self.current) };
     }
 }

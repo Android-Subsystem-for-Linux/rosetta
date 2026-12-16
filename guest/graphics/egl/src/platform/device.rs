@@ -79,6 +79,7 @@ pub unsafe fn QueryDevicesEXT(
     if devices.is_null() {
         // SAFETY: `num_devices` is verified non-null above.
         unsafe { *num_devices = 1 };
+        backend::success();
         return e::TRUE;
     }
     // SAFETY: caller provides room for at least `max_devices >= 1` handles and a valid count out-ptr.
@@ -86,6 +87,7 @@ pub unsafe fn QueryDevicesEXT(
         *devices = egl_device();
         *num_devices = 1;
     }
+    backend::success();
     e::TRUE
 }
 
@@ -95,9 +97,18 @@ pub unsafe fn QueryDeviceStringEXT(device: EGLDeviceEXT, name: EGLint) -> *const
         return ptr::null();
     }
     match name as u32 {
-        e::EXTENSIONS => DEVICE_EXTENSIONS.as_ptr(),
-        e::DRM_DEVICE_FILE_EXT => PRIMARY_NODE_PATH.as_ptr(),
-        EGL_DRM_RENDER_NODE_FILE_EXT => RENDER_NODE_PATH.as_ptr(),
+        e::EXTENSIONS => {
+            backend::success();
+            DEVICE_EXTENSIONS.as_ptr()
+        }
+        e::DRM_DEVICE_FILE_EXT => {
+            backend::success();
+            PRIMARY_NODE_PATH.as_ptr()
+        }
+        EGL_DRM_RENDER_NODE_FILE_EXT => {
+            backend::success();
+            RENDER_NODE_PATH.as_ptr()
+        }
         _ => {
             backend::error(e::BAD_PARAMETER);
             ptr::null()
@@ -127,7 +138,9 @@ pub unsafe fn QueryDisplayAttribEXT(
     attribute: EGLint,
     value: *mut EGLAttrib,
 ) -> EGLBoolean {
-    let _raw = target!(d, ptr::null(), &[], e::FALSE);
+    if display::require_initialized(d).is_none() {
+        return e::FALSE;
+    }
     if value.is_null() {
         backend::error(e::BAD_PARAMETER);
         return e::FALSE;
@@ -135,6 +148,7 @@ pub unsafe fn QueryDisplayAttribEXT(
     if attribute as u32 == e::DEVICE_EXT {
         // SAFETY: `value` is verified non-null above.
         unsafe { *value = egl_device() as EGLAttrib };
+        backend::success();
         return e::TRUE;
     }
     backend::error(e::BAD_ATTRIBUTE);

@@ -55,6 +55,7 @@ struct Entry {
     contexts: HashSet<usize>,
     surfaces: HashSet<usize>,
     images: HashMap<usize, ImportedImage>,
+    syncs: HashSet<usize>,
     initialized: bool,
 }
 
@@ -66,6 +67,7 @@ struct Registry {
 }
 
 static REG: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
+static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_reg() -> MutexGuard<'static, Registry> {
     backend::lock_unpoisoned(&REG)
@@ -82,8 +84,16 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub fn context(&self) -> usize {
+        self.context
+    }
+
     pub fn draw_surface(&self) -> usize {
         self.surfaces[0]
+    }
+
+    pub fn read_surface(&self) -> usize {
+        self.surfaces[1]
     }
 }
 struct ThreadBinding(RefCell<Binding>);
@@ -121,17 +131,6 @@ pub fn set_current(binding: Binding) {
     CURRENT.with(|t| t.0.replace(binding));
 }
 
-pub fn get(handle: EGLDisplay) -> Option<Arc<Display>> {
-    lock_reg()
-        .by_handle
-        .get(&(handle as usize))
-        .map(|e| Arc::clone(&e.display))
-}
-
-fn raw(handle: EGLDisplay) -> EGLDisplay {
-    get(handle).map_or(handle, |d| d.raw as _)
-}
-
 impl Registry {
     fn target(
         &self,
@@ -167,6 +166,21 @@ pub fn target(d: EGLDisplay, ctx: EGLContext, surfaces: &[EGLSurface]) -> Option
         .target(d, ctx, surfaces)
         .inspect_err(|&e| backend::error(e))
         .ok()
+}
+
+pub fn require_initialized(d: EGLDisplay) -> Option<Arc<Display>> {
+    let reg = lock_reg();
+    let Some(entry) = reg.by_handle.get(&(d as usize)) else {
+        drop(reg);
+        backend::error(e::BAD_DISPLAY);
+        return None;
+    };
+    if !entry.initialized {
+        drop(reg);
+        backend::error(e::NOT_INITIALIZED);
+        return None;
+    }
+    Some(Arc::clone(&entry.display))
 }
 
 pub fn logical_target(d: EGLDisplay) -> Result<Option<Arc<Display>>, ()> {
@@ -207,7 +221,21 @@ impl Binding {
         read: EGLSurface,
     ) -> Option<(EGLDisplay, Self)> {
         if ctx.is_null() {
-            return Some((raw(d), Self::default()));
+            if !draw.is_null() || !read.is_null() {
+                backend::error(e::BAD_MATCH);
+                return None;
+            }
+            let reg = lock_reg();
+            let raw_dpy = match reg.by_handle.get(&(d as usize)) {
+                Some(entry) if !entry.initialized => {
+                    drop(reg);
+                    backend::error(e::NOT_INITIALIZED);
+                    return None;
+                }
+                Some(entry) => entry.display.raw as EGLDisplay,
+                None => d,
+            };
+            return Some((raw_dpy, Self::default()));
         }
         let reg = lock_reg();
         let raw_dpy = reg
@@ -277,6 +305,7 @@ pub fn acquire(platform: Platform, native_id: *mut c_void) -> Result<EGLDisplay,
             contexts: HashSet::new(),
             surfaces: HashSet::new(),
             images: HashMap::new(),
+            syncs: HashSet::new(),
         },
     );
     Ok(handle as _)
@@ -286,6 +315,7 @@ pub fn initialize(dpy: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoole
     let Some(f) = backend::get().and_then(|b| b.f.Initialize) else {
         return e::FALSE;
     };
+    let _lifecycle = backend::lock_unpoisoned(&LIFECYCLE_LOCK);
     let native = {
         let r = lock_reg();
         r.by_handle
@@ -318,6 +348,7 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     let Some(term) = b.f.Terminate else {
         return e::FALSE;
     };
+    let _lifecycle = backend::lock_unpoisoned(&LIFECYCLE_LOCK);
     let taken = {
         let mut r = lock_reg();
         let Some(d) = r.by_handle.get_mut(&(dpy as usize)) else {
@@ -326,12 +357,14 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
             return unsafe { term(dpy) };
         };
         if !d.initialized {
+            backend::success();
             return e::TRUE;
         }
         let native = d.display.raw as EGLDisplay;
         let contexts = std::mem::take(&mut d.contexts);
         let surfaces = std::mem::take(&mut d.surfaces);
         let images = std::mem::take(&mut d.images);
+        let syncs = std::mem::take(&mut d.syncs);
         d.initialized = false;
         let shared = r
             .by_handle
@@ -341,15 +374,30 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
             .iter()
             .filter_map(|s| r.windows.remove(s))
             .collect();
-        (native, contexts, surfaces, images, shared, detached_windows)
+        (
+            native,
+            contexts,
+            surfaces,
+            images,
+            syncs,
+            shared,
+            detached_windows,
+        )
     };
-    let (native, contexts, surfaces, images, shared, detached_windows) = taken;
+    let (native, contexts, surfaces, images, syncs, shared, detached_windows) = taken;
     // SAFETY: each handle is registered at successful creation on this display.
     let ok = unsafe {
+        // Destroy imported EGLImages before terminating or sharing the native display so
+        // gfxstream releases native buffer references before `ImportedImage` drops.
+        if let Some(destroy_img) = b.f.DestroyImageKHR {
+            for &img in images.keys() {
+                destroy_img(native, img as _);
+            }
+        }
         if shared {
-            if let Some(destroy_img) = b.f.DestroyImageKHR {
-                for &img in images.keys() {
-                    destroy_img(native, img as _);
+            if let Some(destroy_sync) = b.f.DestroySyncKHR {
+                for &sync in &syncs {
+                    destroy_sync(native, sync as _);
                 }
             }
             if let Some(destroy_surf) = b.f.DestroySurface {
@@ -362,6 +410,7 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
                     destroy_ctx(native, c as _);
                 }
             }
+            backend::success();
             e::TRUE
         } else {
             term(native)
@@ -370,6 +419,18 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     drop(images);
     drop(detached_windows);
     ok
+}
+
+pub fn sync(d: EGLDisplay, s: EGLSync, add: bool) {
+    if !s.is_null()
+        && let Some(entry) = lock_reg().by_handle.get_mut(&(d as usize))
+    {
+        if add {
+            entry.syncs.insert(s as usize);
+        } else {
+            entry.syncs.remove(&(s as usize));
+        }
+    }
 }
 
 pub fn insert_image(d: EGLDisplay, img: EGLImageKHR, owned: ImportedImage) {
