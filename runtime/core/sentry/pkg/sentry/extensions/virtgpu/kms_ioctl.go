@@ -467,12 +467,11 @@ func (c *drmFD) setSingleProperty(t *kernel.Task, objID, objType, propID uint32,
 			if val > 3 {
 				return linuxerr.EINVAL
 			}
-			kms.mu.Lock()
-			kms.dpms = val
-			active := val == 0 && kms.crtcHasMode
-			kms.crtcActive = active
-			kms.mu.Unlock()
-			return c.commitCurrentState(t, false, false, 0)
+			return c.executeCommit(t, nil, commitOpts{allowModeset: true}, func(_ *kmsState, cand *atomicCandidate) error {
+				cand.dpms = val
+				cand.crtcActive = val == 0 && cand.crtcHasMode
+				return nil
+			})
 		case propConnLinkStatus:
 			if val > 1 {
 				return linuxerr.EINVAL

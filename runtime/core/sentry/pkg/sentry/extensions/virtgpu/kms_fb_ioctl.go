@@ -229,8 +229,12 @@ func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch
 	var handle uint32
 	if isMaster && fb.obj != nil {
 		c.mu.Lock()
-		handle = c.allocHandleLocked(fb.obj, false, 0)
+		var reused bool
+		handle, reused = c.addHandleRefLocked(fb.obj, 1)
 		c.mu.Unlock()
+		if reused {
+			fb.obj.decRef()
+		}
 	}
 	put32(buf[:], 4, fb.width)
 	put32(buf[:], 8, fb.height)
@@ -240,7 +244,7 @@ func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch
 	put32(buf[:], 24, handle)
 	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
 		if handle != 0 {
-			c.rollbackHandle(handle)
+			c.rollbackHandle(handle, fb.obj, 1)
 		}
 		return err
 	}
@@ -265,10 +269,15 @@ func (c *drmFD) ioctlModeGetFB2(ctx context.Context, io usermem.IO, addr hostarc
 		return linuxerr.ENOENT
 	}
 	var handle uint32
+	refDelta := uint32(max(fb.numPlanes, 1))
 	if isMaster && fb.obj != nil {
 		c.mu.Lock()
-		handle = c.allocHandleLocked(fb.obj, false, 0)
+		var reused bool
+		handle, reused = c.addHandleRefLocked(fb.obj, refDelta)
 		c.mu.Unlock()
+		if reused {
+			fb.obj.decRef()
+		}
 	}
 	put32(buf[:], 4, fb.width)
 	put32(buf[:], 8, fb.height)
@@ -289,7 +298,7 @@ func (c *drmFD) ioctlModeGetFB2(ctx context.Context, io usermem.IO, addr hostarc
 	}
 	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
 		if handle != 0 {
-			c.rollbackHandle(handle)
+			c.rollbackHandle(handle, fb.obj, refDelta)
 		}
 		return err
 	}
@@ -324,7 +333,7 @@ func (c *drmFD) ioctlModeCreateDumb(ctx context.Context, io usermem.IO, addr hos
 	put32(buf[:], 20, pitch)
 	put64(buf[:], 24, obj.size)
 	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
-		c.rollbackHandle(handle)
+		c.rollbackHandle(handle, obj, 1)
 		return err
 	}
 	return nil
@@ -354,18 +363,21 @@ func (c *drmFD) ioctlModeDestroyDumb(ctx context.Context, io usermem.IO, addr ho
 	handle := u32At(buf[:], 0)
 	c.mu.Lock()
 	entry, ok := c.handles[handle]
-	var releaseObj *gemObject
-	if ok {
-		entry.refCount--
-		if entry.refCount == 0 {
-			delete(c.handles, handle)
-			releaseObj = entry.obj
-		}
-	}
-	c.mu.Unlock()
 	if !ok {
+		c.mu.Unlock()
 		return linuxerr.ENOENT
 	}
+	if entry.obj.kind != gemKindDumb {
+		c.mu.Unlock()
+		return linuxerr.EINVAL
+	}
+	var releaseObj *gemObject
+	entry.refCount--
+	if entry.refCount == 0 {
+		delete(c.handles, handle)
+		releaseObj = entry.obj
+	}
+	c.mu.Unlock()
 	if releaseObj != nil {
 		releaseObj.decRef()
 	}

@@ -37,30 +37,32 @@ func (c *drmFD) ioctlModeSetCrtc(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 	y := u32At(buf[:], 24)
 	modeValid := u32At(buf[:], 32) != 0
 
-	kms := c.dev.kms
-	kms.mu.Lock()
-	cand := kms.cloneCandidateLocked()
+	var modeBytes []byte
+	var modeW, modeH uint32
+	if fbID != 0 && modeValid {
+		modeBytes = make([]byte, sizeDrmModeInfo)
+		copy(modeBytes, buf[36:36+sizeDrmModeInfo])
+		modeW = uint32(u16At(modeBytes, 4))
+		modeH = uint32(u16At(modeBytes, 14))
+		if modeW == 0 || modeH == 0 {
+			return linuxerr.EINVAL
+		}
+	}
+
 	var createdBlobID uint32
-	if fbID == 0 || !modeValid {
-		cand.crtcActive = false
-		cand.connCrtcID = 0
-		cand.crtcHasMode = false
-		cand.crtcModeID = 0
-		cand.planes[kmsPlanePrimary].fbID = 0
-		cand.planes[kmsPlanePrimary].crtcID = 0
-	} else {
+	err := c.executeCommit(t, io, commitOpts{allowModeset: true}, func(kms *kmsState, cand *atomicCandidate) error {
+		if fbID == 0 || !modeValid {
+			cand.crtcActive = false
+			cand.connCrtcID = 0
+			cand.crtcHasMode = false
+			cand.crtcModeID = 0
+			cand.planes[kmsPlanePrimary].fbID = 0
+			cand.planes[kmsPlanePrimary].crtcID = 0
+			return nil
+		}
 		fb, ok := kms.fbs[fbID]
 		if !ok {
-			kms.mu.Unlock()
 			return linuxerr.ENOENT
-		}
-		modeBytes := make([]byte, sizeDrmModeInfo)
-		copy(modeBytes, buf[36:36+sizeDrmModeInfo])
-		modeW := uint32(u16At(modeBytes, 4))
-		modeH := uint32(u16At(modeBytes, 14))
-		if modeW == 0 || modeH == 0 {
-			kms.mu.Unlock()
-			return linuxerr.EINVAL
 		}
 		blobID := kms.allocObjIDLocked()
 		kms.blobs[blobID] = &kmsBlob{id: blobID, data: modeBytes}
@@ -82,10 +84,10 @@ func (c *drmFD) ioctlModeSetCrtc(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 		p.crtcY = 0
 		p.crtcW = modeW
 		p.crtcH = modeH
-	}
-	kms.mu.Unlock()
-	err := c.executeCommit(t, io, &cand, commitOpts{allowModeset: true})
+		return nil
+	})
 	if err != nil && createdBlobID != 0 {
+		kms := c.dev.kms
 		kms.mu.Lock()
 		if kms.crtcModeID != createdBlobID {
 			delete(kms.blobs, createdBlobID)
@@ -113,33 +115,28 @@ func (c *drmFD) ioctlModePageFlip(t *kernel.Task, io usermem.IO, addr hostarch.A
 		return linuxerr.EINVAL
 	}
 
-	kms := c.dev.kms
-	kms.mu.Lock()
-	if !kms.crtcActive {
-		kms.mu.Unlock()
-		return linuxerr.EINVAL
-	}
-	fb, ok := kms.fbs[fbID]
-	if !ok {
-		kms.mu.Unlock()
-		return linuxerr.ENOENT
-	}
-	cand := kms.cloneCandidateLocked()
-	p := &cand.planes[kmsPlanePrimary]
-	p.fbID = fb.id
-	p.crtcID = kmsCrtcID
-	if p.srcW == 0 {
-		p.srcW = fb.width << 16
-		p.srcH = fb.height << 16
-		p.crtcW = fb.width
-		p.crtcH = fb.height
-	}
-	kms.mu.Unlock()
-
-	return c.executeCommit(t, io, &cand, commitOpts{
+	return c.executeCommit(t, io, commitOpts{
 		nonblock:  true,
 		wantEvent: flags&drmModePageFlipEvent != 0,
 		userData:  userData,
+	}, func(kms *kmsState, cand *atomicCandidate) error {
+		if !kms.crtcActive {
+			return linuxerr.EINVAL
+		}
+		fb, ok := kms.fbs[fbID]
+		if !ok {
+			return linuxerr.ENOENT
+		}
+		p := &cand.planes[kmsPlanePrimary]
+		p.fbID = fb.id
+		p.crtcID = kmsCrtcID
+		if p.srcW == 0 {
+			p.srcW = fb.width << 16
+			p.srcH = fb.height << 16
+			p.crtcW = fb.width
+			p.crtcH = fb.height
+		}
+		return nil
 	})
 }
 
@@ -157,36 +154,29 @@ func (c *drmFD) ioctlModeSetPlane(t *kernel.Task, io usermem.IO, addr hostarch.A
 	}
 	crtcID := u32At(buf[:], 4)
 	fbID := u32At(buf[:], 8)
-	kms := c.dev.kms
-	kms.mu.Lock()
-	cand := kms.cloneCandidateLocked()
-	p := &cand.planes[idx]
-	if fbID == 0 {
-		p.fbID = 0
-		p.crtcID = 0
-	} else {
-		if crtcID != kmsCrtcID {
-			kms.mu.Unlock()
-			return linuxerr.EINVAL
+	if fbID != 0 && crtcID != kmsCrtcID {
+		return linuxerr.EINVAL
+	}
+	return c.executeCommit(t, io, commitOpts{}, func(_ *kmsState, cand *atomicCandidate) error {
+		p := &cand.planes[idx]
+		if fbID == 0 {
+			p.fbID = 0
+			p.crtcID = 0
+		} else {
+			p.fbID = fbID
+			p.crtcID = crtcID
+			p.crtcX = int32(u32At(buf[:], 16))
+			p.crtcY = int32(u32At(buf[:], 20))
+			p.crtcW = u32At(buf[:], 24)
+			p.crtcH = u32At(buf[:], 28)
+			p.srcX = u32At(buf[:], 32)
+			p.srcY = u32At(buf[:], 36)
+			// Note Linux UAPI order: src_h at offset 40, src_w at offset 44.
+			p.srcH = u32At(buf[:], 40)
+			p.srcW = u32At(buf[:], 44)
 		}
-		p.fbID = fbID
-		p.crtcID = crtcID
-		p.crtcX = int32(u32At(buf[:], 16))
-		p.crtcY = int32(u32At(buf[:], 20))
-		p.crtcW = u32At(buf[:], 24)
-		p.crtcH = u32At(buf[:], 28)
-		p.srcX = u32At(buf[:], 32)
-		p.srcY = u32At(buf[:], 36)
-		// Note Linux UAPI order: src_h at offset 40, src_w at offset 44.
-		p.srcH = u32At(buf[:], 40)
-		p.srcW = u32At(buf[:], 44)
-	}
-	if _, err := kms.validateCandidateLocked(&cand, true); err != nil {
-		kms.mu.Unlock()
-		return err
-	}
-	kms.mu.Unlock()
-	return c.executeCommit(t, io, &cand, commitOpts{})
+		return nil
+	})
 }
 
 func (c *drmFD) ioctlModeCursor(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int, withHotspot bool) error {
@@ -228,41 +218,45 @@ func (c *drmFD) ioctlModeCursor(t *kernel.Task, io usermem.IO, addr hostarch.Add
 		}
 	}
 
-	kms := c.dev.kms
-	kms.mu.Lock()
-	cand := kms.cloneCandidateLocked()
-	p := &cand.planes[kmsPlaneCursor]
-	oldFB := uint32(0)
+	err := c.executeCommit(t, io, commitOpts{}, func(_ *kmsState, cand *atomicCandidate) error {
+		p := &cand.planes[kmsPlaneCursor]
+		if flags&drmModeCursorBO != 0 {
+			if newFB == 0 {
+				p.fbID = 0
+				p.crtcID = 0
+			} else {
+				p.fbID = newFB
+				p.crtcID = kmsCrtcID
+				p.srcX = 0
+				p.srcY = 0
+				p.srcW = w << 16
+				p.srcH = h << 16
+				p.crtcW = w
+				p.crtcH = h
+				p.hotspotX = hotX
+				p.hotspotY = hotY
+			}
+		}
+		if flags&drmModeCursorMove != 0 {
+			p.crtcX = x - p.hotspotX
+			p.crtcY = y - p.hotspotY
+		}
+		return nil
+	})
+	if err != nil {
+		if newFB != 0 {
+			_ = c.removeFB(newFB, false)
+		}
+		return err
+	}
 	if flags&drmModeCursorBO != 0 {
-		if c.legacyCursorFB != 0 && c.legacyCursorFB != newFB {
-			oldFB = c.legacyCursorFB
-		}
+		c.mu.Lock()
+		oldFB := c.legacyCursorFB
 		c.legacyCursorFB = newFB
-		if newFB == 0 {
-			p.fbID = 0
-			p.crtcID = 0
-		} else {
-			p.fbID = newFB
-			p.crtcID = kmsCrtcID
-			p.srcX = 0
-			p.srcY = 0
-			p.srcW = w << 16
-			p.srcH = h << 16
-			p.crtcW = w
-			p.crtcH = h
-			p.hotspotX = hotX
-			p.hotspotY = hotY
+		c.mu.Unlock()
+		if oldFB != 0 && oldFB != newFB {
+			_ = c.removeFB(oldFB, false)
 		}
 	}
-	if flags&drmModeCursorMove != 0 {
-		p.crtcX = x - p.hotspotX
-		p.crtcY = y - p.hotspotY
-	}
-	kms.mu.Unlock()
-
-	err := c.executeCommit(t, io, &cand, commitOpts{})
-	if oldFB != 0 {
-		_ = c.removeFB(oldFB, false)
-	}
-	return err
+	return nil
 }

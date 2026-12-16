@@ -53,22 +53,18 @@ type drmSyncobj struct {
 	wq           waiter.Queue
 	notifyQ      waiter.Queue
 	notifyEntry  waiter.Entry
-	notifyWatch  bool
 }
 
 type syncobjNotifyCB struct {
-	sobj *drmSyncobj
+	sobj     *drmSyncobj
+	notifyFD int
 }
 
-// NotifyEvent runs under fdnotifier's locks and MUST NOT call back into fdnotifier.
+// NotifyEvent runs under fdnotifier's locks and MUST NOT acquire sobj.mu
+// or call back into fdnotifier.
 func (cb syncobjNotifyCB) NotifyEvent(waiter.EventMask) {
 	var drain [8]byte
-	cb.sobj.mu.Lock()
-	fd := cb.sobj.notifyFD
-	if fd >= 0 {
-		_, _ = unix.Read(fd, drain[:])
-	}
-	cb.sobj.mu.Unlock()
+	_, _ = unix.Read(cb.notifyFD, drain[:])
 	cb.sobj.wq.Notify(waiter.ReadableEvents)
 }
 
@@ -100,8 +96,10 @@ func newDrmSyncobj(socketPath string, hostID uint32, carrierFD, notifyFD int, in
 	}
 	s.userRefs.Store(1)
 	s.refs.Store(1)
-	s.notifyEntry.Init(syncobjNotifyCB{sobj: s}, waiter.ReadableEvents)
+	s.notifyEntry.Init(syncobjNotifyCB{sobj: s, notifyFD: notifyFD}, waiter.ReadableEvents)
+	s.notifyQ.EventRegister(&s.notifyEntry)
 	if err := fdnotifier.AddFD(int32(notifyFD), &s.notifyQ); err != nil {
+		s.notifyQ.EventUnregister(&s.notifyEntry)
 		_ = unix.Munmap(page)
 		_ = unix.Close(carrierFD)
 		_ = unix.Close(notifyFD)
@@ -144,10 +142,6 @@ func (s *drmSyncobj) decWaiterRef(conn *kumquatConn) {
 	s.binaryFences = nil
 	pts := s.points
 	s.points = nil
-	if s.notifyWatch {
-		s.notifyQ.EventUnregister(&s.notifyEntry)
-		s.notifyWatch = false
-	}
 	notifyFD := s.notifyFD
 	s.notifyFD = -1
 	carrierFD := s.carrierFD
@@ -171,6 +165,7 @@ func (s *drmSyncobj) decWaiterRef(conn *kumquatConn) {
 	}
 	if notifyFD >= 0 {
 		fdnotifier.RemoveFD(int32(notifyFD))
+		s.notifyQ.EventUnregister(&s.notifyEntry)
 		_ = unix.Close(notifyFD)
 	}
 	if page != nil {
@@ -206,24 +201,8 @@ func (s *drmSyncobj) sharedSignaled() uint64 {
 	return atomic.LoadUint64(s.sigPtr)
 }
 
-func (s *drmSyncobj) ensureNotifyWatch() {
-	s.mu.Lock()
-	needUpdate := false
-	notifyFD := s.notifyFD
-	if notifyFD >= 0 && !s.notifyWatch && !s.closed {
-		s.notifyQ.EventRegister(&s.notifyEntry)
-		s.notifyWatch = true
-		needUpdate = true
-	}
-	s.mu.Unlock()
-	if needUpdate {
-		_ = fdnotifier.UpdateFD(int32(notifyFD))
-	}
-}
-
 func (s *drmSyncobj) registerWaiter(e *waiter.Entry) {
 	s.wq.EventRegister(e)
-	s.ensureNotifyWatch()
 }
 
 func (s *drmSyncobj) unregisterWaiter(e *waiter.Entry) {

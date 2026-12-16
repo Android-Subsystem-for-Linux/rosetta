@@ -68,37 +68,39 @@ func (c *drmFD) ioctlModeAtomic(t *kernel.Task, io usermem.IO, addr hostarch.Add
 		return err
 	}
 
-	kms := c.dev.kms
-	kms.mu.Lock()
-	cand := kms.cloneCandidateLocked()
-	propOff := 0
-	for i, objID := range objs {
-		n := int(counts[i])
-		for j := range n {
-			if err := kms.applyAtomicPropLocked(&cand, objID, props[propOff+j], vals[propOff+j]); err != nil {
-				kms.mu.Unlock()
-				return err
+	applyProps := func(kms *kmsState, cand *atomicCandidate) error {
+		propOff := 0
+		for i, objID := range objs {
+			n := int(counts[i])
+			for j := range n {
+				if err := kms.applyAtomicPropLocked(cand, objID, props[propOff+j], vals[propOff+j]); err != nil {
+					return err
+				}
 			}
+			propOff += n
 		}
-		propOff += n
+		return nil
 	}
-	modesetNeeded, err := kms.validateCandidateLocked(&cand, flags&drmModeAtomicAllowModeset != 0)
-	if err != nil {
+
+	allowModeset := flags&drmModeAtomicAllowModeset != 0
+	if flags&drmModeAtomicTestOnly != 0 {
+		kms := c.dev.kms
+		kms.mu.Lock()
+		cand := kms.cloneCandidateLocked()
+		err := applyProps(kms, &cand)
+		if err == nil {
+			_, err = kms.validateCandidateLocked(&cand, allowModeset)
+		}
 		kms.mu.Unlock()
 		return err
 	}
-	if flags&drmModeAtomicTestOnly != 0 {
-		kms.mu.Unlock()
-		return nil
-	}
-	kms.mu.Unlock()
 
-	return c.executeCommit(t, io, &cand, commitOpts{
+	return c.executeCommit(t, io, commitOpts{
 		nonblock:     flags&drmModeAtomicNonblock != 0,
 		wantEvent:    flags&drmModePageFlipEvent != 0,
-		allowModeset: modesetNeeded || flags&drmModeAtomicAllowModeset != 0,
+		allowModeset: allowModeset,
 		userData:     userData,
-	})
+	}, applyProps)
 }
 
 func readAtomicArrays(t *kernel.Task, io usermem.IO, buf []byte, countObjs uint32) (objs, counts, props []uint32, vals []uint64, err error) {
@@ -297,7 +299,12 @@ type commitOpts struct {
 	userData     uint64
 }
 
-func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandidate, opts commitOpts) error {
+func (c *drmFD) executeCommit(
+	t *kernel.Task,
+	io usermem.IO,
+	opts commitOpts,
+	mutate func(*kmsState, *atomicCandidate) error,
+) error {
 	kms := c.dev.kms
 
 	// Wait for any previous flip if blocking, or fail with EBUSY if non-blocking.
@@ -321,14 +328,24 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 		}
 	}
 
-	// Re-validate under the commit lock to prevent TOCTOU races with concurrent RMFB or modesets.
-	if _, err := kms.validateCandidateLocked(cand, opts.allowModeset); err != nil {
+	// Clone live state and apply mutations atomically after pendingFlip drains so
+	// concurrent commits and display hotplug updates cannot be overwritten.
+	cand := kms.cloneCandidateLocked()
+	if mutate != nil {
+		if err := mutate(kms, &cand); err != nil {
+			kms.mu.Unlock()
+			return err
+		}
+	}
+	modesetNeeded, err := kms.validateCandidateLocked(&cand, opts.allowModeset)
+	if err != nil {
 		kms.mu.Unlock()
 		return err
 	}
+	allowModeset := modesetNeeded || opts.allowModeset
 
 	// Build wire planes and export per-plane acquire fence FDs outside host RPC.
-	wirePlanes, fenceFDs, fenceCleanups, err := kms.buildWireCommitLocked(t, cand)
+	wirePlanes, fenceFDs, fenceCleanups, err := kms.buildWireCommitLocked(t, &cand)
 	if err != nil {
 		kms.mu.Unlock()
 		return err
@@ -381,7 +398,7 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 	// Apply state and mark flip in-flight.
 	kms.connCrtcID = cand.connCrtcID
 	kms.dpms = cand.dpms
-	if opts.allowModeset && cand.crtcActive && !cand.linkStatusExplicit {
+	if allowModeset && cand.crtcActive && !cand.linkStatusExplicit {
 		cand.linkStatus = 0
 	}
 	kms.linkStatus = cand.linkStatus
@@ -407,7 +424,7 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 	kms.mu.Unlock()
 
 	var wireFlags uint32
-	if opts.allowModeset {
+	if allowModeset {
 		wireFlags |= kmsCommitFlagAllowModeset
 	}
 	if opts.wantEvent || outFence != nil || !opts.nonblock {
@@ -446,6 +463,9 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 			if removed := t.FDTable().Remove(t, outGuestFD); removed != nil {
 				removed.DecRef(t)
 			}
+			var negBuf [4]byte
+			put32(negBuf[:], 0, ^uint32(0))
+			_, _ = io.CopyOut(t, cand.outFencePtr, negBuf[:], usermem.IOOpts{})
 		}
 		if releaseOutFence != nil {
 			releaseOutFence.Complete(-1)
@@ -478,7 +498,7 @@ func (c *drmFD) executeCommit(t *kernel.Task, io usermem.IO, cand *atomicCandida
 
 	if !opts.nonblock {
 		if err := t.Block(doneCh); err != nil {
-			return linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)
+			return linuxerr.ConvertIntr(err, linuxerr.EINTR)
 		}
 	}
 	return nil
@@ -516,6 +536,7 @@ func (s *kmsState) buildWireCommitLocked(t *kernel.Task, cand *atomicCandidate) 
 	planes := make([]kmsWirePlane, kmsNumPlanes)
 	var fenceFDs []int
 	var cleanups []func(bool)
+	remainingDamage := kmsMaxDamage
 
 	for i := range kmsNumPlanes {
 		p := &cand.planes[i]
@@ -536,9 +557,10 @@ func (s *kmsState) buildWireCommitLocked(t *kernel.Task, cand *atomicCandidate) 
 			blendMode: p.blendMode,
 			fenceIdx:  -1,
 		}
-		if p.damageBlobID != 0 {
+		if p.fbID != 0 && p.damageBlobID != 0 && remainingDamage > 0 {
 			if blob, ok := s.blobs[p.damageBlobID]; ok {
-				n := min(len(blob.data)/sizeDrmModeRect, kmsMaxDamage)
+				n := min(len(blob.data)/sizeDrmModeRect, remainingDamage)
+				remainingDamage -= n
 				wp.damage = make([]kmsWireRect, n)
 				for j := range n {
 					off := j * sizeDrmModeRect
@@ -582,17 +604,4 @@ func runFenceCleanups(cleanups []func(bool), sent bool) {
 	for _, fn := range cleanups {
 		fn(sent)
 	}
-}
-
-func (c *drmFD) commitCurrentState(t *kernel.Task, nonblock, wantEvent bool, userData uint64) error {
-	kms := c.dev.kms
-	kms.mu.Lock()
-	cand := kms.cloneCandidateLocked()
-	kms.mu.Unlock()
-	return c.executeCommit(t, nil, &cand, commitOpts{
-		nonblock:     nonblock,
-		wantEvent:    wantEvent,
-		allowModeset: true,
-		userData:     userData,
-	})
 }

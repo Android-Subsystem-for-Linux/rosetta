@@ -3,6 +3,8 @@
 package virtgpu
 
 import (
+	"math"
+
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -65,8 +67,10 @@ func (c *drmFD) ioctlSyncobjCreate(ctx context.Context, io usermem.IO, addr host
 	put32(buf[:], 0, handle)
 	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
 		c.mu.Lock()
-		delete(c.syncobjs, handle)
-		sobj.decRef(c.conn)
+		if cur, ok := c.syncobjs[handle]; ok && cur == sobj {
+			delete(c.syncobjs, handle)
+			sobj.decRef(c.conn)
+		}
 		c.mu.Unlock()
 		return err
 	}
@@ -221,8 +225,10 @@ func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hosta
 	put32(buf[:], 0, newHandle)
 	if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
 		c.mu.Lock()
-		delete(c.syncobjs, newHandle)
-		sfd.sobj.decRef(c.conn)
+		if cur, ok := c.syncobjs[newHandle]; ok && cur == sfd.sobj {
+			delete(c.syncobjs, newHandle)
+			sfd.sobj.decRef(c.conn)
+		}
 		c.mu.Unlock()
 		return err
 	}
@@ -406,9 +412,9 @@ func (c *drmFD) ioctlSyncobjQuery(ctx context.Context, io usermem.IO, addr hosta
 	return err
 }
 
-func (c *drmFD) ioctlSyncobjTransfer(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+func (c *drmFD) ioctlSyncobjTransfer(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjTransfer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	if u32At(buf[:], 28) != 0 {
@@ -421,6 +427,30 @@ func (c *drmFD) ioctlSyncobjTransfer(ctx context.Context, io usermem.IO, addr ho
 	flags := u32At(buf[:], 24)
 	if flags&^uint32(drmSyncobjWaitFlagsWaitForSubmit) != 0 {
 		return linuxerr.EINVAL
+	}
+
+	if flags&drmSyncobjWaitFlagsWaitForSubmit != 0 {
+		c.mu.Lock()
+		src, okSrc := c.syncobjs[srcHandle]
+		_, okDst := c.syncobjs[dstHandle]
+		if okSrc && okDst {
+			src.incRef()
+		}
+		c.mu.Unlock()
+		if !okSrc || !okDst {
+			return linuxerr.ENOENT
+		}
+		_, err := waitSyncobjSlice(
+			t,
+			[]*drmSyncobj{src},
+			[]uint64{srcPoint},
+			drmSyncobjWaitFlagsWaitAvailable|drmSyncobjWaitFlagsWaitForSubmit,
+			math.MaxInt64,
+		)
+		src.decRef(nil)
+		if err != nil {
+			return err
+		}
 	}
 
 	c.mu.Lock()

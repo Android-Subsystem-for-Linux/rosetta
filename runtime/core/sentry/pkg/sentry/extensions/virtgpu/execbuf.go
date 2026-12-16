@@ -259,6 +259,9 @@ func execHostFlags(flags uint32, needFence bool) uint32 {
 func (c *drmFD) submitExec(boHandles []uint32, ringIdx uint8, hostFlags uint32, cmd []byte) ([]*gemObject, int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.ctxID == 0 {
+		return nil, -1, linuxerr.EINVAL
+	}
 	objs := make([]*gemObject, 0, len(boHandles))
 	for _, h := range boHandles {
 		entry, ok := c.handles[h]

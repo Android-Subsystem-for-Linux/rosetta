@@ -260,16 +260,35 @@ func (c *drmFD) allocHandleLocked(obj *gemObject, attached bool, attachedCtx uin
 	return h
 }
 
-func (c *drmFD) rollbackHandle(handle uint32) {
+// addHandleRefLocked binds count handle references to obj (deduplicating any
+// existing handle for obj on this drmFD). Caller transfers one ref on obj; if
+// reused is true, the caller must release that extra ref outside c.mu.
+func (c *drmFD) addHandleRefLocked(obj *gemObject, count uint32) (uint32, bool) {
+	for handle, existing := range c.handles {
+		if existing.obj == obj {
+			existing.refCount += count
+			return handle, true
+		}
+	}
+	h := c.allocHandleLocked(obj, false, 0)
+	c.handles[h].refCount = count
+	return h, false
+}
+
+func (c *drmFD) rollbackHandle(handle uint32, expected *gemObject, count uint32) {
 	c.mu.Lock()
 	entry, ok := c.handles[handle]
 	var releaseObj *gemObject
-	if ok {
-		delete(c.handles, handle)
-		if c.conn != nil && entry.attached {
-			_ = c.conn.ctxDetachResource(entry.attachedCtx, entry.obj.resHandle)
+	if ok && entry.obj == expected {
+		if entry.refCount > count {
+			entry.refCount -= count
+		} else {
+			delete(c.handles, handle)
+			if c.conn != nil && entry.attached {
+				_ = c.conn.ctxDetachResource(entry.attachedCtx, entry.obj.resHandle)
+			}
+			releaseObj = entry.obj
 		}
-		releaseObj = entry.obj
 	}
 	c.mu.Unlock()
 	if releaseObj != nil {
@@ -508,7 +527,7 @@ func (c *drmFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.S
 	case drmNRSyncobjQuery:
 		return 0, c.ioctlSyncobjQuery(ctx, io, addr, usize)
 	case drmNRSyncobjTransfer:
-		return 0, c.ioctlSyncobjTransfer(ctx, io, addr, usize)
+		return 0, c.ioctlSyncobjTransfer(t, io, addr, usize)
 	case drmNRSyncobjTimelineSignal:
 		return 0, c.ioctlSyncobjTimelineSignal(ctx, io, addr, usize)
 	case drmNRSyncobjEventfd:

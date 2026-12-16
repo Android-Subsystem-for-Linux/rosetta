@@ -326,6 +326,9 @@ func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.
 	if !ok {
 		return linuxerr.ENOENT
 	}
+	if entry.obj.kind != gemKindVirtgpu || !entry.attached || entry.attachedCtx == 0 {
+		return linuxerr.EINVAL
+	}
 	conn, err := c.ensureConnLocked()
 	if err != nil {
 		return err
@@ -351,7 +354,7 @@ func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.
 		offset:      uint64(u32At(buf[:], 32)),
 		stride:      u32At(buf[:], 36),
 		layerStride: u32At(buf[:], 40),
-		ctxID:       c.ctxID,
+		ctxID:       entry.attachedCtx,
 		resID:       entry.obj.resHandle,
 	}
 	if err := conn.transfer3D(cmdType, args, efd); err != nil {

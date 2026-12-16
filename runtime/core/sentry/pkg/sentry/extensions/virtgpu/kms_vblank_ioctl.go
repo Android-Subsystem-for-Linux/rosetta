@@ -53,6 +53,9 @@ func (c *drmFD) ioctlWaitVBlank(t *kernel.Task, io usermem.IO, addr hostarch.Add
 			eventType: drmEventVBlank,
 		}
 		kms.vblankWaiters = append(kms.vblankWaiters, w)
+		if host != nil {
+			kms.noteVBlankArmedLocked(curSeq, target)
+		}
 		kms.mu.Unlock()
 		if host != nil {
 			if err := host.waitVBlank(target); err != nil {
@@ -69,6 +72,9 @@ func (c *drmFD) ioctlWaitVBlank(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	done := make(chan struct{})
 	w := &kmsVBlankWaiter{targetSeq: target, done: done}
 	kms.vblankWaiters = append(kms.vblankWaiters, w)
+	if host != nil {
+		kms.noteVBlankArmedLocked(curSeq, target)
+	}
 	kms.mu.Unlock()
 
 	if host != nil {
@@ -165,6 +171,9 @@ func (c *drmFD) ioctlCrtcQueueSequence(ctx context.Context, io usermem.IO, addr 
 	}
 	kms.vblankWaiters = append(kms.vblankWaiters, w)
 	host := kms.client
+	if host != nil {
+		kms.noteVBlankArmedLocked(curSeq, target)
+	}
 	kms.mu.Unlock()
 	if host != nil {
 		if err := host.waitVBlank(target); err != nil {

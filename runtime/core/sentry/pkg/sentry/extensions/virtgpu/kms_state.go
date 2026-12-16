@@ -124,13 +124,18 @@ type kmsState struct {
 	magics    map[uint32]*drmFD
 
 	// Flip & VBlank tracking.
-	nextCommitID  uint64
-	pendingFlip   *kmsPendingFlip
-	flipDoneCond  chan struct{} // closed and replaced whenever pendingFlip becomes nil
-	vblankSeq     uint64
-	vblankNs      int64
-	vblankWaiters []*kmsVBlankWaiter
+	nextCommitID     uint64
+	pendingFlip      *kmsPendingFlip
+	flipDoneCond     chan struct{} // closed and replaced whenever pendingFlip becomes nil
+	vblankSeq        uint64
+	vblankNs         int64
+	vblankArmedUntil uint64
+	vblankWaiters    []*kmsVBlankWaiter
+	vblankReArmCh    chan uint64
+	reArmOnce        sync.Once
 }
+
+const kmsHostVBlankWindow = 240
 
 func hostMonotonicNow() int64 {
 	var ts unix.Timespec
@@ -162,15 +167,16 @@ func (s *kmsState) hostToGuestMonotonic(hostTSNs int64) int64 {
 
 func newKmsState(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, done <-chan struct{}) *kmsState {
 	s := &kmsState{
-		ctx:       ctx,
-		netns:     netns,
-		monoClock: monoClock,
-		done:      done,
-		nextObjID: 100,
-		blobs:     make(map[uint32]*kmsBlob),
-		fbs:       make(map[uint32]*kmsFB),
-		magics:    make(map[uint32]*drmFD),
-		vblankSeq: 1,
+		ctx:           ctx,
+		netns:         netns,
+		monoClock:     monoClock,
+		done:          done,
+		nextObjID:     100,
+		blobs:         make(map[uint32]*kmsBlob),
+		fbs:           make(map[uint32]*kmsFB),
+		magics:        make(map[uint32]*drmFD),
+		vblankSeq:     1,
+		vblankReArmCh: make(chan uint64, 1),
 	}
 	s.vblankNs = s.guestMonotonicNow()
 	s.initPlanesLocked()
@@ -303,6 +309,9 @@ func (s *kmsState) connectHost(kmsSocket string) {
 	s.mu.Lock()
 	if !client.closed.Load() {
 		s.client = client
+		s.reArmOnce.Do(func() {
+			go s.vblankReArmLoop()
+		})
 	}
 	if err == nil {
 		s.applyDisplayLocked(info)
@@ -374,6 +383,7 @@ func (s *kmsState) onFlipComplete(commitID, seq uint64, tsNs int64, presentFence
 		pf = nil
 	}
 	readyWaiters := s.popReadyVBlankWaitersLocked(seq)
+	reArmTarget := s.nextVBlankReArmLocked(seq)
 	s.mu.Unlock()
 
 	if pf != nil {
@@ -393,6 +403,9 @@ func (s *kmsState) onFlipComplete(commitID, seq uint64, tsNs int64, presentFence
 		_ = unixClose(presentFenceFD)
 	}
 	deliverVBlankWaiters(readyWaiters, seq, tsNs)
+	if reArmTarget != 0 {
+		s.scheduleVBlankReArm(reArmTarget)
+	}
 }
 
 func (s *kmsState) onVBlank(seq uint64, tsNs int64) {
@@ -406,8 +419,68 @@ func (s *kmsState) onVBlank(seq uint64, tsNs int64) {
 	tsNs = max(s.vblankNs, s.hostToGuestMonotonic(tsNs))
 	s.vblankNs = tsNs
 	readyWaiters := s.popReadyVBlankWaitersLocked(seq)
+	reArmTarget := s.nextVBlankReArmLocked(seq)
 	s.mu.Unlock()
 	deliverVBlankWaiters(readyWaiters, seq, tsNs)
+	if reArmTarget != 0 {
+		s.scheduleVBlankReArm(reArmTarget)
+	}
+}
+
+func (s *kmsState) noteVBlankArmedLocked(curSeq, target uint64) {
+	capped := min(target, curSeq+kmsHostVBlankWindow)
+	if capped > s.vblankArmedUntil {
+		s.vblankArmedUntil = capped
+	}
+}
+
+func (s *kmsState) nextVBlankReArmLocked(seq uint64) uint64 {
+	if s.client == nil || len(s.vblankWaiters) == 0 || seq < s.vblankArmedUntil {
+		return 0
+	}
+	var maxTarget uint64
+	for _, w := range s.vblankWaiters {
+		if w.targetSeq > maxTarget {
+			maxTarget = w.targetSeq
+		}
+	}
+	if maxTarget <= seq {
+		return 0
+	}
+	s.vblankArmedUntil = min(maxTarget, seq+kmsHostVBlankWindow)
+	return maxTarget
+}
+
+func (s *kmsState) scheduleVBlankReArm(target uint64) {
+	select {
+	case s.vblankReArmCh <- target:
+	default:
+		// Channel already holds a pending re-arm; replace with max target.
+		select {
+		case prev := <-s.vblankReArmCh:
+			if prev > target {
+				target = prev
+			}
+		default:
+		}
+		select {
+		case s.vblankReArmCh <- target:
+		default:
+		}
+	}
+}
+
+func (s *kmsState) vblankReArmLoop() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case target := <-s.vblankReArmCh:
+			if host := s.hostClient(); host != nil {
+				_ = host.waitVBlank(target)
+			}
+		}
+	}
 }
 
 func (s *kmsState) onHostDisconnected(c *kmsClient) {

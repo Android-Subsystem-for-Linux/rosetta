@@ -36,7 +36,7 @@ func copyDRMString(ctx context.Context, io usermem.IO, buf []byte, lenOff, ptrOf
 	userLen := u64At(buf, lenOff)
 	userPtr := u64At(buf, ptrOff)
 	if userPtr != 0 && userLen > 0 {
-		n := min(int(userLen), len(val))
+		n := int(min(userLen, uint64(len(val))))
 		if _, err := io.CopyOut(ctx, hostarch.Addr(userPtr), []byte(val[:n]), usermem.IOOpts{}); err != nil {
 			return err
 		}
