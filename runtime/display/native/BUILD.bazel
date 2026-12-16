@@ -332,6 +332,8 @@ test_suite(
     tests = [
         "@gfxstream//common/utils:glsl_preprocess_test",
         "@gfxstream//guest/GLESv2_enc:sampler_external_rewrite_test",
+        "@gfxstream//guest/OpenglCodecCommon:gl_shared_group_test",
+        "@gfxstream//guest/OpenglSystemCommon:pipe_write_coalescer_test",
         "@gfxstream//host/gl/glestranslator/gles_v2:adreno_shader_workaround_test",
     ],
 )

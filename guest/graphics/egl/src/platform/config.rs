@@ -2,6 +2,17 @@ use super::*;
 use crate::{
     bridge::sys,
     display::{Display, Platform},
+    logic,
+};
+
+const _: () = {
+    assert!(logic::DRM_FORMAT_ABGR8888 == sys::ASL_DRM_RGBA);
+    assert!(logic::DRM_FORMAT_ARGB8888 == sys::ASL_DRM_BGRA);
+    assert!(logic::DRM_FORMAT_XRGB8888 == sys::ASL_DRM_XRGB);
+    assert!(logic::DRM_FORMAT_XBGR8888 == sys::ASL_DRM_XBGR);
+    assert!(logic::DRM_FORMAT_ABGR2101010 == sys::ASL_DRM_ABGR2101010);
+    assert!(logic::DRM_FORMAT_XBGR2101010 == sys::ASL_DRM_XBGR2101010);
+    assert!(logic::DRM_FORMAT_ABGR16161616F == sys::ASL_DRM_ABGR16161616F);
 };
 
 fn attribute(d: &Display, c: EGLConfig, key: u32) -> Option<i32> {
@@ -23,14 +34,7 @@ fn gbm_visual_id(d: &Display, c: EGLConfig) -> Option<u32> {
     let g = attribute(d, c, e::GREEN_SIZE)?;
     let b = attribute(d, c, e::BLUE_SIZE)?;
     let a = attribute(d, c, e::ALPHA_SIZE)?;
-    match (r, g, b, a) {
-        (8, 8, 8, 8) => Some(sys::ASL_DRM_BGRA),
-        (8, 8, 8, 0) => Some(sys::ASL_DRM_XRGB),
-        (10, 10, 10, 2) => Some(sys::ASL_DRM_ABGR2101010),
-        (10, 10, 10, 0) => Some(sys::ASL_DRM_XBGR2101010),
-        (16, 16, 16, 16) => Some(sys::ASL_DRM_ABGR16161616F),
-        _ => None,
-    }
+    logic::gbm_visual_id_for_rgba(r, g, b, a)
 }
 
 fn gbm_config_matches_visual(d: &Display, c: EGLConfig, visual: u32) -> bool {
@@ -42,14 +46,7 @@ fn gbm_config_matches_visual(d: &Display, c: EGLConfig, visual: u32) -> bool {
     ) else {
         return false;
     };
-    match visual {
-        sys::ASL_DRM_BGRA | sys::ASL_DRM_RGBA => (r, g, b, a) == (8, 8, 8, 8),
-        sys::ASL_DRM_XRGB | sys::ASL_DRM_XBGR => (r, g, b, a) == (8, 8, 8, 0),
-        sys::ASL_DRM_ABGR2101010 => (r, g, b, a) == (10, 10, 10, 2),
-        sys::ASL_DRM_XBGR2101010 => (r, g, b, a) == (10, 10, 10, 0),
-        sys::ASL_DRM_ABGR16161616F => (r, g, b, a) == (16, 16, 16, 16),
-        _ => false,
-    }
+    logic::gbm_visual_matches_rgba(visual, r, g, b, a)
 }
 
 fn supports_window(d: &Display, c: EGLConfig) -> bool {

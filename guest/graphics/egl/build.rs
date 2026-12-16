@@ -47,6 +47,7 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
             "EGL_EXT_image_dma_buf_import_modifiers",
             "EGL_KHR_swap_buffers_with_damage",
             "EGL_EXT_swap_buffers_with_damage",
+            "EGL_EXT_buffer_age",
             "EGL_KHR_fence_sync",
             "EGL_KHR_wait_sync",
             "EGL_KHR_image",
@@ -95,6 +96,7 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
                 | "BindAPI"
                 | "QueryAPI"
                 | "QueryContext"
+                | "QuerySurface"
                 | "CreateWindowSurface"
                 | "CreatePlatformWindowSurface"
                 | "CreatePlatformWindowSurfaceEXT"

@@ -76,6 +76,12 @@ pub struct Binding {
     // A separately bound read surface survives eglDestroySurface until unbind.
     read: Option<Arc<Mutex<Window>>>,
 }
+
+impl Binding {
+    pub fn draw_surface(&self) -> usize {
+        self.surfaces[0]
+    }
+}
 struct ThreadBinding(RefCell<Binding>);
 
 impl ThreadBinding {

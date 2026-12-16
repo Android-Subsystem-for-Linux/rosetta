@@ -12,6 +12,7 @@ struct WaylandWindow {
     slots: Vec<Slot>,
     native: native::Window,
     current: usize,
+    frame_seq: u64,
     failed: bool,
     interval_bounds: RangeInclusive<i32>,
 }
@@ -36,6 +37,7 @@ impl WaylandWindow {
             slots: vec![first],
             native,
             current: 0,
+            frame_seq: 0,
             failed: false,
             interval_bounds,
         };
@@ -50,6 +52,15 @@ impl WaylandWindow {
     fn interval(&mut self, value: i32) {
         self.display
             .interval(value.clamp(*self.interval_bounds.start(), *self.interval_bounds.end()));
+    }
+
+    fn buffer_age(&self) -> i32 {
+        let slot = &self.slots[self.current];
+        crate::logic::compute_buffer_age(
+            self.frame_seq,
+            slot.last_submitted,
+            slot.size == self.display.size(),
+        )
     }
 
     fn swap(&mut self, damage: Option<&[i32]>, backend_swap: impl FnOnce() -> bool) -> Result<()> {
@@ -83,7 +94,9 @@ impl WaylandWindow {
         if !backend_swap() {
             return Err("gfxstream eglSwapBuffers failed".into());
         }
+        self.frame_seq = self.frame_seq.saturating_add(1);
         let submitted = &mut self.slots[self.current];
+        submitted.last_submitted = Some(self.frame_seq);
         let fence = self.native.take(&mut submitted.buffer)?;
         self.current = next;
         self.display.submit(submitted, fence, damage)
@@ -132,6 +145,13 @@ impl Window {
     pub fn interval(&mut self, value: i32) {
         if let WindowKind::Wayland(w) = &mut self.0 {
             w.interval(value);
+        }
+    }
+
+    pub fn buffer_age(&self) -> i32 {
+        match &self.0 {
+            WindowKind::Wayland(w) => w.buffer_age(),
+            WindowKind::Gbm(w) => w.buffer_age(),
         }
     }
 

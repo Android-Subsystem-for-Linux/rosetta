@@ -254,58 +254,42 @@ pub unsafe fn QueryContext(
     )
 }
 
+const _: () = {
+    assert!(crate::logic::EGL_NONE == e::NONE);
+    assert!(crate::logic::EGL_CONTEXT_MAJOR_VERSION_KHR == e::CONTEXT_MAJOR_VERSION_KHR);
+    assert!(crate::logic::EGL_CONTEXT_FLAGS_KHR == e::CONTEXT_FLAGS_KHR);
+    assert!(crate::logic::EGL_CONTEXT_OPENGL_DEBUG == e::CONTEXT_OPENGL_DEBUG);
+    assert!(
+        crate::logic::EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE == e::CONTEXT_OPENGL_FORWARD_COMPATIBLE
+    );
+    assert!(crate::logic::EGL_CONTEXT_OPENGL_ROBUST_ACCESS == e::CONTEXT_OPENGL_ROBUST_ACCESS);
+    assert!(
+        crate::logic::EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
+            == e::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
+    );
+    assert!(crate::logic::EGL_NO_RESET_NOTIFICATION == e::NO_RESET_NOTIFICATION);
+    assert!(crate::logic::EGL_LOSE_CONTEXT_ON_RESET == e::LOSE_CONTEXT_ON_RESET);
+    assert!(crate::logic::EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR == e::CONTEXT_OPENGL_DEBUG_BIT_KHR);
+    assert!(
+        crate::logic::EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR
+            == e::CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR
+    );
+    assert!(
+        crate::logic::EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR
+            == e::CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR
+    );
+};
+
 unsafe fn normalize_gles_context_attrs(mut a: *const i32) -> (Vec<i32>, Option<usize>) {
-    let mut out = Vec::new();
-    let mut flags_idx: Option<usize> = None;
-    let mut major_idx: Option<usize> = None;
-    let mut extra_flags: i32 = 0;
+    let mut pairs = Vec::new();
     // SAFETY: `a` is either null or an EGL_NONE-terminated attribute list.
     unsafe {
         while !a.is_null() && *a != e::NONE as i32 {
-            let k = *a as u32;
-            let v = *a.add(1);
+            pairs.push((*a as u32, *a.add(1)));
             a = a.add(2);
-            match k {
-                e::CONTEXT_MAJOR_VERSION_KHR => {
-                    if v == 2 {
-                        major_idx = Some(out.len() + 1);
-                    }
-                    out.extend([k as i32, v]);
-                }
-                e::CONTEXT_FLAGS_KHR => {
-                    flags_idx = Some(out.len() + 1);
-                    out.extend([k as i32, v]);
-                }
-                e::CONTEXT_OPENGL_DEBUG => {
-                    if v != 0 {
-                        extra_flags |= e::CONTEXT_OPENGL_DEBUG_BIT_KHR as i32;
-                    }
-                }
-                e::CONTEXT_OPENGL_FORWARD_COMPATIBLE => {
-                    if v != 0 {
-                        extra_flags |= e::CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR as i32;
-                    }
-                }
-                e::CONTEXT_OPENGL_ROBUST_ACCESS => {
-                    if v != 0 {
-                        extra_flags |= e::CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR as i32;
-                    }
-                }
-                e::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
-                    if v as u32 == e::NO_RESET_NOTIFICATION => {}
-                _ => out.extend([k as i32, v]),
-            }
         }
     }
-    if extra_flags != 0 {
-        if let Some(idx) = flags_idx {
-            out[idx] |= extra_flags;
-        } else {
-            out.extend([e::CONTEXT_FLAGS_KHR as i32, extra_flags]);
-        }
-    }
-    out.push(e::NONE as i32);
-    (out, major_idx)
+    crate::logic::normalize_gles_context_attrs_pairs(&pairs)
 }
 
 pub unsafe fn CreateContext(

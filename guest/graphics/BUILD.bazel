@@ -212,3 +212,13 @@ graphics_assets_bundle(
         ":zink_opengl_so": "libOpenGL_zink.so",
     },
 )
+
+test_suite(
+    name = "mobileglues_tests",
+    tests = [
+        "@mobileglues//:framebuffer_shuffle_test",
+        "@mobileglues//:pixel_size_test",
+        "@mobileglues//:reserved_identifiers_test",
+        "@mobileglues//:uniform_declarations_test",
+    ],
+)

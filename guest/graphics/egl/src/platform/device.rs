@@ -18,6 +18,7 @@ const EXTRA_DISPLAY_EXTENSIONS: &[&str] = &[
     "EGL_EXT_device_query",
     "EGL_KHR_swap_buffers_with_damage",
     "EGL_EXT_swap_buffers_with_damage",
+    "EGL_EXT_buffer_age",
     "EGL_KHR_get_all_proc_addresses",
 ];
 

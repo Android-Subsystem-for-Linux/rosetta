@@ -21,8 +21,8 @@ flowchart TB
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
 | `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 4 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建、独占 KMS 显示状态栏适配） |
-| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 8 个提交（`$ORIGIN` 配置目录解析与惰性初始化、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 10 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 生命周期修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 注入与 deferred AHB layout、`EGL_KHR_no_config_context` 透传、Mesa `glcpp` 与 Adreno GLES/Vulkan struct I/O 降级、32 MiB 共享环形纹理上传、EGL/GLES 校验与非 goldfish refcount pipe 修复） |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 11 个提交（`$ORIGIN` 配置目录解析与惰性初始化、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 12 个提交（`xcb` 依赖限定 Linux、无 stencil EGLConfig、GL+VK 共存与 AHB 生命周期修复、Android AHB→EGLImage 零拷贝互操作与 `COMPOSER_OVERLAY` 导出、未映射范围同步与 Vulkan 1.1 `vkQueueSubmit2` 降级、外部预打开 `libvulkan.so` 注入与 deferred AHB layout、`EGL_KHR_no_config_context` 透传、Mesa `glcpp` 与 Adreno GLES/Vulkan struct I/O 降级、32 MiB 共享环形纹理上传、EGL/GLES 校验与非 goldfish refcount pipe 修复、`virtio-gpu-pipe` 写合批与单线程异步缓冲更新、原生上下文创建失败如实上报） |
 | `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
 
 ---
@@ -91,9 +91,12 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`egl: isolate EGL dispatch and export GLX and ARB entry points`** 通过 `mg_egl_dispatch` 分发隐藏的 EGL 符号，支持 `RTLD_LOCAL` 查找并导出 GLX 和 ARB 兼容符号。
 - **`config: resolve default config directory relative to library $ORIGIN`**：按共享库 `$ORIGIN` 解析默认配置目录（`/mnt/asl/opt/graphics/share/mobileglues`）；
 - **`gl: support GL_OES_EGL_image, legacy GLSL lowering, and original shader source queries`**：补全 `GL_OES_EGL_image`（`glEGLImageTargetTexture2DOES` / `glEGLImageTargetRenderbufferStorageOES` 及纹理状态同步）、修复 `replace_line_starting_with` 并将 GLSL `< 140`/compatibility 降级到 `#version 330` 核心配合 SPIRV-Cross 清除自动分配的阶段 I/O location（保留 `glBindAttribLocation` 与按名 varying 链接）、记录原始着色器源码供 `glGetShaderiv(GL_SHADER_SOURCE_LENGTH)` / `glGetShaderSource` 查询，使 `Xwayland` glamor 与旧版桌面 GL 程序在 MobileGlues 上正常硬件加速；
-- **`build: add native Bazel targets with portable TLS linking`** 使用 Bzlmod 构建 Linux 和 Android 的 `libmobileglues.so`、宿主 `glslangValidator` 和三项无 GPU 单测。Linux 隐藏公共 EGL 符号，由编译器按可见性选择 TLS 模型。Android 库保持 16 KB 页对齐。
+- **`build: add native Bazel targets with portable TLS linking`** 使用 Bzlmod 构建 Linux 和 Android 的 `libmobileglues.so`、宿主 `glslangValidator` 和无 GPU 单测。Linux 隐藏公共 EGL 符号，由编译器按可见性选择 TLS 模型。Android 库保持 16 KB 页对齐。
 - **`glx: export standard GLX 1.0-1.4 no-op stubs`** 按 `glXQueryExtension() == 0` 语义补全标准 GLX 1.0–1.4 入口（`glXChooseFBConfig`、`glXMakeCurrent`、`glXChooseVisual` 等），使链接 `libGL.so.1`/`libGLX.so.0` 的二进制（如 Qt6 `libQt6Gui.so.6`/KWin 6、GStreamer `libgstgl`）在纯 Wayland/DRM 环境下零 `LD_PRELOAD` 直接装载。
 - **`init/config: lazily initialize hidden-EGL MobileGlues and honor $ORIGIN config`** 在 Linux 隐藏 EGL 模式（`MG_NO_PUBLIC_EGL`）下移除 `.init_array` 构造期急切初始化，改为在 `mg_egl_dispatch()` / `glXGetProcAddress()` 首次被桌面 GL 调用时经 `std::call_once` 惰性初始化，并在 `$ORIGIN` 解析到 `config.json` 时标记 `is_custom_mg_dir = true`（避免回退默认配置）及修正未登记外部 `EGLDisplay` 的 `mg_display_release` 返回值。
+- **`egl: accept desktop context attributes as EGL 1.5 specifies`** 请求的桌面 GL 版本低于 3.2（或未给主版本）时按 EGL 1.5 §3.7.1.1 忽略 `EGL_CONTEXT_OPENGL_PROFILE_MASK`，并接受 `EGL_LOSE_CONTEXT_ON_RESET` 复位策略，使 Qt 6 QtQuick 的 `QSurfaceFormat` 不再得到 `EGL_BAD_MATCH`（`3009`）而回退软件渲染。
+- **`glsl: restore user identifiers renamed by SPIRV-Cross`** 转换后的 ESSL 中，凡是原始 GLSL 里出现过的 `_<数字>`、`_<数字>_*`、`_m<数字>` 名字从 `_RESERVED_IDENTIFIER_FIXUP*` 还原（同名 SPIRV-Cross 临时变量先改为 `_mg_spv*`），恢复 Qt 6 `qsb` 着色器的按名 uniform 查询；着色器缓存键随之换代。附 `reserved_identifiers_test`。
+- **`gl: map default-framebuffer buffers to GL_BACK and implement glDepthRange`** 默认帧缓冲上的 `glDrawBuffers`/`glReadBuffer` 把桌面 GL 的 `GL_BACK_LEFT`/`GL_FRONT_LEFT`/`GL_FRONT`/`GL_LEFT`/`GL_FRONT_AND_BACK` 映射为 GLES 唯一合法的 `GL_BACK`（消除每帧 `GL_INVALID_OPERATION`），并把原先的空桩 `glDepthRange` 转发为 `glDepthRangef`。`framebuffer_shuffle_test` 覆盖默认帧缓冲映射。
 
 ### `3rdparty/gfxstream`
 
@@ -107,6 +110,8 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`gles/virtgpu: fix blit eglImageTex AHB leak, lazy mLinear backing, and expose GL_EXT_read_format_bgra`** 修复 `ColorBufferGl` blit 路径的 AHB 引用泄漏，惰性分配 `mLinear` 后备缓冲并暴露 `GL_EXT_read_format_bgra`。
 - **`host/vulkan: lower non-Block struct I/O variables on Qualcomm GPUs`** 在 `vkCreateShaderModule` 中针对高通（Qualcomm `vendorID == 0x5143`）驱动将非 `Block` 装饰的 `OpTypeStruct` `Input`/`Output` 接口变量展开为连续 Vulkan `Location` 标量/向量/数组变量（如 GTK4 GSK Vulkan 全部 34 个着色器的 `Rect`/`RoundedRect` varying），规避 `libllvm-glnext.so` 在 `vkCreateGraphicsPipelines` 中的空指针解引用崩溃，并附带独立 SPIR-V 改写单测。
 - **`gl/egl: fix EGL_VENDOR corruption, GL_CLAMP_TO_BORDER validation, and non-goldfish refcount pipe probe`** 仅在 `name == EGL_EXTENSIONS` 时拼接 `EGL_KHR_create_context` 以修复 `EGL_VENDOR` 被污染；在 `GLESv2Validation` 放行 `GL_CLAMP_TO_BORDER` 纹理/采样器寻址模式消除 `GL_INVALID_ENUM`；在 `egl_pbuffer_surface_t::init()` 仅对 `GRALLOC_TYPE_GOLDFISH` 尝试打开 `refcount` 管道，消除 `virtio-gpu` 路径上无意义的 `/dev/goldfish_pipe_dprctd` 探测报错。
+- **`gles/pipe: coalesce virtio-gpu-pipe writes and enable async buffer updates`** 在 `VirtioGpuPipeStream` 的 4 MiB `m_virtio_mapped` 中对未满 256 KiB 的单向 GL 命令流合批暂存（在读回、`glFlush`、`eglSwapBuffers` 与共享暂存环等待前显式刷出），消除高频逐调用 `DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST` 往返；在 `GLSharedGroup` 跟踪单线程上下文归属，单线程下 `glBufferData` 走异步编码（跨线程共享后自动回退同步）；启用 `AsyncUnmapBufferEnabled` 使 `glUnmapBuffer`（写映射）与 `glFlushMappedBufferRange` 走异步批处理路径；并将 `GLClientState` 的 `set vao to self` 降级为 `GFXSTREAM_VERBOSE`。写合批状态机（`PipeWriteCoalescer.h`）与共享组线程跟踪（`SharedGroupThreadTracker.h`）拆为只含头文件的组件并各附宿主单测（`pipe_write_coalescer_test`、`gl_shared_group_test`）。
+- **`host/egl: report native context creation failures`** 原厂 `eglCreateContext` 失败时 `EglOsEglDisplay::createContext` 返回空并记录错误码与存活原生上下文数，不再把 `EGL_NO_CONTEXT` 包成看似有效的上下文（之前该路径让客体拿到不能 `MakeCurrent` 的上下文，`glGetIntegerv` 全部读零）；同时修正 `EglContext` 在原生上下文缺失时对 GLES 上下文的重复释放，使失败以 `EGL_BAD_ALLOC` 回到客体而不是让显示进程崩溃。
 
 ### `3rdparty/oboe-rs`
 

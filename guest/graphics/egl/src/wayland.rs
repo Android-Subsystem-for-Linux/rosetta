@@ -173,6 +173,7 @@ static CALLBACK_LISTENER: Listener<1> = Listener([frame_done as *const c_void]);
 pub(super) struct Slot {
     pub buffer: Buffer,
     pub size: (u16, u16),
+    pub last_submitted: Option<u64>,
     wl_buffer: *mut c_void,
     busy: Arc<AtomicBool>,
     sync: Option<SlotSync>,
@@ -416,6 +417,7 @@ impl Display {
         Ok(Slot {
             buffer,
             size,
+            last_submitted: None,
             wl_buffer,
             busy,
             sync,

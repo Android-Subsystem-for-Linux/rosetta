@@ -287,3 +287,35 @@ pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
     }
     call!(SwapInterval, e::FALSE, raw, n)
 }
+
+pub unsafe fn QuerySurface(
+    d: EGLDisplay,
+    s: EGLSurface,
+    attribute: EGLint,
+    value: *mut EGLint,
+) -> EGLBoolean {
+    let Some((raw, is_logical, _window)) = display::target_with_window(d, s) else {
+        return e::FALSE;
+    };
+    if is_logical && attribute as u32 == e::BUFFER_AGE_EXT {
+        if value.is_null() {
+            backend::error(e::BAD_PARAMETER);
+            return e::FALSE;
+        }
+        let (is_current_draw, window) = display::current(|c| {
+            (
+                c.display == d as usize && c.draw_surface() == s as usize,
+                c.draw.clone(),
+            )
+        });
+        if !is_current_draw {
+            backend::error(e::BAD_SURFACE);
+            return e::FALSE;
+        }
+        let age = window.map_or(0, |w| w.lock().unwrap().buffer_age());
+        // SAFETY: `value` is verified non-null above.
+        unsafe { *value = age };
+        return e::TRUE;
+    }
+    call!(QuerySurface, e::FALSE, raw, s, attribute, value)
+}

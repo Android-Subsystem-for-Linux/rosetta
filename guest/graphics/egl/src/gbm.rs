@@ -109,7 +109,9 @@ pub(crate) struct GbmWindow {
     format: u32,
     native: native::Window,
     slots: HashMap<u32, native::Buffer>,
+    slot_submitted: HashMap<u32, u64>,
     current: u32,
+    frame_seq: u64,
     failed: bool,
 }
 
@@ -144,7 +146,9 @@ impl GbmWindow {
             format,
             native,
             slots,
+            slot_submitted: HashMap::new(),
             current,
+            frame_seq: 0,
             failed: false,
         })
     }
@@ -177,6 +181,14 @@ impl GbmWindow {
         self.native.handle()
     }
 
+    pub fn buffer_age(&self) -> i32 {
+        crate::logic::compute_buffer_age(
+            self.frame_seq,
+            self.slot_submitted.get(&self.current).copied(),
+            true,
+        )
+    }
+
     pub fn swap(&mut self, backend_swap: impl FnOnce() -> bool) -> Result<()> {
         if self.failed {
             return Err("the GBM presentation surface was lost".into());
@@ -201,7 +213,9 @@ impl GbmWindow {
         if !backend_swap() {
             return Err("gfxstream eglSwapBuffers failed on GBM surface".into());
         }
+        self.frame_seq = self.frame_seq.saturating_add(1);
         let submitted_idx = self.current;
+        self.slot_submitted.insert(submitted_idx, self.frame_seq);
         let submitted = self
             .slots
             .get_mut(&submitted_idx)

@@ -1,6 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_import")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_shared_library")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_shared_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -66,6 +66,18 @@ rust_shared_library(
         "@crates//:libc",
         "@crates//:libloading",
     ],
+)
+
+rust_test(
+    name = "egl_logic_test",
+    srcs = ["src/logic.rs"],
+    crate_name = "asl_egl_logic",
+    edition = "2024",
+)
+
+rust_clippy_test(
+    name = "egl_logic_clippy_test",
+    targets = [":egl_logic_test"],
 )
 
 rust_clippy_test(

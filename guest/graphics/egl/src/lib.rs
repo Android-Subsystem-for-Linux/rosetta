@@ -5,6 +5,7 @@ mod bridge;
 mod desktop_gl;
 mod display;
 mod gbm;
+mod logic;
 mod native;
 mod platform;
 mod syncobj;
