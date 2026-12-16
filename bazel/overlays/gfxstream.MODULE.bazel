@@ -2,49 +2,55 @@
 # libdrm, Mako/MarkupSafe/PyYAML, and Mesa's isolated magma-gpu Rust crates).
 # Reuses @protobuf, @rules_rust, @rules_python, and @ndk_tools from root.
 
-_git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+gfxstream_remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps", isolate = True)
 
-_git_repository(
+gfxstream_remote_deps.archive(
     name = "libdrm",
     build_file = "//bazel/overlays:libdrm.BUILD.bazel",
-    commit = "f241f822cebbd681e46201b16685a827eb024736",
-    remote = "https://android.googlesource.com/platform/external/libdrm.git",
+    strip_prefix = "libdrm-2.4.124",
+    url = "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz",
 )
 
-_git_repository(
+gfxstream_remote_deps.archive(
     name = "mako",
     build_file = "@gfxstream//third_party/mako:BUILD.mako.bazel",
-    commit = "51505647100b7cf20a79b496bc12dec379ac9cdc",  # 1.3.0
-    remote = "https://github.com/sqlalchemy/mako",
+    strip_prefix = "mako-51505647100b7cf20a79b496bc12dec379ac9cdc",
+    url = "https://github.com/sqlalchemy/mako/archive/51505647100b7cf20a79b496bc12dec379ac9cdc.tar.gz",
 )
 
-_git_repository(
+gfxstream_remote_deps.archive(
     name = "markupsafe",
     build_file = "@gfxstream//third_party/markupsafe:BUILD.markupsafe.bazel",
-    commit = "63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a",  # 2.0.1
-    remote = "https://github.com/pallets/markupsafe",
+    strip_prefix = "markupsafe-63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a",
+    url = "https://github.com/pallets/markupsafe/archive/63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a.tar.gz",
 )
 
-_git_repository(
+gfxstream_remote_deps.archive(
     name = "pyyaml",
     build_file = "@gfxstream//third_party/pyyaml:BUILD.pyyaml.bazel",
-    commit = "41309b0bcb4559edb1d691d47199035ef539d785",  # 6.0.2
-    remote = "https://github.com/yaml/pyyaml.git",
+    strip_prefix = "pyyaml-41309b0bcb4559edb1d691d47199035ef539d785",
+    url = "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz",
 )
 
-_git_repository(
+gfxstream_remote_deps.archive(
     name = "mesa",
     build_file = "@gfxstream//third_party/mesa:BUILD.mesa.bazel",
-    commit = "6e4a77089e1db6cb6269ec694de3a1a131f96689",
-    patch_args = [
-        "-p1",
-        "--ignore-whitespace",
-    ],
+    extra_patch_args = ["--ignore-whitespace"],
     patches = [
         "@gfxstream//third_party/mesa:PATCH.0001_disable_vk_envvar_modification_for_testing.patch",
         "//bazel/overlays:mesa_guest_vulkan.patch",
     ],
-    remote = "https://android.googlesource.com/platform/external/mesa3d.git",
+    strip_prefix = "mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689",
+    url = "https://gitlab.freedesktop.org/mesa/mesa/-/archive/6e4a77089e1db6cb6269ec694de3a1a131f96689/mesa-6e4a77089e1db6cb6269ec694de3a1a131f96689.tar.gz",
+)
+
+use_repo(
+    gfxstream_remote_deps,
+    "libdrm",
+    "mako",
+    "markupsafe",
+    "mesa",
+    "pyyaml",
 )
 
 mesa_crate_deps = use_extension(

@@ -66,7 +66,7 @@ def _remote_deps_impl(mctx):
     for tag in archive_tags:
         kwargs = {
             "name": tag.name,
-            "patch_args": ["-p{}".format(tag.patch_strip)] if tag.patches else [],
+            "patch_args": (["-p{}".format(tag.patch_strip)] + list(tag.extra_patch_args)) if tag.patches else [],
             "patches": tag.patches,
             "sha256": facts[tag.url],
             "strip_prefix": tag.strip_prefix,
@@ -110,6 +110,7 @@ remote_deps = module_extension(
             "build_file_substitutions": attr.string_dict(default = {}),
             "patches": attr.label_list(default = []),
             "patch_strip": attr.int(default = 1),
+            "extra_patch_args": attr.string_list(default = []),
         }),
         "file": tag_class(attrs = {
             "name": attr.string(mandatory = True),

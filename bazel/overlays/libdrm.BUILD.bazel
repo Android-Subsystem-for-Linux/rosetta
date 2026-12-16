@@ -3,7 +3,12 @@ load("@rules_python//python:defs.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["LICENSE"])
+genrule(
+    name = "LICENSE",
+    srcs = ["meson.build"],
+    outs = ["LICENSE.txt"],
+    cmd = "sed -n '1,20s/^# \\{0,1\\}//p' $(location meson.build) > $@",
+)
 
 cc_library(
     name = "libdrm_fourcc",
