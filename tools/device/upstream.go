@@ -80,9 +80,13 @@ type upstreamRun struct {
 // runUpstream runs the original gVisor syscall tests on the device through the installed APK
 // and the host runsc, with the shards and time limits of the fixed release.
 func runUpstream(t *tool, arguments []string) error {
+	return runUpstreamWithBins(t, arguments, nil)
+}
+
+func runUpstreamWithBins(t *tool, arguments []string, binFiles map[string]string) error {
 	set := t.flags("[-arch arm64|x86_64] [-jobs 1|2] [-filter GTEST_FILTER] [-supplemental-timeout SECONDS] " +
 		"[-probe -bin DIR] [TARGET]...")
-	r := &upstreamRun{t: t, epoch: time.Now()}
+	r := &upstreamRun{t: t, epoch: time.Now(), binFiles: binFiles}
 	set.StringVar(&r.arch, "arch", "arm64", "guest architecture: arm64 or x86_64")
 	set.IntVar(&r.jobs, "jobs", 2, "shards that run at once: 1 or 2")
 	set.StringVar(&r.filter, "filter", "", "GTest filter for a diagnostic run; the result records it")
@@ -106,6 +110,7 @@ func runUpstream(t *tool, arguments []string) error {
 	}
 	r.build = filepath.Join(t.root, "tests/build/upstream", r.arch)
 	switch {
+	case len(r.binFiles) > 0:
 	case r.probe && r.bin == "":
 		binaries, err := t.bazelBuild("", "//tests/upstream:probes")
 		if err != nil {

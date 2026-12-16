@@ -1,0 +1,88 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "linux_ntsync_test_raw",
+    srcs = ["@linux_ntsync_selftests//:tools/testing/selftests/drivers/ntsync/ntsync.c"],
+    copts = [
+        "-pthread",
+        "-Wno-unused-function",
+        "-Wno-sign-compare",
+    ],
+    linkopts = ["-pthread"],
+    tags = ["manual"],
+    deps = ["@linux_ntsync_selftests//:ntsync_headers"],
+)
+
+platform_binary(
+    name = "linux_ntsync_test",
+    out = "linux_ntsync_test",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    src = ":linux_ntsync_test_raw",
+)
+
+cc_binary(
+    name = "ntsync_contract_test_raw",
+    srcs = ["contract.c"],
+    copts = [
+        "-O2",
+        "-g",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pthread",
+    ],
+    linkopts = ["-pthread"],
+    tags = ["manual"],
+    deps = ["@linux_ntsync_selftests//:ntsync_headers"],
+)
+
+platform_binary(
+    name = "ntsync_contract_test",
+    out = "ntsync_contract_test",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    src = ":ntsync_contract_test_raw",
+)
+
+cc_binary(
+    name = "ntsync_bench_test_raw",
+    srcs = ["bench.c"],
+    copts = [
+        "-O2",
+        "-g",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pthread",
+    ],
+    linkopts = ["-pthread"],
+    tags = ["manual"],
+    deps = ["@linux_ntsync_selftests//:ntsync_headers"],
+)
+
+platform_binary(
+    name = "ntsync_bench_test",
+    out = "ntsync_bench_test",
+    platform = "//bazel/platforms:linux_arm64_musl",
+    src = ":ntsync_bench_test_raw",
+)
+
+filegroup(
+    name = "all_bins",
+    srcs = [
+        ":linux_ntsync_test",
+        ":ntsync_bench_test",
+        ":ntsync_contract_test",
+    ],
+)
+
+filegroup(
+    name = "ntsync_sources",
+    srcs = [
+        "contract.c",
+        "@linux_ntsync_selftests//:manifest.json",
+        "@linux_ntsync_selftests//:tools/testing/selftests/drivers/ntsync/ntsync.c",
+    ],
+)

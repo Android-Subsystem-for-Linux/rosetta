@@ -17,12 +17,11 @@ def _parse_sha256_text(text, source_url):
         return _validate_sha256(token, source_url)
     fail("Empty SHA-256 file from {}".format(source_url))
 
-def _resolve_all_sha256s(mctx, tags):
+def _resolve_all_sha256s(mctx, entries):
     facts = {}
     pending = {}
     idx = 0
-    for tag in tags:
-        url = tag.url
+    for url, sha256_url in entries:
         if url in facts:
             continue
         cached = mctx.facts.get(url)
@@ -30,14 +29,14 @@ def _resolve_all_sha256s(mctx, tags):
             facts[url] = _validate_sha256(cached, url)
             continue
         if url in pending:
-            if pending[url][0] != tag.sha256_url:
+            if pending[url][0] != sha256_url:
                 fail("Conflicting sha256_url values for {}".format(url))
             continue
         idx += 1
-        if tag.sha256_url:
+        if sha256_url:
             out = "_sha256_{}.txt".format(idx)
-            token = mctx.download(url = tag.sha256_url, output = out, block = False)
-            pending[url] = (tag.sha256_url, out, token)
+            token = mctx.download(url = sha256_url, output = out, block = False)
+            pending[url] = (sha256_url, out, token)
         else:
             out = "_probe_{}".format(idx)
             token = mctx.download(url = url, output = out, block = False)
@@ -53,16 +52,63 @@ def _resolve_all_sha256s(mctx, tags):
         facts[url] = digest
     return facts
 
+def _remote_files_repo_impl(rctx):
+    manifest_files = {}
+    for rel_path in sorted(rctx.attr.urls.keys()):
+        url = rctx.attr.urls[rel_path]
+        digest = rctx.attr.sha256s[rel_path]
+        rctx.download(
+            url = url,
+            output = rel_path,
+            sha256 = digest,
+            executable = False,
+        )
+        manifest_files[rel_path] = digest
+    if rctx.attr.manifest_metadata:
+        manifest = dict(rctx.attr.manifest_metadata)
+        manifest["files"] = manifest_files
+        rctx.file("manifest.json", json.encode_indent(manifest, indent = "  ") + "\n", executable = False)
+    if rctx.attr.build_file:
+        rctx.symlink(rctx.path(rctx.attr.build_file), "BUILD.bazel")
+    else:
+        exports = sorted(rctx.attr.urls.keys())
+        if rctx.attr.manifest_metadata:
+            exports.append("manifest.json")
+        rctx.file(
+            "BUILD.bazel",
+            'package(default_visibility = ["//visibility:public"])\nexports_files([\n' +
+            "".join(['    "{}",\n'.format(p) for p in exports]) +
+            "])\n",
+            executable = False,
+        )
+
+_remote_files_repo = repository_rule(
+    implementation = _remote_files_repo_impl,
+    attrs = {
+        "urls": attr.string_dict(mandatory = True),
+        "sha256s": attr.string_dict(mandatory = True),
+        "build_file": attr.label(),
+        "manifest_metadata": attr.string_dict(default = {}),
+    },
+)
+
 def _remote_deps_impl(mctx):
     archive_tags = []
     file_tags = []
+    files_tags = []
     for mod in mctx.modules:
         if not mod.is_root:
             continue
         archive_tags.extend(mod.tags.archive)
         file_tags.extend(mod.tags.file)
+        files_tags.extend(mod.tags.files)
 
-    facts = _resolve_all_sha256s(mctx, archive_tags + file_tags)
+    url_entries = [(tag.url, tag.sha256_url) for tag in archive_tags + file_tags]
+    for tag in files_tags:
+        for url in tag.urls.values():
+            url_entries.append((url, ""))
+
+    facts = _resolve_all_sha256s(mctx, url_entries)
     for tag in archive_tags:
         kwargs = {
             "name": tag.name,
@@ -96,6 +142,18 @@ def _remote_deps_impl(mctx):
             sha256 = facts[tag.url],
             urls = [tag.url],
         )
+    for tag in files_tags:
+        urls = dict(tag.urls)
+        sha256s = {rel: facts[url] for rel, url in urls.items()}
+        kwargs = {
+            "name": tag.name,
+            "urls": urls,
+            "sha256s": sha256s,
+            "manifest_metadata": tag.manifest_metadata,
+        }
+        if tag.build_file:
+            kwargs["build_file"] = tag.build_file
+        _remote_files_repo(**kwargs)
     return mctx.extension_metadata(reproducible = True, facts = facts)
 
 remote_deps = module_extension(
@@ -118,6 +176,12 @@ remote_deps = module_extension(
             "sha256_url": attr.string(default = ""),
             "downloaded_file_path": attr.string(mandatory = True),
             "executable": attr.bool(default = False),
+        }),
+        "files": tag_class(attrs = {
+            "name": attr.string(mandatory = True),
+            "urls": attr.string_dict(mandatory = True),
+            "build_file": attr.label(),
+            "manifest_metadata": attr.string_dict(default = {}),
         }),
     },
 )

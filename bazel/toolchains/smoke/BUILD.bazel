@@ -100,3 +100,9 @@ platform_target(
     actual = ":smoke_c",
     platform = "//bazel/platforms:linux_x86_64_gnu",
 )
+
+platform_target(
+    name = "x86_64_gnu_cc",
+    actual = ":smoke_cc",
+    platform = "//bazel/platforms:linux_x86_64_gnu",
+)

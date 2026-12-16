@@ -1,0 +1,43 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Documentation/userspace-api/ntsync.rst",
+    "drivers/misc/ntsync.c",
+    "include/uapi/linux/ntsync.h",
+    "manifest.json",
+    "tools/testing/selftests/drivers/ntsync/Makefile",
+    "tools/testing/selftests/drivers/ntsync/ntsync.c",
+    "tools/testing/selftests/kselftest.h",
+    "tools/testing/selftests/kselftest_harness.h",
+    "tools/testing/selftests/lib.mk",
+])
+
+cc_library(
+    name = "ntsync_headers",
+    hdrs = [
+        "include/uapi/linux/ntsync.h",
+        "tools/testing/selftests/kselftest.h",
+        "tools/testing/selftests/kselftest_harness.h",
+    ],
+    includes = [
+        "include/uapi",
+        "tools/testing/selftests",
+    ],
+)
+
+filegroup(
+    name = "sources",
+    srcs = [
+        "Documentation/userspace-api/ntsync.rst",
+        "drivers/misc/ntsync.c",
+        "include/uapi/linux/ntsync.h",
+        "manifest.json",
+        "tools/testing/selftests/drivers/ntsync/Makefile",
+        "tools/testing/selftests/drivers/ntsync/ntsync.c",
+        "tools/testing/selftests/kselftest.h",
+        "tools/testing/selftests/kselftest_harness.h",
+        "tools/testing/selftests/lib.mk",
+    ],
+)

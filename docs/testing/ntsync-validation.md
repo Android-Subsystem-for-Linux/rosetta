@@ -6,21 +6,19 @@
 
 ```mermaid
 flowchart TB
-    S["固定 Linux 内核 ntsync selftests"] --> B["ntsync-build 构建原始测试 ELF"]
-    C["本项目补充契约与性能探针"] --> R["经 devtools runsc 在容器内执行"]
-    B --> R
+    S["固定 Linux 内核 ntsync selftests<br/>@linux_ntsync_selftests"] --> B["Bazel //tests/ntsync:all_bins<br/>交叉编译静态 ARM64 musl ELF"]
+    C["本项目补充契约与性能探针"] --> B
+    B --> R["经 devtools runsc 在容器内执行"]
     R --> V["核对 TAP 覆盖、退出码与原始结果"]
 ```
 
 ## 构建测试件
 
-`ntsync-build` 根据 `linux-source.json` 下载并核验固定 Linux 提交的原文件，用现有 ARM64 测试镜像和原版 Makefile 的默认编译参数生成静态 Linux ELF（只经官方 `USERLDFLAGS` 接口指定静态链接，不额外添加优化参数）。驱动与文档保留为核对输入，不编译进产品。
+固定提交（`0fcb05b72344f40806cbe810de8872f1698bf053`）的 8 个 Linux 原文件由根 `MODULE.bazel` 经 `remote_deps.files` 声明为 `@linux_ntsync_selftests`（校验和锁入 `MODULE.bazel.lock`），`//tests/ntsync:all_bins` 通过 `//bazel/platforms:linux_arm64_musl` 直接交叉编译三个静态 Linux ARM64 ELF（官方 `ntsync.c` 不额外添加优化参数，驱动与文档仅作为核对输入不编译进产品），无需宿主 Docker：
 
 ```sh
-bazel run //tools/device -- ntsync-build
+bazel build //tests/ntsync:all_bins
 ```
-
-需要已有的 `rosetta-upstream-baseline:arm64` 镜像，由 `upstream-build` 创建，见[上游测试接入](upstream-tests.md)。`-image` 可以显式选择另一构建镜像；原始文件摘要仍必须匹配。产物在 `tests/build/ntsync/`，包括原始 Linux 文件、ELF 和摘要。
 
 | 测试件 | 覆盖 |
 |---|---|
@@ -55,6 +53,6 @@ Go 测试用 `bazel run //tools/device -- go -serial <设备> -run <过滤>` 在
 
 ## 测试输入来源
 
-- Linux 提交及每个原文件的完整 SHA-256 唯一维护在 [linux-source.json](../../tests/ntsync/linux-source.json)。
-- 构建后的 ELF 摘要在 `tests/build/ntsync/elf-sha256.json`；运行输入由结果目录的 `freeze.json` 与 `staged-elf.json` 绑定。
+- Linux 提交及每个原文件的完整 SHA-256 唯一由根 [MODULE.bazel](../../MODULE.bazel)（`@linux_ntsync_selftests`）与 [MODULE.bazel.lock](../../MODULE.bazel.lock) 锁定。
+- 运行输入由结果目录的 `freeze.json`、`staged-elf.json` 与 `ntsync-results.json`（含 `linux_source` 摘要清单）绑定。
 - 原版 TAP 日志及补充测试日志在结果目录的 `logs/`，判定在 `ntsync-results.json`；完整 baseline 的输入和历史通过集合按[上游测试接入](upstream-tests.md)维护。

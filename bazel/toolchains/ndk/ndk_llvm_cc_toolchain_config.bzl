@@ -184,6 +184,11 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
             "-isystem",
             sysroot_rel + "/usr/include",
         ])
+        cxx_flags.extend([
+            "-nostdinc++",
+            "-isystem",
+            sysroot_rel + "/usr/lib/llvm-18/include/c++/v1",
+        ])
         link_flags.extend([
             "--target=" + target_triple,
             "--sysroot=" + sysroot_rel,
@@ -191,11 +196,15 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
             "-B" + sysroot_rel + "/usr/lib/gcc/x86_64-linux-gnu/16",
             "-L" + sysroot_rel + "/usr/lib/x86_64-linux-gnu",
             "-L" + sysroot_rel + "/usr/lib/gcc/x86_64-linux-gnu/16",
+            "-L" + sysroot_rel + "/usr/lib/llvm-18/lib",
+            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/llvm-18/lib",
+            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/x86_64-linux-gnu",
             "-rtlib=libgcc",
         ])
         builtin_dirs.extend([
             sysroot_rel + "/usr/include",
             sysroot_rel + "/usr/include/x86_64-linux-gnu",
+            sysroot_rel + "/usr/lib/llvm-18/include/c++/v1",
         ])
         target_cpu = "k8"
         target_libc = "gnu"
