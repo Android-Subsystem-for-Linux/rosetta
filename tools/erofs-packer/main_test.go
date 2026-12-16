@@ -21,7 +21,11 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(treeDir, "empty-sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/bin/sh", filepath.Join(treeDir, "lib", "tree-link")); err != nil {
+	sandboxBacking := filepath.Join(tmp, "execroot-lib.so")
+	if err := os.WriteFile(sandboxBacking, []byte("sandboxed-elf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sandboxBacking, filepath.Join(treeDir, "lib", "sandbox-file.so")); err != nil {
 		t.Fatal(err)
 	}
 	toolPath := filepath.Join(tmp, "tool")
@@ -105,6 +109,7 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 		{p: "opt/demo/bin", mode: fs.ModeDir | 0o555},
 		{p: "opt/demo/bin/tool", mode: 0o555},
 		{p: "opt/demo/lib/libdemo.so", mode: 0o555},
+		{p: "opt/demo/lib/sandbox-file.so", mode: 0o555},
 		{p: "opt/demo/README.txt", mode: 0o444},
 		{p: "opt/demo/empty-sub", mode: fs.ModeDir | 0o555},
 		{p: "run", mode: fs.ModeDir | 0o555},
@@ -125,6 +130,10 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	if err != nil || !bytes.Equal(gotLib, largeLib) {
 		t.Fatalf("read large lib: len=%d err=%v", len(gotLib), err)
 	}
+	gotSandboxed, err := fs.ReadFile(img, "opt/demo/lib/sandbox-file.so")
+	if err != nil || string(gotSandboxed) != "sandboxed-elf" {
+		t.Fatalf("read sandbox-file.so: got=%q err=%v", string(gotSandboxed), err)
+	}
 	entries, err := fs.ReadDir(img, "run/empty")
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("run/empty entries=%v err=%v, want empty", entries, err)
@@ -136,7 +145,6 @@ func TestPackDeterministicAndLayout(t *testing.T) {
 	for link, want := range map[string]string{
 		"opt/demo/bin/tool-alias":   "tool",
 		"opt/demo/lib/libdemo.so.1": "libdemo.so",
-		"opt/demo/lib/tree-link":    "/bin/sh",
 	} {
 		got, err := rl.ReadLink(link)
 		if err != nil || got != want {

@@ -211,7 +211,7 @@ func (p *imagePlan) addLayer(layer layerSpec) error {
 		}
 	}
 	for _, pair := range layer.Trees {
-		if err := addTree(pair[0], pair[1], addFile, addDir, addSymlink); err != nil {
+		if err := addTree(pair[0], pair[1], addFile, addDir); err != nil {
 			return err
 		}
 	}
@@ -279,7 +279,6 @@ func addTree(
 	srcRoot, rawPrefix string,
 	addFile func(src, rel string) error,
 	addDir func(rel string) error,
-	addSymlink func(rel, target string) error,
 ) error {
 	treePrefix, err := normalizeRelPath(rawPrefix, true)
 	if err != nil {
@@ -311,13 +310,19 @@ func addTree(
 		switch {
 		case d.IsDir():
 			return addDir(dest)
-		case mode&fs.ModeSymlink != 0:
-			target, err := os.Readlink(full)
-			if err != nil {
-				return fmt.Errorf("readlink %q: %w", full, err)
-			}
-			return addSymlink(dest, target)
 		case mode.IsRegular():
+			return addFile(full, dest)
+		case mode&fs.ModeSymlink != 0:
+			// Bazel local sandboxes materialize regular files inside tree artifacts as symlinks
+			// into the execroot. Dereference them as regular files; guest symlinks are declared
+			// explicitly via layer symlinks/manifests.
+			targetInfo, err := os.Stat(full)
+			if err != nil {
+				return fmt.Errorf("stat symlink %q: %w", full, err)
+			}
+			if !targetInfo.Mode().IsRegular() {
+				return fmt.Errorf("unsupported symlink target type %v at %q (declare guest symlinks in manifest)", targetInfo.Mode().Type(), full)
+			}
 			return addFile(full, dest)
 		default:
 			return fmt.Errorf("unsupported file type %v at %q", mode, full)
