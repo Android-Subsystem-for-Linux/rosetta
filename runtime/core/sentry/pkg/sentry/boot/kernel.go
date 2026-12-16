@@ -223,6 +223,11 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
 		}
 	}
+	if raw, ok := spec.Annotations["dev.rosetta.allow-suid"]; ok {
+		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: dev.rosetta.allow-suid annotation: %w", err)
+		}
+	}
 	if raw, ok := spec.Annotations[MultiContainerAnnotation]; ok {
 		if opts.multiContainer, err = strconv.ParseBool(raw); err != nil {
 			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)

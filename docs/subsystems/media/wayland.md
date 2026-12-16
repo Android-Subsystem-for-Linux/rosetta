@@ -40,7 +40,7 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
 
-Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/native/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 按客体内核的 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 为 `evdev` 事件打时间戳，确保与客体 `libinput` 定时器时钟同源：
+Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/native/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 在 `translateEventTime` 中将宿主单调事件时间戳按宿主当前时刻与客体内核 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 精确平移（限定最大滞后 100 ms 并对每个打开句柄保单调），确保客体 `libinput` 定时器零时钟漂移告警：
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |
@@ -66,9 +66,9 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 
 使用随包提供的统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动任意原生桌面，脚本自动完成：
 
-1. 启动容器内独立 `dbus-daemon --system` 与 `asl-guest-agent --session-broker` 并等待 `org.freedesktop.login1` 就绪；
-2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env` 物理挖孔/圆角安全区：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
-3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）或 GNOME Shell 扩展/IBus 输入源，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。
+1. 启动容器内独立 `dbus-daemon --system`（通过 `/run/asl/system-dbus.conf` 放行非 root 会话调用 `org.freedesktop.login1`）与 `asl-guest-agent --session-broker`（按 `ASL_SESSION_UID` 生成匹配的 `/run/systemd/{seats,sessions,users}`）并等待 `org.freedesktop.login1` 就绪；
+2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env` 物理挖孔/圆角安全区：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
+3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）与 `kscreenlockerrc`（禁用自动锁屏）或 GNOME Shell 扩展/IBus 输入源；若设置 `ASL_SESSION_USER`（如 `user`），调整 `XDG_RUNTIME_DIR` 与配置目录属主并通过 `setpriv --reuid --regid --init-groups` 降权后，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。容器声明 `--label dev.rosetta.allow-suid=true` 时允许非 root 会话内免密使用 `sudo`。
 
 常用启动方式示例（容器需带 `--label dev.rosetta.display=true`）：
 
@@ -85,19 +85,20 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 /mnt/asl/opt/graphics/bin/asl-desktop-session gnome-shell --wayland --display-server
 ```
 
-## 现成 Phosh 桌面参考镜像
+## 现成桌面参考镜像
 
-仓库随附基于未修改 Debian Trixie ARM64 的开箱即用 Phosh 桌面定义 [`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)（内置 `phoc`、`phosh-core`、`xwayland`、`gnome-console`、`gnome-text-editor`、`gnome-calculator`、`nautilus`、中文/Emoji 字体及默认启动脚本 `/usr/local/bin/start-phosh-desktop`，已声明 `dev.rosetta.display=true` 与 `dev.rosetta.audio=true` 标签），便于在任意设备上快速构建并验收：
+仓库随附两套基于未修改 Debian Trixie ARM64 的开箱即用非 root 移动桌面定义（均以 UID 1000 `user` 运行会话、配置免密 `sudo`、移除无 FUSE 环境的 `org.freedesktop.portal.Documents.service`，并声明 `dev.rosetta.display=true`、`dev.rosetta.audio=true` 与 `dev.rosetta.allow-suid=true` 标签）：
+
+- **Phosh 桌面**（[`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)）：内置 `phoc`、`phosh-core`、`xwayland`、`gnome-console`、`gnome-text-editor`、`gnome-calculator`、`nautilus` 与中文/Emoji 字体；
+- **Plasma Mobile 桌面**（[`tests/desktop/plasma-mobile/Dockerfile`](../../../tests/desktop/plasma-mobile/Dockerfile)）：基于现代非 `wlroots` 合成器 `kwin_wayland` 6 + `plasma-mobile`，内置 `dolphin`、`qmlkonsole`、`konsole`、`kalk`、`kwrite`、`breeze-icon-theme`、`qt6-svg-plugins`、`xwayland` 与中文/Emoji 字体，自动协商 `ABGR8888`/`XBGR8888` 命中 Tier 1 `RosettaLayer-0` 与硬件光标 `RosettaLayer-3` 直扫。
 
 ```sh
 # 1. 启动主机 Docker 隧道
 bazel-bin/devtools/cli/devtools --device "$DEVICE_SERIAL" docker &
 
-# 2. 直接在目标设备上构建 Phosh 桌面镜像
-docker --context rosetta build -t rosetta-phosh:trixie tests/desktop/phosh
-
-# 3. 启动容器（默认入口自动拉起 Phosh 桌面）
-docker --context rosetta run -d --name rosetta-desktop rosetta-phosh:trixie
+# 2. 在目标设备上构建并启动 Plasma Mobile（或替换为 tests/desktop/phosh）
+docker --context rosetta build -t rosetta-plasma-mobile:trixie tests/desktop/plasma-mobile
+docker --context rosetta run -d --name rosetta-plasma rosetta-plasma-mobile:trixie
 ```
 
-启动后在手机 App 容器列表中点击「打开显示」即可进入全屏 Phosh 桌面。
+启动后在手机 App 容器列表中点击「打开显示器」即可进入全屏桌面。

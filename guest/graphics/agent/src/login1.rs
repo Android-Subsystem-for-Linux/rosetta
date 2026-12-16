@@ -22,8 +22,10 @@ pub fn device_path_for_dev(major: u32, minor: u32) -> Option<String> {
     }
 }
 
-pub fn format_sd_seat() -> &'static str {
-    "IS_SEAT0=1\nCAN_MULTI_SESSION=0\nCAN_TTY=1\nCAN_GRAPHICAL=1\nACTIVE=1\nACTIVE_UID=0\nSESSIONS=1\nUIDS=0\n"
+pub fn format_sd_seat(uid: u32) -> String {
+    format!(
+        "IS_SEAT0=1\nCAN_MULTI_SESSION=0\nCAN_TTY=1\nCAN_GRAPHICAL=1\nACTIVE=1\nACTIVE_UID={uid}\nSESSIONS=1\nUIDS={uid}\n"
+    )
 }
 
 pub fn format_sd_session(uid: u32, user: &str, runtime_dir: &str) -> String {
@@ -50,7 +52,7 @@ pub fn write_sd_login_state(
     for dir in [&seats, &sessions, &users] {
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
-    fs::write(seats.join("seat0"), format_sd_seat())
+    fs::write(seats.join("seat0"), format_sd_seat(uid))
         .map_err(|e| format!("write seat0 state: {e}"))?;
     fs::write(
         sessions.join("1"),
@@ -79,14 +81,21 @@ pub fn run_session_broker() -> Result<(), String> {
     const SEAT_PATH: &str = "/org/freedesktop/login1/seat/seat0";
     const SESSION_PATH: &str = "/org/freedesktop/login1/session/_31";
 
-    let uid = rustix::process::getuid().as_raw();
-    let user = env::var("USER").unwrap_or_else(|_| {
-        if uid == 0 {
-            "root".into()
-        } else {
-            uid.to_string()
-        }
-    });
+    let uid = env::var("ASL_SESSION_UID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or_else(|| rustix::process::getuid().as_raw());
+    let user = env::var("ASL_SESSION_USER")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("USER").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| {
+            if uid == 0 {
+                "root".into()
+            } else {
+                uid.to_string()
+            }
+        });
     let runtime_dir = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{uid}"));
 
     // Populate /run/systemd/{seats,sessions,users} ONLY; never create /run/systemd/system.
@@ -511,9 +520,14 @@ mod tests {
         assert!(dir.join("sessions/1").exists());
         assert!(dir.join("users/1000").exists());
         assert!(!dir.join("system").exists());
+        let seat = fs::read_to_string(dir.join("seats/seat0")).unwrap();
+        assert!(seat.contains("ACTIVE_UID=1000"));
+        assert!(seat.contains("UIDS=1000"));
         let session = fs::read_to_string(dir.join("sessions/1")).unwrap();
         assert!(session.contains("TYPE=wayland"));
         assert!(session.contains("SEAT=seat0"));
+        assert!(session.contains("UID=1000"));
+        assert!(session.contains("USER=alice"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

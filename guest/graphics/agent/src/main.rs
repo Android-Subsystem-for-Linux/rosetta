@@ -18,6 +18,8 @@ mod login1;
 mod proto;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod vkb;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod xim_server;
 
 #[cfg(target_os = "linux")]
 mod ibus;
@@ -27,8 +29,6 @@ mod kwin_im;
 mod wl_ime;
 #[cfg(target_os = "linux")]
 mod wl_output;
-#[cfg(target_os = "linux")]
-mod xim_server;
 
 use std::env;
 use std::process::ExitCode;

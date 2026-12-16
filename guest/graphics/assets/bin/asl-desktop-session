@@ -18,8 +18,27 @@ if [ ! -x "${AGENT_BIN}" ]; then
     exit 1
 fi
 
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+SESSION_USER=""
+SESSION_UID="$(id -u)"
+SESSION_GID="$(id -g)"
+SESSION_HOME="${HOME:-/root}"
+if [ "$(id -u)" -eq 0 ] && [ -n "${ASL_SESSION_USER:-}" ]; then
+    SESSION_USER="${ASL_SESSION_USER}"
+    SESSION_UID="$(id -u "${SESSION_USER}")"
+    SESSION_GID="$(id -g "${SESSION_USER}")"
+    SESSION_HOME="$(getent passwd "${SESSION_USER}" 2>/dev/null | cut -d: -f6 || true)"
+    if [ -z "${SESSION_HOME}" ]; then
+        SESSION_HOME="$(awk -F: -v u="${SESSION_USER}" '$1 == u { print $6; exit }' /etc/passwd)"
+    fi
+    SESSION_HOME="${SESSION_HOME:-/home/${SESSION_USER}}"
+fi
+export ASL_SESSION_UID="${SESSION_UID}"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${SESSION_UID}}"
 mkdir -p "${XDG_RUNTIME_DIR}" /tmp/.X11-unix
+if [ -n "${SESSION_USER}" ]; then
+    chown "${SESSION_UID}:${SESSION_GID}" "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+fi
 chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
@@ -31,7 +50,9 @@ export XDG_SESSION_CLASS=user
 export XDG_DATA_DIRS="${GRAPHICS_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export LANG="${LANG:-C.UTF-8}"
 export GDK_BACKEND=wayland
+export GTK_A11Y="${GTK_A11Y:-none}"
 export QT_QPA_PLATFORM=wayland
+export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-xcb_egl}"
 export SDL_VIDEODRIVER=wayland
 export MOZ_ENABLE_WAYLAND=1
 export WLR_DRM_DEVICES=/dev/dri/card0
@@ -59,8 +80,8 @@ if [ "$#" -eq 0 ]; then
         set -- phosh-session
     elif command -v phoc >/dev/null 2>&1; then
         set -- phoc
-    elif command -v startplasma-mobile >/dev/null 2>&1; then
-        set -- startplasma-mobile
+    elif command -v startplasmamobile >/dev/null 2>&1; then
+        set -- startplasmamobile
     elif command -v kwin_wayland >/dev/null 2>&1; then
         set -- kwin_wayland --drm --xwayland
     elif command -v gnome-shell >/dev/null 2>&1; then
@@ -110,7 +131,7 @@ cleanup() {
     if [ -n "${DBUS_SYS_PID}" ]; then
         rm -f /run/dbus/system_bus_socket /run/dbus/pid
     fi
-    rm -f /run/asl/login1.ready
+    rm -f /run/asl/login1.ready /run/asl/system-dbus.conf
 }
 trap cleanup EXIT INT TERM
 
@@ -133,7 +154,31 @@ if [ "${dbus_alive}" -eq 0 ]; then
         exit 1
     fi
     rm -f /run/dbus/system_bus_socket /run/dbus/pid /var/run/dbus/pid 2>/dev/null || true
-    dbus-daemon --system --nofork --nopidfile --address=unix:path=/run/dbus/system_bus_socket &
+    SYS_DBUS_CONF=""
+    for candidate in /usr/share/dbus-1/system.conf /etc/dbus-1/system.conf; do
+        if [ -r "${candidate}" ]; then
+            SYS_DBUS_CONF="${candidate}"
+            break
+        fi
+    done
+    if [ -n "${SYS_DBUS_CONF}" ]; then
+        cat > /run/asl/system-dbus.conf << EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <include>${SYS_DBUS_CONF}</include>
+  <policy user="root">
+    <allow own="org.freedesktop.login1"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="org.freedesktop.login1"/>
+  </policy>
+</busconfig>
+EOF
+        dbus-daemon --config-file=/run/asl/system-dbus.conf --nofork --nopidfile --address=unix:path=/run/dbus/system_bus_socket &
+    else
+        dbus-daemon --system --nofork --nopidfile --address=unix:path=/run/dbus/system_bus_socket &
+    fi
     DBUS_SYS_PID=$!
     i=0
     while [ ! -S /run/dbus/system_bus_socket ]; do
@@ -169,12 +214,23 @@ while [ ! -f /run/asl/login1.ready ]; do
     sleep 0.05 2>/dev/null || sleep 1
 done
 
-# 3. Desktop-specific bootstrap: Plasma Mobile OSK wiring & Phosh full-screen safe-area layout.
+# 3. Desktop-specific bootstrap: Plasma Mobile OSK/lockscreen wiring & Phosh safe-area layout.
+SESSION_CFG_DIR="${XDG_CONFIG_HOME:-${SESSION_HOME}/.config}"
 if [ "${DESKTOP_KIND}" = "plasma" ]; then
-    KWIN_CFG_DIR="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}"
-    mkdir -p "${KWIN_CFG_DIR}"
-    if [ ! -f "${KWIN_CFG_DIR}/kwinrc" ] || ! grep -q 'asl-ime\.desktop' "${KWIN_CFG_DIR}/kwinrc" 2>/dev/null; then
-        printf '\n[Wayland]\nInputMethod=%s/applications/asl-ime.desktop\n' "${GRAPHICS_SHARE}" >> "${KWIN_CFG_DIR}/kwinrc"
+    mkdir -p "${SESSION_CFG_DIR}" /run/asl/xdg-config
+    if [ ! -f "${SESSION_CFG_DIR}/kwinrc" ] || ! grep -q 'asl-ime\.desktop' "${SESSION_CFG_DIR}/kwinrc" 2>/dev/null; then
+        printf '\n[Wayland]\nInputMethod=%s/applications/asl-ime.desktop\n' "${GRAPHICS_SHARE}" >> "${SESSION_CFG_DIR}/kwinrc"
+    fi
+    # KConfig resolves `[$i]` locks from the last matching XDG_CONFIG_DIRS entry, so appending
+    # `/run/asl/xdg-config` overrides `plasma-mobile-envmanager`'s immutable `maliit-keyboard` entry.
+    printf '[Wayland]\nInputMethod[$i]=%s/applications/asl-ime.desktop\nVirtualKeyboardEnabled[$i]=true\n' "${GRAPHICS_SHARE}" > /run/asl/xdg-config/kwinrc
+    chmod 644 /run/asl/xdg-config/kwinrc 2>/dev/null || true
+    export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/run/asl/xdg-config"
+    if [ ! -f "${SESSION_CFG_DIR}/kscreenlockerrc" ]; then
+        printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "${SESSION_CFG_DIR}/kscreenlockerrc"
+    fi
+    if [ -n "${SESSION_USER}" ]; then
+        chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
     fi
 elif [ "${DESKTOP_KIND}" = "phosh" ]; then
     if [ "${ASL_DISPLAY_SAFE_TOP_PX:-0}" -gt 0 ] 2>/dev/null; then
@@ -187,7 +243,7 @@ elif [ "${DESKTOP_KIND}" = "phosh" ]; then
         esac
         export GMOBILE_DT_COMPATIBLES="${GMOBILE_DT_COMPATIBLES:-xiaomi,joyeuse}"
     fi
-    GTK3_CSS_DIR="${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/gtk-3.0"
+    GTK3_CSS_DIR="${SESSION_CFG_DIR}/gtk-3.0"
     GTK3_CSS="${GTK3_CSS_DIR}/gtk.css"
     mkdir -p "${GTK3_CSS_DIR}"
     if [ -f "${GTK3_CSS}" ]; then
@@ -225,17 +281,23 @@ phosh-batteryinfo * {
 EOF
     fi
     printf '/* asl-safe-insets-end */\n' >> "${GTK3_CSS}"
+    if [ -n "${SESSION_USER}" ]; then
+        chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
+    fi
 fi
 
-# 4. Run the desktop compositor inside a session D-Bus along with asl-guest-agent.
-run_session() {
+# 4. Run the desktop compositor inside a session D-Bus along with asl-guest-agent,
+# dropping privileges to ASL_SESSION_USER when requested.
+SESSION_BODY='
+    AGENT_BIN="$1"; DESKTOP_KIND="$2"; AGENT_SOCK="$3"; GRAPHICS_SHARE="$4"; shift 4
+    AGENT_PID=""; IBUS_PID=""
+    trap '\''kill "${IBUS_PID}" "${AGENT_PID}" 2>/dev/null || true'\'' EXIT INT TERM
     if [ -S "${AGENT_SOCK}" ]; then
         "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
         AGENT_PID=$!
     fi
-
     if [ "${DESKTOP_KIND}" = "gnome" ]; then
-        EXT_DST="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/gnome-shell/extensions/asl-bridge@asl.local"
+        EXT_DST="${XDG_DATA_HOME:-${HOME}/.local/share}/gnome-shell/extensions/asl-bridge@asl.local"
         if [ ! -e "${EXT_DST}" ]; then
             mkdir -p "$(dirname "${EXT_DST}")"
             ln -s "${GRAPHICS_SHARE}/gnome-shell/extensions/asl-bridge@asl.local" "${EXT_DST}" 2>/dev/null || true
@@ -245,40 +307,35 @@ run_session() {
             IBUS_PID=$!
         fi
         if command -v gsettings >/dev/null 2>&1; then
-            gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'asl-ime')]" 2>/dev/null || true
-            gsettings set org.gnome.shell enabled-extensions "['asl-bridge@asl.local']" 2>/dev/null || true
+            gsettings set org.gnome.desktop.input-sources sources "[('\''ibus'\'', '\''asl-ime'\'')]" 2>/dev/null || true
+            gsettings set org.gnome.shell enabled-extensions "['\''asl-bridge@asl.local'\'']" 2>/dev/null || true
         fi
     fi
+    "$@"
+'
 
+run_as_session_user() {
+    if [ -n "${SESSION_USER}" ]; then
+        mkdir -p "${SESSION_HOME}"
+        chown "${SESSION_UID}:${SESSION_GID}" "${SESSION_HOME}" 2>/dev/null || true
+        if command -v setpriv >/dev/null 2>&1; then
+            HOME="${SESSION_HOME}" USER="${SESSION_USER}" LOGNAME="${SESSION_USER}" \
+                setpriv --reuid="${SESSION_UID}" --regid="${SESSION_GID}" --init-groups -- "$@"
+            return $?
+        fi
+        if command -v su >/dev/null 2>&1; then
+            HOME="${SESSION_HOME}" USER="${SESSION_USER}" LOGNAME="${SESSION_USER}" \
+                su -m -s /bin/sh "${SESSION_USER}" -c 'exec "$@"' -- asl-su "$@"
+            return $?
+        fi
+        echo "asl-desktop-session: neither setpriv nor su found to drop privileges to ${SESSION_USER}" >&2
+        return 1
+    fi
     "$@"
 }
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    dbus-run-session -- sh -c '
-        AGENT_BIN="$1"; DESKTOP_KIND="$2"; AGENT_SOCK="$3"; GRAPHICS_SHARE="$4"; shift 4
-        AGENT_PID=""; IBUS_PID=""
-        trap '\''kill "${IBUS_PID}" "${AGENT_PID}" 2>/dev/null || true'\'' EXIT INT TERM
-        if [ -S "${AGENT_SOCK}" ]; then
-            "${AGENT_BIN}" --desktop="${DESKTOP_KIND}" &
-            AGENT_PID=$!
-        fi
-        if [ "${DESKTOP_KIND}" = "gnome" ]; then
-            EXT_DST="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/gnome-shell/extensions/asl-bridge@asl.local"
-            if [ ! -e "${EXT_DST}" ]; then
-                mkdir -p "$(dirname "${EXT_DST}")"
-                ln -s "${GRAPHICS_SHARE}/gnome-shell/extensions/asl-bridge@asl.local" "${EXT_DST}" 2>/dev/null || true
-            fi
-            if command -v ibus-daemon >/dev/null 2>&1; then
-                ibus-daemon -drx &
-                IBUS_PID=$!
-            fi
-            if command -v gsettings >/dev/null 2>&1; then
-                gsettings set org.gnome.desktop.input-sources sources "[('\''ibus'\'', '\''asl-ime'\'')]" 2>/dev/null || true
-                gsettings set org.gnome.shell enabled-extensions "['\''asl-bridge@asl.local'\'']" 2>/dev/null || true
-            fi
-        fi
-        "$@"
-    ' asl-session "${AGENT_BIN}" "${DESKTOP_KIND}" "${AGENT_SOCK}" "${GRAPHICS_SHARE}" "$@"
+    run_as_session_user dbus-run-session -- sh -c "${SESSION_BODY}" asl-session "${AGENT_BIN}" "${DESKTOP_KIND}" "${AGENT_SOCK}" "${GRAPHICS_SHARE}" "$@"
 else
-    run_session "$@"
+    run_as_session_user sh -c "${SESSION_BODY}" asl-session "${AGENT_BIN}" "${DESKTOP_KIND}" "${AGENT_SOCK}" "${GRAPHICS_SHARE}" "$@"
 fi
