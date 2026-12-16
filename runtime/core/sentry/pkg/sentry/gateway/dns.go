@@ -85,6 +85,7 @@ func (g *Gateway) serveDNSUDP(conn *gonet.UDPConn) {
 				}
 			}
 		}) {
+			<-g.dnsSlots
 			return
 		}
 	}
@@ -119,7 +120,13 @@ func (g *Gateway) serveDNSStream(conn net.Conn) {
 		if _, err := io.ReadFull(conn, query); err != nil {
 			return
 		}
+		select {
+		case g.dnsSlots <- struct{}{}:
+		case <-g.ctx.Done():
+			return
+		}
 		reply := g.answer(query, false)
+		<-g.dnsSlots
 		if reply == nil {
 			return
 		}

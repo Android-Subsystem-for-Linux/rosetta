@@ -15,7 +15,13 @@ go_buf_proto_gen(
         "rosetta/runsc/runsc.pb.go",
         "rosetta/runsc/runsc_grpc.pb.go",
     ],
-    protos = ["//contracts/proto:all_protos"],
+    protos = [
+        "//contracts/proto:rosetta/hosted/bindings.proto",
+        "//contracts/proto:rosetta/hosted/executor.proto",
+        "//contracts/proto:rosetta/hosted/stream.proto",
+        "//contracts/proto:rosetta/hosted/trace.proto",
+        "//contracts/proto:rosetta/runsc/runsc.proto",
+    ],
 )
 
 go_library(
@@ -30,6 +36,7 @@ go_library(
     deps = [
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//runtime/protoimpl",
+        "@org_golang_google_protobuf//types/known/emptypb",
     ],
 )
 

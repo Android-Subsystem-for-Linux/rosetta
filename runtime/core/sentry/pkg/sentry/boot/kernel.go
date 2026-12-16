@@ -400,7 +400,7 @@ func (r *Runtime) Close() {
 		// 控制调用访问释放中的 Kernel,但不持 r.mu 等待 task 退出,
 		// 让 Runtime.Wait 可以及时收取终态。
 		r.mu.Lock()
-		r.kernelIO.stop()
+		r.kernelIO.cancelLocked()
 		started := r.started
 		if started {
 			r.Kernel.Kill(linux.WaitStatusTerminationSignal(linux.SIGKILL))
@@ -410,6 +410,7 @@ func (r *Runtime) Close() {
 			}
 		}
 		r.mu.Unlock()
+		r.kernelIO.wait()
 		if started {
 			r.Kernel.WaitExited()
 			// Task 的终态和异步 I/O goroutine 的回收是两件事。

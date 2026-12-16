@@ -126,7 +126,7 @@ func (p *executorPool) acquireLocked(as *AddressSpace) {
 	}
 	as.counted = true
 	as.phase.Store(uint32(executorActive))
-	if p.sweep != nil {
+	if p.sweep != nil && len(p.available) == 0 {
 		p.sweep.Stop()
 		p.sweep = nil
 		p.sweepGen++
@@ -182,9 +182,6 @@ func (p *executorPool) sweepIdle(gen int) {
 	}
 	if p.active > 0 {
 		p.peak = max(p.active, p.peak/2)
-		p.scheduleIdleSweepLocked()
-		p.mu.Unlock()
-		return
 	}
 	now := time.Now()
 	last := len(p.available) - 1
@@ -202,9 +199,14 @@ func (p *executorPool) sweepIdle(gen int) {
 		}
 		kept = append(kept, as)
 	}
+	if target := p.idleTargetLocked(); len(kept) > target {
+		excess := len(kept) - target
+		retire = append(retire, kept[:excess]...)
+		kept = append(make([]*AddressSpace, 0, target), kept[excess:]...)
+	}
 	p.available = kept
 	if len(kept) == 0 {
-		p.peak = 0
+		p.peak = p.active
 	} else {
 		p.scheduleIdleSweepLocked()
 	}

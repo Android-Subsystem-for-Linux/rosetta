@@ -293,6 +293,7 @@ fn callback_nested_inside_bridge_parks_and_restores_outer_bridge() {
     let slot = (CALLEE >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1);
     let bridge = ExecutionBridge {
         pc: CALLEE,
+        seq: 0,
         target: Callback::BRIDGE_TARGET,
         continuation: CALLEE + 1,
     };

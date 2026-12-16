@@ -206,7 +206,7 @@ func bindSocket(parent *HostFile, policy config.HostUDS, name string, sockType l
 	fail := func(cause error) (*HostFile, transport.BoundSocketFD, error) {
 		child.Close()
 		_ = unix.Close(listener)
-		return nil, nil, errors.Join(cause, file.UnlinkIfSame(name, child.id.dev, child.id.ino))
+		return nil, nil, errors.Join(cause, file.UnlinkIfSame(name, child.id.dev, child.id.ino, 0))
 	}
 	privateFD, err := unix.FcntlInt(uintptr(child.FD()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {

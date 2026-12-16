@@ -2,10 +2,11 @@
 //! 脱绑迁移 `EXECUTION_SYSCALL_RESUME`、`DISABLE_DIRECT_SYSCALL` 回退）与无锁精确
 //! `sentry_writes` 区间过滤的端到端 Hosted 验收。
 use super::*;
+use crate::bootstrap::DescriptorKind;
 use shim_abi::{
-    EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE,
-    EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
-    ExecutionConfig, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
+    EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_SYSCALL_RESTART,
+    EXECUTION_SYSCALL_RESUME, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionConfig,
+    ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
     ExecutionStateView,
 };
 use zerocopy::{FromBytes, IntoBytes};
@@ -75,7 +76,7 @@ impl DirectGuest {
             1,
             2,
             vec![
-                (3, 12, EXECUTION_RESOURCE_IMAGE, image),
+                (3, 12, DescriptorKind::ExecutionImage as i32, image),
                 (4, 13, 0, backing_dup),
             ],
         );

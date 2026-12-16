@@ -99,34 +99,60 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
         bind(&mut state, current_emu);
         CURRENT_RUN.set(&mut state);
         while (*current_emu).quit == 0 {
-            if ffi::single_step(current_emu) {
-                fatal_single_step(current_emu);
-            }
-            // shim 只接收已物化的 RFLAGS。
-            if (*current_emu).df != 0 {
-                ffi::box64::UpdateFlags(current_emu);
-            }
-            floating::import(current_emu, &mut state.floating);
-            state.view.flags = view_flags(current_emu);
-            // 从这里到导出完成，信号处理器先把公开的 x87 状态导出到 emu。
-            compiler_fence(Ordering::SeqCst);
-            state.floating_live = 1;
-            compiler_fence(Ordering::SeqCst);
-            let event = enter(&state.view);
-            floating::export(current_emu, &state.floating);
-            compiler_fence(Ordering::SeqCst);
-            state.floating_live = 0;
-            compiler_fence(Ordering::SeqCst);
-            (*current_emu).old_ip = ffi::rip(current_emu) as usize;
-            dispatch(current_emu, event);
-            current_emu = handle_fork(&mut state, current_emu);
+            let event = step_execution(enter, &mut state, current_emu);
+            current_emu = handle_event(&mut state, current_emu, event);
         }
         CURRENT_RUN.set(state.outer);
         0
     }
 }
 
-pub(crate) unsafe fn handle_fork(state: &mut RunState, emu: *mut x64emu_s) -> *mut x64emu_s {
+/// 执行单步 shim 进入并在清除 `floating_live` 前完整导出浮点状态，供 `run` 与
+/// `callback::dyna_call_slow` 共用，保证两条路径的信号同步顺序一致。
+pub(crate) unsafe fn step_execution(
+    enter: execution::Entry,
+    state: &mut RunState,
+    current_emu: *mut x64emu_s,
+) -> ExecutionEvent {
+    // SAFETY: 调用方保证 `current_emu` 与 `state` 有效且已完成绑定。
+    unsafe {
+        if ffi::single_step(current_emu) {
+            fatal_single_step(current_emu);
+        }
+        // shim 只接收已物化的 RFLAGS。
+        if (*current_emu).df != 0 {
+            ffi::box64::UpdateFlags(current_emu);
+        }
+        floating::import(current_emu, &mut state.floating);
+        state.view.flags = view_flags(current_emu);
+        // 从这里到导出完成，信号处理器先把公开的 x87 状态导出到 emu。
+        compiler_fence(Ordering::SeqCst);
+        state.floating_live = 1;
+        compiler_fence(Ordering::SeqCst);
+        let event = enter(&state.view);
+        floating::export(current_emu, &state.floating);
+        compiler_fence(Ordering::SeqCst);
+        state.floating_live = 0;
+        compiler_fence(Ordering::SeqCst);
+        event
+    }
+}
+
+/// 分派一次 shim 退出事件并处理 `fork` 后的 `x64emu_t` 切换。
+pub(crate) unsafe fn handle_event(
+    state: &mut RunState,
+    current_emu: *mut x64emu_s,
+    event: ExecutionEvent,
+) -> *mut x64emu_s {
+    // SAFETY: 调用方保证 `current_emu` 有效且浮点状态已同步回 `emu`。
+    unsafe {
+        (*current_emu).old_ip = ffi::rip(current_emu) as usize;
+        dispatch(current_emu, event);
+        handle_fork(state, current_emu)
+    }
+}
+
+unsafe fn handle_fork(state: &mut RunState, emu: *mut x64emu_s) -> *mut x64emu_s {
     // SAFETY: 调用方保证 `emu` 有效；`EmuFork` 是 Box64 公开分叉接口。
     unsafe {
         if (*emu).fork == 0 {
@@ -152,7 +178,7 @@ pub(crate) fn empty_floating() -> ExecutionFloatingPoint {
     }
 }
 
-pub(crate) unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
+unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
     // SAFETY: `emu` 有效；`sud_enabled` 仅由当前线程经 prctl 修改。
     if unsafe { (*emu).sud_enabled } != 0 {
         EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
@@ -175,7 +201,7 @@ pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
     }
 }
 
-pub(crate) unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
+unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
     // SAFETY: 事件由 shim 按契约产生；各处理函数属于 Box64 的公开执行接口。
     unsafe {
         let rip = || ffi::rip(emu) as usize as *mut c_void;
@@ -230,7 +256,7 @@ unsafe fn interrupt(emu: *mut x64emu_s, detail: u64) {
     }
 }
 
-pub(crate) fn fatal_single_step(emu: *mut x64emu_s) -> ! {
+fn fatal_single_step(emu: *mut x64emu_s) -> ! {
     // SAFETY: 仅用于报告未实现的单步并终止；PrintfFtrace 与 abort 都可在此调用。
     unsafe {
         ffi::box64::PrintfFtrace(

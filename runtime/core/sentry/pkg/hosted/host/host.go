@@ -449,7 +449,7 @@ func encodeFilesUpdate(update *files.Update) ([]byte, []int, error) {
 		msg.Descriptors[i] = &hostedpb.DescriptorImport{
 			Id:      d.ID,
 			FdIndex: d.FDIndex,
-			Kind:    d.Kind,
+			Kind:    hostedpb.DescriptorKind(d.Kind),
 		}
 	}
 	for i, b := range update.Upsert {

@@ -224,14 +224,23 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if domainname == "" {
 		domainname = "(none)"
 	}
-	leader := initTG.Leader()
+	leader := activeTask(initTG)
+	if leader == nil {
+		return nil, fmt.Errorf("boot: 镜像中没有存活的 init 线程")
+	}
 	leader.UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
 	restoredPIDNS := leader.PIDNamespace()
 	restoredPIDNS.IncRef()
 	mns := leader.GetMountNamespace()
+	cgroupNS := leader.GetCgroupNamespace()
 	resourceMount, err := restoreResourceMount(k, rootCreds, mns)
 	if err != nil {
-		mns.DecRef(k.SupervisorContext())
+		ctx := k.SupervisorContext()
+		if cgroupNS != nil {
+			cgroupNS.DecRef(ctx)
+		}
+		mns.DecRef(ctx)
+		restoredPIDNS.DecRef(ctx)
 		return nil, err
 	}
 	r := &Runtime{
@@ -241,6 +250,8 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 			pidNS:     restoredPIDNS,
 			utsNS:     leader.GetUTSNamespace(),
 			ipcNS:     leader.GetIPCNamespace(),
+			cgroupNS:  cgroupNS,
+			cgroup2:   leader.Cgroup2(),
 			initTG:    initTG, initTTY: initTG.TTY(),
 		},
 		Kernel: k, RootCreds: rootCreds,

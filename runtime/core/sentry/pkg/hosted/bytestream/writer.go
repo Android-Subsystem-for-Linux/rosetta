@@ -79,13 +79,20 @@ func Start(owner context.Context, produce func(context.Context, *Writer) error) 
 
 func (w *Writer) run(owner context.Context, produce func(context.Context, *Writer) error) {
 	defer func() { _ = unix.Munmap(w.data) }()
-	defer func() { _ = w.control.Close() }()
 	ctx, cancel := context.WithCancel(owner)
-	defer cancel()
 	w.ctx = ctx
 	stop := context.AfterFunc(ctx, func() { _ = w.control.Close() })
-	defer stop()
-	go w.receiveConsumed(cancel)
+	recvDone := make(chan struct{})
+	defer func() {
+		cancel()
+		stop()
+		_ = w.control.Close()
+		<-recvDone
+	}()
+	go func() {
+		defer close(recvDone)
+		w.receiveConsumed(cancel)
+	}()
 
 	var failure string
 	if err := produce(ctx, w); err != nil {
@@ -111,7 +118,7 @@ func (w *Writer) receiveConsumed(cancel context.CancelFunc) {
 	options := protodelim.UnmarshalOptions{MaxSize: 64}
 	for {
 		var frame hostedpb.StreamControl
-		if err := options.UnmarshalFrom(control, &frame); err != nil || !frame.GetConsumed() {
+		if err := options.UnmarshalFrom(control, &frame); err != nil || frame.GetConsumed() == nil {
 			return
 		}
 		select {
@@ -126,6 +133,8 @@ func (w *Writer) waitConsumed(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-w.ctx.Done():
+		return w.ctx.Err()
 	case <-w.consumed:
 		w.pending--
 		return nil
@@ -139,6 +148,9 @@ func (w *Writer) send(frame *hostedpb.StreamControl) error {
 
 func (w *Writer) nextSlot(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := w.ctx.Err(); err != nil {
 		return nil, err
 	}
 	if w.pending == slotCount {

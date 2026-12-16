@@ -23,9 +23,24 @@ func (k *kernelIO) stop() {
 	}
 }
 
+func (k *kernelIO) cancelLocked() {
+	if k.cancel != nil {
+		k.cancel()
+		k.cancel = nil
+	}
+}
+
+func (k *kernelIO) wait() {
+	k.active.Wait()
+}
+
 func (r *Runtime) beginKernelIO(caller context.Context) (context.Context, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.beginKernelIOLocked(caller)
+}
+
+func (r *Runtime) beginKernelIOLocked(caller context.Context) (context.Context, func(), error) {
 	if err := r.requireKernelLocked(); err != nil {
 		return nil, nil, err
 	}

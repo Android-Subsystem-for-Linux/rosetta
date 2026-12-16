@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -135,12 +136,19 @@ type Daemon struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	err        error
+
+	configMu sync.Mutex
+	stopOnce sync.Once
+	stopErr  error
 }
 
 // started records that this process has run dockerd. dockerd and containerd
 // register process-global state, such as metrics and plugins, so a process
 // runs the daemon at most once.
-var started atomic.Bool
+var (
+	started     atomic.Bool
+	logHookOnce sync.Once
+)
 
 // Start runs dockerd until Stop. The engine keeps its state in root, where
 // daemon.json holds the user's daemon configuration. dataDir is the app data
@@ -164,6 +172,12 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	if !started.CompareAndSwap(false, true) {
 		return nil, errors.New("engine: dockerd already ran in this process")
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			started.Store(false)
+		}
+	}()
 	configFile, err := writeConfig(root)
 	if err != nil {
 		return nil, err
@@ -192,7 +206,9 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		_ = files.Close()
 		return nil, err
 	}
-	log.L.Logger.AddHook(logHook{})
+	logHookOnce.Do(func() {
+		log.L.Logger.AddHook(logHook{})
+	})
 	run := filepath.Join(root, "run")
 	// containerd's tasks service stages checkpoints under XDG_RUNTIME_DIR and
 	// moby creates temporary directories under TMPDIR; Android's default temp
@@ -244,6 +260,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		"--init-path", filepath.Join(assets.SourcePath(dataDir), assets.InitResourcePath),
 	})
 
+	committed = true
 	runtime := registerTaskRuntime(host, dataDir, supported)
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
 	if err != nil {
@@ -291,11 +308,14 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 // but their bridge networks end with the engine's network.
 func (d *Daemon) StopAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 	return goasync.RunVoid(cb, func(context.Context) error {
-		tunnelErr := d.tunnel.close()
-		d.cancel()
-		<-d.done
-		d.network.Close()
-		return errors.Join(tunnelErr, d.err, d.files.Close())
+		d.stopOnce.Do(func() {
+			tunnelErr := d.tunnel.close()
+			d.cancel()
+			<-d.done
+			d.network.Close()
+			d.stopErr = errors.Join(tunnelErr, d.err, d.files.Close())
+		})
+		return d.stopErr
 	})
 }
 

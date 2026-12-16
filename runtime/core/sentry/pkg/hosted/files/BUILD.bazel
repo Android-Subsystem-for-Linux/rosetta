@@ -7,7 +7,11 @@ go_library(
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    srcs = ["table.go"],
+    srcs = [
+        "policy.go",
+        "pressure.go",
+        "table.go",
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files",
     visibility = ["//visibility:public"],
     deps = select({

@@ -56,7 +56,7 @@ func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObjec
 func (o *mmapObject) IncRef() { o.refs.Add(1) }
 func (o *mmapObject) DecRef(context.Context) {
 	if o.refs.Add(-1) == 0 && o.Backing != nil {
-		_ = o.Backing.Close()
+		o.Backing.MappableRelease()
 	}
 }
 func (*mmapObject) MappedName(context.Context) string { return "v4l2-buffer" }

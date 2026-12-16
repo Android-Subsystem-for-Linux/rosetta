@@ -307,16 +307,23 @@ func (c *viewCopier) classifyFilter(rel string, isDir bool) (direct, recurse boo
 	if matched, err := c.incMatcher.MatchesOrParentMatches(rel); err == nil && matched {
 		return true, isDir
 	}
-	if isDir {
-		prefix := rel + "/"
-		for _, pat := range c.opts.IncludePatterns {
-			cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
-			if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
-				return false, true
-			}
-		}
+	if isDir && DirCouldMatchInclude(rel, c.opts.IncludePatterns) {
+		return false, true
 	}
 	return false, false
+}
+
+// DirCouldMatchInclude reports whether any include pattern could match an entry
+// under the directory at rel (relative to the filter root, without leading slash).
+func DirCouldMatchInclude(rel string, patterns []string) bool {
+	prefix := rel + "/"
+	for _, pat := range patterns {
+		cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
+		if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) error {

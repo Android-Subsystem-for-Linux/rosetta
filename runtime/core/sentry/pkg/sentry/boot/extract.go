@@ -233,8 +233,8 @@ func (e *vfsExtractor) createEntry(pop *vfs.PathOperation, targetPath string, hd
 }
 
 func (e *vfsExtractor) resolveOwner(hdr *tar.Header) (uint32, uint32) {
-	if e.opts.GetHasChown() {
-		return e.opts.GetChownUid(), e.opts.GetChownGid()
+	if owner := e.opts.GetChown(); owner != nil {
+		return owner.GetUid(), owner.GetGid()
 	}
 	return uint32(hdr.Uid), uint32(hdr.Gid)
 }

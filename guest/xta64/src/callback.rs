@@ -71,11 +71,11 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
 
         let event = execution::call()(target as u64, &state.view);
         if event.exit == ExecutionExit::Returned {
-            compiler_fence(Ordering::SeqCst);
+            sync_returned_floating(emu, &state.floating, init_status, init_mxcsr);
+            compiler_fence(Ordering::Release);
             state.floating_live = 0;
             compiler_fence(Ordering::SeqCst);
             run::set_current_run(state.outer);
-            sync_returned_floating(emu, &state.floating, init_status, init_mxcsr);
             // 无条件恢复 7 个外层寄存器，避免回调内 bridge/syscall 更新过 R_RSP/R_RIP。
             restore_caller(emu, saved);
             return;
@@ -98,33 +98,14 @@ unsafe fn dyna_call_slow(
         compiler_fence(Ordering::SeqCst);
         state.floating_live = 0;
         compiler_fence(Ordering::SeqCst);
-        (*current_emu).old_ip = ffi::rip(current_emu) as usize;
-        run::dispatch(current_emu, first_event);
-        current_emu = run::handle_fork(state, current_emu);
+        current_emu = run::handle_event(state, current_emu, first_event);
         let enter = execution::entry();
         while (*current_emu).quit == 0 {
-            if ffi::single_step(current_emu) {
-                run::fatal_single_step(current_emu);
-            }
-            if (*current_emu).df != 0 {
-                ffi::box64::UpdateFlags(current_emu);
-            }
-            floating::import(current_emu, &mut state.floating);
-            state.view.flags = run::view_flags(current_emu);
-            compiler_fence(Ordering::SeqCst);
-            state.floating_live = 1;
-            compiler_fence(Ordering::SeqCst);
-            let event = enter(&state.view);
-            floating::export(current_emu, &state.floating);
-            compiler_fence(Ordering::SeqCst);
-            state.floating_live = 0;
-            compiler_fence(Ordering::SeqCst);
+            let event = run::step_execution(enter, state, current_emu);
             if event.exit == ExecutionExit::Returned {
                 break;
             }
-            (*current_emu).old_ip = ffi::rip(current_emu) as usize;
-            run::dispatch(current_emu, event);
-            current_emu = run::handle_fork(state, current_emu);
+            current_emu = run::handle_event(state, current_emu, event);
         }
         (*current_emu).quit = 0;
         (*current_emu).df = 0;

@@ -5,6 +5,8 @@ package decorfs
 import (
 	"encoding/binary"
 	"hash/crc32"
+	"sync/atomic"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -151,8 +153,20 @@ const (
 	slotTomb
 )
 
+func loadSlotGen(copyBuf []byte) uint64 {
+	// SAFETY: copyBuf is a 64-byte slot copy inside a page-aligned MAP_SHARED
+	// tableMapping at offset metaPageSize + index*metaSlotSize (+ copySize),
+	// so copyBuf[copyOffGen] is always 8-byte aligned.
+	return atomic.LoadUint64((*uint64)(unsafe.Pointer(&copyBuf[copyOffGen])))
+}
+
+func storeSlotGen(copyBuf []byte, gen uint64) {
+	// SAFETY: same mapping and alignment invariant as loadSlotGen.
+	atomic.StoreUint64((*uint64)(unsafe.Pointer(&copyBuf[copyOffGen])), gen)
+}
+
 func readSlotCopy(src []byte) (metaSlot, uint64, bool) {
-	gen := binary.LittleEndian.Uint64(src[copyOffGen:])
+	gen := loadSlotGen(src)
 	if gen == 0 || gen&1 != 0 {
 		return metaSlot{}, 0, false
 	}
@@ -234,9 +248,9 @@ func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 		target = at[copySize:]
 	}
 	gen := authoritative + 2
-	binary.LittleEndian.PutUint64(target[copyOffGen:], gen-1)
+	storeSlotGen(target, gen-1)
 	encodeSlotBody(target, slot)
-	binary.LittleEndian.PutUint64(target[copyOffGen:], gen)
+	storeSlotGen(target, gen)
 }
 
 func (m *tableMapping) clearSlot(index uint64) {

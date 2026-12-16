@@ -12,12 +12,14 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use shim_abi::{
-    EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache,
+    EXECUTION_BRIDGE_CACHE_ALIGN, EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge,
+    ExecutionBridgeCache,
 };
 use std::sync::OnceLock;
 
 const EMPTY_SLOT: ExecutionBridge = ExecutionBridge {
     pc: 0,
+    seq: 0,
     target: 0,
     continuation: 0,
 };
@@ -28,8 +30,13 @@ const EMPTY_SLOT: ExecutionBridge = ExecutionBridge {
 struct SyncCell<T>(UnsafeCell<T>);
 
 const _: () = {
-    assert!(core::mem::align_of::<SyncCell<ExecutionBridgeCache>>() == 16384);
-    assert!(core::mem::size_of::<SyncCell<ExecutionBridgeCache>>().is_multiple_of(16384));
+    assert!(
+        core::mem::align_of::<SyncCell<ExecutionBridgeCache>>() == EXECUTION_BRIDGE_CACHE_ALIGN
+    );
+    assert!(
+        core::mem::size_of::<SyncCell<ExecutionBridgeCache>>()
+            .is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN)
+    );
 };
 
 // SAFETY: 所有跨线程访问都通过槽位的原子字段；没有 Rust 引用跨越调用方。
@@ -81,9 +88,12 @@ fn wrapper_address(wrapper: wrapper_t) -> usize {
 pub unsafe fn note_bridge(emu: *mut x64emu_s) {
     // SAFETY: `emu` 有效；bridge 候选地址来自 guest RIP，按 Box64 的签名检查后才读取。
     unsafe {
-        let pc = ffi::rip(emu) - 1;
+        let Some(pc) = ffi::rip(emu).checked_sub(1) else {
+            return;
+        };
+        // 0 与 u64::MAX 是槽位空/占位哨兵，且 0 不可解引用；
         // onebridge_t 按自身大小对齐，因而字段不跨页；未对齐的是普通 INT3。
-        if pc & (core::mem::size_of::<onebridge_s>() as u64 - 1) != 0 {
+        if pc == 0 || pc == u64::MAX || pc & (core::mem::size_of::<onebridge_s>() as u64 - 1) != 0 {
             return;
         }
         let bridge = pc as *const onebridge_s;
@@ -109,14 +119,21 @@ pub unsafe fn note_bridge(emu: *mut x64emu_s) {
             if key == pc {
                 return;
             }
-            // 先以不可能的 pc 占槽，再写目标并以 release 发布。
+            // 先以不可能的 pc 占槽并置奇数序锁，原子写目标/续点后置偶数序锁再发布 pc。
             if key == 0
                 && published
                     .compare_exchange(0, u64::MAX, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
             {
-                (*slot).target = target;
-                (*slot).continuation = continuation;
+                let seq = AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).seq));
+                let version = seq.load(Ordering::Relaxed);
+                seq.store(version.wrapping_add(1), Ordering::Relaxed);
+                core::sync::atomic::fence(Ordering::Release);
+                AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).target))
+                    .store(target, Ordering::Relaxed);
+                AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).continuation))
+                    .store(continuation, Ordering::Relaxed);
+                seq.store(version.wrapping_add(2), Ordering::Release);
                 published.store(pc, Ordering::Release);
                 return;
             }
@@ -176,9 +193,13 @@ pub unsafe fn free_bridge(bridge: *mut *mut ffi::bridge::bridge_t) {
                         break;
                     }
                     if published
-                        .compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange(key, u64::MAX, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
+                        let seq = AtomicU64::from_ptr(ptr::addr_of_mut!((*slot).seq));
+                        let version = seq.load(Ordering::Relaxed);
+                        seq.store(version.wrapping_add(2), Ordering::Release);
+                        published.store(0, Ordering::Release);
                         break;
                     }
                 }

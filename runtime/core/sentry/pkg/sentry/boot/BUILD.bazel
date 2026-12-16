@@ -3,11 +3,13 @@ load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 _BOOT_SRCS = [
     "archive.go",
+    "cgroups.go",
     "checkpoint.go",
     "connect.go",
     "container.go",
     "extract.go",
     "filesystems.go",
+    "graphics_env.go",
     "kernel.go",
     "kernel_io.go",
     "mounts.go",

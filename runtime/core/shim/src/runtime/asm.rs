@@ -95,7 +95,11 @@ const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionSegments>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 288);
-const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 24);
+const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);
+const _: () = assert!(core::mem::offset_of!(ExecutionBridge, pc) == 0);
+const _: () = assert!(core::mem::offset_of!(ExecutionBridge, seq) == 8);
+const _: () = assert!(core::mem::offset_of!(ExecutionBridge, target) == 16);
+const _: () = assert!(core::mem::offset_of!(ExecutionBridge, continuation) == 24);
 // ExecutionCall 的首字段是 state.registers：interwork 以它判断外层调用是否仍在 Frame。
 const _: () = assert!(core::mem::offset_of!(ExecutionCall, state) == 0);
 const _: () = assert!(

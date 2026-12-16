@@ -22,7 +22,7 @@ pub mod signals;
 pub mod syscalls;
 
 #[cfg(feature = "loader")]
-const INTERP_SLOT_MAGIC: &[u8; 24] = b"ROSETTA_XTA64_INTERP_V1\0";
+const INTERP_SLOT_MAGIC: &[u8; 20] = b"ASL_XTA64_INTERP_V1\0";
 
 /// 只读段中预留的解释器路径槽位，由 `xta64-build` 在链接后写入客体 `PT_INTERP` 路径，
 /// 无需宿主 `patchelf` 也不改变 `PT_LOAD` 段布局。

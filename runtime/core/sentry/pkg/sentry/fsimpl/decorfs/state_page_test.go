@@ -91,6 +91,23 @@ func TestLeaseSequenceAfterDeadWriter(t *testing.T) {
 	}
 }
 
+func (s *stateFile) setCapTotal(total uint32) { s.store32(stateOffCapTotal, total) }
+
+func (s *stateFile) setBucketCap(bucket uint8, value uint16) {
+	offset := stateOffBucketCap + int(bucket)/2*4
+	shift := uint(0)
+	if bucket%2 != 0 {
+		shift = 16
+	}
+	updated := uint32(value) << shift
+	for {
+		word := s.load32(offset)
+		if s.compare32(offset, word, word&^(uint32(0xffff)<<shift)|updated) {
+			return
+		}
+	}
+}
+
 func TestStateBucketCapPackingKeepsNeighbours(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	state, err := openStateFile(path)

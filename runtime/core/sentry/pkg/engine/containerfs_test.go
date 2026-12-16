@@ -72,8 +72,12 @@ func TestContainerFSRunningArchiveAndExtractPipes(t *testing.T) {
 
 	// StatPath NOT_FOUND maps to os.ErrNotExist.
 	host.statResp = &hostedpb.PathStat{
-		Status: hostedpb.FileStatus_FILE_STATUS_NOT_FOUND,
-		Error:  "no such file or directory",
+		Result: &hostedpb.PathStat_Error{
+			Error: &hostedpb.FileOpResult{
+				Status: hostedpb.FileStatus_FILE_STATUS_NOT_FOUND,
+				Error:  "no such file or directory",
+			},
+		},
 	}
 	if _, err := fs.StatPath(context.Background(), "c1", true, nil, nil, "/missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("StatPath missing = %v, want os.ErrNotExist", err)
@@ -104,7 +108,7 @@ func TestContainerFSRunningArchiveAndExtractPipes(t *testing.T) {
 	if !bytes.Equal(host.extracted, payload) {
 		t.Fatalf("ExtractToDir received len=%d, want %d", len(host.extracted), len(payload))
 	}
-	if !host.extractOpts.GetAllowOverwriteDirWithFile() || !host.extractOpts.GetHasChown() || host.extractOpts.GetChownUid() != 1000 || host.extractOpts.GetChownGid() != 1001 {
+	if !host.extractOpts.GetAllowOverwriteDirWithFile() || host.extractOpts.GetChown() == nil || host.extractOpts.GetChown().GetUid() != 1000 || host.extractOpts.GetChown().GetGid() != 1001 {
 		t.Fatalf("unexpected ExtractOptions: %+v", host.extractOpts)
 	}
 

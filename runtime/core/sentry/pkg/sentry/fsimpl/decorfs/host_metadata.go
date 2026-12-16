@@ -170,16 +170,31 @@ func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	defer unlock()
 	var failed uint32
 	var failure error
+	changed := false
+	defer func() {
+		if changed {
+			f.bumpAttr()
+		}
+	}()
 	record := func(mask uint32, err error) {
 		if err != nil {
 			failed |= mask
 			failure = err
+		} else if mask != 0 {
+			changed = true
 		}
 	}
-	record(linux.STATX_MODE, f.setModeLocked(stat, clearPrivs))
+	modeErr := f.setModeLocked(stat, clearPrivs)
+	remaining := stat.Mask
+	if modeErr != nil {
+		record(linux.STATX_MODE, modeErr)
+	} else if stat.Mask&linux.STATX_MODE != 0 {
+		changed = true
+		remaining &^= linux.STATX_MODE
+	}
 	if stat.Mask&linux.STATX_SIZE != 0 {
 		if err := f.dropCapabilityLocked(); err != nil {
-			return stat.Mask, err
+			return failed | remaining, err
 		}
 	}
 	if stat.Mask&linux.STATX_SIZE != 0 {
@@ -213,7 +228,6 @@ func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 			failed |= stat.Mask
 		}
 	}
-	f.bumpAttr()
 	return failed, failure
 }
 

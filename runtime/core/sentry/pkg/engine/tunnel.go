@@ -72,7 +72,14 @@ func (t *apiTunnel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := response.Flush(); err != nil {
 		return
 	}
+	uploadDone := make(chan struct{})
+	defer func() {
+		_ = api.Close()
+		_ = r.Body.Close()
+		<-uploadDone
+	}()
 	go func() {
+		defer close(uploadDone)
 		// Errors end the stream, which the other direction then reports.
 		_, _ = io.Copy(api, r.Body)
 		_ = api.(*net.UnixConn).CloseWrite()

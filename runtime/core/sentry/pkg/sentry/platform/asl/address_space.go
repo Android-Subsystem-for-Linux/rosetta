@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,11 +84,11 @@ type AddressSpace struct {
 	reclaimDone       chan struct{}
 	reclaimTimerArmed bool // protected by mappingMu
 
-	// On-demand execution thread scaling.
-	threadsMu      sync.Mutex
-	createdThreads int
-	liveThreads    atomic.Int32
-	awakeContexts  atomic.Uint32
+	// On-demand execution thread scaling (threadMask covers maxNativeThreads = 128 slots).
+	threadsMu     sync.Mutex
+	threadMask    [2]uint64
+	liveThreads   atomic.Int32
+	awakeContexts atomic.Uint32
 
 	// Context slot allocation & draining (protected by slotMu).
 	slotMu         sync.Mutex
@@ -226,9 +227,27 @@ func (as *AddressSpace) createInitialThread() error {
 	if _, err := as.attachment.CreateThread(0); err != nil {
 		return err
 	}
-	as.createdThreads = 1
+	as.threadMask[0] |= 1
 	as.liveThreads.Store(1)
 	return nil
+}
+
+func (as *AddressSpace) allocThreadIDLocked() (int, bool) {
+	limit := as.platform.nativeThreads
+	for word := range as.threadMask {
+		free := ^as.threadMask[word]
+		if free == 0 {
+			continue
+		}
+		bit := bits.TrailingZeros64(free)
+		id := word*64 + bit
+		if id >= limit {
+			return 0, false
+		}
+		as.threadMask[word] |= uint64(1) << bit
+		return id, true
+	}
+	return 0, false
 }
 
 // ensureExecThread scales execution threads on demand up to min(nativeThreads, awakeContexts).
@@ -238,18 +257,21 @@ func (as *AddressSpace) ensureExecThread() {
 	}
 	target := min(as.platform.nativeThreads, int(as.awakeContexts.Load()))
 	as.threadsMu.Lock()
-	if as.createdThreads >= target || as.createdThreads >= as.platform.nativeThreads || as.dead.Load() {
+	created := bits.OnesCount64(as.threadMask[0]) + bits.OnesCount64(as.threadMask[1])
+	if created >= target || created >= as.platform.nativeThreads || as.dead.Load() {
 		as.threadsMu.Unlock()
 		return
 	}
-	id := as.createdThreads
-	as.createdThreads++
+	id, ok := as.allocThreadIDLocked()
 	as.threadsMu.Unlock()
+	if !ok {
+		return
+	}
 
 	if _, err := as.attachment.CreateThread(uint64(id)); err != nil {
 		log.Warningf("asl: failed to create execution thread %d: %v", id, err)
 		as.threadsMu.Lock()
-		as.createdThreads--
+		as.threadMask[id/64] &^= uint64(1) << (id % 64)
 		as.threadsMu.Unlock()
 		return
 	}
@@ -395,7 +417,8 @@ func (as *AddressSpace) reclaimFiles() {
 				as.attachment.ApplyPressure(*pendingPressure)
 			}
 			if err := as.attachment.ReclaimFiles(false); err != nil {
-				as.attachment.Revoke()
+				log.Warningf("executor %s FD reclaim failed; killing executor: %v", as.attachment.ID, err)
+				as.kill()
 				as.reclaimTimerArmed = false
 			} else if delay, pending := as.attachment.ReclaimDelay(); pending {
 				nextDelay = delay

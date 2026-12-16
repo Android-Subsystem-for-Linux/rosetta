@@ -25,7 +25,9 @@ func (d *dentry) doAllocate(_ context.Context, offset, length uint64, allocate f
 	if err != nil {
 		return err
 	}
-	d.inode.updateSizeLocked(size)
+	if size > d.inode.size.RacyLoad() {
+		d.inode.updateSizeLocked(size)
+	}
 	if d.inode.isSynthetic() || d.inode.fs.exclusive {
 		d.touchCMtimeLocked()
 	} else {

@@ -41,10 +41,12 @@ type Host struct {
 	gateway    *gateway.Gateway
 	containers Containers
 	// ctx ends the proxies of published ports when the host closes.
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx     context.Context
+	cancel  context.CancelFunc
+	proxyWG sync.WaitGroup
 
 	mu       sync.Mutex
+	closing  bool
 	bridges  map[string]*bridgeDevice
 	pairs    map[string]*pair // by the name of either end
 	firewall [2]bool          // for IPv4 and IPv6, see setFirewall
@@ -96,7 +98,11 @@ func New(containers Containers) (*Host, error) {
 
 // Close closes the published ports, the gateway, the bridges and the links.
 func (h *Host) Close() {
+	h.mu.Lock()
+	h.closing = true
+	h.mu.Unlock()
 	h.cancel()
+	h.proxyWG.Wait()
 	h.gateway.Close()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -106,6 +112,23 @@ func (h *Host) Close() {
 		}
 	}
 	h.stack.Destroy()
+}
+
+func (h *Host) spawnProxy(proxies *sync.WaitGroup, fn func()) bool {
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return false
+	}
+	h.proxyWG.Add(1)
+	proxies.Add(1)
+	h.mu.Unlock()
+	go func() {
+		defer h.proxyWG.Done()
+		defer proxies.Done()
+		fn()
+	}()
+	return true
 }
 
 // addBridge creates a bridge device with the given addresses, which route

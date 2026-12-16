@@ -84,7 +84,7 @@ func TestRestrictedPathWaitsForAncestorMetadataReaders(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		file, err := walker.fs.openRestrictedPath(filepath.Join(directory, "file"), -1)
+		file, err := walker.fs.openRestrictedPath(filepath.Join(directory, "file"), nil)
 		if file != nil {
 			file.Close()
 		}

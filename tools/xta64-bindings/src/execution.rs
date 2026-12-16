@@ -1,5 +1,5 @@
 //! 从同一份 UAPI 生成 C 类型与 Go 的字节布局常量，Go 不声明第二份结构体。
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     mem::{offset_of, size_of},
@@ -19,7 +19,11 @@ pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
         ),
         no_includes: true,
         sys_includes: vec!["stdint.h".into(), "stddef.h".into()],
-        after_includes: Some("#define SHIM_ALIGNED(n) __attribute__((aligned(n)))".into()),
+        after_includes: Some(format!(
+            "#define SHIM_ALIGNED(n) __attribute__((aligned(n)))\n\
+             #define SHIM_PREPARE_EXECUTION {:#x}u",
+            shim_abi::SHIM_PREPARE_EXECUTION
+        )),
         layout: cbindgen::LayoutConfig {
             aligned_n: Some("SHIM_ALIGNED".into()),
             ..Default::default()
@@ -52,11 +56,7 @@ pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
         .with_src(source)
         .generate()
         .with_context(|| format!("cbindgen {}", source.display()))?;
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    bindings.write_to_file(output);
-    Ok(())
+    write_bindings(&bindings, output)
 }
 
 pub(super) fn go(output: &Path) -> Result<()> {
@@ -89,10 +89,9 @@ pub(super) fn go(output: &Path) -> Result<()> {
         ("RoundModes", EXECUTION_ROUND_MODES as u64),
         ("ImageSize", EXECUTION_IMAGE_SIZE as u64),
         ("ImageConfig", EXECUTION_CONFIG as u64),
-        ("ResourceImage", EXECUTION_RESOURCE_IMAGE as u64),
     ];
     let mut text = String::from(
-        "// Code generated from shim/abi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
+        "// Code generated from contracts/shim-abi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
          package shim\n\nconst (\n",
     );
     let width = constants.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
@@ -100,10 +99,7 @@ pub(super) fn go(output: &Path) -> Result<()> {
         text.push_str(&format!("\t{name:<width$} = {value}\n"));
     }
     text.push_str(")\n");
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(output, text).with_context(|| format!("write {}", output.display()))
+    write_file(output, text.as_bytes())
 }
 
 pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Path) -> Result<()> {
@@ -122,13 +118,12 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
         },
         ..Default::default()
     };
-    fs::create_dir_all(out_dir)?;
-    cbindgen::Builder::new()
+    let bindings = cbindgen::Builder::new()
         .with_config(config)
         .with_src(exports_rs)
         .generate()
-        .with_context(|| format!("cbindgen {}", exports_rs.display()))?
-        .write_to_file(out_dir.join("xta64_ffi.h"));
+        .with_context(|| format!("cbindgen {}", exports_rs.display()))?;
+    write_bindings(&bindings, &out_dir.join("xta64_ffi.h"))?;
 
     let check = "/* 由 xta64 的构建生成：Rust 导出给 Box64 的 C 签名必须与 Box64 的声明一致。 */\n\
          #include <stdint.h>\n\
@@ -159,9 +154,28 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
     let signals_header = interop_signals
         .to_str()
         .context("interop signals header path must be valid UTF-8")?;
-    fs::write(
-        out_dir.join("xta64_abi_check.c"),
-        check.replace("XTA64_INTEROP_HEADER", signals_header),
-    )?;
-    Ok(())
+    write_file(
+        &out_dir.join("xta64_abi_check.c"),
+        check
+            .replace("XTA64_INTEROP_HEADER", signals_header)
+            .as_bytes(),
+    )
+}
+
+fn write_bindings(bindings: &cbindgen::Bindings, output: &Path) -> Result<()> {
+    let mut buf = Vec::new();
+    bindings.write(&mut buf);
+    ensure!(
+        !buf.is_empty(),
+        "cbindgen produced empty output for {}",
+        output.display()
+    );
+    write_file(output, &buf)
+}
+
+fn write_file(output: &Path, content: &[u8]) -> Result<()> {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).with_context(|| format!("mkdir {}", parent.display()))?;
+    }
+    fs::write(output, content).with_context(|| format!("write {}", output.display()))
 }

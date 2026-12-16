@@ -21,7 +21,18 @@ func SentryBootAsync(
 	cb sentry.SentryCompletion,
 ) goasync.CancelHandle {
 	rootfsCopy := bytes.Clone(rootfs)
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*sentry.Sentry, error) {
-		return sentry.Boot(containerID, dataDir, specJSON, rootfsCopy, session, session)
+	return goasync.Run(cb.Resolve, cb.Reject, func(ctx context.Context) (*sentry.Sentry, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s, err := sentry.Boot(containerID, dataDir, specJSON, rootfsCopy, session, session)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = goasync.AwaitVoid(context.Background(), s.StopAsync)
+			return nil, err
+		}
+		return s, nil
 	})
 }

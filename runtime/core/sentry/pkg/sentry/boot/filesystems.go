@@ -81,52 +81,43 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	}
 	var gpuDev *virtgpu.Device
 	var inputHub *vinput.Hub
-	if virtgpuSocket != "" {
-		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), k.MonotonicClock(), virtgpuSocket, kmsSocket)
-		if err := gpuDev.Register(vfsObj); err != nil {
-			gpuDev.Close()
-			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
-		}
-		inputHub = vinput.NewHub(inputSocket, k.MonotonicClock(), k.RealtimeClock())
-		if err := inputHub.Register(vfsObj); err != nil {
-			inputHub.Close()
-			gpuDev.Close()
-			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟输入设备: %w", err)
-		}
-	}
-	if videoSocket != "" {
-		if err := v4l2.NewDevice(videoSocket).Register(vfsObj); err != nil {
+	ok := false
+	defer func() {
+		if !ok {
 			if inputHub != nil {
 				inputHub.Close()
 			}
 			if gpuDev != nil {
 				gpuDev.Close()
 			}
+		}
+	}()
+	if virtgpuSocket != "" {
+		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), k.MonotonicClock(), virtgpuSocket, kmsSocket)
+		if err := gpuDev.Register(vfsObj); err != nil {
+			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
+		}
+		inputHub = vinput.NewHub(inputSocket, k.MonotonicClock(), k.RealtimeClock())
+		if err := inputHub.Register(vfsObj); err != nil {
+			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟输入设备: %w", err)
+		}
+	}
+	if videoSocket != "" {
+		if err := v4l2.NewDevice(videoSocket).Register(vfsObj); err != nil {
 			return nil, nil, nil, fmt.Errorf("boot: 注册虚拟 V4L2 视频解码节点: %w", err)
 		}
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {
-		if inputHub != nil {
-			inputHub.Close()
-		}
-		if gpuDev != nil {
-			gpuDev.Close()
-		}
 		return nil, nil, nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
 	}
 	hostFS, err := host.NewFilesystem(vfsObj)
 	if err != nil {
-		if inputHub != nil {
-			inputHub.Close()
-		}
-		if gpuDev != nil {
-			gpuDev.Close()
-		}
 		return nil, nil, nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
+	ok = true
 	return formats, gpuDev, inputHub, nil
 }
 
@@ -354,7 +345,7 @@ func (r *Runtime) UpdatePidsLimit(limit int64) error {
 	if err := r.requireRunningLocked(); err != nil {
 		return err
 	}
-	group := r.initTG.Leader().Cgroup2()
+	group := r.cgroup2Node()
 	if group == nil || group.Path() == "/" {
 		return fmt.Errorf("boot: 容器 %q 的 init 须位于启用 pids 控制器的 guest cgroup v2 子组", r.ID)
 	}

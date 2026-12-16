@@ -7,7 +7,6 @@ import (
 	"net/netip"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
-	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 )
 
@@ -21,10 +20,13 @@ type redirectKey struct {
 // a service of the host does. It replaces the redirect of the same network
 // and guest address.
 func (r *Runtime) Redirect(network string, guest, host netip.AddrPort) error {
-	key := redirectKey{network: network, guest: guest}
-	s := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack).Stack
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed.Load() || r.Kernel == nil {
+		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
+	}
+	key := redirectKey{network: network, guest: guest}
+	s := r.rootStack()
 	if old := r.redirects[key]; old != nil {
 		// The new listener takes the address.
 		old.Close()

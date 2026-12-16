@@ -32,11 +32,18 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 		if err := v.ensureDecoderLocked(); err != nil {
 			return err
 		}
+		if len(v.outSlots) == 0 {
+			return linuxerr.EINVAL
+		}
+		if v.streamingOutput {
+			return nil
+		}
 		v.streamingOutput = true
 		for i := 0; v.streamingOutput && i < len(v.outSlots); i++ {
 			s := v.outSlots[i]
 			if s.queued && !s.sentHost {
 				if err := v.sendOutputToHostLocked(ctx, s, 0); err != nil {
+					v.streamingOutput = false
 					return err
 				}
 			}
@@ -53,12 +60,19 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 		if err := v.ensureDecoderLocked(); err != nil {
 			return err
 		}
+		if len(v.capSlots) == 0 {
+			return linuxerr.EINVAL
+		}
+		if v.streamingCap {
+			return nil
+		}
 		v.streamingCap = true
 		v.lastBufSent = false
 		for i := 0; v.streamingCap && i < len(v.capSlots); i++ {
 			s := v.capSlots[i]
 			if s.queued && !s.sentHost {
 				if err := v.sendCaptureToHostLocked(ctx, s); err != nil {
+					v.streamingCap = false
 					return err
 				}
 			}
@@ -161,8 +175,14 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 	}
 	dupFence := -1
 	if s.fenceFD >= 0 {
-		if fd, err := unix.FcntlInt(uintptr(s.fenceFD), unix.F_DUPFD_CLOEXEC, 0); err == nil {
-			dupFence = fd
+		var err error
+		dupFence, err = unix.FcntlInt(uintptr(s.fenceFD), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			v.mu.Unlock()
+			if dupToken >= 0 {
+				_ = unix.Close(dupToken)
+			}
+			return err
 		}
 	}
 	if fallbackObj != nil {

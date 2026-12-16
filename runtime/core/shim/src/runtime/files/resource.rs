@@ -11,17 +11,19 @@ pub struct FileResource {
 }
 
 impl FileResource {
-    pub(super) fn new(file: Arc<OwnedFd>, kind: u32) -> io::Result<Self> {
+    pub(super) fn new(file: Arc<OwnedFd>, kind: i32) -> io::Result<Self> {
         let stat = rustix::fs::fstat(&file)?;
         let flags = rustix::fs::fcntl_getfl(&file)?;
         let mode = flags & OFlags::ACCMODE;
         if mode != OFlags::RDONLY && mode != OFlags::WRONLY && mode != OFlags::RDWR {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let execution = match kind {
-            0 => None,
-            shim_abi::EXECUTION_RESOURCE_IMAGE => Some(super::ExecutionImage::import(&file)?),
-            _ => {
+        let execution = match crate::bootstrap::DescriptorKind::try_from(kind) {
+            Ok(crate::bootstrap::DescriptorKind::Unspecified) => None,
+            Ok(crate::bootstrap::DescriptorKind::ExecutionImage) => {
+                Some(super::ExecutionImage::import(&file)?)
+            }
+            Err(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("unknown mapping resource kind={kind}"),

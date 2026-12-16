@@ -239,7 +239,7 @@ func (e *buildkitExecutor) runContainer(
 	return runBuildkitProcess(ctx, task, process.Stdin != nil, process.Resize, process.Signal, process.Meta.ValidExitCodes, onStarted)
 }
 
-func (e *buildkitExecutor) Exec(ctx context.Context, id string, process executor.ProcessInfo) error {
+func (e *buildkitExecutor) Exec(ctx context.Context, id string, process executor.ProcessInfo) (retErr error) {
 	ctx = namespaces.WithNamespace(ctx, e.namespace)
 	e.mu.Lock()
 	state, ok := e.running[id]
@@ -277,6 +277,11 @@ func (e *buildkitExecutor) Exec(ctx context.Context, id string, process executor
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if _, delErr := execProc.Delete(context.WithoutCancel(ctx)); delErr != nil && retErr == nil {
+			retErr = fmt.Errorf("deleting buildkit exec %s in %s: %w", execProc.ID(), id, delErr)
+		}
+	}()
 	return runBuildkitProcess(ctx, execProc, process.Stdin != nil, process.Resize, process.Signal, process.Meta.ValidExitCodes, nil)
 }
 
@@ -341,13 +346,16 @@ func runBuildkitProcess(
 		return err
 	}
 	ioSet := p.IO()
+	if err := p.Start(ctx); err != nil {
+		ioSet.Cancel()
+		ioSet.Wait()
+		_ = ioSet.Close()
+		return err
+	}
 	defer func() {
 		ioSet.Wait()
 		_ = ioSet.Close()
 	}()
-	if err := p.Start(ctx); err != nil {
-		return err
-	}
 	if started != nil {
 		started()
 	}

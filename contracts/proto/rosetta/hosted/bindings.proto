@@ -176,22 +176,28 @@ enum FileStatus {
 }
 
 message PathStat {
-  FileStatus status = 1;
-  string error = 2;
-  string name = 3;
-  int64 size = 4;
-  // Linux st_mode bits (file type + permissions + special bits).
-  uint32 mode = 5;
-  int64 mtime_sec = 6;
-  int64 mtime_nsec = 7;
-  string link_target = 8;
+  message Info {
+    string name = 1;
+    int64 size = 2;
+    // Linux st_mode bits (file type + permissions + special bits).
+    uint32 mode = 3;
+    int64 mtime_sec = 4;
+    int64 mtime_nsec = 5;
+    string link_target = 6;
+  }
+  oneof result {
+    Info stat = 1;
+    FileOpResult error = 2;
+  }
 }
 
 message ExtractOptions {
+  message Owner {
+    uint32 uid = 1;
+    uint32 gid = 2;
+  }
   bool allow_overwrite_dir_with_file = 1;
-  bool has_chown = 2;
-  uint32 chown_uid = 3;
-  uint32 chown_gid = 4;
+  Owner chown = 2;
 }
 
 message FileOpResult {

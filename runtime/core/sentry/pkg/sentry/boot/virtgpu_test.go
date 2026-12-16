@@ -455,8 +455,10 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyGraphicsEnv: %v", err)
 	}
-	if len(env) != 1 || env[0] != "FOO=1" {
-		t.Fatalf("GLES-only host unexpectedly modified env: %v", env)
+	if envValue(env, "VK_DRIVER_FILES") != "" || envValue(env, "LIBVA_DRIVER_NAME") != "" ||
+		envValue(env, "GFXSTREAM_TRANSPORT") != "virtio-gpu-pipe" ||
+		envValue(env, "GFXSTREAM_TESTDATA_PATH") != guestGraphicsLibDir+"/private" {
+		t.Fatalf("GLES-only host unexpected env: %v", env)
 	}
 
 	// VIRTGPU_GET_CAPS(capset=8).

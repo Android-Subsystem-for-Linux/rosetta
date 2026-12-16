@@ -237,12 +237,22 @@ func (v *videoFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr host
 		if reqFourCC == pixFmtP010 && v.supportsP010() {
 			fourcc = pixFmtP010
 		}
+		var maxW, maxH uint32
+		for _, c := range v.caps {
+			maxW = max(maxW, c.maxWidth)
+			maxH = max(maxH, c.maxHeight)
+		}
 		w, h := v.capWidth, v.capHeight
 		if reqW >= 16 && reqH >= 16 {
-			w, h = alignEven(reqW), alignEven(reqH)
+			w, h = clampDims(reqW, reqH, maxW, maxH)
+		} else {
+			w, h = clampDims(w, h, maxW, maxH)
 		}
 		stride := w
-		sz := calcFrameSize(fourcc, stride, h)
+		sz, ok := calcFrameSizeChecked(fourcc, stride, h)
+		if !ok {
+			return linuxerr.EINVAL
+		}
 		if commit {
 			v.capFourCC = fourcc
 			v.capWidth, v.capHeight, v.capStrideY, v.capSizeImage = w, h, stride, sz
@@ -296,6 +306,11 @@ func encodePixFmt(buf []byte, bufType, w, h, fourcc, bpl, sizeImage uint32, c v4
 	put32(buf, offFormatFmt+44, uint32(c.xferFunc))
 }
 
+const (
+	maxVideoWidth  = 8192
+	maxVideoHeight = 8192
+)
+
 func clampDims(w, h, maxW, maxH uint32) (uint32, uint32) {
 	if maxW < 16 {
 		maxW = 3840
@@ -303,6 +318,8 @@ func clampDims(w, h, maxW, maxH uint32) (uint32, uint32) {
 	if maxH < 16 {
 		maxH = 2160
 	}
+	maxW = min(maxW, maxVideoWidth)
+	maxH = min(maxH, maxVideoHeight)
 	if w == 0 {
 		w = 1920
 	}
@@ -528,6 +545,12 @@ func ioctlStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) err
 }
 
 func (v *videoFD) destroyDecoderLocked() {
+	for v.creatingDecoder {
+		done := v.createDone
+		v.mu.Unlock()
+		<-done
+		v.mu.Lock()
+	}
 	if !v.decoderCreated || v.client == nil {
 		return
 	}

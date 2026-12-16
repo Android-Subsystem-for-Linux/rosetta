@@ -181,12 +181,14 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, i
 		&errBuf[0],
 		C.size_t(len(errBuf)),
 	)
+	if readyPtr != nil {
+		defer C.free(unsafe.Pointer(readyPtr))
+	}
 	if rc != 0 {
 		return nil, -1, -1, fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
 	}
 	var ready []byte
 	if readyPtr != nil && readyLen > 0 {
-		defer C.free(unsafe.Pointer(readyPtr))
 		ready = C.GoBytes(unsafe.Pointer(readyPtr), C.int(readyLen))
 	}
 	return ready, int(procFdDir), int(procLimitsFD), nil

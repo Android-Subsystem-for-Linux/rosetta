@@ -11,7 +11,7 @@ impl Fixture {
         &self,
         base_revision: u64,
         revision: u64,
-        entries: Vec<(u64, u64, u32, OwnedFd)>,
+        entries: Vec<(u64, u64, i32, OwnedFd)>,
     ) {
         let mut descriptors = Vec::with_capacity(entries.len());
         let mut upsert = Vec::with_capacity(entries.len());

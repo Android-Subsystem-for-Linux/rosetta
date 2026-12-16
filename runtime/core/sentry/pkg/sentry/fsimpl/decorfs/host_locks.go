@@ -168,6 +168,32 @@ func (fs *Host) acquireBuckets(write bool, indices ...uint8) (func(), error) {
 	return unlock, nil
 }
 
+func (fs *Host) tryAcquireBuckets(indices ...uint8) (func(), bool, error) {
+	slices.Sort(indices)
+	var buf [4]*bucket
+	ordered := buf[:0]
+	for i, index := range indices {
+		if i == 0 || index != indices[i-1] {
+			ordered = append(ordered, &fs.buckets[index])
+		}
+	}
+	locked := 0
+	unlock := func() {
+		for i := locked - 1; i >= 0; i-- {
+			ordered[i].unlock(true)
+		}
+	}
+	for _, b := range ordered {
+		ok, err := b.tryLock()
+		if err != nil || !ok {
+			unlock()
+			return nil, false, err
+		}
+		locked++
+	}
+	return unlock, true, nil
+}
+
 // lockL2SConvert serializes first-time l2s hardlink conversions across
 // processes via the state page file descriptor, ahead of any bucket lock.
 func (fs *Host) lockL2SConvert() (func(), error) {

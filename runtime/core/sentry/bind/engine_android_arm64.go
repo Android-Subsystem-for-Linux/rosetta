@@ -16,7 +16,18 @@ func EngineStartAsync(
 	host engine.Host,
 	cb engine.DaemonCompletion,
 ) goasync.CancelHandle {
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*engine.Daemon, error) {
-		return engine.Start(root, dataDir, apiSocket, platformList, host)
+	return goasync.Run(cb.Resolve, cb.Reject, func(ctx context.Context) (*engine.Daemon, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		d, err := engine.Start(root, dataDir, apiSocket, platformList, host)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = goasync.AwaitVoid(context.Background(), d.StopAsync)
+			return nil, err
+		}
+		return d, nil
 	})
 }

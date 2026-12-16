@@ -26,10 +26,15 @@ message ExecutorReady {
   int32 syscall_tid = 3;
 }
 
+enum DescriptorKind {
+  DESCRIPTOR_KIND_UNSPECIFIED = 0;
+  DESCRIPTOR_KIND_EXECUTION_IMAGE = 1;
+}
+
 message DescriptorImport {
   uint64 id = 1;
   uint32 fd_index = 2;
-  uint32 kind = 3;
+  DescriptorKind kind = 3;
 }
 
 message SourceBinding {

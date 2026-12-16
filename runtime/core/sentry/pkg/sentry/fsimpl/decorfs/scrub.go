@@ -5,12 +5,9 @@ package decorfs
 import (
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -51,80 +48,6 @@ func (fs *Host) NeedsScrub(interval time.Duration) bool {
 	return time.Since(time.Unix(last, 0)) >= interval
 }
 
-func (fs *Host) dacPath(bucket uint8) string {
-	return filepath.Join(fs.buckets[bucket].path, "dac")
-}
-
-// writeDAC records a temporary mode widening for bucket before chmod runs.
-// Caller holds the bucket's exclusive lease.
-func (fs *Host) writeDAC(bucket uint8, id fileID, added uint32, path string) error {
-	if path == "" {
-		return nil
-	}
-	payload := fmt.Sprintf("%d\n%d\n%d\n%s", id.dev, id.ino, added, path)
-	if err := os.WriteFile(fs.dacPath(bucket), []byte(payload), 0o600); err != nil {
-		return err
-	}
-	fs.store.state.setDACPending(bucket, true)
-	return nil
-}
-
-// clearDAC removes bucket's temporary DAC journal after mode restoration.
-// Caller holds the bucket's exclusive lease.
-func (fs *Host) clearDAC(bucket uint8) error {
-	err := os.Remove(fs.dacPath(bucket))
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	fs.store.state.setDACPending(bucket, false)
-	return err
-}
-
-// restoreDACLocked repairs an interrupted temporary DAC widening for bucket.
-// Caller holds bucket's exclusive lease and fs.lifetime.RLock.
-func (fs *Host) restoreDACLocked(bucket uint8) (bool, error) {
-	data, err := os.ReadFile(fs.dacPath(bucket))
-	if errors.Is(err, os.ErrNotExist) {
-		fs.store.state.setDACPending(bucket, false)
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	lines := strings.SplitN(string(data), "\n", 4)
-	if len(lines) != 4 {
-		return false, fs.clearDAC(bucket)
-	}
-	dev, err1 := strconv.ParseUint(lines[0], 10, 64)
-	ino, err2 := strconv.ParseUint(lines[1], 10, 64)
-	added, err3 := strconv.ParseUint(lines[2], 10, 32)
-	targetPath := lines[3]
-	if err1 != nil || err2 != nil || err3 != nil || !filepath.IsAbs(targetPath) {
-		return false, fs.clearDAC(bucket)
-	}
-	file, err := fs.openRestrictedPath(targetPath, int(bucket))
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
-		return false, fs.clearDAC(bucket)
-	}
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	if file.id != (fileID{dev: dev, ino: ino}) {
-		return false, fs.clearDAC(bucket)
-	}
-	var current unix.Statx_t
-	if err := file.rawStat(file.FD(), &current); err != nil {
-		return false, err
-	}
-	if uint32(current.Mode)&uint32(added) != 0 {
-		if err := file.chmodLocked(uint32(current.Mode) & 0o7777 &^ uint32(added)); err != nil {
-			return false, err
-		}
-	}
-	return true, fs.clearDAC(bucket)
-}
-
 // quickScrub runs at OpenHost without blocking live peers: it clears dead
 // conversion flags, settles odd bucket leases whose owner died, deletes
 // leftover m.new files on those buckets, and restores interrupted DAC records.
@@ -149,28 +72,28 @@ func (fs *Host) quickScrub() (ScrubReport, error) {
 		if !odd && !dac {
 			continue
 		}
-		locked, err := fs.buckets[idx].tryLock()
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if !locked {
-			continue
-		}
 		if odd {
+			locked, err := fs.buckets[idx].tryLock()
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if !locked {
+				continue
+			}
 			report.SettledLeases++
 			if err := os.Remove(fs.store.tables[idx].path + ".new"); err == nil {
 				report.RemovedTempTables++
 			}
+			fs.buckets[idx].unlock(true)
 		}
 		if dac {
-			if restored, err := fs.restoreDACLocked(idx); err != nil {
+			if restored, err := fs.restoreDAC(idx, true); err != nil {
 				failures = append(failures, err)
 			} else if restored {
 				report.RestoredDAC++
 			}
 		}
-		fs.buckets[idx].unlock(true)
 	}
 	return report, errors.Join(failures...)
 }
@@ -207,6 +130,7 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 	for i := range bucketCount {
 		beforeAttr[i] = fs.store.state.attrEpoch(uint8(i))
 	}
+	beforeRename := fs.store.state.renameEpoch()
 
 	var scan *scrubScan
 	if len(roots) > 0 {
@@ -218,22 +142,30 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 		for _, root := range roots {
 			if err := fs.scrubWalkRoot(root, scan); err != nil {
 				failures = append(failures, err)
+				// A partial tree walk misses live files and aliases; degrade to
+				// non-destructive repair/compaction rather than pruning live data.
+				scan = nil
+				break
 			}
 		}
 	}
 
+	var afterLease [bucketCount]uint32
 	var totalCaps uint32
 	for i := range bucketCount {
 		idx := uint8(i)
-		bucketCaps, bErr := fs.scrubBucket(idx, scan, beforeAttr[idx], &report)
+		bucketCaps, leaseAfter, bErr := fs.scrubBucket(idx, scan, beforeAttr[idx], beforeRename, &report)
+		afterLease[i] = leaseAfter
 		totalCaps += uint32(bucketCaps)
 		if bErr != nil {
 			failures = append(failures, bErr)
 		}
 	}
-	fs.store.state.setCapTotal(totalCaps)
+	if len(failures) == 0 {
+		fs.store.state.reconcileCapTotal(&afterLease, totalCaps)
+	}
 	report.CapabilityCount = totalCaps
-	if len(roots) > 0 && len(failures) == 0 {
+	if len(roots) > 0 && scan != nil && len(failures) == 0 && fs.store.state.renameEpoch() == beforeRename {
 		fs.store.state.setLastScrub(time.Now().Unix())
 		fs.recoveredDirty = false
 	}
@@ -345,32 +277,40 @@ func (fs *Host) scrubWalkDir(dir *HostFile, scan *scrubScan) error {
 				return err
 			}
 		case unix.S_IFLNK:
-			fs.scrubRecordAlias(dir, entry.name, scan)
+			if err := fs.scrubRecordAlias(dir, entry.name, scan); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (fs *Host) scrubRecordAlias(dir *HostFile, name string, scan *scrubScan) {
+func (fs *Host) scrubRecordAlias(dir *HostFile, name string, scan *scrubScan) error {
 	var target string
 	if err := dir.access(unix.S_IXUSR, func() error {
 		var rlErr error
 		target, rlErr = readlinkAt(dir.FD(), name)
 		return rlErr
 	}); err != nil {
-		return
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EINVAL) {
+			return nil
+		}
+		return err
 	}
 	bucket, managed := fs.bodyIndex(target)
 	if !managed {
-		return
+		return nil
 	}
 	var bodyStat unix.Statx_t
 	if err := hostcompat.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
-		return
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
 	}
 	bodyID := fileID{unix.Mkdev(bodyStat.Dev_major, bodyStat.Dev_minor), bodyStat.Ino}
 	if bodyID.bucket() != bucket {
-		return
+		return nil
 	}
 	scan.liveIDs[bodyID] = struct{}{}
 	if scan.aliasCounts[bodyID] == 0 {
@@ -378,28 +318,33 @@ func (fs *Host) scrubRecordAlias(dir *HostFile, name string, scan *scrubScan) {
 	}
 	scan.aliasCounts[bodyID]++
 	scan.bodyObjects[bodyID] = filepath.Base(target)
+	return nil
 }
 
-func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr uint32, report *ScrubReport) (uint16, error) {
-	b := &fs.buckets[idx]
-	if err := b.lock(true); err != nil {
-		return 0, err
-	}
-	defer b.unlock(true)
-
+func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename uint32, report *ScrubReport) (uint16, uint32, error) {
 	var failures []error
 	if fs.store.state.dacPending(idx) {
-		if restored, err := fs.restoreDACLocked(idx); err != nil {
+		if restored, err := fs.restoreDAC(idx, false); err != nil {
 			failures = append(failures, err)
 		} else if restored {
 			report.RestoredDAC++
 		}
 	}
+
+	b := &fs.buckets[idx]
+	if err := b.lock(true); err != nil {
+		failures = append(failures, err)
+		return 0, 0, errors.Join(failures...)
+	}
+	defer b.unlock(true)
+
 	if err := os.Remove(fs.store.tables[idx].path + ".new"); err == nil {
 		report.RemovedTempTables++
 	}
 
-	canPrune := scan != nil && fs.store.state.attrEpoch(idx) == beforeAttr
+	canPrune := scan != nil &&
+		fs.store.state.renameEpoch() == beforeRename &&
+		fs.store.state.attrEpoch(idx) == beforeAttr
 	if canPrune {
 		if err := fs.scrubBucketBodiesLocked(idx, scan, report); err != nil {
 			failures = append(failures, err)
@@ -409,7 +354,7 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr uint32, repor
 	table := fs.store.tables[idx]
 	if err := table.attach(); err != nil {
 		failures = append(failures, err)
-		return 0, errors.Join(failures...)
+		return 0, 0, errors.Join(failures...)
 	}
 	bucketCaps, dirty, seenBodies := scrubBucketTableLocked(table, scan, canPrune, report)
 
@@ -444,11 +389,15 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr uint32, repor
 		}
 	}
 
-	fs.store.state.setBucketCap(idx, bucketCaps)
+	if delta := int(bucketCaps) - int(fs.store.state.bucketCap(idx)); delta != 0 {
+		fs.store.state.addCap(idx, delta)
+	}
 	if dirty {
 		fs.store.state.bumpAttr(idx)
 	}
-	return bucketCaps, errors.Join(failures...)
+	// b.unlock(true) increments this bucket's odd write lease by 1.
+	afterLease := fs.store.state.lease(idx) + 1
+	return bucketCaps, afterLease, errors.Join(failures...)
 }
 
 func (fs *Host) scrubBucketBodiesLocked(idx uint8, scan *scrubScan, report *ScrubReport) error {

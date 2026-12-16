@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
@@ -23,12 +22,15 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 )
 
-const (
-	// udpConnTrackTimeout is how long a UDP client stays mapped after its last
-	// datagram, docker-proxy's DefaultConnTrackTimeout.
-	udpConnTrackTimeout = 90 * time.Second
-	maxDatagram         = 65535
-)
+// udpConnTrackTimeout is how long a UDP client stays mapped after its last
+// datagram, docker-proxy's DefaultConnTrackTimeout.
+const udpConnTrackTimeout = 90 * time.Second
+
+// sourcedConn carries the reply source control message for a UDP client.
+type sourcedConn struct {
+	net.Conn
+	source []byte
+}
 
 // startProxy forwards a published port to the container through the engine's
 // netstack, as docker-proxy does in the network namespace of the daemon: the
@@ -53,7 +55,18 @@ func (h *Host) startProxy(binding types.PortBinding, socket *os.File) (func() er
 			return nil, err
 		}
 		context.AfterFunc(ctx, func() { _ = listener.Close() })
-		proxies.Go(func() { h.acceptTCP(ctx, &proxies, listener.(*net.TCPListener), target) })
+		if !h.spawnProxy(&proxies, func() {
+			gateway.ServeTCP(ctx, listener, func(conn net.Conn) {
+				client := conn.(*net.TCPConn)
+				if !h.spawnProxy(&proxies, func() { h.relayTCP(ctx, client, target) }) {
+					_ = client.Close()
+				}
+			})
+		}) {
+			cancel()
+			_ = listener.Close()
+			return nil, context.Canceled
+		}
 	case types.UDP:
 		conn, err := net.FilePacketConn(socket)
 		if err != nil {
@@ -61,8 +74,13 @@ func (h *Host) startProxy(binding types.PortBinding, socket *os.File) (func() er
 			return nil, err
 		}
 		context.AfterFunc(ctx, func() { _ = conn.Close() })
-		p := &udpProxy{host: h, conn: conn.(*net.UDPConn), target: target, clients: make(map[netip.AddrPort]*udpClient)}
-		proxies.Go(func() { p.serve(&proxies, binding.HostIP.To4() != nil) })
+		udpConn := conn.(*net.UDPConn)
+		forward := h.newUDPProxy(udpConn, target, binding.HostIP.To4() != nil, &proxies)
+		if !h.spawnProxy(&proxies, forward.Serve) {
+			cancel()
+			_ = conn.Close()
+			return nil, context.Canceled
+		}
 	default:
 		cancel()
 		return nil, types.NotImplementedErrorf("bridge: publishing %s ports is not supported", binding.Proto)
@@ -72,26 +90,6 @@ func (h *Host) startProxy(binding types.PortBinding, socket *os.File) (func() er
 		proxies.Wait()
 		return nil
 	}, nil
-}
-
-func (h *Host) acceptTCP(ctx context.Context, proxies *sync.WaitGroup, listener *net.TCPListener, target tcpip.FullAddress) {
-	var backoff time.Duration
-	for {
-		client, err := listener.AcceptTCP()
-		if errors.Is(err, net.ErrClosed) {
-			return
-		}
-		if err != nil {
-			// Errors such as running out of descriptors recur at once, so back
-			// off as net/http does instead of stopping as docker-proxy does.
-			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
-			log.G(ctx).WithError(err).Warnf("bridge: accepting on %v", listener.Addr())
-			time.Sleep(backoff)
-			continue
-		}
-		backoff = 0
-		proxies.Go(func() { h.relayTCP(ctx, client, target) })
-	}
 }
 
 func (h *Host) relayTCP(ctx context.Context, client *net.TCPConn, target tcpip.FullAddress) {
@@ -108,73 +106,49 @@ func (h *Host) relayTCP(ctx context.Context, client *net.TCPConn, target tcpip.F
 	}
 }
 
-// udpProxy is docker-proxy's UDP proxy: each client address has its own UDP
-// endpoint to the container, and the replies leave from the address that the
-// client sent to.
-type udpProxy struct {
-	host   *Host
-	conn   *net.UDPConn
-	target tcpip.FullAddress
-
-	mu      sync.Mutex
-	clients map[netip.AddrPort]*udpClient
-}
-
-type udpClient struct {
-	address netip.AddrPort
-	conn    *gonet.UDPConn
-	// source is the control message that sends a reply from the address that
-	// the client sent to.
-	source    []byte
-	lastWrite atomic.Int64 // in Unix nanoseconds
-}
-
-func (p *udpProxy) serve(proxies *sync.WaitGroup, v4 bool) {
-	defer p.closeAll()
-	buf := make([]byte, maxDatagram)
+func (h *Host) newUDPProxy(conn *net.UDPConn, target tcpip.FullAddress, v4 bool, proxies *sync.WaitGroup) *gateway.UDPForwarder {
 	oob := xipv6.NewControlMessage(xipv6.FlagDst)
 	if v4 {
 		oob = xipv4.NewControlMessage(xipv4.FlagDst)
 	}
-	for {
-		n, oobn, _, from, err := p.conn.ReadMsgUDPAddrPort(buf, oob)
-		if err != nil {
-			// An unconnected UDP socket fails only when it is closed.
-			if !errors.Is(err, net.ErrClosed) {
-				log.L.WithError(err).Warnf("bridge: published port %v stopped", p.conn.LocalAddr())
+	// lastOOB is written by Read and consumed by Dial on the single Serve goroutine.
+	var lastOOB []byte
+	return gateway.NewUDPForwarder(gateway.UDPForwarderConfig{
+		IdleTimeout: udpConnTrackTimeout,
+		Spawn:       func(fn func()) bool { return h.spawnProxy(proxies, fn) },
+		Read: func(buf []byte) (int, netip.AddrPort, error) {
+			n, oobn, _, from, err := conn.ReadMsgUDPAddrPort(buf, oob)
+			if err != nil {
+				// An unconnected UDP socket fails only when it is closed.
+				if !errors.Is(err, net.ErrClosed) {
+					log.L.WithError(err).Warnf("bridge: published port %v stopped", conn.LocalAddr())
+				}
+				return 0, netip.AddrPort{}, err
 			}
-			return
-		}
-		client := p.client(proxies, from, oob[:oobn], v4)
-		if client == nil {
-			continue
-		}
-		client.lastWrite.Store(time.Now().UnixNano())
-		if _, err := client.conn.Write(buf[:n]); err != nil {
-			log.L.WithError(err).Debugf("bridge: sending to %v:%d", p.target.Addr, p.target.Port)
-		}
-	}
-}
-
-func (p *udpProxy) client(proxies *sync.WaitGroup, from netip.AddrPort, oob []byte, v4 bool) *udpClient {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if client := p.clients[from]; client != nil {
-		return client
-	}
-	protocol := ipv4.ProtocolNumber
-	if p.target.Addr.Is6() {
-		protocol = ipv6.ProtocolNumber
-	}
-	conn, err := gonet.DialUDP(p.host.stack, nil, &p.target, protocol)
-	if err != nil {
-		log.L.WithError(err).Warnf("bridge: opening a UDP endpoint to %v:%d for %v", p.target.Addr, p.target.Port, from)
-		return nil
-	}
-	client := &udpClient{address: from, conn: conn, source: replySource(oob, v4)}
-	p.clients[from] = client
-	proxies.Go(func() { p.reply(client) })
-	return client
+			lastOOB = oob[:oobn]
+			return n, from, nil
+		},
+		Write: func(buf []byte, key netip.AddrPort, peer net.Conn) {
+			if _, _, err := conn.WriteMsgUDPAddrPort(buf, peer.(*sourcedConn).source, key); err != nil {
+				log.L.WithError(err).Debugf("bridge: replying to %v", key)
+			}
+		},
+		Dial: func(from netip.AddrPort) (net.Conn, error) {
+			protocol := ipv4.ProtocolNumber
+			if target.Addr.Is6() {
+				protocol = ipv6.ProtocolNumber
+			}
+			peer, err := gonet.DialUDP(h.stack, nil, &target, protocol)
+			if err != nil {
+				log.L.WithError(err).Warnf("bridge: opening a UDP endpoint to %v:%d for %v", target.Addr, target.Port, from)
+				return nil, err
+			}
+			return &sourcedConn{Conn: peer, source: replySource(lastOOB, v4)}, nil
+		},
+		OnSend: func(err error) {
+			log.L.WithError(err).Debugf("bridge: sending to %v:%d", target.Addr, target.Port)
+		},
+	})
 }
 
 // replySource turns the destination of a datagram into the source of the
@@ -193,46 +167,4 @@ func replySource(oob []byte, v4 bool) []byte {
 		return nil
 	}
 	return (&xipv6.ControlMessage{Src: received.Dst}).Marshal()
-}
-
-// reply sends the replies of the container to the client until the client
-// has sent nothing for udpConnTrackTimeout.
-func (p *udpProxy) reply(client *udpClient) {
-	defer p.remove(client)
-	buf := make([]byte, maxDatagram)
-	for {
-		if client.conn.SetReadDeadline(time.Now().Add(udpConnTrackTimeout)) != nil {
-			return
-		}
-		n, err := client.conn.Read(buf)
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() &&
-			time.Since(time.Unix(0, client.lastWrite.Load())) < udpConnTrackTimeout {
-			continue
-		}
-		if err != nil {
-			return
-		}
-		if _, _, err := p.conn.WriteMsgUDPAddrPort(buf[:n], client.source, client.address); err != nil {
-			log.L.WithError(err).Debugf("bridge: replying to %v", client.address)
-		}
-	}
-}
-
-func (p *udpProxy) remove(client *udpClient) {
-	p.mu.Lock()
-	if p.clients[client.address] == client {
-		delete(p.clients, client.address)
-	}
-	p.mu.Unlock()
-	_ = client.conn.Close() // Ends or wakes reply; nothing is pending.
-}
-
-func (p *udpProxy) closeAll() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for address, client := range p.clients {
-		delete(p.clients, address)
-		_ = client.conn.Close() // Wakes reply.
-	}
 }

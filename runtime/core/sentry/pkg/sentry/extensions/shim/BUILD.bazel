@@ -32,6 +32,7 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim",
     visibility = ["//visibility:public"],
     deps = [
+        "//runtime/core/sentry/api:hosted",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",

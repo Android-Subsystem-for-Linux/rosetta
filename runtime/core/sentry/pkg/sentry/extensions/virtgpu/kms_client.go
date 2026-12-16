@@ -94,17 +94,19 @@ type kmsEventHandler interface {
 	onDisplayChanged(info kmsDisplayInfo)
 	onFlipComplete(commitID, seq uint64, tsNs int64, presentFenceFD int)
 	onVBlank(seq uint64, tsNs int64)
-	onHostDisconnected()
+	onHostDisconnected(c *kmsClient)
 }
 
 // kmsClient maintains a persistent SOCK_SEQPACKET connection to DisplayRole's
 // `<dir>/kms` server, multiplexing synchronous RPCs and async display/flip/vblank
 // events on a background reader goroutine.
 type kmsClient struct {
-	sendMu  sync.Mutex
-	fd      int
-	closed  atomic.Bool
-	nextReq atomic.Uint32
+	sendMu    sync.Mutex
+	fdMu      sync.RWMutex
+	fd        int
+	closeOnce sync.Once
+	closed    atomic.Bool
+	nextReq   atomic.Uint32
 
 	waitMu  sync.Mutex
 	waiters map[uint32]chan kmsResp
@@ -128,19 +130,31 @@ func dialKmsClient(socketPath string, handler kmsEventHandler) (*kmsClient, erro
 }
 
 func (c *kmsClient) close() {
-	if !c.closed.CompareAndSwap(false, true) {
-		return
-	}
-	_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
-	<-c.done
-	_ = unix.Close(c.fd)
+	c.closeOnce.Do(func() {
+		c.waitMu.Lock()
+		c.closed.Store(true)
+		c.waitMu.Unlock()
+		c.fdMu.RLock()
+		if c.fd >= 0 {
+			_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
+		}
+		c.fdMu.RUnlock()
+		<-c.done
+	})
 }
 
 func (c *kmsClient) readLoop() {
 	defer func() {
 		c.failAllWaiters()
 		if c.handler != nil {
-			c.handler.onHostDisconnected()
+			c.handler.onHostDisconnected(c)
+		}
+		c.fdMu.Lock()
+		fd := c.fd
+		c.fd = -1
+		c.fdMu.Unlock()
+		if fd >= 0 {
+			_ = unix.Close(fd)
 		}
 		close(c.done)
 	}()
@@ -196,6 +210,7 @@ func (c *kmsClient) readLoop() {
 
 func (c *kmsClient) failAllWaiters() {
 	c.waitMu.Lock()
+	c.closed.Store(true)
 	waiters := c.waiters
 	c.waiters = make(map[uint32]chan kmsResp)
 	c.waitMu.Unlock()
@@ -267,7 +282,14 @@ func (c *kmsClient) call(op uint32, payload []byte, fds ...int) (kmsResp, error)
 	copy(pkt[kmsWireHeaderSize:], payload)
 
 	c.sendMu.Lock()
-	err := hostdev.SendMsgRights(c.fd, pkt, 0, fds...)
+	c.fdMu.RLock()
+	var err error
+	if c.fd < 0 || c.closed.Load() {
+		err = linuxerr.EPIPE
+	} else {
+		err = hostdev.SendMsgRights(c.fd, pkt, unix.MSG_NOSIGNAL, fds...)
+	}
+	c.fdMu.RUnlock()
 	c.sendMu.Unlock()
 	if err != nil {
 		c.waitMu.Lock()

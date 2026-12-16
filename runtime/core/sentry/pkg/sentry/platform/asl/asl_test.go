@@ -343,7 +343,7 @@ func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 		peak int
 		want int
 	}{
-		{0, 1}, {1, 1}, {2, 1}, {3, 2}, {4, 2}, {7, 4}, {12, 4},
+		{0, 1}, {1, 1}, {2, 1}, {3, 2}, {4, 2}, {7, 4}, {12, 6}, {20, 8},
 	}
 	for _, tc := range cases {
 		p.mu.Lock()
@@ -493,5 +493,67 @@ func TestDispatchQueueWakeGating(t *testing.T) {
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 2 {
 		t.Fatalf("WakeSeq = %d, want 2 when active == 0", got)
+	}
+}
+
+func TestExecutorPoolSweepIdleWhileActive(t *testing.T) {
+	p := newExecutorPool()
+	defer p.beginShutdown()
+
+	now := time.Now()
+	old1 := &AddressSpace{platform: &Platform{pool: p}, idleAt: now.Add(-idleExecutorTTL - time.Second)}
+	old2 := &AddressSpace{platform: &Platform{pool: p}, idleAt: now.Add(-idleExecutorTTL - time.Second)}
+	hot := &AddressSpace{platform: &Platform{pool: p}, idleAt: now.Add(-idleExecutorTTL - time.Second)}
+
+	p.mu.Lock()
+	p.active = 1
+	p.peak = 8
+	p.available = []*AddressSpace{old1, old2, hot}
+	gen := p.sweepGen
+	p.mu.Unlock()
+
+	p.sweepIdle(gen)
+
+	p.mu.Lock()
+	if len(p.available) != 1 || p.available[0] != hot {
+		p.mu.Unlock()
+		t.Fatalf("after 45s sweep with active=1: got %d idle, want only hottest kept", len(p.available))
+	}
+	if p.peak != 4 {
+		p.mu.Unlock()
+		t.Fatalf("peak = %d, want 4", p.peak)
+	}
+	hot.idleAt = now.Add(-2*idleExecutorTTL - time.Second)
+	gen = p.sweepGen
+	p.mu.Unlock()
+
+	p.sweepIdle(gen)
+
+	p.mu.Lock()
+	gotAvail, gotPeak := len(p.available), p.peak
+	p.mu.Unlock()
+	if gotAvail != 0 || gotPeak != 1 {
+		t.Fatalf("after 90s sweep with active=1: avail=%d peak=%d, want 0/1", gotAvail, gotPeak)
+	}
+}
+
+func TestThreadMaskBitmapReclaimsFailedSlot(t *testing.T) {
+	as := &AddressSpace{platform: &Platform{nativeThreads: 4}}
+	as.threadMask[0] |= 1 // thread 0 created
+
+	id1, ok := as.allocThreadIDLocked()
+	if !ok || id1 != 1 {
+		t.Fatalf("first alloc = (%d, %v), want (1, true)", id1, ok)
+	}
+	id2, ok := as.allocThreadIDLocked()
+	if !ok || id2 != 2 {
+		t.Fatalf("second alloc = (%d, %v), want (2, true)", id2, ok)
+	}
+	// Simulate id1 creation failing while id2 succeeded.
+	as.threadMask[id1/64] &^= uint64(1) << (id1 % 64)
+
+	retry, ok := as.allocThreadIDLocked()
+	if !ok || retry != 1 {
+		t.Fatalf("realloc after id1 failure = (%d, %v), want (1, true)", retry, ok)
 	}
 }

@@ -3,6 +3,7 @@
 package boot
 
 import (
+	stdcontext "context"
 	"fmt"
 	"os"
 
@@ -41,6 +42,8 @@ type containerState struct {
 	pidNS     *kernel.PIDNamespace
 	utsNS     *kernel.UTSNamespace
 	ipcNS     *kernel.IPCNamespace
+	cgroupNS  *kernel.CgroupNamespace
+	cgroup2   kernel.Cgroup2
 	initTG    *kernel.ThreadGroup
 	initTTY   *kernel.TTY
 	started   bool
@@ -65,6 +68,92 @@ func (s *containerState) release(ctx context.Context) {
 		s.ipcNS.DecRef(ctx)
 		s.ipcNS = nil
 	}
+	if s.cgroupNS != nil {
+		s.cgroupNS.DecRef(ctx)
+		s.cgroupNS = nil
+	}
+	s.cgroup2 = nil
+}
+
+func (s *containerState) tasksSnapshot() []*kernel.Task {
+	if s.initTG == nil {
+		return nil
+	}
+	var tasks []*kernel.Task
+	s.initTG.ForEachTask(func(t *kernel.Task) bool {
+		tasks = append(tasks, t)
+		return true
+	})
+	return tasks
+}
+
+// mountNamespace returns a referenced mount namespace for this container,
+// falling back to the initial rootMount when a multithreaded init's leader
+// exited before its sibling threads.
+func (s *containerState) mountNamespace() *vfs.MountNamespace {
+	for _, t := range s.tasksSnapshot() {
+		if mns := t.GetMountNamespace(); mns != nil {
+			return mns
+		}
+	}
+	if s.rootMount != nil {
+		s.rootMount.IncRef()
+		return s.rootMount
+	}
+	return nil
+}
+
+// cgroupNamespace returns a referenced cgroup namespace for this container,
+// falling back to the retained initial cgroupNS if initTG's leader exited.
+func (s *containerState) cgroupNamespace() *kernel.CgroupNamespace {
+	for _, t := range s.tasksSnapshot() {
+		if cgns := t.GetCgroupNamespace(); cgns != nil {
+			return cgns
+		}
+	}
+	if s.cgroupNS != nil {
+		s.cgroupNS.IncRef()
+		return s.cgroupNS
+	}
+	return nil
+}
+
+func (s *containerState) cgroup2Node() kernel.Cgroup2 {
+	var fallback kernel.Cgroup2
+	for _, t := range s.tasksSnapshot() {
+		if t.MountNamespace() == nil {
+			continue
+		}
+		if g := t.Cgroup2(); g != nil {
+			if g.Path() != "/" {
+				return g
+			}
+			if fallback == nil {
+				fallback = g
+			}
+		}
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return s.cgroup2
+}
+
+func activeTask(tg *kernel.ThreadGroup) *kernel.Task {
+	if tg == nil {
+		return nil
+	}
+	var tasks []*kernel.Task
+	tg.ForEachTask(func(t *kernel.Task) bool {
+		tasks = append(tasks, t)
+		return true
+	})
+	for _, t := range tasks {
+		if t.MountNamespace() != nil {
+			return t
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) requireKernelLocked() error {
@@ -111,7 +200,7 @@ func (r *Runtime) containerMountNamespace(cid string) (*vfs.MountNamespace, erro
 	if err != nil {
 		return nil, err
 	}
-	mounts := view.initTG.Leader().GetMountNamespace()
+	mounts := view.mountNamespace()
 	if mounts == nil {
 		return nil, fmt.Errorf("boot: 容器 %q 的挂载命名空间已退出", view.ID)
 	}
@@ -265,7 +354,11 @@ func (r *Runtime) StartSubcontainer(id string, stdio [3]int) (int32, error) {
 		return 0, err
 	}
 	process := sub.Spec.Process
-	environment, err := user.MaybeAddExecUserHome(ctx, sub.rootMount, sub.TaskCreds.RealKUID, process.Env)
+	environment, err := r.applyGraphicsEnv(process.Env)
+	if err != nil {
+		return 0, err
+	}
+	environment, err = user.MaybeAddExecUserHome(ctx, sub.rootMount, sub.TaskCreds.RealKUID, environment)
 	if err != nil {
 		return 0, fmt.Errorf("boot: 子容器 %q 的 HOME: %w", id, err)
 	}
@@ -302,6 +395,9 @@ func (r *Runtime) StartSubcontainer(id string, stdio [3]int) (int32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("boot: 创建子容器 %q init task: %w", id, err)
 	}
+	cgroupNS.IncRef()
+	sub.cgroupNS = cgroupNS
+	sub.cgroup2 = group.Leader().Cgroup2()
 	r.Kernel.StartProcess(group)
 	sub.initTG = group
 	sub.initTTY = tty
@@ -353,16 +449,31 @@ func (r *Runtime) DestroySubcontainer(id string) error {
 		r.mu.Unlock()
 		return nil
 	}
+	_, finish, err := r.beginKernelIOLocked(stdcontext.Background())
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	defer finish()
 	delete(r.subs, id)
 	wasStarted := sub.started
+	paused := r.paused
 	if wasStarted {
 		r.Kernel.Pause()
 		_ = r.Kernel.SendContainerSignal(id, &linux.SignalInfo{Signo: int32(linux.SIGKILL)})
 		r.Kernel.Unpause()
 	}
+	var mns *vfs.MountNamespace
+	if r.rootMount != nil {
+		mns = r.rootMount
+		mns.IncRef()
+	}
 	r.mu.Unlock()
 
-	if wasStarted {
+	// Do not block on WaitExited while the whole container is paused: Pause/Unpause
+	// nesting leaves the kernel pause count non-zero so killed tasks cannot run until
+	// Resume or Close.
+	if wasStarted && !paused {
 		for _, t := range r.Kernel.TaskSet().Root.Tasks() {
 			if t.ContainerID() == id {
 				t.ThreadGroup().WaitExited()
@@ -371,13 +482,6 @@ func (r *Runtime) DestroySubcontainer(id string) error {
 	}
 	ctx := r.Kernel.SupervisorContext()
 	sub.release(ctx)
-	r.mu.Lock()
-	var mns *vfs.MountNamespace
-	if !r.closed.Load() && r.rootMount != nil {
-		mns = r.rootMount
-		mns.IncRef()
-	}
-	r.mu.Unlock()
 	if mns != nil {
 		defer mns.DecRef(ctx)
 		r.removeContainerCgroups(vfs.WithMountNamespace(ctx, mns), id)

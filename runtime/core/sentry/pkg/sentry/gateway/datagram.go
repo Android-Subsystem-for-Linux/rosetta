@@ -191,8 +191,11 @@ func (a *flowAge) expiry(stream bool) time.Duration {
 	return time.Duration(a.active.Load()) + a.timeout(stream)
 }
 
-// minPrune 是对端表开始清理过期项的大小。
-const minPrune = 16
+// minPrune 是对端表开始清理过期项的大小；maxPeers 是单个映射保留的对端上限。
+const (
+	minPrune = 16
+	maxPeers = 512
+)
 
 // mapping 是一个 guest 数据报来源与 Android socket 的绑定。
 type mapping struct {
@@ -236,17 +239,35 @@ func (m *mapping) peer(address netip.Addr, port uint16) netip.AddrPort {
 func (m *mapping) allow(to netip.AddrPort, now time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.peers[m.peer(to.Addr(), to.Port())] = now
-	if len(m.peers) < m.prune {
+	peer := m.peer(to.Addr(), to.Port())
+	m.peers[peer] = now
+	if len(m.peers) < m.prune && len(m.peers) <= maxPeers {
 		return
 	}
 	timeout := m.timeout()
-	for peer, last := range m.peers {
+	for p, last := range m.peers {
 		if now-last >= timeout {
-			delete(m.peers, peer)
+			delete(m.peers, p)
 		}
 	}
-	m.prune = max(minPrune, 2*len(m.peers))
+	for len(m.peers) > maxPeers {
+		var oldest netip.AddrPort
+		var oldestTime time.Duration
+		first := true
+		for p, last := range m.peers {
+			if p == peer {
+				continue
+			}
+			if first || last < oldestTime {
+				oldest, oldestTime, first = p, last, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(m.peers, oldest)
+	}
+	m.prune = min(max(minPrune, 2*len(m.peers)), maxPeers)
 }
 
 func (m *mapping) accept(from netip.AddrPort, now time.Duration) bool {

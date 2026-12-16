@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -171,14 +172,16 @@ type videoFD struct {
 	client *videoClient `state:"nosave"`
 	caps   []codecCap   `state:"nosave"`
 
-	decoderCreated  bool  `state:"nosave"`
-	streamingOutput bool  `state:"nosave"`
-	streamingCap    bool  `state:"nosave"`
-	captureMapped   bool  `state:"nosave"`
-	draining        bool  `state:"nosave"`
-	eosReached      bool  `state:"nosave"`
-	lastBufSent     bool  `state:"nosave"`
-	fatalErr        error `state:"nosave"`
+	decoderCreated  bool          `state:"nosave"`
+	creatingDecoder bool          `state:"nosave"`
+	createDone      chan struct{} `state:"nosave"`
+	streamingOutput bool          `state:"nosave"`
+	streamingCap    bool          `state:"nosave"`
+	captureMapped   bool          `state:"nosave"`
+	draining        bool          `state:"nosave"`
+	eosReached      bool          `state:"nosave"`
+	lastBufSent     bool          `state:"nosave"`
+	fatalErr        error         `state:"nosave"`
 
 	outFourCC    uint32 `state:"nosave"`
 	outWidth     uint32 `state:"nosave"`
@@ -485,20 +488,42 @@ func (v *videoFD) supportsP010() bool {
 	return false
 }
 
-func calcFrameSize(fourcc, stride, height uint32) uint32 {
+func calcFrameSizeChecked(fourcc, stride, height uint32) (uint32, bool) {
 	if stride == 0 {
 		stride = 16
 	}
 	if height == 0 {
 		height = 16
 	}
-	if fourcc == pixFmtP010 {
-		return stride * 2 * height * 3 / 2
+	pixels := uint64(stride) * uint64(height)
+	if pixels > math.MaxUint64/3 {
+		return 0, false
 	}
-	return stride * height * 3 / 2
+	bytes := (pixels * 3) / 2
+	if fourcc == pixFmtP010 {
+		bytes = pixels * 3
+	}
+	if bytes > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(bytes), true
+}
+
+func calcFrameSize(fourcc, stride, height uint32) uint32 {
+	sz, ok := calcFrameSizeChecked(fourcc, stride, height)
+	if !ok {
+		return math.MaxUint32
+	}
+	return sz
 }
 
 func (v *videoFD) ensureDecoderLocked() error {
+	for v.creatingDecoder {
+		done := v.createDone
+		v.mu.Unlock()
+		<-done
+		v.mu.Lock()
+	}
 	if v.decoderCreated {
 		return nil
 	}
@@ -525,11 +550,20 @@ func (v *videoFD) ensureDecoderLocked() error {
 	if client == nil {
 		return linuxerr.EPIPE
 	}
+	done := make(chan struct{})
+	v.creatingDecoder = true
+	v.createDone = done
 	v.mu.Unlock()
 	err := client.createDecoder(codec.codecID, w, h, poolSize, flags)
 	v.mu.Lock()
+	v.creatingDecoder = false
+	v.createDone = nil
+	close(done)
 	if err != nil {
 		return err
+	}
+	if v.client != client {
+		return linuxerr.EPIPE
 	}
 	v.decoderCreated = true
 	return nil

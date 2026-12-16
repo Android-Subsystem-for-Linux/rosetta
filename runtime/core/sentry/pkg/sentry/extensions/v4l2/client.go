@@ -106,7 +106,9 @@ func (c *videoClient) close() {
 	}
 	_ = unix.Shutdown(fd, unix.SHUT_RDWR)
 	<-c.done
+	c.sendMu.Lock()
 	_ = unix.Close(fd)
+	c.sendMu.Unlock()
 }
 
 func (c *videoClient) sendRaw(payload []byte, fds ...int) error {

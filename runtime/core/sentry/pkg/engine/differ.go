@@ -85,6 +85,11 @@ func (d *layerDiffer) Apply(ctx context.Context, desc ocispec.Descriptor, mounts
 	// Decompress and decrypt the blob to the uncompressed tar, as containerd's
 	// file system applier does.
 	processors := []diff.StreamProcessor{diff.NewProcessorChain(desc.MediaType, r)}
+	defer func() {
+		for i := len(processors) - 1; i >= 0; i-- {
+			_ = processors[i].Close()
+		}
+	}()
 	for processors[len(processors)-1].MediaType() != ocispec.MediaTypeImageLayer {
 		processor, err := diff.GetProcessor(ctx, processors[len(processors)-1], config.ProcessorPayloads)
 		if err != nil {
@@ -93,7 +98,6 @@ func (d *layerDiffer) Apply(ctx context.Context, desc ocispec.Descriptor, mounts
 		processors = append(processors, processor)
 	}
 	tarStream := processors[len(processors)-1]
-	defer func() { _ = tarStream.Close() }()
 
 	digester := digest.Canonical.Digester()
 	counter := &countingReader{r: io.TeeReader(tarStream, digester.Hash())}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
@@ -35,6 +36,9 @@ func (s *Sentry) ArchivePathAsync(containerID, path string, outputFD int64, cb g
 		if outputFD < 0 {
 			return nil, fmt.Errorf("sentry: 无效的归档输出描述符 %d", outputFD)
 		}
+		// Register pipes/sockets with Go's runtime netpoller so SetWriteDeadline
+		// immediately unblocks a stalled pipe write when callCtx is canceled.
+		_ = unix.SetNonblock(int(outputFD), true)
 		out := os.NewFile(uintptr(outputFD), "archive-out")
 		defer func() { _ = out.Close() }()
 
@@ -44,6 +48,10 @@ func (s *Sentry) ArchivePathAsync(containerID, path string, outputFD int64, cb g
 		}
 		callCtx, cancel := s.callContext(ctx)
 		defer cancel()
+		stopWrite := context.AfterFunc(callCtx, func() {
+			_ = out.SetWriteDeadline(time.Unix(1, 0))
+		})
+		defer stopWrite()
 		res, err := runtime.ArchivePathFor(callCtx, s.runtimeContainerID(runtime, containerID), path, out)
 		if err != nil {
 			return nil, s.wrapCallErr(ctx, err)
@@ -63,6 +71,11 @@ func (s *Sentry) ExtractToDirAsync(
 		if inputFD < 0 {
 			return nil, fmt.Errorf("sentry: 无效的解包输入描述符 %d", inputFD)
 		}
+		// Register pipes/sockets with Go's runtime netpoller before os.NewFile
+		// (without calling in.Fd(), which would revert to blocking mode): tar
+		// reads still block normally on data, and SetReadDeadline unblocks them
+		// immediately on cancellation.
+		_ = unix.SetNonblock(int(inputFD), true)
 		in := os.NewFile(uintptr(inputFD), "extract-in")
 		defer func() { _ = in.Close() }()
 
@@ -76,10 +89,12 @@ func (s *Sentry) ExtractToDirAsync(
 		if err != nil {
 			return nil, err
 		}
-		// Ensure non-blocking is cleared so tar reads block normally on the pipe.
-		_ = unix.SetNonblock(int(in.Fd()), false)
 		callCtx, cancel := s.callContext(ctx)
 		defer cancel()
+		stopRead := context.AfterFunc(callCtx, func() {
+			_ = in.SetReadDeadline(time.Unix(1, 0))
+		})
+		defer stopRead()
 		res, err := runtime.ExtractToDirFor(callCtx, s.runtimeContainerID(runtime, containerID), path, &opts, in)
 		if err != nil {
 			return nil, s.wrapCallErr(ctx, err)

@@ -107,7 +107,7 @@ impl State {
             };
             let slot = ExecutionBridge::read_from_bytes(&bytes).expect("bridge slot bytes");
             reads.push((address, bytes));
-            if slot.pc == pc {
+            if slot.pc == pc && (slot.seq & 1) == 0 {
                 bridge = Some(Bridge {
                     pc,
                     target: slot.target,

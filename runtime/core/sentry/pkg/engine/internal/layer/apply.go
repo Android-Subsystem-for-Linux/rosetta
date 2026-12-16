@@ -202,9 +202,18 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 		a.headers = append(a.headers, hdr)
 		return true, setXattrs(existing, hdr)
 	}
-	if dir, ok := a.dirs[name]; ok {
-		dir.Close()
-		delete(a.dirs, name)
+	prefix := name + "/"
+	for k, dir := range a.dirs {
+		if k == name || strings.HasPrefix(k, prefix) {
+			dir.Close()
+			delete(a.dirs, k)
+		}
+	}
+	if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
+		a.headers = slices.DeleteFunc(a.headers, func(h *tar.Header) bool {
+			hName := clean(h.Name)
+			return hName == name || strings.HasPrefix(hName, prefix)
+		})
 	}
 	return false, parent.RemoveAll(path.Base(name))
 }

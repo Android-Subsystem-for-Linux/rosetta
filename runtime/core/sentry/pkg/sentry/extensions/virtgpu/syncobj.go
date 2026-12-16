@@ -414,9 +414,9 @@ func (s *drmSyncobj) resetLockedConn(conn *kumquatConn) error {
 
 // setPoint sets binary (point == 0) or timeline (point > 0) fences and forwards
 // the materialization + optional host fence FD to Kumquat (caller holds drmFD.mu).
-func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences []*hostdev.HostFence) error {
+func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences []*hostdev.HostFence, cancel <-chan struct{}) error {
 	pending := filterPendingFences(fences)
-	hostFD, finish, err := hostdev.ExportFencesHostFD(pending, false)
+	hostFD, finish, err := hostdev.ExportFencesHostFD(pending, false, cancel)
 	if err != nil {
 		for _, f := range pending {
 			f.DecRef()

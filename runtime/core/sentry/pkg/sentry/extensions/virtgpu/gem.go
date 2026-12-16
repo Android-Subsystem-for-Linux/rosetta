@@ -263,12 +263,14 @@ func (o *gemObject) snapshotFences(includeReads bool) []*hostdev.HostFence {
 	var out []*hostdev.HostFence
 	for _, h := range o.writeFences {
 		if !h.fence.IsSignaled() {
+			h.fence.IncRef()
 			out = append(out, h.fence)
 		}
 	}
 	if includeReads {
 		for _, h := range o.readFences {
 			if !h.fence.IsSignaled() {
+				h.fence.IncRef()
 				out = append(out, h.fence)
 			}
 		}
@@ -505,6 +507,9 @@ func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 	}
 	fences := d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0)
 	desc, err := hostdev.NewSyncFileFD(t, "dmabuf", "virtio_gpu", fences)
+	for _, f := range fences {
+		f.DecRef()
+	}
 	if err != nil {
 		return err
 	}

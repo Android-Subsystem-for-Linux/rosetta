@@ -134,8 +134,7 @@ ubfx x26, x23, #2, #{slot_bits}
 .global shim_bridge_call_guarded
 .hidden shim_bridge_call_guarded
 shim_bridge_call_guarded:
-add x24, x26, x26, lsl #1
-add x24, x16, x24, lsl #3
+add x24, x16, x26, lsl #5
 ldar x25, [x24]
 cmp x25, x23
 b.eq 2f
@@ -146,13 +145,22 @@ cbz w17, shim_interwork_bridge_call_miss
 sub w17, w17, #1
 add x26, x26, #1
 and x26, x26, #{slot_mask}
-add x24, x26, x26, lsl #1
-add x24, x16, x24, lsl #3
+add x24, x16, x26, lsl #5
 ldar x25, [x24]
 cmp x25, x23
 b.ne 1b
 2:
-ldp x25, x26, [x24, #8]
+add x16, x24, #8
+ldar x17, [x16]
+tbnz x17, #0, shim_interwork_bridge_call_miss
+ldp x25, x26, [x24, #16]
+dmb ishld
+ldr x16, [x24]
+cmp x16, x23
+b.ne shim_interwork_bridge_call_miss
+ldr x16, [x24, #8]
+cmp x16, x17
+b.ne shim_interwork_bridge_call_miss
 // 未折叠 INT3 的 x24 是桥接缓存项指针，落入 direct 前清零以走常规 A64 LookupCache。
 mov x24, #0
 

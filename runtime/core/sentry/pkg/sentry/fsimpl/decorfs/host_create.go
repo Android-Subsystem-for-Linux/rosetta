@@ -60,11 +60,15 @@ func (f *HostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid au
 	}
 	fail := func(cause error) (*HostFile, int, error) {
 		id := child.id
+		var flags uint32
+		if child.fileType == unix.S_IFDIR {
+			flags = unix.AT_REMOVEDIR
+		}
 		child.Close()
 		if dataFD >= 0 {
 			_ = unix.Close(dataFD)
 		}
-		_ = f.UnlinkIfSame(name, id.dev, id.ino)
+		_ = f.UnlinkIfSame(name, id.dev, id.ino, flags)
 		return nil, -1, cause
 	}
 	wantMode := uint32(mode) & 0o7777

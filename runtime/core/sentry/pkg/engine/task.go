@@ -42,14 +42,16 @@ type task struct {
 	audioEnabled     bool
 	displayEnabled   bool
 
-	mu     sync.Mutex
-	stdio  []int
-	pty    *terminalIO
-	status runtime.Status
-	pid    uint32
-	exit   *runtime.Exit
-	exited chan struct{}
-	execs  map[string]*execProcess
+	mu       sync.Mutex
+	stdio    []int
+	pty      *terminalIO
+	status   runtime.Status
+	starting bool
+	deleting bool
+	pid      uint32
+	exit     *runtime.Exit
+	exited   chan struct{}
+	execs    map[string]*execProcess
 }
 
 var _ runtime.Task = (*task)(nil)
@@ -161,10 +163,11 @@ func (t *task) State(context.Context) (runtime.State, error) {
 
 func (t *task) Start(ctx context.Context) error {
 	t.mu.Lock()
-	if t.status != runtime.CreatedStatus {
+	if t.starting || t.status != runtime.CreatedStatus || len(t.stdio) != 3 {
 		t.mu.Unlock()
 		return fmt.Errorf("task %s is not created: %w", t.id, errdefs.ErrFailedPrecondition)
 	}
+	t.starting = true
 	stdio, pty := t.stdio, t.pty
 	t.stdio = nil
 	t.mu.Unlock()
@@ -194,20 +197,27 @@ func (t *task) Start(ctx context.Context) error {
 		if pty != nil {
 			pty.close()
 		}
+		t.setExited(255, time.Now())
 		return fmt.Errorf("task %s: %w", t.id, err)
 	}
-	if pty != nil {
-		pty.start(func(sig int32) error {
-			return t.runtime.host.SignalForeground(t.container, sig)
-		})
-	}
 	t.mu.Lock()
+	t.starting = false
 	t.pid = uint32(pid)
 	// The container can exit before Start returns.
-	if t.exit == nil {
+	exited := t.exit != nil
+	if !exited {
 		t.status = runtime.RunningStatus
 	}
 	t.mu.Unlock()
+	if pty != nil {
+		if exited {
+			pty.close()
+		} else {
+			pty.start(func(sig int32) error {
+				return t.runtime.host.SignalForeground(t.container, sig)
+			})
+		}
+	}
 	t.runtime.publish(ctx, runtime.TaskStartEventTopic, &eventstypes.TaskStart{ContainerID: t.id, Pid: uint32(pid)})
 	return nil
 }
@@ -237,6 +247,7 @@ func (t *task) Wait(ctx context.Context) (*runtime.Exit, error) {
 func (t *task) setExited(status uint32, at time.Time) (*runtime.Exit, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.starting = false
 	if t.exit != nil {
 		return t.exit, false
 	}
@@ -246,6 +257,22 @@ func (t *task) setExited(status uint32, at time.Time) (*runtime.Exit, bool) {
 	t.stdio = nil
 	close(t.exited)
 	return t.exit, true
+}
+
+func (t *task) beginDelete() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.deleting {
+		return false
+	}
+	t.deleting = true
+	return true
+}
+
+func (t *task) abortDelete() {
+	t.mu.Lock()
+	t.deleting = false
+	t.mu.Unlock()
 }
 
 // exitOrNow returns the exit of a deleted task, which may not have started.

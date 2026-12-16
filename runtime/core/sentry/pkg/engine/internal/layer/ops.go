@@ -290,7 +290,8 @@ func (v *View) Mkdir(containerPath string, mode os.FileMode, makeParents bool, o
 		}
 	}
 	uid, gid := ownerIDs(owner)
-	created, err := parentDir.Mkdir(base, linux.FileMode(mode&0o7777), uid, gid)
+	perm := fileModeToUnixPerm(mode)
+	created, err := parentDir.Mkdir(base, linux.FileMode(perm), uid, gid)
 	if err != nil {
 		return mapHostErr(err)
 	}
@@ -300,7 +301,7 @@ func (v *View) Mkdir(containerPath string, mode os.FileMode, makeParents bool, o
 			return err
 		}
 	}
-	return applyModeAndMtime(created, fileModeToUnixPerm(mode), false, mtime)
+	return applyModeAndMtime(created, perm, false, mtime)
 }
 
 // Mkfile creates or replaces a regular file at containerPath with data.

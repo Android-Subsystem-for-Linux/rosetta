@@ -10,8 +10,10 @@ package decorfs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -160,7 +162,7 @@ func (fs *Host) Resolve(path string, readonly bool) (*HostFile, error) {
 		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 			return nil, err
 		}
-		file, walkErr := fs.openRestrictedPath(filepath.Clean(path), -1)
+		file, walkErr := fs.openRestrictedPath(filepath.Clean(path), nil)
 		if walkErr != nil {
 			return nil, walkErr
 		}
@@ -185,7 +187,7 @@ func (fs *Host) Resolve(path string, readonly bool) (*HostFile, error) {
 	if err == nil {
 		file, err = fs.newFile(fd, readonly)
 	} else if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
-		file, err = fs.openRestrictedPath(resolved, -1)
+		file, err = fs.openRestrictedPath(resolved, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -198,11 +200,19 @@ func (fs *Host) Resolve(path string, readonly bool) (*HostFile, error) {
 	return file, nil
 }
 
+type bucketLockOrderError struct {
+	bucket uint8
+}
+
+func (bucketLockOrderError) Error() string {
+	return "decorfs: bucket lock order retry required"
+}
+
 // openRestrictedPath walks an absolute path component by component, temporarily
 // widening search permission on any owned ancestor that denies traversal.
-// heldBucket is the bucket index already locked exclusively by the caller, or
-// -1 when no bucket lock is held.
-func (fs *Host) openRestrictedPath(path string, heldBucket int) (*HostFile, error) {
+// held lists the bucket indices already locked exclusively by the caller, or
+// nil when no bucket lock is held.
+func (fs *Host) openRestrictedPath(path string, held []uint8) (*HostFile, error) {
 	if !filepath.IsAbs(path) {
 		return nil, unix.EINVAL
 	}
@@ -226,7 +236,7 @@ func (fs *Host) openRestrictedPath(path string, heldBucket int) (*HostFile, erro
 		}
 		err = open()
 		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
-			err = fs.searchRestrictedAncestor(current, heldBucket, err, open)
+			err = fs.searchRestrictedAncestor(current, held, err, open)
 		}
 		current.Close()
 		if err != nil {
@@ -243,10 +253,15 @@ func (fs *Host) openRestrictedPath(path string, heldBucket int) (*HostFile, erro
 	return current, nil
 }
 
-func (fs *Host) searchRestrictedAncestor(dir *HostFile, heldBucket int, denied error, open func() error) error {
+func (fs *Host) searchRestrictedAncestor(dir *HostFile, held []uint8, denied error, open func() error) error {
 	bucket := dir.id.bucket()
-	if int(bucket) == heldBucket {
+	if slices.Contains(held, bucket) {
 		return dir.retryAccessLocked(unix.S_IXUSR, denied, open)
+	}
+	if len(held) > 0 {
+		// Caller already holds bucket locks; release and re-lock all needed
+		// buckets in ascending order to prevent ABBA deadlocks.
+		return bucketLockOrderError{bucket: bucket}
 	}
 	b := &fs.buckets[bucket]
 	if err := b.lock(true); err != nil {
@@ -328,4 +343,108 @@ func (fs *Host) dacHook(point string, id fileID) {
 	if fs.onDAC != nil {
 		fs.onDAC(point, id)
 	}
+}
+
+func (fs *Host) dacPath(bucket uint8) string {
+	return filepath.Join(fs.buckets[bucket].path, "dac")
+}
+
+// writeDAC records a temporary mode widening for bucket before chmod runs.
+// Caller holds the bucket's exclusive lease.
+func (fs *Host) writeDAC(bucket uint8, id fileID, added uint32, path string) error {
+	if path == "" {
+		return nil
+	}
+	payload := fmt.Sprintf("%d\n%d\n%d\n%s", id.dev, id.ino, added, path)
+	if err := os.WriteFile(fs.dacPath(bucket), []byte(payload), 0o600); err != nil {
+		return err
+	}
+	fs.store.state.setDACPending(bucket, true)
+	return nil
+}
+
+// clearDAC removes bucket's temporary DAC journal after mode restoration.
+// Caller holds the bucket's exclusive lease.
+func (fs *Host) clearDAC(bucket uint8) error {
+	err := os.Remove(fs.dacPath(bucket))
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	fs.store.state.setDACPending(bucket, false)
+	return err
+}
+
+// restoreDAC repairs an interrupted temporary DAC widening for idx, acquiring
+// any additional restricted-ancestor buckets in strict ascending order.
+func (fs *Host) restoreDAC(idx uint8, tryOnly bool) (bool, error) {
+	held := []uint8{idx}
+	for {
+		var unlock func()
+		var err error
+		if tryOnly {
+			var ok bool
+			unlock, ok, err = fs.tryAcquireBuckets(held...)
+			if err != nil || !ok {
+				return false, err
+			}
+		} else {
+			unlock, err = fs.acquireBuckets(true, held...)
+			if err != nil {
+				return false, err
+			}
+		}
+		restored, err := fs.restoreDACLocked(idx, held)
+		unlock()
+		var orderErr bucketLockOrderError
+		if !errors.As(err, &orderErr) {
+			return restored, err
+		}
+		held = append(held, orderErr.bucket)
+	}
+}
+
+// restoreDACLocked repairs an interrupted temporary DAC widening for bucket.
+// Caller holds exclusive leases for every bucket in held (including bucket)
+// and fs.lifetime.RLock.
+func (fs *Host) restoreDACLocked(bucket uint8, held []uint8) (bool, error) {
+	data, err := os.ReadFile(fs.dacPath(bucket))
+	if errors.Is(err, os.ErrNotExist) {
+		fs.store.state.setDACPending(bucket, false)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	lines := strings.SplitN(string(data), "\n", 4)
+	if len(lines) != 4 {
+		return false, fs.clearDAC(bucket)
+	}
+	dev, err1 := strconv.ParseUint(lines[0], 10, 64)
+	ino, err2 := strconv.ParseUint(lines[1], 10, 64)
+	added, err3 := strconv.ParseUint(lines[2], 10, 32)
+	targetPath := lines[3]
+	if err1 != nil || err2 != nil || err3 != nil || !filepath.IsAbs(targetPath) {
+		return false, fs.clearDAC(bucket)
+	}
+	file, err := fs.openRestrictedPath(targetPath, held)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		return false, fs.clearDAC(bucket)
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	if file.id != (fileID{dev: dev, ino: ino}) {
+		return false, fs.clearDAC(bucket)
+	}
+	var current unix.Statx_t
+	if err := file.rawStat(file.FD(), &current); err != nil {
+		return false, err
+	}
+	if uint32(current.Mode)&uint32(added) != 0 {
+		if err := file.chmodLocked(uint32(current.Mode) & 0o7777 &^ uint32(added)); err != nil {
+			return false, err
+		}
+	}
+	return true, fs.clearDAC(bucket)
 }

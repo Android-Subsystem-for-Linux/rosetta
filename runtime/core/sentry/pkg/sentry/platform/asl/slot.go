@@ -96,7 +96,7 @@ func (as *AddressSpace) allocSlot() (*contextSlot, error) {
 		}
 		waitCID := as.draining[0]
 		as.slotMu.Unlock()
-		if _, err := as.waitDetaching(&as.slots[waitCID]); err != nil {
+		if err := as.waitDetaching(&as.slots[waitCID]); err != nil {
 			return nil, err
 		}
 	}
@@ -190,15 +190,15 @@ func (as *AddressSpace) releaseSlot(sc *contextSlot) {
 
 // waitDetaching waits for the affine execution thread to complete its
 // DETACHING_* -> DONE_*_DETACHED transition (or for markDead).
-func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) (uint32, error) {
+func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) error {
 	for range detachSpinIters {
 		cur := atomic.LoadUint32(&raw.Doorbell)
 		state := cur &^ wire.DoorbellWaitBit
 		if state == wire.DoorbellUnexpectedDeath || as.dead.Load() {
-			return wire.DoorbellUnexpectedDeath, errDeadSubprocess
+			return errDeadSubprocess
 		}
 		if state != wire.DoorbellDetachingSyscall && state != wire.DoorbellDetachingFault {
-			return state, nil
+			return nil
 		}
 		spinloop()
 	}
@@ -207,10 +207,10 @@ func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) (uint32, error) {
 		cur := atomic.LoadUint32(&raw.Doorbell)
 		state := cur &^ wire.DoorbellWaitBit
 		if state == wire.DoorbellUnexpectedDeath || as.dead.Load() {
-			return wire.DoorbellUnexpectedDeath, errDeadSubprocess
+			return errDeadSubprocess
 		}
 		if state != wire.DoorbellDetachingSyscall && state != wire.DoorbellDetachingFault {
-			return state, nil
+			return nil
 		}
 		waitVal := state | wire.DoorbellWaitBit
 		if cur&wire.DoorbellWaitBit == 0 {
@@ -219,10 +219,10 @@ func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) (uint32, error) {
 			}
 		}
 		if as.dead.Load() {
-			return wire.DoorbellUnexpectedDeath, errDeadSubprocess
+			return errDeadSubprocess
 		}
 		if errno := futexWait(&raw.Doorbell, waitVal, nil); errno != 0 {
-			return 0, fmt.Errorf("asl detach futex wait: %w", errno)
+			return fmt.Errorf("asl detach futex wait: %w", errno)
 		}
 	}
 }

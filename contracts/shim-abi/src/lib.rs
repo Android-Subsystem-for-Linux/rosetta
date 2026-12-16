@@ -1,6 +1,7 @@
+#![no_std]
 #![forbid(unsafe_code)]
 
-// `/dev/shim` 的唯一 UAPI。C 头文件与 Go 常量由 shim/tools/xta64-bindings 生成，
+// `/dev/shim` 的唯一 UAPI。C 头文件与 Go 常量由 tools/xta64-bindings 生成，
 // 调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
 //
 // 调用方打开 `/dev/shim`，以 `SHIM_PREPARE_EXECUTION` 和 ExecutionConfig 取得执行映像
@@ -101,6 +102,7 @@ impl Default for ExecutionFloatingPoint {
 
 /// 禁用本线程的 x64 高频 SYSCALL 直通（例如启用了 PR_SET_SYSCALL_USER_DISPATCH）。
 pub const EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL: u64 = 1 << 0;
+pub const EXECUTION_VIEW_FLAGS_MASK: u64 = EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL;
 
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
 /// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。
@@ -155,9 +157,9 @@ pub struct ExecutionEvent {
     pub detail: u64,
 }
 
-/// 直接调用缓存的一项：x64 INT3 地址、按 SysV x64 -> AAPCS64 整数/指针约定调用的
-/// A64 函数，以及 A64 函数返回后继续执行的 x64 续点。续点必须是一条 near RET（C3），
-/// shim 可以在返回时直接完成它。pc = 0 表示空槽。
+/// 直接调用缓存的一项：x64 INT3 地址、槽位读写序锁 `seq`（偶数为稳定快照，奇数为写入中）、
+/// 按 SysV x64 -> AAPCS64 整数/指针约定调用的 A64 函数，以及 A64 函数返回后继续执行的 x64
+/// 续点（必须是一条 near RET `C3`）。`pc = 0` 表示空槽，`pc = u64::MAX` 表示写占槽。
 #[repr(C)]
 #[derive(
     Clone,
@@ -170,23 +172,102 @@ pub struct ExecutionEvent {
 )]
 pub struct ExecutionBridge {
     pub pc: u64,
+    pub seq: u64,
     pub target: u64,
     pub continuation: u64,
 }
 
 /// 调用方提供的直接调用缓存。槽位从 `(pc >> 2) & (SLOTS - 1)` 起线性探测至多
-/// PROBES 项；写方先写 target/continuation，再以 release 发布 pc，读方以 acquire
-/// 读 pc。未命中时 enter 照常返回 Breakpoint。目标在条目清除前必须保持有效。
+/// PROBES 项；写方先以 `pc = u64::MAX` 占槽并递增 `seq` 至奇数，写入 `target`/`continuation`
+/// 后递增 `seq` 至偶数再以 release 发布 `pc`；读方在 `pc` 命中后以 acquire 读偶数 `seq`、
+/// 读取 `target`/`continuation` 并在 `dmb ishld` 后复验 `pc` 与 `seq` 未变。未命中时 enter
+/// 照常返回 Breakpoint。目标在条目清除前必须保持有效。
 /// shim 可以按编译时探测到的槽生成代码，并去掉这些槽所在页的宿主写权限，之后的
-/// 写入以写故障发现、重新编译；缓存宜按页对齐并独占所在页，与其他数据共页时那些
-/// 数据的写入也会写故障，直到该页不再被折叠。
+/// 写入以写故障发现、重新编译；缓存须按 `EXECUTION_BRIDGE_CACHE_ALIGN` 对齐并独占所在页。
 #[repr(C)]
 pub struct ExecutionBridgeCache {
     pub slots: [ExecutionBridge; EXECUTION_BRIDGE_SLOTS],
 }
 
+pub const EXECUTION_BRIDGE_CACHE_ALIGN: usize = 16384;
 pub const EXECUTION_BRIDGE_SLOTS: usize = 4096;
 pub const EXECUTION_BRIDGE_PROBES: usize = 8;
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionNanMode {
+    Precise = 0,
+    Native = 1,
+}
+
+impl TryFrom<u16> for ExecutionNanMode {
+    type Error = u16;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Precise),
+            1 => Ok(Self::Native),
+            other => Err(other),
+        }
+    }
+}
+
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionRoundMode {
+    Precise = 0,
+    Native = 1,
+    IntegerToFloat = 2,
+}
+
+impl TryFrom<u16> for ExecutionRoundMode {
+    type Error = u16;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Precise),
+            1 => Ok(Self::Native),
+            2 => Ok(Self::IntegerToFloat),
+            other => Err(other),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    InvalidHeader {
+        isa: u32,
+        nan_mode: u16,
+        round_mode: u16,
+        bridge_cache: u64,
+    },
+    SyscallOutOfRange {
+        index: usize,
+        entry: u16,
+    },
+}
+
+impl core::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::InvalidHeader {
+                isa,
+                nan_mode,
+                round_mode,
+                bridge_cache,
+            } => write!(
+                f,
+                "invalid execution config header: isa={isa} nan_mode={nan_mode} round_mode={round_mode} bridge_cache={bridge_cache:#x}"
+            ),
+            Self::SyscallOutOfRange { index, entry } => write!(
+                f,
+                "invalid execution config syscall_map[{index}]={entry} > {EXECUTION_SYSCALL_MAX}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ConfigError {}
 
 pub const EXECUTION_SYSCALL_SLOTS: usize = 512;
 /// `syscall_map[x64_nr] == 0` 表示不直通，交回调用方处理；非零值编码 `a64_nr + 1`
@@ -232,10 +313,18 @@ impl Default for ExecutionConfig {
 
 impl ExecutionConfig {
     pub const fn encode_syscall(a64_nr: u16) -> u16 {
+        assert!(
+            a64_nr < EXECUTION_SYSCALL_MAX,
+            "a64 syscall number exceeds EXECUTION_SYSCALL_MAX"
+        );
         a64_nr + 1
     }
 
     pub const fn decode_syscall(encoded: u16) -> Option<u16> {
+        assert!(
+            encoded <= EXECUTION_SYSCALL_MAX,
+            "encoded syscall exceeds EXECUTION_SYSCALL_MAX"
+        );
         if encoded == EXECUTION_SYSCALL_NONE {
             None
         } else {
@@ -243,16 +332,32 @@ impl ExecutionConfig {
         }
     }
 
-    pub fn validate(self) -> Result<(), String> {
+    pub fn nan_mode(self) -> Result<ExecutionNanMode, u16> {
+        ExecutionNanMode::try_from(self.nan_mode)
+    }
+
+    pub fn round_mode(self) -> Result<ExecutionRoundMode, u16> {
+        ExecutionRoundMode::try_from(self.round_mode)
+    }
+
+    pub fn validate(self) -> Result<(), ConfigError> {
+        let bridge_overflow = self.bridge_cache != 0
+            && self
+                .bridge_cache
+                .checked_add(core::mem::size_of::<ExecutionBridgeCache>() as u64)
+                .is_none();
         if self.isa != EXECUTION_ISA_X64
-            || self.nan_mode >= EXECUTION_NAN_MODES
-            || self.round_mode >= EXECUTION_ROUND_MODES
+            || self.nan_mode().is_err()
+            || self.round_mode().is_err()
             || !self.bridge_cache.is_multiple_of(8)
+            || bridge_overflow
         {
-            return Err(format!(
-                "invalid execution config header: isa={} nan_mode={} round_mode={} bridge_cache={:#x}",
-                self.isa, self.nan_mode, self.round_mode, self.bridge_cache
-            ));
+            return Err(ConfigError::InvalidHeader {
+                isa: self.isa,
+                nan_mode: self.nan_mode,
+                round_mode: self.round_mode,
+                bridge_cache: self.bridge_cache,
+            });
         }
         if let Some((index, &entry)) = self
             .syscall_map
@@ -260,9 +365,7 @@ impl ExecutionConfig {
             .enumerate()
             .find(|&(_, &entry)| entry > EXECUTION_SYSCALL_MAX)
         {
-            return Err(format!(
-                "invalid execution config syscall_map[{index}]={entry} > {EXECUTION_SYSCALL_MAX}"
-            ));
+            return Err(ConfigError::SyscallOutOfRange { index, entry });
         }
         Ok(())
     }
@@ -283,15 +386,18 @@ pub const EXECUTION_CALLBACK_RETURN: usize = 20;
 pub const EXECUTION_CONFIG: usize = 2048;
 
 /// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
-pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (1040 << 16) | (0x53 << 8);
-
-/// 框架内部：Sentry 经 ExecutorControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
-pub const EXECUTION_RESOURCE_IMAGE: u32 = 1;
+/// cbindgen:ignore
+pub const SHIM_PREPARE_EXECUTION: u32 =
+    (1 << 30) | ((core::mem::size_of::<ExecutionConfig>() as u32) << 16) | (0x53 << 8);
 
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
+const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1040);
+const _: () = assert!(
+    core::mem::size_of::<ExecutionBridgeCache>().is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN)
+);
 const _: () = assert!(EXECUTION_SYSCALL_RESUME == EXECUTION_SYSCALL_RESTART + 4);
 const _: () =
     assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);

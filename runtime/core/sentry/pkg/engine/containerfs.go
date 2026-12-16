@@ -171,16 +171,24 @@ func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*conta
 	if err := proto.Unmarshal(encoded, &st); err != nil {
 		return nil, fmt.Errorf("decoding PathStat for %s: %w", p, err)
 	}
-	if err := fileStatusError(st.GetStatus(), st.GetError()); err != nil {
-		return nil, err
+	switch res := st.Result.(type) {
+	case *hostedpb.PathStat_Stat:
+		info := res.Stat
+		return &containertypes.PathStat{
+			Name:       info.GetName(),
+			Size:       info.GetSize(),
+			Mode:       unixModeToFileMode(info.GetMode()),
+			Mtime:      time.Unix(info.GetMtimeSec(), info.GetMtimeNsec()),
+			LinkTarget: info.GetLinkTarget(),
+		}, nil
+	case *hostedpb.PathStat_Error:
+		if err := fileStatusError(res.Error.GetStatus(), res.Error.GetError()); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("decoding PathStat for %s: empty error result", p)
+	default:
+		return nil, fmt.Errorf("decoding PathStat for %s: missing result", p)
 	}
-	return &containertypes.PathStat{
-		Name:       st.GetName(),
-		Size:       st.GetSize(),
-		Mode:       unixModeToFileMode(st.GetMode()),
-		Mtime:      time.Unix(st.GetMtimeSec(), st.GetMtimeNsec()),
-		LinkTarget: st.GetLinkTarget(),
-	}, nil
 }
 
 func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io.Writer) error {
@@ -195,10 +203,13 @@ func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io
 	reader := os.NewFile(uintptr(pipeFDs[0]), "sentry-archive-in")
 	writeFD := int64(pipeFDs[1])
 
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	errCh := make(chan error, 1)
 	go func() {
 		started := false
-		encoded, callErr := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
+		encoded, callErr := goasync.AwaitBytes(callCtx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
 			started = true
 			return f.sentry.ArchivePathAsync(cid, p, writeFD, cb)
 		})
@@ -219,7 +230,13 @@ func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io
 
 	_, copyErr := io.Copy(w, reader)
 	_ = reader.Close()
+	if copyErr != nil {
+		cancel()
+	}
 	sentryErr := <-errCh
+	if copyErr != nil && errors.Is(sentryErr, context.Canceled) && ctx.Err() == nil {
+		return copyErr
+	}
 	if sentryErr != nil {
 		return sentryErr
 	}
@@ -235,9 +252,10 @@ func (f *containerFS) extractRunning(ctx context.Context, taskID, p string, opts
 		AllowOverwriteDirWithFile: opts.AllowOverwriteDirWithFile,
 	}
 	if opts.ChownUID != nil && opts.ChownGID != nil {
-		pbOpts.HasChown = true
-		pbOpts.ChownUid = uint32(*opts.ChownUID)
-		pbOpts.ChownGid = uint32(*opts.ChownGID)
+		pbOpts.Chown = &hostedpb.ExtractOptions_Owner{
+			Uid: uint32(*opts.ChownUID),
+			Gid: uint32(*opts.ChownGID),
+		}
 	}
 	encodedOpts, err := proto.Marshal(pbOpts)
 	if err != nil {
@@ -267,8 +285,19 @@ func (f *containerFS) extractRunning(ctx context.Context, taskID, p string, opts
 		_ = unix.Close(int(readFD))
 	}
 	// f.sentry.ExtractToDirAsync has closed its copy of readFD (and Sentry closed
-	// its copy), so an early error unblocks the writer goroutine with EPIPE.
-	copyErr := <-copyDone
+	// its copy), so an early error unblocks the writer goroutine with EPIPE,
+	// unless r itself is blocked. Select on ctx.Done so a stalled reader cannot
+	// hang cancellation.
+	var copyErr error
+	select {
+	case copyErr = <-copyDone:
+	case <-ctx.Done():
+		_ = writer.Close()
+		if callErr != nil {
+			return callErr
+		}
+		return ctx.Err()
+	}
 	if callErr != nil {
 		return callErr
 	}

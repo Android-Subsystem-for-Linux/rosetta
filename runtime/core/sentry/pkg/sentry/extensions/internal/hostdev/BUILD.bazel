@@ -5,6 +5,7 @@ _HOSTDEV_SRCS = [
     "abi.go",
     "backing.go",
     "dmabuf.go",
+    "hostfence.go",
     "seqpacket.go",
     "syncfile.go",
 ]

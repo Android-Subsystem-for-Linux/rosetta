@@ -33,8 +33,15 @@ func (d *Daemon) ReadConfigAsync(cb goasync.StringCompletion) goasync.CancelHand
 // reloadable settings such as registry-mirrors and insecure-registries.
 func (d *Daemon) UpdateConfigAsync(raw string, cb goasync.VoidCompletion) goasync.CancelHandle {
 	return goasync.RunVoid(cb, func(context.Context) error {
+		d.configMu.Lock()
+		defer d.configMu.Unlock()
 		if err := writeDaemonConfigAtomically(d.configFile, raw); err != nil {
 			return err
+		}
+		select {
+		case <-d.done:
+			return errors.New("engine: dockerd has stopped")
+		default:
 		}
 		if err := unix.Kill(os.Getpid(), unix.SIGHUP); err != nil {
 			return fmt.Errorf("engine: signaling config reload: %w", err)

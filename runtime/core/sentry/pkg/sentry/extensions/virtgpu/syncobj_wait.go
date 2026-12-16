@@ -8,12 +8,14 @@ import (
 
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/eventfd"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
-	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
+
+const maxSyncobjEventfdWaiters = 128
 
 func (c *drmFD) ioctlSyncobjWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjWait]byte
@@ -185,6 +187,11 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 	if file == nil {
 		return linuxerr.EBADF
 	}
+	efd, ok := file.Impl().(*eventfd.EventFileDescription)
+	if !ok {
+		file.DecRef(t)
+		return linuxerr.EINVAL
+	}
 
 	c.mu.Lock()
 	sobj, ok := c.syncobjs[handle]
@@ -206,17 +213,24 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 		return sig
 	}
 
-	var one [8]byte
-	put64(one[:], 0, 1)
 	if ready() {
-		_, err := file.Write(t, usermem.BytesIOSequence(one[:]), vfs.WriteOptions{})
+		err := efd.Signal(1)
 		file.DecRef(t)
 		sobj.decWaiterRef(nil)
 		return err
 	}
 
+	if c.dev.eventfdWaiters.Add(1) > maxSyncobjEventfdWaiters {
+		c.dev.eventfdWaiters.Add(-1)
+		file.DecRef(t)
+		sobj.decWaiterRef(nil)
+		return linuxerr.ENOMEM
+	}
+
 	supCtx := t.Kernel().SupervisorContext()
+	done := c.dev.done
 	go func() {
+		defer c.dev.eventfdWaiters.Add(-1)
 		defer file.DecRef(supCtx)
 		defer sobj.decWaiterRef(nil)
 		ch := make(chan struct{}, 1)
@@ -226,7 +240,7 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 		defer sobj.unregisterWaiter(&entry)
 		for {
 			if ready() {
-				_, _ = file.Write(supCtx, usermem.BytesIOSequence(one[:]), vfs.WriteOptions{})
+				_ = efd.Signal(1)
 				return
 			}
 			sobj.mu.Lock()
@@ -235,7 +249,11 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 			if closed {
 				return
 			}
-			<-ch
+			select {
+			case <-ch:
+			case <-done:
+				return
+			}
 		}
 	}()
 	return nil

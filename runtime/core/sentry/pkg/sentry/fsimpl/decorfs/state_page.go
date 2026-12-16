@@ -28,6 +28,7 @@ const (
 	stateOffCapTotal      = 72   // uint32, total slots with security.capability
 	stateOffL2SConverting = 76   // uint32, non-zero while an l2s first-conversion runs
 	stateOffL2SConvertSeq = 80   // uint32, monotonic counter bumped on every l2s conversion
+	stateOffRenameEpoch   = 84   // uint32, monotonic counter bumped on every Rename
 	stateOffLastScrub     = 88   // uint64, Unix seconds of last full Scrub (0 if never)
 	stateOffBucketCap     = 96   // [256]uint16 packed two per uint32
 	stateOffGeneration    = 608  // [256]uint32, metadata table rewrite generation
@@ -186,7 +187,21 @@ func (s *stateFile) setDACPending(bucket uint8, pending bool) {
 
 func (s *stateFile) capTotal() uint32 { return s.load32(stateOffCapTotal) }
 
-func (s *stateFile) setCapTotal(total uint32) { s.store32(stateOffCapTotal, total) }
+// reconcileCapTotal heals crash-induced drift between capTotal and the sum of
+// per-bucket capability counts when no bucket writer entered since each bucket
+// was scrubbed.
+func (s *stateFile) reconcileCapTotal(afterLease *[bucketCount]uint32, total uint32) {
+	cur := s.load32(stateOffCapTotal)
+	if cur == total {
+		return
+	}
+	for i := range bucketCount {
+		if s.lease(uint8(i)) != afterLease[i] {
+			return
+		}
+	}
+	s.compare32(stateOffCapTotal, cur, total)
+}
 
 // Bucket capability counts are 16-bit fields packed two per 32-bit word. A
 // compare-and-swap updates one half without tearing its neighbour.
@@ -196,21 +211,6 @@ func (s *stateFile) bucketCap(bucket uint8) uint16 {
 		return uint16(word)
 	}
 	return uint16(word >> 16)
-}
-
-func (s *stateFile) setBucketCap(bucket uint8, value uint16) {
-	offset := stateOffBucketCap + int(bucket)/2*4
-	shift := uint(0)
-	if bucket%2 != 0 {
-		shift = 16
-	}
-	updated := uint32(value) << shift
-	for {
-		word := s.load32(offset)
-		if s.compare32(offset, word, word&^(uint32(0xffff)<<shift)|updated) {
-			return
-		}
-	}
 }
 
 func (s *stateFile) addCap(bucket uint8, delta int) {
@@ -257,6 +257,10 @@ func (s *stateFile) setL2SConverting(value uint32) { s.store32(stateOffL2SConver
 func (s *stateFile) l2sConvertSeq() uint32 { return s.load32(stateOffL2SConvertSeq) }
 
 func (s *stateFile) bumpL2SConvertSeq() { s.add32(stateOffL2SConvertSeq, 1) }
+
+func (s *stateFile) renameEpoch() uint32 { return s.load32(stateOffRenameEpoch) }
+
+func (s *stateFile) bumpRenameEpoch() { s.add32(stateOffRenameEpoch, 1) }
 
 func (s *stateFile) lastScrub() int64 { return int64(s.load64(stateOffLastScrub)) }
 

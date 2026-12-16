@@ -42,10 +42,12 @@ go_test(
         "@io_bazel_rules_go//go/platform:android": [
             "//runtime/core/sentry/api:hosted",
             "@org_golang_google_protobuf//encoding/protodelim",
+            "@org_golang_google_protobuf//types/known/emptypb",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
             "//runtime/core/sentry/api:hosted",
             "@org_golang_google_protobuf//encoding/protodelim",
+            "@org_golang_google_protobuf//types/known/emptypb",
         ],
         "//conditions:default": [],
     }),

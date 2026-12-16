@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package rosetta.hosted;
 
+import "google/protobuf/empty.proto";
+
 option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted;hostedpb";
 option java_package = "com.github.rosetta.proto.hosted";
 option java_multiple_files = true;
@@ -11,7 +13,7 @@ option java_multiple_files = true;
 message StreamControl {
   oneof kind {
     uint32 ready_bytes = 1;
-    bool consumed = 2;
+    google.protobuf.Empty consumed = 2;
     // Sent after the last ready frame. Empty string means success.
     string finished = 3;
   }

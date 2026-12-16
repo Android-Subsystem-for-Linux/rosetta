@@ -17,8 +17,8 @@
 typedef ExecutionEvent (*Entry)(const ExecutionStateView*);
 typedef ExecutionEvent (*CallbackEntry)(uint64_t, const ExecutionStateView*);
 
-// 公开接口建议缓存独占它的页：shim 折叠条目时去掉这些页的写权限。
-static ExecutionBridgeCache bridge_cache __attribute__((aligned(4096)));
+// 公开接口建议缓存按 EXECUTION_BRIDGE_CACHE_ALIGN 对齐并独占所在页：shim 折叠条目时去掉写权限。
+static ExecutionBridgeCache bridge_cache __attribute__((aligned(EXECUTION_BRIDGE_CACHE_ALIGN)));
 static void* callback_entry;
 static void* callback_code;
 
@@ -132,16 +132,21 @@ static void check_bridge(void* entry, void* code)
     require(mprotect(bridge, 4096, PROT_READ | PROT_EXEC) == 0, "protect public bridge");
     size_t index = ((uintptr_t)bridge >> 2) & (EXECUTION_BRIDGE_SLOTS - 1);
     ExecutionBridge* slot = &bridge_cache.slots[index];
+    __atomic_store_n(&slot->seq, 1, __ATOMIC_RELEASE);
     slot->target = (uintptr_t)native_add;
     slot->continuation = (uintptr_t)bridge + 1;
+    __atomic_store_n(&slot->seq, 2, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->pc, (uintptr_t)bridge, __ATOMIC_RELEASE);
     check_call(entry, (uintptr_t)bridge, 42);
     // 编译时已登记的条目被清除，之后又重新登记：两次写入都使 INT3 按缓存的当前内容
     // 重新编译。
+    __atomic_store_n(&slot->seq, 4, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->pc, 0, __ATOMIC_RELEASE);
     check_breakpoint(entry, (uintptr_t)bridge);
+    __atomic_store_n(&slot->seq, 6, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->pc, (uintptr_t)bridge, __ATOMIC_RELEASE);
     check_call(entry, (uintptr_t)bridge, 42);
+    __atomic_store_n(&slot->seq, 8, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->pc, 0, __ATOMIC_RELEASE);
     check_breakpoint(entry, (uintptr_t)bridge);
     require(munmap(bridge, 4096) == 0, "release public bridge");

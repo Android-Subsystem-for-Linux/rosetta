@@ -206,7 +206,7 @@ func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hosta
 		if err != nil {
 			return err
 		}
-		return sobj.setPointLockedConn(conn, 0, sf.Fences())
+		return sobj.setPointLockedConn(conn, 0, sf.Fences(), c.dev.done)
 	}
 
 	sfd, ok := file.Impl().(*syncobjFD)
@@ -324,7 +324,7 @@ func (c *drmFD) ioctlSyncobjSignal(ctx context.Context, io usermem.IO, addr host
 		return err
 	}
 	for _, sobj := range sobjs {
-		if err := sobj.setPointLockedConn(conn, 0, nil); err != nil {
+		if err := sobj.setPointLockedConn(conn, 0, nil, c.dev.done); err != nil {
 			return err
 		}
 	}
@@ -359,7 +359,7 @@ func (c *drmFD) ioctlSyncobjTimelineSignal(ctx context.Context, io usermem.IO, a
 		return err
 	}
 	for i, sobj := range sobjs {
-		if err := sobj.setPointLockedConn(conn, points[i], nil); err != nil {
+		if err := sobj.setPointLockedConn(conn, points[i], nil, c.dev.done); err != nil {
 			return err
 		}
 	}
@@ -449,5 +449,5 @@ func (c *drmFD) ioctlSyncobjTransfer(ctx context.Context, io usermem.IO, addr ho
 			f.DecRef()
 		}
 	}()
-	return dst.setPointLockedConn(conn, dstPoint, fences)
+	return dst.setPointLockedConn(conn, dstPoint, fences, c.dev.done)
 }

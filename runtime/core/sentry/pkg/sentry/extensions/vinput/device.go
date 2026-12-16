@@ -4,10 +4,7 @@ package vinput
 
 import (
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
@@ -17,203 +14,11 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
-	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
-
-type rawInputEvent struct {
-	sec   int64
-	usec  int64
-	etype uint16
-	code  uint16
-	value int32
-}
-
-// Hub owns the 4 virtual evdev devices and pumps host input packets from socketPath.
-type Hub struct {
-	socketPath string
-	monoClock  ktime.Clock
-	realClock  ktime.Clock
-	devs       [NumDevices]*evdevDevice
-
-	closed atomic.Bool
-	connMu sync.Mutex
-	connFD int
-}
-
-// NewHub creates a virtual evdev hub backed by socketPath (<dir>/input).
-// monoClock and realClock provide the guest kernel's CLOCK_MONOTONIC / CLOCK_REALTIME domains so
-// libinput event timestamps match guest clock_gettime(CLOCK_MONOTONIC).
-func NewHub(socketPath string, monoClock, realClock ktime.Clock) *Hub {
-	h := &Hub{
-		socketPath: socketPath,
-		monoClock:  monoClock,
-		realClock:  realClock,
-		connFD:     -1,
-	}
-	specs := defaultDeviceSpecs()
-	for i := range specs {
-		h.devs[i] = newEvdevDevice(h, specs[i])
-	}
-	if socketPath != "" {
-		go h.pumpLoop()
-	}
-	return h
-}
-
-// Register installs /dev/input/event0..3 (char 13:64..67, 0666) in vfsObj.
-func (h *Hub) Register(vfsObj *vfs.VirtualFilesystem) error {
-	for i, d := range h.devs {
-		err := vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, d.spec.minor, d, &vfs.RegisterDeviceOptions{
-			GroupName: "input",
-			Pathname:  fmt.Sprintf("input/event%d", i),
-			FilePerms: 0o666,
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Close stops the host input pump goroutine.
-func (h *Hub) Close() {
-	if !h.closed.CompareAndSwap(false, true) {
-		return
-	}
-	h.connMu.Lock()
-	if h.connFD >= 0 {
-		_ = unix.Shutdown(h.connFD, unix.SHUT_RDWR)
-	}
-	h.connMu.Unlock()
-}
-
-func (h *Hub) pumpLoop() {
-	buf := make([]byte, 4+64*sizeInputEvent)
-	for !h.closed.Load() {
-		fd, err := hostdev.DialSeqpacket(h.socketPath)
-		if err != nil {
-			if h.closed.Load() {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-			continue
-		}
-		h.connMu.Lock()
-		if h.closed.Load() {
-			h.connMu.Unlock()
-			_ = unix.Close(fd)
-			return
-		}
-		h.connFD = fd
-		h.connMu.Unlock()
-
-		for !h.closed.Load() {
-			n, _, _, _, rerr := unix.Recvmsg(fd, buf, nil, 0)
-			if rerr != nil {
-				if errors.Is(rerr, unix.EINTR) {
-					continue
-				}
-				break
-			}
-			if n < 4 {
-				if n == 0 {
-					break
-				}
-				continue
-			}
-			h.dispatchPacket(buf[:n])
-		}
-
-		h.connMu.Lock()
-		if h.connFD == fd {
-			h.connFD = -1
-		}
-		h.connMu.Unlock()
-		_ = unix.Close(fd)
-		if !h.closed.Load() {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-}
-
-func (h *Hub) dispatchPacket(pkt []byte) {
-	devIdx := pkt[0]
-	if devIdx == PacketDevGeometry {
-		if len(pkt) >= 12 {
-			widthMM := binary.LittleEndian.Uint32(pkt[4:8])
-			heightMM := binary.LittleEndian.Uint32(pkt[8:12])
-			h.UpdateTouchGeometry(widthMM, heightMM)
-		}
-		return
-	}
-	if int(devIdx) >= NumDevices {
-		return
-	}
-	count := int(pkt[1])
-	if count == 0 || len(pkt) < 4+count*sizeInputEvent {
-		return
-	}
-	events := make([]rawInputEvent, count)
-	for i := range count {
-		off := 4 + i*sizeInputEvent
-		events[i] = rawInputEvent{
-			sec:   int64(binary.LittleEndian.Uint64(pkt[off : off+8])),
-			usec:  int64(binary.LittleEndian.Uint64(pkt[off+8 : off+16])),
-			etype: binary.LittleEndian.Uint16(pkt[off+16 : off+18]),
-			code:  binary.LittleEndian.Uint16(pkt[off+18 : off+20]),
-			value: int32(binary.LittleEndian.Uint32(pkt[off+20 : off+24])),
-		}
-	}
-	h.devs[devIdx].inject(events)
-}
-
-// UpdateTouchGeometry updates touchscreen absinfo resolution (units/mm).
-func (h *Hub) UpdateTouchGeometry(widthMM, heightMM uint32) {
-	if widthMM == 0 || heightMM == 0 {
-		return
-	}
-	resX := int32(max(uint32(1), (absCoordMax+1)/widthMM))
-	resY := int32(max(uint32(1), (absCoordMax+1)/heightMM))
-	d := h.devs[DevTouch]
-	d.mu.Lock()
-	for _, code := range []uint16{absX, absMTPositionX} {
-		info := d.absState[code]
-		info.resolution = resX
-		d.absState[code] = info
-	}
-	for _, code := range []uint16{absY, absMTPositionY} {
-		info := d.absState[code]
-		info.resolution = resY
-		d.absState[code] = info
-	}
-	d.mu.Unlock()
-}
-
-// InjectEvents allows tests or in-process callers to feed evdev events directly.
-func (h *Hub) InjectEvents(devIdx int, events []byte) error {
-	if devIdx < 0 || devIdx >= NumDevices || len(events)%sizeInputEvent != 0 {
-		return linuxerr.EINVAL
-	}
-	count := len(events) / sizeInputEvent
-	out := make([]rawInputEvent, count)
-	for i := range count {
-		off := i * sizeInputEvent
-		out[i] = rawInputEvent{
-			sec:   int64(binary.LittleEndian.Uint64(events[off : off+8])),
-			usec:  int64(binary.LittleEndian.Uint64(events[off+8 : off+16])),
-			etype: binary.LittleEndian.Uint16(events[off+16 : off+18]),
-			code:  binary.LittleEndian.Uint16(events[off+18 : off+20]),
-			value: int32(binary.LittleEndian.Uint32(events[off+20 : off+24])),
-		}
-	}
-	h.devs[devIdx].inject(out)
-	return nil
-}
 
 // +stateify savable
 type evdevDevice struct {
@@ -345,11 +150,13 @@ type evdevFD struct {
 
 	dev *evdevDevice `state:"nosave"`
 
+	readMu  sync.Mutex                  `state:"nosave"`
 	mu      sync.Mutex                  `state:"nosave"`
 	clockID int32                       `state:"nosave"`
 	lastUs  int64                       `state:"nosave"`
 	ring    [ringCapacity]rawInputEvent `state:"nosave"`
 	head    int                         `state:"nosave"`
+	headSeq uint64                      `state:"nosave"`
 	count   int                         `state:"nosave"`
 	wq      waiter.Queue                `state:"nosave"`
 }
@@ -375,6 +182,7 @@ func (c *evdevFD) enqueue(events []rawInputEvent, hostMonoUs, guestMonoUs, guest
 		ev.sec, ev.usec, c.lastUs = translateEventTime(ev.sec, ev.usec, hostMonoUs, guestNowUs, c.lastUs)
 		if c.count == ringCapacity {
 			c.head = (c.head + 1) % ringCapacity
+			c.headSeq++
 			c.count--
 		}
 		tail := (c.head + c.count) % ringCapacity
@@ -414,17 +222,19 @@ func (c *evdevFD) Read(ctx context.Context, dst usermem.IOSequence, _ vfs.ReadOp
 	if maxEvents <= 0 {
 		return 0, linuxerr.EINVAL
 	}
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
 	c.mu.Lock()
 	if c.count == 0 {
 		c.mu.Unlock()
 		return 0, linuxerr.ErrWouldBlock
 	}
 	take := min(maxEvents, c.count)
+	startSeq := c.headSeq
 	buf := make([]byte, take*sizeInputEvent)
 	for i := range take {
-		ev := c.ring[c.head]
-		c.head = (c.head + 1) % ringCapacity
-		c.count--
+		ev := c.ring[(c.head+i)%ringCapacity]
 		off := i * sizeInputEvent
 		binary.LittleEndian.PutUint64(buf[off:off+8], uint64(ev.sec))
 		binary.LittleEndian.PutUint64(buf[off+8:off+16], uint64(ev.usec))
@@ -433,7 +243,19 @@ func (c *evdevFD) Read(ctx context.Context, dst usermem.IOSequence, _ vfs.ReadOp
 		binary.LittleEndian.PutUint32(buf[off+20:off+24], uint32(ev.value))
 	}
 	c.mu.Unlock()
+
 	n, err := dst.CopyOut(ctx, buf)
+	if copiedEvents := n / sizeInputEvent; copiedEvents > 0 {
+		endSeq := startSeq + uint64(copiedEvents)
+		c.mu.Lock()
+		if c.headSeq < endSeq {
+			advance := min(int(endSeq-c.headSeq), c.count)
+			c.head = (c.head + advance) % ringCapacity
+			c.headSeq += uint64(advance)
+			c.count -= advance
+		}
+		c.mu.Unlock()
+	}
 	return int64(n), err
 }
 
@@ -613,6 +435,3 @@ func (c *evdevFD) ioctlGrab(grab int32) error {
 	}
 	return nil
 }
-
-// Verify ioctl task availability is not violated; suppress unused import if any.
-var _ = kernel.TaskFromContext

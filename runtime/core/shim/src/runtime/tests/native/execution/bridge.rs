@@ -51,6 +51,7 @@ impl Bridge {
             let slot = (CALLEE >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1);
             let bridge = ExecutionBridge {
                 pc: CALLEE,
+                seq: 0,
                 target: Self::TARGET,
                 continuation: CALLEE + 1,
             };
@@ -420,7 +421,7 @@ fn folded_bridge_skips_the_cache_probe() {
     let reads = crate::source::Reads::new(
         vec![(
             Bridge::CACHE + slot * size_of::<ExecutionBridge>() as u64,
-            Arc::from([0u8; 24].as_slice()),
+            Arc::from([0u8; size_of::<ExecutionBridge>()].as_slice()),
         )],
         Some(crate::source::Bridge {
             pc: CALLEE,

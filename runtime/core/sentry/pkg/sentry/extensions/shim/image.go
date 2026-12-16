@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -88,7 +89,9 @@ func (b *imageBacking) MapInternal(fr memmap.FileRange, at hostarch.AccessType) 
 func (b *imageBacking) FD() int                              { return b.fd }
 func (b *imageBacking) DataFD(memmap.FileRange) (int, error) { return b.fd, nil }
 func (*imageBacking) MemoryType() hostarch.MemoryType        { return hostarch.MemoryTypeWriteBack }
-func (*imageBacking) MappingResourceKind() uint32            { return ResourceImage }
+func (*imageBacking) MappingResourceKind() uint32 {
+	return uint32(hostedpb.DescriptorKind_DESCRIPTOR_KIND_EXECUTION_IMAGE)
+}
 
 func (fd *imageFD) Release(context.Context) {
 	fd.backing.MappableRelease()

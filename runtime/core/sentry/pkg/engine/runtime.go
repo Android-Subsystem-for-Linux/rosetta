@@ -474,13 +474,18 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 		return nil, err
 	}
 	t := value.(*task)
+	if !t.beginDelete() {
+		return nil, fmt.Errorf("task %s: %w", taskID, errdefs.ErrNotFound)
+	}
 	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
 		return rt.host.DeleteAsync(t.container, cb)
 	}); err != nil {
+		t.abortDelete()
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rt.remove(t)
 	exit := t.exitOrNow()
+	t.cleanupExecs(exit.Timestamp)
 	t.closePTY()
 	t.cleanupCheckpoint()
 	if rt.dataDir != "" {

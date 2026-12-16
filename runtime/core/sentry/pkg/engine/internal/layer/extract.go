@@ -182,6 +182,12 @@ func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mo
 	if err := parentDir.RemoveAll(base); err != nil {
 		return mapHostErr(err)
 	}
+	if existingIsDir && hdr.Typeflag != tar.TypeDir {
+		prefix := fullTarget + "/"
+		e.dirs = slices.DeleteFunc(e.dirs, func(d deferredDir) bool {
+			return d.targetPath == fullTarget || strings.HasPrefix(d.targetPath, prefix)
+		})
+	}
 	var needOpaque bool
 	if parentMount == nil {
 		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err == nil {
@@ -235,11 +241,81 @@ func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFil
 	if err != nil {
 		return nil, err
 	}
+	if node.mount != nil {
+		if node.mount.ReadOnly {
+			node.close()
+			return nil, fmt.Errorf("mounted volume is marked read-only: %w", errdefs.ErrInvalidArgument)
+		}
+		return takeNodeFile(node), nil
+	}
+	if len(e.v.layers) <= 1 {
+		return takeNodeFile(node), nil
+	}
+	upper, uerr := e.v.lookupInOverlay(node.path, e.v.layers[:1])
+	if uerr == nil {
+		node.close()
+		return takeNodeFile(upper), nil
+	}
+	if !errors.Is(uerr, os.ErrNotExist) {
+		node.close()
+		return nil, uerr
+	}
+	defer node.close()
+	return e.copyUpFile(node)
+}
+
+func takeNodeFile(node *resolvedNode) *decorfs.HostFile {
 	f := node.file
 	for i := 1; i < len(node.dirs); i++ {
 		node.dirs[i].Close()
 	}
-	return f, nil
+	node.dirs = nil
+	node.file = nil
+	return f
+}
+
+func (e *viewExtractor) copyUpFile(node *resolvedNode) (*decorfs.HostFile, error) {
+	if node.isDir() {
+		return nil, mapHostErr(unix.EPERM)
+	}
+	targetParent, targetMount, err := e.v.openOrCopyUpDir(path.Dir(node.path), e.readonlyRootfs)
+	if err != nil {
+		return nil, err
+	}
+	defer targetParent.Close()
+	if targetMount != nil {
+		return nil, fmt.Errorf("cannot copy up %s across mount boundary: %w", node.path, errdefs.ErrInvalidArgument)
+	}
+	targetBase := path.Base(node.path)
+	if err := targetParent.Unlink(whiteoutPrefix+targetBase, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return nil, mapHostErr(err)
+	}
+	fileType := uint32(node.stat.Mode) & unix.S_IFMT
+	perm := node.stat.Mode & 0o7777
+	uid, gid := auth.KUID(node.stat.Uid), auth.KGID(node.stat.Gid)
+	dstFile, err := createCopiedNode(node, fileType, targetParent, targetBase, node.path, perm, uid, gid)
+	if err != nil {
+		if dstFile != nil {
+			dstFile.Close()
+			_ = targetParent.RemoveAll(targetBase)
+		}
+		return nil, mapHostErr(err)
+	}
+	if dstFile == nil {
+		return nil, fmt.Errorf("copying up unsupported file mode %#o at %s: %w", node.stat.Mode, node.path, errdefs.ErrInvalidArgument)
+	}
+	if err := copyXattrs(node.file, dstFile); err != nil {
+		dstFile.Close()
+		_ = targetParent.RemoveAll(targetBase)
+		return nil, err
+	}
+	mtime := statTime(node.stat.Mtime)
+	if err := applyModeAndMtime(dstFile, perm, fileType == unix.S_IFLNK, &mtime); err != nil {
+		dstFile.Close()
+		_ = targetParent.RemoveAll(targetBase)
+		return nil, err
+	}
+	return dstFile, nil
 }
 
 func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner *Owner, mtime *time.Time) (*decorfs.HostFile, *Mount, string, error) {

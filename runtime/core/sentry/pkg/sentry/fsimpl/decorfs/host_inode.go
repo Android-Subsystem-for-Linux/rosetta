@@ -278,7 +278,7 @@ func (i *hostInode) bindAt(ctx context.Context, name string, creds *auth.Credent
 	}
 	hbep := opts.Endpoint.(transport.HostBoundEndpoint)
 	if err := hbep.SetBoundSocketFD(ctx, bound); err != nil {
-		cleanupErr := i.file.UnlinkIfSame(name, file.id.dev, file.id.ino)
+		cleanupErr := i.file.UnlinkIfSame(name, file.id.dev, file.id.ino, 0)
 		file.Close()
 		if cleanupErr != nil {
 			log.Warningf("error unlinking socket %q after bind failure: %v", filepath.Join(genericDebugPathname(i.fs, d), name), cleanupErr)

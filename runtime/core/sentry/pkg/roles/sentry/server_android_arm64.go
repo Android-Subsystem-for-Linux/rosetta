@@ -55,6 +55,7 @@ type Sentry struct {
 	platform    *asl.Platform
 
 	mu            sync.Mutex
+	shutdownMu    sync.Mutex
 	runtime       *boot.Runtime
 	resources     assets.Resources
 	dataDir       string
@@ -238,8 +239,8 @@ func (s *Sentry) restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) err
 		runtime, err := boot.Restore(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio)
 		if err != nil {
 			// LoadFrom may leave a partial object graph that cannot be released.
-			// stop wakes WaitDoneAsync so the Worker terminates its hosting process.
-			s.stop()
+			// shutdown wakes WaitDoneAsync so the Worker terminates its hosting process.
+			s.shutdown(nil)
 		}
 		return runtime, err
 	})
@@ -307,11 +308,11 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, -1
 		s.mu.Unlock()
-		s.stop()
+		s.shutdown(nil)
 		return err
 	}
 	s.mu.Lock()
-	if !s.stopping {
+	if !s.stopping && s.status != hostedpb.ContainerStatus_CONTAINER_STOPPED {
 		s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
 	}
 	s.mu.Unlock()
@@ -325,6 +326,9 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, code
 		shouldClose := len(s.subcontainers) == 0
+		if shouldClose {
+			s.stopping = true
+		}
 		s.mu.Unlock()
 		s.host.ContainerExited(int64(code))
 		if !shouldClose {
@@ -332,9 +336,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		}
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
-		runtime.Close()
-		s.closeTrace()
-		s.finish()
+		s.shutdown(runtime)
 	}()
 	return nil
 }
@@ -446,7 +448,9 @@ func (s *Sentry) PauseAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 			return err
 		}
 		s.mu.Lock()
-		s.status = hostedpb.ContainerStatus_CONTAINER_PAUSED
+		if !s.stopping && s.status != hostedpb.ContainerStatus_CONTAINER_STOPPED {
+			s.status = hostedpb.ContainerStatus_CONTAINER_PAUSED
+		}
 		s.mu.Unlock()
 		return nil
 	})
@@ -462,7 +466,9 @@ func (s *Sentry) ResumeAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 			return err
 		}
 		s.mu.Lock()
-		s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
+		if !s.stopping && s.status != hostedpb.ContainerStatus_CONTAINER_STOPPED {
+			s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
+		}
 		s.mu.Unlock()
 		return nil
 	})
@@ -529,16 +535,24 @@ func (s *Sentry) UpdatePidsLimit(limit int64) error {
 // StopAsync 关停内核 runtime;地址空间随进程消亡(self-termination 兜底)。
 func (s *Sentry) StopAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 	return goasync.RunVoid(cb, func(context.Context) error {
-		s.stop()
+		s.shutdown(nil)
 		return nil
 	})
 }
 
-func (s *Sentry) stop() {
+// shutdown idempotently tears down the platform, runtime, trace capture, and
+// pending network changes, pairing BeginShutdown and FinishShutdown.
+func (s *Sentry) shutdown(runtime *boot.Runtime) {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+
 	s.mu.Lock()
 	s.stopping = true
-	runtime, hosted := s.runtime, s.platform
 	if runtime == nil {
+		runtime = s.runtime
+	}
+	hosted := s.platform
+	if s.runtime == nil {
 		s.status = hostedpb.ContainerStatus_CONTAINER_STOPPED
 		s.exitCode = -1
 	}

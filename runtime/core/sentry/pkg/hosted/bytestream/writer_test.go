@@ -15,6 +15,7 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
 	"google.golang.org/protobuf/encoding/protodelim"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestSharedByteStreamWrapAndTerminal(t *testing.T) {
@@ -37,7 +38,7 @@ func TestSharedByteStreamWrapAndTerminal(t *testing.T) {
 	control := os.NewFile(uintptr(descriptors.ControlFD), "stream-test-control")
 	defer func() { _ = control.Close() }()
 	input := bufio.NewReader(control)
-	ack := &hostedpb.StreamControl{Kind: &hostedpb.StreamControl_Consumed{Consumed: true}}
+	ack := &hostedpb.StreamControl{Kind: &hostedpb.StreamControl_Consumed{Consumed: &emptypb.Empty{}}}
 
 	var result []byte
 	for index := 0; ; index++ {

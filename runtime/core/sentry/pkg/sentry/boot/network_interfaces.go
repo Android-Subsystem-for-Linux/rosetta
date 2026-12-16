@@ -162,6 +162,9 @@ func (r *Runtime) AddNetworkInterface(iface NetworkInterface, link int) error {
 func (r *Runtime) RemoveNetworkInterface(name string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed.Load() || r.Kernel == nil {
+		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
+	}
 	link, ok := r.links[name]
 	if !ok {
 		return fmt.Errorf("boot: 容器 %q 没有加入的网卡 %s: %w", r.ID, name, unix.ENODEV)
@@ -213,6 +216,9 @@ func (r *Runtime) AddRoute(route Route) error {
 func (r *Runtime) RemoveRoute(route Route) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed.Load() || r.Kernel == nil {
+		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
+	}
 	s := r.rootStack()
 	entry, err := r.routeEntry(s, route)
 	if err != nil {

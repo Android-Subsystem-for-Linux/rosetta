@@ -45,8 +45,12 @@ pub unsafe extern "C" fn DynaCall(emu: *mut x64emu_s, addr: usize, no_alt: i32) 
 pub static mut running32bits: i32 = 0;
 
 /// 卸载库时清空直接调用缓存，再调用 Box64 原来的 `FreeBridge`。
+///
+/// # Safety
+///
+/// 由 Box64 以有效的 `bridge_t**` 句柄调用；调用方保证待释放的 bridge 表不再被执行。
 #[unsafe(no_mangle)]
-pub extern "C" fn FreeBridge(bridge: *mut *mut bridge_s) {
+pub unsafe extern "C" fn FreeBridge(bridge: *mut *mut bridge_s) {
     // SAFETY: Box64 用有效 bridge 句柄调用；缓存清空与本模块的静态存储一致。
     unsafe { bridges::free_bridge(bridge.cast()) }
 }

@@ -27,7 +27,7 @@ pub enum UpdateError {
 pub struct Update {
     pub base_revision: u64,
     pub revision: u64,
-    pub descriptors: Vec<(u64, u32, u32)>,
+    pub descriptors: Vec<(u64, u32, i32)>,
     pub upsert: Vec<(u64, u64)>,
     pub removed: Vec<u64>,
     pub retired: Vec<u64>,

@@ -13,10 +13,9 @@ fn execution_image(config: shim_abi::ExecutionConfig) -> OwnedFd {
 
 #[test]
 fn execution_images_bind_one_config_until_the_window_is_returned() {
-    use crate::{execution::ExecutionEntry, source::Isa};
+    use crate::{bootstrap::DescriptorKind, execution::ExecutionEntry, source::Isa};
     use shim_abi::{
-        EXECUTION_CALLBACK_RETURN, EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE, EXECUTION_RETURN,
-        ExecutionConfig,
+        EXECUTION_CALLBACK_RETURN, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig,
     };
     let first = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
@@ -35,8 +34,8 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
             base_revision: 0,
             revision: 1,
             descriptors: vec![
-                (1, 0, EXECUTION_RESOURCE_IMAGE),
-                (2, 1, EXECUTION_RESOURCE_IMAGE),
+                (1, 0, DescriptorKind::ExecutionImage as i32),
+                (2, 1, DescriptorKind::ExecutionImage as i32),
             ],
             upsert: vec![(10, 1), (11, 2)],
             removed: Vec::new(),

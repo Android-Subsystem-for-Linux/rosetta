@@ -168,17 +168,20 @@ func (d *driver) deleteNetworkLocked(id string) error {
 	if !ok {
 		return types.NotFoundErrorf("network %s does not exist", id)
 	}
-	for _, endpoint := range n.endpoints {
-		if err := d.host.deletePair(endpoint.host); err != nil {
-			return err
-		}
+	var errs []error
+	allFamilies := families{ipv4: true, ipv6: true}
+	for eid, endpoint := range n.endpoints {
+		errs = append(errs, d.unpublish(context.TODO(), endpoint, allFamilies))
+		d.host.forgetNeighbors(n.config.BridgeName, endpoint.ipv4, endpoint.ipv6)
+		errs = append(errs, d.host.deletePair(endpoint.host))
+		delete(n.endpoints, eid)
 	}
 	delete(d.networks, id)
-	err := d.host.deleteBridge(n.config.BridgeName)
+	errs = append(errs, d.host.deleteBridge(n.config.BridgeName))
 	if n.config.dbExists {
-		err = errors.Join(err, d.store.DeleteObject(n.config))
+		errs = append(errs, d.store.DeleteObject(n.config))
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 func (d *driver) network(id string) (*bridgeNetwork, error) {

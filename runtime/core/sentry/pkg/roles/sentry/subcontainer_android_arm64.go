@@ -94,11 +94,12 @@ func (s *Sentry) createSubcontainer(containerID, specJSON string, rootfs []byte,
 		s.mu.Lock()
 		delete(s.subcontainers, containerID)
 		shouldClose := s.status == hostedpb.ContainerStatus_CONTAINER_STOPPED && len(s.subcontainers) == 0
+		if shouldClose {
+			s.stopping = true
+		}
 		s.mu.Unlock()
 		if shouldClose {
-			runtime.Close()
-			s.closeTrace()
-			s.finish()
+			s.shutdown(runtime)
 		}
 		return err
 	}
@@ -180,14 +181,15 @@ func (s *Sentry) DestroySubcontainerAsync(containerID string, cb goasync.VoidCom
 		entry := s.subcontainers[containerID]
 		delete(s.subcontainers, containerID)
 		shouldClose := s.status == hostedpb.ContainerStatus_CONTAINER_STOPPED && len(s.subcontainers) == 0
+		if shouldClose {
+			s.stopping = true
+		}
 		s.mu.Unlock()
 		if entry != nil {
 			entry.finish(-1)
 		}
 		if shouldClose {
-			runtime.Close()
-			s.closeTrace()
-			s.finish()
+			s.shutdown(runtime)
 		}
 		return err
 	})

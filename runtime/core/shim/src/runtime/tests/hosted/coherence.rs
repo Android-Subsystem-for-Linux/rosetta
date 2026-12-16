@@ -136,9 +136,10 @@ impl FoldedGuest {
     const VIEW: u64 = Self::STATE + 0x500;
 
     fn map(fixture: &Fixture) -> Self {
+        use crate::bootstrap::DescriptorKind;
         use shim_abi::{
-            EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE,
-            ExecutionConfig, ExecutionFloatingPoint, ExecutionSegments, ExecutionStateView,
+            EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
+            ExecutionFloatingPoint, ExecutionSegments, ExecutionStateView,
         };
         use zerocopy::IntoBytes;
 
@@ -203,7 +204,7 @@ impl FoldedGuest {
             1,
             2,
             vec![
-                (3, 12, EXECUTION_RESOURCE_IMAGE, image),
+                (3, 12, DescriptorKind::ExecutionImage as i32, image),
                 (4, 13, 0, backing_dup),
             ],
         );

@@ -140,14 +140,31 @@ func (t *task) killExecs(at time.Time) {
 	}
 }
 
+// cleanupExecs terminates and releases all remaining exec processes when a task
+// is deleted, closing any stdio FDs and PTY bridges that were never reaped.
+func (t *task) cleanupExecs(at time.Time) {
+	t.mu.Lock()
+	execs := make([]*execProcess, 0, len(t.execs))
+	for id, p := range t.execs {
+		execs = append(execs, p)
+		delete(t.execs, id)
+	}
+	t.mu.Unlock()
+	for _, p := range execs {
+		p.exitedWith(128+9, at)
+		p.closePTY()
+	}
+}
+
 func (p *execProcess) ID() string { return p.id }
 
 func (p *execProcess) State(context.Context) (runtime.State, error) {
+	pid := p.task.pidOf()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state := runtime.State{
 		Status:   p.status,
-		Pid:      p.task.pidOf(),
+		Pid:      pid,
 		Stdin:    p.io.Stdin,
 		Stdout:   p.io.Stdout,
 		Stderr:   p.io.Stderr,
@@ -170,7 +187,7 @@ func (c *execSessionCompletion) Reject(msg string, canceled bool) { c.reject(msg
 
 func (p *execProcess) Start(ctx context.Context) error {
 	p.mu.Lock()
-	if p.status != runtime.CreatedStatus {
+	if p.status != runtime.CreatedStatus || len(p.stdio) != 3 {
 		p.mu.Unlock()
 		return fmt.Errorf("task %s: exec %s is not created: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
 	}
@@ -191,7 +208,7 @@ func (p *execProcess) Start(ctx context.Context) error {
 		if pty != nil {
 			pty.close()
 		}
-		p.setStatus(runtime.StoppedStatus)
+		p.exitedWith(255, time.Now())
 		return fmt.Errorf("task %s: encoding exec %s request: %w", p.task.id, p.id, err)
 	}
 	session, err := goasync.Await(ctx, func(resolve func(ExecSession), reject func(string, bool)) goasync.CancelHandle {
@@ -210,25 +227,24 @@ func (p *execProcess) Start(ctx context.Context) error {
 		if pty != nil {
 			pty.close()
 		}
-		p.setStatus(runtime.StoppedStatus)
+		p.exitedWith(255, time.Now())
 		return fmt.Errorf("task %s: exec %s: %w", p.task.id, p.id, err)
 	}
 	p.mu.Lock()
 	p.session = session
+	exited := p.exit != nil
 	p.mu.Unlock()
 	if pty != nil {
-		pty.start(session.SignalForeground)
+		if exited {
+			pty.close()
+		} else {
+			pty.start(session.SignalForeground)
+		}
 	}
 	p.task.runtime.publish(ctx, runtime.TaskExecStartedEventTopic, &eventstypes.TaskExecStarted{
 		ContainerID: p.task.id, ExecID: p.id, Pid: p.task.pidOf(),
 	})
 	return nil
-}
-
-func (p *execProcess) setStatus(status runtime.Status) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.status = status
 }
 
 // execListener carries the exit of an exec process from its container.
@@ -238,12 +254,13 @@ func (l execListener) OnExit(code int32) { l.p.exitedWith(uint32(code), time.Now
 
 // exitedWith records the exit once and publishes it.
 func (p *execProcess) exitedWith(status uint32, at time.Time) {
+	pid := p.task.pidOf()
 	p.mu.Lock()
 	if p.exit != nil {
 		p.mu.Unlock()
 		return
 	}
-	p.exit = &runtime.Exit{Pid: p.task.pidOf(), Status: status, Timestamp: at}
+	p.exit = &runtime.Exit{Pid: pid, Status: status, Timestamp: at}
 	p.status = runtime.StoppedStatus
 	closeAll(p.stdio)
 	p.stdio = nil
@@ -258,6 +275,15 @@ func (p *execProcess) exitedWith(status uint32, at time.Time) {
 		ExitStatus:  exit.Status,
 		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
 	})
+}
+
+func (p *execProcess) closePTY() {
+	p.mu.Lock()
+	pty := p.pty
+	p.mu.Unlock()
+	if pty != nil {
+		pty.waitAndClose()
+	}
 }
 
 func (p *execProcess) Kill(_ context.Context, signal uint32, _ bool) error {

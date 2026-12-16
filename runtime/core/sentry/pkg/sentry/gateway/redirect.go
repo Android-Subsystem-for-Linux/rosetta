@@ -64,24 +64,22 @@ func NewRedirect(s *stack.Stack, network string, guest tcpip.FullAddress, protoc
 			return nil, fmt.Errorf("gateway: 监听 %v:%d: %w", guest.Addr, guest.Port, err)
 		}
 		r.listener = conn
-		epoch := time.Now()
-		forward := newUDPForwarder(
-			epoch,
-			func() time.Duration { return time.Since(epoch) },
-			func(fn func()) bool { r.active.Go(fn); return true },
-			func(buf []byte) (int, netip.AddrPort, error) {
+		forward := NewUDPForwarder(UDPForwarderConfig{
+			Epoch: time.Now(),
+			Spawn: func(fn func()) bool { r.active.Go(fn); return true },
+			Read: func(buf []byte) (int, netip.AddrPort, error) {
 				size, from, err := conn.ReadFrom(buf)
 				if err != nil {
 					return 0, netip.AddrPort{}, err
 				}
 				return size, from.(*net.UDPAddr).AddrPort(), nil
 			},
-			func(buf []byte, key netip.AddrPort) {
+			Write: func(buf []byte, key netip.AddrPort, _ net.Conn) {
 				if _, err := conn.WriteTo(buf, net.UDPAddrFromAddrPort(key)); err != nil {
 					log.Debugf("gateway: 应答 guest %v: %v", key, err)
 				}
 			},
-			func(from netip.AddrPort) (net.Conn, error) {
+			Dial: func(from netip.AddrPort) (net.Conn, error) {
 				peer, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(host))
 				if err != nil {
 					log.Warningf("gateway: 为 guest %v 打开到 %v 的 socket: %v", from, host, err)
@@ -89,11 +87,11 @@ func NewRedirect(s *stack.Stack, network string, guest tcpip.FullAddress, protoc
 				}
 				return peer, nil
 			},
-			func(err error) {
+			OnSend: func(err error) {
 				log.Debugf("gateway: 发往 %v: %v", host, err)
 			},
-		)
-		r.active.Go(forward.serve)
+		})
+		r.active.Go(forward.Serve)
 	default:
 		cancel()
 		return nil, fmt.Errorf("gateway: 不支持转发 %q 网络", network)

@@ -237,19 +237,7 @@ func probeRegistry(
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
 
-	var transport *http.Transport
-	if baseTransport != nil {
-		transport = baseTransport.Clone()
-	} else {
-		transport = http.DefaultTransport.(*http.Transport).Clone()
-	}
-	transport.DisableKeepAlives = true
-	if isInsecureHost(u.Host, insecureRegistries) {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
-		}
-		transport.TLSClientConfig.InsecureSkipVerify = true
-	}
+	transport := newProbeTransport(baseTransport, u.Host, insecureRegistries)
 	defer transport.CloseIdleConnections()
 
 	client := &http.Client{Transport: transport}
@@ -304,7 +292,7 @@ func probeRegistry(
 	}
 
 	// Step 5: Bearer token authentication if requested by /v2/.
-	token, authStep, authErr := fetchProbeToken(ctx, client, wwwAuth)
+	token, authStep, authErr := fetchProbeToken(ctx, baseTransport, insecureRegistries, wwwAuth)
 	if authErr != nil && parent.Err() != nil {
 		return RegistryProbeResult{}, parent.Err()
 	}
@@ -389,7 +377,24 @@ func classifyTransportFailure(t *probeTimings) string {
 	return "v2"
 }
 
-func fetchProbeToken(ctx context.Context, client *http.Client, wwwAuth string) (string, RegistryProbeStep, error) {
+func newProbeTransport(baseTransport *http.Transport, host string, insecureRegistries []string) *http.Transport {
+	var transport *http.Transport
+	if baseTransport != nil {
+		transport = baseTransport.Clone()
+	} else {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	transport.DisableKeepAlives = true
+	if isInsecureHost(host, insecureRegistries) {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.InsecureSkipVerify = true
+	}
+	return transport
+}
+
+func fetchProbeToken(ctx context.Context, baseTransport *http.Transport, insecureRegistries []string, wwwAuth string) (string, RegistryProbeStep, error) {
 	if wwwAuth == "" {
 		return "", RegistryProbeStep{Name: "auth", Status: "skipped", Detail: "anonymous"}, nil
 	}
@@ -407,6 +412,10 @@ func fetchProbeToken(ctx context.Context, client *http.Client, wwwAuth string) (
 	}
 	q.Set("scope", "repository:"+probeRepo+":pull")
 	tokenURL.RawQuery = q.Encode()
+
+	transport := newProbeTransport(baseTransport, tokenURL.Host, insecureRegistries)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL.String(), nil)
 	if err != nil {

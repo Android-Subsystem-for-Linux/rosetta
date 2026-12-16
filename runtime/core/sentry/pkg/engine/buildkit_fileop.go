@@ -180,6 +180,12 @@ func bkTimestamp(ts int64) *time.Time {
 	return &t
 }
 
+func fileActionMode(mode int32) os.FileMode {
+	fm := unixModeToFileMode(uint32(mode) & 0o7777)
+	fm |= os.FileMode(mode) & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	return fm
+}
+
 func (b *buildkitFS) Mkdir(_ context.Context, m, userMnt, groupMnt fileoptypes.Mount, action *pb.FileActionMkDir) error {
 	v, done, err := b.openMountView(m, true)
 	if err != nil {
@@ -190,7 +196,7 @@ func (b *buildkitFS) Mkdir(_ context.Context, m, userMnt, groupMnt fileoptypes.M
 	if err != nil {
 		return err
 	}
-	return v.Mkdir(action.Path, os.FileMode(action.Mode)&0o777, action.MakeParents, owner, bkTimestamp(action.Timestamp))
+	return v.Mkdir(action.Path, fileActionMode(action.Mode), action.MakeParents, owner, bkTimestamp(action.Timestamp))
 }
 
 func (b *buildkitFS) Mkfile(_ context.Context, m, userMnt, groupMnt fileoptypes.Mount, action *pb.FileActionMkFile) error {
@@ -203,7 +209,7 @@ func (b *buildkitFS) Mkfile(_ context.Context, m, userMnt, groupMnt fileoptypes.
 	if err != nil {
 		return err
 	}
-	return v.Mkfile(action.Path, action.Data, os.FileMode(action.Mode)&0o777, owner, bkTimestamp(action.Timestamp))
+	return v.Mkfile(action.Path, action.Data, fileActionMode(action.Mode), owner, bkTimestamp(action.Timestamp))
 }
 
 func (b *buildkitFS) Symlink(_ context.Context, m, userMnt, groupMnt fileoptypes.Mount, action *pb.FileActionSymlink) error {
@@ -372,7 +378,7 @@ func hashEntryRecursive(
 			m, err := incMatcher.MatchesOrParentMatches(rel)
 			if err != nil || !m {
 				directMatch = false
-				if !info.IsDir() || !dirCouldMatchInclude(rel, incPatterns) {
+				if !info.IsDir() || !layer.DirCouldMatchInclude(rel, incPatterns) {
 					return false, nil
 				}
 			}
@@ -453,17 +459,6 @@ func hashOneEntry(v *layer.View, info *layer.EntryInfo, h io.Writer) error {
 		}
 	}
 	return nil
-}
-
-func dirCouldMatchInclude(rel string, patterns []string) bool {
-	prefix := rel + "/"
-	for _, pat := range patterns {
-		cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
-		if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
-			return true
-		}
-	}
-	return false
 }
 
 // ReadFile implements cacheutil.MountReader.

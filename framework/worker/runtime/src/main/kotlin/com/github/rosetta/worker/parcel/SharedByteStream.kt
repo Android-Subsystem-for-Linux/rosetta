@@ -6,6 +6,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import com.github.rosetta.proto.hosted.StreamControl
+import com.google.protobuf.Empty
 import java.io.Closeable
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -174,6 +175,7 @@ class SharedByteStream(
     }
 
     private companion object {
-        val CONSUMED: StreamControl = StreamControl.newBuilder().setConsumed(true).build()
+        val CONSUMED: StreamControl =
+            StreamControl.newBuilder().setConsumed(Empty.getDefaultInstance()).build()
     }
 }

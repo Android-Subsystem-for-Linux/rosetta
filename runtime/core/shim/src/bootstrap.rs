@@ -11,8 +11,8 @@ mod generated {
 }
 
 pub use generated::{
-    DescriptorImport, ExecutorBootstrap as Bootstrap, ExecutorReady as Ready, FilesUpdate,
-    SourceBinding,
+    DescriptorImport, DescriptorKind, ExecutorBootstrap as Bootstrap, ExecutorReady as Ready,
+    FilesUpdate, SourceBinding,
 };
 
 const MIN_THREADS: u32 = 1;

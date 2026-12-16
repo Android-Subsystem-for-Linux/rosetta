@@ -61,12 +61,23 @@ func (r *Runtime) StatPath(caller stdcontext.Context, rawPath string) (*hostedpb
 	return r.StatPathFor(caller, r.ID, rawPath)
 }
 
+func pathStatError(status hostedpb.FileStatus, msg string) *hostedpb.PathStat {
+	return &hostedpb.PathStat{
+		Result: &hostedpb.PathStat_Error{
+			Error: &hostedpb.FileOpResult{
+				Status: status,
+				Error:  msg,
+			},
+		},
+	}
+}
+
 func (r *Runtime) StatPathFor(caller stdcontext.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
 	if !validGuestPath(rawPath) {
-		return &hostedpb.PathStat{
-			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			Error:  fmt.Sprintf("invalid path %q", rawPath),
-		}, nil
+		return pathStatError(
+			hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
+			fmt.Sprintf("invalid path %q", rawPath),
+		), nil
 	}
 	request, finish, err := r.beginKernelIO(caller)
 	if err != nil {
@@ -98,15 +109,15 @@ func (r *Runtime) statPath(ctx context.Context, cid, rawPath string) (*hostedpb.
 	}, &vfs.StatOptions{Mask: linux.STATX_BASIC_STATS})
 	if err != nil {
 		if status := fileStatusFromVFSErr(err); status != hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED {
-			return &hostedpb.PathStat{Status: status, Error: err.Error()}, nil
+			return pathStatError(status, err.Error()), nil
 		}
 		return nil, fmt.Errorf("boot: stat %q: %w", rawPath, err)
 	}
 	if assertDir && st.Mode&linux.S_IFMT != linux.S_IFDIR {
-		return &hostedpb.PathStat{
-			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			Error:  fmt.Sprintf("%q is not a directory", rawPath),
-		}, nil
+		return pathStatError(
+			hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
+			fmt.Sprintf("%q is not a directory", rawPath),
+		), nil
 	}
 	var linkTarget string
 	if st.Mode&linux.S_IFMT == linux.S_IFLNK {
@@ -116,13 +127,16 @@ func (r *Runtime) statPath(ctx context.Context, cid, rawPath string) (*hostedpb.
 		}
 	}
 	return &hostedpb.PathStat{
-		Status:     hostedpb.FileStatus_FILE_STATUS_OK,
-		Name:       path.Base(rawPath),
-		Size:       int64(st.Size),
-		Mode:       uint32(st.Mode),
-		MtimeSec:   st.Mtime.Sec,
-		MtimeNsec:  int64(st.Mtime.Nsec),
-		LinkTarget: linkTarget,
+		Result: &hostedpb.PathStat_Stat{
+			Stat: &hostedpb.PathStat_Info{
+				Name:       path.Base(rawPath),
+				Size:       int64(st.Size),
+				Mode:       uint32(st.Mode),
+				MtimeSec:   st.Mtime.Sec,
+				MtimeNsec:  int64(st.Mtime.Nsec),
+				LinkTarget: linkTarget,
+			},
+		},
 	}, nil
 }
 

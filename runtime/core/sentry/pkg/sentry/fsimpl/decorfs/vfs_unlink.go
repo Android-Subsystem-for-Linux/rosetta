@@ -414,12 +414,32 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	}
 
 	// Update the host namespace.
-	if !renamed.inode.isSynthetic() {
+	switch {
+	case exchange && renamed.inode.isSynthetic() != replaced.inode.isSynthetic():
+		// One side exists only in VFS while the other is a real host file.
+		// Move the real file to the synthetic entry's name via RENAME_NOREPLACE.
+		srcParent, srcName, dstParent, dstName := oldParent, oldName, newParent, newName
+		if renamed.inode.isSynthetic() {
+			srcParent, srcName, dstParent, dstName = newParent, newName, oldParent, oldName
+		}
+		if dstParent.inode.isSynthetic() {
+			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
+			return linuxerr.EINVAL
+		}
+		if err := srcParent.inode.host.file.Rename(srcName, dstParent.inode.host.file, dstName, linux.RENAME_NOREPLACE); err != nil {
+			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
+			return err
+		}
+	case !renamed.inode.isSynthetic():
+		if newParent.inode.isSynthetic() {
+			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
+			return linuxerr.EINVAL
+		}
 		if err := oldParent.inode.host.file.Rename(oldName, newParent.inode.host.file, newName, opts.Flags); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}
-	} else if replaced != nil && !replaced.inode.isSynthetic() && !exchange {
+	case replaced != nil && !replaced.inode.isSynthetic() && !exchange:
 		// We are replacing an existing real file with a synthetic one, so we
 		// need to unlink the former.
 		flags := uint32(0)
