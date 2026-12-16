@@ -1,0 +1,101 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_python//python:defs.bzl", "py_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["COPYING-LGPL2.1"])
+
+filegroup(
+    name = "data",
+    srcs = glob(["data/**"]),
+)
+
+py_binary(
+    name = "gen_format_map",
+    srcs = ["src/gen_format_map.py"],
+    legacy_create_init = False,
+    main = "src/gen_format_map.py",
+)
+
+genrule(
+    name = "format_map_gen",
+    srcs = ["@@//bazel/overlays:vulkan_vk_xml"],
+    outs = ["src/format_map_gen.h"],
+    cmd = "$(execpath :gen_format_map) $< $@",
+    tools = [":gen_format_map"],
+)
+
+cc_library(
+    name = "vkmark_headers",
+    hdrs = [
+        ":format_map_gen",
+    ] + glob([
+        "src/**/*.h",
+    ]),
+    includes = [
+        ".",
+        "src",
+    ],
+    deps = [
+        "@@//bazel/overlays:vulkan_headers",
+        "@glm",
+    ],
+)
+
+cc_library(
+    name = "vkmark_core",
+    srcs = [
+        "src/benchmark.cpp",
+        "src/benchmark_collection.cpp",
+        "src/default_benchmarks.cpp",
+        "src/device_uuid.cpp",
+        "src/log.cpp",
+        "src/main.cpp",
+        "src/main_loop.cpp",
+        "src/mesh.cpp",
+        "src/model.cpp",
+        "src/options.cpp",
+        "src/scene.cpp",
+        "src/scene_collection.cpp",
+        "src/scenes/clear_scene.cpp",
+        "src/scenes/cube_scene.cpp",
+        "src/scenes/default_options_scene.cpp",
+        "src/scenes/desktop_scene.cpp",
+        "src/scenes/effect2d_scene.cpp",
+        "src/scenes/shading_scene.cpp",
+        "src/scenes/texture_scene.cpp",
+        "src/scenes/vertex_scene.cpp",
+        "src/util.cpp",
+        "src/vkutil/buffer_builder.cpp",
+        "src/vkutil/copy_buffer.cpp",
+        "src/vkutil/descriptor_set_builder.cpp",
+        "src/vkutil/find_matching_memory_type.cpp",
+        "src/vkutil/framebuffer_builder.cpp",
+        "src/vkutil/image_builder.cpp",
+        "src/vkutil/image_view_builder.cpp",
+        "src/vkutil/map_memory.cpp",
+        "src/vkutil/one_time_command_buffer.cpp",
+        "src/vkutil/pipeline_builder.cpp",
+        "src/vkutil/render_pass_builder.cpp",
+        "src/vkutil/semaphore_builder.cpp",
+        "src/vkutil/texture_builder.cpp",
+        "src/vkutil/transition_image_layout.cpp",
+        "src/vulkan_state.cpp",
+        "src/window_system_loader.cpp",
+    ],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-w",
+        '-DVKMARK_WINDOW_SYSTEM_DIR=\\"/usr/lib/vkmark\\"',
+        '-DVKMARK_DATA_DIR=\\"/usr/share/vkmark\\"',
+        '-DVKMARK_VERSION_STR=\\"2025.01\\"',
+    ],
+    alwayslink = True,
+    deps = [
+        ":vkmark_headers",
+        "@assimp",
+        "@@//bazel/overlays:vulkan_headers",
+        "@glm",
+    ],
+)

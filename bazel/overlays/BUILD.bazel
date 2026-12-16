@@ -4,12 +4,15 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "adrenotools.BUILD.bazel",
+    "assimp.BUILD.bazel",
     "box64.BUILD.bazel",
     "box64_codegen.bzl",
     "box64_codegen.py",
     "detekt_core.BUILD.bazel",
     "expat.BUILD.bazel",
     "gfxstream.MODULE.bazel",
+    "glm.BUILD.bazel",
+    "glmark2.BUILD.bazel",
     "harmonyos_sans.BUILD.bazel",
     "khronos_api.patch",
     "libdrm.BUILD.bazel",
@@ -21,6 +24,7 @@ exports_files([
     "mimalloc.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "speexdsp.BUILD.bazel",
+    "vkmark.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
     "zstd.BUILD.bazel",
@@ -37,4 +41,14 @@ cc_library(
         "@platforms//os:linux": ["-lz"],
         "//conditions:default": [],
     }),
+)
+
+alias(
+    name = "vulkan_headers",
+    actual = "@gfxstream//third_party/vulkan:gfxstream_vulkan_headers",
+)
+
+alias(
+    name = "vulkan_vk_xml",
+    actual = "@gfxstream//third_party/vulkan_docs:xml/vk.xml",
 )

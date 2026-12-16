@@ -105,6 +105,15 @@ def _gfxstream_impl(rctx):
     }
     for entry in tp_src.readdir():
         name = entry.basename
+        if name == "vulkan_docs":
+            for sub_entry in entry.readdir():
+                rctx.symlink(sub_entry, "third_party/vulkan_docs/" + sub_entry.basename)
+            rctx.file(
+                "third_party/vulkan_docs/BUILD.bazel",
+                'package(default_visibility = ["//visibility:public"])\nexports_files(["xml/vk.xml"])\n',
+                executable = False,
+            )
+            continue
         if name not in rewrite_subpkgs:
             rctx.symlink(entry, "third_party/" + name)
             continue

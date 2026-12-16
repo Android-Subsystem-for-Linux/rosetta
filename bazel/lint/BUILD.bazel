@@ -102,6 +102,7 @@ _PY_LINT_TARGETS = [
     "//devtools/cli:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",
+    "//tests/bench/gfxmark:py_srcs",
 ]
 
 py_test(

@@ -163,6 +163,34 @@ remote_deps.archive(
     url = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip",
 )
 
+remote_deps.archive(
+    name = "glm",
+    build_file = "//bazel/overlays:glm.BUILD.bazel",
+    strip_prefix = "glm-1.0.1",
+    url = "https://github.com/g-truc/glm/archive/refs/tags/1.0.1.tar.gz",
+)
+
+remote_deps.archive(
+    name = "assimp",
+    build_file = "//bazel/overlays:assimp.BUILD.bazel",
+    strip_prefix = "assimp-5.4.3",
+    url = "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz",
+)
+
+remote_deps.archive(
+    name = "glmark2",
+    build_file = "//bazel/overlays:glmark2.BUILD.bazel",
+    strip_prefix = "glmark2-22c527cb0556f3a1ac4445aaa52cc532760928d5",
+    url = "https://github.com/glmark2/glmark2/archive/22c527cb0556f3a1ac4445aaa52cc532760928d5.tar.gz",
+)
+
+remote_deps.archive(
+    name = "vkmark",
+    build_file = "//bazel/overlays:vkmark.BUILD.bazel",
+    strip_prefix = "vkmark-83a128d65b1adddfacb4fa2e555a7e90817a7266",
+    url = "https://github.com/vkmark/vkmark/archive/83a128d65b1adddfacb4fa2e555a7e90817a7266.tar.gz",
+)
+
 remote_deps.file(
     name = "mozilla_cacerts",
     downloaded_file_path = "ca-certificates.crt",
@@ -234,10 +262,13 @@ remote_deps.file(
 
 use_repo(
     remote_deps,
+    "assimp",
     "cosmo_python",
     "detekt_cli_all",
     "detekt_core_src",
     "expat",
+    "glm",
+    "glmark2",
     "harmonyos_sans",
     "ktlint_cli_all",
     "libadrenotools",
@@ -254,6 +285,7 @@ use_repo(
     "pulseaudio",
     "speexdsp",
     "tini",
+    "vkmark",
     "wayland",
     "wayland_protocols",
     "zstd",

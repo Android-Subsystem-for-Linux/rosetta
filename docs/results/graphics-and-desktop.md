@@ -11,6 +11,7 @@
 - **动态横竖屏热插拔与全面屏适配**：旋转设备后宿主经 `DisplayChanged` + `link-status = Bad` + `NETLINK_KOBJECT_UEVENT`（内核组 1 + `libudev` 组 2）触发客体合成器重探 EDID/模式并原子切换至 `2400×1080`（~220 ms）；挖孔与圆角物理安全区经 `/mnt/asl/run/display/safe-insets.env` 透传给客体会话，Phosh 顶栏自动避让挖孔、折叠底栏透明贴边无黑底；显示页进出无缝转场（5× 连续进出零闪断/零崩溃）。
 - **`GameActivity` 原生输入与双向剪贴板**：`MainActivity`（Jetpack `GameActivity` 4.4.2）+ Rust `librosetta_activity.so` 经 `SOCK_SEQPACKET` 直送 `evdev` 与 `GameTextInput` 事件，实测中文输入法提交（`你好`）、退格（GTK4 与 VTE 终端均生效）、回车、彩色 Emoji（`🎉`）与 Guest↔Host 双向剪贴板全部工作；`asl-guest-agent` 静置 CPU 为 **0.00%**。
 - **实屏 2D `wl_shm` 吞吐（`OnCommit` 流水线化 + 32 MiB 共享纹理环）**：在 `phoc` 完整合成器下，`1080×1920` 全帧 **70.47 FPS**（p50 13.29 ms），`1080×2400` 全帧 **68.17 FPS**（p50 13.94 ms），`1080×2400` 局部脏区 `256×256` **92.25 FPS**（p50 9.15 ms，SurfaceFlinger 连续 10 帧稳定 **120.0 Hz / 8.33 ms**）。
+- **开源基准 `vkmark` / `glmark2` 相对原生对照**：同机 `rosetta-release.apk` 双端交替实测，Vulkan `vkmark`（13 项官方场景）在 `1080×1920` 综合达原生 **89.2%**（1390 vs 1559，除空清屏 `clear` 外 12 个渲染场景 **90.5%～97.6%**，滤镜场景 `104.5%～107.3%`），在 `800×600` 达原生 **60.8%**（2768 vs 4554，受轻帧 `clear`/`cube` 固定 IPC 延迟拉低）；GLES2 `glmark2`（`800×600`）默认离屏为原生 **8.5%**（277 vs 3247），根因是客体 EGL 1.4 缺少 EGL 1.5 `eglCreateSync` 导致退化为逐帧 `glFinish()`；在双方同口径 `--frame-end finish` 下综合为原生 **31.6%**（276 vs 874），重着色器/多趟后处理场景（`refract`、`effect2d` 5×5、`buffer subdata`、`terrain`）达 **57.3%～74.1%**。
 - **实屏 3D 与 Vulkan 零泄漏**：`glmark2-es2-wayland --fullscreen` 连续跑分 **101–102**（`texture` 最高 **110 FPS**），MobileGlues 桌面 GL 4.0 `glmark2-wayland --fullscreen` 跑分 **102**（`texture` **110 FPS**），`vkcube --wsi wayland` **50.6 FPS**；5× 全屏 + 3× 窗口连续 `glmark2` 压测中，显示 Worker 与 `SurfaceFlinger` 的 `EGL mtrack` 均为 **+0 KiB**（零泄漏、零 `dmabuf` 失败）。
 - **常驻显示 Worker 开销**：冷态静置 **81.5 MiB Total PSS**（Native Heap 15.6 MiB），应用热态静置 **137.6 MiB Total PSS**（Native Heap 12.8 MiB），5 秒静置 CPU **0.40%**。
 - **硬件视频解码逐比特精确**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降低 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
@@ -86,6 +87,57 @@
 | `kms_scanout_xrgb8888`（DRM `XRGB8888` 扫描输出） | — | 78.3 / 17.77 ms（`Layer=0 Fallback=1`） | **101.1 / 16.43 / 58.83 ms** | **1.29× FPS**，恢复 Tier 1 **`Layer=1 Fallback=0`** |
 | `kms_scanout_abgr8888`（DRM `ABGR8888` 扫描输出） | — | 73.3 / 19.30 ms（`Layer=1 Fallback=0`） | **100.3 / 16.81 / 61.36 ms** | **1.37× FPS**，保持 Tier 1 **`Layer=1 Fallback=0`** |
 | `egl_mtrack_leak`（8× 启停内存审计） | — | `51000 → 51000 KiB (+0 KiB)` | **`5100 → 5100 KiB (+0 KiB)`** | **+0 KiB**（零泄漏，稳态 `EGL mtrack` 降低 10×） |
+
+---
+
+## 3.2 开源基准 `vkmark` / `glmark2` 原生对照（Release APK）
+
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34），源码提交 `377c41e6`，`rosetta-release.apk`，`bazel run --config=local //tools/device -- gfxmark -serial 951bc1ce0622 -mask c0 ...`（2 轮原生/容器交替中位数；原生侧通过 `-mask c0` 固定双大核 A78，容器侧保持 `top-app` 前台）。`vkmark` 使用自研三缓冲离屏 WSI 插件（`tests/bench/gfxmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 原厂驱动缺失的 `VK_EXT_headless_surface`），每场景运行 5 秒、覆盖全部 13 个官方默认场景；`glmark2` 使用上游 `null-glesv2` 离屏后端，每场景运行 3 秒、覆盖全部官方默认场景（原生 Adreno 619 不支持 `GL_OES_mapbuffer` 跳过 2 项 `buffer:map`，共同可比场景 31 项）。
+
+### 总分对照
+
+| 基准套件与口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 主要差异来源 |
+| --- | ---: | ---: | ---: | --- |
+| **`vkmark` 1080×1920**（Vulkan，全 13 场景） | **1559** | **1390** | **89.2%** | 除空清屏 `clear`（51.1%）外，全部 12 个渲染场景均达 **90.5%～97.6%**（滤镜 104.5%～107.3%） |
+| **`vkmark` 800×600**（Vulkan，全 13 场景） | **4554** | **2768** | **60.8%** | 轻帧场景（`clear` 原生 8674 FPS、`cube` 7507 FPS）暴露每帧约 0.15–0.46 ms 固定提交/围栏 IPC 开销；重着色器场景仍达 **94.5%～95.0%** |
+| **`glmark2` 800×600 默认离屏**（GLES2） | **3247** | **277** | **8.5%** | 原生暴露 EGL 1.5 走异步三缓冲 `eglCreateSync`；客体 `libEGL_emulation.so` 为 EGL 1.4，触发 `Warning: Sync objects not supported, falling back to glFinish` 退化为逐帧串行同步 |
+| **`glmark2` 800×600 `--frame-end finish`**（GLES2 同口径） | **874** | **276** | **31.6%** | 双方统一逐帧 `glFinish()` 后剔除 EGL 1.5 同步差异；重 GPU 场景达 **57.3%～74.1%**，轻帧场景仍受跨管线同步往返（~1.5–2.5 ms）限制 |
+
+### `vkmark` 全部 13 项官方场景明细（FPS，2 轮交替中位数）
+
+| 场景 | 800×600 原生 | 800×600 容器 | 800×600 比例 | 1080×1920 原生 | 1080×1920 容器 | 1080×1920 比例 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `[vertex] device-local=true` | 5517 | 3400 | 61.6% | 2184 | 1976 | **90.5%** |
+| `[vertex] device-local=false` | 5537 | 3155 | 57.0% | 2204 | 2068 | **93.8%** |
+| `[texture] anisotropy=0` | 5568 | 3104 | 55.7% | 1777 | 1632 | **91.8%** |
+| `[texture] anisotropy=16` | 5563 | 2797 | 50.3% | 1768 | 1608 | **91.0%** |
+| `[shading] shading=gouraud` | 4323 | 2980 | 68.9% | 1771 | 1651 | **93.2%** |
+| `[shading] shading=blinn-phong-inf` | 3840 | 3143 | 81.8% | 1508 | 1431 | **94.9%** |
+| `[shading] shading=phong` | 2986 | 2836 | **95.0%** | 898 | 873 | **97.2%** |
+| `[shading] shading=cel` | 2870 | 2713 | **94.5%** | 826 | 803 | **97.2%** |
+| `[effect2d] kernel=edge` | 2093 | 2279 | 108.9% | 536 | 575 | 107.3% |
+| `[effect2d] kernel=blur` | 1346 | 1444 | 107.3% | 331 | 346 | 104.5% |
+| `[desktop] <default>` | 3391 | 2978 | 87.8% | 1568 | 1530 | **97.6%** |
+| `[cube] <default>` | 7507 | 3470 | 46.2% | 2365 | 2288 | **96.7%** |
+| `[clear] <default>` | 8674 | 1682 | 19.4% | 2536 | 1297 | 51.1% |
+| **vkmark Score** | **4554** | **2768** | **60.8%** | **1559** | **1390** | **89.2%** |
+
+### `glmark2` 代表场景明细（800×600，FPS，2 轮交替中位数）
+
+| 场景 | 默认原生（EGL 1.5 sync） | 默认容器（退化 `glFinish`） | 默认比例 | 同口径原生（`finish`） | 同口径容器（`finish`） | 同口径比例 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `[build] use-vbo=true` | 4966 | 382 | 7.7% | 1245 | 373 | 30.0% |
+| `[texture] texture-filter=mipmap` | 5490 | 728 | 13.3% | 1598 | 665 | 41.6% |
+| `[shading] shading=phong` | 3514 | 299 | 8.5% | 925 | 291 | 31.5% |
+| `[bump] bump-render=high-poly` | 1886 | 221 | 11.7% | 454 | 227 | **50.0%** |
+| `[effect2d] 5×5 blur` | 1396 | 202 | 14.5% | 297 | 212 | **71.4%** |
+| `[desktop] effect=blur (4 windows)` | 954 | 108 | 11.3% | 207 | 110 | **53.1%** |
+| `[buffer] update-method=subdata` | 175 | 52 | 29.7% | 73 | 51 | **69.9%** |
+| `[terrain] <default>` | 134 | 45 | 33.6% | 75 | 43 | **57.3%** |
+| `[refract] <default>` | 269 | 80 | 29.7% | 108 | 80 | **74.1%** |
+| **glmark2 Score（全量）** | **3247** | **277** | **8.5%** | **874** | **276** | **31.6%** |
+
+说明：`vkmark` 中 `[effect2d]` 两个场景容器侧略高于原生（104.5%–108.9%），是因为容器运行在前台 `top-app` 应用进程下获得更高的 Adreno GPU 升频策略，而 `adb shell` 仅绑定了 CPU 大核；此外，桌面 GL 版 `glmark2-null` 离屏模式依赖旧扩展 `GL_EXT_framebuffer_object`（`glGenFramebuffersEXT`），MobileGlues 桌面 GL 4.0 Core 不导出该旧扩展，故桌面 GL 对照仍以实屏 `glmark2-wayland`（见第 3 节）为准。
 
 ---
 

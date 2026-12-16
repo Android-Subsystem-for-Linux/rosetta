@@ -1,0 +1,145 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["pack_data.py"],
+)
+
+py_binary(
+    name = "pack_data",
+    srcs = ["pack_data.py"],
+    legacy_create_init = False,
+    main = "pack_data.py",
+)
+
+genrule(
+    name = "glmark2_data_tar",
+    srcs = ["@glmark2//:data"],
+    outs = ["glmark2_data.tar"],
+    cmd = "$(execpath :pack_data) $@ $(SRCS)",
+    tools = [":pack_data"],
+)
+
+genrule(
+    name = "vkmark_data_tar",
+    srcs = ["@vkmark//:data"],
+    outs = ["vkmark_data.tar"],
+    cmd = "$(execpath :pack_data) $@ $(SRCS)",
+    tools = [":pack_data"],
+)
+
+cc_binary(
+    name = "vkmark_raw",
+    srcs = select({
+        "@platforms//os:android": ["android_vk_stub.c"],
+        "//conditions:default": [],
+    }),
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+    ],
+    linkopts = [
+        "-Wl,--export-dynamic",
+        "-lvulkan",
+        "-lm",
+        "-ldl",
+    ] + select({
+        "@platforms//os:linux": [
+            "-lc++",
+            "-lc++abi",
+            "-lunwind",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = [
+        "@gfxstream//third_party/vulkan:gfxstream_vulkan_headers",
+        "@vkmark//:vkmark_core",
+    ],
+)
+
+cc_binary(
+    name = "offscreen_raw.so",
+    srcs = ["offscreen_window_system_plugin.cpp"],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wno-deprecated-declarations",
+    ],
+    linkopts = [
+        "-Wl,--allow-shlib-undefined",
+        "-lvulkan",
+    ] + select({
+        "@platforms//os:linux": [
+            "-lc++",
+            "-lc++abi",
+            "-lunwind",
+        ],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    tags = ["manual"],
+    deps = [
+        "@vkmark//:vkmark_headers",
+    ],
+)
+
+platform_binary(
+    name = "glmark2_es2_android",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
+    src = "@glmark2//:glmark2-es2-null",
+)
+
+platform_binary(
+    name = "glmark2_es2_linux",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    src = "@glmark2//:glmark2-es2-null",
+)
+
+platform_binary(
+    name = "vkmark_android",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
+    src = ":vkmark_raw",
+)
+
+platform_binary(
+    name = "vkmark_linux",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    src = ":vkmark_raw",
+)
+
+platform_binary(
+    name = "vkmark_offscreen_android",
+    compilation_mode = "opt",
+    out = "offscreen_android.so",
+    platform = "//bazel/platforms:android_arm64_api29",
+    src = ":offscreen_raw.so",
+)
+
+platform_binary(
+    name = "vkmark_offscreen_linux",
+    compilation_mode = "opt",
+    out = "offscreen_linux.so",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    src = ":offscreen_raw.so",
+)
+
+platform_binary(
+    name = "android_libcxx_shared",
+    compilation_mode = "opt",
+    out = "libc++_shared.so",
+    platform = "//bazel/platforms:android_arm64_api29",
+    src = "//bazel/toolchains/ndk:libc++_shared_so",
+)

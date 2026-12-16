@@ -55,6 +55,7 @@ var commands = map[string]command{
 	"a64dispatch":      {"standalone AArch64 control-flow candidates; no APK", runA64Dispatch},
 	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
 	"gfxbench-compare": {"compare baseline and candidate gfxbench JSONL against regression gates; no device", runGfxBenchCompare},
+	"gfxmark":          {"public glmark2 and vkmark suites natively and in a display container", runGfxMark},
 }
 
 func main() {
