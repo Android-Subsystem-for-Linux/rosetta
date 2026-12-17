@@ -35,10 +35,10 @@ func (s *session) SpawnExecutorAsync(_ int64, cb proxy.SpawnedExecutorCompletion
 	})
 }
 
-func (*session) openTransport(worker proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error) {
-	peer, ok := worker.(*spawnedPeer)
+func (*session) openTransport(executor proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error) {
+	peer, ok := executor.(*spawnedPeer)
 	if !ok {
-		return nil, fmt.Errorf("unexpected hosted test executor type %T", worker)
+		return nil, fmt.Errorf("unexpected hosted test executor type %T", executor)
 	}
 	return peer.transport, nil
 }

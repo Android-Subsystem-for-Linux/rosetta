@@ -50,7 +50,7 @@ gobind_generate(
         "//runtime/core/sentry/pkg/engine",
         "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/hosted/proxy",
-        "//runtime/core/sentry/pkg/roles/sentry",
+        "//runtime/core/sentry/pkg/trades/sentry",
     ],
 )
 
@@ -105,7 +105,7 @@ go_binary(
         "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/hosted/host",
         "//runtime/core/sentry/pkg/hosted/proxy",
-        "//runtime/core/sentry/pkg/roles/sentry",
+        "//runtime/core/sentry/pkg/trades/sentry",
         "@org_golang_x_mobile//bind/java",
         "@org_golang_x_mobile//bind/seq",
     ],
@@ -133,7 +133,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/hosted/proxy",
     "//runtime/core/sentry/pkg/logcat",
     "//runtime/core/sentry/pkg/proctitle",
-    "//runtime/core/sentry/pkg/roles/sentry",
+    "//runtime/core/sentry/pkg/trades/sentry",
     "//runtime/core/sentry/pkg/sentry/boot",
     "//runtime/core/sentry/pkg/sentry/extensions/binfmt",
     "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",

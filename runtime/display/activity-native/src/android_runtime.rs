@@ -3,7 +3,7 @@
 //! Runs on `android_native_app_glue`'s dedicated thread, polling `ALooper` with zero idle CPU,
 //! draining 120 Hz historical motion samples, hardware keys, `GameTextInput` Option B IME state
 //! snapshots, and display-cutout window insets, then writing evdev (`0..=3`) and IME (`0xFE`)
-//! packets straight to `:workerN`'s `InputHub` over `SOCK_SEQPACKET`.
+//! packets straight to `:employeeN`'s `InputHub` over `SOCK_SEQPACKET`.
 
 mod input;
 mod state;

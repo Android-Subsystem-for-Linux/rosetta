@@ -10,7 +10,7 @@ Hosted 是 shim 在 executor 进程中承接 `platform/asl` 的方式：经既�
 
 ```mermaid
 flowchart LR
-    K["ExecutorRole（Kotlin）"] -->|"UniFFI: create_executor_binder()"| U["shim（Rust）"]
+    K["ExecutorTrade（Kotlin）"] -->|"UniFFI: create_executor_binder()"| U["shim（Rust）"]
     U -->|"cxx::bridge 构造"| C["BnExecutor（C++ NDK Binder）<br/>IExecutor.aidl"]
     C -->|"+1 AIBinder*"| K
     K -->|"JNA libbinder_ndk.so<br/>toJavaBinder()"| IB["IBinder → 返回 Sentry"]
@@ -21,7 +21,7 @@ flowchart LR
     S <-->|"asl 共享协议区（MappingChannel · DispatchQueue · ContextSlot）"| EX
 ```
 
-- **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` NDK Binder 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
+- **跨语言边界**：`shim` 仅经 UniFFI 向 `ExecutorTrade` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`（返回 `+1` 引用计数的 `AIBinder*` 地址）。Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 将其翻转为 `IBinder` 交回 Sentry；`IExecutor` NDK Binder 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 桥接至 Rust `EndpointState`（Go 与 Rust 均不导出手工 JNI 函数）。
 - **Rust 内部生命周期**：`Executor` 的 `open`、`ready`、`create_thread`、`files_updated`、`set_process_name` 与 `close` 为 crate 内部 API，由 `EndpointState` 承接 Binder RPC 调用，`close` 与 `Drop` 共用停止与线程 join 逻辑。
 
 ### 进程内对象所有权
@@ -50,7 +50,7 @@ flowchart TB
 | 协议区与映射服务 | `Attach` 一次性在 `StubStart..StubEnd` 映射并固定整段 `ProtocolRegion`（Page 0 只读 `MappingRequest` + 其余 RW 的 `MappingReply`/`DispatchQueue`/`ContextSlot[4096]`），启动 `a64-syscall` 服务线程后报告真实 PID/TID 与容量 |
 | 执行线程 | `createThread(threadId, interruptFd)` 单次 RPC 创建 pthread（`threadId < maximum_threads`），新线程设置信号 mask、altstack、中断 pipe 绑定（`F_SETOWN_EX`）、内部 Wake 登记、优先级与 [seccomp](../../architecture/security.md)，成功后返回 TID 并直接进入 `DispatchQueue` / 亲和门铃消费循环 |
 | 执行现场 | `Frame` 归执行线程，Context 令牌只借用它：亲和快返（`RUN_AFFINE_RET`）仅更新 `X0`；其余路径按 `LastOwnerTID` / `FlagFPDirty` / `collect_epoch` 决定是否重载 `FPState` |
-| 基础设施失败 | executor 角色的服务意外结束会真实终止进程，使 Sentry 获得死亡确认，不保留假活的 TID |
+| 基础设施失败 | executor 工种的服务意外结束会真实终止进程，使 Sentry 获得死亡确认，不保留假活的 TID |
 
 ## 原生控制通知
 
@@ -96,7 +96,7 @@ sequenceDiagram
 
 每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 `ContextSlot.Interrupt` → 原生入口。执行线程在亲和自旋期间与 `RUN_AFFINE_RET` 续跑路径直接移交已持有的 `ExecutionPermit`（免重复获取/归还读者槽），在 `flush_code`/`flush_pending_ic`/`futex_wait` 或观测到暂停/停止前释放许可并完成脱绑，确保 `suspend()` 排空不发生竞态。进程内 `atomic_sync` 仅在首次映射 `/dev/shim` 启用 x64（先强制 `RunControl::suspend` 排空）或独立无表入口时进入读者槽，纯 A64 Hosted 执行零原子同步开销。原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)的会话许可；它覆盖普通访存，外层 RunControl 继续负责取码与映射稳定性，两者不修改共享 `ContextSlot` 协议。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
 
-关闭先置停止，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
+关闭先置停止，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止工种，不释放活线程正在使用的映射。
 
 ## 代码与缓存
 

@@ -79,7 +79,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 显示与 virtgpu | 开启 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 的容器不支持 checkpoint，直接报错返回 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
-| 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |
+| 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Boss 侧的容器 ID 可以不同 |
 | iptables | 恢复初始网络命名空间时重建 gVisor 默认规则。调用方重新应用自定义规则，连接跟踪从空表开始 |
 
 上游 runsc 的 `--compression`、`--direct`、`--exclude-committed-zero-pages` 等选项没有对应实现，CLI 会拒绝。
@@ -89,9 +89,9 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 模块 | 职责 |
 |---|---|
 | `runtime/core/sentry/pkg/sentry/boot/checkpoint.go` | 暂停、写 statefile、提交后终止任务；读镜像头、`LoadFrom`、重新接入 binfmt、找回 init |
-| `runtime/core/sentry/pkg/roles/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
+| `runtime/core/sentry/pkg/trades/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
 | `runtime/core/sentry/pkg/sentry/fsimpl/decorfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 decorfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
 | `tools/stateify` | 把 gVisor 的 `go_stateify` 固定到分支基线，为树外包生成 `*_state_autogen.go` |
-| workers | `SentryControl` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
+| `runtime/core/android` | `SentryControl` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
 
 保存代码不随源码提交，由 Bazel（`//tools/stateify`）在每次构建时按当前源码生成，新增或修改 `+stateify savable` 类型不需要手动步骤。

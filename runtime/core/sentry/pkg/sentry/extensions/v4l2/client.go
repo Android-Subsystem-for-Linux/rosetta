@@ -69,7 +69,7 @@ type videoReply struct {
 }
 
 // videoClient manages one bidirectional AF_UNIX SOCK_SEQPACKET connection to
-// DisplayRole's <socketDir>/video server.
+// DisplayTrade's <socketDir>/video server.
 type videoClient struct {
 	fd     atomic.Int32
 	sendMu sync.Mutex

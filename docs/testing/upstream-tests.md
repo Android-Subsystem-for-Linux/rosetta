@@ -63,7 +63,7 @@ flowchart TB
 
 UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普通 App 的实际宿主组；附加组连接子项沿用上游对非 root 宿主的跳过条件。
 
-宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
+宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品工种、Service 或协议。
 
 两阶段之间先打开已安装 App 的主界面：部分真机 ROM 在 instrumentation 结束后拒绝 shell 从后台启动前台服务，打开界面恢复正常启动条件（见[测试](overview.md#设备规则)）。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
 
@@ -73,7 +73,7 @@ UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普
 flowchart TB
     R["宿主机上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
     A --> T["隔离测试运行器<br/>公开 AIDL / 最多两个活动 Kernel"]
-    T --> S["Supervisor"]
+    T --> S["Boss"]
     S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
     K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
     R --> C["普通目标：宿主机 CLI 原执行链"]
@@ -100,13 +100,13 @@ flowchart TB
 | App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
 | `tools/device` 的 upstream 命令 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
-运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../subsystems/kernel/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../subsystems/kernel/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Employee 和构建机制保持原设计。
 
 CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时 SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL 不能执行 CLI 的 finally，不能保证自动移除 adbd 中的 reverse；回收仅作用于本次拥有的映射，不使用 remove-all。
 
 外部夹具和隔离阶段先完成，再启动 CLI 阶段；运行中的容器之间不插入 instrumentation。原始 ELF、参数、子项、跳过规则和参考输出保持上游。
 
-测试绑定 Supervisor 前，按 App 正常入口显式启动既定前台服务，再以普通绑定取得公开 AIDL。服务的 started 生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变 Worker 启动方式或系统后台策略。
+测试绑定 Boss 前，按 App 正常入口显式启动既定前台服务，再以普通绑定取得公开 AIDL。服务的 started 生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变 Employee 启动方式或系统后台策略。
 
 ## 子项隔离与分片
 
@@ -148,7 +148,7 @@ UDS connect 由 Sentry 内 decorfs 直接连接固定宿主 socket，真实调�
 ```mermaid
 flowchart TB
     Preconditions["先对齐运行前提"] --> Single["原子项 / 原整目标对照"]
-    Single --> Observe["耗时与进度<br/>CPU / PSS / FD / Worker / 等待栈"]
+    Single --> Observe["耗时与进度<br/>CPU / PSS / FD / Employee / 等待栈"]
     Observe --> Cause["区分接入、宿主拒绝<br/>产品 bug、未定位异常"]
     Cause --> Fix["最小修正 / 定点复验"]
     Fix --> Full["全子项覆盖 / 同预算验收"]

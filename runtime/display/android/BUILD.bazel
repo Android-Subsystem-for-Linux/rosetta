@@ -35,7 +35,7 @@ kt_android_module(
         ":display_uniffi",
         "//framework/binder/runtime",
         "//framework/compat/jna",
-        "//framework/worker/runtime",
+        "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
@@ -63,7 +63,7 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("display_role_config_test", "DisplayRoleConfigTest"),
+        ("display_trade_config_test", "DisplayTradeConfigTest"),
     ]
 ]
 

@@ -4,7 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.util.Log
-import com.github.asl.worker.QueuedWork
+import com.github.asl.process.QueuedWork
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +50,7 @@ internal class AudioSession private constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w(AudioRole.TAG, "Audio activity loop failed", error)
+                Log.w(AudioTrade.TAG, "Audio activity loop failed", error)
             } finally {
                 events.close()
             }
@@ -71,7 +71,7 @@ internal class AudioSession private constructor(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    Log.w(AudioRole.TAG, "Applying audio focus $mode failed", error)
+                    Log.w(AudioTrade.TAG, "Applying audio focus $mode failed", error)
                 }
             }
         }
@@ -137,7 +137,7 @@ internal class AudioSession private constructor(
                 val mode = stateMachine.onRequestResult(action.generation, outcome)
                 if (outcome == FocusStateMachine.RequestOutcome.FAILED) {
                     setRequest(null)
-                    Log.w(AudioRole.TAG, "Android denied audio focus")
+                    Log.w(AudioTrade.TAG, "Android denied audio focus")
                 } else {
                     setRequest(next)
                 }

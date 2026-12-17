@@ -166,8 +166,8 @@ func TestAndroidProvider(t *testing.T) {
 	t.Run("cancel_blocked_stdin", func(t *testing.T) {
 		fixture.controlSession(t, true)
 	})
-	t.Run("supervisor_process_death", func(t *testing.T) {
-		fixture.supervisorDeath(t)
+	t.Run("boss_process_death", func(t *testing.T) {
+		fixture.bossDeath(t)
 	})
 	fixture.waitAbsent(t, "")
 	if reverse := fixture.adb(t, "reverse", "--list"); strings.TrimSpace(reverse) != "" {
@@ -369,7 +369,7 @@ func (f *androidFixture) waitAbsent(t *testing.T, id string) {
 	}
 }
 
-func (f *androidFixture) supervisorDeath(t *testing.T) {
+func (f *androidFixture) bossDeath(t *testing.T) {
 	t.Helper()
 	bundle := f.newBundle(t, []string{"sleep", "60"})
 	command := bundle.runCmd(t)
@@ -396,9 +396,9 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	wait := f.startWait(t, id, true)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:supervisor"))
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
-		t.Fatalf("ambiguous Supervisor PID %q", pid)
+		t.Fatalf("ambiguous Boss PID %q", pid)
 	}
 	f.adb(t, "shell", "am", "crash", pid)
 	done := make(chan error, 1)
@@ -409,11 +409,11 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 			t.Fatal("process death appeared as successful CLI completion")
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("CLI did not observe Supervisor process death")
+		t.Fatal("CLI did not observe Boss process death")
 	}
 	wait.finished(t)
 	if wait.err == nil || wait.stdout.Len() != 0 || wait.stderr.Len() == 0 {
-		t.Fatalf("wait did not report Supervisor death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
+		t.Fatalf("wait did not report Boss death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
 	}
 	// The original run owner died; explicit management cleanup uses the recovered public API.
 	if output, err := f.runsc(t.Context(), "delete", id).CombinedOutput(); err != nil {

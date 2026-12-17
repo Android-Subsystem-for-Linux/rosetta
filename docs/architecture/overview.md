@@ -4,40 +4,40 @@
 
 **Rosetta 在一个普通 Android 应用里运行 Linux 容器（含完整的容器引擎、2D/3D/Vulkan 图形与桌面、硬件视频解码与多容器混音音频），不需要宿主 root、硬件虚拟化或系统修改。** gVisor 的 Sentry 提供 Linux 内核语义；Rust 执行端 shim 把 guest 指令翻译成 A64 机器码，在 Android AMS 管理的普通进程里执行。x86_64 程序经 xta64 运行：Box64 的兼容层负责装载、动态链接、库包装与 ABI，所有 x64 指令由 shim 直接执行。
 
-guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统。Sentry 是 gVisor 的用户态内核，处理系统调用、进程、内存与文件系统。executor 是执行 guest 指令的 Worker 进程，内部的 shim 做动态二进制翻译（DBT）。
+guest 是容器内运行的 Linux 程序，host 是承载它的 Android 系统。Sentry 是 gVisor 的用户态内核，处理系统调用、进程、内存与文件系统。executor 是执行 guest 指令的 Employee 进程，内部的 shim 做动态二进制翻译（DBT）。
 
-## 进程与角色
+## 进程与工种
 
 ```mermaid
 flowchart TB
-    CLI["宿主机 devtools runsc"] -->|"content read /attach"| Edge["DevToolsProvider<br/>（:supervisor 进程）"]
+    CLI["宿主机 devtools runsc"] -->|"content read /attach"| Edge["DevToolsProvider<br/>（:boss 进程）"]
     CLI <-->|"h2c gRPC"| Edge
-    Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine Worker<br/>dockerd + containerd"]
-    UI["App 界面<br/>MainActivity · Compose"] --> Sup["Supervisor<br/>Worker 进程树"]
-    Edge -->|"Supervisor"| Sup
-    Sup -.->|"常驻角色"| Eng
-    Sup -.->|"可选常驻"| Aud["audio Worker<br/>PulseAudio + Oboe"]
-    Edge -->|"SentryControl（顶层）"| S["Sentry Worker<br/>Linux 内核语义"]
+    Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine Employee<br/>dockerd + containerd"]
+    UI["App 界面<br/>MainActivity · Compose"] --> Boss["Boss<br/>Employee 进程树"]
+    Edge -->|"Boss"| Boss
+    Boss -.->|"常驻工种"| Eng
+    Boss -.->|"可选常驻"| Aud["audio Employee<br/>PulseAudio + Oboe"]
+    Edge -->|"SentryControl（顶层）"| S["Sentry Employee<br/>Linux 内核语义"]
     Eng -->|"SentryControl（子进程）"| S
-    S -->|"WorkerHost.spawn"| E["executor Worker<br/>指令执行"]
-    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Worker<br/>KMS · evdev · GPU · Video"]
+    S -->|"EmployeeHost.spawn"| E["executor Employee<br/>指令执行"]
+    S -.->|"可选具名子进程"| Disp["display:&lt;id&gt; Employee<br/>KMS · evdev · GPU · Video"]
     S <-->|"asl 共享协议区"| E
     S --> F["同进程 decorfs<br/>宿主文件与虚拟属性"]
     E --> Shim["shim<br/>A64 / x64 翻译与恢复"]
     UI -.->|"DisplayControl"| Disp
 ```
 
-| 角色 | 职责 |
+| 工种 / 组件 | 职责 |
 |---|---|
-| `Supervisor` | Worker 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻角色；唯一的 FGS，不认识容器 |
-| `DevToolsProvider` | `devtools/android` 的 CLI 接入层：运行在 `:supervisor` 进程复用唯一 FGS 生命周期免受 Cached App Freezer 冻结（资产下载、`/help` 与认证 gRPC 会话），不依赖 Hilt，仅经公开 AIDL 管理 runsc 容器 |
-| `engine` | 常驻角色（`retainSelf=true`），运行 dockerd 与内嵌 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../subsystems/engine/overview.md) |
-| `audio` | 可选常驻角色（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
+| `Boss` | Employee 进程树：创建、停止、父进程死亡时级联回收、组件压力与常驻工种；唯一的 FGS，不认识容器 |
+| `DevToolsProvider` | `devtools/android` 的 CLI 接入层：运行在 `:boss` 进程复用唯一 FGS 生命周期免受 Cached App Freezer 冻结（资产下载、`/help` 与认证 gRPC 会话），不依赖 Hilt，仅经公开 Binder RPC 管理 runsc 容器 |
+| `engine` | 常驻工种（`retainSelf=true`），运行 dockerd 与内嵌 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../subsystems/engine/overview.md) |
+| `audio` | 可选常驻工种（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
-| `display` | 可选具名子角色（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
-| `executor` | 一个 guest 地址空间，承接 `platform/asl` 的用户态指令执行；空闲时按[池化策略](../subsystems/workers/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
+| `display` | 可选具名子工种（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
+| `executor` | 一个 guest 地址空间，承接 `platform/asl` 的用户态指令执行；空闲时按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 
-所有 Worker 都是普通应用 UID 的 Service 进程，每个进程固定一个角色。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Supervisor 身份保持不变，见[进程显示名](../subsystems/workers/architecture.md#linux-进程显示名)。新角色实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可自动接入，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
+所有 Employee 都是普通应用 UID 的 Service 进程，每个进程固定一个工种。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Boss 身份保持不变，见[进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 和带 `@AutoService(TradeFactory::class)` 的 Factory 即可自动接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
 
 ## 指令怎样执行
 
@@ -52,17 +52,17 @@ ELF 是 Linux 可执行文件格式。shim 的组成见[执行引擎概览](../s
 ```mermaid
 sequenceDiagram
     participant C as 宿主机 devtools runsc
-    participant P as DevToolsProvider (:supervisor)
-    participant Sup as Supervisor
+    participant P as DevToolsProvider (:boss)
+    participant B as Boss
     participant S as sentry
     participant E as executor
     C->>P: content read /attach
-    P->>C: Attach（h2c gRPC，按需 StartSupervisor）
+    P->>C: Attach（h2c gRPC，按需 StartBoss）
     C->>P: Start 与 stdin 流
-    P->>Sup: spawn(sentry, 容器 ID)
+    P->>B: spawn(sentry, 容器 ID)
     P->>S: SentryControl.initialize / start
-    S->>Sup: WorkerHost.spawn(executor)
-    Sup->>E: 创建并连接 Worker
+    S->>B: EmployeeHost.spawn(executor)
+    B->>E: 创建并连接 Employee
     S->>E: 共享现场与队列
     E->>E: 翻译并执行
     E->>S: syscall / 缺页 / 信号
@@ -91,10 +91,10 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | App 与框架 | App 提供界面、默认选择和业务流程；`framework/` 与 `runtime/` 提供通用运行机制，依赖方向单向由 App 指向框架，见[模块职责](modules.md) |
 | 命名边界 | `ASL`（组织与内部子系统/框架）与 `Rosetta`（对外旗舰 App）严格分离：Kotlin 组织前缀 `com.github.asl.*`（App 为 `com.github.asl.rosetta`，含 `applicationId`/authority/Docker 套接字）、guest 全部表面（`/mnt/asl/`、`ASL_*`、`libasl-*`、`asl-guest-agent`、`asl-oboe`/`asl_output`）、宿主内部原生库与 Rust crate（`asl_{mimalloc,ndk_compat,zstd}`、`libasl_{audio,display,activity}.so`；`libgojni.so`/`libshim.so` 保持短名）、C/C++ 符号/线程/运行期标识（`ASL_*`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.{hosted,display,devtools}`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与 DevTools CLI（`~/.asl/docker.sock`、`\\.\pipe\asl-docker`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/UI 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`window.rosettaBridge`/`--rosetta-*`）与外部 Git 坐标（仓库名、`go.mod` 模块路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`，不向普通 App 用户暴露 `asl` |
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
-| Android 与进程 | Android 管理所有 Worker Service；Supervisor 负责创建、绑定与回收 |
+| Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定与回收 |
 | gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 执行端协作，协议单源定义于 `platform/asl/wire`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象只读挂载至 `/mnt/asl/`，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
-| 安全 | 所有 Worker 共用应用 UID，只对执行线程安装轻量 seccomp，见[安全模型](security.md) |
+| 安全 | 所有 Employee 共用应用 UID，只对执行线程安装轻量 seccomp，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |
 
 ## 已知限制
@@ -104,7 +104,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | 只支持 4 KiB 页设备 | 16 KiB 页内核的设备不能运行（产物 `.so` 均满足 16 KB ELF 段对齐） |
 | TTY 降级不做 | 宿主拒绝的 ioctl 原样返回错误 |
 | 地址窗口 336 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口大小受宿主 VA 中最大连续空洞限制；实验性的 `io_uring` 与 `nftables` 保持关闭 |
-| 安全模型 | 所有 Worker 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
+| 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
 | 网络 | 远端 ICMP 错误不转发，traceroute 不可用；DNS 只答 A、AAAA 与 PTR，见[容器网络](../subsystems/kernel/network.md#限制) |
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | `stat`/`open` 逐级重验宿主路径并合成共享属性，名字操作需取跨进程桶锁；创建加删除约原生 3.3 倍，见[宿主文件系统性能](../results/filesystem.md) |

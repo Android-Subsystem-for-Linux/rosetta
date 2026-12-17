@@ -1,14 +1,14 @@
 # 容器引擎
 
-[文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Worker 进程树](../workers/architecture.md#进程树) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Employee 进程树](../process/architecture.md#进程树) · [术语表](../../guide/glossary.md)
 
-**`engine` 是常驻的顶层 Worker 角色，在独立进程内运行移植的 dockerd（Docker 29.10）与 embedded containerd。Docker API、CLI 与 compose 看到的是原版 dockerd，而每个 containerd task 都是 `engine` 派生出的一个 Sentry 子进程。** 宿主不能执行 `mount`/`chown` 或起 shim 进程，这些环节由 `engine` 注册的 containerd 插件与 [moby 分支](../../development/forks.md#3rdpartymoby)补丁替代。
+**`engine` 是常驻的顶层 Employee 工种，在独立进程内运行移植的 dockerd（Docker 29.10）与 embedded containerd。Docker API、CLI 与 compose 看到的是原版 dockerd，而每个 containerd task 都是 `engine` 派生出的一个 Sentry 子进程。** 宿主不能执行 `mount`/`chown` 或起 shim 进程，这些环节由 `engine` 注册的 containerd 插件与 [moby 分支](../../development/forks.md#3rdpartymoby)补丁替代。
 
 ```mermaid
 flowchart TB
     HostCLI["宿主机 docker CLI（context: asl）"] -->|"本机 Unix socket / 命名管道"| Fwd["宿主 devtools docker"]
     Fwd -->|"HTTP/2 CONNECT（adb forward）"| T
-    subgraph EngP["engine Worker 进程"]
+    subgraph EngP["engine Employee 进程"]
         subgraph Go["engine（Go · libgojni.so）"]
             T["API 隧道（@*.docker）"] -->|"docker.sock"| D["dockerd（Docker 29.10）"]
             D --> CD["embedded containerd"]
@@ -17,10 +17,10 @@ flowchart TB
             CD --> Diff["differ rosetta"]
             CD --> RT["task 运行时"]
         end
-        RT <-->|"engine.Host"| Role["EngineRole（Kotlin）"]
+        RT <-->|"engine.Host"| Trade["EngineTrade（Kotlin）"]
     end
     Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + filesystem/"]
-    Role -->|"WorkerHost.spawn · SentryControl"| S["Sentry Worker（容器子进程）"]
+    Trade -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
     S -->|"分层 rootfs"| FS
     Net <-->|"eth0 · SOCK_DGRAM"| S
 ```
@@ -31,8 +31,8 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | Go 包 `runtime/core/sentry/pkg/engine` 与 Sentry 绑定进同一 `libgojni.so`；Kotlin `EngineRole` 声明 `persistentArguments`（key 为 `engine`），`:supervisor` 不加载 Go |
-| 启动与关闭 | Supervisor 常驻维持名为 `engine` 的顶层 Worker；首次 `attachHost` 调 `bind.EngineStartAsync`（见[原生绑定](../ipc/native-bindings.md#enginestartasync)），Supervisor 重启认养只换 host。Worker 停止时取消 dockerd context，子 Sentry 级联停止 |
+| 模块位置 | Go 包 `runtime/core/sentry/pkg/engine` 与 Sentry 绑定进同一 `libgojni.so`；Kotlin `EngineTrade` 声明 `persistentArguments`（key 为 `engine`），`:boss` 不加载 Go |
+| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `bind.EngineStartAsync`（见[原生绑定](../ipc/native-bindings.md#enginestartasync)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `pkg/logcat` 写 logcat（标签 `dockerd`） |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 
@@ -57,7 +57,7 @@ dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660）。`
 
 | 一端 | 做法 |
 |---|---|
-| 宿主机：`devtools docker` | 启动 `SupervisorService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建/更新 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
+| 宿主机：`devtools docker` | 启动 `BossService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建/更新 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
 | 设备端：`engine/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
 
 Windows 命名管道经 Cosmopolitan NT 接口创建 `PIPE_TYPE_MESSAGE` 消息模式管道，以零长度消息表达写端半关闭，并通过 ACL `D:P(A;;GA;;;OW)` 限定仅创建者用户可访问（`--socket` 改名时同样生效）。
@@ -96,14 +96,14 @@ docker context use asl                 # 或者设为当前 context
 
 ## task 运行时
 
-Rosetta 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Supervisor 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Worker 生命周期](../workers/lifecycle.md#错误engine-重启与设备重启)。
+Rosetta 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Boss 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Employee 生命周期](../process/lifecycle.md#错误engine-重启与设备重启)。
 
 | task API | 映射与关键语义 |
 |---|---|
-| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation。独立容器经 `WorkerHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry，经 `SentryControl.createSubcontainer` 挂载独立 rootfs/UTS/IPC/cgroup/子 PID 命名空间（同目标 `--pid`/`--ipc` 可共享对应命名空间）。task PID 记为 Sentry PID |
+| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation。独立容器经 `EmployeeHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry，经 `SentryControl.createSubcontainer` 挂载独立 rootfs/UTS/IPC/cgroup/子 PID 命名空间（同目标 `--pid`/`--ipc` 可共享对应命名空间）。task PID 记为 Sentry PID |
 | `Start` / `ResizePty` / `CloseIO` | 移交三路 stdio FD（`-t` 为 PTY 副端三份复制）调 `SentryControl.start` 或 `startSubcontainer`（带 checkpoint 调 `SentryControl.restore`，子容器不支持恢复）。`-t` 转发主端与 FIFO，并在宿主 termios 开 `ISIG` 时将 `VINTR`/`VQUIT`/`VSUSP` 转为前台进程组信号；`ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 关 stdin FIFO 读端 |
 | `Checkpoint` / `Update` | `Checkpoint` 调 `SentryControl.checkpoint`（存在子容器时拒绝；非 `--leave-running` 须等 init 退出再返回防 restore 竞态）；`Update` 经 `SentryControl.writeCgroupControl` 更新 memory/cpu/cpuset/pids 并刷新 `Stats` 上限 |
-| `Kill` / `Pause` / `Resume` / `Delete` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`）；`Delete` 对子容器调 `destroySubcontainer`，最后成员删除时才 `WorkerHost.stop` 停 Sentry |
+| `Kill` / `Pause` / `Resume` / `Delete` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`）；`Delete` 对子容器调 `destroySubcontainer`，最后成员删除时才 `EmployeeHost.stop` 停 Sentry |
 | `Exec` | 打开 FIFO（`-t` 同样分配 PTY），调 `SentryControl.exec` 在目标容器命名空间按 OCI 设置启动；`ResizePty` 与 `ISIG` 走 `ExecSessionControl.signalForeground`。容器 init 退出时存活 exec 按 `SIGKILL`（137）结束 |
 | `Pids` / `Stats` / 事件 | `Pids` 经 `SentryControl.processes` 返回 `ps -ef` 列（`docker top` 仅支持缺省 `-ef`）；`Stats` 经 `SentryControl.stats` 转 cgroup v2 Metrics（CPU/任务数按容器，内存/网卡按 Sentry）；按 shim 语义发布全部 `Task*` 事件 |
 

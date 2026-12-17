@@ -46,7 +46,7 @@ class EdgeSessionOptions:
     write_stdout: Callable[[bytes], None | Awaitable[None]]
     write_stderr: Callable[[bytes], None | Awaitable[None]]
     close_stdout: Callable[[], None] | None = None
-    start_supervisor: Callable[[CancelToken], Awaitable[None]] | None = None
+    start_boss: Callable[[CancelToken], Awaitable[None]] | None = None
     token: str | None = None
 
 
@@ -359,7 +359,7 @@ class EdgeSession:
                 terminal = True
                 kind = frame.WhichOneof("kind")
 
-                if kind == "start_supervisor":
+                if kind == "start_boss":
                     if started or failing or start_rejected:
                         release_error = "runsc 启动请求阶段非法"
                         await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
@@ -367,31 +367,31 @@ class EdgeSession:
                     start_error = ""
                     start_cancel = self._session_cancel or CancelToken()
                     try:
-                        if self._options.start_supervisor is not None:
-                            await self._options.start_supervisor(start_cancel)
+                        if self._options.start_boss is not None:
+                            await self._options.start_boss(start_cancel)
                         else:
-                            await self._bridge.device.start_supervisor(start_cancel)
+                            await self._bridge.device.start_boss(start_cancel)
                     except Exception as exc:
                         start_error = message_of(exc)
                         start_rejected = True
                     terminal = start_rejected
                     start_result = (
-                        edge_pb2.SupervisorStartResult(error=start_error)
+                        edge_pb2.BossStartResult(error=start_error)
                         if start_rejected
-                        else edge_pb2.SupervisorStartResult(ok=empty_pb2.Empty())
+                        else edge_pb2.BossStartResult(ok=empty_pb2.Empty())
                     )
                     try:
                         await stream.send_message(
-                            edge_pb2.DownFrame(supervisor_start_result=start_result)
+                            edge_pb2.DownFrame(boss_start_result=start_result)
                         )
                     except Exception:
                         release_error = "runsc 下发启动结果失败"
                         await _finish_and_release(Status.UNAVAILABLE, release_error)
                         return
 
-                elif kind == "supervisor_connected":
+                elif kind == "boss_connected":
                     if started or failing or start_rejected:
-                        release_error = "runsc SupervisorConnected 阶段非法"
+                        release_error = "runsc BossConnected 阶段非法"
                         await _finish_and_release(Status.INVALID_ARGUMENT, release_error)
                         return
                     if not self._accepted:

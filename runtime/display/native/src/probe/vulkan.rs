@@ -63,7 +63,7 @@ pub fn probe_hardware_vulkan(
                 ));
             }
         };
-        // SAFETY: `loader.handle` stays loaded for the DisplayRole process lifetime and exports
+        // SAFETY: `loader.handle` stays loaded for the DisplayTrade process lifetime and exports
         // Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
         let entry = unsafe { Entry::from_static_fn(static_fn) };
         let selected = match probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))) {

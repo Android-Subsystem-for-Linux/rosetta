@@ -7,29 +7,29 @@
 ```mermaid
 flowchart TB
     App["app/ · UI / 业务调用方<br/>@HiltAndroidApp · Compose · DataStore"] --> Core
-    App --> DevTools["devtools/android<br/>DevToolsProvider（:supervisor）"]
+    App --> DevTools["devtools/android<br/>DevToolsProvider（:boss）"]
     App --> Startup["framework/startup<br/>并发启动 DAG 框架"]
-    App -. "可选" .-> Audio["runtime/audio/{android,native}<br/>AudioRole · PulseAudio 17.0 · Oboe"]
-    App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayRole · KMS · evdev · Kumquat · 硬解"]
+    App -. "可选" .-> Audio["runtime/audio/{android,native}<br/>AudioTrade · PulseAudio 17.0 · Oboe"]
+    App -. "可选" .-> Display["runtime/display + guest/graphics<br/>DisplayTrade · KMS · evdev · Kumquat · 硬解"]
     DevTools --> Core
     subgraph Core["runtime/core/{android,sentry,shim}"]
-        K["runtime/core/android（Kotlin）<br/>EngineRole · SentryRole · ExecutorRole"]
+        K["runtime/core/android（Kotlin）<br/>EngineTrade · SentryTrade · ExecutorTrade"]
         G["runtime/core/sentry（Go）<br/>Sentry · decorfs · engine · libgojni.so"]
         S["runtime/core/shim（Rust）<br/>executor DBT · libshim.so"]
         K -->|"gobind-bazel"| G
         G -->|"IExecutor NDK Binder"| S
         K -->|"UniFFI + JNA 构造 NDK Binder"| S
     end
-    K --> Worker["framework/worker/runtime<br/>Supervisor · WorkerService · Role SPI"]
-    Audio --> Worker
-    Display --> Worker
-    Worker --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
-    Worker --> Startup
+    K --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Trade SPI"]
+    Audio --> Proc
+    Display --> Proc
+    Proc --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
+    Proc --> Startup
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
     Proto["contracts/proto<br/>单一 Protobuf 契约源"] --> JVM["JVM PB / gRPC"] & GoPB["Go PB / gRPC"] & HostCLI["devtools/cli<br/>Cosmo Python Fat APE"]
     JVM --> K
     GoPB --> G
-    KSP["framework/worker/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Worker
+    KSP["framework/process/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Proc
 ```
 
 ## 仓库目录与顶层模块
@@ -41,8 +41,8 @@ flowchart TB
 | `app/` | Kotlin（Compose / Hilt） | 单 Activity（`MainActivity` + `MainViewModel`）客户端：承载仪表盘 WebView（`DashboardHost` / `DashboardBrowser`）、全屏显示（`DisplayScreen`）、`DashboardStartupTasks` 冷启动 DAG、Preferences DataStore 与 Baseline/Startup Profile；打包时汇入 `guest/arcane` 镜像与各子系统原生库/资产，核心框架不感知 Arcane |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 框架（`annotations` / `ksp` / `runtime`）：纯 Kotlin `@BinderService` / `@Oneway` 接口声明，KSP2 生成强类型 `Proxy`/`Stub`；基于进程级单例 `BinderReplyRouter` 多路复用所有在途 `suspend` 回包（O(1) `BinderProxy`）、FIFO `TX_CANCEL` 双向取消传播与 `BinderCallbackRegistry` |
-| `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:supervisor` 各自触发，`:worker*` 零任务）、单飞缓存与传递失效 |
-| `framework/worker/` | Kotlin | 通用多进程 Worker 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime` 基于 `framework/binder` 提供 `SupervisorService`、`WorkerService`、进程树、Room 存储、SPI 注册表与 `SharedByteStream` |
+| `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:boss` 各自触发，`:employee*` 零任务）、单飞缓存与传递失效 |
+| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime` 基于 `framework/binder` 提供 `BossService`、`EmployeeService`、进程树、Room 存储、SPI 注册表与 `SharedByteStream` |
 | `framework/uds/` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 适配，供 App 经 `docker.sock` 访问容器引擎 |
 | `framework/compat/` | C / Rust / Kotlin / JS | Android API 29+ 平台兼容与绑定层：`compat/bionic/` 为纯 C 静态库（`<execinfo.h>` 的 `backtrace*` 回退，非 Android 退化为空操作）；`compat/ndk/` 为纯 Rust 库（`asl_ndk_compat`），统一收口 NDK API 29 `ASurfaceControl`/`EGL`/`GLES2` `bindgen` 绑定（含 `EglApi` 扩展装载）及运行期 `dlsym` 封装的超 API 29 与私有 NDK 符号（系统属性/API 级别、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle` 与 API 30/31 `ASurfaceTransaction` 扩展）；`compat/jna/` 为 Kotlin 库（`com.github.asl.compat.jna`），按系统库名封装 JNA `JNIEnv.CURRENT` NDK 互操作（`LibAndroid` 的 `ANativeWindow_*` 与 `LibBinderNdk` 的 `AIBinder_*`）；`compat/webview/` 提供面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |
 | `framework/{adrenotools,game-activity,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | Rust / C++ | 独立封装与审计的第三方原生库与 Jetpack Prefab 绑定：`mimalloc`（`libmimalloc.so` 全局分配器）、`zstd`（`libzstd.so` 字典压缩）、`oboe`（Google Oboe 1.11.2 `liboboe.so` + `cxx.rs` 桥接）、`pulseaudio`（PulseAudio 17.0 / `libsndfile` / `speexdsp` 6 个 `.so` 审计、`ltdl.h` 桩与 `bindgen` 绑定）、`libyuv`（`libyuv.so` NEON/SVE2 像素转换与宿主单测）、`adrenotools`（`libadrenotools`/`liblinkernsbypass` 4 个 `.so` 审计与按需 `dlopen` 自定义 Vulkan 驱动装载）及 `game-activity`（Jetpack `GameActivity` 4.4.2 Prefab 抽取与 `bindgen` 绑定） |
@@ -52,39 +52,39 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `contracts/` | Protobuf、Rust | 跨语言单一契约源：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 接口） |
-| `runtime/core/` | Kotlin、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineRole`/`SentryRole`/`ExecutorRole`、`IExecutor` NDK AIDL 与绑定桥接） |
-| `runtime/audio/` | Kotlin、Rust | 可选宿主音频域：`native` 组合 `//framework/{pulseaudio,oboe}` 产出嵌入式音频服务 `libasl_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
-| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 组合 `//framework/{adrenotools,libyuv,compat/ndk}` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`libasl_display.so`；`activity-native` 组合 `//framework/game-activity` 产出 `libasl_activity.so`；`android` 依赖 `//framework/{worker/runtime,compat/jna}` 注册命名子角色 `DisplayRole` |
+| `runtime/core/` | Kotlin、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineTrade`/`SentryTrade`/`ExecutorTrade`、`IExecutor` NDK AIDL 与绑定桥接） |
+| `runtime/audio/` | Kotlin、Rust | 可选宿主音频域：`native` 组合 `//framework/{pulseaudio,oboe}` 产出嵌入式音频服务 `libasl_audio.so`；`android` 只依赖 `//framework/process/runtime`，注册常驻 `AudioTrade` |
+| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 组合 `//framework/{adrenotools,libyuv,compat/ndk}` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`libasl_display.so`；`activity-native` 组合 `//framework/game-activity` 产出 `libasl_activity.so`；`android` 依赖 `//framework/{process/runtime,compat/jna}` 注册命名子工种 `DisplayTrade` |
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形、会话代理与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 x64 隔离包装） |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `@box64_src` 归档与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
-| `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker` / `devtools display`）；`android` 提供运行在 `:supervisor` 的 `DevToolsProvider`、`DevToolsSession` 与基于 `ContentProvider.call` + `@BinderService` 的跨进程扩展点机制（`DevToolsExtensions` / `DisplayExtension`） |
+| `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker` / `devtools display`）；`android` 提供运行在 `:boss` 的 `DevToolsProvider`、`DevToolsSession` 与基于 `ContentProvider.call` + `@BinderService` 的跨进程扩展点机制（`DevToolsExtensions` / `DisplayExtension`） |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、KSP2/Hilt/Lint/APK 打包与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成与检查驱动（`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与测试，不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（均为组织 fork，工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
-一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.asl.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.asl.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应工种初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
 ## Kotlin 的分层
 
 | 层 | 内容 |
 |---|---|
-| 通用框架层（`framework/{binder,worker,startup,uds}`） | 承载 `@BinderService` 协程 Binder RPC 框架、`SupervisorService`、`WorkerService`、进程树管理、Room 记录、SPI 注册表、`SharedByteStream` 与 `StartupEngine` |
-| 扩展点 | `Role`/`RoleFactory`（Worker 进程里的固定职责，支持常驻顶层与具名子 Worker），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton RoleFactoryRegistry` |
-| 子系统角色层（`runtime/{core,audio,display}/android`） | `EngineRole`、`SentryRole`、`ExecutorRole`、`AudioRole`、`DisplayRole` 及对应辅助类与 `@BinderService`/Parcel 契约；Factory、Arguments 与端点实现放在同名类内 |
-| 记录层（`framework/worker/runtime`） | Supervisor 的 `WorkerStore`/`WorkerDao` 保存公共出生快照与 Worker 父子关系；框架不强制 Role 依赖 `SupervisorDatabase` |
+| 通用框架层（`framework/{binder,process,startup,uds}`） | 承载 `@BinderService` 协程 Binder RPC 框架、`BossService`、`EmployeeService`、进程树管理、Room 记录、SPI 注册表、`SharedByteStream` 与 `StartupEngine` |
+| 扩展点 | `Trade`/`TradeFactory`（Employee 进程里的固定职责，支持常驻顶层与具名子 Employee），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton TradeFactoryRegistry` |
+| 子系统工种层（`runtime/{core,audio,display}/android`） | `EngineTrade`、`SentryTrade`、`ExecutorTrade`、`AudioTrade`、`DisplayTrade` 及对应辅助类与 `@BinderService`/Parcel 契约；Factory、Arguments 与端点实现放在同名类内 |
+| 记录层（`framework/process/runtime`） | Boss 的 `EmployeeStore`/`EmployeeDao` 保存公共出生快照与 Employee 父子关系；框架不强制 Trade 依赖 `BossDatabase` |
 
-角色专用实现放在角色类内，WorkerService 只处理共同的宿主逻辑，见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
+工种专用实现放在工种类内，EmployeeService 只处理共同的宿主逻辑，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
 
 ## Go 的主要位置（`runtime/core/sentry/`）
 
 | 路径 | 内容 |
 |---|---|
 | `runtime/core/sentry/bind` | 只服务 gobind 绑定的导出，见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
-| `runtime/core/sentry/pkg/roles/sentry` | sentry 角色 |
+| `runtime/core/sentry/pkg/trades/sentry` | sentry 工种 |
 | `runtime/core/sentry/pkg/engine` | 容器引擎：进程内的 dockerd、differ、task 运行时与 bridge 网络，见[容器引擎](../subsystems/engine/overview.md) |
 | `runtime/core/sentry/pkg/logcat` | Go 侧写 Android 日志缓冲的唯一包装：Sentry 的 gVisor 日志与 engine 的 dockerd 日志 |
-| `runtime/core/sentry/pkg/proctitle` | 修改宿主 Linux 进程显示名（`prctl(PR_SET_NAME)` / `argv`），见[Linux 进程显示名](../subsystems/workers/architecture.md#linux-进程显示名) |
+| `runtime/core/sentry/pkg/proctitle` | 修改宿主 Linux 进程显示名（`prctl(PR_SET_NAME)` / `argv`），见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名) |
 | `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` | [decorfs](../subsystems/storage/overview.md) |
 | `runtime/core/sentry/pkg/sentry/gateway` | 容器 eth0 的 NAT 网关、DNS 与发布端口，见[容器网络](../subsystems/kernel/network.md) |
 | `runtime/core/sentry/pkg/hosted/{bytestream,files,goasync,host,proxy}` | 共享字节流、映射 FD 关联、双向协程异步模板接口、NDK Binder 控制与地址空间代理，见[Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
@@ -94,10 +94,10 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Annotation["@WorkerProcess(count=512, name=worker)"] --> Processor["KSP2 Service 生成器"]
-    Processor --> Classes["WorkerServiceGroup<br/>Process0…511"]
+    Annotation["@EmployeeProcess(count=512, name=employee)"] --> Processor["KSP2 Service 生成器"]
+    Processor --> Classes["EmployeeServiceGroup<br/>Process0…511"]
     Processor --> Index["Count / of(index)<br/>零反射组件索引"]
-    Processor --> Manifest["非导出 Service 清单<br/>:worker0…511"]
+    Processor --> Manifest["非导出 Service 清单<br/>:employee0…511"]
 ```
 
-注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色、进程树与管理链](../subsystems/workers/architecture.md)。
+注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有工种共用，不预启动进程。工种注册（AutoService/ServiceLoader）与构建边界见[工种、进程树与管理链](../subsystems/process/architecture.md)。

@@ -129,7 +129,7 @@ flowchart TB
         Proto --> ExtraPkg
     end
     subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK 打包"]
-        Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Worker 512 槽 · Room · Hilt 2.61"]
+        Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt 2.61"]
         Adapters["framework/* + runtime/*/android<br/>+ devtools/android"]
         App["//app:rosetta_debug（分布式 D8）<br/>//app:rosetta_release（R8 + profgen）"]
         Proto & Sentry & Shim & MediaNative & Codegen --> Adapters
@@ -143,11 +143,11 @@ flowchart TB
 |---|---|---|
 | 契约 | `contracts/proto/`、`contracts/shim-abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成，见[Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)）与 `/dev/shim` 执行接口的唯一定义源 |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、Baseline/Startup Profile（`app/profiles/`）、Debug（分布式 D8）与 Release（全程序 R8 + `profgen`）APK 打包及产物审计门禁（`//app:rosetta_*_audit_test`） |
-| 通用框架 | `framework/{adrenotools,binder,compat,game-activity,libyuv,mimalloc,oboe,pulseaudio,startup,uds,worker,zstd}/` | 协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/bionic` C 静态库 + `compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程 Worker 框架及 512 槽位 KSP 处理器 |
-| 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心角色 Kotlin/AIDL 适配层 |
-| 宿主音频与显示 | `runtime/{audio,display}/{native,activity-native,android}/` | 组合 `framework/{pulseaudio,oboe}` 产出 `libasl_audio.so`，以及组合 `framework/{adrenotools,libyuv,game-activity,compat/ndk}` 承载宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（`libasl_display.so`、`libgfxstream_backend.so`、`libasl_activity.so`），及对应可选角色 Kotlin 适配层 |
+| 通用框架 | `framework/{adrenotools,binder,compat,game-activity,libyuv,mimalloc,oboe,process,pulseaudio,startup,uds,zstd}/` | 协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/bionic` C 静态库 + `compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程框架及 512 槽位 KSP 处理器 |
+| 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心工种 Kotlin/AIDL 适配层 |
+| 宿主音频与显示 | `runtime/{audio,display}/{native,activity-native,android}/` | 组合 `framework/{pulseaudio,oboe}` 产出 `libasl_audio.so`，以及组合 `framework/{adrenotools,libyuv,game-activity,compat/ndk}` 承载宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（`libasl_display.so`、`libgfxstream_backend.so`、`libasl_activity.so`），及对应可选工种 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
-| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:supervisor` 进程 `DevToolsProvider` 接入层 |
+| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成器与离线工具（`gobind-bazel`、`hosted-abi`、`shim-cache-dict`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
@@ -161,14 +161,14 @@ flowchart TB
 
 APK `lib/arm64-v8a/` 中全部 **21 个原生库**（核心与运行时 5 个：`libgojni.so`、`libshim.so`、`libmimalloc.so`、`libzstd.so`、`libc++_shared.so`；音频 8 个：`libasl_audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so`；显示与图形 8 个：`libasl_display.so`、`libasl_activity.so`、`libgfxstream_backend.so`、`libyuv.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`）均按 Android arm64 API 29 构建，并在 `bazel test //...` 与 `//app:rosetta_*_audit_test` 中强制校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、APK 16 KB `zipalign` 与无超 API 29 动态符号。
 
-debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
+debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 
 ## 零落盘生成物
 
 所有代码生成物与打包资产都写入 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不写入源码目录、不随源码提交：
 
 - Go 协议绑定、`abi_generated.go`、`*_state_autogen.go` 与 `gobind-bazel` 胶水均在 Bazel 输出树内生成并直接参与 `rules_go` 编译。
-- Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Worker Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
+- Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Employee Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
 - `devtools/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
 - 连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持 100% 干净。

@@ -18,7 +18,7 @@ flowchart TB
         V4L2Dev["V4L2 M2M 状态解码器<br/>OUTPUT（密封 memfd 码流）+ CAPTURE（DMA-BUF / 密封 memfd）"]
     end
     DevNode --> V4L2Dev
-    subgraph Host["3. Android DisplayRole（runtime/display）"]
+    subgraph Host["3. Android DisplayTrade（runtime/display）"]
         VS["VideoServer（&lt;dir&gt;/video SEQPACKET）<br/>Tokio AsyncFd · 单帧在途节流"]
         MC["VideoDecoderHost.kt<br/>异步硬件 MediaCodec（优先级/帧率/VP8-VP9 低延迟调优）"]
         AIR["NDK AImageReader<br/>COMPOSER_OVERLAY AHB"]
@@ -38,7 +38,7 @@ flowchart TB
 
 ## 支持范围与硬件探测规则
 
-`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/asl/sys/display/VideoDecoderHost.kt`）在 `DisplayRole` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
+`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/asl/sys/display/VideoDecoderHost.kt`）在 `DisplayTrade` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出像素格式 | 说明 |
 | --- | --- | --- | --- | --- |

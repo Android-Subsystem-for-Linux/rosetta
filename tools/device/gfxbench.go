@@ -50,7 +50,7 @@ type gfxbenchRunner struct {
 }
 
 // runGfxBench executes the graphics benchmark suite on native Android and in a Rosetta display
-// container, auditing SurfaceFlinger direct scanout layers and :worker EGL mtrack retention.
+// container, auditing SurfaceFlinger direct scanout layers and :employee EGL mtrack retention.
 func runGfxBench(t *tool, arguments []string) error {
 	set := t.flags("[-apk APK] [-rounds 1] [-frames 60] [-kms-frames 200] [-contexts 48] [-image IMG] [-container ID] [-desktop phosh|plasma]")
 	apk := set.String("apk", "", "install this APK before running (does not clear data)")
@@ -397,12 +397,12 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 		lines = append(lines, line)
 	}
 
-	// Measure :worker EGL mtrack delta across 8 create/draw/destroy cycles (after 1 warmup cycle).
+	// Measure :employee EGL mtrack delta across 8 create/draw/destroy cycles (after 1 warmup cycle).
 	if _, _, err := r.docker.execContainer(cid, []string{gfxBin, "--suite", "leak-cycles", "--leak-cycles", "1"}, 60*time.Second); err != nil {
 		return nil, fmt.Errorf("leak warmup cycle: %w", err)
 	}
 	time.Sleep(500 * time.Millisecond)
-	beforeKiB, err := r.sampleWorkerEglMtrackKiB()
+	beforeKiB, err := r.sampleEmployeeEglMtrackKiB()
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +410,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 		return nil, fmt.Errorf("8x leak cycles: %w", err)
 	}
 	time.Sleep(1000 * time.Millisecond)
-	afterKiB, err := r.sampleWorkerEglMtrackKiB()
+	afterKiB, err := r.sampleEmployeeEglMtrackKiB()
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,7 @@ func (r *gfxbenchRunner) waitForDisplaySurfaceAttached(timeout time.Duration) er
 	for time.Now().Before(deadline) {
 		out, err := r.d.shell("dumpsys", "SurfaceFlinger")
 		if err == nil && strings.Contains(out, marker) {
-			// Allow surfaceCreated -> DisplayRole.attachSurface() IPC to finish.
+			// Allow surfaceCreated -> DisplayTrade.attachSurface() IPC to finish.
 			time.Sleep(600 * time.Millisecond)
 			return nil
 		}
@@ -604,20 +604,20 @@ func parseSurfaceFlingerLayers(dump string) (layers, fallbacks int) {
 	return len(seenLayers), len(seenFallbacks)
 }
 
-func (r *gfxbenchRunner) sampleWorkerEglMtrackKiB() (int64, error) {
+func (r *gfxbenchRunner) sampleEmployeeEglMtrackKiB() (int64, error) {
 	psOut, err := r.d.shell("ps", "-A", "-o", "PID,NAME")
 	if err != nil {
-		return 0, fmt.Errorf("ps worker processes: %w", err)
+		return 0, fmt.Errorf("ps employee processes: %w", err)
 	}
 	var total int64
-	workers := 0
+	employees := 0
 	matched := 0
 	for _, line := range strings.Split(psOut, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.HasPrefix(fields[1], appPackage+":worker") {
+		if len(fields) < 2 || !strings.HasPrefix(fields[1], appPackage+":employee") {
 			continue
 		}
-		workers++
+		employees++
 		memOut, err := r.d.shell("dumpsys", "meminfo", fields[0])
 		if err != nil {
 			return 0, fmt.Errorf("dumpsys meminfo %s (%s): %w", fields[0], fields[1], err)
@@ -631,11 +631,11 @@ func (r *gfxbenchRunner) sampleWorkerEglMtrackKiB() (int64, error) {
 			total += val
 		}
 	}
-	if workers == 0 {
-		return 0, fmt.Errorf("no %s:worker processes found while sampling EGL mtrack", appPackage)
+	if employees == 0 {
+		return 0, fmt.Errorf("no %s:employee processes found while sampling EGL mtrack", appPackage)
 	}
 	if matched == 0 {
-		return 0, fmt.Errorf("none of %d %s:worker processes reported EGL mtrack in dumpsys meminfo", workers, appPackage)
+		return 0, fmt.Errorf("none of %d %s:employee processes reported EGL mtrack in dumpsys meminfo", employees, appPackage)
 	}
 	return total, nil
 }

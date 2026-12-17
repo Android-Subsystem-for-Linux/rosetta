@@ -6,11 +6,11 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import com.github.asl.process.Boss
+import com.github.asl.process.BossBinder
+import com.github.asl.process.BossService
 import com.github.asl.sys.core.SentryListener
 import com.github.asl.sys.core.SentryListenerBinder
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.SupervisorBinder
-import com.github.asl.worker.SupervisorService
 import java.io.File
 import java.io.IOException
 import java.nio.Buffer
@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** Test-side execution through public Binder RPC, with one fresh container per invocation. */
-internal class UpstreamGuest(val supervisor: Supervisor) {
+internal class UpstreamGuest(val boss: Boss) {
     data class Result(
         val rc: Int,
         val text: String,
@@ -146,7 +146,7 @@ internal class UpstreamGuest(val supervisor: Supervisor) {
 
         private suspend fun start() {
             var stage = System.nanoTime()
-            val created = GuestContainer.create(supervisor, id, specJson)
+            val created = GuestContainer.create(boss, id, specJson)
             container = created
             currentCoroutineContext().ensureActive()
             timings["create"] = secondsSince(stage)
@@ -302,12 +302,12 @@ internal class UpstreamGuest(val supervisor: Supervisor) {
 
         private fun secondsSince(start: Long) = (System.nanoTime() - start) / 1e9
 
-        suspend fun <T> withSupervisor(context: Context, action: suspend (UpstreamGuest) -> T): T =
+        suspend fun <T> withBoss(context: Context, action: suspend (UpstreamGuest) -> T): T =
             coroutineScope {
-                val ready = CompletableDeferred<Supervisor>(coroutineContext.job)
+                val ready = CompletableDeferred<Boss>(coroutineContext.job)
                 val connection = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                        ready.complete(SupervisorBinder.asClient(binder))
+                        ready.complete(BossBinder.asClient(binder))
                     }
 
                     override fun onServiceDisconnected(name: ComponentName) = Unit
@@ -315,7 +315,7 @@ internal class UpstreamGuest(val supervisor: Supervisor) {
                 var attempted = false
                 try {
                     withContext(Dispatchers.Main) {
-                        val intent = Intent(context, SupervisorService::class.java)
+                        val intent = Intent(context, BossService::class.java)
                         // Keep the normal started-FGS lifetime across test-class bindings.
                         checkNotNull(context.startForegroundService(intent))
                         attempted = true

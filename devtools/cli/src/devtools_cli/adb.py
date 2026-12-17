@@ -13,7 +13,7 @@ from .platform_util import CancelToken
 from .subprocess_util import exec_file
 
 _AUTHORITY = "com.github.asl.rosetta.devtools"
-_SUPERVISOR_COMPONENT = "com.github.asl.rosetta/com.github.asl.worker.SupervisorService"
+_BOSS_COMPONENT = "com.github.asl.rosetta/com.github.asl.process.BossService"
 _MAIN_ACTIVITY_COMPONENT = "com.github.asl.rosetta/com.github.asl.rosetta.MainActivity"
 _ADB_TIMEOUT_MS = 30_000
 
@@ -75,10 +75,10 @@ class Device:
             raise DevToolsError(err)
         return result.stdout
 
-    async def start_supervisor(self, cancel: CancelToken | None = None) -> None:
+    async def start_boss(self, cancel: CancelToken | None = None) -> None:
         await self.resolve(cancel)
         await self.run(
-            ["shell", "-T", "am", "start-foreground-service", "-n", _SUPERVISOR_COMPONENT],
+            ["shell", "-T", "am", "start-foreground-service", "-n", _BOSS_COMPONENT],
             cancel,
         )
 

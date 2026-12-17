@@ -33,10 +33,10 @@ flowchart TB
 | 术语 | 含义 |
 |---|---|
 | Sentry | gVisor 的用户态内核；每个容器（或共享网络栈的多容器沙箱）有自己的 Sentry |
-| executor / Worker | executor 是执行 guest 指令的角色；Worker 是承载某个固定角色的 Android Service 进程 |
-| Supervisor | 唯一 FGS，管理 Worker 进程树：创建、停止、级联回收与常驻角色；不认识容器 |
-| 常驻角色 | Factory 声明了 `persistentArguments` 的角色，Supervisor 保持它的一个以 RoleKey 命名的顶层实例，死亡后退避重启；当前是 `engine` 与可选的 `audio` |
-| `WorkerHost` | Supervisor 交给每个 Worker 的对象；Worker 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
+| executor / Employee | executor 是执行 guest 指令的工种；Employee 是承载某个固定工种的 Android Service 进程 |
+| Boss | 唯一 FGS，管理 Employee 进程树：创建、停止、级联回收与常驻工种；不认识容器 |
+| 常驻工种 | Factory 声明了 `persistentArguments` 的工种，Boss 保持它的一个以 TradeKey 命名的顶层实例，死亡后退避重启；当前是 `engine` 与可选的 `audio` |
+| `EmployeeHost` | Boss 交给每个 Employee 的对象；Employee 凭它创建和停止自己的子进程、报告退出码、取得 APK 资源 FD |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
@@ -45,7 +45,7 @@ flowchart TB
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |
 | Context / Frame | Context 是 `platform/asl` 通过 `ContextSlot` 交接的线程现场；Frame 是 shim 保存和恢复 guest 寄存器等状态的结构 |
-| 认养 | 管理服务恢复后，核对身份并重新连接仍存活的原 Worker，不重新创建角色 |
+| 认养 | 管理服务恢复后，核对身份并重新连接仍存活的原 Employee，不重新创建工种 |
 
 ## 图形、显示与音频
 
@@ -71,7 +71,7 @@ flowchart TB
 | 桶 / 名称屏障 / 租约序号 | decorfs 按真实 dev/ino 把 inode 分到 256 个桶，每个桶目录的 `flock` 协调该桶的写者；名称屏障是协调恢复与目录改名的全局锁；租约序号让读者不取锁就能发现写者，见[并发协调](../subsystems/storage/internals.md#并发协调) |
 | memfd / tmpfs | 内核管理的匿名内存文件 / 内存文件系统；它们不是普通磁盘文件的副本目录 |
 | COW | 写时复制：共享页面只在需要独立写入时复制 |
-| WAL | SQLite 先写日志再合并数据库的工作方式；`supervisor.db` 使用它 |
+| WAL | SQLite 先写日志再合并数据库的工作方式；`boss.db` 使用它 |
 | PSS / RSS | 按共享比例分摊的物理内存 / 进程映射中的驻留内存；多个进程的 RSS 不能直接相加 |
 
 ## 翻译与验证

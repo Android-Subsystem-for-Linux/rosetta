@@ -321,14 +321,14 @@ class DashboardHost @Inject constructor(
 
     private fun resetBackend(forceRebindEngine: Boolean) {
         val engineConn = startupEngine.getCompletedOrNull<ArcaneBootstrap.EngineConnection>(
-            DashboardStartupTasks.TASK_SUPERVISOR_ENGINE,
+            DashboardStartupTasks.TASK_BOSS_ENGINE,
         )
         if (!forceRebindEngine && engineConn != null && engineConn.isAlive()) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_ARCANE_CONTAINER)
         } else {
             runCatching { engineConn?.close() }.onFailure {}
             activeSession = null
-            startupEngine.invalidate(DashboardStartupTasks.TASK_SUPERVISOR_ENGINE)
+            startupEngine.invalidate(DashboardStartupTasks.TASK_BOSS_ENGINE)
         }
     }
 

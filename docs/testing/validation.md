@@ -39,17 +39,17 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 
 | 领域 | 必须覆盖 |
 |---|---|
-| Worker / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有角色使用普通应用 UID；merged manifest 没有 isolated 字段；不同角色争抢同一槽位时原子互斥 |
-| 角色 | 一个进程一个固定角色；重复绑定返回原引用；不同 launch 被拒绝；Supervisor 不加载 Go/Rust；新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
-| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Supervisor 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
-| 空闲 stub | 只在本 sentry 复用，按自适应目标 `ceil(peak / 2)`（下限 1、上限 4，45 s / 90 s 空闲回收）保留并按原 Worker ID/Binder 复用；超出目标归还时立即退役；借出与归还不写 Room、不调 Binder |
-| 宿主 DevTools / Provider | API 29 / API 36 shell 冷启动（gRPC `StartSupervisor` 拉起 FGS）、`:supervisor` 共享绑定与死绑定重绑、迟到回调、初始化失败；业务 `Start` 首次发送前后断线边界；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
+| Employee / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有工种使用普通应用 UID；merged manifest 没有 isolated 字段；不同工种争抢同一槽位时原子互斥 |
+| 工种 | 一个进程一个固定工种；重复绑定返回原引用；不同 launch 被拒绝；Boss 不加载 Go/Rust；新工种只加 Trade 与 Factory 即可被发现、启动、停止、恢复 |
+| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Boss 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
+| 空闲 stub | 只在本 sentry 复用，按自适应目标 `ceil(peak / 2)`（下限 1、上限 4，45 s / 90 s 空闲回收）保留并按原 Employee ID/Binder 复用；超出目标归还时立即退役；借出与归还不写 Room、不调 Binder |
+| 宿主 DevTools / Provider | API 29 / API 36 shell 冷启动（gRPC `StartBoss` 拉起 FGS）、`:boss` 共享绑定与死绑定重绑、迟到回调、初始化失败；业务 `Start` 首次发送前后断线边界；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
 | 原生参数与异步边界 | 集合与引导消息使用同源 Protobuf；`framework/binder`（`BinderReplyRouter` / `TX_CANCEL`） / `goasync` / Tokio UniFFI 取消穿透与 FD 零泄漏；FD 缺项、重复或部分交接失败时全部回收 |
-| 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待；阻塞 AIDL 不占 Binder 线程 |
-| memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
+| 协程 / Room | `lifecycleScope` 为根；EmployeeManager 共用父 Job；锁内没有 Binder、I/O 或等待；阻塞 AIDL 不占 Binder 线程 |
+| memfd | 跨 Employee 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
 | 执行端信号 | API 29 / API 36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../subsystems/ipc/executor-channel.md#执行端信号-pipe) |
-| 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Supervisor 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
-| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../subsystems/workers/lifecycle.md#空闲-executor-复用池) |
+| 进程显示名 | ARM64/x64 的 fork、成功/失败 exec、leader PR_SET_NAME 与 procfs comm 写入；普通线程、vfork/CLONE_VM 不夺取代表名；idle/同 PID 复用、恢复与 Boss 认养。真机比较 host comm/cmdline 与原 AMS 组件身份 |
+| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../subsystems/process/lifecycle.md#空闲-executor-复用池) |
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
@@ -58,7 +58,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 运行期资产 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | 图形、桌面与视频 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、2D `wl_shm` 密封/未密封、3D GLES/桌面 GL/Vulkan 与嵌套合成器、V4L2/VA-API 硬解零拷贝与空闲零 VSYNC 唤醒，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
-| 音频 | 常驻 `AudioRole` 空闲零唤醒与 Oboe 关流、AAudio Fast Track 低延迟播放、多流并发混音零欠载与 AudioFocus 切换，见[音频实测](../results/audio.md) |
+| 音频 | 常驻 `AudioTrade` 空闲零唤醒与 Oboe 关流、AAudio Fast Track 低延迟播放、多流并发混音零欠载与 AudioFocus 切换，见[音频实测](../results/audio.md) |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
 
@@ -86,11 +86,11 @@ decorfs 的协议见[存储布局、并发、Scrub 与实现](../subsystems/stor
 
 还要覆盖真实宿主 bind 与 App 域夹具。宿主属性定点测试显式配置操作所需的 guest capabilities；UID 0 不等于已经拥有 CAP_CHOWN，测试夹具授予必要能力，不借验证修改产品默认权限。
 
-decorfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。
+decorfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Employee/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。
 
 ## 性能
 
-按[测量方法](performance.md)分层报告；另报告首次 Worker 出生、空闲 stub 命中、退出回收各自的耗时，以及线程数、PSS 与 FD。seccomp 的成本用开/关对照测量，覆盖热计算、futex、迁移与冷翻译；零 syscall 的热循环测不出过滤成本。
+按[测量方法](performance.md)分层报告；另报告首次 Employee 出生、空闲 stub 命中、退出回收各自的耗时，以及线程数、PSS 与 FD。seccomp 的成本用开/关对照测量，覆盖热计算、futex、迁移与冷翻译；零 syscall 的热循环测不出过滤成本。
 
 ## 限制
 

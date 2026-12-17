@@ -8,12 +8,12 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.process.parcel.EmployeeRequest
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryRole
-import com.github.asl.worker.parcel.WorkerRequest
+import com.github.asl.sys.core.SentryTrade
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -42,7 +42,7 @@ class UpstreamHostFixtureTest {
     private val outputRoot = File(context.filesDir, "upstream-fixtures")
 
     @Test fun externalFixtures() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withSupervisor(context) { guest ->
+        UpstreamGuest.withBoss(context) { guest ->
             val supported =
                 listOf(
                     "host_pty_test",
@@ -72,20 +72,20 @@ class UpstreamHostFixtureTest {
     }
 
     @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withSupervisor(context) { guest ->
+        UpstreamGuest.withBoss(context) { guest ->
             // A Sentry that was never initialized rejects stdio calls after receiving the FDs.
-            val arguments = SentryRole.Arguments(
+            val arguments = SentryTrade.Arguments(
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )
-            val spawned = guest.supervisor.spawn(
-                WorkerRequest(SentryRole.Factory().key, arguments, arguments.containerId),
+            val spawned = guest.boss.spawn(
+                EmployeeRequest(SentryTrade.Factory().key, arguments, arguments.containerId),
             )
             val container = SentryControlBinder.asClient(spawned.endpoint)
             try {
                 rejectStdio(container)
             } finally {
-                guest.supervisor.stopWorker(spawned.id)
+                guest.boss.stopEmployee(spawned.id)
             }
         }
     }

@@ -34,7 +34,7 @@ _APP_DEPS = [
     "//runtime/display/android",
     "//runtime/display/android:activity_uniffi",
     "//framework/uds",
-    "//framework/worker/runtime",
+    "//framework/process/runtime",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_appcompat_appcompat",
@@ -431,14 +431,14 @@ pack_apk(
 )
 
 # Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, all build-declared stored
-# assets present, zipalign 16 KB, v2/v3 sig, 512 :worker services, non-empty RoleFactory SPI).
+# assets present, zipalign 16 KB, v2/v3 sig, 512 :employee services, non-empty TradeFactory SPI).
 apk_audit_test(
     name = "rosetta_debug_audit_test",
     apk = ":rosetta_debug",
     forbidden_asset_prefixes = ["mnt/"],
-    min_process_prefix_counts = {":worker": "512"},
+    min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.worker.RoleFactory",
+        "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
 
@@ -446,9 +446,9 @@ apk_audit_test(
     name = "rosetta_release_audit_test",
     apk = ":rosetta_release",
     forbidden_asset_prefixes = ["mnt/"],
-    min_process_prefix_counts = {":worker": "512"},
+    min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.worker.RoleFactory",
+        "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
 
@@ -457,7 +457,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.worker.RoleFactory",
+        "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
 
@@ -466,7 +466,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.worker.RoleFactory",
+        "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
 

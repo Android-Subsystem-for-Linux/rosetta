@@ -10,7 +10,7 @@
 flowchart TB
     S["Sentry（platform/asl）"]
     W["单一连续共享协议区（0x80B000）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
-    E["executor Worker（runtime/core/shim）"]
+    E["executor Employee（runtime/core/shim）"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"亲和门铃 · 无锁票号队列 · 双页映射通道"| W
     W <--> E
@@ -69,10 +69,10 @@ stateDiagram-v2
 | 维度 | 契约 |
 |---|---|
 | 线程创建与编号 | `IExecutor.createThread(threadId, interruptPipe)` 单次 RPC 完成线程创建、`F_SETOWN_EX` 信号绑定与 seccomp 安装；线程编号统一 `0..maximum_threads-1`（最大 128），不再存在 `startThread` 或独立 `Msg` 栈页 |
-| 死亡观察 | 进程终止由 `AIBinder_linkToDeath` 与终止 pipe 驱动：`markDead()` 置 `dead`、设 `MappingDeadBit` 并唤醒映射等待者、置活跃槽 `DOORBELL_UNEXPECTED_DEATH` 并唤醒门铃等待者、唤醒全部队列休眠线程。共享页须等[原 Worker Binder 死亡](../workers/lifecycle.md#最终退役)确认后才回收 |
+| 死亡观察 | 进程终止由 `AIBinder_linkToDeath` 与终止 pipe 驱动：`markDead()` 置 `dead`、设 `MappingDeadBit` 并唤醒映射等待者、置活跃槽 `DOORBELL_UNEXPECTED_DEATH` 并唤醒门铃等待者、唤醒全部队列休眠线程。共享页须等[原 Employee Binder 死亡](../process/lifecycle.md#最终退役)确认后才回收 |
 | 进程名称同步 | 通过 gVisor 可选 `ProcessNameObserver` 与 `oneway IExecutor.setProcessName` 异步同步代表 ThreadGroup 名称（空闲为 `swapper`），不介入热路径 |
 | 自适应轮询与协询等待 | 客体执行线程与 Sentry 保持同级 nice（避免 Android EAS 将客体前台任务压向小核）；`spinBudget = min(max(1, availCPUs/4), 2, nativeThreads)` 防止大核被自旋打满；`adaptive_spin.go` 按每 64 次采样的等待与唤醒耗时动态估计自旋预算，基准 20 µs、上限封顶 `4*base`（80 µs，ceiling `8*base`）；单线程热路径无锁直询门铃，超出 `spinBudget` 的并发 Task 经 `waiters.go` 64 位位图协询集由在途自旋者顺带用户态唤醒（离场/超时自动接力或统一回退 `futex`）；`PrepareSleep()` 主动发起非阻塞 `DETACHING_*` 释放被阻塞槽位占用的亲和线程 |
-| 空闲复用池 | `pool.go` 按并发峰值的 `clamp(ceil(peak/2), 1, 4)` 自适应保留空闲 `AddressSpace`，并执行 45 s / 90 s 两级空闲淘汰与组件压力回收，详见[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池) |
+| 空闲复用池 | `pool.go` 按并发峰值的 `clamp(ceil(peak/2), 1, 4)` 自适应保留空闲 `AddressSpace`，并执行 45 s / 90 s 两级空闲淘汰与组件压力回收，详见[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池) |
 
 ### 单核配置
 

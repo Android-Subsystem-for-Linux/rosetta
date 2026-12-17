@@ -222,7 +222,7 @@ message EdgeError {
   string message = 1;
 }
 
-message SupervisorStartResult {
+message BossStartResult {
   oneof result {
     google.protobuf.Empty ok = 1;
     string error = 2;
@@ -240,7 +240,7 @@ message AttachResult {
 
 message DownFrame {
   oneof kind {
-    SupervisorStartResult supervisor_start_result = 1;
+    BossStartResult boss_start_result = 1;
     Start start = 2;
     bytes stdin = 3;
     google.protobuf.Empty stdin_eof = 4;
@@ -249,8 +249,8 @@ message DownFrame {
 
 message UpFrame {
   oneof kind {
-    google.protobuf.Empty start_supervisor = 1;
-    google.protobuf.Empty supervisor_connected = 2;
+    google.protobuf.Empty start_boss = 1;
+    google.protobuf.Empty boss_connected = 2;
     bytes stdout = 3;
     bytes stderr = 4;
     Exit exit = 5;

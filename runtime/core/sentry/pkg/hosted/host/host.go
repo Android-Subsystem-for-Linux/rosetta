@@ -1,6 +1,6 @@
 //go:build android && arm64
 
-// Package host 把 gVisor 地址空间请求经 IWorkerHost 交给 supervisor 创建 executor。
+// Package host 把 gVisor 地址空间请求经 EmployeeHost 交给 Boss 创建 executor。
 // 容量延迟学习:首个 attach 的实际容量成为本 sentry 的逻辑上限,
 // 后续实例的容量不得低于它(拒绝并拆除)。
 package host
@@ -124,7 +124,7 @@ func (h *Host) LogicalCapacity() uint64 {
 
 type Attachment struct {
 	ID           string
-	worker       proxy.SpawnedExecutor
+	employee     proxy.SpawnedExecutor
 	transport    ExecutorTransport
 	pressure     *pressureScanner
 	pressureWake chan struct{}
@@ -156,7 +156,7 @@ func (a *Attachment) Close() error {
 
 // abort terminates an executor whose kill pipe may not yet be armed (e.g., when
 // openTransport or transport.Attach fails before KillReceiver::bind), requesting
-// supervisor stop and waiting for original IWorker Binder death.
+// boss stop and waiting for original EmployeeControl Binder death.
 func (a *Attachment) abort() error {
 	return a.closeWith(true)
 }
@@ -165,7 +165,7 @@ func (a *Attachment) closeWith(abort bool) error {
 	a.closeOnce.Do(func() {
 		// Revoking the last kill writer terminates the original kernel process.
 		// Transport closure releases the native AIBinder handle; only DetachAsync
-		// (or AbortAsync before killArmed) confirms original IWorker Binder death.
+		// (or AbortAsync before killArmed) confirms original EmployeeControl Binder death.
 		a.Revoke()
 		if a.pressure != nil {
 			a.pressure.Close()
@@ -173,18 +173,18 @@ func (a *Attachment) closeWith(abort bool) error {
 		if a.transport != nil {
 			a.transport.Close()
 		}
-		if a.worker != nil {
+		if a.employee != nil {
 			if abort {
-				a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.AbortAsync)
+				a.closeErr = goasync.AwaitVoid(context.Background(), a.employee.AbortAsync)
 			} else {
-				a.closeErr = goasync.AwaitVoid(context.Background(), a.worker.DetachAsync)
+				a.closeErr = goasync.AwaitVoid(context.Background(), a.employee.DetachAsync)
 			}
 		}
 	})
 	return a.closeErr
 }
 
-// Attach 拉起 executor Worker 并经 NDK Binder 直接引导共享页、映射控制与 FD 压力回调。
+// Attach 拉起 executor Employee 并经 NDK Binder 直接引导共享页、映射控制与 FD 压力回调。
 // 首个实例的实际容量成为逻辑上限;后续实例的物理窗口可以更大,但须覆盖同一上限。
 func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
 	if config.MaximumThreads < 1 || config.MaximumThreads > 128 {
@@ -208,7 +208,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	killArmed := false
 	defer func() {
 		if !retained {
-			if attachment.worker == nil {
+			if attachment.employee == nil {
 				attachment.Revoke()
 			} else if !killArmed {
 				if err := attachment.abort(); err != nil {
@@ -222,7 +222,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 		}
 	}()
 	// 先创建并建立重要绑定（尚未交付任何共享内存 FD，失败时可直接回收）。
-	worker, err := goasync.Await(ctx, func(resolve func(proxy.SpawnedExecutor), reject func(string, bool)) goasync.CancelHandle {
+	employee, err := goasync.Await(ctx, func(resolve func(proxy.SpawnedExecutor), reject func(string, bool)) goasync.CancelHandle {
 		return h.sessionSnapshot().process.SpawnExecutorAsync(
 			int64(config.MaximumThreads),
 			&spawnedExecutorCompletion{resolve: resolve, reject: reject},
@@ -231,13 +231,13 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err != nil {
 		return nil, err
 	}
-	attachment.ID, attachment.worker = worker.ID(), worker
+	attachment.ID, attachment.employee = employee.ID(), employee
 
 	opener := h.openTransport
 	if opener == nil {
 		opener = openBinderTransport
 	}
-	transport, err := opener(worker)
+	transport, err := opener(employee)
 	if err != nil {
 		return nil, err
 	}

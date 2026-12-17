@@ -3,7 +3,7 @@
 //!
 //! Each `TimelineSyncobj` owns:
 //! - A 4 KiB shared `memfd` (`carrier_fd`) whose first 16 bytes store lock-free atomic
-//!   `(materialized_point, signaled_point)` counters mapped by both Host `DisplayRole` and
+//!   `(materialized_point, signaled_point)` counters mapped by both Host `DisplayTrade` and
 //!   Sentry `virtgpu` (never mappable by guest userspace), allowing zero-IPC
 //!   `DRM_IOCTL_SYNCOBJ_QUERY` and fast-path `TIMELINE_WAIT`.
 //! - A `notify` descriptor (`eventfd` on Linux/Android) signaled whenever a point is materialized,
@@ -329,7 +329,7 @@ impl TimelineSyncobj {
 }
 
 /// Thread-safe registry mapping syncobj IDs to shared `TimelineSyncobj` instances inside one
-/// `DisplayRole` process.
+/// `DisplayTrade` process.
 pub struct SyncobjRegistry {
     next_id: AtomicU32,
     by_id: RwLock<HashMap<u32, Arc<TimelineSyncobj>>>,

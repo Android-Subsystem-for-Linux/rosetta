@@ -2,11 +2,11 @@ package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.annotations.BinderService
+import com.github.asl.process.parcel.SharedByteStream
 import com.github.asl.sys.core.parcel.SentryState
-import com.github.asl.worker.parcel.SharedByteStream
 
 /**
- * 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 WorkerHost.exited 报告退出码，然后结束进程。
+ * 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 EmployeeHost.exited 报告退出码，然后结束进程。
  * 跨 Binder 的 Protobuf 载荷统一以原始 ByteArray 传输（契约见 contracts/proto/asl/hosted/），
  * Go ↔ Go 路径零解包直通。
  */
@@ -53,7 +53,7 @@ interface SentryControl {
 
     fun state(): SentryState
 
-    /** 返回 asl.hosted.ExecutorUsageSnapshot：各 executor 子 Worker 所在阶段。 */
+    /** 返回 asl.hosted.ExecutorUsageSnapshot：各 executor 子 Employee 所在阶段。 */
     fun executorUsage(): ByteArray
 
     /** 返回 asl.hosted.ProcessList */

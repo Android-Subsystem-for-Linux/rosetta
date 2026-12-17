@@ -1,4 +1,4 @@
-// 验证 JIT 缓存维护指令使用客体逻辑地址，并能在 worker 中执行。
+// 验证 JIT 缓存维护指令使用客体逻辑地址，并能在 employee 中执行。
 .text
 .global _start
 .type _start, %function

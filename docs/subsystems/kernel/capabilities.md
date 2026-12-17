@@ -85,7 +85,7 @@ flowchart TB
 
 PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 dup/close、控制终端、窗口尺寸变化和前台进程组信号使用原上游机制。
 
-`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
+`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineTrade` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 
@@ -167,14 +167,14 @@ flowchart TB
     S["sentry"] --> MF["memfd_create / CLOEXEC<br/>原 pgalloc MemoryFile"]
     MF --> Shared["asl 共享协议区"]
     MF --> Guest["guest / 独立 tmpfs 页面"]
-    Shared --> E["Worker / executor"]
+    Shared --> E["Employee / executor"]
     Guest --> E
     E --> JIT["JIT arena<br/>memfd / 原 W^X 发布"]
 ```
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| asl 共享协议区 | Sentry `CreateMemFD`，单一连续 `ProtocolBytes` 布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../workers/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
+| asl 共享协议区 | Sentry `CreateMemFD`，单一连续 `ProtocolBytes` 布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
 | guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
 | sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
@@ -182,7 +182,7 @@ flowchart TB
 | DBT 持久缓存 | 普通文件，`code_cache/shim/<group>/` 下按代追加的数据与索引，由 executor 的 Rust 缓存线程读写，见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件) | 不是 memfd：进程内只留键表，包内容留在页缓存由各 executor 共享；命中后在本进程 Arena 发布再执行 |
 | decorfs / stdio | 真实普通文件 / 流 FD | 保留真实文件语义，不视为内存降级 |
 
-动态内存文件通过 `memfd_create` 创建、`ftruncate` 扩缩并经 `MAP_SHARED` 跨进程共享；各方解除映射并关闭所持 FD 后由内核立即回收。仅重启界面或 Supervisor 不保证释放存活 Worker 的引用，动态内存也没有宿主临时目录或残留扫描。静态资源的只读 FD 及其回收遵循[运行期资产与 rootfs](assets-and-rootfs.md)，Android 的 `statx`/`membarrier`/I/O 兼容见 [hostcompat](hostcompat.md)。
+动态内存文件通过 `memfd_create` 创建、`ftruncate` 扩缩并经 `MAP_SHARED` 跨进程共享；各方解除映射并关闭所持 FD 后由内核立即回收。仅重启界面或 Boss 不保证释放存活 Employee 的引用，动态内存也没有宿主临时目录或残留扫描。静态资源的只读 FD 及其回收遵循[运行期资产与 rootfs](assets-and-rootfs.md)，Android 的 `statx`/`membarrier`/I/O 兼容见 [hostcompat](hostcompat.md)。
 
 ### 容器内存用量
 

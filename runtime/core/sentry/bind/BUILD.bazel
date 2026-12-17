@@ -17,7 +17,7 @@ go_library(
             "//runtime/core/sentry/pkg/engine",
             "//runtime/core/sentry/pkg/hosted/goasync",
             "//runtime/core/sentry/pkg/hosted/proxy",
-            "//runtime/core/sentry/pkg/roles/sentry",
+            "//runtime/core/sentry/pkg/trades/sentry",
         ],
         "//conditions:default": [],
     }),

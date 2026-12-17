@@ -2,7 +2,7 @@
 
 // Package v4l2 implements a Linux V4L2 M2M stateful video decoder device
 // (/dev/video0, char 81:0) in gVisor Sentry bridging standard V4L2 ioctls and
-// zero-copy PRIME dma-buf export to the host DisplayRole hardware MediaCodec
+// zero-copy PRIME dma-buf export to the host DisplayTrade hardware MediaCodec
 // video server (<socketDir>/video).
 package v4l2
 

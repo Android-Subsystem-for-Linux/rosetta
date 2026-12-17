@@ -18,7 +18,7 @@ kt_android_module(
     deps = [
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
-        "//framework/worker/runtime",
+        "//framework/process/runtime",
         "//runtime/core/android",
         "@android_maven//:io_grpc_grpc_okhttp",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

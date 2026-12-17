@@ -1,0 +1,8 @@
+package com.github.asl.process.parcel
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+data class EmployeeLaunch(val id: EmployeeId, val trade: TradeKey, val arguments: Parcelable) :
+    Parcelable

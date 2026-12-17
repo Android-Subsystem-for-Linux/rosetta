@@ -9,8 +9,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 )
 
-// EngineStartAsync 在 engine Worker 进程启动 dockerd(Kotlin EngineRole 调用)。
-// host 把 containerd task 映射到子 Sentry 的 ISentry;日志由 engine 直接写 logcat。
+// EngineStartAsync 在 engine Employee 进程启动 dockerd(Kotlin EngineTrade 调用)。
+// host 把 containerd task 映射到子 Sentry 的 SentryControl;日志由 engine 直接写 logcat。
 func EngineStartAsync(
 	root, dataDir, apiSocket, platformList string,
 	host engine.Host,

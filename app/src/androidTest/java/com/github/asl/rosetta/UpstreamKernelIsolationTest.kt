@@ -16,7 +16,7 @@ class UpstreamKernelIsolationTest {
         val targets = requireNotNull(arguments.getString("isolatedTargets")).split(',')
         val jobs = requireNotNull(arguments.getString("jobs")).toInt()
         require(targets.isNotEmpty() && jobs in 1..2)
-        UpstreamGuest.withSupervisor(context) { guest ->
+        UpstreamGuest.withBoss(context) { guest ->
             val failures = targets.filter { target ->
                 !UpstreamTarget(context, guest, target, jobs).run { spec, _, output, deadline ->
                     guest.run(Json.encodeToString(spec), output, deadline).report(output.name)

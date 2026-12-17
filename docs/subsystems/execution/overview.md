@@ -10,7 +10,7 @@
 
 | 视角 | 推荐顺序 | 回答的问题 |
 |---|---|---|
-| **系统集成视角**（Worker / Sentry / x64 接入） | 本文 → [Hosted 执行](hosted.md) → [x86_64 兼容层](x64-compat.md) | executor 怎样经 NDK Binder / `platform/asl` 接入 Sentry、地址窗口与暂停关闭、xta64 怎样经 `/dev/shim` 切换 ISA |
+| **系统集成视角**（Employee / Sentry / x64 接入） | 本文 → [Hosted 执行](hosted.md) → [x86_64 兼容层](x64-compat.md) | executor 怎样经 NDK Binder / `platform/asl` 接入 Sentry、地址窗口与暂停关闭、xta64 怎样经 `/dev/shim` 切换 ISA |
 | **DBT 编译器视角**（翻译 / 恢复 / 缓存） | [代码生成](codegen.md) → [x64 前端](x64-frontend.md) → [故障与中断恢复](recovery.md) → [缓存与代码一致性](cache-and-coherence.md) | 寄存器契约与访存翻译、x64 指令与内存序语义、信号精确恢复与延迟标志、L1 Arena / L2 持久缓存与跳转表 |
 | **能力与实测** | 下文[能力边界](#能力边界) · [验收结果](../../results/acceptance.md) · [分层成本](../../results/shim.md) | 当前支持与不支持的边界、ARM64 / Box64 验收结果、与原生和原版 Box64 的性能对照 |
 
@@ -73,7 +73,7 @@ flowchart TB
 | x64 前端 | 已支持指令与语义差异见 [x64 前端](x64-frontend.md)；完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
 | 代码缓存 | 进程内 Arena 满额整体回收；`code_cache/shim` 的持久缓存由缓存线程在后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[取码与缓存](cache-and-coherence.md) |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
-| 产品 | workers 使用 shim；[验收结果](../../results/acceptance.md)与[性能结果](../../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
+| 产品 | Employee 进程使用 shim；[验收结果](../../results/acceptance.md)与[性能结果](../../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
 
 ## 依赖
 
@@ -81,7 +81,7 @@ flowchart TB
 |---|---|
 | `asl-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接独立 `libmimalloc.so`，宿主与 Android 统一） |
 | `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
-| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` / `BpExecutorObserver` 与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorTrade` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` / `BpExecutorObserver` 与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |

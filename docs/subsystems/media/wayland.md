@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayRole` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见 [图形与媒体架构](architecture.md)。
+**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayTrade` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见 [图形与媒体架构](architecture.md)。
 
 ```mermaid
 flowchart TB
@@ -34,7 +34,7 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 | --- | --- |
 | **设备与主控** | `/dev/dri/card0`（`226:0`，`DRM_IOCTL_SET_MASTER`/`DROP_MASTER`、`GETMAGIC`/`AUTH_MAGIC`、`Epollable` 异步事件队列）与 `/dev/dri/renderD128`（`226:128`）同挂于 `/sys/devices/platform/virtio_gpu/drm/`，共享 GEM/PRIME/syncobj 表 |
 | **拓扑与平面** | 1× `Connector`（`DSI-1`，连接状态、双方向标准模式列表 `(w, h)` 首选 + `(h, w)` 次选、128 字节标准 EDID 1.4、`DPMS`、`link-status`、`panel orientation`）、1× `Encoder`、1× `CRTC`（`ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR`、`DRM_EVENT_FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE`）、4× `Plane`（1 `Primary` + 2 `Overlay` + 1 `Cursor`，含 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X`/`Y` 与 `IN_FORMATS` 硬件探测格式表） |
-| **初始模式** | `DisplayRole` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
+| **初始模式** | `DisplayTrade` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
 | **动态旋转与缩放热插拔** | 显示尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE` 标志）与 `AgentBridge` `DisplayConfig` 通知客体：对于绑定了标准 Wayland `zwlr_output_manager_v1` 的 wlroots 合成器（如 Phosh/`phoc`、`sway`、`labwc`），`asl-guest-agent` 直接在 `DSI-1` 上原地切换已宣告的横竖屏模式与 1/120 量化缩放，同时 Sentry 保持 `link-status = Good (0)` 避免 wlroots 执行 `disconnect_drm_connector` 拆毁活跃输出；对于未启用 `zwlr_output_manager_v1` 的合成器（如 KWin/Mutter），Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 上按标准 Linux DRM 语义置位 `link-status = Bad (1)`（待下次 `ALLOW_MODESET` 原子提交自动清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 字节二进制头 + `0xfeedcafe` 魔数 + MurmurHash2 哈希 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
 | **缓冲零拷贝与 2D Dumb** | 3D/视频 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `VideoFrameStore` 零拷贝直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
 

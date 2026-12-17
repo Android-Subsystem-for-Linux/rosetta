@@ -24,7 +24,7 @@ go_library(
         "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/hosted/host",
         "//runtime/core/sentry/pkg/hosted/proxy",
-        "//runtime/core/sentry/pkg/roles/sentry",
+        "//runtime/core/sentry/pkg/trades/sentry",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@org_golang_x_sys//unix",
     ],

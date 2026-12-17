@@ -1,8 +1,8 @@
 # Binder RPC 协议与共享内存字节流
 
-[文档目录](../../README.md) · [原生绑定](native-bindings.md) · [Executor 通道](executor-channel.md) · [进程树架构](../workers/architecture.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [原生绑定](native-bindings.md) · [Executor 通道](executor-channel.md) · [进程树架构](../process/architecture.md) · [术语表](../../guide/glossary.md)
 
-**Binder 只承载低频的管理、引导与控制面：Worker 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
+**Binder 只承载低频的管理、引导与控制面：Employee 进程树、容器内核控制、executor 引导与映射控制、显示/音频宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API 走 `engine` 的 Unix socket，音视频数据走各自原生通道，均不经过 Binder。
 
 ---
 
@@ -10,14 +10,14 @@
 
 ```mermaid
 flowchart TB
-    UI["App UI / 测试"] --> Sup["Supervisor<br/>（:supervisor 进程）"]
-    CLI["宿主机 devtools runsc"] -->|"content read /attach<br/>+ adb reverse gRPC"| Prov["DevToolsProvider<br/>（:supervisor 进程）"]
-    Prov --> Sup
-    Sup --> Tree["WorkerTree"]
-    Tree -.->|"每 Worker 独立身份"| H["WorkerHost<br/>子进程派生 · 资产 FD"]
-    Tree --> W["WorkerControl<br/>connect · attachHost · trim · stop"]
-    W --> C["WorkerConnection<br/>出生描述 + 角色专属 Binder"]
-    subgraph Endpoints["角色专属接口"]
+    UI["App UI / 测试"] --> Boss["Boss<br/>（:boss 进程）"]
+    CLI["宿主机 devtools runsc"] -->|"content read /attach<br/>+ adb reverse gRPC"| Prov["DevToolsProvider<br/>（:boss 进程）"]
+    Prov --> Boss
+    Boss --> Tree["EmployeeTree"]
+    Tree -.->|"每 Employee 独立身份"| H["EmployeeHost<br/>子进程派生 · 资产 FD"]
+    Tree --> E["EmployeeControl<br/>connect · attachHost · trim · stop"]
+    E --> C["EmployeeConnection<br/>出生描述 + 工种专属 Binder"]
+    subgraph Endpoints["工种专属接口"]
         CoreEP["核心执行接口<br/>EngineControl · SentryControl · IExecutor(NDK)"]
         MediaEP["媒体扩展接口<br/>DisplayControl · AudioControl"]
     end
@@ -28,25 +28,25 @@ flowchart TB
 
 | 接口 | 调用方向 | 传输模式与核心方法 |
 |---|---|---|
-| `Supervisor` | App / Provider / 测试 → Supervisor | 全 `suspend`：`spawn(WorkerRequest)` → `SpawnedWorker`、`find(name)` → `NamedWorker?`、`listWorkers()` → `List<WorkerInfo>`、`stopWorker(WorkerId)` |
-| `WorkerHost` | Worker → Supervisor | 全 `suspend`：`spawn(WorkerRequest)`、`stop(child)`、`exited(code)`、`openAssetFd(name)` → `AssetFileResult` |
-| `WorkerControl` | Supervisor → `WorkerService` | `suspend`：`connect()`、`attachHost(WorkerHost)`、`children()` → `List<WorkerRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
-| `SentryControl` | 父进程 / DevTools → `SentryRole` | `suspend`：生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore`/子容器）、查询与 cgroup（`processes`/`memoryUsage`/`stats`/`*CgroupControl`/`updatePidsLimit`）、网络（`connect`/`redirect`/`*NetworkInterface`/`*Route`）、文件与 exec（`statPath`/`archivePath`/`extractToDir`/`exec` → `ExecSessionControl`）。同步：瞬时查询（`state`/`executorUsage`/`cpuFeatures`/`syscallCompatibility`/`listTrace`）、`signal`/`signalForeground`/`setLogLevel`/监听订阅、`createTrace`/`deleteTrace` 与非阻塞 `SharedByteStream` 建链 |
-| `SentryListener` | `SentryRole` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
-| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryRole` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
-| `EngineControl` | App / 测试 → `EngineRole` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
+| `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
+| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`stop(child)`、`exited(code)`、`openAssetFd(name)` → `AssetFileResult` |
+| `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
+| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore`/子容器）、查询与 cgroup（`processes`/`memoryUsage`/`stats`/`*CgroupControl`/`updatePidsLimit`）、网络（`connect`/`redirect`/`*NetworkInterface`/`*Route`）、文件与 exec（`statPath`/`archivePath`/`extractToDir`/`exec` → `ExecSessionControl`）。同步：瞬时查询（`state`/`executorUsage`/`cpuFeatures`/`syscallCompatibility`/`listTrace`）、`signal`/`signalForeground`/`setLogLevel`/监听订阅、`createTrace`/`deleteTrace` 与非阻塞 `SharedByteStream` 建链 |
+| `SentryListener` | `SentryTrade` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
+| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryTrade` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
+| `EngineControl` | App / 测试 → `EngineTrade` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
 | `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`startThread`、`filesUpdated` 与 `setProcessName`（`oneway`）；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `DisplayControl` / `DisplaySessionListener` | App / Engine ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、剪贴板与回调事件 |
-| `AudioControl` | App / Engine → `AudioRole` | 同步 `socketPath()` |
-| `DisplayExtension` | `DevToolsProvider`（`:supervisor`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的强类型 DevTools 扩展点，由 `IBinder.linkToDeath` 自动清理并在 `:supervisor` 重启时借 `ContentObserver` + `pingBinder()` 补注册 |
+| `DisplayControl` / `DisplaySessionListener` | App / Engine ↔ `DisplayTrade` | `suspend`：`attachSurface`、`detachSurface`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、剪贴板与回调事件 |
+| `AudioControl` | App / Engine → `AudioTrade` | 同步 `socketPath()` |
+| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的强类型 DevTools 扩展点，由 `IBinder.linkToDeath` 自动清理并在 `:boss` 重启时借 `ContentObserver` + `pingBinder()` 补注册 |
 
-`WorkerControl` 只承载进程层公共动作，不接受 role 字符串或通用命令；`WorkerConnection` 携带业务 `IBinder`，再由 `RoleFactory.asClient` / `asBinder` 在角色边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
+`EmployeeControl` 只承载进程层公共动作，不接受 trade 字符串或通用命令；`EmployeeConnection` 携带业务 `IBinder`，再由 `TradeFactory.asClient` / `asBinder` 在工种边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
 ---
 
 ## 协程异步 Binder RPC（`framework/binder`）
 
-`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）是完全独立于 Worker 业务的通用 Kotlin 协程 Binder RPC 框架：
+`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）是完全独立于进程框架业务的通用 Kotlin 协程 Binder RPC 框架：
 
 - **声明即契约**：服务接口只写标准 Kotlin `interface` 并标注 `@BinderService`——`suspend fun` 表示双端非阻塞异步调用，`@Oneway fun` 表示单向异步，普通 `fun` 表示同步短调用；原生支持基础类型、`String`、`ByteArray`、`IBinder`、`Parcelable`（含 `@Parcelize`、多态与可空）、`List<T>`、`Array<T>` 及嵌套 `@BinderService`，无需 `ParcelUnit`/`ParcelableSlz`/`ParcelableList` 包装类或任何 `.aidl` 文件。
 - **KSP2 代码生成**：`BinderServiceProcessor` 在同包生成 `<Name>Binder` 对象，提供 `asClient(binder)`、`asBinder(impl, scope)`（纯同步/单向服务还提供 `asBinder(impl)` 与保留句柄身份的 `bind(impl)`），内含继承 `BinderRpcClient` 的 `Proxy` 与继承 `BinderRpcStub` 的 `Stub`。`asClient` 始终返回经过 `Parcel` 编解码的 `Proxy`，确保同进程调用与跨进程调用保持一致的 FD/`Surface` 所有权语义。
@@ -82,14 +82,14 @@ sequenceDiagram
 
 跨 Binder 的 Protobuf 载荷（唯一 schema 在 `contracts/proto/`）在 `SentryControl` 与 `IExecutor` 线协议上统一以原始 `ByteArray` 直传，不定义镜像 Parcelable 或 `.aidl` 消息：
 
-- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎与 Sentry 间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（`SentryRole.Arguments.rootfs` 亦经 `RootfsParceler` 直读写 `ByteArray`）。
+- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎与 Sentry 间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（`SentryTrade.Arguments.rootfs` 亦经 `RootfsParceler` 直读写 `ByteArray`）。
 - **查询与事件接口**：`SentryControl.cpuFeatures()`/`syscallCompatibility()` 在容器启动前即可查询；`SentryControl.createTrace()`/`listTrace()`/`traceMetadata()`/`streamTrace()`/`deleteTrace()` 管理 seccheck 会话（关闭流不删除会话），口径见 [DevTools CLI 概览](../devtools/overview.md#流式诊断指标trace-与-events)。
 
 ---
 
 ## 共享内存字节流（`SharedByteStream`）
 
-`SharedByteStream`（`com.github.asl.worker.parcel.SharedByteStream`）是通用框架的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
+`SharedByteStream`（`com.github.asl.process.parcel.SharedByteStream`）是通用框架的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
 
 ```mermaid
 flowchart TB
@@ -98,7 +98,7 @@ flowchart TB
     M -->|"FileChannel 按偏移读取"| R["Android SharedByteStream"]
     C <--> R
     R --> UI["App UI 消费端"]
-    R --> D["DevToolsProvider（:supervisor）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
+    R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
 - **交付与读取**：Parcel 传递 memfd、控制 socket 读端、总容量与槽大小（当前 8 × 16 KiB，与 runsc 输出分块一致）。首次读取前可跨层转交，最终消费方独占读取（`read(ByteBuffer)` / `copyTo(OutputStream)`）并负责关闭两个 FD。
@@ -115,11 +115,11 @@ flowchart TB
 
 | 类型 | 关键字段与用途 |
 |---|---|
-| `WorkerId` / `RoleKey` | 唯一进程出生 ID / 稳定角色标识（不依赖混淆类名） |
-| `WorkerRequest` / `WorkerLaunch` | `role`、`arguments`（角色不可变值参数），`WorkerRequest` 附可选全局唯一 `name`，`WorkerLaunch` 附 `WorkerId` |
-| `WorkerDescription` / `WorkerConnection` / `WorkerRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `roleEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
-| `SpawnedWorker` / `NamedWorker` / `WorkerInfo` | 创建返回（`WorkerRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各角色出生参数 | `SentryRole.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorRole.Arguments`（`nativeThreads`）；`EngineRole.Arguments` / `AudioRole.Arguments`（空对象）；`DisplayRole` 使用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
-| 角色结果类型 | `SentryState`（状态/`exitCode`/`pid`）；`AssetFileResult`（APK 资产 FD 或 errno）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
+| `EmployeeId` / `TradeKey` | 唯一进程出生 ID / 稳定工种标识（不依赖混淆类名） |
+| `EmployeeRequest` / `EmployeeLaunch` | `trade`、`arguments`（工种不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
+| `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
+| `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
+| 各工种出生参数 | `SentryTrade.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorTrade.Arguments`（`nativeThreads`）；`EngineTrade.Arguments` / `AudioTrade.Arguments`（空对象）；`DisplayTrade` 使用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
+| 工种结果类型 | `SentryState`（状态/`exitCode`/`pid`）；`AssetFileResult`（APK 资产 FD 或 errno）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
-`Role` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `WorkerLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。
+`Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

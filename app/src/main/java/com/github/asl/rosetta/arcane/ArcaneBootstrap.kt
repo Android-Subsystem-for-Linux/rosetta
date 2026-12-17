@@ -8,12 +8,12 @@ import android.net.Uri
 import android.os.IBinder
 import android.webkit.CookieManager
 import com.github.asl.binder.BinderRpc
+import com.github.asl.process.Boss
+import com.github.asl.process.BossBinder
+import com.github.asl.process.BossService
 import com.github.asl.rosetta.R
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.core.EngineControlBinder
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.SupervisorBinder
-import com.github.asl.worker.SupervisorService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FilterInputStream
@@ -44,7 +44,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** Boots Supervisor, loads the bundled Arcane OCI image, and starts the container. */
+/** Boots Boss, loads the bundled Arcane OCI image, and starts the container. */
 @Singleton
 class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) {
     @Serializable
@@ -56,16 +56,16 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val projectsDir: String,
     )
 
-    /** Live Binder connection to `:supervisor` and the persistent Docker engine worker. */
+    /** Live Binder connection to `:boss` and the persistent Docker engine employee. */
     class EngineConnection(
-        val supervisor: Supervisor,
+        val boss: Boss,
         val engine: EngineControl,
         val socketPath: String,
         val docker: DockerSocketClient,
         private val unbindAction: () -> Unit,
     ) : AutoCloseable {
         fun isAlive(): Boolean =
-            BinderRpc.binderOf(supervisor).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
+            BinderRpc.binderOf(boss).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
 
         override fun close() {
             docker.close()
@@ -78,7 +78,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val connection: EngineConnection,
         private val secrets: ArcaneCredentials.Secrets,
     ) : AutoCloseable {
-        val supervisor: Supervisor get() = connection.supervisor
+        val boss: Boss get() = connection.boss
         val engine: EngineControl get() = connection.engine
         val docker: DockerSocketClient get() = connection.docker
         val origin = ARCANE_ORIGIN
@@ -174,12 +174,12 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     }
 
     suspend fun connectEngine(): EngineConnection {
-        val (supervisor, unbind) = bindSupervisor()
+        val (boss, unbind) = bindBoss()
         return try {
-            val engine = awaitEngine(supervisor)
+            val engine = awaitEngine(boss)
             val socketPath = engine.socketPath()
             EngineConnection(
-                supervisor = supervisor,
+                boss = boss,
                 engine = engine,
                 socketPath = socketPath,
                 docker = DockerSocketClient(socketPath),
@@ -228,41 +228,41 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         return Session(connection, config.secrets)
     }
 
-    private suspend fun bindSupervisor(): Pair<Supervisor, () -> Unit> {
-        val intent = Intent(appContext, SupervisorService::class.java)
+    private suspend fun bindBoss(): Pair<Boss, () -> Unit> {
+        val intent = Intent(appContext, BossService::class.java)
         appContext.startForegroundService(intent)
-        val ready = CompletableDeferred<Supervisor>()
+        val ready = CompletableDeferred<Boss>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                ready.complete(SupervisorBinder.asClient(service))
+                ready.complete(BossBinder.asClient(service))
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
                 if (!ready.isCompleted) {
-                    ready.completeExceptionally(IllegalStateException("Supervisor disconnected"))
+                    ready.completeExceptionally(IllegalStateException("Boss disconnected"))
                 }
             }
 
             override fun onBindingDied(name: ComponentName) {
                 if (!ready.isCompleted) {
-                    ready.completeExceptionally(IllegalStateException("Supervisor binding died"))
+                    ready.completeExceptionally(IllegalStateException("Boss binding died"))
                 }
             }
 
             override fun onNullBinding(name: ComponentName) {
                 if (!ready.isCompleted) {
                     ready.completeExceptionally(
-                        IllegalStateException("Supervisor returned null binding"),
+                        IllegalStateException("Boss returned null binding"),
                     )
                 }
             }
         }
         // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
-        // scheduling group, and the Supervisor's own BIND_IMPORTANT passes it on to the workers.
+        // scheduling group, and the Boss's own BIND_IMPORTANT passes it on to the employees.
         // In the foreground group the scheduler keeps their bursty threads on the little cores.
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         check(appContext.bindService(intent, connection, flags)) {
-            "Failed to bind SupervisorService"
+            "Failed to bind BossService"
         }
         val unbind = {
             runCatching { appContext.unbindService(connection) }.onFailure {}
@@ -276,15 +276,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         }
     }
 
-    private suspend fun awaitEngine(supervisor: Supervisor): EngineControl =
-        withTimeout(ENGINE_TIMEOUT) {
-            var endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
-            while (endpoint == null) {
-                delay(POLL_INTERVAL)
-                endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
-            }
-            EngineControlBinder.asClient(endpoint)
+    private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
+        var endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
+        while (endpoint == null) {
+            delay(POLL_INTERVAL)
+            endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
         }
+        EngineControlBinder.asClient(endpoint)
+    }
 
     /**
      * Waits until dockerd answers on its Unix socket by inspecting the dashboard container
@@ -529,7 +528,7 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         const val ARCANE_ORIGIN = "http://127.0.0.1:$ARCANE_PORT"
 
         private val JSON = Json { ignoreUnknownKeys = true }
-        private const val ENGINE_ROLE_NAME = "engine"
+        private const val ENGINE_TRADE_NAME = "engine"
         private const val CONTAINER_NAME = "rosetta-ui"
         private const val LABEL_ARCANE = "com.getarcaneapp.arcane"
         private const val LABEL_ARCANE_UPDATER = "com.getarcaneapp.arcane.updater"

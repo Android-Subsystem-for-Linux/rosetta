@@ -9,15 +9,15 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.sys.core.ExecutorRole
+import com.github.asl.process.BossDatabase
+import com.github.asl.process.ComponentService
+import com.github.asl.process.EmployeeManager
+import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeLaunch
+import com.github.asl.process.parcel.ProcessState
+import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryChildBindings
-import com.github.asl.worker.ComponentService
-import com.github.asl.worker.RoleFactoryRegistry
-import com.github.asl.worker.SupervisorDatabase
-import com.github.asl.worker.WorkerManager
-import com.github.asl.worker.parcel.ProcessState
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -45,16 +45,16 @@ class ComponentServiceTest {
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
-        val roles = RoleFactoryRegistry.discover(app)
+        val trades = TradeFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
-        val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(roles), this)
+        val database = BossDatabase.open(context)
+        val manager = EmployeeManager(context, database.employeeStore(trades), this)
         val children = SentryChildBindings(context, this)
-        val factory = roles.get(ExecutorRole.Factory::class.java)
-        val launch = WorkerLaunch(
-            WorkerId(UUID.randomUUID().toString()),
+        val factory = trades.get(ExecutorTrade.Factory::class.java)
+        val launch = EmployeeLaunch(
+            EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(2),
+            ExecutorTrade.Arguments(2),
         )
         try {
             manager.reserve(launch, null, null)
@@ -90,23 +90,25 @@ class ComponentServiceTest {
     }
 
     @Test
-    fun destructionCancelsAnUnfinishedWorkerConnection() = runBlocking(Dispatchers.IO) {
+    fun destructionCancelsAnUnfinishedEmployeeConnection() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "lifecycle-role-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = File(app.cacheDir, "lifecycle-trade-" + UUID.randomUUID()).apply {
+            mkdirs()
+        }
         val context = PendingBindingContext(app, directory)
-        val database = SupervisorDatabase.open(context)
+        val database = BossDatabase.open(context)
         val service = ComponentService()
         val root = withContext(Dispatchers.Main) {
             service.onCreate()
             CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
-        val roles = RoleFactoryRegistry.discover(app)
-        val manager = WorkerManager(context, database.workerStore(roles), root)
-        val factory = roles.get(ExecutorRole.Factory::class.java)
-        val launch = WorkerLaunch(
-            WorkerId(UUID.randomUUID().toString()),
+        val trades = TradeFactoryRegistry.discover(app)
+        val manager = EmployeeManager(context, database.employeeStore(trades), root)
+        val factory = trades.get(ExecutorTrade.Factory::class.java)
+        val launch = EmployeeLaunch(
+            EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorRole.Arguments(2),
+            ExecutorTrade.Arguments(2),
         )
         manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
@@ -135,22 +137,22 @@ class ComponentServiceTest {
     @Test
     fun stopRetainsImportantBindingUntilOriginalBinderDies() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "worker-stop-" + UUID.randomUUID()).apply { mkdirs() }
-        val roles = RoleFactoryRegistry.discover(app)
+        val directory = File(app.cacheDir, "employee-stop-" + UUID.randomUUID()).apply { mkdirs() }
+        val trades = TradeFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
-        val database = SupervisorDatabase.open(context)
-        val store = database.workerStore(roles)
-        val manager = WorkerManager(context, store, this)
-        val factory = roles.get(ExecutorRole.Factory::class.java)
+        val database = BossDatabase.open(context)
+        val store = database.employeeStore(trades)
+        val manager = EmployeeManager(context, store, this)
+        val factory = trades.get(ExecutorTrade.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()
-        var active: WorkerId? = null
+        var active: EmployeeId? = null
         try {
             repeat(3) {
-                val launch = WorkerLaunch(
-                    WorkerId(UUID.randomUUID().toString()),
+                val launch = EmployeeLaunch(
+                    EmployeeId(UUID.randomUUID().toString()),
                     factory.key,
-                    ExecutorRole.Arguments(2),
+                    ExecutorTrade.Arguments(2),
                 )
                 val component = manager.reserve(launch, null, null)
                 active = launch.id
@@ -162,8 +164,8 @@ class ComponentServiceTest {
                 manager.stop(launch.id)
                 manager.awaitDeath(launch.id)
                 assertFalse(original.isBinderAlive)
-                assertFalse("Unbound a live Worker during stop", context.unboundWhileAlive.get())
-                // WorkerManager records the death; retiring the record is WorkerTree's decision.
+                assertFalse("Unbound a live Employee during stop", context.unboundWhileAlive.get())
+                // EmployeeManager records the death; retiring the record is EmployeeTree's decision.
                 assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
                 assertNoReplacement(context, component, connected.description.pid)
                 active = null
@@ -189,7 +191,7 @@ class ComponentServiceTest {
         val processName = context.packageManager.getServiceInfo(name, 0).processName
         repeat(100) {
             assertTrue(
-                "AMS recreated the stopped Worker",
+                "AMS recreated the stopped Employee",
                 activityManager.runningAppProcesses.orEmpty().none {
                     it.processName == processName && it.pid != originalPid
                 },

@@ -10,20 +10,20 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.sys.core.ExecutorRole
+import com.github.asl.process.Boss
+import com.github.asl.process.BossBinder
+import com.github.asl.process.BossDatabase
+import com.github.asl.process.BossService
+import com.github.asl.process.EmployeeStore
+import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.parcel.EmployeeDescription
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeLaunch
+import com.github.asl.process.parcel.ProcessState
+import com.github.asl.process.parcel.TradeKey
+import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryListener
-import com.github.asl.sys.core.SentryRole
-import com.github.asl.worker.RoleFactoryRegistry
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.SupervisorBinder
-import com.github.asl.worker.SupervisorDatabase
-import com.github.asl.worker.SupervisorService
-import com.github.asl.worker.WorkerStore
-import com.github.asl.worker.parcel.ProcessState
-import com.github.asl.worker.parcel.RoleKey
-import com.github.asl.worker.parcel.WorkerDescription
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerLaunch
+import com.github.asl.sys.core.SentryTrade
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -43,23 +43,23 @@ class ProcessDatabaseTest {
     @Test
     fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "worker-db-" + UUID.randomUUID()).apply { mkdirs() }
-        val roles = RoleFactoryRegistry.discover(app)
+        val directory = File(app.cacheDir, "employee-db-" + UUID.randomUUID()).apply { mkdirs() }
+        val trades = TradeFactoryRegistry.discover(app)
         val context = DatabaseContext(app, directory)
-        var database = SupervisorDatabase.open(context)
-        val owner = WorkerId(UUID.randomUUID().toString())
-        val executor = WorkerId(UUID.randomUUID().toString())
+        var database = BossDatabase.open(context)
+        val owner = EmployeeId(UUID.randomUUID().toString())
+        val executor = EmployeeId(UUID.randomUUID().toString())
         val births = listOf(
-            WorkerLaunch(
+            EmployeeLaunch(
                 owner,
-                RoleKey("sentry"),
-                SentryRole.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
+                TradeKey("sentry"),
+                SentryTrade.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
             ),
-            WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(2)),
+            EmployeeLaunch(executor, TradeKey("executor"), ExecutorTrade.Arguments(2)),
         )
         try {
-            var store = database.workerStore(roles)
-            val components = listOf("worker0", "worker1", "worker2")
+            var store = database.employeeStore(trades)
+            val components = listOf("employee0", "employee1", "employee2")
             store.reserve(births[0], components, null, "test")
             store.reserve(births[1], components, owner, "child-test")
             assertEquals(births, store.all().map { it.launch })
@@ -67,25 +67,25 @@ class ProcessDatabaseTest {
             assertTrue(
                 runCatching {
                     store.reserve(
-                        WorkerLaunch(
-                            WorkerId(UUID.randomUUID().toString()),
-                            RoleKey("executor"),
-                            ExecutorRole.Arguments(2),
+                        EmployeeLaunch(
+                            EmployeeId(UUID.randomUUID().toString()),
+                            TradeKey("executor"),
+                            ExecutorTrade.Arguments(2),
                         ),
                         components,
                         owner,
                         "child-test",
                     )
-                }.exceptionOrNull() is WorkerStore.NameTaken,
+                }.exceptionOrNull() is EmployeeStore.NameTaken,
             )
 
-            val description = WorkerDescription(births[1], "birth", 1234, 10000)
+            val description = EmployeeDescription(births[1], "birth", 1234, 10000)
             store.describe(description)
             val executorComponent = requireNotNull(store.get(executor)?.component)
             store.ready(executor, executorComponent)
             database.close()
-            database = SupervisorDatabase.open(context)
-            store = database.workerStore(roles)
+            database = BossDatabase.open(context)
+            store = database.employeeStore(trades)
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
             assertEquals("birth", store.get(executor)?.instanceToken)
@@ -95,12 +95,12 @@ class ProcessDatabaseTest {
             store.stopping(executor)
             assertTrue(store.dead(executor, executorComponent))
             store.retire(executor)
-            val generic = WorkerLaunch(
-                WorkerId(UUID.randomUUID().toString()),
-                RoleKey("executor"),
-                ExecutorRole.Arguments(2),
+            val generic = EmployeeLaunch(
+                EmployeeId(UUID.randomUUID().toString()),
+                TradeKey("executor"),
+                ExecutorTrade.Arguments(2),
             )
-            assertEquals("worker2", store.reserve(generic, listOf("worker2"), null, null))
+            assertEquals("employee2", store.reserve(generic, listOf("employee2"), null, null))
             assertEquals(generic, store.get(generic.id)?.launch)
             assertNull(store.get(generic.id)?.parent)
         } finally {
@@ -110,25 +110,25 @@ class ProcessDatabaseTest {
     }
 
     @Test
-    fun deviceBootRetiresWorkers() = runBlocking(Dispatchers.IO) {
+    fun deviceBootRetiresEmployees() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "worker-boot-" + UUID.randomUUID()).apply { mkdirs() }
-        val roles = RoleFactoryRegistry.discover(app)
+        val directory = File(app.cacheDir, "employee-boot-" + UUID.randomUUID()).apply { mkdirs() }
+        val trades = TradeFactoryRegistry.discover(app)
         val context = DatabaseContext(app, directory)
-        val database = SupervisorDatabase.open(context)
-        val owner = WorkerId(UUID.randomUUID().toString())
+        val database = BossDatabase.open(context)
+        val owner = EmployeeId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
-            database.workerStore(roles).reserve(
-                WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
-                listOf("worker0"),
+            database.employeeStore(trades).reserve(
+                EmployeeLaunch(owner, TradeKey("sentry"), SentryTrade.Arguments("test", "{}")),
+                listOf("employee0"),
                 null,
                 "test",
             )
             assertEquals(false, database.enterDeviceBoot(10))
-            assertNotNull(database.workers().get(owner))
+            assertNotNull(database.employees().get(owner))
             assertEquals(true, database.enterDeviceBoot(11))
-            assertTrue(database.workers().all().isEmpty())
+            assertTrue(database.employees().all().isEmpty())
         } finally {
             database.close()
             directory.deleteRecursively()
@@ -143,14 +143,14 @@ class ProcessDatabaseTest {
         check(File(root, "bin/busybox").canExecute()) {
             "Provide the rootfs fixture before running this test"
         }
-        withSupervisor(app) { supervisor ->
-            val supervisorPid = app.getSystemService(ActivityManager::class.java)
+        withBoss(app) { boss ->
+            val bossPid = app.getSystemService(ActivityManager::class.java)
                 .runningAppProcesses.single {
-                    it.processName == app.packageName + ":supervisor"
+                    it.processName == app.packageName + ":boss"
                 }.pid
-            assertNoGoRuntime(supervisorPid)
+            assertNoGoRuntime(bossPid)
             val id = "decorfs-rootfs-" + UUID.randomUUID()
-            val container = GuestContainer.create(supervisor, id, decorFSRootSpec(root))
+            val container = GuestContainer.create(boss, id, decorFSRootSpec(root))
             try {
                 val exit = CompletableDeferred<Int>()
                 container.addListener(object : SentryListener {
@@ -172,10 +172,10 @@ class ProcessDatabaseTest {
                     stdio.forEach { it?.close() }
                 }
                 assertEquals(0, withTimeout(60.seconds) { exit.await() })
-                val found = supervisor.find(id)
+                val found = boss.find(id)
                 assertNotNull(found)
                 assertNoGoRuntime(Process.myPid())
-                assertNoGoRuntime(supervisorPid)
+                assertNoGoRuntime(bossPid)
             } finally {
                 container.delete()
             }
@@ -192,29 +192,26 @@ class ProcessDatabaseTest {
         ),
     )
 
-    private suspend fun <T> withSupervisor(
-        context: Context,
-        action: suspend (Supervisor) -> T,
-    ): T {
-        val ready = CompletableDeferred<Supervisor>()
+    private suspend fun <T> withBoss(context: Context, action: suspend (Boss) -> T): T {
+        val ready = CompletableDeferred<Boss>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                ready.complete(SupervisorBinder.asClient(binder))
+                ready.complete(BossBinder.asClient(binder))
             }
 
             override fun onServiceDisconnected(name: ComponentName) = Unit
         }
         check(
             context.bindService(
-                Intent(context, SupervisorService::class.java),
+                Intent(context, BossService::class.java),
                 connection,
                 Context.BIND_AUTO_CREATE,
             ),
         )
         try {
-            val supervisor = withTimeout(30.seconds) { ready.await() }
-            supervisor.listWorkers()
-            return action(supervisor)
+            val boss = withTimeout(30.seconds) { ready.await() }
+            boss.listEmployees()
+            return action(boss)
         } finally {
             context.unbindService(connection)
         }

@@ -49,11 +49,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withResumed
+import com.github.asl.process.BossService
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
-import com.github.asl.worker.SupervisorService
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,7 +104,7 @@ internal object DashboardNotificationDialog {
                 activity.lifecycleScope.launch {
                     activity.lifecycle.withResumed {
                         activity.startForegroundService(
-                            Intent(activity, SupervisorService::class.java),
+                            Intent(activity, BossService::class.java),
                         )
                     }
                 }

@@ -145,7 +145,7 @@ message ExecutorUsageSnapshot {
 }
 
 message ExecutorUsageEntry {
-  string worker_id = 1;
+  string employee_id = 1;
   ExecutorPhase phase = 2;
 }
 

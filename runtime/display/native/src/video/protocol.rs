@@ -1,5 +1,5 @@
 //! Wire protocol shared between Sentry's `/dev/video0` V4L2 M2M driver and the host
-//! `DisplayRole` hardware video decoder (`<socketDir>/video`, `AF_UNIX` + `SOCK_SEQPACKET`).
+//! `DisplayTrade` hardware video decoder (`<socketDir>/video`, `AF_UNIX` + `SOCK_SEQPACKET`).
 
 pub const CODEC_H264: u32 = 1;
 pub const CODEC_HEVC: u32 = 2;

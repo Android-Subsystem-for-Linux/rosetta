@@ -12,7 +12,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.asl.worker.IOUtils
+import com.github.asl.process.IOUtils
 import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream
@@ -35,10 +35,10 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
- * CLI bootstrap, host binary download, and shared Supervisor binding entry in `:supervisor` (so
+ * CLI bootstrap, host binary download, and shared Boss binding entry in `:boss` (so
  * active CLI sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains
- * strictly decoupled over public AIDL. All read paths hand out pipes so compressed APK assets and
- * attach results travel the same way.
+ * strictly decoupled over public Binder RPC. All read paths hand out pipes so compressed APK assets
+ * and attach results travel the same way.
  */
 class DevToolsProvider : ContentProvider() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,7 +46,7 @@ class DevToolsProvider : ContentProvider() {
     private val extensions = DevToolsExtensionRegistry()
     private val providerToken = Binder()
     private lateinit var application: Context
-    private lateinit var connector: SupervisorConnector
+    private lateinit var connector: BossConnector
 
     @Volatile
     private var published = false
@@ -58,7 +58,7 @@ class DevToolsProvider : ContentProvider() {
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
-        connector = SupervisorConnector(application, scope)
+        connector = BossConnector(application, scope)
         if (published) {
             scope.launch {
                 runCatching {

@@ -14,7 +14,7 @@
 ```mermaid
 flowchart TB
     Provider["调用方 / 容器引擎 / 测试夹具"] --> Root["已准备的 rootfs 目录或镜像层"]
-    Root --> OCI["OCI root.path 或 SentryRole.Arguments.rootfs"]
+    Root --> OCI["OCI root.path 或 SentryTrade.Arguments.rootfs"]
     OCI --> DecorFS["Sentry / decorfs：固定宿主源"]
     DecorFS --> VFS["Sentry：guest VFS"]
     VFS --> ELF["标准 execve / ELF 装载"]
@@ -30,7 +30,7 @@ flowchart TB
 
 ### 分层 rootfs
 
-容器引擎等调用方通过 `SentryRole.Arguments.rootfs`（格式同 containerd `CreateTaskRequest.rootfs`）传递镜像层挂载列表；非空时 OCI spec 的 `root.path` 不使用。因宿主无 `mount(2)` 权限，overlay 在 Sentry 内由 gVisor overlay 组装，每层都是普通的 decorfs 挂载：
+容器引擎等调用方通过 `SentryTrade.Arguments.rootfs`（格式同 containerd `CreateTaskRequest.rootfs`）传递镜像层挂载列表；非空时 OCI spec 的 `root.path` 不使用。因宿主无 `mount(2)` 权限，overlay 在 Sentry 内由 gVisor overlay 组装，每层都是普通的 decorfs 挂载：
 
 | 挂载 | 组装方式 |
 |---|---|
@@ -79,11 +79,11 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant S as Sentry / boot
-    participant U as Supervisor
+    participant U as Boss
     participant K as Android 内核
     participant E as executor
-    S->>U: 启动内核时请求一次 WorkerHost.openAssetFd("mnt.erofs")
-    opt Supervisor 首次打开 mnt.erofs
+    S->>U: 启动内核时请求一次 EmployeeHost.openAssetFd("mnt.erofs")
+    opt Boss 首次打开 mnt.erofs
         U->>K: 用 AssetFileDescriptor 注册只读 AppFuse 代理
         K-->>U: 原始 proxy FD（偏移 0）
         U->>K: PROT_READ + MAP_SHARED 试映射一页并解除
@@ -100,7 +100,7 @@ sequenceDiagram
     E->>K: 直接按镜像内偏移 mmap
 ```
 
-- **AppFuse 优先与单次判定**：Supervisor（与 `:workerN` 同 UID、同 SELinux 域）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则将 `mnt.erofs` 复制到 `<cacheDir>/asset-fd/` 打开后立即 `unlink`（Supervisor 每次启动先清理该目录）。成功打开的原件 FD 由 Supervisor 缓存至进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
+- **AppFuse 优先与单次判定**：Boss（与 `:employeeN` 同 UID、同 SELinux 域）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则将 `mnt.erofs` 复制到 `<cacheDir>/asset-fd/` 打开后立即 `unlink`（Boss 每次启动先清理该目录）。成功打开的原件 FD 由 Boss 缓存至进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
 - **零补丁上游 EROFS 挂载**：`boot.New` 以 `ifd=<fd>` 与固定 `checkpoint.ResourceID` 创建只读断开挂载 `r.resourceMount`；容器构建挂载命名空间时将其只读挂入 `/mnt/asl`，并在 OCI `bind` 源落在 `<dataDir>/assets/...` 且声明 `ro` 时（例如 `--init` 绑定 `opt/init/tini` 到 `/sbin/docker-init`）直接从 `r.resourceMount` 派生只读子挂载。当镜像 FD 位于 AppFuse（`FUSE_SUPER_MAGIC`）时，上游 `fsimpl/erofs` 自动对 `read()` 走 `pread`、对 ELF/SO 装载走 `mmap`。
 - **standalone 模式**：从同源 `go:embed mnt.erofs` 写入匿名 memfd。
 - **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,display,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示与图形架构](../media/architecture.md)。
@@ -113,7 +113,7 @@ sequenceDiagram
 - **`assets/host/devtools`**：与 `mnt.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `mnt.erofs`、`go:embed` 或容器 `/mnt/asl/`）。
 - **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 `mnt.erofs` 或容器。
 
-`DevToolsProvider`（`:supervisor` 进程）提供三条路由：
+`DevToolsProvider`（`:boss` 进程）提供三条路由：
 
 - `/host/devtools`：经 `AssetManager.open` 流式写入新管道供宿主机拉取（无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
 - `/attach/<port>/<token>`：runsc 接入握手，见[启动握手与流协议](../devtools/protocol.md)；

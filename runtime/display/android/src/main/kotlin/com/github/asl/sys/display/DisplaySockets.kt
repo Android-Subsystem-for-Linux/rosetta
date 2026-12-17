@@ -27,14 +27,14 @@ object DisplaySockets {
     }
 
     @JvmStatic
-    fun workerName(containerId: String): String = "display:$containerId"
+    fun employeeName(containerId: String): String = "display:$containerId"
 
     @JvmStatic
-    fun workerNameCandidates(containerId: String): List<String> =
-        listOf(workerName("moby:$containerId"), workerName(containerId))
+    fun employeeNameCandidates(containerId: String): List<String> =
+        listOf(employeeName("moby:$containerId"), employeeName(containerId))
 
     @JvmStatic
-    fun containerIdFromWorkerName(name: String): String =
+    fun containerIdFromEmployeeName(name: String): String =
         name.removePrefix("display:moby:").removePrefix("display:")
 
     private const val HEX = "0123456789abcdef"

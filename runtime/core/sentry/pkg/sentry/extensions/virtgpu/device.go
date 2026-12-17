@@ -89,7 +89,7 @@ func (d *Device) Close() {
 }
 
 // HostCaps summarizes hardware graphics and media capabilities reported by the
-// host DisplayRole Kumquat server.
+// host DisplayTrade Kumquat server.
 type HostCaps struct {
 	HasVulkan      bool
 	HasZink        bool

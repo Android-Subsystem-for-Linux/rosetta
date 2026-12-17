@@ -6,6 +6,12 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.process.Boss
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeInfo
+import com.github.asl.process.parcel.EmployeeRequest
+import com.github.asl.process.parcel.NamedEmployee
+import com.github.asl.process.parcel.SharedByteStream
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -19,14 +25,8 @@ import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
 import com.github.asl.sys.core.SentryListenerBinder
-import com.github.asl.sys.core.SentryRole
+import com.github.asl.sys.core.SentryTrade
 import com.github.asl.sys.core.parcel.SentryState
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.parcel.NamedWorker
-import com.github.asl.worker.parcel.SharedByteStream
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerInfo
-import com.github.asl.worker.parcel.WorkerRequest
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -48,7 +48,7 @@ import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
 internal class DevToolsCommand(
-    private val supervisor: Supervisor,
+    private val boss: Boss,
     private val extensions: DevToolsExtensionRegistry,
     private val session: DevToolsSession,
 ) {
@@ -147,7 +147,7 @@ internal class DevToolsCommand(
 
             Start.CommandCase.DELETE -> {
                 val id = named(start.delete.containerId).info.id
-                supervisor.stopWorker(id)
+                boss.stopEmployee(id)
             }
 
             Start.CommandCase.PAUSE ->
@@ -220,20 +220,20 @@ internal class DevToolsCommand(
         }
     }
 
-    private suspend fun named(id: String): NamedWorker = checkNotNull(
-        supervisor.find(id),
+    private suspend fun named(id: String): NamedEmployee = checkNotNull(
+        boss.find(id),
     ) { "容器不存在: $id" }
 
-    /** The Sentry of a runsc container, a named top-level Worker. */
+    /** The Sentry of a runsc container, a named top-level Employee. */
     private suspend fun container(id: String): SentryControl = SentryControlBinder.asClient(
         checkNotNull(named(id).endpoint) { "容器 $id 的 Sentry 已经退出" },
     )
 
-    private class Created(val worker: WorkerId, val sentry: SentryControl)
+    private class Created(val employee: EmployeeId, val sentry: SentryControl)
 
     /**
      * The exit code of the container's init. When the Sentry dies first, the code is the one
-     * that it reported to Supervisor before dying, or the kill status.
+     * that it reported to Boss before dying, or the kill status.
      */
     private inner class ExitWatch(private val id: String, private val sentry: SentryControl) :
         AutoCloseable {
@@ -261,14 +261,14 @@ internal class DevToolsCommand(
             exit.onAwait { it }
             died.onAwait {
                 val recorded = try {
-                    supervisor.find(id)?.info?.exitCode
+                    boss.find(id)?.info?.exitCode
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
                     Log.w(TAG, "Reading the exit code of $id failed", error)
                     null
                 }
-                recorded ?: WorkerInfo.KILLED_EXIT_CODE
+                recorded ?: EmployeeInfo.KILLED_EXIT_CODE
             }
         }
 
@@ -280,12 +280,12 @@ internal class DevToolsCommand(
     }
 
     private suspend fun create(config: ContainerConfig): Created {
-        val arguments = SentryRole.Arguments(
+        val arguments = SentryTrade.Arguments(
             config.containerId,
             config.specJson,
             bundlePath = if (config.hasBundlePath()) config.bundlePath else null,
         )
-        val spawned = supervisor.spawn(WorkerRequest(SENTRY, arguments, config.containerId))
+        val spawned = boss.spawn(EmployeeRequest(SENTRY, arguments, config.containerId))
         var initialized = false
         try {
             val sentry = SentryControlBinder.asClient(spawned.endpoint)
@@ -309,12 +309,12 @@ internal class DevToolsCommand(
             started = true
             return 0
         } finally {
-            if (!started) stopBestEffort(created.worker)
+            if (!started) stopBestEffort(created.employee)
         }
     }
 
-    private suspend fun stopBestEffort(id: WorkerId) = withContext(NonCancellable) {
-        runCatching { supervisor.stopWorker(id) }.onFailure {}
+    private suspend fun stopBestEffort(id: EmployeeId) = withContext(NonCancellable) {
+        runCatching { boss.stopEmployee(id) }.onFailure {}
     }
 
     private suspend fun processes(request: Ps) {
@@ -330,8 +330,8 @@ internal class DevToolsCommand(
     }
 
     private suspend fun listContainers(request: ListContainers) {
-        val ids = supervisor.listWorkers()
-            .filter { it.role == SENTRY && it.parent == null }
+        val ids = boss.listEmployees()
+            .filter { it.trade == SENTRY && it.parent == null }
             .mapNotNull { it.name }
         val containers = coroutineScope {
             ids.map { id ->
@@ -369,18 +369,18 @@ internal class DevToolsCommand(
         val state: Int,
         val exitCode: Int,
         val pid: Int?,
-        val arguments: SentryRole.Arguments,
+        val arguments: SentryTrade.Arguments,
     ) {
         fun json() = ContainerSummary(id, statusName(state), exitCode)
     }
 
     private suspend fun summaryOrNull(id: String): Summary? {
-        val worker = supervisor.find(id) ?: return null
-        val arguments = worker.launch.arguments as SentryRole.Arguments
-        val endpoint = worker.endpoint ?: return Summary(
+        val employee = boss.find(id) ?: return null
+        val arguments = employee.launch.arguments as SentryTrade.Arguments
+        val endpoint = employee.endpoint ?: return Summary(
             id,
             SentryState.STATE_STOPPED,
-            worker.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE,
+            employee.info.exitCode ?: EmployeeInfo.KILLED_EXIT_CODE,
             null,
             arguments,
         )
@@ -388,11 +388,11 @@ internal class DevToolsCommand(
             val state = SentryControlBinder.asClient(endpoint).state()
             Summary(id, state.state, state.exitCode, state.pid, arguments)
         } catch (_: DeadObjectException) {
-            val refreshed = supervisor.find(id) ?: return null
+            val refreshed = boss.find(id) ?: return null
             Summary(
                 id,
                 SentryState.STATE_STOPPED,
-                refreshed.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE,
+                refreshed.info.exitCode ?: EmployeeInfo.KILLED_EXIT_CODE,
                 null,
                 arguments,
             )
@@ -541,10 +541,10 @@ internal class DevToolsCommand(
 
     private suspend fun waitForContainer(id: String): Int {
         session.stopInput()
-        val worker = named(id)
-        val endpoint = worker.endpoint
+        val employee = named(id)
+        val endpoint = employee.endpoint
         if (endpoint == null) {
-            val code = worker.info.exitCode ?: WorkerInfo.KILLED_EXIT_CODE
+            val code = employee.info.exitCode ?: EmployeeInfo.KILLED_EXIT_CODE
             stdout(Json.encodeToString(WaitResult(id, code)) + "\n")
             return 0
         }
@@ -576,7 +576,7 @@ internal class DevToolsCommand(
             withContext(NonCancellable + Dispatchers.IO) {
                 stdio.finish()
                 watch?.close()
-                created?.let { stopBestEffort(it.worker) }
+                created?.let { stopBestEffort(it.employee) }
             }
         }
     }
@@ -594,7 +594,7 @@ internal class DevToolsCommand(
             running = started
             val exit = CompletableDeferred<Int>()
             val recipient = IBinder.DeathRecipient {
-                exit.complete(WorkerInfo.KILLED_EXIT_CODE)
+                exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
             }
             death = recipient
             try {
@@ -605,7 +605,7 @@ internal class DevToolsCommand(
                     }
                 })
             } catch (_: DeadObjectException) {
-                exit.complete(WorkerInfo.KILLED_EXIT_CODE)
+                exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
             }
             exit.await().also { completed = true }
         } finally {
@@ -631,7 +631,7 @@ internal class DevToolsCommand(
 
     private companion object {
         const val TAG = "DevToolsCommand"
-        val SENTRY = SentryRole.Factory().key
+        val SENTRY = SentryTrade.Factory().key
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)

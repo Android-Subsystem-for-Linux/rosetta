@@ -1,6 +1,6 @@
 # runtime/core 的约定
 
-本文件是 `runtime/core/sentry/`（Go）、`framework/binder/`（通用协程 Binder RPC 框架）、`framework/worker/`（通用多进程 Worker 框架）与 `runtime/core/android/`（Kotlin）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/core/shim/AGENTS.md](shim/AGENTS.md)。
+本文件是 `runtime/core/sentry/`（Go）、`framework/binder/`（通用协程 Binder RPC 框架）、`framework/process/`（通用多进程 Boss/Employee 框架）与 `runtime/core/android/`（Kotlin）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/core/shim/AGENTS.md](shim/AGENTS.md)。
 
 ## `platform/asl` 执行平台
 
@@ -9,23 +9,23 @@
 - DBT 的代码缓存一致性与整窗 `munmap` 清理归执行端，不添加内核通知、写入协调或专用重置 RPC。
 - 扩展平台与协议契约前先核对能否在现有机制或执行端内解决；确需变更时同步更新 `platform/asl/wire`、双端实现与文档。
 
-## 进程与 Worker
+## 进程与 Boss / Employee
 
-- SupervisorService 是唯一 FGS，位于 `:supervisor`，只管理 Worker 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Worker 的死亡记录、组件压力和常驻角色；不认识容器、Docker 或 runsc。`DevToolsProvider` 属于 `//devtools/android`，运行在 `:supervisor` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，仅经公开 `@BinderService` 接口使用管理能力，不依赖 Supervisor 内部对象或私有作用域。
-- 容器引擎是常驻角色 `engine`，独占一个 Worker 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、`DevToolsProvider` 与 App 直接调用 `SentryControl`，Sentry 经自己的 `WorkerHost` 创建 executor 子进程。
-- content 触发连接：`DevToolsProvider.openFile` 同步登记会话并立即返回 `AttachResult.accepted`，随后建立唯一一条认证 gRPC 流；Provider 用 Application Context 维护唯一共享 `flags=0` 绑定（不使用 BIND_AUTO_CREATE，死绑定先解除后重绑），Supervisor 未就绪时经 gRPC `StartSupervisor` 通知宿主机执行 `adb shell am start-foreground-service`。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
-- Supervisor 内部初始化沿用原管理调用的等待，不新增状态接口。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
-- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
-- 两层进程架构（Worker / Role）：
-  - **通用框架层**：`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）承载纯 Kotlin `@BinderService`/`@Oneway` 协程 Binder RPC 注解、KSP2 生成器、多路复用回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub` 与 `BinderCallbackRegistry`；`framework/worker/{annotations,ksp,runtime}`（包 `com.github.asl.worker`）承载 `SupervisorService`、`WorkerService`、组件池（KSP）、`WorkerManager`、`WorkerTree`、`WorkerStore`、`SupervisorDatabase`（`supervisor.db`）、`RoleFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`、`Role`/`RoleFactory`/`WorkerEnvironment` 及全部通用契约（`SharedByteStream`/`WorkerId`/`WorkerLaunch`/`Supervisor`/`WorkerControl`/`WorkerHost`）。
-  - **业务角色层**（`//runtime/core/android`，包 `com.github.asl.sys.core`）：只保留核心角色实现（`engine`、`sentry`、`executor`）及其辅助类与 Go/资产；外挂可选角色模块（`//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/worker/runtime` 与 `//framework/binder/runtime`。
-  - **SPI 与 DI 接入**：所有角色通过 `@AutoService(RoleFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `WorkerModule` 以 `@Singleton RoleFactoryRegistry` 注入（不维护静态单例）；`WorkerService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`WorkerEntryPoint`）而非 `@AndroidEntryPoint`。
-  - **命名与状态**：子 Worker 可携带全局唯一 `name` 供 `Supervisor.find` 查找，死亡时直接退役（仅顶层非持久化命名 Worker 保留 `DEAD` 退出码记录）；Role 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
-- Worker 使用普通应用 UID，每个活进程只装一个固定角色（核心有 `engine`、`sentry`、`executor`，外挂可选角色有 `audio`、`display`），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
-- KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
-- 允许 Worker 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Role 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
-- 空闲 stub 属于原 sentry，仍占 Worker 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
-- Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、父进程与启动配置固定。WorkerService 提供共同的 `WorkerControl` 连接/自终止，业务走角色专属接口；每个 Worker 只凭自己的 `WorkerHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。认养沿进程树核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
+- `BossService` 是唯一 FGS，位于 `:boss`，只管理 Employee 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Employee 的死亡记录、组件压力和常驻工种；不认识容器、Docker 或 runsc。`DevToolsProvider` 属于 `//devtools/android`，运行在 `:boss` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，仅经公开 `@BinderService` 接口使用管理能力，不依赖 Boss 内部对象或私有作用域。
+- 容器引擎是常驻工种 `engine`，独占一个 Employee 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、`DevToolsProvider` 与 App 直接调用 `SentryControl`，Sentry 经自己的 `EmployeeHost` 创建 executor 子进程。
+- content 触发连接：`DevToolsProvider.openFile` 同步登记会话并立即返回 `AttachResult.accepted`，随后建立唯一一条认证 gRPC 流；Provider 用 Application Context 维护唯一共享 `flags=0` 绑定（不使用 BIND_AUTO_CREATE，死绑定先解除后重绑），Boss 未就绪时经 gRPC `StartBoss` 通知宿主机执行 `adb shell am start-foreground-service`。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
+- Boss 内部初始化沿用原管理调用的等待，不新增状态接口。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
+- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Employee 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
+- 两层进程架构（Employee / Trade）：
+  - **通用框架层**：`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）承载纯 Kotlin `@BinderService`/`@Oneway` 协程 Binder RPC 注解、KSP2 生成器、多路复用回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub` 与 `BinderCallbackRegistry`；`framework/process/{annotations,ksp,runtime}`（包 `com.github.asl.process`）承载 `BossService`、`EmployeeService`、组件池（KSP）、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及全部通用契约（`SharedByteStream`/`EmployeeId`/`EmployeeLaunch`/`Boss`/`EmployeeControl`/`EmployeeHost`）。
+  - **业务工种层**（`//runtime/core/android`，包 `com.github.asl.sys.core`）：只保留核心工种实现（`engine`、`sentry`、`executor`）及其辅助类与 Go/资产；外挂可选工种模块（`//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/process/runtime` 与 `//framework/binder/runtime`。
+  - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。
+  - **命名与状态**：子 Employee 可携带全局唯一 `name` 供 `Boss.find` 查找，死亡时直接退役（仅顶层非持久化命名 Employee 保留 `DEAD` 退出码记录）；Trade 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
+- Employee 使用普通应用 UID，每个活进程只装一个固定工种（核心有 `engine`、`sentry`、`executor`，外挂可选工种有 `audio`、`display`），工种不混载、不互换。新工种实现 Trade 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央工种枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
+- KSP 只生成普通 Service 子类、进程名与索引。统一 EmployeeService 组件池上限 512。
+- 允许 Employee 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Trade 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
+- 空闲 stub 属于原 sentry，仍占 Employee 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
+- Boss 的启动记录是生命周期身份的权威来源；活进程的工种、父进程与启动配置固定。EmployeeService 提供共同的 `EmployeeControl` 连接/自终止，业务走工种专属接口；每个 Employee 只凭自己的 `EmployeeHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。认养沿进程树核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ## 资源
 
@@ -33,10 +33,10 @@
 - Go mobile 产品的 APK 资产读取与挂载：
   - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
   - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
-  - **单 FD 交付与回退**：`mnt.erofs` 由 Supervisor 缓存唯一原件 FD 至进程退出并经 AIDL 交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Supervisor 判定，Go 侧不探测。
+  - **单 FD 交付与回退**：`mnt.erofs` 由 Boss 缓存唯一原件 FD 至进程退出并经 Binder RPC 交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Boss 判定，Go 侧不探测。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
-- 资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
+- 资源来源不随内存文件或工种重构改变；任何冲突立即报告并取得确认。
 
 ## 文件元数据
 
@@ -48,7 +48,7 @@
 
 - 动态 MemoryFile 直接使用普通 memfd，创建失败返回错误；没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
 - 不删除上游 pgalloc 的通用能力，也不删除独立的 Android statx/membarrier/I/O 兼容。
-- 内存以最后一个 FD/映射释放为准；不承诺只重启 Supervisor 就能全部回收。
+- 内存以最后一个 FD/映射释放为准；不承诺只重启 Boss 就能全部回收。
 
 ## Go
 
@@ -57,7 +57,7 @@
 
 ## Kotlin
 
-- `runtime/core/android` 的 Kotlin 部分负责各 Role 实现，全部在 `com.github.asl.sys.core` 包；通用进程架构层在 `framework/worker/runtime`（`com.github.asl.worker`）。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
-- SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder 桥接不剥离父 Job。
+- `runtime/core/android` 的 Kotlin 部分负责各 Trade 实现，全部在 `com.github.asl.sys.core` 包；通用进程架构层在 `framework/process/runtime`（`com.github.asl.process`）。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
+- BossService 与 EmployeeService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；EmployeeManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder 桥接不剥离父 Job。
 - 管理链、DAO、事务、等待、跨进程协程 RPC（`framework/binder` 的 `@BinderService` + `BinderReplyRouter`）与反向 gobind 代理（实现生成的 `Suspend*` 接口并经 `toGobind(scope)` 交给 Go）统一使用挂起函数与协程 Mutex。所有产品 Binder 服务端禁止使用 `runBlocking`：阻塞/挂起/I/O 接口声明为 `@BinderService` 内的 `suspend fun`，由 KSP 生成的 `BinderRpcStub` 派发至 `scope`，纯内存瞬时热路径声明为普通同步函数直接由 `BinderRpcStub.dispatchSync` 统一映射异常；`runBlocking` 只用于不可避开的 Android 框架同步回调（如 `ContentProvider.openFile`、`SurfaceHolder.Callback.surfaceDestroyed`）与测试，不在挂起领域或反向 gobind 回调里使用。Binder 的 UID/PID 在进入协程前同步捕获。
-- Parcelable 只用于 IPC，不把 Parcel 字节持久化；Worker 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。
+- Parcelable 只用于 IPC，不把 Parcel 字节持久化；Employee 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。

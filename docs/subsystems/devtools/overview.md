@@ -4,18 +4,18 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:supervisor` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `WorkerTree`/Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
+Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
 
 ```mermaid
 flowchart TB
     CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc / display（DevToolsEdge gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
-        P["DevToolsProvider<br/>（:supervisor 进程）"]
-        S["SupervisorService<br/>（:supervisor 唯一 FGS）"]
+        P["DevToolsProvider<br/>（:boss 进程）"]
+        S["BossService<br/>（:boss 唯一 FGS）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
-        Eng["EngineRole<br/>dockerd + containerd"]
+        Eng["EngineTrade<br/>dockerd + containerd"]
         App["主进程宿主<br/>DisplayExtension (@BinderService)"]
-        P -->|"Supervisor"| S
+        P -->|"Boss"| S
         P -->|"SentryControl"| W
         App -->|"call() 注册扩展 Binder"| P
         P -->|"DisplayExtension 协程 RPC"| App
@@ -46,7 +46,7 @@ flowchart TB
 
 ## `devtools docker`
 
-`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`），经 `adb forward` 直连设备端 `EngineRole` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`），经 `adb forward` 直连设备端 `EngineTrade` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
 
 ---
 
@@ -54,8 +54,8 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
-- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.asl.rosetta/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:supervisor` 内的 `DevToolsCommand`；
-- 主进程 `MainStage` 实现 `@BinderService` 扩展点 `DisplayExtension`，由 `DevToolsExtensions.register` 经 unstable `ContentProviderClient.call()` 注册至 `DevToolsProvider`（通过 `IBinder.linkToDeath` 自动清理死进程、借助 `ContentObserver` + `pingBinder()` 在 `:supervisor` 重启后自愈补注册）；`DevToolsCommand` 直接通过 `framework/binder` 协程 RPC 调用 `DisplayExtension.open` / `close`，无需额外导出 Activity、清单组件或有序广播。
+- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.asl.rosetta/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:boss` 内的 `DevToolsCommand`；
+- 主进程 `MainStage` 实现 `@BinderService` 扩展点 `DisplayExtension`，由 `DevToolsExtensions.register` 经 unstable `ContentProviderClient.call()` 注册至 `DevToolsProvider`（通过 `IBinder.linkToDeath` 自动清理死进程、借助 `ContentObserver` + `pingBinder()` 在 `:boss` 重启后自愈补注册）；`DevToolsCommand` 直接通过 `framework/binder` 协程 RPC 调用 `DisplayExtension.open` / `close`，无需额外导出 Activity、清单组件或有序广播。
 
 ---
 
@@ -64,13 +64,13 @@ flowchart TB
 | 层 | 负责什么 |
 |---|---|
 | 宿主 CLI（`devtools runsc`） | 命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdio 与退出码 |
-| `DevToolsProvider`（`devtools/android/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Supervisor` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
-| Supervisor 管理层 | Worker 进程树：命名顶层 Worker、级联停止、死亡记录与退出码；不感知 CLI、`port`/`token`、gRPC 或容器语义 |
+| `DevToolsProvider`（`devtools/android/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Boss` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
+| Boss 管理层 | Employee 进程树：命名顶层 Employee、级联停止、死亡记录与退出码；不感知 CLI、`port`/`token`、gRPC 或容器语义 |
 
 ```mermaid
 flowchart TB
     D["1. 选择并固定 adb 设备序列号"] --> C["2. content read /attach<br/>同步返回 AttachResult{accepted}"]
-    C --> G["3. 建立认证 h2c gRPC 流<br/>（冷启动按需 StartSupervisor）→ SupervisorConnected"]
+    C --> G["3. 建立认证 h2c gRPC 流<br/>（冷启动按需 StartBoss）→ BossConnected"]
     G --> Start["4. 提交唯一业务 Start<br/>双向转发 stdio 并以 Exit 退出"]
 ```
 
@@ -112,7 +112,7 @@ devtools runsc help run
 | `runsc --network sandbox\|none` | 置于 `runsc` 后、子命令前，写入 OCI `dev.gvisor.flag.network` annotation；冲突或 `--network=host` 报错，见[容器网络](../kernel/network.md#网络模式) |
 | `run [--detach] [--bundle <目录>] <ID>` | 读取宿主机 bundle `config.json` 创建并运行容器；`--detach` 启动成功即返回 0 并保留容器，失败则删除 |
 | `sandboxexec --rootfs <Android 目录> --options <宿主机文件> [--cwd <guest 目录>] -- <程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
-| `create --bundle <目录> <ID>` / `start <ID>` | `create` 创建容器但不执行 init，由 Supervisor 持为命名顶层 Worker；`start` 启动已创建容器并立即返回 0 |
+| `create --bundle <目录> <ID>` / `start <ID>` | `create` 创建容器但不执行 init，由 Boss 持为命名顶层 Employee；`start` 启动已创建容器并立即返回 0 |
 | `port-forward [--stream <宿主机 Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
 | `checkpoint` / `restore` / `statefile` | 保存/恢复 checkpoint 镜像（`--image-path` 为 Android 目录）或本机检查镜像头，见 [checkpoint 与 restore](../kernel/checkpoint.md) |
 | `kill [--all] <ID> [信号]` | 向 init 或全部进程发送 Linux ABI 信号（默认 `TERM`） |
@@ -135,7 +135,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### `state`
 
-`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Supervisor.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（Android Sentry PID）、`annotations` 与 Rosetta 扩展 `exitCode`（`stopped` 时返回）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
+`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Boss.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（Android Sentry PID）、`annotations` 与 Rosetta 扩展 `exitCode`（`stopped` 时返回）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
 
 #### `spec` 与 `sandboxexec`
 
@@ -146,7 +146,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 - **分离模式**（`start`、`run --detach`、`restore --detach`）：stdin 立即 EOF，stdout/stderr 丢弃，由 Sentry 自建管道（保证 checkpoint/restore 前后宿主 FD 类型一致），不提供 TTY；init 退出后保留 `stopped` 状态与退出码直至 `delete`。
 - **`exec`**：从容器创建时的 OCI `process` 继承 env、cwd、UID/GID、附加组、capabilities 与 umask；`--cwd`/`--env` 仅影响本次 exec，不支持 `--user`。
-- **`wait` 与进程死亡**：`wait` 订阅退出通知不持有容器生命周期；Sentry 在报告退出码前意外死亡记 137。Supervisor 死亡会立即中断活跃 gRPC 流，但 `retainSelf=true` 的容器 Sentry 保持存活，Supervisor 重启认养后可继续查询或删除。
+- **`wait` 与进程死亡**：`wait` 订阅退出通知不持有容器生命周期；Sentry 在报告退出码前意外死亡记 137。Boss 死亡会立即中断活跃 gRPC 流，但 `retainSelf=true` 的容器 Sentry 保持存活，Boss 重启认养后可继续查询或删除。
 
 #### `port-forward`
 

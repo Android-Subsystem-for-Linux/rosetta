@@ -15,11 +15,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.process.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.worker.QueuedWork
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 import kotlin.coroutines.resume

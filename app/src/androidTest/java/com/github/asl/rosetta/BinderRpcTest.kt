@@ -5,24 +5,24 @@ import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.process.Boss
+import com.github.asl.process.BossBinder
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeInfo
+import com.github.asl.process.parcel.EmployeeRequest
+import com.github.asl.process.parcel.NamedEmployee
+import com.github.asl.process.parcel.ProcessState
+import com.github.asl.process.parcel.SpawnedEmployee
+import com.github.asl.process.parcel.TradeKey
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.core.EngineControlBinder
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionControlBinder
 import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.ExecutorRole
+import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.display.DisplaySessionListener
 import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.display.DisplayState
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.SupervisorBinder
-import com.github.asl.worker.parcel.NamedWorker
-import com.github.asl.worker.parcel.ProcessState
-import com.github.asl.worker.parcel.RoleKey
-import com.github.asl.worker.parcel.SpawnedWorker
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerInfo
-import com.github.asl.worker.parcel.WorkerRequest
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -55,9 +55,9 @@ class BinderRpcTest {
     fun wireCodecRoundTripsPayloadsAndCallbacks() = runBlocking(Dispatchers.IO) {
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val workerInfo = WorkerInfo(
-                id = WorkerId("worker-codec-1"),
-                role = RoleKey("executor"),
+            val employeeInfo = EmployeeInfo(
+                id = EmployeeId("employee-codec-1"),
+                trade = TradeKey("executor"),
                 state = ProcessState.READY,
                 name = "codec-test",
                 component = null,
@@ -66,24 +66,24 @@ class BinderRpcTest {
                 uid = 10000,
                 exitCode = null,
             )
-            val stub = SupervisorBinder.asBinder(
-                object : Supervisor {
-                    override suspend fun listWorkers(): List<WorkerInfo> = listOf(workerInfo)
+            val stub = BossBinder.asBinder(
+                object : Boss {
+                    override suspend fun listEmployees(): List<EmployeeInfo> = listOf(employeeInfo)
 
-                    override suspend fun spawn(request: WorkerRequest): SpawnedWorker =
+                    override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
                         error("unused")
 
-                    override suspend fun find(name: String): NamedWorker? = null
+                    override suspend fun find(name: String): NamedEmployee? = null
 
-                    override suspend fun stopWorker(id: WorkerId) = Unit
+                    override suspend fun stopEmployee(id: EmployeeId) = Unit
                 },
                 serverScope,
             )
-            val client = SupervisorBinder.asClient(stub)
-            assertEquals(SupervisorBinder.DESCRIPTOR, stub.interfaceDescriptor)
-            assertEquals(listOf(workerInfo), client.listWorkers())
+            val client = BossBinder.asClient(stub)
+            assertEquals(BossBinder.DESCRIPTOR, stub.interfaceDescriptor)
+            assertEquals(listOf(employeeInfo), client.listEmployees())
             assertNull(client.find("missing"))
-            client.stopWorker(workerInfo.id)
+            client.stopEmployee(employeeInfo.id)
 
             val receivedSignal = AtomicInteger(0)
             val sessionClient = ExecSessionControlBinder.asClient(
@@ -193,27 +193,27 @@ class BinderRpcTest {
     }
 
     @Test
-    fun crossProcessSupervisorAndWorkerRpcRoundTrip() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withSupervisor(context) { guest ->
-            val supervisor = guest.supervisor
+    fun crossProcessBossAndEmployeeRpcRoundTrip() = runBlocking(Dispatchers.IO) {
+        UpstreamGuest.withBoss(context) { guest ->
+            val boss = guest.boss
             val missing = "missing-async-${UUID.randomUUID()}"
-            assertNull(supervisor.find(missing))
+            assertNull(boss.find(missing))
 
             // Exercise multiplexed reply router across repeated cross-process suspend calls.
             repeat(50) {
-                supervisor.listWorkers()
+                boss.listEmployees()
             }
 
             val name = "async-exec-${UUID.randomUUID()}"
-            val spawned = supervisor.spawn(
-                WorkerRequest(ExecutorRole.Factory().key, ExecutorRole.Arguments(2), name),
+            val spawned = boss.spawn(
+                EmployeeRequest(ExecutorTrade.Factory().key, ExecutorTrade.Arguments(2), name),
             )
             try {
                 val duplicate = runCatching {
-                    supervisor.spawn(
-                        WorkerRequest(
-                            ExecutorRole.Factory().key,
-                            ExecutorRole.Arguments(2),
+                    boss.spawn(
+                        EmployeeRequest(
+                            ExecutorTrade.Factory().key,
+                            ExecutorTrade.Arguments(2),
                             name,
                         ),
                     )
@@ -223,23 +223,23 @@ class BinderRpcTest {
                     duplicate is IllegalStateException,
                 )
 
-                val found = supervisor.find(name)
+                val found = boss.find(name)
                 assertNotNull(found)
                 assertEquals(spawned.id, requireNotNull(found).info.id)
-                assertTrue(supervisor.listWorkers().any { it.id == spawned.id })
+                assertTrue(boss.listEmployees().any { it.id == spawned.id })
 
-                val engineEndpoint = supervisor.find("engine")?.endpoint
+                val engineEndpoint = boss.find("engine")?.endpoint
                 if (engineEndpoint != null) {
                     val engine = EngineControlBinder.asClient(engineEndpoint)
                     assertTrue(engine.socketPath().isNotEmpty())
                 }
             } finally {
-                supervisor.stopWorker(spawned.id)
+                boss.stopEmployee(spawned.id)
             }
 
-            assertNull(supervisor.find(name))
+            assertNull(boss.find(name))
             val deadError = runCatching {
-                spawned.worker.service.connect()
+                spawned.employee.service.connect()
             }.exceptionOrNull()
             assertTrue(
                 "Expected DeadObjectException, got $deadError",

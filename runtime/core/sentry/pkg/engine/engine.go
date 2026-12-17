@@ -1,6 +1,6 @@
-// Package engine runs Docker Engine in the engine Worker process: moby's
+// Package engine runs Docker Engine in the engine Employee process: moby's
 // dockerd with containerd embedded in the same process. Each container runs
-// in a Sentry Worker that the Kotlin EngineRole creates as its child.
+// in a Sentry Employee that the Kotlin EngineTrade creates as its child.
 package engine
 
 import (

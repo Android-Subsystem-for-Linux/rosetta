@@ -166,9 +166,9 @@ const (
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry;
-//   - dev.asl.audio=true: bind-mounts the global AudioRole socket directory
+//   - dev.asl.audio=true: bind-mounts the global AudioTrade socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.asl.display=true: bind-mounts the per-container DisplayRole agent
+//   - dev.asl.display=true: bind-mounts the per-container DisplayTrade agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, and injects default display
 //     environment variables.
@@ -215,8 +215,8 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	if dataDir == "" {
 		return fmt.Errorf("%s requested without host data directory", audioAnnotation)
 	}
-	// Create the permanent audio socket directory before AudioRole finishes
-	// starting so concurrent persistent-role startup never races bind mount.
+	// Create the permanent audio socket directory before AudioTrade finishes
+	// starting so concurrent persistent-trade startup never races bind mount.
 	audioDir := filepath.Join(dataDir, "files", "audio")
 	if err := os.MkdirAll(audioDir, 0o700); err != nil {
 		return fmt.Errorf("creating audio parent directory %s: %w", audioDir, err)

@@ -2,9 +2,9 @@ package com.github.asl.rosetta
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.process.Boss
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.parcel.SentryState
-import com.github.asl.worker.Supervisor
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -27,42 +27,42 @@ class RunscWaitTest {
         assumeTrue("Requires the host TestAndroidWait driver", token != null && root != null)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "runsc-wait-$token").apply { check(mkdir()) }
-        UpstreamGuest.withSupervisor(context) { guest ->
+        UpstreamGuest.withBoss(context) { guest ->
             val containers = mutableListOf<GuestContainer>()
             try {
                 val runningID = "wait-α-$token"
                 val stoppedID = "wait-\"stopped\"-$token"
                 val sentryDeathID = "wait-sentry-death-$token"
                 val running = start(
-                    guest.supervisor,
+                    guest.boss,
                     runningID,
                     requireNotNull(root),
                     "sleep",
                     "120",
                 )
                     .also { containers += it }
-                val stopped = start(guest.supervisor, stoppedID, root, "sh", "-c", "exit 37")
+                val stopped = start(guest.boss, stoppedID, root, "sh", "-c", "exit 37")
                     .also { containers += it }
-                val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
+                val sentryDeath = start(guest.boss, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
                 val sentryPID = requireNotNull(
-                    guest.supervisor.listWorkers()
-                        .single { it.id == sentryDeath.worker }.pid,
+                    guest.boss.listEmployees()
+                        .single { it.id == sentryDeath.employee }.pid,
                 )
-                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
+                assertEquals(37, awaitStoppedExitCode(guest.boss, stoppedID))
                 File(directory, "ready.json").writeText(
                     Json.encodeToString(Containers(runningID, stoppedID, sentryDeathID, sentryPID)),
                 )
                 withTimeout(120.seconds) {
                     while (!File(directory, "done").exists()) delay(50.milliseconds)
                 }
-                assertEquals(143, awaitStoppedExitCode(guest.supervisor, runningID))
-                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
+                assertEquals(143, awaitStoppedExitCode(guest.boss, runningID))
+                assertEquals(37, awaitStoppedExitCode(guest.boss, stoppedID))
                 // Keep unused references alive for finally cleanup without triggering warnings.
-                check(running.worker != stopped.worker)
+                check(running.employee != stopped.employee)
                 // The killed Sentry's record stays until it is deleted.
-                val deadWorker = guest.supervisor.find(sentryDeathID)
-                val dead = requireNotNull(deadWorker)
+                val deadEmployee = guest.boss.find(sentryDeathID)
+                val dead = requireNotNull(deadEmployee)
                 assertEquals(null, dead.endpoint)
                 assertEquals(137, dead.info.exitCode)
             } finally {
@@ -73,7 +73,7 @@ class RunscWaitTest {
     }
 
     private suspend fun start(
-        supervisor: Supervisor,
+        boss: Boss,
         id: String,
         root: String,
         vararg arguments: String,
@@ -83,7 +83,7 @@ class RunscWaitTest {
             OciSpec.Root(root),
             OciSpec.Process("/", listOf("/bin/busybox") + arguments),
         )
-        val container = GuestContainer.create(supervisor, id, Json.encodeToString(spec))
+        val container = GuestContainer.create(boss, id, Json.encodeToString(spec))
         var started = false
         try {
             ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
@@ -95,11 +95,11 @@ class RunscWaitTest {
         }
     }
 
-    private suspend fun awaitStoppedExitCode(supervisor: Supervisor, id: String): Int =
+    private suspend fun awaitStoppedExitCode(boss: Boss, id: String): Int =
         withTimeout(30.seconds) {
             var exitCode: Int?
             do {
-                val named = checkNotNull(supervisor.find(id)) { "Container missing: $id" }
+                val named = checkNotNull(boss.find(id)) { "Container missing: $id" }
                 val endpoint = named.endpoint
                 exitCode = if (endpoint == null) {
                     named.info.exitCode
@@ -108,7 +108,7 @@ class RunscWaitTest {
                         SentryControlBinder.asClient(endpoint).state()
                             .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
                     } catch (_: android.os.DeadObjectException) {
-                        // The supervisor publishes the exit code after Binder death.
+                        // The boss publishes the exit code after Binder death.
                         null
                     }
                 }

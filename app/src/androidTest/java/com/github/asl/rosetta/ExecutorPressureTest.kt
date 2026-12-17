@@ -8,27 +8,27 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.process.BossDatabase
+import com.github.asl.process.EmployeeManager
+import com.github.asl.process.EmployeeServiceGroup
+import com.github.asl.process.EmployeeTree
+import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeInfo
+import com.github.asl.process.parcel.EmployeeLaunch
+import com.github.asl.process.parcel.EmployeeRequest
+import com.github.asl.process.parcel.TradeKey
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.ExecutorRole
+import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryRole
+import com.github.asl.sys.core.SentryTrade
 import com.github.asl.sys.core.parcel.SentryState
-import com.github.asl.worker.RoleFactoryRegistry
-import com.github.asl.worker.SupervisorDatabase
-import com.github.asl.worker.WorkerManager
-import com.github.asl.worker.WorkerServiceGroup
-import com.github.asl.worker.WorkerTree
-import com.github.asl.worker.parcel.RoleKey
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerInfo
-import com.github.asl.worker.parcel.WorkerLaunch
-import com.github.asl.worker.parcel.WorkerRequest
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -48,7 +48,7 @@ import org.junit.Test
 
 /** Full reservation pressure with actual active/idle executors, not 512 live processes. */
 class ExecutorPressureTest {
-    @Test fun idlePoolRetainsPeakAndReusesEveryOriginalWorker() = runBlocking(
+    @Test fun idlePoolRetainsPeakAndReusesEveryOriginalEmployee() = runBlocking(
         Dispatchers.IO,
     ) {
         val fixture = Fixture(this)
@@ -59,16 +59,16 @@ class ExecutorPressureTest {
             repeat(6) { sessions += fixture.holdExec(container) }
             val peakRunning = fixture.executors(container, ExecutorPhase.ACTIVE)
             assertEquals(7, peakRunning.size)
-            val peakBinders = peakRunning.associate { it.id to fixture.workerBinder(it.id) }
+            val peakBinders = peakRunning.associate { it.id to fixture.employeeBinder(it.id) }
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
             sessions.clear()
             fixture.awaitIdle(container, count = 4, active = 1)
-            val initWorker = fixture.executors(container, ExecutorPhase.ACTIVE).single()
+            val initEmployee = fixture.executors(container, ExecutorPhase.ACTIVE).single()
             val retainedIdle = fixture.executors(container, ExecutorPhase.IDLE)
             assertEquals(4, retainedIdle.size)
-            val retained = (listOf(initWorker) + retainedIdle)
-                .associate { it.id to fixture.workerBinder(it.id) }
+            val retained = (listOf(initEmployee) + retainedIdle)
+                .associate { it.id to fixture.employeeBinder(it.id) }
             assertTrue(retained.values.all { it.isBinderAlive })
             assertTrue(
                 peakBinders.filterKeys { it !in retained }.values.none { it.isBinderAlive },
@@ -79,7 +79,7 @@ class ExecutorPressureTest {
                 repeat(4) { sessions += fixture.holdExec(container) }
                 val running = fixture.executors(container, ExecutorPhase.ACTIVE)
                 assertEquals(5, running.size)
-                val current = running.associate { it.id to fixture.workerBinder(it.id) }
+                val current = running.associate { it.id to fixture.employeeBinder(it.id) }
                 assertEquals(retained, current)
                 sessions.forEach { it.second.close() }
                 sessions.forEach { fixture.awaitExit(it.first) }
@@ -122,7 +122,7 @@ class ExecutorPressureTest {
             fixture.exec(container)
             fixture.awaitIdle(container)
             val idle = fixture.executors(container, ExecutorPhase.IDLE).single()
-            val original = fixture.workerBinder(idle.id)
+            val original = fixture.employeeBinder(idle.id)
             fixture.tree.stop(idle.id)
             assertFalse("Stop returned before original executor death", original.isBinderAlive)
             fixture.exec(container)
@@ -140,7 +140,7 @@ class ExecutorPressureTest {
             val container = fixture.start(run = false, command = listOf("/missing-init"))
             assertTrue(runCatching { fixture.run(container) }.isFailure)
             fixture.awaitStopped(container)
-            assertTrue(fixture.tree.list().none { it.parent == container.worker })
+            assertTrue(fixture.tree.list().none { it.parent == container.employee })
             fixture.delete(container)
             val replacement = fixture.start()
             fixture.exec(replacement)
@@ -154,7 +154,7 @@ class ExecutorPressureTest {
         val sessions = mutableListOf<Pair<ExecSessionControl, ParcelFileDescriptor>>()
         try {
             val first = fixture.start()
-            val owner = first.worker
+            val owner = first.employee
             repeat(6) { sessions += fixture.holdExec(first) }
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
@@ -163,13 +163,13 @@ class ExecutorPressureTest {
             val active = fixture.executors(first, ExecutorPhase.ACTIVE).single()
             val idle = fixture.executors(first, ExecutorPhase.IDLE)
             assertEquals(4, idle.size)
-            val original = idle.associate { it.id to fixture.workerBinder(it.id) }
+            val original = idle.associate { it.id to fixture.employeeBinder(it.id) }
             fixture.fillReservations(owner)
 
             val second = fixture.start(run = false)
-            assertTrue(fixture.storeRecord(second.worker).component in idle.map { it.component })
+            assertTrue(fixture.storeRecord(second.employee).component in idle.map { it.component })
             fixture.run(second)
-            idle.forEach { assertNull(fixture.database.workers().get(it.id)) }
+            idle.forEach { assertNull(fixture.database.employees().get(it.id)) }
             assertTrue(original.values.none { it.isBinderAlive })
             assertEquals(
                 listOf(active.id),
@@ -280,19 +280,19 @@ class ExecutorPressureTest {
         private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
             mkdirs()
         }
-        private val roles = RoleFactoryRegistry.discover(app)
+        private val trades = TradeFactoryRegistry.discover(app)
         private val context = DatabaseContext(app, directory)
-        val database = SupervisorDatabase.open(context)
-        private val store = database.workerStore(roles)
-        private val workers = WorkerManager(context, store, scope)
-        val tree = WorkerTree(context, workers, database, scope, roles)
+        val database = BossDatabase.open(context)
+        private val store = database.employeeStore(trades)
+        private val employees = EmployeeManager(context, store, scope)
+        val tree = EmployeeTree(context, employees, database, scope, trades)
         private val containers = mutableListOf<Container>()
 
         /** A test container: a named top-level Sentry of this fixture's tree. */
-        class Container(val id: String, val worker: WorkerId, sentry: SentryControl) :
+        class Container(val id: String, val employee: EmployeeId, sentry: SentryControl) :
             SentryControl by sentry
 
-        private val reservations = mutableListOf<Pair<WorkerId, String>>()
+        private val reservations = mutableListOf<Pair<EmployeeId, String>>()
 
         suspend fun start(
             run: Boolean = true,
@@ -325,8 +325,8 @@ class ExecutorPressureTest {
                 ),
             )
             val id = "pressure-" + UUID.randomUUID()
-            val arguments = SentryRole.Arguments(id, Json.encodeToString(spec))
-            val spawned = tree.spawn(WorkerRequest(SENTRY, arguments, id), null)
+            val arguments = SentryTrade.Arguments(id, Json.encodeToString(spec))
+            val spawned = tree.spawn(EmployeeRequest(SENTRY, arguments, id), null)
             val container = Container(
                 id,
                 spawned.id,
@@ -347,18 +347,18 @@ class ExecutorPressureTest {
         }
 
         /** The container's executors in phase, by the Sentry's own report. */
-        suspend fun executors(container: Container, phase: ExecutorPhase): List<WorkerInfo> {
+        suspend fun executors(container: Container, phase: ExecutorPhase): List<EmployeeInfo> {
             val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
                 .executorsList
-                .associate { it.workerId to it.phase }
+                .associate { it.employeeId to it.phase }
             return tree.list().filter {
-                it.parent == container.worker && phases[it.id.value] == phase
+                it.parent == container.employee && phases[it.id.value] == phase
             }
         }
 
-        suspend fun storeRecord(id: WorkerId) = requireNotNull(store.get(id))
+        suspend fun storeRecord(id: EmployeeId) = requireNotNull(store.get(id))
 
-        suspend fun workerBinder(id: WorkerId) = workers.reference(id).binder
+        suspend fun employeeBinder(id: EmployeeId) = employees.reference(id).binder
 
         suspend fun rejectExec(container: Container) {
             val result = runCatching {
@@ -391,7 +391,7 @@ class ExecutorPressureTest {
                         } catch (_: DeadObjectException) {
                             true
                         }
-                    if (stopped && tree.list().none { it.parent == container.worker }) break
+                    if (stopped && tree.list().none { it.parent == container.employee }) break
                     delay(20.milliseconds)
                 }
             }
@@ -479,18 +479,18 @@ class ExecutorPressureTest {
                 }
             }
 
-        suspend fun fillReservations(owner: WorkerId) {
-            val occupied = database.workers().all().mapNotNull { it.component }.toSet()
+        suspend fun fillReservations(owner: EmployeeId) {
+            val occupied = database.employees().all().mapNotNull { it.component }.toSet()
             database.transaction {
-                for (index in 0 until WorkerServiceGroup.Count) {
-                    val component = WorkerServiceGroup.of(index).name
+                for (index in 0 until EmployeeServiceGroup.Count) {
+                    val component = EmployeeServiceGroup.of(index).name
                     if (component in occupied) continue
-                    val id = WorkerId(UUID.randomUUID().toString())
+                    val id = EmployeeId(UUID.randomUUID().toString())
                     store.reserve(
-                        WorkerLaunch(
+                        EmployeeLaunch(
                             id,
-                            RoleKey("executor"),
-                            ExecutorRole.Arguments(NATIVE_THREADS),
+                            TradeKey("executor"),
+                            ExecutorTrade.Arguments(NATIVE_THREADS),
                         ),
                         listOf(component),
                         owner,
@@ -499,7 +499,7 @@ class ExecutorPressureTest {
                     reservations.add(id to component)
                 }
             }
-            assertEquals(WorkerServiceGroup.Count, database.workers().all().size)
+            assertEquals(EmployeeServiceGroup.Count, database.employees().all().size)
         }
 
         suspend fun releaseReservations(count: Int) {
@@ -513,7 +513,7 @@ class ExecutorPressureTest {
         }
 
         suspend fun delete(container: Container) {
-            tree.stop(container.worker)
+            tree.stop(container.employee)
             containers.remove(container)
         }
 
@@ -524,9 +524,9 @@ class ExecutorPressureTest {
                 // Only test-created, unlaunched reservations are removed directly.
                 releaseReservations(reservations.size)
                 containers.toList().asReversed().forEach { delete(it) }
-                assertTrue(database.workers().all().isEmpty())
+                assertTrue(database.employees().all().isEmpty())
             } finally {
-                workers.close()
+                employees.close()
                 tree.close()
                 directory.deleteRecursively()
             }
@@ -550,6 +550,6 @@ class ExecutorPressureTest {
         val TEST_TIMEOUT = 30.seconds
         val POLL_INTERVAL = 20.milliseconds
         const val NATIVE_THREADS = 2
-        val SENTRY = SentryRole.Factory().key
+        val SENTRY = SentryTrade.Factory().key
     }
 }

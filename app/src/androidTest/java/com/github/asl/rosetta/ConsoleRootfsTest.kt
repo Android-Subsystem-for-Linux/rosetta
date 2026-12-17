@@ -9,14 +9,14 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.process.Boss
+import com.github.asl.process.BossBinder
+import com.github.asl.process.BossService
+import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.process.parcel.EmployeeRequest
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
-import com.github.asl.sys.core.SentryRole
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.SupervisorBinder
-import com.github.asl.worker.SupervisorService
-import com.github.asl.worker.parcel.WorkerId
-import com.github.asl.worker.parcel.WorkerRequest
+import com.github.asl.sys.core.SentryTrade
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
@@ -31,13 +31,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Prepares the example rootfs and runs busybox applets directly via Supervisor/SentryControl. */
+/** Prepares the example rootfs and runs busybox applets directly via Boss/SentryControl. */
 class ConsoleRootfsTest {
     @Test
     fun exampleRootfsRunsAppletsThroughSentry() = runBlocking(Dispatchers.IO) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as Application
-        val (supervisor, unbind) = bindSupervisor(app)
+        val (boss, unbind) = bindBoss(app)
         try {
             val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
             val outputs = StringBuilder()
@@ -46,7 +46,7 @@ class ConsoleRootfsTest {
                 listOf("/bin/busybox", "sh", "-c", "echo nested && id"),
             )
             commands.forEachIndexed { index, argv ->
-                val (exitCode, out) = runContainer(supervisor, root, argv, index)
+                val (exitCode, out) = runContainer(boss, root, argv, index)
                 assertEquals(out, 0, exitCode)
                 outputs.append(out)
             }
@@ -57,26 +57,26 @@ class ConsoleRootfsTest {
         }
     }
 
-    private suspend fun bindSupervisor(app: Application): Pair<Supervisor, () -> Unit> {
-        val intent = Intent(app, SupervisorService::class.java)
+    private suspend fun bindBoss(app: Application): Pair<Boss, () -> Unit> {
+        val intent = Intent(app, BossService::class.java)
         app.startForegroundService(intent)
-        val ready = CompletableDeferred<Supervisor>()
+        val ready = CompletableDeferred<Boss>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                ready.complete(SupervisorBinder.asClient(service))
+                ready.complete(BossBinder.asClient(service))
             }
 
             override fun onServiceDisconnected(name: ComponentName) = Unit
         }
         assertTrue(app.bindService(intent, connection, Context.BIND_AUTO_CREATE))
-        val supervisor = withTimeout(30.seconds) { ready.await() }
-        return supervisor to {
+        val boss = withTimeout(30.seconds) { ready.await() }
+        return boss to {
             runCatching { app.unbindService(connection) }.onFailure {}
         }
     }
 
     private suspend fun runContainer(
-        supervisor: Supervisor,
+        boss: Boss,
         rootfs: File,
         argv: List<String>,
         seq: Int,
@@ -84,7 +84,7 @@ class ConsoleRootfsTest {
         val id = "console-test-${Process.myPid()}-$seq"
         val outPipe = ParcelFileDescriptor.createPipe()
         val errPipe = ParcelFileDescriptor.createPipe()
-        var worker: WorkerId? = null
+        var employee: EmployeeId? = null
         return try {
             val spec = Json.encodeToString(
                 OciSpec(
@@ -107,10 +107,10 @@ class ConsoleRootfsTest {
                     ),
                 ),
             )
-            val spawned = supervisor.spawn(
-                WorkerRequest(SentryRole.Factory().key, SentryRole.Arguments(id, spec), id),
+            val spawned = boss.spawn(
+                EmployeeRequest(SentryTrade.Factory().key, SentryTrade.Arguments(id, spec), id),
             )
-            worker = spawned.id
+            employee = spawned.id
             val sentry = SentryControlBinder.asClient(spawned.endpoint)
             sentry.initialize()
             val stdout = kotlinx.coroutines.coroutineScope {
@@ -142,7 +142,7 @@ class ConsoleRootfsTest {
             runCatching { errPipe[1].close() }.onFailure {}
             withContext(NonCancellable) {
                 runCatching {
-                    worker?.let { id -> supervisor.stopWorker(id) }
+                    employee?.let { id -> boss.stopEmployee(id) }
                 }.onFailure {}
             }
         }

@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Same-UID client facade for registering `@BinderService` extensions into `:supervisor`'s
+ * Same-UID client facade for registering `@BinderService` extensions into `:boss`'s
  * [DevToolsProvider] via `ContentProvider.call`.
  */
 object DevToolsExtensions {
@@ -123,7 +123,7 @@ object DevToolsExtensions {
             ioScope.launch { remove() }
         }
 
-        // Best-effort cleanup when closing a handle; never crash the caller if :supervisor is gone.
+        // Best-effort cleanup when closing a handle; never crash the caller if :boss is gone.
         @Suppress("TooGenericExceptionCaught")
         private suspend fun remove() {
             mutex.withLock {

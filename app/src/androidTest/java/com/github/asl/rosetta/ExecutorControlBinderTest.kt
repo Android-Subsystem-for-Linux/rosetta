@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.process.Boss
+import com.github.asl.process.parcel.EmployeeInfo
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
@@ -11,8 +13,6 @@ import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionListener
 import com.github.asl.sys.core.parcel.SentryState
-import com.github.asl.worker.Supervisor
-import com.github.asl.worker.parcel.WorkerInfo
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -28,17 +28,17 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Exercises cross-process Sentry ↔ Executor NDK Binder control RPCs on real Worker processes. */
+/** Exercises cross-process Sentry ↔ Executor NDK Binder control RPCs on real Employee processes. */
 class ExecutorControlBinderTest {
     @Test
     fun setProcessNameSyncsExecutorCommAndResetsToSwapperWhenIdle() = runBlocking(Dispatchers.IO) {
-        withContainer { supervisor, container, _ ->
-            val initExecutor = awaitExecutors(supervisor, container, ExecutorPhase.ACTIVE).single()
+        withContainer { boss, container, _ ->
+            val initExecutor = awaitExecutors(boss, container, ExecutorPhase.ACTIVE).single()
             val initPid = requireNotNull(initExecutor.pid)
             awaitComm(initPid, "busybox")
 
             assertEquals(0, execAndWait(container, "/bin/busybox", "true"))
-            val idle = awaitExecutors(supervisor, container, ExecutorPhase.IDLE).single()
+            val idle = awaitExecutors(boss, container, ExecutorPhase.IDLE).single()
             val idlePid = requireNotNull(idle.pid)
             awaitComm(idlePid, "swapper")
         }
@@ -69,8 +69,8 @@ class ExecutorControlBinderTest {
 
     @Test
     fun activeExecutorKillTriggersBinderDeathAndContainerRecovers() = runBlocking(Dispatchers.IO) {
-        withContainer { supervisor, container, _ ->
-            val beforeActive = awaitExecutors(supervisor, container, ExecutorPhase.ACTIVE)
+        withContainer { boss, container, _ ->
+            val beforeActive = awaitExecutors(boss, container, ExecutorPhase.ACTIVE)
                 .map { it.id }
                 .toSet()
             val pipe = ParcelFileDescriptor.createPipe()
@@ -93,9 +93,9 @@ class ExecutorControlBinderTest {
                     },
                 )
                 val victim = withTimeout(TIMEOUT) {
-                    var found: WorkerInfo? = null
+                    var found: EmployeeInfo? = null
                     while (found == null) {
-                        found = executorsByPhase(supervisor, container, ExecutorPhase.ACTIVE)
+                        found = executorsByPhase(boss, container, ExecutorPhase.ACTIVE)
                             .firstOrNull { it.id !in beforeActive && it.pid != null }
                         if (found == null) delay(POLL_INTERVAL)
                     }
@@ -107,7 +107,7 @@ class ExecutorControlBinderTest {
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 assertEquals(0, execAndWait(container, "/bin/busybox", "true"))
                 assertTrue(
-                    supervisor.listWorkers().none { it.id == victim.id && it.pid == victim.pid },
+                    boss.listEmployees().none { it.id == victim.id && it.pid == victim.pid },
                 )
             } finally {
                 pipe.forEach { runCatching { it.close() }.onFailure {} }
@@ -115,11 +115,11 @@ class ExecutorControlBinderTest {
         }
     }
 
-    private suspend fun withContainer(block: suspend (Supervisor, GuestContainer, File) -> Unit) {
+    private suspend fun withContainer(block: suspend (Boss, GuestContainer, File) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as Application
         val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
-        UpstreamGuest.withSupervisor(app) { guest ->
+        UpstreamGuest.withBoss(app) { guest ->
             val id = "executor-binder-${UUID.randomUUID()}"
             val spec = OciSpec(
                 ociVersion = "1.0.2",
@@ -133,11 +133,11 @@ class ExecutorControlBinderTest {
                     OciSpec.Mount("/dev", "devtmpfs"),
                 ),
             )
-            val container = GuestContainer.create(guest.supervisor, id, Json.encodeToString(spec))
+            val container = GuestContainer.create(guest.boss, id, Json.encodeToString(spec))
             try {
                 openDevNull().use { fd -> container.start(arrayOf(fd, fd, fd)) }
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
-                block(guest.supervisor, container, root)
+                block(guest.boss, container, root)
             } finally {
                 runCatching { container.delete() }.onFailure {}
             }
@@ -164,26 +164,26 @@ class ExecutorControlBinderTest {
     }
 
     private suspend fun executorsByPhase(
-        supervisor: Supervisor,
+        boss: Boss,
         container: GuestContainer,
         phase: ExecutorPhase,
-    ): List<WorkerInfo> {
+    ): List<EmployeeInfo> {
         val phases = ExecutorUsageSnapshot.parseFrom(container.executorUsage())
             .executorsList
-            .associate { it.workerId to it.phase }
-        return supervisor.listWorkers().filter {
-            it.parent == container.worker && phases[it.id.value] == phase
+            .associate { it.employeeId to it.phase }
+        return boss.listEmployees().filter {
+            it.parent == container.employee && phases[it.id.value] == phase
         }
     }
 
     private suspend fun awaitExecutors(
-        supervisor: Supervisor,
+        boss: Boss,
         container: GuestContainer,
         phase: ExecutorPhase,
-    ): List<WorkerInfo> = withTimeout(TIMEOUT) {
-        var matched = emptyList<WorkerInfo>()
+    ): List<EmployeeInfo> = withTimeout(TIMEOUT) {
+        var matched = emptyList<EmployeeInfo>()
         while (matched.isEmpty()) {
-            matched = executorsByPhase(supervisor, container, phase)
+            matched = executorsByPhase(boss, container, phase)
             if (matched.isEmpty()) delay(POLL_INTERVAL)
         }
         matched

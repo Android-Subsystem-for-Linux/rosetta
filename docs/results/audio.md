@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面渲染实测](graphics-and-desktop.md) · [性能测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**在真机 22101317C（Snapdragon 695，Android 14 / API 34，源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核 `top-app`）上，常驻 `AudioRole` 空闲时占 35.3 MiB PSS、0.00% CPU 与 0 条 AudioFlinger 活跃音轨；播放时自动启用 `memfd` SHM + `srbchannel` 与 AAudio Fast Track（`AUDIO_OUTPUT_FLAG_FAST`，4.0 ms 周期，零欠载）。在 4 路并发低延迟（`--latency-msec=40`，1.54 MB/s）混音下，`memfd` SHM + `srbchannel` 将 Sentry CPU 从 103.9% 压低至 44.9%（-56.8%，2.31× 降低）、4 路 `pacat` 合计从 62.3% 降至 24.0%（-61.5%）、`AudioRole` 从 21.4% 降至 15.2%（-29.0%），整体 CPU（不含 `audioserver`）降低 2.23×，而 `AudioRole` PSS 仅增加 +1.2 MiB 且客户端断连后全部 memfd 自动归零回收。**
+**在真机 22101317C（Snapdragon 695，Android 14 / API 34，源码 `867d03a8`，`rosetta_debug.apk`，ARM64 多核 `top-app`）上，常驻 `AudioTrade` 空闲时占 35.3 MiB PSS、0.00% CPU 与 0 条 AudioFlinger 活跃音轨；播放时自动启用 `memfd` SHM + `srbchannel` 与 AAudio Fast Track（`AUDIO_OUTPUT_FLAG_FAST`，4.0 ms 周期，零欠载）。在 4 路并发低延迟（`--latency-msec=40`，1.54 MB/s）混音下，`memfd` SHM + `srbchannel` 将 Sentry CPU 从 103.9% 压低至 44.9%（-56.8%，2.31× 降低）、4 路 `pacat` 合计从 62.3% 降至 24.0%（-61.5%）、`AudioTrade` 从 21.4% 降至 15.2%（-29.0%），整体 CPU（不含 `audioserver`）降低 2.23×，而 `AudioTrade` PSS 仅增加 +1.2 MiB 且客户端断连后全部 memfd 自动归零回收。**
 
 ---
 
@@ -10,7 +10,7 @@
 
 条件：Redmi 22101317C（Snapdragon 695，Android 14 / API 34），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`。通过 `dumpsys meminfo`、`/proc/<pid>/stat`、`/proc/<pid>/fd`、`/proc/<pid>/maps`、`dumpsys media.audio_flinger` 与容器内 `pactl` 采样。
 
-| 状态 | `AudioRole` CPU% | 总 PSS / Native | 线程 / FD | 进程内 PA `memfd` 映射 | AudioFlinger 音轨 |
+| 状态 | `AudioTrade` CPU% | 总 PSS / Native | 线程 / FD | 进程内 PA `memfd` 映射 | AudioFlinger 音轨 |
 | --- | ---: | ---: | ---: | --- | --- |
 | 启动后空闲（无播放流） | **0.00%**（0 tick / 6 s） | **35.3** / 4.9 MiB | 27 / 104 | 1 个（`core->mempool`） | **0 条**（Oboe 流关闭） |
 | 4 路并发播放结束后回落空闲（≤ 500 ms 尾帧排空后） | **0.00%**（0 tick / 6 s） | **33.6** / 4.0 MiB | 28 / 104 | 1 个（全部客体 memfd 已解除映射并释放） | **0 条**（自动关闭并放弃焦点） |
@@ -38,7 +38,7 @@
 
 条件：同第 1 节，同一会话内对同一 `rosetta_debug.apk` 与同一容器做受控 A/B（`memfd + srbchannel` 默认路径 vs `PULSE_PROP='enable-shm=no'` 纯 `AF_UNIX` 套接字基线），经 `cpufreq` 核实两轮大小核频率完全一致（`1804.8 MHz` / `2016.0 MHz`），持续采样 6 秒。CPU% 以 `100% = 1 物理核` 计。
 
-| 负载场景（48 kHz 立体声） | 传输路径 | `AudioRole` CPU%（关键线程） | `Sentry` CPU% | 客体 `pacat` CPU% | 合计（不含 `audioserver`） | `AudioRole` PSS / Native | FD / 欠载 |
+| 负载场景（48 kHz 立体声） | 传输路径 | `AudioTrade` CPU%（关键线程） | `Sentry` CPU% | 客体 `pacat` CPU% | 合计（不含 `audioserver`） | `AudioTrade` PSS / Native | FD / 欠载 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 流 `f32le`，默认缓冲（2000 ms，384 KB/s） | **`memfd + srbchannel`** | **18.9%** | **53.5%** | **13.0%** | **85.4%** | **34.5** / 4.2 MiB | 108 / **0** |
 | 1 流 `f32le`，默认缓冲（2000 ms，384 KB/s） | 纯 socket（`noshm`） | 18.2% | 59.7% | 13.6% | 91.5% | 35.4 / — MiB | 106 / **0** |
@@ -54,9 +54,9 @@
 
 ## 4. 开销归因与行为特征
 
-1. **多流高吞吐下 `memfd + srbchannel` 收益巨大（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioRole` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioRole` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
+1. **多流高吞吐下 `memfd + srbchannel` 收益巨大（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioTrade` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioTrade` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
 2. **单流轻载下 Sentry 成本由 systrap 快路径自旋主导**：同会话 6 秒 `/proc/<pid>/io` 采样证实，单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已减少 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），因为单流低频唤醒场景下多核 systrap stub 空闲自旋（`StubIdleWait`）占主导；进入多流持续并发后真实传输成本超越自旋底噪，零拷贝优势全面显现。
-3. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioRole` 保持在 **15.2%–21.5%**、全程零欠载。
+3. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioTrade` 保持在 **15.2%–21.5%**、全程零欠载。
 
 ---
 

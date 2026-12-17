@@ -1,7 +1,7 @@
 //go:build android && arm64 && cgo
 
 // Package proctitle rewrites the Linux display name of the calling process.
-// A worker's AMS component name is fixed for its lifetime, so ps is shown a
+// An employee's AMS component name is fixed for its lifetime, so ps is shown a
 // different name through the thread group leader's comm and the original argv
 // strings, both of which stay writable inside the process itself.
 package proctitle

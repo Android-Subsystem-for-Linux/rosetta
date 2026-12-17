@@ -113,7 +113,7 @@ class SessionMetricsTest(unittest.TestCase):
                     write_stdout=stdout_chunks.append,
                     write_stderr=stderr_chunks.append,
                     close_stdout=_close_stdout,
-                    start_supervisor=_fake_start,
+                    start_boss=_fake_start,
                 )
             )
             port = await session.start_server(0)
@@ -134,24 +134,24 @@ class SessionMetricsTest(unittest.TestCase):
                             await bad_stream.recv_message()
                     self.assertEqual(ctx_err.exception.status, Status.UNAUTHENTICATED)
 
-                # 2. Cold-start StartSupervisor -> SupervisorStartResult, plus concurrent ABORTED.
+                # 2. Cold-start StartBoss -> BossStartResult, plus concurrent ABORTED.
                 async with stub.Attach.open(
                     metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                        edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
                     )
                     start_reply = await stream.recv_message()
                     assert start_reply is not None
-                    self.assertEqual(start_reply.WhichOneof("kind"), "supervisor_start_result")
+                    self.assertEqual(start_reply.WhichOneof("kind"), "boss_start_result")
                     self.assertEqual(
-                        start_reply.supervisor_start_result.WhichOneof("result"), "ok"
+                        start_reply.boss_start_result.WhichOneof("result"), "ok"
                     )
-                    self.assertEqual(start_reply.supervisor_start_result.error, "")
+                    self.assertEqual(start_reply.boss_start_result.error, "")
                     self.assertEqual(len(start_calls), 1)
 
                     await stream.send_message(
-                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
                     )
                     await asyncio.sleep(0.05)
 
@@ -270,7 +270,7 @@ class SessionMetricsTest(unittest.TestCase):
                     metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
                     )
                     start_down = await stream.recv_message()
                     assert start_down is not None
@@ -291,7 +291,7 @@ class SessionMetricsTest(unittest.TestCase):
 
         _run_poll(_scenario())
 
-    def test_edge_session_start_supervisor_failure_and_rejection_guard(self) -> None:
+    def test_edge_session_start_boss_failure_and_rejection_guard(self) -> None:
         async def _scenario() -> None:
             async def _failing_start(_c: CancelToken) -> None:
                 raise RuntimeError("FGS start denied")
@@ -304,7 +304,7 @@ class SessionMetricsTest(unittest.TestCase):
                     input_source=None,
                     write_stdout=lambda _: None,
                     write_stderr=lambda _: None,
-                    start_supervisor=_failing_start,
+                    start_boss=_failing_start,
                 )
             )
             session.mark_accepted()
@@ -318,16 +318,16 @@ class SessionMetricsTest(unittest.TestCase):
                         metadata=[("x-asl-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                            edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
-                        self.assertEqual(reply.WhichOneof("kind"), "supervisor_start_result")
-                        self.assertEqual(reply.supervisor_start_result.WhichOneof("result"), "error")
-                        self.assertIn("FGS start denied", reply.supervisor_start_result.error)
-                        # After start failure, SupervisorConnected must be rejected.
+                        self.assertEqual(reply.WhichOneof("kind"), "boss_start_result")
+                        self.assertEqual(reply.boss_start_result.WhichOneof("result"), "error")
+                        self.assertIn("FGS start denied", reply.boss_start_result.error)
+                        # After start failure, BossConnected must be rejected.
                         await stream.send_message(
-                            edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                            edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
                         )
                         await stream.end()
                         await stream.recv_message()
@@ -352,7 +352,7 @@ class SessionMetricsTest(unittest.TestCase):
                     input_source=None,
                     write_stdout=lambda _: None,
                     write_stderr=lambda _: None,
-                    start_supervisor=_failing_start,
+                    start_boss=_failing_start,
                 )
             )
             session.mark_accepted()
@@ -366,11 +366,11 @@ class SessionMetricsTest(unittest.TestCase):
                         metadata=[("x-asl-token", session.token)]
                     ) as stream:
                         await stream.send_message(
-                            edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
+                            edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
                         )
                         reply = await stream.recv_message()
                         assert reply is not None
-                        self.assertEqual(reply.supervisor_start_result.WhichOneof("result"), "error")
+                        self.assertEqual(reply.boss_start_result.WhichOneof("result"), "error")
                         await stream.end()
                         await stream.recv_message()
                 self.assertEqual(ctx_err.exception.status, Status.UNAVAILABLE)
@@ -571,7 +571,7 @@ class SessionMetricsTest(unittest.TestCase):
                     metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
-                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
                     )
                     down = await stream.recv_message()
                     assert down is not None

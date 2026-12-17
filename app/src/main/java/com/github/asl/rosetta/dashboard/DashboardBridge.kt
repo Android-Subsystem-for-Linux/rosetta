@@ -7,13 +7,13 @@ import android.webkit.WebView
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.github.asl.process.Boss
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.display.DisplayControlBinder
-import com.github.asl.sys.display.DisplayRole
 import com.github.asl.sys.display.DisplaySockets
 import com.github.asl.sys.display.DisplayState
-import com.github.asl.worker.Supervisor
+import com.github.asl.sys.display.DisplayTrade
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -43,7 +43,7 @@ import kotlinx.serialization.json.put
 
 /**
  * Serves one dashboard session over the WebView bridge channel: the page's `window.rosettaBridge`
- * requests go to [EngineControl] and [Supervisor], while the host sends viewport and layout commands.
+ * requests go to [EngineControl] and [Boss], while the host sends viewport and layout commands.
  */
 class DashboardBridge(
     parentScope: CoroutineScope,
@@ -118,7 +118,7 @@ class DashboardBridge(
 
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job)
-    private val supervisor: Supervisor = session.supervisor
+    private val boss: Boss = session.boss
     private val engine: EngineControl = session.engine
     private val docker = session.docker
     private val frame = CompletableDeferred<Frame>()
@@ -351,9 +351,9 @@ class DashboardBridge(
     }
 
     private suspend fun queryDisplayState(containerId: String): JsonObject? {
-        for (name in DisplaySockets.workerNameCandidates(containerId)) {
+        for (name in DisplaySockets.employeeNameCandidates(containerId)) {
             val endpoint = runCatching {
-                supervisor.find(name)?.endpoint
+                boss.find(name)?.endpoint
             }.getOrNull() ?: continue
             val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
                 ?: continue
@@ -363,18 +363,18 @@ class DashboardBridge(
     }
 
     private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
-        val workers = runCatching {
-            supervisor.listWorkers()
+        val employees = runCatching {
+            boss.listEmployees()
         }.getOrDefault(emptyList())
-        for (info in workers) {
-            if (info.role != DisplayRole.KEY) continue
+        for (info in employees) {
+            if (info.trade != DisplayTrade.KEY) continue
             val name = info.name ?: continue
             val endpoint = runCatching {
-                supervisor.find(name)?.endpoint
+                boss.find(name)?.endpoint
             }.getOrNull() ?: continue
             val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
                 ?: continue
-            val containerId = DisplaySockets.containerIdFromWorkerName(name)
+            val containerId = DisplaySockets.containerIdFromEmployeeName(name)
             add(displayStateJson(containerId, state))
         }
     }

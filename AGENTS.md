@@ -7,8 +7,8 @@
 | 文件 | 范围 |
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
-| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Worker（`framework/worker/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:supervisor` 进程 `DevToolsProvider`）与宿主测试 |
+| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Boss/Employee 框架（`framework/process/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
@@ -33,7 +33,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；`/dev/shim` 执行接口只在 `contracts/shim-abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`supervisor.db` 由 Room（`framework/worker/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；`/dev/shim` 执行接口只在 `contracts/shim-abi/src/lib.rs`；`filesystem/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
 
 ### 构建与依赖
 
@@ -53,8 +53,8 @@
 ### 框架与应用的职责边界
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义。
-- 依赖方向只能由 App 指向框架。core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
-- core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
+- 依赖方向只能由 App 指向框架。core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Boss 组件和 runsc 接入契约不因这项检查扩大重构。
+- core 负责进程、工种、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
@@ -114,7 +114,7 @@
 - 设备全量中未通过的目标，用同一设备、同一安装产物和输入单独运行完整目标，沿用原分片与时限，单跑通过即计为验收通过。全量和单跑的原始结果均保留。
 - x64 验收使用与当前 Box64 成品对应的官方测试集，保留原测试件、参数、参考输出和判定规则；不以 gVisor 的 syscall 测试作为 x64 验收标准。保留 x64 gVisor baseline 的主动诊断能力，但不纳入默认验收或自动队列。
 - 正在跑 baseline 或容器时不要安装 APK：包管理器会重启应用，所有容器随之终止。设备实验串行执行。
-- 性能结论要在真机上得出，并注明 APK 是 debug 还是 release（debuggable 的 Worker 出生约慢一倍）。模拟器只证明正确性。
+- 性能结论要在真机上得出，并注明 APK 是 debug 还是 release（debuggable 的 Employee 出生约慢一倍）。模拟器只证明正确性。
 - 绑定单个 CPU 时，`platform/asl` 按 `NumCPU()==1` 永久关闭 Sentry 与执行端的快速路径。DBT 层的同核对照可以单核；syscall 与整程序结论必须给出多核配置，单核结果只作诊断并注明。
 - 所有性能优化分析遵守[性能研究的归因与验收标准](docs/testing/performance.md#优化分析的必需证据)：先定位当前产物的完整成本，再用同层实验验证原因和候选；保留覆盖缺口与未归因部分，不以局部提速代替整程序收益，不把尚未找到方案说成已证明的性能下界。
 - 性能优化以项目整体实用为验收前提：完整普通程序的可靠性、端到端时间、资源占用与可维护性共同判断。单项基准只用于定位和验证机制；整体不可用或仍有未解决回退时，不得凭漂亮单项宣称优化完成。

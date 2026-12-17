@@ -97,7 +97,7 @@ type kmsEventHandler interface {
 	onHostDisconnected(c *kmsClient)
 }
 
-// kmsClient maintains a persistent SOCK_SEQPACKET connection to DisplayRole's
+// kmsClient maintains a persistent SOCK_SEQPACKET connection to DisplayTrade's
 // `<dir>/kms` server, multiplexing synchronous RPCs and async display/flip/vblank
 // events on a background reader goroutine.
 type kmsClient struct {

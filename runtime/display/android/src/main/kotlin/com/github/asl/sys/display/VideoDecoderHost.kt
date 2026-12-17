@@ -8,7 +8,7 @@ import android.os.Build
 import android.util.Log
 import android.view.Surface
 import com.github.asl.compat.jna.LibAndroid
-import com.github.asl.worker.QueuedWork
+import com.github.asl.process.QueuedWork
 import kotlinx.coroutines.withContext
 
 /**

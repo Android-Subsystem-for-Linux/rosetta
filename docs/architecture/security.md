@@ -2,13 +2,13 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [术语表](../guide/glossary.md)
 
-**所有 Worker 共用 App 的普通应用 UID，同 UID 的进程共享文件、Binder 和应用权限。项目只给 executor 的 `a64-exec-*` 执行线程安装一张轻量 seccomp 拒绝表，它不提供文件、Binder 或进程内存隔离；DBT 或 native 代码被攻破后，App 数据、其他 Worker 和其他容器都不受保护。**
+**所有 Employee 共用 App 的普通应用 UID，同 UID 的进程共享文件、Binder 和应用权限。项目只给 executor 的 `a64-exec-*` 执行线程安装一张轻量 seccomp 拒绝表，它不提供文件、Binder 或进程内存隔离；DBT 或 native 代码被攻破后，App 数据、其他 Employee 和其他容器都不受保护。**
 
 seccomp 是限制宿主系统调用的 Linux 机制，见 [seccomp 边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)。Android 原有的[应用沙箱](https://source.android.com/docs/security/app-sandbox)策略保持不变。
 
 ```mermaid
 flowchart TB
-    subgraph W["executor Worker"]
+    subgraph W["executor Employee"]
         ART["ART / Binder"]
         Helper["缓存 / syscall 辅助线程"]
         Guest["guest 翻译代码"] --> Exec["a64-exec-*"]
@@ -22,7 +22,7 @@ flowchart TB
 |---|---|
 | 执行线程 | 安装新增过滤；guest SVC 仍由 DBT 交给 gVisor，guest 的 exec、fork、文件和网络功能不使用执行线程的同名宿主调用 |
 | ART、Binder 与辅助线程 | 不安装新增过滤 |
-| 进程属性 | Worker 进程可转储（[原因](../subsystems/workers/lifecycle.md#启动)），同 UID 进程读取它的 `/proc/<PID>` 条目或 ptrace 它时只受 SELinux 限制 |
+| 进程属性 | Employee 进程可转储（[原因](../subsystems/process/lifecycle.md#启动)），同 UID 进程读取它的 `/proc/<PID>` 条目或 ptrace 它时只受 SELinux 限制 |
 | 持久缓存 | 以普通应用 UID 读写；源码与编译条件只用于正确性匹配，不是容器之间的安全凭证 |
 | guest 访存 | 不做逐访存指针校验，也不增加代理线程、内核通知或新的 syscall 虚拟化协议 |
 
@@ -67,7 +67,7 @@ sequenceDiagram
 ```
 
 - 每个执行线程自己安装，不用 TSYNC 扩散到 ART；线程复用时不叠加过滤。
-- 安装失败返回真实错误并回收未就绪的实例，不当作性能降级静默继续。已安装的过滤不可撤销，策略调整只作用于新建的 Worker 或线程，语义见 [seccomp(2)](https://man7.org/linux/man-pages/man2/seccomp.2.html)。
+- 安装失败返回真实错误并回收未就绪的实例，不当作性能降级静默继续。已安装的过滤不可撤销，策略调整只作用于新建的 Employee 或线程，语义见 [seccomp(2)](https://man7.org/linux/man-pages/man2/seccomp.2.html)。
 - 安装使用 `SECCOMP_FILTER_FLAG_SPEC_ALLOW`，避免额外触发推测存储绕过缓解及其性能成本，不改变系统已有缓解。旧内核返回 EINVAL/ENOSYS 时用 prctl 安装同一份 BPF，这条路径没有 SPEC_ALLOW。
 - 过滤器与 BPF 构造只在 shim 的 `runtime::filter`，结构与常量来自 `linux_raw_sys::ptrace` 与 `libc`（`prctl`、`sock_filter`、`sock_fprog`、`seccomp_data`）。
 

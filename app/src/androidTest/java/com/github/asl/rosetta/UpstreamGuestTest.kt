@@ -23,7 +23,7 @@ class UpstreamGuestTest {
     @Test fun stdoutStderrAndExitDrainBeforeContainerDeletion() = runBlocking(Dispatchers.IO) {
         val directory = directory()
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val result = guest.run(
                     spec("printf 'output'; printf 'error' >&2; exit 37"),
                     directory,
@@ -33,7 +33,7 @@ class UpstreamGuestTest {
                 assertNull(result.error)
                 assertEquals("output", File(directory, "stdout.log").readText())
                 assertEquals("error", File(directory, "stderr.log").readText())
-                val remaining = guest.supervisor.find(result.containerId)
+                val remaining = guest.boss.find(result.containerId)
                 assertNull(remaining)
             }
         } finally {
@@ -44,14 +44,14 @@ class UpstreamGuestTest {
     @Test fun deadlineFailureCleansContainerAndPipes() = runBlocking(Dispatchers.IO) {
         val directory = directory()
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val result = guest.run(
                     spec("/bin/busybox sleep 30"),
                     directory,
                     System.nanoTime() + 4.seconds.inWholeNanoseconds,
                 )
                 assertEquals(124, result.rc)
-                val remaining = guest.supervisor.find(result.containerId)
+                val remaining = guest.boss.find(result.containerId)
                 assertNull(remaining)
             }
         } finally {
@@ -62,8 +62,8 @@ class UpstreamGuestTest {
     @Test fun parentCancellationStopsAnExecutingGuest() = runBlocking(Dispatchers.IO) {
         val directory = directory()
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
-                val before = GuestContainer.names(guest.supervisor).toSet()
+            UpstreamGuest.withBoss(context) { guest ->
+                val before = GuestContainer.names(guest.boss).toSet()
                 val execution = async {
                     guest.run(
                         spec("printf 'entered'; /bin/busybox sleep 30"),
@@ -84,7 +84,7 @@ class UpstreamGuestTest {
                     withTimeout(10.seconds) { execution.cancelAndJoin() }
                 }
                 assertTrue(execution.isCancelled)
-                assertEquals(before, GuestContainer.names(guest.supervisor).toSet())
+                assertEquals(before, GuestContainer.names(guest.boss).toSet())
             }
         } finally {
             directory.deleteRecursively()

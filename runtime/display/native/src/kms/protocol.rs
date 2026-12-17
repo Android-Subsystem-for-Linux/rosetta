@@ -1,5 +1,5 @@
 //! Wire protocol shared between Sentry's virtual DRM/KMS driver (`/dev/dri/card0`)
-//! and host `DisplayRole`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
+//! and host `DisplayTrade`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
 
 pub const KMS_WIRE_HEADER_SIZE: usize = 16;
 pub const KMS_WIRE_COMMIT_HDR: usize = 24;

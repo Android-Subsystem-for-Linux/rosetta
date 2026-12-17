@@ -1,4 +1,4 @@
-//! Adaptive frame-rate voting and work-duration pacing state machine for the `DisplayRole`
+//! Adaptive frame-rate voting and work-duration pacing state machine for the `DisplayTrade`
 //! presenter thread. Android API 33+ ADPF (`APerformanceHintManager`) bindings live in
 //! `asl_ndk_compat::adpf`.
 

@@ -74,7 +74,7 @@ API 36 模拟器与参考轮的 259 份枚举清单逐项相同，共 14,554 个
 
 Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。输入、环境和判定脚本取自[产品固定的上游提交](../subsystems/execution/x64-compat.md#构建资源版本与装载适配)。
 
-实际路径为 Mac runsc → Provider → Supervisor → Worker，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
+实际路径为 Mac runsc → Provider → Boss → Employee，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
 
 ## x64 gVisor 诊断
 
@@ -103,7 +103,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 | 保存后恢复 | 原容器按约定退出，恢复输出准确接续保存点，无缺失或重复 |
 | leave-running | 暂停容器保存后仍暂停，恢复运行正常结束；同一镜像可恢复两次 |
 | 镜像提交失败 | 已存在目标保持不变，原 guest 继续运行 |
-| 损坏镜像 | 恢复返回错误，新 Sentry 和 Worker 回收，后续有效镜像仍可恢复 |
+| 损坏镜像 | 恢复返回错误，新 Sentry 和 Employee 回收，后续有效镜像仍可恢复 |
 | 共享属性 | 后续容器看到原 inode 的 guest owner，真实宿主 inode 与宿主 UID/GID 不变 |
 | 提交发布 | 旧写者延迟发布不掩盖后续事务；提交与发布之间中断不会把恢复记录隐藏为“空” |
 | 数据与目录句柄 | 失败写入不扩大缓存大小，重复清理不关闭复用 FD，独立目录描述保持各自快照和偏移 |

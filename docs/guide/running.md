@@ -78,7 +78,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 
 ### 在手机 App 中使用
 
-打开 Rosetta 后，App 自动连接内置 `engine` Worker，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
+打开 Rosetta 后，App 自动连接内置 `engine` Employee，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
 
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
 - 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示」进入全屏 Wayland 显示页，退出后返回同一仪表盘；

@@ -21,7 +21,7 @@ flowchart TB
     Rust -.-> Engine
 ```
 
-`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `platform/asl/wire` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorRole` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
+`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `platform/asl/wire` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorTrade` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
 
 | `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -40,9 +40,9 @@ flowchart TB
 | `pid` | `int32` | Executor PID |
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
 
-- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `WorkerRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 传回 Sentry（`BnExecutor::onTransact` 序列化回包后析构自动关闭执行端本地副本）；Sentry 接管两个 procfs FD 后立即执行同步初始采样以初始化映射预算，任何失败路径均确定性关闭全部 FD。
-- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `WorkerHost.stop` 主动终止并等待原 `WorkerControl` Binder 死亡；`attach` 成功后若就绪消息解析、校验或初始采样失败，直接关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。
-- **同类结构取舍**：`StateSnapshot`/`SentryState`/`WorkerInfo` 分别是内核运行态、容器 Binder 态与 Supervisor 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，共享内存布局单源定义于 `platform/asl/wire`；`WorkerLaunch` 继续 JSON 持久化。
+- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `EmployeeRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 传回 Sentry（`BnExecutor::onTransact` 序列化回包后析构自动关闭执行端本地副本）；Sentry 接管两个 procfs FD 后立即执行同步初始采样以初始化映射预算，任何失败路径均确定性关闭全部 FD。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `EmployeeHost.stop` 主动终止并等待原 `EmployeeControl` Binder 死亡；`attach` 成功后若就绪消息解析、校验或初始采样失败，直接关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。
+- **同类结构取舍**：`StateSnapshot`/`SentryState`/`EmployeeInfo` 分别是内核运行态、容器 Binder 态与 Boss 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，共享内存布局单源定义于 `platform/asl/wire`；`EmployeeLaunch` 继续 JSON 持久化。
 
 | 关键实现文件 | 职责 |
 |---|---|
@@ -112,7 +112,7 @@ sequenceDiagram
     C->>E: 必要的 filesUpdated 退役批次
 ```
 
-远端进程死亡由 `AIBinder_linkToDeath` 驱动 `Done()` 立即唤醒等待路径，但并不替代最终退役的完整死亡确认；最终退役先关闭终止 pipe、取消在途等待并释放 `AIBinder*`，再等待[原 Worker Binder 死亡](../workers/lifecycle.md#最终退役)，随后回收共享分配与长期文件引用。持久缓存不导出控制方法，也不与映射关联共用状态。
+远端进程死亡由 `AIBinder_linkToDeath` 驱动 `Done()` 立即唤醒等待路径，但并不替代最终退役的完整死亡确认；最终退役先关闭终止 pipe、取消在途等待并释放 `AIBinder*`，再等待[原 Employee Binder 死亡](../process/lifecycle.md#最终退役)，随后回收共享分配与长期文件引用。持久缓存不导出控制方法，也不与映射关联共用状态。
 
 ---
 
@@ -234,5 +234,5 @@ sequenceDiagram
 | 执行线程中断 | 每次 `createThread` 交付读端，新 `a64-exec` 线程绑定自身（`F_OWNER_TID`） | `SIGCHLD` | 原生线程退出时释放读端；Sentry 地址空间回收时释放写端 |
 | 强制终止 | `attach` 交付读端，执行端绑定自身进程（`F_OWNER_PID`） | `SIGKILL`，终结整个 executor 进程 | 执行端对象回收时释放读端（`stop` 不提前关闭）；Sentry 地址空间回收时释放写端 |
 
-- **身份与所有权**：绑定发生在目标线程/进程自身，不存在“先取 PID/TID 再绑定”的窗口；终止端点不随辅助线程退出，保证执行线程卡死时仍可强制终结进程。启动失败不发布 TID、不降级数字 `tgkill`。地址空间最终退役先关闭终止端点，再经[原 Worker Binder 死亡确认](../workers/lifecycle.md#最终退役)完成回收；空闲借出/归还保留全部端点。
+- **身份与所有权**：绑定发生在目标线程/进程自身，不存在“先取 PID/TID 再绑定”的窗口；终止端点不随辅助线程退出，保证执行线程卡死时仍可强制终结进程。启动失败不发布 TID、不降级数字 `tgkill`。地址空间最终退役先关闭终止端点，再经[原 Employee Binder 死亡确认](../process/lifecycle.md#最终退役)完成回收；空闲借出/归还保留全部端点。
 - **合并与错误处理**：pipe 容量交付前设为 4096 字节（按页取整），接收线程登记时一次性分配同容量缓冲；`SIGCHLD` handler 做一次覆盖容量的非阻塞 `read`（`EINTR` 重试）排空 pipe 后置 pending 标记，不分配内存。写端 `EAGAIN` 按已合并成功处理，`EPIPE` 映射为上游 `ESRCH`；关闭 `SIGKILL` pipe 写端会经 `POLL_HUP` 触发 `SIGKILL`，仅用于最终退役或失败路径。Sentry 用读写锁保护写入与关闭，防止并发关闭后 FD 编号复用误写。

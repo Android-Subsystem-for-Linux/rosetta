@@ -19,7 +19,7 @@ func TestAndroidLifecycle(t *testing.T) {
 	f := newAndroidFixture(t)
 	t.Run("create_start_wait_delete", f.splitLifecycle)
 	t.Run("detach_survives_cli_exit", f.detachedLifecycle)
-	t.Run("detach_survives_supervisor_death", f.detachedSupervisorDeath)
+	t.Run("detach_survives_boss_death", f.detachedBossDeath)
 	t.Run("short_init_retains_exit", f.detachedExit)
 	t.Run("launch_failure_ownership", f.lifecycleFailure)
 	if reverse := f.adb(t, "reverse", "--list"); strings.TrimSpace(reverse) != "" {
@@ -99,19 +99,19 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 	f.waitAbsent(t, id)
 }
 
-// Detached output is drained inside the Sentry, so a Supervisor replacement
+// Detached output is drained inside the Sentry, so a Boss replacement
 // leaves the guest's writes working; the loop exits 9 on the first failure.
 // The loop uses only shell builtins: executors still being born when the
-// Supervisor dies are outside this test.
-func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
+// Boss dies are outside this test.
+func (f *androidFixture) detachedBossDeath(t *testing.T) {
 	script := "i=0; while echo $i; do i=$((i+1)); echo $i > /tmp/count; done; exit 9"
 	b := f.newBundle(t, []string{"sh", "-c", script})
 	id := b.id
 	f.cleanupContainer(t, id)
 	startCLI(t, b.runDetached(t)).success(t)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:supervisor"))
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
-		t.Fatalf("ambiguous Supervisor PID %q", pid)
+		t.Fatalf("ambiguous Boss PID %q", pid)
 	}
 	f.adb(t, "shell", "am", "crash", pid)
 	count := func() int {
@@ -131,11 +131,11 @@ func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 	first := count()
 	for deadline := time.Now().Add(30 * time.Second); count() < first+20; time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("guest output stalled after Supervisor death: %s", f.controlOutput(t, "state", id))
+			t.Fatalf("guest output stalled after Boss death: %s", f.controlOutput(t, "state", id))
 		}
 	}
 	if state := f.checkState(t, id, specs.StateRunning, 0); state.Bundle != b.dir {
-		t.Fatalf("Supervisor recovery lost the bundle: %+v", state)
+		t.Fatalf("Boss recovery lost the bundle: %+v", state)
 	}
 	f.controlOutput(t, "kill", id, "KILL")
 	f.startWait(t, id, false).result(t, id, 137)
@@ -223,11 +223,11 @@ func (f *androidFixture) checkCreatedSnapshot(t *testing.T, state cliContainerSt
 	for _, row := range strings.Split(f.adb(t, "shell", "ps", "-A", "-o", "PID,NAME"), "\n") {
 		fields := strings.Fields(row)
 		if len(fields) == 2 && fields[0] == strconv.Itoa(state.Pid) &&
-			(fields[1] == "runsc-sandbox" || strings.HasPrefix(fields[1], "com.github.asl.rosetta:worker")) {
+			(fields[1] == "runsc-sandbox" || strings.HasPrefix(fields[1], "com.github.asl.rosetta:employee")) {
 			return
 		}
 	}
-	t.Fatalf("created state PID %d is not an Android worker PID", state.Pid)
+	t.Fatalf("created state PID %d is not an Android employee PID", state.Pid)
 }
 
 func (f *androidFixture) cleanupContainer(t *testing.T, id string) {

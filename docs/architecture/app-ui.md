@@ -40,7 +40,7 @@ flowchart LR
 
 - **原生与 WebUI 统一视觉与全面屏**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、同心圆角阶梯（`6/8/10/12/16/20/26/32 px`）与底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。`WindowSystemBars` 统一配置透明边缘到边缘显示并关闭系统强制导航栏对比度遮罩（`isNavigationBarContrastEnforced = false`，同步在 `values/themes.xml` 与 `values-night/themes.xml` 声明），确保 Light / Dark 模式下手势条区域与页面底色无缝融合。
 - **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着在 `dashboardContainer`，锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`，通过 `DashboardViewport` 实时下发 `--rosetta-font-scale` 响应系统字号缩放；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建 WebView 刷新 Chromium DIP 缩放），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（管理 `daemon.json`、镜像源探活、容器显示/音频开关与 KMS 活跃状态，并拦截系统返回键优先关闭打开中的网页浮层再回退历史栈）。
-- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayRole`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，通过 `updateSafeInsets` 将挖孔/圆角物理安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，同时将系统手势/导航栏安全区独立供原生 HUD 避让，提供：
+- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayTrade`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）以物理全屏直扫，通过 `updateSafeInsets` 将挖孔/圆角物理安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，同时将系统手势/导航栏安全区独立供原生 HUD 避让，提供：
   - 1.0×–4.0× 视口缩放、双指平移（在 Rust 原生手势引擎内直接计算并下发 `VsyncPresenter.set_viewport` 零拷贝硬件裁剪/缩放）与三指下滑（发送 `Super+V` 呼出桌面快捷设置）；
   - 多点直触（默认，直触长按右键默认关闭以避免与 Linux 桌面长按拖拽/选字冲突，日常右键由快捷条单次「右键」触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生 Android 中文/Emoji 输入法与终端退格/回车、Android ↔ 客体剪贴板双向同步，以及防休眠抑制（`KEEP_SCREEN_ON`）；
   - 可吸附贴边、静止自动半透明收折的单行等宽自适应悬浮快捷条（概览、Esc、键盘、单次右键、退出显示、更多）。
@@ -51,14 +51,14 @@ flowchart LR
 
 ## 并发冷启动 DAG（`StartupEngine`）与加载交接
 
-`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`，`:supervisor` 进程只执行 `SupervisorStartupTasks`（并行打开 `supervisor.db` 与清理 `<cacheDir>/asset-fd/`），`:worker*` 与测试进程零启动任务。
+`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`，`:boss` 进程只执行 `BossStartupTasks`（并行打开 `boss.db` 与清理 `<cacheDir>/asset-fd/`），`:employee*` 与测试进程零启动任务。
 
 ```mermaid
 flowchart TB
     A["RosettaApplication<br/>StartupEngine 按进程路由"] --> B["MainActivity 启动页<br/>角色动画 → 静帧 → 状态胶囊与骨架"]
     A --> P["preferences（隔离预热）"]
     A --> CFG["arcane_config"]
-    A --> ENG["supervisor_engine"]
+    A --> ENG["boss_engine"]
     ENG --> LP["loopback_default_ip（隔离）"]
     ENG & CFG --> CONT["arcane_container"]
     A --> W["dashboard_browser<br/>（Main 预热 WebView + CookieManager）"]

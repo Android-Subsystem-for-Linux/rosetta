@@ -17,25 +17,25 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type retirementWorker struct {
+type retirementEmployee struct {
 	proxy.SpawnedExecutor
 	wait  func() error
 	abort func() error
 }
 
-func (w *retirementWorker) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error { return w.wait() })
+func (e *retirementEmployee) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error { return e.wait() })
 }
-func (w *retirementWorker) AbortAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
+func (e *retirementEmployee) AbortAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 	return goasync.RunVoid(cb, func(context.Context) error {
-		if w.abort != nil {
-			return w.abort()
+		if e.abort != nil {
+			return e.abort()
 		}
-		return w.wait()
+		return e.wait()
 	})
 }
-func (w *retirementWorker) ID() string        { return "original-executor" }
-func (w *retirementWorker) TakeBinder() int64 { return 0 }
+func (e *retirementEmployee) ID() string        { return "original-executor" }
+func (e *retirementEmployee) TakeBinder() int64 { return 0 }
 
 type fakeTransport struct {
 	attach       func(config []byte, memoryFD, killFD int) ([]byte, int, int, error)
@@ -168,7 +168,7 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 				if tc.spawnErr != nil {
 					return nil, tc.spawnErr
 				}
-				return &retirementWorker{
+				return &retirementEmployee{
 					wait: func() error {
 						checkCleanup()
 						detached = true
@@ -228,7 +228,7 @@ func TestRetirementRevokesBeforeWaitingForBinderDeath(t *testing.T) {
 			var calls atomic.Int32
 			transport := newFakeTransport()
 			attachment := &Attachment{kill: kill, transport: transport,
-				worker: &retirementWorker{wait: func() error {
+				employee: &retirementEmployee{wait: func() error {
 					calls.Add(1)
 					if !transport.closed.Load() {
 						t.Error("AIBinder transport was not closed before waiting for death")

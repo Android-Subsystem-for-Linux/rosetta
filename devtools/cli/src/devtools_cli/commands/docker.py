@@ -220,7 +220,7 @@ class _TunnelForward:
             if self.port != failed_port:
                 return True
             try:
-                await self._device.start_supervisor(cancel)
+                await self._device.start_boss(cancel)
             except Exception as start_exc:
                 err_line(f"devtools docker: {message_of(start_exc)}")
             old_port = self.port
@@ -294,7 +294,7 @@ class _ActiveConns:
 async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelToken) -> int:
     device = Device(serial)
     await device.resolve(cancel)
-    await device.start_supervisor(cancel)
+    await device.start_boss(cancel)
     forward_port = await device.forward(_TUNNEL_REMOTE, cancel)
 
     pool = H2ConnectPool("127.0.0.1", forward_port)

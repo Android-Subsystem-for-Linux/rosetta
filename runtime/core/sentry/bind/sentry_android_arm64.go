@@ -9,11 +9,11 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/roles/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/trades/sentry"
 )
 
-// SentryBootAsync 是 ISentry.initialize 的首启语义入口(Kotlin SentryRole 调用):
-// 按 specJson 与 encoded Rootfs 准备平台与文件源,返回可被 gomobile 方法驱动的角色对象。
+// SentryBootAsync 是 SentryControl.initialize 的首启语义入口(Kotlin SentryTrade 调用):
+// 按 specJson 与 encoded Rootfs 准备平台与文件源,返回可被 gomobile 方法驱动的工种对象。
 func SentryBootAsync(
 	containerID, dataDir, specJSON string,
 	rootfs []byte,

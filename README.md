@@ -32,18 +32,18 @@ docker --context asl run --rm alpine uname -m
 ```mermaid
 flowchart TB
     WebView["Android WebView"] -->|"127.0.0.1:3552"| Arcane["Arcane 管理容器"]
-    Arcane -->|"docker.sock"| Engine["engine Worker<br/>dockerd + containerd"]
+    Arcane -->|"docker.sock"| Engine["engine Employee<br/>dockerd + containerd"]
     CLI["主机 Docker CLI / Compose"] -->|"devtools docker + adb"| Engine
     Engine -->|"创建容器 task"| Sentry["Sentry · gVisor 用户态内核"]
     Sentry <-->|"系统调用与执行上下文"| Executor["executor<br/>shim 指令翻译"]
     Sentry --> Files["decorfs<br/>文件与元数据"]
-    Sentry -.->|"virtgpu / Wayland / 视频"| Display["display Worker<br/>呈现与硬解"]
-    Sentry -.->|"PulseAudio UDS"| Audio["audio Worker<br/>PulseAudio + Oboe"]
+    Sentry -.->|"virtgpu / Wayland / 视频"| Display["display Employee<br/>呈现与硬解"]
+    Sentry -.->|"PulseAudio UDS"| Audio["audio Employee<br/>PulseAudio + Oboe"]
 ```
 
-Supervisor 管理 Android Worker 进程树。常驻的 `engine` 与 `audio` Worker 分别提供 Docker/containerd 容器引擎与全局 PulseAudio/Oboe 混音服务；每个容器 task 由一个 `sentry` 提供 Linux 内核语义，按需派生 `executor`（Rust DBT 执行端 `shim`）与 `display`（纯 Rust Wayland、Kumquat GPU、`MediaCodec` 硬解与 `ASurfaceControl` 呈现）。`arm64` Linux 程序直接进入 `shim`；`x86_64` 程序先经 `xta64`（基于 Box64 的 ELF 装载与库适配）装载，x64 指令同样由 `shim` 翻译为 A64。[总体架构](docs/architecture/overview.md) · [容器引擎](docs/subsystems/engine/overview.md) · [x64 兼容层](docs/subsystems/execution/x64-compat.md)
+Boss 管理 Android Employee 进程树。常驻的 `engine` 与 `audio` 工种分别提供 Docker/containerd 容器引擎与全局 PulseAudio/Oboe 混音服务；每个容器 task 由一个 `sentry` 提供 Linux 内核语义，按需派生 `executor`（Rust DBT 执行端 `shim`）与 `display`（纯 Rust Wayland、Kumquat GPU、`MediaCodec` 硬解与 `ASurfaceControl` 呈现）。`arm64` Linux 程序直接进入 `shim`；`x86_64` 程序先经 `xta64`（基于 Box64 的 ELF 装载与库适配）装载，x64 指令同样由 `shim` 翻译为 A64。[总体架构](docs/architecture/overview.md) · [容器引擎](docs/subsystems/engine/overview.md) · [x64 兼容层](docs/subsystems/execution/x64-compat.md)
 
-Worker 使用同一个 Android 应用 UID，共享应用权限。在决定运行哪些镜像时，应把容器内的原生代码与应用数据放在同一个信任边界内。[安全模型](docs/architecture/security.md)
+Employee 使用同一个 Android 应用 UID，共享应用权限。在决定运行哪些镜像时，应把容器内的原生代码与应用数据放在同一个信任边界内。[安全模型](docs/architecture/security.md)
 
 ## 能力与文档
 

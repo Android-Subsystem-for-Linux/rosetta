@@ -29,7 +29,7 @@ class CheckpointRestoreTest {
         val restored = directory()
         val image = directory()
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val spec = spec(COUNTER)
                 val first = guest.run(spec, saved, deadline(), onStarted = { container ->
                     awaitLine(File(saved, "stdout.log"), "5")
@@ -56,7 +56,7 @@ class CheckpointRestoreTest {
         val image = directory()
         val restored = List(2) { directory() }
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val spec = spec(COUNTER)
                 var savedAt = emptyList<String>()
                 val first = guest.run(spec, original, deadline(), onStarted = { container ->
@@ -87,7 +87,7 @@ class CheckpointRestoreTest {
         val image = directory()
         val destination = File(image, "checkpoint.img").apply { check(mkdir()) }
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val result = guest.run(
                     spec(COUNTER),
                     original,
@@ -122,7 +122,7 @@ class CheckpointRestoreTest {
         val image = directory()
         val damaged = directory()
         try {
-            UpstreamGuest.withSupervisor(context) { guest ->
+            UpstreamGuest.withBoss(context) { guest ->
                 val spec = spec(COUNTER)
                 val saved = guest.run(spec, original, deadline(), onStarted = { container ->
                     awaitLine(File(original, "stdout.log"), "5")
@@ -133,7 +133,7 @@ class CheckpointRestoreTest {
                     .copyTo(File(damaged, "checkpoint.img"))
                 RandomAccessFile(truncated, "rw").use { it.setLength(it.length() / 2) }
                 val container = GuestContainer.create(
-                    guest.supervisor,
+                    guest.boss,
                     "damaged-${UUID.randomUUID()}",
                     spec,
                 )
@@ -149,7 +149,7 @@ class CheckpointRestoreTest {
                     }
                     withTimeout(30.seconds) {
                         while (container.state().state != SentryState.STATE_STOPPED ||
-                            guest.supervisor.listWorkers().isNotEmpty()
+                            guest.boss.listEmployees().isNotEmpty()
                         ) {
                             delay(20.milliseconds)
                         }

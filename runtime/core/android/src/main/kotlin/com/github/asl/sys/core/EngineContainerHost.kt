@@ -4,17 +4,17 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.BinderRpc
+import com.github.asl.process.EmployeeHost
+import com.github.asl.process.parcel.EmployeeInfo
+import com.github.asl.process.parcel.EmployeeRef
+import com.github.asl.process.parcel.EmployeeRequest
+import com.github.asl.process.parcel.SpawnedEmployee
+import com.github.asl.process.parcel.TradeKey
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.engine.Daemon
 import com.github.asl.sys.core.gobind.engine.ExecSession
 import com.github.asl.sys.core.gobind.engine.ExecSessionListener as GobindExecSessionListener
 import com.github.asl.sys.core.gobind.engine.SuspendHost
-import com.github.asl.worker.WorkerHost
-import com.github.asl.worker.parcel.RoleKey
-import com.github.asl.worker.parcel.SpawnedWorker
-import com.github.asl.worker.parcel.WorkerInfo
-import com.github.asl.worker.parcel.WorkerRef
-import com.github.asl.worker.parcel.WorkerRequest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,20 +31,20 @@ import kotlinx.coroutines.withContext
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
-    private val sentryRole: RoleKey,
+    private val sentryTrade: TradeKey,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
 ) : SuspendHost {
-    private val host = AtomicReference<WorkerHost?>(null)
+    private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
 
-    fun attachHost(host: WorkerHost) {
+    fun attachHost(host: EmployeeHost) {
         this.host.set(host)
     }
 
     // A Sentry that dies without reporting init's exit was killed. The task keeps the first
     // exit, and a normal exit reaches the listener long before the process ends.
-    private inner class Sandbox(val rootID: String, val spawned: SpawnedWorker) :
+    private inner class Sandbox(val rootID: String, val spawned: SpawnedEmployee) :
         IBinder.DeathRecipient {
         val sentry: SentryControl = SentryControlBinder.asClient(spawned.endpoint)
         val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -58,12 +58,12 @@ internal class EngineContainerHost(
         }
 
         override fun binderDied() {
-            notifyExited(members.toList(), WorkerInfo.KILLED_EXIT_CODE)
+            notifyExited(members.toList(), EmployeeInfo.KILLED_EXIT_CODE)
         }
     }
 
-    fun workers(): List<WorkerRef> =
-        containers.values.distinctBy { it.rootID }.map { it.spawned.worker }
+    fun employees(): List<EmployeeRef> =
+        containers.values.distinctBy { it.rootID }.map { it.spawned.employee }
 
     override suspend fun create(
         containerID: String,
@@ -83,8 +83,8 @@ internal class EngineContainerHost(
                 rootfs,
             )
         }
-        val arguments = SentryRole.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
-        val spawned = requireHost().spawn(WorkerRequest(sentryRole, arguments))
+        val arguments = SentryTrade.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
+        val spawned = requireHost().spawn(EmployeeRequest(sentryTrade, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {
@@ -272,7 +272,7 @@ internal class EngineContainerHost(
         val reported = AtomicBoolean(false)
         val death = IBinder.DeathRecipient {
             if (reported.compareAndSet(false, true)) {
-                listener.onExit(WorkerInfo.KILLED_EXIT_CODE)
+                listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
             }
         }
         try {
@@ -290,7 +290,7 @@ internal class EngineContainerHost(
         } catch (_: DeadObjectException) {
             runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
             if (reported.compareAndSet(false, true)) {
-                listener.onExit(WorkerInfo.KILLED_EXIT_CODE)
+                listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
             }
         } catch (error: Throwable) {
             runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
@@ -354,8 +354,7 @@ internal class EngineContainerHost(
         }
     }
 
-    private fun requireHost(): WorkerHost =
-        checkNotNull(host.get()) { "Engine has no Supervisor host" }
+    private fun requireHost(): EmployeeHost = checkNotNull(host.get()) { "Engine has no Boss host" }
 
     private fun notifyExited(containerID: String, code: Int) =
         notifyExited(listOf(containerID), code)

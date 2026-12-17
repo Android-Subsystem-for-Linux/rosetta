@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [原生桌面与输入法接入](wayland.md) · [渲染栈](rendering.md) · [硬件视频解码](video.md) · [音频子系统](audio.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内，集中提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、硬件视频解码服务和原生分层呈现管线。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
+**宿主 `DisplayTrade` 在按容器派生的独立 Android Employee 进程内，集中提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、硬件视频解码服务和原生分层呈现管线。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
 
 容器声明 `--label dev.asl.display=true` 后，通过标准 Linux 内核设备与协议（`/dev/dri/card0` Atomic KMS、`/dev/dri/renderD128`、`DMA-BUF`、`sync_file` / `drm_syncobj`、`/dev/input/event0..3`、`NETLINK_KOBJECT_UEVENT` + `/sys/class/{drm,input}` + `/run/udev/`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）驱动宿主硬件，不引入私有显示协议或软件渲染回退。
 
@@ -22,7 +22,7 @@ flowchart TB
     end
     Comp --> KMSDev & Evdev
     GLVK --> KMSDev & V4L2
-    subgraph Host["3. Android DisplayRole（runtime/display）"]
+    subgraph Host["3. Android DisplayTrade（runtime/display）"]
         KMSSrv["KmsServer（<dir>/kms）<br/>4 平面提交 · 3 槽 Dumb AHB · 热插拔"]
         InHub["InputHub（<dir>/input）<br/>evdev 事件路由"]
         AB["AgentBridge（<dir>/s/agent）<br/>agent.proto（IME · 剪贴板 · 防休眠）"]
@@ -47,7 +47,7 @@ flowchart TB
 - [原生桌面、输入法与剪贴板接入](wayland.md)：虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent` 与三大原生桌面（Phosh、Plasma Mobile、GNOME Shell）及 Xwayland 接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
 - [硬件视频解码（V4L2 M2M / VA-API）](video.md)：MediaCodec 异步管线、AImageReader 零拷贝、`/dev/video0` 与 `asl_drv_video.so`
-- [音频子系统（PulseAudio + Oboe）](audio.md)：全局常驻 `AudioRole`、嵌入式 PulseAudio 17.0、AAudio Fast Track、自适应水线与 AudioFocus
+- [音频子系统（PulseAudio + Oboe）](audio.md)：全局常驻 `AudioTrade`、嵌入式 PulseAudio 17.0、AAudio Fast Track、自适应水线与 AudioFocus
 - 真机测量结果见[图形与桌面渲染实测](../../results/graphics-and-desktop.md)与[音频实测](../../results/audio.md)。
 
 ## 宿主无头渲染与按 API 分层呈现
@@ -102,7 +102,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<filesDir>/d/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayRole` Worker（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
+容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<filesDir>/d/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayTrade` Employee（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
@@ -120,4 +120,4 @@ flowchart TB
 - **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；`HOST_CAP_VIDEO_DECODE` 注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`。
 - **隔离保证**：未声明 `dev.asl.display=true` 的容器不暴露任何图形/输入/视频设备节点或环境变量。
 
-Android 侧由 `runtime/display/android` 提供 `DisplayRole`（含 `DisplayControl.openInputChannel()` 零拷贝输入套接字与 `updateSafeInsets()`）、`DisplayActivityBridge` 与 `DisplayClipboardSync`，由 `runtime/display/activity-native`（`libasl_activity.so`）基于 Jetpack `GameActivity` 4.4.2 与 `GameTextInput` 在纯 Rust `ALooper` 线程中直接消费原生触控/按键/输入法事件并经 `SOCK_SEQPACKET` 投递给 `InputHub` 与 `AgentBridge`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/asl/rosetta/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控悬浮条（进入全屏显示后自动暂停隐藏的 Dashboard `WebView` 渲染与定时器并在退出转场前同步恢复，消除后台 WebView CPU 占用，详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。
+Android 侧由 `runtime/display/android` 提供 `DisplayTrade`（含 `DisplayControl.openInputChannel()` 零拷贝输入套接字与 `updateSafeInsets()`）、`DisplayActivityBridge` 与 `DisplayClipboardSync`，由 `runtime/display/activity-native`（`libasl_activity.so`）基于 Jetpack `GameActivity` 4.4.2 与 `GameTextInput` 在纯 Rust `ALooper` 线程中直接消费原生触控/按键/输入法事件并经 `SOCK_SEQPACKET` 投递给 `InputHub` 与 `AgentBridge`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/asl/rosetta/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控悬浮条（进入全屏显示后自动暂停隐藏的 Dashboard `WebView` 渲染与定时器并在退出转场前同步恢复，消除后台 WebView CPU 占用，详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。

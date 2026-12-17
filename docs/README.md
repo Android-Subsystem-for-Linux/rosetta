@@ -30,7 +30,7 @@ flowchart TB
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI（含显示与音频）、底层 `devtools runsc` 与 x64 运行 |
 | [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、图形显示、音频、文件与程序高频故障排查 |
-| [术语表](guide/glossary.md) | Rosetta/ASL、Supervisor、Role、Sentry、Executor、decorfs、shim、xta64、Tier 1/2 等核心术语 |
+| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、Trade、Sentry、Executor、decorfs、shim、xta64、Tier 1/2 等核心术语 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
 
@@ -38,28 +38,28 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [总体架构](architecture/overview.md) | 五大 Worker 角色、进程树、ARM64/x64 执行链路、跨语言边界、命名约定与已知限制 |
+| [总体架构](architecture/overview.md) | 五大工种、进程树、ARM64/x64 执行链路、跨语言边界、命名约定与已知限制 |
 | [模块职责](architecture/modules.md) | 顶层目录与 Bazel 包分工、单向依赖方向与 KSP/UniFFI/gobind 代码生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | 单 Activity 界面结构、并发冷启动 DAG、Arcane WebView 桥接与全屏显示交互 |
-| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`supervisor.db` 契约、翻译缓存与崩溃行为 |
+| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`boss.db` 契约、翻译缓存与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、网络与端口暴露边界 |
 
 ## 3. 核心子系统（`subsystems/`，28 篇）
 
 按 8 个独立工程域组织，记录现行设计、协议契约与不变量。
 
-### 3.1 进程与 Worker 框架（`subsystems/workers/`，2 篇）
+### 3.1 多进程与 Boss/Employee 框架（`subsystems/process/`，2 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [角色、进程树与管理链](subsystems/workers/architecture.md) | `Role`/`RoleFactory` SPI、5 类角色、Linux 进程显示名、调度组、命名 Worker 与常驻/认养规则 |
-| [生命周期、级联停止与复用池](subsystems/workers/lifecycle.md) | 启动、死亡观察、`retainSelf`、父死子停级联回收、重连协议与自适应空闲 executor 复用池 |
+| [工种、进程树与管理链](subsystems/process/architecture.md) | `Trade`/`TradeFactory` SPI、5 类工种、Linux 进程显示名、调度组、命名 Employee 与常驻/认养规则 |
+| [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、死亡观察、`retainSelf`、父死子停级联回收、重连协议与自适应空闲 executor 复用池 |
 
 ### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [Binder RPC 与共享字节流](subsystems/ipc/binder.md) | `framework/binder`（`@BinderService` + `BinderReplyRouter`）、`Supervisor`/`WorkerControl`/`EngineControl`/`SentryControl`/`DisplayControl`/`IExecutor` 与 `SharedByteStream` |
+| [Binder RPC 与共享字节流](subsystems/ipc/binder.md) | `framework/binder`（`@BinderService` + `BinderReplyRouter`）、`Boss`/`EmployeeControl`/`EngineControl`/`SentryControl`/`DisplayControl`/`IExecutor` 与 `SharedByteStream` |
 | [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（`gobind` + `goasync`）、Kotlin ↔ Rust（UniFFI + NDK Binder）与 `contracts/proto/` 多语言生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | `IExecutor` NDK Binder 控制面、信号 pipe、Sentry procfs FD 压力采样与映射 FD 交付/闲置缓存 |
 
@@ -78,7 +78,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [容器引擎](subsystems/engine/overview.md) | `engine` 常驻 Worker 内的 `dockerd` + 内嵌 `containerd`、Docker API 隧道、解层与 task 运行时 |
+| [容器引擎](subsystems/engine/overview.md) | `engine` 常驻 Employee 内的 `dockerd` + 内嵌 `containerd`、Docker API 隧道、解层与 task 运行时 |
 
 ### 3.5 文件系统与元数据（`subsystems/storage/`，2 篇）
 
@@ -103,17 +103,17 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayRole`、独占虚拟 DRM/KMS、4 节点 `evdev`、多线程 Kumquat GPU 与 Tier 1/2 原生呈现 |
+| [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayTrade`、独占虚拟 DRM/KMS、4 节点 `evdev`、多线程 Kumquat GPU 与 Tier 1/2 原生呈现 |
 | [原生桌面、输入法与剪贴板接入](subsystems/media/wayland.md) | 虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent`（Phosh / Plasma Mobile / GNOME Shell / XIM）与桌面会话 |
 | [客体渲染栈](subsystems/media/rendering.md) | `libasl-{egl,gbm,gles,vulkan}.so`、Mesa Zink、MobileGlues、Box64 x64 隔离与静态 TLS 门禁 |
 | [硬件视频解码](subsystems/media/video.md) | `VideoServer`、Android `MediaCodec` + `AImageReader` 零拷贝管线与客体 V4L2/VA-API 驱动 |
-| [音频系统](subsystems/media/audio.md) | `AudioRole` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track 与焦点状态机 |
+| [音频系统](subsystems/media/audio.md) | `AudioTrade` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track 与焦点状态机 |
 
 ### 3.8 宿主机开发者工具（`subsystems/devtools/`，2 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE 宿主 CLI、`devtools docker`/`runsc`/`display` 命令与 `:supervisor` 内 `DevToolsProvider` |
+| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE 宿主 CLI、`devtools docker`/`runsc`/`display` 命令与 `:boss` 内 `DevToolsProvider` |
 | [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`DevToolsEdge.Attach` 双向 h2c gRPC 流、跨进程扩展点注册、stdio 与取消语义 |
 
 ## 4. 开发与构建（`development/`，4 篇）
@@ -134,7 +134,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [测试与工具索引](testing/overview.md) | 宿主单测、设备规则、`//tools/device` 工具集与各子系统验证入口 |
-| [统一验收契约](testing/validation.md) | 进程/Worker、音频、显示、内核、执行与安全模型的验收检查项 |
+| [统一验收契约](testing/validation.md) | 进程/Employee、音频、显示、内核、执行与安全模型的验收检查项 |
 | [性能测量方法](testing/performance.md) | 分层对照口径、优化分析必需证据、设备条件与报告规范 |
 | [gVisor 上游测试接入](testing/upstream-tests.md) | 固定 release 的目标分片、超时口径、隔离执行器与比较器规则 |
 | [Box64 官方测试验证](testing/x64-validation.md) | x86_64 官方测试集的原测试件保留规则、对照运行与判定口径 |
