@@ -1,10 +1,22 @@
-//! Optional Android API 30/31+ `ASurfaceTransaction` extensions resolved dynamically from
-//! `libandroid.so` via `dlsym`.
+//! Android `ASurfaceControl` / `ASurfaceTransaction` API 29 bindings (generated from NDK
+//! `<android/surface_control.h>` via `bindgen`) and optional API 30/31+ extensions resolved
+//! dynamically from `libandroid.so` via `dlsym`.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use crate::dl::{libandroid_handle, load_sym};
+
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code,
+    reason = "bindgen output from NDK <android/surface_control.h>"
+)]
+pub mod sys {
+    include!(concat!(env!("OUT_DIR"), "/surface_control_sys.rs"));
+}
 
 /// Exact C ABI equivalent of NDK `ARect` (`<android/rect.h>`).
 #[repr(C)]

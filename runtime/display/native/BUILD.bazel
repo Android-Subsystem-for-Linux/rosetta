@@ -33,6 +33,7 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
+    "//framework/libyuv:asl_libyuv",
     "//framework/mimalloc:asl_mimalloc",
     "@crates//:libc",
     "@crates//:log",
@@ -61,72 +62,8 @@ cc_library(
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         "@gfxstream//host/common:gfxstream_host_common",
-        "@libadrenotools//:adrenotools_headers",
     ],
     alwayslink = True,
-)
-
-android_elf_audit(
-    name = "liblinkernsbypass_so",
-    elf = "@liblinkernsbypass//:liblinkernsbypass.so",
-    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
-    required_exports = [
-        "linkernsbypass_load_status",
-        "android_create_namespace",
-        "linkernsbypass_namespace_dlopen",
-        "linkernsbypass_namespace_dlopen_unique",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-android_elf_audit(
-    name = "libadrenotools_so",
-    elf = "@libadrenotools//:libadrenotools.so",
-    extra_providers = [
-        ":liblinkernsbypass_so",
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
-    required_exports = [
-        "adrenotools_open_libvulkan",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-android_elf_audit(
-    name = "libhook_impl_so",
-    elf = "@libadrenotools//:libhook_impl.so",
-    extra_providers = [
-        ":liblinkernsbypass_so",
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-android_elf_audit(
-    name = "libmain_hook_so",
-    elf = "@libadrenotools//:libmain_hook.so",
-    extra_providers = [":libhook_impl_so"],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-android_elf_audit(
-    name = "libyuv_so",
-    elf = "@libyuv//:libyuv.so",
-    required_exports = [
-        "ARGBToABGR",
-        "Android420ToI420",
-        "I420ToNV12",
-        "MergeUVPlane",
-        "NV12Copy",
-        "NV12ToNV21",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-cc_import(
-    name = "libyuv_import",
-    shared_library = ":libyuv_so",
-    target_compatible_with = _ANDROID_ARM64,
 )
 
 cc_binary(
@@ -166,7 +103,6 @@ android_elf_audit(
         "asl_gfxstream_set_env",
         "asl_gfxstream_set_external_ahb_resolver",
         "asl_gfxstream_set_external_ahb_release_fence_callback",
-        "asl_adrenotools_open_libvulkan",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -185,11 +121,6 @@ cc_header_files(
     deps = ["@gfxstream//host:gfxstream_backend_headers"],
 )
 
-cc_header_files(
-    name = "libyuv_header_files",
-    deps = ["@libyuv//:libyuv_headers"],
-)
-
 cargo_build_script(
     name = "asl_display_build_script",
     srcs = ["build.rs"],
@@ -199,7 +130,6 @@ cargo_build_script(
         "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
         "GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
         "ASL_PROTO_ROOT": "contracts/proto",
@@ -209,14 +139,12 @@ cargo_build_script(
     data = [
         "bridge/android_window_bridge.h",
         ":gfxstream_backend_header_files",
-        ":libyuv_header_files",
         "//bazel/toolchains/ndk:clang",
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
         "//contracts/proto:asl/display/agent.proto",
         "@gfxstream//:LICENSE",
-        "@libyuv//:LICENSE",
     ],
     edition = "2024",
     rundir = ".",
@@ -234,23 +162,13 @@ cargo_build_script(
     name = "asl_display_host_build_script",
     srcs = ["build.rs"],
     build_script_env = {
-        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
-        "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
-        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
         "ASL_PROTO_ROOT": "contracts/proto",
     },
     crate_name = "build_script_build",
     data = [
-        ":libyuv_header_files",
-        "//bazel/toolchains/ndk:clang",
-        "//bazel/toolchains/ndk:libclang_files",
-        "//bazel/toolchains/ndk:libclang_runtime_files",
-        "//bazel/toolchains/ndk:sysroot_files",
         "//contracts/proto:asl/display/agent.proto",
-        "@libyuv//:LICENSE",
     ],
     edition = "2024",
     rundir = ".",
@@ -258,7 +176,6 @@ cargo_build_script(
         "//bazel/rules:protoc",
     ],
     deps = [
-        "@crates//:bindgen",
         "@crates//:prost-build",
     ],
 )
@@ -274,11 +191,11 @@ rust_shared_library(
     edition = "2024",
     link_deps = [
         ":gfxstream_backend_import",
-        ":libyuv_import",
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
         ":asl_display_build_script",
+        "//framework/adrenotools:asl_adrenotools",
         "//framework/compat/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:ash",
@@ -294,7 +211,7 @@ android_elf_audit(
     elf = ":asl_display",
     extra_providers = [
         ":libgfxstream_backend_so",
-        ":libyuv_so",
+        "//framework/libyuv:libyuv_so",
         "//framework/mimalloc:libmimalloc_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
@@ -313,7 +230,6 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_display",
     edition = "2024",
-    link_deps = ["@libyuv//:libyuv"],
     deps = _KMS_DEPS + [
         ":asl_display_host_build_script",
     ],

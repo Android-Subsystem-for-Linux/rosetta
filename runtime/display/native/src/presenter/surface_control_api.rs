@@ -14,17 +14,7 @@ use super::FrameResultFn;
 use super::ahb_2d::{ARect, OwnedAhb};
 use super::egl_shader::ReleaseFenceSlot;
 
-#[allow(
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals,
-    dead_code
-)]
-mod sys {
-    include!(concat!(env!("OUT_DIR"), "/surface_control_sys.rs"));
-}
-
-pub(super) use sys::{
+pub(super) use asl_ndk_compat::surface_control::sys::{
     ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT,
     ASURFACE_TRANSACTION_VISIBILITY_SHOW, ASurfaceControl, ASurfaceControl_create,
     ASurfaceControl_createFromWindow, ASurfaceControl_release, ASurfaceTransaction,

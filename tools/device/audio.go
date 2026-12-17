@@ -36,7 +36,7 @@ func runAudioTests(t *tool, arguments []string) error {
 	if err := t.pushAndroidLibs(d, "android_release",
 		"//bazel/toolchains/ndk:libc++_shared_so",
 		"//framework/mimalloc:libmimalloc_so",
-		"//runtime/audio/native:liboboe_so",
+		"//framework/oboe:liboboe_so",
 	); err != nil {
 		return err
 	}

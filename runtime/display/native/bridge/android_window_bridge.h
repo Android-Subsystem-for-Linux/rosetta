@@ -37,16 +37,6 @@ void asl_gfxstream_set_vulkan_loader(void* dlopen_handle);
  */
 void asl_gfxstream_set_env(const char* key, const char* value);
 
-/*
- * Opens an isolated libvulkan.so instance redirected to a custom Android Vulkan HAL driver via
- * libadrenotools. `custom_driver_dir` must end with '/'. On success writes `vkGetInstanceProcAddr`
- * to `*out_get_instance_proc_addr` (if non-NULL) and returns the dlopen handle; returns NULL on
- * failure.
- */
-void* asl_adrenotools_open_libvulkan(const char* hook_lib_dir, const char* custom_driver_dir,
-                                     const char* custom_driver_name,
-                                     void** out_get_instance_proc_addr);
-
 typedef struct AslExternalAhbInfo {
   void* ahb;
   uint32_t width;

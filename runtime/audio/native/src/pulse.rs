@@ -3,6 +3,7 @@ mod sink;
 mod sink_handles;
 
 use crate::{FocusMode, activity::ActivitySender};
+use asl_pulseaudio::sys as ffi;
 use ffi::*;
 use sink::Sink;
 use std::{
@@ -11,23 +12,6 @@ use std::{
     ptr::NonNull,
     sync::OnceLock,
 };
-
-#[allow(
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals,
-    dead_code,
-    unsafe_op_in_unsafe_fn,
-    unnecessary_transmutes,
-    unused_imports,
-    clippy::all,
-    clippy::pedantic,
-    clippy::nursery,
-    reason = "bindgen output from the pinned PulseAudio internal C headers"
-)]
-mod ffi {
-    include!(concat!(env!("OUT_DIR"), "/pulse.rs"));
-}
 
 struct Mainloop(NonNull<pa_threaded_mainloop>);
 

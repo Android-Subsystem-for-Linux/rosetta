@@ -11,3 +11,9 @@ name = "asl_ndk_compat"
 [dependencies]
 libc = "0.2"
 log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = { version = "0.6", features = ["nativewindow"] }
+
+[build-dependencies]
+bindgen = "0.73"

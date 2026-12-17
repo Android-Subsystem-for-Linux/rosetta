@@ -7,8 +7,8 @@ use std::ptr::{NonNull, null_mut};
 use rustix::fs::fstat;
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
-use crate::libyuv::{YuvPlane, android420_to_nv12_ptr};
 use crate::pixel::PixelRect;
+use asl_libyuv::{CropRect, YuvPlane, android420_to_nv12_ptr};
 
 struct MunmapGuard {
     ptr: NonNull<c_void>,
@@ -31,7 +31,7 @@ impl Drop for MunmapGuard {
 ///
 /// # Safety
 /// `y.ptr`, `u.ptr`, and `v.ptr` must uphold the source-plane readability and backing-allocation
-/// preconditions of [`crate::libyuv::android420_to_nv12_ptr`] for the duration of the call, and
+/// preconditions of [`asl_libyuv::android420_to_nv12_ptr`] for the duration of the call, and
 /// must not alias the memory backed by `dst_fd`.
 pub unsafe fn write_nv12_to_sealed_fd(
     y: YuvPlane,
@@ -97,10 +97,16 @@ pub unsafe fn write_nv12_to_sealed_fd(
     let ptr = NonNull::new(raw).ok_or_else(|| "mmap capture fd returned null".to_string())?;
     let guard = MunmapGuard { ptr, len: total };
 
+    let yuv_crop = CropRect {
+        x: crop.x,
+        y: crop.y,
+        width: crop.width,
+        height: crop.height,
+    };
     // SAFETY: `guard.ptr` points to `total` valid writable `MAP_SHARED` bytes backed by the
     // shrink-sealed `dst_fd`; caller upholds source-plane preconditions and non-aliasing.
     unsafe {
-        android420_to_nv12_ptr(y, u, v, crop, guard.ptr.as_ptr().cast::<u8>(), total)?;
+        android420_to_nv12_ptr(y, u, v, yuv_crop, guard.ptr.as_ptr().cast::<u8>(), total)?;
     }
 
     let stride_y = u32::try_from(crop.width)
@@ -118,8 +124,8 @@ mod tests {
 
     use rustix::io::pread;
 
-    use crate::libyuv::YuvPlane;
     use crate::pixel::PixelRect;
+    use asl_libyuv::YuvPlane;
 
     use super::write_nv12_to_sealed_fd;
 

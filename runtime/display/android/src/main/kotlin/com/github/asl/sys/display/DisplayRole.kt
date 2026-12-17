@@ -8,16 +8,13 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.compat.jna.LibAndroid
 import com.github.asl.worker.Role
 import com.github.asl.worker.RoleFactory
 import com.github.asl.worker.WorkerEnvironment
 import com.github.asl.worker.parcel.RoleKey
 import com.github.asl.worker.parcel.StringArgument
 import com.google.auto.service.AutoService
-import com.sun.jna.JNIEnv
-import com.sun.jna.Library
-import com.sun.jna.NativeLibrary
-import com.sun.jna.Pointer
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -129,7 +126,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     }
                     updateState { copy(firstFramePresented = false) }
                     currentCoroutineContext().ensureActive()
-                    val nativeWindow = nativeWindowFromSurface(surface)
+                    val nativeWindow = LibAndroid.nativeWindowFromSurface(surface)
                     try {
                         session.attachWindow(
                             nativeWindow,
@@ -145,7 +142,7 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                     } catch (error: IllegalStateException) {
                         // UniFFI throws IllegalStateException before crossing FFI if the handle
                         // was already destroyed; once FFI is entered Rust owns ANativeWindow*.
-                        releaseNativeWindow(nativeWindow)
+                        LibAndroid.nativeWindowRelease(nativeWindow)
                         throw error
                     }
                     surfaceGeneration = generation
@@ -424,31 +421,6 @@ class DisplayRole(arguments: StringArgument, environment: WorkerEnvironment) :
                 }
             }
             return config
-        }
-
-        private val androidLibrary by lazy {
-            NativeLibrary.getInstance("android", mapOf(Library.OPTION_ALLOW_OBJECTS to true))
-        }
-
-        private val fromSurface by lazy {
-            androidLibrary.getFunction("ANativeWindow_fromSurface")
-        }
-
-        private val releaseWindow by lazy {
-            androidLibrary.getFunction("ANativeWindow_release")
-        }
-
-        internal fun nativeWindowFromSurface(surface: Surface): ULong {
-            val pointer = fromSurface.invokePointer(arrayOf(JNIEnv.CURRENT, surface))
-            val handle = Pointer.nativeValue(pointer)
-            check(handle != 0L) { "ANativeWindow_fromSurface returned null for $surface" }
-            return handle.toULong()
-        }
-
-        private fun releaseNativeWindow(handle: ULong) {
-            if (handle != 0UL) {
-                releaseWindow.invokeVoid(arrayOf(Pointer(handle.toLong())))
-            }
         }
     }
 }

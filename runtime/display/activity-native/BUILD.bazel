@@ -1,10 +1,6 @@
-load("@rules_cc//cc:defs.bzl", "cc_import")
-load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
-load("//bazel/rules:aar_prefab.bzl", "aar_prefab_static")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
-load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,66 +19,6 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-# Extract Jetpack GameActivity 4.4.2 Prefab headers + arm64 static archive directly from the pinned AAR.
-aar_prefab_static(
-    name = "game_activity_prefab",
-    aar = "@android_maven//:androidx_games_games_activity_aar_4_4_2_extension",
-    abi = "arm64-v8a",
-    module_name = "game-activity",
-    static_lib_name = "libgame-activity.a",
-)
-
-filegroup(
-    name = "game_activity_prefab_include",
-    srcs = [":game_activity_prefab"],
-    output_group = "include_dir",
-)
-
-filegroup(
-    name = "game_activity_prefab_lib",
-    srcs = [":game_activity_prefab"],
-    output_group = "static_lib",
-)
-
-cc_import(
-    name = "game_activity_static_import",
-    static_library = ":game_activity_prefab_lib",
-    target_compatible_with = _ANDROID_ARM64,
-    alwayslink = True,
-)
-
-cc_import(
-    name = "libcxx_shared_import",
-    shared_library = "//bazel/toolchains/ndk:libc++_shared_so",
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-cargo_build_script(
-    name = "asl_activity_build_script",
-    srcs = ["build.rs"],
-    build_script_env = {
-        "ACTIVITY_ANDROID_API": str(ANDROID_MIN_SDK),
-        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
-        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "PREFAB_INCLUDE_DIR": "$(execpath :game_activity_prefab_include)",
-    },
-    crate_features = ["android-activity-runtime"],
-    crate_name = "build_script_build",
-    data = [
-        ":game_activity_prefab_include",
-        "//bazel/toolchains/ndk:clang",
-        "//bazel/toolchains/ndk:libclang_files",
-        "//bazel/toolchains/ndk:libclang_runtime_files",
-        "//bazel/toolchains/ndk:sysroot_files",
-    ],
-    edition = "2024",
-    rundir = ".",
-    target_compatible_with = _ANDROID_ARM64,
-    deps = [
-        "@crates//:bindgen",
-    ],
-)
-
 rust_shared_library(
     name = "asl_activity",
     srcs = glob(["src/**/*.rs"]),
@@ -93,10 +29,6 @@ rust_shared_library(
     crate_features = ["android-activity-runtime"],
     crate_name = "asl_activity",
     edition = "2024",
-    link_deps = [
-        ":game_activity_static_import",
-        ":libcxx_shared_import",
-    ],
     rustc_flags = [
         "-Clink-arg=-Wl,-u,JNI_OnLoad",
         "-Clink-arg=-Wl,-u,Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
@@ -105,11 +37,10 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        ":asl_activity_build_script",
+        "//framework/game-activity:asl_game_activity",
         "@crates//:android_logger",
         "@crates//:libc",
         "@crates//:log",
-        "@crates//:ndk-sys",
         "@crates//:rustix",
         "@crates//:uniffi",
     ],

@@ -5,8 +5,6 @@
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub mod ahb_2d;
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub mod egl_api;
-#[cfg(all(target_os = "android", feature = "android-display"))]
 mod egl_shader;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub mod formats;

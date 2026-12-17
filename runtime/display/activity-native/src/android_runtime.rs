@@ -12,6 +12,7 @@ use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::atomic::Ordering;
 
+use asl_game_activity::sys;
 use log::warn;
 
 use crate::evdev::KEY_ENTER;
@@ -19,18 +20,6 @@ use crate::ime::{ImeEditorConfig, TextInputSnapshot, decode_modified_utf8};
 use crate::types::{ActivityUiEvent, SafeInsets};
 
 pub(crate) use state::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
-
-#[allow(
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals,
-    dead_code,
-    clippy::all,
-    reason = "bindgen-generated Jetpack GameActivity C bindings"
-)]
-mod sys {
-    include!(concat!(env!("OUT_DIR"), "/game_activity_sys.rs"));
-}
 
 const AKEYCODE_BACK: i32 = 4;
 const AKEYCODE_VOLUME_UP: i32 = 24;

@@ -2,6 +2,7 @@ package com.github.asl.sys.core
 
 import android.os.IBinder
 import android.os.Parcelable
+import com.github.asl.compat.jna.LibBinderNdk
 import com.github.asl.sys.core.shim.createExecutorBinder
 import com.github.asl.worker.Role
 import com.github.asl.worker.RoleFactory
@@ -54,7 +55,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
             File(context.codeCacheDir, CODE_CACHE).path,
         )
         check(nativeBinder != 0UL) { "createExecutorBinder returned null AIBinder" }
-        NdkBinderInterop.toJavaBinder(nativeBinder)
+        LibBinderNdk.toJavaBinder(nativeBinder)
     }
 
     private companion object {

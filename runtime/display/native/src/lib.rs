@@ -6,7 +6,6 @@ pub mod adpf;
 pub mod bridge;
 #[cfg(unix)]
 pub mod kms;
-pub mod libyuv;
 pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]

@@ -25,8 +25,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
-| `@oboe` | `1.11.2` | Google Oboe Android 低延迟音频库（`bazel/overlays/oboe.BUILD.bazel` + `bazel/patches/oboe.patch`，编为独立 16 KB 对齐 `liboboe.so` 动态链接 `libc++_shared.so`，经 `runtime/audio/native` 内 `cxx.rs` 薄桥接直接调用） |
-| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，复用共享 Bionic API 29–32 兼容模块（`//framework/compat/bionic:execinfo`） |
+| `@oboe` | `1.11.2` | Google Oboe Android 低延迟音频库（`bazel/overlays/oboe.BUILD.bazel` + `bazel/patches/oboe.patch`，编为独立 16 KB 对齐 `liboboe.so` 动态链接 `libc++_shared.so`，由 `//framework/oboe` 经 `cxx.rs` 薄桥接与审计后供音频域调用） |
+| `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，复用共享 Bionic API 29–32 兼容模块（`//framework/compat/bionic:execinfo`），由 `//framework/pulseaudio` 承载 `ltdl.h` 桩、6 个 `.so` 审计与 `bindgen` 绑定 |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
 | `@mimalloc` | `3.7.2` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libshim.so`、`libasl_display.so` 与 `libasl_audio.so` 共同作为 `#[global_allocator]` 复用） |
@@ -34,9 +34,9 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
 | `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（7.37.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
-| `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |
-| `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，动态链接 `liblinkernsbypass.so` 与 `libc++_shared.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；仅在容器显式声明 `dev.asl.display.vulkan-driver` 时由 `DisplayRole` 按需 `dlopen` |
-| `@libyuv` | `1993`（`8fde69a1`） | Chromium `libyuv`（BSD-3-Clause，不含 `libjpeg_turbo`），Android ARM64 开启 NEON/SVE2 编为独立 16 KB 对齐 `libyuv.so` 并随 `runtime/display` 打包入 APK（`licenses/display/libyuv-LICENSE.txt`），宿主提供 `.so`/`.dylib` 供单测，经 `bindgen` 生成绑定供 `libasl_display.so` 完成 BGRA↔RGBA 通道交换与 `YUV_420_888 → NV12` 转换 |
+| `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，由 `//framework/adrenotools` 审计供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |
+| `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，动态链接 `liblinkernsbypass.so` 与 `libc++_shared.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；由 `//framework/adrenotools` 统一审计并经 `bindgen` + 惰性 `dlopen` 封装，仅在容器显式声明 `dev.asl.display.vulkan-driver` 时按需加载 |
+| `@libyuv` | `1993`（`8fde69a1`） | Chromium `libyuv`（BSD-3-Clause，不含 `libjpeg_turbo`），Android ARM64 开启 NEON/SVE2 编为独立 16 KB 对齐 `libyuv.so` 并打包入 APK（`licenses/display/libyuv-LICENSE.txt`），宿主提供 `.so`/`.dylib` 供单测；由 `//framework/libyuv` 经 `bindgen` 生成安全 Rust 封装与宿主单测，供 `libasl_display.so` 完成 BGRA↔RGBA 通道交换与 `YUV_420_888 → NV12` 转换 |
 | `@wayland` | `1.26.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayRole` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.50` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
 | `@libdrm` | `2.4.124` | 按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
@@ -50,7 +50,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@assimp` | `5.4.3` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |
 | `@gvisor_upstream_tests` | `release-20261207.0`（`78acc7ac`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |
 
-Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2) 归档（`@oboe` + `bazel/patches/oboe.patch` + `bazel/overlays/oboe.BUILD.bazel`）编译独立 16 KB 对齐的 `liboboe.so`，在 `runtime/audio/native/src/oboe{,.rs,/bridge.{hpp,cc}}` 经 `cxx.rs`（`#[cxx::bridge]`）对接 Rust，无需维护第三方 Rust wrapper fork。升级 Oboe 时，更新 `MODULE.bazel` 版本并核对 `bazel/patches/oboe.patch`，再验证回调并发、格式协商与设备关闭。
+Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2) 归档（`@oboe` + `bazel/patches/oboe.patch` + `bazel/overlays/oboe.BUILD.bazel`）编译独立 16 KB 对齐的 `liboboe.so`，由 `framework/oboe/`（`src/{lib.rs,bridge.{hpp,cc}}`）经 `cxx.rs`（`#[cxx::bridge]`）对接 Rust，无需维护第三方 Rust wrapper fork。升级 Oboe 时，更新 `MODULE.bazel` 版本并核对 `bazel/patches/oboe.patch`，再验证回调并发、格式协商与设备关闭。
 
 客体桌面会话代理 `asl-guest-agent`（`guest/graphics/agent/`）以纯 Rust 消费上游 `wayland-client`、`wayland-protocols{,-wlr,-misc}`、`zbus`、`x11rb`、`xim`、`prost` 与 `tokio`，运行在容器内部对接未修改原生桌面合成器（Phosh / Plasma Mobile / GNOME Shell）与 Xwayland，不引入额外 C 依赖或上游 fork。
 

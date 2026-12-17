@@ -1,0 +1,165 @@
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "ltdl.h",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "bindings.h",
+        "ltdl.h",
+    ],
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+cc_library(
+    name = "ltdl_stub",
+    hdrs = ["ltdl.h"],
+    includes = ["."],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libsndfile_so",
+    elf = "@libsndfile//:libsndfile.so",
+    required_exports = [
+        "sf_open",
+        "sf_close",
+        "sf_readf_float",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libspeexdsp_so",
+    elf = "@speexdsp//:libspeexdsp.so",
+    required_exports = [
+        "speex_resampler_init",
+        "speex_resampler_process_interleaved_float",
+        "speex_resampler_destroy",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libpulsecommon_so",
+    elf = "@pulseaudio//:libpulsecommon-17.0.so",
+    extra_providers = [":libsndfile_so"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libpulse_so",
+    elf = "@pulseaudio//:libpulse.so",
+    extra_providers = [":libpulsecommon_so"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libpulsecore_so",
+    elf = "@pulseaudio//:libpulsecore-17.0.so",
+    extra_providers = [
+        ":libpulsecommon_so",
+        ":libsndfile_so",
+        ":libspeexdsp_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libprotocol_native_so",
+    elf = "@pulseaudio//:libprotocol-native.so",
+    extra_providers = [
+        ":libpulsecommon_so",
+        ":libpulse_so",
+        ":libpulsecore_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "pulsecommon_import",
+    shared_library = ":libpulsecommon_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "pulse_import",
+    shared_library = ":libpulse_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "pulsecore_import",
+    shared_library = ":libpulsecore_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "protocol_native_import",
+    shared_library = ":libprotocol_native_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cargo_build_script(
+    name = "pulseaudio_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "PULSE_ANDROID_API": str(ANDROID_MIN_SDK),
+        "PULSE_BINDINGS_HEADER": "$(execpath bindings.h)",
+        "PULSE_INCLUDE_DIR": "$(execpath @pulseaudio//:bindgen_include)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "bindings.h",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "@pulseaudio//:bindgen_include",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:bindgen"],
+)
+
+rust_library(
+    name = "asl_pulseaudio",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_pulseaudio",
+    edition = "2024",
+    link_deps = [
+        ":protocol_native_import",
+        ":pulse_import",
+        ":pulsecommon_import",
+        ":pulsecore_import",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [":pulseaudio_build_script"],
+)
+
+rust_clippy_test(
+    name = "pulseaudio_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_pulseaudio"],
+)

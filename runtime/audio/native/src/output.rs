@@ -1,9 +1,9 @@
 use crate::{
-    oboe::{self, CallbackHandler, SampleFormat, Stream},
     policy::{BurstGeometry, RetryBackoff, WatermarkState, frames_to_usec},
     ring,
     wake::WakeEvent,
 };
+use asl_oboe::{self as oboe, CallbackHandler, SampleFormat, Stream};
 use std::{
     cell::UnsafeCell,
     io::Write,
@@ -196,7 +196,10 @@ struct Device {
 }
 
 impl Device {
-    fn open<T: SampleFormat>(rate: u32, wake: Arc<WakeEvent>) -> Result<Self, String> {
+    fn open<T: ring::Sample + SampleFormat>(
+        rate: u32,
+        wake: Arc<WakeEvent>,
+    ) -> Result<Self, String> {
         let state = Arc::new(CallbackState {
             consumer: CallbackConsumer::new(),
             wake,

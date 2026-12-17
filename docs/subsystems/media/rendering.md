@@ -43,7 +43,7 @@ flowchart LR
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
 2. **自定义宿主 Vulkan 驱动（`dev.asl.display.vulkan-driver`）**：容器额外声明 `dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：
-   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `asl_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
+   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `//framework/adrenotools`（`asl_adrenotools::open_libvulkan()`）按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
    - 枚举设备后核对 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`，杜绝上游 `libadrenotools` 静默回退到系统驱动；
    - 经 `asl_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。

@@ -152,9 +152,10 @@ def main() -> int:
         [
             "bazel/toolchains/smoke",
             "framework/compat/bionic",
+            "framework/oboe",
+            "framework/pulseaudio",
             "guest/graphics",
             "guest/xta64/interop",
-            "runtime/audio/native",
             "runtime/core",
             "runtime/display/native/bridge",
             "tests/bench",

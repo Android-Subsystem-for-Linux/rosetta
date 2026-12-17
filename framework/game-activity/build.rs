@@ -1,18 +1,5 @@
 use std::{env, path::PathBuf};
 
-fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
-        && env::var_os("CARGO_FEATURE_ANDROID_ACTIVITY_RUNTIME").is_some()
-    {
-        println!("cargo:rustc-link-lib=dylib=android");
-        println!("cargo:rustc-link-lib=dylib=log");
-
-        #[cfg(feature = "android-activity-runtime")]
-        generate_game_activity_bindings();
-    }
-}
-
-#[cfg(feature = "android-activity-runtime")]
 fn env_path(key: &str) -> PathBuf {
     println!("cargo:rerun-if-env-changed={key}");
     PathBuf::from(
@@ -20,8 +7,13 @@ fn env_path(key: &str) -> PathBuf {
     )
 }
 
-#[cfg(feature = "android-activity-runtime")]
-fn generate_game_activity_bindings() {
+fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        return;
+    }
+    println!("cargo:rustc-link-lib=dylib=android");
+    println!("cargo:rustc-link-lib=dylib=log");
+
     let clang = env_path("CLANG_PATH");
     let prefab_include = env_path("PREFAB_INCLUDE_DIR");
     let android_api = env::var("ACTIVITY_ANDROID_API").expect("missing ACTIVITY_ANDROID_API");

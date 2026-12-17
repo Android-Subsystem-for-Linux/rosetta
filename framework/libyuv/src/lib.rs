@@ -4,8 +4,6 @@
 
 use std::ffi::c_int;
 
-use crate::pixel::PixelRect;
-
 #[allow(
     non_camel_case_types,
     non_snake_case,
@@ -14,6 +12,15 @@ use crate::pixel::PixelRect;
 )]
 mod sys {
     include!(concat!(env!("OUT_DIR"), "/libyuv_sys.rs"));
+}
+
+/// Crop rectangle in luma pixel coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
 }
 
 /// Raw plane descriptor matching Android NDK `AImage_getPlane*` metadata.
@@ -224,7 +231,7 @@ pub unsafe fn android420_to_nv12_ptr(
     y: YuvPlane,
     u: YuvPlane,
     v: YuvPlane,
-    crop: PixelRect,
+    crop: CropRect,
     dst: *mut u8,
     dst_len: usize,
 ) -> Result<(), String> {
@@ -310,7 +317,7 @@ pub unsafe fn android420_to_nv12(
     y: YuvPlane,
     u: YuvPlane,
     v: YuvPlane,
-    crop: PixelRect,
+    crop: CropRect,
     dst: &mut [u8],
 ) -> Result<(), String> {
     // SAFETY: `dst` provides `dst.len()` valid writable bytes non-overlapping with source planes;
@@ -341,7 +348,7 @@ mod tests {
         }
     }
 
-    fn expected_nv12(full_w: usize, crop: PixelRect) -> Vec<u8> {
+    fn expected_nv12(full_w: usize, crop: CropRect) -> Vec<u8> {
         let mut out = Vec::new();
         for row in 0..crop.height {
             for col in 0..crop.width {
@@ -365,7 +372,7 @@ mod tests {
         y_plane: YuvPlane,
         u_plane: YuvPlane,
         v_plane: YuvPlane,
-        crop: PixelRect,
+        crop: CropRect,
         expected: &[u8],
         label: &str,
     ) {
@@ -401,13 +408,13 @@ mod tests {
         let full_uv_w = full_w / 2;
         let full_uv_h = full_h / 2;
         let crops = [
-            PixelRect {
+            CropRect {
                 x: 0,
                 y: 0,
                 width: full_w,
                 height: full_h,
             },
-            PixelRect {
+            CropRect {
                 x: 4,
                 y: 2,
                 width: 17,
@@ -557,7 +564,7 @@ mod tests {
             row_stride: 2,
             pixel_stride: 1,
         };
-        let crop = PixelRect {
+        let crop = CropRect {
             x: 0,
             y: 0,
             width: 4,

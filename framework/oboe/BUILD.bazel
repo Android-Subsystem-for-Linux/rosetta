@@ -1,0 +1,82 @@
+load("@rules_cc//cc:defs.bzl", "cc_import")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "src/bridge.cc",
+        "src/bridge.hpp",
+    ],
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "liboboe_so",
+    elf = "@oboe//:liboboe.so",
+    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
+    required_exports = [
+        "_ZN4oboe13getSdkVersionEv",
+        "_ZN4oboe18AudioStreamBuilder17isAAudioSupportedEv",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "oboe_import",
+    shared_library = ":liboboe_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cargo_build_script(
+    name = "oboe_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "OBOE_HEADER": "$(execpath @oboe//:include/oboe/Oboe.h)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "src/bridge.cc",
+        "src/bridge.hpp",
+        "src/lib.rs",
+        "@oboe//:include/oboe/Oboe.h",
+        "@oboe//:public_headers",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:cxx-build"],
+)
+
+rust_library(
+    name = "asl_oboe",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_oboe",
+    edition = "2024",
+    link_deps = [":oboe_import"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":oboe_build_script",
+        "@crates//:cxx",
+    ],
+)
+
+rust_clippy_test(
+    name = "oboe_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_oboe"],
+)

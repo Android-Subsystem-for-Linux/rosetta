@@ -6,6 +6,7 @@ package com.github.asl.sys.core
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.compat.jna.LibBinderNdk
 import com.github.asl.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.asl.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.asl.sys.core.gobind.proxy.SuspendSpawnedExecutor
@@ -71,7 +72,7 @@ class SentryHostBinderAdapter(
 
         override fun takeBinder(): Long {
             val binder = pendingEndpoint.getAndSet(null) ?: return 0L
-            return NdkBinderInterop.fromJavaBinder(binder)
+            return LibBinderNdk.fromJavaBinder(binder)
         }
 
         override suspend fun detach() {

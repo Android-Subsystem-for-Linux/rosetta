@@ -10,7 +10,7 @@ use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 use super::ahb_2d::OwnedAhb;
-use super::egl_api::*;
+use asl_ndk_compat::egl::*;
 
 const OFFSCREEN_RING_LEN: usize = 3;
 

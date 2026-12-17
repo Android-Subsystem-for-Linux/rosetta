@@ -7,11 +7,8 @@ import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
 import android.view.Surface
+import com.github.asl.compat.jna.LibAndroid
 import com.github.asl.worker.QueuedWork
-import com.sun.jna.JNIEnv
-import com.sun.jna.Library
-import com.sun.jna.NativeLibrary
-import com.sun.jna.Pointer
 import kotlinx.coroutines.withContext
 
 /**
@@ -19,7 +16,7 @@ import kotlinx.coroutines.withContext
  * [QueuedWork.dispatcher] (the exact same [android.os.Looper] thread as [QueuedWork.handler] where
  * [MediaCodec.Callback] executes). Bitstream input is filled zero-copy into [MediaCodec]'s native
  * direct `ByteBuffer` via UniFFI 0.33.0 `&mut [u8]`; decoded frames land directly in Rust's NDK
- * `AImageReader` via [ANativeWindow_toSurface].
+ * `AImageReader` via [LibAndroid.nativeWindowToSurface].
  */
 internal class VideoDecoderHost {
 
@@ -238,7 +235,7 @@ internal class VideoDecoderHost {
         height: Int,
         surfaceWindow: ULong,
     ) {
-        val surface = surfaceFromNativeWindow(surfaceWindow)
+        val surface = LibAndroid.nativeWindowToSurface(surfaceWindow)
         var codec: MediaCodec? = null
         try {
             val callback = createCallback(session, decoderId)
@@ -416,22 +413,6 @@ internal class VideoDecoderHost {
 
         private const val MIN_TUNED_OPERATING_RATE = 30
         private const val MAX_TUNED_OPERATING_RATE = 60
-
-        private val toSurface by lazy {
-            NativeLibrary
-                .getInstance("android", mapOf(Library.OPTION_ALLOW_OBJECTS to true))
-                .getFunction("ANativeWindow_toSurface")
-        }
-
-        private fun surfaceFromNativeWindow(nativeWindow: ULong): Surface {
-            val result = toSurface.invoke(
-                Surface::class.java,
-                arrayOf(JNIEnv.CURRENT, Pointer(nativeWindow.toLong())),
-            ) as? Surface
-            return checkNotNull(result) {
-                "ANativeWindow_toSurface returned null for $nativeWindow"
-            }
-        }
 
         private fun intOrZero(format: MediaFormat, key: String): Int =
             if (format.containsKey(key)) format.getInteger(key) else 0

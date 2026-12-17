@@ -1,6 +1,5 @@
 //! API 29 `libEGL.so` / `libGLESv2.so` bindings generated from NDK headers via `bindgen`,
-//! shared by `probe` and `NativeEglPresenter`, plus `eglGetProcAddress`-resolved extension
-//! entry points.
+//! plus `eglGetProcAddress`-resolved Khronos/Android extension entry points.
 
 use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::sync::OnceLock;
@@ -9,7 +8,8 @@ use std::sync::OnceLock;
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
-    dead_code
+    dead_code,
+    reason = "bindgen output from NDK <EGL/egl.h> and <GLES2/gl2.h>"
 )]
 mod sys {
     include!(concat!(env!("OUT_DIR"), "/egl_gles_sys.rs"));

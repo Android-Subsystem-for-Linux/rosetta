@@ -16,12 +16,12 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use rustix::io::pread;
 
 use crate::bridge::{self, ShmSource, ShmUploadError};
-use crate::libyuv::copy_swizzle_bgra_to_rgba_row;
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, PixelRect,
     is_opaque_fourcc,
 };
 use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_handle};
+use asl_libyuv::copy_swizzle_bgra_to_rgba_row;
 
 /// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
 pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;

@@ -13,7 +13,7 @@
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
 | `gomobile + goasync` | `SentryRole`、`EngineRole`（Kotlin ↔ Go） | `*Async(..., cb) goasync.CancelHandle` 生成双向 `suspend`；取消穿透 Go `context.Context` | 标量/OCI JSON 直传；集合走 `contracts/proto/` `[]byte`（入口同步 `bytes.Clone`）；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
-| `UniFFI 0.33 + Tokio` | `AudioRole`、`DisplayRole`、`ExecutorRole` 引导（Kotlin ↔ Rust） | `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 控制与 `mpsc` 事件流 | 强类型 record/enum 传参；`ExecutorRole` 经 UniFFI `createExecutorBinder` 取 `+1` `AIBinder*`，再经 JNA `NdkBinderInterop` 转为 `IBinder` |
+| `UniFFI 0.33 + Tokio` | `AudioRole`、`DisplayRole`、`ExecutorRole` 引导（Kotlin ↔ Rust） | `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 控制与 `mpsc` 事件流 | 强类型 record/enum 传参；`ExecutorRole` 经 UniFFI `createExecutorBinder` 取 `+1` `AIBinder*`，再经 `//framework/compat/jna` 的 `LibBinderNdk` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步 NDK 事务承载 `attach` / `createThread` / `startThread` / `filesUpdated`，`oneway` 承载 `setProcessName`，不经过 Kotlin/JVM | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 生成 C++ `Bp`/`Bn` 绑定；`ExecutorBootstrap` / `ExecutorReady` / `FilesUpdate` 走 PB bytes，入参 FD 经 `BorrowedScopedFd`/`BorrowedScopedFdVector` + `dup_borrowed` 交接，`attach` 返回的 `/proc/self/{fd,limits}` FD 由 `ScopedFileDescriptor` 移交后自动关闭本地副本 |
 
 ```mermaid
@@ -84,11 +84,11 @@ JSON 仅保留在四处边界：`config.json` / `SentryRole.Arguments.specJson`�
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-执行端、音频与显示三个原生 Rust 运行时库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android NDK 系统库（`NdkBinderInterop` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`DisplayRole` 调用 `libandroid.so`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
+执行端、音频与显示三个原生 Rust 运行时库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android NDK 系统库并统一收口于 `//framework/compat/jna`（按 `.so` 命名：`LibBinderNdk` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
 
 | 原生库与所属角色 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|
-| `runtime/core/shim`（`ExecutorRole`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` / `filesUpdated` / `setProcessName` | `ExecutorRole` 调 UniFFI `createExecutorBinder`，经 JNA `NdkBinderInterop.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `NdkBinderInterop.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管并挂接 `AIBinder_linkToDeath`。Rust 入参 FD 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，`attach` 返回的 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 序列化后立即释放本地副本 |
+| `runtime/core/shim`（`ExecutorRole`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` / `filesUpdated` / `setProcessName` | `ExecutorRole` 调 UniFFI `createExecutorBinder`，经 `LibBinderNdk.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `LibBinderNdk.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管并挂接 `AIBinder_linkToDeath`。Rust 入参 FD 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，`attach` 返回的 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 序列化后立即释放本地副本 |
 | `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`async_runtime = "tokio"`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`shutdown()` | `open`/`setFocus`/`shutdown` 经 `spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`nextActivity()` 驱动 Android AudioFocus 状态机，见[音频子系统](../media/audio.md) |
 | `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 非阻塞推送 | `NativeDisplaySession`：`open`、`gpuInfo`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`setViewport`、`nextDisplayEvent`、`nextVideoCommand`、`sendInputEvents`、`setClipboard`、`sendImeCommit`、`video_*` 回调、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；Wayland 事件与视频解码命令经 `mpsc` 以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞入队，见[显示与图形架构](../media/architecture.md) |
 

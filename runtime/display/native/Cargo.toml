@@ -14,17 +14,20 @@ default = ["android-display"]
 android-display = [
     "dep:android_logger",
     "dep:ash",
+    "dep:asl-adrenotools",
+    "dep:asl-ndk-compat",
+    "dep:bindgen",
     "dep:magma-gpu",
     "dep:ndk",
     "dep:ndk-sys",
-    "dep:asl-ndk-compat",
     "dep:uniffi",
 ]
 
 [dependencies]
+asl-libyuv = { path = "../../../framework/libyuv" }
+asl-mimalloc = { path = "../../../framework/mimalloc" }
 log = "0.4"
 prost = "=0.14.6"
-asl-mimalloc = { path = "../../../framework/mimalloc" }
 thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]
@@ -35,12 +38,13 @@ tokio = { version = "1", default-features = false, features = ["macros", "net", 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false, optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded"], optional = true }
+asl-adrenotools = { path = "../../../framework/adrenotools", optional = true }
+asl-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
 magma-gpu = { version = "=0.1.91", optional = true }
 ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
-asl-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [build-dependencies]
-bindgen = "0.73"
+bindgen = { version = "0.73", optional = true }
 prost-build = "=0.14.6"

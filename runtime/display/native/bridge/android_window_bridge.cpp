@@ -1,9 +1,6 @@
 #include "android_window_bridge.h"
 
-#include <adrenotools/driver.h>
-#include <adrenotools/priv.h>
 #include <android/hardware_buffer.h>
-#include <dlfcn.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -193,41 +190,6 @@ ASL_EXPORT void asl_gfxstream_set_external_ahb_release_fence_callback(
     gExternalAhbReleaseFenceCallback = nullptr;
     gExternalAhbReleaseFenceOpaque = nullptr;
   }
-}
-
-ASL_EXPORT void* asl_adrenotools_open_libvulkan(const char* hook_lib_dir,
-                                                const char* custom_driver_dir,
-                                                const char* custom_driver_name,
-                                                void** out_get_instance_proc_addr) {
-  if (!hook_lib_dir || !custom_driver_dir || !custom_driver_name) {
-    return nullptr;
-  }
-  using OpenLibVulkanFn = decltype(&adrenotools_open_libvulkan);
-  static OpenLibVulkanFn sOpenLibVulkan = []() -> OpenLibVulkanFn {
-    void* lib = dlopen("libadrenotools.so", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) {
-      return nullptr;
-    }
-    return reinterpret_cast<OpenLibVulkanFn>(dlsym(lib, "adrenotools_open_libvulkan"));
-  }();
-  if (!sOpenLibVulkan) {
-    return nullptr;
-  }
-  void* handle =
-      sOpenLibVulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook_lib_dir,
-                     custom_driver_dir, custom_driver_name, nullptr, nullptr);
-  if (!handle) {
-    return nullptr;
-  }
-  void* gipa = dlsym(handle, "vkGetInstanceProcAddr");
-  if (!gipa) {
-    dlclose(handle);
-    return nullptr;
-  }
-  if (out_get_instance_proc_addr) {
-    *out_get_instance_proc_addr = gipa;
-  }
-  return handle;
 }
 
 }  // extern "C"

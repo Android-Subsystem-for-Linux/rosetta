@@ -122,12 +122,19 @@ name = "asl-activity"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "bindgen",
+ "asl-game-activity",
  "libc",
  "log",
- "ndk-sys",
  "rustix",
  "uniffi",
+]
+
+[[package]]
+name = "asl-adrenotools"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "libc",
 ]
 
 [[package]]
@@ -135,9 +142,8 @@ name = "asl-audio"
 version = "0.1.0"
 dependencies = [
  "asl-mimalloc",
- "bindgen",
- "cxx",
- "cxx-build",
+ "asl-oboe",
+ "asl-pulseaudio",
  "libc",
  "tokio",
  "uniffi",
@@ -149,6 +155,8 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "ash",
+ "asl-adrenotools",
+ "asl-libyuv",
  "asl-mimalloc",
  "asl-ndk-compat",
  "bindgen",
@@ -175,6 +183,13 @@ dependencies = [
  "gl_generator",
  "libc",
  "libloading 0.9.1",
+]
+
+[[package]]
+name = "asl-game-activity"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
 ]
 
 [[package]]
@@ -213,6 +228,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-libyuv"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+]
+
+[[package]]
 name = "asl-mimalloc"
 version = "0.1.0"
 
@@ -220,8 +242,25 @@ version = "0.1.0"
 name = "asl-ndk-compat"
 version = "0.1.0"
 dependencies = [
+ "bindgen",
  "libc",
  "log",
+ "ndk-sys",
+]
+
+[[package]]
+name = "asl-oboe"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-build",
+]
+
+[[package]]
+name = "asl-pulseaudio"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
 ]
 
 [[package]]

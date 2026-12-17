@@ -20,9 +20,9 @@ use ndk_sys::{
 };
 use rustix::io::fcntl_dupfd_cloexec;
 
-use crate::libyuv::YuvPlane;
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
+use asl_libyuv::YuvPlane;
 
 type ListenerCallback = Arc<dyn Fn() + Send + Sync>;
 

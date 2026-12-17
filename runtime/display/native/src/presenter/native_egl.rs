@@ -16,7 +16,6 @@ use crate::bridge::{
 use crate::pixel::is_opaque_fourcc;
 
 use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
-use super::egl_api::*;
 pub use super::egl_shader::ComposedAhbFrame;
 use super::egl_shader::{
     OffscreenRing, ShaderProgram, choose_egl_config, compile_program, create_draw_done_fence,
@@ -24,6 +23,7 @@ use super::egl_shader::{
     wait_acquire_fence_on_gpu,
 };
 use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, layer_quad_uvs};
+use asl_ndk_compat::egl::*;
 
 const MAX_IMAGE_CACHE: usize = 64;
 

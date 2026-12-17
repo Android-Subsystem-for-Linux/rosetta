@@ -1,0 +1,99 @@
+load("@rules_cc//cc:defs.bzl", "cc_import")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "libyuv_so",
+    elf = "@libyuv//:libyuv.so",
+    required_exports = [
+        "ARGBToABGR",
+        "Android420ToI420",
+        "I420ToNV12",
+        "MergeUVPlane",
+        "NV12Copy",
+        "NV12ToNV21",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "libyuv_import",
+    shared_library = ":libyuv_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_header_files(
+    name = "libyuv_header_files",
+    deps = ["@libyuv//:libyuv_headers"],
+)
+
+cargo_build_script(
+    name = "libyuv_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "LIBYUV_ANDROID_API": str(ANDROID_MIN_SDK),
+        "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        ":libyuv_header_files",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "@libyuv//:LICENSE",
+    ],
+    edition = "2024",
+    rundir = ".",
+    deps = ["@crates//:bindgen"],
+)
+
+rust_library(
+    name = "asl_libyuv",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_libyuv",
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:android": [":libyuv_import"],
+        "//conditions:default": ["@libyuv//:libyuv"],
+    }),
+    deps = [":libyuv_build_script"],
+)
+
+rust_test(
+    name = "libyuv_unit_test",
+    crate = ":asl_libyuv",
+)
+
+rust_clippy_test(
+    name = "libyuv_clippy_host_test",
+    targets = [
+        ":asl_libyuv",
+        ":libyuv_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "libyuv_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_libyuv"],
+)

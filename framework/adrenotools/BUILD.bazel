@@ -1,0 +1,124 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "liblinkernsbypass_so",
+    elf = "@liblinkernsbypass//:liblinkernsbypass.so",
+    extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
+    required_exports = [
+        "linkernsbypass_load_status",
+        "android_create_namespace",
+        "linkernsbypass_namespace_dlopen",
+        "linkernsbypass_namespace_dlopen_unique",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libadrenotools_so",
+    elf = "@libadrenotools//:libadrenotools.so",
+    extra_providers = [
+        ":liblinkernsbypass_so",
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    required_exports = [
+        "adrenotools_open_libvulkan",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libhook_impl_so",
+    elf = "@libadrenotools//:libhook_impl.so",
+    extra_providers = [
+        ":liblinkernsbypass_so",
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libmain_hook_so",
+    elf = "@libadrenotools//:libmain_hook.so",
+    extra_providers = [":libhook_impl_so"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_header_files(
+    name = "adrenotools_header_files",
+    deps = ["@libadrenotools//:adrenotools_headers"],
+)
+
+cargo_build_script(
+    name = "adrenotools_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "ADRENOTOOLS_ANDROID_API": str(ANDROID_MIN_SDK),
+        "ADRENOTOOLS_MARKER": "$(execpath @libadrenotools//:LICENSE)",
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        ":adrenotools_header_files",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "@libadrenotools//:LICENSE",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:bindgen"],
+)
+
+rust_library(
+    name = "asl_adrenotools",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_adrenotools",
+    edition = "2024",
+    deps = select({
+        "@platforms//os:android": [
+            ":adrenotools_build_script",
+            "@crates//:libc",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "adrenotools_unit_test",
+    crate = ":asl_adrenotools",
+)
+
+rust_clippy_test(
+    name = "adrenotools_clippy_host_test",
+    targets = [
+        ":asl_adrenotools",
+        ":adrenotools_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "adrenotools_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_adrenotools"],
+)

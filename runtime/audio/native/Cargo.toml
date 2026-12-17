@@ -10,20 +10,17 @@ name = "asl_audio"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-pulse-server = ["dep:bindgen", "dep:libc", "dep:tokio", "dep:uniffi"]
+pulse-server = ["dep:asl-pulseaudio", "dep:libc", "dep:tokio", "dep:uniffi"]
 
 [dependencies]
 asl-mimalloc = { path = "../../../framework/mimalloc" }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-cxx = "1.0"
+asl-oboe = { path = "../../../framework/oboe" }
+asl-pulseaudio = { path = "../../../framework/pulseaudio", optional = true }
 libc = { version = "0.2", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
-
-[build-dependencies]
-bindgen = { version = "0.73", optional = true }
-cxx-build = "1.0"

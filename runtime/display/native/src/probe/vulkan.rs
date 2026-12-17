@@ -7,13 +7,14 @@ use std::path::Path;
 use ash::{Entry, Instance, StaticFn, vk};
 use log::{info, warn};
 
-use crate::bridge::{
-    AdrenotoolsVulkanLoader, open_adrenotools_vulkan, proc_maps_contains_file, set_vulkan_loader,
-    split_custom_vulkan_driver_path,
-};
+use crate::bridge::set_vulkan_loader;
 use crate::pixel::{
     VK_API_VERSION_1_2, VulkanZinkFeatures, format_vk_api_version, validate_hardware_vulkan_device,
     validate_zink_capable,
+};
+use asl_adrenotools::{
+    AdrenotoolsVulkanLoader, open_libvulkan as open_adrenotools_vulkan, proc_maps_contains_file,
+    split_custom_vulkan_driver_path,
 };
 
 #[derive(Clone, Debug, uniffi::Record)]

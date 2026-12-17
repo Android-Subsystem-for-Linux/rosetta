@@ -6,6 +6,7 @@ import android.net.LocalSocketAddress
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.compat.jna.LibAndroid
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -70,7 +71,7 @@ class DisplayHostSmokeTest {
                 texture.setDefaultBufferSize(width, height)
                 val surface = Surface(texture)
                 try {
-                    val nativeWin = DisplayRole.nativeWindowFromSurface(surface)
+                    val nativeWin = LibAndroid.nativeWindowFromSurface(surface)
                     session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
                 } finally {
                     surface.release()
@@ -156,7 +157,7 @@ class DisplayHostSmokeTest {
     ) {
         val surface = Surface(texture)
         try {
-            val nativeWin = DisplayRole.nativeWindowFromSurface(surface)
+            val nativeWin = LibAndroid.nativeWindowFromSurface(surface)
             session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
         } finally {
             surface.release()

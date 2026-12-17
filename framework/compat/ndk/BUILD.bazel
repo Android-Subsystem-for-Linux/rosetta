@@ -1,4 +1,6 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,6 +11,32 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+cargo_build_script(
+    name = "ndk_compat_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "NDK_COMPAT_ANDROID_API": str(ANDROID_MIN_SDK),
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:bindgen"],
+)
+
 rust_library(
     name = "asl_ndk_compat",
     srcs = glob(["src/**/*.rs"]),
@@ -17,7 +45,13 @@ rust_library(
     deps = [
         "@crates//:libc",
         "@crates//:log",
-    ],
+    ] + select({
+        "@platforms//os:android": [
+            ":ndk_compat_build_script",
+            "@crates//:ndk-sys",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 rust_test(

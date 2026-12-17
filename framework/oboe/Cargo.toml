@@ -1,0 +1,15 @@
+[package]
+name = "asl-oboe"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_oboe"
+
+[target.'cfg(target_os = "android")'.dependencies]
+cxx = "1.0"
+
+[build-dependencies]
+cxx-build = "1.0"

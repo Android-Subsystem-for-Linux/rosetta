@@ -9,7 +9,7 @@ use std::ffi::{CStr, c_int, c_uint};
 
 use crate::bridge::GpuDeviceInfo;
 use crate::pixel::{is_software_renderer, parse_gles_version};
-use crate::presenter::egl_api::{
+use asl_ndk_compat::egl::{
     EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_FALSE, EGL_GREEN_SIZE,
     EGL_HEIGHT, EGL_NONE, EGL_OPENGL_ES3_BIT, EGL_PBUFFER_BIT, EGL_RED_SIZE, EGL_RENDERABLE_TYPE,
     EGL_SURFACE_TYPE, EGL_WIDTH, EglConfig, EglInt, GL_RENDERER, GL_VENDOR, GL_VERSION,
