@@ -72,7 +72,9 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	if err != nil {
 		return nil, fmt.Errorf("asl: getpriority: %w", err)
 	}
-	threadPriority := 20 - prio + 1
+	// Keep guest executor threads at the same nice level as Sentry so EAS does
+	// not systematically demote foreground guest workloads onto little cores.
+	threadPriority := 20 - prio
 
 	availCPUs := min(runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	disableFastPath := opts.DisableFastPath || availCPUs <= 1
@@ -83,7 +85,9 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	if disableFastPath {
 		deepSleepTicks = 0
 	} else {
-		spinBudget = int32(min(availCPUs-1, nativeThreads))
+		// Cap concurrent Sentry spinners on big.LITTLE mobile SoCs: fastWaiterSet
+		// lets 1-2 spinners poll up to 64 waiting contexts without saturating big cores.
+		spinBudget = int32(min(max(1, availCPUs/4), 2, nativeThreads))
 	}
 
 	memoryFile, err := host.NewMemoryFile("asl-memory")

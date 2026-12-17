@@ -29,6 +29,8 @@ struct PacedCompletion {
     also_vblank: bool,
 }
 
+const DETACHED_PACE_PERIOD: Duration = Duration::from_millis(250);
+
 pub(super) struct ServerState {
     pub(super) backend: Arc<dyn DisplayBackend>,
     pub(super) events: Arc<dyn KmsEvents>,
@@ -241,9 +243,12 @@ impl ServerState {
         if also_vblank {
             entry.also_vblank = true;
         }
-        pace_timer
-            .as_mut()
-            .reset(Instant::now() + self.config.frame_period());
+        let delay = if self.attached {
+            self.config.frame_period()
+        } else {
+            DETACHED_PACE_PERIOD.max(self.config.frame_period())
+        };
+        pace_timer.as_mut().reset(Instant::now() + delay);
     }
 
     pub(super) fn request_vblank_until(
@@ -457,6 +462,9 @@ impl ServerState {
                 self.redraw_pending_since_attach = false;
                 self.set_surface_presented(false);
                 if attached {
+                    if self.paced_completion.is_some() {
+                        pace_timer.as_mut().reset(Instant::now());
+                    }
                     self.attach_min_seq = self.next_frame_seq;
                     let waiting_for_modeset = size_changed
                         || (!self.last_active_planes.is_empty()
@@ -506,6 +514,9 @@ impl ServerState {
                 self.redraw_pending_since_attach = false;
                 self.set_surface_presented(false);
                 if attached {
+                    if self.paced_completion.is_some() {
+                        pace_timer.as_mut().reset(Instant::now());
+                    }
                     self.attach_min_seq = self.next_frame_seq;
                     if !self.last_active_planes.is_empty()
                         && !self.planes_match_config(&self.last_active_planes)

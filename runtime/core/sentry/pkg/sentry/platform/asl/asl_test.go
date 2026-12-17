@@ -298,12 +298,19 @@ func TestAdaptiveSpinWakeOnlyDoesNotPolluteWait(t *testing.T) {
 	if s.wake.Load() <= 400 {
 		t.Fatalf("wake EMA did not increase: got %d", s.wake.Load())
 	}
-	// Sampled round updates wait EMA and raises limit when 2*wait <= 16*wake.
+	// Sampled round updates wait EMA and raises limit when 2*wait <= 8*base.
 	for range 16 {
 		s.record(1200, 0)
 	}
 	if s.timeout() <= 400 {
 		t.Fatalf("expected adaptive limit > 400, got %d", s.timeout())
+	}
+	// Large wake/wait spikes stay bounded by 4*base (ceiling 8*base).
+	for range 32 {
+		s.record(10_000, 5_000)
+	}
+	if got := s.timeout(); got > 4*400 {
+		t.Fatalf("expected adaptive limit capped at %d, got %d", 4*400, got)
 	}
 }
 

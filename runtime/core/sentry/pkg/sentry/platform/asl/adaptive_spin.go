@@ -66,7 +66,9 @@ func (a *adaptiveSpin) record(waited, woke uint64) {
 	if waited == 0 {
 		return
 	}
-	ceiling := max(a.base, 16*wake)
+	// Cap ceiling at 8*base (max limit 4*base = 80 us) so wake latency spikes on
+	// mobile SoCs cannot expand busy-spinning to millisecond durations.
+	ceiling := min(8*a.base, max(a.base, 16*wake))
 	wait := ema8(a.wait.Load(), min(waited, 2*ceiling))
 	a.wait.Store(wait)
 	limit := a.base

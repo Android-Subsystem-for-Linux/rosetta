@@ -893,3 +893,117 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
     assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 2);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach() {
+    let dir = TestDir::new("kms-detached-pace");
+    let kms_sock = dir.0.join("kms");
+    let events = Arc::new(RecordedEvents::default());
+    let (senders, receivers) = KmsServer::prepare_channels();
+    let backend = Arc::new(MockBackend {
+        next_2d: AtomicU32::new(0x8000_0001),
+        open_cbs: Mutex::new(HashMap::new()),
+        uploaded_2d: Mutex::new(Vec::new()),
+        submitted_scenes: Mutex::new(Vec::new()),
+        on_frame_result: senders.frame_result_sender(),
+        on_vblank: senders.vblank_notifier(),
+    });
+    let server = KmsServer::start(
+        kms_sock.clone(),
+        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
+        Arc::clone(&events) as Arc<dyn KmsEvents>,
+        KmsDisplayConfig {
+            width: 1080,
+            height: 2400,
+            refresh_mhz: 120_000,
+            scale: 2.0,
+            phys_width_mm: 70,
+            phys_height_mm: 155,
+        },
+        &DmabufFormatSet::default(),
+        receivers,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start KmsServer");
+
+    // Server starts detached: an atomic commit must pace at DETACHED_PACE_PERIOD (~250ms),
+    // not 120 Hz (8.3ms), and re-attaching must wake the pending paced flip immediately.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let sock_path = kms_sock.clone();
+    let sock = tokio::task::spawn_blocking(move || {
+        let sock = connect_client(&sock_path).expect("connect kms");
+        let mut add = [0u8; 40];
+        add[0..4].copy_from_slice(&10u32.to_le_bytes());
+        add[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
+        add[8..12].copy_from_slice(&0x300u32.to_le_bytes());
+        add[12..16].copy_from_slice(&1080u32.to_le_bytes());
+        add[16..20].copy_from_slice(&2400u32.to_le_bytes());
+        add[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        assert_eq!(send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add, &[]).0.flags, 0);
+
+        let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
+        commit[0..8].copy_from_slice(&1u64.to_le_bytes());
+        commit[8..12].copy_from_slice(&1u32.to_le_bytes());
+        commit[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
+        commit[16..20].copy_from_slice(&1u32.to_le_bytes());
+        let p0 = KMS_WIRE_COMMIT_HDR;
+        commit[p0 + 4..p0 + 8].copy_from_slice(&10u32.to_le_bytes());
+        commit[p0 + 16..p0 + 20].copy_from_slice(&(1080u32 << 16).to_le_bytes());
+        commit[p0 + 20..p0 + 24].copy_from_slice(&(2400u32 << 16).to_le_bytes());
+        commit[p0 + 32..p0 + 36].copy_from_slice(&1080u32.to_le_bytes());
+        commit[p0 + 36..p0 + 40].copy_from_slice(&2400u32.to_le_bytes());
+        commit[p0 + 48..p0 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
+        commit[p0 + 56..p0 + 60].copy_from_slice(&(-1i32).to_le_bytes());
+
+        let t0 = std::time::Instant::now();
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 2, &commit, &[]).0.flags,
+            0
+        );
+        let mut ev_buf = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("detached flip 1");
+        let dt = t0.elapsed();
+        assert_eq!(
+            decode_header(&ev_buf[..n]).unwrap().0.op,
+            KMS_EVENT_FLIP_COMPLETE
+        );
+        assert!(
+            dt >= Duration::from_millis(180),
+            "detached flip fired too fast ({dt:?}); expected ~250ms pacing"
+        );
+
+        // Second detached commit: caller will re-attach after 30ms and expect immediate wake.
+        commit[0..8].copy_from_slice(&2u64.to_le_bytes());
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[]).0.flags,
+            0
+        );
+        sock
+    })
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let t_attach = std::time::Instant::now();
+    server.set_attached(true);
+
+    let wake_dt = tokio::task::spawn_blocking(move || {
+        let mut ev_buf = vec![0u8; 4096];
+        // Consume DISPLAY_CHANGED and FLIP_COMPLETE in whichever order they arrive.
+        let mut got_flip = false;
+        while !got_flip {
+            let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("post-attach ev");
+            if decode_header(&ev_buf[..n]).unwrap().0.op == KMS_EVENT_FLIP_COMPLETE {
+                got_flip = true;
+            }
+        }
+        t_attach.elapsed()
+    })
+    .await
+    .unwrap();
+    assert!(
+        wake_dt < Duration::from_millis(120),
+        "re-attach did not wake detached paced flip promptly ({wake_dt:?})"
+    );
+    server.shutdown().await;
+}
