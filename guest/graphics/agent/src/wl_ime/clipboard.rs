@@ -399,17 +399,7 @@ fn pick_preferred_mime(mimes: &[String]) -> Option<String> {
     mimes.iter().find(|m| m.starts_with("text/")).cloned()
 }
 
-impl Dispatch<ExtDataControlManagerV1, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ExtDataControlManagerV1,
-        _: <ExtDataControlManagerV1 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+wayland_client::delegate_noop!(WlState: ignore ExtDataControlManagerV1);
 
 impl Dispatch<ExtDataControlDeviceV1, ()> for WlState {
     fn event(
@@ -488,17 +478,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for WlState {
     }
 }
 
-impl Dispatch<ZwlrDataControlManagerV1, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ZwlrDataControlManagerV1,
-        _: <ZwlrDataControlManagerV1 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+wayland_client::delegate_noop!(WlState: ignore ZwlrDataControlManagerV1);
 
 impl Dispatch<ZwlrDataControlDeviceV1, ()> for WlState {
     fn event(

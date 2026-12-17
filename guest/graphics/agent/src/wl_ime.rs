@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
@@ -38,18 +38,8 @@ use crate::wl_output::OutputManager;
 pub fn run_wayland_bridge(
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     mut host_rx: WakeReceiver<pb::host_to_guest::Payload>,
-    enable_phosh_osk: bool,
     xim_focused: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    if enable_phosh_osk {
-        let tx = host_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("asl-phosh-osk0".into())
-            .spawn(move || {
-                let _ = run_phosh_osk0_dbus(tx);
-            });
-    }
-
     let conn = connect_wayland_with_retry()?;
     let display = conn.display();
     let mut queue: EventQueue<WlState> = conn.new_event_queue();
@@ -387,53 +377,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
     }
 }
 
-impl Dispatch<wl_seat::WlSeat, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &wl_seat::WlSeat,
-        _: wl_seat::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<ZwpInputMethodManagerV2, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ZwpInputMethodManagerV2,
-        _: <ZwpInputMethodManagerV2 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<ZwpVirtualKeyboardManagerV1, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ZwpVirtualKeyboardManagerV1,
-        _: <ZwpVirtualKeyboardManagerV1 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<ZwpVirtualKeyboardV1, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ZwpVirtualKeyboardV1,
-        _: <ZwpVirtualKeyboardV1 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+wayland_client::delegate_noop!(WlState: ignore wl_seat::WlSeat);
+wayland_client::delegate_noop!(WlState: ignore ZwpInputMethodManagerV2);
+wayland_client::delegate_noop!(WlState: ignore ZwpVirtualKeyboardManagerV1);
+wayland_client::delegate_noop!(WlState: ignore ZwpVirtualKeyboardV1);
 
 impl Dispatch<wl_callback::WlCallback, ImeSyncTag> for WlState {
     fn event(
@@ -535,7 +482,9 @@ fn wenum_to_u32<T: Into<u32>>(v: WEnum<T>) -> u32 {
     }
 }
 
-fn run_phosh_osk0_dbus(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Result<(), String> {
+pub async fn run_phosh_osk0_dbus(
+    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+) -> Result<(), String> {
     struct PhoshOsk {
         host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
         visible: Arc<AtomicBool>,
@@ -554,20 +503,18 @@ fn run_phosh_osk0_dbus(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Resul
         }
     }
 
-    zbus::block_on(async move {
-        let _conn = zbus::connection::Builder::session()
-            .name("sm.puri.OSK0")
-            .serve_at(
-                "/sm/puri/OSK0",
-                PhoshOsk {
-                    host_tx,
-                    visible: Arc::new(AtomicBool::new(false)),
-                },
-            )
-            .build()
-            .await
-            .map_err(|e| format!("connect session bus for sm.puri.OSK0: {e}"))?;
-        std::future::pending::<()>().await;
-        Ok(())
-    })
+    let _conn = zbus::connection::Builder::session()
+        .name("sm.puri.OSK0")
+        .serve_at(
+            "/sm/puri/OSK0",
+            PhoshOsk {
+                host_tx,
+                visible: Arc::new(AtomicBool::new(false)),
+            },
+        )
+        .build()
+        .await
+        .map_err(|e| format!("connect session bus for sm.puri.OSK0: {e}"))?;
+    std::future::pending::<()>().await;
+    Ok(())
 }

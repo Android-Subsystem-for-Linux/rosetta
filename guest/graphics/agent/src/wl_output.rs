@@ -390,14 +390,4 @@ impl Dispatch<ZwlrOutputConfigurationV1, ()> for WlState {
     }
 }
 
-impl Dispatch<ZwlrOutputConfigurationHeadV1, ()> for WlState {
-    fn event(
-        _: &mut Self,
-        _: &ZwlrOutputConfigurationHeadV1,
-        _: <ZwlrOutputConfigurationHeadV1 as Proxy>::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+wayland_client::delegate_noop!(WlState: ignore ZwlrOutputConfigurationHeadV1);

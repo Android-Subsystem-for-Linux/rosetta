@@ -7,8 +7,7 @@ use log::warn;
 use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::bridge::{
-    ASL_BLEND_NONE, ASL_BLEND_PREMULTIPLIED, ASL_COMPOSE_DEVICE, ASL_LAYER_FLAG_DIRECT_SCANOUT,
-    AslComposeLayer, DisplayBackend, ShmSource,
+    ASL_BLEND_NONE, ASL_BLEND_PREMULTIPLIED, AslComposeLayer, DisplayBackend, ShmFdSource,
 };
 use crate::pixel::{PixelRect, is_opaque_fourcc, is_supported_fourcc};
 
@@ -65,7 +64,6 @@ pub(super) struct SavedPlaneSpec {
     pub(super) blend_mode: i32,
     pub(super) alpha: f32,
     pub(super) drm_fourcc: u32,
-    pub(super) flags: u32,
 }
 
 impl SavedPlaneSpec {
@@ -77,7 +75,6 @@ impl SavedPlaneSpec {
         AslComposeLayer {
             plane_id: self.plane_idx,
             cb_handle: self.buf.cb_handle,
-            compose_mode: ASL_COMPOSE_DEVICE,
             dst_left: self.dst_left,
             dst_top: self.dst_top,
             dst_right: self.dst_right,
@@ -88,16 +85,9 @@ impl SavedPlaneSpec {
             src_bottom: self.src_bottom,
             blend_mode: self.blend_mode,
             alpha: self.alpha,
-            color_r: 0,
-            color_g: 0,
-            color_b: 0,
-            color_a: 0,
-            transform: 0,
             drm_fourcc: self.drm_fourcc,
             dataspace: 0,
-            hdr_metadata: Default::default(),
             damage_rect,
-            flags: self.flags,
             acquire_fence,
         }
     }
@@ -232,7 +222,7 @@ impl ServerState {
                     width: width as usize,
                     height: height as usize,
                 };
-                let src = ShmSource::Fd {
+                let src = ShmFdSource {
                     fd: memfd.as_fd(),
                     base_offset: *offset as usize,
                     src_stride: *pitch as usize,
@@ -325,11 +315,6 @@ impl ServerState {
         } else {
             merge_damage_rects(&plane.damage, fb_w, fb_h)
         };
-        let flags = if plane.plane_idx == 0 {
-            ASL_LAYER_FLAG_DIRECT_SCANOUT
-        } else {
-            0
-        };
         let spec = SavedPlaneSpec {
             plane_idx: plane.plane_idx,
             fb_id: plane.fb_id,
@@ -345,7 +330,6 @@ impl ServerState {
             blend_mode,
             alpha,
             drm_fourcc: fourcc,
-            flags,
         };
         Ok((spec, damage_rect, sync_fence))
     }

@@ -55,12 +55,7 @@ impl DisplayViewport {
     }
 }
 
-use crate::bridge::{
-    ASL_BLEND_NONE, ASL_COMPOSE_DEVICE, ASL_COMPOSE_SOLID_COLOR, ASL_LAYER_FLAG_DIRECT_SCANOUT,
-    ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
-    ASL_TRANSFORM_FLIP_V_ROT_90, ASL_TRANSFORM_ROT_90, ASL_TRANSFORM_ROT_180,
-    ASL_TRANSFORM_ROT_270, AslComposeLayer,
-};
+use crate::bridge::AslComposeLayer;
 
 /// Geometry of a single composition layer in framebuffer pixel coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,12 +68,10 @@ pub struct LayerGeometry {
     pub src_top: f32,
     pub src_right: f32,
     pub src_bottom: f32,
-    pub transform: u32,
-    pub is_textured: bool,
 }
 
 /// Clips `layer` to framebuffer bounds `[0..fb_width, 0..fb_height]` at 1:1 scale,
-/// proportionally cropping `src_*` across all 8 `ASL_TRANSFORM_*` orientations.
+/// proportionally cropping `src_*`.
 /// Returns `None` if the layer is empty or falls completely outside the framebuffer.
 pub fn clip_layer_to_bounds(
     layer: LayerGeometry,
@@ -117,8 +110,6 @@ pub fn clip_layer_to_bounds(
         src_top,
         src_right,
         src_bottom,
-        transform: layer.transform,
-        is_textured: layer.is_textured,
     })
 }
 
@@ -185,8 +176,6 @@ pub fn transform_layer(
         src_top,
         src_right,
         src_bottom,
-        transform: layer.transform,
-        is_textured: layer.is_textured,
     })
 }
 
@@ -197,14 +186,6 @@ fn crop_source_for_subrect(
     ix1: f32,
     iy1: f32,
 ) -> (f32, f32, f32, f32) {
-    if !layer.is_textured {
-        return (
-            layer.src_left,
-            layer.src_top,
-            layer.src_right,
-            layer.src_bottom,
-        );
-    }
     let dl = layer.dst_left as f32;
     let dt = layer.dst_top as f32;
     let dw = layer.dst_right as f32 - dl;
@@ -213,175 +194,18 @@ fn crop_source_for_subrect(
     let u1 = (ix1 - dl) / dw;
     let v0 = (iy0 - dt) / dh;
     let v1 = (iy1 - dt) / dh;
-    let (su0, su1, sv0, sv1) = map_dest_uv_to_source(layer.transform, u0, u1, v0, v1);
     let sw = layer.src_right - layer.src_left;
     let sh = layer.src_bottom - layer.src_top;
     (
-        layer.src_left + su0 * sw,
-        layer.src_top + sv0 * sh,
-        layer.src_left + su1 * sw,
-        layer.src_top + sv1 * sh,
+        layer.src_left + u0 * sw,
+        layer.src_top + v0 * sh,
+        layer.src_left + u1 * sw,
+        layer.src_top + v1 * sh,
     )
 }
 
-pub(crate) fn map_dest_uv_to_source(
-    transform: u32,
-    u0: f32,
-    u1: f32,
-    v0: f32,
-    v1: f32,
-) -> (f32, f32, f32, f32) {
-    match transform {
-        ASL_TRANSFORM_FLIP_H => (1.0 - u1, 1.0 - u0, v0, v1),
-        ASL_TRANSFORM_FLIP_V => (u0, u1, 1.0 - v1, 1.0 - v0),
-        ASL_TRANSFORM_ROT_180 => (1.0 - u1, 1.0 - u0, 1.0 - v1, 1.0 - v0),
-        ASL_TRANSFORM_ROT_90 => (v0, v1, 1.0 - u1, 1.0 - u0),
-        ASL_TRANSFORM_FLIP_H_ROT_90 => (1.0 - v1, 1.0 - v0, 1.0 - u1, 1.0 - u0),
-        ASL_TRANSFORM_FLIP_V_ROT_90 => (v0, v1, u0, u1),
-        ASL_TRANSFORM_ROT_270 => (1.0 - v1, 1.0 - v0, u0, u1),
-        _ => (u0, u1, v0, v1),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ScreenRect {
-    l: i32,
-    t: i32,
-    r: i32,
-    b: i32,
-}
-
-impl ScreenRect {
-    fn clipped(l: i32, t: i32, r: i32, b: i32, fb_w: i32, fb_h: i32) -> Option<Self> {
-        let cl = l.max(0);
-        let ct = t.max(0);
-        let cr = r.min(fb_w);
-        let cb = b.min(fb_h);
-        (cr > cl && cb > ct).then_some(Self {
-            l: cl,
-            t: ct,
-            r: cr,
-            b: cb,
-        })
-    }
-
-    fn intersects(self, o: Self) -> bool {
-        self.l < o.r && self.r > o.l && self.t < o.b && self.b > o.t
-    }
-}
-
-fn is_layer_opaque(layer: &AslComposeLayer) -> bool {
-    if layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 0.999 {
-        return false;
-    }
-    if layer.compose_mode == ASL_COMPOSE_SOLID_COLOR && layer.color_a < 255 {
-        return false;
-    }
-    true
-}
-
-fn is_rect_covered(target: ScreenRect, occluders: &[ScreenRect]) -> bool {
-    let mut uncovered = Vec::with_capacity(8);
-    uncovered.push(target);
-    let mut next = Vec::with_capacity(8);
-    for &occ in occluders {
-        next.clear();
-        for rect in &uncovered {
-            if !rect.intersects(occ) {
-                next.push(*rect);
-                continue;
-            }
-            if rect.t < occ.t {
-                next.push(ScreenRect {
-                    l: rect.l,
-                    t: rect.t,
-                    r: rect.r,
-                    b: occ.t,
-                });
-            }
-            if rect.b > occ.b {
-                next.push(ScreenRect {
-                    l: rect.l,
-                    t: occ.b,
-                    r: rect.r,
-                    b: rect.b,
-                });
-            }
-            let mid_t = rect.t.max(occ.t);
-            let mid_b = rect.b.min(occ.b);
-            if rect.l < occ.l {
-                next.push(ScreenRect {
-                    l: rect.l,
-                    t: mid_t,
-                    r: occ.l,
-                    b: mid_b,
-                });
-            }
-            if rect.r > occ.r {
-                next.push(ScreenRect {
-                    l: occ.r,
-                    t: mid_t,
-                    r: rect.r,
-                    b: mid_b,
-                });
-            }
-        }
-        if next.is_empty() {
-            return true;
-        }
-        if next.len() > 32 {
-            // Conservative cap avoids fragment explosion on complex overlapping layouts.
-            return false;
-        }
-        std::mem::swap(&mut uncovered, &mut next);
-    }
-    uncovered.is_empty()
-}
-
-/// Top-down offscreen and exact opaque-rectangle occlusion culling on a bottom-to-top layer stack.
-/// Returns `(surviving_layers, screen_fully_covered_opaquely)`.
-pub fn cull_occluded_layers(
-    layers: Vec<AslComposeLayer>,
-    fb_width: i32,
-    fb_height: i32,
-) -> (Vec<AslComposeLayer>, bool) {
-    if fb_width <= 0 || fb_height <= 0 || layers.is_empty() {
-        return (Vec::new(), false);
-    }
-    let mut occluders: Vec<ScreenRect> = Vec::with_capacity(layers.len());
-    let mut kept_rev: Vec<AslComposeLayer> = Vec::with_capacity(layers.len());
-    for layer in layers.into_iter().rev() {
-        let Some(vis) = ScreenRect::clipped(
-            layer.dst_left,
-            layer.dst_top,
-            layer.dst_right,
-            layer.dst_bottom,
-            fb_width,
-            fb_height,
-        ) else {
-            continue;
-        };
-        if is_rect_covered(vis, &occluders) {
-            continue;
-        }
-        if is_layer_opaque(&layer) {
-            occluders.push(vis);
-        }
-        kept_rev.push(layer);
-    }
-    kept_rev.reverse();
-    let full = ScreenRect {
-        l: 0,
-        t: 0,
-        r: fb_width,
-        b: fb_height,
-    };
-    let screen_covered = is_rect_covered(full, &occluders);
-    (kept_rev, screen_covered)
-}
-
 /// Projects composition layers through an active zoom/pan viewport, dropping layers outside
-/// the visible crop and clearing partial damage / direct-scanout hints when zoomed.
+/// the visible crop and clearing partial damage hints when zoomed.
 pub fn apply_viewport_layers(
     layers: Vec<AslComposeLayer>,
     fb_width: i32,
@@ -402,8 +226,6 @@ pub fn apply_viewport_layers(
             src_top: layer.src_top,
             src_right: layer.src_right,
             src_bottom: layer.src_bottom,
-            transform: layer.transform,
-            is_textured: layer.compose_mode == ASL_COMPOSE_DEVICE,
         };
         if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
             layer.dst_left = mapped.dst_left;
@@ -415,7 +237,6 @@ pub fn apply_viewport_layers(
             layer.src_right = mapped.src_right;
             layer.src_bottom = mapped.src_bottom;
             layer.damage_rect = None;
-            layer.flags &= !ASL_LAYER_FLAG_DIRECT_SCANOUT;
             out.push(layer);
         }
     }

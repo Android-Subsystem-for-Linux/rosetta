@@ -70,10 +70,41 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         if req not in gbm_syms:
             raise RuntimeError(f"libasl-gbm.so missing required symbol {req}")
 
-    gles_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-gles.so"))
-    for req in ("glGetString", "glGetStringi", "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES"):
+    gles_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libGLESv2_emulation.so"))
+    for req in (
+        "glGetString",
+        "glGetStringi",
+        "glGetIntegerv",
+        "glEGLImageTargetTexture2DOES",
+        "glEGLImageTargetRenderbufferStorageOES",
+        "glMapBufferOES",
+        "glUnmapBufferOES",
+        "glGetBufferPointerv",
+        "glGetBufferPointervOES",
+        "glBlendBarrier",
+        "glCopyImageSubData",
+        "glEnablei",
+        "glDrawElementsBaseVertex",
+        "glFramebufferTexture",
+        "glPrimitiveBoundingBox",
+        "glGetGraphicsResetStatus",
+        "glMinSampleShading",
+        "glPatchParameteri",
+        "glTexBuffer",
+        "glTexBufferRange",
+        "glTexStorage3DMultisample",
+        "glMultiDrawArraysEXT",
+        "glMultiDrawElementsIndirectEXT",
+        "glMultiDrawElementsBaseVertexEXT",
+        "glCopyImageSubDataEXT",
+        "glMinSampleShadingOES",
+        "glClipControlEXT",
+        "glBindFragDataLocationIndexedEXT",
+        "glQueryCounterEXT",
+        "glPolygonModeNV",
+    ):
         if req not in gles_syms:
-            raise RuntimeError(f"libasl-gles.so missing required symbol {req}")
+            raise RuntimeError(f"libGLESv2_emulation.so missing required symbol {req}")
 
     vk_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-vulkan.so"))
     for req in (
@@ -333,8 +364,8 @@ def main():
         "lib/libGLX.so.0": "private/libmobileglues.so",
         "lib/libGLESv1_CM.so": "private/libGLESv1_CM_emulation.so",
         "lib/libGLESv1_CM.so.1": "private/libGLESv1_CM_emulation.so",
-        "lib/libGLESv2.so": "private/libasl-gles.so",
-        "lib/libGLESv2.so.2": "private/libasl-gles.so",
+        "lib/libGLESv2.so": "private/libGLESv2_emulation.so",
+        "lib/libGLESv2.so.2": "private/libGLESv2_emulation.so",
         "lib/libOpenGL.so": "private/libmobileglues.so",
         "lib/libOpenGL.so.0": "private/libmobileglues.so",
         "lib/libgbm.so": "private/libasl-gbm.so",

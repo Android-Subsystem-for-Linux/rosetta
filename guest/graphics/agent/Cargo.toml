@@ -23,7 +23,7 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", default-features = false }
 xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }
-zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "service"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio", "service"] }
 
 [build-dependencies]
 prost-build = "=0.14.6"

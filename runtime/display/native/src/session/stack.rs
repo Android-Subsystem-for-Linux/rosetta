@@ -9,7 +9,7 @@ use log::info;
 use tokio::sync::mpsc;
 use tokio::task;
 
-use crate::bridge::{self, AslComposeLayer, DisplayBackend, ShmSource, ShmUploadError};
+use crate::bridge::{self, AslComposeLayer, DisplayBackend, ShmFdSource, ShmUploadError};
 use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
@@ -184,7 +184,7 @@ impl DisplayBackend for AndroidDisplayBackend {
         &self,
         cb_handle: u32,
         rect: PixelRect,
-        source: ShmSource<'_>,
+        source: ShmFdSource<'_>,
     ) -> Result<(), ShmUploadError> {
         self.ahb_2d.upload(cb_handle, rect, source)
     }

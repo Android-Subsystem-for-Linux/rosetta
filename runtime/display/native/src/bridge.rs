@@ -12,74 +12,16 @@ use std::ptr::NonNull;
 
 use crate::pixel::PixelRect;
 
-pub const ASL_COMPOSE_DEVICE: u32 = 2;
-pub const ASL_COMPOSE_SOLID_COLOR: u32 = 3;
-
 pub const ASL_BLEND_NONE: i32 = 1;
 pub const ASL_BLEND_PREMULTIPLIED: i32 = 2;
 
-pub const ASL_TRANSFORM_NONE: u32 = 0;
-pub const ASL_TRANSFORM_FLIP_H: u32 = 1;
-pub const ASL_TRANSFORM_FLIP_V: u32 = 2;
-pub const ASL_TRANSFORM_ROT_180: u32 = 3;
-pub const ASL_TRANSFORM_ROT_90: u32 = 4;
-pub const ASL_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
-pub const ASL_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
-pub const ASL_TRANSFORM_ROT_270: u32 = 7;
-
-pub const ASL_LAYER_FLAG_DIRECT_SCANOUT: u32 = 1 << 0;
-pub const ASL_LAYER_FLAG_ALLOW_TEARING: u32 = 1 << 1;
-
 /// Android `ADATASPACE_SRGB` (`STANDARD_BT709 | TRANSFER_SRGB | RANGE_FULL`).
 pub const ADATASPACE_SRGB: i32 = 142_671_872;
-/// Android `ADATASPACE_DISPLAY_P3` (`STANDARD_DCI_P3 | TRANSFER_SRGB | RANGE_FULL`).
-pub const ADATASPACE_DISPLAY_P3: i32 = 143_261_696;
-/// Android `ADATASPACE_BT2020_PQ` (`STANDARD_BT2020 | TRANSFER_ST2084 | RANGE_FULL`).
-pub const ADATASPACE_BT2020_PQ: i32 = 163_971_072;
-/// Android `ADATASPACE_BT2020_HLG` (`STANDARD_BT2020 | TRANSFER_HLG | RANGE_FULL`).
-pub const ADATASPACE_BT2020_HLG: i32 = 168_165_376;
-/// Android `ADATASPACE_SCRGB_LINEAR` (`STANDARD_BT709 | TRANSFER_LINEAR | RANGE_EXTENDED`).
-pub const ADATASPACE_SCRGB_LINEAR: i32 = 406_913_024;
-
-/// CIE 1931 xy chromaticity coordinate matching Android NDK `AColor_xy`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HdrColorXy {
-    pub x: f32,
-    pub y: f32,
-}
-
-/// SMPTE ST 2086 mastering display color volume matching Android NDK `AHdrMetadata_smpte2086`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HdrMetadataSmpte2086 {
-    pub display_primary_red: HdrColorXy,
-    pub display_primary_green: HdrColorXy,
-    pub display_primary_blue: HdrColorXy,
-    pub white_point: HdrColorXy,
-    pub max_luminance: f32,
-    pub min_luminance: f32,
-}
-
-/// CTA-861.3 HDR static metadata matching Android NDK `AHdrMetadata_cta861_3`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HdrMetadataCta8613 {
-    pub max_content_light_level: f32,
-    pub max_frame_average_light_level: f32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct HdrStaticMetadata {
-    pub smpte2086: Option<HdrMetadataSmpte2086>,
-    pub cta861_3: Option<HdrMetadataCta8613>,
-}
 
 #[derive(Debug)]
 pub struct AslComposeLayer {
     pub plane_id: u32,
     pub cb_handle: u32,
-    pub compose_mode: u32,
     pub dst_left: i32,
     pub dst_top: i32,
     pub dst_right: i32,
@@ -90,16 +32,9 @@ pub struct AslComposeLayer {
     pub src_bottom: f32,
     pub blend_mode: i32,
     pub alpha: f32,
-    pub color_r: u8,
-    pub color_g: u8,
-    pub color_b: u8,
-    pub color_a: u8,
-    pub transform: u32,
     pub drm_fourcc: u32,
     pub dataspace: i32,
-    pub hdr_metadata: HdrStaticMetadata,
     pub damage_rect: Option<PixelRect>,
-    pub flags: u32,
     #[cfg(unix)]
     pub acquire_fence: Option<OwnedFd>,
 }
@@ -140,22 +75,17 @@ pub enum FrameResult {
     },
 }
 
-/// Direct 2D `wl_shm` upload source streamed straight into a locked `AHardwareBuffer` without
-/// intermediate full-frame staging buffers.
+/// Direct 2D dumb-FB file-descriptor upload source streamed straight into a locked
+/// `AHardwareBuffer` via `pread` (preventing `SIGBUS`) without intermediate full-frame staging.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
-pub enum ShmSource<'a> {
-    /// Read-only slice starting at byte offset 0 of the logical buffer (`pool_offset` applied).
-    Slice { data: &'a [u8], src_stride: usize },
-    /// Unsealed `wl_shm` file descriptor read safely via `pread` to prevent `SIGBUS`.
-    #[cfg(unix)]
-    Fd {
-        fd: BorrowedFd<'a>,
-        base_offset: usize,
-        src_stride: usize,
-    },
+pub struct ShmFdSource<'a> {
+    pub fd: BorrowedFd<'a>,
+    pub base_offset: usize,
+    pub src_stride: usize,
 }
 
-/// Distinguishes client protocol violations (`wl_shm::Error::InvalidFd`) from host backend failures.
+/// Distinguishes invalid guest buffer descriptors from host backend failures.
 #[derive(Debug)]
 pub enum ShmUploadError {
     InvalidSource(&'static str),
@@ -165,13 +95,14 @@ pub enum ShmUploadError {
 /// Host graphics backend abstraction consumed by `KmsServer`.
 /// Implemented by native `AHardwareBuffer` 2D store + headless `libgfxstream_backend.so` +
 /// `VsyncPresenter` on Android and by a mock in host tests.
+#[cfg(unix)]
 pub trait DisplayBackend: Send + Sync + 'static {
     fn create_2d_buffer(&self, width: i32, height: i32, drm_fourcc: u32) -> Option<u32>;
     fn upload_2d_buffer(
         &self,
         cb_handle: u32,
         rect: PixelRect,
-        source: ShmSource<'_>,
+        source: ShmFdSource<'_>,
     ) -> Result<(), ShmUploadError>;
     fn open_color_buffer(&self, cb_handle: u32) -> bool;
     fn close_color_buffer(&self, cb_handle: u32);

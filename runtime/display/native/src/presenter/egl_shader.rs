@@ -217,24 +217,18 @@ const FRAGMENT_SHADER_SRC: &str = "\
 precision mediump float;
 varying vec2 vTex;
 uniform samplerExternalOES uTex;
-uniform int uMode;
 uniform int uForceOpaque;
 uniform int uSwizzleRb;
 uniform float uAlpha;
-uniform vec4 uColor;
 void main() {
-    if (uMode == 0) {
-        vec4 c = texture2D(uTex, vTex);
-        if (uSwizzleRb != 0) {
-            c = vec4(c.b, c.g, c.r, c.a);
-        }
-        if (uForceOpaque != 0) {
-            c.a = 1.0;
-        }
-        gl_FragColor = c * uAlpha;
-    } else {
-        gl_FragColor = uColor * uAlpha;
+    vec4 c = texture2D(uTex, vTex);
+    if (uSwizzleRb != 0) {
+        c = vec4(c.b, c.g, c.r, c.a);
     }
+    if (uForceOpaque != 0) {
+        c.a = 1.0;
+    }
+    gl_FragColor = c * uAlpha;
 }
 ";
 
@@ -243,11 +237,9 @@ pub struct ShaderProgram {
     pub a_pos: c_uint,
     pub a_tex: c_uint,
     pub u_tex: c_int,
-    pub u_mode: c_int,
     pub u_force_opaque: c_int,
     pub u_swizzle_rb: c_int,
     pub u_alpha: c_int,
-    pub u_color: c_int,
 }
 
 pub fn egl_err() -> EglInt {
@@ -505,11 +497,9 @@ pub fn compile_program() -> Result<ShaderProgram, String> {
             a_pos: a_pos as c_uint,
             a_tex: a_tex as c_uint,
             u_tex: glGetUniformLocation(program, c"uTex".as_ptr()),
-            u_mode: glGetUniformLocation(program, c"uMode".as_ptr()),
             u_force_opaque: glGetUniformLocation(program, c"uForceOpaque".as_ptr()),
             u_swizzle_rb: glGetUniformLocation(program, c"uSwizzleRb".as_ptr()),
             u_alpha: glGetUniformLocation(program, c"uAlpha".as_ptr()),
-            u_color: glGetUniformLocation(program, c"uColor".as_ptr()),
         })
     }
 }

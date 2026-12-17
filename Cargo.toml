@@ -23,7 +23,6 @@ members = [
     "guest/graphics/agent",
     "guest/graphics/egl",
     "guest/graphics/gbm",
-    "guest/graphics/gles",
     "guest/graphics/vaapi",
     "guest/xta64",
     "tests/graphics",

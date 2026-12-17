@@ -98,76 +98,70 @@ fn main() -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
+fn run_tokio<F>(fut: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("create tokio runtime: {e}"))?
+        .block_on(fut)
+}
+
+#[cfg(target_os = "linux")]
 fn run_linux(mode: Mode, socket_path: &str) -> Result<(), String> {
     match mode {
-        Mode::SessionBroker => login1::run_session_broker(),
+        Mode::SessionBroker => run_tokio(login1::run_session_broker()),
         Mode::KwinIm => kwin_im::run_kwin_im(socket_path),
-        Mode::IbusEngine => ibus::run_ibus_engine(socket_path),
-        Mode::Desktop(kind) => run_desktop(kind, socket_path),
+        Mode::IbusEngine => run_tokio(ibus::run_ibus_engine(socket_path)),
+        Mode::Desktop(kind) => run_tokio(run_desktop(kind, socket_path)),
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run_desktop(kind: DesktopKind, socket_path: &str) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("create tokio runtime: {e}"))?;
+async fn run_desktop(kind: DesktopKind, socket_path: &str) -> Result<(), String> {
+    let host = proto::spawn_host_client(socket_path);
+    if kind == DesktopKind::Gnome {
+        return ibus::run_gnome_display_bridge(host.tx, host.rx).await;
+    }
 
-    rt.block_on(async move {
-        let host = proto::spawn_host_client(socket_path);
-        let host_tx = host.tx;
-        let mut host_rx = host.rx;
+    let host_tx = host.tx;
+    let mut host_rx = host.rx;
 
-        let (wl_tx, wl_rx) = proto::wake_channel()?;
-        let (xim_tx, xim_rx) = proto::wake_channel()?;
-        let (gnome_tx, gnome_rx) = tokio::sync::mpsc::unbounded_channel();
+    if kind == DesktopKind::Phosh || kind == DesktopKind::Generic {
+        let tx = host_tx.clone();
+        tokio::spawn(async move {
+            let _ = wl_ime::run_phosh_osk0_dbus(tx).await;
+        });
+    }
 
-        if kind == DesktopKind::Gnome {
-            let tx_clone = host_tx.clone();
-            std::thread::Builder::new()
-                .name("asl-gnome-dbus".into())
-                .spawn(move || {
-                    if let Err(err) = ibus::run_gnome_display_bridge(tx_clone, gnome_rx) {
-                        eprintln!("asl-guest-agent: gnome bridge exited: {err}");
-                    }
-                })
-                .map_err(|e| format!("spawn gnome dbus thread: {e}"))?;
-        } else {
-            let xim_focused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let tx_wl = host_tx.clone();
-            let xim_focused_wl = std::sync::Arc::clone(&xim_focused);
-            let enable_phosh_osk = kind == DesktopKind::Phosh || kind == DesktopKind::Generic;
-            std::thread::Builder::new()
-                .name("asl-wayland-bridge".into())
-                .spawn(move || {
-                    if let Err(err) =
-                        wl_ime::run_wayland_bridge(tx_wl, wl_rx, enable_phosh_osk, xim_focused_wl)
-                    {
-                        eprintln!("asl-guest-agent: wayland bridge exited: {err}");
-                    }
-                })
-                .map_err(|e| format!("spawn wayland bridge thread: {e}"))?;
-
-            let tx_xim = host_tx.clone();
-            std::thread::Builder::new()
-                .name("asl-xim-server".into())
-                .spawn(move || {
-                    xim_server::run_xim_loop(&tx_xim, xim_rx, &xim_focused);
-                })
-                .map_err(|e| format!("spawn xim thread: {e}"))?;
-        }
-
-        while let Some(payload) = host_rx.recv().await {
-            if kind == DesktopKind::Gnome {
-                let _ = gnome_tx.send(payload);
-            } else {
-                let _ = wl_tx.send(payload.clone());
-                let _ = xim_tx.send(payload);
+    let (wl_tx, wl_rx) = proto::wake_channel()?;
+    let (xim_tx, xim_rx) = proto::wake_channel()?;
+    let xim_focused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tx_wl = host_tx.clone();
+    let xim_focused_wl = std::sync::Arc::clone(&xim_focused);
+    std::thread::Builder::new()
+        .name("asl-wayland-bridge".into())
+        .spawn(move || {
+            if let Err(err) = wl_ime::run_wayland_bridge(tx_wl, wl_rx, xim_focused_wl) {
+                eprintln!("asl-guest-agent: wayland bridge exited: {err}");
             }
-        }
-        Ok(())
-    })
+        })
+        .map_err(|e| format!("spawn wayland bridge thread: {e}"))?;
+
+    std::thread::Builder::new()
+        .name("asl-xim-server".into())
+        .spawn(move || {
+            xim_server::run_xim_loop(&host_tx, xim_rx, &xim_focused);
+        })
+        .map_err(|e| format!("spawn xim thread: {e}"))?;
+
+    while let Some(payload) = host_rx.recv().await {
+        let _ = wl_tx.send(payload.clone());
+        let _ = xim_tx.send(payload);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

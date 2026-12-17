@@ -16,11 +16,11 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};
 
 use crate::proto::{
-    make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb, spawn_host_client_thread,
+    make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb, spawn_host_client,
     utf16_delete_to_chars,
 };
 
-pub fn run_gnome_display_bridge(
+pub async fn run_gnome_display_bridge(
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     mut host_rx: mpsc::UnboundedReceiver<pb::host_to_guest::Payload>,
 ) -> Result<(), String> {
@@ -46,34 +46,31 @@ pub fn run_gnome_display_bridge(
         ) -> zbus::Result<()>;
     }
 
-    zbus::block_on(async move {
-        let conn = Builder::session()
-            .name("org.asl.DisplayBridge")
-            .serve_at("/org/asl/DisplayBridge", DisplayBridgeIface { host_tx })
-            .build()
-            .await
-            .map_err(|e| format!("connect session bus for org.asl.DisplayBridge: {e}"))?;
+    let conn = Builder::session()
+        .name("org.asl.DisplayBridge")
+        .serve_at("/org/asl/DisplayBridge", DisplayBridgeIface { host_tx })
+        .build()
+        .await
+        .map_err(|e| format!("connect session bus for org.asl.DisplayBridge: {e}"))?;
 
-        let iface_ref = conn
-            .object_server()
-            .interface::<_, DisplayBridgeIface>("/org/asl/DisplayBridge")
-            .await
-            .map_err(|e| format!("lookup org.asl.DisplayBridge iface: {e}"))?;
+    let iface_ref = conn
+        .object_server()
+        .interface::<_, DisplayBridgeIface>("/org/asl/DisplayBridge")
+        .await
+        .map_err(|e| format!("lookup org.asl.DisplayBridge iface: {e}"))?;
 
-        while let Some(msg) = host_rx.recv().await {
-            if let pb::host_to_guest::Payload::ClipboardSet(cb) = msg {
-                let mime = if cb.mime_type.is_empty() {
-                    "text/plain;charset=utf-8"
-                } else {
-                    cb.mime_type.as_str()
-                };
-                let _ =
-                    DisplayBridgeIface::set_clipboard(iface_ref.signal_emitter(), mime, &cb.data)
-                        .await;
-            }
+    while let Some(msg) = host_rx.recv().await {
+        if let pb::host_to_guest::Payload::ClipboardSet(cb) = msg {
+            let mime = if cb.mime_type.is_empty() {
+                "text/plain;charset=utf-8"
+            } else {
+                cb.mime_type.as_str()
+            };
+            let _ =
+                DisplayBridgeIface::set_clipboard(iface_ref.signal_emitter(), mime, &cb.data).await;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -134,7 +131,7 @@ fn ibus_text_variant(text: &str) -> OwnedVariant {
     OwnedVariant::try_from(ibus_text).expect("valid IBusText variant")
 }
 
-pub fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
+pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
     const ENGINE_PATH: &str = "/org/freedesktop/IBus/Engine/1";
     const FACTORY_PATH: &str = "/org/freedesktop/IBus/Factory";
 
@@ -285,72 +282,69 @@ pub fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
     }
 
     let addr = discover_ibus_address()?;
-    let mut host = spawn_host_client_thread(socket_path)?;
+    let mut host = spawn_host_client(socket_path);
     let state = Arc::new(Mutex::new(IbusEngineState::default()));
 
-    zbus::block_on(async move {
-        let conn = Builder::address(addr.as_str())
-            .name("org.asl.IBus.Bridge")
-            .serve_at(FACTORY_PATH, IbusFactory)
-            .serve_at(
-                ENGINE_PATH,
-                IbusEngine {
-                    host_tx: host.tx.clone(),
-                    state: Arc::clone(&state),
-                },
-            )
-            .build()
-            .await
-            .map_err(|e| format!("connect ibus daemon at {addr}: {e}"))?;
+    let conn = Builder::address(addr.as_str())
+        .name("org.asl.IBus.Bridge")
+        .serve_at(FACTORY_PATH, IbusFactory)
+        .serve_at(
+            ENGINE_PATH,
+            IbusEngine {
+                host_tx: host.tx.clone(),
+                state: Arc::clone(&state),
+            },
+        )
+        .build()
+        .await
+        .map_err(|e| format!("connect ibus daemon at {addr}: {e}"))?;
 
-        let engine_ref = conn
-            .object_server()
-            .interface::<_, IbusEngine>(ENGINE_PATH)
-            .await
-            .map_err(|e| format!("lookup ibus engine iface: {e}"))?;
+    let engine_ref = conn
+        .object_server()
+        .interface::<_, IbusEngine>(ENGINE_PATH)
+        .await
+        .map_err(|e| format!("lookup ibus engine iface: {e}"))?;
 
-        while let Some(msg) = host.rx.recv().await {
-            let pb::host_to_guest::Payload::ImeUpdate(upd) = msg else {
-                continue;
-            };
-            let (focused, surrounding, cursor_byte) = {
-                let st = state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (st.focused, st.surrounding.clone(), st.cursor_byte)
-            };
-            if !focused {
-                continue;
-            }
-            let emitter = engine_ref.signal_emitter();
-            if upd.delete_before_utf16 > 0 || upd.delete_after_utf16 > 0 {
-                let (offset, nchars) = utf16_delete_to_chars(
-                    &surrounding,
-                    cursor_byte,
-                    upd.delete_before_utf16,
-                    upd.delete_after_utf16,
-                );
-                if nchars > 0 {
-                    let _ = IbusEngine::delete_surrounding_text(emitter, offset, nchars).await;
-                }
-            }
-            if !upd.preedit_text.is_empty() {
-                let chars = upd.preedit_text.chars().count() as u32;
-                let _ = IbusEngine::update_preedit_text(
-                    emitter,
-                    ibus_text_variant(&upd.preedit_text),
-                    chars,
-                    true,
-                )
-                .await;
-            } else if upd.clear_preedit {
-                let _ =
-                    IbusEngine::update_preedit_text(emitter, ibus_text_variant(""), 0, false).await;
-            }
-            if !upd.commit_text.is_empty() {
-                let _ = IbusEngine::commit_text(emitter, ibus_text_variant(&upd.commit_text)).await;
+    while let Some(msg) = host.rx.recv().await {
+        let pb::host_to_guest::Payload::ImeUpdate(upd) = msg else {
+            continue;
+        };
+        let (focused, surrounding, cursor_byte) = {
+            let st = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (st.focused, st.surrounding.clone(), st.cursor_byte)
+        };
+        if !focused {
+            continue;
+        }
+        let emitter = engine_ref.signal_emitter();
+        if upd.delete_before_utf16 > 0 || upd.delete_after_utf16 > 0 {
+            let (offset, nchars) = utf16_delete_to_chars(
+                &surrounding,
+                cursor_byte,
+                upd.delete_before_utf16,
+                upd.delete_after_utf16,
+            );
+            if nchars > 0 {
+                let _ = IbusEngine::delete_surrounding_text(emitter, offset, nchars).await;
             }
         }
-        Ok(())
-    })
+        if !upd.preedit_text.is_empty() {
+            let chars = upd.preedit_text.chars().count() as u32;
+            let _ = IbusEngine::update_preedit_text(
+                emitter,
+                ibus_text_variant(&upd.preedit_text),
+                chars,
+                true,
+            )
+            .await;
+        } else if upd.clear_preedit {
+            let _ = IbusEngine::update_preedit_text(emitter, ibus_text_variant(""), 0, false).await;
+        }
+        if !upd.commit_text.is_empty() {
+            let _ = IbusEngine::commit_text(emitter, ibus_text_variant(&upd.commit_text)).await;
+        }
+    }
+    Ok(())
 }

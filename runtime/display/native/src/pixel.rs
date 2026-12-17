@@ -1,5 +1,5 @@
-//! Pixel format conversion (`wl_shm::Format` <-> DRM fourcc) and OpenGL ES / Vulkan capability
-//! helpers shared across host tests and Android runtime.
+//! DRM pixel format constants, rectangles, and OpenGL ES / Vulkan capability helpers shared
+//! across host tests and Android runtime.
 
 pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
@@ -10,13 +10,6 @@ pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
 pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
 pub const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
 pub const DRM_FORMAT_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
-
-pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-
-// Wayland `wl_shm::Format` enum discriminants: ARGB8888=0 and XRGB8888=1 differ from DRM fourcc.
-pub const WL_SHM_FORMAT_ARGB8888: u32 = 0;
-pub const WL_SHM_FORMAT_XRGB8888: u32 = 1;
 
 pub const CORE_8BIT_DMABUF_FORMATS: [u32; 4] = [
     DRM_FORMAT_ABGR8888,
@@ -55,10 +48,6 @@ impl Default for DmabufFormatSet {
 }
 
 impl DmabufFormatSet {
-    pub fn is_supported(&self, fourcc: u32) -> bool {
-        self.scanout_formats.contains(&fourcc) || self.linear_formats.contains(&fourcc)
-    }
-
     pub fn all_unique_formats(&self) -> Vec<u32> {
         let mut out = self.scanout_formats.clone();
         for &f in &self.linear_formats {
@@ -72,20 +61,6 @@ impl DmabufFormatSet {
 
 pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
-}
-
-/// Converts a Wayland `wl_shm::Format` wire value into its corresponding DRM fourcc.
-pub fn wl_shm_format_to_drm(raw: u32) -> Option<u32> {
-    match raw {
-        WL_SHM_FORMAT_ARGB8888 => Some(DRM_FORMAT_ARGB8888),
-        WL_SHM_FORMAT_XRGB8888 => Some(DRM_FORMAT_XRGB8888),
-        DRM_FORMAT_ABGR8888 | DRM_FORMAT_XBGR8888 => Some(raw),
-        _ => None,
-    }
-}
-
-pub fn is_bgra_fourcc(drm_fourcc: u32) -> bool {
-    drm_fourcc == DRM_FORMAT_ARGB8888 || drm_fourcc == DRM_FORMAT_XRGB8888
 }
 
 pub fn is_opaque_fourcc(drm_fourcc: u32) -> bool {
@@ -104,28 +79,6 @@ pub fn is_supported_fourcc(drm_fourcc: u32) -> bool {
         drm_fourcc,
         DRM_FORMAT_ARGB8888 | DRM_FORMAT_XRGB8888 | DRM_FORMAT_ABGR8888 | DRM_FORMAT_XBGR8888
     )
-}
-
-pub fn dmabuf_max_planes(drm_fourcc: u32) -> usize {
-    match drm_fourcc {
-        DRM_FORMAT_NV12 | DRM_FORMAT_P010 => 2,
-        _ => 1,
-    }
-}
-
-pub fn dmabuf_plane0_min_stride(drm_fourcc: u32, width: u32) -> Option<u32> {
-    match drm_fourcc {
-        DRM_FORMAT_ABGR16161616F => width.checked_mul(8),
-        DRM_FORMAT_NV12 => Some(width),
-        DRM_FORMAT_P010 => width.checked_mul(2),
-        DRM_FORMAT_ABGR8888
-        | DRM_FORMAT_XBGR8888
-        | DRM_FORMAT_ARGB8888
-        | DRM_FORMAT_XRGB8888
-        | DRM_FORMAT_ABGR2101010
-        | DRM_FORMAT_XBGR2101010 => width.checked_mul(4),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,21 +247,6 @@ pub fn validate_hardware_vulkan_device(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wl_shm_format_maps_core_enums_and_fourccs() {
-        assert_eq!(wl_shm_format_to_drm(0), Some(DRM_FORMAT_ARGB8888));
-        assert_eq!(wl_shm_format_to_drm(1), Some(DRM_FORMAT_XRGB8888));
-        assert_eq!(
-            wl_shm_format_to_drm(DRM_FORMAT_ABGR8888),
-            Some(DRM_FORMAT_ABGR8888)
-        );
-        assert_eq!(
-            wl_shm_format_to_drm(DRM_FORMAT_XBGR8888),
-            Some(DRM_FORMAT_XBGR8888)
-        );
-        assert_eq!(wl_shm_format_to_drm(0xdead_beef), None);
-    }
 
     #[test]
     fn pixel_rect_union_merges_bounds() {

@@ -31,7 +31,7 @@ pub use sys::{
     glEnableVertexAttribArray, glFlush, glFramebufferTexture2D, glGenFramebuffers, glGenTextures,
     glGetAttribLocation, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv,
     glGetString, glGetUniformLocation, glLinkProgram, glShaderSource, glTexParameteri, glUniform1f,
-    glUniform1i, glUniform4f, glUseProgram, glVertexAttribPointer, glViewport,
+    glUniform1i, glUseProgram, glVertexAttribPointer, glViewport,
 };
 
 pub type EglDisplay = sys::EGLDisplay;

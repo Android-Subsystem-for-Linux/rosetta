@@ -4,26 +4,14 @@
 //! (`6x6`, `3x3`, `1x1`) plus non-4-aligned `glCompressedTexSubImage2D` updates, and
 //! `GL_COMPRESSED_RGBA_ASTC_4x4` void-extent blocks with `glCompressedTexSubImage2D` updates.
 
-use crate::cases_core::{EglEnv, compile_program, create_rgba_fbo};
-use crate::gl_sys::{LoadedEgl, LoadedGles, egl, gles};
+use crate::gl_helpers::{
+    EglEnv, assert_pixel_near, compile_quad_program, create_rgba_fbo, rgba_at, sample_tex_to_fbo,
+    set_tex2d_params,
+};
+use crate::gl_sys::{LoadedEgl, LoadedGles, gles};
 use crate::stats::{BenchRecord, FNV1A_INIT, TimingStats, fnv1a64_extend};
 use std::ffi::{CStr, c_char};
-use std::ptr;
 use std::time::Instant;
-
-const QUAD_VS: &str = concat!(
-    "attribute vec2 a_pos;\n",
-    "attribute vec2 a_uv;\n",
-    "varying vec2 v_uv;\n",
-    "void main() { v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
-);
-
-const QUAD_FS: &str = concat!(
-    "precision mediump float;\n",
-    "varying vec2 v_uv;\n",
-    "uniform sampler2D u_tex;\n",
-    "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n",
-);
 
 /// Builds an 8-byte ETC2 differential solid-color block (`diff=1, flip=0, dRGB=0, table=0, idx=0`).
 /// Each 5-bit component expands to `(c5 << 3) | (c5 >> 2)` plus table-0 `+2` modifier.
@@ -65,72 +53,13 @@ fn has_astc_support(g: &gles::Gles2) -> bool {
     exts.contains("GL_KHR_texture_compression_astc_ldr")
 }
 
-fn sample_tex_to_fbo(
-    g: &gles::Gles2,
-    fbo: gles::types::GLuint,
-    prog: gles::types::GLuint,
-    tex: gles::types::GLuint,
-    out: &mut [u8],
-) {
-    const VERTS: [f32; 16] = [
-        -1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-    ];
-    // SAFETY: `fbo`, `prog`, and `tex` are valid in the current context; `out` holds 16x16 RGBA8.
-    unsafe {
-        let pos = g.GetAttribLocation(prog, c"a_pos".as_ptr());
-        let uv = g.GetAttribLocation(prog, c"a_uv".as_ptr());
-        let loc = g.GetUniformLocation(prog, c"u_tex".as_ptr());
-        g.BindFramebuffer(gles::FRAMEBUFFER, fbo);
-        g.Viewport(0, 0, 16, 16);
-        g.UseProgram(prog);
-        g.ActiveTexture(gles::TEXTURE0);
-        g.BindTexture(gles::TEXTURE_2D, tex);
-        g.Uniform1i(loc, 0);
-        g.BindBuffer(gles::ARRAY_BUFFER, 0);
-        g.EnableVertexAttribArray(pos as u32);
-        g.EnableVertexAttribArray(uv as u32);
-        g.VertexAttribPointer(
-            pos as u32,
-            2,
-            gles::FLOAT,
-            gles::FALSE,
-            16,
-            VERTS.as_ptr().cast(),
-        );
-        g.VertexAttribPointer(
-            uv as u32,
-            2,
-            gles::FLOAT,
-            gles::FALSE,
-            16,
-            VERTS.as_ptr().add(2).cast(),
-        );
-        g.DrawArrays(gles::TRIANGLE_STRIP, 0, 4);
-        g.DisableVertexAttribArray(pos as u32);
-        g.DisableVertexAttribArray(uv as u32);
-        g.ReadPixels(
-            0,
-            0,
-            16,
-            16,
-            gles::RGBA,
-            gles::UNSIGNED_BYTE,
-            out.as_mut_ptr().cast(),
-        );
-    }
-}
-
 fn check_pixel(buf: &[u8], x: usize, y: usize, want: [u8; 4], label: &str) -> Result<(), String> {
-    let idx = (y * 16 + x) * 4;
-    let got = [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
-    if got[0].abs_diff(want[0]) > 2
-        || got[1].abs_diff(want[1]) > 2
-        || got[2].abs_diff(want[2]) > 2
-        || got[3].abs_diff(want[3]) > 2
-    {
-        return Err(format!("{label} at ({x},{y}): got={got:?} want={want:?}"));
-    }
-    Ok(())
+    assert_pixel_near(
+        &rgba_at(buf, 16, x, y),
+        &want,
+        2,
+        &format!("{label} at ({x},{y})"),
+    )
 }
 
 pub fn run_compressed_textures(
@@ -142,21 +71,13 @@ pub fn run_compressed_textures(
     let case = "compressed_textures";
     let t_all = Instant::now();
     match run_inner(loaded_egl, loaded_gles, env, frames.max(16)) {
-        Ok((checksum, gl_errors, samples_ns)) => BenchRecord {
-            case: case.to_string(),
-            ok: gl_errors == 0,
+        Ok((checksum, gl_errors, samples_ns)) => BenchRecord::completed(
+            case,
             checksum,
-            timing: TimingStats::from_samples_ns(&samples_ns, t_all.elapsed().as_nanos() as u64),
+            TimingStats::from_samples_ns(&samples_ns, t_all.elapsed().as_nanos() as u64),
             gl_errors,
-            live_contexts: None,
-            target_contexts: None,
-            gbm_checksum: None,
-            error: if gl_errors == 0 {
-                None
-            } else {
-                Some(format!("reported {gl_errors} GL errors"))
-            },
-        },
+            (gl_errors != 0).then(|| format!("reported {gl_errors} GL errors")),
+        ),
         Err(err) => BenchRecord::failure(case, err),
     }
 }
@@ -223,111 +144,58 @@ fn upload_etc2_mips(
     check: bool,
 ) -> Result<(), String> {
     let etc2 = gles::COMPRESSED_RGB8_ETC2;
-    // SAFETY: uploads NPOT 6x6 + 3x3 + 1x1 ETC2 mipmap chain and exercises NPOT sub-updates.
-    unsafe {
-        g.BindTexture(gles::TEXTURE_2D, tex);
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_MIN_FILTER,
-            gles::NEAREST_MIPMAP_NEAREST as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_MAG_FILTER,
-            gles::NEAREST as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_WRAP_S,
-            gles::CLAMP_TO_EDGE as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_WRAP_T,
-            gles::CLAMP_TO_EDGE as i32,
-        );
-        g.CompressedTexImage2D(
-            gles::TEXTURE_2D,
-            0,
-            etc2,
-            6,
-            6,
-            0,
-            32,
-            a.etc2_l0.as_ptr().cast(),
-        );
-    }
+    let img = |lvl, w, h, data: &[u8]| {
+        // SAFETY: `tex` is bound to `GL_TEXTURE_2D` and `data` matches the compressed size.
+        unsafe {
+            g.CompressedTexImage2D(
+                gles::TEXTURE_2D,
+                lvl,
+                etc2,
+                w,
+                h,
+                0,
+                data.len() as i32,
+                data.as_ptr().cast(),
+            );
+        }
+    };
+    let sub = |lvl, w, h, data: &[u8]| {
+        // SAFETY: `tex` is bound to `GL_TEXTURE_2D` and `data` matches the sub-image size.
+        unsafe {
+            g.CompressedTexSubImage2D(
+                gles::TEXTURE_2D,
+                lvl,
+                0,
+                0,
+                w,
+                h,
+                etc2,
+                data.len() as i32,
+                data.as_ptr().cast(),
+            );
+        }
+    };
+
+    set_tex2d_params(g, tex, gles::NEAREST_MIPMAP_NEAREST, gles::NEAREST);
+    img(0, 6, 6, &a.etc2_l0);
     if check {
         check_gl(g, "etc2_image_l0")?;
     }
-    // SAFETY: uploads remaining mip levels and NPOT sub-images.
-    unsafe {
-        g.CompressedTexImage2D(
-            gles::TEXTURE_2D,
-            1,
-            etc2,
-            3,
-            3,
-            0,
-            8,
-            a.blk_a.as_ptr().cast(),
-        );
-        g.CompressedTexImage2D(
-            gles::TEXTURE_2D,
-            2,
-            etc2,
-            1,
-            1,
-            0,
-            8,
-            a.blk_a.as_ptr().cast(),
-        );
-    }
+    img(1, 3, 3, &a.blk_a);
+    img(2, 1, 1, &a.blk_a);
     if check {
         check_gl(g, "etc2_image_l1_l2")?;
     }
-    // SAFETY: updates aligned 4x4 sub-tile inside 6x6 NPOT level 0, plus non-4-aligned full
-    // mip levels 1 (3x3) and 2 (1x1) that exercise host TextureData mip-dimension tracking.
-    unsafe {
-        g.CompressedTexSubImage2D(
-            gles::TEXTURE_2D,
-            0,
-            0,
-            0,
-            4,
-            4,
-            etc2,
-            8,
-            a.blk_b.as_ptr().cast(),
-        );
-    }
+    // Updates aligned 4x4 sub-tile inside 6x6 NPOT level 0, plus non-4-aligned full mip levels
+    // 1 (3x3) and 2 (1x1) that exercise host TextureData mip-dimension tracking.
+    sub(0, 4, 4, &a.blk_b);
     if check {
         check_gl(g, "etc2_sub_l0")?;
     }
-    // SAFETY: updates mip levels 1 (3x3) and 2 (1x1).
+    sub(1, 3, 3, &a.blk_c);
+    sub(2, 1, 1, &a.blk_d);
+    // SAFETY: pins sampling to mip level 0 before readback.
     unsafe {
-        g.CompressedTexSubImage2D(
-            gles::TEXTURE_2D,
-            1,
-            0,
-            0,
-            3,
-            3,
-            etc2,
-            8,
-            a.blk_c.as_ptr().cast(),
-        );
-        g.CompressedTexSubImage2D(
-            gles::TEXTURE_2D,
-            2,
-            0,
-            0,
-            1,
-            1,
-            etc2,
-            8,
-            a.blk_d.as_ptr().cast(),
-        );
         g.TexParameteri(gles::TEXTURE_2D, gles::TEXTURE_BASE_LEVEL, 0);
         g.TexParameteri(gles::TEXTURE_2D, gles::TEXTURE_MAX_LEVEL, 0);
     }
@@ -348,7 +216,7 @@ fn verify_etc2_iter(
 ) -> Result<(), String> {
     let mut pixels = [0u8; 16 * 16 * 4];
     upload_etc2_mips(g, tex, a, check)?;
-    sample_tex_to_fbo(g, fbo, prog, tex, &mut pixels);
+    sample_tex_to_fbo(g, fbo, prog, tex, (16, 16), &mut pixels);
     if check {
         check_pixel(
             &pixels,
@@ -373,7 +241,7 @@ fn verify_etc2_iter(
             g.TexParameteri(gles::TEXTURE_2D, gles::TEXTURE_BASE_LEVEL, lvl);
             g.TexParameteri(gles::TEXTURE_2D, gles::TEXTURE_MAX_LEVEL, lvl);
         }
-        sample_tex_to_fbo(g, fbo, prog, tex, &mut pixels);
+        sample_tex_to_fbo(g, fbo, prog, tex, (16, 16), &mut pixels);
         if check {
             check_pixel(&pixels, 8, 8, [rgb[0], rgb[1], rgb[2], 255], tag)?;
             *checksum = fnv1a64_extend(*checksum, &pixels);
@@ -392,29 +260,9 @@ fn verify_astc_iter(
     checksum: &mut u64,
 ) -> Result<(), String> {
     let mut pixels = [0u8; 16 * 16 * 4];
-    // SAFETY: uploads 8x8 ASTC 4x4 texture and updates bottom-right 4x4 tile.
+    set_tex2d_params(g, tex, gles::NEAREST, gles::NEAREST);
+    // SAFETY: uploads 8x8 ASTC 4x4 texture.
     unsafe {
-        g.BindTexture(gles::TEXTURE_2D, tex);
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_MIN_FILTER,
-            gles::NEAREST as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_MAG_FILTER,
-            gles::NEAREST as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_WRAP_S,
-            gles::CLAMP_TO_EDGE as i32,
-        );
-        g.TexParameteri(
-            gles::TEXTURE_2D,
-            gles::TEXTURE_WRAP_T,
-            gles::CLAMP_TO_EDGE as i32,
-        );
         g.CompressedTexImage2D(
             gles::TEXTURE_2D,
             0,
@@ -446,7 +294,7 @@ fn verify_astc_iter(
     if check {
         check_gl(g, "astc_sub")?;
     }
-    sample_tex_to_fbo(g, fbo, prog, tex, &mut pixels);
+    sample_tex_to_fbo(g, fbo, prog, tex, (16, 16), &mut pixels);
     if check {
         check_pixel(&pixels, 2, 2, [64, 192, 128, 255], "astc_base")?;
         check_pixel(&pixels, 14, 14, [224, 96, 160, 255], "astc_sub")?;
@@ -464,17 +312,11 @@ fn run_inner(
     if !env.es3 {
         return Err("compressed_textures requires GLES 3.0+".to_string());
     }
-    let e = &loaded_egl.api;
     let g = &loaded_gles.api;
-    let surf = env.create_pbuffer(loaded_egl, 16, 16)?;
-    let ctx = env.create_context(loaded_egl, ptr::null())?;
-    // SAFETY: `surf` and `ctx` are live handles on `env.dpy`.
-    if unsafe { e.MakeCurrent(env.dpy, surf, surf, ctx) } == egl::FALSE {
-        return Err("eglMakeCurrent failed".to_string());
-    }
+    let (surf, ctx) = env.create_bound_pbuffer_context(loaded_egl, 16, 16)?;
 
     let (fbo, fbo_tex) = create_rgba_fbo(loaded_gles, 16, 16)?;
-    let prog = compile_program(loaded_gles, QUAD_VS, QUAD_FS)?;
+    let prog = compile_quad_program(loaded_gles)?;
     let astc_ok = has_astc_support(g);
     let assets = CompressedAssets::new();
     let (mut tex_etc2, mut tex_astc) = (0u32, 0u32);
@@ -506,10 +348,9 @@ fn run_inner(
         g.DeleteTextures(1, &raw const fbo_tex);
         g.DeleteFramebuffers(1, &raw const fbo);
         g.DeleteProgram(prog);
-        let _ = e.MakeCurrent(env.dpy, ptr::null(), ptr::null(), ptr::null());
-        let _ = e.DestroyContext(env.dpy, ctx);
-        let _ = e.DestroySurface(env.dpy, surf);
     }
+    env.unbind(loaded_egl);
+    env.destroy_pair(loaded_egl, surf, ctx);
     Ok((checksum, gl_errors, samples_ns))
 }
 

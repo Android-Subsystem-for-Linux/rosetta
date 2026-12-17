@@ -70,6 +70,26 @@ pub struct BenchRecord {
 }
 
 impl BenchRecord {
+    pub fn completed(
+        case: &str,
+        checksum: u64,
+        timing: TimingStats,
+        gl_errors: u32,
+        error: Option<String>,
+    ) -> Self {
+        Self {
+            case: case.to_string(),
+            ok: gl_errors == 0 && error.is_none(),
+            checksum,
+            timing,
+            gl_errors,
+            live_contexts: None,
+            target_contexts: None,
+            gbm_checksum: None,
+            error,
+        }
+    }
+
     pub fn failure(case: &str, err: impl Into<String>) -> Self {
         Self {
             case: case.to_string(),

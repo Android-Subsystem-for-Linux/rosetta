@@ -20,12 +20,7 @@ pub(super) struct BufferSlot {
     pub(super) sc: NonNull<ASurfaceControl>,
     pub(super) in_tree: bool,
     pub(super) current_cb: Option<u32>,
-    pub(super) last_geometry: Option<(ARect, ARect, u32)>,
-}
-
-pub(super) struct ColorSlot {
-    pub(super) sc: NonNull<ASurfaceControl>,
-    pub(super) in_tree: bool,
+    pub(super) last_geometry: Option<(ARect, ARect)>,
 }
 
 pub(super) struct Cached3dAhb {
@@ -99,21 +94,6 @@ impl SurfaceControlPresenter {
         self.buffer_slots.get_mut(idx)
     }
 
-    pub(super) fn ensure_color_slot(
-        &mut self,
-        idx: usize,
-        root: NonNull<ASurfaceControl>,
-    ) -> Option<&mut ColorSlot> {
-        while self.color_slots.len() <= idx {
-            let n = self.color_slots.len();
-            let name = CString::new(format!("AslColor-{n}")).ok()?;
-            // SAFETY: `root` is a live `ASurfaceControl*` and `name` is NUL-terminated.
-            let sc = NonNull::new(unsafe { ASurfaceControl_create(root.as_ptr(), name.as_ptr()) })?;
-            self.color_slots.push(ColorSlot { sc, in_tree: true });
-        }
-        self.color_slots.get_mut(idx)
-    }
-
     pub(super) fn ensure_fallback_slot(
         &mut self,
         root: NonNull<ASurfaceControl>,
@@ -137,7 +117,6 @@ impl SurfaceControlPresenter {
         &mut self,
         tx: *mut ASurfaceTransaction,
         used_buf_slots: &[bool; MAX_HW_OVERLAY_LAYERS],
-        used_colors: usize,
         keep_fallback: bool,
         replaced_by_sc: &mut HashMap<usize, u32>,
     ) -> Option<(usize, ReleaseFenceSlot)> {
@@ -154,13 +133,6 @@ impl SurfaceControlPresenter {
                 if let Some(prev) = slot.current_cb.take() {
                     replaced_by_sc.insert(slot.sc.as_ptr() as usize, prev);
                 }
-            }
-        }
-        for slot in self.color_slots.iter_mut().skip(used_colors) {
-            if slot.in_tree {
-                // SAFETY: Reparenting unused solid-color child out of tree.
-                unsafe { ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut()) };
-                slot.in_tree = false;
             }
         }
         if !keep_fallback
@@ -192,9 +164,6 @@ impl SurfaceControlPresenter {
                     ASurfaceTransaction_setBuffer(tx, slot.sc.as_ptr(), std::ptr::null_mut(), -1);
                     ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
                 }
-                for slot in &self.color_slots {
-                    ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
-                }
                 if let Some(fb) = &self.fallback_slot {
                     ASurfaceTransaction_setBuffer(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
                     ASurfaceTransaction_reparent(tx, fb.sc.as_ptr(), std::ptr::null_mut());
@@ -204,9 +173,6 @@ impl SurfaceControlPresenter {
                 ASurfaceTransaction_delete(tx);
             }
             for slot in self.buffer_slots.drain(..) {
-                ASurfaceControl_release(slot.sc.as_ptr());
-            }
-            for slot in self.color_slots.drain(..) {
                 ASurfaceControl_release(slot.sc.as_ptr());
             }
             if let Some(fb) = self.fallback_slot.take() {

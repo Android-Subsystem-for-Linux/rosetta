@@ -163,14 +163,6 @@ pub unsafe fn GetProcAddress(p: *const c_char) -> __eglMustCastToProperFunctionP
                 return unsafe { (mg.glx_get_proc_address)(p) }.cast();
             }
         }
-        if matches!(
-            name.to_bytes(),
-            b"glGetString" | b"glGetStringi" | b"glGetIntegerv"
-        ) && let Some(gles) = backend::get().and_then(|b| b.gles_proc(name))
-        {
-            backend::success();
-            return gles.cast();
-        }
         let native = call!(GetProcAddress, ptr::null_mut(), p);
         if !native.is_null() {
             return native;

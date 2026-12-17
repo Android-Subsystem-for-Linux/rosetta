@@ -12,7 +12,7 @@ use std::time::Duration;
 use prost::Message;
 use tokio::net::UnixStream;
 
-use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmSource, ShmUploadError};
+use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmFdSource, ShmUploadError};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
 
 use crate::seqpacket::{connect_client, recv_packet_blocking, send_packet_blocking};
@@ -115,7 +115,7 @@ impl DisplayBackend for MockBackend {
         &self,
         cb_handle: u32,
         _rect: PixelRect,
-        _source: ShmSource<'_>,
+        _source: ShmFdSource<'_>,
     ) -> Result<(), ShmUploadError> {
         self.uploaded_2d.lock().unwrap().push(cb_handle);
         Ok(())
@@ -357,7 +357,7 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
             &self,
             _: u32,
             _: PixelRect,
-            _: ShmSource<'_>,
+            _: ShmFdSource<'_>,
         ) -> Result<(), ShmUploadError> {
             Ok(())
         }

@@ -15,7 +15,7 @@ use ndk::hardware_buffer::{
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 use rustix::io::pread;
 
-use crate::bridge::{self, ShmSource, ShmUploadError};
+use crate::bridge::{self, ShmFdSource, ShmUploadError};
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, PixelRect,
     is_opaque_fourcc,
@@ -219,14 +219,14 @@ impl Native2dStore {
         Some(id)
     }
 
-    /// Streams dirty 32bpp pixels directly from a sealed `wl_shm` slice or unsealed `wl_shm` FD
-    /// into the locked `AHardwareBuffer`, avoiding full-frame intermediate staging buffers and
-    /// write-combining CPU reads.
+    /// Streams dirty 32bpp pixels directly from a dumb-FB file descriptor into the locked
+    /// `AHardwareBuffer`, avoiding full-frame intermediate staging buffers and write-combining
+    /// CPU reads.
     pub fn upload(
         &self,
         handle: u32,
         rect: PixelRect,
-        source: ShmSource<'_>,
+        source: ShmFdSource<'_>,
     ) -> Result<(), ShmUploadError> {
         if rect.width == 0 || rect.height == 0 {
             return Err(ShmUploadError::Backend(format!(
@@ -296,39 +296,16 @@ impl Native2dStore {
 
         let dst_stride_bytes = stride_px * 4;
         let base = vaddr.cast::<u8>();
-        let write_res = match source {
-            ShmSource::Slice { data, src_stride } => {
-                // SAFETY: `base` covers `entry.height * dst_stride_bytes` writable bytes; rect bounds verified above.
-                unsafe {
-                    upload_slice_into_locked(
-                        base,
-                        dst_stride_bytes,
-                        rect,
-                        data,
-                        src_stride,
-                        cpu_swizzle_rb,
-                    )
-                }
-            }
-            ShmSource::Fd {
-                fd,
-                base_offset,
-                src_stride,
-            } => {
-                // SAFETY: `base` covers `entry.height * dst_stride_bytes` writable bytes; rect bounds verified above.
-                unsafe {
-                    upload_fd_into_locked(
-                        base,
-                        dst_stride_bytes,
-                        rect,
-                        fd,
-                        base_offset,
-                        src_stride,
-                        cpu_swizzle_rb,
-                        &self.scratch,
-                    )
-                }
-            }
+        // SAFETY: `base` covers `entry.height * dst_stride_bytes` writable bytes; rect bounds verified above.
+        let write_res = unsafe {
+            upload_fd_into_locked(
+                base,
+                dst_stride_bytes,
+                rect,
+                source,
+                cpu_swizzle_rb,
+                &self.scratch,
+            )
         };
 
         let unlock_res = ahb.inner().unlock();
@@ -361,67 +338,19 @@ impl Native2dStore {
 /// # Safety
 /// `base` must point to a writable locked AHB of at least `(rect.y + rect.height) * dst_stride_bytes` bytes
 /// with `(rect.x + rect.width) * 4 <= dst_stride_bytes`.
-unsafe fn upload_slice_into_locked(
-    base: *mut u8,
-    dst_stride_bytes: usize,
-    rect: PixelRect,
-    data: &[u8],
-    src_stride: usize,
-    cpu_swizzle_rb: bool,
-) -> Result<(), ShmUploadError> {
-    let row_bytes = rect.width * 4;
-    let x_bytes = rect.x * 4;
-    if x_bytes + row_bytes > src_stride || (rect.y + rect.height) * src_stride > data.len() {
-        return Err(ShmUploadError::InvalidSource("shm slice bounds exceeded"));
-    }
-
-    if !cpu_swizzle_rb
-        && rect.x == 0
-        && src_stride == dst_stride_bytes
-        && row_bytes == dst_stride_bytes
-    {
-        let total = rect.height * dst_stride_bytes;
-        // SAFETY: Full-width contiguous band within both `data` and locked AHB bounds.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                data.as_ptr().add(rect.y * src_stride),
-                base.add(rect.y * dst_stride_bytes),
-                total,
-            );
-        }
-        return Ok(());
-    }
-
-    for row in 0..rect.height {
-        let y = rect.y + row;
-        let src_start = y * src_stride + x_bytes;
-        let dst_start = y * dst_stride_bytes + x_bytes;
-        let src_row = &data[src_start..src_start + row_bytes];
-        // SAFETY: Destination row lies strictly within locked AHB bounds.
-        let dst_row = unsafe { std::slice::from_raw_parts_mut(base.add(dst_start), row_bytes) };
-        if cpu_swizzle_rb {
-            copy_swizzle_bgra_to_rgba_row(src_row, dst_row);
-        } else {
-            dst_row.copy_from_slice(src_row);
-        }
-    }
-    Ok(())
-}
-
-/// # Safety
-/// `base` must point to a writable locked AHB of at least `(rect.y + rect.height) * dst_stride_bytes` bytes
-/// with `(rect.x + rect.width) * 4 <= dst_stride_bytes`.
-#[allow(clippy::too_many_arguments)]
 unsafe fn upload_fd_into_locked(
     base: *mut u8,
     dst_stride_bytes: usize,
     rect: PixelRect,
-    fd: BorrowedFd<'_>,
-    base_offset: usize,
-    src_stride: usize,
+    source: ShmFdSource<'_>,
     cpu_swizzle_rb: bool,
     scratch: &Mutex<Vec<u8>>,
 ) -> Result<(), ShmUploadError> {
+    let ShmFdSource {
+        fd,
+        base_offset,
+        src_stride,
+    } = source;
     let row_bytes = rect.width * 4;
     let x_bytes = rect.x * 4;
     if x_bytes + row_bytes > src_stride {

@@ -21,11 +21,9 @@ pub(super) use asl_ndk_compat::surface_control::sys::{
     ASurfaceTransaction_apply, ASurfaceTransaction_create, ASurfaceTransaction_delete,
     ASurfaceTransaction_reparent, ASurfaceTransaction_setBuffer,
     ASurfaceTransaction_setBufferAlpha, ASurfaceTransaction_setBufferDataSpace,
-    ASurfaceTransaction_setBufferTransparency, ASurfaceTransaction_setColor,
-    ASurfaceTransaction_setDamageRegion, ASurfaceTransaction_setGeometry,
-    ASurfaceTransaction_setHdrMetadata_cta861_3, ASurfaceTransaction_setHdrMetadata_smpte2086,
-    ASurfaceTransaction_setOnComplete, ASurfaceTransaction_setVisibility,
-    ASurfaceTransaction_setZOrder, ASurfaceTransactionStats,
+    ASurfaceTransaction_setBufferTransparency, ASurfaceTransaction_setDamageRegion,
+    ASurfaceTransaction_setGeometry, ASurfaceTransaction_setOnComplete,
+    ASurfaceTransaction_setVisibility, ASurfaceTransaction_setZOrder, ASurfaceTransactionStats,
     ASurfaceTransactionStats_getASurfaceControls, ASurfaceTransactionStats_getLatchTime,
     ASurfaceTransactionStats_getPresentFenceFd, ASurfaceTransactionStats_getPreviousReleaseFenceFd,
     ASurfaceTransactionStats_releaseASurfaceControls,
@@ -214,7 +212,7 @@ pub(super) fn clamp_source_rect(
 }
 
 /// Clips a textured buffer layer to `[0..fb_w, 0..fb_h]` while proportionally cropping its
-/// source rect across all 8 transforms. Returns `(src_rect, dst_rect, was_clipped)`.
+/// source rect. Returns `(src_rect, dst_rect, was_clipped)`.
 pub(super) fn clip_buffer_layer_rects(
     layer: &AslComposeLayer,
     buf_w: i32,
@@ -231,8 +229,6 @@ pub(super) fn clip_buffer_layer_rects(
         src_top: layer.src_top.clamp(0.0, buf_h as f32),
         src_right: layer.src_right.clamp(0.0, buf_w as f32),
         src_bottom: layer.src_bottom.clamp(0.0, buf_h as f32),
-        transform: layer.transform,
-        is_textured: true,
     };
     let clipped = clip_layer_to_bounds(geom, fb_w, fb_h)?;
     let was_clipped = clipped.dst_left != layer.dst_left
@@ -254,29 +250,6 @@ pub(super) fn clip_buffer_layer_rects(
         bottom: clipped.dst_bottom,
     };
     Some((src_rect, dst_rect, was_clipped))
-}
-
-pub(super) fn clip_color_layer_bounds(layer: &mut AslComposeLayer, fb_w: i32, fb_h: i32) -> bool {
-    let geom = LayerGeometry {
-        dst_left: layer.dst_left,
-        dst_top: layer.dst_top,
-        dst_right: layer.dst_right,
-        dst_bottom: layer.dst_bottom,
-        src_left: 0.0,
-        src_top: 0.0,
-        src_right: 0.0,
-        src_bottom: 0.0,
-        transform: layer.transform,
-        is_textured: false,
-    };
-    let Some(clipped) = clip_layer_to_bounds(geom, fb_w, fb_h) else {
-        return false;
-    };
-    layer.dst_left = clipped.dst_left;
-    layer.dst_top = clipped.dst_top;
-    layer.dst_right = clipped.dst_right;
-    layer.dst_bottom = clipped.dst_bottom;
-    true
 }
 
 /// Applies buffer, geometry, z-order, alpha, transparency, dataspace, and visibility onto `sc`.
@@ -315,24 +288,10 @@ pub(super) unsafe fn apply_buffer_layer_tx(
             bottom,
         })
     });
-    let smpte_ptr = layer
-        .hdr_metadata
-        .smpte2086
-        .as_ref()
-        .map_or(std::ptr::null_mut(), |m| {
-            std::ptr::from_ref(m).cast_mut().cast()
-        });
-    let cta_ptr = layer
-        .hdr_metadata
-        .cta861_3
-        .as_ref()
-        .map_or(std::ptr::null_mut(), |m| {
-            std::ptr::from_ref(m).cast_mut().cast()
-        });
     // SAFETY: Caller guarantees `tx`, `sc`, and `ahb` are valid; `setBuffer` takes ownership of `acq_fd`.
     unsafe {
         ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
-        ASurfaceTransaction_setGeometry(tx, sc, src_rect, dst_rect, layer.transform as i32);
+        ASurfaceTransaction_setGeometry(tx, sc, src_rect, dst_rect, 0);
         ASurfaceTransaction_setZOrder(tx, sc, z_order);
         ASurfaceTransaction_setBufferAlpha(tx, sc, layer.alpha.clamp(0.0, 1.0));
         ASurfaceTransaction_setBufferTransparency(tx, sc, transparency);
@@ -341,50 +300,6 @@ pub(super) unsafe fn apply_buffer_layer_tx(
             Some(ref dmg) => ASurfaceTransaction_setDamageRegion(tx, sc, dmg, 1),
             None => ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0),
         }
-        ASurfaceTransaction_setHdrMetadata_smpte2086(tx, sc, smpte_ptr);
-        ASurfaceTransaction_setHdrMetadata_cta861_3(tx, sc, cta_ptr);
-        ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-    }
-}
-
-/// Applies solid-color fill, optional API 31+ bounds, z-order, and visibility onto `sc`.
-///
-/// # Safety
-/// `tx` and `sc` must be live pointers.
-pub(super) unsafe fn apply_color_layer_tx(
-    tx: *mut ASurfaceTransaction,
-    sc: *mut ASurfaceControl,
-    z_order: i32,
-    layer: &AslComposeLayer,
-) {
-    let a_norm = (f32::from(layer.color_a) / 255.0) * layer.alpha.clamp(0.0, 1.0);
-    let (r, g, b) = if layer.color_a > 0 {
-        let a_src = f32::from(layer.color_a);
-        (
-            (f32::from(layer.color_r) / a_src).clamp(0.0, 1.0),
-            (f32::from(layer.color_g) / a_src).clamp(0.0, 1.0),
-            (f32::from(layer.color_b) / a_src).clamp(0.0, 1.0),
-        )
-    } else {
-        (0.0, 0.0, 0.0)
-    };
-    // SAFETY: Caller guarantees `tx` and `sc` are live.
-    unsafe {
-        ASurfaceTransaction_setColor(tx, sc, r, g, b, a_norm, ADATASPACE_SRGB as _);
-        let crop = asl_ndk_compat::surface_control::Rect {
-            left: 0,
-            top: 0,
-            right: (layer.dst_right - layer.dst_left).max(1),
-            bottom: (layer.dst_bottom - layer.dst_top).max(1),
-        };
-        asl_ndk_compat::surface_control::set_bounds(
-            tx.cast(),
-            sc.cast(),
-            layer.dst_left,
-            layer.dst_top,
-            &crop,
-        );
-        ASurfaceTransaction_setZOrder(tx, sc, z_order);
         ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     }
 }

@@ -206,30 +206,6 @@ pub fn spawn_host_client(socket_path: impl AsRef<Path>) -> HostClient {
     }
 }
 
-/// Spawns `HostClient` on a dedicated background Tokio thread so non-Tokio loops (Wayland / zbus)
-/// can send and receive without blocking their own reactor.
-pub fn spawn_host_client_thread(socket_path: impl AsRef<Path>) -> Result<HostClient, String> {
-    let path: PathBuf = socket_path.as_ref().to_path_buf();
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    std::thread::Builder::new()
-        .name("asl-host-link".into())
-        .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            rt.block_on(run_host_client_loop(path, out_rx, in_tx));
-        })
-        .map_err(|e| format!("spawn host link thread: {e}"))?;
-    Ok(HostClient {
-        tx: out_tx,
-        rx: in_rx,
-    })
-}
-
 /// Unbounded channel paired with a Linux `eventfd` so blocking `poll()` loops sleep indefinitely
 /// at 0% idle wakeup and wake immediately with zero latency when a message or disconnect arrives.
 #[cfg(target_os = "linux")]

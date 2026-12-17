@@ -9,10 +9,7 @@ use std::sync::Arc;
 
 use log::{error, warn};
 
-use crate::bridge::{
-    ADATASPACE_SRGB, ASL_BLEND_NONE, ASL_COMPOSE_DEVICE, ASL_COMPOSE_SOLID_COLOR, AslComposeLayer,
-    FrameResult,
-};
+use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::pixel::is_opaque_fourcc;
 
 use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
@@ -22,7 +19,7 @@ use super::egl_shader::{
     create_egl_context, create_egl_image_for_ahb, egl_err, has_egl_extension,
     wait_acquire_fence_on_gpu,
 };
-use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, layer_quad_uvs};
+use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier};
 use asl_ndk_compat::egl::*;
 
 const MAX_IMAGE_CACHE: usize = 64;
@@ -236,50 +233,113 @@ impl NativeEglPresenter {
         &mut self,
         seq: u64,
         layer: &AslComposeLayer,
-        ahb: Option<&OwnedAhb>,
+        ahb: &OwnedAhb,
         used_cbs: &mut Vec<u32>,
-    ) -> Option<[(f32, f32); 4]> {
-        match layer.compose_mode {
-            ASL_COMPOSE_DEVICE => {
-                let ahb = ahb?;
-                let (gl_tex, buf_w, buf_h) =
-                    self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
-                used_cbs.push(layer.cb_handle);
-                let bw = buf_w as f32;
-                let bh = buf_h as f32;
-                let u0 = (layer.src_left / bw).clamp(0.0, 1.0);
-                let v0 = (layer.src_top / bh).clamp(0.0, 1.0);
-                let u1 = (layer.src_right / bw).clamp(0.0, 1.0);
-                let v1 = (layer.src_bottom / bh).clamp(0.0, 1.0);
-                let force_opaque = i32::from(
-                    layer.blend_mode == ASL_BLEND_NONE || is_opaque_fourcc(layer.drm_fourcc),
-                );
-                let swizzle_rb = i32::from(self.ahb_2d.needs_rb_swizzle(layer.cb_handle));
-                // SAFETY: Binding layer external texture and uniforms on current context.
-                unsafe {
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
-                    glUniform1i(self.shader.u_mode, 0);
-                    glUniform1i(self.shader.u_force_opaque, force_opaque);
-                    glUniform1i(self.shader.u_swizzle_rb, swizzle_rb);
-                }
-                Some(layer_quad_uvs(u0, v0, u1, v1, layer.transform))
+    ) -> Option<(f32, f32, f32, f32)> {
+        let (gl_tex, buf_w, buf_h) = self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
+        used_cbs.push(layer.cb_handle);
+        let bw = buf_w as f32;
+        let bh = buf_h as f32;
+        let u0 = (layer.src_left / bw).clamp(0.0, 1.0);
+        let v0 = (layer.src_top / bh).clamp(0.0, 1.0);
+        let u1 = (layer.src_right / bw).clamp(0.0, 1.0);
+        let v1 = (layer.src_bottom / bh).clamp(0.0, 1.0);
+        let force_opaque =
+            i32::from(layer.blend_mode == ASL_BLEND_NONE || is_opaque_fourcc(layer.drm_fourcc));
+        let swizzle_rb = i32::from(self.ahb_2d.needs_rb_swizzle(layer.cb_handle));
+        // SAFETY: Binding layer external texture and uniforms on current context.
+        unsafe {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
+            glUniform1i(self.shader.u_force_opaque, force_opaque);
+            glUniform1i(self.shader.u_swizzle_rb, swizzle_rb);
+        }
+        Some((u0, v0, u1, v1))
+    }
+
+    fn draw_layer(
+        &mut self,
+        seq: u64,
+        mut layer: AslComposeLayer,
+        fb_size: (f32, f32),
+        flip_output_y: bool,
+        used_cbs: &mut Vec<u32>,
+    ) {
+        if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
+            return;
+        }
+        let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
+            return;
+        };
+        if layer.acquire_fence.is_none() {
+            layer.acquire_fence = acquired.default_acquire_fence;
+        }
+        if let Some(video_ds) = acquired.default_dataspace
+            && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
+        {
+            // Align dataspace resolution with Tier 1; GLES `samplerExternalOES`
+            // uses the AHB's gralloc dataspace metadata when sampling into sRGB.
+            layer.dataspace = video_ds;
+        }
+        if let Some(fence) = layer.acquire_fence.take() {
+            wait_acquire_fence_on_gpu(self.api, self.display, self.has_native_fence, fence);
+        }
+
+        let (fw, fh) = fb_size;
+        let x0 = 2.0 * (layer.dst_left as f32) / fw - 1.0;
+        let x1 = 2.0 * (layer.dst_right as f32) / fw - 1.0;
+        let (y0, y1) = if flip_output_y {
+            (
+                2.0 * (layer.dst_top as f32) / fh - 1.0,
+                2.0 * (layer.dst_bottom as f32) / fh - 1.0,
+            )
+        } else {
+            (
+                1.0 - 2.0 * (layer.dst_top as f32) / fh,
+                1.0 - 2.0 * (layer.dst_bottom as f32) / fh,
+            )
+        };
+
+        let blend = layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 1.0;
+        // SAFETY: Setting GL blend state for this layer.
+        unsafe {
+            if blend {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            } else {
+                glDisable(GL_BLEND);
             }
-            ASL_COMPOSE_SOLID_COLOR => {
-                // SAFETY: Setting solid color uniforms on current context.
-                unsafe {
-                    glUniform1i(self.shader.u_mode, 1);
-                    glUniform4f(
-                        self.shader.u_color,
-                        f32::from(layer.color_r) / 255.0,
-                        f32::from(layer.color_g) / 255.0,
-                        f32::from(layer.color_b) / 255.0,
-                        f32::from(layer.color_a) / 255.0,
-                    );
-                }
-                Some([(0.0, 0.0); 4])
-            }
-            _ => None,
+            glUniform1f(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
+        }
+
+        let Some((u0, v0, u1, v1)) = self.bind_layer_source(seq, &layer, &acquired.ahb, used_cbs)
+        else {
+            return;
+        };
+
+        let verts: [f32; 16] = [
+            x0, y0, u0, v0, x1, y0, u1, v0, x0, y1, u0, v1, x1, y1, u1, v1,
+        ];
+        let stride = (4 * std::mem::size_of::<f32>()) as c_int;
+        // SAFETY: `verts` stays live across `glDrawArrays`; offsets 0 and 2 floats are in bounds.
+        unsafe {
+            glVertexAttribPointer(
+                self.shader.a_pos,
+                2,
+                GL_FLOAT,
+                0,
+                stride,
+                verts.as_ptr().cast(),
+            );
+            glVertexAttribPointer(
+                self.shader.a_tex,
+                2,
+                GL_FLOAT,
+                0,
+                stride,
+                verts.as_ptr().add(2).cast(),
+            );
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
 
@@ -303,91 +363,9 @@ impl NativeEglPresenter {
             glEnableVertexAttribArray(self.shader.a_tex);
         }
 
-        let fw = fb_w as f32;
-        let fh = fb_h as f32;
-        for mut layer in layers {
-            if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
-                continue;
-            }
-            let acquired_ahb = if layer.compose_mode == ASL_COMPOSE_DEVICE {
-                let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
-                    continue;
-                };
-                if layer.acquire_fence.is_none() {
-                    layer.acquire_fence = acquired.default_acquire_fence;
-                }
-                if let Some(video_ds) = acquired.default_dataspace
-                    && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
-                {
-                    // Align dataspace resolution with Tier 1; GLES `samplerExternalOES`
-                    // uses the AHB's gralloc dataspace metadata when sampling into sRGB.
-                    layer.dataspace = video_ds;
-                }
-                Some(acquired.ahb)
-            } else {
-                None
-            };
-            if let Some(fence) = layer.acquire_fence.take() {
-                wait_acquire_fence_on_gpu(self.api, self.display, self.has_native_fence, fence);
-            }
-
-            let x0 = 2.0 * (layer.dst_left as f32) / fw - 1.0;
-            let x1 = 2.0 * (layer.dst_right as f32) / fw - 1.0;
-            let (y0, y1) = if flip_output_y {
-                (
-                    2.0 * (layer.dst_top as f32) / fh - 1.0,
-                    2.0 * (layer.dst_bottom as f32) / fh - 1.0,
-                )
-            } else {
-                (
-                    1.0 - 2.0 * (layer.dst_top as f32) / fh,
-                    1.0 - 2.0 * (layer.dst_bottom as f32) / fh,
-                )
-            };
-
-            let blend = layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 1.0;
-            // SAFETY: Setting GL blend state for this layer.
-            unsafe {
-                if blend {
-                    glEnable(GL_BLEND);
-                    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-                } else {
-                    glDisable(GL_BLEND);
-                }
-                glUniform1f(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
-            }
-
-            let Some(uvs) =
-                self.bind_layer_source(seq, &layer, acquired_ahb.as_ref(), &mut used_cbs)
-            else {
-                continue;
-            };
-
-            let verts: [f32; 16] = [
-                x0, y0, uvs[0].0, uvs[0].1, x1, y0, uvs[1].0, uvs[1].1, x0, y1, uvs[2].0, uvs[2].1,
-                x1, y1, uvs[3].0, uvs[3].1,
-            ];
-            let stride = (4 * std::mem::size_of::<f32>()) as c_int;
-            // SAFETY: `verts` stays live across `glDrawArrays`; offsets 0 and 2 floats are in bounds.
-            unsafe {
-                glVertexAttribPointer(
-                    self.shader.a_pos,
-                    2,
-                    GL_FLOAT,
-                    0,
-                    stride,
-                    verts.as_ptr().cast(),
-                );
-                glVertexAttribPointer(
-                    self.shader.a_tex,
-                    2,
-                    GL_FLOAT,
-                    0,
-                    stride,
-                    verts.as_ptr().add(2).cast(),
-                );
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            }
+        let fb_size = (fb_w as f32, fb_h as f32);
+        for layer in layers {
+            self.draw_layer(seq, layer, fb_size, flip_output_y, &mut used_cbs);
         }
 
         // SAFETY: Restoring clean vertex attrib and texture state before creating release fence.

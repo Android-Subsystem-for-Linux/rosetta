@@ -83,12 +83,6 @@ linux_guest_opt_artifact(
 )
 
 linux_guest_opt_artifact(
-    name = "asl_gles_so",
-    src = "//guest/graphics/gles:asl-gles",
-    out = "libasl-gles.so",
-)
-
-linux_guest_opt_artifact(
     name = "asl_vaapi_so",
     src = "//guest/graphics/vaapi:asl-vaapi",
     out = "asl_drv_video.so",
@@ -189,7 +183,6 @@ graphics_assets_bundle(
     private_libs = {
         ":asl_egl_so": "libasl-egl.so",
         ":asl_gbm_so": "libasl-gbm.so",
-        ":asl_gles_so": "libasl-gles.so",
         ":asl_vulkan_so": "libasl-vulkan.so",
         ":drm_so": "libdrm.so.2",
         ":egl_emulation_so": "libEGL_emulation.so",

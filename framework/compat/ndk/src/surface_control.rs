@@ -31,34 +31,15 @@ pub struct Rect {
 /// Callback signature for API 31+ `ASurfaceTransaction_setOnCommit`.
 pub type OnCommitCallback = unsafe extern "C" fn(context: *mut c_void, stats: *mut c_void);
 
-type SetPositionFn = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, i32);
 type SetCropFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const Rect);
 type SetOnCommitFn = unsafe extern "C" fn(*mut c_void, *mut c_void, Option<OnCommitCallback>);
 
-struct Api31ColorBounds {
-    tx_set_position: SetPositionFn,
-    tx_set_crop: SetCropFn,
-}
-
-// SAFETY: Immutable process-lifetime function pointers resolved from `libandroid.so`.
-unsafe impl Send for Api31ColorBounds {}
-// SAFETY: Function pointers are immutable after `OnceLock` initialization.
-unsafe impl Sync for Api31ColorBounds {}
-
-fn api31_color_bounds() -> Option<&'static Api31ColorBounds> {
-    static API31: OnceLock<Option<Api31ColorBounds>> = OnceLock::new();
-    API31
-        .get_or_init(|| {
-            let handle = libandroid_handle();
-            // SAFETY: Signatures match Android NDK `<android/surface_control.h>` (API 31+).
-            unsafe {
-                Some(Api31ColorBounds {
-                    tx_set_position: load_sym(handle, c"ASurfaceTransaction_setPosition")?,
-                    tx_set_crop: load_sym(handle, c"ASurfaceTransaction_setCrop")?,
-                })
-            }
-        })
-        .as_ref()
+fn api31_set_crop() -> Option<SetCropFn> {
+    static SET_CROP: OnceLock<Option<SetCropFn>> = OnceLock::new();
+    *SET_CROP.get_or_init(|| {
+        // SAFETY: Signature matches Android NDK `ASurfaceTransaction_setCrop` (API 31+).
+        unsafe { load_sym(libandroid_handle(), c"ASurfaceTransaction_setCrop") }
+    })
 }
 
 fn api31_on_commit() -> Option<SetOnCommitFn> {
@@ -95,36 +76,15 @@ fn frame_rate_api() -> Option<FrameRateApi> {
     })
 }
 
-/// Returns whether API 31+ `ASurfaceTransaction_setPosition` and `ASurfaceTransaction_setCrop`
-/// are available on the running device.
-pub fn has_color_bounds() -> bool {
-    api31_color_bounds().is_some()
-}
-
 /// Applies API 31+ `ASurfaceTransaction_setCrop` when supported; no-op on API < 31.
 ///
 /// # Safety
 /// `tx` and `sc` must be live `ASurfaceTransaction*` and `ASurfaceControl*` pointers.
 pub unsafe fn set_crop(tx: *mut c_void, sc: *mut c_void, crop: &Rect) {
-    if let Some(api) = api31_color_bounds() {
+    if let Some(set_crop_fn) = api31_set_crop() {
         // SAFETY: Caller guarantees `tx` and `sc` are live.
         unsafe {
-            (api.tx_set_crop)(tx, sc, crop);
-        }
-    }
-}
-
-/// Applies API 31+ `ASurfaceTransaction_setPosition` and `ASurfaceTransaction_setCrop` together
-/// when supported; no-op on API < 31.
-///
-/// # Safety
-/// `tx` and `sc` must be live `ASurfaceTransaction*` and `ASurfaceControl*` pointers.
-pub unsafe fn set_bounds(tx: *mut c_void, sc: *mut c_void, x: i32, y: i32, crop: &Rect) {
-    if let Some(api) = api31_color_bounds() {
-        // SAFETY: Caller guarantees `tx` and `sc` are live.
-        unsafe {
-            (api.tx_set_position)(tx, sc, x, y);
-            (api.tx_set_crop)(tx, sc, crop);
+            set_crop_fn(tx, sc, crop);
         }
     }
 }

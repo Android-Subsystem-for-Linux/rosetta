@@ -8,11 +8,14 @@ mod cases_core;
 #[cfg(target_os = "linux")]
 mod cases_guest;
 #[cfg(target_os = "linux")]
+mod cases_kms;
+#[cfg(target_os = "linux")]
 mod drm_kms;
+mod gl_helpers;
 mod gl_sys;
 mod stats;
 
-use crate::cases_core::EglEnv;
+use crate::gl_helpers::{EglEnv, EglTarget};
 use crate::gl_sys::{LoadedEgl, LoadedGles};
 use crate::stats::BenchRecord;
 use std::io::Write;
@@ -92,6 +95,37 @@ fn emit(rec: &BenchRecord) {
     let _ = out.flush();
 }
 
+fn select_cases(suite: &str) -> Result<Vec<&str>, String> {
+    if let Some(single) = suite.strip_prefix("case:") {
+        return Ok(vec![single]);
+    }
+    match suite {
+        "core" => Ok(vec![
+            "context_capacity",
+            "cross_group_image",
+            "concurrent_pipe_latency",
+            "compressed_textures",
+        ]),
+        "guest" => Ok(vec![
+            "desktop_gl_mobileglues",
+            "persistent_buffer_storage",
+            "kms_scanout_xrgb8888",
+            "kms_scanout_abgr8888",
+        ]),
+        "all" => Ok(vec![
+            "context_capacity",
+            "cross_group_image",
+            "concurrent_pipe_latency",
+            "compressed_textures",
+            "desktop_gl_mobileglues",
+            "persistent_buffer_storage",
+            "kms_scanout_xrgb8888",
+            "kms_scanout_abgr8888",
+        ]),
+        other => Err(format!("unknown --suite value: {other}")),
+    }
+}
+
 fn run_selected(
     cli: &Cli,
     egl: &'static LoadedEgl,
@@ -99,39 +133,11 @@ fn run_selected(
 ) -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     if cli.suite == "leak-cycles" {
-        cases_guest::run_leak_cycles(egl, gles, cli.leak_cycles)?;
+        cases_kms::run_leak_cycles(egl, gles, cli.leak_cycles)?;
         return Ok(true);
     }
 
-    let cases: Vec<&str> = if let Some(single) = cli.suite.strip_prefix("case:") {
-        vec![single]
-    } else {
-        match cli.suite.as_str() {
-            "core" => vec![
-                "context_capacity",
-                "cross_group_image",
-                "concurrent_pipe_latency",
-                "compressed_textures",
-            ],
-            "guest" => vec![
-                "desktop_gl_mobileglues",
-                "persistent_buffer_storage",
-                "kms_scanout_xrgb8888",
-                "kms_scanout_abgr8888",
-            ],
-            "all" => vec![
-                "context_capacity",
-                "cross_group_image",
-                "concurrent_pipe_latency",
-                "compressed_textures",
-                "desktop_gl_mobileglues",
-                "persistent_buffer_storage",
-                "kms_scanout_xrgb8888",
-                "kms_scanout_abgr8888",
-            ],
-            other => return Err(format!("unknown --suite value: {other}")),
-        }
-    };
+    let cases = select_cases(&cli.suite)?;
 
     let needs_default_env = cases.iter().any(|c| {
         matches!(
@@ -143,7 +149,7 @@ fn run_selected(
         )
     });
     let env = if needs_default_env {
-        Some(EglEnv::init_default(egl)?)
+        Some(EglEnv::init(egl, EglTarget::DefaultGles)?)
     } else {
         None
     };
@@ -176,9 +182,9 @@ fn run_selected(
                 cases_buffer_storage::run_persistent_buffer_storage(egl, gles, cli.frames)
             }
             #[cfg(target_os = "linux")]
-            "kms_scanout_xrgb8888" => cases_guest::run_kms_xrgb(egl, gles, cli.kms_frames),
+            "kms_scanout_xrgb8888" => cases_kms::run_kms_xrgb(egl, gles, cli.kms_frames),
             #[cfg(target_os = "linux")]
-            "kms_scanout_abgr8888" => cases_guest::run_kms_abgr(egl, gles, cli.kms_frames),
+            "kms_scanout_abgr8888" => cases_kms::run_kms_abgr(egl, gles, cli.kms_frames),
             #[cfg(not(target_os = "linux"))]
             "desktop_gl_mobileglues"
             | "persistent_buffer_storage"

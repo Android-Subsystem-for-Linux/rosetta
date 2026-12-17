@@ -17,12 +17,6 @@ pub(crate) mod surface_control_api;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 mod surface_control_slots;
 
-use crate::bridge::{
-    ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
-    ASL_TRANSFORM_FLIP_V_ROT_90, ASL_TRANSFORM_ROT_90, ASL_TRANSFORM_ROT_180,
-    ASL_TRANSFORM_ROT_270,
-};
-
 #[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ffi::c_void;
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -55,33 +49,6 @@ pub fn resolve_presenter_tier(override_value: Option<&str>) -> PresenterTier {
         PresenterTier::NativeEgl
     } else {
         PresenterTier::SurfaceControl
-    }
-}
-
-/// Computes the 4 source texture coordinates `(u, v)` in top-down buffer UV space
-/// (`0,0` = top-left of buffer, `1,1` = bottom-right) corresponding to the 4 destination
-/// quad corners in order `[top-left, top-right, bottom-left, bottom-right]`, applying
-/// `transform` (`ANATIVEWINDOW_TRANSFORM_*` / `ASL_TRANSFORM_*`).
-pub fn layer_quad_uvs(u0: f32, v0: f32, u1: f32, v1: f32, transform: u32) -> [(f32, f32); 4] {
-    let dest_corners = [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
-    let mut out = [(0.0f32, 0.0f32); 4];
-    for (i, &(dx, dy)) in dest_corners.iter().enumerate() {
-        let (su, sv) = dest_point_to_source_uv(transform, dx, dy);
-        out[i] = (u0 + su * (u1 - u0), v0 + sv * (v1 - v0));
-    }
-    out
-}
-
-fn dest_point_to_source_uv(transform: u32, dx: f32, dy: f32) -> (f32, f32) {
-    match transform {
-        ASL_TRANSFORM_FLIP_H => (1.0 - dx, dy),
-        ASL_TRANSFORM_FLIP_V => (dx, 1.0 - dy),
-        ASL_TRANSFORM_ROT_180 => (1.0 - dx, 1.0 - dy),
-        ASL_TRANSFORM_ROT_90 => (dy, 1.0 - dx),
-        ASL_TRANSFORM_FLIP_H_ROT_90 => (1.0 - dy, 1.0 - dx),
-        ASL_TRANSFORM_FLIP_V_ROT_90 => (dy, dx),
-        ASL_TRANSFORM_ROT_270 => (1.0 - dy, dx),
-        _ => (dx, dy),
     }
 }
 
@@ -158,35 +125,6 @@ mod tests {
         assert_eq!(
             resolve_presenter_tier(Some("EGL")),
             PresenterTier::NativeEgl
-        );
-    }
-
-    #[test]
-    fn layer_quad_uvs_match_all_transforms() {
-        // Identity: TL=(0,0), TR=(1,0), BL=(0,1), BR=(1,1)
-        assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, 0),
-            [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
-        );
-        // Flip V: top samples bottom (v=1), bottom samples top (v=0)
-        assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_FLIP_V),
-            [(0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0)]
-        );
-        // Rot 90 CW: dest TL (0,0) shows source BL (0,1); dest TR (1,0) shows source TL (0,0)
-        assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_ROT_90),
-            [(0.0, 1.0), (0.0, 0.0), (1.0, 1.0), (1.0, 0.0)]
-        );
-        // Rot 270 CW: dest TL (0,0) shows source TR (1,0); dest TR (1,0) shows source BR (1,1)
-        assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_ROT_270),
-            [(1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (0.0, 1.0)]
-        );
-        // Sub-crop [0.25..0.75, 0.5..1.0] with Flip H
-        assert_eq!(
-            layer_quad_uvs(0.25, 0.5, 0.75, 1.0, ASL_TRANSFORM_FLIP_H),
-            [(0.75, 0.5), (0.25, 0.5), (0.75, 1.0), (0.25, 1.0)]
         );
     }
 }

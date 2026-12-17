@@ -68,7 +68,7 @@ pub fn write_sd_login_state(
 }
 
 #[cfg(target_os = "linux")]
-pub fn run_session_broker() -> Result<(), String> {
+pub async fn run_session_broker() -> Result<(), String> {
     use std::env;
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
@@ -400,35 +400,33 @@ pub fn run_session_broker() -> Result<(), String> {
         }
     }
 
-    zbus::block_on(async move {
-        let session = LoginSession {
-            uid,
-            user: user.clone(),
-        };
-        let login_user = LoginUser {
-            uid,
-            user: user.clone(),
-            runtime_dir: runtime_dir.clone(),
-        };
-        let user_path = format!("/org/freedesktop/login1/user/_{uid}");
-        let _conn = Builder::system()
-            .name("org.freedesktop.login1")
-            .serve_at("/org/freedesktop/login1", LoginManager { uid, user })
-            .serve_at(SEAT_PATH, LoginSeat)
-            .serve_at(SESSION_PATH, session.clone())
-            .serve_at("/org/freedesktop/login1/session/1", session.clone())
-            .serve_at("/org/freedesktop/login1/session/auto", session)
-            .serve_at(user_path, login_user)
-            .build()
-            .await
-            .map_err(|e| format!("connect system bus for login1: {e}"))?;
+    let session = LoginSession {
+        uid,
+        user: user.clone(),
+    };
+    let login_user = LoginUser {
+        uid,
+        user: user.clone(),
+        runtime_dir: runtime_dir.clone(),
+    };
+    let user_path = format!("/org/freedesktop/login1/user/_{uid}");
+    let _conn = Builder::system()
+        .name("org.freedesktop.login1")
+        .serve_at("/org/freedesktop/login1", LoginManager { uid, user })
+        .serve_at(SEAT_PATH, LoginSeat)
+        .serve_at(SESSION_PATH, session.clone())
+        .serve_at("/org/freedesktop/login1/session/1", session.clone())
+        .serve_at("/org/freedesktop/login1/session/auto", session)
+        .serve_at(user_path, login_user)
+        .build()
+        .await
+        .map_err(|e| format!("connect system bus for login1: {e}"))?;
 
-        let _ = fs::create_dir_all("/run/asl");
-        fs::write(READY_PATH, "ready\n").map_err(|e| format!("write {READY_PATH}: {e}"))?;
+    let _ = fs::create_dir_all("/run/asl");
+    fs::write(READY_PATH, "ready\n").map_err(|e| format!("write {READY_PATH}: {e}"))?;
 
-        std::future::pending::<()>().await;
-        Ok(())
-    })
+    std::future::pending::<()>().await;
+    Ok(())
 }
 
 #[cfg(test)]
