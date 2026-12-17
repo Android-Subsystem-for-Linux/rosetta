@@ -175,6 +175,7 @@ impl ExecutionThread {
             frame.lookup_scratch = [0; 2];
             frame.return_cache = 0;
             frame.interwork = 0;
+            frame.helpers = [0; 2];
             let exit_code = std::mem::take(&mut frame.exit_code);
             if let Some(stop) = result? {
                 if matches!(

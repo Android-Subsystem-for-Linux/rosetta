@@ -1,5 +1,6 @@
-//! x64 DIV/IDIV：真实被除数、#DE、128/64 长除法与双目的提交。
+//! x64 DIV/IDIV：8/16/32/64 位快路径内联，128÷64 长除法冷路径交由纯 Rust Helper。
 use super::*;
+use crate::helpers::HelperId;
 
 #[expect(
     clippy::useless_conversion,
@@ -159,91 +160,38 @@ impl Compiler {
         }
     }
 
+    /// 64 位可单条 `UDIV`/`SDIV` 求解的常见情形留在内联快路径；真 128÷64 或有符号 `divisor == -1`
+    /// 走冷路径 `Divide128*` Helper，返回 `x23 != 0` 时转 `#DE`。
     fn x64_divide64(&mut self, kind: DivideKind, fault: DynamicLabel) {
-        if kind == DivideKind::Signed {
-            let positive_dividend = self.code.new_dynamic_label();
-            let positive_divisor = self.code.new_dynamic_label();
-            dynasm!(self.code; .arch aarch64;
-                lsr x16, x25, 63;
-                lsr x17, x24, 63;
-                lsl x26, x16, 9;
-                eor x16, x16, x17;
-                lsl x16, x16, 8;
-                orr x26, x26, x16
-            );
-            self.x64_bit_condition(25, 63, false, positive_dividend);
-            dynasm!(self.code; .arch aarch64;
-                mvn x23, x23;
-                mvn x25, x25;
-                adds x23, x23, 1;
-                adc x25, x25, xzr
-            );
-            self.code.dynamic_label(positive_dividend);
-            self.x64_bit_condition(24, 63, false, positive_divisor);
-            dynasm!(self.code; .arch aarch64; neg x24, x24);
-            self.code.dynamic_label(positive_divisor);
-        } else {
-            dynasm!(self.code; .arch aarch64; mov x26, xzr);
-        }
-        self.x64_magnitude64(fault);
-        if kind == DivideKind::Signed {
-            self.x64_signed_quotient64(fault);
-        }
-        dynasm!(self.code; .arch aarch64; mov x26, x23);
-    }
-
-    /// x25:x23（高:低）是无符号 128 位被除数，x24 是非零除数；x26 高位保存符号。
-    fn x64_magnitude64(&mut self, fault: DynamicLabel) {
-        dynasm!(self.code; .arch aarch64; cmp x25, x24; b.hs =>fault; orr x26, x26, 64);
         let slow = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        self.zero_condition(25, true, true, slow);
-        dynasm!(self.code; .arch aarch64;
-            udiv x16, x23, x24;
-            msub x25, x16, x24, x23;
-            mov x23, x16;
-            b =>done;
-            =>slow
-        );
-        let loop_head = self.code.new_dynamic_label();
-        let no_subtract = self.code.new_dynamic_label();
-        self.code.dynamic_label(loop_head);
-        dynasm!(self.code; .arch aarch64;
-            lsr x16, x25, 63;
-            lsl x25, x25, 1;
-            lsr x17, x23, 63;
-            orr x25, x25, x17;
-            lsl x23, x23, 1;
-            cmp x25, x24;
-            cset x17, hs;
-            orr x17, x17, x16
-        );
-        self.zero_condition(17, false, false, no_subtract);
-        dynasm!(self.code; .arch aarch64; sub x25, x25, x24; orr x23, x23, 1);
-        self.code.dynamic_label(no_subtract);
-        dynasm!(self.code; .arch aarch64; sub x26, x26, 1; and w17, w26, 0xff);
-        self.zero_condition(17, false, true, loop_head);
+        match kind {
+            DivideKind::Unsigned => {
+                self.zero_condition(25, true, true, slow);
+                dynasm!(self.code; .arch aarch64
+                    ; udiv x26, x23, x24
+                    ; msub x25, x26, x24, x23
+                    ; b =>done
+                    ; =>slow
+                );
+                self.emit_helper_call(HelperId::Divide128Unsigned, 0);
+            }
+            DivideKind::Signed => {
+                dynasm!(self.code; .arch aarch64
+                    ; asr x16, x23, 63
+                    ; cmp x16, x25
+                    ; b.ne =>slow
+                    ; cmn x24, 1
+                    ; b.eq =>slow
+                    ; sdiv x26, x23, x24
+                    ; msub x25, x26, x24, x23
+                    ; b =>done
+                    ; =>slow
+                );
+                self.emit_helper_call(HelperId::Divide128Signed, 0);
+            }
+        }
+        self.zero_condition(23, true, true, fault);
         self.code.dynamic_label(done);
-    }
-
-    fn x64_signed_quotient64(&mut self, fault: DynamicLabel) {
-        let valid = self.code.new_dynamic_label();
-        let quotient_done = self.code.new_dynamic_label();
-        let remainder_done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; lsr x16, x23, 63);
-        self.zero_condition(16, true, false, valid);
-        dynasm!(self.code; .arch aarch64; and x16, x26, 0x100);
-        self.zero_condition(16, false, false, fault);
-        dynasm!(self.code; .arch aarch64; lsl x16, x23, 1);
-        self.zero_condition(16, true, true, fault);
-        self.code.dynamic_label(valid);
-        dynasm!(self.code; .arch aarch64; and x16, x26, 0x100);
-        self.zero_condition(16, false, false, quotient_done);
-        dynasm!(self.code; .arch aarch64; neg x23, x23);
-        self.code.dynamic_label(quotient_done);
-        dynasm!(self.code; .arch aarch64; and x16, x26, 0x200);
-        self.zero_condition(16, false, false, remainder_done);
-        dynasm!(self.code; .arch aarch64; neg x25, x25);
-        self.code.dynamic_label(remainder_done);
     }
 }

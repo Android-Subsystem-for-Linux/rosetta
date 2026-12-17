@@ -23,6 +23,7 @@ flowchart TB
 | 整数访存读取成功 | 整数二元 ALU 与 CMOV 在读取成功后使用已经捕获的值完成结果，不再次读取 guest 内存 |
 | 纯整数计算中断 | 可从尚未覆盖的输入完成计算；不把这条规则用于会故障的访问或原子操作 |
 | SIMD / 向量指令 | 与 `DIV`、`x87`、`FXRSTOR` 和 256 位 VEX 一致：提交架构状态前（含向量访存读取之后）遇到异步通知均按原指令 PC 重启；涉及多状态提交（向量/高 128 位 + MXCSR、GPR + MXCSR、RFLAGS + MXCSR）时，仅在全部结果已在临时寄存器算完后登记零数学计算的纯提交记录（`FpResult`、`ToInteger`、`FlagsAndStatus`），避免中途留下部分提交状态 |
+| 冷路径 Rust Helper | x87、`PCMP*STR*`、标量 SHA、128÷64 长除法、`PDEP`/`PEXT` 与 `CPUID` 的 guest 访存全部留在 Arena（`FSTP`/`FISTP`/`FISTTP` 先写 guest 内存成功后再提交弹栈与状态字），纯计算经 `ADR x16; LDR x17, [x28, #HELPERS]; BR x17` 进入 `shim_helper_trampoline`（不写 `x18`/`x29`/`x30`，保存全部 GPR、`q0–q16`、`NZCV`、`FPCR`/`FPSR` 并切回宿主 `x18` 与 `FPCR`）。返回前在登记于 `asm::bridge_abort` 的 `shim_helper_window` 检查 `Frame.pending`；异步通知落入 Helper 或该窗口时由 `shim_helper_abort` 写回精确 Arena 续点并按该续点恢复表完成离场 |
 | 常数直接写目的 | 立即数 MOV、ADR/ADRP 与区域内 BL 的 LR 用 MOVZ/MOVK 等多条指令直接写目的寄存器。序列开头登记“本条已完成、目的为该常数”（guest PC 常数随产物重定位），中途打断时目的采用常数值、PC 前进到下一条，不会留下只写了一半的寄存器 |
 | A64 SP | 未另行覆盖时，为硬件 SP 减窗口基址 |
 | 真实同步故障 | 保留宿主 siginfo 和 ESR，只换算故障地址；A64 load 的 UNKNOWN 目的按架构规则处理 |

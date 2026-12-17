@@ -242,9 +242,15 @@ impl Compiler {
                 address,
                 width,
             } => match address.constant() {
-                // `lea r, [rip+disp]`：整值是随产物重定位的 guest PC 常数。
+                // `lea r, [rip+disp]`：未跨 0/u64::MAX 回绕时作为随产物重定位的 guest PC 常数，
+                // 回绕导致有符号偏移溢出时退为非重定位常数。
                 Some((value, true)) if width == Width::Double && !address.address32 => {
-                    self.move_value(instruction, destination, Value::GuestPc(value), width)?
+                    if i64::try_from(i128::from(value) - i128::from(instruction.pc)).is_ok() {
+                        self.move_value(instruction, destination, Value::GuestPc(value), width)?
+                    } else {
+                        self.rebase_safe = false;
+                        self.move_value(instruction, destination, Value::Immediate(value), width)?
+                    }
                 }
                 _ => {
                     let base = self.read(address.base, 16)?;

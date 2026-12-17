@@ -58,6 +58,8 @@ impl Registration {
         // 入场时 DIT 取 RFLAGS 第 24 位（恒 0），离场后的 PSTATE 按最终 ISA 合并。
         let dit = target.guest_a64().dit();
         frame.pending = std::ptr::from_ref(&slot.pending) as u64;
+        frame.helpers = asm::helpers();
+        frame.exit_code = 0;
         frame.tables = tables.map_or([0; 2], |tables| {
             [Isa::A64, Isa::X64].map(|isa| tables.root(isa))
         });
@@ -95,6 +97,9 @@ impl Registration {
                 }
             }
             unsafe { self.finish_recovery(&pending, frame) }.map_err(io::Error::other)?
+        } else if pstate == asm::INTERRUPTED && frame.exit_code != 0 {
+            // SAFETY: 本线程仍处于外层调用的执行许可内，exit_code 保存本次刚离开的活产物内续点 PC。
+            unsafe { self.recover_helper_abort(executable, frame) }?
         } else {
             None
         };
@@ -116,5 +121,46 @@ impl Registration {
             frame.merge_a64_pstate(pstate, target.a64_pstate_mask());
         }
         Ok(None)
+    }
+
+    /// 冷路径 Helper 跳板在 `shim_helper_window` 捕获待处理控制通知后，按精确 Arena 续点恢复现场。
+    ///
+    /// # Safety
+    /// 调用方仍持有与本次原生执行相同的执行许可，`executable.mapping` 指向的活产物不可变存活。
+    #[cold]
+    #[inline(never)]
+    unsafe fn recover_helper_abort(
+        &mut self,
+        executable: &Executable,
+        frame: &mut Frame,
+    ) -> io::Result<Option<Fault>> {
+        let native_pc = std::mem::take(&mut frame.exit_code);
+        // SAFETY: 同调用契约，mapping 在当前执行许可内保持存活。
+        let Some((owner, offset)) = (unsafe { executable.mapping.owner(native_pc) }) else {
+            return Err(io::Error::other(format!(
+                "helper abort PC {native_pc:#x} outside active mapping"
+            )));
+        };
+        let mut native = crate::recovery::NativeState {
+            gpr: frame.gpr,
+            sp: frame.sp.wrapping_add(frame.window_base),
+            pc: native_pc,
+            flags: frame.flags,
+            q: frame.q,
+            fpcr: frame.fpcr,
+            fpsr: frame.fpsr,
+            syndrome: None,
+        };
+        if frame.isa() == Isa::X64 {
+            native.gpr[19..23].copy_from_slice(&frame.deferred);
+        }
+        let pending = PendingRecovery {
+            executable: owner,
+            offset,
+            native,
+            kind: RecoveryKind::Interrupt,
+        };
+        // SAFETY: owner 属于当前活跃的 executable.mapping，整个执行许可内不可变存活。
+        unsafe { self.finish_recovery(&pending, frame) }.map_err(io::Error::other)
     }
 }

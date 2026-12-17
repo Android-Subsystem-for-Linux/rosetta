@@ -130,12 +130,14 @@ fn short_blocks_use_actual_source_bytes_for_fast_key() {
 
     let rebased_a64 = Source::new(Isa::A64, 0x9000, a64_bytes).unwrap();
     let rebased_x64 = Source::new(Isa::X64, 0xa000, x64_bytes).unwrap();
+    let expected_a64 = Compiler::compile(rebased_a64.clone(), target).unwrap();
+    let expected_x64 = Compiler::compile(rebased_x64.clone(), target).unwrap();
     assert_eq!(
         lookup(&cache, 0x9000, &rebased_a64, &[]).unwrap().code,
-        a64_short.code()
+        expected_a64.code()
     );
     assert_eq!(
         lookup(&cache, 0xa000, &rebased_x64, &[]).unwrap().code,
-        x64_short.code()
+        expected_x64.code()
     );
 }

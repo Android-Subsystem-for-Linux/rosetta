@@ -1,21 +1,6 @@
-//! x87 物理槽、TOP、FTW 与异常提交的共享状态机。
-mod arithmetic;
-mod compare;
-mod integer;
-mod integral;
-mod load;
-mod narrow;
-mod sqrt;
-mod store;
-mod unary;
-
+//! x87 发射：全部 guest 访存（含先写内存后弹栈）留在 Arena，80 位软浮点与栈状态交由冷路径 Helper。
 use super::*;
-
-const QNAN_LOW: u64 = 0xc000_0000_0000_0000;
-const QNAN_HIGH: u64 = 0xffff;
-const TAG_EMPTY: u64 = 3;
-const OVERFLOW: u64 = 1 | (1 << 8);
-const UNDERFLOW: u64 = 2 << 8;
+use crate::helpers::{HelperId, x87};
 
 impl Compiler {
     pub(in crate::backend) fn x64_x87(
@@ -35,7 +20,9 @@ impl Compiler {
                 truncate,
             } => self.x87_store_integer(instruction, address, width, pop, truncate),
             X87Operation::Sign { absolute } => {
-                self.x87_sign(instruction, absolute);
+                self.constant(23, u64::from(absolute));
+                self.emit_x87_helper_call(instruction, HelperId::X87Sign);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
             X87Operation::Compare {
@@ -44,7 +31,13 @@ impl Compiler {
                 result,
                 pop,
             } => {
-                self.x87_compare(instruction, other, ordered, result, pop);
+                self.known_flags = None;
+                self.constant(
+                    23,
+                    x87::encode_compare(other, ordered, result == X87CompareResult::Rflags, pop),
+                );
+                self.emit_x87_helper_call(instruction, HelperId::X87Compare);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
             X87Operation::Binary {
@@ -54,15 +47,19 @@ impl Compiler {
                 pop,
             } => self.x87_binary(instruction, kind, destination, source, pop),
             X87Operation::SquareRoot => {
-                self.x87_sqrt(instruction);
+                self.emit_x87_helper_call(instruction, HelperId::X87Sqrt);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
             X87Operation::RoundIntegral => {
-                self.x87_round_integral(instruction);
+                self.emit_x87_helper_call(instruction, HelperId::X87RoundIntegral);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
             X87Operation::Exchange { other } => {
-                self.x87_exchange(instruction, other);
+                self.constant(23, u64::from(other));
+                self.emit_x87_helper_call(instruction, HelperId::X87Exchange);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
             X87Operation::Wait => {
@@ -92,179 +89,163 @@ impl Compiler {
         self.code.dynamic_label(ready);
     }
 
-    fn x87_read_stack(&mut self, index: u8) {
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64; ubfx x16, x23, 27, 3);
-        if index != 0 {
-            dynasm!(self.code; .arch aarch64; add x16, x16, u32::from(index); and x16, x16, 7);
+    fn x87_capture_source(
+        &mut self,
+        instruction: &Instruction,
+        source: X87Source,
+    ) -> Result<Option<u64>, CompileError> {
+        match source {
+            X87Source::Stack(index) => Ok(Some(x87::encode_load_stack(index))),
+            X87Source::Constant(constant) => Ok(Some(x87::encode_load_constant(constant))),
+            X87Source::Memory { address, width } => {
+                let bytes = match width {
+                    X87Width::Single => 4,
+                    X87Width::Double => 8,
+                    X87Width::Extended => 10,
+                };
+                if !self.x64_memory_address(instruction, address, bytes)? {
+                    return Ok(None);
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                match width {
+                    X87Width::Single => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+                    X87Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                    X87Width::Extended => {
+                        dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8])
+                    }
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                Ok(Some(x87::encode_load_memory(width)))
+            }
+            X87Source::IntegerMemory { address, width } => {
+                if !matches!(width, Width::Half | Width::Word | Width::Double) {
+                    return Err(CompileError::Unsupported("x87 integer load width"));
+                }
+                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                    return Ok(None);
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                match width {
+                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
+                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                    _ => unreachable!("validated x87 integer load width"),
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                Ok(Some(x87::encode_load_integer(width)))
+            }
         }
-        dynasm!(self.code; .arch aarch64;
-            lsl x25, x16, 4;
-            add x25, x28, x25;
-            ldr x17, [x25, Frame::X87];
-            ldrh w18, [x25, Frame::X87 + 8];
-            lsl x24, x16, 1;
-            add x24, x24, 32;
-            lsr x24, x23, x24;
-            and x26, x24, 3
-        );
-        let empty = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; cmp x26, 3; b.eq =>empty; mov x24, xzr; b =>done; =>empty);
-        self.constant(17, QNAN_LOW);
-        self.constant(18, QNAN_HIGH);
-        self.constant(24, 1 | UNDERFLOW);
-        self.constant(26, 2);
-        self.code.dynamic_label(done);
     }
 
-    fn x87_apply_exceptions(&mut self, instruction: &Instruction) {
-        let no_stack = self.code.new_dynamic_label();
-        let overflow = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; cbz x24, =>done);
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64;
-            and x16, x24, 0x3f;
-            lsl x16, x16, 16;
-            orr x23, x23, x16;
-            ubfx x16, x24, 8, 2;
-            cbz x16, =>no_stack
-        );
-        self.constant(25, 1 << 22);
-        dynasm!(self.code; .arch aarch64; orr x23, x23, x25; cmp x16, 1; b.eq =>overflow);
-        self.constant(25, 1 << 25);
-        dynasm!(self.code; .arch aarch64; bic x23, x23, x25; b =>no_stack; =>overflow);
-        self.constant(25, 1 << 25);
-        dynasm!(self.code; .arch aarch64; orr x23, x23, x25; =>no_stack);
-        self.store64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64;
-            and x16, x24, 0x3f;
-            mvn x25, x23;
-            and x16, x16, x25;
-            and x16, x16, 0x3f
-        );
-        let fault = self.x64_fault_label(instruction, ExitKind::X64InvalidOperation);
-        self.zero_condition(16, false, true, fault);
-        self.code.dynamic_label(done);
-    }
-
-    fn x87_push(&mut self, instruction: &Instruction) {
-        self.load64(23, Frame::X87_STATUS);
-        let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64;
-            ubfx x16, x23, 27, 3;
-            add x16, x16, 7;
-            and x16, x16, 7;
-            ubfx x25, x24, 8, 2;
-            cbnz x25, =>done;
-            lsl x25, x16, 1;
-            add x25, x25, 32;
-            lsr x25, x23, x25;
-            and x25, x25, 3;
-            cmp x25, 3;
-            b.eq =>done
-        );
-        dynasm!(self.code; .arch aarch64; and x24, x24, 0x3f);
-        self.constant(25, OVERFLOW);
-        dynasm!(self.code; .arch aarch64; orr x24, x24, x25);
-        self.constant(17, QNAN_LOW);
-        self.constant(18, QNAN_HIGH);
-        self.constant(26, 2);
-        self.code.dynamic_label(done);
-        self.x87_apply_exceptions(instruction);
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64; ubfx x16, x23, 27, 3; add x16, x16, 7; and x16, x16, 7);
-        self.x87_update_top();
-        self.x87_set_tag();
-        self.x87_write_data();
+    fn x87_load(
+        &mut self,
+        instruction: &Instruction,
+        source: X87Source,
+    ) -> Result<(), CompileError> {
+        let Some(code) = self.x87_capture_source(instruction, source)? else {
+            return Ok(());
+        };
+        self.constant(25, code);
+        self.emit_x87_helper_call(instruction, HelperId::X87Load);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
     }
 
-    fn x87_write_stack(&mut self, instruction: &Instruction, index: u8, pop: bool) {
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64; ubfx x16, x23, 27, 3);
-        if index != 0 {
-            dynasm!(self.code; .arch aarch64; add x16, x16, u32::from(index); and x16, x16, 7);
+    fn x87_binary(
+        &mut self,
+        instruction: &Instruction,
+        kind: X87Binary,
+        destination: u8,
+        source: X87Source,
+        pop: bool,
+    ) -> Result<(), CompileError> {
+        if matches!(source, X87Source::Constant(_)) {
+            return Err(CompileError::Unsupported("x87 arithmetic constant source"));
         }
-        self.x87_set_tag();
-        self.x87_write_data();
-        if pop {
-            self.x87_pop(instruction);
-        } else {
+        let Some(source_code) = self.x87_capture_source(instruction, source)? else {
+            return Ok(());
+        };
+        self.constant(25, x87::encode_binary(kind, destination, source_code, pop));
+        self.emit_x87_helper_call(instruction, HelperId::X87Binary);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    fn x87_store(
+        &mut self,
+        instruction: &Instruction,
+        destination: X87Destination,
+        pop: bool,
+    ) -> Result<(), CompileError> {
+        let X87Destination::Memory { address, width } = destination else {
+            let X87Destination::Stack(index) = destination else {
+                unreachable!("only Stack and Memory variants exist");
+            };
+            self.constant(23, x87::encode_store_stack(index, pop));
+            self.emit_x87_helper_call(instruction, HelperId::X87Store);
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        };
+        let bytes = match width {
+            X87Width::Single => 4,
+            X87Width::Double => 8,
+            X87Width::Extended => 10,
+        };
+        if !self.x64_memory_address(instruction, address, bytes)? {
+            return Ok(());
         }
-    }
-
-    fn x87_pop(&mut self, instruction: &Instruction) {
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64;
-            ubfx x24, x23, 27, 3;
-            add x16, x24, 1;
-            and x16, x16, 7
-        );
-        self.x87_update_top();
-        dynasm!(self.code; .arch aarch64; mov x16, x24);
-        self.constant(26, TAG_EMPTY);
-        self.x87_set_tag();
+        dynasm!(self.code; .arch aarch64; fmov d16, x16);
+        self.constant(23, x87::encode_store_memory(width, pop));
+        self.emit_x87_helper_call(instruction, HelperId::X87Store);
+        // Helper 仅返回待写值（x23/x24）与最终 X87_STATUS（x25）；跳板保留 q16（目的地址），
+        // 先在 Arena 写回 guest 内存成功后再提交弹栈与状态字。
+        dynasm!(self.code; .arch aarch64; fmov x16, d16);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        match width {
+            X87Width::Single => dynasm!(self.code; .arch aarch64; str w23, [x16]),
+            X87Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
+            X87Width::Extended => {
+                dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8])
+            }
+        }
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.store64(25, Frame::X87_STATUS);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
     }
 
-    fn x87_update_top(&mut self) {
-        self.constant(25, 0x3800_0000);
-        dynasm!(self.code; .arch aarch64;
-            bic x23, x23, x25;
-            lsl x25, x16, 27;
-            orr x23, x23, x25
-        );
-        self.store64(23, Frame::X87_STATUS);
-    }
-
-    fn x87_set_tag(&mut self) {
-        self.load64(23, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64;
-            lsl x24, x16, 1;
-            mov x25, 3;
-            lsl x25, x25, x24;
-            lsl x25, x25, 32;
-            mvn x25, x25;
-            and x23, x23, x25;
-            lsl x25, x26, x24;
-            lsl x25, x25, 32;
-            orr x23, x23, x25
-        );
-        self.store64(23, Frame::X87_STATUS);
-    }
-
-    fn x87_write_data(&mut self) {
-        dynasm!(self.code; .arch aarch64;
-            lsl x24, x16, 4;
-            add x24, x28, x24;
-            str x17, [x24, Frame::X87];
-            str xzr, [x24, Frame::X87 + 8];
-            strh w18, [x24, Frame::X87 + 8]
-        );
-    }
-
-    fn x87_tag_from_value(&mut self) {
-        let zero = self.code.new_dynamic_label();
-        let special = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        self.constant(25, 0x7fff);
-        dynasm!(self.code; .arch aarch64;
-            mov x26, xzr;
-            and x16, x18, 0x7fff;
-            cbz x16, =>zero;
-            cmp x16, x25;
-            b.eq =>special;
-            b =>done;
-            =>zero;
-            cbnz x17, =>special;
-            mov x26, 1;
-            b =>done;
-            =>special;
-            mov x26, 2;
-            =>done
-        );
+    fn x87_store_integer(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        width: Width,
+        pop: bool,
+        truncate: bool,
+    ) -> Result<(), CompileError> {
+        if !pop {
+            return Err(CompileError::Unsupported("x87 integer store mode"));
+        }
+        if !matches!(width, Width::Half | Width::Word | Width::Double) {
+            return Err(CompileError::Unsupported("x87 integer store width"));
+        }
+        let bytes = width.bits() / 8;
+        if !self.x64_memory_address(instruction, address, bytes)? {
+            return Ok(());
+        }
+        dynasm!(self.code; .arch aarch64; fmov d16, x16);
+        self.constant(23, x87::encode_store_integer(width, truncate));
+        self.emit_x87_helper_call(instruction, HelperId::X87StoreInteger);
+        dynasm!(self.code; .arch aarch64; fmov x16, d16);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        match width {
+            Width::Half => dynasm!(self.code; .arch aarch64; strh w23, [x16]),
+            Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
+            Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
+            _ => unreachable!("validated x87 integer store width"),
+        }
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.store64(25, Frame::X87_STATUS);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
     }
 }

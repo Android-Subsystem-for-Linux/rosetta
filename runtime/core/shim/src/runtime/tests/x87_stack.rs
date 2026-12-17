@@ -506,3 +506,39 @@ fn sign_operations_preserve_payloads_and_empty_stack_behavior() {
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn memory_store_faults_preserve_x87_stack_and_status_for_retry() {
+    use super::x64_fixture::guard::FaultCase;
+    // Guardrail 1: FSTP m64 / FISTP m64 must fault in Arena BEFORE popping ST0 or committing status.
+    for (name, bytes, expected_bytes) in [
+        (
+            "fstp-m64",
+            &[0xdd, 0x1b][..],
+            1.5_f64.to_bits().to_le_bytes(),
+        ),
+        ("fistp-m64", &[0xdf, 0x3b][..], 2_i64.to_le_bytes()),
+    ] {
+        let mut fixture = Fixture::new(CAPACITY);
+        let code = fixture.code(PC, bytes);
+        fixture.assert_memory_fault_and_retry(
+            &code,
+            FaultCase::write(SLOT as usize, SLOT as usize, 8, name),
+            |fixture| {
+                let mut before = input(fixture);
+                set_slot(&mut before, 0, 0xc000_0000_0000_0000, 0x3fff, 0);
+                (before, fixture.bytes())
+            },
+            |fixture, before| {
+                let mut expected = after(before, bytes.len());
+                if name == "fistp-m64" {
+                    expected.x87_status |= 0x20 << 16;
+                }
+                pop(&mut expected);
+                let mut memory = fixture.bytes();
+                memory[SLOT as usize..SLOT as usize + 8].copy_from_slice(&expected_bytes);
+                (expected, memory)
+            },
+        );
+    }
+}

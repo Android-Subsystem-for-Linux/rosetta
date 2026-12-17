@@ -5,9 +5,10 @@
 //! 开头装入。发射完成后再按真实机器码做同样的必达分析，任何读取点上影子可能过期就
 //! 放弃影子重新发射。
 mod analysis;
-mod machine;
+pub(super) mod machine;
 #[cfg(test)]
 mod tests;
+mod verify;
 
 use super::{Compiler, aliases::Aliases};
 use crate::{ir::*, recovery::Pc, source::Isa, target::Target};
@@ -247,6 +248,15 @@ impl Cfg<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HelperCallSite {
+    adr_word: u32,
+    br_word: u32,
+    returns: [u32; 2],
+    return_count: u8,
+    gpr_writes: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Shadows {
     /// 第 k 项是 `(shadowed_base_hw, shadow_carrier_hw)`。
@@ -261,6 +271,8 @@ pub(super) struct Shadows {
     usable: Vec<u8>,
     /// 发射期记录的共享槽影子读点 `(word_index, slot_bit)`，供 `verify` 逐点核对必达。
     shared_reads: Vec<(u32, u8)>,
+    /// 发射期记录的冷路径 Helper 调用点；跳板保存 x29/x30 与未改写 guest GPR。
+    helper_calls: Vec<HelperCallSite>,
     /// 正在发射的指令下标。
     position: usize,
 }
@@ -358,6 +370,7 @@ impl Shadows {
             load,
             usable,
             shared_reads: Vec::new(),
+            helper_calls: Vec::new(),
             position: 0,
         }
     }
@@ -483,74 +496,21 @@ impl Shadows {
         )
     }
 
-    /// 发射后的机器码中，专用槽全部读取点与共享槽记录的影子读点之前，影子均已在所有路径上
-    /// 装入且未被改写。
-    pub(super) fn verify(&self, code: &[u8], entries: &[u32]) -> bool {
-        let regs = self.slots.map(|slot| slot.map(|(_, r)| r));
-        let words: Vec<u32> = code
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| u32::from_le_bytes(*word))
-            .collect();
-        let effects: Vec<_> = words
-            .iter()
-            .map(|&word| machine::effect(word, &regs))
-            .collect();
-        let active = self.pairs().fold(0u8, |mask, (k, _, _)| mask | 1 << k);
-        let dedicated = active & !self.shared_mask;
-        let mut state: Vec<Option<u8>> = vec![None; words.len()];
-        let mut pending = Vec::new();
-        let meet = |state: &mut Vec<Option<u8>>, pending: &mut Vec<usize>, at: i64, valid: u8| {
-            let Some(slot) = usize::try_from(at).ok().and_then(|at| state.get_mut(at)) else {
-                return;
-            };
-            let next = slot.map_or(valid, |old| old & valid);
-            if *slot != Some(next) {
-                *slot = Some(next);
-                pending.push(at as usize);
-            }
-        };
-        for &entry in entries {
-            meet(&mut state, &mut pending, i64::from(entry / 4), 0);
-        }
-        for (position, effect) in effects.iter().enumerate() {
-            if let Some(offset) = effect.address {
-                meet(&mut state, &mut pending, position as i64 + offset / 4, 0);
-            }
-        }
-        while let Some(position) = pending.pop() {
-            let effect = effects[position];
-            let mut valid = state[position].expect("reached word");
-            if (effect.reads & dedicated) & !valid != 0 {
-                return false;
-            }
-            for (k, base, register) in self.pairs() {
-                if words[position] == Self::load_word(base, register) {
-                    valid |= 1 << k;
-                } else if effect.writes & (1 << base | 1 << register) != 0 {
-                    valid &= !(1 << k);
-                }
-            }
-            if effect.falls_through {
-                meet(&mut state, &mut pending, position as i64 + 1, valid);
-            }
-            if let Some(offset) = effect.branch {
-                let target = position as i64 + offset / 4;
-                meet(&mut state, &mut pending, target, valid);
-            }
-        }
-        for &(word, mask) in &self.shared_reads {
-            let Some(&reached) = state.get(word as usize) else {
-                return false;
-            };
-            if let Some(valid) = reached
-                && mask & !(valid & active) != 0
-            {
-                return false;
-            }
-        }
-        true
+    pub(super) fn record_helper_call(
+        &mut self,
+        adr_word: u32,
+        br_word: u32,
+        returns: [u32; 2],
+        return_count: u8,
+        gpr_writes: u32,
+    ) {
+        self.helper_calls.push(HelperCallSite {
+            adr_word,
+            br_word,
+            returns,
+            return_count,
+            gpr_writes,
+        });
     }
 }
 

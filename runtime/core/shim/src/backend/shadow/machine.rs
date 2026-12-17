@@ -5,7 +5,7 @@
 const ALL: u32 = 0x7fff_ffff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Effect {
+pub(in crate::backend) struct Effect {
     /// 位 n 表示可能写 Xn（n ≤ 30）；SP/XZR 不计。
     pub writes: u32,
     /// 位 k 表示把第 k 个影子寄存器读作访存基址或寄存器操作数。
@@ -35,7 +35,7 @@ fn signed(value: u32, bits: u32) -> i64 {
     i64::from((value << (32 - bits)) as i32 >> (32 - bits))
 }
 
-pub(super) fn effect(word: u32, regs: &[Option<u8>]) -> Effect {
+pub(in crate::backend) fn effect(word: u32, regs: &[Option<u8>]) -> Effect {
     let mut effect = Effect {
         writes: 0,
         reads: 0,

@@ -12,10 +12,16 @@ use asl_abi_shim::{
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;
 
-core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/entry.S")),
+core::arch::global_asm!(
+concat!(
+    include_str!("asm/macros.S"),
+    include_str!("asm/entry.S"),
+    "\n",
+    include_str!("asm/helper.S"),
+),
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
-interwork = const Frame::INTERWORK,
+interwork = const Frame::INTERWORK, helper_table = const Frame::HELPER_TABLE, exit_code = const Frame::EXIT_CODE,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
 core::arch::global_asm!(
@@ -340,6 +346,9 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
         fn shim_interwork_callback_return_window();
         fn shim_interwork_callback_return_window_end();
         fn shim_interwork_callback_return_abort();
+        fn shim_helper_window();
+        fn shim_helper_window_end();
+        fn shim_helper_abort();
     }
     [
         (
@@ -371,6 +380,11 @@ pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
             shim_interwork_callback_return_window as *const () as u64,
             shim_interwork_callback_return_window_end as *const () as u64,
             shim_interwork_callback_return_abort as *const () as u64,
+        ),
+        (
+            shim_helper_window as *const () as u64,
+            shim_helper_window_end as *const () as u64,
+            shim_helper_abort as *const () as u64,
         ),
     ]
     .into_iter()
@@ -434,6 +448,16 @@ pub(super) fn interwork_bridge_return() -> u64 {
         fn shim_interwork_bridge_return();
     }
     shim_interwork_bridge_return as *const () as u64
+}
+
+pub(super) fn helpers() -> [u64; 2] {
+    unsafe extern "C" {
+        fn shim_helper_trampoline();
+    }
+    [
+        shim_helper_trampoline as *const () as u64,
+        crate::helpers::HELPER_TABLE.as_ptr() as u64,
+    ]
 }
 
 /// 最终 Frame 为 A64 时返回当前托管 PSTATE；dit=true 还托管真实 DIT，x64 Frame
@@ -533,5 +557,30 @@ pub(super) unsafe fn finish_icache_sync() {
     // SAFETY: 架构级同步屏障，不访问栈或标志位。
     unsafe {
         core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_trampoline_registers_signal_abort_window_and_table() {
+        unsafe extern "C" {
+            fn shim_helper_window();
+            fn shim_helper_window_end();
+            fn shim_helper_abort();
+        }
+        let start = shim_helper_window as *const () as u64;
+        let end = shim_helper_window_end as *const () as u64;
+        let abort = shim_helper_abort as *const () as u64;
+        assert!(end > start);
+        for pc in (start..end).step_by(4) {
+            assert_eq!(bridge_abort(pc), Some(abort), "pc={pc:#x}");
+        }
+        assert_eq!(bridge_abort(end), None);
+        let [trampoline, table] = helpers();
+        assert_ne!(trampoline, 0);
+        assert_eq!(table, crate::helpers::HELPER_TABLE.as_ptr() as u64);
     }
 }

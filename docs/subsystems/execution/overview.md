@@ -37,6 +37,7 @@ Artifact 是一次编译的产物：机器码、来源字节、逐原生 PC 的�
 | `frontend` | A64 轻路径保留可直接执行的原编码，只展开需要虚拟化的效果；x64 用 yaxpeax-x86 译码。共享扫描器收集可达指令，支持 x64 变长与重叠入口，详见[代码区域](codegen.md#控制流与代码区域) |
 | `ir` | 共享操作：逻辑寄存器、有效地址、TLS、访存次序、运算与标志、控制转移。A64 不强制展开成 SSA |
 | `backend` | `Compiler::compile_block(block, target)` 消费已译码区域，生成机器码、恢复记录与衔接偏移，产出 `Artifact`；`compile` 接收显式线性 Source |
+| `helpers` | 无 `unsafe`、无分配、不访客体内存的纯 Rust 冷路径 `extern "C"` Helper（80 位 `u128` x87、`PCMP*STR*`、标量 SHA1/SHA256、128÷64 长除法、`PDEP`/`PEXT`、`CPUID`），由生成码经 `Frame.helpers` 间接跳板调用以保持 SHC3 位置无关 |
 | `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE/RFLAGS、Q、TLS，以及 x64 的 x87/MXCSR 状态）与一次原生调用的 `NativeControl` |
 | `execution` | 执行映像在 shim 内的入口身份（`ExecutionEntry` / `ExecutionBinding`），按显式交付映像的偏移绑定 `EXECUTION_ENTER` / `EXECUTION_RETURN` 与 `ExecutionConfig` |

@@ -1,6 +1,6 @@
-//! BMI2 PDEP/PEXT：按 mask 顺序取放位，零/全一掩码走快路径。
+//! BMI2 PDEP/PEXT：mask 访存与结果提交留在 Arena，位沉积/提取计算交由冷路径 Helper。
 use super::*;
-use crate::backend::control::range::ConditionalBranch;
+use crate::helpers::HelperId;
 
 #[expect(
     clippy::useless_conversion,
@@ -31,7 +31,9 @@ impl Compiler {
         if !self.x64_permute_mask(instruction, mask, width, preserve)? {
             return Ok(());
         }
-        self.x64_permute_value(kind, width);
+        let extract = u32::from(matches!(kind, BitPermuteKind::Extract));
+        dynasm!(self.code; .arch aarch64; mov w25, extract);
+        self.emit_helper_call(HelperId::Permute, 0);
         self.known_flags = None;
         self.x64_commit(instruction, &[(destination, 25, width)])?;
         Ok(())
@@ -68,49 +70,5 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov w24, w24; mov w23, w23);
         }
         Ok(true)
-    }
-
-    fn x64_permute_value(&mut self, kind: BitPermuteKind, width: Width) {
-        let done = self.code.new_dynamic_label();
-        let identity = self.code.new_dynamic_label();
-        let loop_head = self.code.new_dynamic_label();
-        let skip = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; mov x25, xzr);
-        self.zero_condition(24, true, false, done);
-        let mask = width.mask();
-        self.constant(16, mask);
-        dynasm!(self.code; .arch aarch64; cmp x24, x16; b.eq =>identity);
-        dynasm!(self.code; .arch aarch64; mov x26, xzr; mov x17, xzr);
-        self.code.dynamic_label(loop_head);
-        dynasm!(self.code; .arch aarch64; lsr x16, x24, x26);
-        self.zero_condition(16, true, false, done);
-        dynasm!(self.code; .arch aarch64; cmp x17, u32::from(width.bits()));
-        self.conditional_branch(ConditionalBranch::Flags(2), done);
-        dynasm!(self.code; .arch aarch64; lsr x16, x24, x26; and x16, x16, 1);
-        self.zero_condition(16, true, false, skip);
-        match kind {
-            BitPermuteKind::Deposit => {
-                dynasm!(self.code; .arch aarch64;
-                    lsr x16, x23, x17;
-                    and x16, x16, 1;
-                    lslv x16, x16, x26;
-                    orr x25, x25, x16
-                );
-            }
-            BitPermuteKind::Extract => {
-                dynasm!(self.code; .arch aarch64;
-                    lsr x16, x23, x26;
-                    and x16, x16, 1;
-                    lslv x16, x16, x17;
-                    orr x25, x25, x16
-                );
-            }
-        }
-        dynasm!(self.code; .arch aarch64; add x17, x17, 1);
-        self.code.dynamic_label(skip);
-        dynasm!(self.code; .arch aarch64; add x26, x26, 1; cmp x26, u32::from(width.bits()));
-        self.conditional_branch(ConditionalBranch::Flags(1), loop_head);
-        dynasm!(self.code; .arch aarch64; b =>done; =>identity; mov x25, x23);
-        self.code.dynamic_label(done);
     }
 }

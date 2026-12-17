@@ -16,6 +16,7 @@ mod direction;
 mod divide;
 mod double_shift;
 mod fx;
+mod helper;
 mod memory;
 mod mmx;
 mod multiply;

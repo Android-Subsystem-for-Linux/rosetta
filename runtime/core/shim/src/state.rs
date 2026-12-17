@@ -117,6 +117,8 @@ pub struct Frame {
     pub(crate) return_cache: u64,
     /// 本 Frame 中 x64 高半部 YMM（bit 0）与 x87/MMX（bit 1）是否可能非零。
     pub(crate) x64_dirty: u64,
+    /// 冷路径 Rust Helper 跳板（`[0]`）与函数派发表（`[1]`）的宿主地址；入场写入、离场清零。
+    pub(crate) helpers: [u64; 2],
 }
 
 impl Frame {
@@ -177,6 +179,7 @@ impl Frame {
             } else {
                 u64::from(Self::X64_DIRTY_ALL)
             },
+            helpers: [0; 2],
         }
     }
 
@@ -260,6 +263,8 @@ impl Frame {
     pub const LOOKUP_SCRATCH: u32 = core::mem::offset_of!(Self, lookup_scratch) as u32;
     pub const RETURN_CACHE: u32 = core::mem::offset_of!(Self, return_cache) as u32;
     pub const X64_DIRTY: u32 = core::mem::offset_of!(Self, x64_dirty) as u32;
+    pub const HELPERS: u32 = core::mem::offset_of!(Self, helpers) as u32;
+    pub const HELPER_TABLE: u32 = Self::HELPERS + 8;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
@@ -269,6 +274,8 @@ const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
 const _: () = assert!((Frame::LOOKUP_SCRATCH as usize + 16) < 4096 * 8);
 const _: () = assert!((Frame::X64_DIRTY as usize + 8) < 4096 * 8);
+const _: () = assert!((Frame::HELPERS as usize + 16) < 4096 * 8);
 const _: () = assert!(Frame::X64_FEATURES.is_multiple_of(8));
 const _: () = assert!(Frame::RETURN_CACHE.is_multiple_of(8));
 const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(8));
+const _: () = assert!(Frame::HELPERS.is_multiple_of(8));
