@@ -134,8 +134,9 @@ impl State {
         Ok(Some(Cache::fast_key(isa, pc, slice)))
     }
 
-    /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3` 或 `JMP/CALL [m64]`）。
+    /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3`、`JMP/CALL [m64]` 或 CET `ENDBR64`）。
     fn may_fold_prefix(isa: Isa, prefix: &[u8]) -> bool {
+        const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
         match isa {
             Isa::A64 => {
                 prefix.len() >= 4
@@ -146,6 +147,7 @@ impl State {
             Isa::X64 => match prefix.first().copied() {
                 Some(0xcc | 0xff) => true,
                 Some(b) if (b & 0xf0) == 0x40 => prefix.get(1) == Some(&0xff),
+                Some(0xf3) => prefix.starts_with(&ENDBR64) || ENDBR64.starts_with(prefix),
                 _ => false,
             },
         }

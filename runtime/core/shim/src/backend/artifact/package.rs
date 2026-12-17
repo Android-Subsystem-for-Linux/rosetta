@@ -4,6 +4,7 @@
 use super::{Artifact, ExitSlot, ExitSlotKind, GuestPcRelocation, compact_layout::checked_delta};
 use crate::{
     source::{Isa, Source},
+    state::Frame,
     target::Target,
 };
 
@@ -46,6 +47,7 @@ pub(crate) struct CachedPackage {
     atomic_resumes: Vec<(i64, u32)>,
     guest_pc_relocations: Vec<CompactRelocation>,
     exit_slots: Vec<CompactExitSlot>,
+    x64_features: u8,
 }
 
 /// 校验并完成重定位的缓存命中产物，直接送入 `Arena` 构造 `Executable`，全程不解码恢复表。
@@ -69,6 +71,7 @@ pub(crate) struct MaterializedPackage {
     pub chain_offset: Option<u32>,
     pub atomic_resumes: Vec<(u64, u32)>,
     pub exit_slots: Vec<ExitSlot>,
+    pub x64_features: u8,
 }
 
 impl CachedPackage {
@@ -134,6 +137,7 @@ impl CachedPackage {
             atomic_resumes,
             guest_pc_relocations,
             exit_slots,
+            x64_features: artifact.x64_features,
         })
     }
 
@@ -208,6 +212,9 @@ impl CachedPackage {
     ) -> Result<MaterializedPackage, &'static str> {
         if self.code.is_empty() || !self.code.len().is_multiple_of(4) {
             return Err("invalid cached code");
+        }
+        if (self.x64_features & !(Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87)) != 0 {
+            return Err("invalid cached x64 features");
         }
         if self
             .chain_offset
@@ -294,6 +301,7 @@ impl CachedPackage {
             chain_offset: self.chain_offset,
             atomic_resumes,
             exit_slots,
+            x64_features: self.x64_features,
         })
     }
 }
@@ -548,13 +556,21 @@ mod tests {
             .unwrap();
         assert!(data_mat.exit_slots.contains(&data_slot));
 
-        let mut bad_data = data_pkg;
+        let mut bad_data = data_pkg.clone();
         bad_data.code[data_slot.offset as usize] = 1;
         assert_eq!(
             bad_data
-                .materialize(0x1000, x64_src, Vec::new(), target())
+                .materialize(0x1000, x64_src.clone(), Vec::new(), target())
                 .err(),
             Some("invalid cached exit slot")
+        );
+
+        let mut bad_features = data_pkg;
+        bad_features.x64_features = 0x80;
+        assert!(
+            bad_features
+                .materialize(0x1000, x64_src, Vec::new(), target())
+                .is_err()
         );
     }
 }

@@ -186,30 +186,24 @@ impl Compiler {
         length: u8,
     ) -> Result<(), CompileError> {
         let instruction_pc = self.active_pc;
+        if self.isa == Isa::X64
+            && kind == ExitKind::X64Breakpoint
+            && length == 1
+            && let Value::Immediate(next) = target
+            && let Some(bridge) = self
+                .reads
+                .bridge()
+                .filter(|bridge| bridge.pc == next.wrapping_sub(1))
+        {
+            self.emit_bridge_direct(instruction_pc, bridge);
+            return Ok(());
+        }
         self.leave_aliases();
         self.checkpoint_exit(instruction_pc);
         let offset = match (self.isa, kind, target) {
             (Isa::X64, ExitKind::X64Breakpoint, Value::Immediate(next)) if length == 1 => {
-                let pc = next.wrapping_sub(1);
-                if let Some(bridge) = self.reads.bridge().filter(|bridge| bridge.pc == pc) {
-                    self.rebase_safe = false;
-                    self.literal(23, pc);
-                    self.literal(25, bridge.target);
-                    self.literal(26, bridge.continuation);
-                    if self.native.is_some()
-                        && bridge.target.is_multiple_of(4)
-                        && bridge.target >> crate::state::JumpLayout::GUEST_BITS == 0
-                    {
-                        let slot = self.raw_exit_slot(Isa::A64, bridge.target);
-                        dynasm!(self.code; .arch aarch64; ldr x24, =>slot);
-                    } else {
-                        dynasm!(self.code; .arch aarch64; mov x24, xzr);
-                    }
-                    Frame::INTERWORK_BRIDGE_DIRECT
-                } else {
-                    self.guest_constant(23, pc);
-                    Frame::INTERWORK_BRIDGE_CALL
-                }
+                self.guest_constant(23, next.wrapping_sub(1));
+                Frame::INTERWORK_BRIDGE_CALL
             }
             (Isa::X64, ExitKind::X64Breakpoint, Value::Immediate(next)) => {
                 self.guest_constant(23, next);
@@ -249,6 +243,30 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; br x17);
         Ok(())
+    }
+
+    /// 供折叠单字节 INT3 与穿透折叠的 x64 PLT `JMP [got]` 共用的 `INTERWORK_BRIDGE_DIRECT` 发射。
+    pub(super) fn emit_bridge_direct(&mut self, checkpoint_pc: Pc, bridge: crate::source::Bridge) {
+        self.leave_aliases();
+        self.checkpoint_exit(checkpoint_pc);
+        self.rebase_safe = false;
+        self.literal(23, bridge.pc);
+        self.literal(25, bridge.target);
+        self.literal(26, bridge.continuation);
+        if self.native.is_some()
+            && bridge.target.is_multiple_of(4)
+            && bridge.target >> crate::state::JumpLayout::GUEST_BITS == 0
+        {
+            let slot = self.raw_exit_slot(Isa::A64, bridge.target);
+            dynasm!(self.code; .arch aarch64; ldr x24, =>slot);
+        } else {
+            dynasm!(self.code; .arch aarch64; mov x24, xzr);
+        }
+        dynasm!(self.code; .arch aarch64
+            ; ldr x17, [x28, Frame::INTERWORK]
+            ; add x17, x17, Frame::INTERWORK_BRIDGE_DIRECT
+            ; br x17
+        );
     }
 
     /// 可衔接出口的常数、不受出口代码改写的 guest GPR 与保留寄存器（出口前别名写回

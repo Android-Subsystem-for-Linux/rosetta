@@ -162,7 +162,9 @@ fn roundtrip_encodings() {
             (*base).mxcsr.x32 = 0x1f80;
             (*base).x87[0].q = case.binary64;
             let mut floating = empty_floating();
-            import(base, &mut floating);
+            let mut zero = true;
+            let x87_zero = import(base, &mut floating, &mut zero);
+            assert!(!x87_zero);
             equal(
                 u64::from_ne_bytes(floating.values[0][..8].try_into().unwrap()),
                 case.significand,
@@ -173,7 +175,7 @@ fn roundtrip_encodings() {
                 case.exponent as u64,
                 case.name,
             );
-            export(base, &floating);
+            export(base, &floating, x87_zero, Some(&mut zero));
             equal((*base).x87[0].q, case.binary64, case.name);
         }
     }
@@ -190,11 +192,12 @@ fn rounding_and_cached_extended() {
             floating.mxcsr = 0x1f80;
             floating.values[0][..8].copy_from_slice(&case.significand.to_ne_bytes());
             floating.values[0][8..10].copy_from_slice(&case.exponent.to_ne_bytes());
-            export(base, &floating);
+            export(base, &floating, false, None);
             equal((*base).x87[0].q, case.binary64, case.name);
             if case.binary64 != 0 {
                 let mut restored = empty_floating();
-                import(base, &mut restored);
+                let mut zero = true;
+                assert!(!import(base, &mut restored, &mut zero));
                 if restored.values[0][..10] != floating.values[0][..10] {
                     eprintln!("{}: cached 80-bit value lost", case.name);
                     exit(1);
@@ -218,7 +221,10 @@ fn mmx_and_control() {
             (*base).mmx[index].q = 0x1122_3344_5566_7700 + index as u64;
         }
         let mut floating = empty_floating();
-        import(base, &mut floating);
+        let mut zero = true;
+        // FTW == 0xffff 但 MMX 非零时绝不可跳过。
+        assert!(!import(base, &mut floating, &mut zero));
+        assert!(!zero);
         equal(
             floating.status,
             0xffff_0000_0000 | (((0x0041 | (5 << 11)) as u64) << 16) | 0x027f,
@@ -233,7 +239,7 @@ fn mmx_and_control() {
             );
             value[0] ^= 0x80;
         }
-        export(base, &floating);
+        export(base, &floating, false, Some(&mut zero));
         equal((*base).fpu_stack as u64, 0, "empty stack depth");
         equal((*base).top as u64, 5, "TOP");
         for index in 0..8 {
@@ -243,6 +249,20 @@ fn mmx_and_control() {
                 "MMX export",
             );
         }
+
+        // 清零全部 MMX 后再次复用同一 floating：须将先前非零 values 清零并返回 true。
+        for index in 0..8 {
+            (*base).mmx[index].q = 0;
+        }
+        assert!(import(base, &mut floating, &mut zero));
+        assert!(zero);
+        assert_eq!(floating.values, [[0; 16]; 8]);
+        // 首次 export 清理 fpu_ld 哨兵，第二次在 fpu_ld 干净时直接跳过。
+        (*base).fpu_ld[0].uref = 0x1234;
+        xta64::floating::mark_fpu_ld_dirty();
+        export(base, &floating, true, Some(&mut zero));
+        equal((*base).fpu_ld[0].uref, 0, "dirty fpu_ld cleared");
+        assert!(zero);
     }
 }
 

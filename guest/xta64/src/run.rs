@@ -12,8 +12,8 @@ use core::{
     sync::atomic::{Ordering, compiler_fence},
 };
 use shim_abi::{
-    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionEvent, ExecutionExit, ExecutionFloatingPoint,
-    ExecutionStateView,
+    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_ZERO_X87, EXECUTION_VIEW_ZERO_YMM,
+    ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionStateView,
 };
 
 /// 一次 Run 的执行状态。Box64 的信号处理器可以 `siglongjmp` 回 `EmuRun` 的 jmpbuf，
@@ -25,14 +25,22 @@ pub struct RunState {
     pub jmpbuf: *const c_void,
     pub view: ExecutionStateView,
     pub floating: ExecutionFloatingPoint,
+    pub floating_values_zero: bool,
     pub floating_live: ffi::box64::sig_atomic_t,
     pub outer: *mut RunState,
 }
 
-// Cell<*mut RunState> 无析构，const 初始化不注册析构器；信号处理器经 get/set
-// 访问它不会分配或加锁。
+// Cell<*mut RunState> 与 Cell<bool> 无析构，const 初始化不注册析构器；信号处理器经 get/set
+// 访问它们不会分配或加锁。
 thread_local! {
     static CURRENT_RUN: Cell<*mut RunState> = const { Cell::new(ptr::null_mut()) };
+    /// 本线程 `emu->ymm` 尚未被信号 ucontext / fork / 非简单包装改写；若 shim 编译过 256 位
+    /// VEX/XSAVE，shim 会凭 `Frame.x64_features` 自动切回全拷，绝不丢失 YMM 状态。
+    static YMM_CLEAN: Cell<bool> = const { Cell::new(true) };
+}
+
+pub(crate) fn mark_ymm_dirty() {
+    YMM_CLEAN.set(false);
 }
 
 pub(crate) fn current_run() -> *mut RunState {
@@ -88,11 +96,16 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
         let enter = execution::entry();
         let mut current_emu = emu;
         let outer = CURRENT_RUN.get();
+        if YMM_CLEAN.get() && (*emu).ymm.iter().any(|reg| (reg.q[0] | reg.q[1]) != 0) {
+            mark_ymm_dirty();
+        }
+        floating::mark_fpu_ld_dirty();
         let mut state = RunState {
             emu,
             jmpbuf: ptr::null(),
             view: ExecutionStateView::default(),
             floating: empty_floating(),
+            floating_values_zero: true,
             floating_live: 0,
             outer,
         };
@@ -123,14 +136,23 @@ pub(crate) unsafe fn step_execution(
         if (*current_emu).df != 0 {
             ffi::box64::UpdateFlags(current_emu);
         }
-        floating::import(current_emu, &mut state.floating);
-        state.view.flags = view_flags(current_emu);
+        let x87_zero = floating::import(
+            current_emu,
+            &mut state.floating,
+            &mut state.floating_values_zero,
+        );
+        state.view.flags = view_flags(current_emu, x87_zero);
         // 从这里到导出完成，信号处理器先把公开的 x87 状态导出到 emu。
         compiler_fence(Ordering::SeqCst);
         state.floating_live = 1;
         compiler_fence(Ordering::SeqCst);
         let event = enter(&state.view);
-        floating::export(current_emu, &state.floating);
+        floating::export(
+            current_emu,
+            &state.floating,
+            x87_zero,
+            Some(&mut state.floating_values_zero),
+        );
         compiler_fence(Ordering::SeqCst);
         state.floating_live = 0;
         compiler_fence(Ordering::SeqCst);
@@ -162,6 +184,8 @@ unsafe fn handle_fork(state: &mut RunState, emu: *mut x64emu_s) -> *mut x64emu_s
         (*emu).quit = 0;
         (*emu).fork = 0;
         let next = ffi::box64::EmuFork(emu.cast(), forktype).cast();
+        mark_ymm_dirty();
+        floating::mark_fpu_ld_dirty();
         bind(state, next);
         next
     }
@@ -178,13 +202,19 @@ pub(crate) fn empty_floating() -> ExecutionFloatingPoint {
     }
 }
 
-unsafe fn view_flags(emu: *const x64emu_s) -> u64 {
+pub(crate) unsafe fn view_flags(emu: *const x64emu_s, x87_zero: bool) -> u64 {
+    let mut flags = 0u64;
     // SAFETY: `emu` 有效；`sud_enabled` 仅由当前线程经 prctl 修改。
     if unsafe { (*emu).sud_enabled } != 0 {
-        EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
-    } else {
-        0
+        flags |= EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL;
     }
+    if YMM_CLEAN.get() {
+        flags |= EXECUTION_VIEW_ZERO_YMM;
+    }
+    if x87_zero {
+        flags |= EXECUTION_VIEW_ZERO_X87;
+    }
+    flags
 }
 
 pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
@@ -196,7 +226,7 @@ pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
             registers: ptr::addr_of!((*emu).regs) as u64,
             segments: ptr::addr_of!((*emu).segs_offs[ffi::box64::_FS as usize]) as u64,
             floating_point: ptr::addr_of_mut!(state.floating) as u64,
-            flags: view_flags(emu),
+            flags: 0,
         };
     }
 }
@@ -213,6 +243,9 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
                 let mut address = ffi::rip(emu);
                 bridges::note_bridge(emu);
                 ffi::box64::EmuInt3(emu.cast(), ptr::addr_of_mut!(address).cast());
+                if YMM_CLEAN.get() && ((*emu).ymm[0].q[0] | (*emu).ymm[0].q[1]) != 0 {
+                    mark_ymm_dirty();
+                }
             }
             ExecutionExit::Interrupt => interrupt(emu, event.detail),
             ExecutionExit::GeneralProtection => {

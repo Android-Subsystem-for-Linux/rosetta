@@ -11,7 +11,10 @@ use shim_abi::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 /// 按实际字节复用产物的目录；`entries` 是原生目标唯一的强所有者。
@@ -45,6 +48,9 @@ pub(super) struct Code {
     revision: u64,
     /// 代码区成功整体回收的代际，仅在 Code 锁内读写，用于合并同代满额请求。
     arena_epoch: u64,
+    /// 本地址空间已编译过的 x64 扩展状态特性位图（`Frame::X64_FEATURE_YMM` | `Frame::X64_FEATURE_X87`）。
+    /// 只在发布含对应指令的 x64 产物时单调置位，仅在整窗归还复用时清零。
+    x64_features: Arc<AtomicU32>,
 }
 
 impl Code {
@@ -85,7 +91,32 @@ impl Code {
             translator,
             revision: 0,
             arena_epoch: 0,
+            x64_features: Arc::new(AtomicU32::new(0)),
         })
+    }
+
+    pub(super) fn x64_features(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.x64_features)
+    }
+
+    /// 供跳转表准入、比对与撤下统一使用的原生入口地址：
+    /// 非 DIT 下 `ExecutionEntry::Return` 直跳 `shim_interwork_bridge_return`，省去 Arena 跳板。
+    pub(super) fn admit_entry_for(target: Target, executable: &Executable) -> u64 {
+        let entry = executable.native_entry();
+        if entry != 0
+            && !target.guest_a64().dit()
+            && executable
+                .execution_entry()
+                .is_some_and(|binding| binding.entry == crate::execution::ExecutionEntry::Return)
+        {
+            crate::runtime::asm::interwork_bridge_return()
+        } else {
+            entry
+        }
+    }
+
+    pub(super) fn admit_entry(&self, executable: &Executable) -> u64 {
+        Self::admit_entry_for(self.target, executable)
     }
 
     pub(super) fn arena_epoch(&self) -> u64 {
@@ -132,6 +163,7 @@ impl Code {
             false
         };
         self.rewritten.clear();
+        self.x64_features.store(0, Ordering::Release);
         Ok(flushed)
     }
 
@@ -182,10 +214,11 @@ impl Code {
             .entries
             .extract_if(.., |&(_, isa), _| isa == Isa::X64)
             .collect();
+        let base_target = self.target;
         self.arena.withdraw_batch(
-            stale
-                .iter()
-                .map(|((entry, isa), code)| (*isa, *entry, code.native_entry())),
+            stale.iter().map(|((entry, isa), code)| {
+                (*isa, *entry, Self::admit_entry_for(base_target, code))
+            }),
         );
         for ((entry, isa), code) in stale {
             self.admitted.remove(&(entry, isa));
@@ -219,7 +252,7 @@ impl Code {
     /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer
     /// 排空。不可衔接的产物不进跳转表，每次都从 Rust 入场核对。
     pub(super) fn admit_native(&mut self, executable: &Arc<Executable>) -> io::Result<()> {
-        let entry = executable.native_entry();
+        let entry = self.admit_entry(executable);
         if entry == 0 {
             return Ok(());
         }
@@ -231,7 +264,7 @@ impl Code {
 
     /// 跳转表仍指向该产物：自准入以来没有撤销或撤下准入的事件，入场不必再核对。
     pub(super) fn is_admitted(&self, executable: &Executable) -> bool {
-        let entry = executable.native_entry();
+        let entry = self.admit_entry(executable);
         entry != 0 && self.tables.get(executable.isa(), executable.entry()) == entry
     }
 
@@ -310,6 +343,10 @@ impl Code {
         };
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
+        let features = u32::from(executable.x64_features());
+        if features != 0 {
+            self.x64_features.fetch_or(features, Ordering::Release);
+        }
         let entry = executable.entry();
         let isa = executable.isa();
         for segment in executable.source_reads() {
@@ -338,6 +375,10 @@ impl Code {
         let target = self.target_for(source.isa());
         let artifact = Compiler::compile(source, target).map_err(io::Error::other)?;
         let executable = self.arena.publish(&artifact)?;
+        let features = u32::from(executable.x64_features());
+        if features != 0 {
+            self.x64_features.fetch_or(features, Ordering::Release);
+        }
         self.retired.push(Arc::clone(&executable));
         Ok(executable)
     }

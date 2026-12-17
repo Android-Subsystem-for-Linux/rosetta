@@ -72,6 +72,20 @@ guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_S
 a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
 lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
+return_cache = const Frame::RETURN_CACHE,
+x64_features = const Frame::X64_FEATURES,
+x64_dirty = const Frame::X64_DIRTY,
+view_zero_ymm_bit = const shim_abi::EXECUTION_VIEW_ZERO_YMM.trailing_zeros(),
+view_zero_x87_bit = const shim_abi::EXECUTION_VIEW_ZERO_X87.trailing_zeros(),
+feature_ymm_bit = const Frame::X64_FEATURE_YMM.trailing_zeros(),
+feature_x87_bit = const Frame::X64_FEATURE_X87.trailing_zeros(),
+feature_ymm_hi_bit = const (32 + Frame::X64_FEATURE_YMM.trailing_zeros()),
+feature_x87_hi_bit = const (32 + Frame::X64_FEATURE_X87.trailing_zeros()),
+dirty_ymm_bit = const Frame::X64_DIRTY_YMM.trailing_zeros(),
+dirty_x87_bit = const Frame::X64_DIRTY_X87.trailing_zeros(),
+dirty_ymm_mask = const Frame::X64_DIRTY_YMM,
+dirty_x87_mask = const Frame::X64_DIRTY_X87,
+dirty_all = const Frame::X64_DIRTY_ALL,
 breakpoint_1 = const ExitKind::X64Breakpoint.encode(1),
 execution_enter = const ExitKind::ExecutionEnter.encode(4),
 execution_return = const ExitKind::ExecutionReturn.encode(4),
@@ -413,6 +427,13 @@ pub(super) fn fault_return_address(dit: bool) -> u64 {
     } else {
         shim_restore_host as *const () as u64
     }
+}
+
+pub(super) fn interwork_bridge_return() -> u64 {
+    unsafe extern "C" {
+        fn shim_interwork_bridge_return();
+    }
+    shim_interwork_bridge_return as *const () as u64
 }
 
 /// 最终 Frame 为 A64 时返回当前托管 PSTATE；dit=true 还托管真实 DIT，x64 Frame

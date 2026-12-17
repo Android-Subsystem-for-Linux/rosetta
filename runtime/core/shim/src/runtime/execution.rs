@@ -173,6 +173,7 @@ impl ExecutionThread {
             frame.tables = [0; 2];
             frame.lookup = [0; 2];
             frame.lookup_scratch = [0; 2];
+            frame.return_cache = 0;
             frame.interwork = 0;
             let exit_code = std::mem::take(&mut frame.exit_code);
             if let Some(stop) = result? {

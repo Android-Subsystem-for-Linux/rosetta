@@ -63,6 +63,7 @@ impl Compiler {
         if source.isa() == Isa::A64 && !shadows.is_empty() {
             aliases.claim_saved_gprs(shadows.carriers());
         }
+        let x64_features = Self::x64_features(source.isa(), &instructions);
         let try_emit = |source: Source,
                         deferred: Vec<u64>,
                         aliases: aliases::Aliases,
@@ -79,8 +80,14 @@ impl Compiler {
             };
             let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows)?;
             let verified = compiler.shadows.clone();
-            let artifact =
-                compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)?;
+            let artifact = compiler.into_artifact(
+                source,
+                target,
+                entry_pc,
+                instructions.len(),
+                deferred,
+                x64_features,
+            )?;
             Ok((artifact, verified))
         };
         let (artifact, verified) = try_emit(source, deferred, aliases, &shadows)?;
@@ -210,6 +217,7 @@ impl Compiler {
         entry_pc: u64,
         instruction_count: usize,
         deferred: Vec<u64>,
+        x64_features: u8,
     ) -> Result<Artifact, CompileError> {
         let chain_offset = self.chain_offset()?;
         let atomic_resumes = self.atomic_resume_offsets()?;
@@ -236,6 +244,7 @@ impl Compiler {
             rebase_safe,
             guest_pc_relocations: self.guest_pc_relocations,
             exit_slots,
+            x64_features,
         })
     }
 

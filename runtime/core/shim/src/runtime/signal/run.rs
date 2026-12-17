@@ -30,11 +30,19 @@ impl Registration {
             return Err(io::Error::from_raw_os_error(error));
         }
         self.ensure_atomic_wake()?;
+        static CONSERVATIVE_X64_FEATURES: AtomicU32 =
+            AtomicU32::new((Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87) as u32);
         let forget_before = tables.map(|_| super::super::native::LookupCache::forget_epoch());
-        frame.lookup = match tables {
+        let (lookup, return_cache) = match tables {
             Some(tables) => self.lookup.bases(tables.id())?,
             None => super::super::native::LookupCache::empty(),
         };
+        frame.lookup = lookup;
+        frame.return_cache = return_cache;
+        let original_x64_features = frame.x64_features;
+        if original_x64_features == 0 {
+            frame.x64_features = std::ptr::from_ref(&CONSERVATIVE_X64_FEATURES) as u64;
+        }
         let slot = self.slot();
         if frame.isa() == Isa::X64 && !atomic_sync::is_x64_enabled() {
             atomic_sync::enable_x64();
@@ -71,6 +79,7 @@ impl Registration {
             self.atomic.release();
         }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
+        frame.x64_features = original_x64_features;
         // SAFETY: native已返回且active已撤下，同线程handler不再改写本次结果。
         if let Some(error) = unsafe { *active.failed.get() } {
             return Err(io::Error::other(error));
@@ -92,6 +101,10 @@ impl Registration {
         let error = self.slot().error.load(Ordering::Acquire);
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
+        }
+        // A64 离场（含故障/中断恢复）会将 A64 硬件 q16..q31 存入 Frame.q[16..32]，须标记 YMM 脏。
+        if frame.isa() == Isa::A64 {
+            frame.x64_dirty |= u64::from(Frame::X64_DIRTY_YMM);
         }
         if let Some(fault) = fault {
             return Ok(Some(Stop::Fault(fault)));

@@ -81,6 +81,7 @@ pub(super) struct PublishData<'a> {
     pub chain_offset: Option<u32>,
     pub atomic_resumes: &'a [(u64, u32)],
     pub exit_slots: &'a [ExitSlot],
+    pub x64_features: u8,
 }
 
 impl<'a> PublishData<'a> {
@@ -95,6 +96,7 @@ impl<'a> PublishData<'a> {
             chain_offset: artifact.chain_offset(),
             atomic_resumes: artifact.atomic_resumes(),
             exit_slots: artifact.exit_slots(),
+            x64_features: artifact.x64_features(),
         }
     }
 
@@ -109,6 +111,7 @@ impl<'a> PublishData<'a> {
             chain_offset: package.chain_offset,
             atomic_resumes: &package.atomic_resumes,
             exit_slots: &package.exit_slots,
+            x64_features: package.x64_features,
         }
     }
 }
@@ -428,8 +431,14 @@ impl Arena {
             LinkSite::Branch { offset, vacant } => {
                 let write_va = mapping.write.as_ptr() as u64 + offset as u64;
                 let execute_va = mapping.execute.as_ptr() as u64 + offset as u64;
-                let word = ExitSlot::encode_branch(execute_va, target.unwrap_or(vacant))
-                    .expect("arena budget fits ARM64 B reach");
+                // 目标落在 Arena ±128 MiB 之外（如 libshim.so 的 shim_interwork_bridge_return）
+                // 时回退离场桩，由 JumpTables 动态跳转。
+                let word = target
+                    .and_then(|target| ExitSlot::encode_branch(execute_va, target))
+                    .unwrap_or_else(|| {
+                        ExitSlot::encode_branch(execute_va, vacant)
+                            .expect("arena budget fits ARM64 B reach")
+                    });
                 Self::store_branch_word(mapping, offset, word);
                 // SAFETY: `write_va` 指向本 Arena 有效写映射内刚写入的 4 字节指令。
                 unsafe { asm::clean_dcache_line(write_va) };
@@ -578,9 +587,9 @@ impl Arena {
                 }
                 let site_va = execute_base + u64::from(slot.offset);
                 let vacant_va = execute_base + u64::from(vacant);
-                if entry != 0 {
-                    let word = ExitSlot::encode_branch(site_va, entry)
-                        .expect("arena budget fits ARM64 B reach");
+                if entry != 0
+                    && let Some(word) = ExitSlot::encode_branch(site_va, entry)
+                {
                     Self::store_branch_word(&self.mapping, at, word);
                 }
                 LinkSite::Branch {

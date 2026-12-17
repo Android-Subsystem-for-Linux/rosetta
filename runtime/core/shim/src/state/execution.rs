@@ -116,6 +116,7 @@ impl Frame {
         self.fpsr = 0;
         self.deferred = [0; 4];
         self.isa = Self::isa_index(Isa::X64) as u64;
+        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
     }
 
     pub fn execution_registers(&self) -> ExecutionRegisters {
@@ -173,6 +174,7 @@ impl Frame {
         self.gpr[1] = detail;
         self.isa = Self::isa_index(Isa::A64) as u64;
         self.execution.state.registers = 0;
+        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
     }
 }
 
@@ -240,6 +242,7 @@ impl Frame {
             };
         }
         self.isa = Self::isa_index(Isa::X64) as u64;
+        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
     }
 }
 

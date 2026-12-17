@@ -18,12 +18,46 @@ use std::{
 /// 见 [`Self::forget`]。
 pub(in crate::runtime) struct LookupCache {
     region: Region,
+    /// 64 字节对齐的 16 项 `bridge_return` 返回缓存（256 B = 4 缓存行），每项为 `(!pc, entry)`；
+    /// `bridge_return` 保证 `pc < 2^47`，`!pc` 高 17 位全 1，`0` 永不匹配合法 `!pc`。
+    return_cache: ReturnCache,
     /// 缓存里的入口属于哪一组跳转表（[`super::JumpTables`] 的 id）；0 表示没有。
     /// 只由所属线程在入场前改写。
     tables: AtomicU64,
 }
 
 const ENTRIES: usize = 1 << JumpLayout::LOOKUP_BITS;
+const RETURN_ENTRIES: usize = 16;
+
+#[repr(C, align(64))]
+struct ReturnCache([AtomicU64; RETURN_ENTRIES * 2]);
+
+impl ReturnCache {
+    const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; RETURN_ENTRIES * 2])
+    }
+
+    const fn index(pc: u64) -> usize {
+        ((pc ^ (pc >> 4)) & (RETURN_ENTRIES as u64 - 1)) as usize
+    }
+
+    fn pc(&self, index: usize) -> &AtomicU64 {
+        &self.0[index * 2]
+    }
+
+    fn base(&self) -> u64 {
+        self.0.as_ptr() as u64
+    }
+
+    fn clear(&self) {
+        for slot in &self.0 {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+const _: () = assert!(core::mem::align_of::<ReturnCache>() == 64);
+const _: () = assert!(core::mem::size_of::<ReturnCache>() == 256);
 
 /// 全部执行线程的查找缓存。跳转表项撤下或被替换时逐个清空对应项。
 static CACHES: Mutex<Vec<Weak<LookupCache>>> = Mutex::new(Vec::new());
@@ -37,6 +71,7 @@ impl LookupCache {
         let cache = Self {
             // 每半按自身大小对齐：x64 生成码用 BFI 把 PC 低位直接插入基址。
             region: Region::aligned(4 * ENTRIES, 16 * ENTRIES)?,
+            return_cache: ReturnCache::new(),
             tables: AtomicU64::new(0),
         };
         cache.reset_vacant();
@@ -79,15 +114,20 @@ impl LookupCache {
         usize::from(isa == Isa::X64)
     }
 
-    /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 Frame.lookup 的基址。
-    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<[u64; 2]> {
+    /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 `Frame.lookup` 与
+    /// `Frame.return_cache` 的基址。
+    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<([u64; 2], u64)> {
         if self.tables.load(Ordering::Relaxed) != tables {
             // SAFETY: 所属线程尚未进入生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
             unsafe { self.region.clear() }?;
             self.reset_vacant();
+            self.return_cache.clear();
             self.tables.store(tables, Ordering::Relaxed);
         }
-        Ok([Isa::A64, Isa::X64].map(|isa| self.base(isa)))
+        Ok((
+            [Isa::A64, Isa::X64].map(|isa| self.base(isa)),
+            self.return_cache.base(),
+        ))
     }
 
     fn base(&self, isa: Isa) -> u64 {
@@ -96,10 +136,13 @@ impl LookupCache {
 
     /// 没有跳转表的执行使用的缓存：生成码只在查表命中后写回，没有表就不会写，
     /// 全部项保持为空。
-    pub(in crate::runtime) fn empty() -> [u64; 2] {
+    pub(in crate::runtime) fn empty() -> ([u64; 2], u64) {
         static EMPTY: OnceLock<LookupCache> = OnceLock::new();
         let cache = EMPTY.get_or_init(|| Self::new().expect("empty lookup cache"));
-        [Isa::A64, Isa::X64].map(|isa| cache.base(isa))
+        (
+            [Isa::A64, Isa::X64].map(|isa| cache.base(isa)),
+            cache.return_cache.base(),
+        )
     }
 
     /// 跳转表中 pc 的表项已经撤下或换成新入口之后调用，清空每个线程缓存的对应项。
@@ -111,10 +154,17 @@ impl LookupCache {
     pub(in crate::runtime) fn forget(isa: Isa, pc: u64) {
         FORGET_EPOCH.fetch_add(1, Ordering::SeqCst);
         let index = JumpLayout::lookup_index(isa, pc);
+        let return_index = (isa == Isa::X64).then(|| ReturnCache::index(pc));
         for cache in Self::live() {
             cache
                 .pc(isa, index)
                 .store(JumpLayout::lookup_vacant(isa, index), Ordering::Relaxed);
+            if let Some(return_index) = return_index {
+                cache
+                    .return_cache
+                    .pc(return_index)
+                    .store(0, Ordering::Relaxed);
+            }
         }
     }
 
@@ -126,6 +176,7 @@ impl LookupCache {
         // SAFETY: 所属线程已退出生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
         unsafe { self.region.clear() }?;
         self.reset_vacant();
+        self.return_cache.clear();
         Ok(())
     }
 
@@ -139,8 +190,12 @@ impl LookupCache {
                 // SAFETY: 沿用 `clear` 前提：使用 `tables` 的全部执行者已排空。
                 unsafe { cache.region.clear() }?;
                 cache.reset_vacant();
+                cache.return_cache.clear();
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -88,8 +88,9 @@ pub struct Frame {
     pub(crate) exit_code: u64,
     /// 执行映像入口写入的 bridge 返回地址与直接调用缓存地址，进入时并入 `execution`。
     pub(crate) execution_binding: [u64; 2],
+    /// 宿主侧只读 `AtomicU32` 指针（位图：`X64_FEATURE_YMM` | `X64_FEATURE_X87`）；
     /// 保持 `execution` 与 `Frame` 按 16 字节对齐，满足 `zerocopy::IntoBytes` 无隐式填充。
-    pub(crate) _pad: u64,
+    pub(crate) x64_features: u64,
     /// 当前执行调用：A64 调用方现场与公开状态视图。`state.registers` 为 0 表示没有
     /// 调用，其余字段无效；A64 Frame 中非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
     pub(crate) execution: ExecutionCall,
@@ -112,11 +113,23 @@ pub struct Frame {
     pub(crate) lookup: [u64; 2],
     /// 出口查表后填缓存时暂存的表项地址与入口。
     pub(crate) lookup_scratch: [u64; 2],
+    /// 本执行线程 16 项 L1D 驻留 `bridge_return` 返回缓存基址；入场写入。
+    pub(crate) return_cache: u64,
+    /// 本 Frame 中 x64 高半部 YMM（bit 0）与 x87/MMX（bit 1）是否可能非零。
+    pub(crate) x64_dirty: u64,
 }
 
 impl Frame {
     pub const NZCV_MASK: u64 = 0xf000_0000;
     pub const DIT_MASK: u64 = 1 << 24;
+    /// 地址空间已编译过会读写 YMM 高 128 位的 x64 指令（256 位 VEX / VEXTRACT*128 / XSAVE）。
+    pub const X64_FEATURE_YMM: u8 = 1 << 0;
+    /// 地址空间已编译过会读写 `Frame.x87` 的 x64 指令（x87 / MMX / FXSAVE / XSAVE）。
+    pub const X64_FEATURE_X87: u8 = 1 << 1;
+    /// `Frame.x64_dirty` 位图：bit 0 = YMM 高半部可能非零，bit 1 = x87/MMX 可能非零。
+    pub const X64_DIRTY_YMM: u8 = 1 << 0;
+    pub const X64_DIRTY_X87: u8 = 1 << 1;
+    pub const X64_DIRTY_ALL: u8 = Self::X64_DIRTY_YMM | Self::X64_DIRTY_X87;
 
     pub fn new(isa: Isa) -> Self {
         Self {
@@ -152,12 +165,18 @@ impl Frame {
             window_size: 0,
             exit_code: 0,
             execution_binding: [0; 2],
-            _pad: 0,
+            x64_features: 0,
             execution: ExecutionCall::default(),
             ic_count: 0,
             ic_lines: [0; Self::IC_LINES],
             lookup: [0; 2],
             lookup_scratch: [0; 2],
+            return_cache: 0,
+            x64_dirty: if isa == Isa::X64 {
+                0
+            } else {
+                u64::from(Self::X64_DIRTY_ALL)
+            },
         }
     }
 
@@ -174,6 +193,7 @@ impl Frame {
         self.exit_code = 0;
         self.ic_count = 0;
         self.execution.state.registers = 0;
+        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
     }
 
     pub fn isa(&self) -> Isa {
@@ -232,11 +252,14 @@ impl Frame {
     pub const INTERWORK_CALLBACK_RETURN: u32 = 28;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
+    pub const X64_FEATURES: u32 = core::mem::offset_of!(Self, x64_features) as u32;
     pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
     pub const LOOKUP: u32 = core::mem::offset_of!(Self, lookup) as u32;
     pub const LOOKUP_SCRATCH: u32 = core::mem::offset_of!(Self, lookup_scratch) as u32;
+    pub const RETURN_CACHE: u32 = core::mem::offset_of!(Self, return_cache) as u32;
+    pub const X64_DIRTY: u32 = core::mem::offset_of!(Self, x64_dirty) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
@@ -245,3 +268,7 @@ const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 // 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
 const _: () = assert!((Frame::LOOKUP_SCRATCH as usize + 16) < 4096 * 8);
+const _: () = assert!((Frame::X64_DIRTY as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::X64_FEATURES.is_multiple_of(8));
+const _: () = assert!(Frame::RETURN_CACHE.is_multiple_of(8));
+const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(8));

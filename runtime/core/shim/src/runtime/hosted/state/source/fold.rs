@@ -14,11 +14,27 @@ use shim_abi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge}
 use zerocopy::FromBytes;
 
 impl State {
-    /// x64 单指令产物或 A64 四指令 PLT 产物才可能折叠。
+    /// x64 单指令产物、CET `.plt.sec`（`ENDBR64 + JMP/CALL [m64]`）或 A64 四指令 PLT 产物才可能折叠。
     pub(super) fn may_fold(block: &Block) -> bool {
         let instructions = block.instructions();
         match block.source().isa() {
-            Isa::X64 => matches!(instructions, [instruction] if instruction.pc == block.entry()),
+            Isa::X64 => match instructions {
+                [instruction] => instruction.pc == block.entry(),
+                [nop, jump] => {
+                    nop.pc == block.entry()
+                        && matches!(nop.operation, Operation::Nop)
+                        && nop.next_pc() == jump.pc
+                        && matches!(
+                            jump.operation,
+                            Operation::X64Jump {
+                                target: Operand::Memory(_),
+                            } | Operation::X64Call {
+                                target: Operand::Memory(_),
+                            }
+                        )
+                }
+                _ => false,
+            },
             Isa::A64 => {
                 instructions.len() == 4
                     && instructions[0].pc == block.entry()
@@ -48,12 +64,19 @@ impl State {
                 None => block,
             });
         }
-        let instruction = &block.instructions()[0];
+        let instruction = match block.instructions() {
+            [instruction] => instruction,
+            [_, jump] => jump,
+            _ => return Ok(block),
+        };
         let reads = match instruction.operation {
             Operation::X64Jump {
                 target: Operand::Memory(address),
-            }
-            | Operation::X64Call {
+            } => match address.constant() {
+                Some((got_addr, _)) => Self::fold_x64_jump(space, bridge_cache, got_addr)?,
+                None => None,
+            },
+            Operation::X64Call {
                 target: Operand::Memory(address),
             } => match address.constant() {
                 Some((address, _)) => Self::fold_bytes(space, address, 8)?
@@ -72,6 +95,44 @@ impl State {
             Some(reads) => block.with_reads(reads),
             None => block,
         })
+    }
+
+    /// 折叠 x64 `JMP [got]`：先读 8 字节 GOT 目标；若目标可执行且首字节为 `0xcc`，继续监视该
+    /// `0xcc` 并探测直接调用缓存，穿透折叠为直达 `INTERWORK_BRIDGE_DIRECT`（区间重叠或不可监视时
+    /// 安全退回仅折叠 GOT）。
+    fn fold_x64_jump(
+        space: &mut AddressSpace,
+        bridge_cache: u64,
+        got_addr: u64,
+    ) -> io::Result<Option<Reads>> {
+        let Some(got_bytes) = Self::fold_bytes(space, got_addr, 8)? else {
+            return Ok(None);
+        };
+        let target_pc = u64::from_le_bytes(got_bytes.as_ref().try_into().expect("8-byte GOT"));
+        if bridge_cache != 0
+            && target_pc >> 47 == 0
+            && space
+                .mapping(target_pc)?
+                .is_some_and(|mapping| mapping.protection & libc::PROT_EXEC != 0)
+            && space.read_code(target_pc, 1).ok().as_deref() == Some(&[0xcc])
+            && let Some(int3_bytes) = Self::fold_bytes(space, target_pc, 1)?
+            && int3_bytes.as_ref() == [0xcc]
+            && let Some(bridge_reads) = Self::fold_bridge(space, bridge_cache, target_pc)?
+        {
+            let mut segments = Vec::with_capacity(2 + bridge_reads.segments().len());
+            segments.push((got_addr, Arc::clone(&got_bytes)));
+            segments.push((target_pc, int3_bytes));
+            segments.extend(
+                bridge_reads
+                    .segments()
+                    .iter()
+                    .map(|segment| (segment.start(), Arc::from(segment.bytes()))),
+            );
+            if let Ok(reads) = Reads::new(segments, bridge_reads.bridge()) {
+                return Ok(Some(reads));
+            }
+        }
+        Ok(Reads::new(vec![(got_addr, got_bytes)], None).ok())
     }
 
     /// 去写后读到的 length 字节；不能折叠时为 None。
@@ -122,3 +183,6 @@ impl State {
         Ok(Reads::new(reads, bridge).ok())
     }
 }
+
+#[cfg(test)]
+mod tests;

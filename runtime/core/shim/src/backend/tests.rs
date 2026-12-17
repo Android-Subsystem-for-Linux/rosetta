@@ -1,6 +1,7 @@
 //! 后端 x64 标志活跃性、延迟记录、栈恢复与向量发射回归测试。
 mod d5_fusion;
 mod d5_vector;
+mod interwork_features;
 
 use super::*;
 use crate::{

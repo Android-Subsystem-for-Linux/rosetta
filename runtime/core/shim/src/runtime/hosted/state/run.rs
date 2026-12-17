@@ -164,6 +164,7 @@ impl State {
         let frame = context.frame_mut();
         frame.window_size = self.window_size;
         frame.syscall_map = self.syscall_map.as_ptr() as u64;
+        frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
         // SAFETY: 沿用 `execute_code` 前提。
         unsafe { context.execute(execution, code, base, &self.control, Some(tables)) }.inspect_err(
             |error| {

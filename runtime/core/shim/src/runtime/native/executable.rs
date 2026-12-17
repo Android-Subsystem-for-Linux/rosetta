@@ -70,6 +70,7 @@ impl Executable {
             source_len,
             target: data.target,
             isa: source.isa(),
+            x64_features: data.x64_features,
         })
     }
 
@@ -152,6 +153,16 @@ impl Executable {
 
     pub(in crate::runtime) fn execution_entry(&self) -> Option<ExecutionBinding> {
         self.rare.as_deref().and_then(|rare| rare.execution_entry)
+    }
+
+    pub(in crate::runtime) fn x64_features(&self) -> u8 {
+        self.x64_features
+    }
+
+    pub(in crate::runtime) fn bridge_pc(&self) -> Option<u64> {
+        self.rare
+            .as_deref()
+            .and_then(|rare| rare.reads.bridge().map(|bridge| bridge.pc))
     }
 
     /// 与完整 `Source` 核对 ISA、执行入口、源码段及折叠读取是否完全一致。

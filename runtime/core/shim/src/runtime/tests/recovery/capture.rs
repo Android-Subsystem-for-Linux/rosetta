@@ -88,7 +88,9 @@ fn capture_child() {
     let executable = Arena::new(65536).unwrap().publish(&artifact).unwrap();
     let mut state = initial(artifact.source().isa());
     // 与 Registration::execute 相同的入场契约：没有跳转表时使用空查找缓存。
-    state.lookup = crate::runtime::native::LookupCache::empty();
+    let (lookup, return_cache) = crate::runtime::native::LookupCache::empty();
+    state.lookup = lookup;
+    state.return_cache = return_cache;
     let mut memory = super::super::Bytes([0u8; 64]);
     if case >= 18 {
         memory[8..16].copy_from_slice(&LOADED.to_le_bytes());

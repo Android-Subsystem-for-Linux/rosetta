@@ -23,6 +23,13 @@ impl Code {
         if space.execution_entry(code.entry(), code.isa()).ok() != Some(code.execution_entry()) {
             return false;
         }
+        if let Some(bridge_pc) = code.bridge_pc()
+            && bridge_pc != code.entry()
+            // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
+            && !unsafe { space.matches_code(bridge_pc, &[0xcc]) }
+        {
+            return false;
+        }
         code.source_segments().all(|(start, bytes)| {
             // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
             unsafe { space.matches_code(start, bytes) }
@@ -60,7 +67,8 @@ impl Code {
     /// 线程在下一个产物出口回到分派器并错过索引；旧 owner 留到下一次排空。
     pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
-            self.arena.withdraw(isa, entry, code.native_entry());
+            let admit = Self::admit_entry_for(self.target, &code);
+            self.arena.withdraw(isa, entry, admit);
             self.admitted.remove(&(entry, isa));
             for (start, bytes) in code.source_segments() {
                 let first = start / AddressSpace::PAGE_SIZE;
@@ -110,12 +118,13 @@ impl Code {
     }
 
     fn withdraw(&mut self, keys: Vec<(u64, Isa)>) {
+        let target = self.target;
         let entries = &self.entries;
         self.arena
             .withdraw_batch(keys.iter().filter_map(|key @ &(entry, isa)| {
                 entries
                     .get(key)
-                    .map(|code| (isa, entry, code.native_entry()))
+                    .map(|code| (isa, entry, Self::admit_entry_for(target, code)))
             }));
         for key in keys {
             self.admitted.remove(&key);
@@ -253,10 +262,11 @@ impl Code {
                 removed.push((isa, entry, code));
             }
         }
+        let target = self.target;
         self.arena.withdraw_batch(
             removed
                 .iter()
-                .map(|(isa, entry, code)| (*isa, *entry, code.native_entry())),
+                .map(|(isa, entry, code)| (*isa, *entry, Self::admit_entry_for(target, code))),
         );
         self.retired
             .extend(removed.into_iter().map(|(_, _, code)| code));

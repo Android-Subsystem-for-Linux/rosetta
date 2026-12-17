@@ -57,11 +57,13 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
             jmpbuf: ptr::null(),
             view: ExecutionStateView::default(),
             floating: run::empty_floating(),
+            floating_values_zero: true,
             floating_live: 0,
             outer: run::current_run(),
         };
         run::bind(&mut state, emu);
-        floating::import(emu, &mut state.floating);
+        let x87_zero = floating::import(emu, &mut state.floating, &mut state.floating_values_zero);
+        state.view.flags = run::view_flags(emu, x87_zero);
         let init_status = state.floating.status;
         let init_mxcsr = state.floating.mxcsr;
         run::set_current_run(&mut state);
@@ -71,7 +73,7 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
 
         let event = execution::call()(target as u64, &state.view);
         if event.exit == ExecutionExit::Returned {
-            sync_returned_floating(emu, &state.floating, init_status, init_mxcsr);
+            sync_returned_floating(emu, &state.floating, init_status, init_mxcsr, x87_zero);
             compiler_fence(Ordering::Release);
             state.floating_live = 0;
             compiler_fence(Ordering::SeqCst);
@@ -80,7 +82,7 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
             restore_caller(emu, saved);
             return;
         }
-        dyna_call_slow(emu, &mut state, event, saved);
+        dyna_call_slow(emu, &mut state, event, saved, x87_zero);
     }
 }
 
@@ -89,12 +91,18 @@ unsafe fn dyna_call_slow(
     state: &mut run::RunState,
     first_event: ExecutionEvent,
     saved: SavedCaller,
+    x87_zero: bool,
 ) {
     // SAFETY: 哨兵返回地址已由 `EXECUTION_CALL` 压入 x64 栈；按 `Run` 同一循环跑至
     // `Returned` 或 `quit != 0`，退出清理与原始 `DynaCall` 一致。
     unsafe {
         let mut current_emu = emu;
-        floating::export(current_emu, &state.floating);
+        floating::export(
+            current_emu,
+            &state.floating,
+            x87_zero,
+            Some(&mut state.floating_values_zero),
+        );
         compiler_fence(Ordering::SeqCst);
         state.floating_live = 0;
         compiler_fence(Ordering::SeqCst);
@@ -125,12 +133,13 @@ unsafe fn sync_returned_floating(
     floating_state: &shim_abi::ExecutionFloatingPoint,
     init_status: u64,
     init_mxcsr: u32,
+    x87_zero: bool,
 ) {
     // SAFETY: `emu` 有效；FTW 非空（例如 long double 返回）时导出完整 x87 栈。
     unsafe {
         let tags = (floating_state.status >> 32) as u16;
         if tags != TAGS_ALL_EMPTY {
-            floating::export(emu, floating_state);
+            floating::export(emu, floating_state, x87_zero, None);
             return;
         }
         if floating_state.status != init_status {

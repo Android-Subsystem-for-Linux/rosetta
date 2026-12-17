@@ -3,15 +3,33 @@
 //! 累积标志。栈为空的常见情形只搬控制字与 MMX 槽；栈非空时才逐寄存器转换。
 
 use crate::ffi::box64::{fpu_ld_t, x64emu_s};
+use core::cell::Cell;
 use shim_abi::ExecutionFloatingPoint;
 
 const TAGS_ALL_EMPTY: u16 = 0xffff;
 const NAN: u64 = 0x7ff0_0000_0000_0000;
 
+// `Cell<bool>` 无析构，const 初始化不注册 TLS 析构器，信号处理器可安全写回。
+thread_local! {
+    static FPU_LD_DIRTY: Cell<bool> = const { Cell::new(true) };
+}
+
+/// 标记本线程的 `x64emu_t.fpu_ld` 可能含有非零缓存引用，下次导出须清零。
+pub fn mark_fpu_ld_dirty() {
+    FPU_LD_DIRTY.set(true);
+}
+
+/// 将 `emu` 的 x87/MMX/MXCSR 导入公开状态，返回入场时是否满足 `FTW == 0xffff` 且全部
+/// MMX 寄存器全零（即调用方可在 `ExecutionStateView.flags` 置 `EXECUTION_VIEW_ZERO_X87`）。
+///
 /// # Safety
 ///
 /// `emu` 必须指向有效的 x64emu_t；`floating` 必须是本线程本次执行的公开状态。
-pub unsafe fn import(emu: *mut x64emu_s, floating: &mut ExecutionFloatingPoint) {
+pub unsafe fn import(
+    emu: *mut x64emu_s,
+    floating: &mut ExecutionFloatingPoint,
+    values_are_zero: &mut bool,
+) -> bool {
     // SAFETY: 调用方保证 `emu` 指向有效的 x64emu_t；所有读取都是普通字段。
     unsafe {
         let top = (*emu).top & 7;
@@ -24,19 +42,38 @@ pub unsafe fn import(emu: *mut x64emu_s, floating: &mut ExecutionFloatingPoint) 
         floating.mxcsr = (*emu).mxcsr.x32;
         if tags != TAGS_ALL_EMPTY {
             import_stack(emu, floating);
-            return;
+            *values_are_zero = false;
+            return false;
+        }
+        let mut mmx_or = 0u64;
+        for index in 0..8 {
+            mmx_or |= (*emu).mmx[index].q;
+        }
+        if mmx_or == 0 {
+            if !*values_are_zero {
+                floating.values = [[0; 16]; 8];
+                *values_are_zero = true;
+            }
+            return true;
         }
         for (index, value) in floating.values.iter_mut().enumerate() {
             value[..8].copy_from_slice(&(*emu).mmx[index].q.to_ne_bytes());
             value[8..].fill(0);
         }
+        *values_are_zero = false;
+        false
     }
 }
 
 /// # Safety
 ///
 /// 同 [`import`]；`floating` 由同一个执行线程写入。
-pub unsafe fn export(emu: *mut x64emu_s, floating: &ExecutionFloatingPoint) {
+pub unsafe fn export(
+    emu: *mut x64emu_s,
+    floating: &ExecutionFloatingPoint,
+    was_zero: bool,
+    values_are_zero: Option<&mut bool>,
+) {
     // SAFETY: 同 `import`；写入的都是 x64emu_t 的普通字段。
     unsafe {
         let tags = (floating.status >> 32) as u16;
@@ -47,13 +84,29 @@ pub unsafe fn export(emu: *mut x64emu_s, floating: &ExecutionFloatingPoint) {
         (*emu).mxcsr.x32 = floating.mxcsr;
         if tags != TAGS_ALL_EMPTY {
             export_stack(emu, floating);
+            FPU_LD_DIRTY.set(true);
+            if let Some(zero) = values_are_zero {
+                *zero = false;
+            }
             return;
         }
         (*emu).fpu_stack = 0;
+        let mut all_or = 0u64;
+        for value in &floating.values {
+            all_or |= u64::from_ne_bytes(value[..8].try_into().unwrap());
+            all_or |= u64::from_ne_bytes(value[8..].try_into().unwrap());
+        }
+        if let Some(zero) = values_are_zero {
+            *zero = all_or == 0;
+        }
+        if was_zero && all_or == 0 && !FPU_LD_DIRTY.get() {
+            return;
+        }
         for (index, value) in floating.values.iter().enumerate() {
             (*emu).mmx[index].q = u64::from_ne_bytes(value[..8].try_into().unwrap());
             (*emu).fpu_ld[index].uref = 0;
         }
+        FPU_LD_DIRTY.set(false);
     }
 }
 

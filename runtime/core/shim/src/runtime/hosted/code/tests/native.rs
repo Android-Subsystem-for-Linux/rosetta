@@ -305,3 +305,85 @@ fn exclusive_artifacts_do_not_enter_the_jump_table() {
     assert!(!catalog.code.is_admitted(&executable));
     drop(permit);
 }
+
+#[test]
+fn execution_return_admits_interwork_bridge_return_directly_unless_dit() {
+    use crate::execution::ExecutionBinding;
+    use shim_abi::{EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig};
+
+    let (image, ret_pc) = (0x2000u64, 0x2000u64 + EXECUTION_RETURN as u64);
+    let config = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        ..ExecutionConfig::default()
+    };
+    let binding = ExecutionBinding::at(image, EXECUTION_RETURN as u64, &config).unwrap();
+    let branch_site =
+        |code: &Code, index: usize| match code.arena.exit_slots_for(Isa::A64, ret_pc)[index] {
+            LinkSite::Branch { offset, vacant } => (offset, vacant),
+            other => panic!("expected Branch exit slot, got {other:?}"),
+        };
+
+    // 1. 非 DIT：EXECUTION_RETURN 准入后在 JumpTables 指向 shim_interwork_bridge_return，
+    //    且指向它的同 ISA 分支出口槽因超出 Arena ±128 MiB 范围而安全保持离场桩（不 panic）。
+    let mut catalog = Catalog::new();
+    let _brancher = catalog.publish(0x1000, 0x1400_0401); // B 0x2004
+    let (branch_slot, branch_vacant) = branch_site(&catalog.code, 0);
+    let ret_source = Source::for_execution_entry(ret_pc, binding).unwrap();
+    let ret_exec = catalog
+        .code
+        .publish(Block::linear(ret_source, A64Features::new(false, false)).unwrap())
+        .unwrap();
+    let permit = catalog.control.enter().unwrap().unwrap();
+    catalog.code.admit_native(&ret_exec).unwrap();
+    let direct = crate::runtime::asm::interwork_bridge_return();
+    assert_eq!(catalog.slot(ret_pc), direct);
+    assert!(catalog.code.is_admitted(&ret_exec));
+    assert_eq!(
+        catalog.code.arena.read_branch_target(branch_slot),
+        branch_vacant
+    );
+    drop(permit);
+
+    // 发布在准入之后的调用方同样安全保持离场桩；unadmit 与 revoke 均精准清零 JumpTables。
+    let _late = catalog.publish(0x1008, 0x1400_03ff); // B 0x2004
+    let (late_slot, late_vacant) = branch_site(&catalog.code, 1);
+    assert_eq!(
+        catalog.code.arena.read_branch_target(late_slot),
+        late_vacant
+    );
+    catalog.code.unadmit(ret_pc..ret_pc + 4);
+    assert_eq!(
+        (catalog.slot(ret_pc), catalog.code.is_admitted(&ret_exec)),
+        (0, false)
+    );
+    catalog.code.admit_native(&ret_exec).unwrap();
+    catalog.code.revoke(ret_pc, Isa::A64);
+    assert_eq!(catalog.slot(ret_pc), 0);
+
+    // 2. DIT 模式：保持常规产物入口，不直跳 shim_interwork_bridge_return。
+    let dit_features = A64Features::new(true, false);
+    let dit_target = Target::new(dit_features, dit_features).unwrap();
+    assert_eq!(
+        Code::admit_entry_for(dit_target, &ret_exec),
+        ret_exec.native_entry()
+    );
+    assert_ne!(Code::admit_entry_for(dit_target, &ret_exec), direct);
+    if Arena::host_features().dit() {
+        let mut dit_code = Code::new(dit_target, Code::ARENA_BYTES, None).unwrap();
+        let dit_exec = dit_code
+            .publish(
+                Block::linear(
+                    Source::for_execution_entry(ret_pc, binding).unwrap(),
+                    dit_features,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        dit_code.admit_native(&dit_exec).unwrap();
+        assert_eq!(
+            dit_code.tables().get(Isa::A64, ret_pc),
+            dit_exec.native_entry()
+        );
+        assert!(dit_code.is_admitted(&dit_exec));
+    }
+}

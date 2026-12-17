@@ -70,6 +70,7 @@ pub struct Executable {
     source_len: u32,
     target: Target,
     isa: Isa,
+    x64_features: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<Executable>() <= 104);

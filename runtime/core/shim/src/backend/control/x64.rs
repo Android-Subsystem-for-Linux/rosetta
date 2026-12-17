@@ -58,6 +58,13 @@ impl Compiler {
                 .x64_address_width
                 .expect("validated x64 target")
                 .is_canonical(address);
+            if canonical
+                && self.native.is_some()
+                && let Some(bridge) = self.reads.bridge().filter(|bridge| bridge.pc == address)
+            {
+                self.emit_bridge_direct(Pc::Guest(instruction.pc), bridge);
+                return Ok(());
+            }
             return self.exit(
                 if canonical {
                     ExitKind::Jump

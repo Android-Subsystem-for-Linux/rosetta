@@ -48,6 +48,7 @@ pub struct Artifact {
     pub(super) rebase_safe: bool,
     pub(super) guest_pc_relocations: Vec<GuestPcRelocation>,
     pub(super) exit_slots: Vec<ExitSlot>,
+    pub(super) x64_features: u8,
 }
 
 impl Artifact {
@@ -74,6 +75,7 @@ impl Artifact {
             rebase_safe: self.rebase_safe,
             guest_pc_relocations: self.guest_pc_relocations.clone(),
             exit_slots: self.exit_slots.clone(),
+            x64_features: self.x64_features,
         }
     }
 
@@ -197,5 +199,9 @@ impl Artifact {
 
     pub fn instruction_count(&self) -> usize {
         self.instruction_count
+    }
+
+    pub fn x64_features(&self) -> u8 {
+        self.x64_features
     }
 }

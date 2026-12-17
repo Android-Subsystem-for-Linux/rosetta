@@ -102,7 +102,12 @@ impl Default for ExecutionFloatingPoint {
 
 /// 禁用本线程的 x64 高频 SYSCALL 直通（例如启用了 PR_SET_SYSCALL_USER_DISPATCH）。
 pub const EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL: u64 = 1 << 0;
-pub const EXECUTION_VIEW_FLAGS_MASK: u64 = EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL;
+/// 调用方声明入场时 `ExecutionRegisters.vectors[16..32]`（YMM 高 128 位）全零。
+pub const EXECUTION_VIEW_ZERO_YMM: u64 = 1 << 1;
+/// 调用方声明入场时 `FTW == 0xffff` 且 `ExecutionFloatingPoint.values[0..8]` 全零。
+pub const EXECUTION_VIEW_ZERO_X87: u64 = 1 << 2;
+pub const EXECUTION_VIEW_FLAGS_MASK: u64 =
+    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL | EXECUTION_VIEW_ZERO_YMM | EXECUTION_VIEW_ZERO_X87;
 
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
 /// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。

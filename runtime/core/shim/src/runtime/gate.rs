@@ -111,15 +111,39 @@ impl Gate {
         let scalars = [frame.flags, frame.pc];
         let segments = frame.execution_segments();
         let floating = frame.execution_floating_point();
+        // SAFETY: `frame.x64_features` 为 0 或指向地址空间存活的只读 `AtomicU32`。
+        let features = unsafe { Self::x64_features(frame) };
+        let zero_ymm = view.flags & shim_abi::EXECUTION_VIEW_ZERO_YMM != 0
+            && (features & u32::from(Frame::X64_FEATURE_YMM)) == 0;
         // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
         unsafe {
             Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
             Self::write(window, view.registers + 128, scalars.as_bytes())?;
-            Self::write(window, view.registers + 144, frame.q.as_bytes())?;
+            if zero_ymm {
+                static ZERO_YMM: [[u8; 16]; 16] = [[0; 16]; 16];
+                Self::write(window, view.registers + 144, frame.q[..16].as_bytes())?;
+                Self::write(window, view.registers + 400, ZERO_YMM.as_bytes())?;
+            } else {
+                Self::write(window, view.registers + 144, frame.q.as_bytes())?;
+            }
             Self::write(window, view.segments, segments.as_bytes())?;
             Self::write(window, view.floating_point, floating.as_bytes())?;
         }
         Ok(())
+    }
+
+    /// # Safety
+    /// `frame.x64_features` 为 0 或指向当前地址空间存活的 `AtomicU32`。
+    unsafe fn x64_features(frame: &Frame) -> u32 {
+        if frame.x64_features == 0 {
+            u32::from(Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87)
+        } else {
+            // SAFETY: 见函数前提。
+            unsafe {
+                (*(frame.x64_features as *const std::sync::atomic::AtomicU32))
+                    .load(std::sync::atomic::Ordering::Acquire)
+            }
+        }
     }
 
     /// 将当前 `Frame.execution`（288 B）写入 A64 栈 `sp_rec`，供直通 syscall 阻塞迁移、

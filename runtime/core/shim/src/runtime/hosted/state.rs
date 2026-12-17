@@ -16,7 +16,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -41,6 +41,8 @@ pub(super) struct State {
     watched_count: Arc<AtomicUsize>,
     /// 当前地址空间执行映像声明的 x64→A64 直通系统调用映射表（0 表示不直通，非零为 `a64_nr + 1`）。
     syscall_map: [AtomicU16; shim_abi::EXECUTION_SYSCALL_SLOTS],
+    /// 与 `Code.x64_features` 共享的只读特性位图，无锁传入 `Frame.x64_features`。
+    x64_features: Arc<AtomicU32>,
     instruction_line: u64,
     /// guest 窗口的起点；窗口在地址空间存续期间不移动。
     window_base: u64,
@@ -63,6 +65,7 @@ impl State {
         let window_size = space.capacity()?;
         let watched_count = space.watched_count();
         let code = Code::new(target, Code::ARENA_BYTES, cache_directory)?;
+        let x64_features = code.x64_features();
         let sentry_writes = (0..MAX_SENTRY_WRITE_SLOTS)
             .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
             .collect::<Vec<_>>()
@@ -83,6 +86,7 @@ impl State {
             watched_count,
             syscall_map: [const { AtomicU16::new(shim_abi::EXECUTION_SYSCALL_NONE) };
                 shim_abi::EXECUTION_SYSCALL_SLOTS],
+            x64_features,
             instruction_line: Self::cache_geometry()?,
             window_base,
             window_size,

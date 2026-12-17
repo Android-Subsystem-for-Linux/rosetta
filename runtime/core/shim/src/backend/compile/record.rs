@@ -208,4 +208,36 @@ impl Compiler {
         };
         self.emit(&rewritten)
     }
+
+    /// 扫描本块指令涉及的 x64 扩展状态特性位图（`Frame::X64_FEATURE_YMM` / `Frame::X64_FEATURE_X87`）。
+    pub(super) fn x64_features(isa: Isa, instructions: &[Instruction]) -> u8 {
+        if isa != Isa::X64 {
+            return 0;
+        }
+        const ALL: u8 = Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87;
+        let mut features = 0u8;
+        for instruction in instructions {
+            match instruction.operation {
+                Operation::Vex { wide: true, .. }
+                | Operation::Vex {
+                    operation: VectorOp::Extract128 { .. },
+                    ..
+                }
+                | Operation::VexMemory { wide: true, .. } => {
+                    features |= Frame::X64_FEATURE_YMM;
+                }
+                Operation::X87(_) | Operation::Mmx(_) | Operation::X64FxState { .. } => {
+                    features |= Frame::X64_FEATURE_X87;
+                }
+                Operation::X64XState { .. } => {
+                    features |= ALL;
+                }
+                _ => {}
+            }
+            if features == ALL {
+                break;
+            }
+        }
+        features
+    }
 }

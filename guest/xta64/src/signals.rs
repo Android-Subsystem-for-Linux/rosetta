@@ -52,8 +52,11 @@ fn synchronize() {
         // 导出只使用公开状态和 x64emu_t 的普通字段。
         unsafe {
             if !current.is_null() && (*current).floating_live != 0 {
-                floating::export((*current).emu, &(*current).floating);
+                floating::export((*current).emu, &(*current).floating, false, None);
             }
         }
     });
+    // 信号处理器（ucontext）可能改写 emu->ymm 或 emu->fpu_ld，保守退出跳过快速路径。
+    run::mark_ymm_dirty();
+    floating::mark_fpu_ld_dirty();
 }

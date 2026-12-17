@@ -260,6 +260,8 @@ ldr x16, [x28, #{entry}]
 br x16
 
 .p2align 4
+.global shim_interwork_bridge_return
+.hidden shim_interwork_bridge_return
 shim_interwork_bridge_return:
 // A64 现场：x0/x1 是返回值，SP 是记录。不触碰 NZCV，确保 _slow 保留完整 A64 PSTATE。
 ldr x16, [x28, #{ic_count}]
@@ -304,28 +306,29 @@ cmp x16, #0
 cset x25, eq
 mov x16, sp
 mov x26, x17
-// 提前计算 x64 LookupCache 槽地址并发出 L1D 预取，把 L2 延迟与寄存器及 FPCR 恢复重叠。
-ldr x29, [x28, #{lookup}+8]
-bfi x29, x26, #4, #{lookup_bits}
-prfm pldl1keep, [x29]
+// 定位 16 项 L1D 驻留返回缓存槽（256 B = 4 缓存行），绕开 256 KiB LookupCache。
+ldr x29, [x28, #{return_cache}]
+eor x23, x26, x26, lsr #4
+and x23, x23, #15
+add x29, x29, x23, lsl #4
 mov x2, x1
 ldp x3, x4, [x16, #{record_gpr}+0]
 add x4, x4, x25, lsl #3
 ldp x5, x12, [x16, #{record_gpr}+16]
 ldp x13, x14, [x16, #{record_gpr}+32]
 ldr x15, [x16, #{record_gpr}+48]
-ldp x23, x24, [x16, #{record_flags}]
-str x23, [x28, #{flags}]
-mrs x23, fpcr
-cmp x23, x24
-b.eq 6f
-msr fpcr, x24
-6:
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
-// 外层调用仍在 Frame 中（state.registers 非零）时直落热路径，冷搬运放末尾。
+ldp x23, x24, [x16, #{record_flags}]
+str x23, [x28, #{flags}]
+// 外层调用仍在 Frame 中（state.registers 非零）时直落热路径：bridge_direct 已设 FPCR=resume_fpcr，
+// 简单包装按 AAPCS64 保持 FPCR 不变，免除串行 MRS FPCR；停放/嵌套冷路径在 unpark 中读硬件 FPCR。
 ldr x23, [x28, #{call}]
 cbz x23, shim_bridge_return_unpark
+ldr x23, [x28, #{resume_fpcr}]
+cmp x23, x24
+b.eq 4f
+msr fpcr, x24
 4:
 str xzr, [x28, #{stack_record}]
 mov x23, #1
@@ -357,9 +360,26 @@ str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
 shim_bridge_return_lookup_miss:
-shim_interwork_fill_cache x26, x29, x24, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
-b shim_bridge_return_window
+shim_interwork_lookup x26, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
+// 先清标签哨兵 0 再写入口与 !PC，防止中途信号留下（旧 !PC，新入口）撕裂项；DMB 后重读跳转表叶。
+str xzr, [x29]
+str x16, [x29, #8]
+mvn x24, x26
+str x24, [x29]
+dmb ish
+ldr x24, [x17]
+eor x24, x24, x16
+cbz x24, shim_bridge_return_window
+str xzr, [x29]
+b shim_bridge_return_abort
 shim_bridge_return_unpark:
+mrs x23, fpcr
+cmp x23, x24
+b.eq 7f
+msr fpcr, x24
+7:
+mov x23, #{dirty_all}
+str x23, [x28, #{x64_dirty}]
 add x23, x16, #{record_call}
 add x24, x28, #{call}
 .irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
@@ -388,6 +408,12 @@ b 4b
 .hidden shim_bridge_return_slow
 shim_bridge_return_slow:
 shim_interwork_bridge_return_slow:
+// 从 JumpTables 直跳进入时跳过了 EXECUTION_RETURN 产物对 Frame.pc 的写入；全程不改写 NZCV。
+ldr x16, [x28, #{execution_binding}]
+cbnz x16, 9f
+mov x16, x30
+9:
+str x16, [x28, #{pc}]
 mov x16, #{execution_return}
 str x16, [x28, #{exit}]
 ldr x16, [x28, #{entry}]

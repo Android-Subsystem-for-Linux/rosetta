@@ -120,6 +120,18 @@ str x6, [x28, #{mxcsr}]
 ldp x5, x7, [x16, #16]
 add x17, x28, #{x87_ip}
 stp x5, x7, [x17]
+ldr x10, [x28, #{x64_features}]
+ldar w10, [x10]
+ldr x11, [x28, #{x64_dirty}]
+// x87/MMX 128 B：ZERO_X87=1 且未编译 x87/MMX 且本 Frame 已知干净时直接跳过。
+tbz x4, #{view_zero_x87_bit}, .Lenter_x87_dirty
+tbnz w10, #{feature_x87_bit}, .Lenter_x87_dirty
+tbz x11, #{dirty_x87_bit}, .Lenter_x87_done
+bic x11, x11, #{dirty_x87_mask}
+b .Lenter_x87_copy
+.Lenter_x87_dirty:
+orr x11, x11, #{dirty_x87_mask}
+.Lenter_x87_copy:
 ldp q16, q17, [x16, #32]
 ldp q18, q19, [x16, #64]
 ldp q20, q21, [x16, #96]
@@ -129,6 +141,7 @@ stp q16, q17, [x17, #0]
 stp q18, q19, [x17, #32]
 stp q20, q21, [x17, #64]
 stp q22, q23, [x17, #96]
+.Lenter_x87_done:
 shim_interwork_fpcr_from_mxcsr w6
 cmp x16, x14
 b.eq 4f
@@ -137,6 +150,15 @@ msr fpcr, x16
 add x25, x27, x1
 ldp x5, x26, [x25, #128]
 str x5, [x28, #{flags}]
+// YMM 高半部 256 B：ZERO_YMM=1 且未编译 256 位 VEX/XSAVE 且本 Frame 已知干净时直接跳过。
+tbz x4, #{view_zero_ymm_bit}, .Lenter_ymm_dirty
+tbnz w10, #{feature_ymm_bit}, .Lenter_ymm_dirty
+tbz x11, #{dirty_ymm_bit}, .Lenter_ymm_done
+bic x11, x11, #{dirty_ymm_mask}
+b .Lenter_ymm_copy
+.Lenter_ymm_dirty:
+orr x11, x11, #{dirty_ymm_mask}
+.Lenter_ymm_copy:
 ldp q16, q17, [x25, #400]
 ldp q18, q19, [x25, #432]
 ldp q20, q21, [x25, #464]
@@ -153,6 +175,8 @@ stp q24, q25, [x28, #{q}+384]
 stp q26, q27, [x28, #{q}+416]
 stp q28, q29, [x28, #{q}+448]
 stp q30, q31, [x28, #{q}+480]
+.Lenter_ymm_done:
+str x11, [x28, #{x64_dirty}]
 ldp q0, q1, [x25, #144]
 ldp q2, q3, [x25, #176]
 ldp q4, q5, [x25, #208]
@@ -333,6 +357,16 @@ stp q8, q9, [x26, #272]
 stp q10, q11, [x26, #304]
 stp q12, q13, [x26, #336]
 stp q14, q15, [x26, #368]
+// YMM 高半部 256 B：view.flags 声明全零且未编译 256 位 VEX/XSAVE 时跳过写回。
+// 将 *x64_features 暂存在 x25[32..63]、x64_dirty 在 x25[0..31]，单次 LDAR 供 YMM 与 x87 共用。
+ldr x16, [x28, #{view_flags}]
+ldr x17, [x28, #{x64_features}]
+ldar w17, [x17]
+ldr w25, [x28, #{x64_dirty}]
+orr x25, x25, x17, lsl #32
+tbz x16, #{view_zero_ymm_bit}, .Lleave_ymm_write
+tbz x25, #{feature_ymm_hi_bit}, .Lleave_ymm_done
+.Lleave_ymm_write:
 ldp q16, q17, [x28, #{q}+256]
 ldp q18, q19, [x28, #{q}+288]
 ldp q20, q21, [x28, #{q}+320]
@@ -349,6 +383,8 @@ stp q24, q25, [x26, #528]
 stp q26, q27, [x26, #560]
 stp q28, q29, [x26, #592]
 stp q30, q31, [x26, #624]
+orr x25, x25, #{dirty_ymm_mask}
+.Lleave_ymm_done:
 ldr x26, [x28, #{call}+{view_segments}]
 add x26, x27, x26
 ldp x16, x17, [x28, #{tls}+16]
@@ -363,6 +399,11 @@ stp x16, x17, [x26, #0]
 add x29, x28, #{x87_ip}
 ldp x16, x17, [x29]
 stp x16, x17, [x26, #16]
+// x87/MMX 128 B：view.flags 声明全零且未编译 x87/MMX 时跳过写回。
+ldr x16, [x28, #{view_flags}]
+tbz x16, #{view_zero_x87_bit}, .Lleave_x87_write
+tbz x25, #{feature_x87_hi_bit}, .Lleave_x87_done
+.Lleave_x87_write:
 add x29, x28, #{x87}
 ldp q16, q17, [x29, #0]
 ldp q18, q19, [x29, #32]
@@ -372,12 +413,20 @@ stp q16, q17, [x26, #32]
 stp q18, q19, [x26, #64]
 stp q20, q21, [x26, #96]
 stp q22, q23, [x26, #128]
+orr x25, x25, #{dirty_x87_mask}
+.Lleave_x87_done:
 .global shim_interwork_leave_guarded_end
 .hidden shim_interwork_leave_guarded_end
 shim_interwork_leave_guarded_end:
+mov w25, w25
+str x25, [x28, #{x64_dirty}]
 // 提交 A64：按 AAPCS64 返回 (x0=ExecutionExit, x1=0)，清 Frame.execution.state.registers。
 mov x0, x30
 mov x1, #0
+// 任意 x64 指令边界均有 FPCR == fpcr_from_mxcsr(Frame.mxcsr)，用纯整数指令代替串行 MRS FPCR。
+ldr w13, [x28, #{mxcsr}]
+shim_interwork_fpcr_from_mxcsr w13
+mov x13, x16
 add x16, x28, #{call}
 ldp x30, x17, [x16, #{call_resume_pc}]
 add sp, x27, x17
@@ -386,8 +435,7 @@ stp x14, x15, [x28, #{tls}]
 ldp x14, x15, [x16, #{call_resume_tls}+16]
 stp x14, x15, [x28, #{tls}+16]
 ldp x14, x15, [x16, #{call_resume_fpcr}]
-mrs x17, fpcr
-cmp x17, x14
+cmp x13, x14
 b.eq 5f
 msr fpcr, x14
 5:
