@@ -32,6 +32,7 @@ fn generate_gles_dispatch(out: &Path) -> io::Result<()> {
             "GL_EXT_clip_control",
             "GL_EXT_blend_func_extended",
             "GL_EXT_disjoint_timer_query",
+            "GL_EXT_buffer_storage",
             "GL_NV_polygon_mode",
             "GL_KHR_debug",
         ],

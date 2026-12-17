@@ -30,6 +30,7 @@ fn generate_gl_apis(out: &Path) -> io::Result<()> {
             "EGL_KHR_platform_gbm",
             "EGL_MESA_platform_gbm",
             "EGL_KHR_create_context",
+            "EGL_KHR_create_context_no_error",
         ],
     )
     .write_bindings(StructGenerator, &mut egl_file)?;
@@ -40,13 +41,23 @@ fn generate_gl_apis(out: &Path) -> io::Result<()> {
         (3, 2),
         Profile::Core,
         Fallbacks::All,
-        ["GL_OES_EGL_image"],
+        [
+            "GL_OES_EGL_image",
+            "GL_EXT_buffer_storage",
+            "GL_KHR_no_error",
+        ],
     )
     .write_bindings(StructGenerator, &mut gles_file)?;
 
     let mut gl_file = File::create(out.join("gl_sys.rs"))?;
-    Registry::new(Api::Gl, (3, 3), Profile::Core, Fallbacks::All, [])
-        .write_bindings(StructGenerator, &mut gl_file)?;
+    Registry::new(
+        Api::Gl,
+        (3, 3),
+        Profile::Core,
+        Fallbacks::All,
+        ["GL_ARB_buffer_storage", "GL_KHR_no_error"],
+    )
+    .write_bindings(StructGenerator, &mut gl_file)?;
 
     Ok(())
 }

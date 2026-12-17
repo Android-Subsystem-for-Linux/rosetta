@@ -32,6 +32,7 @@ pub const EGL_CONTEXT_FLAGS_KHR: u32 = 0x30FC;
 pub const EGL_CONTEXT_OPENGL_DEBUG: u32 = 0x31B0;
 pub const EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE: u32 = 0x31B1;
 pub const EGL_CONTEXT_OPENGL_ROBUST_ACCESS: u32 = 0x31B2;
+pub const EGL_CONTEXT_OPENGL_NO_ERROR_KHR: u32 = 0x31B3;
 pub const EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY: u32 = 0x31BD;
 pub const EGL_NO_RESET_NOTIFICATION: u32 = 0x31BE;
 pub const EGL_LOSE_CONTEXT_ON_RESET: u32 = 0x31BF;
@@ -121,6 +122,10 @@ pub fn normalize_gles_context_attrs_pairs(
             EGL_CONTEXT_OPENGL_ROBUST_ACCESS => match v {
                 0 => {}
                 1 => extra_flags |= EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR as i32,
+                _ => return Err(EGL_BAD_ATTRIBUTE),
+            },
+            EGL_CONTEXT_OPENGL_NO_ERROR_KHR => match v {
+                0 | 1 => out.extend([k as i32, v]),
                 _ => return Err(EGL_BAD_ATTRIBUTE),
             },
             EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY
@@ -356,6 +361,77 @@ mod tests {
                 3,
                 EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY as i32,
                 0x1234,
+                EGL_NONE as i32,
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_gles_attrs_validates_no_error_and_mutual_exclusion() {
+        // EGL_CONTEXT_OPENGL_NO_ERROR_KHR = 1 passes through unchanged.
+        let (attrs, major_idx) = normalize_gles_context_attrs_pairs(&[
+            (EGL_CONTEXT_MAJOR_VERSION_KHR, 3),
+            (EGL_CONTEXT_MINOR_VERSION_KHR, 2),
+            (EGL_CONTEXT_OPENGL_NO_ERROR_KHR, 1),
+        ])
+        .unwrap();
+        assert_eq!(major_idx, None);
+        assert_eq!(
+            attrs,
+            vec![
+                EGL_CONTEXT_MAJOR_VERSION_KHR as i32,
+                3,
+                EGL_CONTEXT_MINOR_VERSION_KHR as i32,
+                2,
+                EGL_CONTEXT_OPENGL_NO_ERROR_KHR as i32,
+                1,
+                EGL_NONE as i32,
+            ]
+        );
+
+        // NO_ERROR = 0 is compatible with DEBUG = 1.
+        let (ok_attrs, _) = normalize_gles_context_attrs_pairs(&[
+            (EGL_CONTEXT_OPENGL_NO_ERROR_KHR, 0),
+            (EGL_CONTEXT_OPENGL_DEBUG, 1),
+        ])
+        .unwrap();
+        assert_eq!(
+            ok_attrs,
+            vec![
+                EGL_CONTEXT_OPENGL_NO_ERROR_KHR as i32,
+                0,
+                EGL_CONTEXT_FLAGS_KHR as i32,
+                EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR as i32,
+                EGL_NONE as i32,
+            ]
+        );
+
+        // Invalid boolean values must be rejected with EGL_BAD_ATTRIBUTE.
+        assert_eq!(
+            normalize_gles_context_attrs_pairs(&[(EGL_CONTEXT_OPENGL_NO_ERROR_KHR, 2)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+        assert_eq!(
+            normalize_gles_context_attrs_pairs(&[(EGL_CONTEXT_OPENGL_NO_ERROR_KHR, -1)]),
+            Err(EGL_BAD_ATTRIBUTE)
+        );
+
+        // DEBUG / ROBUST_ACCESS fold into EGL_CONTEXT_FLAGS_KHR while NO_ERROR passes through,
+        // so the backend enforces `!supportsNoError -> EGL_BAD_ATTRIBUTE` before `EGL_BAD_MATCH`.
+        let (folded, _) = normalize_gles_context_attrs_pairs(&[
+            (EGL_CONTEXT_OPENGL_NO_ERROR_KHR, 1),
+            (EGL_CONTEXT_OPENGL_DEBUG, 1),
+            (EGL_CONTEXT_OPENGL_ROBUST_ACCESS, 1),
+        ])
+        .unwrap();
+        assert_eq!(
+            folded,
+            vec![
+                EGL_CONTEXT_OPENGL_NO_ERROR_KHR as i32,
+                1,
+                EGL_CONTEXT_FLAGS_KHR as i32,
+                (EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR | EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR)
+                    as i32,
                 EGL_NONE as i32,
             ]
         );

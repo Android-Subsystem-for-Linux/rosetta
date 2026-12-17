@@ -344,6 +344,7 @@ const _: () = {
         crate::logic::EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR
             == e::CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR
     );
+    assert!(crate::logic::EGL_CONTEXT_OPENGL_NO_ERROR_KHR == e::CONTEXT_OPENGL_NO_ERROR_KHR);
 };
 
 unsafe fn normalize_gles_context_attrs(a: *const i32) -> Result<(Vec<i32>, Option<usize>), u32> {

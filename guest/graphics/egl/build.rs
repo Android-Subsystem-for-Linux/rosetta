@@ -57,6 +57,7 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
             "EGL_ANDROID_native_fence_sync",
             "EGL_ANDROID_image_native_buffer",
             "EGL_KHR_create_context",
+            "EGL_KHR_create_context_no_error",
         ],
     );
     let mut f = File::create(out.join("egl_dispatch.rs"))?;

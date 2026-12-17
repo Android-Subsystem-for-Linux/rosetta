@@ -319,6 +319,20 @@ func (r *gfxbenchRunner) runGuestSuite() ([]string, error) {
 	}
 	lines = append(lines, extractGfxJSONL(mgOut)...)
 
+	pbsArgs := []string{
+		"/bin/gfxbench",
+		"--suite", "case:persistent_buffer_storage",
+		"--frames", strconv.Itoa(r.frames),
+	}
+	pbsOut, pbsErr, err := r.runOneShotContainer("persistent-buf", pbsArgs)
+	if err != nil && len(extractGfxJSONL(pbsOut)) == 0 {
+		return nil, fmt.Errorf("guest persistent_buffer_storage failed: %w\nstderr: %s", err, pbsErr)
+	}
+	if strings.TrimSpace(pbsErr) != "" {
+		fmt.Fprintf(os.Stderr, "%s\n", strings.TrimSpace(pbsErr))
+	}
+	lines = append(lines, extractGfxJSONL(pbsOut)...)
+
 	// 2. Run KMS scanout cases + 8x EGL mtrack leak audit inside an attached foreground display container.
 	kmsLines, err := r.runAttachedKmsAndLeakAudit()
 	if err != nil {

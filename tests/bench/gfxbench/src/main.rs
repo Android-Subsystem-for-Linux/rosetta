@@ -1,6 +1,8 @@
 //! Rosetta graphics contract probe and regression gate (`gfxbench`).
 //! Emits one JSONL record per probe case on stdout.
 
+#[cfg(target_os = "linux")]
+mod cases_buffer_storage;
 mod cases_compressed;
 mod cases_core;
 #[cfg(target_os = "linux")]
@@ -113,6 +115,7 @@ fn run_selected(
             ],
             "guest" => vec![
                 "desktop_gl_mobileglues",
+                "persistent_buffer_storage",
                 "kms_scanout_xrgb8888",
                 "kms_scanout_abgr8888",
             ],
@@ -122,6 +125,7 @@ fn run_selected(
                 "concurrent_pipe_latency",
                 "compressed_textures",
                 "desktop_gl_mobileglues",
+                "persistent_buffer_storage",
                 "kms_scanout_xrgb8888",
                 "kms_scanout_abgr8888",
             ],
@@ -168,11 +172,18 @@ fn run_selected(
             #[cfg(target_os = "linux")]
             "desktop_gl_mobileglues" => cases_guest::run_desktop_gl_mobileglues(egl, cli.frames),
             #[cfg(target_os = "linux")]
+            "persistent_buffer_storage" => {
+                cases_buffer_storage::run_persistent_buffer_storage(egl, gles, cli.frames)
+            }
+            #[cfg(target_os = "linux")]
             "kms_scanout_xrgb8888" => cases_guest::run_kms_xrgb(egl, gles, cli.kms_frames),
             #[cfg(target_os = "linux")]
             "kms_scanout_abgr8888" => cases_guest::run_kms_abgr(egl, gles, cli.kms_frames),
             #[cfg(not(target_os = "linux"))]
-            "desktop_gl_mobileglues" | "kms_scanout_xrgb8888" | "kms_scanout_abgr8888" => {
+            "desktop_gl_mobileglues"
+            | "persistent_buffer_storage"
+            | "kms_scanout_xrgb8888"
+            | "kms_scanout_abgr8888" => {
                 BenchRecord::failure(case, "guest-only probe requires Linux container")
             }
             other => return Err(format!("unknown probe case: {other}")),
