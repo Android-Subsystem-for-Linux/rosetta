@@ -7158,6 +7158,7 @@
       "https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz": "ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121",
       "https://github.com/metaist/cosmo-python/releases/download/20260119-034107/python-3.12.12-cosmo.com": "441e47f31bcd9e6dbdc13e88767b42491948c5baeff78bf4a52715c5b95ecbfc",
       "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz": "17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb",
+      "https://github.com/ptitSeb/box64/archive/refs/tags/v0.4.4.tar.gz": "99c6de4f509e46ab1de15df740d0e0ea338a7790efa3f67510dfbb975cc24029",
       "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz": "ed36c8a0cdff7b57382a258d3e1a916f42500fbafd64dd3c2e258ed8f017ee90",
       "https://github.com/vkmark/vkmark/archive/83a128d65b1adddfacb4fa2e555a7e90817a7266.tar.gz": "353a105d7dc00fc1555db519099c72037caedbcde842a3959d34453d268f9d5d",
       "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5",

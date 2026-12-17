@@ -56,12 +56,12 @@ flowchart TB
 | `runtime/audio/` | Kotlin、Rust | 可选宿主音频域：`native` 组合 `//framework/{pulseaudio,oboe}` 产出嵌入式音频服务 `libasl_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
 | `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 组合 `//framework/{adrenotools,libyuv,compat/ndk}` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`libasl_display.so`；`activity-native` 组合 `//framework/game-activity` 产出 `libasl_activity.so`；`android` 依赖 `//framework/{worker/runtime,compat/jna}` 注册命名子角色 `DisplayRole` |
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形、会话代理与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 x64 隔离包装） |
-| `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
+| `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `@box64_src` 归档与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
 | `guest/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker` / `devtools display`）；`android` 提供运行在 `:supervisor` 的 `DevToolsProvider`、`DevToolsSession` 与基于 `ContentProvider.call` + `@BinderService` 的跨进程扩展点机制（`DevToolsExtensions` / `DisplayExtension`） |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、KSP2/Hilt/Lint/APK 打包与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成与检查驱动（`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与测试，不进入产品 |
-| `3rdparty/` | — | 10 个只读子模块（9 个组织 fork 与 1 个原版上游 `box64`），见[第三方依赖](../development/third-party.md) |
+| `3rdparty/` | — | 9 个只读子模块（均为组织 fork，工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
 一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.asl.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 

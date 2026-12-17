@@ -80,8 +80,8 @@ func TestVerifyBazelVersionOutput(t *testing.T) {
 
 func TestTargetOutputsCanonicalExternalRepo(t *testing.T) {
 	outputs := map[string][]string{
-		"+submodules+box64_src//:official_tests_manifest": {"/out/manifest.json"},
-		"//app:rosetta_debug":                             {"/out/app.apk"},
+		"+remote_deps+box64_src//:official_tests_manifest": {"/out/manifest.json"},
+		"//app:rosetta_debug":                              {"/out/app.apk"},
 	}
 	got, err := firstTargetOutput(outputs, "@box64_src//:official_tests_manifest")
 	if err != nil || got != "/out/manifest.json" {

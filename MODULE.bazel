@@ -76,6 +76,12 @@ remote_deps.file(
     url = "https://github.com/metaist/cosmo-python/releases/download/20260119-034107/python-3.12.12-cosmo.com",
 )
 remote_deps.archive(
+    name = "box64_src",
+    build_file = "//bazel/overlays:box64.BUILD.bazel",
+    strip_prefix = "box64-0.4.4",
+    url = "https://github.com/ptitSeb/box64/archive/refs/tags/v0.4.4.tar.gz",
+)
+remote_deps.archive(
     name = "liblinkernsbypass",
     build_file = "//bazel/overlays:linkernsbypass.BUILD.bazel",
     strip_prefix = "liblinkernsbypass-aa3975893d83ef1bc84c321ec60c65fbf1287887",
@@ -304,6 +310,7 @@ use_repo(
     "bench_scimark2",
     "bench_sqlite",
     "bench_sqlite_speedtest1",
+    "box64_src",
     "cosmo_python",
     "detekt_cli_all",
     "detekt_core_src",
@@ -914,7 +921,6 @@ submodules.mesa(
 )
 use_repo(
     submodules,
-    "box64_src",
     "gfxstream",
     "gvisor_sandbox_options",
     "mesa",

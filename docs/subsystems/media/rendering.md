@@ -92,7 +92,7 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ## Box64 x86_64 图形栈隔离
 
-运行 x86_64 容器（`guest/xta64/` + `3rdparty/box64`）时，ARM64 宿主侧图形运行库与 x86_64 客体进程严格隔离：
+运行 x86_64 容器（`guest/xta64/` + `@box64_src`）时，ARM64 宿主侧图形运行库与 x86_64 客体进程严格隔离：
 
 - x86_64 图形包装库与配置独立安放于 `/mnt/asl/opt/graphics/lib/xta64/`，通过 `BOX64_LD_LIBRARY_PATH` 与 `xta64` 启动环境注入，不污染 ARM64 `LD_LIBRARY_PATH`；
 - Box64 原生库封装层直接将 x86_64 应用的 `libEGL`/`libGLESv2`/`libGL`/`libvulkan`/`libwayland-client` 调用桥接到 `/mnt/asl/opt/graphics/lib/` 下的 ARM64 硬件运行库，既复用全部硬件 GLES / MobileGlues / Zink / Vulkan 零拷贝路径，又避免 x86_64 应用误载入容器内软件 Mesa (`llvmpipe`/`lavapipe`)。

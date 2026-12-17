@@ -35,7 +35,3 @@
 	path = 3rdparty/sys
 	url = https://github.com/Android-Subsystem-for-Linux/sys.git
 	branch = rosetta
-# 原版上游，只读。
-[submodule "3rdparty/box64"]
-	path = 3rdparty/box64
-	url = https://github.com/ptitSeb/box64.git

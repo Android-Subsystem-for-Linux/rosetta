@@ -27,17 +27,15 @@ flowchart TB
 | 判定 | BOX64_LOG=0、BOX64_NOBANNER=1、BOX64_DYNACACHE=0；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
 | 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
-`3rdparty/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口直接消费 Bazel 规则 `@box64_src//:official_tests_manifest`（构建期解析只读 `tests/CMakeLists.txt` 产出 34 项确定性清单并由宿主单测锁死）与 `@box64_src//:official_tests_data`，按原版 `runTest.cmake` 语义执行退出码与逐字节参考输出判定，不依赖宿主 CMake/CTest，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
+`@box64_src` 由 `MODULE.bazel`（`remote_deps.archive`）固定拉取官方发布归档，xta64 兼容层与测试集都来自同一提交。测试入口直接消费 Bazel 规则 `@box64_src//:official_tests_manifest`（构建期解析只读 `tests/CMakeLists.txt` 产出 34 项确定性清单并由宿主单测锁死）与 `@box64_src//:official_tests_data`，按原版 `runTest.cmake` 语义执行退出码与逐字节参考输出判定，不依赖宿主 CMake/CTest，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
 
 ## 运行
 
-只需 adb 与已安装的产品 APK（宿主 CLI `devtools` 与测试清单/数据均由 Bazel 自动提供，无需安装 CMake/CTest）。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
+只需 adb 与已安装的产品 APK（宿主 CLI `devtools` 与测试清单/数据均由 Bazel 自动提供，无需安装 CMake/CTest）。归档中的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](overview.md#设备规则)），不修改电源策略。
 
 ```sh
-git submodule update --init 3rdparty/box64
-
 # 只求值并查看完整上游清单，不连接设备
 bazel run //tools/device -- box64 -list
 

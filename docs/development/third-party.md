@@ -6,7 +6,7 @@
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
 2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、`cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`devtools/cli/uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
-3. **组织 fork 与完整只读上游源码树**：留在 `3rdparty/` 子模块中，构建期只读、绝不向子模块写入任何文件。
+3. **组织 fork**：留在 `3rdparty/` 子模块中（工作分支统一为 `rosetta`），构建期只读、绝不向子模块写入任何文件。
 
 Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（`devtools/cli/uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
@@ -25,6 +25,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
+| `@box64_src` | `v0.4.4`（`2f130fab`） | 原版零补丁 `ptitSeb/box64` 源码归档（`bazel/overlays/box64.BUILD.bazel`），供 `guest/xta64` 兼容层构建、官方 34 项测试集清单/语料（`@box64_src//:official_tests_manifest`）及原版对照可执行文件（`@box64_src//:box64_native`）消费 |
 | `@oboe` | `1.11.2` | Google Oboe Android 低延迟音频库（`bazel/overlays/oboe.BUILD.bazel` + `bazel/patches/oboe.patch`，编为独立 16 KB 对齐 `liboboe.so` 动态链接 `libc++_shared.so`，由 `//framework/oboe` 经 `cxx.rs` 薄桥接与审计后供音频域调用） |
 | `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，复用共享 Bionic API 29–32 兼容模块（`//framework/compat/bionic:execinfo`），由 `//framework/pulseaudio` 承载 `ltdl.h` 桩、6 个 `.so` 审计与 `bindgen` 绑定 |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
@@ -82,7 +83,6 @@ Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Ob
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/media/rendering.md) |
 | `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/media/rendering.md) |
 | `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
-| `box64` | ptitSeb/box64 | 原版（`v0.4.4`） | `guest/xta64` 的兼容层源码与官方测试集 | [x64 验收](../testing/x64-validation.md) |
 
 MobileGlues 的 `rosetta` 分支经 `MODULE.bazel` 原生 Bzlmod 模块 `@mobileglues` 接入，自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块（版本由上游固定，同时提供主机端 `@mobileglues//:glslangValidator` 与无 GPU 宿主单测）。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

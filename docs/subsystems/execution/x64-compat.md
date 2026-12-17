@@ -21,11 +21,11 @@ flowchart TB
 
 ## 构建、资源版本与装载适配
 
-`guest/xta64/BUILD.bazel` 直接由 Bazel 编排只读 `3rdparty/box64` 源码与 Rust 入口（不依赖或修改上游 `CMakeLists.txt`），与固定版本 A64 glibc 一起打入 APK 的 `/mnt/asl/opt/`：
+`guest/xta64/BUILD.bazel` 直接由 Bazel 编排只读 `@box64_src` 归档源码与 Rust 入口（不依赖或修改上游 `CMakeLists.txt`），与固定版本 A64 glibc 一起打入 APK 的 `/mnt/asl/opt/`：
 
 | 项目 | 契约 |
 |---|---|
-| 固定基线 | `3rdparty/box64` 固定于上游 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)（`2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a`）；`@guest_glibc` 固定 Debian ARM64 `glibc 2.44-2`、`libgcc-s1 16.2.0-3`（SHA-256 锁定在 `MODULE.bazel`） |
+| 固定基线 | `@box64_src`（`remote_deps.archive`）固定于上游 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)（`2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a`）；`@guest_glibc` 固定 Debian ARM64 `glibc 2.44-2`、`libgcc-s1 16.2.0-3`（SHA-256 均锁定在 `MODULE.bazel.lock`） |
 | 打包位置 | `//guest/xta64:payload` → `/mnt/asl/opt/xta64/`（`boot`、配置、许可证、`SHA256SUMS`）；`@guest_glibc` → `/mnt/asl/opt/glibc/lib/`（`ld-linux-aarch64.so.1`、`libc.so.6`、`libgcc_s.so.1` 等），见[运行期资产](../kernel/assets-and-rootfs.md) |
 | 跨语言生成 | `/dev/shim` ABI 单源位于 [`contracts/shim-abi/src/lib.rs`](../../../contracts/shim-abi/src/lib.rs)，C 头文件与 Go 常量由 `//tools/xta64-bindings` 在 Bazel 输出树生成；Box64 类型/函数由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 生成并双向核对；`isSimpleWrapper` 清单由构建脚本预处理 `wrapper.c`（加 `-DARM64`）生成 |
 | ELF 装载适配 | `//tools/xta64-elf-patch` 就地写入 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1` 与 `DT_RPATH`，并硬断言零 `libc++.so.1` 依赖，保证 Box64 空环境重启 `boot`（`execve`）时无需注入 `LD_LIBRARY_PATH` |
@@ -95,7 +95,7 @@ flowchart TB
 ```
 
 - 首次调用 `Run` 时把 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND`、直接调用缓存与 77 项经 `x64syscall.c` 核实的无对齐/无标志转换直通系统调用表（`guest/xta64/src/syscalls.rs`，调试日志或 Wine 模式下全空）传给 `/dev/shim`；公开寄存器视图直接指向 `x64emu_t.regs`（编译期 `offset_of!` 断言布局一致），`ExecutionStateView.flags` 每轮按 `emu->sud_enabled` 同步，x87/MMX/MXCSR 以纯整数就近偶数舍入导入导出（不触碰 guest FPCR/FPSR）。
-- `guest/xta64/interop/` 通过强制包含改名头文件零侵入包装 `3rdparty/box64/src/` 下的 `libtools/signals.c`、`tools/bridge.c`、`os/sysinfo.c` 与 `dynarec/dynarec.c`（不改只读 `3rdparty/box64` 源码）：信号处理器在“导入完成至导出完成”窗口触发时先幂等导出公开状态再交 Box64；`FreeBridge` 卸载库前先清缓存；`DynaCall`（`guest/xta64/src/callback.rs`）在常规回调前提下跳过 `EmuRun`/`SigSetJmp`/`PushExit`，直接调用映像的 `EXECUTION_CALL`（`quitonlongjmp`/`need_jmpbuf`/非空 x87 栈等特殊情形原样委托 `xta64_dyna_call`）。
+- `guest/xta64/interop/` 通过强制包含改名头文件零侵入包装 `@box64_src` 下 `src/` 中的 `libtools/signals.c`、`tools/bridge.c`、`os/sysinfo.c` 与 `dynarec/dynarec.c`（不改只读上游源码）：信号处理器在“导入完成至导出完成”窗口触发时先幂等导出公开状态再交 Box64；`FreeBridge` 卸载库前先清缓存；`DynaCall`（`guest/xta64/src/callback.rs`）在常规回调前提下跳过 `EmuRun`/`SigSetJmp`/`PushExit`，直接调用映像的 `EXECUTION_CALL`（`quitonlongjmp`/`need_jmpbuf`/非空 x87 栈等特殊情形原样委托 `xta64_dyna_call`）。
 
 ### 统一纯汇编互调层（`interwork`）、直通系统调用与反向回调
 

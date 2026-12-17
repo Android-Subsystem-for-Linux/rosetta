@@ -254,21 +254,6 @@ _mesa_repo = repository_rule(
     },
 )
 
-def _box64_impl(rctx):
-    ws_root = rctx.path(rctx.attr._root_marker).dirname
-    box64 = ws_root.get_child("3rdparty/box64")
-    for entry in ("LICENSE", "CMakeLists.txt", "rebuild_wrappers.py", "src", "system", "tests", "tools", "x64lib"):
-        rctx.symlink(box64.get_child(entry), entry)
-    rctx.symlink(rctx.path(rctx.attr._build_file), "BUILD.bazel")
-
-_box64_repo = repository_rule(
-    implementation = _box64_impl,
-    attrs = {
-        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
-        "_build_file": attr.label(default = Label("//bazel/overlays:box64.BUILD.bazel")),
-    },
-)
-
 def _submodules_ext_impl(mctx):
     zink_driver_dir = ""
     for mod in mctx.modules:
@@ -286,7 +271,6 @@ def _submodules_ext_impl(mctx):
         name = "mesa",
         zink_driver_dir = zink_driver_dir,
     )
-    _box64_repo(name = "box64_src")
     return mctx.extension_metadata(reproducible = True)
 
 submodules = module_extension(
