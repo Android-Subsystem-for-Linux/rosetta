@@ -22,7 +22,7 @@ func TestParseGfxbench4AndSummary(t *testing.T) {
 	gst := markRunResult{Suite: "gfxbench4", Side: "guest", Device: gstManh.Renderer, Scenes: []markSceneResult{
 		{Scene: gstManh.TestID, FPS: gstManh.FPS}, {Scene: "gl_alu2_off", FPS: 114.0},
 	}}
-	md := summarizeGfxMark("gfxbench4", []markRunResult{nat}, []markRunResult{gst})
+	md := summarizeGPUBench("gfxbench4", []markRunResult{nat}, []markRunResult{gst})
 	for _, want := range []string{
 		"| `gl_manhattan_off` | 82.40 | 74.16 | 90.0% |",
 		"| `gl_alu2_off` | 120.00 | 114.00 | 95.0% |",
@@ -68,7 +68,7 @@ func TestParseGfxbench5AndSummary(t *testing.T) {
 			{Scene: "vulkan_5_normal_off", FPS: 22.0},
 		},
 	}
-	md := summarizeGfxMark("gfxbench5", []markRunResult{nat}, []markRunResult{gst})
+	md := summarizeGPUBench("gfxbench5", []markRunResult{nat}, []markRunResult{gst})
 	for _, want := range []string{
 		"- Native GLES: `Adreno 619` (`OpenGL ES 3.2`)",
 		"- Guest Vulkan: `0x6010901 - Virtio-GPU GFXStream` (`0x403000 0x1`)",
@@ -146,7 +146,7 @@ func TestParseVkmarkOutputAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse guest: %v", err)
 	}
-	md := summarizeGfxMark("vkmark", []markRunResult{nat}, []markRunResult{gst})
+	md := summarizeGPUBench("vkmark", []markRunResult{nat}, []markRunResult{gst})
 	if !strings.Contains(md, "**vkmark Score** | **5209** | **3040** | **58.4%**") || !strings.Contains(md, "94.7%") {
 		t.Fatalf("unexpected summary:\n%s", md)
 	}

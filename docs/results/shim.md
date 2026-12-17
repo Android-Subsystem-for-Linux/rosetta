@@ -14,7 +14,7 @@ flowchart TB
 
 ## 公开基准
 
-条件：真机 Redmi 22101317C（SM4375，Android 14，内核 5.4.289），`c0`（CPU6、CPU7，两颗 2.02 GHz 的 A78），源码 `f5f9043f`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpubench/README.md)。
+条件：真机 Redmi 22101317C（SM4375，Android 14，内核 5.4.289），`c0`（CPU6、CPU7，两颗 2.02 GHz 的 A78），源码 `f5f9043f`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpu/README.md)。
 
 四个程序由同一份源码编成 A64 与 x86_64 glibc ELF。A64 原生与原版 Box64 在 adb shell 中直接运行，Box64 使用默认配置、不用磁盘翻译缓存；shim 两列每次从空 dataDir 开始。固定三轮，48 次运行全部退出 0 并通过各程序的自检，speedtest1 的结果哈希在四条路径、三轮之间一致。表中为三轮中位数。
 

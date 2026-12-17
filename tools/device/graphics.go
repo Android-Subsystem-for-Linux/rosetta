@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	gfxbenchImageRepo   = "rosetta-gfxbench"
-	gfxbenchImageTag    = "latest"
-	gfxbenchImageRef    = gfxbenchImageRepo + ":" + gfxbenchImageTag
-	gfxbenchDefaultCtx  = 48
+	graphicsImageRepo   = "rosetta-graphics"
+	graphicsImageTag    = "latest"
+	graphicsImageRef    = graphicsImageRepo + ":" + graphicsImageTag
+	graphicsDefaultCtx  = 48
 	maxDockerFrameBytes = 16 * 1024 * 1024
 )
 
@@ -36,7 +36,7 @@ var (
 	reEglMtrack   = regexp.MustCompile(`EGL mtrack\s+(\d+)`)
 )
 
-type gfxbenchRunner struct {
+type graphicsRunner struct {
 	t          *tool
 	d          *device
 	guestELF   string
@@ -49,16 +49,16 @@ type gfxbenchRunner struct {
 	contexts   int
 }
 
-// runGfxBench executes the graphics benchmark suite on native Android and in a Rosetta display
+// runGraphics executes the graphics regression gate suite on native Android and in a Rosetta display
 // container, auditing SurfaceFlinger direct scanout layers and :employee EGL mtrack retention.
-func runGfxBench(t *tool, arguments []string) error {
+func runGraphics(t *tool, arguments []string) error {
 	set := t.flags("[-apk APK] [-rounds 1] [-frames 60] [-kms-frames 200] [-contexts 48] [-image IMG] [-container ID] [-desktop phosh|plasma]")
 	apk := set.String("apk", "", "install this APK before running (does not clear data)")
 	rounds := set.Int("rounds", 1, "number of benchmark rounds; odd rounds run guest first")
 	frames := set.Int("frames", 60, "frame count for batch/pipe/desktop-gl benchmarks")
 	kmsFrames := set.Int("kms-frames", 200, "frame count for kms_scanout_* benchmarks")
-	contexts := set.Int("contexts", gfxbenchDefaultCtx, "concurrent independent contexts for context_capacity")
-	image := set.String("image", "", "reuse this existing container image instead of importing the minimal gfxbench image")
+	contexts := set.Int("contexts", graphicsDefaultCtx, "concurrent independent contexts for context_capacity")
+	image := set.String("image", "", "reuse this existing container image instead of importing the minimal graphics image")
 	container := set.String("container", "", "reuse this already-running display container ID for kms_scanout_*")
 	desktop := set.String("desktop", "", "optional running desktop health audit: phosh or plasma")
 	if err := t.parse(set, arguments); err != nil {
@@ -68,7 +68,7 @@ func runGfxBench(t *tool, arguments []string) error {
 		return fmt.Errorf("-rounds must be >= 1")
 	}
 
-	r := &gfxbenchRunner{
+	r := &graphicsRunner{
 		t:         t,
 		image:     *image,
 		container: *container,
@@ -106,7 +106,7 @@ func runGfxBench(t *tool, arguments []string) error {
 		if err := r.importMinimalImage(); err != nil {
 			return err
 		}
-		r.image = gfxbenchImageRef
+		r.image = graphicsImageRef
 	}
 
 	var allTables []string
@@ -132,7 +132,7 @@ func runGfxBench(t *tool, arguments []string) error {
 				return err
 			}
 			paths[side] = outPath
-			fmt.Fprintf(os.Stderr, "gfxbench round %d %s -> %s (%d records)\n", round, side, outPath, len(lines))
+			fmt.Fprintf(os.Stderr, "graphics round %d %s -> %s (%d records)\n", round, side, outPath, len(lines))
 		}
 		lastGuestPath = paths["guest"]
 		table, err := summarizeNativeVsGuest(paths["native"], paths["guest"])
@@ -152,29 +152,29 @@ func runGfxBench(t *tool, arguments []string) error {
 
 	summary := strings.Join(allTables, "\n\n")
 	fmt.Println(summary)
-	fmt.Fprintf(os.Stderr, "gfxbench guest jsonl: %s\n", lastGuestPath)
+	fmt.Fprintf(os.Stderr, "graphics guest jsonl: %s\n", lastGuestPath)
 	return os.WriteFile(filepath.Join(t.report, "summary.txt"), []byte(summary+"\n"), 0o644)
 }
 
-func (r *gfxbenchRunner) buildBinaries() error {
+func (r *graphicsRunner) buildBinaries() error {
 	outputs, _, err := r.t.bazelBuildOutputs(
 		"",
-		"//tests/bench/gfxbench:gfxbench",
-		"//tests/bench/gfxbench:gfxbench_android",
+		"//tests/graphics:gfxbench",
+		"//tests/graphics:gfxbench_android",
 	)
 	if err != nil {
 		return err
 	}
-	if r.guestELF, err = firstTargetOutput(outputs, "//tests/bench/gfxbench:gfxbench"); err != nil {
+	if r.guestELF, err = firstTargetOutput(outputs, "//tests/graphics:gfxbench"); err != nil {
 		return err
 	}
-	if r.androidELF, err = firstTargetOutput(outputs, "//tests/bench/gfxbench:gfxbench_android"); err != nil {
+	if r.androidELF, err = firstTargetOutput(outputs, "//tests/graphics:gfxbench_android"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (r *gfxbenchRunner) prepare(apk string, install bool) (map[string]any, error) {
+func (r *graphicsRunner) prepare(apk string, install bool) (map[string]any, error) {
 	if install {
 		if _, err := r.d.output("install", "-r", apk); err != nil {
 			return nil, err
@@ -211,7 +211,7 @@ func (r *gfxbenchRunner) prepare(apk string, install bool) (map[string]any, erro
 	}, nil
 }
 
-func (r *gfxbenchRunner) ensureScreenAwake() {
+func (r *graphicsRunner) ensureScreenAwake() {
 	out, err := r.d.shell("dumpsys", "power")
 	if err == nil && !strings.Contains(out, "mWakefulness=Awake") {
 		_, _ = r.d.shell("input", "keyevent", "KEYCODE_WAKEUP")
@@ -220,7 +220,7 @@ func (r *gfxbenchRunner) ensureScreenAwake() {
 	}
 }
 
-func (r *gfxbenchRunner) runNativeCore() ([]string, error) {
+func (r *graphicsRunner) runNativeCore() ([]string, error) {
 	argv := r.t.taskset([]string{
 		r.d.path("gfxbench_android"),
 		"--suite", "core",
@@ -239,7 +239,7 @@ func (r *gfxbenchRunner) runNativeCore() ([]string, error) {
 	return lines, nil
 }
 
-func (r *gfxbenchRunner) importMinimalImage() error {
+func (r *graphicsRunner) importMinimalImage() error {
 	libcPath, err := resolveRunfile(rlocGuestLibc)
 	if err != nil {
 		return fmt.Errorf("resolve guest glibc runfile: %w", err)
@@ -291,10 +291,10 @@ func (r *gfxbenchRunner) importMinimalImage() error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	return r.docker.importImage(gfxbenchImageRepo, gfxbenchImageTag, buf.Bytes())
+	return r.docker.importImage(graphicsImageRepo, graphicsImageTag, buf.Bytes())
 }
 
-func (r *gfxbenchRunner) runGuestSuite() ([]string, error) {
+func (r *graphicsRunner) runGuestSuite() ([]string, error) {
 	// 1. Run headless core + desktop_gl_mobileglues cases in a dedicated display container.
 	coreArgs := []string{
 		"/bin/gfxbench",
@@ -342,7 +342,7 @@ func (r *gfxbenchRunner) runGuestSuite() ([]string, error) {
 	return lines, nil
 }
 
-func (r *gfxbenchRunner) runOneShotContainer(tag string, cmd []string) (string, string, error) {
+func (r *graphicsRunner) runOneShotContainer(tag string, cmd []string) (string, string, error) {
 	id, err := r.docker.createContainer(r.image, cmd, map[string]string{
 		"dev.asl.display": "true",
 	}, nil)
@@ -367,7 +367,7 @@ func (r *gfxbenchRunner) runOneShotContainer(tag string, cmd []string) (string, 
 	return stdout, stderr, nil
 }
 
-func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
+func (r *graphicsRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	cid := r.container
 	gfxBin := "/bin/gfxbench"
 	if cid == "" {
@@ -442,7 +442,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	return lines, nil
 }
 
-func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
+func (r *graphicsRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
@@ -455,7 +455,7 @@ func (r *gfxbenchRunner) copyGfxbenchIntoContainer(cid, dstDir string) error {
 	return r.docker.putArchive(cid, dstDir, buf.Bytes())
 }
 
-func (r *gfxbenchRunner) attachDisplayActivity(containerID string) error {
+func (r *graphicsRunner) attachDisplayActivity(containerID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	argv := apeArgv(r.t.cli(), "--device", r.t.serial, "display", "open", containerID, "--name", "gfxbench")
@@ -466,14 +466,14 @@ func (r *gfxbenchRunner) attachDisplayActivity(containerID string) error {
 	return nil
 }
 
-func (r *gfxbenchRunner) closeDisplayActivity() {
+func (r *graphicsRunner) closeDisplayActivity() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	argv := apeArgv(r.t.cli(), "--device", r.t.serial, "display", "close")
 	_, _ = exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 }
 
-func (r *gfxbenchRunner) waitForDisplaySurfaceAttached(timeout time.Duration) error {
+func (r *graphicsRunner) waitForDisplaySurfaceAttached(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	marker := "SurfaceView[" + appPackage + "/"
 	for time.Now().Before(deadline) {
@@ -488,7 +488,7 @@ func (r *gfxbenchRunner) waitForDisplaySurfaceAttached(timeout time.Duration) er
 	return fmt.Errorf("timed out after %s waiting for %s to attach in SurfaceFlinger", timeout, marker)
 }
 
-func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (string, error) {
+func (r *graphicsRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (string, error) {
 	var (
 		sfMu        sync.Mutex
 		sfOnce      sync.Once
@@ -568,7 +568,7 @@ func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (s
 	return string(merged), nil
 }
 
-func (r *gfxbenchRunner) sampleSurfaceFlingerLayers() (layers, fallbacks int) {
+func (r *graphicsRunner) sampleSurfaceFlingerLayers() (layers, fallbacks int) {
 	out, err := r.d.shell("dumpsys", "SurfaceFlinger")
 	if err != nil {
 		return 0, 0
@@ -618,7 +618,7 @@ func parseSurfaceFlingerLayers(dump string) (layers, fallbacks int) {
 	return len(seenLayers), len(seenFallbacks)
 }
 
-func (r *gfxbenchRunner) sampleEmployeeEglMtrackKiB() (int64, error) {
+func (r *graphicsRunner) sampleEmployeeEglMtrackKiB() (int64, error) {
 	psOut, err := r.d.shell("ps", "-A", "-o", "PID,NAME")
 	if err != nil {
 		return 0, fmt.Errorf("ps employee processes: %w", err)
@@ -684,7 +684,7 @@ func (a desktopAuditReport) summary() string {
 	)
 }
 
-func (r *gfxbenchRunner) auditDesktop(kind string) desktopAuditReport {
+func (r *graphicsRunner) auditDesktop(kind string) desktopAuditReport {
 	layers, fallbacks := r.sampleSurfaceFlingerLayers()
 	logOut, _ := r.d.shell("logcat", "-d", "-t", "500")
 	topOut, _ := r.d.shell("top", "-b", "-n", "1")
@@ -729,7 +729,7 @@ type dockerTunnel struct {
 func startDockerTunnel(cli, serial string) (*dockerTunnel, error) {
 	sock := filepath.Join(os.TempDir(), fmt.Sprintf("rgfx-%d.sock", os.Getpid()))
 	_ = os.Remove(sock)
-	argv := apeArgv(cli, "--device", serial, "docker", "--socket", sock, "--context", "rosetta-gfxbench")
+	argv := apeArgv(cli, "--device", serial, "docker", "--socket", sock, "--context", "rosetta-graphics")
 	cmd := exec.Command(argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

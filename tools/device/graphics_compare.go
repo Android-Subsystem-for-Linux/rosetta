@@ -50,22 +50,22 @@ var gfxCaseOrder = []string{
 	"egl_mtrack_leak",
 }
 
-// runGfxBenchCompare compares a baseline JSONL against a candidate JSONL and fails on any
+// runGraphicsCompare compares a baseline JSONL against a candidate JSONL and fails on any
 // correctness, scanout tier, context capacity, memory leak, or performance regression.
-func runGfxBenchCompare(t *tool, arguments []string) error {
+func runGraphicsCompare(t *tool, arguments []string) error {
 	if len(arguments) != 2 {
 		return fmt.Errorf("usage: %s BASELINE.jsonl CANDIDATE.jsonl", t.name)
 	}
-	table, failures, err := compareGfxBench(t.path(arguments[0]), t.path(arguments[1]))
+	table, failures, err := compareGraphics(t.path(arguments[0]), t.path(arguments[1]))
 	if err != nil {
-		return fmt.Errorf("gfxbench-compare: %w", err)
+		return fmt.Errorf("graphics-compare: %w", err)
 	}
 	fmt.Println(table)
 	if len(failures) > 0 {
 		for _, f := range failures {
 			fmt.Fprintln(os.Stderr, "FAIL:", f)
 		}
-		return fmt.Errorf("gfxbench regression gate failed with %d violation(s)", len(failures))
+		return fmt.Errorf("graphics regression gate failed with %d violation(s)", len(failures))
 	}
 	return nil
 }
@@ -133,8 +133,8 @@ func orderedCases(a, b map[string]gfxRecord) []string {
 	return append(out, extras...)
 }
 
-// compareGfxBench returns a Markdown comparison table plus a slice of gate violations.
-func compareGfxBench(baselinePath, candidatePath string) (string, []string, error) {
+// compareGraphics returns a Markdown comparison table plus a slice of gate violations.
+func compareGraphics(baselinePath, candidatePath string) (string, []string, error) {
 	baseMap, err := readGfxJSONL(baselinePath)
 	if err != nil {
 		return "", nil, err
@@ -193,7 +193,7 @@ func auditCandidateRecord(name string, base gfxRecord, hasBase bool, cand gfxRec
 	if name == "context_capacity" {
 		target := cand.TargetContexts
 		if target == 0 {
-			target = gfxbenchDefaultCtx
+			target = graphicsDefaultCtx
 		}
 		if cand.LiveContexts < target {
 			fails = append(fails, fmt.Sprintf("%s: live_contexts=%d < target=%d", name, cand.LiveContexts, target))

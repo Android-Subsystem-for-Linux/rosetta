@@ -880,7 +880,7 @@ crate.from_cargo(
         "//runtime/core/shim:Cargo.toml",
         "//runtime/display/activity-native:Cargo.toml",
         "//runtime/display/native:Cargo.toml",
-        "//tests/bench/gfxbench:Cargo.toml",
+        "//tests/graphics:Cargo.toml",
         "//tools/abi-codegen:Cargo.toml",
         "//tools/shim-cache-dict:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",

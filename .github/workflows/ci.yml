@@ -124,7 +124,7 @@ jobs:
         run: |
           bazel test --build_tests_only --test_output=errors //...
           bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_debug_aab //app:rosetta_release_aab //app:rosetta_android_test //app/benchmark:benchmark_apk
-          bazel build //tools/device:device //tests/ntsync:all_bins //tests/bench/cpubench:all @box64_src//:box64_native @box64_src//:official_tests_manifest //tests/upstream:policy_json
+          bazel build //tools/device:device //tests/ntsync:all_bins //tests/bench/cpu:all @box64_src//:box64_native @box64_src//:official_tests_manifest //tests/upstream:policy_json
           if [[ "${{ steps.bazel-rbe.outputs.rbe }}" == "true" ]]; then
             bazel build //tests/upstream:bundle_arm64 //tests/upstream:bundle_x86_64
           fi

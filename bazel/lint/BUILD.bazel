@@ -55,7 +55,7 @@ _RUST_2024_TARGETS = [
     "//runtime/display/activity-native:rust_srcs",
     "//runtime/display/native:rust_srcs",
     "//runtime/core/shim:rust_srcs",
-    "//tests/bench/gfxbench:rust_srcs",
+    "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
     "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
@@ -113,8 +113,8 @@ _CPP_FORMAT_TARGETS = [
     "//runtime/core/sentry/pkg/hosted/host:cpp_srcs",
     "//runtime/core/shim:cpp_srcs",
     "//runtime/display/native:cpp_srcs",
-    "//tests/bench/gfxbench:cpp_srcs",
-    "//tests/bench/gfxmark:cpp_srcs",
+    "//tests/bench/gpu:cpp_srcs",
+    "//tests/graphics:cpp_srcs",
     "//tests/ntsync:cpp_srcs",
 ]
 
@@ -158,7 +158,7 @@ _PY_LINT_TARGETS = [
     "//framework/compat/webview:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",
-    "//tests/bench/gfxmark:py_srcs",
+    "//tests/bench/gpu:py_srcs",
 ]
 
 py_test(

@@ -43,9 +43,9 @@ var commands = map[string]command{
 		runUpstreamCompare},
 	"ntsync":           {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},
 	"cpubench":         {"public CPU benchmarks on native A64, native Box64 and shim Hosted peers", runCPUBench},
-	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
-	"gfxbench-compare": {"compare baseline and candidate gfxbench JSONL against regression gates; no device", runGfxBenchCompare},
-	"gfxmark":          {"public GFXBench 4.0, GFXBench 5.0, and vkmark suites natively and in a display container", runGfxMark},
+	"graphics":         {"the graphics regression gate and microprobe suite natively and in a display container", runGraphics},
+	"graphics-compare": {"compare baseline and candidate graphics JSONL against regression gates; no device", runGraphicsCompare},
+	"gpubench":         {"public GPU benchmarks (GFXBench 4.0, GFXBench 5.0, vkmark) natively and in a display container", runGPUBench},
 }
 
 func main() {

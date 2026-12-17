@@ -23,7 +23,7 @@ pack_data_tar = rule(
         "srcs": attr.label_list(mandatory = True, allow_files = True),
         "out": attr.string(mandatory = True),
         "_packer": attr.label(
-            default = Label("//tests/bench/gfxmark:pack_data"),
+            default = Label("//tests/bench/gpu:pack_data"),
             executable = True,
             cfg = "exec",
         ),

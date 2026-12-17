@@ -1,37 +1,37 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
-load(":pack_data.bzl", "pack_data_tar")
+load(":gfxbench/pack_data.bzl", "pack_data_tar")
 
 package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "py_srcs",
-    srcs = ["pack_data.py"],
+    srcs = ["gfxbench/pack_data.py"],
 )
 
 filegroup(
     name = "cpp_srcs",
     srcs = [
-        "android_vk_stub.c",
-        "gfxbench4_runner.cpp",
-        "gfxbench5_runner.cpp",
-        "offscreen_window_system_plugin.cpp",
-    ] + glob(["poco_shim/Poco/*.h"]),
+        "gfxbench/gfxbench4_runner.cpp",
+        "gfxbench/gfxbench5_runner.cpp",
+        "vkmark/android_vk_stub.c",
+        "vkmark/offscreen_window_system_plugin.cpp",
+    ] + glob(["gfxbench/poco_shim/Poco/*.h"]),
 )
 
 cc_library(
     name = "poco_shim",
-    hdrs = glob(["poco_shim/Poco/*.h"]),
-    includes = ["poco_shim"],
+    hdrs = glob(["gfxbench/poco_shim/Poco/*.h"]),
+    includes = ["gfxbench/poco_shim"],
     tags = ["manual"],
 )
 
 py_binary(
     name = "pack_data",
-    srcs = ["pack_data.py"],
+    srcs = ["gfxbench/pack_data.py"],
     legacy_create_init = False,
-    main = "pack_data.py",
+    main = "gfxbench/pack_data.py",
 )
 
 pack_data_tar(
@@ -60,7 +60,7 @@ pack_data_tar(
 
 cc_binary(
     name = "gfxbench4_raw",
-    srcs = ["gfxbench4_runner.cpp"],
+    srcs = ["gfxbench/gfxbench4_runner.cpp"],
     copts = [
         "-std=c++17",
         "-O2",
@@ -92,7 +92,7 @@ cc_binary(
 
 cc_binary(
     name = "gfxbench5_raw",
-    srcs = ["gfxbench5_runner.cpp"],
+    srcs = ["gfxbench/gfxbench5_runner.cpp"],
     copts = [
         "-std=c++17",
         "-O2",
@@ -126,7 +126,7 @@ cc_binary(
 cc_binary(
     name = "vkmark_raw",
     srcs = select({
-        "@platforms//os:android": ["android_vk_stub.c"],
+        "@platforms//os:android": ["vkmark/android_vk_stub.c"],
         "//conditions:default": [],
     }),
     copts = [
@@ -157,7 +157,7 @@ cc_binary(
 
 cc_binary(
     name = "offscreen_raw.so",
-    srcs = ["offscreen_window_system_plugin.cpp"],
+    srcs = ["vkmark/offscreen_window_system_plugin.cpp"],
     copts = [
         "-std=c++17",
         "-O2",

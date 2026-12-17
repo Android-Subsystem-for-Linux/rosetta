@@ -19,22 +19,22 @@ import (
 )
 
 const (
-	gfxmarkImageRepo = "rosetta-gfxmark"
-	gfxmarkImageTag  = "latest"
-	gfxmarkImageRef  = gfxmarkImageRepo + ":" + gfxmarkImageTag
+	gpubenchImageRepo = "rosetta-gpubench"
+	gpubenchImageTag  = "latest"
+	gpubenchImageRef  = gpubenchImageRepo + ":" + gpubenchImageTag
 
-	targetGfxbench4Android = "//tests/bench/gfxmark:gfxbench4_android"
-	targetGfxbench4Linux   = "//tests/bench/gfxmark:gfxbench4_linux"
-	targetGfxbench4DataTar = "//tests/bench/gfxmark:gfxbench4_data_tar"
-	targetGfxbench5Android = "//tests/bench/gfxmark:gfxbench5_android"
-	targetGfxbench5Linux   = "//tests/bench/gfxmark:gfxbench5_linux"
-	targetGfxbench5DataTar = "//tests/bench/gfxmark:gfxbench5_data_tar"
-	targetVkmarkAndroid    = "//tests/bench/gfxmark:vkmark_android"
-	targetVkmarkLinux      = "//tests/bench/gfxmark:vkmark_linux"
-	targetOffscreenAndroid = "//tests/bench/gfxmark:vkmark_offscreen_android"
-	targetOffscreenLinux   = "//tests/bench/gfxmark:vkmark_offscreen_linux"
-	targetVkmarkDataTar    = "//tests/bench/gfxmark:vkmark_data_tar"
-	targetAndroidLibcxx    = "//tests/bench/gfxmark:android_libcxx_shared"
+	targetGfxbench4Android = "//tests/bench/gpu:gfxbench4_android"
+	targetGfxbench4Linux   = "//tests/bench/gpu:gfxbench4_linux"
+	targetGfxbench4DataTar = "//tests/bench/gpu:gfxbench4_data_tar"
+	targetGfxbench5Android = "//tests/bench/gpu:gfxbench5_android"
+	targetGfxbench5Linux   = "//tests/bench/gpu:gfxbench5_linux"
+	targetGfxbench5DataTar = "//tests/bench/gpu:gfxbench5_data_tar"
+	targetVkmarkAndroid    = "//tests/bench/gpu:vkmark_android"
+	targetVkmarkLinux      = "//tests/bench/gpu:vkmark_linux"
+	targetOffscreenAndroid = "//tests/bench/gpu:vkmark_offscreen_android"
+	targetOffscreenLinux   = "//tests/bench/gpu:vkmark_offscreen_linux"
+	targetVkmarkDataTar    = "//tests/bench/gpu:vkmark_data_tar"
+	targetAndroidLibcxx    = "//tests/bench/gpu:android_libcxx_shared"
 )
 
 var (
@@ -72,7 +72,7 @@ type markRunResult struct {
 	Warnings      []string          `json:"warnings,omitempty"`
 }
 
-type gfxmarkRunner struct {
+type gpubenchRunner struct {
 	t           *tool
 	d           *device
 	docker      *dockerTunnel
@@ -87,9 +87,9 @@ type gfxmarkRunner struct {
 	rounds      int
 }
 
-// runGfxMark builds pinned official GFXBench 4.0, GFXBench 5.0, and/or vkmark targets through Bazel
+// runGPUBench builds pinned official GFXBench 4.0, GFXBench 5.0, and/or vkmark targets through Bazel
 // and runs them natively on Android and inside a Rosetta display container, alternating order across rounds.
-func runGfxMark(t *tool, arguments []string) error {
+func runGPUBench(t *tool, arguments []string) error {
 	set := t.flags("[-suite all|gfxbench4|gfxbench5|vkmark] [-scenes LIST] [-scenes5 LIST] [-play-time 0] [-texture-type Auto|ETC2|ASTC] [-size 800x600] [-duration 5] [-rounds 1]")
 	suite := set.String("suite", "all", "benchmark suite: all, gfxbench4, gfxbench5, or vkmark")
 	scenesFlag := set.String("scenes", strings.Join(gfxbench4DefaultScenes, ","), "comma-separated GFXBench 4.0 test IDs")
@@ -119,16 +119,16 @@ func runGfxMark(t *tool, arguments []string) error {
 	if *duration < 1 || *rounds < 1 {
 		return fmt.Errorf("-duration and -rounds must be >= 1")
 	}
-	r := &gfxmarkRunner{
+	r := &gpubenchRunner{
 		t: t, suite: *suite, scenes: scenes, scenes5: scenes5, playTimeMs: *playTimeMs,
 		textureType: *textureType, size: *size, duration: *duration, rounds: *rounds,
 	}
 	return r.execute()
 }
 
-func (r *gfxmarkRunner) hasSuite(name string) bool { return r.suite == "all" || r.suite == name }
+func (r *gpubenchRunner) hasSuite(name string) bool { return r.suite == "all" || r.suite == name }
 
-func (r *gfxmarkRunner) execute() error {
+func (r *gpubenchRunner) execute() error {
 	if err := r.buildArtifacts(); err != nil {
 		return err
 	}
@@ -177,7 +177,7 @@ func (r *gfxmarkRunner) execute() error {
 				allResults[s][side] = append(allResults[s][side], res)
 			}
 		}
-		sections = append(sections, summarizeGfxMark(s, allResults[s]["native"], allResults[s]["guest"]))
+		sections = append(sections, summarizeGPUBench(s, allResults[s]["native"], allResults[s]["guest"]))
 	}
 	if err := writeJSON(filepath.Join(r.t.report, "results.json"), allResults); err != nil {
 		return err
@@ -187,7 +187,7 @@ func (r *gfxmarkRunner) execute() error {
 	return os.WriteFile(filepath.Join(r.t.report, "summary.txt"), []byte(summary+"\n"), 0o644)
 }
 
-func (r *gfxmarkRunner) buildArtifacts() error {
+func (r *gpubenchRunner) buildArtifacts() error {
 	targets := []string{targetAndroidLibcxx}
 	if r.hasSuite("gfxbench4") {
 		targets = append(targets, targetGfxbench4Android, targetGfxbench4Linux, targetGfxbench4DataTar)
@@ -200,7 +200,7 @@ func (r *gfxmarkRunner) buildArtifacts() error {
 	}
 	outputs, _, err := r.t.bazelBuildOutputs("", targets...)
 	if err != nil {
-		return fmt.Errorf("build gfxmark Bazel targets: %w", err)
+		return fmt.Errorf("build gpubench Bazel targets: %w", err)
 	}
 	r.artifacts = make(map[string]string, len(targets))
 	for _, tgt := range targets {
@@ -211,7 +211,7 @@ func (r *gfxmarkRunner) buildArtifacts() error {
 	return nil
 }
 
-func (r *gfxmarkRunner) prepareDevice() error {
+func (r *gpubenchRunner) prepareDevice() error {
 	if out, err := r.d.shell("dumpsys", "power"); err == nil && !strings.Contains(out, "mWakefulness=Awake") {
 		_, _ = r.d.shell("input", "keyevent", "KEYCODE_WAKEUP")
 		_, _ = r.d.shell("wm", "dismiss-keyguard")
@@ -280,7 +280,7 @@ func (r *gfxmarkRunner) prepareDevice() error {
 	})
 }
 
-func (r *gfxmarkRunner) importImage() error {
+func (r *gpubenchRunner) importImage() error {
 	libcPath, err := resolveRunfile(rlocGuestLibc)
 	if err != nil {
 		return fmt.Errorf("resolve guest glibc runfile: %w", err)
@@ -293,11 +293,11 @@ func (r *gfxmarkRunner) importImage() error {
 	if err != nil {
 		return err
 	}
-	if existing, ok, err := r.docker.imageLabel(gfxmarkImageRef, gfxmarkDigestLabel); err == nil && ok && existing == digest {
-		fmt.Fprintf(os.Stderr, "gfxmark: reusing cached image %s (digest=%s)\n", gfxmarkImageRef, digest)
+	if existing, ok, err := r.docker.imageLabel(gpubenchImageRef, gpubenchDigestLabel); err == nil && ok && existing == digest {
+		fmt.Fprintf(os.Stderr, "gpubench: reusing cached image %s (digest=%s)\n", gpubenchImageRef, digest)
 		return nil
 	}
-	tmp, err := os.CreateTemp("", "rosetta-gfxmark-*.tar")
+	tmp, err := os.CreateTemp("", "rosetta-gpubench-*.tar")
 	if err != nil {
 		return fmt.Errorf("create temp image tar: %w", err)
 	}
@@ -309,12 +309,12 @@ func (r *gfxmarkRunner) importImage() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "gfxmark: importing container image %s (digest=%s)...\n", gfxmarkImageRef, digest)
-	return r.docker.importImageFile(gfxmarkImageRepo, gfxmarkImageTag, tmp.Name(),
-		map[string]string{gfxmarkDigestLabel: digest}, 10*time.Minute)
+	fmt.Fprintf(os.Stderr, "gpubench: importing container image %s (digest=%s)...\n", gpubenchImageRef, digest)
+	return r.docker.importImageFile(gpubenchImageRepo, gpubenchImageTag, tmp.Name(),
+		map[string]string{gpubenchDigestLabel: digest}, 10*time.Minute)
 }
 
-func (r *gfxmarkRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) error {
+func (r *gpubenchRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) error {
 	tw := tar.NewWriter(w)
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
 	if err := arch.directories("bin", "etc", "lib", "lib/aarch64-linux-gnu", "lib64",
@@ -429,7 +429,7 @@ func copyTarIntoArchive(arch *rootfsArchive, tarPath, prefix string) error {
 	}
 }
 
-func (r *gfxmarkRunner) execSide(side string, argv []string, timeout time.Duration, logName string) (string, string, error) {
+func (r *gpubenchRunner) execSide(side string, argv []string, timeout time.Duration, logName string) (string, string, error) {
 	var stdout, stderr string
 	if side == "native" {
 		var outBuf, errBuf bytes.Buffer
@@ -443,7 +443,7 @@ func (r *gfxmarkRunner) execSide(side string, argv []string, timeout time.Durati
 		}
 	} else {
 		env := []string{"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64"}
-		id, err := r.docker.createContainer(gfxmarkImageRef, argv, map[string]string{"dev.asl.display": "true"}, env)
+		id, err := r.docker.createContainer(gpubenchImageRef, argv, map[string]string{"dev.asl.display": "true"}, env)
 		if err != nil {
 			return "", "", err
 		}
@@ -474,8 +474,8 @@ func (r *gfxmarkRunner) execSide(side string, argv []string, timeout time.Durati
 	return stdout, stderr, nil
 }
 
-func (r *gfxmarkRunner) runVkmarkOne(side string, round int) (markRunResult, error) {
-	fmt.Fprintf(os.Stderr, "gfxmark [vkmark] round %d %s (size=%s, duration=%ds)...\n", round, side, r.size, r.duration)
+func (r *gpubenchRunner) runVkmarkOne(side string, round int) (markRunResult, error) {
+	fmt.Fprintf(os.Stderr, "gpubench [vkmark] round %d %s (size=%s, duration=%ds)...\n", round, side, r.size, r.duration)
 	bin, dataDir, wsDir := "/bin/vkmark", "/usr/share/vkmark", "/usr/lib/vkmark"
 	if side == "native" {
 		bin, dataDir, wsDir = r.d.path("vkmark"), r.d.path("vkmark-data"), r.d.path("ws")
@@ -494,7 +494,7 @@ func (r *gfxmarkRunner) runVkmarkOne(side string, round int) (markRunResult, err
 	}
 	res, err := parseVkmarkOutput(side, stdout, stderr)
 	if err == nil {
-		fmt.Fprintf(os.Stderr, "gfxmark [vkmark] round %d %s -> Score %d (%d scenes, %s)\n",
+		fmt.Fprintf(os.Stderr, "gpubench [vkmark] round %d %s -> Score %d (%d scenes, %s)\n",
 			round, side, res.Score, len(res.Scenes), res.Device)
 	}
 	return res, err
@@ -542,11 +542,11 @@ func medianFloat64(vals []float64) float64 {
 	}
 }
 
-func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) string {
+func summarizeGPUBench(suite string, nativeRuns, guestRuns []markRunResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s (native vs guest, %d round(s) median)\n\n", suite, len(nativeRuns))
 	if len(nativeRuns) > 0 && len(guestRuns) > 0 {
-		writeGfxMarkDeviceHeader(&b, suite, nativeRuns[0], guestRuns[0])
+		writeGPUBenchDeviceHeader(&b, suite, nativeRuns[0], guestRuns[0])
 		if len(guestRuns[0].Warnings) > 0 {
 			fmt.Fprintf(&b, "- Guest warnings: `%s`\n", strings.Join(guestRuns[0].Warnings, "; "))
 		}
@@ -608,7 +608,7 @@ func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) strin
 	return b.String()
 }
 
-func writeGfxMarkDeviceHeader(b *strings.Builder, suite string, nat, gst markRunResult) {
+func writeGPUBenchDeviceHeader(b *strings.Builder, suite string, nat, gst markRunResult) {
 	if suite == "gfxbench5" {
 		if nat.GLVersion != "" || gst.GLVersion != "" {
 			fmt.Fprintf(b, "- Native GLES: `%s` (`%s`)\n- Guest GLES: `%s` (`%s`)\n",

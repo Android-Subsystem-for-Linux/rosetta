@@ -18,7 +18,7 @@ func writeTempJSONL(t *testing.T, name, content string) string {
 	return path
 }
 
-func TestCompareGfxBench_AcceptsImprovementAndPassesGate(t *testing.T) {
+func TestCompareGraphics_AcceptsImprovementAndPassesGate(t *testing.T) {
 	base := writeTempJSONL(t, "before.jsonl", strings.Join([]string{
 		`{"suite":"gfx","case":"context_capacity","ok":false,"checksum":111,"fps":20.0,"p50_ms":4.0,"p95_ms":6.0,"p99_ms":7.0,"max_ms":8.0,"gl_errors":1,"live_contexts":31,"target_contexts":48,"error":"EGL_BAD_ALLOC"}`,
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0,"gbm_checksum":777}`,
@@ -35,9 +35,9 @@ func TestCompareGfxBench_AcceptsImprovementAndPassesGate(t *testing.T) {
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":10240,"mtrack_delta_kib":0}`,
 	}, "\n")+"\n")
 
-	table, fails, err := compareGfxBench(base, cand)
+	table, fails, err := compareGraphics(base, cand)
 	if err != nil {
-		t.Fatalf("compareGfxBench returned error: %v", err)
+		t.Fatalf("compareGraphics returned error: %v", err)
 	}
 	if len(fails) != 0 {
 		t.Fatalf("expected zero gate failures, got: %v\n%s", fails, table)
@@ -47,7 +47,7 @@ func TestCompareGfxBench_AcceptsImprovementAndPassesGate(t *testing.T) {
 	}
 }
 
-func TestCompareGfxBench_CatchesRegressionsAndUnattachedSurface(t *testing.T) {
+func TestCompareGraphics_CatchesRegressionsAndUnattachedSurface(t *testing.T) {
 	base := writeTempJSONL(t, "before.jsonl", strings.Join([]string{
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":60.0,"p50_ms":14.0,"p95_ms":16.0,"p99_ms":17.0,"max_ms":18.0,"gl_errors":0}`,
@@ -64,9 +64,9 @@ func TestCompareGfxBench_CatchesRegressionsAndUnattachedSurface(t *testing.T) {
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":92160,"mtrack_delta_kib":81920}`,
 	}, "\n")+"\n")
 
-	_, fails, err := compareGfxBench(base, cand)
+	_, fails, err := compareGraphics(base, cand)
 	if err != nil {
-		t.Fatalf("compareGfxBench unexpected err: %v", err)
+		t.Fatalf("compareGraphics unexpected err: %v", err)
 	}
 	joined := strings.Join(fails, "\n")
 	for _, want := range []string{
@@ -108,7 +108,7 @@ func TestParsers_SurfaceFlingerAndEglMtrack(t *testing.T) {
 	}
 }
 
-func TestCompareGfxBench_RejectsZeroedAndMissingAuditFields(t *testing.T) {
+func TestCompareGraphics_RejectsZeroedAndMissingAuditFields(t *testing.T) {
 	base := writeTempJSONL(t, "before.jsonl", strings.Join([]string{
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0,"gbm_checksum":777}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":60.0,"p50_ms":14.0,"p95_ms":16.0,"p99_ms":17.0,"max_ms":18.0,"gl_errors":0}`,
@@ -121,9 +121,9 @@ func TestCompareGfxBench_RejectsZeroedAndMissingAuditFields(t *testing.T) {
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0}`,
 	}, "\n")+"\n")
 
-	_, fails, err := compareGfxBench(base, cand)
+	_, fails, err := compareGraphics(base, cand)
 	if err != nil {
-		t.Fatalf("compareGfxBench unexpected err: %v", err)
+		t.Fatalf("compareGraphics unexpected err: %v", err)
 	}
 	joined := strings.Join(fails, "\n")
 	for _, want := range []string{

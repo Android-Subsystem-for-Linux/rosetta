@@ -138,7 +138,7 @@ def main() -> int:
 
     rust_2024 = collect_files(
         ws,
-        ["bazel/overlays", "bazel/toolchains/smoke", "contracts", "framework", "guest", "runtime", "tests/bench/gfxbench", "tools"],
+        ["bazel/overlays", "bazel/toolchains/smoke", "contracts", "framework", "guest", "runtime", "tests/graphics", "tools"],
         (".rs",),
     )
     go_files = collect_files(
@@ -159,6 +159,7 @@ def main() -> int:
             "runtime/core",
             "runtime/display/native/bridge",
             "tests/bench",
+            "tests/graphics",
             "tests/ntsync",
         ],
         (".c", ".cc", ".cpp", ".h", ".hpp"),

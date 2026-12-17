@@ -42,7 +42,7 @@ Jobs2 的两条 runsc 连接共用一个 Boss。验收期间保持 Rosetta 在�
 | ARM64 baseline | 固定 release 的全部 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
-| 图形堆栈基准与回归门禁 | `bazel run --config=local //tools/device -- gfxbench -serial <序列号>`（原生与容器同源 9 项用例，输出 JSONL 至 `tests/build/reports/`）、`gfxbench-compare <基线.jsonl> <候选.jsonl>` 及 `gfxmark -serial <序列号> -mask <CPU 掩码> -suite gfxbench4|gfxbench5|vkmark|all`（开源 GFXBench 4.0 GLES 3.0/3.1、GFXBench 5.0 Aztec Ruins ES 3.2/Vulkan 与 `vkmark` Vulkan 双端原生对照） |
+| 图形堆栈基准与回归门禁 | `bazel run --config=local //tools/device -- graphics -serial <序列号>`（原生与容器同源 9 项回归门禁与微探针，输出 JSONL 至 `tests/build/reports/`）、`graphics-compare <基线.jsonl> <候选.jsonl>` 及 `gpubench -serial <序列号> -mask <CPU 掩码> -suite gfxbench4|gfxbench5|vkmark|all`（开源 GFXBench 4.0 GLES 3.0/3.1、GFXBench 5.0 Aztec Ruins ES 3.2/Vulkan 与 `vkmark` Vulkan 双端原生对照） |
 
 ### Guest 音频播放
 
@@ -93,7 +93,7 @@ shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例�
 |---|---|
 | [tests/shim-device](../../tests/shim-device/README.md) | shim 的库测试与设备测试；[hosted-tests](../../tests/shim-device/hosted-tests/README.md)、[queue-tests](../../tests/shim-device/queue-tests/README.md)、[syscall-tests](../../tests/shim-device/syscall-tests/README.md) |
 | [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试 runner |
-| `tests/bench/gfxbench` | 图形堆栈端到端回归与性能基准（48 上下文容量、跨组 EGLImage/GBM、并发 pipe 尾延迟、MobileGlues、DRM `XRGB8888`/`ABGR8888` Tier 1 直扫审计与 `EGL mtrack` 泄漏） |
-| `tests/bench/gfxmark` | 开源 Kishonti GFXBench 4.0（5 项官方 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项官方 Aztec Ruins 1080p/1440p 离屏 ES 3.2 + Headless Vulkan，ASTC）与 `vkmark`（Vulkan + 离屏 WSI 插件）双端（Android 原生 + Linux 容器）全 Bazel 构建目标与资产归档 |
-| [tests/bench/cpubench](../../tests/bench/cpubench/README.md) | 公开 CPU 基准（CoreMark、SciMark2、7-Zip、SQLite speedtest1）的四路对照 |
+| `tests/graphics` | 图形堆栈端到端 9 项回归门禁与微探针（48 上下文容量、跨组 EGLImage/GBM、并发 pipe 尾延迟、压缩纹理、MobileGlues、持久映射缓冲、DRM `XRGB8888`/`ABGR8888` Tier 1 直扫审计与 `EGL mtrack` 泄漏） |
+| `tests/bench/gpu` | 公开 GPU 基准：开源 Kishonti GFXBench 4.0（5 项官方 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项官方 Aztec Ruins 1080p/1440p 离屏 ES 3.2 + Headless Vulkan，ASTC）与 `vkmark`（Vulkan + 离屏 WSI 插件）双端（Android 原生 + Linux 容器）全 Bazel 构建目标与资产归档 |
+| [tests/bench/cpu](../../tests/bench/cpu/README.md) | 公开 CPU 基准（CoreMark、SciMark2、7-Zip、SQLite speedtest1）的四路对照 |
 | [tests/ntsync](../../tests/ntsync/README.md) | ntsync 官方 selftests 与契约测试 |

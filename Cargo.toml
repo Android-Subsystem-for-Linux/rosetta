@@ -27,7 +27,7 @@ members = [
     "guest/graphics/gles",
     "guest/graphics/vaapi",
     "guest/xta64",
-    "tests/bench/gfxbench",
+    "tests/graphics",
 ]
 resolver = "3"
 

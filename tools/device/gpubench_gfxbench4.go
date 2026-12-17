@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	gfxmarkPersistentDir   = "/data/local/tmp/rosetta-gfxmark"
-	gfxbench4NativeDataDir = gfxmarkPersistentDir + "/gfxbench4-data"
+	gpubenchPersistentDir  = "/data/local/tmp/rosetta-gpubench"
+	gfxbench4NativeDataDir = gpubenchPersistentDir + "/gfxbench4-data"
 	gfxbench4GuestDataDir  = "/usr/share/gfxbench4"
-	gfxmarkDigestLabel     = "dev.asl.gfxmark.digest"
+	gpubenchDigestLabel    = "dev.asl.gpubench.digest"
 )
 
 // Official 1920x1080 offscreen GLES 3.0 / 3.1 tests from Kishonti GFXBench 4.0.
@@ -98,7 +98,7 @@ func fileStamp(p string) (string, error) {
 
 // prepareNativeDataCache extracts a benchmark asset tar under a persistent device directory
 // and skips re-pushing when the SHA-256 + size stamp matches.
-func (r *gfxmarkRunner) prepareNativeDataCache(label, tarPath, destDir, remoteTarName string) error {
+func (r *gpubenchRunner) prepareNativeDataCache(label, tarPath, destDir, remoteTarName string) error {
 	stamp, err := fileStamp(tarPath)
 	if err != nil {
 		return fmt.Errorf("fingerprint %s data tar: %w", label, err)
@@ -106,12 +106,12 @@ func (r *gfxmarkRunner) prepareNativeDataCache(label, tarPath, destDir, remoteTa
 	stampFile := destDir + "/.stamp"
 	if existing, err := r.d.shell("cat", stampFile); err == nil && strings.TrimSpace(existing) == stamp {
 		if _, err := r.d.shell("test", "-d", destDir+"/config"); err == nil {
-			fmt.Fprintf(os.Stderr, "gfxmark: reusing cached native %s data (%s)\n", label, stamp[:16])
+			fmt.Fprintf(os.Stderr, "gpubench: reusing cached native %s data (%s)\n", label, stamp[:16])
 			return nil
 		}
 	}
-	fmt.Fprintf(os.Stderr, "gfxmark: pushing and extracting %s data to %s...\n", label, destDir)
-	remoteTar := gfxmarkPersistentDir + "/" + remoteTarName
+	fmt.Fprintf(os.Stderr, "gpubench: pushing and extracting %s data to %s...\n", label, destDir)
+	remoteTar := gpubenchPersistentDir + "/" + remoteTarName
 	if _, err := r.d.shell("sh", "-c", fmt.Sprintf("rm -rf %s && mkdir -p %s",
 		quote([]string{destDir}), quote([]string{destDir}))); err != nil {
 		return err
@@ -128,7 +128,7 @@ func (r *gfxmarkRunner) prepareNativeDataCache(label, tarPath, destDir, remoteTa
 	return err
 }
 
-func (r *gfxmarkRunner) prepareNativeGfxbench4Data() error {
+func (r *gpubenchRunner) prepareNativeGfxbench4Data() error {
 	return r.prepareNativeDataCache(
 		"gfxbench4",
 		r.artifacts[targetGfxbench4DataTar],
@@ -137,7 +137,7 @@ func (r *gfxmarkRunner) prepareNativeGfxbench4Data() error {
 	)
 }
 
-func (r *gfxmarkRunner) imageContentDigest(libcPath, busyboxPath string) (string, error) {
+func (r *gpubenchRunner) imageContentDigest(libcPath, busyboxPath string) (string, error) {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "suite=%s\n", r.suite)
 	inputs := []string{libcPath, busyboxPath}
@@ -214,7 +214,7 @@ func (dt *dockerTunnel) importImageFile(repo, tag, tarPath string, labels map[st
 	return nil
 }
 
-func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult, error) {
+func (r *gpubenchRunner) runGfxbench4Round(side string, round int) (markRunResult, error) {
 	texType, err := resolveGfxbenchTextureType("gfxbench4", r.textureType)
 	if err != nil {
 		return markRunResult{}, err
@@ -230,7 +230,7 @@ func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult
 	}
 	timeout := time.Duration(max(playSec*4, 180)) * time.Second
 	for _, scene := range r.scenes {
-		fmt.Fprintf(os.Stderr, "gfxmark [gfxbench4] round %d %s %s...\n", round, side, scene)
+		fmt.Fprintf(os.Stderr, "gpubench [gfxbench4] round %d %s %s...\n", round, side, scene)
 		argv := []string{
 			bin, "--test", scene,
 			"--config-dir", dataDir + "/config", "--data-dir", dataDir,
@@ -254,7 +254,7 @@ func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult
 		runRes.Scenes = append(runRes.Scenes, markSceneResult{
 			Scene: parsed.TestID, FPS: parsed.FPS, Frames: parsed.Frames, ElapsedMs: parsed.ElapsedMs,
 		})
-		fmt.Fprintf(os.Stderr, "gfxmark [gfxbench4] round %d %s %s -> %.2f FPS (%.0f frames, %.1fs, %s)\n",
+		fmt.Fprintf(os.Stderr, "gpubench [gfxbench4] round %d %s %s -> %.2f FPS (%.0f frames, %.1fs, %s)\n",
 			round, side, scene, parsed.FPS, parsed.Frames, parsed.ElapsedMs/1000.0, parsed.Renderer)
 	}
 	return runRes, nil

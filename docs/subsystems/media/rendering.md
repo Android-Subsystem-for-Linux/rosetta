@@ -80,7 +80,7 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 当宿主 EGL 驱动同时支持 `EGL_KHR_image_base`、`EGL_KHR_gl_texture_2D_image`、`EGL_KHR_fence_sync` 与 `EGL_KHR_wait_sync` 时，gfxstream 宿主 EGL 转译器按客体共享组隔离宿主原生共享组：仅共享同一个客体 `ShareGroup` 的上下文才共用一个宿主原生 EGL 共享组，互不共享的客体应用（如桌面合成器、Shell 与各个 Qt/GTK 窗口）各自创建独立原生共享组，不再挂在单一全局 `m_globalSharedContext` 下。
 
-- **解除单共享组 32 上下文硬上限**：Adreno 619 原厂驱动单个共享组最多容纳 32 个上下文，但独立共享组上限在 120 个以上。隔离后在 Adreno 619 上通过 `gfxbench context_capacity` 48/48 并发独立上下文验证，且 Plasma Mobile 同时运行 `kwin_wayland`、`plasmashell`、`dolphin`、`kalk`、`qmlkonsole` 与 `kwrite` 时零 `EGL_BAD_ALLOC`、零软件回退；
+- **解除单共享组 32 上下文硬上限**：Adreno 619 原厂驱动单个共享组最多容纳 32 个上下文，但独立共享组上限在 120 个以上。隔离后在 Adreno 619 上通过 `graphics` 回归门禁 `context_capacity` 48/48 并发独立上下文验证，且 Plasma Mobile 同时运行 `kwin_wayland`、`plasmashell`、`dolphin`、`kalk`、`qmlkonsole` 与 `kwrite` 时零 `EGL_BAD_ALLOC`、零软件回退；
 - **跨共享组图像与同步**：`ColorBuffer` 的 AHB `EGLImage` 与 `eglCreateImageKHR(EGL_GL_TEXTURE_2D_KHR)` 均通过宿主原生 `EGLImage` 在不同原生共享组间直接互操作；跨组 `EGLSyncKHR`、`eglSetImageFenceANDROID`/`eglWaitImageFenceANDROID` 转为宿主原生 `EGLSyncKHR` 围栏；`GLsync` 与离屏 PBuffer RBO 延迟回收队列均按 `ShareGroup` 隔离；
 - **显式失败与回退**：当宿主驱动缺少上述 4 项扩展时，自动回落到单全局共享组路径；若原厂 `eglCreateContext` 仍失败，转译器如实向客体返回 `EGL_BAD_ALLOC` 并在日志中给出错误码与当前存活原生上下文数。
 

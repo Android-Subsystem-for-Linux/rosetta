@@ -46,7 +46,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `github.com/erofs/go-erofs` | `v0.3.1` | 官方纯 Go EROFS 读写库，供构建期工具 `//tools/erofs-packer` 生成确定性 16 KiB 块无压缩 `mnt.erofs` 镜像以及宿主单测校验使用 |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
 | `@kishonti_gfxbench` | `89aa956f`（GFXBench 4.0 / 5.0） | 开源 Kishonti GFXBench 4.0 与 5.0（BSD-3-Clause 代码 + CC-BY-4.0 资产，经 `git_repository` 稀疏拉取 + `bazel/patches/kishonti_gfxbench_headless_vk.patch` + `bazel/overlays/kishonti_gfxbench.BUILD.bazel` 静态编为无窗口执行器：4.0 覆盖 5 项 1920×1080 离屏 GLES 3.0/3.1 与 ETC2 资产；5.0 以 C++11 标准库 Poco shim 零外部依赖覆盖 4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2 与 Headless Vulkan 及 ASTC 资产，仅设备基准测试消费，不进入正式 APK） |
-| `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gfxmark/` 离屏 WSI 插件，不进入正式 APK） |
+| `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gpu/vkmark/` 离屏 WSI 插件，不进入正式 APK） |
 | `@glm` | `1.0.1` | 头文件数学库（`bazel/overlays/glm.BUILD.bazel`，供 `@vkmark` 基准编译使用，不进入正式 APK） |
 | `@assimp` | `5.4.3` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |
 | `@gvisor_upstream_tests` | `release-20261207.0`（`78acc7ac`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |

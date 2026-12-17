@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	gfxbench5NativeDataDir = gfxmarkPersistentDir + "/gfxbench5-data"
+	gfxbench5NativeDataDir = gpubenchPersistentDir + "/gfxbench5-data"
 	gfxbench5GuestDataDir  = "/usr/share/gfxbench5"
 )
 
@@ -62,7 +62,7 @@ func resolveGfxbenchTextureType(suite, textureType string) (string, error) {
 	}
 }
 
-func (r *gfxmarkRunner) prepareNativeGfxbench5Data() error {
+func (r *gpubenchRunner) prepareNativeGfxbench5Data() error {
 	return r.prepareNativeDataCache(
 		"gfxbench5",
 		r.artifacts[targetGfxbench5DataTar],
@@ -71,7 +71,7 @@ func (r *gfxmarkRunner) prepareNativeGfxbench5Data() error {
 	)
 }
 
-func (r *gfxmarkRunner) runGfxbench5Round(side string, round int) (markRunResult, error) {
+func (r *gpubenchRunner) runGfxbench5Round(side string, round int) (markRunResult, error) {
 	texType, err := resolveGfxbenchTextureType("gfxbench5", r.textureType)
 	if err != nil {
 		return markRunResult{}, err
@@ -87,7 +87,7 @@ func (r *gfxmarkRunner) runGfxbench5Round(side string, round int) (markRunResult
 	}
 	timeout := time.Duration(max(playSec*5, 300)) * time.Second
 	for _, scene := range r.scenes5 {
-		fmt.Fprintf(os.Stderr, "gfxmark [gfxbench5] round %d %s %s...\n", round, side, scene)
+		fmt.Fprintf(os.Stderr, "gpubench [gfxbench5] round %d %s %s...\n", round, side, scene)
 		argv := []string{
 			bin, "--test", scene,
 			"--config-dir", dataDir + "/config", "--data-dir", dataDir,
@@ -120,7 +120,7 @@ func (r *gfxmarkRunner) runGfxbench5Round(side string, round int) (markRunResult
 		runRes.Scenes = append(runRes.Scenes, markSceneResult{
 			Scene: parsed.TestID, FPS: parsed.FPS, Frames: parsed.Frames, ElapsedMs: parsed.ElapsedMs,
 		})
-		fmt.Fprintf(os.Stderr, "gfxmark [gfxbench5] round %d %s %s -> %.2f FPS (%.0f frames, %.1fs, %s)\n",
+		fmt.Fprintf(os.Stderr, "gpubench [gfxbench5] round %d %s %s -> %.2f FPS (%.0f frames, %.1fs, %s)\n",
 			round, side, scene, parsed.FPS, parsed.Frames, parsed.ElapsedMs/1000.0, parsed.Renderer)
 	}
 	return runRes, nil

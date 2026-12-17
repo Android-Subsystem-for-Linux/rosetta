@@ -20,7 +20,7 @@
 | 7-Zip | 7-Zip 26.00 的 `7zz` | `b 1 -mmt1 -md22`：单线程、4 MiB 字典的 LZMA 压缩与解压 | 总 MIPS，越大越好 | 程序核对解压数据的 CRC，出错时报告 `ERROR` |
 | SQLite speedtest1 | SQLite 3.54.1 合并源码与同版本 `test/speedtest1.c` | `--memdb --size 100 --verify` | TOTAL 秒，越小越好 | `--verify` 对全部查询结果求哈希，各路径、各轮必须一致 |
 
-四个程序都由根 [MODULE.bazel](../../../MODULE.bazel)（`remote_deps` 锁定 SHA-256 至 `MODULE.bazel.lock`）与 [tests/bench/cpubench/BUILD.bazel](BUILD.bazel) 声明式拉取，经 Bazel `@ndk_tools` Clang/LLD（`-O2`）配合 `@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot` 交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF（零 `make`/外部脚本，支持 RBE 并发编译）。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
+四个程序都由根 [MODULE.bazel](../../../MODULE.bazel)（`remote_deps` 锁定 SHA-256 至 `MODULE.bazel.lock`）与 [tests/bench/cpu/BUILD.bazel](BUILD.bazel) 声明式拉取，经 Bazel `@ndk_tools` Clang/LLD（`-O2`）配合 `@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot` 交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF（零 `make`/外部脚本，支持 RBE 并发编译）。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
 
 ## 构建与运行
 
@@ -28,7 +28,7 @@
 
 ```sh
 # 可选：仅预先交叉编译全部双架构 ELF 与原生 Box64 对照
-bazel build --config=rbe //tests/bench/cpubench:all
+bazel build --config=rbe //tests/bench/cpu:all
 ```
 
 shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/hosted.go)）：peer 由 `//runtime/core/shim:hosted_peer`（`android_release`）产出，驱动由 `//tests/shim-device/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `asl_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。

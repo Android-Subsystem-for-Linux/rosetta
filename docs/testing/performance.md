@@ -32,7 +32,7 @@ flowchart TB
 | 系统调用 | 工作量明确的 `getpid`、`futex`、`pipe`、`socket`、`fork` stress | 桥接、Sentry 处理、等待与唤醒的完整往返成本 |
 | 端到端 | 完整容器与真实程序，保留分配、系统调用与各阶段交互 | 用户实际等待多久、整体是否回退 |
 | x64 对照 | 同一源码编译为 ARM64 与 x64；分别测原生 ARM64、原版 Box64 和 shim x64 前端 | Box64 自身成本，以及 shim 相对同机原版 Box64 的成本；Box64 的结果不能当作 shim 的结果 |
-| 图形、桌面与音频 | 真机 `MainActivity` 中的 `DisplayScreen` 前台（`top-app`）与 `AudioTrade` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，做 Tier 1/2 受控 A/B，并经 `tools/device -- gfxmark -suite gfxbench4|gfxbench5|vkmark|all` 执行开源 GFXBench 4.0（5 项 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2/Vulkan，ASTC）与 `vkmark`（13 项离屏 Vulkan）相对原生对照 | 图形/桌面呈现、离屏 GLES3/Vulkan 相对原生比例与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
+| 图形、桌面与音频 | 真机 `MainActivity` 中的 `DisplayScreen` 前台（`top-app`）与 `AudioTrade` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，做 Tier 1/2 受控 A/B，并经 `tools/device -- gpubench -suite gfxbench4|gfxbench5|vkmark|all` 执行开源 GFXBench 4.0（5 项 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2/Vulkan，ASTC）与 `vkmark`（13 项离屏 Vulkan）相对原生对照 | 图形/桌面呈现、离屏 GLES3/Vulkan 相对原生比例与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
 
 各层输入、布局和计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 的总往返全归给 Sentry。
 
@@ -41,7 +41,7 @@ flowchart TB
 - 性能结论只在真机得出；模拟器只证明正确性。
 - debug 与 release 分开，使用 Bazel 的实际编译模式（debug 下 Rust `-Copt-level=2`、C++ gfxstream `opt`、Go/PulseAudio `fastbuild`；release 全量 `opt` + LTO）。
 - 固定 CPU 与 nice 在实际执行 TID 上核对，Android 拒绝时记为失败。单核结果只作诊断，原因见 [asl 单核配置](../subsystems/kernel/asl-platform.md#单核配置)。
-- DBT 协议：同一 ELF 与参数；两侧交替运行、逐轮反转先后，至少 2 轮（普通程序 3 轮）取中位数；首轮单列；输出与校验值逐轮核对，不一致的样本作废。计时只含程序自报的计算区间（`cpubench`）或 Hosted 驱动记录的 guest 等待时间。细节见 [cpubench](../../tests/bench/cpubench/README.md) 与 [hosted-tests](../../tests/shim-device/hosted-tests/README.md)。
+- DBT 协议：同一 ELF 与参数；两侧交替运行、逐轮反转先后，至少 2 轮（普通程序 3 轮）取中位数；首轮单列；输出与校验值逐轮核对，不一致的样本作废。计时只含程序自报的计算区间（`cpubench`）或 Hosted 驱动记录的 guest 等待时间。细节见 [cpubench](../../tests/bench/cpu/README.md) 与 [hosted-tests](../../tests/shim-device/hosted-tests/README.md)。
 - 普通程序的性能结论用 cpubench 的公开基准。LuaJIT 这类运行时自己生成代码的程序，只用来检查 JIT 路径有没有严重问题、是否需要专门优化，成绩不作为普通程序的性能结论。
 - 低于原生的结果必须核对机器码与布局；原生对布局敏感时并列保留多种布局。
 - **测量设备**：以各结果表的条件行为准，不锁频，实验串行。常用基线真机为 Redmi 22101317C / SM4375 / API34（4 KiB 页，CPU6–7 为 Cortex-A78，CPU0–5 为 Cortex-A55）。

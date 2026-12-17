@@ -171,13 +171,13 @@ func (c *cpubench) prepare(driver string) error {
 	targets := make([]string, 0, len(c.benchmarks)*2+1)
 	for _, bench := range c.benchmarks {
 		targets = append(targets,
-			"//tests/bench/cpubench:"+bench+"_aarch64",
-			"//tests/bench/cpubench:"+bench+"_x86_64",
+			"//tests/bench/cpu:"+bench+"_aarch64",
+			"//tests/bench/cpu:"+bench+"_x86_64",
 		)
 	}
 	needBox64 := slices.Contains(c.sides, "box64")
 	if needBox64 {
-		targets = append(targets, "//tests/bench/cpubench:native_box64")
+		targets = append(targets, "//tests/bench/cpu:native_box64")
 	}
 	outputs, _, err := c.t.bazelBuildOutputs("", targets...)
 	if err != nil {
@@ -212,7 +212,7 @@ func (c *cpubench) prepare(driver string) error {
 	}
 	var nativeBox64SHA string
 	if needBox64 {
-		box64Path, err := firstTargetOutput(outputs, "//tests/bench/cpubench:native_box64")
+		box64Path, err := firstTargetOutput(outputs, "//tests/bench/cpu:native_box64")
 		if err != nil {
 			return err
 		}
@@ -225,7 +225,7 @@ func (c *cpubench) prepare(driver string) error {
 	}
 	for _, bench := range c.benchmarks {
 		for _, isa := range []string{"aarch64", "x86_64"} {
-			src, err := firstTargetOutput(outputs, "//tests/bench/cpubench:"+bench+"_"+isa)
+			src, err := firstTargetOutput(outputs, "//tests/bench/cpu:"+bench+"_"+isa)
 			if err != nil {
 				return err
 			}

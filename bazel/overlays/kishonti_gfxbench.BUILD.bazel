@@ -500,7 +500,7 @@ cc_library(
         ":tfw_egl",
         ":tfw_schemas",
         ":tfw_vulkan",
-        "@@//tests/bench/gfxmark:poco_shim",
+        "@@//tests/bench/gpu:poco_shim",
     ],
     alwayslink = True,
 )
