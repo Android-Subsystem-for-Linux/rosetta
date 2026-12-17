@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 _HOSTDEV_SRCS = [
@@ -23,10 +23,11 @@ go_library(
         ":hostdev_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     visibility = ["//runtime/core/sentry:__subpackages__"],
     deps = [
         "@dev_gvisor_gvisor//pkg/abi/linux",
@@ -44,6 +45,20 @@ go_library(
         "@dev_gvisor_gvisor//pkg/state",  # keep
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "hostdev_test",
+    srcs = ["backing_test.go"],
+    embed = [":hostdev"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
         "@org_golang_x_sys//unix",
     ],
 )

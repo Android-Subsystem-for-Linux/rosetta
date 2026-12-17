@@ -64,6 +64,16 @@ typedef int32_t (*AslExternalAhbResolver)(void* opaque, uint32_t cb_handle,
  */
 void asl_gfxstream_set_external_ahb_resolver(AslExternalAhbResolver resolver, void* opaque);
 
+typedef void (*AslExternalAhbReleaseFenceCallback)(void* opaque, uint32_t cb_handle,
+                                                   int32_t fence_fd);
+
+/*
+ * Registers a callback receiving ownership of a native sync_file release fence FD when gfxstream
+ * schedules an asynchronous GPU read of an external AHardwareBuffer. Passing NULL clears it.
+ */
+void asl_gfxstream_set_external_ahb_release_fence_callback(
+    AslExternalAhbReleaseFenceCallback callback, void* opaque);
+
 #ifdef __cplusplus
 }
 #endif

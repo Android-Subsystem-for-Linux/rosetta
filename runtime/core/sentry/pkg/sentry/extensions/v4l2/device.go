@@ -126,7 +126,6 @@ type captureSlot struct {
 	flags       uint32
 	sequence    uint32
 	frameHandle uint32
-	tokenFD     int
 	fenceFD     int
 	cpuReady    bool
 	strideY     uint32
@@ -137,10 +136,6 @@ type captureSlot struct {
 }
 
 func (s *captureSlot) closeHostFDs() {
-	if s.tokenFD >= 0 {
-		_ = unix.Close(s.tokenFD)
-		s.tokenFD = -1
-	}
 	if s.fenceFD >= 0 {
 		_ = unix.Close(s.fenceFD)
 		s.fenceFD = -1
@@ -335,9 +330,6 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 	v.mu.Lock()
 	if !v.streamingCap || int(ev.capIndex) >= len(v.capSlots) {
 		v.mu.Unlock()
-		if ev.tokenFD >= 0 {
-			_ = unix.Close(ev.tokenFD)
-		}
 		if ev.fenceFD >= 0 {
 			_ = unix.Close(ev.fenceFD)
 		}
@@ -346,16 +338,12 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 	s := v.capSlots[ev.capIndex]
 	if !s.queued {
 		v.mu.Unlock()
-		if ev.tokenFD >= 0 {
-			_ = unix.Close(ev.tokenFD)
-		}
 		if ev.fenceFD >= 0 {
 			_ = unix.Close(ev.fenceFD)
 		}
 		return
 	}
 	s.closeHostFDs()
-	s.tokenFD = ev.tokenFD
 	s.fenceFD = ev.fenceFD
 	s.frameHandle = ev.frameHandle
 	s.ptsUs = ev.ptsUs
@@ -383,7 +371,7 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 		}
 		v.color = colorMetaToV4L2(ev.colorStd, ev.colorXfer, ev.colorRange, ev.width, ev.height)
 	}
-	frameBytes := ev.uvOffset + ev.strideUV*(ev.height/2)
+	frameBytes := uint32(min(uint64(ev.uvOffset)+uint64(ev.strideUV)*((uint64(ev.height)+1)/2), math.MaxUint32))
 	if frameBytes == 0 {
 		frameBytes = v.capSizeImage
 	}
@@ -495,13 +483,21 @@ func calcFrameSizeChecked(fourcc, stride, height uint32) (uint32, bool) {
 	if height == 0 {
 		height = 16
 	}
-	pixels := uint64(stride) * uint64(height)
-	if pixels > math.MaxUint64/3 {
-		return 0, false
-	}
-	bytes := (pixels * 3) / 2
+	yBytes := uint64(stride) * uint64(height)
+	var bytes uint64
 	if fourcc == pixFmtP010 {
-		bytes = pixels * 3
+		if yBytes > math.MaxUint64/3 {
+			return 0, false
+		}
+		bytes = yBytes * 3
+	} else {
+		uvRowBytes := ((uint64(stride) + 1) / 2) * 2
+		uvRows := (uint64(height) + 1) / 2
+		uvBytes := uvRowBytes * uvRows
+		if uvBytes > math.MaxUint64-yBytes {
+			return 0, false
+		}
+		bytes = yBytes + uvBytes
 	}
 	if bytes > math.MaxUint32 {
 		return 0, false

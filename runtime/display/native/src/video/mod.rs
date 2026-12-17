@@ -5,6 +5,8 @@
 #[cfg(unix)]
 pub mod bridge;
 #[cfg(unix)]
+pub mod nv12_fd;
+#[cfg(unix)]
 pub mod protocol;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

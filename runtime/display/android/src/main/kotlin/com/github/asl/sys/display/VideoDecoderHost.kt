@@ -28,6 +28,7 @@ internal class VideoDecoderHost {
         val mimeType: String,
         val codecName: String,
         val cap: NativeVideoCodecCap,
+        val videoCaps: MediaCodecInfo.VideoCapabilities,
     )
 
     private class DecoderEntry(
@@ -68,7 +69,7 @@ internal class VideoDecoderHost {
                     maxHeight = maxH,
                     flags = flags,
                 )
-                codecsById[codecId] = CodecBinding(codecId, type, info.name, cap)
+                codecsById[codecId] = CodecBinding(codecId, type, info.name, cap, videoCaps)
             }
         }
         val discovered = codecsById.values.sortedBy { it.codecId }
@@ -240,79 +241,9 @@ internal class VideoDecoderHost {
         val surface = surfaceFromNativeWindow(surfaceWindow)
         var codec: MediaCodec? = null
         try {
-            codec = MediaCodec.createByCodecName(binding.codecName)
-            val entry = DecoderEntry(codec = codec, surface = surface, generation = 1uL)
-            codec.setCallback(
-                object : MediaCodec.Callback() {
-                    override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
-                        val current = decoders[decoderId] ?: return
-                        if (current.codec !== mc) return
-                        session.videoOnInputAvailable(decoderId, current.generation, index)
-                    }
-
-                    override fun onOutputBufferAvailable(
-                        mc: MediaCodec,
-                        index: Int,
-                        info: MediaCodec.BufferInfo,
-                    ) {
-                        val current = decoders[decoderId] ?: return
-                        if (current.codec !== mc) return
-                        session.videoOnOutputAvailable(
-                            decoderId,
-                            current.generation,
-                            index,
-                            info.size,
-                            info.presentationTimeUs,
-                            info.flags,
-                        )
-                    }
-
-                    override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
-                        val current = decoders[decoderId] ?: return
-                        if (current.codec !== mc) return
-                        session.videoOnError(decoderId, current.generation, e.diagnosticInfo)
-                    }
-
-                    override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
-                        val current = decoders[decoderId] ?: return
-                        if (current.codec !== mc) return
-                        val w = intOrZero(format, MediaFormat.KEY_WIDTH)
-                        val h = intOrZero(format, MediaFormat.KEY_HEIGHT)
-                        val cropLeft = intOrZero(format, "crop-left")
-                        val cropTop = intOrZero(format, "crop-top")
-                        val cropRight = intOrZero(format, "crop-right")
-                        val cropBottom = intOrZero(format, "crop-bottom")
-                        val cropW = if (cropRight >= cropLeft && cropRight > 0) {
-                            cropRight - cropLeft + 1
-                        } else {
-                            w
-                        }
-                        val cropH = if (cropBottom >= cropTop && cropBottom > 0) {
-                            cropBottom - cropTop + 1
-                        } else {
-                            h
-                        }
-                        session.videoOnFormatChanged(
-                            decoderId,
-                            current.generation,
-                            w,
-                            h,
-                            cropLeft,
-                            cropTop,
-                            cropW,
-                            cropH,
-                            intOrZero(format, MediaFormat.KEY_COLOR_STANDARD),
-                            intOrZero(format, MediaFormat.KEY_COLOR_TRANSFER),
-                            intOrZero(format, MediaFormat.KEY_COLOR_RANGE),
-                        )
-                    }
-                },
-                QueuedWork.handler,
-            )
-
-            val format = MediaFormat.createVideoFormat(binding.mimeType, width, height)
-            codec.configure(format, surface, null, 0)
-            decoders[decoderId] = entry
+            val callback = createCallback(session, decoderId)
+            codec = configureWithFallback(binding, width, height, surface, callback)
+            decoders[decoderId] = DecoderEntry(codec = codec, surface = surface, generation = 1uL)
             codec.start()
         } catch (t: Throwable) {
             decoders.remove(decoderId)
@@ -322,6 +253,152 @@ internal class VideoDecoderHost {
             }
             surface.release()
             throw t
+        }
+    }
+
+    private fun buildTunedFormat(binding: CodecBinding, width: Int, height: Int): MediaFormat {
+        val format = MediaFormat.createVideoFormat(binding.mimeType, width, height)
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        val operatingRate = if (binding.videoCaps.isSizeSupported(width, height)) {
+            try {
+                binding.videoCaps.getSupportedFrameRatesFor(width, height).upper.toInt()
+            } catch (e: IllegalArgumentException) {
+                Log.w(
+                    TAG,
+                    "getSupportedFrameRatesFor(${binding.codecName}, ${width}x$height) failed: " +
+                        "${e.message}",
+                )
+                MAX_TUNED_OPERATING_RATE
+            }
+        } else {
+            MAX_TUNED_OPERATING_RATE
+        }.coerceIn(MIN_TUNED_OPERATING_RATE, MAX_TUNED_OPERATING_RATE)
+        format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (binding.cap.flags and FLAG_LOW_LATENCY) != 0u &&
+            (binding.codecId == CODEC_VP8 || binding.codecId == CODEC_VP9)
+        ) {
+            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        return format
+    }
+
+    private fun configureWithFallback(
+        binding: CodecBinding,
+        width: Int,
+        height: Int,
+        surface: Surface,
+        callback: MediaCodec.Callback,
+    ): MediaCodec {
+        val tunedFormat = buildTunedFormat(binding, width, height)
+        val codec = MediaCodec.createByCodecName(binding.codecName)
+        try {
+            codec.setCallback(callback, QueuedWork.handler)
+            codec.configure(tunedFormat, surface, null, 0)
+            return codec
+        } catch (e: IllegalArgumentException) {
+            Log.w(
+                TAG,
+                "Tuned MediaCodec configure(${binding.codecName}, ${width}x$height) rejected, " +
+                    "retrying plain format: ${e.message}",
+            )
+        } catch (e: MediaCodec.CodecException) {
+            Log.w(
+                TAG,
+                "Tuned MediaCodec configure(${binding.codecName}, ${width}x$height) failed, " +
+                    "retrying plain format: ${e.diagnosticInfo}",
+            )
+        } catch (t: Throwable) {
+            try {
+                codec.release()
+            } catch (_: Throwable) {
+            }
+            throw t
+        }
+        try {
+            codec.release()
+        } catch (_: Throwable) {
+        }
+        val fallbackCodec = MediaCodec.createByCodecName(binding.codecName)
+        try {
+            fallbackCodec.setCallback(callback, QueuedWork.handler)
+            val plainFormat = MediaFormat.createVideoFormat(binding.mimeType, width, height)
+            fallbackCodec.configure(plainFormat, surface, null, 0)
+            return fallbackCodec
+        } catch (t: Throwable) {
+            try {
+                fallbackCodec.release()
+            } catch (_: Throwable) {
+            }
+            throw t
+        }
+    }
+
+    private fun createCallback(
+        session: NativeDisplaySession,
+        decoderId: ULong,
+    ): MediaCodec.Callback = object : MediaCodec.Callback() {
+        override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
+            val current = decoders[decoderId] ?: return
+            if (current.codec !== mc) return
+            session.videoOnInputAvailable(decoderId, current.generation, index)
+        }
+
+        override fun onOutputBufferAvailable(
+            mc: MediaCodec,
+            index: Int,
+            info: MediaCodec.BufferInfo,
+        ) {
+            val current = decoders[decoderId] ?: return
+            if (current.codec !== mc) return
+            session.videoOnOutputAvailable(
+                decoderId,
+                current.generation,
+                index,
+                info.size,
+                info.presentationTimeUs,
+                info.flags,
+            )
+        }
+
+        override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
+            val current = decoders[decoderId] ?: return
+            if (current.codec !== mc) return
+            session.videoOnError(decoderId, current.generation, e.diagnosticInfo)
+        }
+
+        override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
+            val current = decoders[decoderId] ?: return
+            if (current.codec !== mc) return
+            val w = intOrZero(format, MediaFormat.KEY_WIDTH)
+            val h = intOrZero(format, MediaFormat.KEY_HEIGHT)
+            val cropLeft = intOrZero(format, "crop-left")
+            val cropTop = intOrZero(format, "crop-top")
+            val cropRight = intOrZero(format, "crop-right")
+            val cropBottom = intOrZero(format, "crop-bottom")
+            val cropW = if (cropRight >= cropLeft && cropRight > 0) {
+                cropRight - cropLeft + 1
+            } else {
+                w
+            }
+            val cropH = if (cropBottom >= cropTop && cropBottom > 0) {
+                cropBottom - cropTop + 1
+            } else {
+                h
+            }
+            session.videoOnFormatChanged(
+                decoderId,
+                current.generation,
+                w,
+                h,
+                cropLeft,
+                cropTop,
+                cropW,
+                cropH,
+                intOrZero(format, MediaFormat.KEY_COLOR_STANDARD),
+                intOrZero(format, MediaFormat.KEY_COLOR_TRANSFER),
+                intOrZero(format, MediaFormat.KEY_COLOR_RANGE),
+            )
         }
     }
 
@@ -336,6 +413,9 @@ internal class VideoDecoderHost {
 
         private const val FLAG_10BIT_P010 = 1u shl 0
         private const val FLAG_LOW_LATENCY = 1u shl 1
+
+        private const val MIN_TUNED_OPERATING_RATE = 30
+        private const val MAX_TUNED_OPERATING_RATE = 60
 
         private val toSurface by lazy {
             NativeLibrary

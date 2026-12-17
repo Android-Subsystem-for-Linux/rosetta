@@ -164,24 +164,12 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 	cpuReady := s.cpuReady
 	fallbackObj := s.obj
 	client := v.client
-	dupToken := -1
-	if s.tokenFD >= 0 {
-		var err error
-		dupToken, err = unix.FcntlInt(uintptr(s.tokenFD), unix.F_DUPFD_CLOEXEC, 0)
-		if err != nil {
-			v.mu.Unlock()
-			return err
-		}
-	}
 	dupFence := -1
 	if s.fenceFD >= 0 {
 		var err error
 		dupFence, err = unix.FcntlInt(uintptr(s.fenceFD), unix.F_DUPFD_CLOEXEC, 0)
 		if err != nil {
 			v.mu.Unlock()
-			if dupToken >= 0 {
-				_ = unix.Close(dupToken)
-			}
 			return err
 		}
 	}
@@ -198,7 +186,7 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 	if flags&linux.O_ACCMODE != 0 {
 		openFlags = flags & linux.O_ACCMODE
 	}
-	desc, err := newVideoDmaBufFD(t, openFlags, dupToken, dupFence, frameHandle, size, cpuReady, client, fallbackObj)
+	desc, err := newVideoDmaBufFD(t, openFlags, dupFence, frameHandle, size, cpuReady, client, fallbackObj)
 	if err != nil {
 		return err
 	}

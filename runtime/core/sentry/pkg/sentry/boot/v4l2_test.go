@@ -38,6 +38,7 @@ const (
 	testV4L2DQEvent        = 0x80885659
 	testV4L2GSelection     = 0xc040565e
 	testV4L2DecoderCmd     = 0xc0485660
+	testDmaBufExportSync   = 0xc0086202
 )
 
 type mockVideoServer struct {
@@ -144,7 +145,7 @@ func (s *mockVideoServer) serveConn(fd int) {
 			_ = unix.Sendmsg(fd, sc[:], nil, nil, 0)
 
 			if hasCap {
-				sendMockOutputReady(fd, pendingCap, ptsUs)
+				sendMockOutputReady(fd, pendingCap, ptsUs, pendingCap == 1)
 				hasCap = false
 			}
 		case 0x0504: // QUEUE_CAPTURE
@@ -162,18 +163,11 @@ func (s *mockVideoServer) serveConn(fd int) {
 	}
 }
 
-func sendMockOutputReady(fd int, capIndex uint32, ptsUs int64) {
-	tok, err := unix.MemfdCreate("mock-video-tok", unix.MFD_CLOEXEC)
-	if err != nil {
-		return
-	}
-	defer func() { _ = unix.Close(tok) }()
-	_ = unix.Ftruncate(tok, 4096)
-
+func sendMockOutputReady(fd int, capIndex uint32, ptsUs int64, withFence bool) {
 	var out [84]byte
 	binary.LittleEndian.PutUint32(out[0:4], 0x4502)
 	binary.LittleEndian.PutUint32(out[8:12], capIndex)
-	binary.LittleEndian.PutUint32(out[12:16], 0xC0000001)
+	binary.LittleEndian.PutUint32(out[12:16], 0xC0000001+capIndex)
 	binary.LittleEndian.PutUint32(out[16:20], 1280)
 	binary.LittleEndian.PutUint32(out[20:24], 720)
 	binary.LittleEndian.PutUint32(out[24:28], 1280)
@@ -183,7 +177,17 @@ func sendMockOutputReady(fd int, capIndex uint32, ptsUs int64) {
 	binary.LittleEndian.PutUint64(out[40:48], uint64(ptsUs))
 	binary.LittleEndian.PutUint32(out[60:64], 1280)
 	binary.LittleEndian.PutUint32(out[64:68], 720)
-	_ = unix.Sendmsg(fd, out[:], unix.UnixRights(tok), nil, 0)
+	if withFence {
+		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return
+		}
+		defer func() { _ = unix.Close(efd) }()
+		binary.LittleEndian.PutUint32(out[80:84], 1)
+		_ = unix.Sendmsg(fd, out[:], unix.UnixRights(efd), nil, 0)
+		return
+	}
+	_ = unix.Sendmsg(fd, out[:], nil, nil, 0)
 }
 
 func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
@@ -381,6 +385,64 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	invokeIoctl(t, task, cardFD, mem, testIocVirtgpuResInfo, testAddr(argOff))
 	if resHandle := binary.LittleEndian.Uint32(buf[argOff+4 : argOff+8]); resHandle != 0xC0000001 {
 		t.Fatalf("RESOURCE_INFO res_handle = %#x, want 0xC0000001", resHandle)
+	}
+
+	// 9b. Second frame on CAPTURE[1] with has_fence=1 (1-FD OUTPUT_READY) -> EXPBUF + EXPORT_SYNC_FILE
+	clear(buf[argOff : argOff+88])
+	clear(buf[planeOff : planeOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1)
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 9)
+	binary.LittleEndian.PutUint32(buf[argOff+60:argOff+64], 1)
+	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
+	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
+	invokeIoctl(t, task, vfd, mem, testV4L2QBuf, testAddr(argOff))
+
+	clear(buf[argOff : argOff+88])
+	clear(buf[planeOff : planeOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1)
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 10)
+	binary.LittleEndian.PutUint64(buf[argOff+24:argOff+32], 2)
+	binary.LittleEndian.PutUint32(buf[argOff+60:argOff+64], 1)
+	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
+	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
+	binary.LittleEndian.PutUint32(buf[planeOff:planeOff+4], 128)
+	invokeIoctl(t, task, vfd, mem, testV4L2QBuf, testAddr(argOff))
+
+	clear(buf[argOff : argOff+88])
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 10)
+	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
+	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
+	invokeIoctl(t, task, vfd, mem, testV4L2DQBuf, testAddr(argOff))
+
+	clear(buf[argOff : argOff+88])
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 9)
+	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
+	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
+	invokeIoctl(t, task, vfd, mem, testV4L2DQBuf, testAddr(argOff))
+
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 9)
+	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 1)
+	binary.LittleEndian.PutUint32(buf[argOff+12:argOff+16], linux.O_CLOEXEC)
+	invokeIoctl(t, task, vfd, mem, testV4L2ExpBuf, testAddr(argOff))
+	expFD1Num := int32(binary.LittleEndian.Uint32(buf[argOff+16 : argOff+20]))
+	expFile1 := task.GetFile(expFD1Num)
+	if expFile1 == nil {
+		t.Fatalf("exported fenced dmabuf fd %d missing", expFD1Num)
+	}
+	defer expFile1.DecRef(task)
+
+	clear(buf[argOff : argOff+8])
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1) // DMA_BUF_SYNC_READ
+	invokeIoctl(t, task, expFile1, mem, testDmaBufExportSync, testAddr(argOff))
+	syncFDNum := int32(binary.LittleEndian.Uint32(buf[argOff+4 : argOff+8]))
+	syncFile := task.GetFile(syncFDNum)
+	if syncFile == nil {
+		t.Fatalf("exported sync_file fd %d missing", syncFDNum)
+	}
+	defer syncFile.DecRef(task)
+	if syncFile.Readiness(waiter.ReadableEvents)&waiter.ReadableEvents == 0 {
+		t.Fatalf("expected signaled sync_file readiness from 1-FD OUTPUT_READY")
 	}
 
 	// 10. DECODER_CMD(STOP) -> EOS -> DQBUF returns EPIPE

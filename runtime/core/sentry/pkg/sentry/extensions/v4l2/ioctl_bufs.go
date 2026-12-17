@@ -141,7 +141,6 @@ func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
 			mmapOffset: offset,
 			length:     aligned,
 			obj:        obj,
-			tokenFD:    -1,
 			fenceFD:    -1,
 		})
 		offset += aligned

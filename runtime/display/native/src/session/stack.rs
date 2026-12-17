@@ -1,7 +1,7 @@
 //! Display stack bootstrap, RAII external AHB resolver guard, and ordered teardown for `NativeDisplaySession`.
 
 use std::ffi::c_void;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -106,7 +106,34 @@ unsafe extern "C" fn resolve_external_video_ahb(
     1
 }
 
-/// Zero-cost RAII registration for `gExternalAhbResolver` + its leaked `Arc<VideoFrameStore>`.
+/// Callback invoked by gfxstream when an asynchronous GPU read of an external video
+/// `AHardwareBuffer` (`0xC000_xxxx`) emits a native `sync_file` release fence.
+/// Takes ownership of `fence_fd`.
+///
+/// # Safety
+/// `opaque` must be a valid `*const VideoFrameStore` kept alive until
+/// `set_external_ahb_release_fence_callback(None, null)`. When `fence_fd >= 0`, it must be a valid
+/// open file descriptor whose ownership is transferred to this callback.
+unsafe extern "C" fn record_external_video_release_fence(
+    opaque: *mut c_void,
+    cb_handle: u32,
+    fence_fd: i32,
+) {
+    if fence_fd < 0 {
+        return;
+    }
+    // SAFETY: gfxstream transfers ownership of `fence_fd`; wrapping immediately prevents leaks.
+    let fence = unsafe { OwnedFd::from_raw_fd(fence_fd) };
+    if opaque.is_null() || !is_video_frame_handle(cb_handle) {
+        return;
+    }
+    // SAFETY: `opaque` is owned by `ExternalAhbResolverGuard` and stays valid until unregistered.
+    let store = unsafe { &*opaque.cast::<VideoFrameStore>() };
+    store.record_release_fence(cb_handle, fence);
+}
+
+/// Zero-cost RAII registration for gfxstream external AHB resolver & release-fence callbacks +
+/// their leaked `Arc<VideoFrameStore>`.
 pub(super) struct ExternalAhbResolverGuard(*const VideoFrameStore);
 
 // SAFETY: Wraps a raw `Arc<VideoFrameStore>` pointer (`VideoFrameStore: Send + Sync`) reclaimed once in Drop.
@@ -117,11 +144,13 @@ unsafe impl Sync for ExternalAhbResolverGuard {}
 impl ExternalAhbResolverGuard {
     fn register(video_frames: &Arc<VideoFrameStore>) -> Self {
         let ptr = Arc::into_raw(Arc::clone(video_frames));
-        // SAFETY: `ptr` remains live until `Drop` unregisters the callback before `Arc::from_raw`.
+        let opaque = ptr.cast_mut().cast();
+        // SAFETY: `ptr` remains live until `Drop` unregisters both callbacks before `Arc::from_raw`.
         unsafe {
-            bridge::set_external_ahb_resolver(
-                Some(resolve_external_video_ahb),
-                ptr.cast_mut().cast(),
+            bridge::set_external_ahb_resolver(Some(resolve_external_video_ahb), opaque);
+            bridge::set_external_ahb_release_fence_callback(
+                Some(record_external_video_release_fence),
+                opaque,
             );
         }
         Self(ptr)
@@ -130,10 +159,11 @@ impl ExternalAhbResolverGuard {
 
 impl Drop for ExternalAhbResolverGuard {
     fn drop(&mut self) {
-        // SAFETY: Clearing the C++ callback synchronizes under `gExternalAhbMutex` before
+        // SAFETY: Clearing both C++ callbacks synchronizes under `gExternalAhbMutex` before
         // reclaiming the sole `Arc::into_raw` reference created in `register`.
         unsafe {
             bridge::set_external_ahb_resolver(None, std::ptr::null_mut());
+            bridge::set_external_ahb_release_fence_callback(None, std::ptr::null_mut());
             drop(Arc::from_raw(self.0));
         }
     }

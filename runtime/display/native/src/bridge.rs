@@ -237,7 +237,7 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use sys::{AslExternalAhbInfo, AslExternalAhbResolver};
+pub use sys::{AslExternalAhbInfo, AslExternalAhbReleaseFenceCallback, AslExternalAhbResolver};
 
 /// Registers or clears the external `AHardwareBuffer` resolver callback invoked by gfxstream.
 ///
@@ -248,6 +248,21 @@ pub use sys::{AslExternalAhbInfo, AslExternalAhbResolver};
 pub unsafe fn set_external_ahb_resolver(resolver: AslExternalAhbResolver, opaque: *mut c_void) {
     // SAFETY: Caller upholds the `# Safety` contract for `resolver` and `opaque`.
     unsafe { sys::asl_gfxstream_set_external_ahb_resolver(resolver, opaque) };
+}
+
+/// Registers or clears the external `AHardwareBuffer` release-fence callback invoked by gfxstream
+/// when an asynchronous GPU read emits a native `sync_file` release fence.
+///
+/// # Safety
+/// `opaque` must remain valid for any concurrent `callback` invocation until cleared via
+/// `set_external_ahb_release_fence_callback(None, std::ptr::null_mut())`.
+#[cfg(all(target_os = "android", feature = "android-display"))]
+pub unsafe fn set_external_ahb_release_fence_callback(
+    callback: AslExternalAhbReleaseFenceCallback,
+    opaque: *mut c_void,
+) {
+    // SAFETY: Caller upholds the `# Safety` contract for `callback` and `opaque`.
+    unsafe { sys::asl_gfxstream_set_external_ahb_release_fence_callback(callback, opaque) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

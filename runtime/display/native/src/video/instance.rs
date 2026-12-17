@@ -10,7 +10,7 @@ use log::{debug, warn};
 use tokio::sync::mpsc;
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
-use super::conn::{OutboundPacket, create_video_token_memfd};
+use super::conn::OutboundPacket;
 use super::image_reader::VideoImageReader;
 use super::protocol::*;
 use super::store::VideoFrameStore;
@@ -229,8 +229,8 @@ impl DecoderInstance {
             let img_crop_h = (img.crop.bottom - img.crop.top).max(1) as u32;
 
             let ready = if let Some(cpu_fd) = awaiting.cpu_memfd {
-                // CPU-mapped V4L2 capture slot: copy NV12 immediately and drop `img` so the
-                // `AImageReader` slot returns right away without starving large V4L2 queues.
+                // CPU-mapped V4L2 capture slot: write NV12 directly into the sealed capture memfd
+                // and drop `img` so the `AImageReader` slot returns right away.
                 let (sy, suv, uv_off) = match img.copy_nv12_to_fd(cpu_fd.as_fd()) {
                     Ok(dims) => dims,
                     Err(err) => {
@@ -238,6 +238,7 @@ impl DecoderInstance {
                         (img_w, img_w, img_w * img_h)
                     }
                 };
+                drop(cpu_fd);
                 drop(img);
                 let stale = self
                     .state
@@ -248,52 +249,34 @@ impl DecoderInstance {
                 if stale {
                     None
                 } else {
-                    Some((cpu_fd, 0u32, sy, suv, uv_off, None))
+                    Some((0u32, sy, suv, uv_off, None))
                 }
             } else {
-                match create_video_token_memfd() {
-                    Ok(fd) => {
-                        let handle = self.frame_store.insert(Arc::clone(&img));
-                        let (stale, prev_handle) = {
-                            let mut st = self
-                                .state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if st.generation != generation {
-                                (true, None)
-                            } else {
-                                (false, st.active_handles.insert(awaiting.cap_index, handle))
-                            }
-                        };
-                        if stale {
-                            self.frame_store.release(handle, None);
-                            None
-                        } else {
-                            if let Some(old) = prev_handle {
-                                self.frame_store.release(old, None);
-                            }
-                            let fence = img.dup_acquire_fence();
-                            Some((fd, handle, img_w, img_w, img_w * img_h, fence))
-                        }
+                let handle = self.frame_store.insert(Arc::clone(&img));
+                let (stale, prev_handle) = {
+                    let mut st = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if st.generation != generation {
+                        (true, None)
+                    } else {
+                        (false, st.active_handles.insert(awaiting.cap_index, handle))
                     }
-                    Err(err) => {
-                        warn!("video decoder {}: register frame failed: {err}", self.id);
-                        let mut st = self
-                            .state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if st.generation == generation {
-                            st.queued_captures.push_front(QueuedCapture {
-                                cap_index: awaiting.cap_index,
-                                cpu_memfd: None,
-                            });
-                        }
-                        None
+                };
+                if stale {
+                    self.frame_store.release(handle, None);
+                    None
+                } else {
+                    if let Some(old) = prev_handle {
+                        self.frame_store.release(old, None);
                     }
+                    let fence = img.dup_acquire_fence();
+                    Some((handle, img_w, img_w, img_w * img_h, fence))
                 }
             };
 
-            if let Some((token_fd, frame_handle, stride_y, stride_uv, uv_offset, fence)) = ready {
+            if let Some((frame_handle, stride_y, stride_uv, uv_offset, fence)) = ready {
                 let cw = if crop_meta.2 > 0 {
                     crop_meta.2 as u32
                 } else {
@@ -322,11 +305,7 @@ impl DecoderInstance {
                     color,
                     has_fence: fence.is_some(),
                 });
-                let mut fds = Vec::with_capacity(2);
-                fds.push(token_fd);
-                if let Some(f) = fence {
-                    fds.push(f);
-                }
+                let fds: Vec<OwnedFd> = fence.into_iter().collect();
                 self.send_msg(&payload, fds);
             }
 

@@ -79,12 +79,21 @@ impl VideoFrameStore {
         let Some(entry) = guard.entries.get_mut(&handle) else {
             return false;
         };
+        if entry.refs == 0 {
+            return false;
+        }
         entry.refs = entry.refs.saturating_add(1);
         true
     }
 
     pub fn release(&self, handle: u32, release_fence: Option<OwnedFd>) {
-        let dropped = {
+        enum ReleaseAction {
+            None(Option<Arc<OwnedVideoImage>>),
+            DropNow(Arc<OwnedVideoImage>),
+            CloseGlThenDrop(Option<Arc<OwnedVideoImage>>),
+        }
+
+        let action = {
             let mut guard = self
                 .inner
                 .lock()
@@ -92,24 +101,56 @@ impl VideoFrameStore {
             let Some(entry) = guard.entries.get_mut(&handle) else {
                 return;
             };
-            if let Some(fence) = release_fence {
-                entry.image.record_release_fence(fence);
-            }
-            if entry.refs > 1 {
+            if entry.refs == 0 {
+                ReleaseAction::None(release_fence.as_ref().map(|_| Arc::clone(&entry.image)))
+            } else if entry.refs > 1 {
                 entry.refs -= 1;
-                None
+                ReleaseAction::None(release_fence.as_ref().map(|_| Arc::clone(&entry.image)))
+            } else if entry.imported_to_gl {
+                // Two-phase release: keep the entry at `refs == 0` while closing gfxstream's
+                // ColorBuffer so any in-flight `ensureExternalColorBufferLocked` ->
+                // `notifyExternalAhbReleaseFence` serialized ahead of `close_color_buffer` still
+                // attaches its blit release fence before `OwnedVideoImage::drop`.
+                entry.refs = 0;
+                ReleaseAction::CloseGlThenDrop(
+                    release_fence.as_ref().map(|_| Arc::clone(&entry.image)),
+                )
             } else {
                 guard
                     .entries
                     .remove(&handle)
-                    .map(|e| (e.image, e.imported_to_gl))
+                    .map_or(ReleaseAction::None(None), |e| {
+                        ReleaseAction::DropNow(e.image)
+                    })
             }
         };
-        if let Some((img, imported_to_gl)) = dropped {
-            if imported_to_gl {
-                bridge::close_color_buffer(handle);
+
+        match action {
+            ReleaseAction::None(img) => {
+                if let (Some(img), Some(fence)) = (img, release_fence) {
+                    img.record_release_fence(fence);
+                }
             }
-            drop(img);
+            ReleaseAction::DropNow(img) => {
+                if let Some(fence) = release_fence {
+                    img.record_release_fence(fence);
+                }
+                drop(img);
+            }
+            ReleaseAction::CloseGlThenDrop(img_for_fence) => {
+                if let (Some(img), Some(fence)) = (img_for_fence, release_fence) {
+                    img.record_release_fence(fence);
+                }
+                bridge::close_color_buffer(handle);
+                let img = {
+                    let mut guard = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.entries.remove(&handle).map(|e| e.image)
+                };
+                drop(img);
+            }
         }
     }
 
@@ -123,7 +164,7 @@ impl VideoFrameStore {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = guard.entries.get_mut(&handle)?;
+            let entry = guard.entries.get_mut(&handle).filter(|e| e.refs > 0)?;
             entry.imported_to_gl = true;
             Arc::clone(&entry.image)
         };
@@ -143,8 +184,17 @@ impl VideoFrameStore {
         ))
     }
 
+    /// Records a release fence for `handle`, including entries currently in two-phase GL teardown
+    /// (`refs == 0`) so late blit fences from gfxstream are never dropped before `AImage_deleteAsync`.
     pub fn record_release_fence(&self, handle: u32, fence: OwnedFd) {
-        if let Some(img) = self.get_image(handle) {
+        let img = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.entries.get(&handle).map(|e| Arc::clone(&e.image))
+        };
+        if let Some(img) = img {
             img.record_release_fence(fence);
         }
     }
@@ -154,7 +204,11 @@ impl VideoFrameStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entries.get(&handle).map(|e| Arc::clone(&e.image))
+        guard
+            .entries
+            .get(&handle)
+            .filter(|e| e.refs > 0)
+            .map(|e| Arc::clone(&e.image))
     }
 
     pub fn acquire_ahb_meta(&self, handle: u32) -> Option<(OwnedAhb, Option<OwnedFd>, i32, ARect)> {

@@ -18,9 +18,9 @@ use ndk_sys::{
     AImageReader_acquireNextImageAsync, AImageReader_delete, AImageReader_getWindow,
     AImageReader_newWithUsage, AImageReader_setImageListener, media_status_t,
 };
-use rustix::io::{Errno, fcntl_dupfd_cloexec, pwrite};
+use rustix::io::fcntl_dupfd_cloexec;
 
-use crate::libyuv::{YuvPlane, android420_to_nv12};
+use crate::libyuv::YuvPlane;
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
 
@@ -422,12 +422,16 @@ impl OwnedVideoImage {
             .release_fence
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(fence);
+        let merged = match guard.take() {
+            Some(existing) => crate::kms::fence::merge_sync_fds(existing, fence),
+            None => fence,
+        };
+        *guard = Some(merged);
     }
 
     /// Waits for `acquire_fence` (if present) and writes contiguous NV12 (`Y` + interleaved `UV`)
-    /// into `dst_fd` for `V4L2_MEMORY_MMAP` or `vaGetImage` CPU consumers.
-    /// Returns `(stride_y, stride_uv, uv_offset)`.
+    /// directly into the sealed `dst_fd` via `MAP_SHARED` for `V4L2_MEMORY_MMAP` or `vaGetImage`
+    /// CPU consumers. Returns `(stride_y, stride_uv, uv_offset)`.
     pub fn copy_nv12_to_fd(&self, dst_fd: BorrowedFd<'_>) -> Result<(u32, u32, u32), String> {
         if !self.cpu_readable {
             return Err(
@@ -459,32 +463,10 @@ impl OwnedVideoImage {
             height: (self.crop.bottom - self.crop.top).max(1) as usize,
         };
 
-        let stride = crop.width;
-        let y_size = stride * crop.height;
-        let uv_h = crop.height.div_ceil(2);
-        let uv_w = crop.width.div_ceil(2);
-        let uv_row_bytes = uv_w * 2;
-        let mut nv12 = vec![0u8; y_size + uv_row_bytes * uv_h];
-
         // SAFETY: Plane pointers and lengths come from the live `self.image` and remain valid until
-        // `Drop`; Android `YUV_420_888` semi-planar chroma planes share one backing buffer.
-        unsafe {
-            android420_to_nv12(y_plane, u_plane, v_plane, crop, &mut nv12)?;
-        }
-
-        let mut written = 0usize;
-        while written < nv12.len() {
-            let n = match pwrite(dst_fd, &nv12[written..], written as u64) {
-                Ok(n) => n,
-                Err(Errno::INTR) => continue,
-                Err(e) => return Err(format!("pwrite NV12 to capture memfd: {e}")),
-            };
-            if n == 0 {
-                return Err("short pwrite to capture memfd".into());
-            }
-            written += n;
-        }
-        Ok((stride as u32, uv_row_bytes as u32, y_size as u32))
+        // `Drop`; Android `YUV_420_888` semi-planar chroma planes share one backing buffer and do
+        // not alias the capture memfd `dst_fd`.
+        unsafe { super::nv12_fd::write_nv12_to_sealed_fd(y_plane, u_plane, v_plane, crop, dst_fd) }
     }
 
     fn plane_info(&self, idx: i32) -> Result<YuvPlane, String> {

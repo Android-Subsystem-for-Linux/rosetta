@@ -165,6 +165,7 @@ android_elf_audit(
         "asl_gfxstream_set_vulkan_loader",
         "asl_gfxstream_set_env",
         "asl_gfxstream_set_external_ahb_resolver",
+        "asl_gfxstream_set_external_ahb_release_fence_callback",
         "asl_adrenotools_open_libvulkan",
     ],
     target_compatible_with = _ANDROID_ARM64,

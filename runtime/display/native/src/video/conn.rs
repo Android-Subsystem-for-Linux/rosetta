@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use log::warn;
-use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
@@ -554,15 +553,4 @@ async fn destroy_instance(
         })
         .await;
     inst.release_all_captures();
-}
-
-pub(super) fn create_video_token_memfd() -> Result<OwnedFd, String> {
-    let fd = memfd_create(
-        "asl-video-dmabuf",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )
-    .map_err(|e| format!("memfd_create(asl-video-dmabuf): {e}"))?;
-    ftruncate(&fd, 4096).map_err(|e| format!("ftruncate video token: {e}"))?;
-    let _ = fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL);
-    Ok(fd)
 }

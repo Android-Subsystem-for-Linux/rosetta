@@ -4,6 +4,7 @@
 #include <adrenotools/priv.h>
 #include <android/hardware_buffer.h>
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <cstdint>
 #include <mutex>
@@ -124,6 +125,8 @@ namespace {
 std::mutex gExternalAhbMutex;
 AslExternalAhbResolver gExternalAhbResolver = nullptr;
 void* gExternalAhbOpaque = nullptr;
+AslExternalAhbReleaseFenceCallback gExternalAhbReleaseFenceCallback = nullptr;
+void* gExternalAhbReleaseFenceOpaque = nullptr;
 
 bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
                                  gfxstream::host::ExternalAhbInfo* out) {
@@ -143,6 +146,16 @@ bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
   out->acquireFenceFd = info.acquire_fence_fd;
   return true;
 }
+
+void dispatchExternalAhbReleaseFence(void* /*opaque*/, uint32_t handle, int fenceFd) {
+  std::lock_guard<std::mutex> lock(gExternalAhbMutex);
+  auto callback = gExternalAhbReleaseFenceCallback;
+  if (callback) {
+    callback(gExternalAhbReleaseFenceOpaque, handle, static_cast<int32_t>(fenceFd));
+  } else if (fenceFd >= 0) {
+    close(fenceFd);
+  }
+}
 }  // namespace
 
 ASL_EXPORT void asl_gfxstream_set_external_ahb_resolver(AslExternalAhbResolver resolver,
@@ -160,6 +173,25 @@ ASL_EXPORT void asl_gfxstream_set_external_ahb_resolver(AslExternalAhbResolver r
     std::lock_guard<std::mutex> lock(gExternalAhbMutex);
     gExternalAhbResolver = nullptr;
     gExternalAhbOpaque = nullptr;
+  }
+}
+
+ASL_EXPORT void asl_gfxstream_set_external_ahb_release_fence_callback(
+    AslExternalAhbReleaseFenceCallback callback, void* opaque) {
+  if (callback) {
+    {
+      std::lock_guard<std::mutex> lock(gExternalAhbMutex);
+      gExternalAhbReleaseFenceCallback = callback;
+      gExternalAhbReleaseFenceOpaque = opaque;
+    }
+    gfxstream::host::ExternalObjectManager::get()->setExternalAhbReleaseFenceCallback(
+        &dispatchExternalAhbReleaseFence, nullptr);
+  } else {
+    gfxstream::host::ExternalObjectManager::get()->setExternalAhbReleaseFenceCallback(nullptr,
+                                                                                      nullptr);
+    std::lock_guard<std::mutex> lock(gExternalAhbMutex);
+    gExternalAhbReleaseFenceCallback = nullptr;
+    gExternalAhbReleaseFenceOpaque = nullptr;
   }
 }
 

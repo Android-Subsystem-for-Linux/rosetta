@@ -36,7 +36,6 @@ type outputReadyEvent struct {
 	colorStd    uint32
 	colorXfer   uint32
 	colorRange  uint32
-	tokenFD     int
 	fenceFD     int
 }
 
@@ -238,18 +237,17 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 }
 
 func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
-	if c.sink == nil || len(msg) < 84 || len(fds) < 1 {
+	if c.sink == nil || len(msg) < 84 {
 		hostdev.CloseFDs(fds)
 		return
 	}
-	tokenFD := fds[0]
 	fenceFD := -1
 	hasFence := u32At(msg, 80) != 0
-	if hasFence && len(fds) >= 2 {
-		fenceFD = fds[1]
-		hostdev.CloseFDs(fds[2:])
-	} else {
+	if hasFence && len(fds) >= 1 {
+		fenceFD = fds[0]
 		hostdev.CloseFDs(fds[1:])
+	} else {
+		hostdev.CloseFDs(fds)
 	}
 	c.sink.onOutputReady(outputReadyEvent{
 		capIndex:    u32At(msg, 8),
@@ -269,7 +267,6 @@ func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
 		colorStd:    u32At(msg, 68),
 		colorXfer:   u32At(msg, 72),
 		colorRange:  u32At(msg, 76),
-		tokenFD:     tokenFD,
 		fenceFD:     fenceFD,
 	})
 }

@@ -73,7 +73,6 @@ type videoDmaBufFD struct {
 	vfs.NoLockFD
 	file vfs.FileDescription
 
-	tokenFD     int          `state:"nosave"`
 	fenceFD     int          `state:"nosave"`
 	frameHandle uint32       `state:"nosave"`
 	size        uint64       `state:"nosave"`
@@ -93,7 +92,6 @@ var (
 func newVideoDmaBufFD(
 	t *kernel.Task,
 	openFlags uint32,
-	tokenFD int,
 	fenceFD int,
 	frameHandle uint32,
 	size uint64,
@@ -105,7 +103,6 @@ func newVideoDmaBufFD(
 		fallbackObj.IncRef()
 	}
 	d := &videoDmaBufFD{
-		tokenFD:     tokenFD,
 		fenceFD:     fenceFD,
 		frameHandle: frameHandle,
 		size:        size,
@@ -126,11 +123,9 @@ func newVideoDmaBufFD(
 
 func (d *videoDmaBufFD) Release(ctx context.Context) {
 	d.mu.Lock()
-	tokenFD := d.tokenFD
 	fenceFD := d.fenceFD
 	cpuObj := d.cpuMmapObj
 	fbObj := d.fallbackObj
-	d.tokenFD = -1
 	d.fenceFD = -1
 	d.cpuMmapObj = nil
 	d.fallbackObj = nil
@@ -144,9 +139,6 @@ func (d *videoDmaBufFD) Release(ctx context.Context) {
 	}
 	if fenceFD >= 0 {
 		_ = unix.Close(fenceFD)
-	}
-	if tokenFD >= 0 {
-		_ = unix.Close(tokenFD)
 	}
 }
 

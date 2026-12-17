@@ -42,17 +42,22 @@ func NewFDBacking(fd int, size uint64, isDmaBuf bool) *FDBacking {
 	return b
 }
 
-// CreateMemfdBacking allocates a page-aligned host memfd of at least size bytes.
+// CreateMemfdBacking allocates a page-aligned, size-sealed host memfd of at least size bytes.
 func CreateMemfdBacking(name string, size uint64) (*FDBacking, error) {
 	aligned, ok := PageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
-	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return nil, err
 	}
 	if err := unix.Ftruncate(fd, int64(aligned)); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	const seals = unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, seals); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}

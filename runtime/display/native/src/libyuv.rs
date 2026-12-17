@@ -100,8 +100,8 @@ struct CroppedYuvParams {
 
 unsafe fn dispatch_android420_to_nv12(
     p: &CroppedYuvParams,
-    dst_y: &mut [u8],
-    dst_uv: &mut [u8],
+    dst_y: *mut u8,
+    dst_uv: *mut u8,
 ) -> c_int {
     if p.uv_px_stride == 1 {
         // SAFETY: Planar I420/YV12 source and destination bounds were verified by caller.
@@ -113,9 +113,9 @@ unsafe fn dispatch_android420_to_nv12(
                 p.u_stride,
                 p.src_v,
                 p.v_stride,
-                dst_y.as_mut_ptr(),
+                dst_y,
                 p.width,
-                dst_uv.as_mut_ptr(),
+                dst_uv,
                 p.dst_uv_stride,
                 p.width,
                 p.height,
@@ -130,9 +130,9 @@ unsafe fn dispatch_android420_to_nv12(
                 p.y_stride,
                 p.src_u,
                 p.u_stride,
-                dst_y.as_mut_ptr(),
+                dst_y,
                 p.width,
-                dst_uv.as_mut_ptr(),
+                dst_uv,
                 p.dst_uv_stride,
                 p.width,
                 p.height,
@@ -148,16 +148,24 @@ unsafe fn dispatch_android420_to_nv12(
                 p.y_stride,
                 p.src_v,
                 p.v_stride,
-                dst_y.as_mut_ptr(),
+                dst_y,
                 p.width,
-                dst_uv.as_mut_ptr(),
+                dst_uv,
                 p.dst_uv_stride,
                 p.width,
                 p.height,
             )
         };
     }
+    // SAFETY: Caller verified all source and destination bounds for general stride conversion.
+    unsafe { dispatch_android420_general(p, dst_y, dst_uv) }
+}
 
+unsafe fn dispatch_android420_general(
+    p: &CroppedYuvParams,
+    dst_y: *mut u8,
+    dst_uv: *mut u8,
+) -> c_int {
     let uv_w_i32 = p.uv_w as c_int;
     let uv_h_i32 = p.uv_h as c_int;
     let mut tmp_u = vec![0u8; p.uv_w * p.uv_h];
@@ -172,7 +180,7 @@ unsafe fn dispatch_android420_to_nv12(
             p.src_v,
             p.v_stride,
             p.uv_px_stride,
-            dst_y.as_mut_ptr(),
+            dst_y,
             p.width,
             tmp_u.as_mut_ptr(),
             uv_w_i32,
@@ -190,7 +198,7 @@ unsafe fn dispatch_android420_to_nv12(
                 uv_w_i32,
                 tmp_v.as_ptr(),
                 uv_w_i32,
-                dst_uv.as_mut_ptr(),
+                dst_uv,
                 p.dst_uv_stride,
                 uv_w_i32,
                 uv_h_i32,
@@ -202,20 +210,27 @@ unsafe fn dispatch_android420_to_nv12(
 
 /// Converts cropped Android `YUV_420_888` planes (`Y`, `U`, `V` with planar I420, semi-planar
 /// NV12/NV21, or arbitrary chroma pixel stride) into contiguous NV12 (`Y` + interleaved `UV`)
-/// using `libyuv` SIMD routines.
+/// directly at raw pointer `dst` without creating a Rust `&mut [u8]` reference (safe for
+/// `MAP_SHARED` memory concurrently mapped by another process).
 ///
 /// # Safety
-/// `y.ptr`, `u.ptr`, and `v.ptr` must each point to valid readable memory of at least `len` bytes
-/// for the duration of the call. When `u` and `v` describe an interleaved semi-planar buffer
-/// (`pixel_stride == 2`, identical `row_stride`, pointers offset by 1 byte), both pointers must
-/// lie within the same backing allocation covering every interleaved `(U, V)` byte pair.
-pub unsafe fn android420_to_nv12(
+/// - `y.ptr`, `u.ptr`, and `v.ptr` must each point to valid readable memory of at least `len` bytes
+///   for the duration of the call. When `u` and `v` describe an interleaved semi-planar buffer
+///   (`pixel_stride == 2`, identical `row_stride`, pointers offset by 1 byte), both pointers must
+///   lie within the same backing allocation covering every interleaved `(U, V)` byte pair.
+/// - `dst` must be non-null and point to valid writable memory of at least `dst_len` bytes for the
+///   duration of the call, non-overlapping with the source planes.
+pub unsafe fn android420_to_nv12_ptr(
     y: YuvPlane,
     u: YuvPlane,
     v: YuvPlane,
     crop: PixelRect,
-    dst: &mut [u8],
+    dst: *mut u8,
+    dst_len: usize,
 ) -> Result<(), String> {
+    if dst.is_null() {
+        return Err("NV12 destination pointer is null".into());
+    }
     if crop.width == 0 || crop.height == 0 {
         return Err(format!("invalid empty crop {}x{}", crop.width, crop.height));
     }
@@ -244,11 +259,8 @@ pub unsafe fn android420_to_nv12(
     let total = y_size
         .checked_add(uv_size)
         .ok_or_else(|| "NV12 total buffer size overflow".to_string())?;
-    if dst.len() < total {
-        return Err(format!(
-            "NV12 destination too small: {} < {total}",
-            dst.len()
-        ));
+    if dst_len < total {
+        return Err(format!("NV12 destination too small: {dst_len} < {total}"));
     }
 
     let y_off = plane_bounds(y, crop.x, crop.y, crop.width, crop.height, "Y")?;
@@ -273,15 +285,37 @@ pub unsafe fn android420_to_nv12(
         uv_h,
         dst_uv_stride: to_c_int(uv_row_bytes, "uv_row_bytes")?,
     };
-    let (dst_y, dst_uv) = dst[..total].split_at_mut(y_size);
+    // SAFETY: `y_size <= total <= dst_len` and caller guarantees `dst` covers `dst_len` writable bytes.
+    let dst_uv = unsafe { dst.add(y_size) };
     // SAFETY: Source/destination bounds and strides were validated above.
-    let rc = unsafe { dispatch_android420_to_nv12(&params, dst_y, dst_uv) };
+    let rc = unsafe { dispatch_android420_to_nv12(&params, dst, dst_uv) };
     if rc != 0 {
         return Err(format!(
             "libyuv Android420->NV12 conversion failed (rc={rc})"
         ));
     }
     Ok(())
+}
+
+/// Converts cropped Android `YUV_420_888` planes (`Y`, `U`, `V` with planar I420, semi-planar
+/// NV12/NV21, or arbitrary chroma pixel stride) into contiguous NV12 (`Y` + interleaved `UV`)
+/// using `libyuv` SIMD routines.
+///
+/// # Safety
+/// `y.ptr`, `u.ptr`, and `v.ptr` must each point to valid readable memory of at least `len` bytes
+/// for the duration of the call. When `u` and `v` describe an interleaved semi-planar buffer
+/// (`pixel_stride == 2`, identical `row_stride`, pointers offset by 1 byte), both pointers must
+/// lie within the same backing allocation covering every interleaved `(U, V)` byte pair.
+pub unsafe fn android420_to_nv12(
+    y: YuvPlane,
+    u: YuvPlane,
+    v: YuvPlane,
+    crop: PixelRect,
+    dst: &mut [u8],
+) -> Result<(), String> {
+    // SAFETY: `dst` provides `dst.len()` valid writable bytes non-overlapping with source planes;
+    // caller upholds the source-plane invariants of `android420_to_nv12_ptr`.
+    unsafe { android420_to_nv12_ptr(y, u, v, crop, dst.as_mut_ptr(), dst.len()) }
 }
 
 #[cfg(test)]
@@ -498,5 +532,45 @@ mod tests {
                 "padded-3",
             );
         }
+    }
+
+    #[test]
+    fn android420_to_nv12_ptr_validates_null_and_length() {
+        let y_buf = [0x11u8; 16];
+        let u_buf = [0x22u8; 4];
+        let v_buf = [0x33u8; 4];
+        let y = YuvPlane {
+            ptr: y_buf.as_ptr(),
+            len: y_buf.len(),
+            row_stride: 4,
+            pixel_stride: 1,
+        };
+        let u = YuvPlane {
+            ptr: u_buf.as_ptr(),
+            len: u_buf.len(),
+            row_stride: 2,
+            pixel_stride: 1,
+        };
+        let v = YuvPlane {
+            ptr: v_buf.as_ptr(),
+            len: v_buf.len(),
+            row_stride: 2,
+            pixel_stride: 1,
+        };
+        let crop = PixelRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        // SAFETY: Null destination pointer is rejected before any write.
+        let null_err = unsafe { android420_to_nv12_ptr(y, u, v, crop, std::ptr::null_mut(), 24) };
+        assert!(null_err.is_err());
+
+        let mut small = [0u8; 23];
+        // SAFETY: `small` is valid for 23 bytes; function rejects undersized destination.
+        let short_err =
+            unsafe { android420_to_nv12_ptr(y, u, v, crop, small.as_mut_ptr(), small.len()) };
+        assert!(short_err.is_err());
     }
 }
