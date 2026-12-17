@@ -114,7 +114,7 @@ func runFloating(t *tool, arguments []string) error {
 	if err := copyFile(binary, filepath.Join(rootfs, "xta64_floating_test"), 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"ld-linux-aarch64.so.1", "libc.so.6"} {
+	for _, name := range []string{"ld-linux-aarch64.so.1", "libc.so.6", "libgcc_s.so.1"} {
 		if err := copyFile(filepath.Join(libraries, name), filepath.Join(rootfs, "lib", name), 0o755); err != nil {
 			return err
 		}
