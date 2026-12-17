@@ -84,8 +84,8 @@ flowchart TB
 
 正常退后台再返回时若渲染进程存活则直接恢复画面；若后台被系统回收（`onRenderProcessGone(didCrash = false)`）：
 
-- 仪表盘离开前台时由 `DashboardSnapshot`（`onTopResumedActivityChanged(false)` / `onPause`）经 `PixelCopy.request` 截取页面并在后台用 OpenGL ES 3.0（`BitmapBlur`）高斯模糊；
-- 回到前台先铺模糊截图，同时新建 WebView 并 `restoreState`；300 ms 内完成 `postVisualStateCallback` 则 120 ms 无缝淡出，超过 300 ms 显示“正在恢复页面”状态胶囊，失败才退回错误卡。
+- 仪表盘离开前台时由 `DashboardSnapshot`（`onTopResumedActivityChanged(false)` / `onPause`）经 `PixelCopy.request` 截取页面原始 `Bitmap`；
+- 回到前台由 `DashboardRestoreScreen` 通过 `dev.chrisbanes.haze:haze-android`（`blurRadius = 8.dp`、`blurEnabled = true`，API 31+ 走原生 `RenderEffect`，API 29–30 走 `RenderScript` 真高斯模糊）铺设模糊截图，同时新建 WebView 并 `restoreState`；300 ms 内完成 `postVisualStateCallback` 则 120 ms 无缝淡出，超过 300 ms 显示“正在恢复页面”状态胶囊，失败才退回错误卡。
 
 ---
 

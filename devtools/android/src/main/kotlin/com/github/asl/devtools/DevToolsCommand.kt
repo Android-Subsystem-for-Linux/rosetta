@@ -1,7 +1,6 @@
 package com.github.asl.devtools
 
 import android.os.DeadObjectException
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
@@ -14,6 +13,8 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
+import com.github.asl.process.DeathHandle
+import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -247,14 +248,20 @@ internal class DevToolsCommand(
                 }
             },
         )
-        private val death = IBinder.DeathRecipient { died.complete(Unit) }
+        private var death: DeathHandle? = null
 
         init {
             try {
-                BinderRpc.binderOf(sentry).linkToDeath(death, 0)
+                death = BinderRpc.binderOf(sentry).linkDeathHandle { died.complete(Unit) }
                 sentry.addListener(listener)
             } catch (_: DeadObjectException) {
+                death?.close()
+                death = null
                 died.complete(Unit)
+            } catch (error: Throwable) {
+                death?.close()
+                death = null
+                throw error
             }
         }
 
@@ -274,7 +281,7 @@ internal class DevToolsCommand(
         }
 
         override fun close() {
-            runCatching { BinderRpc.binderOf(sentry).unlinkToDeath(death, 0) }.onFailure {}
+            death?.close()
             // The run owner may already have deleted the container after exit.
             runCatching { sentry.removeListener(listener) }.onFailure {}
         }
@@ -586,7 +593,7 @@ internal class DevToolsCommand(
         val target = container(request.containerId)
         val stdio = RunscStdio(session, this)
         var running: ExecSessionControl? = null
-        var death: IBinder.DeathRecipient? = null
+        var death: DeathHandle? = null
         var completed = false
         try {
             val started = stdio.handoff { fds ->
@@ -594,12 +601,10 @@ internal class DevToolsCommand(
             }
             running = started
             val exit = CompletableDeferred<Int>()
-            val recipient = IBinder.DeathRecipient {
-                exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
-            }
-            death = recipient
             try {
-                BinderRpc.binderOf(started).linkToDeath(recipient, 0)
+                death = BinderRpc.binderOf(started).linkDeathHandle {
+                    exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
+                }
                 started.addListener(object : ExecSessionListener {
                     override fun onExit(code: Int) {
                         exit.complete(code)
@@ -611,14 +616,8 @@ internal class DevToolsCommand(
             exit.await().also { completed = true }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                val active = running
-                val recipient = death
-                if (active != null && recipient != null) {
-                    runCatching {
-                        BinderRpc.binderOf(active).unlinkToDeath(recipient, 0)
-                    }.onFailure {}
-                }
-                if (!completed) runCatching { active?.signal(OsConstants.SIGKILL) }.onFailure {}
+                death?.close()
+                if (!completed) runCatching { running?.signal(OsConstants.SIGKILL) }.onFailure {}
                 stdio.finish()
             }
         }

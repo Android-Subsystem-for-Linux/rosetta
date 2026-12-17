@@ -39,6 +39,7 @@
     "com.google.protobuf:protobuf-java": 1948594013,
     "com.squareup.okhttp3:okhttp": 1298063521,
     "com.squareup:kotlinpoet-ksp": 2022576437,
+    "dev.chrisbanes.haze:haze-android": 844673372,
     "dev.zacsweers.kctfork:ksp": -843512103,
     "io.grpc:grpc-api": -25798166,
     "io.grpc:grpc-kotlin-stub": 902170001,
@@ -235,6 +236,7 @@
     "com.squareup:kotlinpoet": 744606127,
     "com.squareup:kotlinpoet-jvm": 1633459480,
     "com.squareup:kotlinpoet-ksp": 811631447,
+    "dev.chrisbanes.haze:haze-android:aar": 692943447,
     "dev.zacsweers.kctfork:core": -1307089139,
     "dev.zacsweers.kctfork:ksp": 644726762,
     "io.github.classgraph:classgraph": -385670694,
@@ -1335,6 +1337,12 @@
         "jar": "e0d616e024d0afe39137b941f472800c144f9ae7502d862bb2d147a074b36989"
       },
       "version": "2.4.0"
+    },
+    "dev.chrisbanes.haze:haze-android:aar": {
+      "shasums": {
+        "jar": "f5794513bae292658d74e758225bdfa4a20f33b4db492e7223e9e4a4acf62f57"
+      },
+      "version": "1.7.3"
     },
     "dev.zacsweers.kctfork:core": {
       "shasums": {
@@ -4744,6 +4752,9 @@
     "com.squareup:kotlinpoet-ksp": [
       "com.squareup.kotlinpoet.ksp"
     ],
+    "dev.chrisbanes.haze:haze-android:aar": [
+      "dev.chrisbanes.haze"
+    ],
     "dev.zacsweers.kctfork:core": [
       "com.facebook.buck.jvm.java.javax",
       "com.facebook.buck.jvm.java.javax.com.tschuchort.compiletesting.kapt",
@@ -5991,6 +6002,7 @@
       "com.squareup.wire:wire-runtime-jvm",
       "com.squareup:kotlinpoet-jvm",
       "com.squareup:kotlinpoet-ksp",
+      "dev.chrisbanes.haze:haze-android:aar",
       "dev.zacsweers.kctfork:core",
       "dev.zacsweers.kctfork:ksp",
       "io.github.classgraph:classgraph",

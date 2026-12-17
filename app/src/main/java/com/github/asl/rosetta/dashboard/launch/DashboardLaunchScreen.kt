@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -37,6 +36,7 @@ import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreenViewProvider
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.DashboardBridge
+import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
@@ -360,11 +360,7 @@ internal class DashboardLaunchScreen(
                 .fillMaxSize()
                 .semantics { testTag = TAG_OVERLAY }
                 .graphicsLayer { alpha = rootAlpha }
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) awaitPointerEvent()
-                    }
-                }
+                .consumeAllTouches()
                 .onGloballyPositioned { coords ->
                     val pos = coords.positionInWindow()
                     val sz = coords.size

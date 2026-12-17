@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -12,19 +13,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.DashboardBridge
+import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -157,11 +165,7 @@ internal class DashboardRestoreScreen(
                 .fillMaxSize()
                 .semantics { testTag = DashboardLaunchScreen.TAG_OVERLAY }
                 .graphicsLayer { alpha = rootAlpha }
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) awaitPointerEvent()
-                    }
-                }
+                .consumeAllTouches()
                 .onSizeChanged { sz ->
                     rootWidth = sz.width
                     rootHeight = sz.height
@@ -170,19 +174,7 @@ internal class DashboardRestoreScreen(
                     }
                 },
         ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val bmp = imageBitmap?.takeIf {
-                    picture != null && picture.width == rootWidth && picture.height == rootHeight
-                }
-                if (bmp != null) {
-                    drawImage(bmp)
-                    if (scrim > 0f) {
-                        drawRect(tokens.page.copy(alpha = scrim.coerceIn(0f, 1f)))
-                    }
-                } else {
-                    drawRect(tokens.page)
-                }
-            }
+            SnapshotBackdrop(tokens.page)
 
             DashboardStatusCapsule.Content(
                 state = capsuleState,
@@ -203,6 +195,55 @@ internal class DashboardRestoreScreen(
             )
         }
     }
+
+    @Composable
+    private fun SnapshotBackdrop(pageColor: Color) {
+        val bmp = imageBitmap
+        if (bmp == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(pageColor),
+            )
+            return
+        }
+        val hazeState = rememberHazeState(blurEnabled = true)
+        val blurStyle = remember(pageColor) {
+            HazeStyle(
+                backgroundColor = pageColor,
+                tints = emptyList(),
+                blurRadius = BLUR_RADIUS,
+                noiseFactor = 0f,
+            )
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState),
+        ) {
+            if (hasMatchingSnapshot()) {
+                drawImage(bmp)
+            } else {
+                drawRect(pageColor)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeEffect(state = hazeState, style = blurStyle) {
+                    // Explicit true keeps real RenderScript blur active on API 29-30.
+                    blurEnabled = true
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            if (scrim > 0f && hasMatchingSnapshot()) {
+                drawRect(pageColor.copy(alpha = scrim.coerceIn(0f, 1f)))
+            }
+        }
+    }
+
+    private fun hasMatchingSnapshot(): Boolean =
+        picture != null && picture.width == rootWidth && picture.height == rootHeight
 
     private fun navigation(): RectF? = page.nav?.takeIf {
         page.compact && !it.isEmpty && page.viewWidth == rootWidth && page.viewHeight == rootHeight
@@ -277,5 +318,6 @@ internal class DashboardRestoreScreen(
         const val ENTER_MS = 240f
         const val PICTURE_FADE_MS = 120L
         const val SCRIM = 0.12f
+        val BLUR_RADIUS = 8.dp
     }
 }

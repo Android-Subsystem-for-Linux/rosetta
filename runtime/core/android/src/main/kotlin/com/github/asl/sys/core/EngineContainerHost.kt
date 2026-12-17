@@ -1,7 +1,6 @@
 package com.github.asl.sys.core
 
 import android.os.DeadObjectException
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.BinderRpc
 import com.github.asl.parcel.hosted.SentryArguments
@@ -10,6 +9,8 @@ import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.TradeKey
+import com.github.asl.process.DeathHandle
+import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.engine.Daemon
@@ -45,21 +46,18 @@ internal class EngineContainerHost(
 
     // A Sentry that dies without reporting init's exit was killed. The task keeps the first
     // exit, and a normal exit reaches the listener long before the process ends.
-    private inner class Sandbox(val rootID: String, val spawned: SpawnedEmployee) :
-        IBinder.DeathRecipient {
+    private class Sandbox(val rootID: String, val spawned: SpawnedEmployee) {
         val sentry: SentryControl = SentryControlBinder.asClient(spawned.endpoint)
         val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
         val mutex = Mutex()
+
+        @Volatile var deathHandle: DeathHandle? = null
 
         @Volatile var pid: Long = 0L
         var closed: Boolean = false
 
         init {
             members.add(rootID)
-        }
-
-        override fun binderDied() {
-            notifyExited(members.toList(), EmployeeInfo.KILLED_EXIT_CODE)
         }
     }
 
@@ -92,7 +90,9 @@ internal class EngineContainerHost(
             check(containers.putIfAbsent(containerID, sandbox) == null) {
                 "Container $containerID already exists"
             }
-            sandbox.spawned.endpoint.linkToDeath(sandbox, 0)
+            sandbox.deathHandle = sandbox.spawned.endpoint.linkDeathHandle {
+                notifyExited(sandbox.members.toList(), EmployeeInfo.KILLED_EXIT_CODE)
+            }
             sandbox.sentry.addListener(
                 object : SentryListener {
                     override fun onExit(code: Int) = notifyExited(containerID, code)
@@ -225,7 +225,7 @@ internal class EngineContainerHost(
 
     private suspend fun stop(sandbox: Sandbox) {
         // A deleted task has no exit to report. The link is gone if the Sentry already died.
-        runCatching { sandbox.spawned.endpoint.unlinkToDeath(sandbox, 0) }.onFailure {}
+        sandbox.deathHandle?.close()
         requireHost().stop(sandbox.spawned.id)
     }
 
@@ -269,32 +269,32 @@ internal class EngineContainerHost(
         listener: GobindExecSessionListener,
     ): ExecSession = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
         val session = sentry(containerID).exec(containerID, request, stdio)
-        val binder = BinderRpc.binderOf(session)
         val reported = AtomicBoolean(false)
-        val death = IBinder.DeathRecipient {
-            if (reported.compareAndSet(false, true)) {
-                listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
-            }
-        }
+        var death: DeathHandle? = null
         try {
-            binder.linkToDeath(death, 0)
+            val handle = BinderRpc.binderOf(session).linkDeathHandle {
+                if (reported.compareAndSet(false, true)) {
+                    listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
+                }
+            }
+            death = handle
             session.addListener(
                 object : ExecSessionListener {
                     override fun onExit(code: Int) {
                         if (reported.compareAndSet(false, true)) {
-                            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+                            handle.close()
                             listener.onExit(code)
                         }
                     }
                 },
             )
         } catch (_: DeadObjectException) {
-            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+            death?.close()
             if (reported.compareAndSet(false, true)) {
                 listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
             }
         } catch (error: Throwable) {
-            runCatching { binder.unlinkToDeath(death, 0) }.onFailure {}
+            death?.close()
             throw error
         }
         object : ExecSession {

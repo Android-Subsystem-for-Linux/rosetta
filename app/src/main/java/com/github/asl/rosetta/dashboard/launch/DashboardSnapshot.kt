@@ -1,7 +1,6 @@
 package com.github.asl.rosetta.dashboard.launch
 
 import android.graphics.Bitmap
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -61,25 +60,9 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
 
     private fun capturePage(activity: ComponentActivity, host: DashboardHost) {
         if (snapshot != null) return
-        val radius = SNAPSHOT_BLUR_DP * activity.resources.displayMetrics.density
-        val appContext = activity.applicationContext
         val pending = PendingSnapshot()
         snapshot = pending
-        host.capturePixels(activity.window, QueuedWork.handler) { raw ->
-            if (raw == null) {
-                pending.complete(null)
-                return@capturePixels
-            }
-            try {
-                val blurred = BitmapBlur.blur(appContext, raw, radius)
-                if (blurred !== raw) raw.recycle()
-                pending.complete(blurred)
-            } catch (error: Exception) {
-                raw.recycle()
-                Log.w(TAG, "Could not blur captured page snapshot", error)
-                pending.complete(null)
-            }
-        }
+        host.capturePixels(activity.window, QueuedWork.handler, pending::complete)
     }
 
     fun consume(): Bitmap? {
@@ -90,10 +73,5 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
 
     private fun discard() {
         consume()?.recycle()
-    }
-
-    private companion object {
-        const val TAG = "DashboardSnapshot"
-        const val SNAPSHOT_BLUR_DP = 8f
     }
 }

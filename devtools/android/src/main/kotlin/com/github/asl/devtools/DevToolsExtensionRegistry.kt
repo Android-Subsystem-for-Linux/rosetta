@@ -3,6 +3,8 @@ package com.github.asl.devtools
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.RemoteException
+import com.github.asl.process.DeathHandle
+import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.TimeoutCancellationException
@@ -27,7 +29,7 @@ internal class DevToolsExtensionRegistry {
         val descriptor: String,
         onDied: (Entry) -> Unit,
     ) {
-        val death = IBinder.DeathRecipient { onDied(this) }
+        val death: DeathHandle = binder.linkDeathHandle { onDied(this) }
     }
 
     private val lock = Any()
@@ -53,12 +55,9 @@ internal class DevToolsExtensionRegistry {
                     "扩展点 $pointId 接口不匹配: 已注册 $existingDescriptor，收到 $descriptor",
                 )
             }
-            bucket.remove(binder)?.let { previous ->
-                unlinkQuietly(previous.binder, previous.death)
-            }
-            val entry = Entry(pointId, binder, descriptor, ::onEntryDied)
-            try {
-                binder.linkToDeath(entry.death, 0)
+            bucket.remove(binder)?.death?.close()
+            val entry = try {
+                Entry(pointId, binder, descriptor, ::onEntryDied)
             } catch (error: RemoteException) {
                 if (bucket.isEmpty()) points.remove(pointId)
                 throw IllegalStateException("扩展点 $pointId 贡献者已退出", error)
@@ -72,7 +71,7 @@ internal class DevToolsExtensionRegistry {
         synchronized(lock) {
             val bucket = points[pointId] ?: return false
             val removed = bucket.remove(binder) ?: return false
-            unlinkQuietly(removed.binder, removed.death)
+            removed.death.close()
             if (bucket.isEmpty()) points.remove(pointId)
             revision.value += 1
             return true
@@ -117,7 +116,7 @@ internal class DevToolsExtensionRegistry {
             closed = true
             for (bucket in points.values) {
                 for (entry in bucket.values) {
-                    unlinkQuietly(entry.binder, entry.death)
+                    entry.death.close()
                 }
             }
             points.clear()
@@ -154,7 +153,7 @@ internal class DevToolsExtensionRegistry {
             while (iterator.hasNext()) {
                 val entry = iterator.next()
                 if (!entry.binder.isBinderAlive) {
-                    unlinkQuietly(entry.binder, entry.death)
+                    entry.death.close()
                     iterator.remove()
                     continue
                 }
@@ -177,7 +176,7 @@ internal class DevToolsExtensionRegistry {
             val bucket = points[entry.pointId] ?: return
             if (bucket[entry.binder] !== entry) return
             bucket.remove(entry.binder)
-            unlinkQuietly(entry.binder, entry.death)
+            entry.death.close()
             if (bucket.isEmpty()) points.remove(entry.pointId)
             revision.value += 1
         }
@@ -187,13 +186,5 @@ internal class DevToolsExtensionRegistry {
         private const val MAX_CALL_ATTEMPTS = 2
         val DEFAULT_WAIT_TIMEOUT: Duration = 3.seconds
         val DEFAULT_CALL_TIMEOUT: Duration = 10.seconds
-
-        private fun unlinkQuietly(binder: IBinder, recipient: IBinder.DeathRecipient) {
-            try {
-                binder.unlinkToDeath(recipient, 0)
-            } catch (_: NoSuchElementException) {
-                // Already unlinked.
-            }
-        }
     }
 }

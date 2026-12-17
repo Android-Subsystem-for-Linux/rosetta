@@ -1083,6 +1083,13 @@ maven.install(
 )
 maven.artifact(
     name = "android_maven",
+    artifact = "haze-android",
+    group = "dev.chrisbanes.haze",
+    packaging = "aar",
+    version = "1.7.3",
+)
+maven.artifact(
+    name = "android_maven",
     artifact = "jna",
     group = "net.java.dev.jna",
     packaging = "aar",
