@@ -1,10 +1,10 @@
 use super::*;
-use std::sync::{MutexGuard, RwLockWriteGuard};
+use std::sync::MutexGuard;
 
 /// 唯一映射编辑者；暂停期间等待全部执行许可归还。
 pub struct Suspension<'a> {
     control: &'a RunControl,
-    guards: Option<(RwLockWriteGuard<'a, ()>, MutexGuard<'a, ()>)>,
+    edit: Option<MutexGuard<'a, ()>>,
 }
 
 impl RunControl {
@@ -29,17 +29,15 @@ impl RunControl {
         if !should_suspend() {
             return Ok(None);
         }
-        self.command.fetch_or(PAUSE, Ordering::Release);
+        self.command.0.fetch_or(PAUSE, Ordering::SeqCst);
         let result = (|| {
             notify()?;
-            self.execution
-                .write()
-                .map_err(|_| io::Error::other("execution permit lock is poisoned"))
+            self.drain_readers()
         })();
         match result {
-            Ok(execution) => Ok(Some(Suspension {
+            Ok(()) => Ok(Some(Suspension {
                 control: self,
-                guards: Some((execution, edit)),
+                edit: Some(edit),
             })),
             Err(error) => {
                 if let Err(resume) = self.clear_pause() {
@@ -57,10 +55,9 @@ impl Suspension<'_> {
     }
 
     fn release(&mut self) -> io::Result<()> {
-        let Some((execution, edit)) = self.guards.take() else {
+        let Some(edit) = self.edit.take() else {
             return Ok(());
         };
-        drop(execution);
         let result = self.control.clear_pause();
         drop(edit);
         result

@@ -53,6 +53,13 @@ impl AffineSlot<'_> {
         self.armed = false;
         let _ = self.permit.take();
     }
+
+    fn disarm_keep_permit(&mut self, control: &RunControl) {
+        self.armed = false;
+        if control.is_paused_or_stopping() {
+            let _ = self.permit.take();
+        }
+    }
 }
 
 impl Drop for AffineSlot<'_> {
@@ -120,6 +127,7 @@ impl<'q> Thread<'q> {
         if let Some(mut affine) = self.affine.take() {
             let was_direct = std::mem::replace(&mut self.affine_direct_x64, false);
             if let Some(wake) = self.wait_affine(&mut affine, control)? {
+                let permit = affine.permit.take();
                 return match wake {
                     AffineWake::Ret { cid, ret_val } => {
                         if was_direct {
@@ -134,6 +142,7 @@ impl<'q> Thread<'q> {
                         Ok(Some(Context {
                             thread: self,
                             id: cid,
+                            permit,
                         }))
                     }
                     AffineWake::Full { cid, load_fp } => {
@@ -141,6 +150,7 @@ impl<'q> Thread<'q> {
                         let mut context = Context {
                             thread: self,
                             id: cid,
+                            permit,
                         };
                         // x64 直通切到 Full（如 SA_RESTART / 信号）时 Frame.q 仍是 x64 XMM，
                         // 必须强制重载槽中的 A64 FPState（callee_d），防止后续重发污染 D8..D15。
@@ -162,7 +172,7 @@ impl<'q> Thread<'q> {
             self.last_cid = INVALID_CONTEXT_ID;
         }
         let slot = self.queue.slot_ptr(cid);
-        slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET).store(self.id, Ordering::Release);
+        slot_word(slot, CONTEXT_SLOT_OWNER_TID_OFFSET).store(self.id, Ordering::SeqCst);
         let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
         let last_owner =
             slot_word(slot, CONTEXT_SLOT_LAST_OWNER_TID_OFFSET).load(Ordering::Relaxed);
@@ -173,6 +183,7 @@ impl<'q> Thread<'q> {
         let mut context = Context {
             thread: self,
             id: cid,
+            permit: None,
         };
         context.load_regs(load_fp);
         Ok(Some(context))
@@ -196,7 +207,7 @@ impl<'q> Thread<'q> {
             let state = cur & DOORBELL_STATE_MASK;
             match state {
                 DOORBELL_RUN_AFFINE_RET => {
-                    affine.disarm();
+                    affine.disarm_keep_permit(control);
                     // SAFETY: Sentry 已在 RUN_AFFINE_RET 之前写入 RetVal。
                     let ret_val = unsafe {
                         slot.add(CONTEXT_SLOT_RET_VAL_OFFSET)
@@ -206,7 +217,7 @@ impl<'q> Thread<'q> {
                     return Ok(Some(AffineWake::Ret { cid, ret_val }));
                 }
                 DOORBELL_RUN_AFFINE_FULL => {
-                    affine.disarm();
+                    affine.disarm_keep_permit(control);
                     let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
                     return Ok(Some(AffineWake::Full {
                         cid,
@@ -267,6 +278,7 @@ impl<'q> Thread<'q> {
 pub struct Context<'a, 'q> {
     pub(super) thread: &'a mut Thread<'q>,
     id: u32,
+    permit: Option<ExecutionPermit<'q>>,
 }
 
 impl<'a, 'q> Context<'a, 'q> {
@@ -282,9 +294,39 @@ impl<'a, 'q> Context<'a, 'q> {
         &mut self.thread.frame
     }
 
+    /// 确保当前 Context 持有 `control` 的执行许可；已有许可且无暂停/停止时直接复用。
+    pub(in crate::runtime) fn ensure_permit(
+        &mut self,
+        control: &'q RunControl,
+    ) -> io::Result<bool> {
+        if self
+            .permit
+            .as_ref()
+            .is_some_and(|p| p.belongs_to(control) && !control.is_paused_or_stopping())
+        {
+            return Ok(true);
+        }
+        self.permit = None;
+        let Some(permit) = control.enter()? else {
+            return Ok(false);
+        };
+        self.permit = Some(permit);
+        Ok(true)
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn drop_permit(&mut self) {
+        self.permit = None;
+    }
+
     pub fn take_interrupt(&mut self) -> Option<Stop> {
-        (slot_word(self.pointer(), CONTEXT_SLOT_INTERRUPT_OFFSET).swap(0, Ordering::AcqRel) != 0)
-            .then(|| Stop::Fault(Fault::interrupt()))
+        let interrupt = slot_word(self.pointer(), CONTEXT_SLOT_INTERRUPT_OFFSET);
+        // 必须用 SeqCst（ARM64 LDAR）与 OwnerTID 的 STLR 及 Sentry 侧
+        // store(Interrupt) -> load(OwnerTID) 配对，防止 +rcpc 下 LDAPR 越界重排。
+        if interrupt.load(Ordering::SeqCst) == 0 {
+            return None;
+        }
+        (interrupt.swap(0, Ordering::AcqRel) != 0).then(|| Stop::Fault(Fault::interrupt()))
     }
 
     /// 原生入场与冷取码失败共用中断确认顺序；内部暂停/停止不消费真实共享中断。
@@ -408,12 +450,24 @@ impl<'a, 'q> Context<'a, 'q> {
     /// 完成门铃状态发布：条件允许时进入亲和自旋并返回 `Ok(true)`，
     /// 否则立即脱绑或遇 `UNEXPECTED_DEATH` 并返回 `Ok(false)`。
     fn finish_doorbell(&mut self, is_syscall: bool, control: &'q RunControl) -> io::Result<bool> {
+        // 先取出已有许可，防止外层 ManuallyDrop 在早退或错误路径泄漏执行许可。
+        let held = self.permit.take();
         let slot = self.pointer();
         let flags = slot_word(slot, CONTEXT_SLOT_FLAGS_OFFSET).load(Ordering::Relaxed);
         let can_affine = self.thread.queue.deep_sleep() != 0
             && !self.thread.queue.fast_path_disabled()
             && self.thread.queue.is_empty();
-        if let Some(permit) = can_affine.then(|| control.try_enter()).flatten() {
+        let permit = match (can_affine, held) {
+            (true, Some(p)) if p.belongs_to(control) && !control.is_paused_or_stopping() => Some(p),
+            (true, Some(p)) => {
+                let retry = !p.belongs_to(control);
+                drop(p);
+                retry.then(|| control.try_enter()).flatten()
+            }
+            (true, None) => control.try_enter(),
+            (false, _) => None,
+        };
+        if let Some(permit) = permit {
             let target = if is_syscall {
                 DOORBELL_DONE_SYSCALL_AFFINE
             } else {

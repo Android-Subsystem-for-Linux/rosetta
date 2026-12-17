@@ -1,7 +1,7 @@
 //! 当前调用的 native 门；控制字指针只借用到宿主现场恢复完成。
 use super::*;
 use crate::{
-    runtime::{JumpTables, Stop},
+    runtime::{JumpTables, Stop, atomic_sync},
     source::Isa,
     state::NativeControl,
 };
@@ -36,7 +36,13 @@ impl Registration {
             None => super::super::native::LookupCache::empty(),
         };
         let slot = self.slot();
-        if !exclusive {
+        if frame.isa() == Isa::X64 && !atomic_sync::is_x64_enabled() {
+            atomic_sync::enable_x64();
+        }
+        // Hosted 模式下在 /dev/shim 映射前不会执行 x64，可跳过读槽同步；
+        // 独立入口（tables == None）无 RunControl 排空屏障，保持读槽同步以兼容混合测试。
+        let entered_atomic = !exclusive && (tables.is_none() || atomic_sync::is_x64_enabled());
+        if entered_atomic {
             self.atomic.enter()?;
         }
         let target = executable.target();
@@ -61,7 +67,7 @@ impl Registration {
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         // SAFETY: 本栈帧保留Active和NativeControl，发布产物已核对目标特性；同步信号可恢复。
         let pstate = unsafe { asm::enter(active.frame, address, dit, &entry, need_isb) };
-        if !exclusive {
+        if entered_atomic {
             self.atomic.release();
         }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);

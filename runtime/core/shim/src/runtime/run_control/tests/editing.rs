@@ -89,3 +89,114 @@ fn separate_mapping_edits_never_overlap_and_drop_resumes_waiters() {
     drop(control.enter().unwrap().unwrap());
     Fixture::complete();
 }
+
+#[test]
+fn nested_permits_on_same_thread_block_suspend_until_all_dropped() {
+    if Fixture::child("editing::nested_permits_on_same_thread_block_suspend_until_all_dropped") {
+        return;
+    }
+    let control = RunControl::default();
+    let first = control.enter().unwrap().unwrap();
+    let second = control.try_enter().unwrap();
+    thread::scope(|scope| {
+        let (notice_tx, notice_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_control = &control;
+        let editor = scope.spawn(move || {
+            let suspension = worker_control
+                .suspend(|| {
+                    notice_tx.send(()).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            done_tx.send(()).unwrap();
+            suspension.resume().unwrap();
+        });
+        notice_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(second);
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(first);
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        editor.join().unwrap();
+    });
+    assert!(!control.is_paused_or_stopping());
+    Fixture::complete();
+}
+
+#[test]
+fn concurrent_readers_and_suspensions_never_overlap() {
+    if Fixture::child("editing::concurrent_readers_and_suspensions_never_overlap") {
+        return;
+    }
+    let control = RunControl::default();
+    let active_readers = AtomicU32::new(0);
+    let suspended = AtomicU32::new(0);
+    let done = AtomicU32::new(0);
+    thread::scope(|scope| {
+        let mut readers = Vec::new();
+        for index in 0..4usize {
+            let control = &control;
+            let active_readers = &active_readers;
+            let suspended = &suspended;
+            let done = &done;
+            readers.push(scope.spawn(move || {
+                let mut iter = 0u32;
+                while done.load(Ordering::Acquire) == 0 {
+                    let permit = if (iter + index as u32).is_multiple_of(2) {
+                        control.try_enter()
+                    } else {
+                        control.enter().unwrap()
+                    };
+                    if let Some(permit) = permit {
+                        active_readers.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(suspended.load(Ordering::SeqCst), 0);
+                        thread::yield_now();
+                        active_readers.fetch_sub(1, Ordering::SeqCst);
+                        drop(permit);
+                    }
+                    iter = iter.wrapping_add(1);
+                }
+            }));
+        }
+        for _ in 0..64 {
+            let suspension = control.suspend(|| Ok(())).unwrap();
+            suspended.store(1, Ordering::SeqCst);
+            assert_eq!(active_readers.load(Ordering::SeqCst), 0);
+            thread::yield_now();
+            assert_eq!(active_readers.load(Ordering::SeqCst), 0);
+            suspended.store(0, Ordering::SeqCst);
+            suspension.resume().unwrap();
+        }
+        done.store(1, Ordering::Release);
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    });
+    Fixture::complete();
+}
+
+#[test]
+fn transient_threads_recycle_reader_slots_past_pool_capacity() {
+    if Fixture::child("editing::transient_threads_recycle_reader_slots_past_pool_capacity") {
+        return;
+    }
+    let control = RunControl::default();
+    for _ in 0..SLOT_COUNT + 32 {
+        thread::scope(|scope| {
+            let control = &control;
+            scope
+                .spawn(move || {
+                    let permit = control.enter().unwrap().unwrap();
+                    drop(permit);
+                })
+                .join()
+                .unwrap();
+        });
+    }
+    let suspension = control.suspend(|| Ok(())).unwrap();
+    suspension.resume().unwrap();
+    Fixture::complete();
+}

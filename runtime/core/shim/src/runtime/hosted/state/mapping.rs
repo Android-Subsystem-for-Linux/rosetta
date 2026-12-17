@@ -21,10 +21,15 @@ impl State {
         // 并把物理页和 mimalloc 堆归还内核，保留已预热的进程与共享 L2 持久缓存。
         let full_guest_unmap =
             number == libc::SYS_munmap && args[0] == 0 && args[1] >= space.capacity()?;
+        let enabling_x64 = self.enabling_x64(&space, number, args);
+        if enabling_x64 {
+            crate::runtime::atomic_sync::enable_x64();
+        }
         // 替换、解除或改变已有 guest 代码的编辑须在执行者排空后生效，与内核
-        // 完成 TLB 失效后才返回的语义一致。只授予 EXEC 或只改数据页的编辑不会
-        // 改变任何已准入产物的来源，与上游 stub 一样在执行中生效。暂停须先于 AS 锁。
-        let pause = if full_guest_unmap || space.edit_affects_code(args[0], args[1]) {
+        // 完成 TLB 失效后才返回的语义一致。首次映射执行映像前同样须暂停并排空
+        // 跳过 atomic_sync 入场的纯 A64 线程，再发布映射。暂停须先于 AS 锁。
+        let pause = if full_guest_unmap || enabling_x64 || space.edit_affects_code(args[0], args[1])
+        {
             drop(space);
             let pause = self.control.suspend(|| self.notify())?;
             space = self.space.lock().expect("hosted address space poisoned");
@@ -66,6 +71,24 @@ impl State {
             }
             Err(error @ MappingError::Unusable { .. }) => Err(io::Error::other(error)),
         }
+    }
+
+    fn enabling_x64(&self, space: &AddressSpace, number: libc::c_long, args: [u64; 6]) -> bool {
+        if number != libc::SYS_mmap {
+            return false;
+        }
+        if crate::runtime::atomic_sync::is_x64_enabled() && space.execution_config().is_some() {
+            return false;
+        }
+        let Ok(flags) = i32::try_from(args[3]) else {
+            return false;
+        };
+        if flags & libc::MAP_ANONYMOUS != 0 {
+            return false;
+        }
+        self.files
+            .get(args[4])
+            .is_ok_and(|resource| resource.execution().is_some())
     }
 
     fn membarrier(args: [u64; 6]) -> i64 {

@@ -61,7 +61,11 @@ impl State {
                 StepOutcome::Continue => continue,
                 StepOutcome::Stopped(stop) => stop,
             };
-            self.flush_pending_ic(&mut context)?;
+            if context.frame().ic_count != 0 {
+                // `invalidate_lines` 内部会重新申请执行许可；先退还当前许可防止与 suspend 死锁。
+                context.drop_permit();
+                self.flush_pending_ic(&mut context)?;
+            }
             if context.frame().isa() == Isa::X64 {
                 match self.handle_x64_stop(context, stop)? {
                     X64Stop::Continue(resumed) => {
@@ -79,25 +83,25 @@ impl State {
         }
     }
 
-    fn execute_step(
-        &self,
-        context: &mut Context<'_, '_>,
+    fn execute_step<'q>(
+        &'q self,
+        context: &mut Context<'_, 'q>,
         execution: &mut ExecutionThread,
         written: &mut Option<u64>,
     ) -> io::Result<StepOutcome> {
-        let Some(permit) = self.control.enter()? else {
+        if !context.ensure_permit(&self.control)? {
             return Ok(StepOutcome::Stopping);
-        };
+        }
         let pc = context.frame().pc;
         let isa = context.frame().isa();
         // 热路径：持执行许可直接借用跳转表准入产物，省去 4 次原子 Arc 引用计数操作；
         // 保留 source.rs 的写重试与 A64 对齐前置守卫。
         let stop = if written.is_none()
             && !(isa == Isa::A64 && !pc.is_multiple_of(4))
-            // SAFETY: 整个借用期持续持 `permit`，至下方 `drop(permit)` 之前产物不被回收。
+            // SAFETY: 整个借用期 `context` 持续持 `ExecutionPermit`，产物不被回收。
             && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
         {
-            // SAFETY: 当前持有 `permit` 且 `code` 来自本进程活跃跳转表，窗口与控制源在本次调用期间存活。
+            // SAFETY: 当前持有 `ExecutionPermit` 且 `code` 来自本进程活跃跳转表，窗口与控制源存活。
             unsafe {
                 self.execute_code(
                     context,
@@ -115,7 +119,7 @@ impl State {
             match entry {
                 Ok(entry @ (Entry::Retry | Entry::Full(_))) => {
                     let Some(stop) = context.poll_interrupt(execution, &self.control)? else {
-                        drop(permit);
+                        context.drop_permit();
                         if let Entry::Full(epoch) = entry {
                             self.flush_code(epoch)?;
                         }
@@ -124,7 +128,7 @@ impl State {
                     stop
                 }
                 Ok(Entry::Code(code, base, tables)) => {
-                    // SAFETY: 当前持有 `permit` 且 `code`/`tables` 在本次调用期间存活。
+                    // SAFETY: 当前持有 `ExecutionPermit` 且 `code`/`tables` 在本次调用期间存活。
                     unsafe { self.execute_code(context, execution, &code, base, &tables) }?
                 }
                 Ok(Entry::Event(stop)) => context
@@ -144,7 +148,6 @@ impl State {
                 }
             }
         };
-        drop(permit);
         Ok(StepOutcome::Stopped(stop))
     }
 
@@ -262,6 +265,9 @@ impl State {
                 Ok(None)
             }
             Stop::Interrupted => {
+                if self.control.is_paused_or_stopping() {
+                    context.drop_permit();
+                }
                 // 冷取码回退也可被内部通知打断；先确认，再检查权威状态。
                 if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
                     match stop {

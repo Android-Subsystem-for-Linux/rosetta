@@ -3,17 +3,41 @@ use super::Wake;
 use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd},
-    sync::atomic::{AtomicI32, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
+};
+
+#[repr(align(64))]
+struct CacheAligned<T>(T);
+
+#[repr(align(64))]
+struct ReaderSlot(AtomicU32);
+
+const _: () = {
+    assert!(size_of::<ReaderSlot>() == 64);
+    assert!(align_of::<ReaderSlot>() == 64);
+    assert!(align_of::<CacheAligned<AtomicBool>>() == 64);
+    assert!(align_of::<CacheAligned<AtomicU32>>() == 64);
 };
 
 const SLOT_COUNT: usize = 256;
-static WRITER: AtomicU32 = AtomicU32::new(0);
-static READERS: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
+static X64_ENABLED: CacheAligned<AtomicBool> = CacheAligned(AtomicBool::new(false));
+static WRITER: CacheAligned<AtomicU32> = CacheAligned(AtomicU32::new(0));
+static READERS: [ReaderSlot; SLOT_COUNT] = [const { ReaderSlot(AtomicU32::new(0)) }; SLOT_COUNT];
 static ALLOCATED: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static HIGH_WATER: AtomicU32 = AtomicU32::new(0);
 static WAKES: [AtomicI32; SLOT_COUNT] = [const { AtomicI32::new(-1) }; SLOT_COUNT];
 const ACTIVE: u32 = 1;
 const NOTIFYING: u32 = 2;
+
+/// 单调启用进程级 x64 排他原子同步；须在首次发布 `/dev/shim` 前配合 `RunControl::suspend` 排空活跃 A64 线程。
+pub(in crate::runtime) fn enable_x64() {
+    X64_ENABLED.0.store(true, Ordering::SeqCst);
+}
+
+#[inline]
+pub(in crate::runtime) fn is_x64_enabled() -> bool {
+    X64_ENABLED.0.load(Ordering::Acquire)
+}
 
 pub(in crate::runtime) struct AtomicSlot {
     index: usize,
@@ -29,7 +53,7 @@ impl AtomicSlot {
                 .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                READERS[index].store(0, Ordering::Release);
+                READERS[index].0.store(0, Ordering::Release);
                 HIGH_WATER.fetch_max(index as u32 + 1, Ordering::SeqCst);
                 return Ok(Self { index, wake: None });
             }
@@ -44,13 +68,13 @@ impl AtomicSlot {
 
     pub(in crate::runtime) fn enter(&self) -> io::Result<()> {
         loop {
-            let writer = WRITER.load(Ordering::SeqCst);
+            let writer = WRITER.0.load(Ordering::SeqCst);
             if writer != 0 {
-                Self::wait(&WRITER, writer)?;
+                Self::wait(&WRITER.0, writer)?;
                 continue;
             }
-            READERS[self.index].store(ACTIVE, Ordering::SeqCst);
-            if WRITER.load(Ordering::SeqCst) == 0 {
+            READERS[self.index].0.store(ACTIVE, Ordering::SeqCst);
+            if WRITER.0.load(Ordering::SeqCst) == 0 {
                 return Ok(());
             }
             self.release();
@@ -58,10 +82,17 @@ impl AtomicSlot {
     }
 
     pub(in crate::runtime) fn exclusive(&self) -> io::Result<Exclusive> {
+        assert!(
+            is_x64_enabled(),
+            "atomic_sync::exclusive requires x64 mode to be enabled before entering native code"
+        );
         loop {
-            match WRITER.compare_exchange(0, 1, Ordering::SeqCst, Ordering::Acquire) {
+            match WRITER
+                .0
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::Acquire)
+            {
                 Ok(_) => break,
-                Err(writer) => Self::wait(&WRITER, writer)?,
+                Err(writer) => Self::wait(&WRITER.0, writer)?,
             }
         }
         let exclusive = Exclusive(());
@@ -71,8 +102,8 @@ impl AtomicSlot {
             self.notify(index)?;
         }
         for reader in &READERS[..count] {
-            while reader.load(Ordering::SeqCst) != 0 {
-                Self::wait(reader, ACTIVE)?;
+            while reader.0.load(Ordering::SeqCst) != 0 {
+                Self::wait(&reader.0, ACTIVE)?;
             }
         }
         Ok(exclusive)
@@ -80,7 +111,7 @@ impl AtomicSlot {
 
     pub(in crate::runtime) fn release(&self) {
         loop {
-            match READERS[self.index].compare_exchange(
+            match READERS[self.index].0.compare_exchange(
                 ACTIVE,
                 0,
                 Ordering::SeqCst,
@@ -88,7 +119,7 @@ impl AtomicSlot {
             ) {
                 Ok(_) | Err(0) => break,
                 Err(NOTIFYING) => {
-                    if let Err(error) = Self::wait(&READERS[self.index], NOTIFYING) {
+                    if let Err(error) = Self::wait(&READERS[self.index].0, NOTIFYING) {
                         log::error!("failed to retire pinned native execution: {error}");
                         std::process::abort();
                     }
@@ -96,14 +127,15 @@ impl AtomicSlot {
                 Err(value) => panic!("invalid native reader state: {value}"),
             }
         }
-        if WRITER.load(Ordering::SeqCst) != 0 {
-            Self::wake(&READERS[self.index]);
+        if WRITER.0.load(Ordering::SeqCst) != 0 {
+            Self::wake(&READERS[self.index].0);
         }
     }
 
     fn notify(&self, index: usize) -> io::Result<()> {
         if index == self.index
             || READERS[index]
+                .0
                 .compare_exchange(ACTIVE, NOTIFYING, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
         {
@@ -124,8 +156,8 @@ impl AtomicSlot {
         } else {
             Ok(())
         };
-        READERS[index].store(ACTIVE, Ordering::Release);
-        Self::wake(&READERS[index]);
+        READERS[index].0.store(ACTIVE, Ordering::Release);
+        Self::wake(&READERS[index].0);
         result
     }
 
@@ -152,7 +184,7 @@ impl Drop for AtomicSlot {
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
-        WRITER.store(0, Ordering::SeqCst);
-        AtomicSlot::wake(&WRITER);
+        WRITER.0.store(0, Ordering::SeqCst);
+        AtomicSlot::wake(&WRITER.0);
     }
 }

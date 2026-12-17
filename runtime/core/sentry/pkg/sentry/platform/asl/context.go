@@ -278,9 +278,15 @@ func (c *Context) canAffineRet(regs *linux.PtraceRegs, tls uint64) bool {
 	if !c.lastWasSyscall || c.needRestoreFPState || tls != c.lastTLS {
 		return false
 	}
-	expected := c.lastRegs
-	expected.Regs[0] = regs.Regs[0]
-	return *regs == expected
+	if regs.Pc != c.lastRegs.Pc || regs.Sp != c.lastRegs.Sp || regs.Pstate != c.lastRegs.Pstate {
+		return false
+	}
+	for i := 1; i < len(regs.Regs); i++ {
+		if regs.Regs[i] != c.lastRegs.Regs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sampleStartTS(sample bool) uint64 {
