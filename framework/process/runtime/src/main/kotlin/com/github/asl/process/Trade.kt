@@ -2,7 +2,7 @@ package com.github.asl.process
 
 import android.content.Context
 import android.os.Parcelable
-import com.github.asl.process.parcel.EmployeeRef
+import com.github.asl.parcel.process.EmployeeRef
 import kotlinx.coroutines.CoroutineScope
 
 abstract class Trade<Arguments : Parcelable, Endpoint : Any>(

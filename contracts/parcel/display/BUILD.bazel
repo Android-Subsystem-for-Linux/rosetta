@@ -1,0 +1,11 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "display",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.parcel.display",
+    enable_parcelize = True,
+    manifest = None,
+)

@@ -1,26 +1,25 @@
 package com.github.asl.sys.core
 
 import android.os.IBinder
-import android.os.Parcel
 import android.os.ParcelFileDescriptor
-import android.os.Parcelable
 import android.os.Process
 import android.util.Log
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.hosted.SharedByteStream
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRef
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.StringArgument
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRef
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.SharedByteStream
-import com.github.asl.process.parcel.StringArgument
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.proto.hosted.ContainerStatus
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.bind.sentryBoot
 import com.github.asl.sys.core.gobind.proxy.toGobind
 import com.github.asl.sys.core.gobind.sentry.Sentry_ as NativeSentry
@@ -28,10 +27,8 @@ import com.github.asl.sys.core.gobind.sentry.StreamDescriptors
 import com.github.asl.sys.core.gobind.sentry.stop
 import com.github.asl.sys.core.gobind.sentry.trimIdleExecutors
 import com.github.asl.sys.core.gobind.sentry.waitDone
-import com.github.asl.sys.core.parcel.SentryState
 import com.google.auto.service.AutoService
 import go.Seq
-import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -40,61 +37,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.parcelize.Parceler
-import kotlinx.parcelize.Parcelize
-import kotlinx.parcelize.TypeParceler
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 
-class SentryTrade(arguments: Arguments, environment: EmployeeEnvironment) :
-    Trade<SentryTrade.Arguments, SentryControl>(arguments, environment) {
-    // A rootfs without mounts uses the spec's root path.
-    @Parcelize
-    @TypeParceler<Rootfs, Arguments.RootfsParceler>
-    @Serializable
-    data class Arguments(
-        val containerId: String,
-        val specJson: String,
-        @Serializable(with = RootfsSerializer::class)
-        val rootfs: Rootfs = Rootfs.getDefaultInstance(),
-        /** The OCI bundle that `runsc state` reports; null for containers of the engine. */
-        val bundlePath: String? = null,
-    ) : Parcelable {
-        /** Writes raw protobuf bytes into Parcel instead of Java Serializable reflection. */
-        object RootfsParceler : Parceler<Rootfs> {
-            override fun create(parcel: Parcel): Rootfs =
-                Rootfs.parseFrom(parcel.createByteArray() ?: ByteArray(0))
-
-            override fun Rootfs.write(parcel: Parcel, flags: Int) =
-                parcel.writeByteArray(toByteArray())
-        }
-
-        /** Stores the protobuf encoding as Base64 in the persisted arguments. */
-        object RootfsSerializer : KSerializer<Rootfs> {
-            override val descriptor =
-                PrimitiveSerialDescriptor("asl.hosted.Rootfs", PrimitiveKind.STRING)
-
-            override fun serialize(encoder: Encoder, value: Rootfs) =
-                encoder.encodeString(Base64.getEncoder().encodeToString(value.toByteArray()))
-
-            override fun deserialize(decoder: Decoder): Rootfs =
-                Rootfs.parseFrom(Base64.getDecoder().decode(decoder.decodeString()))
-        }
-    }
-
+class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) :
+    Trade<SentryArguments, SentryControl>(arguments, environment) {
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<Arguments, SentryControl> {
+    class Factory : TradeFactory<SentryArguments, SentryControl> {
         override val key = TradeKey("sentry")
-        override val argumentsType = Arguments::class.java
-        override val argumentsSerializer = Arguments.serializer()
+        override val argumentsType = SentryArguments::class.java
+        override val argumentsSerializer = SentryArguments.serializer()
 
-        override fun create(arguments: Arguments, environment: EmployeeEnvironment) =
+        override fun create(arguments: SentryArguments, environment: EmployeeEnvironment) =
             SentryTrade(arguments, environment)
 
         override fun asClient(binder: IBinder): SentryControl = SentryControlBinder.asClient(binder)

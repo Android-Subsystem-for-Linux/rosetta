@@ -1,8 +1,17 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+abi_go_bindings(
+    name = "video_abi_generated",
+    out = "video_abi_generated.go",
+    args = ["video-go"],
+    generator = "//tools/abi-codegen",
+)
 
 _V4L2_SRCS = [
     "abi.go",
+    ":video_abi_generated",
     "client.go",
     "device.go",
     "dmabuf.go",

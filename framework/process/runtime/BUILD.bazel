@@ -7,8 +7,6 @@ kt_android_module(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.process",
     enable_hilt = True,
-    enable_parcelize = True,
-    enable_serialization = True,
     ksp_extra_manifest_option = "manifest.out",
     ksp_plugins = [
         "//framework/binder/ksp",
@@ -20,6 +18,7 @@ kt_android_module(
     proguard_specs = ["consumer-rules.pro"],
     resource_files = glob(["src/main/res/**"]),
     exports = [
+        "//contracts/parcel/process",
         "//framework/binder/runtime",
         "//framework/process/annotations",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
@@ -28,10 +27,11 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
     deps = [
-        "//contracts/proto:stream_proto_jvm",
+        "//contracts/parcel/process",
         "//framework/binder/runtime",
         "//framework/process/annotations",
         "//framework/startup/hilt",
+        "//framework/utils",
         "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:androidx_room_room_runtime",

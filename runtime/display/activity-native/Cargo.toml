@@ -18,6 +18,7 @@ android-activity-runtime = [
 ]
 
 [dependencies]
+asl-abi-input = { path = "../../../contracts/abi/input" }
 log = "0.4"
 
 [target.'cfg(unix)'.dependencies]

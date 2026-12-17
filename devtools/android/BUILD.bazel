@@ -16,9 +16,12 @@ kt_android_module(
         "//contracts/proto:proto_jvm",
     ],
     deps = [
+        "//contracts/parcel/hosted",
+        "//contracts/parcel/process",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
         "//framework/process/runtime",
+        "//framework/utils",
         "//runtime/core/android",
         "@android_maven//:io_grpc_grpc_okhttp",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

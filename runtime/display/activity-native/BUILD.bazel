@@ -37,6 +37,7 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
+        "//contracts/abi/input:asl_abi_input",
         "//framework/game-activity:asl_game_activity",
         "@crates//:android_logger",
         "@crates//:libc",
@@ -75,6 +76,7 @@ rust_library(
     crate_name = "asl_activity",
     edition = "2024",
     deps = [
+        "//contracts/abi/input:asl_abi_input",
         "@crates//:libc",
         "@crates//:log",
         "@crates//:rustix",

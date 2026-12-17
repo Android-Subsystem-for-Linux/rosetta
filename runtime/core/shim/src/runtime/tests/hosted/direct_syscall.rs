@@ -3,7 +3,7 @@
 //! `sentry_writes` 区间过滤的端到端 Hosted 验收。
 use super::*;
 use crate::bootstrap::DescriptorKind;
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_SYSCALL_RESTART,
     EXECUTION_SYSCALL_RESUME, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionConfig,
     ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,

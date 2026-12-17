@@ -82,7 +82,7 @@ pub struct AddressSpace {
     /// 监视页上的写故障次数；映射移除时清零。
     faults: BTreeMap<u64, u32>,
     /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
-    execution: Option<Box<shim_abi::ExecutionConfig>>,
+    execution: Option<Box<asl_abi_shim::ExecutionConfig>>,
     /// 缓存当前进程 PID，避免 `process_vm_readv` 回退路径每次调用 `getpid()`。
     pid: libc::pid_t,
 }
@@ -168,7 +168,7 @@ impl AddressSpace {
         Arc::clone(&self.watched_count)
     }
 
-    pub(in crate::runtime) fn execution_config(&self) -> Option<&shim_abi::ExecutionConfig> {
+    pub(in crate::runtime) fn execution_config(&self) -> Option<&asl_abi_shim::ExecutionConfig> {
         self.execution.as_deref()
     }
 

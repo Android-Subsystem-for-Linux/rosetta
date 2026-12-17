@@ -11,17 +11,10 @@ import (
 
 const (
 	// CharMajor and base minor for Linux evdev (/dev/input/event0..3).
-	CharMajor  = 13
-	MinorBase  = 64
-	NumDevices = 4
-
-	DevTouch    = 0
-	DevKeyboard = 1
-	DevRelMouse = 2
-	DevAbsMouse = 3
-
-	// Control packet device_idx for updating physical touchscreen dimensions.
-	PacketDevGeometry = 0xff
+	// Wire device indices, packet framing sizes, absCoordMax, and mtMaxSlots are
+	// generated into `input_abi_generated.go` from `contracts/abi/input/src/lib.rs`.
+	CharMajor = 13
+	MinorBase = 64
 
 	evVersion = 0x010001
 	busVirt   = 0x0006
@@ -71,9 +64,6 @@ const (
 	absMTTrackingID = 0x39
 	absMax          = 0x3f
 
-	absCoordMax = 65535
-	mtMaxSlots  = 10
-
 	// evdev ioctl encoding constants.
 	evIocType      = 'E'
 	evNRVersion    = 0x01
@@ -93,7 +83,7 @@ const (
 	evNRAbsEnd     = 0x7f
 	evNRGrab       = 0x90
 	evNRSClockID   = 0xa0
-	sizeInputEvent = 24
+	sizeInputEvent = inputEventWireBytes
 	sizeAbsInfo    = 24
 	ringCapacity   = 512
 )

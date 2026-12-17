@@ -4,10 +4,10 @@
 
 ## `platform/asl` 执行平台
 
-- `runtime/core/sentry/pkg/sentry/platform/asl` 是面向 Android Hosted 执行器（`runtime/core/shim`）的原生 gVisor `platform.Platform` 实现，与执行端通过单一连续共享内存协议区（`platform/asl/wire`）交接映射命令、Context 分派与亲和门铃状态。轮询与休眠时长按运行时测量自适应，不写死静态长自旋。
-- 共享协议布局与常量唯一定义在 `platform/asl/wire/wire.go`，由 `//tools/hosted-abi` 在编译期生成给 Rust；两侧不手写重复结构镜像。映射 FD、线程创建、进程名及 procfs 压力采样句柄交接由 `IExecutor` NDK Binder 承载；中断与强制终止使用由 executor 自行绑定线程/进程身份的信号 pipe。
+- `runtime/core/sentry/pkg/sentry/platform/asl` 是面向 Android Hosted 执行器（`runtime/core/shim`）的原生 gVisor `platform.Platform` 实现，与执行端通过单一连续共享内存协议区（`contracts/abi/hosted`）交接映射命令、Context 分派与亲和门铃状态。轮询与休眠时长按运行时测量自适应，不写死静态长自旋。
+- 共享协议布局与常量唯一定义在 `contracts/abi/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成给 Rust；两侧不手写重复结构镜像。映射 FD、线程创建、进程名及 procfs 压力采样句柄交接由 `contracts/abi/executor` 的 `IExecutor` NDK Binder 承载；中断与强制终止使用由 executor 自行绑定线程/进程身份的信号 pipe。
 - DBT 的代码缓存一致性与整窗 `munmap` 清理归执行端，不添加内核通知、写入协调或专用重置 RPC。
-- 扩展平台与协议契约前先核对能否在现有机制或执行端内解决；确需变更时同步更新 `platform/asl/wire`、双端实现与文档。
+- 扩展平台与协议契约前先核对能否在现有机制或执行端内解决；确需变更时同步更新 `contracts/abi/hosted`、双端实现与文档。
 
 ## 进程与 Boss / Employee
 
@@ -17,8 +17,8 @@
 - Boss 内部初始化沿用原管理调用的等待，不新增状态接口。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
 - 组件选择只在 Kotlin 里做；Go/Rust 不理解 Employee 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
 - 两层进程架构（Employee / Trade）：
-  - **通用框架层**：`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）承载纯 Kotlin `@BinderService`/`@Oneway` 协程 Binder RPC 注解、KSP2 生成器、多路复用回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub` 与 `BinderCallbackRegistry`；`framework/process/{annotations,ksp,runtime}`（包 `com.github.asl.process`）承载 `BossService`、`EmployeeService`、组件池（KSP）、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及全部通用契约（`SharedByteStream`/`EmployeeId`/`EmployeeLaunch`/`Boss`/`EmployeeControl`/`EmployeeHost`）。
-  - **业务工种层**（`//runtime/core/android`，包 `com.github.asl.sys.core`）：只保留核心工种实现（`engine`、`sentry`、`executor`）及其辅助类与 Go/资产；外挂可选工种模块（`//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/process/runtime` 与 `//framework/binder/runtime`。
+  - **通用框架与契约层**：`framework/utils`（包 `com.github.asl.utils`）提供通用 Android 底座工具（`ApkServiceLoader`、`IOUtils`、`QueuedWork`、`ComponentService`）；`contracts/parcel/{process,hosted,display}`（包 `com.github.asl.parcel.*`）提供中立的跨进程 Parcel 数据与启动参数契约（含 `SharedByteStream`、`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayState`）；`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）承载纯 Kotlin `@BinderService`/`@Oneway` 协程 Binder RPC 注解、KSP2 生成器、多路复用回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub` 与 `BinderCallbackRegistry`；`framework/process/{annotations,ksp,runtime}`（包 `com.github.asl.process`，零 Protobuf 依赖）承载 `BossService`、`EmployeeService`、组件池（KSP）、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及进程树管理接口（`Boss`/`EmployeeControl`/`EmployeeHost`）。
+  - **业务工种层**（`//runtime/core/android`，包 `com.github.asl.sys.core`，纯 Kotlin）：只保留核心工种实现（`engine`、`sentry`、`executor`）及其辅助类与 Go/资产；外挂可选工种模块（`//runtime/audio/android`、`//runtime/display/android`）同样只依赖 `//framework/{utils,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`。
   - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。
   - **命名与状态**：子 Employee 可携带全局唯一 `name` 供 `Boss.find` 查找，死亡时直接退役（仅顶层非持久化命名 Employee 保留 `DEAD` 退出码记录）；Trade 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
 - Employee 使用普通应用 UID，每个活进程只装一个固定工种（核心有 `engine`、`sentry`、`executor`，外挂可选工种有 `audio`、`display`），工种不混载、不互换。新工种实现 Trade 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央工种枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
@@ -52,7 +52,7 @@
 
 ## Go
 
-- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的 Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`IExecutor` NDK Binder 客户端使用单一 `IExecutor.aidl` 经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
+- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的纯 Kotlin Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libshim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`IExecutor` NDK Binder 客户端使用 `contracts/abi/executor/` 下的唯一 `IExecutor.aidl`（`package com.github.asl.abi.executor`）经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
 - 跨 gomobile 边界的阻塞/I/O/可取消调用统一采用 `runtime/core/sentry/pkg/hosted/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
 
 ## Kotlin

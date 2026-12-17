@@ -2,8 +2,8 @@ package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.annotations.BinderService
-import com.github.asl.process.parcel.SharedByteStream
-import com.github.asl.sys.core.parcel.SentryState
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.hosted.SharedByteStream
 
 /**
  * 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 EmployeeHost.exited 报告退出码，然后结束进程。

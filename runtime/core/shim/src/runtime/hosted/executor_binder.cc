@@ -1,7 +1,7 @@
 #include "executor_binder.hpp"
 
-#include <aidl/com/github/asl/sys/core/BnExecutor.h>
-#include <aidl/com/github/asl/sys/core/ExecutorAttachResult.h>
+#include <aidl/com/github/asl/abi/executor/BnExecutor.h>
+#include <aidl/com/github/asl/abi/executor/ExecutorAttachResult.h>
 #include <android/binder_auto_utils.h>
 #include <android/binder_ibinder.h>
 #include <android/binder_status.h>
@@ -54,14 +54,14 @@ void close_if_valid(int fd) noexcept {
   }
 }
 
-class RustBnExecutor final : public ::aidl::com::github::asl::sys::core::BnExecutor {
+class RustBnExecutor final : public ::aidl::com::github::asl::abi::executor::BnExecutor {
  public:
   explicit RustBnExecutor(::rust::Box<EndpointState> state) noexcept : state_(std::move(state)) {}
 
   ::ndk::ScopedAStatus attach(
       const std::vector<uint8_t>& in_config, const ::ndk::ScopedFileDescriptor& in_memoryFile,
       const ::ndk::ScopedFileDescriptor& in_kill,
-      ::aidl::com::github::asl::sys::core::ExecutorAttachResult* _aidl_return) override {
+      ::aidl::com::github::asl::abi::executor::ExecutorAttachResult* _aidl_return) override {
     const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
     AttachOutcome out =
         state_->attach(calling_uid, to_byte_slice(in_config), in_memoryFile.get(), in_kill.get());

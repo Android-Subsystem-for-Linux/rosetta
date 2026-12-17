@@ -57,8 +57,8 @@ pub mod dynarec {
     include!(concat!(env!("OUT_DIR"), "/dynarec_bindings.rs"));
 }
 
+use asl_abi_shim::ExecutionRegisters;
 use box64::x64emu_s;
-use shim_abi::ExecutionRegisters;
 
 /// C 的 `printf_log(LOG_NONE, ...)` 经 `printf_log_prefix(1, LOG_NONE)` 展开后的 prefix。
 pub const LOG_NONE_PREFIX: libc::c_int = 2;

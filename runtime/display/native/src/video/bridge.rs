@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
+use super::protocol::NativeVideoCodec;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(target_os = "android", feature = "android-display"),
@@ -19,7 +21,7 @@ pub enum NativeVideoCommand {
     Create {
         request_id: u64,
         decoder_id: u64,
-        codec_id: u32,
+        codec: NativeVideoCodec,
         width: i32,
         height: i32,
         surface_window: u64,
@@ -178,7 +180,7 @@ mod tests {
                 .request(|request_id| NativeVideoCommand::Create {
                     request_id,
                     decoder_id: 7,
-                    codec_id: 1,
+                    codec: NativeVideoCodec::H264,
                     width: 1920,
                     height: 1080,
                     surface_window: 0x1234,

@@ -5,7 +5,7 @@ use crate::{
     runtime::{RunControl, files::Table, hosted::code::Code, memory::AddressSpace},
     target::{A64Features, Target, X64AddressWidth},
 };
-use shim_abi::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
+use asl_abi_shim::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
 use zerocopy::IntoBytes;
 
 const PAGE: u64 = AddressSpace::PAGE_SIZE;

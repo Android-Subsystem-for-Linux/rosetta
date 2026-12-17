@@ -1,0 +1,13 @@
+[package]
+name = "abi-codegen"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+asl-abi-input = { path = "../../contracts/abi/input" }
+asl-abi-kms = { path = "../../contracts/abi/kms" }
+asl-abi-shim = { path = "../../contracts/abi/shim" }
+asl-abi-video = { path = "../../contracts/abi/video" }

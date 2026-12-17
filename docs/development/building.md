@@ -112,7 +112,8 @@ bazel run --config=local //tools/device -- --help
 flowchart TB
     subgraph Contracts["1. 契约层（contracts/）"]
         Proto["contracts/proto<br/>Go · JVM · Python · Rust 同源生成"]
-        Abi["contracts/shim-abi<br/>xta64-bindings 派生 C / Go 常量"]
+        Parcel["contracts/parcel/{process,hosted,display}<br/>Android 跨进程 Parcel 契约"]
+        Abi["contracts/abi/{shim,hosted,executor,kms,video,input}<br/>abi-codegen / hosted-abi / xta64-bindings / AIDL NDK 派生"]
     end
     subgraph CoreNative["2. 核心内核、DBT 与媒体原生层"]
         Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind-bazel<br/>libgojni.so"]
@@ -141,9 +142,9 @@ flowchart TB
 
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
-| 契约 | `contracts/proto/`、`contracts/shim-abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成，见[Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)）与 `/dev/shim` 执行接口的唯一定义源 |
+| 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成，见[Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)）、Android 跨进程 Parcel 数据契约（`process`/`hosted`/`display`）与全仓 6 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`executor`/`kms`/`video`/`input`）的唯一定义源 |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、Baseline/Startup Profile（`app/profiles/`）、Debug（分布式 D8）与 Release（全程序 R8 + `profgen`）APK 打包及产物审计门禁（`//app:rosetta_*_audit_test`） |
-| 通用框架 | `framework/{adrenotools,binder,compat,game-activity,libyuv,mimalloc,oboe,process,pulseaudio,startup,uds,zstd}/` | 协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/bionic` C 静态库 + `compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程框架及 512 槽位 KSP 处理器 |
+| 通用框架 | `framework/{adrenotools,binder,compat,game-activity,libyuv,mimalloc,oboe,process,pulseaudio,startup,uds,utils,zstd}/` | 通用 Android 工具（`utils`）、协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/bionic` C 静态库 + `compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、AF_UNIX Socket 适配、通用多进程框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libshim.so` 与 UniFFI 绑定）与核心工种 Kotlin/AIDL 适配层 |
 | 宿主音频与显示 | `runtime/{audio,display}/{native,activity-native,android}/` | 组合 `framework/{pulseaudio,oboe}` 产出 `libasl_audio.so`，以及组合 `framework/{adrenotools,libyuv,game-activity,compat/ndk}` 承载宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（`libasl_display.so`、`libgfxstream_backend.so`、`libasl_activity.so`），及对应可选工种 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
@@ -175,6 +176,6 @@ debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能�
 
 ## 参与贡献与许可
 
-提交规范、范围与代码规则在 [AGENTS.md](../../AGENTS.md) 维护。改动架构、协议、构建链或依赖结构前先确认设计方案与边界（gVisor 最小修改、`platform/asl/wire` 单源契约、进程模型由 Android 管理），实现过程中做定点验证，提交前运行统一质量门并同步相关文档。
+提交规范、范围与代码规则在 [AGENTS.md](../../AGENTS.md) 维护。改动架构、协议、构建链或依赖结构前先确认设计方案与边界（gVisor 最小修改、`contracts/abi/` 单源契约、进程模型由 Android 管理），实现过程中做定点验证，提交前运行统一质量门并同步相关文档。
 
 本仓库代码以 [GPL-3.0](../../LICENSE) 发布，从 gVisor 等上游复制的文件保留原版权头，不引入与 GPL-3.0 不兼容的依赖（如仅 GPL-2.0 代码）。版本升级不写跨版本数据迁移，卸载重装从空数据开始。

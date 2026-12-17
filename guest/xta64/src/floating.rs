@@ -3,8 +3,8 @@
 //! 累积标志。栈为空的常见情形只搬控制字与 MMX 槽；栈非空时才逐寄存器转换。
 
 use crate::ffi::box64::{fpu_ld_t, x64emu_s};
+use asl_abi_shim::ExecutionFloatingPoint;
 use core::cell::Cell;
-use shim_abi::ExecutionFloatingPoint;
 
 const TAGS_ALL_EMPTY: u16 = 0xffff;
 const NAN: u64 = 0x7ff0_0000_0000_0000;

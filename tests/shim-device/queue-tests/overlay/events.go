@@ -5,7 +5,7 @@ package asl
 import (
 	"fmt"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostarch"
 )
@@ -15,11 +15,11 @@ func (f *shimQueueFixture) checkEvent(sc *contextSlot, state uint32, _ shimQueue
 	switch f.event {
 	case "syscall":
 		switch state {
-		case wire.DoorbellDoneSyscallDetached, wire.DoorbellDoneSyscallAffine, wire.DoorbellDetachingSyscall:
+		case hosted.DoorbellDoneSyscallDetached, hosted.DoorbellDoneSyscallAffine, hosted.DoorbellDetachingSyscall:
 		default:
 			return fmt.Errorf("event syscall context %d round %d unexpected doorbell state %d", sc.cid, round, state)
 		}
-		if f.reuse != "affine" && state != wire.DoorbellDoneSyscallDetached {
+		if f.reuse != "affine" && state != hosted.DoorbellDoneSyscallDetached {
 			return fmt.Errorf("event syscall detached mode got state %d", state)
 		}
 		// Syscall fast path does not touch SignalInfo or SigError.
@@ -29,7 +29,7 @@ func (f *shimQueueFixture) checkEvent(sc *contextSlot, state uint32, _ shimQueue
 		return nil
 	case "interrupt":
 		switch state {
-		case wire.DoorbellDoneFaultDetached, wire.DoorbellDoneFaultAffine, wire.DoorbellDetachingFault:
+		case hosted.DoorbellDoneFaultDetached, hosted.DoorbellDoneFaultAffine, hosted.DoorbellDetachingFault:
 		default:
 			return fmt.Errorf("event interrupt context %d round %d unexpected doorbell state %d", sc.cid, round, state)
 		}
@@ -39,7 +39,7 @@ func (f *shimQueueFixture) checkEvent(sc *contextSlot, state uint32, _ shimQueue
 		return nil
 	case "read", "write":
 		switch state {
-		case wire.DoorbellDoneFaultDetached, wire.DoorbellDoneFaultAffine, wire.DoorbellDetachingFault:
+		case hosted.DoorbellDoneFaultDetached, hosted.DoorbellDoneFaultAffine, hosted.DoorbellDetachingFault:
 		default:
 			return fmt.Errorf("event %s context %d round %d unexpected doorbell state %d", f.event, sc.cid, round, state)
 		}

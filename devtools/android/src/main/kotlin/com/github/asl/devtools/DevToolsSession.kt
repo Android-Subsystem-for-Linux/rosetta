@@ -5,9 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.github.asl.parcel.hosted.SharedByteStream
 import com.github.asl.process.Boss
-import com.github.asl.process.QueuedWork
-import com.github.asl.process.parcel.SharedByteStream
+import com.github.asl.utils.QueuedWork
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import io.grpc.CallOptions

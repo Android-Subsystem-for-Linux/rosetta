@@ -1,11 +1,11 @@
 package com.github.asl.process
 
 import com.github.asl.binder.annotations.BinderService
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeInfo
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.NamedEmployee
-import com.github.asl.process.parcel.SpawnedEmployee
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeInfo
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.NamedEmployee
+import com.github.asl.parcel.process.SpawnedEmployee
 
 /** Top-level Employee process tree entry point served by [BossService]. */
 @BinderService

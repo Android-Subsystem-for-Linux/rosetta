@@ -2,7 +2,7 @@ package com.github.asl.process
 
 import android.os.IBinder
 import android.os.Parcelable
-import com.github.asl.process.parcel.TradeKey
+import com.github.asl.parcel.process.TradeKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json

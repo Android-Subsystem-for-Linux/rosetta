@@ -1,10 +1,12 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
-load(":rules.bzl", "shim_abi_go")
 
-shim_abi_go(
+abi_go_bindings(
     name = "abi_generated",
     out = "abi_generated.go",
+    args = ["shim-go"],
+    generator = "//tools/abi-codegen",
 )
 
 _SHIM_SRCS = [

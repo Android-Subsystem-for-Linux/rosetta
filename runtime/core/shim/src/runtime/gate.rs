@@ -5,7 +5,7 @@ use crate::{
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame},
 };
-use shim_abi::{
+use asl_abi_shim::{
     ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
     ExecutionStateView,
 };
@@ -83,8 +83,8 @@ impl Gate {
         }
         let new_rsp = registers.gpr[4].wrapping_sub(8);
         let return_address = frame.execution_binding[0]
-            .wrapping_sub(shim_abi::EXECUTION_RETURN as u64)
-            .wrapping_add(shim_abi::EXECUTION_CALLBACK_RETURN as u64);
+            .wrapping_sub(asl_abi_shim::EXECUTION_RETURN as u64)
+            .wrapping_add(asl_abi_shim::EXECUTION_CALLBACK_RETURN as u64);
         // SAFETY: 压入哨兵返回地址；故障发生在提交前，A64 现场保持不变。
         unsafe {
             Self::write(window, new_rsp, return_address.as_bytes())?;
@@ -113,7 +113,7 @@ impl Gate {
         let floating = frame.execution_floating_point();
         // SAFETY: `frame.x64_features` 为 0 或指向地址空间存活的只读 `AtomicU32`。
         let features = unsafe { Self::x64_features(frame) };
-        let zero_ymm = view.flags & shim_abi::EXECUTION_VIEW_ZERO_YMM != 0
+        let zero_ymm = view.flags & asl_abi_shim::EXECUTION_VIEW_ZERO_YMM != 0
             && (features & u32::from(Frame::X64_FEATURE_YMM)) == 0;
         // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
         unsafe {

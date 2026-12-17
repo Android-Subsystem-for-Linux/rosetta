@@ -53,11 +53,11 @@ func TestDispatchOutputReadyZeroAndOneFenceFD(t *testing.T) {
 	c := &videoClient{sink: sink}
 
 	// 0-FD event with has_fence == 0.
-	var msg [84]byte
-	put32(msg[:], 0, videoEvtOutputReady)
-	put32(msg[:], 8, 2)
-	put32(msg[:], 12, 0xC0000005)
-	put32(msg[:], 80, 0)
+	var msg [videoEvtOutputReadySize]byte
+	put32(msg[:], videoOffOpcode, videoEvtOutputReady)
+	put32(msg[:], videoEvtOutOffCapIndex, 2)
+	put32(msg[:], videoEvtOutOffFrameHandle, 0xC0000005)
+	put32(msg[:], videoEvtOutOffHasFence, 0)
 	c.dispatchOutputReady(msg[:], nil)
 	if len(sink.ready) != 1 || sink.ready[0].fenceFD != -1 || sink.ready[0].frameHandle != 0xC0000005 {
 		t.Fatalf("unexpected 0-FD event: %+v", sink.ready)
@@ -68,7 +68,7 @@ func TestDispatchOutputReadyZeroAndOneFenceFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Eventfd: %v", err)
 	}
-	put32(msg[:], 80, 1)
+	put32(msg[:], videoEvtOutOffHasFence, 1)
 	c.dispatchOutputReady(msg[:], []int{efd})
 	if len(sink.ready) != 2 || sink.ready[1].fenceFD != efd {
 		_ = unix.Close(efd)

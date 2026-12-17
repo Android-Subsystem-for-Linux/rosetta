@@ -3,40 +3,34 @@ package com.github.asl.sys.audio
 import android.content.Context
 import android.media.AudioManager
 import android.os.IBinder
-import android.os.Parcelable
 import android.util.Log
+import com.github.asl.parcel.process.EmptyArgument
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
-import com.github.asl.process.parcel.TradeKey
 import com.google.auto.service.AutoService
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.parcelize.Parcelize
-import kotlinx.serialization.Serializable
 
 /**
  * Persistent top-level audio server shared across all containers. Keeping one PulseAudio core and
  * one Oboe output stream mixes concurrent container playback natively under a single Android audio
  * focus lease without loading native audio into Sentry processes.
  */
-class AudioTrade(arguments: Arguments, environment: EmployeeEnvironment) :
-    Trade<AudioTrade.Arguments, AudioControl>(arguments, environment) {
-    @Parcelize
-    @Serializable
-    data object Arguments : Parcelable
-
+class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    Trade<EmptyArgument, AudioControl>(arguments, environment) {
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<Arguments, AudioControl> {
+    class Factory : TradeFactory<EmptyArgument, AudioControl> {
         override val key = KEY
-        override val argumentsType = Arguments::class.java
-        override val argumentsSerializer = Arguments.serializer()
-        override val persistentArguments = Arguments
+        override val argumentsType = EmptyArgument::class.java
+        override val argumentsSerializer = EmptyArgument.serializer()
+        override val persistentArguments = EmptyArgument
 
-        override fun create(arguments: Arguments, environment: EmployeeEnvironment) =
+        override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             AudioTrade(arguments, environment)
 
         override fun asClient(binder: IBinder): AudioControl = AudioControlBinder.asClient(binder)

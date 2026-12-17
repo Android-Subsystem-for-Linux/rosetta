@@ -1,10 +1,10 @@
 package com.github.asl.process
 
 import com.github.asl.binder.annotations.BinderService
-import com.github.asl.process.parcel.AssetFileResult
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.SpawnedEmployee
+import com.github.asl.parcel.process.AssetFileResult
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.SpawnedEmployee
 
 /** Per-Employee handle from Boss allowing an Employee to manage its own children and assets. */
 @BinderService

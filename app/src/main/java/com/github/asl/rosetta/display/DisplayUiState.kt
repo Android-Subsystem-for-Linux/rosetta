@@ -4,9 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.res.stringResource
+import com.github.asl.parcel.display.DisplayState
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
-import com.github.asl.sys.display.DisplayState
 import com.github.asl.sys.display.activity.TouchMode
 import com.github.asl.sys.display.activity.TouchVisual
 import java.util.Locale

@@ -13,10 +13,10 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	hostedfiles "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -59,7 +59,7 @@ type AddressSpace struct {
 	protocolBuf   []byte
 	mapping       mappingChannel
 	queue         dispatchQueue
-	slots         []wire.ContextSlot
+	slots         []hosted.ContextSlot
 
 	// Refcount keeping this AddressSpace alive until both MM.Release() and every
 	// Context referencing a slot have released.
@@ -155,7 +155,7 @@ func newAddressSpace(p *Platform) (result *AddressSpace, resultErr error) {
 		}
 	}()
 
-	fr, err := as.memoryFile.Allocate(wire.ProtocolBytes, pgalloc.AllocOpts{
+	fr, err := as.memoryFile.Allocate(hosted.ProtocolBytes, pgalloc.AllocOpts{
 		Kind: usage.System,
 		Dir:  pgalloc.TopDown,
 	})
@@ -167,7 +167,7 @@ func newAddressSpace(p *Platform) (result *AddressSpace, resultErr error) {
 	buf, err := unix.Mmap(
 		as.memoryFile.FD(),
 		int64(fr.Start),
-		int(wire.ProtocolBytes),
+		int(hosted.ProtocolBytes),
 		unix.PROT_READ|unix.PROT_WRITE,
 		unix.MAP_SHARED,
 	)
@@ -176,16 +176,16 @@ func newAddressSpace(p *Platform) (result *AddressSpace, resultErr error) {
 	}
 	as.protocolBuf = buf
 	as.mapping.init(
-		(*wire.MappingRequest)(unsafe.Pointer(&buf[wire.MappingRequestOffset])),
-		(*wire.MappingReply)(unsafe.Pointer(&buf[wire.MappingReplyOffset])),
+		(*hosted.MappingRequest)(unsafe.Pointer(&buf[hosted.MappingRequestOffset])),
+		(*hosted.MappingReply)(unsafe.Pointer(&buf[hosted.MappingReplyOffset])),
 	)
 	as.queue.init(
-		(*wire.DispatchQueue)(unsafe.Pointer(&buf[wire.DispatchQueueOffset])),
+		(*hosted.DispatchQueue)(unsafe.Pointer(&buf[hosted.DispatchQueueOffset])),
 		p.disableFastPath,
 	)
 	as.slots = unsafe.Slice(
-		(*wire.ContextSlot)(unsafe.Pointer(&buf[wire.ContextSlotsOffset])),
-		wire.MaxContextSlots,
+		(*hosted.ContextSlot)(unsafe.Pointer(&buf[hosted.ContextSlotsOffset])),
+		hosted.MaxContextSlots,
 	)
 
 	features := cpuid.HostFeatureSet()
@@ -325,7 +325,7 @@ func (as *AddressSpace) markDead() {
 			as.slotMu.Unlock()
 			for i := range n {
 				slot := &as.slots[i]
-				atomic.SwapUint32(&slot.Doorbell, wire.DoorbellUnexpectedDeath)
+				atomic.SwapUint32(&slot.Doorbell, hosted.DoorbellUnexpectedDeath)
 				futexWake(&slot.Doorbell, math.MaxInt32)
 			}
 		}
@@ -549,7 +549,7 @@ func (as *AddressSpace) Release() {
 	if as.alive() {
 		// Unmapping [0, StubStart) triggers shim full_guest_unmap, which suspends
 		// and drains all execution/affine threads and flushes the L1 code arena.
-		as.Unmap(0, wire.StubStart)
+		as.Unmap(0, hosted.StubStart)
 	}
 	as.decRef(as.releaseToPool)
 }

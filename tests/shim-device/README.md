@@ -6,7 +6,7 @@
 
 | 命令 | 内容 |
 |---|---|
-| `bazel test //runtime/core/shim/...` | 宿主 `rust_test` 与 Clippy；构建时运行 [hosted-abi](../../tools/hosted-abi) 从 `platform/asl/wire` 生成共享布局（见[构建说明](../../docs/development/building.md)） |
+| `bazel test //runtime/core/shim/...` | 宿主 `rust_test` 与 Clippy；构建时运行 [hosted-abi](../../tools/hosted-abi) 从 `contracts/abi/hosted` 生成共享布局（见[构建说明](../../docs/development/building.md)） |
 | `bazel run //tools/device -- shim [-release \| -binary PATH] [-emission=false] [-env NAME=VALUE]... [-- TEST_ARGS]` | 构建库测试或复用指定的冻结二进制，在设备上执行。默认捕获全部发射物：原始文件保存为报告里的 `emission.tar.gz`，每个不同的机器码块用 NDK LLVM 在临时目录反汇编检查一次。`-emission=false` 只跳过捕获与反汇编，仍执行全部测试及产物结构断言，用于完整 correctness 回归。测试参数放在 `--` 之后原样传给测试二进制 |
 | `bazel run //tools/device -- hosted -rootfs DIR [-remote-dir PATH] [-timeout D] [-checkpoint D] [-emission] [-env NAME=VALUE]... -- PROG ARGS` | Go Sentry/decorfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`-remote-dir` 复用指定的设备目录并保留 Sentry 数据，调用方负责最终回收 |
 | `bazel run //tools/device -- queue` / `syscall` | 与 Go `platform/asl` 的 `dispatchQueue`/`ContextSlot`、`mappingChannel` 真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |

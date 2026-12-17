@@ -8,7 +8,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.process.parcel.EmployeeRequest
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.sys.core.SentryControl
@@ -74,7 +75,7 @@ class UpstreamHostFixtureTest {
     @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
         UpstreamGuest.withBoss(context) { guest ->
             // A Sentry that was never initialized rejects stdio calls after receiving the FDs.
-            val arguments = SentryTrade.Arguments(
+            val arguments = SentryArguments(
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )

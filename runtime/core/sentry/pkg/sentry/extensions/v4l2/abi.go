@@ -175,53 +175,8 @@ const (
 	pixFmtNV12     = 0x3231564e // 'NV12'
 	pixFmtP010     = 0x30313050 // 'P010'
 
-	// Host video wire protocol constants (matching runtime/display/native/src/video/protocol.rs).
-	codecH264 = 1
-	codecHEVC = 2
-	codecVP8  = 3
-	codecVP9  = 4
-	codecAV1  = 5
-
-	codecFlag10BitP010 = 1 << 0
-
-	videoCreateFlagCPUReadable = 1 << 0
-	videoCreateFlag10Bit       = 1 << 1
-
-	videoInputFlagKeyframe = 1 << 0
-	videoInputFlagEOS      = 1 << 2
-
-	videoCmdQueryCaps      = 0x0501
-	videoCmdCreate         = 0x0502
-	videoCmdQueueInput     = 0x0503
-	videoCmdQueueCapture   = 0x0504
-	videoCmdReleaseCapture = 0x0505
-	videoCmdFlush          = 0x0506
-	videoCmdDrain          = 0x0507
-	videoCmdReadFrame      = 0x0508
-	videoCmdDestroy        = 0x0509
-
-	videoRespOK   = 0x3500
-	videoRespCaps = 0x3501
-
-	videoEvtInputDone    = 0x4501
-	videoEvtOutputReady  = 0x4502
-	videoEvtSourceChange = 0x4503
-	videoEvtEOS          = 0x4504
-	videoEvtError        = 0x4505
-
-	// Android MediaFormat.KEY_COLOR_* constants sent by host.
-	colorStdBT709     = 1
-	colorStdBT601PAL  = 2
-	colorStdBT601NTSC = 4
-	colorStdBT2020    = 6
-
-	colorXferLinear   = 1
-	colorXferSDRVideo = 3
-	colorXferST2084   = 6
-	colorXferHLG      = 7
-
-	colorRangeFull    = 1
-	colorRangeLimited = 2
+	// Host video wire protocol constants and offsets are generated into
+	// `video_abi_generated.go` from `contracts/abi/video/src/lib.rs`.
 
 	// Disjoint mmap offset spaces on /dev/video0 so ConfigureMMap unambiguously
 	// distinguishes OUTPUT and CAPTURE buffer mappings.

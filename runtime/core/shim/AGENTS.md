@@ -2,7 +2,7 @@
 
 本文件是执行端 `runtime/core/shim/` 的模块规则，与[仓库约定](../../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。x64 兼容层与 Box64 的规则见 [guest/xta64/AGENTS.md](../../../guest/xta64/AGENTS.md)，与 Sentry 的 `platform/asl` 协议接缝见 [runtime/core/AGENTS.md](../AGENTS.md#platformasl-执行平台)。
 
-产品执行端是 `runtime/core/shim`；x64 兼容层是 `guest/xta64`，与 `runtime/core/shim` 及 `contracts/shim-abi` 同属仓库根的 Cargo workspace（并统一由 Bazel `rules_rust` 构建）。旧执行端 a64shim 只在 git 历史中保留作参照。
+产品执行端是 `runtime/core/shim`；x64 兼容层是 `guest/xta64`，与 `runtime/core/shim` 及 `contracts/abi/shim`（`asl-abi-shim`）同属仓库根的 Cargo workspace（并统一由 Bazel `rules_rust` 构建）。旧执行端 a64shim 只在 git 历史中保留作参照。
 
 ## 设计
 

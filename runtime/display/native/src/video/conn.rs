@@ -326,13 +326,16 @@ async fn handle_create_cmd(
     ) else {
         return -libc::EINVAL;
     };
-    let Some(cap) = caps.iter().find(|c| c.codec_id == codec_id) else {
+    let Some(codec) = NativeVideoCodec::from_wire_id(codec_id) else {
+        return -libc::ENOTSUP;
+    };
+    let Some(cap) = caps.iter().find(|c| c.codec == codec) else {
         return -libc::ENOTSUP;
     };
     let w = (width as i32).clamp(16, cap.max_width.max(16) as i32);
     let h = (height as i32).clamp(16, cap.max_height.max(16) as i32);
     let cpu_readable = (flags & VIDEO_CREATE_FLAG_CPU_READABLE) != 0;
-    let ten_bit = (cap.flags & CODEC_FLAG_10BIT_P010) != 0 && (flags & (1 << 1)) != 0;
+    let ten_bit = cap.ten_bit_p010 && (flags & VIDEO_CREATE_FLAG_10BIT) != 0;
     let decoder_id = next_id.fetch_add(1, Ordering::Relaxed);
 
     let decoders_cb = Arc::clone(decoders);
@@ -406,14 +409,14 @@ async fn handle_create_cmd(
         .request(|request_id| NativeVideoCommand::Create {
             request_id,
             decoder_id,
-            codec_id,
+            codec,
             width: w,
             height: h,
             surface_window,
         })
         .await;
     if let Err(err) = create_res {
-        warn!("MediaCodec create failed for codec={codec_id} {w}x{h}: {err}");
+        warn!("MediaCodec create failed for codec={codec:?} {w}x{h}: {err}");
         decoders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

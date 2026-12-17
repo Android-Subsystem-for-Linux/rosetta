@@ -2,7 +2,7 @@
 //! 回到调用方；相同字节的普通源码没有入口身份。
 use super::*;
 use crate::execution::ExecutionBinding;
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionExit,
     ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };
@@ -517,8 +517,8 @@ fn leave_materializes_deferred_flags_without_leaving_native_code() {
 /// 置 `EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 时原样纯汇编退回 A64 调用方。
 #[test]
 fn syscall_dispatch_routes_whitelisted_numbers_to_rust_unless_disabled() {
+    use asl_abi_shim::{EXECUTION_SYSCALL_SLOTS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL};
     use core::sync::atomic::AtomicU16;
-    use shim_abi::{EXECUTION_SYSCALL_SLOTS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL};
 
     let name = format!(
         "{}::syscall_dispatch_routes_whitelisted_numbers_to_rust_unless_disabled",

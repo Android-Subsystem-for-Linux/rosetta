@@ -1,7 +1,8 @@
 package com.github.asl.process
 
 import android.content.Context
-import com.github.asl.process.parcel.TradeKey
+import com.github.asl.parcel.process.TradeKey
+import com.github.asl.utils.ApkServiceLoader
 
 class TradeFactoryRegistry(factories: Iterable<TradeFactory<*, *>>) {
     private val factories: Map<TradeKey, TradeFactory<*, *>> = buildMap {

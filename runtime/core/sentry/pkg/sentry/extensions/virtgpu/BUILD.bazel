@@ -1,5 +1,13 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+abi_go_bindings(
+    name = "kms_abi_generated",
+    out = "kms_abi_generated.go",
+    args = ["kms-go"],
+    generator = "//tools/abi-codegen",
+)
 
 _VIRTGPU_SRCS = [
     "abi.go",
@@ -9,6 +17,7 @@ _VIRTGPU_SRCS = [
     "gem.go",
     "ioctl.go",
     "kms_abi.go",
+    ":kms_abi_generated",
     "kms_atomic.go",
     "kms_client.go",
     "kms_edid.go",

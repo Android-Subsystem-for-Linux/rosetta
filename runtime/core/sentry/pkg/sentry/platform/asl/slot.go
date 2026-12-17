@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -18,14 +18,14 @@ const detachSpinIters = 64
 // contextSlot owns one ContextSlot index within an AddressSpace.
 type contextSlot struct {
 	as             *AddressSpace
-	raw            *wire.ContextSlot
+	raw            *hosted.ContextSlot
 	cid            uint32
 	sleeping       bool
 	startWaitingTS uint64
 }
 
 func (sc *contextSlot) isAcked() bool {
-	return atomic.LoadUint32(&sc.raw.OwnerTID) != wire.InvalidThreadID
+	return atomic.LoadUint32(&sc.raw.OwnerTID) != hosted.InvalidThreadID
 }
 
 func (sc *contextSlot) setInterrupt() {
@@ -42,7 +42,7 @@ func (sc *contextSlot) clearInterrupt() {
 func (sc *contextSlot) interrupt() error {
 	sc.setInterrupt()
 	owner := atomic.LoadUint32(&sc.raw.OwnerTID)
-	if owner == wire.InvalidThreadID {
+	if owner == hosted.InvalidThreadID {
 		return nil
 	}
 	if owner >= uint32(sc.as.platform.nativeThreads) {
@@ -75,22 +75,22 @@ func (as *AddressSpace) allocSlot() (*contextSlot, error) {
 			as.slotMu.Unlock()
 			return as.bindSlot(cid), nil
 		}
-		if as.allocatedSlots < wire.MaxContexts {
+		if as.allocatedSlots < hosted.MaxContexts {
 			cid := as.allocatedSlots
 			as.allocatedSlots++
 			raw := &as.slots[cid]
-			atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
+			atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellIdle)
 			atomic.StoreUint32(&raw.Flags, 0)
 			atomic.StoreUint32(&raw.Interrupt, 0)
-			atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
-			atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+			atomic.StoreUint32(&raw.OwnerTID, hosted.InvalidThreadID)
+			atomic.StoreUint32(&raw.LastOwnerTID, hosted.InvalidThreadID)
 			as.slotMu.Unlock()
 			return as.bindSlot(cid), nil
 		}
 		if len(as.draining) == 0 {
 			as.slotMu.Unlock()
 			return nil, &platform.ContextError{
-				Err:   fmt.Errorf("asl: context slots exhausted (%d)", wire.MaxContexts),
+				Err:   fmt.Errorf("asl: context slots exhausted (%d)", hosted.MaxContexts),
 				Errno: unix.EAGAIN,
 			}
 		}
@@ -119,15 +119,15 @@ func (as *AddressSpace) reapDrainingLocked() {
 	kept := as.draining[:0]
 	for _, cid := range as.draining {
 		raw := &as.slots[cid]
-		state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+		state := atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
 		switch state {
-		case wire.DoorbellIdle, wire.DoorbellDoneSyscallDetached, wire.DoorbellDoneFaultDetached:
-			atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
-			atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
-			atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+		case hosted.DoorbellIdle, hosted.DoorbellDoneSyscallDetached, hosted.DoorbellDoneFaultDetached:
+			atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellIdle)
+			atomic.StoreUint32(&raw.OwnerTID, hosted.InvalidThreadID)
+			atomic.StoreUint32(&raw.LastOwnerTID, hosted.InvalidThreadID)
 			atomic.StoreUint32(&raw.Interrupt, 0)
 			as.slotFree = append(as.slotFree, cid)
-		case wire.DoorbellUnexpectedDeath:
+		case hosted.DoorbellUnexpectedDeath:
 			// AddressSpace is dead; discard slot.
 		default:
 			kept = append(kept, cid)
@@ -144,38 +144,38 @@ func (as *AddressSpace) releaseSlot(sc *contextSlot) {
 	raw := sc.raw
 	for {
 		cur := atomic.LoadUint32(&raw.Doorbell)
-		state := cur &^ wire.DoorbellWaitBit
+		state := cur &^ hosted.DoorbellWaitBit
 		switch state {
-		case wire.DoorbellIdle, wire.DoorbellDoneSyscallDetached, wire.DoorbellDoneFaultDetached:
+		case hosted.DoorbellIdle, hosted.DoorbellDoneSyscallDetached, hosted.DoorbellDoneFaultDetached:
 			as.slotMu.Lock()
 			if !as.dead.Load() {
-				atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
-				atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
-				atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+				atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellIdle)
+				atomic.StoreUint32(&raw.OwnerTID, hosted.InvalidThreadID)
+				atomic.StoreUint32(&raw.LastOwnerTID, hosted.InvalidThreadID)
 				atomic.StoreUint32(&raw.Interrupt, 0)
 				as.slotFree = append(as.slotFree, sc.cid)
 			}
 			as.slotMu.Unlock()
-		case wire.DoorbellDoneSyscallAffine:
-			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingSyscall) {
+		case hosted.DoorbellDoneSyscallAffine:
+			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cur, hosted.DoorbellDetachingSyscall) {
 				continue
 			}
 			as.slotMu.Lock()
 			as.draining = append(as.draining, sc.cid)
 			as.slotMu.Unlock()
-		case wire.DoorbellDoneFaultAffine:
-			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingFault) {
+		case hosted.DoorbellDoneFaultAffine:
+			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cur, hosted.DoorbellDetachingFault) {
 				continue
 			}
 			as.slotMu.Lock()
 			as.draining = append(as.draining, sc.cid)
 			as.slotMu.Unlock()
-		case wire.DoorbellDetachingSyscall, wire.DoorbellDetachingFault:
+		case hosted.DoorbellDetachingSyscall, hosted.DoorbellDetachingFault:
 			// Executor already initiated detach; never return to slotFree until DONE_*_DETACHED.
 			as.slotMu.Lock()
 			as.draining = append(as.draining, sc.cid)
 			as.slotMu.Unlock()
-		case wire.DoorbellUnexpectedDeath:
+		case hosted.DoorbellUnexpectedDeath:
 			// Dead address space; discard.
 		default:
 			// Unreachable for an idle released context unless corrupted; park in draining.
@@ -190,14 +190,14 @@ func (as *AddressSpace) releaseSlot(sc *contextSlot) {
 
 // waitDetaching waits for the affine execution thread to complete its
 // DETACHING_* -> DONE_*_DETACHED transition (or for markDead).
-func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) error {
+func (as *AddressSpace) waitDetaching(raw *hosted.ContextSlot) error {
 	for range detachSpinIters {
 		cur := atomic.LoadUint32(&raw.Doorbell)
-		state := cur &^ wire.DoorbellWaitBit
-		if state == wire.DoorbellUnexpectedDeath || as.dead.Load() {
+		state := cur &^ hosted.DoorbellWaitBit
+		if state == hosted.DoorbellUnexpectedDeath || as.dead.Load() {
 			return errDeadSubprocess
 		}
-		if state != wire.DoorbellDetachingSyscall && state != wire.DoorbellDetachingFault {
+		if state != hosted.DoorbellDetachingSyscall && state != hosted.DoorbellDetachingFault {
 			return nil
 		}
 		spinloop()
@@ -205,15 +205,15 @@ func (as *AddressSpace) waitDetaching(raw *wire.ContextSlot) error {
 
 	for {
 		cur := atomic.LoadUint32(&raw.Doorbell)
-		state := cur &^ wire.DoorbellWaitBit
-		if state == wire.DoorbellUnexpectedDeath || as.dead.Load() {
+		state := cur &^ hosted.DoorbellWaitBit
+		if state == hosted.DoorbellUnexpectedDeath || as.dead.Load() {
 			return errDeadSubprocess
 		}
-		if state != wire.DoorbellDetachingSyscall && state != wire.DoorbellDetachingFault {
+		if state != hosted.DoorbellDetachingSyscall && state != hosted.DoorbellDetachingFault {
 			return nil
 		}
-		waitVal := state | wire.DoorbellWaitBit
-		if cur&wire.DoorbellWaitBit == 0 {
+		waitVal := state | hosted.DoorbellWaitBit
+		if cur&hosted.DoorbellWaitBit == 0 {
 			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cur, waitVal) {
 				continue
 			}
@@ -238,10 +238,10 @@ func (as *AddressSpace) resetForReuse() {
 	}
 	for i := range as.allocatedSlots {
 		raw := &as.slots[i]
-		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
+		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellIdle)
 		atomic.StoreUint32(&raw.Flags, 0)
 		atomic.StoreUint32(&raw.Interrupt, 0)
-		atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
-		atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+		atomic.StoreUint32(&raw.OwnerTID, hosted.InvalidThreadID)
+		atomic.StoreUint32(&raw.LastOwnerTID, hosted.InvalidThreadID)
 	}
 }

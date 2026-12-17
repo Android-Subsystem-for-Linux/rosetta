@@ -1,10 +1,10 @@
 //! 反向回调 `EXECUTION_CALL` / `EXECUTION_CALLBACK_RETURN` 纯汇编快路径与冷回退验收。
 use super::*;
-use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_BRIDGE_SLOTS, EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, ExecutionBridge,
     ExecutionBridgeCache,
 };
+use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
 
 struct Callback;
 

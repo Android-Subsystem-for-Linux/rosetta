@@ -1,8 +1,9 @@
 package com.github.asl.rosetta
 
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.process.Boss
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRequest
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryTrade
@@ -20,7 +21,7 @@ internal class GuestContainer private constructor(
 
     companion object {
         suspend fun create(boss: Boss, id: String, specJson: String): GuestContainer {
-            val arguments = SentryTrade.Arguments(id, specJson)
+            val arguments = SentryArguments(id, specJson)
             val spawned = boss.spawn(
                 EmployeeRequest(SentryTrade.Factory().key, arguments, id),
             )

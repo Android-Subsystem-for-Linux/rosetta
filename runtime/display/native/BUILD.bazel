@@ -33,6 +33,9 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
+    "//contracts/abi/input:asl_abi_input",
+    "//contracts/abi/kms:asl_abi_kms",
+    "//contracts/abi/video:asl_abi_video",
     "//framework/libyuv:asl_libyuv",
     "@crates//:libc",
     "@crates//:log",

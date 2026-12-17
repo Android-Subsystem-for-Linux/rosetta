@@ -9,11 +9,12 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRequest
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
 import com.github.asl.sys.core.SentryTrade
@@ -108,7 +109,7 @@ class ConsoleRootfsTest {
                 ),
             )
             val spawned = boss.spawn(
-                EmployeeRequest(SentryTrade.Factory().key, SentryTrade.Arguments(id, spec), id),
+                EmployeeRequest(SentryTrade.Factory().key, SentryArguments(id, spec), id),
             )
             employee = spawned.id
             val sentry = SentryControlBinder.asClient(spawned.endpoint)

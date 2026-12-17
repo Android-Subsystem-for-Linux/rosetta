@@ -1,15 +1,11 @@
 [package]
 name = "xta64-bindings"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
-[[bin]]
-name = "xta64-bindings"
-path = "src/main.rs"
-
 [dependencies]
-anyhow = "1"
-cbindgen = { version = "=0.29.4", default-features = false }
-shim-abi = { path = "../../contracts/shim-abi" }
+anyhow = "1.0"
+asl-abi-shim = { path = "../../contracts/abi/shim" }
+cbindgen = { version = "0.29", default-features = false }

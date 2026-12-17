@@ -143,7 +143,7 @@ def main() -> int:
     )
     go_files = collect_files(
         ws,
-        ["bazel/toolchains/smoke", "runtime/core/sentry", "tests", "tools"],
+        ["bazel/toolchains/smoke", "contracts", "runtime/core/sentry", "tests", "tools"],
         (".go",),
         exclude_suffixes=("_state_autogen.go", "abi_generated.go", ".pb.go"),
     )
@@ -165,7 +165,7 @@ def main() -> int:
     )
     kt_files = collect_files(
         ws,
-        ["app", "framework", "runtime", "devtools", "tools"],
+        ["app", "contracts", "framework", "runtime", "devtools", "tools"],
         (".kt",),
     )
 

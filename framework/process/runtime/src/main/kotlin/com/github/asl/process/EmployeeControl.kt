@@ -2,9 +2,9 @@ package com.github.asl.process
 
 import com.github.asl.binder.annotations.BinderService
 import com.github.asl.binder.annotations.Oneway
-import com.github.asl.process.parcel.EmployeeConnection
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRef
+import com.github.asl.parcel.process.EmployeeConnection
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRef
 
 /** Process-level control channel exposed by [EmployeeService] to Boss. */
 @BinderService

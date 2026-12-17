@@ -26,6 +26,9 @@ _STATIC_RES = glob(["src/main/res/**"])
 _STATIC_ASSETS = glob(["src/main/assets/**"])
 
 _APP_DEPS = [
+    "//contracts/parcel/display",
+    "//contracts/parcel/hosted",
+    "//contracts/parcel/process",
     "//devtools/android",
     "//framework/binder/runtime",
     "//framework/startup/hilt",
@@ -35,6 +38,7 @@ _APP_DEPS = [
     "//runtime/display/android:activity_uniffi",
     "//framework/uds",
     "//framework/process/runtime",
+    "//framework/utils",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_appcompat_appcompat",

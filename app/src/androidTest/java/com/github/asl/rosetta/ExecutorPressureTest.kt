@@ -8,27 +8,28 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeInfo
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeServiceGroup
 import com.github.asl.process.EmployeeTree
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeInfo
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryTrade
-import com.github.asl.sys.core.parcel.SentryState
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -325,7 +326,7 @@ class ExecutorPressureTest {
                 ),
             )
             val id = "pressure-" + UUID.randomUUID()
-            val arguments = SentryTrade.Arguments(id, Json.encodeToString(spec))
+            val arguments = SentryArguments(id, Json.encodeToString(spec))
             val spawned = tree.spawn(EmployeeRequest(SENTRY, arguments, id), null)
             val container = Container(
                 id,
@@ -490,7 +491,7 @@ class ExecutorPressureTest {
                         EmployeeLaunch(
                             id,
                             TradeKey("executor"),
-                            ExecutorTrade.Arguments(NATIVE_THREADS),
+                            ExecutorArguments(NATIVE_THREADS),
                         ),
                         listOf(component),
                         owner,

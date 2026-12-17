@@ -1,7 +1,7 @@
 #if defined(__ANDROID__) && defined(__aarch64__)
 
-#include <aidl/com/github/asl/sys/core/ExecutorAttachResult.h>
-#include <aidl/com/github/asl/sys/core/IExecutor.h>
+#include <aidl/com/github/asl/abi/executor/ExecutorAttachResult.h>
+#include <aidl/com/github/asl/abi/executor/IExecutor.h>
 #include <android/binder_auto_utils.h>
 #include <android/binder_ibinder.h>
 #include <fcntl.h>
@@ -22,8 +22,8 @@
 
 namespace {
 
-using ::aidl::com::github::asl::sys::core::ExecutorAttachResult;
-using ::aidl::com::github::asl::sys::core::IExecutor;
+using ::aidl::com::github::asl::abi::executor::ExecutorAttachResult;
+using ::aidl::com::github::asl::abi::executor::IExecutor;
 
 // Wraps a caller-owned file descriptor in ScopedFileDescriptor for the duration
 // of a synchronous Binder call without transferring close ownership to C++.

@@ -190,7 +190,6 @@ const (
 	kmsEncoderID     = 32
 	kmsCrtcID        = 33
 	kmsPlaneBaseID   = 40
-	kmsNumPlanes     = 4
 	kmsPlanePrimary  = 0
 	kmsPlaneOverlay0 = 1
 	kmsPlaneOverlay1 = 2
@@ -199,7 +198,7 @@ const (
 	kmsCursorDim   = 64
 	kmsMaxDim      = 16384
 	kmsMaxBlobSize = 1 << 20
-	kmsMaxDamage   = 256
+	kmsMaxDamage   = kmsWireMaxRects
 
 	// Fixed property IDs.
 	propConnCrtcID           = 1

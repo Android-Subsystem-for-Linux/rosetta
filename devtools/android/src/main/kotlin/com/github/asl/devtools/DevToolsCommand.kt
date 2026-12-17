@@ -6,12 +6,14 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.hosted.SharedByteStream
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeInfo
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeInfo
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.NamedEmployee
-import com.github.asl.process.parcel.SharedByteStream
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -26,7 +28,6 @@ import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
 import com.github.asl.sys.core.SentryListenerBinder
 import com.github.asl.sys.core.SentryTrade
-import com.github.asl.sys.core.parcel.SentryState
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -280,7 +281,7 @@ internal class DevToolsCommand(
     }
 
     private suspend fun create(config: ContainerConfig): Created {
-        val arguments = SentryTrade.Arguments(
+        val arguments = SentryArguments(
             config.containerId,
             config.specJson,
             bundlePath = if (config.hasBundlePath()) config.bundlePath else null,
@@ -369,14 +370,14 @@ internal class DevToolsCommand(
         val state: Int,
         val exitCode: Int,
         val pid: Int?,
-        val arguments: SentryTrade.Arguments,
+        val arguments: SentryArguments,
     ) {
         fun json() = ContainerSummary(id, statusName(state), exitCode)
     }
 
     private suspend fun summaryOrNull(id: String): Summary? {
         val employee = boss.find(id) ?: return null
-        val arguments = employee.launch.arguments as SentryTrade.Arguments
+        val arguments = employee.launch.arguments as SentryArguments
         val endpoint = employee.endpoint ?: return Summary(
             id,
             SentryState.STATE_STOPPED,

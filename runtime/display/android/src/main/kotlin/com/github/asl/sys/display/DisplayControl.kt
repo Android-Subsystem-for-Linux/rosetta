@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.view.Surface
 import com.github.asl.binder.annotations.BinderService
 import com.github.asl.binder.annotations.Oneway
+import com.github.asl.parcel.display.DisplayState
 
 @BinderService
 interface DisplayControl {

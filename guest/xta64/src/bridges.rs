@@ -5,15 +5,15 @@
 
 use crate::ffi;
 use crate::ffi::box64::{self, onebridge_s, wrapper_t, x64emu_s};
+use asl_abi_shim::{
+    EXECUTION_BRIDGE_CACHE_ALIGN, EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge,
+    ExecutionBridgeCache,
+};
 use core::{
     cell::UnsafeCell,
     ffi::c_char,
     ptr,
     sync::atomic::{AtomicU64, Ordering},
-};
-use shim_abi::{
-    EXECUTION_BRIDGE_CACHE_ALIGN, EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge,
-    ExecutionBridgeCache,
 };
 use std::sync::OnceLock;
 

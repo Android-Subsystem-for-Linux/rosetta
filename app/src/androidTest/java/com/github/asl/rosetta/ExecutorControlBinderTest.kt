@@ -4,15 +4,15 @@ import android.app.Application
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.process.Boss
-import com.github.asl.process.parcel.EmployeeInfo
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.parcel.SentryState
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds

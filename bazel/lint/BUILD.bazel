@@ -33,7 +33,10 @@ py_test(
 
 _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
-    "//contracts/shim-abi:sources",
+    "//contracts/abi/input:sources",
+    "//contracts/abi/kms:sources",
+    "//contracts/abi/shim:sources",
+    "//contracts/abi/video:sources",
     "//framework/adrenotools:rust_srcs",
     "//framework/compat/ndk:rust_srcs",
     "//framework/game-activity:rust_srcs",
@@ -53,6 +56,7 @@ _RUST_2024_TARGETS = [
     "//runtime/display/native:rust_srcs",
     "//runtime/core/shim:rust_srcs",
     "//tests/bench/gfxbench:rust_srcs",
+    "//tools/abi-codegen:rust_srcs",
     "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",

@@ -8,7 +8,7 @@ import android.os.Build
 import android.util.Log
 import android.view.Surface
 import com.github.asl.compat.jna.LibAndroid
-import com.github.asl.process.QueuedWork
+import com.github.asl.utils.QueuedWork
 import kotlinx.coroutines.withContext
 
 /**
@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 internal class VideoDecoderHost {
 
     private data class CodecBinding(
-        val codecId: UInt,
+        val codec: NativeVideoCodec,
         val mimeType: String,
         val codecName: String,
         val cap: NativeVideoCodecCap,
@@ -34,7 +34,7 @@ internal class VideoDecoderHost {
         var generation: ULong = 1uL,
     )
 
-    private val codecsById = HashMap<UInt, CodecBinding>()
+    private val codecsById = HashMap<NativeVideoCodec, CodecBinding>()
 
     // Accessed exclusively on QueuedWork.dispatcher / QueuedWork.handler.
     private val decoders = HashMap<ULong, DecoderEntry>()
@@ -45,31 +45,26 @@ internal class VideoDecoderHost {
         for (info in list.codecInfos) {
             if (info.isEncoder || !isHardwareDecoder(info)) continue
             for (type in info.supportedTypes) {
-                val codecId = mimeToCodecId(type) ?: continue
-                if (codecsById.containsKey(codecId)) continue
+                val codec = mimeToCodec(type) ?: continue
+                if (codecsById.containsKey(codec)) continue
                 val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: continue
                 val videoCaps = caps.videoCapabilities ?: continue
                 val maxW = videoCaps.supportedWidths.upper.coerceAtLeast(16).toUInt()
                 val maxH = videoCaps.supportedHeights.upper.coerceAtLeast(16).toUInt()
-                var flags = 0u
-                if (supportsTenBit(codecId, caps)) {
-                    flags = flags or FLAG_10BIT_P010
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                val supports10Bit = supportsTenBit(codec, caps)
+                val supportsLowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
-                ) {
-                    flags = flags or FLAG_LOW_LATENCY
-                }
                 val cap = NativeVideoCodecCap(
-                    codecId = codecId,
+                    codec = codec,
                     maxWidth = maxW,
                     maxHeight = maxH,
-                    flags = flags,
+                    tenBitP010 = supports10Bit,
+                    lowLatency = supportsLowLatency,
                 )
-                codecsById[codecId] = CodecBinding(codecId, type, info.name, cap, videoCaps)
+                codecsById[codec] = CodecBinding(codec, type, info.name, cap, videoCaps)
             }
         }
-        val discovered = codecsById.values.sortedBy { it.codecId }
+        val discovered = codecsById.values.sortedBy { it.codec.ordinal }
         if (Log.isLoggable(TAG, Log.INFO)) {
             Log.i(
                 TAG,
@@ -102,8 +97,8 @@ internal class VideoDecoderHost {
         when (cmd) {
             is NativeVideoCommand.Create -> {
                 val error = runCatching {
-                    val binding = codecsById[cmd.codecId]
-                        ?: error("No hardware decoder for codecId=${cmd.codecId}")
+                    val binding = codecsById[cmd.codec]
+                        ?: error("No hardware decoder for codec=${cmd.codec}")
                     createDecoder(
                         session = session,
                         decoderId = cmd.decoderId,
@@ -113,7 +108,7 @@ internal class VideoDecoderHost {
                         surfaceWindow = cmd.surfaceWindow,
                     )
                 }.exceptionOrNull()?.let { err ->
-                    "MediaCodec create(codec=${cmd.codecId}) failed: ${err.message}"
+                    "MediaCodec create(codec=${cmd.codec}) failed: ${err.message}"
                 }
                 session.videoCompleteCommand(cmd.requestId, error)
             }
@@ -272,8 +267,8 @@ internal class VideoDecoderHost {
         }.coerceIn(MIN_TUNED_OPERATING_RATE, MAX_TUNED_OPERATING_RATE)
         format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (binding.cap.flags and FLAG_LOW_LATENCY) != 0u &&
-            (binding.codecId == CODEC_VP8 || binding.codecId == CODEC_VP9)
+            binding.cap.lowLatency &&
+            (binding.codec == NativeVideoCodec.VP8 || binding.codec == NativeVideoCodec.VP9)
         ) {
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
@@ -402,15 +397,6 @@ internal class VideoDecoderHost {
     companion object {
         private const val TAG = "AslVideo"
 
-        private const val CODEC_H264 = 1u
-        private const val CODEC_HEVC = 2u
-        private const val CODEC_VP8 = 3u
-        private const val CODEC_VP9 = 4u
-        private const val CODEC_AV1 = 5u
-
-        private const val FLAG_10BIT_P010 = 1u shl 0
-        private const val FLAG_LOW_LATENCY = 1u shl 1
-
         private const val MIN_TUNED_OPERATING_RATE = 30
         private const val MAX_TUNED_OPERATING_RATE = 60
 
@@ -429,32 +415,32 @@ internal class VideoDecoderHost {
             return info.isHardwareAccelerated && !info.isSoftwareOnly
         }
 
-        private fun mimeToCodecId(mime: String): UInt? = when (mime.lowercase()) {
-            MediaFormat.MIMETYPE_VIDEO_AVC -> CODEC_H264
-            MediaFormat.MIMETYPE_VIDEO_HEVC -> CODEC_HEVC
-            MediaFormat.MIMETYPE_VIDEO_VP8 -> CODEC_VP8
-            MediaFormat.MIMETYPE_VIDEO_VP9 -> CODEC_VP9
-            MediaFormat.MIMETYPE_VIDEO_AV1 -> CODEC_AV1
+        private fun mimeToCodec(mime: String): NativeVideoCodec? = when (mime.lowercase()) {
+            MediaFormat.MIMETYPE_VIDEO_AVC -> NativeVideoCodec.H264
+            MediaFormat.MIMETYPE_VIDEO_HEVC -> NativeVideoCodec.HEVC
+            MediaFormat.MIMETYPE_VIDEO_VP8 -> NativeVideoCodec.VP8
+            MediaFormat.MIMETYPE_VIDEO_VP9 -> NativeVideoCodec.VP9
+            MediaFormat.MIMETYPE_VIDEO_AV1 -> NativeVideoCodec.AV1
             else -> null
         }
 
         private fun supportsTenBit(
-            codecId: UInt,
+            codec: NativeVideoCodec,
             caps: MediaCodecInfo.CodecCapabilities,
         ): Boolean {
             val profiles = caps.profileLevels ?: return false
-            return when (codecId) {
-                CODEC_HEVC -> profiles.any {
+            return when (codec) {
+                NativeVideoCodec.HEVC -> profiles.any {
                     it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
                         it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
                 }
 
-                CODEC_VP9 -> profiles.any {
+                NativeVideoCodec.VP9 -> profiles.any {
                     it.profile == MediaCodecInfo.CodecProfileLevel.VP9Profile2 ||
                         it.profile == MediaCodecInfo.CodecProfileLevel.VP9Profile2HDR
                 }
 
-                CODEC_AV1 -> profiles.any {
+                NativeVideoCodec.AV1 -> profiles.any {
                     it.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
                 }
 

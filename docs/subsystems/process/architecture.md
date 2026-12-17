@@ -86,11 +86,11 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 | 工种 | 父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
 |---|---|---|---|---|
-| `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EngineTrade.Arguments`（空对象） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
-| `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `AudioTrade.Arguments`（空对象） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出与单协程焦点机，见[音频子系统](../media/audio.md) |
-| `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryTrade.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` 派生 `executor` 与按需子 Employee `display:<containerId>` |
-| `display`（可选） | `sentry`（具名子 Employee `display:<containerId>`） | `retainSelf=true` | `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动原生 Wayland Server、Kumquat GPU、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
-| `executor` | `sentry` | `retainSelf=false` | `ExecutorTrade.Arguments`（`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
+| `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
+| `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出与单协程焦点机，见[音频子系统](../media/audio.md) |
+| `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` 派生 `executor` 与按需子 Employee `display:<containerId>` |
+| `display`（可选） | `sentry`（具名子 Employee `display:<containerId>`） | `retainSelf=true` | `StringArgument`（`contracts/parcel/process`，JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动原生 Wayland Server、Kumquat GPU、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
+| `executor` | `sentry` | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `TradeFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
 

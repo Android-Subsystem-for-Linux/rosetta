@@ -8,7 +8,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.RemoteException
 import com.github.asl.binder.BinderRpc
-import com.github.asl.process.parcel.EmployeeId
+import com.github.asl.parcel.process.EmployeeId
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration

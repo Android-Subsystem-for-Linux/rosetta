@@ -40,7 +40,7 @@ pub(super) struct State {
     /// 与 `AddressSpace.watched.len()` 同步的原子计数，无监视页时零锁跳过 `sentry_writes`。
     watched_count: Arc<AtomicUsize>,
     /// 当前地址空间执行映像声明的 x64→A64 直通系统调用映射表（0 表示不直通，非零为 `a64_nr + 1`）。
-    syscall_map: [AtomicU16; shim_abi::EXECUTION_SYSCALL_SLOTS],
+    syscall_map: [AtomicU16; asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
     /// 与 `Code.x64_features` 共享的只读特性位图，无锁传入 `Frame.x64_features`。
     x64_features: Arc<AtomicU32>,
     instruction_line: u64,
@@ -84,8 +84,8 @@ impl State {
             writebacks: Mutex::default(),
             sentry_writes,
             watched_count,
-            syscall_map: [const { AtomicU16::new(shim_abi::EXECUTION_SYSCALL_NONE) };
-                shim_abi::EXECUTION_SYSCALL_SLOTS],
+            syscall_map: [const { AtomicU16::new(asl_abi_shim::EXECUTION_SYSCALL_NONE) };
+                asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
             x64_features,
             instruction_line: Self::cache_geometry()?,
             window_base,
@@ -94,7 +94,7 @@ impl State {
         })
     }
 
-    pub(super) fn set_syscall_map(&self, map: &[u16; shim_abi::EXECUTION_SYSCALL_SLOTS]) {
+    pub(super) fn set_syscall_map(&self, map: &[u16; asl_abi_shim::EXECUTION_SYSCALL_SLOTS]) {
         for (slot, &value) in self.syscall_map.iter().zip(map) {
             slot.store(value, Ordering::Relaxed);
         }
@@ -103,7 +103,7 @@ impl State {
 
     pub(super) fn clear_syscall_map(&self) {
         for slot in &self.syscall_map {
-            slot.store(shim_abi::EXECUTION_SYSCALL_NONE, Ordering::Relaxed);
+            slot.store(asl_abi_shim::EXECUTION_SYSCALL_NONE, Ordering::Relaxed);
         }
         std::sync::atomic::fence(Ordering::Release);
     }

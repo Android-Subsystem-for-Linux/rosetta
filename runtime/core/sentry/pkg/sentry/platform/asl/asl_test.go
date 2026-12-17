@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
 func TestDispatchQueuePushWrapAndFull(t *testing.T) {
-	var raw wire.DispatchQueue
+	var raw hosted.DispatchQueue
 	var q dispatchQueue
 	q.init(&raw, false)
 	if !q.isEmpty() {
@@ -25,8 +25,8 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 	}
 
 	// Push across uint32 wrap-around boundary while consuming and releasing slots.
-	for i := range uint32(wire.MaxContextSlots * 6) {
-		cid := i % wire.MaxContexts
+	for i := range uint32(hosted.MaxContextSlots * 6) {
+		cid := i % hosted.MaxContexts
 		if err := q.push(cid, nil, 0, 1); err != nil {
 			t.Fatalf("push %d failed: %v", i, err)
 		}
@@ -35,15 +35,15 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 		if tail-head != 1 {
 			t.Fatalf("iter %d: tail-head = %d, want 1", i, tail-head)
 		}
-		entry := atomic.LoadUint64(&raw.Ring[head%wire.MaxContextSlots])
-		want := (uint64(head) << wire.RingIndexShift) | uint64(cid)
+		entry := atomic.LoadUint64(&raw.Ring[head%hosted.MaxContextSlots])
+		want := (uint64(head) << hosted.RingIndexShift) | uint64(cid)
 		if entry != want {
 			t.Fatalf("iter %d: ring entry = %#x, want %#x", i, entry, want)
 		}
-		nextTicket := head + wire.MaxContextSlots
+		nextTicket := head + hosted.MaxContextSlots
 		atomic.StoreUint64(
-			&raw.Ring[head%wire.MaxContextSlots],
-			(uint64(nextTicket)<<wire.RingIndexShift)|uint64(wire.InvalidContextID),
+			&raw.Ring[head%hosted.MaxContextSlots],
+			(uint64(nextTicket)<<hosted.RingIndexShift)|uint64(hosted.InvalidContextID),
 		)
 		atomic.StoreUint32(&raw.Head, head+1)
 	}
@@ -52,7 +52,7 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 	}
 
 	// Filling all MaxContextSlots-1 entries succeeds; the next detects overflow.
-	for i := range wire.MaxContexts {
+	for i := range hosted.MaxContexts {
 		if err := q.push(i, nil, 0, 1); err != nil {
 			t.Fatalf("fill push %d failed: %v", i, err)
 		}
@@ -64,7 +64,7 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 }
 
 func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
-	var raw wire.DispatchQueue
+	var raw hosted.DispatchQueue
 	var q dispatchQueue
 	q.init(&raw, false)
 
@@ -101,13 +101,13 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 				if !atomic.CompareAndSwapUint32(&raw.Head, head, head+1) {
 					continue
 				}
-				slot := &raw.Ring[head%wire.MaxContextSlots]
+				slot := &raw.Ring[head%hosted.MaxContextSlots]
 				for {
 					entry := atomic.LoadUint64(slot)
 					cid := uint32(entry)
-					if uint32(entry>>wire.RingIndexShift) == head && cid != wire.InvalidContextID {
-						nextTicket := head + wire.MaxContextSlots
-						atomic.StoreUint64(slot, (uint64(nextTicket)<<wire.RingIndexShift)|uint64(wire.InvalidContextID))
+					if uint32(entry>>hosted.RingIndexShift) == head && cid != hosted.InvalidContextID {
+						nextTicket := head + hosted.MaxContextSlots
+						atomic.StoreUint64(slot, (uint64(nextTicket)<<hosted.RingIndexShift)|uint64(hosted.InvalidContextID))
 						ready[cid].Store(0)
 						consumed.Add(1)
 						break
@@ -156,7 +156,7 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 }
 
 func TestDispatchQueueWakesSleepingThread(t *testing.T) {
-	var raw wire.DispatchQueue
+	var raw hosted.DispatchQueue
 	var q dispatchQueue
 	q.init(&raw, true)
 	if atomic.LoadUint32(&raw.FastPathDisabled) != 1 {
@@ -172,21 +172,21 @@ func TestDispatchQueueWakesSleepingThread(t *testing.T) {
 }
 
 func TestMappingChannelRoundTripAndMarkDead(t *testing.T) {
-	var req wire.MappingRequest
-	var reply wire.MappingReply
+	var req hosted.MappingRequest
+	var reply hosted.MappingReply
 	var ch mappingChannel
 	ch.init(&req, &reply)
 	var dead atomic.Bool
 
 	// Simulate executor replying across a normal sequence and across 30-bit wrap.
-	ch.seq = wire.MappingSeqMask - 1
+	ch.seq = hosted.MappingSeqMask - 1
 	done := make(chan error, 1)
 	go func() {
 		for range 3 {
 			var seq uint32
 			for {
 				seq = atomic.LoadUint32(&req.ReqSeq)
-				if seq != 0 && seq != (atomic.LoadUint32(&reply.AckSeq)&wire.MappingSeqMask) {
+				if seq != 0 && seq != (atomic.LoadUint32(&reply.AckSeq)&hosted.MappingSeqMask) {
 					break
 				}
 				time.Sleep(time.Millisecond)
@@ -194,9 +194,9 @@ func TestMappingChannelRoundTripAndMarkDead(t *testing.T) {
 			reply.Ret = uint64(req.Sysno + 100)
 			for {
 				cur := atomic.LoadUint32(&reply.AckSeq)
-				next := (cur & wire.MappingDeadBit) | seq
+				next := (cur & hosted.MappingDeadBit) | seq
 				if atomic.CompareAndSwapUint32(&reply.AckSeq, cur, next) {
-					if cur&wire.MappingSentryWaiting != 0 {
+					if cur&hosted.MappingSentryWaiting != 0 {
 						futexWake(&reply.AckSeq, 1)
 					}
 					break
@@ -235,7 +235,7 @@ func TestMappingChannelRoundTripAndMarkDead(t *testing.T) {
 }
 
 func TestSlotReleaseDetachingAndMarkDeadHighWater(t *testing.T) {
-	slots := make([]wire.ContextSlot, 16)
+	slots := make([]hosted.ContextSlot, 16)
 	as := &AddressSpace{
 		slots: slots,
 	}
@@ -251,7 +251,7 @@ func TestSlotReleaseDetachingAndMarkDeadHighWater(t *testing.T) {
 	}
 
 	// Case 1: Executor already initiated DETACHING_SYSCALL before releaseSlot.
-	atomic.StoreUint32(&sc0.raw.Doorbell, wire.DoorbellDetachingSyscall)
+	atomic.StoreUint32(&sc0.raw.Doorbell, hosted.DoorbellDetachingSyscall)
 	as.releaseSlot(sc0)
 	as.slotMu.Lock()
 	if len(as.slotFree) != 0 || len(as.draining) != 1 || as.draining[0] != 0 {
@@ -261,27 +261,27 @@ func TestSlotReleaseDetachingAndMarkDeadHighWater(t *testing.T) {
 	as.slotMu.Unlock()
 
 	// Case 2: Executor finishes detach -> next allocSlot reaps cid=0 cleanly.
-	atomic.StoreUint32(&slots[0].Doorbell, wire.DoorbellDoneSyscallDetached)
+	atomic.StoreUint32(&slots[0].Doorbell, hosted.DoorbellDoneSyscallDetached)
 	scReused, err := as.allocSlot()
 	if err != nil || scReused.cid != 0 {
 		t.Fatalf("expected reaped cid=0, got (%v, %v)", scReused, err)
 	}
 
 	// Case 3: releaseSlot on DONE_FAULT_AFFINE transitions to DETACHING_FAULT and parks in draining.
-	atomic.StoreUint32(&sc1.raw.Doorbell, wire.DoorbellDoneFaultAffine)
+	atomic.StoreUint32(&sc1.raw.Doorbell, hosted.DoorbellDoneFaultAffine)
 	as.releaseSlot(sc1)
-	if got := atomic.LoadUint32(&slots[1].Doorbell); got != wire.DoorbellDetachingFault {
+	if got := atomic.LoadUint32(&slots[1].Doorbell); got != hosted.DoorbellDetachingFault {
 		t.Fatalf("slot 1 doorbell = %d, want DETACHING_FAULT", got)
 	}
 
 	// Case 4: markDead only touches 0..allocatedSlots (2), leaving slots[2..] untouched.
 	as.markDead()
 	for i := range 2 {
-		if got := atomic.LoadUint32(&slots[i].Doorbell); got != wire.DoorbellUnexpectedDeath {
+		if got := atomic.LoadUint32(&slots[i].Doorbell); got != hosted.DoorbellUnexpectedDeath {
 			t.Fatalf("slot %d doorbell = %d, want UNEXPECTED_DEATH", i, got)
 		}
 	}
-	if got := atomic.LoadUint32(&slots[2].Doorbell); got != wire.DoorbellIdle {
+	if got := atomic.LoadUint32(&slots[2].Doorbell); got != hosted.DoorbellIdle {
 		t.Fatalf("unallocated slot 2 was mutated to %d", got)
 	}
 	as.releaseSlot(scReused)
@@ -386,14 +386,14 @@ func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 func TestFastWaiterSetPollHandoffAndTimeout(t *testing.T) {
 	var set fastWaiterSet
 	as := &AddressSpace{}
-	var s1, s2, s3 wire.ContextSlot
-	atomic.StoreUint32(&s1.Doorbell, wire.DoorbellRunQueued)
-	atomic.StoreUint32(&s2.Doorbell, wire.DoorbellRunQueued)
-	atomic.StoreUint32(&s3.Doorbell, wire.DoorbellRunQueued)
+	var s1, s2, s3 hosted.ContextSlot
+	atomic.StoreUint32(&s1.Doorbell, hosted.DoorbellRunQueued)
+	atomic.StoreUint32(&s2.Doorbell, hosted.DoorbellRunQueued)
+	atomic.StoreUint32(&s3.Doorbell, hosted.DoorbellRunQueued)
 
-	w1 := &fastWaiter{as: as, slot: &s1, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
-	w2 := &fastWaiter{as: as, slot: &s2, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
-	w3 := &fastWaiter{as: as, slot: &s3, cmd: wire.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+	w1 := &fastWaiter{as: as, slot: &s1, cmd: hosted.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+	w2 := &fastWaiter{as: as, slot: &s2, cmd: hosted.DoorbellRunQueued, ch: make(chan struct{}, 1)}
+	w3 := &fastWaiter{as: as, slot: &s3, cmd: hosted.DoorbellRunQueued, ch: make(chan struct{}, 1)}
 
 	if set.add(w1) < 0 || set.add(w2) < 0 || set.add(w3) < 0 {
 		t.Fatal("failed to register waiters")
@@ -403,7 +403,7 @@ func TestFastWaiterSetPollHandoffAndTimeout(t *testing.T) {
 	}
 
 	// Completing s1 wakes only w1 without marking timedOut.
-	atomic.StoreUint32(&s1.Doorbell, wire.DoorbellDoneSyscallDetached)
+	atomic.StoreUint32(&s1.Doorbell, hosted.DoorbellDoneSyscallDetached)
 	if !set.poll() {
 		t.Fatal("poll missed completed slot")
 	}
@@ -443,7 +443,7 @@ func TestFastWaiterSetPollHandoffAndTimeout(t *testing.T) {
 }
 
 func TestPrepareSleepDetachesAffineSlot(t *testing.T) {
-	as := &AddressSpace{slots: make([]wire.ContextSlot, 2)}
+	as := &AddressSpace{slots: make([]hosted.ContextSlot, 2)}
 	as.initRefs()
 	as.awakeContexts.Store(1)
 
@@ -451,28 +451,28 @@ func TestPrepareSleepDetachesAffineSlot(t *testing.T) {
 	c := &Context{}
 	c.slot.Store(sc)
 
-	atomic.StoreUint32(&sc.raw.Doorbell, wire.DoorbellDoneSyscallAffine)
+	atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellDoneSyscallAffine)
 	c.PrepareSleep()
 	if !sc.sleeping || as.awakeContexts.Load() != 0 {
 		t.Fatalf("PrepareSleep sleeping=%v awake=%d, want true/0", sc.sleeping, as.awakeContexts.Load())
 	}
-	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != wire.DoorbellDetachingSyscall {
+	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != hosted.DoorbellDetachingSyscall {
 		t.Fatalf("Doorbell = %d, want DoorbellDetachingSyscall", got)
 	}
 
 	// Second call while already sleeping still detaches fault affine safely without underflowing awakeContexts.
-	atomic.StoreUint32(&sc.raw.Doorbell, wire.DoorbellDoneFaultAffine)
+	atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellDoneFaultAffine)
 	c.PrepareSleep()
 	if as.awakeContexts.Load() != 0 {
 		t.Fatalf("awakeContexts underflowed to %d", as.awakeContexts.Load())
 	}
-	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != wire.DoorbellDetachingFault {
+	if got := atomic.LoadUint32(&sc.raw.Doorbell); got != hosted.DoorbellDetachingFault {
 		t.Fatalf("Doorbell = %d, want DoorbellDetachingFault", got)
 	}
 }
 
 func TestDispatchQueueWakeGating(t *testing.T) {
-	var raw wire.DispatchQueue
+	var raw hosted.DispatchQueue
 	var q dispatchQueue
 	q.init(&raw, false)
 

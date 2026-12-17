@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "abi-codegen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asl-abi-input",
+ "asl-abi-kms",
+ "asl-abi-shim",
+ "asl-abi-video",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -118,10 +129,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-abi-input"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-abi-kms"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-abi-shim"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-abi-video"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "asl-activity"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "asl-abi-input",
  "asl-game-activity",
  "libc",
  "log",
@@ -154,6 +194,9 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "ash",
+ "asl-abi-input",
+ "asl-abi-kms",
+ "asl-abi-video",
  "asl-adrenotools",
  "asl-libyuv",
  "asl-ndk-compat",
@@ -1458,6 +1501,7 @@ name = "shim"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "asl-abi-shim",
  "asl-mimalloc",
  "asl-zstd",
  "cxx",
@@ -1474,20 +1518,12 @@ dependencies = [
  "prost-build",
  "rustix",
  "serde",
- "shim-abi",
  "thiserror 2.0.21",
  "uniffi",
  "xxhash-rust",
  "yaxpeax-arch",
  "yaxpeax-arm",
  "yaxpeax-x86",
- "zerocopy",
-]
-
-[[package]]
-name = "shim-abi"
-version = "0.1.0"
-dependencies = [
  "zerocopy",
 ]
 
@@ -2209,18 +2245,18 @@ name = "xta64"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asl-abi-shim",
  "bindgen",
  "libc",
- "shim-abi",
 ]
 
 [[package]]
 name = "xta64-bindings"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asl-abi-shim",
  "cbindgen",
- "shim-abi",
 ]
 
 [[package]]

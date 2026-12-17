@@ -9,7 +9,7 @@ use crate::{
     },
     state::Frame,
 };
-use shim_abi::{ExecutionEvent, ExecutionExit};
+use asl_abi_shim::{ExecutionEvent, ExecutionExit};
 use std::collections::HashMap;
 
 // x16 是 enter 返回时的 AAPCS64 易失寄存器。A64 信号送达保留 x16，
@@ -88,7 +88,7 @@ impl State {
 
     /// 命中直通白名单且本线程未置 `DISABLE_DIRECT_SYSCALL` 时返回目标 A64 系统调用号。
     pub(super) fn direct_syscall_target(&self, frame: &Frame) -> Option<u16> {
-        use shim_abi::{
+        use asl_abi_shim::{
             EXECUTION_SYSCALL_SLOTS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, ExecutionConfig,
         };
         if frame.isa() != crate::source::Isa::X64

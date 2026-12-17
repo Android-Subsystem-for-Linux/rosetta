@@ -6,12 +6,12 @@
 use crate::ffi;
 use crate::ffi::box64::{x64emu_s, x64flags_t};
 use crate::{execution, floating, run};
+use asl_abi_shim::{ExecutionEvent, ExecutionExit, ExecutionStateView};
 use core::{
     ffi::{c_int, c_void},
     ptr,
     sync::atomic::{Ordering, compiler_fence},
 };
-use shim_abi::{ExecutionEvent, ExecutionExit, ExecutionStateView};
 
 const TAGS_ALL_EMPTY: u16 = 0xffff;
 
@@ -130,7 +130,7 @@ unsafe fn dyna_call_slow(
 
 unsafe fn sync_returned_floating(
     emu: *mut x64emu_s,
-    floating_state: &shim_abi::ExecutionFloatingPoint,
+    floating_state: &asl_abi_shim::ExecutionFloatingPoint,
     init_status: u64,
     init_mxcsr: u32,
     x87_zero: bool,

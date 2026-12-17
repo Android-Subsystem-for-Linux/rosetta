@@ -5,7 +5,7 @@
 //! SYSCALL 回落到 Box64 `EmuX64Syscall`。
 
 use crate::ffi;
-use shim_abi::{EXECUTION_SYSCALL_NONE, EXECUTION_SYSCALL_SLOTS, ExecutionConfig};
+use asl_abi_shim::{EXECUTION_SYSCALL_NONE, EXECUTION_SYSCALL_SLOTS, ExecutionConfig};
 
 /// (x86_64 系统调用号, ARM64 Linux 系统调用号)。
 const DIRECT_SYSCALLS: &[(usize, libc::c_long)] = &[

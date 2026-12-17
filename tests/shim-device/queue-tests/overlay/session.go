@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 )
 
 // ShimQueueProbeRun uses the actual Go asl DispatchQueue and Doorbell primitives.
@@ -54,9 +54,9 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 	go func() {
 		err := command.Wait()
 		f.as.dead.Store(true)
-		for i := range wire.MaxContexts {
+		for i := range hosted.MaxContexts {
 			raw := &f.as.slots[i]
-			if atomic.SwapUint32(&raw.Doorbell, wire.DoorbellUnexpectedDeath)&wire.DoorbellWaitBit != 0 {
+			if atomic.SwapUint32(&raw.Doorbell, hosted.DoorbellUnexpectedDeath)&hosted.DoorbellWaitBit != 0 {
 				futexWake(&raw.Doorbell, math.MaxInt32)
 			}
 		}

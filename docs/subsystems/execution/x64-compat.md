@@ -27,7 +27,7 @@ flowchart TB
 |---|---|
 | 固定基线 | `@box64_src`（`remote_deps.archive`）固定于上游 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)（`2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a`）；`@guest_glibc` 固定 Debian ARM64 `glibc 2.44-2`、`libgcc-s1 16.2.0-3`（SHA-256 均锁定在 `MODULE.bazel.lock`） |
 | 打包位置 | `//guest/xta64:payload` → `/mnt/asl/opt/xta64/`（`boot`、配置、许可证、`SHA256SUMS`）；`@guest_glibc` → `/mnt/asl/opt/glibc/lib/`（`ld-linux-aarch64.so.1`、`libc.so.6`、`libgcc_s.so.1` 等），见[运行期资产](../kernel/assets-and-rootfs.md) |
-| 跨语言生成 | `/dev/shim` ABI 单源位于 [`contracts/shim-abi/src/lib.rs`](../../../contracts/shim-abi/src/lib.rs)，C 头文件与 Go 常量由 `//tools/xta64-bindings` 在 Bazel 输出树生成；Box64 类型/函数由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 生成并双向核对；`isSimpleWrapper` 清单由构建脚本预处理 `wrapper.c`（加 `-DARM64`）生成 |
+| 跨语言生成 | `/dev/shim` ABI 单源位于 [`contracts/abi/shim/src/lib.rs`](../../../contracts/abi/shim/src/lib.rs)（`asl-abi-shim`），C 头文件由 `//tools/xta64-bindings` 派生、Go 常量由 `//tools/abi-codegen` 派生并在 Bazel 输出树生成；Box64 类型/函数由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 生成并双向核对；`isSimpleWrapper` 清单由构建脚本预处理 `wrapper.c`（加 `-DARM64`）生成 |
 | ELF 装载适配 | `//tools/xta64-elf-patch` 就地写入 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1` 与 `DT_RPATH`，并硬断言零 `libc++.so.1` 依赖，保证 Box64 空环境重启 `boot`（`execve`）时无需注入 `LD_LIBRARY_PATH` |
 
 ---

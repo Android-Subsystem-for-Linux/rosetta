@@ -1,7 +1,8 @@
 package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
-import com.github.asl.process.parcel.SharedByteStream
+import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.hosted.SharedByteStream
 import com.github.asl.sys.core.gobind.sentry.archivePath
 import com.github.asl.sys.core.gobind.sentry.checkpoint
 import com.github.asl.sys.core.gobind.sentry.connect
@@ -20,7 +21,6 @@ import com.github.asl.sys.core.gobind.sentry.statPath
 import com.github.asl.sys.core.gobind.sentry.stats
 import com.github.asl.sys.core.gobind.sentry.waitExit
 import com.github.asl.sys.core.gobind.sentry.waitSubcontainer
-import com.github.asl.sys.core.parcel.SentryState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 

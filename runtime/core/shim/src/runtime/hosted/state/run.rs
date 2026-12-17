@@ -9,7 +9,7 @@ use crate::{
     source::Isa,
     state::Frame,
 };
-use shim_abi::{ExecutionEvent, ExecutionExit};
+use asl_abi_shim::{ExecutionEvent, ExecutionExit};
 
 enum StepOutcome {
     Stopping,

@@ -9,15 +9,16 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase
-import com.github.asl.process.ComponentService
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.ProcessState
 import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryChildBindings
+import com.github.asl.utils.ComponentService
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -54,7 +55,7 @@ class ComponentServiceTest {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorTrade.Arguments(2),
+            ExecutorArguments(2),
         )
         try {
             manager.reserve(launch, null, null)
@@ -108,7 +109,7 @@ class ComponentServiceTest {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorTrade.Arguments(2),
+            ExecutorArguments(2),
         )
         manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
@@ -152,7 +153,7 @@ class ComponentServiceTest {
                 val launch = EmployeeLaunch(
                     EmployeeId(UUID.randomUUID().toString()),
                     factory.key,
-                    ExecutorTrade.Arguments(2),
+                    ExecutorArguments(2),
                 )
                 val component = manager.reserve(launch, null, null)
                 active = launch.id

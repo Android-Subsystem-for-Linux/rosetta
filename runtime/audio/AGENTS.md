@@ -2,7 +2,7 @@
 
 本文件覆盖 `runtime/audio/native/`（Rust 音频服务、嵌入式 PulseAudio 17.0 / libsndfile 1.2.2 / speexdsp 1.2.1 Bazel 原生构建、Oboe 输出与 guest 配置）与 `runtime/audio/android/`（Android 侧 `AudioTrade` 与焦点状态机），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
 
-`runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/process/runtime`（以 `@AutoService(TradeFactory::class)` 注册常驻顶层工种 `TradeKey("audio")` 对应的 `AudioTrade`），并通过同域 Bazel 目标消费 `//runtime/audio/native` 产出的原生库、UniFFI Kotlin 绑定、`//runtime/audio/native:guest_payload`（打入 `assets/mnt.erofs` 内 `opt/audio/`）与 `assets/licenses/audio/`，不依赖 `//runtime/core/android`。App 选择是否引入 `//runtime/audio/android`；移除后 `//runtime/core/android` 与 Boss 保持原行为。
+`runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{utils,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`（以 `@AutoService(TradeFactory::class)` 注册常驻顶层工种 `TradeKey("audio")` 对应的 `AudioTrade`，复用 `EmptyArgument`），并通过同域 Bazel 目标消费 `//runtime/audio/native` 产出的原生库、UniFFI Kotlin 绑定、`//runtime/audio/native:guest_payload`（打入 `assets/mnt.erofs` 内 `opt/audio/`）与 `assets/licenses/audio/`，不依赖 `//runtime/core/android`。App 选择是否引入 `//runtime/audio/android`；移除后 `//runtime/core/android` 与 Boss 保持原行为。
 
 `AudioTrade` 在独立常驻 Employee 进程中运行唯一全局 `pa_core` 与 Oboe 输出流，固定监听 `<filesDir>/audio/pulse/native`（目录本身永久保留以维持既有容器 `decorfs` 挂载的同 inode，仅重建 `native` socket），并设 `retainSelf = true` 跨越 Boss 重启；多容器同时播放由 PulseAudio 原生混音，全局只持有一份 Android 音频焦点。
 

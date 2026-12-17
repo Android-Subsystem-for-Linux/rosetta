@@ -4,7 +4,7 @@ use crate::{
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
 };
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, EXECUTION_SYSCALL_SLOTS, ExecutionBridge,
     ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
     ExecutionStateView,
@@ -75,8 +75,8 @@ lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
 return_cache = const Frame::RETURN_CACHE,
 x64_features = const Frame::X64_FEATURES,
 x64_dirty = const Frame::X64_DIRTY,
-view_zero_ymm_bit = const shim_abi::EXECUTION_VIEW_ZERO_YMM.trailing_zeros(),
-view_zero_x87_bit = const shim_abi::EXECUTION_VIEW_ZERO_X87.trailing_zeros(),
+view_zero_ymm_bit = const asl_abi_shim::EXECUTION_VIEW_ZERO_YMM.trailing_zeros(),
+view_zero_x87_bit = const asl_abi_shim::EXECUTION_VIEW_ZERO_X87.trailing_zeros(),
 feature_ymm_bit = const Frame::X64_FEATURE_YMM.trailing_zeros(),
 feature_x87_bit = const Frame::X64_FEATURE_X87.trailing_zeros(),
 feature_ymm_hi_bit = const (32 + Frame::X64_FEATURE_YMM.trailing_zeros()),
@@ -94,7 +94,7 @@ execution_callback_return = const ExitKind::ExecutionCallbackReturn.encode(1),
 exit_syscall = const ExecutionExit::Syscall as u64,
 exit_breakpoint = const ExecutionExit::Breakpoint as u64,
 exit_returned = const ExecutionExit::Returned as u64,
-callback_return_delta = const (shim_abi::EXECUTION_CALLBACK_RETURN - shim_abi::EXECUTION_RETURN) as u32,
+callback_return_delta = const (asl_abi_shim::EXECUTION_CALLBACK_RETURN - asl_abi_shim::EXECUTION_RETURN) as u32,
 );
 // interwork 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 18 对搬运。
 const _: () = assert!(ExitKind::Fallthrough.encode(0) == 0);

@@ -19,10 +19,10 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
+        "//contracts/abi/hosted",
         "//runtime/core/sentry/api:hosted",
         "//runtime/core/sentry/pkg/hosted/files",
         "//runtime/core/sentry/pkg/hosted/host",
-        "//runtime/core/sentry/pkg/sentry/platform/asl/wire",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/cpuid",

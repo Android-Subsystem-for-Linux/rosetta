@@ -78,7 +78,7 @@ flowchart TB
 
 Android 侧 Go 日志统一经 `runtime/core/sentry/pkg/logcat` 调用 `liblog` 的 `__android_log_write`（Sentry 标签 `Sentry`，dockerd 标签 `dockerd`），不经 Kotlin 回调；Go panic 仍走 gomobile 的 stderr 错误通道。
 
-JSON 仅保留在四处边界：`config.json` / `SentryTrade.Arguments.specJson`（OCI 原文，其中 `rootfs` 为 Base64 编码的 Protobuf `Rootfs`）、`TradeFactory` `KSerializer` / `EmployeeStore.arguments_json`、以及 `runsc state`/`list` 的 stdout 文本。rootfs 是调用方事先准备的[执行输入](../kernel/assets-and-rootfs.md)，绑定层不安装程序也不读取 App 示例资源。
+JSON 仅保留在四处边界：`config.json` / `SentryArguments.specJson`（OCI 原文，其中 `rootfs` 为 Base64 编码的 Protobuf `Rootfs`）、`TradeFactory` `KSerializer` / `EmployeeStore.arguments_json`、以及 `runsc state`/`list` 的 stdout 文本。rootfs 是调用方事先准备的[执行输入](../kernel/assets-and-rootfs.md)，绑定层不安装程序也不读取 App 示例资源。
 
 ---
 

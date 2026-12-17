@@ -7,7 +7,7 @@ use crate::{
     source::{Isa, Source},
     target::{Target, X64FastRound},
 };
-use shim_abi::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode};
+use asl_abi_shim::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

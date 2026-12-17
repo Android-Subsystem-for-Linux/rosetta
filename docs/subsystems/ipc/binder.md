@@ -82,14 +82,14 @@ sequenceDiagram
 
 跨 Binder 的 Protobuf 载荷（唯一 schema 在 `contracts/proto/`）在 `SentryControl` 与 `IExecutor` 线协议上统一以原始 `ByteArray` 直传，不定义镜像 Parcelable 或 `.aidl` 消息：
 
-- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎与 Sentry 间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（`SentryTrade.Arguments.rootfs` 亦经 `RootfsParceler` 直读写 `ByteArray`）。
+- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎与 Sentry 间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（`SentryArguments.rootfs` 亦经 `RootfsParceler` 直读写 `ByteArray`）。
 - **查询与事件接口**：`SentryControl.cpuFeatures()`/`syscallCompatibility()` 在容器启动前即可查询；`SentryControl.createTrace()`/`listTrace()`/`traceMetadata()`/`streamTrace()`/`deleteTrace()` 管理 seccheck 会话（关闭流不删除会话），口径见 [DevTools CLI 概览](../devtools/overview.md#流式诊断指标trace-与-events)。
 
 ---
 
 ## 共享内存字节流（`SharedByteStream`）
 
-`SharedByteStream`（`com.github.asl.process.parcel.SharedByteStream`）是通用框架的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
+`SharedByteStream`（`com.github.asl.parcel.hosted.SharedByteStream`）是中立契约层的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
 
 ```mermaid
 flowchart TB
@@ -119,7 +119,7 @@ flowchart TB
 | `EmployeeRequest` / `EmployeeLaunch` | `trade`、`arguments`（工种不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
 | `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
 | `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各工种出生参数 | `SentryTrade.Arguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorTrade.Arguments`（`nativeThreads`）；`EngineTrade.Arguments` / `AudioTrade.Arguments`（空对象）；`DisplayTrade` 使用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
+| 各工种出生参数 | 集中于 `contracts/parcel/`：`SentryArguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`nativeThreads`）；`EngineTrade` / `AudioTrade` 复用 `EmptyArgument`；`DisplayTrade` 复用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
 | 工种结果类型 | `SentryState`（状态/`exitCode`/`pid`）；`AssetFileResult`（APK 资产 FD 或 errno）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
 `Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

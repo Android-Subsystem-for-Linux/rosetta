@@ -5,6 +5,7 @@ go 1.27.5
 tool google.golang.org/grpc/cmd/protoc-gen-go-grpc
 
 require (
+	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted v0.0.0
 	github.com/containerd/cgroups/v3 v3.1.3
 	github.com/containerd/containerd/api v1.12.0
 	github.com/containerd/containerd/v2 v2.4.3
@@ -308,6 +309,7 @@ require (
 )
 
 replace (
+	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted => ../../../contracts/abi/hosted
 	github.com/containerd/platforms => ../../../3rdparty/platforms
 	github.com/moby/buildkit => ../../../3rdparty/buildkit
 	github.com/moby/moby/api => ../../../3rdparty/moby/api

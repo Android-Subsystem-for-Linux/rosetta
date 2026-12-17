@@ -7,10 +7,11 @@ import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
 import com.github.asl.compat.jna.LibBinderNdk
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.process.EmployeeRef
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeHost
-import com.github.asl.process.parcel.EmployeeRef
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.asl.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.asl.sys.core.gobind.proxy.SuspendSpawnedExecutor
@@ -40,7 +41,7 @@ class SentryHostBinderAdapter(
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
         val spawned = host.spawn(
-            EmployeeRequest(executorTrade, ExecutorTrade.Arguments(nativeThreads.toInt())),
+            EmployeeRequest(executorTrade, ExecutorArguments(nativeThreads.toInt())),
         )
         var retained = false
         try {

@@ -1,10 +1,10 @@
 package com.github.asl.process
 
+import com.github.asl.parcel.process.EmployeeDescription
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase.EmployeeRow
-import com.github.asl.process.parcel.EmployeeDescription
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.ProcessState
 import java.util.concurrent.atomic.AtomicInteger
 
 class EmployeeStore internal constructor(

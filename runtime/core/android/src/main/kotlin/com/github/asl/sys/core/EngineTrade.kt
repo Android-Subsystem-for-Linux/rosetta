@@ -1,13 +1,13 @@
 package com.github.asl.sys.core
 
 import android.os.IBinder
-import android.os.Parcelable
+import com.github.asl.parcel.process.EmployeeRef
+import com.github.asl.parcel.process.EmptyArgument
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
-import com.github.asl.process.parcel.EmployeeRef
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.sys.core.gobind.bind.engineStart
 import com.github.asl.sys.core.gobind.engine.Daemon
 import com.github.asl.sys.core.gobind.engine.probeRegistry
@@ -24,29 +24,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import kotlinx.parcelize.Parcelize
-import kotlinx.serialization.Serializable
 
 /**
  * The Docker Engine: dockerd and its embedded containerd run in Go in this Employee. Each
  * containerd task is a Sentry child of this Employee, so the containers stop with the engine, as
  * a daemon restart without live-restore stops them.
  */
-class EngineTrade(arguments: Arguments, environment: EmployeeEnvironment) :
-    Trade<EngineTrade.Arguments, EngineControl>(arguments, environment) {
-    @Parcelize
-    @Serializable
-    data object Arguments : Parcelable
-
+class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    Trade<EmptyArgument, EngineControl>(arguments, environment) {
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<Arguments, EngineControl> {
+    class Factory : TradeFactory<EmptyArgument, EngineControl> {
         override val key = TradeKey("engine")
-        override val argumentsType = Arguments::class.java
-        override val argumentsSerializer = Arguments.serializer()
-        override val persistentArguments = Arguments
+        override val argumentsType = EmptyArgument::class.java
+        override val argumentsSerializer = EmptyArgument.serializer()
+        override val persistentArguments = EmptyArgument
 
-        override fun create(arguments: Arguments, environment: EmployeeEnvironment) =
+        override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             EngineTrade(arguments, environment)
 
         override fun asClient(binder: IBinder): EngineControl = EngineControlBinder.asClient(binder)

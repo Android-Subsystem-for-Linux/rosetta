@@ -5,15 +5,18 @@ import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.parcel.display.DisplayState
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeInfo
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.NamedEmployee
+import com.github.asl.parcel.process.ProcessState
+import com.github.asl.parcel.process.SpawnedEmployee
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeInfo
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.NamedEmployee
-import com.github.asl.process.parcel.ProcessState
-import com.github.asl.process.parcel.SpawnedEmployee
-import com.github.asl.process.parcel.TradeKey
+import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.core.EngineControlBinder
 import com.github.asl.sys.core.ExecSessionControl
@@ -22,7 +25,6 @@ import com.github.asl.sys.core.ExecSessionListener
 import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.display.DisplaySessionListener
 import com.github.asl.sys.display.DisplaySessionListenerBinder
-import com.github.asl.sys.display.DisplayState
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -206,14 +208,14 @@ class BinderRpcTest {
 
             val name = "async-exec-${UUID.randomUUID()}"
             val spawned = boss.spawn(
-                EmployeeRequest(ExecutorTrade.Factory().key, ExecutorTrade.Arguments(2), name),
+                EmployeeRequest(ExecutorTrade.Factory().key, ExecutorArguments(2), name),
             )
             try {
                 val duplicate = runCatching {
                     boss.spawn(
                         EmployeeRequest(
                             ExecutorTrade.Factory().key,
-                            ExecutorTrade.Arguments(2),
+                            ExecutorArguments(2),
                             name,
                         ),
                     )
@@ -239,7 +241,7 @@ class BinderRpcTest {
 
             assertNull(boss.find(name))
             val deadError = runCatching {
-                spawned.employee.service.connect()
+                EmployeeControlBinder.asClient(spawned.employee.binder).connect()
             }.exceptionOrNull()
             assertTrue(
                 "Expected DeadObjectException, got $deadError",

@@ -1,8 +1,17 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+abi_go_bindings(
+    name = "input_abi_generated",
+    out = "input_abi_generated.go",
+    args = ["input-go"],
+    generator = "//tools/abi-codegen",
+)
 
 _VINPUT_SRCS = [
     "abi.go",
+    ":input_abi_generated",
     "device.go",
     "hub.go",
     "sysfs.go",

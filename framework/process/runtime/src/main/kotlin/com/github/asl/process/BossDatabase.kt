@@ -17,9 +17,9 @@ import androidx.room.TypeConverters
 import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.ProcessState
-import com.github.asl.process.parcel.TradeKey
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.ProcessState
+import com.github.asl.parcel.process.TradeKey
 
 @Database(
     entities = [BossDatabase.BossState::class, BossDatabase.EmployeeRow::class],

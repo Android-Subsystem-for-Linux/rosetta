@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 )
@@ -15,20 +15,20 @@ const shimQueueSentinelSigno = int32(0x13572468)
 
 type shimQueueExpected struct {
 	regs linux.PtraceRegs
-	fp   [wire.FPStateSize]byte
+	fp   [hosted.FPStateSize]byte
 	tls  uint64
 }
 
 func (f *shimQueueFixture) prepare(round int, reuse string) (*contextSlot, shimQueueExpected) {
-	id := uint32(round % int(wire.MaxContexts))
+	id := uint32(round % int(hosted.MaxContexts))
 	if reuse == "state" || reuse == "affine" {
 		id = 0
 	}
 	raw := &f.as.slots[id]
-	if (reuse == "released" && round < int(wire.MaxContexts)) || round == 0 {
-		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellIdle)
-		atomic.StoreUint32(&raw.OwnerTID, wire.InvalidThreadID)
-		atomic.StoreUint32(&raw.LastOwnerTID, wire.InvalidThreadID)
+	if (reuse == "released" && round < int(hosted.MaxContexts)) || round == 0 {
+		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellIdle)
+		atomic.StoreUint32(&raw.OwnerTID, hosted.InvalidThreadID)
+		atomic.StoreUint32(&raw.LastOwnerTID, hosted.InvalidThreadID)
 		atomic.StoreUint32(&raw.Interrupt, 0)
 	}
 	for index := range raw.Regs.Regs {
@@ -50,7 +50,7 @@ func (f *shimQueueFixture) prepare(round int, reuse string) (*contextSlot, shimQ
 	fp.MarshalBytes(serialized)
 	copy(raw.FPState[:], serialized[unsafe.Offsetof(fp.Fpsr):])
 
-	atomic.StoreUint32(&raw.Flags, wire.FlagFPDirty|wire.FlagSampleTicks)
+	atomic.StoreUint32(&raw.Flags, hosted.FlagFPDirty|hosted.FlagSampleTicks)
 	atomic.StoreUint64(&raw.DoneTicks, 0)
 	raw.SignalInfo = linux.SignalInfo{Signo: shimQueueSentinelSigno}
 	raw.SigError = 0

@@ -2,8 +2,8 @@
 //! 并直接完成续点（bridge 的 RET）回到 RESUME。
 use super::*;
 use crate::runtime::gate::{AccessFault, Gate};
+use asl_abi_shim::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
 use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
-use shim_abi::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
 
 struct Bridge;
 

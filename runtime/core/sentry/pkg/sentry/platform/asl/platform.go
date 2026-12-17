@@ -9,9 +9,9 @@ import (
 	"runtime"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
@@ -55,8 +55,8 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	if err := hostarch.CheckHostPageSize(); err != nil {
 		return nil, err
 	}
-	if hostarch.PageSize != uintptr(wire.PageSize) {
-		return nil, fmt.Errorf("asl: host page size %d does not match protocol page size %d", hostarch.PageSize, wire.PageSize)
+	if hostarch.PageSize != uintptr(hosted.PageSize) {
+		return nil, fmt.Errorf("asl: host page size %d does not match protocol page size %d", hostarch.PageSize, hosted.PageSize)
 	}
 
 	// Must configure VA width before any arch.Context64 is constructed.
@@ -64,8 +64,8 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 
 	fpSize, _ := cpuid.HostFeatureSet().ExtendedStateSize()
 	fpLen := int(fpSize)
-	if fpLen <= 0 || uint64(fpLen) > wire.FPStateSize {
-		return nil, fmt.Errorf("asl: unsupported host FP state size %d (max %d)", fpLen, wire.FPStateSize)
+	if fpLen <= 0 || uint64(fpLen) > hosted.FPStateSize {
+		return nil, fmt.Errorf("asl: unsupported host FP state size %d (max %d)", fpLen, hosted.FPStateSize)
 	}
 
 	prio, err := unix.Getpriority(unix.PRIO_PROCESS, 0)

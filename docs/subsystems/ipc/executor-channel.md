@@ -21,7 +21,7 @@ flowchart TB
     Rust -.-> Engine
 ```
 
-`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `platform/asl/wire` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorTrade` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
+`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `contracts/abi/hosted` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorTrade` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
 
 | `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -42,13 +42,13 @@ flowchart TB
 
 - **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `EmployeeRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 传回 Sentry（`BnExecutor::onTransact` 序列化回包后析构自动关闭执行端本地副本）；Sentry 接管两个 procfs FD 后立即执行同步初始采样以初始化映射预算，任何失败路径均确定性关闭全部 FD。
 - **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `EmployeeHost.stop` 主动终止并等待原 `EmployeeControl` Binder 死亡；`attach` 成功后若就绪消息解析、校验或初始采样失败，直接关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。
-- **同类结构取舍**：`StateSnapshot`/`SentryState`/`EmployeeInfo` 分别是内核运行态、容器 Binder 态与 Boss 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，共享内存布局单源定义于 `platform/asl/wire`；`EmployeeLaunch` 继续 JSON 持久化。
+- **同类结构取舍**：`StateSnapshot`/`SentryState`/`EmployeeInfo` 分别是内核运行态、容器 Binder 态与 Boss 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，共享内存布局单源定义于 `contracts/abi/hosted`；`EmployeeLaunch` 继续 JSON 持久化。
 
 | 关键实现文件 | 职责 |
 |---|---|
 | `contracts/proto/asl/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
-| `runtime/core/android/src/main/aidl/.../{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
-| `runtime/core/sentry/pkg/sentry/platform/asl/{wire/wire.go,address_space.go}`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
+| `contracts/abi/executor/aidl/com/github/asl/abi/executor/{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
+| `contracts/abi/hosted/wire.go`、`runtime/core/sentry/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
 | `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName` |
 | `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
 

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::source::Isa;
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER, EXECUTION_RETURN,
     EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME, ExecutionConfig,
 };

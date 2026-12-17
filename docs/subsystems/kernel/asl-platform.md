@@ -19,9 +19,9 @@ flowchart TB
     E --> T
 ```
 
-## 共享内存布局（`platform/asl/wire`）
+## 共享内存布局（`contracts/abi/hosted`）
 
-协议结构体与常量唯一定义在 `runtime/core/sentry/pkg/sentry/platform/asl/wire/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
+协议结构体与常量唯一定义在 `contracts/abi/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
 
 | 区间 | 偏移 | 大小 | 权限（Sentry / Executor） | 职责 |
 |---|---|---|---|---|
@@ -80,6 +80,6 @@ stateDiagram-v2
 
 ## 规则
 
-- 共享内存布局与状态机常量唯一定义在 `platform/asl/wire/wire.go`，经 `//tools/hosted-abi` 生成给 Rust。
+- 共享内存布局与状态机常量唯一定义在 `contracts/abi/hosted/wire.go`，经 `//tools/hosted-abi` 生成给 Rust。
 - DBT 代码缓存一致性与整窗 `munmap` 清理归执行端；不为此新增内核通知或专用重置 RPC。
 - 附加 seccomp 仅装在 `a64-exec-*` 执行线程上，见[安全模型](../../architecture/security.md)。

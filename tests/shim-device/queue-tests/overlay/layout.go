@@ -9,7 +9,7 @@ import (
 	"os"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,7 +30,7 @@ type shimQueueFixture struct {
 }
 
 func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
-	const page = int(wire.PageSize)
+	const page = int(hosted.PageSize)
 	f := &shimQueueFixture{
 		event: event,
 		reuse: reuse,
@@ -45,9 +45,9 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 	default:
 		return nil, fmt.Errorf("event must be syscall, read, write, or interrupt")
 	}
-	f.queueLength = int(wire.DispatchQueueBytes)
+	f.queueLength = int(hosted.DispatchQueueBytes)
 	f.contextOffset = f.queueLength
-	f.contextLength = int(wire.ContextSlotsBytes)
+	f.contextLength = int(hosted.ContextSlotsBytes)
 	f.codeOffset = f.contextOffset + f.contextLength
 
 	fd, err := unix.MemfdCreate("shim-queue-peer", unix.MFD_CLOEXEC)
@@ -64,8 +64,8 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 		_ = f.file.Close()
 		return nil, err
 	}
-	rawQueue := (*wire.DispatchQueue)(unsafe.Pointer(&f.data[0]))
-	slots := unsafe.Slice((*wire.ContextSlot)(unsafe.Pointer(&f.data[f.contextOffset])), wire.MaxContextSlots)
+	rawQueue := (*hosted.DispatchQueue)(unsafe.Pointer(&f.data[0]))
+	slots := unsafe.Slice((*hosted.ContextSlot)(unsafe.Pointer(&f.data[f.contextOffset])), hosted.MaxContextSlots)
 	f.as = &AddressSpace{slots: slots}
 	f.as.queue.init(rawQueue, reuse != "affine")
 	for index, word := range f.code {

@@ -1,0 +1,21 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "hosted",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.parcel.hosted",
+    enable_parcelize = True,
+    enable_serialization = True,
+    manifest = None,
+    exports = [
+        "//contracts/proto:proto_jvm",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    ],
+    deps = [
+        "//contracts/proto:proto_jvm",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    ],
+)

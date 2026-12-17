@@ -1,0 +1,250 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
+//! Sentry 虚拟 DRM/KMS 驱动（`/dev/dri/card0`）与宿主 `DisplayTrade` `KmsServer`
+//! （`<socketDir>/kms`，`AF_UNIX` + `SOCK_SEQPACKET`）之间的唯一线协议契约。
+//! Go 侧常量与偏移由 `//tools/abi-codegen kms-go` 在编译期生成。
+
+pub const KMS_WIRE_HEADER_SIZE: usize = core::mem::size_of::<KmsWireHeader>();
+pub const KMS_WIRE_DISPLAY_INFO_HDR: usize = core::mem::size_of::<KmsDisplayInfoHeader>();
+pub const KMS_WIRE_ADD_FB_SIZE: usize = core::mem::size_of::<KmsAddFb>();
+pub const KMS_WIRE_COMMIT_HDR: usize = core::mem::size_of::<KmsCommitHeader>();
+pub const KMS_WIRE_PLANE_SIZE: usize = core::mem::size_of::<KmsPlane>();
+pub const KMS_WIRE_RECT_SIZE: usize = core::mem::size_of::<KmsRect>();
+pub const KMS_WIRE_DIRTY_FB_HDR: usize = core::mem::size_of::<KmsDirtyFbHeader>();
+pub const KMS_WIRE_FLIP_EVENT_SIZE: usize = core::mem::size_of::<KmsFlipCompleteEvent>();
+pub const KMS_WIRE_VBLANK_EVENT_SIZE: usize = core::mem::size_of::<KmsVBlankEvent>();
+pub const KMS_WIRE_MAX_RECV: usize = 16_384;
+pub const KMS_WIRE_MAX_RECTS: usize = 256;
+pub const KMS_WIRE_MAX_FORMATS: usize = 64;
+pub const KMS_NUM_PLANES: usize = 4;
+
+// Client -> Host RPC opcodes.
+pub const KMS_OP_GET_DISPLAY_INFO: u32 = 1;
+pub const KMS_OP_ADD_FB: u32 = 2;
+pub const KMS_OP_RM_FB: u32 = 3;
+pub const KMS_OP_ATOMIC_COMMIT: u32 = 4;
+pub const KMS_OP_WAIT_VBLANK: u32 = 5;
+pub const KMS_OP_DIRTY_FB: u32 = 6;
+
+// Host -> Client async event opcodes (req_id == 0).
+pub const KMS_EVENT_DISPLAY_CHANGED: u32 = 101;
+pub const KMS_EVENT_FLIP_COMPLETE: u32 = 102;
+pub const KMS_EVENT_VBLANK: u32 = 103;
+
+// Buffer kinds for `KMS_OP_ADD_FB`.
+pub const KMS_BUF_KIND_DUMB: u32 = 0;
+pub const KMS_BUF_KIND_VIRTGPU_RES: u32 = 1;
+pub const KMS_BUF_KIND_VIDEO_FRAME: u32 = 2;
+
+// Commit flags for `KMS_OP_ATOMIC_COMMIT`.
+pub const KMS_COMMIT_FLAG_TEST_ONLY: u32 = 1 << 0;
+pub const KMS_COMMIT_FLAG_ALLOW_MODESET: u32 = 1 << 1;
+pub const KMS_COMMIT_FLAG_WANT_FLIP_EVENT: u32 = 1 << 2;
+
+// Display flags packed in `KmsDisplayInfoHeader.flags`.
+pub const KMS_DISPLAY_FLAG_ATTACHED: u32 = 1 << 0;
+pub const KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE: u32 = 1 << 1;
+
+// DRM plane pixel blend modes.
+pub const KMS_BLEND_NONE: u32 = 0;
+pub const KMS_BLEND_PREMULTIPLIED: u32 = 1;
+pub const KMS_BLEND_COVERAGE: u32 = 2;
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsWireHeader {
+    pub op: u32,
+    pub req_id: u32,
+    pub flags: u32,
+    pub payload_len: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsDisplayInfoHeader {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub mm_width: u32,
+    pub mm_height: u32,
+    pub generation: u32,
+    pub flags: u32,
+    pub num_formats: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsAddFb {
+    pub fb_id: u32,
+    pub buf_kind: u32,
+    pub res_handle: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub pitch: u32,
+    pub offset: u32,
+    pub modifier: u64,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsCommitHeader {
+    pub commit_id: u64,
+    pub active: u32,
+    pub flags: u32,
+    pub num_planes: u32,
+    pub total_rects: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsPlane {
+    pub plane_idx: u32,
+    pub fb_id: u32,
+    pub src_x: u32,
+    pub src_y: u32,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub crtc_x: i32,
+    pub crtc_y: i32,
+    pub crtc_w: u32,
+    pub crtc_h: u32,
+    pub hotspot_x: i32,
+    pub hotspot_y: i32,
+    pub alpha: u32,
+    pub blend_mode: u32,
+    pub fence_idx: i32,
+    pub damage_count: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsRect {
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsDirtyFbHeader {
+    pub fb_id: u32,
+    pub num_rects: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsFlipCompleteEvent {
+    pub commit_id: u64,
+    pub seq: u64,
+    pub ts_ns: i64,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsVBlankEvent {
+    pub seq: u64,
+    pub ts_ns: i64,
+}
+
+const _: () = assert!(KMS_WIRE_HEADER_SIZE == 16);
+const _: () = assert!(KMS_WIRE_DISPLAY_INFO_HDR == 32);
+const _: () = assert!(KMS_WIRE_ADD_FB_SIZE == 40);
+const _: () = assert!(KMS_WIRE_COMMIT_HDR == 24);
+const _: () = assert!(KMS_WIRE_PLANE_SIZE == 64);
+const _: () = assert!(KMS_WIRE_RECT_SIZE == 16);
+const _: () = assert!(KMS_WIRE_DIRTY_FB_HDR == 8);
+const _: () = assert!(KMS_WIRE_FLIP_EVENT_SIZE == 24);
+const _: () = assert!(KMS_WIRE_VBLANK_EVENT_SIZE == 16);

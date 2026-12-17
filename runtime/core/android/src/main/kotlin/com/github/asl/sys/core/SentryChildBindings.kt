@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.ServiceBinding
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable

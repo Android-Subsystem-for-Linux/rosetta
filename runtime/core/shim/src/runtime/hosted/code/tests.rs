@@ -5,7 +5,7 @@ mod segments;
 
 use super::*;
 use crate::target::{A64Features, X64AddressWidth};
-use shim_abi::{EXECUTION_ISA_X64, ExecutionConfig};
+use asl_abi_shim::{EXECUTION_ISA_X64, ExecutionConfig};
 
 impl Code {
     /// 生产路径在锁外准备、锁内发布；测试在同一处按当前编译条件完成两步。

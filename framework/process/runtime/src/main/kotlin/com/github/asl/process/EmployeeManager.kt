@@ -5,11 +5,11 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Process
 import com.github.asl.binder.BinderRpc
-import com.github.asl.process.parcel.EmployeeConnection
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.EmployeeRef
-import com.github.asl.process.parcel.ProcessState
+import com.github.asl.parcel.process.EmployeeConnection
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.EmployeeRef
+import com.github.asl.parcel.process.ProcessState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -141,7 +141,7 @@ class EmployeeManager(
             connection.launch,
             connection.component,
             value.description.instanceToken,
-            requireNotNull(connection.binding.endpoint),
+            BinderRpc.binderOf(requireNotNull(connection.binding.endpoint)),
         )
     }
 

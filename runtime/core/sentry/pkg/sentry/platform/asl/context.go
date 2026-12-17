@@ -9,7 +9,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
@@ -111,11 +111,11 @@ func (c *Context) PrepareSleep() {
 	// on a blocked slot.
 	raw := sc.raw
 	cur := atomic.LoadUint32(&raw.Doorbell)
-	switch cur &^ wire.DoorbellWaitBit {
-	case wire.DoorbellDoneSyscallAffine:
-		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingSyscall)
-	case wire.DoorbellDoneFaultAffine:
-		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, wire.DoorbellDetachingFault)
+	switch cur &^ hosted.DoorbellWaitBit {
+	case hosted.DoorbellDoneSyscallAffine:
+		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, hosted.DoorbellDetachingSyscall)
+	case hosted.DoorbellDoneFaultAffine:
+		atomic.CompareAndSwapUint32(&raw.Doorbell, cur, hosted.DoorbellDetachingFault)
 	}
 }
 
@@ -215,19 +215,19 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 	c.sampleCounter++
 	flags := uint32(0)
 	if sample {
-		flags |= wire.FlagSampleTicks
+		flags |= hosted.FlagSampleTicks
 	}
 	if c.needRestoreFPState {
-		flags |= wire.FlagFPDirty
+		flags |= hosted.FlagFPDirty
 	}
 
 	wroteFull := false
 	for {
-		state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
-		if state == wire.DoorbellUnexpectedDeath || as.dead.Load() {
+		state := atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
+		if state == hosted.DoorbellUnexpectedDeath || as.dead.Load() {
 			return 0, errDeadSubprocess
 		}
-		if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
+		if state == hosted.DoorbellDetachingSyscall || state == hosted.DoorbellDetachingFault {
 			if err := as.waitDetaching(raw); err != nil {
 				return 0, err
 			}
@@ -235,12 +235,12 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 		}
 
 		// Fast affine return: only x0 changed since the previous syscall on the same affine thread.
-		if !wroteFull && state == wire.DoorbellDoneSyscallAffine && c.canAffineRet(regs, tls) {
+		if !wroteFull && state == hosted.DoorbellDoneSyscallAffine && c.canAffineRet(regs, tls) {
 			raw.RetVal = regs.Regs[0]
 			raw.Flags = flags
 			sc.startWaitingTS = sampleStartTS(sample)
-			if atomic.CompareAndSwapUint32(&raw.Doorbell, wire.DoorbellDoneSyscallAffine, wire.DoorbellRunAffineRet) {
-				return wire.DoorbellRunAffineRet, nil
+			if atomic.CompareAndSwapUint32(&raw.Doorbell, hosted.DoorbellDoneSyscallAffine, hosted.DoorbellRunAffineRet) {
+				return hosted.DoorbellRunAffineRet, nil
 			}
 			continue
 		}
@@ -259,18 +259,18 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 			wroteFull = true
 		}
 
-		if state == wire.DoorbellDoneSyscallAffine || state == wire.DoorbellDoneFaultAffine {
-			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, wire.DoorbellRunAffineFull) {
-				return wire.DoorbellRunAffineFull, nil
+		if state == hosted.DoorbellDoneSyscallAffine || state == hosted.DoorbellDoneFaultAffine {
+			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, hosted.DoorbellRunAffineFull) {
+				return hosted.DoorbellRunAffineFull, nil
 			}
 			continue
 		}
 
-		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
+		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
 		if err := as.queue.push(sc.cid, &as.dead, as.liveThreads.Load(), max(1, int32(as.awakeContexts.Load()))); err != nil {
 			return 0, err
 		}
-		return wire.DoorbellRunQueued, nil
+		return hosted.DoorbellRunQueued, nil
 	}
 }
 
@@ -327,7 +327,7 @@ func (c *Context) waitForCompletion(as *AddressSpace, sc *contextSlot, cmd uint3
 		}
 	}
 	if slowPath {
-		if cmd == wire.DoorbellRunQueued && !sc.isAcked() {
+		if cmd == hosted.DoorbellRunQueued && !sc.isAcked() {
 			as.ensureExecThread()
 		}
 		if err := c.sleepOnDoorbell(as, sc, cmd); err != nil {
@@ -342,13 +342,13 @@ func (c *Context) waitForCompletion(as *AddressSpace, sc *contextSlot, cmd uint3
 // poll set instead of immediately falling into kernel FUTEX_WAIT/FUTEX_WAKE.
 func (c *Context) waitViaSpinner(as *AddressSpace, sc *contextSlot, cmd uint32) (completed, retry bool, err error) {
 	raw := sc.raw
-	if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+	if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 		return true, false, nil
 	}
 	if as.dead.Load() {
 		return false, false, errDeadSubprocess
 	}
-	if cmd == wire.DoorbellRunQueued && !sc.isAcked() {
+	if cmd == hosted.DoorbellRunQueued && !sc.isAcked() {
 		as.ensureExecThread()
 	}
 	w := &c.waiter
@@ -369,7 +369,7 @@ func (c *Context) waitViaSpinner(as *AddressSpace, sc *contextSlot, cmd uint32) 
 		return false, true, nil
 	}
 	<-w.ch
-	done := atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd
+	done := atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd
 	dead := as.dead.Load()
 	if done || dead {
 		// If we received a spinner handoff baton (spinActive==0) and do not
@@ -398,7 +398,7 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 	waiterProgressed := false
 	// First batch runs with zero ISB+cntvct overhead; fast syscalls finish here.
 	for i := range spinSampleBatch {
-		if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+		if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 			return true, nil
 		}
 		if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
@@ -415,11 +415,11 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 		spinStart = uint64(cputicks())
 	}
 	limit := 2 * p.spin.timeout()
-	kicked := cmd != wire.DoorbellRunQueued
+	kicked := cmd != hosted.DoorbellRunQueued
 
 	for {
 		for i := range spinSampleBatch {
-			if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 				return true, nil
 			}
 			if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
@@ -474,14 +474,14 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 
 	for {
 		cur := atomic.LoadUint32(&raw.Doorbell)
-		if cur&^wire.DoorbellWaitBit != cmd {
+		if cur&^hosted.DoorbellWaitBit != cmd {
 			return nil
 		}
 		if as.dead.Load() {
 			return errDeadSubprocess
 		}
-		waitVal := cmd | wire.DoorbellWaitBit
-		if cur&wire.DoorbellWaitBit == 0 {
+		waitVal := cmd | hosted.DoorbellWaitBit
+		if cur&hosted.DoorbellWaitBit == 0 {
 			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cmd, waitVal) {
 				continue
 			}
@@ -491,7 +491,7 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 		}
 
 		errno := futexWait(&raw.Doorbell, waitVal, &timeout)
-		if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+		if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 			return nil
 		}
 		if errno != 0 && errno != unix.ETIMEDOUT {
@@ -515,7 +515,7 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 			return errDeadSubprocess
 		}
 		if interruptsSent > 0 && now.After(deadline) {
-			if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 				return nil
 			}
 			return errStuckContext
@@ -532,7 +532,7 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 			continue
 		}
 		if err := sc.interrupt(); err != nil {
-			if atomic.LoadUint32(&raw.Doorbell)&^wire.DoorbellWaitBit != cmd {
+			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 				return nil
 			}
 			return err
@@ -569,8 +569,8 @@ func (c *Context) recordSpinSample(sc *contextSlot, slowPath bool) {
 
 func (c *Context) collectResult(sc *contextSlot, ac *arch.Context64) (bool, hostarch.AccessType, *platform.ContextError) {
 	raw := sc.raw
-	state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
-	if state == wire.DoorbellUnexpectedDeath {
+	state := atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
+	if state == hosted.DoorbellUnexpectedDeath {
 		return false, hostarch.NoAccess, errDeadSubprocessContext
 	}
 
@@ -582,12 +582,12 @@ func (c *Context) collectResult(sc *contextSlot, ac *arch.Context64) (bool, host
 	c.needToPullFullState = true
 
 	switch state {
-	case wire.DoorbellDoneSyscallAffine, wire.DoorbellDetachingSyscall, wire.DoorbellDoneSyscallDetached:
+	case hosted.DoorbellDoneSyscallAffine, hosted.DoorbellDetachingSyscall, hosted.DoorbellDoneSyscallDetached:
 		c.lastRegs = regs.PtraceRegs
 		c.lastTLS = raw.TLS
 		c.lastWasSyscall = true
 		return true, hostarch.NoAccess, nil
-	case wire.DoorbellDoneFaultAffine, wire.DoorbellDetachingFault, wire.DoorbellDoneFaultDetached:
+	case hosted.DoorbellDoneFaultAffine, hosted.DoorbellDetachingFault, hosted.DoorbellDoneFaultDetached:
 		c.lastWasSyscall = false
 		c.signalInfo = raw.SignalInfo
 		at := hostarch.NoAccess

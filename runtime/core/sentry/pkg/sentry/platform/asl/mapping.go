@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
@@ -47,12 +47,12 @@ func futexWake(addr *uint32, count uint32) {
 // requests across the 2-page MappingRequest (RO) + MappingReply (RW) channel.
 // Callers must hold AddressSpace.mappingMu.
 type mappingChannel struct {
-	req   *wire.MappingRequest
-	reply *wire.MappingReply
+	req   *hosted.MappingRequest
+	reply *hosted.MappingReply
 	seq   uint32
 }
 
-func (m *mappingChannel) init(req *wire.MappingRequest, reply *wire.MappingReply) {
+func (m *mappingChannel) init(req *hosted.MappingRequest, reply *hosted.MappingReply) {
 	m.req = req
 	m.reply = reply
 	m.seq = 0
@@ -64,7 +64,7 @@ func (m *mappingChannel) markDead() {
 	if m.reply == nil {
 		return
 	}
-	atomic.OrUint32(&m.reply.AckSeq, wire.MappingDeadBit)
+	atomic.OrUint32(&m.reply.AckSeq, hosted.MappingDeadBit)
 	futexWake(&m.reply.AckSeq, math.MaxInt32)
 }
 
@@ -78,7 +78,7 @@ func (m *mappingChannel) call(dead *atomic.Bool, sysno uintptr, args ...arch.Sys
 		m.req.Args[i] = args[i].Uint64()
 	}
 
-	nextSeq := (m.seq % wire.MappingSeqMask) + 1
+	nextSeq := (m.seq % hosted.MappingSeqMask) + 1
 	m.seq = nextSeq
 	atomic.StoreUint32(&m.req.ReqSeq, nextSeq)
 	futexWake(&m.req.ReqSeq, 1)
@@ -96,10 +96,10 @@ func (m *mappingChannel) call(dead *atomic.Bool, sysno uintptr, args ...arch.Sys
 func (m *mappingChannel) waitReply(dead *atomic.Bool, expectedSeq uint32) error {
 	for range mappingSpinIters {
 		ack := atomic.LoadUint32(&m.reply.AckSeq)
-		if ack&wire.MappingDeadBit != 0 || dead.Load() {
+		if ack&hosted.MappingDeadBit != 0 || dead.Load() {
 			return errDeadSubprocess
 		}
-		if ack&wire.MappingSeqMask == expectedSeq {
+		if ack&hosted.MappingSeqMask == expectedSeq {
 			return nil
 		}
 		spinloop()
@@ -107,14 +107,14 @@ func (m *mappingChannel) waitReply(dead *atomic.Bool, expectedSeq uint32) error 
 
 	for {
 		ack := atomic.LoadUint32(&m.reply.AckSeq)
-		if ack&wire.MappingDeadBit != 0 || dead.Load() {
+		if ack&hosted.MappingDeadBit != 0 || dead.Load() {
 			return errDeadSubprocess
 		}
-		if ack&wire.MappingSeqMask == expectedSeq {
+		if ack&hosted.MappingSeqMask == expectedSeq {
 			return nil
 		}
-		waitVal := ack | wire.MappingSentryWaiting
-		if ack&wire.MappingSentryWaiting == 0 {
+		waitVal := ack | hosted.MappingSentryWaiting
+		if ack&hosted.MappingSentryWaiting == 0 {
 			if !atomic.CompareAndSwapUint32(&m.reply.AckSeq, ack, waitVal) {
 				continue
 			}

@@ -20,15 +20,16 @@ use crate::seqpacket::{
     accept_nonblocking, bind_listener, create_socketpair, recv_packet_async, send_packet_async,
 };
 
-pub const INPUT_DEV_TOUCH: u8 = 0;
-pub const INPUT_DEV_KEYBOARD: u8 = 1;
-pub const INPUT_DEV_REL_MOUSE: u8 = 2;
-pub const INPUT_DEV_ABS_MOUSE: u8 = 3;
-pub const INPUT_DEV_IME_COMMIT: u8 = 0xFE;
-pub const INPUT_DEV_GEOMETRY: u8 = 0xFF;
+pub use asl_abi_input::{
+    DEV_ABS_MOUSE as INPUT_DEV_ABS_MOUSE, DEV_GEOMETRY as INPUT_DEV_GEOMETRY,
+    DEV_IME_COMMIT as INPUT_DEV_IME_COMMIT, DEV_KEYBOARD as INPUT_DEV_KEYBOARD,
+    DEV_REL_MOUSE as INPUT_DEV_REL_MOUSE, DEV_TOUCH as INPUT_DEV_TOUCH,
+};
+use asl_abi_input::{
+    GEOMETRY_PACKET_BYTES, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, PACKET_HEADER_BYTES,
+};
 
 const CHANNEL_BUF_BYTES: usize = 16 * 1024;
-const IME_HEADER_BYTES: usize = 20;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub type ImeCommitFn = Arc<dyn Fn(String, String, bool, i32, i32) + Send + Sync>;
@@ -157,7 +158,7 @@ impl Drop for InputHub {
 }
 
 pub fn encode_geometry_packet(width_mm: u32, height_mm: u32) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(12);
+    let mut pkt = Vec::with_capacity(GEOMETRY_PACKET_BYTES);
     pkt.extend_from_slice(&[INPUT_DEV_GEOMETRY, 0, 0, 0]);
     pkt.extend_from_slice(&width_mm.to_le_bytes());
     pkt.extend_from_slice(&height_mm.to_le_bytes());
@@ -169,7 +170,7 @@ pub fn decode_ime_commit_packet(pkt: &[u8]) -> Option<(String, String, bool, i32
     if pkt.len() < IME_HEADER_BYTES || pkt[0] != INPUT_DEV_IME_COMMIT {
         return None;
     }
-    let clear_preedit = (pkt[1] & 1) != 0;
+    let clear_preedit = (pkt[1] & IME_FLAG_CLEAR_PREEDIT) != 0;
     let delete_before = i32::from_le_bytes(pkt[4..8].try_into().ok()?);
     let delete_after = i32::from_le_bytes(pkt[8..12].try_into().ok()?);
     let preedit_len = u32::from_le_bytes(pkt[12..16].try_into().ok()?) as usize;
@@ -300,7 +301,7 @@ async fn run_app_channel(
     };
     let mut buf = vec![0u8; CHANNEL_BUF_BYTES];
     while let Some((n, _fds)) = recv_packet_async(&async_fd, &mut stop_rx, &mut buf).await {
-        if n < 4 {
+        if n < PACKET_HEADER_BYTES {
             continue;
         }
         let pkt = &buf[..n];

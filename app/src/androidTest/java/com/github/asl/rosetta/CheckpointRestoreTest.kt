@@ -2,7 +2,7 @@ package com.github.asl.rosetta
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.sys.core.parcel.SentryState
+import com.github.asl.parcel.hosted.SentryState
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID

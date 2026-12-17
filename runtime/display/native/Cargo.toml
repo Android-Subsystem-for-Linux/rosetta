@@ -24,6 +24,9 @@ android-display = [
 ]
 
 [dependencies]
+asl-abi-input = { path = "../../../contracts/abi/input" }
+asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-abi-video = { path = "../../../contracts/abi/video" }
 asl-libyuv = { path = "../../../framework/libyuv" }
 log = "0.4"
 prost = "=0.14.6"

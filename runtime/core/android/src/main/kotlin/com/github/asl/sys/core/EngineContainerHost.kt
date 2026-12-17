@@ -4,12 +4,13 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.BinderRpc
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.process.EmployeeInfo
+import com.github.asl.parcel.process.EmployeeRef
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.SpawnedEmployee
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeHost
-import com.github.asl.process.parcel.EmployeeInfo
-import com.github.asl.process.parcel.EmployeeRef
-import com.github.asl.process.parcel.EmployeeRequest
-import com.github.asl.process.parcel.SpawnedEmployee
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.engine.Daemon
 import com.github.asl.sys.core.gobind.engine.ExecSession
@@ -83,7 +84,7 @@ internal class EngineContainerHost(
                 rootfs,
             )
         }
-        val arguments = SentryTrade.Arguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
+        val arguments = SentryArguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
         val spawned = requireHost().spawn(EmployeeRequest(sentryTrade, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false

@@ -2,7 +2,7 @@
 //! 16 项 L1D 返回缓存失效、`_slow` 恢复 `Frame.pc`、粘滞 YMM/x87+MMX 跳过与无 `MRS FPCR` 离场。
 use super::*;
 use crate::runtime::gate::Gate;
-use shim_abi::{
+use asl_abi_shim::{
     EXECUTION_BRIDGE_SLOTS, EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_VIEW_ZERO_X87,
     EXECUTION_VIEW_ZERO_YMM, ExecutionBridge, ExecutionBridgeCache,
 };

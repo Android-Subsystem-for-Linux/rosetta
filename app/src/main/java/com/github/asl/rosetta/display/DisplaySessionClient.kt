@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderRpc
+import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
@@ -23,7 +24,6 @@ import com.github.asl.sys.display.DisplayControlBinder
 import com.github.asl.sys.display.DisplaySessionListener
 import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.display.DisplaySockets
-import com.github.asl.sys.display.DisplayState
 import com.github.asl.sys.display.activity.SafeInsets
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt

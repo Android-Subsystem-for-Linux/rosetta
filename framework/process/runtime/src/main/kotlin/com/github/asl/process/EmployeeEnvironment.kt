@@ -1,7 +1,7 @@
 package com.github.asl.process
 
 import android.content.Context
-import com.github.asl.process.parcel.EmployeeLaunch
+import com.github.asl.parcel.process.EmployeeLaunch
 import kotlinx.coroutines.CoroutineScope
 
 class EmployeeEnvironment internal constructor(

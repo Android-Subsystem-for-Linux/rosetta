@@ -1,7 +1,9 @@
 //! 执行映像入口的调用现场与公开状态的双向转换；调用方现场只保存一次。
 use super::{CallResume, Frame};
 use crate::source::Isa;
-use shim_abi::{ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView};
+use asl_abi_shim::{
+    ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
+};
 
 /// 一次 enter 调用：公开状态视图，以及按 AAPCS64 返回调用方时要恢复的现场。
 #[repr(C)]
@@ -42,11 +44,11 @@ impl ExecutionCall {
 
     pub const fn image(&self) -> u64 {
         self.return_address
-            .wrapping_sub(shim_abi::EXECUTION_RETURN as u64)
+            .wrapping_sub(asl_abi_shim::EXECUTION_RETURN as u64)
     }
 
     pub const fn syscall_resume_address(&self) -> u64 {
-        self.image() + shim_abi::EXECUTION_SYSCALL_RESUME as u64
+        self.image() + asl_abi_shim::EXECUTION_SYSCALL_RESUME as u64
     }
 
     pub const fn callee_gpr(&self) -> &[u64; 11] {

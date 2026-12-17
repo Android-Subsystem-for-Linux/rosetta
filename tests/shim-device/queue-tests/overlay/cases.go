@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,44 +23,44 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 
 	var cmd uint32
 	if reuse == "affine" {
-		state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
-		if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
+		state := atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
+		if state == hosted.DoorbellDetachingSyscall || state == hosted.DoorbellDetachingFault {
 			if err := f.as.waitDetaching(raw); err != nil {
 				return err
 			}
-			state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+			state = atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
 		}
-		if state == wire.DoorbellDoneSyscallAffine || state == wire.DoorbellDoneFaultAffine {
-			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, wire.DoorbellRunAffineFull) {
-				cmd = wire.DoorbellRunAffineFull
+		if state == hosted.DoorbellDoneSyscallAffine || state == hosted.DoorbellDoneFaultAffine {
+			if atomic.CompareAndSwapUint32(&raw.Doorbell, state, hosted.DoorbellRunAffineFull) {
+				cmd = hosted.DoorbellRunAffineFull
 				f.affineHits++
 			} else {
-				state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
-				if state == wire.DoorbellDetachingSyscall || state == wire.DoorbellDetachingFault {
+				state = atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
+				if state == hosted.DoorbellDetachingSyscall || state == hosted.DoorbellDetachingFault {
 					if err := f.as.waitDetaching(raw); err != nil {
 						return err
 					}
-					state = atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+					state = atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
 				}
 			}
 		}
 		if cmd == 0 {
-			if state == wire.DoorbellUnexpectedDeath || f.as.dead.Load() {
+			if state == hosted.DoorbellUnexpectedDeath || f.as.dead.Load() {
 				return fmt.Errorf("peer died before context %d round %d", sc.cid, round)
 			}
-			atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
+			atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
 			if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
 				return fmt.Errorf("dispatchQueue.push: %w", err)
 			}
-			cmd = wire.DoorbellRunQueued
+			cmd = hosted.DoorbellRunQueued
 			f.queuedFallbacks++
 		}
 	} else {
-		atomic.StoreUint32(&raw.Doorbell, wire.DoorbellRunQueued)
+		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
 		if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
 			return fmt.Errorf("dispatchQueue.push: %w", err)
 		}
-		cmd = wire.DoorbellRunQueued
+		cmd = hosted.DoorbellRunQueued
 	}
 
 	if err := f.waitCompletion(deadline, sc, cmd); err != nil {
@@ -73,7 +73,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 	if raw.TLS != expected.tls || raw.FPState != expected.fp {
 		return fmt.Errorf("event %s context %d round %d TLS or complete FPState differs", f.event, sc.cid, round)
 	}
-	state := atomic.LoadUint32(&raw.Doorbell) &^ wire.DoorbellWaitBit
+	state := atomic.LoadUint32(&raw.Doorbell) &^ hosted.DoorbellWaitBit
 	if err := f.checkEvent(sc, state, expected, round); err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 		return fmt.Errorf("context %d round %d unconsumed interrupt", sc.cid, round)
 	}
 	if reuse != "affine" {
-		if atomic.LoadUint32(&raw.OwnerTID) != wire.InvalidThreadID || atomic.LoadUint32(&raw.LastOwnerTID) != shimQueueThread {
+		if atomic.LoadUint32(&raw.OwnerTID) != hosted.InvalidThreadID || atomic.LoadUint32(&raw.LastOwnerTID) != shimQueueThread {
 			return fmt.Errorf("context %d round %d owner=%d last=%d want invalid/%d", sc.cid, round, atomic.LoadUint32(&raw.OwnerTID), atomic.LoadUint32(&raw.LastOwnerTID), shimQueueThread)
 		}
 	}
@@ -105,7 +105,7 @@ func (f *shimQueueFixture) waitCompletion(deadline context.Context, sc *contextS
 	raw := sc.raw
 	for {
 		cur := atomic.LoadUint32(&raw.Doorbell)
-		if cur&^wire.DoorbellWaitBit != cmd {
+		if cur&^hosted.DoorbellWaitBit != cmd {
 			return nil
 		}
 		if deadline.Err() != nil {
@@ -114,8 +114,8 @@ func (f *shimQueueFixture) waitCompletion(deadline context.Context, sc *contextS
 		if f.as.dead.Load() {
 			return fmt.Errorf("peer died while context %d was pending", sc.cid)
 		}
-		waitVal := cmd | wire.DoorbellWaitBit
-		if cur&wire.DoorbellWaitBit == 0 {
+		waitVal := cmd | hosted.DoorbellWaitBit
+		if cur&hosted.DoorbellWaitBit == 0 {
 			if !atomic.CompareAndSwapUint32(&raw.Doorbell, cmd, waitVal) {
 				continue
 			}

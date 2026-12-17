@@ -15,12 +15,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.parcel.display.DisplayState
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.sys.display.DisplayClipboardSync
-import com.github.asl.sys.display.DisplayState
 import com.github.asl.sys.display.activity.ActivityUiEvent
 import com.github.asl.sys.display.activity.DisplayActivityBridge
 import com.github.asl.sys.display.activity.GestureFeedback

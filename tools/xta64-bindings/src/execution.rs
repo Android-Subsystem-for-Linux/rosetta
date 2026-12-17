@@ -1,20 +1,16 @@
-//! 从同一份 UAPI 生成 C 类型与 Go 的字节布局常量，Go 不声明第二份结构体。
+//! 从 `contracts/abi/shim/src/lib.rs` 生成 C 头文件，以及 Box64 ↔ xta64 C FFI 签名校验。
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs,
-    mem::{offset_of, size_of},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
     let default_src =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/shim-abi/src/lib.rs");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi/shim/src/lib.rs");
     let source = src.unwrap_or(&default_src);
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("SHIM_EXECUTION_H".into()),
         autogen_warning: Some(
-            "/* 由 tools/xta64-bindings 从 contracts/shim-abi/src/lib.rs 生成，不要手改。 */"
+            "/* 由 tools/xta64-bindings 从 contracts/abi/shim/src/lib.rs 生成，不要手改。 */"
                 .into(),
         ),
         no_includes: true,
@@ -22,7 +18,7 @@ pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
         after_includes: Some(format!(
             "#define SHIM_ALIGNED(n) __attribute__((aligned(n)))\n\
              #define SHIM_PREPARE_EXECUTION {:#x}u",
-            shim_abi::SHIM_PREPARE_EXECUTION
+            asl_abi_shim::SHIM_PREPARE_EXECUTION
         )),
         layout: cbindgen::LayoutConfig {
             aligned_n: Some("SHIM_ALIGNED".into()),
@@ -57,49 +53,6 @@ pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
         .generate()
         .with_context(|| format!("cbindgen {}", source.display()))?;
     write_bindings(&bindings, output)
-}
-
-pub(super) fn go(output: &Path) -> Result<()> {
-    use shim_abi::*;
-    let constants = [
-        ("PrepareExecution", SHIM_PREPARE_EXECUTION as u64),
-        ("ConfigSize", size_of::<ExecutionConfig>() as u64),
-        ("ConfigISA", offset_of!(ExecutionConfig, isa) as u64),
-        (
-            "ConfigNaNMode",
-            offset_of!(ExecutionConfig, nan_mode) as u64,
-        ),
-        (
-            "ConfigRoundMode",
-            offset_of!(ExecutionConfig, round_mode) as u64,
-        ),
-        (
-            "ConfigBridgeCache",
-            offset_of!(ExecutionConfig, bridge_cache) as u64,
-        ),
-        (
-            "ConfigSyscallMap",
-            offset_of!(ExecutionConfig, syscall_map) as u64,
-        ),
-        ("SyscallSlots", EXECUTION_SYSCALL_SLOTS as u64),
-        ("SyscallMax", EXECUTION_SYSCALL_MAX as u64),
-        ("BridgeCacheSize", size_of::<ExecutionBridgeCache>() as u64),
-        ("ISAX64", EXECUTION_ISA_X64 as u64),
-        ("NaNModes", EXECUTION_NAN_MODES as u64),
-        ("RoundModes", EXECUTION_ROUND_MODES as u64),
-        ("ImageSize", EXECUTION_IMAGE_SIZE as u64),
-        ("ImageConfig", EXECUTION_CONFIG as u64),
-    ];
-    let mut text = String::from(
-        "// Code generated from contracts/shim-abi/src/lib.rs by xta64-bindings; DO NOT EDIT.\n\n\
-         package shim\n\nconst (\n",
-    );
-    let width = constants.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-    for (name, value) in constants {
-        text.push_str(&format!("\t{name:<width$} = {value}\n"));
-    }
-    text.push_str(")\n");
-    write_file(output, text.as_bytes())
 }
 
 pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Path) -> Result<()> {

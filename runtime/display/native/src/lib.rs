@@ -38,7 +38,7 @@ pub use session::{
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::bridge::NativeVideoCommand;
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use video::protocol::NativeVideoCodecCap;
+pub use video::protocol::{NativeVideoCodec, NativeVideoCodecCap};
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub use video::server::NativeVideoInputMeta;
 

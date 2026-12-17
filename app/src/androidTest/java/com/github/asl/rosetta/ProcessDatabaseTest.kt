@@ -10,20 +10,20 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.hosted.SentryArguments
+import com.github.asl.parcel.process.EmployeeDescription
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.ProcessState
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.BossService
 import com.github.asl.process.EmployeeStore
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.process.parcel.EmployeeDescription
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.ProcessState
-import com.github.asl.process.parcel.TradeKey
-import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryListener
-import com.github.asl.sys.core.SentryTrade
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -53,9 +53,9 @@ class ProcessDatabaseTest {
             EmployeeLaunch(
                 owner,
                 TradeKey("sentry"),
-                SentryTrade.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
+                SentryArguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
             ),
-            EmployeeLaunch(executor, TradeKey("executor"), ExecutorTrade.Arguments(2)),
+            EmployeeLaunch(executor, TradeKey("executor"), ExecutorArguments(2)),
         )
         try {
             var store = database.employeeStore(trades)
@@ -70,7 +70,7 @@ class ProcessDatabaseTest {
                         EmployeeLaunch(
                             EmployeeId(UUID.randomUUID().toString()),
                             TradeKey("executor"),
-                            ExecutorTrade.Arguments(2),
+                            ExecutorArguments(2),
                         ),
                         components,
                         owner,
@@ -98,7 +98,7 @@ class ProcessDatabaseTest {
             val generic = EmployeeLaunch(
                 EmployeeId(UUID.randomUUID().toString()),
                 TradeKey("executor"),
-                ExecutorTrade.Arguments(2),
+                ExecutorArguments(2),
             )
             assertEquals("employee2", store.reserve(generic, listOf("employee2"), null, null))
             assertEquals(generic, store.get(generic.id)?.launch)
@@ -120,7 +120,7 @@ class ProcessDatabaseTest {
         try {
             assertEquals(false, database.enterDeviceBoot(10))
             database.employeeStore(trades).reserve(
-                EmployeeLaunch(owner, TradeKey("sentry"), SentryTrade.Arguments("test", "{}")),
+                EmployeeLaunch(owner, TradeKey("sentry"), SentryArguments("test", "{}")),
                 listOf("employee0"),
                 null,
                 "test",

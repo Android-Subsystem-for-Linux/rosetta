@@ -7,25 +7,25 @@ import (
 	"runtime"
 	"sync/atomic"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
-// dispatchQueue wraps the shared-memory wire.DispatchQueue producer side.
+// dispatchQueue wraps the shared-memory hosted.DispatchQueue producer side.
 type dispatchQueue struct {
-	raw *wire.DispatchQueue
+	raw *hosted.DispatchQueue
 }
 
-func (q *dispatchQueue) init(raw *wire.DispatchQueue, fastPathDisabled bool) {
+func (q *dispatchQueue) init(raw *hosted.DispatchQueue, fastPathDisabled bool) {
 	q.raw = raw
 	// Start near uint32 wrap-around so wrap bugs surface immediately.
-	idx := ^uint32(0) - wire.MaxContextSlots*4
+	idx := ^uint32(0) - hosted.MaxContextSlots*4
 	// Pre-arm every Vyukov ring slot with its first expected producer ticket so
 	// producers never clobber a slot still being read by a slow consumer from the
 	// previous lap.
-	for offset := range wire.MaxContextSlots {
+	for offset := range hosted.MaxContextSlots {
 		ticket := idx + offset
-		q.raw.Ring[ticket%wire.MaxContextSlots] = (uint64(ticket) << wire.RingIndexShift) | uint64(wire.InvalidContextID)
+		q.raw.Ring[ticket%hosted.MaxContextSlots] = (uint64(ticket) << hosted.RingIndexShift) | uint64(hosted.InvalidContextID)
 	}
 	atomic.StoreUint32(&q.raw.Head, idx)
 	atomic.StoreUint32(&q.raw.Tail, idx)
@@ -53,23 +53,23 @@ func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool, liveThreads, awakeCo
 	head := atomic.LoadUint32(&q.raw.Head)
 	// A consumer may already have claimed our ticket (head >= next, making
 	// int32(next-head) <= 0); only >= MaxContextSlots indicates genuine overflow.
-	if int32(next-head) >= int32(wire.MaxContextSlots) {
+	if int32(next-head) >= int32(hosted.MaxContextSlots) {
 		return corruptedSharedMemoryErr("dispatch queue is full")
 	}
 	idx := next - 1
-	slot := &q.raw.Ring[idx%wire.MaxContextSlots]
-	expected := (uint64(idx) << wire.RingIndexShift) | uint64(wire.InvalidContextID)
+	slot := &q.raw.Ring[idx%hosted.MaxContextSlots]
+	expected := (uint64(idx) << hosted.RingIndexShift) | uint64(hosted.InvalidContextID)
 	for cur := atomic.LoadUint64(slot); cur != expected; cur = atomic.LoadUint64(slot) {
 		if dead != nil && dead.Load() {
 			return errDeadSubprocessContext
 		}
-		seq := uint32(cur >> wire.RingIndexShift)
-		if int32(seq-idx) > 0 || (seq == idx && uint32(cur) != wire.InvalidContextID) {
+		seq := uint32(cur >> hosted.RingIndexShift)
+		if int32(seq-idx) > 0 || (seq == idx && uint32(cur) != hosted.InvalidContextID) {
 			return corruptedSharedMemoryErr("dispatch queue ring sequence corrupted")
 		}
 		runtime.Gosched()
 	}
-	v := (uint64(idx) << wire.RingIndexShift) | uint64(cid)
+	v := (uint64(idx) << hosted.RingIndexShift) | uint64(cid)
 	atomic.StoreUint64(slot, v)
 
 	if sleeping := atomic.LoadUint32(&q.raw.SleepingThreads); sleeping > 0 {

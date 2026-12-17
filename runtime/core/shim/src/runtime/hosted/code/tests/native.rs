@@ -309,7 +309,7 @@ fn exclusive_artifacts_do_not_enter_the_jump_table() {
 #[test]
 fn execution_return_admits_interwork_bridge_return_directly_unless_dit() {
     use crate::execution::ExecutionBinding;
-    use shim_abi::{EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig};
+    use asl_abi_shim::{EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig};
 
     let (image, ret_pc) = (0x2000u64, 0x2000u64 + EXECUTION_RETURN as u64);
     let config = ExecutionConfig {

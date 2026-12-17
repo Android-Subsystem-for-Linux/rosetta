@@ -4,20 +4,14 @@
 
 use std::collections::VecDeque;
 
-pub const PACKET_HEADER_BYTES: usize = 4;
-pub const EVENT_SIZE_BYTES: usize = 24;
-pub const MAX_EVENTS_PER_PACKET: usize = 255;
-pub const MAX_PENDING_PACKETS: usize = 256;
-pub const ABS_MAX: i32 = 65_535;
-pub const MAX_TOUCH_SLOTS: usize = 10;
-pub const WHEEL_HI_RES_STEP: i32 = 120;
+pub use asl_abi_input::{
+    ABS_MAX, DEV_ABS_MOUSE, DEV_IME_COMMIT, DEV_KEYBOARD, DEV_REL_MOUSE, DEV_TOUCH,
+    EVENT_SIZE_BYTES, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, MAX_EVENTS_PER_PACKET,
+    MAX_TOUCH_SLOTS, PACKET_HEADER_BYTES,
+};
 
-// Virtual evdev device indices matching Sentry `vinput` (`/dev/input/event0..3`) and `InputHub`.
-pub const DEV_TOUCH: u8 = 0;
-pub const DEV_KEYBOARD: u8 = 1;
-pub const DEV_REL_MOUSE: u8 = 2;
-pub const DEV_ABS_MOUSE: u8 = 3;
-pub const DEV_IME_COMMIT: u8 = 0xFE;
+pub const MAX_PENDING_PACKETS: usize = 256;
+pub const WHEEL_HI_RES_STEP: i32 = 120;
 
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
@@ -308,8 +302,13 @@ pub fn encode_ime_commit_packet(
     delete_before: i32,
     delete_after: i32,
 ) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(20 + preedit.len() + commit.len());
-    pkt.extend_from_slice(&[DEV_IME_COMMIT, u8::from(clear_preedit), 0, 0]);
+    let flags = if clear_preedit {
+        IME_FLAG_CLEAR_PREEDIT
+    } else {
+        0
+    };
+    let mut pkt = Vec::with_capacity(IME_HEADER_BYTES + preedit.len() + commit.len());
+    pkt.extend_from_slice(&[DEV_IME_COMMIT, flags, 0, 0]);
     pkt.extend_from_slice(&delete_before.max(0).to_le_bytes());
     pkt.extend_from_slice(&delete_after.max(0).to_le_bytes());
     pkt.extend_from_slice(&(preedit.len() as u32).to_le_bytes());

@@ -45,7 +45,7 @@ flowchart TB
 | 对象 | 发布、活期与失败 |
 |---|---|
 | Attach 的输入与输出 | 输入 `memoryFile` 与 `kill` pipe 两个 FD（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）；负值、重复或配置失败都释放已接管的副本。成功时打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 一次性移交给 Sentry 并在回包序列化后立即关闭本地副本，不常驻线程或 FD。一个进程只允许一次成功 Attach |
-| Bootstrap | 结构只来自 `contracts/proto/`；静态协议区布局与状态机常量唯一定义于 `platform/asl/wire` 并由 `tools/hosted-abi` 在编译期生成给 Rust，冷构造只校验运行时参数（`protocol_file_offset`、`maximum_threads` 等） |
+| Bootstrap | 结构只来自 `contracts/proto/`；静态协议区布局与状态机常量唯一定义于 `contracts/abi/hosted` 并由 `tools/hosted-abi` 在编译期生成给 Rust，冷构造只校验运行时参数（`protocol_file_offset`、`maximum_threads` 等） |
 | 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，都不能超过[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步)覆盖的 512 GiB；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
 | 协议区与映射服务 | `Attach` 一次性在 `StubStart..StubEnd` 映射并固定整段 `ProtocolRegion`（Page 0 只读 `MappingRequest` + 其余 RW 的 `MappingReply`/`DispatchQueue`/`ContextSlot[4096]`），启动 `a64-syscall` 服务线程后报告真实 PID/TID 与容量 |
 | 执行线程 | `createThread(threadId, interruptFd)` 单次 RPC 创建 pthread（`threadId < maximum_threads`），新线程设置信号 mask、altstack、中断 pipe 绑定（`F_SETOWN_EX`）、内部 Wake 登记、优先级与 [seccomp](../../architecture/security.md)，成功后返回 TID 并直接进入 `DispatchQueue` / 亲和门铃消费循环 |

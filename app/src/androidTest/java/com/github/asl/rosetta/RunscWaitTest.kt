@@ -2,9 +2,9 @@ package com.github.asl.rosetta
 
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.process.Boss
 import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.parcel.SentryState
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds

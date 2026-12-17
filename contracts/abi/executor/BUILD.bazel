@@ -1,0 +1,12 @@
+load("//bazel/rules:aidl.bzl", "aidl_ndk_library")
+
+package(default_visibility = ["//visibility:public"])
+
+aidl_ndk_library(
+    name = "executor_ndk_aidl",
+    srcs = [
+        "aidl/com/github/asl/abi/executor/ExecutorAttachResult.aidl",
+        "aidl/com/github/asl/abi/executor/IExecutor.aidl",
+    ],
+    import_root = "aidl",
+)

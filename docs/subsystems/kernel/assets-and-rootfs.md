@@ -14,7 +14,7 @@
 ```mermaid
 flowchart TB
     Provider["调用方 / 容器引擎 / 测试夹具"] --> Root["已准备的 rootfs 目录或镜像层"]
-    Root --> OCI["OCI root.path 或 SentryTrade.Arguments.rootfs"]
+    Root --> OCI["OCI root.path 或 SentryArguments.rootfs"]
     OCI --> DecorFS["Sentry / decorfs：固定宿主源"]
     DecorFS --> VFS["Sentry：guest VFS"]
     VFS --> ELF["标准 execve / ELF 装载"]
@@ -30,7 +30,7 @@ flowchart TB
 
 ### 分层 rootfs
 
-容器引擎等调用方通过 `SentryTrade.Arguments.rootfs`（格式同 containerd `CreateTaskRequest.rootfs`）传递镜像层挂载列表；非空时 OCI spec 的 `root.path` 不使用。因宿主无 `mount(2)` 权限，overlay 在 Sentry 内由 gVisor overlay 组装，每层都是普通的 decorfs 挂载：
+容器引擎等调用方通过 `SentryArguments.rootfs`（格式同 containerd `CreateTaskRequest.rootfs`）传递镜像层挂载列表；非空时 OCI spec 的 `root.path` 不使用。因宿主无 `mount(2)` 权限，overlay 在 Sentry 内由 gVisor overlay 组装，每层都是普通的 decorfs 挂载：
 
 | 挂载 | 组装方式 |
 |---|---|

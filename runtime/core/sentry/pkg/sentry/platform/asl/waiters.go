@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 )
 
 const maxFastWaiters = 64
@@ -18,7 +18,7 @@ const maxFastWaiters = 64
 // completely lock-free (waiterMask == 0).
 type fastWaiter struct {
 	as       *AddressSpace
-	slot     *wire.ContextSlot
+	slot     *hosted.ContextSlot
 	cmd      uint32
 	ch       chan struct{}
 	timedOut atomic.Bool
@@ -85,7 +85,7 @@ func (s *fastWaiterSet) poll() bool {
 			nextMask &^= bit
 			continue
 		}
-		if atomic.LoadUint32(&w.slot.Doorbell)&^wire.DoorbellWaitBit != w.cmd || w.as.dead.Load() {
+		if atomic.LoadUint32(&w.slot.Doorbell)&^hosted.DoorbellWaitBit != w.cmd || w.as.dead.Load() {
 			s.slots[idx] = nil
 			nextMask &^= bit
 			progressed = true

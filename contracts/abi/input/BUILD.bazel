@@ -1,0 +1,36 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "src/lib.rs",
+])
+
+filegroup(
+    name = "sources",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+rust_library(
+    name = "asl_abi_input",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_abi_input",
+    edition = "2024",
+    deps = [
+        "@crates//:zerocopy",
+    ],
+)
+
+rust_test(
+    name = "asl_abi_input_test",
+    crate = ":asl_abi_input",
+)
+
+rust_clippy_test(
+    name = "asl_abi_input_clippy_test",
+    targets = [
+        ":asl_abi_input",
+        ":asl_abi_input_test",
+    ],
+)

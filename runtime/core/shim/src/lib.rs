@@ -11,7 +11,7 @@ pub mod source;
 pub mod state;
 pub mod target;
 
-// 只读生成的共享布局由 //tools/hosted-abi 从 platform/asl/wire 导出，不手写第二份字段。
+// 只读生成的共享布局由 //tools/hosted-abi 从 contracts/abi/hosted 导出，不手写第二份字段。
 #[allow(dead_code)]
 #[allow(clippy::all, clippy::pedantic, clippy::nursery)]
 pub(crate) mod abi {

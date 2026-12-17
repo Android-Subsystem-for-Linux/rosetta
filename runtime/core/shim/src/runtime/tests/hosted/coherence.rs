@@ -137,7 +137,7 @@ impl FoldedGuest {
 
     fn map(fixture: &Fixture) -> Self {
         use crate::bootstrap::DescriptorKind;
-        use shim_abi::{
+        use asl_abi_shim::{
             EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
             ExecutionFloatingPoint, ExecutionSegments, ExecutionStateView,
         };
@@ -220,21 +220,21 @@ impl FoldedGuest {
 
     fn set_rip(&self, rip: u64) {
         use zerocopy::IntoBytes;
-        let regs = shim_abi::ExecutionRegisters {
+        let regs = asl_abi_shim::ExecutionRegisters {
             pc: rip,
-            ..shim_abi::ExecutionRegisters::default()
+            ..asl_abi_shim::ExecutionRegisters::default()
         };
         rustix::io::pwrite(&self.backing, regs.as_bytes(), 4 * PAGE).unwrap();
     }
 
     fn read_rax(&self) -> u64 {
         use zerocopy::FromBytes;
-        let mut bytes = [0u8; size_of::<shim_abi::ExecutionRegisters>()];
+        let mut bytes = [0u8; size_of::<asl_abi_shim::ExecutionRegisters>()];
         assert_eq!(
             rustix::io::pread(&self.backing, &mut bytes, 4 * PAGE).unwrap(),
             bytes.len()
         );
-        shim_abi::ExecutionRegisters::read_from_bytes(&bytes)
+        asl_abi_shim::ExecutionRegisters::read_from_bytes(&bytes)
             .unwrap()
             .gpr[0]
     }

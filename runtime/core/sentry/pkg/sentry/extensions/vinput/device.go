@@ -81,7 +81,7 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 	}
 	var hostTS unix.Timespec
 	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &hostTS)
-	hostMonoUs := int64(hostTS.Sec)*1_000_000 + int64(hostTS.Nsec)/1_000
+	hostMonoUs := hostTS.Sec*1_000_000 + hostTS.Nsec/1_000
 
 	var guestMonoUs, guestRealUs int64
 	if d.hub.monoClock != nil {
@@ -259,7 +259,7 @@ func (c *evdevFD) Read(ctx context.Context, dst usermem.IOSequence, _ vfs.ReadOp
 	return int64(n), err
 }
 
-func (c *evdevFD) Write(_ context.Context, src usermem.IOSequence, _ vfs.WriteOptions) (int64, error) {
+func (*evdevFD) Write(_ context.Context, src usermem.IOSequence, _ vfs.WriteOptions) (int64, error) {
 	// Accept LED/SND writes cleanly as no-ops (libinput/compositors occasionally toggle keyboard LEDs).
 	return src.NumBytes(), nil
 }

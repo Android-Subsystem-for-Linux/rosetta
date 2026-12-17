@@ -1,0 +1,28 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+rust_binary(
+    name = "abi-codegen",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "//contracts/abi/input:asl_abi_input",
+        "//contracts/abi/kms:asl_abi_kms",
+        "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/video:asl_abi_video",
+        "@crates//:anyhow",
+    ],
+)
+
+rust_clippy_test(
+    name = "clippy_test",
+    targets = [":abi-codegen"],
+)

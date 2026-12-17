@@ -1,0 +1,18 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "process",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.parcel.process",
+    enable_parcelize = True,
+    enable_serialization = True,
+    manifest = None,
+    exports = [
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    ],
+    deps = [
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    ],
+)

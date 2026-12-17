@@ -106,7 +106,7 @@ func (h *Hub) waitRetry() bool {
 }
 
 func (h *Hub) pumpLoop() {
-	buf := make([]byte, 4+64*sizeInputEvent)
+	buf := make([]byte, inputPacketHeaderBytes+64*sizeInputEvent)
 	for !h.closed.Load() {
 		fd, err := hostdev.DialSeqpacket(h.socketPath)
 		if err != nil {
@@ -132,7 +132,7 @@ func (h *Hub) pumpLoop() {
 				}
 				break
 			}
-			if n < 4 {
+			if n < inputPacketHeaderBytes {
 				if n == 0 {
 					break
 				}
@@ -156,9 +156,9 @@ func (h *Hub) pumpLoop() {
 func (h *Hub) dispatchPacket(pkt []byte) {
 	devIdx := pkt[0]
 	if devIdx == PacketDevGeometry {
-		if len(pkt) >= 12 {
-			widthMM := binary.LittleEndian.Uint32(pkt[4:8])
-			heightMM := binary.LittleEndian.Uint32(pkt[8:12])
+		if len(pkt) >= inputGeometryPacketBytes {
+			widthMM := binary.LittleEndian.Uint32(pkt[inputGeomOffWidthMM : inputGeomOffWidthMM+4])
+			heightMM := binary.LittleEndian.Uint32(pkt[inputGeomOffHeightMM : inputGeomOffHeightMM+4])
 			h.UpdateTouchGeometry(widthMM, heightMM)
 		}
 		return
@@ -167,18 +167,18 @@ func (h *Hub) dispatchPacket(pkt []byte) {
 		return
 	}
 	count := int(pkt[1])
-	if count == 0 || len(pkt) < 4+count*sizeInputEvent {
+	if count == 0 || len(pkt) < inputPacketHeaderBytes+count*sizeInputEvent {
 		return
 	}
 	events := make([]rawInputEvent, count)
 	for i := range count {
-		off := 4 + i*sizeInputEvent
+		off := inputPacketHeaderBytes + i*sizeInputEvent
 		events[i] = rawInputEvent{
-			sec:   int64(binary.LittleEndian.Uint64(pkt[off : off+8])),
-			usec:  int64(binary.LittleEndian.Uint64(pkt[off+8 : off+16])),
-			etype: binary.LittleEndian.Uint16(pkt[off+16 : off+18]),
-			code:  binary.LittleEndian.Uint16(pkt[off+18 : off+20]),
-			value: int32(binary.LittleEndian.Uint32(pkt[off+20 : off+24])),
+			sec:   int64(binary.LittleEndian.Uint64(pkt[off+inputEvtOffSec : off+inputEvtOffSec+8])),
+			usec:  int64(binary.LittleEndian.Uint64(pkt[off+inputEvtOffUsec : off+inputEvtOffUsec+8])),
+			etype: binary.LittleEndian.Uint16(pkt[off+inputEvtOffType : off+inputEvtOffType+2]),
+			code:  binary.LittleEndian.Uint16(pkt[off+inputEvtOffCode : off+inputEvtOffCode+2]),
+			value: int32(binary.LittleEndian.Uint32(pkt[off+inputEvtOffValue : off+inputEvtOffValue+4])),
 		}
 	}
 	h.devs[devIdx].inject(events)

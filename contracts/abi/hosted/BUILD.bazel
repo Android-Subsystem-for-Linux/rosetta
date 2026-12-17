@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hosted",
+    srcs = ["wire.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted",
+    target_compatible_with = ["@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+    ],
+)
+
+go_test(
+    name = "hosted_test",
+    srcs = ["wire_test.go"],
+    embed = [":hosted"],
+    target_compatible_with = ["@platforms//cpu:aarch64"],
+)

@@ -1,56 +1,23 @@
 //! Wire protocol shared between Sentry's `/dev/video0` V4L2 M2M driver and the host
 //! `DisplayTrade` hardware video decoder (`<socketDir>/video`, `AF_UNIX` + `SOCK_SEQPACKET`).
+//!
+//! All opcodes, codec IDs, flags, color constants, and wire layouts are single-sourced from
+//! `//contracts/abi/video`.
 
-pub const CODEC_H264: u32 = 1;
-pub const CODEC_HEVC: u32 = 2;
-pub const CODEC_VP8: u32 = 3;
-pub const CODEC_VP9: u32 = 4;
-pub const CODEC_AV1: u32 = 5;
-
-pub const PIXFMT_NV12: u32 = 1;
-pub const PIXFMT_P010: u32 = 2;
-
-pub const CODEC_FLAG_10BIT_P010: u32 = 1 << 0;
-pub const CODEC_FLAG_LOW_LATENCY: u32 = 1 << 1;
-
-pub const VIDEO_CREATE_FLAG_CPU_READABLE: u32 = 1 << 0;
-
-pub const VIDEO_INPUT_FLAG_KEYFRAME: u32 = 1 << 0;
-pub const VIDEO_INPUT_FLAG_CONFIG: u32 = 1 << 1;
-pub const VIDEO_INPUT_FLAG_EOS: u32 = 1 << 2;
-
-pub const VIDEO_CMD_QUERY_CAPS: u32 = 0x0501;
-pub const VIDEO_CMD_CREATE: u32 = 0x0502;
-pub const VIDEO_CMD_QUEUE_INPUT: u32 = 0x0503;
-pub const VIDEO_CMD_QUEUE_CAPTURE: u32 = 0x0504;
-pub const VIDEO_CMD_RELEASE_CAPTURE: u32 = 0x0505;
-pub const VIDEO_CMD_FLUSH: u32 = 0x0506;
-pub const VIDEO_CMD_DRAIN: u32 = 0x0507;
-pub const VIDEO_CMD_READ_FRAME: u32 = 0x0508;
-pub const VIDEO_CMD_DESTROY: u32 = 0x0509;
-
-pub const VIDEO_RESP_OK: u32 = 0x3500;
-pub const VIDEO_RESP_CAPS: u32 = 0x3501;
-
-pub const VIDEO_EVT_INPUT_DONE: u32 = 0x4501;
-pub const VIDEO_EVT_OUTPUT_READY: u32 = 0x4502;
-pub const VIDEO_EVT_SOURCE_CHANGE: u32 = 0x4503;
-pub const VIDEO_EVT_EOS: u32 = 0x4504;
-pub const VIDEO_EVT_ERROR: u32 = 0x4505;
-
-// Android MediaFormat.KEY_COLOR_* integer constants.
-pub const COLOR_STANDARD_BT709: u32 = 1;
-pub const COLOR_STANDARD_BT601_PAL: u32 = 2;
-pub const COLOR_STANDARD_BT601_NTSC: u32 = 4;
-pub const COLOR_STANDARD_BT2020: u32 = 6;
-
-pub const COLOR_TRANSFER_LINEAR: u32 = 1;
-pub const COLOR_TRANSFER_SDR_VIDEO: u32 = 3;
-pub const COLOR_TRANSFER_ST2084: u32 = 6;
-pub const COLOR_TRANSFER_HLG: u32 = 7;
-
-pub const COLOR_RANGE_FULL: u32 = 1;
-pub const COLOR_RANGE_LIMITED: u32 = 2;
+pub use asl_abi_video::{
+    CODEC_AV1, CODEC_FLAG_10BIT_P010, CODEC_FLAG_LOW_LATENCY, CODEC_H264, CODEC_HEVC, CODEC_VP8,
+    CODEC_VP9, COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC,
+    COLOR_STANDARD_BT601_PAL, COLOR_STANDARD_BT709, COLOR_STANDARD_BT2020, COLOR_TRANSFER_HLG,
+    COLOR_TRANSFER_LINEAR, COLOR_TRANSFER_SDR_VIDEO, COLOR_TRANSFER_ST2084, PIXFMT_NV12,
+    PIXFMT_P010, VIDEO_CMD_CREATE, VIDEO_CMD_DESTROY, VIDEO_CMD_DRAIN, VIDEO_CMD_FLUSH,
+    VIDEO_CMD_QUERY_CAPS, VIDEO_CMD_QUEUE_CAPTURE, VIDEO_CMD_QUEUE_INPUT, VIDEO_CMD_READ_FRAME,
+    VIDEO_CMD_RELEASE_CAPTURE, VIDEO_CREATE_FLAG_10BIT, VIDEO_CREATE_FLAG_CPU_READABLE,
+    VIDEO_EVT_EOS, VIDEO_EVT_ERROR, VIDEO_EVT_INPUT_DONE, VIDEO_EVT_OUTPUT_READY,
+    VIDEO_EVT_SOURCE_CHANGE, VIDEO_INPUT_FLAG_CONFIG, VIDEO_INPUT_FLAG_EOS,
+    VIDEO_INPUT_FLAG_KEYFRAME, VIDEO_RESP_CAPS, VIDEO_RESP_OK, VideoCodecCapWire, VideoEvtError,
+    VideoEvtInputDone, VideoEvtOutputReady, VideoEvtSourceChange, VideoMsgHeader,
+    VideoRespCapsHeader, VideoRespOk,
+};
 
 // Android NDK `ADataSpace` bitfields (data_space.h, API 29+).
 const STANDARD_BT709: i32 = 1 << 16;
@@ -66,16 +33,66 @@ const TRANSFER_HLG: i32 = 8 << 22;
 const RANGE_FULL: i32 = 1 << 27;
 const RANGE_LIMITED: i32 = 2 << 27;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    all(target_os = "android", feature = "android-display"),
+    derive(uniffi::Enum)
+)]
+pub enum NativeVideoCodec {
+    H264,
+    Hevc,
+    Vp8,
+    Vp9,
+    Av1,
+}
+
+impl NativeVideoCodec {
+    pub const fn wire_id(self) -> u32 {
+        match self {
+            Self::H264 => CODEC_H264,
+            Self::Hevc => CODEC_HEVC,
+            Self::Vp8 => CODEC_VP8,
+            Self::Vp9 => CODEC_VP9,
+            Self::Av1 => CODEC_AV1,
+        }
+    }
+
+    pub const fn from_wire_id(id: u32) -> Option<Self> {
+        match id {
+            CODEC_H264 => Some(Self::H264),
+            CODEC_HEVC => Some(Self::Hevc),
+            CODEC_VP8 => Some(Self::Vp8),
+            CODEC_VP9 => Some(Self::Vp9),
+            CODEC_AV1 => Some(Self::Av1),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(target_os = "android", feature = "android-display"),
     derive(uniffi::Record)
 )]
 pub struct NativeVideoCodecCap {
-    pub codec_id: u32,
+    pub codec: NativeVideoCodec,
     pub max_width: u32,
     pub max_height: u32,
-    pub flags: u32,
+    pub ten_bit_p010: bool,
+    pub low_latency: bool,
+}
+
+impl NativeVideoCodecCap {
+    pub const fn wire_flags(self) -> u32 {
+        let mut flags = 0u32;
+        if self.ten_bit_p010 {
+            flags |= CODEC_FLAG_10BIT_P010;
+        }
+        if self.low_latency {
+            flags |= CODEC_FLAG_LOW_LATENCY;
+        }
+        flags
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,8 +138,8 @@ pub fn read_i64(buf: &[u8], off: usize) -> Option<i64> {
     Some(i64::from_le_bytes(bytes))
 }
 
-pub fn encode_resp_ok(seq: u32, status: i32) -> [u8; 16] {
-    let mut out = [0u8; 16];
+pub fn encode_resp_ok(seq: u32, status: i32) -> [u8; core::mem::size_of::<VideoRespOk>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoRespOk>()];
     out[0..4].copy_from_slice(&VIDEO_RESP_OK.to_le_bytes());
     out[4..8].copy_from_slice(&seq.to_le_bytes());
     out[8..12].copy_from_slice(&status.to_le_bytes());
@@ -130,22 +147,27 @@ pub fn encode_resp_ok(seq: u32, status: i32) -> [u8; 16] {
 }
 
 pub fn encode_resp_caps(seq: u32, caps: &[NativeVideoCodecCap]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + caps.len() * 16);
+    let hdr_size = core::mem::size_of::<VideoRespCapsHeader>();
+    let cap_size = core::mem::size_of::<VideoCodecCapWire>();
+    let mut out = Vec::with_capacity(hdr_size + caps.len() * cap_size);
     out.extend_from_slice(&VIDEO_RESP_CAPS.to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(&(caps.len() as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     for cap in caps {
-        out.extend_from_slice(&cap.codec_id.to_le_bytes());
+        out.extend_from_slice(&cap.codec.wire_id().to_le_bytes());
         out.extend_from_slice(&cap.max_width.to_le_bytes());
         out.extend_from_slice(&cap.max_height.to_le_bytes());
-        out.extend_from_slice(&cap.flags.to_le_bytes());
+        out.extend_from_slice(&cap.wire_flags().to_le_bytes());
     }
     out
 }
 
-pub fn encode_evt_input_done(buf_index: u32, status: i32) -> [u8; 16] {
-    let mut out = [0u8; 16];
+pub fn encode_evt_input_done(
+    buf_index: u32,
+    status: i32,
+) -> [u8; core::mem::size_of::<VideoEvtInputDone>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoEvtInputDone>()];
     out[0..4].copy_from_slice(&VIDEO_EVT_INPUT_DONE.to_le_bytes());
     out[8..12].copy_from_slice(&buf_index.to_le_bytes());
     out[12..16].copy_from_slice(&status.to_le_bytes());
@@ -172,8 +194,10 @@ pub struct OutputReadyPayload {
     pub has_fence: bool,
 }
 
-pub fn encode_evt_output_ready(p: &OutputReadyPayload) -> [u8; 84] {
-    let mut out = [0u8; 84];
+pub fn encode_evt_output_ready(
+    p: &OutputReadyPayload,
+) -> [u8; core::mem::size_of::<VideoEvtOutputReady>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoEvtOutputReady>()];
     out[0..4].copy_from_slice(&VIDEO_EVT_OUTPUT_READY.to_le_bytes());
     out[8..12].copy_from_slice(&p.cap_index.to_le_bytes());
     out[12..16].copy_from_slice(&p.frame_handle.to_le_bytes());
@@ -209,8 +233,10 @@ pub struct SourceChangePayload {
     pub min_capture_bufs: u32,
 }
 
-pub fn encode_evt_source_change(p: &SourceChangePayload) -> [u8; 52] {
-    let mut out = [0u8; 52];
+pub fn encode_evt_source_change(
+    p: &SourceChangePayload,
+) -> [u8; core::mem::size_of::<VideoEvtSourceChange>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoEvtSourceChange>()];
     out[0..4].copy_from_slice(&VIDEO_EVT_SOURCE_CHANGE.to_le_bytes());
     out[8..12].copy_from_slice(&p.width.to_le_bytes());
     out[12..16].copy_from_slice(&p.height.to_le_bytes());
@@ -226,14 +252,14 @@ pub fn encode_evt_source_change(p: &SourceChangePayload) -> [u8; 52] {
     out
 }
 
-pub fn encode_evt_eos() -> [u8; 8] {
-    let mut out = [0u8; 8];
+pub fn encode_evt_eos() -> [u8; core::mem::size_of::<VideoMsgHeader>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoMsgHeader>()];
     out[0..4].copy_from_slice(&VIDEO_EVT_EOS.to_le_bytes());
     out
 }
 
-pub fn encode_evt_error(errno: i32) -> [u8; 12] {
-    let mut out = [0u8; 12];
+pub fn encode_evt_error(errno: i32) -> [u8; core::mem::size_of::<VideoEvtError>()] {
+    let mut out = [0u8; core::mem::size_of::<VideoEvtError>()];
     out[0..4].copy_from_slice(&VIDEO_EVT_ERROR.to_le_bytes());
     out[8..12].copy_from_slice(&errno.to_le_bytes());
     out
@@ -278,16 +304,18 @@ mod tests {
     fn encodes_caps_and_output_ready_layout() {
         let caps = [
             NativeVideoCodecCap {
-                codec_id: CODEC_H264,
+                codec: NativeVideoCodec::H264,
                 max_width: 3840,
                 max_height: 2160,
-                flags: CODEC_FLAG_LOW_LATENCY,
+                ten_bit_p010: false,
+                low_latency: true,
             },
             NativeVideoCodecCap {
-                codec_id: CODEC_HEVC,
+                codec: NativeVideoCodec::Hevc,
                 max_width: 3840,
                 max_height: 2160,
-                flags: CODEC_FLAG_10BIT_P010,
+                ten_bit_p010: true,
+                low_latency: false,
             },
         ];
         let encoded = encode_resp_caps(7, &caps);
@@ -296,7 +324,9 @@ mod tests {
         assert_eq!(read_u32(&encoded, 4), Some(7));
         assert_eq!(read_u32(&encoded, 8), Some(2));
         assert_eq!(read_u32(&encoded, 16), Some(CODEC_H264));
+        assert_eq!(read_u32(&encoded, 28), Some(CODEC_FLAG_LOW_LATENCY));
         assert_eq!(read_u32(&encoded, 32), Some(CODEC_HEVC));
+        assert_eq!(read_u32(&encoded, 44), Some(CODEC_FLAG_10BIT_P010));
 
         let out = encode_evt_output_ready(&OutputReadyPayload {
             cap_index: 3,
@@ -320,6 +350,7 @@ mod tests {
             },
             has_fence: true,
         });
+        assert_eq!(out.len(), 88);
         assert_eq!(read_u32(&out, 0), Some(VIDEO_EVT_OUTPUT_READY));
         assert_eq!(read_u32(&out, 12), Some(0xC000_0001));
         assert_eq!(read_i64(&out, 40), Some(33_333));

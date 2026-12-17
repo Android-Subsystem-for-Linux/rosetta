@@ -6,14 +6,16 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.parcel.hosted.ExecutorArguments
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.ProcessState
+import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.BossDatabase
+import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.TradeFactory
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.process.parcel.EmployeeId
-import com.github.asl.process.parcel.EmployeeLaunch
-import com.github.asl.process.parcel.ProcessState
-import com.github.asl.process.parcel.TradeKey
 import com.github.asl.sys.core.ExecutorTrade
 import java.io.File
 import java.util.ServiceLoader
@@ -77,7 +79,7 @@ class TradeFactoryTest {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorTrade.Arguments(2),
+            ExecutorArguments(2),
         )
         try {
             manager.reserve(launch, null, null)
@@ -87,10 +89,11 @@ class TradeFactoryTest {
             assertEquals(Process.myUid(), connected.description.uid)
             val reference = manager.reference(launch.id)
             assertTrue(reference.binder.isBinderAlive)
-            reference.service.stop(EmployeeId(UUID.randomUUID().toString()))
+            val referenceService = EmployeeControlBinder.asClient(reference.binder)
+            referenceService.stop(EmployeeId(UUID.randomUUID().toString()))
             assertEquals(
                 connected.description,
-                reference.service.connect().description,
+                referenceService.connect().description,
             )
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
@@ -117,7 +120,7 @@ class TradeFactoryTest {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorTrade.Arguments(2),
+            ExecutorArguments(2),
         )
         try {
             original.reserve(launch, null, null)
@@ -131,7 +134,7 @@ class TradeFactoryTest {
             assertEquals(reference.binder, adopted.binder)
             assertEquals(
                 connected.description,
-                adopted.service.connect().description,
+                EmployeeControlBinder.asClient(adopted.binder).connect().description,
             )
             replacement.stop(launch.id)
             replacement.awaitDeath(launch.id)
@@ -159,7 +162,7 @@ class TradeFactoryTest {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
             factory.key,
-            ExecutorTrade.Arguments(2),
+            ExecutorArguments(2),
         )
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->

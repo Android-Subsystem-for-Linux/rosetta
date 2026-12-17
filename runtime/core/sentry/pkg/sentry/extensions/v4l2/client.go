@@ -122,7 +122,7 @@ func (c *videoClient) sendRaw(payload []byte, fds ...int) error {
 
 func (c *videoClient) call(payload []byte, fds ...int) (videoReply, error) {
 	seq := c.seqCounter.Add(1)
-	put32(payload, 4, seq)
+	put32(payload, videoOffSeq, seq)
 	ch := make(chan videoReply, 1)
 	c.pendMu.Lock()
 	if c.closed {
@@ -169,7 +169,7 @@ func (c *videoClient) readLoop(fd int) {
 		if parseErr != nil {
 			continue
 		}
-		if n < 8 {
+		if n < videoMsgHdrSize {
 			hostdev.CloseFDs(fds)
 			continue
 		}
@@ -180,10 +180,10 @@ func (c *videoClient) readLoop(fd int) {
 }
 
 func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
-	opcode := u32At(msg, 0)
+	opcode := u32At(msg, videoOffOpcode)
 	switch opcode {
 	case videoRespOK, videoRespCaps:
-		seq := u32At(msg, 4)
+		seq := u32At(msg, videoOffSeq)
 		c.pendMu.Lock()
 		ch := c.pending[seq]
 		delete(c.pending, seq)
@@ -195,26 +195,26 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 		}
 	case videoEvtInputDone:
 		hostdev.CloseFDs(fds)
-		if c.sink != nil && len(msg) >= 16 {
-			c.sink.onInputDone(u32At(msg, 8), int32(u32At(msg, 12)))
+		if c.sink != nil && len(msg) >= videoEvtInputDoneSize {
+			c.sink.onInputDone(u32At(msg, videoEvtInDoneOffBufIndex), int32(u32At(msg, videoEvtInDoneOffStatus)))
 		}
 	case videoEvtOutputReady:
 		c.dispatchOutputReady(msg, fds)
 	case videoEvtSourceChange:
 		hostdev.CloseFDs(fds)
-		if c.sink != nil && len(msg) >= 52 {
+		if c.sink != nil && len(msg) >= videoEvtSourceChangeSize {
 			c.sink.onSourceChange(sourceChangeEvent{
-				width:          u32At(msg, 8),
-				height:         u32At(msg, 12),
-				cropLeft:       u32At(msg, 16),
-				cropTop:        u32At(msg, 20),
-				cropWidth:      u32At(msg, 24),
-				cropHeight:     u32At(msg, 28),
-				fourcc:         u32At(msg, 32),
-				colorStd:       u32At(msg, 36),
-				colorXfer:      u32At(msg, 40),
-				colorRange:     u32At(msg, 44),
-				minCaptureBufs: u32At(msg, 48),
+				width:          u32At(msg, videoEvtSrcOffWidth),
+				height:         u32At(msg, videoEvtSrcOffHeight),
+				cropLeft:       u32At(msg, videoEvtSrcOffCropLeft),
+				cropTop:        u32At(msg, videoEvtSrcOffCropTop),
+				cropWidth:      u32At(msg, videoEvtSrcOffCropWidth),
+				cropHeight:     u32At(msg, videoEvtSrcOffCropHeight),
+				fourcc:         u32At(msg, videoEvtSrcOffFourcc),
+				colorStd:       u32At(msg, videoEvtSrcOffColorStd),
+				colorXfer:      u32At(msg, videoEvtSrcOffColorXfer),
+				colorRange:     u32At(msg, videoEvtSrcOffColorRange),
+				minCaptureBufs: u32At(msg, videoEvtSrcOffMinCaptureBufs),
 			})
 		}
 	case videoEvtEOS:
@@ -224,8 +224,8 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 		}
 	case videoEvtError:
 		hostdev.CloseFDs(fds)
-		if c.sink != nil && len(msg) >= 12 {
-			err := errnoToError(int32(u32At(msg, 8)))
+		if c.sink != nil && len(msg) >= videoEvtErrorSize {
+			err := errnoToError(int32(u32At(msg, videoEvtErrOffErrno)))
 			if err == nil {
 				err = linuxerr.EIO
 			}
@@ -237,12 +237,12 @@ func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 }
 
 func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
-	if c.sink == nil || len(msg) < 84 {
+	if c.sink == nil || len(msg) < videoEvtOutputReadySize {
 		hostdev.CloseFDs(fds)
 		return
 	}
 	fenceFD := -1
-	hasFence := u32At(msg, 80) != 0
+	hasFence := u32At(msg, videoEvtOutOffHasFence) != 0
 	if hasFence && len(fds) >= 1 {
 		fenceFD = fds[0]
 		hostdev.CloseFDs(fds[1:])
@@ -250,23 +250,23 @@ func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
 		hostdev.CloseFDs(fds)
 	}
 	c.sink.onOutputReady(outputReadyEvent{
-		capIndex:    u32At(msg, 8),
-		frameHandle: u32At(msg, 12),
-		width:       u32At(msg, 16),
-		height:      u32At(msg, 20),
-		strideY:     u32At(msg, 24),
-		strideUV:    u32At(msg, 28),
-		uvOffset:    u32At(msg, 32),
-		fourcc:      u32At(msg, 36),
-		ptsUs:       i64At(msg, 40),
-		flags:       u32At(msg, 48),
-		cropLeft:    u32At(msg, 52),
-		cropTop:     u32At(msg, 56),
-		cropWidth:   u32At(msg, 60),
-		cropHeight:  u32At(msg, 64),
-		colorStd:    u32At(msg, 68),
-		colorXfer:   u32At(msg, 72),
-		colorRange:  u32At(msg, 76),
+		capIndex:    u32At(msg, videoEvtOutOffCapIndex),
+		frameHandle: u32At(msg, videoEvtOutOffFrameHandle),
+		width:       u32At(msg, videoEvtOutOffWidth),
+		height:      u32At(msg, videoEvtOutOffHeight),
+		strideY:     u32At(msg, videoEvtOutOffStrideY),
+		strideUV:    u32At(msg, videoEvtOutOffStrideUV),
+		uvOffset:    u32At(msg, videoEvtOutOffUVOffset),
+		fourcc:      u32At(msg, videoEvtOutOffFourcc),
+		ptsUs:       i64At(msg, videoEvtOutOffPtsUs),
+		flags:       u32At(msg, videoEvtOutOffFlags),
+		cropLeft:    u32At(msg, videoEvtOutOffCropLeft),
+		cropTop:     u32At(msg, videoEvtOutOffCropTop),
+		cropWidth:   u32At(msg, videoEvtOutOffCropWidth),
+		cropHeight:  u32At(msg, videoEvtOutOffCropHeight),
+		colorStd:    u32At(msg, videoEvtOutOffColorStd),
+		colorXfer:   u32At(msg, videoEvtOutOffColorXfer),
+		colorRange:  u32At(msg, videoEvtOutOffColorRange),
 		fenceFD:     fenceFD,
 	})
 }
@@ -282,52 +282,52 @@ func (c *videoClient) failPending(err error) {
 }
 
 func (c *videoClient) queryCaps() ([]codecCap, error) {
-	var req [8]byte
-	put32(req[:], 0, videoCmdQueryCaps)
+	var req [videoMsgHdrSize]byte
+	put32(req[:], videoOffOpcode, videoCmdQueryCaps)
 	rep, err := c.call(req[:])
 	if err != nil {
 		return nil, err
 	}
 	hostdev.CloseFDs(rep.fds)
-	if rep.opcode != videoRespCaps || len(rep.data) < 16 {
+	if rep.opcode != videoRespCaps || len(rep.data) < videoRespCapsHdrSize {
 		return nil, linuxerr.EIO
 	}
-	count := int(u32At(rep.data, 8))
-	if len(rep.data) < 16+count*16 {
+	count := int(u32At(rep.data, videoRespCapsOffCount))
+	if len(rep.data) < videoRespCapsHdrSize+count*videoCodecCapSize {
 		return nil, linuxerr.EIO
 	}
 	caps := make([]codecCap, 0, count)
 	for i := range count {
-		off := 16 + i*16
+		off := videoRespCapsHdrSize + i*videoCodecCapSize
 		caps = append(caps, codecCap{
-			codecID:   u32At(rep.data, off),
-			maxWidth:  u32At(rep.data, off+4),
-			maxHeight: u32At(rep.data, off+8),
-			flags:     u32At(rep.data, off+12),
+			codecID:   u32At(rep.data, off+videoCapOffCodecID),
+			maxWidth:  u32At(rep.data, off+videoCapOffMaxWidth),
+			maxHeight: u32At(rep.data, off+videoCapOffMaxHeight),
+			flags:     u32At(rep.data, off+videoCapOffFlags),
 		})
 	}
 	return caps, nil
 }
 
 func (c *videoClient) createDecoder(codecID, width, height, poolSize, flags uint32) error {
-	var req [28]byte
-	put32(req[:], 0, videoCmdCreate)
-	put32(req[:], 8, codecID)
-	put32(req[:], 12, width)
-	put32(req[:], 16, height)
-	put32(req[:], 20, poolSize)
-	put32(req[:], 24, flags)
+	var req [videoCreateReqSize]byte
+	put32(req[:], videoOffOpcode, videoCmdCreate)
+	put32(req[:], videoCreateOffCodecID, codecID)
+	put32(req[:], videoCreateOffWidth, width)
+	put32(req[:], videoCreateOffHeight, height)
+	put32(req[:], videoCreateOffPoolSize, poolSize)
+	put32(req[:], videoCreateOffFlags, flags)
 	return c.callOK(req[:])
 }
 
 func (c *videoClient) queueInput(bufIndex, offset, length, flags uint32, ptsUs int64, memfd int) error {
-	var req [32]byte
-	put32(req[:], 0, videoCmdQueueInput)
-	put32(req[:], 8, bufIndex)
-	put32(req[:], 12, offset)
-	put32(req[:], 16, length)
-	put32(req[:], 20, flags)
-	putI64(req[:], 24, ptsUs)
+	var req [videoQueueInputReqSize]byte
+	put32(req[:], videoOffOpcode, videoCmdQueueInput)
+	put32(req[:], videoQueueInOffBufIndex, bufIndex)
+	put32(req[:], videoQueueInOffOffset, offset)
+	put32(req[:], videoQueueInOffLength, length)
+	put32(req[:], videoQueueInOffFlags, flags)
+	putI64(req[:], videoQueueInOffPtsUs, ptsUs)
 	if memfd >= 0 {
 		return c.sendRaw(req[:], memfd)
 	}
@@ -335,9 +335,9 @@ func (c *videoClient) queueInput(bufIndex, offset, length, flags uint32, ptsUs i
 }
 
 func (c *videoClient) queueCapture(capIndex uint32, cpuMemfd int) error {
-	var req [12]byte
-	put32(req[:], 0, videoCmdQueueCapture)
-	put32(req[:], 8, capIndex)
+	var req [videoSlotReqSize]byte
+	put32(req[:], videoOffOpcode, videoCmdQueueCapture)
+	put32(req[:], videoSlotOffIndex, capIndex)
 	if cpuMemfd >= 0 {
 		return c.sendRaw(req[:], cpuMemfd)
 	}
@@ -345,34 +345,34 @@ func (c *videoClient) queueCapture(capIndex uint32, cpuMemfd int) error {
 }
 
 func (c *videoClient) releaseCapture(capIndex uint32) {
-	var req [12]byte
-	put32(req[:], 0, videoCmdReleaseCapture)
-	put32(req[:], 8, capIndex)
+	var req [videoSlotReqSize]byte
+	put32(req[:], videoOffOpcode, videoCmdReleaseCapture)
+	put32(req[:], videoSlotOffIndex, capIndex)
 	_ = c.sendRaw(req[:])
 }
 
 func (c *videoClient) flush() error {
-	var req [8]byte
-	put32(req[:], 0, videoCmdFlush)
+	var req [videoMsgHdrSize]byte
+	put32(req[:], videoOffOpcode, videoCmdFlush)
 	return c.callOK(req[:])
 }
 
 func (c *videoClient) drain() error {
-	var req [8]byte
-	put32(req[:], 0, videoCmdDrain)
+	var req [videoMsgHdrSize]byte
+	put32(req[:], videoOffOpcode, videoCmdDrain)
 	return c.callOK(req[:])
 }
 
 func (c *videoClient) readFrame(frameHandle uint32, dstFD int) error {
-	var req [12]byte
-	put32(req[:], 0, videoCmdReadFrame)
-	put32(req[:], 8, frameHandle)
+	var req [videoSlotReqSize]byte
+	put32(req[:], videoOffOpcode, videoCmdReadFrame)
+	put32(req[:], videoSlotOffIndex, frameHandle)
 	return c.callOK(req[:], dstFD)
 }
 
 func (c *videoClient) destroy() error {
-	var req [8]byte
-	put32(req[:], 0, videoCmdDestroy)
+	var req [videoMsgHdrSize]byte
+	put32(req[:], videoOffOpcode, videoCmdDestroy)
 	return c.callOK(req[:])
 }
 
@@ -382,8 +382,8 @@ func (c *videoClient) callOK(req []byte, fds ...int) error {
 		return err
 	}
 	hostdev.CloseFDs(rep.fds)
-	if rep.opcode != videoRespOK || len(rep.data) < 12 {
+	if rep.opcode != videoRespOK || len(rep.data) < videoRespOKOffStatus+4 {
 		return linuxerr.EIO
 	}
-	return errnoToError(int32(u32At(rep.data, 8)))
+	return errnoToError(int32(u32At(rep.data, videoRespOKOffStatus)))
 }

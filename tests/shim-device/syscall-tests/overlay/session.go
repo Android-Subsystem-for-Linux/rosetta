@@ -14,7 +14,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
 	"golang.org/x/sys/unix"
 )
 
@@ -40,7 +40,7 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if n, err := file.WriteAt(pattern, 8192); err != nil || n != len(pattern) {
 		return fmt.Errorf("initialize shared data: bytes=%d error=%w", n, err)
 	}
-	message, err := unix.Mmap(fd, 0, int(2*wire.PageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	message, err := unix.Mmap(fd, 0, int(2*hosted.PageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("map request/reply: %w", err)
 	}
@@ -49,8 +49,8 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	var ch mappingChannel
 	var dead atomic.Bool
 	ch.init(
-		(*wire.MappingRequest)(unsafe.Pointer(&message[wire.MappingRequestOffset])),
-		(*wire.MappingReply)(unsafe.Pointer(&message[wire.MappingReplyOffset])),
+		(*hosted.MappingRequest)(unsafe.Pointer(&message[hosted.MappingRequestOffset])),
+		(*hosted.MappingReply)(unsafe.Pointer(&message[hosted.MappingReplyOffset])),
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
