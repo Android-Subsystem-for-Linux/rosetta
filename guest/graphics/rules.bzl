@@ -29,6 +29,7 @@ def _graphics_assets_bundle_impl(ctx):
 
     inputs = [
         ctx.file._packer,
+        ctx.file._elf_audit,
         spec_file,
         ndk.llvm_strip,
         ndk.llvm_readelf,
@@ -47,6 +48,7 @@ def _graphics_assets_bundle_impl(ctx):
     spec = {
         "strip": ndk.llvm_strip.path,
         "readelf": ndk.llvm_readelf.path,
+        "elf_audit": ctx.file._elf_audit.path,
         "sysroot_dir": ctx.file._sysroot_marker.dirname,
         "mobileglues": ctx.file.mobileglues.path,
         "private_libs": private_map,
@@ -103,6 +105,7 @@ graphics_assets_bundle = rule(
         "license_files": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
+        "_elf_audit": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
         "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
         "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
     },

@@ -30,13 +30,16 @@ def _aidl_srcjar_impl(ctx):
     roots, all_aidl_files = _collect_aidl_inputs(ctx)
 
     script = """
-import os, subprocess, sys, tempfile, zipfile
+import os, subprocess, sys, tempfile
 
-aidl_bin, fw_aidl, out_jar = sys.argv[1:4]
-rest = sys.argv[4:]
+pack_zip, aidl_bin, fw_aidl, out_jar = sys.argv[1:5]
+rest = sys.argv[5:]
 sep = rest.index("--")
 includes = rest[:sep]
 srcs = rest[sep + 1:]
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(pack_zip)))
+from pack_zip import pack_directory
 
 with tempfile.TemporaryDirectory() as td:
     for src in srcs:
@@ -45,23 +48,12 @@ with tempfile.TemporaryDirectory() as td:
             cmd.append("-I" + inc)
         cmd.extend(["-o" + td, src])
         subprocess.run(cmd, check=True)
-    entries = []
-    for root, _, files in os.walk(td):
-        for fn in files:
-            if fn.endswith(".java"):
-                full = os.path.join(root, fn)
-                rel = os.path.relpath(full, td).replace(os.sep, "/")
-                entries.append((rel, full))
-    entries.sort()
-    with zipfile.ZipFile(out_jar, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rel, full in entries:
-            zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
-            with open(full, "rb") as f:
-                zf.writestr(zi, f.read())
+    pack_directory(td, out_jar, (".java",))
 """
     args = [
         "-c",
         script,
+        ctx.file._pack_zip.path,
         android_sdk.aidl.executable.path,
         android_sdk.framework_aidl.path,
         out_srcjar.path,
@@ -72,7 +64,7 @@ with tempfile.TemporaryDirectory() as td:
         progress_message = "Compiling AIDL interfaces to srcjar for %{label}",
         executable = py_exe,
         arguments = args,
-        inputs = depset([android_sdk.framework_aidl], transitive = [all_aidl_files]),
+        inputs = depset([ctx.file._pack_zip, android_sdk.framework_aidl], transitive = [all_aidl_files]),
         tools = [android_sdk.aidl],
         outputs = [out_srcjar],
     )
@@ -89,6 +81,7 @@ aidl_srcjar = rule(
         "parcelables": attr.label_list(allow_files = [".aidl"]),
         "import_root": attr.string(default = "src/main/aidl"),
         "deps": attr.label_list(providers = [AidlInfo]),
+        "_pack_zip": attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
     },
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",

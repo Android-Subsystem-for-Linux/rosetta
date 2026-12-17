@@ -1,0 +1,15 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "adb",
+    srcs = ["adb.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb",
+)
+
+go_test(
+    name = "adb_test",
+    srcs = ["adb_test.go"],
+    embed = [":adb"],
+)

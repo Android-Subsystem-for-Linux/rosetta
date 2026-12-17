@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 // fixtures runs the targets that need host fixtures in the app's SELinux domain or a fresh
@@ -28,7 +30,7 @@ func (r *upstreamRun) fixtures(targets []string, plans map[string]upstreamPlan) 
 			return nil, err
 		}
 		name := "fixture-" + target + ".json"
-		if _, err := r.d.output("push", local, r.d.path(name)); err != nil {
+		if _, err := r.d.Output("push", local, r.d.path(name)); err != nil {
 			return nil, err
 		}
 		if _, err := r.d.runAs("cp", r.d.path(name), "files/upstream-inputs/"+target+".json"); err != nil {
@@ -78,7 +80,7 @@ func (r *upstreamRun) instrument(arguments []string, budget time.Duration) strin
 		return err.Error()
 	}
 	defer func() { _ = log.Close() }()
-	command := r.d.adb("shell", quote(arguments))
+	command := r.d.Command("shell", adb.Quote(arguments))
 	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
 		return err.Error()
@@ -92,7 +94,7 @@ func (r *upstreamRun) instrument(arguments []string, budget time.Duration) strin
 // retrieveFixtures copies the reports and logs the test APK wrote under files/upstream-fixtures.
 func (r *upstreamRun) retrieveFixtures(targets []string) error {
 	var archive bytes.Buffer
-	command := r.d.adb("exec-out", "run-as", appPackage, "tar", "-C", "files", "-cf", "-", "upstream-fixtures")
+	command := r.d.Command("exec-out", "run-as", appPackage, "tar", "-C", "files", "-cf", "-", "upstream-fixtures")
 	command.Stdout = &archive
 	_ = command.Run() // a missing directory leaves the reports missing, which fails the targets
 	if err := os.WriteFile(filepath.Join(r.t.report, "fixtures.tar"), archive.Bytes(), 0o644); err != nil {

@@ -288,12 +288,7 @@ func compareRuns(policy *upstreamPolicy, previous, current []targetReport, sets 
 	}
 	accepted := formal >= minimumPass
 	fmt.Printf("上游声明目标通过 %d/%d（下限 %d）\n补充诊断通过 %d/%d\n", formal, declared, minimumPass, supplemental, extra)
-	names := make([]string, 0, len(sets))
-	for name := range sets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range sortedMapKeys(sets) {
 		var missing, regressed []string
 		for _, target := range sets[name] {
 			switch {

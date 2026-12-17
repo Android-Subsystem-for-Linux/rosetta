@@ -151,7 +151,6 @@ def main() -> int:
         ws,
         [
             "bazel/toolchains/smoke",
-            "framework/compat/bionic",
             "framework/oboe",
             "framework/pulseaudio",
             "guest/graphics",

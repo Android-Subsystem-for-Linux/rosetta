@@ -5,8 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+)
+
+var (
+	reAslLayer    = regexp.MustCompile(`AslLayer-\d+`)
+	reAslFallback = regexp.MustCompile(`AslFallback`)
+	reEglMtrack   = regexp.MustCompile(`EGL mtrack\s+(\d+)`)
 )
 
 type gfxRecord struct {
@@ -303,4 +311,80 @@ func summarizeNativeVsGuest(nativePath, guestPath string) (string, error) {
 		lines = append(lines, fmt.Sprintf("| %s | %s | %s | %s | %s |", name, natCol, gstCol, status, note))
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+func parseSurfaceFlingerLayers(dump string) (layers, fallbacks int) {
+	// Prefer the active HWC layers table so hidden/retained child SurfaceControls (such as an
+	// invisible AslFallback slot kept after switching back to Tier 1 direct scanout) are not
+	// miscounted as actively composited layers.
+	lines := strings.Split(dump, "\n")
+	hasHwcSection := strings.Contains(dump, "HWC layers:")
+	seenLayers := map[string]struct{}{}
+	seenFallbacks := map[string]struct{}{}
+	inHwc := !hasHwcSection
+	for _, line := range lines {
+		if hasHwcSection {
+			if strings.Contains(line, "HWC layers:") {
+				inHwc = true
+				continue
+			}
+			if inHwc && (strings.TrimSpace(line) == "" ||
+				strings.HasPrefix(line, "Planner") ||
+				strings.HasPrefix(line, "h/w composer state:")) {
+				inHwc = false
+				continue
+			}
+		}
+		if !inHwc {
+			continue
+		}
+		if m := reAslLayer.FindString(line); m != "" {
+			seenLayers[m] = struct{}{}
+		}
+		if reAslFallback.MatchString(line) {
+			seenFallbacks["AslFallback"] = struct{}{}
+		}
+	}
+	return len(seenLayers), len(seenFallbacks)
+}
+
+func parseEglMtrackKiB(meminfo string) (int64, bool, error) {
+	m := reEglMtrack.FindStringSubmatch(meminfo)
+	if len(m) < 2 {
+		return 0, false, nil
+	}
+	v, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, false, err
+	}
+	return v, true, nil
+}
+
+type desktopAuditReport struct {
+	Desktop      string   `json:"desktop"`
+	AslLayers    int      `json:"sf_asl_layer"`
+	AslFallback  int      `json:"sf_asl_fallback"`
+	BadAllocHits int      `json:"egl_bad_alloc_hits"`
+	NoFboHits    int      `json:"offscreen_no_fbo_hits"`
+	GlErr500Hits int      `json:"gl_error_0x500_hits"`
+	TopSnippet   []string `json:"top_snippet"`
+}
+
+func (a desktopAuditReport) summary() string {
+	return fmt.Sprintf(
+		"- SurfaceFlinger: AslLayer=%d, AslFallback=%d\n"+
+			"- Logcat anomalies: EGL_BAD_ALLOC=%d, OffscreenQuickView=%d, GL_error_0x500=%d\n",
+		a.AslLayers, a.AslFallback, a.BadAllocHits, a.NoFboHits, a.GlErr500Hits,
+	)
+}
+
+func extractGfxJSONL(raw string) []string {
+	var lines []string
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"suite":"gfx"`) {
+			lines = append(lines, trimmed)
+		}
+	}
+	return lines
 }

@@ -134,7 +134,6 @@ remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
     build_file_substitutions = {
-        "@@EXECINFO_DEP@@": "@@//framework/compat/bionic:execinfo",
         "@@LTDL_STUB_DEP@@": "@@//framework/pulseaudio:ltdl_stub",
         "@@LTDL_HEADER@@": "@@//framework/pulseaudio:ltdl.h",
     },
@@ -885,7 +884,6 @@ crate.from_cargo(
         "//tools/shim-cache-dict:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",
-        "//tools/xta64-elf-patch:Cargo.toml",
     ],
     supported_platform_triples = [
         "aarch64-apple-darwin",
@@ -929,22 +927,8 @@ use_repo(
 register_toolchains("//framework/compat/webview:all")
 
 # ---------------------------------------------------------------------------
-# 6. Buf (cross-platform lazy toolchain), devtools Python wheels (uv.lock), and read-only submodule repos
+# 6. Buildifier, devtools Python wheels (uv.lock), and read-only submodule repos
 # ---------------------------------------------------------------------------
-buf = use_extension("//bazel/toolchains/buf:extensions.bzl", "buf")
-buf.toolchain(version = "1.76.0")
-use_repo(
-    buf,
-    "buf_darwin_arm64",
-    "buf_darwin_x86_64",
-    "buf_linux_aarch64",
-    "buf_linux_x86_64",
-    "buf_windows_arm64",
-    "buf_windows_x86_64",
-)
-
-register_toolchains("//bazel/toolchains/buf:all")
-
 buildifier = use_extension("//bazel/toolchains/buildifier:extensions.bzl", "buildifier")
 buildifier.toolchain(version = "10.3.0")
 use_repo(

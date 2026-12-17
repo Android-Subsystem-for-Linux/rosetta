@@ -19,7 +19,7 @@ gvisor_descriptor(
 devtools_py_proto(
     name = "py_proto",
     binpb = ":sandbox_options_binpb",
-    buf_yaml = "//contracts/proto:buf.yaml",
+    import_root = "contracts/proto",
     out_dir = "build/generated/proto",
     plugin_packages = ["@devtools_py//:runtime"],
     plugin_roots = ["@devtools_py//:runtime_roots"],

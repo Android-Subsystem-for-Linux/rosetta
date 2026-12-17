@@ -1,9 +1,6 @@
 package main
 
-import (
-	"fmt"
-	"path/filepath"
-)
+import "fmt"
 
 func runAudioTests(t *tool, arguments []string) error {
 	set := t.flags("[-binary FILE] [-- TEST_ARGS]")
@@ -22,30 +19,12 @@ func runAudioTests(t *tool, arguments []string) error {
 			return err
 		}
 	}
-	if err := t.recordDigests(tests); err != nil {
-		return err
-	}
-	d, err := t.open()
-	if err != nil {
-		return err
-	}
-	defer d.close()
-	if err := d.push(tests, "audio-tests"); err != nil {
-		return err
-	}
-	if err := t.pushAndroidLibs(d, "android_release",
-		"//bazel/toolchains/ndk:libc++_shared_so",
-		"//framework/oboe:liboboe_so",
-	); err != nil {
-		return err
-	}
-	argv := append(
-		[]string{"env", "LD_LIBRARY_PATH=" + d.dir},
-		t.taskset([]string{d.path("audio-tests"), "--test-threads=1", "--nocapture"})...,
-	)
-	code, err := d.runLogged(append(argv, set.Args()...), filepath.Join(t.report, "device.log"))
-	if err != nil {
-		return err
-	}
-	return status(code)
+	return t.pushAndRunNative(nativeRunSpec{
+		files:       []pushFile{{remote: "audio-tests", local: tests}},
+		libConfig:   "android_release",
+		androidLibs: []string{"//bazel/toolchains/ndk:libc++_shared_so", "//framework/oboe:liboboe_so"},
+		buildCmd: func(d *device) []string {
+			return append([]string{d.path("audio-tests"), "--test-threads=1", "--nocapture"}, set.Args()...)
+		},
+	})
 }

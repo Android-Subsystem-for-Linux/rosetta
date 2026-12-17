@@ -18,7 +18,7 @@ from ..h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
 from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line, trim_space
 from ..net_addr import close_server, listen_unix_socket, remove_unix_socket
 from ..npipe_win import NamedPipeConn, NamedPipeServer
-from ..platform_util import CancelToken, is_windows
+from ..platform_util import CancelError, CancelToken, is_windows
 from ..subprocess_util import exec_file
 
 _TUNNEL_REMOTE = "localabstract:com.github.asl.rosetta.docker"
@@ -398,31 +398,25 @@ async def _relay_docker_conn(
                 if not await stream.write(chunk):
                     raise H2StreamError("remote write failed")
 
+        async def _wait_relay() -> None:
+            pending: set[asyncio.Task[None]] = {r2l, l2r}
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    if task.cancelled() or task.exception() is not None:
+                        conn_cancel.cancel("relay error")
+                        return
+
         unreg_abort = conn_cancel.add_callback(stream.close)
         r2l = asyncio.create_task(_remote_to_local())
         l2r = asyncio.create_task(_local_to_remote())
-        can_task = asyncio.create_task(conn_cancel.wait())
         try:
-            pending: set[asyncio.Task[None]] = {r2l, l2r}
-            while pending:
-                wait_set: set[asyncio.Task[None]] = set(pending)
-                if not can_task.done():
-                    wait_set.add(can_task)
-                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
-                if can_task in done:
-                    break
-                failed = False
-                for task in done:
-                    pending.discard(task)
-                    if task.cancelled() or task.exception() is not None:
-                        failed = True
-                if failed:
-                    conn_cancel.cancel("relay error")
-                    break
+            try:
+                await CancelToken.race(_wait_relay(), conn_cancel)
+            except CancelError:
+                pass
         finally:
             unreg_abort()
-            if not can_task.done():
-                can_task.cancel()
             for task in (r2l, l2r):
                 if not task.done():
                     task.cancel()
@@ -430,7 +424,7 @@ async def _relay_docker_conn(
             try:
                 await local.close()
             finally:
-                await asyncio.gather(r2l, l2r, can_task, return_exceptions=True)
+                await asyncio.gather(r2l, l2r, return_exceptions=True)
     finally:
         unlink()
 

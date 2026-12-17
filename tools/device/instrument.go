@@ -15,9 +15,9 @@ func runInstrumentation(t *tool, arguments []string) error {
 	if set.NArg() != 1 || t.serial == "" {
 		return fmt.Errorf("instrument requires a device serial and one JUnit class or method")
 	}
-	d := device{serial: t.serial}
+	d := t.newDevice()
 	log := filepath.Join(t.report, "instrumentation.log")
-	code, err := d.runLogged([]string{"am", "instrument", "-w", "-e", "class", set.Arg(0), testPackage + "/androidx.test.runner.AndroidJUnitRunner"}, log)
+	code, err := d.RunLogged([]string{"am", "instrument", "-w", "-e", "class", set.Arg(0), testPackage + "/androidx.test.runner.AndroidJUnitRunner"}, log)
 	if err != nil {
 		return err
 	}

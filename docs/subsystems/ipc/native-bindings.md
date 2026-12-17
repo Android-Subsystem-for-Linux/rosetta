@@ -113,7 +113,7 @@ flowchart TB
     Prost --> Rust["runtime/core/shim<br/>Executor 引导协议"]
 ```
 
-- **Go（`runtime/core/sentry`）**：Bazel 通过 `//bazel/toolchains/buf`（跨平台惰性工具链）、`protoc-gen-go` 与 `protoc-gen-go-grpc` 直接生成 Go 代码喂给 `rules_go`。
+- **Go（`runtime/core/sentry`）**：Bazel 通过 `//bazel/rules:go_proto.bzl` 直接调用固定版本 `protoc`、`protoc-gen-go` 与 `protoc-gen-go-grpc` 生成 Go 代码喂给 `rules_go`。
 - **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/android` 与 `//devtools/android` 消费。
 - **Python（`devtools/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
 - **Rust（`runtime/core/shim`）**：`build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。

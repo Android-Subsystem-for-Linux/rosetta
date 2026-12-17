@@ -4,9 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 // runShim runs the shim library tests on the device, by default capturing and decoding every
@@ -40,60 +40,24 @@ func runShim(t *tool, arguments []string) error {
 			return err
 		}
 	}
-	if err := t.recordDigests(tests); err != nil {
-		return err
-	}
-	d, err := t.open()
-	if err != nil {
-		return err
-	}
-	defer d.close()
-	if err := d.push(tests, "tests"); err != nil {
-		return err
-	}
-	if err := t.pushAndroidLibs(d, cfg, "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
-		return err
-	}
-	argv := []string{"env", "LD_LIBRARY_PATH=" + d.dir}
-	if *emission {
-		argv = append(argv, "SHIM_EMIT_DIR="+d.path("emission"))
-	}
-	argv = append(append(argv, environment...), t.taskset([]string{d.path("tests"), "--test-threads=1", "--nocapture"})...)
-	code, err := d.runLogged(append(argv, set.Args()...), filepath.Join(t.report, "device.log"))
-	if err != nil {
-		return err
-	}
-	if *emission {
-		if err := t.retrieveEmission(d, true); err != nil {
-			if code != 0 {
-				fmt.Fprintf(os.Stderr, "warning: retrieve emission after failure (exit %d): %v\n", code, err)
-				return status(code)
-			}
-			return err
-		}
-	}
-	return status(code)
-}
-
-// recordDigests writes the SHA-256 of the executables that ran into the report.
-func (t *tool) recordDigests(paths ...string) error {
-	var lines strings.Builder
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(data)
-		fmt.Fprintf(&lines, "%s  %s\n", hex.EncodeToString(sum[:]), path)
-	}
-	return os.WriteFile(filepath.Join(t.report, "binaries.sha256"), []byte(lines.String()), 0o644)
+	return t.pushAndRunNative(nativeRunSpec{
+		files:       []pushFile{{remote: "tests", local: tests}},
+		libConfig:   cfg,
+		androidLibs: []string{"//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"},
+		env:         environment,
+		buildCmd: func(d *device) []string {
+			return append([]string{d.path("tests"), "--test-threads=1", "--nocapture"}, set.Args()...)
+		},
+		emission:    *emission,
+		warnEmitErr: true,
+	})
 }
 
 // retrieveEmission keeps the raw artifacts as emission.tar.gz; with inspect it also decodes
 // every distinct code blob with the NDK LLVM in a scratch directory.
 func (t *tool) retrieveEmission(d *device, inspect bool) error {
 	archive := filepath.Join(t.report, "emission.tar.gz")
-	if _, err := d.output("shell", quote([]string{"tar", "-czf", d.path("emission.tar.gz"), "-C", d.path("emission"), "."})); err != nil {
+	if _, err := d.Output("shell", adb.Quote([]string{"tar", "-czf", d.path("emission.tar.gz"), "-C", d.path("emission"), "."})); err != nil {
 		return err
 	}
 	if err := d.pull("emission.tar.gz", archive); err != nil || !inspect {

@@ -1,19 +1,17 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 const (
@@ -104,27 +102,27 @@ func (r *gpubenchRunner) prepareNativeDataCache(label, tarPath, destDir, remoteT
 		return fmt.Errorf("fingerprint %s data tar: %w", label, err)
 	}
 	stampFile := destDir + "/.stamp"
-	if existing, err := r.d.shell("cat", stampFile); err == nil && strings.TrimSpace(existing) == stamp {
-		if _, err := r.d.shell("test", "-d", destDir+"/config"); err == nil {
+	if existing, err := r.d.Shell("cat", stampFile); err == nil && strings.TrimSpace(existing) == stamp {
+		if _, err := r.d.Shell("test", "-d", destDir+"/config"); err == nil {
 			fmt.Fprintf(os.Stderr, "gpubench: reusing cached native %s data (%s)\n", label, stamp[:16])
 			return nil
 		}
 	}
 	fmt.Fprintf(os.Stderr, "gpubench: pushing and extracting %s data to %s...\n", label, destDir)
 	remoteTar := gpubenchPersistentDir + "/" + remoteTarName
-	if _, err := r.d.shell("sh", "-c", fmt.Sprintf("rm -rf %s && mkdir -p %s",
-		quote([]string{destDir}), quote([]string{destDir}))); err != nil {
+	if _, err := r.d.Shell("sh", "-c", fmt.Sprintf("rm -rf %s && mkdir -p %s",
+		adb.Quote([]string{destDir}), adb.Quote([]string{destDir}))); err != nil {
 		return err
 	}
-	if _, err := r.d.output("push", tarPath, remoteTar); err != nil {
+	if _, err := r.d.Output("push", tarPath, remoteTar); err != nil {
 		return err
 	}
-	if _, err := r.d.shell("tar", "-xf", remoteTar, "-C", destDir); err != nil {
-		_, _ = r.d.shell("rm", "-f", remoteTar)
+	if _, err := r.d.Shell("tar", "-xf", remoteTar, "-C", destDir); err != nil {
+		_, _ = r.d.Shell("rm", "-f", remoteTar)
 		return fmt.Errorf("extract %s data on device: %w", label, err)
 	}
-	_, _ = r.d.shell("rm", "-f", remoteTar)
-	_, err = r.d.shell("sh", "-c", fmt.Sprintf("printf '%%s\\n' %s > %s", quote([]string{stamp}), quote([]string{stampFile})))
+	_, _ = r.d.Shell("rm", "-f", remoteTar)
+	_, err = r.d.Shell("sh", "-c", fmt.Sprintf("printf '%%s\\n' %s > %s", adb.Quote([]string{stamp}), adb.Quote([]string{stampFile})))
 	return err
 }
 
@@ -158,60 +156,6 @@ func (r *gpubenchRunner) imageContentDigest(libcPath, busyboxPath string) (strin
 		_, _ = fmt.Fprintf(h, "%s:%s\n", filepath.Base(p), stamp)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16], nil
-}
-
-func (dt *dockerTunnel) imageLabel(ref, key string) (string, bool, error) {
-	data, code, err := dt.doJSON(http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, 15*time.Second)
-	if err != nil || code == http.StatusNotFound {
-		return "", false, err
-	}
-	if code != http.StatusOK {
-		return "", false, fmt.Errorf("inspect image %s status=%d body=%s", ref, code, string(data))
-	}
-	var inspected struct {
-		Config struct {
-			Labels map[string]string `json:"Labels"`
-		} `json:"Config"`
-	}
-	if err := json.Unmarshal(data, &inspected); err != nil {
-		return "", false, err
-	}
-	val, ok := inspected.Config.Labels[key]
-	return val, ok, nil
-}
-
-func (dt *dockerTunnel) importImageFile(repo, tag, tarPath string, labels map[string]string, timeout time.Duration) error {
-	f, err := os.Open(tarPath)
-	if err != nil {
-		return fmt.Errorf("open image tar %s: %w", tarPath, err)
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	q := url.Values{"fromSrc": {"-"}, "repo": {repo}, "tag": {tag}}
-	for k, v := range labels {
-		q.Add("changes", fmt.Sprintf("LABEL %s=%s", k, v))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker/images/create?"+q.Encode(), f)
-	if err != nil {
-		return err
-	}
-	req.ContentLength = fi.Size()
-	req.Header.Set("Content-Type", "application/x-tar")
-	resp, err := dt.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("docker image import: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"error"`) {
-		return fmt.Errorf("docker image import status=%d body=%s", resp.StatusCode, string(body))
-	}
-	return nil
 }
 
 func (r *gpubenchRunner) runGfxbench4Round(side string, round int) (markRunResult, error) {

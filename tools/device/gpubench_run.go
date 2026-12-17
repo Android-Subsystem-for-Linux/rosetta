@@ -1,15 +1,10 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
-	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -156,26 +151,24 @@ func (r *gpubenchRunner) execute() error {
 	var sections []string
 	for _, s := range suites {
 		allResults[s] = map[string][]markRunResult{"native": {}, "guest": {}}
-		for round := range r.rounds {
-			sides := []string{"native", "guest"}
-			if round%2 == 1 {
-				slices.Reverse(sides)
+		err = runBenchmarkRounds(r.rounds, nil, []string{"native", "guest"}, func(round int, _, side string) error {
+			var res markRunResult
+			switch s {
+			case "gfxbench4":
+				res, err = r.runGfxbench4Round(side, round)
+			case "gfxbench5":
+				res, err = r.runGfxbench5Round(side, round)
+			default:
+				res, err = r.runVkmarkOne(side, round)
 			}
-			for _, side := range sides {
-				var res markRunResult
-				switch s {
-				case "gfxbench4":
-					res, err = r.runGfxbench4Round(side, round)
-				case "gfxbench5":
-					res, err = r.runGfxbench5Round(side, round)
-				default:
-					res, err = r.runVkmarkOne(side, round)
-				}
-				if err != nil {
-					return fmt.Errorf("%s round %d %s: %w", s, round, side, err)
-				}
-				allResults[s][side] = append(allResults[s][side], res)
+			if err != nil {
+				return fmt.Errorf("%s round %d %s: %w", s, round, side, err)
 			}
+			allResults[s][side] = append(allResults[s][side], res)
+			return nil
+		}, nil)
+		if err != nil {
+			return err
 		}
 		sections = append(sections, summarizeGPUBench(s, allResults[s]["native"], allResults[s]["guest"]))
 	}
@@ -212,15 +205,11 @@ func (r *gpubenchRunner) buildArtifacts() error {
 }
 
 func (r *gpubenchRunner) prepareDevice() error {
-	if out, err := r.d.shell("dumpsys", "power"); err == nil && !strings.Contains(out, "mWakefulness=Awake") {
-		_, _ = r.d.shell("input", "keyevent", "KEYCODE_WAKEUP")
-		_, _ = r.d.shell("wm", "dismiss-keyguard")
-		time.Sleep(400 * time.Millisecond)
-	}
-	if _, err := r.d.shell("am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
+	r.d.EnsureScreenAwake()
+	if err := r.d.startMainActivity(); err != nil {
 		return err
 	}
-	if _, err := r.d.shell("mkdir", "-p", r.d.path("ws"), r.d.path("vkmark-data")); err != nil {
+	if _, err := r.d.Shell("mkdir", "-p", r.d.path("ws"), r.d.path("vkmark-data")); err != nil {
 		return err
 	}
 	if err := r.d.push(r.artifacts[targetAndroidLibcxx], "libc++_shared.so"); err != nil {
@@ -256,38 +245,32 @@ func (r *gpubenchRunner) prepareDevice() error {
 		if err := r.d.push(r.artifacts[targetVkmarkDataTar], "vkmark_data.tar"); err != nil {
 			return err
 		}
-		if _, err := r.d.shell("tar", "-xf", r.d.path("vkmark_data.tar"), "-C", r.d.path("vkmark-data")); err != nil {
+		if _, err := r.d.Shell("tar", "-xf", r.d.path("vkmark_data.tar"), "-C", r.d.path("vkmark-data")); err != nil {
 			return fmt.Errorf("extract vkmark_data.tar on device: %w", err)
 		}
-		_, _ = r.d.shell("rm", "-f", r.d.path("vkmark_data.tar"))
+		_, _ = r.d.Shell("rm", "-f", r.d.path("vkmark_data.tar"))
 	}
-	if _, err := r.d.shell(append([]string{"chmod", "755"}, chmodPaths...)...); err != nil {
+	if _, err := r.d.Shell(append([]string{"chmod", "755"}, chmodPaths...)...); err != nil {
 		return err
 	}
-	installed, _ := r.d.installed(appPackage)
-	model, _ := r.d.shell("getprop", "ro.product.model")
-	soc, _ := r.d.shell("getprop", "ro.soc.model")
-	sdk, _ := r.d.shell("getprop", "ro.build.version.sdk")
-	dump, _ := r.d.shell("dumpsys", "package", appPackage)
-	commit, _ := exec.Command("git", "-C", r.t.root, "rev-parse", "HEAD").Output()
-	return writeJSON(filepath.Join(r.t.report, "identity.json"), map[string]any{
-		"device": r.t.serial, "model": model, "soc": soc, "sdk": sdk,
-		"git_commit": strings.TrimSpace(string(commit)), "apk_sha256": installed,
-		"debuggable": strings.Contains(dump, "DEBUGGABLE"),
-		"suite":      r.suite, "scenes": r.scenes, "scenes5": r.scenes5, "play_time_ms": r.playTimeMs,
-		"texture_type": r.textureType, "size": r.size, "duration": r.duration,
-		"rounds": r.rounds, "mask": r.t.mask,
-	})
+	meta, _ := r.t.collectDeviceMeta(r.d, appPackage, false)
+	identity := meta.gfxIdentity()
+	identity["suite"] = r.suite
+	identity["scenes"] = r.scenes
+	identity["scenes5"] = r.scenes5
+	identity["play_time_ms"] = r.playTimeMs
+	identity["texture_type"] = r.textureType
+	identity["size"] = r.size
+	identity["duration"] = r.duration
+	identity["rounds"] = r.rounds
+	identity["mask"] = r.t.mask
+	return writeJSON(filepath.Join(r.t.report, "identity.json"), identity)
 }
 
 func (r *gpubenchRunner) importImage() error {
-	libcPath, err := resolveRunfile(rlocGuestLibc)
+	libcPath, busyboxPath, err := resolveGlibcAndBusybox()
 	if err != nil {
-		return fmt.Errorf("resolve guest glibc runfile: %w", err)
-	}
-	busyboxPath, err := resolveRunfile(rlocBusybox)
-	if err != nil {
-		return fmt.Errorf("resolve busybox runfile: %w", err)
+		return err
 	}
 	digest, err := r.imageContentDigest(libcPath, busyboxPath)
 	if err != nil {
@@ -301,139 +284,57 @@ func (r *gpubenchRunner) importImage() error {
 	if err != nil {
 		return fmt.Errorf("create temp image tar: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := r.writeImageTar(tmp, filepath.Dir(libcPath), busyboxPath); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := writeTarFile(tmpPath, 0, 0, r.buildImageTar); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "gpubench: importing container image %s (digest=%s)...\n", gpubenchImageRef, digest)
-	return r.docker.importImageFile(gpubenchImageRepo, gpubenchImageTag, tmp.Name(),
+	return r.docker.importImageFile(gpubenchImageRepo, gpubenchImageTag, tmpPath,
 		map[string]string{gpubenchDigestLabel: digest}, 10*time.Minute)
 }
 
-func (r *gpubenchRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) error {
-	tw := tar.NewWriter(w)
-	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
-	if err := arch.directories("bin", "etc", "lib", "lib/aarch64-linux-gnu", "lib64",
-		"proc", "sys", "dev", "tmp", "mnt", "usr", "usr/lib", "usr/lib/vkmark",
-		"usr/share", "usr/share/gfxbench4", "usr/share/gfxbench5", "usr/share/vkmark"); err != nil {
+func (r *gpubenchRunner) buildImageTar(b *tarBuilder) error {
+	extraDirs := []string{"usr", "usr/lib", "usr/lib/vkmark", "usr/share", "usr/share/gfxbench4", "usr/share/gfxbench5", "usr/share/vkmark"}
+	if err := b.addGlibcAndBusybox(extraDirs, []string{"sh", "sleep", "rm", "cat", "ls"}); err != nil {
 		return err
-	}
-	for name, text := range upstreamEtc {
-		if err := arch.file("etc/"+name, []byte(text), 0o644); err != nil {
-			return err
-		}
-	}
-	entries, err := os.ReadDir(libDir)
-	if err != nil {
-		return fmt.Errorf("read guest glibc dir %s: %w", libDir, err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.Contains(entry.Name(), ".so") {
-			continue
-		}
-		if err := arch.copy("lib/"+entry.Name(), filepath.Join(libDir, entry.Name())); err != nil {
-			return err
-		}
-		if err := arch.symlink("lib/aarch64-linux-gnu/"+entry.Name(), "../"+entry.Name()); err != nil {
-			return err
-		}
-	}
-	if err := arch.copy("bin/busybox", busyboxPath); err != nil {
-		return err
-	}
-	for _, applet := range []string{"sh", "sleep", "rm", "cat", "ls"} {
-		if err := arch.symlink("bin/"+applet, "busybox"); err != nil {
-			return err
-		}
 	}
 	if r.hasSuite("gfxbench4") {
-		if err := arch.copy("bin/gfxbench4", r.artifacts[targetGfxbench4Linux]); err != nil {
+		if err := b.copyFile("bin/gfxbench4", r.artifacts[targetGfxbench4Linux]); err != nil {
 			return err
 		}
-		if err := copyTarIntoArchive(arch, r.artifacts[targetGfxbench4DataTar], "usr/share/gfxbench4"); err != nil {
+		if err := b.addTarRegFiles(r.artifacts[targetGfxbench4DataTar], "usr/share/gfxbench4"); err != nil {
 			return err
 		}
 	}
 	if r.hasSuite("gfxbench5") {
-		if err := arch.copy("bin/gfxbench5", r.artifacts[targetGfxbench5Linux]); err != nil {
+		if err := b.copyFile("bin/gfxbench5", r.artifacts[targetGfxbench5Linux]); err != nil {
 			return err
 		}
-		if err := copyTarIntoArchive(arch, r.artifacts[targetGfxbench5DataTar], "usr/share/gfxbench5"); err != nil {
+		if err := b.addTarRegFiles(r.artifacts[targetGfxbench5DataTar], "usr/share/gfxbench5"); err != nil {
 			return err
 		}
 	}
 	if r.hasSuite("vkmark") {
-		if err := arch.copy("bin/vkmark", r.artifacts[targetVkmarkLinux]); err != nil {
+		if err := b.copyFile("bin/vkmark", r.artifacts[targetVkmarkLinux]); err != nil {
 			return err
 		}
-		if err := arch.copy("usr/lib/vkmark/offscreen.so", r.artifacts[targetOffscreenLinux]); err != nil {
+		if err := b.copyFile("usr/lib/vkmark/offscreen.so", r.artifacts[targetOffscreenLinux]); err != nil {
 			return err
 		}
-		if err := copyTarIntoArchive(arch, r.artifacts[targetVkmarkDataTar], "usr/share/vkmark"); err != nil {
+		if err := b.addTarRegFiles(r.artifacts[targetVkmarkDataTar], "usr/share/vkmark"); err != nil {
 			return err
 		}
 	}
-	return tw.Close()
-}
-
-func copyTarIntoArchive(arch *rootfsArchive, tarPath, prefix string) error {
-	f, err := os.Open(tarPath)
-	if err != nil {
-		return fmt.Errorf("open data tar %s: %w", tarPath, err)
-	}
-	defer func() { _ = f.Close() }()
-	created := map[string]bool{prefix: true}
-	ensureParents := func(dst string) error {
-		var missing []string
-		for dir := path.Dir(dst); dir != "." && dir != "/" && !created[dir]; dir = path.Dir(dir) {
-			missing = append(missing, dir)
-		}
-		slices.Reverse(missing)
-		for _, d := range missing {
-			if err := arch.directories(d); err != nil {
-				return err
-			}
-			created[d] = true
-		}
-		return nil
-	}
-	tr := tar.NewReader(f)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read data tar %s: %w", tarPath, err)
-		}
-		name := strings.TrimPrefix(path.Clean(hdr.Name), "/")
-		if name == "" || name == "." || strings.HasPrefix(name, "..") || hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		dst := prefix + "/" + name
-		if err := ensureParents(dst); err != nil {
-			return err
-		}
-		if err := arch.writer.WriteHeader(&tar.Header{
-			Name: dst, Mode: 0o644, Size: hdr.Size, Typeflag: tar.TypeReg, Uid: arch.uid, Gid: arch.gid,
-		}); err != nil {
-			return err
-		}
-		if _, err := io.Copy(arch.writer, tr); err != nil {
-			return fmt.Errorf("stream entry %s from %s: %w", hdr.Name, tarPath, err)
-		}
-	}
+	return nil
 }
 
 func (r *gpubenchRunner) execSide(side string, argv []string, timeout time.Duration, logName string) (string, string, error) {
 	var stdout, stderr string
 	if side == "native" {
 		var outBuf, errBuf bytes.Buffer
-		code, err := r.d.run(r.t.taskset(append([]string{"env", "LD_LIBRARY_PATH=" + r.d.dir}, argv...)), &outBuf, &errBuf)
+		code, err := r.d.Run(r.t.taskset(append([]string{"env", "LD_LIBRARY_PATH=" + r.d.dir}, argv...)), &outBuf, &errBuf)
 		stdout, stderr = outBuf.String(), errBuf.String()
 		if err != nil {
 			return "", "", err
@@ -443,22 +344,11 @@ func (r *gpubenchRunner) execSide(side string, argv []string, timeout time.Durat
 		}
 	} else {
 		env := []string{"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64"}
-		id, err := r.docker.createContainer(gpubenchImageRef, argv, map[string]string{"dev.asl.display": "true"}, env)
+		var code int
+		var err error
+		stdout, stderr, code, err = r.docker.runContainer(gpubenchImageRef, argv, map[string]string{"dev.asl.display": "true"}, env, timeout)
 		if err != nil {
 			return "", "", err
-		}
-		defer r.docker.removeContainer(id)
-		if err := r.docker.startContainer(id); err != nil {
-			return "", "", err
-		}
-		code, waitErr := r.docker.waitContainer(id, timeout)
-		var logErr error
-		stdout, stderr, logErr = r.docker.containerLogs(id)
-		if logErr != nil {
-			return "", "", logErr
-		}
-		if waitErr != nil {
-			return "", "", waitErr
 		}
 		if code != 0 {
 			return "", "", fmt.Errorf("container exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -529,19 +419,6 @@ func parseVkmarkOutput(side, stdout, stderr string) (markRunResult, error) {
 	return res, nil
 }
 
-func medianFloat64(vals []float64) float64 {
-	if len(vals) == 0 {
-		return 0
-	}
-	cp := slices.Clone(vals)
-	slices.Sort(cp)
-	if mid := len(cp) / 2; len(cp)%2 == 0 {
-		return (cp[mid-1] + cp[mid]) / 2.0
-	} else {
-		return cp[mid]
-	}
-}
-
 func summarizeGPUBench(suite string, nativeRuns, guestRuns []markRunResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s (native vs guest, %d round(s) median)\n\n", suite, len(nativeRuns))
@@ -576,7 +453,7 @@ func summarizeGPUBench(suite string, nativeRuns, guestRuns []markRunResult) stri
 		fpsFmt = "%.0f"
 	}
 	for _, name := range sceneOrder {
-		n, g := medianFloat64(nativeByScene[name]), medianFloat64(guestByScene[name])
+		n, g := median(nativeByScene[name]), median(guestByScene[name])
 		pct := "-"
 		if n > 0 && g > 0 {
 			pct = fmt.Sprintf("%.1f%%", g*100.0/n)
@@ -593,7 +470,7 @@ func summarizeGPUBench(suite string, nativeRuns, guestRuns []markRunResult) stri
 		for _, r := range guestRuns {
 			gs = append(gs, float64(r.Score))
 		}
-		nm, gm := math.Round(medianFloat64(ns)), math.Round(medianFloat64(gs))
+		nm, gm := math.Round(median(ns)), math.Round(median(gs))
 		pct := "-"
 		if nm > 0 {
 			pct = fmt.Sprintf("%.1f%%", gm*100.0/nm)
@@ -630,8 +507,8 @@ func writeGfxbench5APIComparison(b *strings.Builder, nativeByScene, guestByScene
 	}
 	var rows []string
 	for _, p := range pairs {
-		ng, nv := medianFloat64(nativeByScene[p[1]]), medianFloat64(nativeByScene[p[2]])
-		gg, gv := medianFloat64(guestByScene[p[1]]), medianFloat64(guestByScene[p[2]])
+		ng, nv := median(nativeByScene[p[1]]), median(nativeByScene[p[2]])
+		gg, gv := median(guestByScene[p[1]]), median(guestByScene[p[2]])
 		if ng <= 0 || nv <= 0 || gg <= 0 || gv <= 0 {
 			continue
 		}

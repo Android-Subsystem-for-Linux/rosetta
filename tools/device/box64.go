@@ -1,20 +1,21 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 const appPackage = "com.github.asl.rosetta"
+
+var box64BaseEnv = []string{"BOX64_LOG=0", "BOX64_NOBANNER=1", "BOX64_DYNACACHE=0"}
 
 // box64Test is one entry of @box64_src//:official_tests_manifest.
 type box64Test struct {
@@ -23,6 +24,16 @@ type box64Test struct {
 	Args      []string `json:"args"`
 	Reference string   `json:"reference"`
 	Env       []string `json:"env"`
+}
+
+type box64Result struct {
+	Name           string   `json:"name"`
+	Passed         bool     `json:"passed"`
+	Exit           int      `json:"exit"`
+	ReferenceMatch bool     `json:"reference_match"`
+	TimedOut       bool     `json:"timed_out,omitempty"`
+	Seconds        float64  `json:"seconds"`
+	Env            []string `json:"env,omitempty"`
 }
 
 func readBox64Manifest(path string) ([]box64Test, error) {
@@ -52,6 +63,24 @@ func indexBox64Data(paths []string) map[string]string {
 		}
 	}
 	return index
+}
+
+// collectBox64Files gathers all x64lib/* files and each test's program binary from dataFiles.
+func collectBox64Files(tests []box64Test, dataFiles map[string]string) (map[string]string, error) {
+	staged := map[string]string{}
+	for rel, abs := range dataFiles {
+		if strings.HasPrefix(rel, "x64lib/") {
+			staged[rel] = abs
+		}
+	}
+	for _, test := range tests {
+		abs, ok := dataFiles[test.Program]
+		if !ok {
+			return nil, fmt.Errorf("%s: missing program %s in @box64_src//:official_tests_data", test.Name, test.Program)
+		}
+		staged[test.Program] = abs
+	}
+	return staged, nil
 }
 
 func (t *tool) loadBox64Suite() (string, []box64Test, map[string]string, error) {
@@ -109,7 +138,7 @@ func runBox64(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	return t.executeBox64Suite(root, id, tests, dataFiles)
+	return t.executeBox64Runsc(root, id, tests, dataFiles)
 }
 
 // box64Environment drops the caller's BOX64_* and INTERPRETER settings so only declared ones apply.
@@ -125,119 +154,64 @@ func box64Environment() []string {
 
 // stageBox64 unpacks the test programs and x64lib (without reference texts) into an app-private rootfs.
 func (t *tool) stageBox64(tests []box64Test, dataFiles map[string]string) (string, string, error) {
-	d := &device{serial: t.serial}
-	home, err := d.output("shell", "run-as", appPackage, "pwd")
+	d := t.newDevice()
+	home, err := d.runAs("pwd")
 	if err != nil {
 		return "", "", fmt.Errorf("the product APK must be installed: %w", err)
 	}
 	id := fmt.Sprintf("box64-%d", time.Now().Unix())
 	private := "files/" + id
-	root := strings.TrimSpace(home) + "/" + private
+	root := home + "/" + private
 
-	staged := map[string]string{}
-	for rel, abs := range dataFiles {
-		if strings.HasPrefix(rel, "x64lib/") {
-			staged[rel] = abs
-		}
+	staged, err := collectBox64Files(tests, dataFiles)
+	if err != nil {
+		return "", "", err
 	}
-	for _, test := range tests {
-		abs, ok := dataFiles[test.Program]
-		if !ok {
-			return "", "", fmt.Errorf("%s: missing program %s in @box64_src//:official_tests_data", test.Name, test.Program)
-		}
-		staged[test.Program] = abs
-	}
-
-	uid, gid, err := d.owner("run-as", appPackage)
+	uid, gid, err := d.Owner("run-as", appPackage)
 	if err != nil {
 		return "", "", err
 	}
 	archive := filepath.Join(t.report, "inputs.tar")
-	if err := tarMappedFiles(archive, "box64", staged, uid, gid); err != nil {
+	if err := writeTarFile(archive, uid, gid, func(b *tarBuilder) error {
+		return b.addMappedFiles("box64", staged)
+	}); err != nil {
 		return "", "", err
 	}
 	defer func() { _ = os.Remove(archive) }()
 	remote := "/data/local/tmp/" + id + ".tar"
-	if _, err := d.output("push", archive, remote); err != nil {
+	if _, err := d.Output("push", archive, remote); err != nil {
 		return "", "", err
 	}
-	defer func() { _, _ = d.output("shell", "rm", "-f", remote) }()
+	defer func() { _, _ = d.Output("shell", "rm", "-f", remote) }()
 
 	directories := []string{"build", "proc", "sys", "dev", "tmp", "var/cache", "home"}
 	for i := range directories {
 		directories[i] = private + "/" + directories[i]
 	}
-	for _, step := range [][]string{
-		append([]string{"run-as", appPackage, "mkdir", "-p"}, directories...),
-		{"run-as", appPackage, "tar", "xf", remote, "-C", private},
-		{"am", "start", "-W", "-n", appPackage + "/" + appPackage + ".MainActivity"},
-	} {
-		if _, err := d.output("shell", quote(step)); err != nil {
-			return "", "", err
-		}
+	if _, err := d.runAs(append([]string{"mkdir", "-p"}, directories...)...); err != nil {
+		return "", "", err
+	}
+	if _, err := d.runAs("tar", "xf", remote, "-C", private); err != nil {
+		return "", "", err
+	}
+	if err := d.startMainActivity(); err != nil {
+		return "", "", err
 	}
 	return root, id, nil
 }
 
-func tarMappedFiles(archive, prefix string, files map[string]string, uid, gid int) error {
-	file, err := os.Create(archive)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	keys := make([]string, 0, len(files))
-	for k := range files {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	writer := tar.NewWriter(file)
-	for _, rel := range keys {
-		path := files[rel]
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = prefix + "/" + filepath.ToSlash(rel)
-		header.Uid, header.Gid, header.Uname, header.Gname = uid, gid, "", ""
-		header.ModTime = time.Unix(0, 0)
-		if err := writer.WriteHeader(header); err != nil {
-			return err
-		}
-		source, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(writer, source)
-		_ = source.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return writer.Close()
-}
+type box64Executor func(test box64Test, env []string) (rc int, timedOut bool, stdout []byte, err error)
 
-type box64Result struct {
-	Name           string   `json:"name"`
-	Passed         bool     `json:"passed"`
-	Exit           int      `json:"exit"`
-	ReferenceMatch bool     `json:"reference_match"`
-	TimedOut       bool     `json:"timed_out,omitempty"`
-	Seconds        float64  `json:"seconds"`
-	Env            []string `json:"env,omitempty"`
-}
-
-func (t *tool) executeBox64Suite(root, runID string, tests []box64Test, dataFiles map[string]string) error {
-	cli := t.cli()
-	logsRoot := filepath.Join(t.report, "logs")
+// runBox64Tests executes every test in a Box64 manifest via execOne, verifies exact reference
+// stdout, runs an optional postCheck (e.g. container leak check), and writes summary.json.
+func (t *tool) runBox64Tests(
+	label string,
+	tests []box64Test,
+	dataFiles map[string]string,
+	execOne box64Executor,
+	postCheck func([]box64Result) error,
+) error {
 	results := make([]box64Result, 0, len(tests))
-
 	for _, test := range tests {
 		refPath, ok := dataFiles[test.Reference]
 		if !ok {
@@ -247,65 +221,14 @@ func (t *tool) executeBox64Suite(root, runID string, tests []box64Test, dataFile
 		if err != nil {
 			return err
 		}
-		testDir := filepath.Join(logsRoot, test.Name)
-		if err := os.MkdirAll(testDir, 0o755); err != nil {
-			return err
-		}
-		// Match upstream runTest.cmake defaults plus declared test ENV.
-		env := append([]string{
-			"PATH=/bin",
-			"HOME=/home",
-			"BOX64_LOG=0",
-			"BOX64_NOBANNER=1",
-			"BOX64_DYNACACHE=0",
-		}, test.Env...)
-		spec := map[string]any{
-			"ociVersion": "1.0.2",
-			"hostname":   "rosetta",
-			"root":       map[string]string{"path": root},
-			"process": map[string]any{
-				"args": append([]string{"/box64/" + test.Program}, test.Args...),
-				"env":  env,
-				"cwd":  "/build",
-			},
-			"mounts": []map[string]string{
-				{"destination": "/proc", "type": "proc"},
-				{"destination": "/sys", "type": "sysfs"},
-				{"destination": "/dev", "type": "devtmpfs"},
-				{"destination": "/tmp", "type": "tmpfs"},
-			},
-		}
-		if err := writeJSON(filepath.Join(testDir, "config.json"), spec); err != nil {
-			return err
-		}
-		id := runID + "-" + strings.ToLower(strings.ReplaceAll(test.Name, "_", "-"))
-		argv := runscArgv(cli, t.serial, "run", "--bundle", testDir, id)
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = box64Environment()
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
+		env := append(slices.Clone(box64BaseEnv), test.Env...)
 		started := time.Now()
-		rc, timedOut := 1, false
-		if err := cmd.Start(); err != nil {
-			stderr.WriteString(err.Error())
-		} else {
-			rc, timedOut = waitUntil(cmd, time.Now().Add(10*time.Minute))
-			if timedOut {
-				rc = 124
-			}
+		rc, timedOut, stdout, err := execOne(test, env)
+		if err != nil {
+			return err
 		}
 		elapsed := time.Since(started).Seconds()
-		if err := os.WriteFile(filepath.Join(testDir, "stdout"), stdout.Bytes(), 0o644); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(testDir, "stderr"), stderr.Bytes(), 0o644); err != nil {
-			return err
-		}
-		if rc != 0 {
-			cleanupRunsc(cli, t.serial, id, box64Environment(), nil)
-		}
-		match := bytes.Equal(stdout.Bytes(), reference)
+		match := bytes.Equal(stdout, reference)
 		okRun := rc == 0 && !timedOut && match
 		fmt.Printf("%-28s exit=%d ref=%v %.2fs\n", test.Name, rc, match, elapsed)
 		results = append(results, box64Result{
@@ -318,21 +241,14 @@ func (t *tool) executeBox64Suite(root, runID string, tests []box64Test, dataFile
 			Env:            test.Env,
 		})
 	}
-
-	argv := runscArgv(cli, t.serial, "list", "--quiet")
-	list := exec.Command(argv[0], argv[1:]...)
-	containers, err := list.Output()
-	if err != nil {
-		return fmt.Errorf("runsc list: %w", err)
-	}
-	ids := strings.Split(string(containers), "\n")
-	passed := 0
-	for i := range results {
-		id := runID + "-" + strings.ToLower(strings.ReplaceAll(results[i].Name, "_", "-"))
-		if slices.Contains(ids, id) {
-			results[i].Passed = false
+	if postCheck != nil {
+		if err := postCheck(results); err != nil {
+			return err
 		}
-		if results[i].Passed {
+	}
+	passed := 0
+	for _, res := range results {
+		if res.Passed {
 			passed++
 		}
 	}
@@ -343,9 +259,84 @@ func (t *tool) executeBox64Suite(root, runID string, tests []box64Test, dataFile
 	}); err != nil {
 		return err
 	}
-	fmt.Printf("Box64: %d/%d passed; results: %s\n", passed, len(results), t.report)
+	fmt.Printf("%s: %d/%d passed; results: %s\n", label, passed, len(results), t.report)
 	if passed != len(results) {
 		return exitCode(1)
 	}
 	return nil
+}
+
+func box64ContainerID(runID, testName string) string {
+	return runID + "-" + strings.ToLower(strings.ReplaceAll(testName, "_", "-"))
+}
+
+func (t *tool) executeBox64Runsc(root, runID string, tests []box64Test, dataFiles map[string]string) error {
+	cli := t.cli()
+	logsRoot := filepath.Join(t.report, "logs")
+	execOne := func(test box64Test, boxEnv []string) (int, bool, []byte, error) {
+		testDir := filepath.Join(logsRoot, test.Name)
+		if err := os.MkdirAll(testDir, 0o755); err != nil {
+			return 0, false, nil, err
+		}
+		spec := map[string]any{
+			"ociVersion": "1.0.2",
+			"hostname":   "rosetta",
+			"root":       map[string]string{"path": root},
+			"process": map[string]any{
+				"args": append([]string{"/box64/" + test.Program}, test.Args...),
+				"env":  append([]string{"PATH=/bin", "HOME=/home"}, boxEnv...),
+				"cwd":  "/build",
+			},
+			"mounts": []map[string]string{
+				{"destination": "/proc", "type": "proc"},
+				{"destination": "/sys", "type": "sysfs"},
+				{"destination": "/dev", "type": "devtmpfs"},
+				{"destination": "/tmp", "type": "tmpfs"},
+			},
+		}
+		if err := writeJSON(filepath.Join(testDir, "config.json"), spec); err != nil {
+			return 0, false, nil, err
+		}
+		id := box64ContainerID(runID, test.Name)
+		argv := adb.RunscArgv(cli, t.serial, "run", "--bundle", testDir, id)
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = box64Environment()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+		rc, timedOut := 1, false
+		if err := cmd.Start(); err != nil {
+			stderr.WriteString(err.Error())
+		} else {
+			rc, timedOut = waitUntil(cmd, time.Now().Add(10*time.Minute))
+			if timedOut {
+				rc = 124
+			}
+		}
+		if err := os.WriteFile(filepath.Join(testDir, "stdout"), stdout.Bytes(), 0o644); err != nil {
+			return 0, false, nil, err
+		}
+		if err := os.WriteFile(filepath.Join(testDir, "stderr"), stderr.Bytes(), 0o644); err != nil {
+			return 0, false, nil, err
+		}
+		if rc != 0 {
+			cleanupRunsc(cli, t.serial, id, box64Environment(), nil)
+		}
+		return rc, timedOut, stdout.Bytes(), nil
+	}
+	postCheck := func(results []box64Result) error {
+		argv := adb.RunscArgv(cli, t.serial, "list", "--quiet")
+		containers, err := exec.Command(argv[0], argv[1:]...).Output()
+		if err != nil {
+			return fmt.Errorf("runsc list: %w", err)
+		}
+		ids := strings.Split(string(containers), "\n")
+		for i := range results {
+			if slices.Contains(ids, box64ContainerID(runID, results[i].Name)) {
+				results[i].Passed = false
+			}
+		}
+		return nil
+	}
+	return t.runBox64Tests("Box64", tests, dataFiles, execOne, postCheck)
 }

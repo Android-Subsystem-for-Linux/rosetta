@@ -4,7 +4,6 @@ load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library", "jvm_proto_
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "buf.yaml",
     "asl/devtools/edge.proto",
     "asl/display/agent.proto",
     "asl/hosted/bindings.proto",
@@ -15,7 +14,7 @@ exports_files([
 
 filegroup(
     name = "all_protos",
-    srcs = glob(["asl/**/*.proto"]) + ["buf.yaml"],
+    srcs = glob(["asl/**/*.proto"]),
 )
 
 proto_library(

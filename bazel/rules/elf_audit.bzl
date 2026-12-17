@@ -25,6 +25,7 @@ def _android_elf_audit_impl(ctx):
 
     args = ctx.actions.args()
     args.add(ctx.file._script)
+    args.add("android")
     args.add(ndk.llvm_readelf)
     args.add(ndk.llvm_nm)
     args.add(spec)
@@ -63,6 +64,77 @@ android_elf_audit = rule(
         "extra_providers": attr.label_list(allow_files = True),
         "required_exports": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),
+        "_script": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
+    },
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "//bazel/toolchains/ndk:tools_toolchain_type",
+    ],
+)
+
+def _guest_elf_audit_impl(ctx):
+    stamp = ctx.actions.declare_file(ctx.label.name + ".ok")
+    spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
+    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
+
+    ctx.actions.write(
+        output = spec,
+        content = json.encode({
+            "elf": ctx.file.elf.path,
+            "expected_machine": ctx.attr.expected_machine,
+            "expected_interp": ctx.attr.expected_interp,
+            "expected_rpath": ctx.attr.expected_rpath,
+            "expected_rpath_pattern": ctx.attr.expected_rpath_pattern,
+            "forbid_runpath": ctx.attr.forbid_runpath,
+            "forbid_static_tls": ctx.attr.forbid_static_tls,
+            "forbidden_needed_prefixes": list(ctx.attr.forbidden_needed_prefixes),
+            "max_glibc_minor": ctx.attr.max_glibc_minor,
+        }),
+    )
+
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add("guest")
+    args.add(ndk.llvm_readelf)
+    args.add(spec)
+    args.add(stamp)
+
+    ctx.actions.run(
+        executable = py_exe,
+        arguments = [args],
+        inputs = depset(
+            direct = [
+                ctx.file._script,
+                ndk.llvm_readelf,
+                ctx.file.elf,
+                spec,
+            ],
+            transitive = [
+                ndk.llvm_runtime_libs,
+            ],
+        ),
+        outputs = [stamp],
+        mnemonic = "GuestElfAudit",
+        progress_message = "Auditing guest ELF %s" % ctx.file.elf.basename,
+    )
+    return [
+        DefaultInfo(files = depset([ctx.file.elf])),
+        OutputGroupInfo(_validation = depset([stamp])),
+    ]
+
+guest_elf_audit = rule(
+    implementation = _guest_elf_audit_impl,
+    attrs = {
+        "elf": attr.label(mandatory = True, allow_single_file = True),
+        "expected_machine": attr.string(default = "AArch64"),
+        "expected_interp": attr.string(default = ""),
+        "expected_rpath": attr.string(default = ""),
+        "expected_rpath_pattern": attr.string(default = ""),
+        "forbid_runpath": attr.bool(default = True),
+        "forbid_static_tls": attr.bool(default = False),
+        "forbidden_needed_prefixes": attr.string_list(),
+        "max_glibc_minor": attr.int(default = 0),
         "_script": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
     },
     toolchains = [

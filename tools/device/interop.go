@@ -40,43 +40,17 @@ func (t *tool) interop(peerTarget, driverTarget string, flags []string, emission
 }
 
 func (t *tool) runPeer(peer, driver string, flags []string, emission bool) error {
-	if err := t.recordDigests(peer, driver); err != nil {
-		return err
-	}
-	d, err := t.open()
-	if err != nil {
-		return err
-	}
-	defer d.close()
-	if err := d.push(peer, "peer"); err != nil {
-		return err
-	}
-	if err := d.push(driver, "probe"); err != nil {
-		return err
-	}
-	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
-		return err
-	}
-	envArgs := []string{"env", "LD_LIBRARY_PATH=" + d.dir}
-	if emission {
-		envArgs = append(envArgs, "SHIM_EMIT_DIR="+d.path("emission"))
-		if _, err := d.output("shell", "mkdir", d.path("emission")); err != nil {
-			return err
-		}
-	}
-	cmdArgs := append([]string{d.path("probe")}, flags...)
-	cmdArgs = append(cmdArgs, d.path("peer"))
-	argv := append(append([]string(nil), envArgs...), t.taskset(cmdArgs)...)
-	code, err := d.runLogged(argv, filepath.Join(t.report, "device.log"))
-	if err != nil {
-		return err
-	}
-	if emission {
-		if err := t.retrieveEmission(d, true); err != nil {
-			return err
-		}
-	}
-	return status(code)
+	return t.pushAndRunNative(nativeRunSpec{
+		files:       []pushFile{{remote: "peer", local: peer}, {remote: "probe", local: driver}},
+		libConfig:   "android_release",
+		androidLibs: []string{"//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"},
+		buildCmd: func(d *device) []string {
+			cmdArgs := append([]string{d.path("probe")}, flags...)
+			return append(cmdArgs, d.path("peer"))
+		},
+		emission:  emission,
+		mkdirEmit: emission,
+	})
 }
 
 // runExecution runs a static A64 client of /dev/shim through the hosted path.

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 func runRunscTests(t *tool, arguments []string) error {
@@ -109,7 +111,7 @@ func (t *tool) runGoTest(d *device, binary, name, filter string, root bool) (int
 	if err := d.push(binary, name); err != nil {
 		return 0, err
 	}
-	defer func() { _, _ = d.output("shell", "rm", "-f", d.path(name)) }()
+	defer func() { _, _ = d.Output("shell", "rm", "-f", d.path(name)) }()
 	argv := []string{"./" + name, "-test.count=1"}
 	if filter != "" {
 		argv = append(argv, "-test.run", filter)
@@ -123,5 +125,5 @@ func (t *tool) runGoTest(d *device, binary, name, filter string, root bool) (int
 		return 0, err
 	}
 	defer func() { _ = log.Close() }()
-	return d.run([]string{"sh", "-c", "cd " + d.dir + " && " + quote(argv)}, log, log)
+	return d.Run([]string{"sh", "-c", "cd " + d.dir + " && " + adb.Quote(argv)}, log, log)
 }

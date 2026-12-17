@@ -109,11 +109,7 @@ func (f *androidFixture) detachedBossDeath(t *testing.T) {
 	id := b.id
 	f.cleanupContainer(t, id)
 	startCLI(t, b.runDetached(t)).success(t)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
-	if strings.ContainsAny(pid, " \n\r") || pid == "" {
-		t.Fatalf("ambiguous Boss PID %q", pid)
-	}
-	f.adb(t, "shell", "am", "crash", pid)
+	f.crashBoss(t)
 	count := func() int {
 		// The redirection truncates before writing; retry an empty read.
 		for {

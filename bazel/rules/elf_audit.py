@@ -1,4 +1,4 @@
-"""Audits Android ELF 16 KB alignment, static TLS absence, dynamic imports, and required exports."""
+"""Audits Android and Linux guest ELF binaries using llvm-readelf and llvm-nm."""
 
 import json
 import os
@@ -26,6 +26,19 @@ def collect_defined_symbols(nm_bin, elf_path):
             syms.add(sym.split("@@", 1)[0])
             syms.add(sym.replace("@@", "@", 1))
         syms.add(sym)
+    return syms
+
+
+def read_exported_symbols(readelf_bin, elf_path):
+    out = run_tool([readelf_bin, "--dyn-syms", "-W", elf_path])
+    syms = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+        bind, vis, ndx, name = parts[4], parts[5], parts[6], parts[7]
+        if ndx != "UND" and bind in ("GLOBAL", "WEAK") and vis == "DEFAULT":
+            syms.add(name.split("@")[0])
     return syms
 
 
@@ -114,12 +127,78 @@ def audit_android_api(readelf_bin, nm_bin, spec):
             raise RuntimeError(f"{elf} missing required exports: {', '.join(missing)}")
 
 
-def main():
-    readelf_bin, nm_bin, spec_path, stamp_path = sys.argv[1:5]
-    with open(spec_path, "r", encoding="utf-8") as f:
-        spec = json.load(f)
+def audit_guest_elf(readelf_bin, spec):
+    elf = spec["elf"]
+    expected_machine = spec.get("expected_machine", "AArch64")
 
-    audit_android_api(readelf_bin, nm_bin, spec)
+    hdr = run_tool([readelf_bin, "-h", elf])
+    if "ELF64" not in hdr or expected_machine not in hdr:
+        raise RuntimeError(f"{elf} is not an {expected_machine} ELF64 binary")
+
+    expected_interp = spec.get("expected_interp", "")
+    if expected_interp:
+        phdrs = run_tool([readelf_bin, "-lW", elf])
+        match = re.search(r"\[Requesting program interpreter:\s*([^\]]+)\]", phdrs)
+        if not match:
+            raise RuntimeError(f"{elf} missing PT_INTERP program header")
+        actual_interp = match.group(1).strip()
+        if actual_interp != expected_interp:
+            raise RuntimeError(
+                f"{elf} PT_INTERP is {actual_interp!r}, expected {expected_interp!r}"
+            )
+
+    dynamic = run_tool([readelf_bin, "-d", elf])
+    if spec.get("forbid_runpath", True) and "(RUNPATH)" in dynamic:
+        raise RuntimeError(f"{elf} unexpectedly uses DT_RUNPATH instead of DT_RPATH:\n{dynamic}")
+    if spec.get("forbid_static_tls", False) and re.search(r"\(FLAGS\)\s+.*\bSTATIC_TLS\b", dynamic):
+        raise RuntimeError(f"{elf} sets DF_STATIC_TLS, which breaks dlopen() under glibc:\n{dynamic}")
+
+    rpaths = re.findall(r"\(RPATH\)[^\n]*\[([^\]]+)\]", dynamic)
+    expected_rpath = spec.get("expected_rpath", "")
+    if expected_rpath and rpaths != [expected_rpath]:
+        raise RuntimeError(f"{elf} DT_RPATH is {rpaths!r}, expected [{expected_rpath!r}]")
+    expected_rpath_pattern = spec.get("expected_rpath_pattern", "")
+    if expected_rpath_pattern and not any(re.fullmatch(expected_rpath_pattern, r) for r in rpaths):
+        raise RuntimeError(
+            f"{elf} missing expected DT_RPATH matching [{expected_rpath_pattern}]:\n{dynamic}"
+        )
+
+    forbidden_prefixes = spec.get("forbidden_needed_prefixes", [])
+    if forbidden_prefixes:
+        needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
+        for lib in needed:
+            if any(lib.startswith(pfx) for pfx in forbidden_prefixes):
+                raise RuntimeError(f"{elf} has forbidden DT_NEEDED library: {lib}")
+
+    max_glibc_minor = spec.get("max_glibc_minor", 0)
+    if max_glibc_minor:
+        ver = run_tool([readelf_bin, "--version-info", elf])
+        for match in re.finditer(r"GLIBC_2\.([0-9]+)", ver):
+            minor = int(match.group(1))
+            if minor > max_glibc_minor:
+                raise RuntimeError(
+                    f"{elf} requires unsupported glibc symbol version GLIBC_2.{minor} "
+                    f"(> GLIBC_2.{max_glibc_minor})"
+                )
+    return dynamic
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise RuntimeError("usage: elf_audit.py <android|guest> ...")
+    mode = sys.argv[1]
+    if mode == "android":
+        readelf_bin, nm_bin, spec_path, stamp_path = sys.argv[2:6]
+        with open(spec_path, "r", encoding="utf-8") as f:
+            spec = json.load(f)
+        audit_android_api(readelf_bin, nm_bin, spec)
+    elif mode == "guest":
+        readelf_bin, spec_path, stamp_path = sys.argv[2:5]
+        with open(spec_path, "r", encoding="utf-8") as f:
+            spec = json.load(f)
+        audit_guest_elf(readelf_bin, spec)
+    else:
+        raise RuntimeError(f"unknown elf_audit mode: {mode!r}")
 
     with open(stamp_path, "w", encoding="utf-8") as f:
         f.write("OK\n")

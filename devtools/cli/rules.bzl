@@ -64,7 +64,7 @@ devtools_revision = rule(
 def _devtools_py_proto_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.attr.out_dir)
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    proto_dir = ctx.file.buf_yaml.dirname
+    proto_dir = ctx.attr.import_root
     proto_files = [f for f in ctx.files.protos if f.extension == "proto"]
     plugin_roots = [f.dirname for f in ctx.files.plugin_roots]
 
@@ -156,7 +156,6 @@ for dirpath, _, filenames in os.walk(out_dir):
         arguments = cmd_args,
         inputs = depset(
             direct = proto_files + ctx.files._wkt_protos + ctx.files.plugin_packages + ctx.files.plugin_roots + [
-                ctx.file.buf_yaml,
                 ctx.file.binpb,
             ],
         ),
@@ -171,7 +170,7 @@ devtools_py_proto = rule(
     implementation = _devtools_py_proto_impl,
     attrs = {
         "protos": attr.label_list(mandatory = True, allow_files = True),
-        "buf_yaml": attr.label(mandatory = True, allow_single_file = True),
+        "import_root": attr.string(mandatory = True),
         "binpb": attr.label(mandatory = True, allow_single_file = True),
         "plugin_packages": attr.label_list(mandatory = True, allow_files = True),
         "plugin_roots": attr.label_list(mandatory = True, allow_files = True),

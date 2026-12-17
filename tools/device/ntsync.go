@@ -70,33 +70,11 @@ func runNtsync(t *tool, arguments []string) error {
 		"ntsync_contract_test": byBase["contract.c"],
 	}
 	for target, source := range sources {
-		text, err := os.ReadFile(source)
+		report, ok, err := parseTAPReport(source, filepath.Join(t.report, "logs", target, "shard-0-case-0/output.log"))
 		if err != nil {
 			return err
 		}
-		var expected []string
-		for _, match := range kselftestCase.FindAllStringSubmatch(string(text), -1) {
-			expected = append(expected, "global."+match[1])
-		}
-		log, err := os.ReadFile(filepath.Join(t.report, "logs", target, "shard-0-case-0/output.log"))
-		if err != nil {
-			return err
-		}
-		report := tapReport{Expected: expected, Completed: []string{}, Failed: []string{}, Skipped: []string{}}
-		for _, record := range tapRecord.FindAllStringSubmatch(string(log), -1) {
-			name, annotation, _ := strings.Cut(record[2], " # ")
-			name = strings.TrimSpace(name)
-			report.Completed = append(report.Completed, name)
-			if record[1] != "" {
-				report.Failed = append(report.Failed, name)
-			}
-			if strings.Contains(strings.ToUpper(annotation), "SKIP") {
-				report.Skipped = append(report.Skipped, name)
-			}
-		}
-		var duplicates []string
-		report.Missing, report.Extra, duplicates = coverage(expected, report.Completed)
-		failed = failed || len(report.Failed)+len(report.Missing)+len(report.Extra)+len(duplicates) > 0
+		failed = failed || !ok
 		reports[target] = report
 	}
 	bench, err := os.ReadFile(filepath.Join(t.report, "logs/ntsync_bench_test/shard-0-case-0/output.log"))
@@ -112,11 +90,7 @@ func runNtsync(t *tool, arguments []string) error {
 	}
 	failed = failed || len(benchmarks) != 1
 	var source any
-	manifest, err := os.ReadFile(byBase["manifest.json"])
-	if err == nil {
-		err = json.Unmarshal(manifest, &source)
-	}
-	if err != nil {
+	if err := readJSON(byBase["manifest.json"], &source); err != nil {
 		return err
 	}
 	result := map[string]any{"tests": reports, "benchmark": benchmarks, "failed": failed, "linux_source": source}
@@ -129,4 +103,35 @@ func runNtsync(t *tool, arguments []string) error {
 		return exitCode(1)
 	}
 	return nil
+}
+
+func parseTAPReport(source, logPath string) (tapReport, bool, error) {
+	text, err := os.ReadFile(source)
+	if err != nil {
+		return tapReport{}, false, err
+	}
+	var expected []string
+	for _, match := range kselftestCase.FindAllStringSubmatch(string(text), -1) {
+		expected = append(expected, "global."+match[1])
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		return tapReport{}, false, err
+	}
+	report := tapReport{Expected: expected, Completed: []string{}, Failed: []string{}, Skipped: []string{}}
+	for _, record := range tapRecord.FindAllStringSubmatch(string(log), -1) {
+		name, annotation, _ := strings.Cut(record[2], " # ")
+		name = strings.TrimSpace(name)
+		report.Completed = append(report.Completed, name)
+		if record[1] != "" {
+			report.Failed = append(report.Failed, name)
+		}
+		if strings.Contains(strings.ToUpper(annotation), "SKIP") {
+			report.Skipped = append(report.Skipped, name)
+		}
+	}
+	var duplicates []string
+	report.Missing, report.Extra, duplicates = coverage(expected, report.Completed)
+	ok := len(report.Failed)+len(report.Missing)+len(report.Extra)+len(duplicates) == 0
+	return report, ok, nil
 }

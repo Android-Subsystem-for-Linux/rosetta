@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 // cpubenchRuns holds each benchmark's arguments and unit; all are single-threaded compute loads
@@ -30,7 +31,7 @@ var cpubenchRuns = map[string]struct {
 	"speedtest1": {[]string{"--memdb", "--size", "100", "--verify"}, "s", false},
 }
 
-var cpubenchBox64 = []string{"BOX64_LOG=0", "BOX64_NOBANNER=1", "BOX64_NORCFILES=1", "BOX64_DYNACACHE=0"}
+var cpubenchBox64 = append(slices.Clone(box64BaseEnv), "BOX64_NORCFILES=1")
 
 var cpubenchGuestLibs = []string{
 	"ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6", "libdl.so.2",
@@ -62,13 +63,39 @@ func runCPUBench(t *tool, arguments []string) error {
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	labels := []string{}
+	if err := c.validateFlags(peers, sides, benchmarks, *driver); err != nil {
+		return err
+	}
+	var err error
+	if c.d, err = t.open(); err != nil {
+		return err
+	}
+	defer c.d.close()
+	if err := c.prepare(t.path(*driver)); err != nil {
+		return err
+	}
+	err = runBenchmarkRounds(c.rounds, c.benchmarks, c.sides, func(round int, benchmark, side string) error {
+		record, err := c.measure(round, benchmark, side)
+		if err != nil {
+			return err
+		}
+		c.records = append(c.records, record)
+		return writeJSON(filepath.Join(t.report, "records.json"), c.records)
+	}, nil)
+	if err != nil {
+		return err
+	}
+	return c.summarize()
+}
+
+func (c *cpubench) validateFlags(peers, sides, benchmarks []string, driver string) error {
+	var labels []string
 	for _, peer := range peers {
 		label, path, _ := strings.Cut(peer, "=")
 		if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(label) || c.peers[label] != "" {
 			return fmt.Errorf("-peer labels must be unique and match [a-z0-9-]+: %s", peer)
 		}
-		c.peers[label] = t.path(path)
+		c.peers[label] = c.t.path(path)
 		labels = append(labels, label)
 	}
 	c.sides = sides
@@ -93,49 +120,23 @@ func runCPUBench(t *tool, arguments []string) error {
 		}
 	}
 	switch {
-	case t.mask == "" || c.rounds < 1:
+	case c.t.mask == "" || c.rounds < 1:
 		return fmt.Errorf("give a -mask of at least two CPUs and a positive -rounds")
-	case len(c.peers) > 0 && *driver == "":
+	case len(c.peers) > 0 && driver == "":
 		return fmt.Errorf("shim sides need -driver")
 	}
-	var err error
-	if c.d, err = t.open(); err != nil {
-		return err
-	}
-	defer c.d.close()
-	if err := c.prepare(t.path(*driver)); err != nil {
-		return err
-	}
-	for round := range c.rounds {
-		order := slices.Clone(c.sides)
-		if round%2 == 1 {
-			slices.Reverse(order)
-		}
-		for _, benchmark := range c.benchmarks {
-			for _, side := range order {
-				record, err := c.measure(round, benchmark, side)
-				if err != nil {
-					return err
-				}
-				c.records = append(c.records, record)
-				if err := writeJSON(filepath.Join(t.report, "records.json"), c.records); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return c.summarize()
+	return nil
 }
 
 func (c *cpubench) shell(command string) string {
-	out, _ := c.d.output("shell", command)
+	out, _ := c.d.Output("shell", command)
 	return strings.TrimSpace(out)
 }
 
 // pushChecked copies a file or a directory to the device and compares the SHA-256 of every file.
 func (c *cpubench) pushChecked(local, name string) error {
 	remote := c.d.path(name)
-	if _, err := c.d.output("push", local, remote); err != nil {
+	if _, err := c.d.Output("push", local, remote); err != nil {
 		return err
 	}
 	expected := map[string]string{}
@@ -167,7 +168,6 @@ func (c *cpubench) pushChecked(local, name string) error {
 }
 
 func (c *cpubench) prepare(driver string) error {
-	hosted := len(c.peers) > 0
 	targets := make([]string, 0, len(c.benchmarks)*2+1)
 	for _, bench := range c.benchmarks {
 		targets = append(targets,
@@ -183,129 +183,131 @@ func (c *cpubench) prepare(driver string) error {
 	if err != nil {
 		return err
 	}
-
 	libcPath, err := resolveRunfile(rlocGuestLibc)
 	if err != nil {
 		return err
 	}
 	glibcDir := filepath.Dir(libcPath)
-
 	stage, err := os.MkdirTemp("", "cpubench-stage-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 
-	refDir := filepath.Join(stage, "ref")
-	binDir := filepath.Join(stage, "bin")
-	binaries := map[string]string{}
-	guestLibs := map[string]string{}
-
-	for _, lib := range cpubenchGuestLibs {
-		src := filepath.Join(glibcDir, lib)
-		if err := copyFile(src, filepath.Join(refDir, "lib", lib), 0o755); err != nil {
-			return err
-		}
-		if guestLibs[lib], err = fileDigest(src); err != nil {
-			return err
-		}
+	refDir, binDir := filepath.Join(stage, "ref"), filepath.Join(stage, "bin")
+	binaries, guestLibs, nativeBox64SHA, err := c.stageRefAndBins(outputs, glibcDir, refDir, binDir, needBox64)
+	if err != nil {
+		return err
 	}
-	var nativeBox64SHA string
-	if needBox64 {
-		box64Path, err := firstTargetOutput(outputs, "//tests/bench/cpu:native_box64")
-		if err != nil {
-			return err
-		}
-		if err := copyFile(box64Path, filepath.Join(refDir, "box64"), 0o755); err != nil {
-			return err
-		}
-		if nativeBox64SHA, err = fileDigest(box64Path); err != nil {
-			return err
-		}
-	}
-	for _, bench := range c.benchmarks {
-		for _, isa := range []string{"aarch64", "x86_64"} {
-			src, err := firstTargetOutput(outputs, "//tests/bench/cpu:"+bench+"_"+isa)
-			if err != nil {
-				return err
-			}
-			name := bench + "-" + isa
-			if err := copyFile(src, filepath.Join(binDir, name), 0o755); err != nil {
-				return err
-			}
-			if binaries[name], err = fileDigest(src); err != nil {
-				return err
-			}
-		}
-	}
-
 	if err := c.pushChecked(refDir, "ref"); err != nil {
 		return err
 	}
 	if err := c.pushChecked(binDir, "bin"); err != nil {
 		return err
 	}
-
+	meta, _ := c.t.collectDeviceMeta(c.d, "", false)
 	identity := map[string]any{
-		"device":            c.t.serial,
-		"kernel":            c.shell("uname -r"),
-		"cpu_mask":          c.t.mask,
-		"rounds":            c.rounds,
-		"sides":             c.sides,
-		"box64_environment": cpubenchBox64,
-		"peers":             map[string]string{},
-		"binaries":          binaries,
-		"guest_glibc":       guestLibs,
+		"device": c.t.serial, "kernel": c.shell("uname -r"), "cpu_mask": c.t.mask,
+		"rounds": c.rounds, "sides": c.sides, "box64_environment": cpubenchBox64,
+		"peers": map[string]string{}, "binaries": binaries, "guest_glibc": guestLibs,
+		"properties": map[string]string{
+			"ro.product.model": meta.Model, "ro.hardware": meta.Hardware,
+			"ro.build.version.sdk": meta.SDK, "ro.build.fingerprint": meta.BuildFP,
+		},
+		"repository_head": meta.GitCommit,
 	}
 	if nativeBox64SHA != "" {
 		identity["native_box64_sha256"] = nativeBox64SHA
 	}
-	if hosted {
-		for isa, rootName := range map[string]string{"aarch64": "rootfs-a64", "x86_64": "rootfs-x64"} {
-			rootDir := filepath.Join(stage, rootName)
-			for _, bench := range c.benchmarks {
-				if err := copyFile(filepath.Join(binDir, bench+"-"+isa), filepath.Join(rootDir, "cpu", bench), 0o755); err != nil {
-					return err
-				}
-			}
-			if isa == "aarch64" {
-				for _, lib := range cpubenchGuestLibs {
-					if err := copyFile(filepath.Join(glibcDir, lib), filepath.Join(rootDir, "lib", lib), 0o755); err != nil {
-						return err
-					}
-				}
-			}
-			if err := c.pushChecked(rootDir, rootName); err != nil {
-				return err
-			}
-		}
-		if err := c.d.push(driver, "hosted-probe"); err != nil {
+	if len(c.peers) > 0 {
+		if err := c.stageHosted(stage, glibcDir, binDir, driver, identity); err != nil {
 			return err
 		}
-		if err := c.t.pushAndroidLibs(c.d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
-			return err
-		}
-		identity["driver"], _ = fileDigest(driver)
-		for label, path := range c.peers {
-			if err := c.d.push(path, "peer-"+label); err != nil {
-				return err
-			}
-			identity["peers"].(map[string]string)[label], _ = fileDigest(path)
-		}
 	}
-	properties := map[string]string{}
-	for _, key := range []string{"ro.product.model", "ro.hardware", "ro.build.version.sdk", "ro.build.fingerprint"} {
-		properties[key] = c.shell("getprop " + key)
-	}
-	identity["properties"] = properties
 	benchmarks := map[string][]string{}
 	for _, name := range c.benchmarks {
 		benchmarks[name] = cpubenchRuns[name].arguments
 	}
 	identity["benchmarks"] = benchmarks
-	head, _ := exec.Command("git", "-C", c.t.root, "rev-parse", "HEAD").Output()
-	identity["repository_head"] = strings.TrimSpace(string(head))
 	return writeJSON(filepath.Join(c.t.report, "identity.json"), identity)
+}
+
+func copyAndDigest(src, dst string) (string, error) {
+	if err := copyFile(src, dst, 0o755); err != nil {
+		return "", err
+	}
+	return fileDigest(src)
+}
+
+func (c *cpubench) stageRefAndBins(
+	outputs map[string][]string,
+	glibcDir, refDir, binDir string,
+	needBox64 bool,
+) (binaries, guestLibs map[string]string, nativeBox64SHA string, err error) {
+	binaries, guestLibs = map[string]string{}, map[string]string{}
+	for _, lib := range cpubenchGuestLibs {
+		if guestLibs[lib], err = copyAndDigest(filepath.Join(glibcDir, lib), filepath.Join(refDir, "lib", lib)); err != nil {
+			return
+		}
+	}
+	if needBox64 {
+		var box64Path string
+		if box64Path, err = firstTargetOutput(outputs, "//tests/bench/cpu:native_box64"); err != nil {
+			return
+		}
+		if nativeBox64SHA, err = copyAndDigest(box64Path, filepath.Join(refDir, "box64")); err != nil {
+			return
+		}
+	}
+	for _, bench := range c.benchmarks {
+		for _, isa := range []string{"aarch64", "x86_64"} {
+			var src string
+			if src, err = firstTargetOutput(outputs, "//tests/bench/cpu:"+bench+"_"+isa); err != nil {
+				return
+			}
+			name := bench + "-" + isa
+			if binaries[name], err = copyAndDigest(src, filepath.Join(binDir, name)); err != nil {
+				return
+			}
+		}
+	}
+	return
+}
+
+func (c *cpubench) stageHosted(stage, glibcDir, binDir, driver string, identity map[string]any) error {
+	for isa, rootName := range map[string]string{"aarch64": "rootfs-a64", "x86_64": "rootfs-x64"} {
+		rootDir := filepath.Join(stage, rootName)
+		for _, bench := range c.benchmarks {
+			if err := copyFile(filepath.Join(binDir, bench+"-"+isa), filepath.Join(rootDir, "cpu", bench), 0o755); err != nil {
+				return err
+			}
+		}
+		if isa == "aarch64" {
+			for _, lib := range cpubenchGuestLibs {
+				if err := copyFile(filepath.Join(glibcDir, lib), filepath.Join(rootDir, "lib", lib), 0o755); err != nil {
+					return err
+				}
+			}
+		}
+		if err := c.pushChecked(rootDir, rootName); err != nil {
+			return err
+		}
+	}
+	if err := c.d.push(driver, "hosted-probe"); err != nil {
+		return err
+	}
+	if err := c.t.pushAndroidLibs(c.d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
+		return err
+	}
+	identity["driver"], _ = fileDigest(driver)
+	peersMap := identity["peers"].(map[string]string)
+	for label, path := range c.peers {
+		if err := c.d.push(path, "peer-"+label); err != nil {
+			return err
+		}
+		peersMap[label], _ = fileDigest(path)
+	}
+	return nil
 }
 
 func (c *cpubench) command(side, benchmark string) string {
@@ -326,22 +328,22 @@ func (c *cpubench) command(side, benchmark string) string {
 			"-stderr", "./err.txt", "-timeout", "30m", "--", "/cpu/" + benchmark}, arguments...)
 		// Every run starts from an empty dataDir, without the previous persistent translations.
 		return cd + "rm -rf data out.txt err.txt result.json && mkdir data && " +
-			quote(append([]string{"taskset", c.t.mask}, program...)) + " > /dev/null 2> driver.txt"
+			adb.Quote(append([]string{"taskset", c.t.mask}, program...)) + " > /dev/null 2> driver.txt"
 	}
-	return cd + quote(append([]string{"taskset", c.t.mask}, program...)) + " > out.txt 2> err.txt"
+	return cd + adb.Quote(append([]string{"taskset", c.t.mask}, program...)) + " > out.txt 2> err.txt"
 }
 
 func (c *cpubench) measure(round int, benchmark, side string) (map[string]any, error) {
 	label := fmt.Sprintf("%d-%s-%s", round, benchmark, strings.ReplaceAll(side, ":", "-"))
-	if !strings.Contains(c.shell("dumpsys power"), "mWakefulness=Awake") {
-		return nil, fmt.Errorf("the device is asleep; big cores are throttled while the screen is off")
+	if err := c.d.CheckScreenAwake(); err != nil {
+		return nil, err
 	}
 	directory := filepath.Join(c.t.report, label)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return nil, err
 	}
 	started := time.Now()
-	command := c.d.adb("shell", c.command(side, benchmark))
+	command := c.d.Command("shell", c.command(side, benchmark))
 	rc, timedOut := 1, false
 	if err := command.Start(); err == nil {
 		rc, timedOut = waitUntil(command, time.Now().Add(40*time.Minute))
@@ -349,7 +351,7 @@ func (c *cpubench) measure(round int, benchmark, side string) (map[string]any, e
 	record := map[string]any{"round": round, "benchmark": benchmark, "side": side, "exit": rc,
 		"host_seconds": time.Since(started).Seconds()}
 	read := func(name string) []byte {
-		out, _ := c.d.output("shell", "cat "+c.d.path(name))
+		out, _ := c.d.Output("shell", "cat "+c.d.path(name))
 		return []byte(out)
 	}
 	output := read("out.txt")
@@ -453,11 +455,11 @@ func (c *cpubench) summarize() error {
 			medians[side] = median(samples[side])
 		}
 		speed := func(side, reference string) float64 {
-			if ratio := medians[side] / medians[reference]; spec.higher {
+			ratio := medians[side] / medians[reference]
+			if spec.higher {
 				return ratio
-			} else {
-				return 1 / ratio
 			}
+			return 1 / ratio
 		}
 		item := map[string]any{"unit": spec.unit, "higher_is_better": spec.higher, "samples": samples, "median": medians}
 		line := benchmark + " " + spec.unit
@@ -487,15 +489,4 @@ func (c *cpubench) summarize() error {
 		summary[benchmark] = item
 	}
 	return writeJSON(filepath.Join(c.t.report, "summary.json"), summary)
-}
-
-func median(values []float64) float64 {
-	sorted := slices.Sorted(slices.Values(values))
-	if len(sorted) == 0 {
-		return 0
-	}
-	if middle := len(sorted) / 2; len(sorted)%2 == 1 {
-		return sorted[middle]
-	}
-	return (sorted[len(sorted)/2-1] + sorted[len(sorted)/2]) / 2
 }

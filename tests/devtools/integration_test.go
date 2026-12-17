@@ -11,31 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
-
-type adbBridge struct {
-	Serial string
-}
-
-func (b adbBridge) Run(ctx context.Context, args ...string) ([]byte, error) {
-	full := make([]string, 0, len(args)+2)
-	if b.Serial != "" {
-		full = append(full, "-s", b.Serial)
-	}
-	full = append(full, args...)
-	out, err := exec.CommandContext(ctx, "adb", full...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("adb %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return out, nil
-}
 
 func token() (string, error) {
 	var raw [16]byte
@@ -48,7 +31,7 @@ func token() (string, error) {
 // These tests use the installed product APK and an explicitly prepared rootfs.
 // Ordinary host checks do not implicitly claim Android coverage.
 type androidFixture struct {
-	bridge    adbBridge
+	bridge    adb.Client
 	devtools  string
 	root      string
 	directory string
@@ -105,7 +88,12 @@ func newAndroidFixture(t *testing.T) *androidFixture {
 	if !filepath.IsAbs(binary) || !strings.HasPrefix(root, "/data/") {
 		t.Fatal("explicit absolute CLI/rootfs inputs required")
 	}
-	fixture := &androidFixture{bridge: adbBridge{Serial: serial}, devtools: binary, root: root, directory: t.TempDir()}
+	fixture := &androidFixture{
+		bridge:    adb.Client{Serial: serial, Bin: adb.ResolveBin("")},
+		devtools:  binary,
+		root:      root,
+		directory: t.TempDir(),
+	}
 	if value := fixture.adb(t, "shell", "id", "-u"); strings.TrimSpace(value) != "2000" {
 		t.Fatalf("ordinary shell UID required: %s", value)
 	}
@@ -177,7 +165,7 @@ func TestAndroidProvider(t *testing.T) {
 
 func (f *androidFixture) adb(t *testing.T, args ...string) string {
 	t.Helper()
-	value, err := f.bridge.Run(t.Context(), args...)
+	value, err := f.bridge.CombinedOutput(t.Context(), args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,17 +174,7 @@ func (f *androidFixture) adb(t *testing.T, args ...string) string {
 
 // runsc builds a devtools command line of the fixture device.
 func (f *androidFixture) runsc(ctx context.Context, args ...string) *exec.Cmd {
-	full := append([]string{"--device", f.bridge.Serial, "runsc"}, args...)
-	var command *exec.Cmd
-	if runtime.GOOS == "windows" {
-		command = exec.CommandContext(ctx, f.devtools, full...)
-	} else {
-		command = exec.CommandContext(ctx, "/bin/sh", append([]string{f.devtools}, full...)...)
-	}
-	// Give the CLI a chance to remove its adb reverse mapping on context cancellation.
-	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
-	command.WaitDelay = 5 * time.Second
-	return command
+	return adb.RunscCommand(ctx, f.devtools, f.bridge.Serial, args...)
 }
 
 type containerBundle struct {
@@ -286,6 +264,49 @@ func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte,
 	return stdout.Bytes(), stderr.Bytes(), code
 }
 
+func (f *androidFixture) waitRunning(t *testing.T, id string, detail func() string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, err := f.runsc(t.Context(), "state", id).Output()
+		var current cliContainerState
+		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
+			return
+		}
+		if time.Now().After(deadline) {
+			info := string(state)
+			if detail != nil {
+				info = detail()
+			}
+			t.Fatalf("container %s did not reach running state: %s", id, info)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (f *androidFixture) crashBoss(t *testing.T) {
+	t.Helper()
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
+	if strings.ContainsAny(pid, " \n\r") || pid == "" {
+		t.Fatalf("ambiguous Boss PID %q", pid)
+	}
+	f.adb(t, "shell", "am", "crash", pid)
+}
+
+func waitCmdFailure(t *testing.T, command *exec.Cmd, timeout time.Duration, errMsg, timeoutMsg string) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal(errMsg)
+		}
+	case <-time.After(timeout):
+		t.Fatal(timeoutMsg)
+	}
+}
+
 func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	t.Helper()
 	bundle := f.newBundle(t, []string{"sleep", "60"})
@@ -305,18 +326,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 			_ = command.Wait()
 		}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		state, err := f.runsc(t.Context(), "state", id).Output()
-		var current cliContainerState
-		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("container did not start: %s", stderr.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	f.waitRunning(t, id, stderr.String)
 	if cancelInput {
 		if err := command.Process.Signal(os.Interrupt); err != nil {
 			t.Fatal(err)
@@ -337,16 +347,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 			t.Fatalf("kill: %v, %s", err, value)
 		}
 	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("terminated CLI unexpectedly returned success")
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatalf("CLI failed to terminate: %s", stderr.String())
-	}
+	waitCmdFailure(t, command, 15*time.Second, "terminated CLI unexpectedly returned success", "CLI failed to terminate: "+stderr.String())
 	f.waitAbsent(t, id)
 }
 
@@ -383,34 +384,10 @@ func (f *androidFixture) bossDeath(t *testing.T) {
 			_ = command.Wait()
 		}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		state, err := f.runsc(t.Context(), "state", id).Output()
-		var current cliContainerState
-		if err == nil && json.Unmarshal(state, &current) == nil && current.Status == specs.StateRunning {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("container not running before death: %s", state)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	f.waitRunning(t, id, nil)
 	wait := f.startWait(t, id, true)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
-	if strings.ContainsAny(pid, " \n\r") || pid == "" {
-		t.Fatalf("ambiguous Boss PID %q", pid)
-	}
-	f.adb(t, "shell", "am", "crash", pid)
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("process death appeared as successful CLI completion")
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("CLI did not observe Boss process death")
-	}
+	f.crashBoss(t)
+	waitCmdFailure(t, command, 15*time.Second, "process death appeared as successful CLI completion", "CLI did not observe Boss process death")
 	wait.finished(t)
 	if wait.err == nil || wait.stdout.Len() != 0 || wait.stderr.Len() == 0 {
 		t.Fatalf("wait did not report Boss death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)

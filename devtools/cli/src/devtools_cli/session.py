@@ -20,7 +20,7 @@ from asl.devtools import edge_grpc, edge_pb2
 from .adb import Device, ReverseBridge, token_hex
 from .io_util import err_line, message_of
 from .net_addr import close_server, listen_tcp_socket
-from .platform_util import CancelToken
+from .platform_util import CancelError, CancelToken
 
 _BOOTSTRAP_DEADLINE_SEC = 90.0
 _RETRY_DELAY_SEC = 0.25
@@ -151,16 +151,10 @@ class EdgeSession:
     async def wait_finished(self, cancel: CancelToken) -> int:
         if self._finished:
             return self._finished_code
-        if cancel.cancelled:
-            return 1
-        fin_task = asyncio.create_task(self._finished_event.wait())
-        can_task = asyncio.create_task(cancel.wait())
         try:
-            await asyncio.wait({fin_task, can_task}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for t in (fin_task, can_task):
-                if not t.done():
-                    t.cancel()
+            await CancelToken.race(self._finished_event.wait(), cancel)
+        except CancelError:
+            return 1
         return self._finished_code if self._finished_event.is_set() else 1
 
     def _close_input_source(self) -> None:

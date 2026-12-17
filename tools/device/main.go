@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"time"
 )
@@ -50,13 +48,8 @@ var commands = map[string]command{
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]].run == nil {
-		names := make([]string, 0, len(commands))
-		for name := range commands {
-			names = append(names, name)
-		}
-		sort.Strings(names)
 		fmt.Fprintln(os.Stderr, "usage: bazel run //tools/device -- COMMAND [flags]")
-		for _, name := range names {
+		for _, name := range sortedMapKeys(commands) {
 			fmt.Fprintf(os.Stderr, "  %-17s %s\n", name, commands[name].usage)
 		}
 		os.Exit(2)
@@ -148,19 +141,6 @@ func (t *tool) cli() string {
 		return p
 	}
 	return filepath.Join(t.root, "bazel-bin/devtools/cli/devtools")
-}
-
-// apeArgv builds a cross-platform command line for a Fat APE executable without requiring binfmt_misc.
-func apeArgv(binary string, arguments ...string) []string {
-	if runtime.GOOS == "windows" {
-		return append([]string{binary}, arguments...)
-	}
-	return append([]string{"/bin/sh", binary}, arguments...)
-}
-
-// runscArgv is the command line that runs one runsc command of a device.
-func runscArgv(cli, serial string, arguments ...string) []string {
-	return apeArgv(cli, append([]string{"--device", serial, "runsc"}, arguments...)...)
 }
 
 // taskset prefixes a device command with the CPU mask when one is given.

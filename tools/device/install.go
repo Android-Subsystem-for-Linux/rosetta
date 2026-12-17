@@ -26,13 +26,13 @@ func runInstall(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	d := device{serial: t.serial}
+	d := t.newDevice()
 	for _, target := range targets {
 		apk, err := firstTargetOutput(outputs, target)
 		if err != nil {
 			return err
 		}
-		if _, err := d.output("install", "-r", "-t", apk); err != nil {
+		if err := d.InstallAPK(apk, true); err != nil {
 			return err
 		}
 		fmt.Printf("Installed %s\n", apk)
@@ -61,19 +61,19 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if err != nil {
 		return err
 	}
-	d := device{serial: t.serial}
-	if _, err := d.output("install", "-r", "-t", appApk); err != nil {
+	d := t.newDevice()
+	if err := d.InstallAPK(appApk, true); err != nil {
 		return err
 	}
-	if _, err := d.output("install", "-r", "-t", benchApk); err != nil {
+	if err := d.InstallAPK(benchApk, true); err != nil {
 		return err
 	}
 	const remoteDir = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
-	if _, err := d.shell("rm", "-rf", remoteDir); err != nil {
+	if _, err := d.Shell("rm", "-rf", remoteDir); err != nil {
 		return fmt.Errorf("clear stale profiles in %s: %w", remoteDir, err)
 	}
 	logPath := filepath.Join(t.report, "baseline-profile.log")
-	code, err := d.runLogged(
+	code, err := d.RunLogged(
 		[]string{
 			"am", "instrument", "-w",
 			"-e", "class", "com.github.asl.rosetta.baselineprofile.BaselineProfileGenerator",
@@ -92,12 +92,21 @@ func runBaselineProfile(t *tool, arguments []string) error {
 		return err
 	}
 	outDir := filepath.Join(t.root, "app/profiles")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	pulled, err := pullGeneratedProfiles(d, remoteDir, outDir)
+	if err != nil {
 		return err
 	}
-	listing, err := d.shell("ls", "-1", remoteDir)
+	fmt.Printf("Updated %d profile file(s) under %s\n", pulled, outDir)
+	return nil
+}
+
+func pullGeneratedProfiles(d *device, remoteDir, outDir string) (int, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return 0, err
+	}
+	listing, err := d.Shell("ls", "-1", remoteDir)
 	if err != nil {
-		return fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)
+		return 0, fmt.Errorf("list generated profiles in %s: %w", remoteDir, err)
 	}
 	var pulled int
 	var hasBaseline, hasStartup bool
@@ -105,32 +114,27 @@ func runBaselineProfile(t *tool, arguments []string) error {
 		name := strings.TrimSpace(entry)
 		switch {
 		case strings.HasSuffix(name, "-baseline-prof.txt"):
-			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "baseline-prof.txt")); err != nil {
-				return err
+			if _, err := d.Output("pull", remoteDir+"/"+name, filepath.Join(outDir, "baseline-prof.txt")); err != nil {
+				return 0, err
 			}
 			hasBaseline = true
 			pulled++
 		case strings.HasSuffix(name, "-startup-prof.txt"):
-			if _, err := d.output("pull", remoteDir+"/"+name, filepath.Join(outDir, "startup-prof.txt")); err != nil {
-				return err
+			if _, err := d.Output("pull", remoteDir+"/"+name, filepath.Join(outDir, "startup-prof.txt")); err != nil {
+				return 0, err
 			}
 			hasStartup = true
 			pulled++
 		}
 	}
 	if hasStartup && !hasBaseline {
-		data, err := os.ReadFile(filepath.Join(outDir, "startup-prof.txt"))
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(outDir, "baseline-prof.txt"), data, 0o644); err != nil {
-			return err
+		if err := copyFile(filepath.Join(outDir, "startup-prof.txt"), filepath.Join(outDir, "baseline-prof.txt"), 0o644); err != nil {
+			return 0, err
 		}
 		pulled++
 	}
 	if pulled == 0 {
-		return fmt.Errorf("no generated profile files found under %s", remoteDir)
+		return 0, fmt.Errorf("no generated profile files found under %s", remoteDir)
 	}
-	fmt.Printf("Updated %d profile file(s) under %s\n", pulled, outDir)
-	return nil
+	return pulled, nil
 }

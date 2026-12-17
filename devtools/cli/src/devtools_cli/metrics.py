@@ -8,6 +8,7 @@ import re
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 
 from asl.devtools import edge_pb2
 
@@ -34,12 +35,6 @@ from .session import EdgeSession, EdgeSessionOptions
 _PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _SCRAPE_TIMEOUT_SEC = 30.0
 _MAX_SCRAPE_CONCURRENCY = 4
-_HTTP_REASON = {
-    200: "OK",
-    400: "Bad Request",
-    404: "Not Found",
-    503: "Service Unavailable",
-}
 
 
 @dataclass(frozen=True)
@@ -153,7 +148,10 @@ class MetricServer:
         body: str,
     ) -> None:
         payload = body.encode("utf-8")
-        reason = _HTTP_REASON.get(status, "Error")
+        try:
+            reason = HTTPStatus(status).phrase
+        except ValueError:
+            reason = "Error"
         header = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {content_type}\r\n"

@@ -4,27 +4,16 @@ load("@rules_java//java:defs.bzl", "java_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 
 _CODEGEN_SCRIPT = """
-import os, subprocess, sys, tempfile, zipfile
+import os, subprocess, sys, tempfile
 
-protoc, grpc_java, grpc_kt, java_out, kt_out = sys.argv[1:6]
-rest = sys.argv[6:]
+pack_zip, protoc, grpc_java, grpc_kt, java_out, kt_out = sys.argv[1:7]
+rest = sys.argv[7:]
 sep = rest.index("--")
 includes = rest[:sep]
 protos = rest[sep + 1:]
 
-def pack_zip(src_dir, dest_zip):
-    entries = []
-    for root, _, files in os.walk(src_dir):
-        for fn in files:
-            full = os.path.join(root, fn)
-            rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
-            entries.append((rel, full))
-    entries.sort()
-    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for rel, full in entries:
-            zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
-            with open(full, "rb") as f:
-                zf.writestr(zi, f.read())
+sys.path.insert(0, os.path.dirname(os.path.abspath(pack_zip)))
+from pack_zip import pack_directory
 
 with tempfile.TemporaryDirectory() as td:
     jdir = os.path.join(td, "java")
@@ -45,9 +34,9 @@ with tempfile.TemporaryDirectory() as td:
         ])
     cmd.extend(protos)
     subprocess.run(cmd, check=True)
-    pack_zip(jdir, java_out)
+    pack_directory(jdir, java_out)
     if kt_out:
-        pack_zip(kdir, kt_out)
+        pack_directory(kdir, kt_out)
 """
 
 def _jvm_proto_codegen_impl(ctx):
@@ -83,6 +72,7 @@ def _jvm_proto_codegen_impl(ctx):
     cmd_args = [
         "-c",
         _CODEGEN_SCRIPT,
+        ctx.file._pack_zip.path,
         ctx.executable._protoc.path,
         ctx.executable.grpc_java.path if with_grpc else "",
         ctx.executable.grpc_kt.path if with_grpc else "",
@@ -96,7 +86,7 @@ def _jvm_proto_codegen_impl(ctx):
         progress_message = ("Generating Java + gRPC Kotlin protos for %{label}" if with_grpc else "Generating Java protos for %{label}"),
         executable = py_exe,
         arguments = cmd_args,
-        inputs = depset(proto_files + ctx.files._wkt_protos),
+        inputs = depset([ctx.file._pack_zip] + proto_files + ctx.files._wkt_protos),
         tools = tools,
         outputs = outputs,
     )
@@ -127,6 +117,10 @@ _jvm_proto_codegen = rule(
         "_wkt_protos": attr.label(
             default = Label("@protobuf//:well_known_type_protos"),
             allow_files = True,
+        ),
+        "_pack_zip": attr.label(
+            default = Label("//bazel/rules:pack_zip.py"),
+            allow_single_file = True,
         ),
     },
     toolchains = ["@rules_python//python:toolchain_type"],

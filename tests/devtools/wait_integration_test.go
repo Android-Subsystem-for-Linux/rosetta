@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +24,7 @@ func TestAndroidWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	path := "cache/runsc-wait-" + key
-	driver := exec.CommandContext(ctx, "adb", "-s", f.bridge.Serial, "shell", "am", "instrument", "-w",
+	driver := f.bridge.CommandContext(ctx, "shell", "am", "instrument", "-w",
 		"-e", "class", "com.github.asl.rosetta.RunscWaitTest", "-e", "runsc_wait_token", key,
 		"-e", "runsc_wait_root", f.root, "com.github.asl.rosetta.test/androidx.test.runner.AndroidJUnitRunner")
 	var log bytes.Buffer
@@ -37,7 +36,7 @@ func TestAndroidWait(t *testing.T) {
 	var driverError error
 	go func() { driverError = driver.Wait(); close(done) }()
 	defer func() {
-		_, cleanupError := f.bridge.Run(ctx, "shell", "run-as", "com.github.asl.rosetta", "touch", path+"/done")
+		_, cleanupError := f.bridge.CombinedOutput(ctx, "shell", "run-as", "com.github.asl.rosetta", "touch", path+"/done")
 		select {
 		case <-done:
 			if driverError != nil || !strings.Contains(log.String(), "OK (1 test)") {
@@ -108,7 +107,7 @@ func (f *androidFixture) waitFixture(t *testing.T, ctx context.Context, done <-c
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		data, err := f.bridge.Run(ctx, "shell", "run-as", "com.github.asl.rosetta", "cat", path+"/ready.json")
+		data, err := f.bridge.CombinedOutput(ctx, "shell", "run-as", "com.github.asl.rosetta", "cat", path+"/ready.json")
 		if err == nil {
 			var containers waitContainers
 			if err := json.Unmarshal(data, &containers); err != nil || containers.Running == "" || containers.Stopped == "" || containers.SentryDeath == "" || containers.SentryPID <= 0 {

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 )
 
 var (
@@ -173,7 +175,7 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 	}
 	digest, _ := fileDigest(config)
 	relative, _ := filepath.Rel(r.t.report, config)
-	command := runscArgv(r.cli, r.t.serial, "run", "--bundle", bundle, id)
+	command := adb.RunscArgv(r.cli, r.t.serial, "run", "--bundle", bundle, id)
 	report := runReport{Label: label, Command: command, ContainerID: id, Config: relative, ConfigSHA256: digest}
 	log := filepath.Join(directory, "output.log")
 	rc, message := r.execute(command, log, filepath.Join(directory, "stderr.log"), deadline)
@@ -251,7 +253,7 @@ func waitUntil(command *exec.Cmd, deadline time.Time) (rc int, timedOut bool) {
 // cleanupRunsc best-effort kills and deletes a container after a failed runsc invocation.
 func cleanupRunsc(cli, serial, id string, env []string, out io.Writer) {
 	for _, operation := range [][]string{{"kill", "--all", id, "9"}, {"delete", id}} {
-		argv := runscArgv(cli, serial, operation...)
+		argv := adb.RunscArgv(cli, serial, operation...)
 		stop := exec.Command(argv[0], argv[1:]...)
 		if len(env) > 0 {
 			stop.Env = env

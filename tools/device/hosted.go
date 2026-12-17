@@ -1,10 +1,7 @@
 package main
 
 import (
-	"archive/tar"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -91,12 +88,13 @@ func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, err
 	if err := t.recordDigests(peer, driver); err != nil {
 		return nil, err
 	}
-	d := &device{serial: t.serial, dir: remote}
+	d := t.newDevice()
+	d.dir = remote
 	if remote == "" {
 		if d, err = t.open(); err != nil {
 			return nil, err
 		}
-	} else if _, err := d.output("shell", "mkdir", "-p", remote); err != nil {
+	} else if _, err := d.Output("shell", "mkdir", "-p", remote); err != nil {
 		return nil, err
 	}
 	if err := t.unpack(d, peer, driver, rootfs); err != nil {
@@ -109,12 +107,14 @@ func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, err
 }
 
 func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
-	uid, gid, err := d.owner()
+	uid, gid, err := d.Owner()
 	if err != nil {
 		return err
 	}
 	archive := filepath.Join(t.report, "rootfs.tar")
-	if err := packRootfs(rootfs, archive, uid, gid); err != nil {
+	if err := writeTarFile(archive, uid, gid, func(b *tarBuilder) error {
+		return b.addTree(rootfs)
+	}); err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(archive) }()
@@ -126,7 +126,7 @@ func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
 	if err := t.pushAndroidLibs(d, "android_release", "//framework/mimalloc:libmimalloc_so", "//framework/zstd:libzstd_so"); err != nil {
 		return err
 	}
-	_, err = d.output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")
+	_, err = d.Output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")
 	return err
 }
 
@@ -150,7 +150,7 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 	if err := os.MkdirAll(report, 0o755); err != nil {
 		return 0, err
 	}
-	if _, err := d.output("shell", "mkdir", "-p", d.path(r.data)); err != nil {
+	if _, err := d.Output("shell", "mkdir", "-p", d.path(r.data)); err != nil {
 		return 0, err
 	}
 	stdout, err := os.Create(filepath.Join(report, r.prefix+"adb.log"))
@@ -158,7 +158,7 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = stdout.Close() }()
-	code, err := d.run(argv, stdout, stdout)
+	code, err := d.Run(argv, stdout, stdout)
 	if err != nil {
 		return 0, err
 	}
@@ -173,60 +173,4 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 	}
 	fmt.Printf("%sexit=%d\n", r.prefix, code)
 	return code, nil
-}
-
-// packRootfs writes the tree as one archive so that links and modes survive the transfer
-// and adb never has to create absolute symlinks itself.
-func packRootfs(root, archive string, uid, gid int) error {
-	file, err := os.Create(archive)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	writer := tar.NewWriter(file)
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == root {
-			return err
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		link := ""
-		if info.Mode()&fs.ModeSymlink != 0 {
-			if link, err = os.Readlink(path); err != nil {
-				return err
-			}
-		}
-		header, err := tar.FileInfoHeader(info, link)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		header.Name = filepath.ToSlash(relative)
-		if entry.IsDir() {
-			header.Name += "/"
-		}
-		header.Uid, header.Gid, header.Uname, header.Gname = uid, gid, "", ""
-		if err := writer.WriteHeader(header); err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		source, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = source.Close() }()
-		_, err = io.Copy(writer, source)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return writer.Close()
 }

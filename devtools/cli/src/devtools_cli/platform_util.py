@@ -6,7 +6,14 @@ import asyncio
 import os
 import selectors
 import signal
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
+
+
+class CancelError(Exception):
+    """Raised when CancelToken.race is interrupted by cancellation."""
 
 
 def is_windows() -> bool:
@@ -106,6 +113,51 @@ class CancelToken:
             return child, (lambda: None)
         unreg = parent.add_callback(lambda: child.cancel(parent.reason or "context canceled"))
         return child, unreg
+
+    @staticmethod
+    async def race(
+        target: asyncio.Future[_T] | Coroutine[Any, Any, _T],
+        cancel: CancelToken | None,
+        *,
+        timeout: float | None = None,
+    ) -> _T:
+        """Await `target` racing against optional `cancel` and `timeout`.
+
+        Borrowed Future/Task targets are left untouched on cancellation or timeout so callers
+        can run custom cleanup; coroutine targets are wrapped in a task and cancelled on exit.
+        """
+        if cancel is not None and cancel.cancelled:
+            if not isinstance(target, asyncio.Future):
+                target.close()
+            raise CancelError(cancel.reason or "context canceled")
+        if cancel is None and timeout is None:
+            return await target
+        if isinstance(target, asyncio.Future):
+            owned = False
+            fut: asyncio.Future[_T] = target
+        else:
+            owned = True
+            fut = asyncio.create_task(target)
+        can_task = asyncio.create_task(cancel.wait()) if cancel is not None else None
+        wait_set: set[asyncio.Future[Any]] = {fut}
+        if can_task is not None:
+            wait_set.add(can_task)
+        try:
+            done, _ = await asyncio.wait(
+                wait_set,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if fut in done:
+                return fut.result()
+            if can_task is not None and can_task in done:
+                raise CancelError((cancel.reason if cancel is not None else "") or "context canceled")
+            raise TimeoutError
+        finally:
+            if can_task is not None and not can_task.done():
+                can_task.cancel()
+            if owned and not fut.done():
+                fut.cancel()
 
 
 def install_cancel_signals(

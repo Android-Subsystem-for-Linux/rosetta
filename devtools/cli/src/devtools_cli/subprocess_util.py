@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .io_util import trim_space
-from .platform_util import CancelToken
+from .platform_util import CancelError, CancelToken
 
 
 @dataclass(frozen=True)
@@ -88,25 +88,15 @@ async def exec_file(
         )
 
     comm_task = asyncio.create_task(proc.communicate())
-    cancel_task: asyncio.Task[None] | None = (
-        asyncio.create_task(cancel.wait()) if cancel is not None else None
-    )
     timeout_sec = timeout_ms / 1000.0 if timeout_ms > 0 else None
-
-    wait_set: set[asyncio.Task[object]] = {comm_task}
-    if cancel_task is not None:
-        wait_set.add(cancel_task)
 
     timed_out = False
     aborted = False
     try:
-        done, _ = await asyncio.wait(
-            wait_set,
-            timeout=timeout_sec,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if comm_task in done:
-            stdout_bytes, stderr_bytes = comm_task.result()
+        try:
+            stdout_bytes, stderr_bytes = await CancelToken.race(
+                comm_task, cancel, timeout=timeout_sec
+            )
             return ExecResult(
                 exit_code=int(proc.returncode if proc.returncode is not None else -1),
                 stdout=stdout_bytes or b"",
@@ -115,10 +105,9 @@ async def exec_file(
                 aborted=False,
                 spawn_error="",
             )
-
-        if cancel_task is not None and cancel_task in done:
+        except CancelError:
             aborted = True
-        else:
+        except TimeoutError:
             timed_out = True
 
         await _terminate_and_reap(proc)
@@ -140,8 +129,6 @@ async def exec_file(
         comm_task.cancel()
         raise
     finally:
-        if cancel_task is not None and not cancel_task.done():
-            cancel_task.cancel()
         transport = getattr(proc, "_transport", None)
         if isinstance(transport, asyncio.BaseTransport):
             transport.close()

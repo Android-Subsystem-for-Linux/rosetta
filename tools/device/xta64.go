@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -70,33 +68,18 @@ func runX64Inputs(t *tool, arguments []string) error {
 		if err != nil {
 			return err
 		}
-		for _, test := range tests {
-			src, ok := dataFiles[test.Program]
-			if !ok {
-				return fmt.Errorf("%s: missing %s in @box64_src//:official_tests_data", test.Name, test.Program)
-			}
-			if err := copyFile(src, filepath.Join(rootfs, "box64", filepath.FromSlash(test.Program)), 0o755); err != nil {
-				return err
-			}
+		staged, err := collectBox64Files(tests, dataFiles)
+		if err != nil {
+			return err
 		}
-		for rel, src := range dataFiles {
-			if strings.HasPrefix(rel, "x64lib/") {
-				if err := copyFile(src, filepath.Join(rootfs, "box64", filepath.FromSlash(rel)), 0o755); err != nil {
-					return err
-				}
+		for _, rel := range sortedMapKeys(staged) {
+			if err := copyFile(staged[rel], filepath.Join(rootfs, "box64", filepath.FromSlash(rel)), 0o755); err != nil {
+				return err
 			}
 		}
 	}
 	fmt.Println(rootfs)
 	return nil
-}
-
-type suiteResult struct {
-	Name           string   `json:"name"`
-	Exit           int      `json:"exit"`
-	ReferenceMatch bool     `json:"reference_match"`
-	Seconds        float64  `json:"seconds"`
-	Environment    []string `json:"environment"`
 }
 
 // runBox64Suite runs every official manifest test serially with the upstream environment and
@@ -123,53 +106,19 @@ func runBox64Suite(t *tool, arguments []string) error {
 		return err
 	}
 	defer h.d.close()
-	var results []suiteResult
-	passed := 0
-	for _, test := range tests {
-		argv := append([]string{"/boot", "/box64/" + test.Program}, test.Args...)
-		environment := append([]string{
-			"BOX64_NOBANNER=1",
-			"BOX64_LOG=0",
-			"BOX64_DYNACACHE=0",
-			"BOX64_LD_LIBRARY_PATH=/box64/x64lib",
-		}, test.Env...)
+	execOne := func(test box64Test, boxEnv []string) (int, bool, []byte, error) {
 		report := filepath.Join(t.report, test.Name)
-		started := time.Now()
 		code, err := h.run(report, hostedRun{
 			data:        "data-" + test.Name,
-			environment: environment,
+			environment: append([]string{"BOX64_LD_LIBRARY_PATH=/box64/x64lib"}, boxEnv...),
 			timeout:     *timeout,
-			argv:        argv,
+			argv:        append([]string{"/boot", "/box64/" + test.Program}, test.Args...),
 		})
 		if err != nil {
-			return err
+			return 0, false, nil, err
 		}
-		refPath, ok := dataFiles[test.Reference]
-		if !ok {
-			return fmt.Errorf("%s: missing %s in @box64_src//:official_tests_data", test.Name, test.Reference)
-		}
-		reference, err := os.ReadFile(refPath)
-		if err != nil {
-			return err
-		}
-		stdout, err := os.ReadFile(filepath.Join(report, "guest.stdout"))
-		match := err == nil && bytes.Equal(stdout, reference)
-		if code == 0 && match {
-			passed++
-		}
-		results = append(results, suiteResult{test.Name, code, match, time.Since(started).Seconds(), test.Env})
-		fmt.Printf("%s: exit=%d reference=%v\n", test.Name, code, match)
+		stdout, _ := os.ReadFile(filepath.Join(report, "guest.stdout"))
+		return code, false, stdout, nil
 	}
-	if err := writeJSON(filepath.Join(t.report, "summary.json"), map[string]any{
-		"passed": passed,
-		"total":  len(results),
-		"tests":  results,
-	}); err != nil {
-		return err
-	}
-	fmt.Printf("Box64 hosted: %d/%d passed\n", passed, len(results))
-	if passed != len(results) {
-		return exitCode(1)
-	}
-	return nil
+	return t.runBox64Tests("Box64 hosted", tests, dataFiles, execOne, nil)
 }

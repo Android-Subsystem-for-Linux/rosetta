@@ -1,10 +1,10 @@
 # gazelle:ignore
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
-load("//bazel/rules:go_proto.bzl", "go_buf_proto_gen")
+load("//bazel/rules:go_proto.bzl", "go_proto_gen")
 
 package(default_visibility = ["//visibility:public"])
 
-go_buf_proto_gen(
+go_proto_gen(
     name = "generated_protos",
     outs = [
         "asl/devtools/edge.pb.go",
@@ -14,7 +14,7 @@ go_buf_proto_gen(
         "asl/hosted/stream.pb.go",
         "asl/hosted/trace.pb.go",
     ],
-    buf_yaml = "//contracts/proto:buf.yaml",
+    import_root = "contracts/proto",
     protos = [
         "//contracts/proto:asl/devtools/edge.proto",
         "//contracts/proto:asl/hosted/bindings.proto",

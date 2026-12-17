@@ -60,7 +60,6 @@ _RUST_2024_TARGETS = [
     "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
-    "//tools/xta64-elf-patch:rust_srcs",
 ]
 
 py_test(
@@ -104,7 +103,6 @@ workspace_formatter(
 
 _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
-    "//framework/compat/bionic:cpp_srcs",
     "//framework/oboe:cpp_srcs",
     "//framework/pulseaudio:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
@@ -139,6 +137,7 @@ golangci_lint_test(
     targets = [
         "//tests/devtools:devtools_integration_test",
         "//tools/device:device_lib",
+        "//tools/device/adb:adb",
         "//tools/erofs-packer:erofs-packer",
         "//tools/gobind-bazel:gobind-bazel",
         "//tools/goexport:goexport",

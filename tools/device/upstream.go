@@ -3,10 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -133,134 +129,106 @@ func runUpstreamWithBins(t *tool, arguments []string, binFiles map[string]string
 }
 
 func (r *upstreamRun) prepareInputs() error {
-	r.rootfsFiles = map[string]string{}
-	r.auxFiles = map[string]string{}
-	policyTarget := "//tests/upstream:policy_json"
-
+	r.rootfsFiles, r.auxFiles = map[string]string{}, map[string]string{}
+	const policyTarget = "//tests/upstream:policy_json"
+	if r.bin != "" {
+		r.bin = r.t.path(r.bin)
+	}
+	auxTarget, rootfsTarget, binsTarget := "//tests/upstream:aux_"+r.arch, "//tests/upstream:rootfs_"+r.arch, "//tests/upstream:bins_"+r.arch
+	buildTargets := []string{policyTarget}
 	switch {
 	case len(r.binFiles) > 0:
-		policy, err := r.t.loadUpstreamPolicy()
-		if err != nil {
-			return err
-		}
-		r.upstream = policy
-		if len(r.targets) == 0 {
-			for name := range r.binFiles {
-				r.targets = append(r.targets, name)
-			}
-			sort.Strings(r.targets)
-		}
-		return nil
-
 	case r.probe && r.bin == "":
-		byTarget, _, err := r.t.bazelBuildOutputs("", policyTarget, "//tests/upstream:probes")
-		if err != nil {
-			return err
-		}
-		policyPath, err := firstTargetOutput(byTarget, policyTarget)
-		if err != nil {
-			return err
-		}
-		if r.upstream, err = loadUpstreamPolicyFile(policyPath); err != nil {
-			return err
-		}
-		probes, err := targetOutputs(byTarget, "//tests/upstream:probes")
-		if err != nil {
-			return err
-		}
-		r.binFiles = make(map[string]string, len(probes))
-		for _, path := range probes {
-			r.binFiles[filepath.Base(path)] = path
-		}
-		if len(r.targets) == 0 {
-			for name := range r.binFiles {
-				r.targets = append(r.targets, name)
-			}
-			sort.Strings(r.targets)
-		}
-		return nil
-
+		buildTargets = append(buildTargets, "//tests/upstream:probes")
 	case r.probe:
-		r.bin = r.t.path(r.bin)
-		policy, err := r.t.loadUpstreamPolicy()
-		if err != nil {
-			return err
-		}
-		r.upstream = policy
-		return r.discoverCustomBins()
-
 	default:
-		auxTarget := "//tests/upstream:aux_" + r.arch
-		rootfsTarget := "//tests/upstream:rootfs_" + r.arch
-		buildTargets := []string{policyTarget, auxTarget, rootfsTarget}
-		binsTarget := "//tests/upstream:bins_" + r.arch
-		switch {
-		case r.bin != "":
-			r.bin = r.t.path(r.bin)
-		case len(r.targets) == 0:
+		buildTargets = append(buildTargets, auxTarget, rootfsTarget)
+		if r.bin == "" && len(r.targets) == 0 {
 			buildTargets = append(buildTargets, binsTarget)
-		default:
+		} else if r.bin == "" {
 			for _, name := range r.targets {
 				buildTargets = append(buildTargets, "@gvisor_upstream_tests//:"+r.arch+"_"+name)
 			}
 		}
-		byTarget, _, err := r.t.bazelBuildOutputs("", buildTargets...)
-		if err != nil {
+	}
+	byTarget, _, err := r.t.bazelBuildOutputs("", buildTargets...)
+	if err != nil {
+		return err
+	}
+	policyPath, err := firstTargetOutput(byTarget, policyTarget)
+	if err != nil {
+		return err
+	}
+	if r.upstream, err = loadUpstreamPolicyFile(policyPath); err != nil {
+		return err
+	}
+	if len(r.binFiles) > 0 {
+		if len(r.targets) == 0 {
+			r.targets = sortedMapKeys(r.binFiles)
+		}
+		return nil
+	}
+	if !r.probe {
+		if err := r.loadRootfsAndAux(byTarget, rootfsTarget, auxTarget); err != nil {
 			return err
-		}
-		policyPath, err := firstTargetOutput(byTarget, policyTarget)
-		if err != nil {
-			return err
-		}
-		if r.upstream, err = loadUpstreamPolicyFile(policyPath); err != nil {
-			return err
-		}
-		rootfsPaths, err := targetOutputs(byTarget, rootfsTarget)
-		if err != nil {
-			return err
-		}
-		for _, path := range rootfsPaths {
-			rel, err := upstreamRootfsGuestPath(r.arch, path)
-			if err != nil {
-				return err
-			}
-			r.rootfsFiles[rel] = path
-		}
-		auxPaths, err := targetOutputs(byTarget, auxTarget)
-		if err != nil {
-			return err
-		}
-		for _, path := range auxPaths {
-			r.auxFiles[upstreamAuxGuestPath(filepath.Base(path))] = path
-		}
-		switch {
-		case r.bin != "":
-			return r.discoverCustomBins()
-		case len(r.targets) == 0:
-			bins, err := targetOutputs(byTarget, binsTarget)
-			if err != nil {
-				return err
-			}
-			r.binFiles = make(map[string]string, len(bins))
-			for _, path := range bins {
-				name := filepath.Base(path)
-				r.binFiles[name] = path
-				r.targets = append(r.targets, name)
-			}
-			sort.Strings(r.targets)
-			return nil
-		default:
-			r.binFiles = make(map[string]string, len(r.targets))
-			for _, name := range r.targets {
-				path, err := firstTargetOutput(byTarget, "@gvisor_upstream_tests//:"+r.arch+"_"+name)
-				if err != nil {
-					return err
-				}
-				r.binFiles[name] = path
-			}
-			return nil
 		}
 	}
+	return r.loadBinTargets(byTarget, binsTarget)
+}
+
+func (r *upstreamRun) loadRootfsAndAux(byTarget map[string][]string, rootfsTarget, auxTarget string) error {
+	rootfsPaths, err := targetOutputs(byTarget, rootfsTarget)
+	if err != nil {
+		return err
+	}
+	for _, p := range rootfsPaths {
+		rel, err := upstreamRootfsGuestPath(r.arch, p)
+		if err != nil {
+			return err
+		}
+		r.rootfsFiles[rel] = p
+	}
+	auxPaths, err := targetOutputs(byTarget, auxTarget)
+	if err != nil {
+		return err
+	}
+	for _, p := range auxPaths {
+		r.auxFiles[upstreamAuxGuestPath(filepath.Base(p))] = p
+	}
+	return nil
+}
+
+func (r *upstreamRun) loadBinTargets(byTarget map[string][]string, binsTarget string) error {
+	if r.bin != "" {
+		return r.discoverCustomBins()
+	}
+	if r.probe || len(r.targets) == 0 {
+		target := binsTarget
+		if r.probe {
+			target = "//tests/upstream:probes"
+		}
+		bins, err := targetOutputs(byTarget, target)
+		if err != nil {
+			return err
+		}
+		r.binFiles = make(map[string]string, len(bins))
+		for _, p := range bins {
+			r.binFiles[filepath.Base(p)] = p
+		}
+		if len(r.targets) == 0 {
+			r.targets = sortedMapKeys(r.binFiles)
+		}
+		return nil
+	}
+	r.binFiles = make(map[string]string, len(r.targets))
+	for _, name := range r.targets {
+		p, err := firstTargetOutput(byTarget, "@gvisor_upstream_tests//:"+r.arch+"_"+name)
+		if err != nil {
+			return err
+		}
+		r.binFiles[name] = p
+	}
+	return nil
 }
 
 func (r *upstreamRun) discoverCustomBins() error {
@@ -358,7 +326,7 @@ func (r *upstreamRun) run() (int, error) {
 		}
 		// Instrumentation stops the package on exit; some ROMs then refuse the CLI's
 		// background service start until the activity has been opened.
-		if _, err := r.d.output("shell", "am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
+		if err := r.d.startMainActivity(); err != nil {
 			return 0, err
 		}
 	}
@@ -373,26 +341,6 @@ func (r *upstreamRun) run() (int, error) {
 		return 0, err
 	}
 	return r.summarize(frozen, reports)
-}
-
-// parallel calls work for 0..count-1 on at most jobs goroutines and joins their errors.
-func parallel(count, jobs int, work func(int) error) error {
-	next := make(chan int)
-	errs := make([]error, count)
-	var group sync.WaitGroup
-	for range jobs {
-		group.Go(func() {
-			for i := range next {
-				errs[i] = work(i)
-			}
-		})
-	}
-	for i := range count {
-		next <- i
-	}
-	close(next)
-	group.Wait()
-	return errors.Join(errs...)
 }
 
 // baseSpec is the OCI configuration upstream's runner gives the target, plus the fixture
@@ -442,7 +390,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 		return nil, fmt.Errorf("%s exists: frozen runs are not overwritten; use a new -report", path)
 	}
 	shell := func(argv ...string) string {
-		out, _ := r.d.shell(argv...)
+		out, _ := r.d.Shell(argv...)
 		return out
 	}
 	if !regexp.MustCompile(`(?m)^KernelPageSize:\s+4 kB$`).MatchString(shell("cat", "/proc/self/smaps")) {
@@ -481,7 +429,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cli: %w; build it with bazel build //devtools/cli:devtools", err)
 	}
-	apk, err := r.d.installed(appPackage)
+	apk, err := r.d.InstalledSHA256(appPackage)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +437,6 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	source, _ := exec.Command("git", "-C", r.t.root, "rev-parse", "HEAD").Output()
 	diff, _ := exec.Command("git", "-C", r.t.root, "diff", "--submodule=diff").Output()
 	diffSum := sha256.Sum256(diff)
 	var filter any
@@ -503,11 +450,11 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	record := map[string]any{"device": r.t.serial, "arch": r.arch, "execution_policy": r.upstream.freeze(),
 		"target_policy": r.policies, "jobs": r.jobs, "gtest_filter": filter, "targets": r.targets, "kind": kind,
 		"apk": apk, "dexopt": dexopt, "cli": cli, "elf": elf,
-		"rootfs_inputs": inputs, "api": shell("getprop", "ro.build.version.sdk"), "kernel": shell("uname", "-a"),
-		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": strings.TrimSpace(string(source)),
+		"rootfs_inputs": inputs, "api": r.d.GetProp("ro.build.version.sdk"), "kernel": shell("uname", "-a"),
+		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": gitHead(r.t.root),
 		"source_diff": hex.EncodeToString(diffSum[:])}
 	if len(r.fixtureTargets()) > 0 {
-		if record["test_apk"], err = r.d.installed(testPackage); err != nil {
+		if record["test_apk"], err = r.d.InstalledSHA256(testPackage); err != nil {
 			return nil, err
 		}
 	}
@@ -517,7 +464,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 // Some ROMs omit dexopt from the package dump. The installed odex header records
 // the filter dex2oat actually used, including for debuggable APKs.
 func (r *upstreamRun) dexopt() (string, error) {
-	dump, err := r.d.output("shell", "dumpsys", "package", appPackage)
+	dump, err := r.d.Output("shell", "dumpsys", "package", appPackage)
 	if err != nil {
 		return "", err
 	}
@@ -525,12 +472,12 @@ func (r *upstreamRun) dexopt() (string, error) {
 	if match := base.FindStringSubmatch(dump); match != nil {
 		return match[1], nil
 	}
-	apk, err := r.d.apkPath(appPackage)
+	apk, err := r.d.APKPath(appPackage)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(filepath.Dir(apk), "oat", "arm64", "base.odex")
-	header, err := r.d.output("shell", "oatdump", "--header-only", "--oat-file="+path)
+	header, err := r.d.Output("shell", "oatdump", "--header-only", "--oat-file="+path)
 	if err != nil {
 		return "", err
 	}
@@ -542,7 +489,7 @@ func (r *upstreamRun) dexopt() (string, error) {
 }
 
 func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
-	apk, err := r.d.installed(appPackage)
+	apk, err := r.d.InstalledSHA256(appPackage)
 	if err != nil {
 		return fmt.Errorf("check installed APK after run: %w", err)
 	}
@@ -550,7 +497,7 @@ func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
 		return fmt.Errorf("the installed APK changed during the run")
 	}
 	if test, ok := frozen["test_apk"]; ok {
-		testAPK, err := r.d.installed(testPackage)
+		testAPK, err := r.d.InstalledSHA256(testPackage)
 		if err != nil {
 			return fmt.Errorf("check installed test APK after run: %w", err)
 		}
@@ -612,45 +559,4 @@ type upstreamSummary struct {
 	CLI     string         `json:"cli"`
 	Targets []targetReport `json:"targets"`
 	Scopes  any            `json:"scopes"`
-}
-
-func fileDigest(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = file.Close() }()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(sum.Sum(nil)), nil
-}
-
-// validDigest reports whether value is a SHA-256 in the form fileDigest returns.
-func validDigest(value string) bool {
-	if len(value) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
-}
-
-func readJSON(path string, value any) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, value)
-}
-
-func writeJSON(path string, value any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	encoded, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(encoded, '\n'), 0o644)
 }

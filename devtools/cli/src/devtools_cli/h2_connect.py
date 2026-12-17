@@ -23,7 +23,7 @@ from h2.events import (
 from h2.exceptions import H2Error
 from h2.settings import SettingCodes
 
-from .platform_util import CancelToken
+from .platform_util import CancelError, CancelToken
 
 HeaderTuple = tuple[str, str]
 HeaderList = list[HeaderTuple]
@@ -75,23 +75,10 @@ class H2ConnectStream:
         self._error: H2StreamError | None = None
 
     async def wait_response(self, cancel: CancelToken | None = None) -> HeaderList:
-        if cancel is None:
-            return await self._response_fut
-        if cancel.cancelled:
-            raise H2StreamError("cancelled")
-        can_task = asyncio.create_task(cancel.wait())
-        wait_set: set[asyncio.Future[Any]] = {self._response_fut, can_task}
         try:
-            done, _ = await asyncio.wait(
-                wait_set,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if self._response_fut in done:
-                return self._response_fut.result()
-            raise H2StreamError("cancelled")
-        finally:
-            if not can_task.done():
-                can_task.cancel()
+            return await CancelToken.race(self._response_fut, cancel)
+        except CancelError as exc:
+            raise H2StreamError("cancelled") from exc
 
     async def read(self, cancel: CancelToken | None = None) -> bytes:
         while not self._chunks:
@@ -101,24 +88,11 @@ class H2ConnectStream:
                 if self._error is not None:
                     raise self._error
                 return b""
-            if cancel is not None and cancel.cancelled:
-                raise H2StreamError("context canceled")
             self._data_ready.clear()
-            if cancel is None:
-                await self._data_ready.wait()
-                continue
-            wait_task = asyncio.create_task(self._data_ready.wait())
-            can_task = asyncio.create_task(cancel.wait())
-            wait_set: set[asyncio.Task[object]] = {wait_task, can_task}
             try:
-                done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
-                if wait_task not in done:
-                    raise H2StreamError("context canceled")
-            finally:
-                if not wait_task.done():
-                    wait_task.cancel()
-                if not can_task.done():
-                    can_task.cancel()
+                await CancelToken.race(self._data_ready.wait(), cancel)
+            except CancelError as exc:
+                raise H2StreamError("context canceled") from exc
 
         chunk = self._chunks.popleft()
         if chunk is None:
@@ -481,24 +455,15 @@ class H2ConnectPool:
             dial: asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = (
                 asyncio.create_task(asyncio.open_connection(self._host, self._port))
             )
-            can = asyncio.create_task(cancel.wait()) if cancel is not None else None
-            wait_set: set[asyncio.Task[object]] = {dial}
-            if can is not None:
-                wait_set.add(can)
             claimed = False
             try:
-                done, _ = await asyncio.wait(
-                    wait_set, timeout=5.0, return_when=asyncio.FIRST_COMPLETED
-                )
-                if dial not in done:
-                    raise RuntimeError(
-                        "cancelled" if (can is not None and can in done) else "connect timed out"
-                    )
-                reader, writer = dial.result()
+                reader, writer = await CancelToken.race(dial, cancel, timeout=5.0)
                 claimed = True
+            except CancelError as exc:
+                raise RuntimeError("cancelled") from exc
+            except TimeoutError as exc:
+                raise RuntimeError("connect timed out") from exc
             finally:
-                if can is not None and not can.done():
-                    can.cancel()
                 if not claimed:
                     if dial.done():
                         _close_abandoned_dial(dial)

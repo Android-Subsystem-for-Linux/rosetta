@@ -2260,13 +2260,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "xta64-elf-patch"
-version = "0.0.0"
-dependencies = [
- "anyhow",
-]
-
-[[package]]
 name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
