@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import androidx.core.view.allViews
@@ -40,11 +41,20 @@ class DashboardLaunchTest {
                     )
                 }
             }
-            awaitUi { activity.window.decorView.allViews.any { it is SurfaceView } }
+            awaitUi {
+                !dashboard.isShown &&
+                    activity.window.decorView.allViews.any {
+                        it is SurfaceView && it.visibility == View.VISIBLE
+                    } &&
+                    activity.onBackPressedDispatcher.hasEnabledCallbacks()
+            }
             withContext(Dispatchers.Main) { activity.onBackPressedDispatcher.onBackPressed() }
             awaitUi {
                 page(activity) === dashboard &&
-                    activity.window.decorView.allViews.none { it is SurfaceView }
+                    dashboard.isShown &&
+                    activity.window.decorView.allViews.none {
+                        it is SurfaceView && it.visibility == View.VISIBLE
+                    }
             }
         } finally {
             withContext(Dispatchers.Main) { activity.finish() }

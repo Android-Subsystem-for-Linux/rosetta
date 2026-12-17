@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -145,11 +146,33 @@ class ComponentServiceTest {
                 assertFalse(original.isBinderAlive)
                 assertFalse("Unbound a live Employee during stop", context.unboundWhileAlive.get())
                 // EmployeeManager records the death; retiring the record is EmployeeTree's decision.
-                assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
+                val dead = store.get(launch.id)
+                assertEquals(ProcessState.DEAD, dead?.state)
+                assertNull("Released component stayed attached to dead record", dead?.component)
                 assertNoReplacement(context, component, connected.description.pid)
                 active = null
             }
-            assertEquals("Released component was not reused", 1, components.size)
+            assertEquals(
+                "Released components stayed occupied",
+                emptyList<String>(),
+                database.employees().occupiedComponents(),
+            )
+            assertEquals(
+                "Round-robin cursor did not rotate across distinct slots",
+                3,
+                components.size,
+            )
+            val reused = store.reserve(
+                TestFixtures.executorLaunch(),
+                listOf(components.first()),
+                null,
+                null,
+            )
+            assertEquals(
+                "Released component could not be reserved again",
+                components.first(),
+                reused,
+            )
         } finally {
             active?.let { id ->
                 runCatching {
