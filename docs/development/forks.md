@@ -20,7 +20,7 @@ flowchart TB
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 4 个提交（后端启动与品牌、前端离线构建及 WebView 兼容、原生 Bazel 构建、独占 KMS 显示状态栏适配） |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘/离线 3 语 i18n 与移动布局、原生 Bazel 构建与可注入 `dist_source`；Chromium 74+ 老 WebView 后处理移至主仓 `framework/compat/webview/`） |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 13 个提交（`$ORIGIN` 只读配置与 `$XDG_CACHE_HOME` 可写缓存分离、32 MiB 持久化 GLSL 着色器缓存与按 PID 原子落盘、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`、`GL_EXT_framebuffer_object` 全套入口/1D·3D FBO/非定长 RBO 格式映射与 `glTexStorage2D` 去同步 `glGetError`） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 17 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费、`GFXSTREAM_CONTEXT_PING` 读写锁与锁外唤醒解耦、`destroyContext` ASG RingBlob 保活与资源解绑、ASG 双端有界纯用户态自旋零 `sched_yield`、GLES `EGL_SYNC_NATIVE_FENCE_ANDROID` 与 Vulkan 真内核 `sync_file` Out-Fence 导出与本地 `poll`、ASG `2 MiB / 256 KiB` 环扩容与 `rcDestroySyncKHRAsync`、硬件 ETC2/ASTC 压缩纹理直通与 `NativeTextureDecompression` 修复、宿→客持久 `eventfd` 对称 ASG 唤醒） |
 | `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 个提交（保留上游测试环境变量补丁、Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj/DMA-BUF 一致性与设备销毁清理、`ring_buffer` 原子语义与 `AddressSpaceStream` Dekker 同步/退避/Type-1 冲刷、`vulkanCapset::hasAsyncResets` 异步重置协商与外部 SYNC_FD 围栏同步守卫、ASG 客体 500 µs 纯用户态自旋零 `sched_yield`、Vulkan 真内核 `sync_file` 导出经 `GFXSTREAM_ACQUIRE_SYNC` + `kShareableOut`、ASG Type-1 写合批/CAS 通知去重与 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 阻塞唤醒） |
@@ -77,12 +77,9 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 ### `3rdparty/arcane`
 
-- **`backend: brand as Rosetta, clear stale actor leases, and start faster`**：品牌化与默认管理员名；确认 UDP 未占用后清理本地 SQLite 过期 Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听并精简冷启动 I/O 与 Argon2id 占位哈希。
-- **`frontend: integrate the Rosetta dashboard with offline WebView support`** 整合 Rosetta 的 Light/Dark/OLED 主题、三键导航安全区、中英文、本地配置与镜像源探活、Wayland 显示和音频控制以及首屏交接。锁定 `@inlang/*` 插件，在离线环境构建支持 Android API 29 起的 WebView 前端。
-- **`build: add native Bazel targets for the server, frontend and CLI`** 定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)。
-- **`frontend: adapt display status badge to exclusive virtual KMS state`** 将容器详情页的显示状态卡片从 `activeWindows`/`pointerLocked` 切换为 `kmsActive`（`Active` / `Ready · Idle`）。
-- **`backend: fix container processes, self-protection, local image detection, and Rosetta branding`** 补全 `ContainerTop` `-ef` 参数回退、基于 `selfcontainer.CurrentContainerID()` 保护 `rosetta-ui` 免受自杀操作、识别 Docker Engine API >= 1.53 无 `Identity.Pull` 的本地镜像并跳过远程更新探测、约束备份工具镜像拉取超时并刷新居中 Rosetta 图标与动画速度。
-- **`frontend: fix mobile and landscape layouts, safe areas, overlays, stats, and i18n`** 将短高横屏（`max-height: 499px`）归入移动布局、补全各类抽屉/浮层/表格工具栏/弹窗的安全区与边界约束、禁用受保护仪表盘容器全部生命周期按钮、适配无宿主 CPU 计数器的容器指标并补全中英文 Rosetta 本地化。
+- **`backend: brand as Rosetta, speed up startup, and fix container/image services`**：Rosetta 图标与默认管理员名；确认本地 loopback UDP 未占用后清理过期 SQLite Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听、精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、基于 `selfcontainer.CurrentContainerID()` 保护 `rosetta-ui` 免受自杀操作、识别 Docker Engine API >= 1.53 无 `Identity.Pull` 的本地镜像并跳过远程更新探测、约束备份工具镜像拉取超时及修复容器/镜像补丁服务资源处理。
+- **`frontend: integrate the Rosetta dashboard with offline i18n and mobile layouts`**：整合 Rosetta 的 Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）布局、三键导航安全区、`/settings/rosetta` 本地配置与镜像源探活、独占虚拟 KMS 显示状态卡、音频控制、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `project.inlang/settings.json` 与 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`（保留上游 21 份其余语言 JSON 原样不动以消除升级冲突）；保持 `vite.config.ts` 的 `adapter-static` 原样，老版本 WebView（Chromium 74+）后处理完全移至主仓 `framework/compat/webview/`。
+- **`build: add native Bazel targets with injectable frontend dist`**：定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)，在 `frontend_srcs` 中白名单隔离 `en`/`zh-CN`/`zh-TW` 三份翻译 JSON，并将 `backend/frontend` 拆分为 `raw_dist` 与可注入的 `dist_source` `label_flag`（stage 到本包 `dist/` 供 `//go:embed all:dist` 嵌入）。
 
 ### `3rdparty/mobileglues`
 
@@ -131,13 +128,14 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 ### Arcane 构建
 
-[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 通过 `local_path_override` 接入。执行 `bazel build //guest/arcane:ui_image` 直接依赖 `@arcane//backend/cmd:arcane`。
+[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 通过 `local_path_override` 接入。执行 `bazel build //guest/arcane:ui_image` 时，主仓 transition 将 `@arcane//backend/frontend:dist_source` 切向 `//guest/arcane:ui_dist`（由 `framework/compat/webview` 对 `@arcane//backend/frontend:raw_dist` 执行 Chromium 74+ 离线后处理）再嵌入 `@arcane//backend/cmd:arcane`。
 
 | 所有者 | 构建职责 |
 |---|---|
-| Arcane 前端 | 从 `package.json` 选择 pnpm，按执行平台和锁文件准备离线依赖，在独立目录构建 SvelteKit。输出 `backend/frontend/dist` 作为 Go 的 `embedsrcs`。 |
+| Arcane 前端 | 从 `package.json` 选择 pnpm，按执行平台和锁文件准备离线依赖，在独立目录构建纯净 SvelteKit `raw_dist`（沙盒白名单仅传入 `en`/`zh-CN`/`zh-TW` 三份翻译），并经 `dist_source` `label_flag` 接收外部后处理后的静态目录 stage 为 `backend/frontend/dist` 供 Go `embedsrcs` 嵌入。 |
+| `framework/compat/webview` | 独立离线处理任意 SvelteKit `dist`（Tailwind v4 CSS 降级、Chromium 74 ESM 校验、polyfill/主题色 IIFE 与能力探测加载器），零侵入 Arcane 源码。 |
 | Arcane 后端 | Gazelle 按 `go.work` 解析三个 Go 模块。单独的依赖图保留上游 Docker 依赖和 quic-go 替换，复用统一 Go 工具链与 Protobuf。每个包由 `rules_go` 独立编译，链接时写入版本与修订号。 |
-| 主仓 | [guest/arcane](../../guest/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置，组装 OCI 目录、证书、环境变量和入口。Debug 和 Release 共用同一镜像。 |
+| 主仓 | [guest/arcane](../../guest/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置、接入 `webview_compat_dist`（传入 `theme_style_id = "arcane-app-theme"`），组装 OCI 目录、证书、环境变量和入口。Debug 和 Release 共用同一镜像。 |
 
 ### 升级 Docker Engine 系列与 Arcane
 

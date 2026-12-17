@@ -1,7 +1,15 @@
 load("//bazel/rules:oci_image.bzl", "oci_image")
+load("//framework/compat/webview:rules.bzl", "webview_compat_dist")
 load(":rules.bzl", "arcane_image")
 
 package(default_visibility = ["//visibility:public"])
+
+webview_compat_dist(
+    name = "ui_dist",
+    src = "@arcane//backend/frontend:raw_dist",
+    tags = ["manual"],
+    theme_style_id = "arcane-app-theme",
+)
 
 oci_image(
     name = "ui_image_raw",

@@ -44,7 +44,7 @@ flowchart TB
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:supervisor` 各自触发，`:worker*` 零任务）、单飞缓存与传递失效 |
 | `framework/worker/` | Kotlin | 通用多进程 Worker 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime` 基于 `framework/binder` 提供 `SupervisorService`、`WorkerService`、进程树、Room 存储、SPI 注册表与 `SharedByteStream` |
 | `framework/uds/` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 适配，供 App 经 `docker.sock` 访问容器引擎 |
-| `framework/compat/` | C / Rust | Android API 29+ 平台兼容层：`compat/bionic/` 为纯 C 静态库（当前提供 `<execinfo.h>` 的 `backtrace*` 回退，非 Android 退化为空操作）；`compat/ndk/` 为纯 Rust 库（`rosetta_ndk_compat`），集中以运行期 `dlsym` 封装超 API 29 与私有 NDK 符号（系统属性/API 级别、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle` 与 API 30/31 `ASurfaceTransaction` 扩展） |
+| `framework/compat/` | C / Rust / JS | Android API 29+ 平台兼容层：`compat/bionic/` 为纯 C 静态库（当前提供 `<execinfo.h>` 的 `backtrace*` 回退，非 Android 退化为空操作）；`compat/ndk/` 为纯 Rust 库（`rosetta_ndk_compat`），集中以运行期 `dlsym` 封装超 API 29 与私有 NDK 符号（系统属性/API 级别、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle` 与 API 30/31 `ASurfaceTransaction` 扩展）；`compat/webview/` 提供面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |
 | `framework/mimalloc/` | Rust / C | 全仓 Rust 原生库共享的独立 `libmimalloc.so` 审计目标与 `rosetta_mimalloc` 全局分配器 crate |
 
 ### 运行时、客体、开发者工具与基础设施

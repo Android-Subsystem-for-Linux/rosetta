@@ -7125,6 +7125,16 @@
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl_1.2.6-1_arm64.deb": "979b5000df1c8e35a6048eaedbadf1e57b7eb231b9ed395690ec46e19283e1eb",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb": "14682d1f6e35df22df0fe1eb2c09418aff0e29e2ea5a7bc0aa1bcd37192ba5a7"
     },
+    "//bazel/rules:pnpm.bzl%pnpm": {
+      "pnpm:12.25.1": {
+        "darwin-arm64": "sha512-NXG2kaXA7ui3T7aznhAmG8AwWZ/BmKkxqT9DIIQJ0jU1jLKkRhGce1gbyJ+RAeGKx0HcRHAJbRi38lcHgpCteA==",
+        "darwin-x64": "sha512-cDnnUeocsg6ESvgjxTs9az5SUt9MEaINaMKGzAEqrfFMCRvaYgkC+0Ct7eYb/41i9WYPvd9DFv8H29LHECwcVA==",
+        "linux-arm64": "sha512-55Ni6+zebnL2zdvKq23tZCEWbtPSMKeQ1MwJAwqDqS/VjD/Z6hT0BlJSTFvHKUgrWOBxnH501iTIyQgLVD+Cfw==",
+        "linux-x64": "sha512-Db2T6CtSNO8hjG6FISkOaZ2PW/OpynoXcT+jWEh44xDgSBt68rgbjGIbzjXSKJ+vH2mkoUxaUZCcLLusBVqelw==",
+        "win32-arm64": "sha512-v7YduE+TgEid1AiIThVBmYBnF0dj6vtk3ymcCkcM5FvanAM8MXoZhSiQYayQruh8xDwTXf5n8Zgn1OOi8WtqDg==",
+        "win32-x64": "sha512-cMfLsOE4zxSYBZYWyK1tr6BvCKVDyC81CnZg953t/6MEL592D8gk0eGdHQilEcd+yO+o6Ey1W9LLQdjl7pglsQ=="
+      }
+    },
     "//bazel/rules:remote_deps.bzl%remote_deps": {
       "https://curl.se/ca/cacert-2026-12-03.pem": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
       "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip": "fb02c86e358cd9aad8d4dfa957ee502381e7ee2e94499a9133add4324b6ce69a",

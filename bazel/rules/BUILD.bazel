@@ -63,6 +63,7 @@ exports_files([
     "oci_image.py",
     "pack_cosmo_ape.py",
     "platform_transition.bzl",
+    "pnpm.bzl",
     "protoc.bzl",
     "remote_deps.bzl",
     "run_buf_go.py",

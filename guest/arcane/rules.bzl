@@ -5,6 +5,7 @@ def _arcane_transition_impl(_settings, _attr):
         "//command_line_option:platforms": "//bazel/platforms:linux_arm64_musl",
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:stamp": True,
+        "@arcane//backend/frontend:dist_source": "//guest/arcane:ui_dist",
         "@rules_rust//rust/settings:extra_rustc_flags": [],
     }
 
@@ -15,6 +16,7 @@ _arcane_transition = transition(
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
         "//command_line_option:stamp",
+        "@arcane//backend/frontend:dist_source",
         "@rules_rust//rust/settings:extra_rustc_flags",
     ],
 )
