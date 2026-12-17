@@ -32,8 +32,9 @@ var gfxbench4DefaultScenes = []string{
 	"gl_fill2_off",
 }
 
-type gfxbench4SceneJSON struct {
+type gfxbenchSceneJSON struct {
 	TestID    string  `json:"test_id"`
+	API       string  `json:"api,omitempty"`
 	FPS       float64 `json:"fps"`
 	Frames    float64 `json:"frames"`
 	Score     float64 `json:"score"`
@@ -66,12 +67,19 @@ func parseGfxbench4Scenes(raw string) ([]string, error) {
 	return scenes, nil
 }
 
-func validateGfxbench4Options(playTimeMs int, textureType string) error {
+func validateGfxbenchOptions(suite string, playTimeMs int, textureType string) error {
 	if playTimeMs < 0 || (playTimeMs > 0 && playTimeMs < 1000) {
 		return fmt.Errorf("-play-time must be 0 (official config) or >= 1000 ms, got %d", playTimeMs)
 	}
 	if !slices.Contains([]string{"Auto", "ETC2", "ASTC"}, textureType) {
 		return fmt.Errorf("-texture-type must be Auto, ETC2, or ASTC, got %q", textureType)
+	}
+	for _, s := range []string{"gfxbench4", "gfxbench5"} {
+		if suite == "all" || suite == s {
+			if _, err := resolveGfxbenchTextureType(s, textureType); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -88,37 +96,45 @@ func fileStamp(p string) (string, error) {
 	return fmt.Sprintf("%s %d", digest, fi.Size()), nil
 }
 
-// prepareNativeGfxbench4Data caches the extracted ~325 MiB asset tree under
-// /data/local/tmp/rosetta-gfxmark/gfxbench4-data and skips re-pushing on SHA+size match.
-func (r *gfxmarkRunner) prepareNativeGfxbench4Data() error {
-	tarPath := r.artifacts[targetGfxbench4DataTar]
+// prepareNativeDataCache extracts a benchmark asset tar under a persistent device directory
+// and skips re-pushing when the SHA-256 + size stamp matches.
+func (r *gfxmarkRunner) prepareNativeDataCache(label, tarPath, destDir, remoteTarName string) error {
 	stamp, err := fileStamp(tarPath)
 	if err != nil {
-		return fmt.Errorf("fingerprint gfxbench4 data tar: %w", err)
+		return fmt.Errorf("fingerprint %s data tar: %w", label, err)
 	}
-	stampFile := gfxbench4NativeDataDir + "/.stamp"
+	stampFile := destDir + "/.stamp"
 	if existing, err := r.d.shell("cat", stampFile); err == nil && strings.TrimSpace(existing) == stamp {
-		if _, err := r.d.shell("test", "-d", gfxbench4NativeDataDir+"/config"); err == nil {
-			fmt.Fprintf(os.Stderr, "gfxmark: reusing cached native gfxbench4 data (%s)\n", stamp[:16])
+		if _, err := r.d.shell("test", "-d", destDir+"/config"); err == nil {
+			fmt.Fprintf(os.Stderr, "gfxmark: reusing cached native %s data (%s)\n", label, stamp[:16])
 			return nil
 		}
 	}
-	fmt.Fprintf(os.Stderr, "gfxmark: pushing and extracting gfxbench4 data to %s...\n", gfxbench4NativeDataDir)
-	remoteTar := gfxmarkPersistentDir + "/gfxbench4_data.tar"
+	fmt.Fprintf(os.Stderr, "gfxmark: pushing and extracting %s data to %s...\n", label, destDir)
+	remoteTar := gfxmarkPersistentDir + "/" + remoteTarName
 	if _, err := r.d.shell("sh", "-c", fmt.Sprintf("rm -rf %s && mkdir -p %s",
-		quote([]string{gfxbench4NativeDataDir}), quote([]string{gfxbench4NativeDataDir}))); err != nil {
+		quote([]string{destDir}), quote([]string{destDir}))); err != nil {
 		return err
 	}
 	if _, err := r.d.output("push", tarPath, remoteTar); err != nil {
 		return err
 	}
-	if _, err := r.d.shell("tar", "-xf", remoteTar, "-C", gfxbench4NativeDataDir); err != nil {
+	if _, err := r.d.shell("tar", "-xf", remoteTar, "-C", destDir); err != nil {
 		_, _ = r.d.shell("rm", "-f", remoteTar)
-		return fmt.Errorf("extract gfxbench4 data on device: %w", err)
+		return fmt.Errorf("extract %s data on device: %w", label, err)
 	}
 	_, _ = r.d.shell("rm", "-f", remoteTar)
 	_, err = r.d.shell("sh", "-c", fmt.Sprintf("printf '%%s\\n' %s > %s", quote([]string{stamp}), quote([]string{stampFile})))
 	return err
+}
+
+func (r *gfxmarkRunner) prepareNativeGfxbench4Data() error {
+	return r.prepareNativeDataCache(
+		"gfxbench4",
+		r.artifacts[targetGfxbench4DataTar],
+		gfxbench4NativeDataDir,
+		"gfxbench4_data.tar",
+	)
 }
 
 func (r *gfxmarkRunner) imageContentDigest(libcPath, busyboxPath string) (string, error) {
@@ -127,6 +143,9 @@ func (r *gfxmarkRunner) imageContentDigest(libcPath, busyboxPath string) (string
 	inputs := []string{libcPath, busyboxPath}
 	if r.hasSuite("gfxbench4") {
 		inputs = append(inputs, r.artifacts[targetGfxbench4Linux], r.artifacts[targetGfxbench4DataTar])
+	}
+	if r.hasSuite("gfxbench5") {
+		inputs = append(inputs, r.artifacts[targetGfxbench5Linux], r.artifacts[targetGfxbench5DataTar])
 	}
 	if r.hasSuite("vkmark") {
 		inputs = append(inputs, r.artifacts[targetVkmarkLinux], r.artifacts[targetOffscreenLinux], r.artifacts[targetVkmarkDataTar])
@@ -196,6 +215,10 @@ func (dt *dockerTunnel) importImageFile(repo, tag, tarPath string, labels map[st
 }
 
 func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult, error) {
+	texType, err := resolveGfxbenchTextureType("gfxbench4", r.textureType)
+	if err != nil {
+		return markRunResult{}, err
+	}
 	runRes := markRunResult{Suite: "gfxbench4", Side: side}
 	bin, dataDir, writeDir := "/bin/gfxbench4", gfxbench4GuestDataDir, "/tmp"
 	if side == "native" {
@@ -211,7 +234,7 @@ func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult
 		argv := []string{
 			bin, "--test", scene,
 			"--config-dir", dataDir + "/config", "--data-dir", dataDir,
-			"--write-dir", writeDir, "--texture-type", r.textureType,
+			"--write-dir", writeDir, "--texture-type", texType,
 		}
 		if r.playTimeMs > 0 {
 			argv = append(argv, "--play-time", fmt.Sprintf("%d", r.playTimeMs))
@@ -220,7 +243,7 @@ func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult
 		if err != nil {
 			return runRes, fmt.Errorf("scene %s: %w", scene, err)
 		}
-		parsed, err := parseGfxbench4Output(scene, stdout, stderr)
+		parsed, err := parseGfxbenchOutput(scene, stdout, stderr)
 		if err != nil {
 			return runRes, fmt.Errorf("scene %s: %w", scene, err)
 		}
@@ -237,7 +260,7 @@ func (r *gfxmarkRunner) runGfxbench4Round(side string, round int) (markRunResult
 	return runRes, nil
 }
 
-func parseGfxbench4Output(expectedScene, stdout, stderr string) (gfxbench4SceneJSON, error) {
+func parseGfxbenchOutput(expectedScene, stdout, stderr string) (gfxbenchSceneJSON, error) {
 	var jsonLine string
 	for _, raw := range strings.Split(stdout, "\n") {
 		if t := strings.TrimSpace(raw); strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
@@ -245,11 +268,11 @@ func parseGfxbench4Output(expectedScene, stdout, stderr string) (gfxbench4SceneJ
 		}
 	}
 	if jsonLine == "" {
-		return gfxbench4SceneJSON{}, fmt.Errorf("no JSON result for %s (stderr: %s)", expectedScene, strings.TrimSpace(stderr))
+		return gfxbenchSceneJSON{}, fmt.Errorf("no JSON result for %s (stderr: %s)", expectedScene, strings.TrimSpace(stderr))
 	}
-	var res gfxbench4SceneJSON
+	var res gfxbenchSceneJSON
 	if err := json.Unmarshal([]byte(jsonLine), &res); err != nil {
-		return gfxbench4SceneJSON{}, fmt.Errorf("invalid JSON for %s: %w", expectedScene, err)
+		return gfxbenchSceneJSON{}, fmt.Errorf("invalid JSON for %s: %w", expectedScene, err)
 	}
 	if expectedScene != "" && res.TestID != expectedScene {
 		return res, fmt.Errorf("mismatched test_id %q, want %q", res.TestID, expectedScene)

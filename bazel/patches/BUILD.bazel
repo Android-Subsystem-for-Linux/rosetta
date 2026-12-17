@@ -2,6 +2,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "detekt_analysis.patch",
+    "kishonti_gfxbench_headless_vk.patch",
     "oboe.patch",
     "rules_android_bootclasspath.patch",
     "rules_jvm_external_android.patch",

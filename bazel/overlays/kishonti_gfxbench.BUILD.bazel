@@ -330,3 +330,213 @@ filegroup(
     ],
     tags = ["manual"],
 )
+
+cc_library(
+    name = "ngl_glslpp",
+    srcs = [
+        "frameworks/ngl/src/glslpp/glsl/glcpp/glcpp-lex.c",
+        "frameworks/ngl/src/glslpp/glsl/glcpp/glcpp-parse.c",
+        "frameworks/ngl/src/glslpp/glsl/glcpp/pp.c",
+        "frameworks/ngl/src/glslpp/glslpp.cpp",
+        "frameworks/ngl/src/glslpp/mesa/program/prog_hash_table.c",
+        "frameworks/ngl/src/glslpp/util/ralloc.c",
+    ],
+    hdrs = glob(["frameworks/ngl/src/glslpp/**/*.h"]),
+    copts = _COMMON_COPTS,
+    includes = [
+        "frameworks/ngl/src/glslpp",
+        "frameworks/ngl/src/glslpp/include",
+        "frameworks/ngl/src/glslpp/mesa",
+    ],
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "ngl_glslang",
+    srcs = glob([
+        "frameworks/ngl/src/glslang_spirv0x10000.3/SPIRV/*.cpp",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/glslang/GenericCodeGen/*.cpp",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/glslang/MachineIndependent/*.cpp",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/glslang/MachineIndependent/preprocessor/*.cpp",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/hlsl/*.cpp",
+    ]),
+    hdrs = glob([
+        "frameworks/ngl/src/glslang_spirv0x10000.3/**/*.h",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/**/*.hpp",
+    ]),
+    copts = _CXX11_COPTS,
+    includes = [
+        "frameworks/ngl/src/glslang_spirv0x10000.3",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/glslang",
+        "frameworks/ngl/src/glslang_spirv0x10000.3/glslang/MachineIndependent",
+    ],
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "ngl_api",
+    srcs = [
+        "frameworks/ngl/src/glsl_compiler.cpp",
+        "frameworks/ngl/src/ngl.cpp",
+        "frameworks/ngl/src/ogl.cpp",
+        "frameworks/ngl/src/ogl_gles30_functions.cpp",
+        "frameworks/ngl/src/ogl_gles31_functions.cpp",
+        "frameworks/ngl/src/parser.cpp",
+        "frameworks/ngl/src/v1.0.3/vk.cpp",
+    ] + select({
+        "@platforms//os:android": ["frameworks/ngl/src/vulkan_wrapper.cpp"],
+        "//conditions:default": [],
+    }),
+    hdrs = glob([
+        "frameworks/ngl/src/*.h",
+        "frameworks/ngl/src/v1.0.3/*.h",
+        "frameworks/ngl/src/v1.0.3/vulkan/*.h",
+    ]),
+    copts = _CXX11_COPTS + select({
+        "@platforms//os:android": ["-DANDROID"],
+        "//conditions:default": [],
+    }),
+    defines = [
+        "DISPLAY_PROTOCOL_HEADLESS",
+        "ENABLE_GL_IMPLEMENTATION",
+        "ENABLE_VULKAN_IMPLEMENTATION",
+        "GLEW_NO_GLU",
+    ],
+    includes = [
+        "frameworks/ngl/src",
+        "frameworks/ngl/src/v1.0.3",
+    ],
+    linkopts = ["-ldl"] + select({
+        "@platforms//os:linux": ["-lvulkan"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = [
+        ":ngl_glslang",
+        ":ngl_glslpp",
+        ":oglx",
+    ],
+)
+
+cc_library(
+    name = "ksl_compiler",
+    srcs = glob([
+        "frameworks/ksl_compiler/src/*.cpp",
+        "frameworks/ksl_compiler/src/gl/*.cpp",
+        "frameworks/ksl_compiler/src/vulkan/*.cpp",
+    ]),
+    hdrs = glob([
+        "frameworks/ksl_compiler/src/*.h",
+        "frameworks/ksl_compiler/src/gl/*.h",
+        "frameworks/ksl_compiler/src/vulkan/*.h",
+    ]),
+    copts = _CXX11_COPTS,
+    defines = [
+        "ENABLE_GL_GENERATOR",
+        "ENABLE_VULKAN_GENERATOR",
+    ],
+    includes = ["frameworks/ksl_compiler/src"],
+    tags = ["manual"],
+    deps = [":ngl_api"],
+)
+
+cc_library(
+    name = "tfw_vulkan",
+    srcs = ["frameworks/testfw/graphics/vulkangraphicscontext.cpp"],
+    hdrs = ["frameworks/testfw/graphics/vulkangraphicscontext.h"],
+    copts = _CXX11_COPTS,
+    includes = ["frameworks/testfw"],
+    tags = ["manual"],
+    deps = [
+        ":ngrtl_core",
+        ":tfw_egl",
+    ],
+)
+
+cc_library(
+    name = "gfxbench50_lib",
+    srcs = glob(
+        [
+            "gfxbench50/src/common/*.cpp",
+            "gfxbench50/src/scene5/*.cpp",
+            "gfxbench50/src/scene5/gi/*.cpp",
+            "gfxbench50/src/testbase/*.cpp",
+            "gfxbench50/src/testbase/components/*.cpp",
+        ],
+        exclude = [
+            "gfxbench50/src/scene5/*ovr*.cpp",
+            "gfxbench50/src/testbase/CPUQuery.cpp",
+        ],
+    ) + ["gfxbench50/src/scene5/corporate/create_factory_gfx50_corporate.cpp"],
+    hdrs = glob([
+        "gfxbench50/src/common/*.h",
+        "gfxbench50/src/scene5/**/*.h",
+        "gfxbench50/src/testbase/*.h",
+        "gfxbench50/src/testbase/components/*.h",
+    ]),
+    copts = _CXX11_COPTS + [
+        "-DPRODUCT_VERSION=5.0.0",
+        '-DTEST_COMPILE_ACHITECTURE=\\"arm64\\"',
+    ] + select({
+        "@platforms//os:android": ["-DANDROID"],
+        "//conditions:default": [],
+    }),
+    includes = [
+        "gfxbench50/src",
+        "gfxbench50/src/common",
+        "gfxbench50/src/scene5",
+        "gfxbench50/src/scene5/corporate",
+        "gfxbench50/src/testbase",
+        "gfxbench50/src/testbase/components",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":gfxbench_png",
+        ":kcl_framework",
+        ":ksl_compiler",
+        ":ngl_api",
+        ":ngrtl_core",
+        ":oglx",
+        ":tfw_egl",
+        ":tfw_schemas",
+        ":tfw_vulkan",
+        "@@//tests/bench/gfxmark:poco_shim",
+    ],
+    alwayslink = True,
+)
+
+filegroup(
+    name = "data_gfxbench5",
+    srcs = glob(
+        [
+            "gfxbench-data50/data/gfx/scene5_high/**",
+            "gfxbench-data50/data/gfx/scene5_normal/**",
+            "gfxbench50/shaders/scene5/**",
+        ],
+        exclude = [
+            "gfxbench-data50/data/gfx/scene5_high/engine/images_888_fast/**",
+            "gfxbench-data50/data/gfx/scene5_high/engine/images_DXT5/**",
+            "gfxbench-data50/data/gfx/scene5_high/engine/images_DXT5_fast/**",
+            "gfxbench-data50/data/gfx/scene5_high/engine/images_ETC2/**",
+            "gfxbench-data50/data/gfx/scene5_high/engine/images_ETC2_fast/**",
+            "gfxbench-data50/data/gfx/scene5_high/export/images_DXT5/**",
+            "gfxbench-data50/data/gfx/scene5_high/export/images_ETC2/**",
+            "gfxbench50/shaders/scene5/shaders_ovr/**",
+        ],
+    ),
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "configs_gfxbench5",
+    srcs = [
+        "gfxbench50/resources/gfxbench_vulkan/5.0/config/%s.json" % name
+        for name in [
+            "gl_5_high_off",
+            "gl_5_normal_off",
+            "vulkan_5_high_off",
+            "vulkan_5_normal_off",
+        ]
+    ],
+    tags = ["manual"],
+)

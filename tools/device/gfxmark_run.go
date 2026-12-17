@@ -26,6 +26,9 @@ const (
 	targetGfxbench4Android = "//tests/bench/gfxmark:gfxbench4_android"
 	targetGfxbench4Linux   = "//tests/bench/gfxmark:gfxbench4_linux"
 	targetGfxbench4DataTar = "//tests/bench/gfxmark:gfxbench4_data_tar"
+	targetGfxbench5Android = "//tests/bench/gfxmark:gfxbench5_android"
+	targetGfxbench5Linux   = "//tests/bench/gfxmark:gfxbench5_linux"
+	targetGfxbench5DataTar = "//tests/bench/gfxmark:gfxbench5_data_tar"
 	targetVkmarkAndroid    = "//tests/bench/gfxmark:vkmark_android"
 	targetVkmarkLinux      = "//tests/bench/gfxmark:vkmark_linux"
 	targetOffscreenAndroid = "//tests/bench/gfxmark:vkmark_offscreen_android"
@@ -58,13 +61,15 @@ type markSceneResult struct {
 }
 
 type markRunResult struct {
-	Suite     string            `json:"suite"`
-	Side      string            `json:"side"`
-	Device    string            `json:"device"`
-	GLVersion string            `json:"gl_version,omitempty"`
-	Score     int               `json:"score,omitempty"`
-	Scenes    []markSceneResult `json:"scenes"`
-	Warnings  []string          `json:"warnings,omitempty"`
+	Suite         string            `json:"suite"`
+	Side          string            `json:"side"`
+	Device        string            `json:"device"`
+	GLVersion     string            `json:"gl_version,omitempty"`
+	VulkanDevice  string            `json:"vulkan_device,omitempty"`
+	VulkanVersion string            `json:"vulkan_version,omitempty"`
+	Score         int               `json:"score,omitempty"`
+	Scenes        []markSceneResult `json:"scenes"`
+	Warnings      []string          `json:"warnings,omitempty"`
 }
 
 type gfxmarkRunner struct {
@@ -74,6 +79,7 @@ type gfxmarkRunner struct {
 	artifacts   map[string]string
 	suite       string
 	scenes      []string
+	scenes5     []string
 	playTimeMs  int
 	textureType string
 	size        string
@@ -81,35 +87,40 @@ type gfxmarkRunner struct {
 	rounds      int
 }
 
-// runGfxMark builds pinned official GFXBench 4.0 and/or vkmark targets through Bazel and runs them
-// natively on Android and inside a Rosetta display container, alternating order across rounds.
+// runGfxMark builds pinned official GFXBench 4.0, GFXBench 5.0, and/or vkmark targets through Bazel
+// and runs them natively on Android and inside a Rosetta display container, alternating order across rounds.
 func runGfxMark(t *tool, arguments []string) error {
-	set := t.flags("[-suite all|gfxbench4|vkmark] [-scenes LIST] [-play-time 0] [-texture-type Auto|ETC2|ASTC] [-size 800x600] [-duration 5] [-rounds 1]")
-	suite := set.String("suite", "all", "benchmark suite: all, gfxbench4, or vkmark")
+	set := t.flags("[-suite all|gfxbench4|gfxbench5|vkmark] [-scenes LIST] [-scenes5 LIST] [-play-time 0] [-texture-type Auto|ETC2|ASTC] [-size 800x600] [-duration 5] [-rounds 1]")
+	suite := set.String("suite", "all", "benchmark suite: all, gfxbench4, gfxbench5, or vkmark")
 	scenesFlag := set.String("scenes", strings.Join(gfxbench4DefaultScenes, ","), "comma-separated GFXBench 4.0 test IDs")
-	playTimeMs := set.Int("play-time", 0, "GFXBench 4.0 play_time override in ms (0 = official 60-62s)")
-	textureType := set.String("texture-type", "Auto", "GFXBench 4.0 texture_type: Auto, ETC2, or ASTC")
+	scenes5Flag := set.String("scenes5", strings.Join(gfxbench5DefaultScenes, ","), "comma-separated GFXBench 5.0 test IDs")
+	playTimeMs := set.Int("play-time", 0, "GFXBench 4.0/5.0 play_time override in ms (0 = official 60-64.3s)")
+	textureType := set.String("texture-type", "Auto", "GFXBench texture_type: Auto (ETC2 for 4.0, ASTC for 5.0), ETC2, or ASTC")
 	size := set.String("size", "800x600", "vkmark offscreen render resolution WxH")
 	duration := set.Int("duration", 5, "vkmark per-scene duration in seconds (10 = upstream default)")
 	rounds := set.Int("rounds", 1, "alternating rounds (odd rounds run guest first)")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"all", "gfxbench4", "vkmark"}, *suite) {
-		return fmt.Errorf("-suite must be all, gfxbench4, or vkmark")
+	if !slices.Contains([]string{"all", "gfxbench4", "gfxbench5", "vkmark"}, *suite) {
+		return fmt.Errorf("-suite must be all, gfxbench4, gfxbench5, or vkmark")
 	}
 	scenes, err := parseGfxbench4Scenes(*scenesFlag)
 	if err != nil {
 		return err
 	}
-	if err := validateGfxbench4Options(*playTimeMs, *textureType); err != nil {
+	scenes5, err := parseGfxbench5Scenes(*scenes5Flag)
+	if err != nil {
+		return err
+	}
+	if err := validateGfxbenchOptions(*suite, *playTimeMs, *textureType); err != nil {
 		return err
 	}
 	if *duration < 1 || *rounds < 1 {
 		return fmt.Errorf("-duration and -rounds must be >= 1")
 	}
 	r := &gfxmarkRunner{
-		t: t, suite: *suite, scenes: scenes, playTimeMs: *playTimeMs,
+		t: t, suite: *suite, scenes: scenes, scenes5: scenes5, playTimeMs: *playTimeMs,
 		textureType: *textureType, size: *size, duration: *duration, rounds: *rounds,
 	}
 	return r.execute()
@@ -137,7 +148,7 @@ func (r *gfxmarkRunner) execute() error {
 		return err
 	}
 
-	suites := []string{"gfxbench4", "vkmark"}
+	suites := []string{"gfxbench4", "gfxbench5", "vkmark"}
 	if r.suite != "all" {
 		suites = []string{r.suite}
 	}
@@ -152,9 +163,12 @@ func (r *gfxmarkRunner) execute() error {
 			}
 			for _, side := range sides {
 				var res markRunResult
-				if s == "gfxbench4" {
+				switch s {
+				case "gfxbench4":
 					res, err = r.runGfxbench4Round(side, round)
-				} else {
+				case "gfxbench5":
+					res, err = r.runGfxbench5Round(side, round)
+				default:
 					res, err = r.runVkmarkOne(side, round)
 				}
 				if err != nil {
@@ -177,6 +191,9 @@ func (r *gfxmarkRunner) buildArtifacts() error {
 	targets := []string{targetAndroidLibcxx}
 	if r.hasSuite("gfxbench4") {
 		targets = append(targets, targetGfxbench4Android, targetGfxbench4Linux, targetGfxbench4DataTar)
+	}
+	if r.hasSuite("gfxbench5") {
+		targets = append(targets, targetGfxbench5Android, targetGfxbench5Linux, targetGfxbench5DataTar)
 	}
 	if r.hasSuite("vkmark") {
 		targets = append(targets, targetVkmarkAndroid, targetVkmarkLinux, targetOffscreenAndroid, targetOffscreenLinux, targetVkmarkDataTar)
@@ -219,6 +236,15 @@ func (r *gfxmarkRunner) prepareDevice() error {
 			return err
 		}
 	}
+	if r.hasSuite("gfxbench5") {
+		if err := r.d.push(r.artifacts[targetGfxbench5Android], "gfxbench5"); err != nil {
+			return err
+		}
+		chmodPaths = append(chmodPaths, r.d.path("gfxbench5"))
+		if err := r.prepareNativeGfxbench5Data(); err != nil {
+			return err
+		}
+	}
 	if r.hasSuite("vkmark") {
 		if err := r.d.push(r.artifacts[targetVkmarkAndroid], "vkmark"); err != nil {
 			return err
@@ -248,7 +274,7 @@ func (r *gfxmarkRunner) prepareDevice() error {
 		"device": r.t.serial, "model": model, "soc": soc, "sdk": sdk,
 		"git_commit": strings.TrimSpace(string(commit)), "apk_sha256": installed,
 		"debuggable": strings.Contains(dump, "DEBUGGABLE"),
-		"suite":      r.suite, "scenes": r.scenes, "play_time_ms": r.playTimeMs,
+		"suite":      r.suite, "scenes": r.scenes, "scenes5": r.scenes5, "play_time_ms": r.playTimeMs,
 		"texture_type": r.textureType, "size": r.size, "duration": r.duration,
 		"rounds": r.rounds, "mask": r.t.mask,
 	})
@@ -293,7 +319,7 @@ func (r *gfxmarkRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) e
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
 	if err := arch.directories("bin", "etc", "lib", "lib/aarch64-linux-gnu", "lib64",
 		"proc", "sys", "dev", "tmp", "mnt", "usr", "usr/lib", "usr/lib/vkmark",
-		"usr/share", "usr/share/gfxbench4", "usr/share/vkmark"); err != nil {
+		"usr/share", "usr/share/gfxbench4", "usr/share/gfxbench5", "usr/share/vkmark"); err != nil {
 		return err
 	}
 	for name, text := range upstreamEtc {
@@ -329,6 +355,14 @@ func (r *gfxmarkRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) e
 			return err
 		}
 		if err := copyTarIntoArchive(arch, r.artifacts[targetGfxbench4DataTar], "usr/share/gfxbench4"); err != nil {
+			return err
+		}
+	}
+	if r.hasSuite("gfxbench5") {
+		if err := arch.copy("bin/gfxbench5", r.artifacts[targetGfxbench5Linux]); err != nil {
+			return err
+		}
+		if err := copyTarIntoArchive(arch, r.artifacts[targetGfxbench5DataTar], "usr/share/gfxbench5"); err != nil {
 			return err
 		}
 	}
@@ -512,7 +546,7 @@ func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) strin
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s (native vs guest, %d round(s) median)\n\n", suite, len(nativeRuns))
 	if len(nativeRuns) > 0 && len(guestRuns) > 0 {
-		fmt.Fprintf(&b, "- Native device: `%s`\n- Guest device: `%s`\n", nativeRuns[0].Device, guestRuns[0].Device)
+		writeGfxMarkDeviceHeader(&b, suite, nativeRuns[0], guestRuns[0])
 		if len(guestRuns[0].Warnings) > 0 {
 			fmt.Fprintf(&b, "- Guest warnings: `%s`\n", strings.Join(guestRuns[0].Warnings, "; "))
 		}
@@ -568,5 +602,48 @@ func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) strin
 	} else if ratioCount > 0 {
 		fmt.Fprintf(&b, "| **Geometric Mean** | - | - | **%.1f%%** |\n", math.Exp(logSum/float64(ratioCount))*100.0)
 	}
+	if suite == "gfxbench5" {
+		writeGfxbench5APIComparison(&b, nativeByScene, guestByScene)
+	}
 	return b.String()
+}
+
+func writeGfxMarkDeviceHeader(b *strings.Builder, suite string, nat, gst markRunResult) {
+	if suite == "gfxbench5" {
+		if nat.GLVersion != "" || gst.GLVersion != "" {
+			fmt.Fprintf(b, "- Native GLES: `%s` (`%s`)\n- Guest GLES: `%s` (`%s`)\n",
+				nat.Device, nat.GLVersion, gst.Device, gst.GLVersion)
+		}
+		if nat.VulkanDevice != "" || gst.VulkanDevice != "" {
+			fmt.Fprintf(b, "- Native Vulkan: `%s` (`%s`)\n- Guest Vulkan: `%s` (`%s`)\n",
+				nat.VulkanDevice, nat.VulkanVersion, gst.VulkanDevice, gst.VulkanVersion)
+		}
+		return
+	}
+	fmt.Fprintf(b, "- Native device: `%s`\n- Guest device: `%s`\n", nat.Device, gst.Device)
+}
+
+func writeGfxbench5APIComparison(b *strings.Builder, nativeByScene, guestByScene map[string][]float64) {
+	pairs := [][3]string{
+		{"Normal (1080p)", "gl_5_normal_off", "vulkan_5_normal_off"},
+		{"High (1440p)", "gl_5_high_off", "vulkan_5_high_off"},
+	}
+	var rows []string
+	for _, p := range pairs {
+		ng, nv := medianFloat64(nativeByScene[p[1]]), medianFloat64(nativeByScene[p[2]])
+		gg, gv := medianFloat64(guestByScene[p[1]]), medianFloat64(guestByScene[p[2]])
+		if ng <= 0 || nv <= 0 || gg <= 0 || gv <= 0 {
+			continue
+		}
+		rows = append(rows, fmt.Sprintf("| %s | %.2f / %.2f (**%.1f%%**) | %.2f / %.2f (**%.1f%%**) |",
+			p[0], nv, ng, nv*100.0/ng, gv, gg, gv*100.0/gg))
+	}
+	if len(rows) == 0 {
+		return
+	}
+	b.WriteString("\n### Vulkan / OpenGL ES 3.2 (same Aztec Ruins scene)\n\n")
+	b.WriteString("| Tier | Native VK / ES 3.2 | Guest VK / ES 3.2 |\n|---|---:|---:|\n")
+	for _, row := range rows {
+		b.WriteString(row + "\n")
+	}
 }

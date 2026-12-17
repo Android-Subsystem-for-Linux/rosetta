@@ -45,7 +45,7 @@ var commands = map[string]command{
 	"cpubench":         {"public CPU benchmarks on native A64, native Box64 and shim Hosted peers", runCPUBench},
 	"gfxbench":         {"the gfxbench graphics suite natively and in a display container", runGfxBench},
 	"gfxbench-compare": {"compare baseline and candidate gfxbench JSONL against regression gates; no device", runGfxBenchCompare},
-	"gfxmark":          {"public GFXBench 4.0 and vkmark suites natively and in a display container", runGfxMark},
+	"gfxmark":          {"public GFXBench 4.0, GFXBench 5.0, and vkmark suites natively and in a display container", runGfxMark},
 }
 
 func main() {

@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
 load(":pack_data.bzl", "pack_data_tar")
@@ -15,8 +15,16 @@ filegroup(
     srcs = [
         "android_vk_stub.c",
         "gfxbench4_runner.cpp",
+        "gfxbench5_runner.cpp",
         "offscreen_window_system_plugin.cpp",
-    ],
+    ] + glob(["poco_shim/Poco/*.h"]),
+)
+
+cc_library(
+    name = "poco_shim",
+    hdrs = glob(["poco_shim/Poco/*.h"]),
+    includes = ["poco_shim"],
+    tags = ["manual"],
 )
 
 py_binary(
@@ -33,6 +41,15 @@ pack_data_tar(
         "@kishonti_gfxbench//:data_gles3",
     ],
     out = "gfxbench4_data.tar",
+)
+
+pack_data_tar(
+    name = "gfxbench5_data_tar",
+    srcs = [
+        "@kishonti_gfxbench//:configs_gfxbench5",
+        "@kishonti_gfxbench//:data_gfxbench5",
+    ],
+    out = "gfxbench5_data.tar",
 )
 
 pack_data_tar(
@@ -70,6 +87,39 @@ cc_binary(
         "@kishonti_gfxbench//:ngrtl_core",
         "@kishonti_gfxbench//:tfw_egl",
         "@kishonti_gfxbench//:tfw_schemas",
+    ],
+)
+
+cc_binary(
+    name = "gfxbench5_raw",
+    srcs = ["gfxbench5_runner.cpp"],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wno-deprecated-declarations",
+    ],
+    linkopts = [
+        "-Wl,--export-dynamic",
+        "-lm",
+        "-ldl",
+    ] + select({
+        "@platforms//os:linux": [
+            "-lc++",
+            "-lc++abi",
+            "-lunwind",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = [
+        "@kishonti_gfxbench//:gfxbench50_lib",
+        "@kishonti_gfxbench//:ngrtl_core",
+        "@kishonti_gfxbench//:tfw_egl",
+        "@kishonti_gfxbench//:tfw_schemas",
+        "@kishonti_gfxbench//:tfw_vulkan",
     ],
 )
 
@@ -143,6 +193,20 @@ platform_binary(
 platform_binary(
     name = "gfxbench4_linux",
     src = ":gfxbench4_raw",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+)
+
+platform_binary(
+    name = "gfxbench5_android",
+    src = ":gfxbench5_raw",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:android_arm64_api29",
+)
+
+platform_binary(
+    name = "gfxbench5_linux",
+    src = ":gfxbench5_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_gnu",
 )

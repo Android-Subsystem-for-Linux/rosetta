@@ -15,7 +15,12 @@ def _relative_arcname(path: Path) -> str:
             return "/".join(parts[idx + 1 :])
         if parts[idx] == "config":
             return "/".join(parts[idx:])
-    raise ValueError(f"path does not contain a 'data' or 'config' directory segment: {path}")
+    for idx in range(len(parts) - 1, -1, -1):
+        if parts[idx] == "shaders":
+            return "gfx/" + "/".join(parts[idx:])
+    raise ValueError(
+        f"path does not contain a 'data', 'config', or 'shaders' directory segment: {path}"
+    )
 
 
 def _expand_args(raw_args: list[str]) -> list[str]:

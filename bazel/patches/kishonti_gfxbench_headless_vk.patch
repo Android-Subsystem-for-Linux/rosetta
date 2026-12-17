@@ -1,0 +1,424 @@
+diff --git a/frameworks/ngl/src/ogl_gles31_functions.cpp b/frameworks/ngl/src/ogl_gles31_functions.cpp
+index defd7ea..1ac8e5a 100644
+--- a/frameworks/ngl/src/ogl_gles31_functions.cpp
++++ b/frameworks/ngl/src/ogl_gles31_functions.cpp
+@@ -71,6 +71,10 @@ void* GfxbGetProcAddress(const char* proc_name) {
+ 	if (procAddress==0)
+ 	{
+ 		void *handle = dlopen( "libGLESv2.so", RTLD_NOW );
++		if (handle == NULL)
++		{
++			handle = dlopen( "libGLESv2.so.2", RTLD_NOW );
++		}
+ 		if (handle != NULL)
+ 		{
+ 			procAddress = dlsym( handle, proc_name );
+@@ -99,9 +103,13 @@ void getES31ProcAddresses()
+ 
+ 		// GL_EXT_draw_buffers_indexed
+ 		glBlendFunciProc = (PFNGLBLENDFUNCIPROC)GfxbGetProcAddress("glBlendFunciEXT") ;
++		if (!glBlendFunciProc)
++			glBlendFunciProc = (PFNGLBLENDFUNCIPROC)GfxbGetProcAddress("glBlendFunci");
+ 
+ 		// EXT_tessellation_shader
+ 		glPatchParameteriProc = (PFNGLPATCHPARAMETERIPROC)GfxbGetProcAddress("glPatchParameteriEXT");
++		if (!glPatchParameteriProc)
++			glPatchParameteriProc = (PFNGLPATCHPARAMETERIPROC)GfxbGetProcAddress("glPatchParameteri");
+ 
+ 		// ARB_timer_query
+ 		glGetQueryObjectui64vProc = (PFNGLGETQUERYOBJECTUI64VPROC) GfxbGetProcAddress("glGetQueryObjectui64vEXT");
+diff --git a/frameworks/ngl/src/v1.0.3/vk.cpp b/frameworks/ngl/src/v1.0.3/vk.cpp
+index e7ea0bd..a12b910 100644
+--- a/frameworks/ngl/src/v1.0.3/vk.cpp
++++ b/frameworks/ngl/src/v1.0.3/vk.cpp
+@@ -59,6 +59,12 @@
+ //#define VK_IMAGE_LAYOUT_PRESENT_SRC_KHR VK_IMAGE_LAYOUT_GENERAL
+ #endif
+ 
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++#define NGL_VK_BACKBUFFER_LAYOUT VK_IMAGE_LAYOUT_GENERAL
++#else
++#define NGL_VK_BACKBUFFER_LAYOUT VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
++#endif
++
+ #define DEVICE VK_instance::This->m_device
+ #define D(TYPE,NAME,STRUCT_TYPE) TYPE NAME[1]; C(NAME[0],STRUCT_TYPE)
+ #define GET_INSTANCE_PROC_ADDR(inst, entrypoint)                        \
+@@ -3349,7 +3355,7 @@ void Begin(uint32_t job_, uint32_t idx)
+ 		if (!cb.m_needs_transition_to_present)
+ 		{
+ 			BackBuffer &buf = VK_instance::This->m_back_buffers[VK_instance::This->m_actual_back_buffer_index];
+-			VK_instance::This->set_image_layout(cb.cb, VK_instance::This->m_swapchain_images[buf.image_index], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
++			VK_instance::This->set_image_layout(cb.cb, VK_instance::This->m_swapchain_images[buf.image_index], NGL_VK_BACKBUFFER_LAYOUT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+ 			cb.m_needs_transition_to_present = true;
+ 		}
+ 	}
+@@ -4054,7 +4060,7 @@ bool GetTextureContent(uint32_t texture_, uint32_t level, uint32_t layer, uint32
+ 	if (texture_ == 0)
+ 	{
+ 		// assumes system color attachment is always returned to present state between command buffers
+-		src_image_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++		src_image_layout = NGL_VK_BACKBUFFER_LAYOUT;
+ 	}
+ 
+ 	VkImage src_image = VK_NULL_HANDLE;
+@@ -4377,7 +4383,7 @@ void EndCommandBuffer(uint32_t idx)
+ 	if (cb.m_needs_transition_to_present)
+ 	{
+ 		BackBuffer &buf = VK_instance::This->m_back_buffers[VK_instance::This->m_actual_back_buffer_index];
+-		VK_instance::This->set_image_layout(cb.cb, VK_instance::This->m_swapchain_images[buf.image_index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
++		VK_instance::This->set_image_layout(cb.cb, VK_instance::This->m_swapchain_images[buf.image_index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, NGL_VK_BACKBUFFER_LAYOUT, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+ 		cb.m_needs_transition_to_present = false;
+ 	}
+ 
+@@ -4400,6 +4406,7 @@ void SubmitCommandBuffer(uint32_t idx)
+ 	C(primary_cmd_submit_info, VK_STRUCTURE_TYPE_SUBMIT_INFO);
+ 	primary_cmd_submit_info.commandBufferCount = 1;
+ 	primary_cmd_submit_info.pCommandBuffers = &cb.cb;
++#ifndef DISPLAY_PROTOCOL_HEADLESS
+ 	if (cb.m_first_onscreen)
+ 	{
+ 		primary_cmd_submit_info.waitSemaphoreCount = 1;
+@@ -4408,6 +4415,7 @@ void SubmitCommandBuffer(uint32_t idx)
+ 		primary_cmd_submit_info.signalSemaphoreCount = 1;
+ 		primary_cmd_submit_info.pSignalSemaphores = &buf.render_semaphore;
+ 	}
++#endif
+ 
+ 	if (!VK_instance::This->m_have_coherent_ubo)
+ 	{
+@@ -4767,6 +4775,13 @@ VK_instance::~VK_instance()
+ 	for (size_t i = 0; i < m_swapchain_images.size(); i++)
+ 	{
+ 		vkDestroyImageView(m_device, m_swapchain_image_views[i], NULL);
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++		vkDestroyImage(m_device, m_swapchain_images[i], nullptr);
++		if (i < m_swapchain_image_memories.size() && m_swapchain_image_memories[i] != VK_NULL_HANDLE)
++		{
++			vkFreeMemory(m_device, m_swapchain_image_memories[i], nullptr);
++		}
++#endif
+ 	}
+ 
+ 	for (size_t i = 0; i < m_cmd_buffers.size(); i++)
+@@ -4795,8 +4810,10 @@ VK_instance::~VK_instance()
+ 
+ 	vkDestroyCommandPool(m_device, m_cmd_pool, nullptr);
+ 
++#ifndef DISPLAY_PROTOCOL_HEADLESS
+ 	vkDestroySwapchainKHR(m_device, m_swap_chain, nullptr);
+ 	vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
++#endif
+ 
+ 	for (size_t i = 0; i < m_back_buffers.size(); i++)
+ 	{
+@@ -5013,6 +5030,8 @@ VkBool32 VK_instance::can_present(uint32_t queue_family)
+ 	return vkGetPhysicalDeviceScreenPresentationSupportQNX(m_gpu, queue_family, (struct _screen_window*)m_context_descriptor.m_user_data[1]);
+ #elif defined VK_USE_KHR_DISPLAY
+ 	return true;
++#elif defined DISPLAY_PROTOCOL_HEADLESS
++	return VK_TRUE;
+ #endif
+ 	return false;
+ }
+@@ -5020,6 +5039,9 @@ VkBool32 VK_instance::can_present(uint32_t queue_family)
+ 
+ void VK_instance::create_surface()
+ {
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++	return;
++#else
+ 	VkResult err = VK_SUCCESS;
+ 
+ #if defined VK_USE_PLATFORM_WIN32_KHR
+@@ -5219,12 +5241,104 @@ void VK_instance::create_surface()
+ 	{
+ 		//assert(0);
+ 	}
++#endif
+ }
+ 
+ 
+ void VK_instance::Resize(uint32_t width_hint, uint32_t height_hint)
+ {
+ 	VkResult err;
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++	if (!m_swapchain_image_views.empty())
++	{
++		err = vkDeviceWaitIdle(m_device);
++		LOGVKERROR(err);
++		for (size_t i = 0; i < m_swapchain_image_views.size(); i++)
++		{
++			vkDestroyImageView(m_device, m_swapchain_image_views[i], nullptr);
++		}
++		for (size_t i = 0; i < m_swapchain_images.size(); i++)
++		{
++			vkDestroyImage(m_device, m_swapchain_images[i], nullptr);
++		}
++		for (size_t i = 0; i < m_swapchain_image_memories.size(); i++)
++		{
++			vkFreeMemory(m_device, m_swapchain_image_memories[i], nullptr);
++		}
++		m_swapchain_image_views.clear();
++		m_swapchain_images.clear();
++		m_swapchain_image_memories.clear();
++	}
++
++	const VkExtent2D extent = { width_hint > 0 ? width_hint : 640u, height_hint > 0 ? height_hint : 480u };
++	const uint32_t image_count = NUM_FRAMES;
++	m_swapchain_images.resize(image_count, VK_NULL_HANDLE);
++	m_swapchain_image_views.resize(image_count, VK_NULL_HANDLE);
++	m_swapchain_image_memories.resize(image_count, VK_NULL_HANDLE);
++	m_swapchain_length = image_count;
++	m_back_buffers.resize(m_swapchain_length);
++
++	VkCommandBuffer setup_cmd = BeginTemporaryCmdBuffer();
++	for (uint32_t i = 0; i < image_count; i++)
++	{
++		VkImageCreateInfo image_info;
++		C(image_info, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
++		image_info.imageType = VK_IMAGE_TYPE_2D;
++		image_info.format = m_surface_color_format;
++		image_info.extent.width = extent.width;
++		image_info.extent.height = extent.height;
++		image_info.extent.depth = 1;
++		image_info.mipLevels = 1;
++		image_info.arrayLayers = 1;
++		image_info.samples = VK_SAMPLE_COUNT_1_BIT;
++		image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
++		image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++		image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++		image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++
++		err = vkCreateImage(m_device, &image_info, nullptr, &m_swapchain_images[i]);
++		LOGVKERROR(err);
++
++		VkMemoryRequirements mem_reqs;
++		vkGetImageMemoryRequirements(m_device, m_swapchain_images[i], &mem_reqs);
++
++		VkMemoryAllocateInfo alloc_info;
++		C(alloc_info, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
++		alloc_info.allocationSize = mem_reqs.size;
++		err = memory_type_from_properties(mem_reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &alloc_info.memoryTypeIndex);
++		LOGVKERROR(err);
++
++		err = vkAllocateMemory(m_device, &alloc_info, nullptr, &m_swapchain_image_memories[i]);
++		LOGVKERROR(err);
++
++		err = vkBindImageMemory(m_device, m_swapchain_images[i], m_swapchain_image_memories[i], 0);
++		LOGVKERROR(err);
++
++		VkImageViewCreateInfo color_image_view;
++		C(color_image_view, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
++		color_image_view.format = m_surface_color_format;
++		color_image_view.components.r = VK_COMPONENT_SWIZZLE_R;
++		color_image_view.components.g = VK_COMPONENT_SWIZZLE_G;
++		color_image_view.components.b = VK_COMPONENT_SWIZZLE_B;
++		color_image_view.components.a = VK_COMPONENT_SWIZZLE_A;
++		color_image_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++		color_image_view.subresourceRange.baseMipLevel = 0;
++		color_image_view.subresourceRange.levelCount = 1;
++		color_image_view.subresourceRange.baseArrayLayer = 0;
++		color_image_view.subresourceRange.layerCount = 1;
++		color_image_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
++		color_image_view.image = m_swapchain_images[i];
++
++		set_image_layout(
++			setup_cmd, m_swapchain_images[i],
++			VK_IMAGE_LAYOUT_UNDEFINED, NGL_VK_BACKBUFFER_LAYOUT,
++			VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
++
++		err = vkCreateImageView(m_device, &color_image_view, nullptr, &m_swapchain_image_views[i]);
++		LOGVKERROR(err);
++	}
++	EndTemporaryCmdBuffer(setup_cmd);
++#else
+ 	VkSurfaceCapabilitiesKHR caps;
+ 
+ 	_logf("vkGetPhysicalDeviceSurfaceCapabilitiesKHR\n");
+@@ -5421,6 +5535,7 @@ void VK_instance::Resize(uint32_t width_hint, uint32_t height_hint)
+ 
+ 		EndTemporaryCmdBuffer(setup_cmd);
+ 	}
++#endif
+ }
+ 
+ 
+@@ -5450,6 +5565,7 @@ void VK_instance::Init2(NGL_api api, uint32_t major_version, uint32_t minor_vers
+ 
+ 	desired_instance_extension_names.push_back(VK_EXT_DEBUG_REPORT_EXTENSION_NAME);
+ 
++#ifndef DISPLAY_PROTOCOL_HEADLESS
+ 	{
+ 		desired_instance_extension_names.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+ #if defined VK_USE_PLATFORM_WIN32_KHR
+@@ -5470,6 +5586,7 @@ void VK_instance::Init2(NGL_api api, uint32_t major_version, uint32_t minor_vers
+ #endif
+ 		device_extension_names.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+ 	}
++#endif
+ 	if (enable_validation)
+ 	{
+ 		//KEEP THE ORDER of plugins!
+@@ -5729,6 +5846,12 @@ void VK_instance::Init2(NGL_api api, uint32_t major_version, uint32_t minor_vers
+ 					assert(0);
+ 				}
+ 			}
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++			else if (game_queue_family > -1)
++			{
++				m_queue_family = game_queue_family;
++			}
++#endif
+ 		}
+ 	}
+ 	_logf("vkCreateDevice\n");
+@@ -5823,6 +5946,10 @@ void VK_instance::Init2(NGL_api api, uint32_t major_version, uint32_t minor_vers
+ 
+ 	vkGetDeviceQueue(m_device, m_queue_family, 0, &m_queue);
+ 
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++	m_surface_color_format = VK_FORMAT_R8G8B8A8_UNORM;
++	m_surface_color_space = VK_COLORSPACE_SRGB_NONLINEAR_KHR;
++#else
+ 	create_surface();
+ 
+ 	_logf("vkGetPhysicalDeviceSurfaceFormatsKHR\n");
+@@ -5944,6 +6071,7 @@ void VK_instance::Init2(NGL_api api, uint32_t major_version, uint32_t minor_vers
+ 			}
+ 		}
+ 	}
++#endif
+ 	{
+ 		const VkCommandPoolCreateInfo cmd_pool_info = {
+ 			VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+diff --git a/frameworks/ngl/src/v1.0.3/vk.h b/frameworks/ngl/src/v1.0.3/vk.h
+index c2ba509..454ec45 100644
+--- a/frameworks/ngl/src/v1.0.3/vk.h
++++ b/frameworks/ngl/src/v1.0.3/vk.h
+@@ -77,6 +77,11 @@ inline void SetupImageMemoryBarrier(VkPipelineStageFlags &src_stages, VkPipeline
+ 		{
+ 			image_memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+ 		}
++		else if (old_image_layout == VK_IMAGE_LAYOUT_GENERAL)
++		{
++			image_memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT;
++			src_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++		}
+ 		else
+ 		{
+ 			assert(0);
+@@ -124,6 +129,7 @@ inline void SetupImageMemoryBarrier(VkPipelineStageFlags &src_stages, VkPipeline
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+ 		{
+ 			image_memory_barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++			src_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+ 		}
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+ 		{
+@@ -158,6 +164,7 @@ inline void SetupImageMemoryBarrier(VkPipelineStageFlags &src_stages, VkPipeline
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+ 		{
+ 			image_memory_barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++			src_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+ 		}
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+ 		{
+@@ -189,6 +196,7 @@ inline void SetupImageMemoryBarrier(VkPipelineStageFlags &src_stages, VkPipeline
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+ 		{
+ 			image_memory_barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++			src_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+ 		}
+ 		else if (old_image_layout == VK_IMAGE_LAYOUT_PREINITIALIZED)
+ 		{
+@@ -585,6 +593,9 @@ struct VK_instance : public NGL_instance
+ 	VkSwapchainKHR m_swap_chain;
+ 	std::vector<VkImage> m_swapchain_images;
+ 	std::vector<VkImageView> m_swapchain_image_views;
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++	std::vector<VkDeviceMemory> m_swapchain_image_memories;
++#endif
+ 	std::vector<BackBuffer> m_back_buffers;
+ 	uint32_t m_actual_back_buffer_index;
+ 	uint32_t m_swapchain_length;
+@@ -629,9 +640,13 @@ struct VK_instance : public NGL_instance
+ 		err = vkResetFences(m_device, 1, &buf.present_fence);
+ 		LOGVKERROR(err);
+ 		
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++		buf.image_index = m_actual_back_buffer_index;
++#else
+ 		//beallitjuk hogy az acquire_semaphore jelezze hogy kesz az acquire
+ 		err = vkAcquireNextImageKHR(m_device, m_swap_chain, UINT64_MAX, buf.acquire_semaphore, VK_NULL_HANDLE, &buf.image_index);
+ 		LOGVKERROR(err);
++#endif
+ 
+ 		m_have_acquired_back_buffer = true;
+ 
+@@ -644,6 +659,12 @@ struct VK_instance : public NGL_instance
+ 
+ 		BackBuffer &buf = m_back_buffers[m_actual_back_buffer_index];
+ 
++#ifdef DISPLAY_PROTOCOL_HEADLESS
++		if (!m_have_acquired_back_buffer)
++		{
++			return;
++		}
++#else
+ 		VkPresentInfoKHR present_info;
+ 		C(present_info, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR);
+ 		present_info.waitSemaphoreCount = 1;
+@@ -655,6 +676,7 @@ struct VK_instance : public NGL_instance
+ 		//itt megvarjuk az utolso rajzolas veget a render_semaphore-ral
+ 		err = vkQueuePresentKHR(m_queue, &present_info);
+ 		LOGVKERROR(err);
++#endif
+ 
+ 		////jelezzuk hogy elindult a presentem
+ 		err = vkQueueSubmit(m_queue, 0, nullptr, buf.present_fence);
+diff --git a/gfxbench50/src/testbase/test_base_gfx.cpp b/gfxbench50/src/testbase/test_base_gfx.cpp
+index ce30e57..659ae48 100644
+--- a/gfxbench50/src/testbase/test_base_gfx.cpp
++++ b/gfxbench50/src/testbase/test_base_gfx.cpp
+@@ -34,8 +34,10 @@
+ 
+ #ifdef ANDROID
+ #include "graphics/eglgraphicscontext.h" // TODO: This is just to get the selected EGL configuration, GFXBench normally should not include anything platform-specific.
++#ifndef DISPLAY_PROTOCOL_HEADLESS
+ #include <graphics/AndroidVulkanGraphicsContext.h>
+ #endif
++#endif
+ 
+ #ifdef __linux__
+ 
+@@ -435,7 +437,8 @@ std::string TestBaseGFX::CreateResults(const tfw::ResultGroup* result_group)
+ 	test_result.setErrorString(KCL::KCL_Status_To_Cstr(m_runtime_error));
+ 
+ #ifdef ANDROID
+-	test_result.gfxResult().setEglConfigId(((EGLGraphicsContext*)ctx_)->selectedConfig());
++	test_result.gfxResult().setEglConfigId(
++		ctx_->type() == GraphicsContext::GLES ? ((EGLGraphicsContext*)ctx_)->selectedConfig() : -1);
+ #else
+ 	test_result.gfxResult().setEglConfigId(-1);//can not interpreted on desktop
+ #endif
+@@ -444,7 +447,7 @@ std::string TestBaseGFX::CreateResults(const tfw::ResultGroup* result_group)
+ 	{
+ 		test_result.gfxResult().setVendor(nglGetString(NGL_VENDOR));
+ 		test_result.gfxResult().setRenderer(nglGetString(NGL_RENDERER));
+-		test_result.gfxResult().setGraphicsVersion(nglGetString(NGL_RENDERER));
++		test_result.gfxResult().setGraphicsVersion(nglGetString(NGL_VERSION));
+ 	}
+ 
+ 	test_result.gfxResult().setSurfaceWidth(m_test_width);
+@@ -877,8 +880,10 @@ bool TestBaseGFX::InitRenderAPI()
+ 		context_descriptor.m_user_data.push_back(vk_ctx->hwnd());
+ #endif
+ #elif defined(ANDROID)
++#ifndef DISPLAY_PROTOCOL_HEADLESS
+ 		AndroidVulkanGraphicsContext* vk_ctx = (AndroidVulkanGraphicsContext*)ctx_;
+ 		context_descriptor.m_user_data.push_back((void*)vk_ctx->getWindow());
++#endif
+ #elif defined(__linux__)
+ #ifdef DISPLAY_PROTOCOL_WAYLAND
+ 		WLGraphicsContext* wl_ctx = (WLGraphicsContext*)ctx_;
