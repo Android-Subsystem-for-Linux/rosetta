@@ -5,86 +5,83 @@ import (
 	"testing"
 )
 
-func TestParseGlmark2Output(t *testing.T) {
-	stdout := `=======================================================
-    glmark2 2023.01
-=======================================================
-    OpenGL Information
-    GL_VENDOR:      Qualcomm
-    GL_RENDERER:    Adreno (TM) 619
-    GL_VERSION:     OpenGL ES 3.2
-=======================================================
-[build] use-vbo=true: FPS: 4783 FrameTime: 0.209 ms
-[desktop] blur-radius=5:effect=blur:passes=1:separable=true:windows=4: FPS: 957 FrameTime: 1.045 ms
-[buffer] columns=200:interleave=false:update-dispersion=0.9:update-fraction=0.5:update-method=map: Unsupported
-[terrain] <default>: FPS: 133 FrameTime: 7.549 ms
-=======================================================
-                                  glmark2 Score: 2815
-=======================================================
-`
-	stderr := "Warning: Sync objects not supported, falling back to glFinish\n"
-	res, err := parseMarkOutput("glmark2", "guest", stdout, stderr)
+func TestParseGfxbench4AndSummary(t *testing.T) {
+	natManh, err := parseGfxbench4Output("gl_manhattan_off",
+		`{"elapsed_ms":60120,"fps":82.4,"frames":4954,"gl_version":"OpenGL ES 3.2","renderer":"Adreno 619","score":4954,"status":"OK","test_id":"gl_manhattan_off","unit":"frames"}`, "")
 	if err != nil {
-		t.Fatalf("parseMarkOutput: %v", err)
+		t.Fatalf("parse native: %v", err)
 	}
-	if res.Device != "Adreno (TM) 619" {
-		t.Fatalf("device = %q, want Adreno (TM) 619", res.Device)
+	gstManh, err := parseGfxbench4Output("gl_manhattan_off",
+		`{"elapsed_ms":60080,"fps":74.16,"frames":4456,"gl_version":"OpenGL ES 3.1","renderer":"Adreno 619","score":4456,"status":"OK","test_id":"gl_manhattan_off","unit":"frames"}`, "")
+	if err != nil {
+		t.Fatalf("parse guest: %v", err)
 	}
-	if res.Score != 2815 {
-		t.Fatalf("score = %d, want 2815", res.Score)
+	nat := markRunResult{Suite: "gfxbench4", Side: "native", Device: natManh.Renderer, Scenes: []markSceneResult{
+		{Scene: natManh.TestID, FPS: natManh.FPS}, {Scene: "gl_alu2_off", FPS: 120.0},
+	}}
+	gst := markRunResult{Suite: "gfxbench4", Side: "guest", Device: gstManh.Renderer, Scenes: []markSceneResult{
+		{Scene: gstManh.TestID, FPS: gstManh.FPS}, {Scene: "gl_alu2_off", FPS: 114.0},
+	}}
+	md := summarizeGfxMark("gfxbench4", []markRunResult{nat}, []markRunResult{gst})
+	for _, want := range []string{
+		"| `gl_manhattan_off` | 82.40 | 74.16 | 90.0% |",
+		"| `gl_alu2_off` | 120.00 | 114.00 | 95.0% |",
+		"| **Geometric Mean** | - | - | **92.5%** |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("summary missing %q:\n%s", want, md)
+		}
 	}
-	if len(res.Scenes) != 3 || res.Scenes[0].FPS != 4783 || res.Scenes[2].FPS != 133 {
-		t.Fatalf("unexpected scenes: %+v", res.Scenes)
+	for _, bad := range []string{"", "{broken}", `{"test_id":"gl_alu2_off","status":"OK","fps":10}`, `{"test_id":"gl_manhattan_off","status":"FAILED","fps":0}`} {
+		if _, err := parseGfxbench4Output("gl_manhattan_off", bad, ""); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "Sync objects") {
-		t.Fatalf("unexpected warnings: %+v", res.Warnings)
+}
+
+func TestGfxbench4OptionsValidation(t *testing.T) {
+	scenes, err := parseGfxbench4Scenes("gl_manhattan_off, gl_alu2_off, gl_manhattan_off")
+	if err != nil || len(scenes) != 2 {
+		t.Fatalf("valid scenes failed: %v %v", scenes, err)
+	}
+	if _, err := parseGfxbench4Scenes("gl_4_off"); err == nil {
+		t.Fatal("expected error for unsupported scene")
+	}
+	if err := validateGfxbench4Options(0, "Auto"); err != nil {
+		t.Fatalf("default options should be valid: %v", err)
+	}
+	if err := validateGfxbench4Options(500, "Auto"); err == nil {
+		t.Fatal("expected error for play-time < 1000")
+	}
+	if err := validateGfxbench4Options(0, "DXT1"); err == nil {
+		t.Fatal("expected error for unsupported texture-type")
 	}
 }
 
 func TestParseVkmarkOutputAndSummary(t *testing.T) {
-	nativeOut := `=======================================================
-    vkmark 2025.01
-=======================================================
-    Device Name:    Adreno (TM) 619
-=======================================================
-[vertex] device-local=true: FPS: 5415 FrameTime: 0.185 ms
-[shading] shading=phong: FPS: 2833 FrameTime: 0.353 ms
-[cube] <default>: FPS: 7379 FrameTime: 0.136 ms
-=======================================================
-                                   vkmark Score: 5209
-=======================================================
-`
-	guestOut := `=======================================================
-    vkmark 2025.01
-=======================================================
-    Device Name:    Virtio-GPU GFXStream (Adreno (TM) 619)
-=======================================================
-[vertex] device-local=true: FPS: 3421 FrameTime: 0.292 ms
-[shading] shading=phong: FPS: 2682 FrameTime: 0.373 ms
-[cube] <default>: FPS: 3017 FrameTime: 0.331 ms
-=======================================================
-                                   vkmark Score: 3040
-=======================================================
-`
-	nat, err := parseMarkOutput("vkmark", "native", nativeOut, "")
+	nativeOut := "    Device Name:    Adreno (TM) 619\n" +
+		"[vertex] device-local=true: FPS: 5415 FrameTime: 0.185 ms\n" +
+		"[shading] shading=phong: FPS: 2833 FrameTime: 0.353 ms\n" +
+		"[cube] <default>: FPS: 7379 FrameTime: 0.136 ms\n" +
+		"                                   vkmark Score: 5209\n"
+	guestOut := "    Device Name:    Virtio-GPU GFXStream (Adreno (TM) 619)\n" +
+		"[vertex] device-local=true: FPS: 3421 FrameTime: 0.292 ms\n" +
+		"[shading] shading=phong: FPS: 2682 FrameTime: 0.373 ms\n" +
+		"[cube] <default>: FPS: 3017 FrameTime: 0.331 ms\n" +
+		"                                   vkmark Score: 3040\n"
+	nat, err := parseVkmarkOutput("native", nativeOut, "")
 	if err != nil {
 		t.Fatalf("parse native: %v", err)
 	}
-	gst, err := parseMarkOutput("vkmark", "guest", guestOut, "")
+	gst, err := parseVkmarkOutput("guest", guestOut, "")
 	if err != nil {
 		t.Fatalf("parse guest: %v", err)
 	}
 	md := summarizeGfxMark("vkmark", []markRunResult{nat}, []markRunResult{gst})
-	if !strings.Contains(md, "**vkmark Score** | **5209** | **3040** | **58.4%**") {
-		t.Fatalf("unexpected summary table:\n%s", md)
+	if !strings.Contains(md, "**vkmark Score** | **5209** | **3040** | **58.4%**") || !strings.Contains(md, "94.7%") {
+		t.Fatalf("unexpected summary:\n%s", md)
 	}
-	if !strings.Contains(md, "94.7%") {
-		t.Fatalf("expected shading 94.7%% in summary:\n%s", md)
-	}
-}
-
-func TestParseMarkOutputIncompleteFails(t *testing.T) {
-	if _, err := parseMarkOutput("vkmark", "guest", "empty output", ""); err == nil {
-		t.Fatal("expected error for incomplete benchmark output")
+	if _, err := parseVkmarkOutput("guest", "empty output", ""); err == nil {
+		t.Fatal("expected error for incomplete output")
 	}
 }

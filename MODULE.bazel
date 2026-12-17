@@ -178,12 +178,6 @@ remote_deps.archive(
     url = "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz",
 )
 remote_deps.archive(
-    name = "glmark2",
-    build_file = "//bazel/overlays:glmark2.BUILD.bazel",
-    strip_prefix = "glmark2-22c527cb0556f3a1ac4445aaa52cc532760928d5",
-    url = "https://github.com/glmark2/glmark2/archive/22c527cb0556f3a1ac4445aaa52cc532760928d5.tar.gz",
-)
-remote_deps.archive(
     name = "vkmark",
     build_file = "//bazel/overlays:vkmark.BUILD.bazel",
     strip_prefix = "vkmark-83a128d65b1adddfacb4fa2e555a7e90817a7266",
@@ -316,7 +310,6 @@ use_repo(
     "detekt_core_src",
     "expat",
     "glm",
-    "glmark2",
     "harmonyos_sans",
     "ktlint_cli_all",
     "libadrenotools",
@@ -339,6 +332,36 @@ use_repo(
     "wayland",
     "wayland_protocols",
     "zstd",
+)
+
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "kishonti_gfxbench",
+    build_file = "//bazel/overlays:kishonti_gfxbench.BUILD.bazel",
+    commit = "89aa956f43836798d1eaaab8ec32d3dc8b02eead",
+    remote = "https://github.com/Kishonti-Opensource/gfxbench.git",
+    sparse_checkout_patterns = [
+        "LICENSE",
+        "3rdparty/libpng/**",
+        "frameworks/kcl_framework/**",
+        "frameworks/krl/**",
+        "frameworks/ngrtl/**",
+        "frameworks/oglx/**",
+        "frameworks/platform-utils/**",
+        "frameworks/testfw/**",
+        "gfxbench40/**",
+        "gfxbench-data40/data/gfx/common/**",
+        "gfxbench-data40/data/gfx/alu2/**",
+        "gfxbench-data40/data/gfx/fill2/**",
+        "!gfxbench-data40/data/gfx/fill2/images_DXT5/**",
+        "gfxbench-data40/data/gfx/manhattan/**",
+        "!gfxbench-data40/data/gfx/manhattan/images_ASTC/**",
+        "!gfxbench-data40/data/gfx/manhattan/images_DXT1/**",
+        "gfxbench-data40/data/gfx/manhattan31/**",
+        "!gfxbench-data40/data/gfx/manhattan31/images_ASTC/**",
+        "!gfxbench-data40/data/gfx/manhattan31/images_DXT1/**",
+    ],
 )
 
 # ---------------------------------------------------------------------------

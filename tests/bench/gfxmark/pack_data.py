@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack benchmark data files from a `data/` subtree into a deterministic tar archive."""
+"""Pack benchmark data and config files into a deterministic tar archive."""
 
 from __future__ import annotations
 
@@ -8,25 +8,41 @@ import tarfile
 from pathlib import Path
 
 
-def _relative_under_data(path: Path) -> str:
+def _relative_arcname(path: Path) -> str:
     parts = path.parts
     for idx in range(len(parts) - 1, -1, -1):
         if parts[idx] == "data":
             return "/".join(parts[idx + 1 :])
-    raise ValueError(f"path does not contain a 'data' directory segment: {path}")
+        if parts[idx] == "config":
+            return "/".join(parts[idx:])
+    raise ValueError(f"path does not contain a 'data' or 'config' directory segment: {path}")
+
+
+def _expand_args(raw_args: list[str]) -> list[str]:
+    expanded: list[str] = []
+    for arg in raw_args:
+        if arg.startswith("@"):
+            param_file = Path(arg[1:])
+            for line in param_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    expanded.append(line)
+        else:
+            expanded.append(arg)
+    return expanded
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
+    args = _expand_args(argv)
+    if len(args) < 2:
         print("usage: pack_data.py OUTPUT.tar FILE [FILE ...]", file=sys.stderr)
         return 2
-    out_path = Path(argv[0])
-    entries = sorted((_relative_under_data(Path(p)), Path(p)) for p in argv[1:])
+    out_path = Path(args[0])
+    entries = sorted((_relative_arcname(Path(p)), Path(p)) for p in args[1:])
     with tarfile.open(out_path, "w", format=tarfile.GNU_FORMAT) as tf:
         for arcname, src in entries:
-            data = src.read_bytes()
             info = tarfile.TarInfo(name=arcname)
-            info.size = len(data)
+            info.size = src.stat().st_size
             info.mode = 0o644
             info.mtime = 0
             info.uid = 0

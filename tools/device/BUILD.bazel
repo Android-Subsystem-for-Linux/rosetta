@@ -17,6 +17,7 @@ go_library(
         "cpubench_run.go",
         "gfxbench.go",
         "gfxbench_compare.go",
+        "gfxmark_gfxbench4.go",
         "gfxmark_run.go",
         "gotest.go",
         "hosted.go",

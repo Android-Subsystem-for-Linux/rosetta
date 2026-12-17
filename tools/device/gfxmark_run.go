@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -22,163 +23,113 @@ const (
 	gfxmarkImageTag  = "latest"
 	gfxmarkImageRef  = gfxmarkImageRepo + ":" + gfxmarkImageTag
 
-	targetGlmark2Android   = "//tests/bench/gfxmark:glmark2_es2_android"
-	targetGlmark2Linux     = "//tests/bench/gfxmark:glmark2_es2_linux"
+	targetGfxbench4Android = "//tests/bench/gfxmark:gfxbench4_android"
+	targetGfxbench4Linux   = "//tests/bench/gfxmark:gfxbench4_linux"
+	targetGfxbench4DataTar = "//tests/bench/gfxmark:gfxbench4_data_tar"
 	targetVkmarkAndroid    = "//tests/bench/gfxmark:vkmark_android"
 	targetVkmarkLinux      = "//tests/bench/gfxmark:vkmark_linux"
 	targetOffscreenAndroid = "//tests/bench/gfxmark:vkmark_offscreen_android"
 	targetOffscreenLinux   = "//tests/bench/gfxmark:vkmark_offscreen_linux"
-	targetGlmark2DataTar   = "//tests/bench/gfxmark:glmark2_data_tar"
 	targetVkmarkDataTar    = "//tests/bench/gfxmark:vkmark_data_tar"
 	targetAndroidLibcxx    = "//tests/bench/gfxmark:android_libcxx_shared"
 )
 
 var (
-	// Matches glmark2 and vkmark per-scene lines such as:
-	//   [build] use-vbo=true: FPS: 4783 FrameTime: 0.209 ms
-	//   [desktop] blur-radius=5:effect=blur:passes=1:separable=true:windows=4: FPS: 957 FrameTime: 1.045 ms
 	reMarkScene = regexp.MustCompile(`^\s*(\[[^\]]+\]\s*.+?):\s+FPS:\s+(\d+)\s+FrameTime:\s+([0-9.]+)\s+ms`)
-	reMarkScore = regexp.MustCompile(`(glmark2|vkmark)\s+Score:\s+(\d+)`)
-	reGLRender  = regexp.MustCompile(`GL_RENDERER:\s+(.+)`)
+	reMarkScore = regexp.MustCompile(`vkmark\s+Score:\s+(\d+)`)
 	reVKDevice  = regexp.MustCompile(`Device Name:\s+(.+)`)
+
+	vkmarkDefaultBenchmarks = []string{
+		"vertex:device-local=true", "vertex:device-local=false",
+		"texture:anisotropy=0", "texture:anisotropy=16",
+		"shading:shading=gouraud", "shading:shading=blinn-phong-inf",
+		"shading:shading=phong", "shading:shading=cel",
+		"effect2d:kernel=edge", "effect2d:kernel=blur",
+		"desktop", "cube", "clear",
+	}
 )
-
-// Official DefaultBenchmarks lists from pinned glmark2 and vkmark sources.
-// Used when -duration differs from upstream's 10s default so 100% of official scenes still run.
-var glmark2DefaultBenchmarks = []string{
-	"build:use-vbo=false",
-	"build:use-vbo=true",
-	"texture:texture-filter=nearest",
-	"texture:texture-filter=linear",
-	"texture:texture-filter=mipmap",
-	"shading:shading=gouraud",
-	"shading:shading=blinn-phong-inf",
-	"shading:shading=phong",
-	"shading:shading=cel",
-	"bump:bump-render=high-poly",
-	"bump:bump-render=normals",
-	"bump:bump-render=height",
-	"effect2d:kernel=0,1,0;1,-4,1;0,1,0;",
-	"effect2d:kernel=1,1,1,1,1;1,1,1,1,1;1,1,1,1,1;",
-	"pulsar:quads=5:texture=false:light=false",
-	"desktop:windows=4:effect=blur:blur-radius=5:passes=1:separable=true",
-	"desktop:windows=4:effect=shadow",
-	"buffer:update-fraction=0.5:update-dispersion=0.9:columns=200:update-method=map:interleave=false",
-	"buffer:update-fraction=0.5:update-dispersion=0.9:columns=200:update-method=subdata:interleave=false",
-	"buffer:update-fraction=0.5:update-dispersion=0.9:columns=200:update-method=map:interleave=true",
-	"ideas:speed=duration",
-	"jellyfish",
-	"terrain",
-	"shadow",
-	"refract",
-	"conditionals:vertex-steps=0:fragment-steps=0",
-	"conditionals:vertex-steps=0:fragment-steps=5",
-	"conditionals:vertex-steps=5:fragment-steps=0",
-	"function:fragment-steps=5:fragment-complexity=low",
-	"function:fragment-steps=5:fragment-complexity=medium",
-	"loop:vertex-steps=5:fragment-steps=5:fragment-loop=false",
-	"loop:vertex-steps=5:fragment-steps=5:fragment-uniform=false",
-	"loop:vertex-steps=5:fragment-steps=5:fragment-uniform=true",
-}
-
-var vkmarkDefaultBenchmarks = []string{
-	"vertex:device-local=true",
-	"vertex:device-local=false",
-	"texture:anisotropy=0",
-	"texture:anisotropy=16",
-	"shading:shading=gouraud",
-	"shading:shading=blinn-phong-inf",
-	"shading:shading=phong",
-	"shading:shading=cel",
-	"effect2d:kernel=edge",
-	"effect2d:kernel=blur",
-	"desktop",
-	"cube",
-	"clear",
-}
 
 type markSceneResult struct {
 	Scene       string  `json:"scene"`
-	FPS         int     `json:"fps"`
-	FrameTimeMs float64 `json:"frame_time_ms"`
+	FPS         float64 `json:"fps"`
+	FrameTimeMs float64 `json:"frame_time_ms,omitempty"`
+	Frames      float64 `json:"frames,omitempty"`
+	ElapsedMs   float64 `json:"elapsed_ms,omitempty"`
 }
 
 type markRunResult struct {
-	Suite    string            `json:"suite"`
-	Side     string            `json:"side"`
-	Device   string            `json:"device"`
-	Score    int               `json:"score"`
-	Scenes   []markSceneResult `json:"scenes"`
-	Warnings []string          `json:"warnings,omitempty"`
-}
-
-type gfxmarkArtifacts struct {
-	glmark2Android   string
-	glmark2Linux     string
-	vkmarkAndroid    string
-	vkmarkLinux      string
-	offscreenAndroid string
-	offscreenLinux   string
-	glmark2DataTar   string
-	vkmarkDataTar    string
-	androidLibcxx    string
+	Suite     string            `json:"suite"`
+	Side      string            `json:"side"`
+	Device    string            `json:"device"`
+	GLVersion string            `json:"gl_version,omitempty"`
+	Score     int               `json:"score,omitempty"`
+	Scenes    []markSceneResult `json:"scenes"`
+	Warnings  []string          `json:"warnings,omitempty"`
 }
 
 type gfxmarkRunner struct {
-	t         *tool
-	d         *device
-	artifacts gfxmarkArtifacts
-	docker    *dockerTunnel
-	suite     string
-	size      string
-	duration  int
-	frameEnd  string
-	rounds    int
+	t           *tool
+	d           *device
+	docker      *dockerTunnel
+	artifacts   map[string]string
+	suite       string
+	scenes      []string
+	playTimeMs  int
+	textureType string
+	size        string
+	duration    int
+	rounds      int
 }
 
-// runGfxMark builds pinned official glmark2 and/or vkmark targets through Bazel and runs them
+// runGfxMark builds pinned official GFXBench 4.0 and/or vkmark targets through Bazel and runs them
 // natively on Android and inside a Rosetta display container, alternating order across rounds.
 func runGfxMark(t *tool, arguments []string) error {
-	set := t.flags("[-suite all|glmark2|vkmark] [-size 800x600] [-duration 5] [-frame-end default|finish] [-rounds 1]")
-	suite := set.String("suite", "all", "benchmark suite: all, glmark2, or vkmark")
-	size := set.String("size", "800x600", "offscreen render resolution WxH")
-	duration := set.Int("duration", 5, "per-scene duration in seconds (10 = upstream default)")
-	frameEnd := set.String("frame-end", "default", "glmark2 --frame-end mode: default or finish")
+	set := t.flags("[-suite all|gfxbench4|vkmark] [-scenes LIST] [-play-time 0] [-texture-type Auto|ETC2|ASTC] [-size 800x600] [-duration 5] [-rounds 1]")
+	suite := set.String("suite", "all", "benchmark suite: all, gfxbench4, or vkmark")
+	scenesFlag := set.String("scenes", strings.Join(gfxbench4DefaultScenes, ","), "comma-separated GFXBench 4.0 test IDs")
+	playTimeMs := set.Int("play-time", 0, "GFXBench 4.0 play_time override in ms (0 = official 60-62s)")
+	textureType := set.String("texture-type", "Auto", "GFXBench 4.0 texture_type: Auto, ETC2, or ASTC")
+	size := set.String("size", "800x600", "vkmark offscreen render resolution WxH")
+	duration := set.Int("duration", 5, "vkmark per-scene duration in seconds (10 = upstream default)")
 	rounds := set.Int("rounds", 1, "alternating rounds (odd rounds run guest first)")
 	if err := t.parse(set, arguments); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"all", "glmark2", "vkmark"}, *suite) {
-		return fmt.Errorf("-suite must be all, glmark2, or vkmark")
+	if !slices.Contains([]string{"all", "gfxbench4", "vkmark"}, *suite) {
+		return fmt.Errorf("-suite must be all, gfxbench4, or vkmark")
 	}
-	if !slices.Contains([]string{"default", "finish"}, *frameEnd) {
-		return fmt.Errorf("-frame-end must be default or finish")
+	scenes, err := parseGfxbench4Scenes(*scenesFlag)
+	if err != nil {
+		return err
+	}
+	if err := validateGfxbench4Options(*playTimeMs, *textureType); err != nil {
+		return err
 	}
 	if *duration < 1 || *rounds < 1 {
 		return fmt.Errorf("-duration and -rounds must be >= 1")
 	}
-
 	r := &gfxmarkRunner{
-		t:        t,
-		suite:    *suite,
-		size:     *size,
-		duration: *duration,
-		frameEnd: *frameEnd,
-		rounds:   *rounds,
+		t: t, suite: *suite, scenes: scenes, playTimeMs: *playTimeMs,
+		textureType: *textureType, size: *size, duration: *duration, rounds: *rounds,
 	}
+	return r.execute()
+}
+
+func (r *gfxmarkRunner) hasSuite(name string) bool { return r.suite == "all" || r.suite == name }
+
+func (r *gfxmarkRunner) execute() error {
 	if err := r.buildArtifacts(); err != nil {
 		return err
 	}
 	var err error
-	if r.d, err = t.open(); err != nil {
+	if r.d, err = r.t.open(); err != nil {
 		return err
 	}
 	defer r.d.close()
-
 	if err := r.prepareDevice(); err != nil {
 		return err
 	}
-	if r.docker, err = startDockerTunnel(t.cli(), t.serial); err != nil {
+	if r.docker, err = startDockerTunnel(r.t.cli(), r.t.serial); err != nil {
 		return err
 	}
 	defer r.docker.close()
@@ -186,7 +137,7 @@ func runGfxMark(t *tool, arguments []string) error {
 		return err
 	}
 
-	suites := []string{"glmark2", "vkmark"}
+	suites := []string{"gfxbench4", "vkmark"}
 	if r.suite != "all" {
 		suites = []string{r.suite}
 	}
@@ -200,72 +151,43 @@ func runGfxMark(t *tool, arguments []string) error {
 				slices.Reverse(sides)
 			}
 			for _, side := range sides {
-				fmt.Fprintf(os.Stderr, "gfxmark [%s] round %d %s (size=%s, duration=%ds)...\n",
-					s, round, side, r.size, r.duration)
-				res, err := r.runOne(s, side, round)
+				var res markRunResult
+				if s == "gfxbench4" {
+					res, err = r.runGfxbench4Round(side, round)
+				} else {
+					res, err = r.runVkmarkOne(side, round)
+				}
 				if err != nil {
 					return fmt.Errorf("%s round %d %s: %w", s, round, side, err)
 				}
 				allResults[s][side] = append(allResults[s][side], res)
-				fmt.Fprintf(os.Stderr, "gfxmark [%s] round %d %s -> Score %d (%d scenes, %s)\n",
-					s, round, side, res.Score, len(res.Scenes), res.Device)
 			}
 		}
 		sections = append(sections, summarizeGfxMark(s, allResults[s]["native"], allResults[s]["guest"]))
 	}
-
-	if err := writeJSON(filepath.Join(t.report, "results.json"), allResults); err != nil {
+	if err := writeJSON(filepath.Join(r.t.report, "results.json"), allResults); err != nil {
 		return err
 	}
 	summary := strings.Join(sections, "\n\n")
 	fmt.Println(summary)
-	return os.WriteFile(filepath.Join(t.report, "summary.txt"), []byte(summary+"\n"), 0o644)
+	return os.WriteFile(filepath.Join(r.t.report, "summary.txt"), []byte(summary+"\n"), 0o644)
 }
 
 func (r *gfxmarkRunner) buildArtifacts() error {
 	targets := []string{targetAndroidLibcxx}
-	if r.suite == "all" || r.suite == "glmark2" {
-		targets = append(targets, targetGlmark2Android, targetGlmark2Linux, targetGlmark2DataTar)
+	if r.hasSuite("gfxbench4") {
+		targets = append(targets, targetGfxbench4Android, targetGfxbench4Linux, targetGfxbench4DataTar)
 	}
-	if r.suite == "all" || r.suite == "vkmark" {
-		targets = append(targets,
-			targetVkmarkAndroid, targetVkmarkLinux,
-			targetOffscreenAndroid, targetOffscreenLinux,
-			targetVkmarkDataTar,
-		)
+	if r.hasSuite("vkmark") {
+		targets = append(targets, targetVkmarkAndroid, targetVkmarkLinux, targetOffscreenAndroid, targetOffscreenLinux, targetVkmarkDataTar)
 	}
 	outputs, _, err := r.t.bazelBuildOutputs("", targets...)
 	if err != nil {
 		return fmt.Errorf("build gfxmark Bazel targets: %w", err)
 	}
-	if r.artifacts.androidLibcxx, err = firstTargetOutput(outputs, targetAndroidLibcxx); err != nil {
-		return err
-	}
-	if r.suite == "all" || r.suite == "glmark2" {
-		if r.artifacts.glmark2Android, err = firstTargetOutput(outputs, targetGlmark2Android); err != nil {
-			return err
-		}
-		if r.artifacts.glmark2Linux, err = firstTargetOutput(outputs, targetGlmark2Linux); err != nil {
-			return err
-		}
-		if r.artifacts.glmark2DataTar, err = firstTargetOutput(outputs, targetGlmark2DataTar); err != nil {
-			return err
-		}
-	}
-	if r.suite == "all" || r.suite == "vkmark" {
-		if r.artifacts.vkmarkAndroid, err = firstTargetOutput(outputs, targetVkmarkAndroid); err != nil {
-			return err
-		}
-		if r.artifacts.vkmarkLinux, err = firstTargetOutput(outputs, targetVkmarkLinux); err != nil {
-			return err
-		}
-		if r.artifacts.offscreenAndroid, err = firstTargetOutput(outputs, targetOffscreenAndroid); err != nil {
-			return err
-		}
-		if r.artifacts.offscreenLinux, err = firstTargetOutput(outputs, targetOffscreenLinux); err != nil {
-			return err
-		}
-		if r.artifacts.vkmarkDataTar, err = firstTargetOutput(outputs, targetVkmarkDataTar); err != nil {
+	r.artifacts = make(map[string]string, len(targets))
+	for _, tgt := range targets {
+		if r.artifacts[tgt], err = firstTargetOutput(outputs, tgt); err != nil {
 			return err
 		}
 	}
@@ -273,8 +195,7 @@ func (r *gfxmarkRunner) buildArtifacts() error {
 }
 
 func (r *gfxmarkRunner) prepareDevice() error {
-	out, err := r.d.shell("dumpsys", "power")
-	if err == nil && !strings.Contains(out, "mWakefulness=Awake") {
+	if out, err := r.d.shell("dumpsys", "power"); err == nil && !strings.Contains(out, "mWakefulness=Awake") {
 		_, _ = r.d.shell("input", "keyevent", "KEYCODE_WAKEUP")
 		_, _ = r.d.shell("wm", "dismiss-keyguard")
 		time.Sleep(400 * time.Millisecond)
@@ -282,33 +203,37 @@ func (r *gfxmarkRunner) prepareDevice() error {
 	if _, err := r.d.shell("am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
 		return err
 	}
-	if _, err := r.d.shell("mkdir", "-p", r.d.path("ws"), r.d.path("glmark2-data"), r.d.path("vkmark-data")); err != nil {
+	if _, err := r.d.shell("mkdir", "-p", r.d.path("ws"), r.d.path("vkmark-data")); err != nil {
 		return err
 	}
-	if err := r.d.push(r.artifacts.androidLibcxx, "libc++_shared.so"); err != nil {
+	if err := r.d.push(r.artifacts[targetAndroidLibcxx], "libc++_shared.so"); err != nil {
 		return err
 	}
 	var chmodPaths []string
-	if r.suite == "all" || r.suite == "glmark2" {
-		if err := r.d.push(r.artifacts.glmark2Android, "glmark2-es2-null"); err != nil {
+	if r.hasSuite("gfxbench4") {
+		if err := r.d.push(r.artifacts[targetGfxbench4Android], "gfxbench4"); err != nil {
 			return err
 		}
-		chmodPaths = append(chmodPaths, r.d.path("glmark2-es2-null"))
-		if err := r.pushAndExtractTar(r.artifacts.glmark2DataTar, "glmark2_data.tar", "glmark2-data"); err != nil {
+		chmodPaths = append(chmodPaths, r.d.path("gfxbench4"))
+		if err := r.prepareNativeGfxbench4Data(); err != nil {
 			return err
 		}
 	}
-	if r.suite == "all" || r.suite == "vkmark" {
-		if err := r.d.push(r.artifacts.vkmarkAndroid, "vkmark"); err != nil {
+	if r.hasSuite("vkmark") {
+		if err := r.d.push(r.artifacts[targetVkmarkAndroid], "vkmark"); err != nil {
 			return err
 		}
-		if err := r.d.push(r.artifacts.offscreenAndroid, "ws/offscreen.so"); err != nil {
+		if err := r.d.push(r.artifacts[targetOffscreenAndroid], "ws/offscreen.so"); err != nil {
 			return err
 		}
 		chmodPaths = append(chmodPaths, r.d.path("vkmark"), r.d.path("ws/offscreen.so"))
-		if err := r.pushAndExtractTar(r.artifacts.vkmarkDataTar, "vkmark_data.tar", "vkmark-data"); err != nil {
+		if err := r.d.push(r.artifacts[targetVkmarkDataTar], "vkmark_data.tar"); err != nil {
 			return err
 		}
+		if _, err := r.d.shell("tar", "-xf", r.d.path("vkmark_data.tar"), "-C", r.d.path("vkmark-data")); err != nil {
+			return fmt.Errorf("extract vkmark_data.tar on device: %w", err)
+		}
+		_, _ = r.d.shell("rm", "-f", r.d.path("vkmark_data.tar"))
 	}
 	if _, err := r.d.shell(append([]string{"chmod", "755"}, chmodPaths...)...); err != nil {
 		return err
@@ -320,31 +245,13 @@ func (r *gfxmarkRunner) prepareDevice() error {
 	dump, _ := r.d.shell("dumpsys", "package", appPackage)
 	commit, _ := exec.Command("git", "-C", r.t.root, "rev-parse", "HEAD").Output()
 	return writeJSON(filepath.Join(r.t.report, "identity.json"), map[string]any{
-		"device":     r.t.serial,
-		"model":      model,
-		"soc":        soc,
-		"sdk":        sdk,
-		"git_commit": strings.TrimSpace(string(commit)),
-		"apk_sha256": installed,
+		"device": r.t.serial, "model": model, "soc": soc, "sdk": sdk,
+		"git_commit": strings.TrimSpace(string(commit)), "apk_sha256": installed,
 		"debuggable": strings.Contains(dump, "DEBUGGABLE"),
-		"suite":      r.suite,
-		"size":       r.size,
-		"duration":   r.duration,
-		"frame_end":  r.frameEnd,
-		"rounds":     r.rounds,
-		"mask":       r.t.mask,
+		"suite":      r.suite, "scenes": r.scenes, "play_time_ms": r.playTimeMs,
+		"texture_type": r.textureType, "size": r.size, "duration": r.duration,
+		"rounds": r.rounds, "mask": r.t.mask,
 	})
-}
-
-func (r *gfxmarkRunner) pushAndExtractTar(localTar, remoteTar, destSubdir string) error {
-	if err := r.d.push(localTar, remoteTar); err != nil {
-		return err
-	}
-	if _, err := r.d.shell("tar", "-xf", r.d.path(remoteTar), "-C", r.d.path(destSubdir)); err != nil {
-		return fmt.Errorf("extract %s on device: %w", remoteTar, err)
-	}
-	_, _ = r.d.shell("rm", "-f", r.d.path(remoteTar))
-	return nil
 }
 
 func (r *gfxmarkRunner) importImage() error {
@@ -356,14 +263,37 @@ func (r *gfxmarkRunner) importImage() error {
 	if err != nil {
 		return fmt.Errorf("resolve busybox runfile: %w", err)
 	}
-	libDir := filepath.Dir(libcPath)
+	digest, err := r.imageContentDigest(libcPath, busyboxPath)
+	if err != nil {
+		return err
+	}
+	if existing, ok, err := r.docker.imageLabel(gfxmarkImageRef, gfxmarkDigestLabel); err == nil && ok && existing == digest {
+		fmt.Fprintf(os.Stderr, "gfxmark: reusing cached image %s (digest=%s)\n", gfxmarkImageRef, digest)
+		return nil
+	}
+	tmp, err := os.CreateTemp("", "rosetta-gfxmark-*.tar")
+	if err != nil {
+		return fmt.Errorf("create temp image tar: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := r.writeImageTar(tmp, filepath.Dir(libcPath), busyboxPath); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "gfxmark: importing container image %s (digest=%s)...\n", gfxmarkImageRef, digest)
+	return r.docker.importImageFile(gfxmarkImageRepo, gfxmarkImageTag, tmp.Name(),
+		map[string]string{gfxmarkDigestLabel: digest}, 10*time.Minute)
+}
 
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
+func (r *gfxmarkRunner) writeImageTar(w io.Writer, libDir, busyboxPath string) error {
+	tw := tar.NewWriter(w)
 	arch := &rootfsArchive{writer: tw, uid: 0, gid: 0}
 	if err := arch.directories("bin", "etc", "lib", "lib/aarch64-linux-gnu", "lib64",
 		"proc", "sys", "dev", "tmp", "mnt", "usr", "usr/lib", "usr/lib/vkmark",
-		"usr/share", "usr/share/glmark2", "usr/share/vkmark"); err != nil {
+		"usr/share", "usr/share/gfxbench4", "usr/share/vkmark"); err != nil {
 		return err
 	}
 	for name, text := range upstreamEtc {
@@ -379,8 +309,7 @@ func (r *gfxmarkRunner) importImage() error {
 		if entry.IsDir() || !strings.Contains(entry.Name(), ".so") {
 			continue
 		}
-		src := filepath.Join(libDir, entry.Name())
-		if err := arch.copy("lib/"+entry.Name(), src); err != nil {
+		if err := arch.copy("lib/"+entry.Name(), filepath.Join(libDir, entry.Name())); err != nil {
 			return err
 		}
 		if err := arch.symlink("lib/aarch64-linux-gnu/"+entry.Name(), "../"+entry.Name()); err != nil {
@@ -395,29 +324,26 @@ func (r *gfxmarkRunner) importImage() error {
 			return err
 		}
 	}
-	if r.suite == "all" || r.suite == "glmark2" {
-		if err := arch.copy("bin/glmark2-es2-null", r.artifacts.glmark2Linux); err != nil {
+	if r.hasSuite("gfxbench4") {
+		if err := arch.copy("bin/gfxbench4", r.artifacts[targetGfxbench4Linux]); err != nil {
 			return err
 		}
-		if err := copyTarIntoArchive(arch, r.artifacts.glmark2DataTar, "usr/share/glmark2"); err != nil {
-			return err
-		}
-	}
-	if r.suite == "all" || r.suite == "vkmark" {
-		if err := arch.copy("bin/vkmark", r.artifacts.vkmarkLinux); err != nil {
-			return err
-		}
-		if err := arch.copy("usr/lib/vkmark/offscreen.so", r.artifacts.offscreenLinux); err != nil {
-			return err
-		}
-		if err := copyTarIntoArchive(arch, r.artifacts.vkmarkDataTar, "usr/share/vkmark"); err != nil {
+		if err := copyTarIntoArchive(arch, r.artifacts[targetGfxbench4DataTar], "usr/share/gfxbench4"); err != nil {
 			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return err
+	if r.hasSuite("vkmark") {
+		if err := arch.copy("bin/vkmark", r.artifacts[targetVkmarkLinux]); err != nil {
+			return err
+		}
+		if err := arch.copy("usr/lib/vkmark/offscreen.so", r.artifacts[targetOffscreenLinux]); err != nil {
+			return err
+		}
+		if err := copyTarIntoArchive(arch, r.artifacts[targetVkmarkDataTar], "usr/share/vkmark"); err != nil {
+			return err
+		}
 	}
-	return r.docker.importImage(gfxmarkImageRepo, gfxmarkImageTag, buf.Bytes())
+	return tw.Close()
 }
 
 func copyTarIntoArchive(arch *rootfsArchive, tarPath, prefix string) error {
@@ -426,25 +352,21 @@ func copyTarIntoArchive(arch *rootfsArchive, tarPath, prefix string) error {
 		return fmt.Errorf("open data tar %s: %w", tarPath, err)
 	}
 	defer func() { _ = f.Close() }()
-
-	createdDirs := map[string]bool{prefix: true}
-	ensureParentDirs := func(dst string) error {
-		dir := path.Dir(dst)
+	created := map[string]bool{prefix: true}
+	ensureParents := func(dst string) error {
 		var missing []string
-		for dir != "." && dir != "/" && !createdDirs[dir] {
+		for dir := path.Dir(dst); dir != "." && dir != "/" && !created[dir]; dir = path.Dir(dir) {
 			missing = append(missing, dir)
-			dir = path.Dir(dir)
 		}
 		slices.Reverse(missing)
 		for _, d := range missing {
 			if err := arch.directories(d); err != nil {
 				return err
 			}
-			createdDirs[d] = true
+			created[d] = true
 		}
 		return nil
 	}
-
 	tr := tar.NewReader(f)
 	for {
 		hdr, err := tr.Next()
@@ -455,208 +377,151 @@ func copyTarIntoArchive(arch *rootfsArchive, tarPath, prefix string) error {
 			return fmt.Errorf("read data tar %s: %w", tarPath, err)
 		}
 		name := strings.TrimPrefix(path.Clean(hdr.Name), "/")
-		if name == "" || name == "." || strings.HasPrefix(name, "..") {
+		if name == "" || name == "." || strings.HasPrefix(name, "..") || hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		dst := prefix + "/" + name
-		if hdr.Typeflag == tar.TypeDir {
-			if !createdDirs[dst] {
-				if err := ensureParentDirs(dst); err != nil {
-					return err
-				}
-				if err := arch.directories(dst); err != nil {
-					return err
-				}
-				createdDirs[dst] = true
-			}
-			continue
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if err := ensureParentDirs(dst); err != nil {
+		if err := ensureParents(dst); err != nil {
 			return err
 		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return fmt.Errorf("read entry %s from %s: %w", hdr.Name, tarPath, err)
-		}
-		if err := arch.file(dst, data, 0o644); err != nil {
+		if err := arch.writer.WriteHeader(&tar.Header{
+			Name: dst, Mode: 0o644, Size: hdr.Size, Typeflag: tar.TypeReg, Uid: arch.uid, Gid: arch.gid,
+		}); err != nil {
 			return err
+		}
+		if _, err := io.Copy(arch.writer, tr); err != nil {
+			return fmt.Errorf("stream entry %s from %s: %w", hdr.Name, tarPath, err)
 		}
 	}
 }
 
-func (r *gfxmarkRunner) buildCommand(suite, side string) []string {
-	var bin, dataDir, wsDir string
-	if side == "native" {
-		if suite == "glmark2" {
-			bin = r.d.path("glmark2-es2-null")
-			dataDir = r.d.path("glmark2-data")
-		} else {
-			bin = r.d.path("vkmark")
-			dataDir = r.d.path("vkmark-data")
-			wsDir = r.d.path("ws")
-		}
-	} else {
-		if suite == "glmark2" {
-			bin = "/bin/glmark2-es2-null"
-			dataDir = "/usr/share/glmark2"
-		} else {
-			bin = "/bin/vkmark"
-			dataDir = "/usr/share/vkmark"
-			wsDir = "/usr/lib/vkmark"
-		}
-	}
-
-	if suite == "glmark2" {
-		args := []string{bin, "--off-screen", "--size", r.size, "--data-path", dataDir}
-		if r.frameEnd != "default" {
-			args = append(args, "--frame-end", r.frameEnd)
-		}
-		if r.duration != 10 {
-			args = append(args, "-b", fmt.Sprintf(":duration=%d.0", r.duration))
-			for _, bench := range glmark2DefaultBenchmarks {
-				args = append(args, "-b", bench)
-			}
-		}
-		return args
-	}
-
-	args := []string{bin, "--winsys-dir", wsDir, "--winsys", "offscreen", "--data-dir", dataDir, "--size", r.size}
-	if r.duration != 10 {
-		args = append(args, "-b", fmt.Sprintf(":duration=%d.0", r.duration))
-		for _, bench := range vkmarkDefaultBenchmarks {
-			args = append(args, "-b", bench)
-		}
-	}
-	return args
-}
-
-func (r *gfxmarkRunner) runOne(suite, side string, round int) (markRunResult, error) {
-	argv := r.buildCommand(suite, side)
+func (r *gfxmarkRunner) execSide(side string, argv []string, timeout time.Duration, logName string) (string, string, error) {
 	var stdout, stderr string
 	if side == "native" {
-		nativeCmd := append([]string{"env", "LD_LIBRARY_PATH=" + r.d.dir}, argv...)
 		var outBuf, errBuf bytes.Buffer
-		code, err := r.d.run(r.t.taskset(nativeCmd), &outBuf, &errBuf)
+		code, err := r.d.run(r.t.taskset(append([]string{"env", "LD_LIBRARY_PATH=" + r.d.dir}, argv...)), &outBuf, &errBuf)
 		stdout, stderr = outBuf.String(), errBuf.String()
 		if err != nil {
-			return markRunResult{}, err
+			return "", "", err
 		}
 		if code != 0 {
-			return markRunResult{}, fmt.Errorf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			return "", "", fmt.Errorf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 	} else {
-		env := []string{
-			"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64",
-		}
-		id, err := r.docker.createContainer(gfxmarkImageRef, argv, map[string]string{
-			"dev.asl.display": "true",
-		}, env)
+		env := []string{"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64"}
+		id, err := r.docker.createContainer(gfxmarkImageRef, argv, map[string]string{"dev.asl.display": "true"}, env)
 		if err != nil {
-			return markRunResult{}, err
+			return "", "", err
 		}
 		defer r.docker.removeContainer(id)
 		if err := r.docker.startContainer(id); err != nil {
-			return markRunResult{}, err
+			return "", "", err
 		}
-		timeout := time.Duration(max(r.duration*45, 180)) * time.Second
 		code, waitErr := r.docker.waitContainer(id, timeout)
 		var logErr error
 		stdout, stderr, logErr = r.docker.containerLogs(id)
 		if logErr != nil {
-			return markRunResult{}, logErr
+			return "", "", logErr
 		}
 		if waitErr != nil {
-			return markRunResult{}, waitErr
+			return "", "", waitErr
 		}
 		if code != 0 {
-			return markRunResult{}, fmt.Errorf("container exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			return "", "", fmt.Errorf("container exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 	}
-
-	logPath := filepath.Join(r.t.report, fmt.Sprintf("%s-%s-round%d.log", suite, side, round))
 	combined := stdout
 	if strings.TrimSpace(stderr) != "" {
 		combined += "\n--- stderr ---\n" + stderr
 	}
-	if err := os.WriteFile(logPath, []byte(combined), 0o644); err != nil {
-		return markRunResult{}, err
+	if err := os.WriteFile(filepath.Join(r.t.report, logName), []byte(combined), 0o644); err != nil {
+		return "", "", err
 	}
-	return parseMarkOutput(suite, side, stdout, stderr)
+	return stdout, stderr, nil
 }
 
-func parseMarkOutput(suite, side, stdout, stderr string) (markRunResult, error) {
-	res := markRunResult{Suite: suite, Side: side}
+func (r *gfxmarkRunner) runVkmarkOne(side string, round int) (markRunResult, error) {
+	fmt.Fprintf(os.Stderr, "gfxmark [vkmark] round %d %s (size=%s, duration=%ds)...\n", round, side, r.size, r.duration)
+	bin, dataDir, wsDir := "/bin/vkmark", "/usr/share/vkmark", "/usr/lib/vkmark"
+	if side == "native" {
+		bin, dataDir, wsDir = r.d.path("vkmark"), r.d.path("vkmark-data"), r.d.path("ws")
+	}
+	argv := []string{bin, "--winsys-dir", wsDir, "--winsys", "offscreen", "--data-dir", dataDir, "--size", r.size}
+	if r.duration != 10 {
+		argv = append(argv, "-b", fmt.Sprintf(":duration=%d.0", r.duration))
+		for _, bench := range vkmarkDefaultBenchmarks {
+			argv = append(argv, "-b", bench)
+		}
+	}
+	timeout := time.Duration(max(r.duration*45, 180)) * time.Second
+	stdout, stderr, err := r.execSide(side, argv, timeout, fmt.Sprintf("vkmark-%s-round%d.log", side, round))
+	if err != nil {
+		return markRunResult{}, err
+	}
+	res, err := parseVkmarkOutput(side, stdout, stderr)
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "gfxmark [vkmark] round %d %s -> Score %d (%d scenes, %s)\n",
+			round, side, res.Score, len(res.Scenes), res.Device)
+	}
+	return res, err
+}
+
+func parseVkmarkOutput(side, stdout, stderr string) (markRunResult, error) {
+	res := markRunResult{Suite: "vkmark", Side: side}
 	for _, raw := range strings.Split(stdout, "\n") {
 		line := strings.TrimSpace(raw)
-		if m := reGLRender.FindStringSubmatch(line); m != nil {
-			res.Device = strings.TrimSpace(m[1])
-		}
 		if m := reVKDevice.FindStringSubmatch(line); m != nil {
 			res.Device = strings.TrimSpace(m[1])
 		}
 		if m := reMarkScene.FindStringSubmatch(line); m != nil {
-			fps, _ := strconv.Atoi(m[2])
+			fps, _ := strconv.ParseFloat(m[2], 64)
 			ft, _ := strconv.ParseFloat(m[3], 64)
 			res.Scenes = append(res.Scenes, markSceneResult{
-				Scene:       normalizeSceneName(m[1]),
-				FPS:         fps,
-				FrameTimeMs: ft,
+				Scene: strings.Join(strings.Fields(m[1]), " "), FPS: fps, FrameTimeMs: ft,
 			})
 		}
 		if m := reMarkScore.FindStringSubmatch(line); m != nil {
-			res.Score, _ = strconv.Atoi(m[2])
+			res.Score, _ = strconv.Atoi(m[1])
 		}
 	}
 	for _, raw := range strings.Split(stderr, "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "Warning:") || strings.HasPrefix(line, "Error:") {
+		if line := strings.TrimSpace(raw); strings.HasPrefix(line, "Warning:") || strings.HasPrefix(line, "Error:") {
 			res.Warnings = append(res.Warnings, line)
 		}
 	}
 	if res.Score == 0 || len(res.Scenes) == 0 {
-		return res, fmt.Errorf("incomplete %s output (score=%d, scenes=%d)", suite, res.Score, len(res.Scenes))
+		return res, fmt.Errorf("incomplete vkmark output (score=%d, scenes=%d)", res.Score, len(res.Scenes))
 	}
 	return res, nil
 }
 
-func normalizeSceneName(raw string) string {
-	// Collapse redundant internal whitespace so native and guest labels align reliably.
-	return strings.Join(strings.Fields(raw), " ")
-}
-
-func medianInt(vals []int) int {
+func medianFloat64(vals []float64) float64 {
 	if len(vals) == 0 {
 		return 0
 	}
 	cp := slices.Clone(vals)
 	slices.Sort(cp)
-	mid := len(cp) / 2
-	if len(cp)%2 == 0 {
-		return (cp[mid-1] + cp[mid] + 1) / 2
+	if mid := len(cp) / 2; len(cp)%2 == 0 {
+		return (cp[mid-1] + cp[mid]) / 2.0
+	} else {
+		return cp[mid]
 	}
-	return cp[mid]
 }
 
 func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s (native vs guest, %d round(s) median)\n\n", suite, len(nativeRuns))
 	if len(nativeRuns) > 0 && len(guestRuns) > 0 {
-		fmt.Fprintf(&b, "- Native device: `%s`\n", nativeRuns[0].Device)
-		fmt.Fprintf(&b, "- Guest device: `%s`\n", guestRuns[0].Device)
+		fmt.Fprintf(&b, "- Native device: `%s`\n- Guest device: `%s`\n", nativeRuns[0].Device, guestRuns[0].Device)
 		if len(guestRuns[0].Warnings) > 0 {
 			fmt.Fprintf(&b, "- Guest warnings: `%s`\n", strings.Join(guestRuns[0].Warnings, "; "))
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("| Scene | Native FPS | Guest FPS | Guest / Native |\n")
-	b.WriteString("|---|---:|---:|---:|\n")
+	b.WriteString("| Scene | Native FPS | Guest FPS | Guest / Native |\n|---|---:|---:|---:|\n")
 
 	var sceneOrder []string
-	nativeByScene := map[string][]int{}
-	guestByScene := map[string][]int{}
+	nativeByScene, guestByScene := map[string][]float64{}, map[string][]float64{}
 	for _, run := range nativeRuns {
 		for _, s := range run.Scenes {
 			if _, ok := nativeByScene[s.Scene]; !ok {
@@ -670,27 +535,38 @@ func summarizeGfxMark(suite string, nativeRuns, guestRuns []markRunResult) strin
 			guestByScene[s.Scene] = append(guestByScene[s.Scene], s.FPS)
 		}
 	}
+	var logSum float64
+	ratioCount := 0
+	fpsFmt := "%.2f"
+	if suite == "vkmark" {
+		fpsFmt = "%.0f"
+	}
 	for _, name := range sceneOrder {
-		n := medianInt(nativeByScene[name])
-		g := medianInt(guestByScene[name])
+		n, g := medianFloat64(nativeByScene[name]), medianFloat64(guestByScene[name])
 		pct := "-"
-		if n > 0 {
-			pct = fmt.Sprintf("%.1f%%", float64(g)*100.0/float64(n))
+		if n > 0 && g > 0 {
+			pct = fmt.Sprintf("%.1f%%", g*100.0/n)
+			logSum += math.Log(g / n)
+			ratioCount++
 		}
-		fmt.Fprintf(&b, "| `%s` | %d | %d | %s |\n", name, n, g, pct)
+		fmt.Fprintf(&b, "| `%s` | "+fpsFmt+" | "+fpsFmt+" | %s |\n", name, n, g, pct)
 	}
-	var nativeScores, guestScores []int
-	for _, run := range nativeRuns {
-		nativeScores = append(nativeScores, run.Score)
+	if suite == "vkmark" {
+		var ns, gs []float64
+		for _, r := range nativeRuns {
+			ns = append(ns, float64(r.Score))
+		}
+		for _, r := range guestRuns {
+			gs = append(gs, float64(r.Score))
+		}
+		nm, gm := math.Round(medianFloat64(ns)), math.Round(medianFloat64(gs))
+		pct := "-"
+		if nm > 0 {
+			pct = fmt.Sprintf("%.1f%%", gm*100.0/nm)
+		}
+		fmt.Fprintf(&b, "| **vkmark Score** | **%.0f** | **%.0f** | **%s** |\n", nm, gm, pct)
+	} else if ratioCount > 0 {
+		fmt.Fprintf(&b, "| **Geometric Mean** | - | - | **%.1f%%** |\n", math.Exp(logSum/float64(ratioCount))*100.0)
 	}
-	for _, run := range guestRuns {
-		guestScores = append(guestScores, run.Score)
-	}
-	ns, gs := medianInt(nativeScores), medianInt(guestScores)
-	scorePct := "-"
-	if ns > 0 {
-		scorePct = fmt.Sprintf("%.1f%%", float64(gs)*100.0/float64(ns))
-	}
-	fmt.Fprintf(&b, "| **%s Score** | **%d** | **%d** | **%s** |\n", suite, ns, gs, scorePct)
 	return b.String()
 }

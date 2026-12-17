@@ -45,7 +45,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），由 `//guest/init:payload` 打入 `assets/mnt.erofs` 的 `opt/init/tini`（随镜像只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 只读 bind 到 `/sbin/docker-init`） |
 | `github.com/erofs/go-erofs` | `v0.3.1` | 官方纯 Go EROFS 读写库，供构建期工具 `//tools/erofs-packer` 生成确定性 16 KiB 块无压缩 `mnt.erofs` 镜像以及宿主单测校验使用 |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
-| `@glmark2` | `22c527cb`（2023.01+） | 开源 GLES2 离屏图形基准（`bazel/overlays/glmark2.BUILD.bazel`，使用上游 `null-glesv2` 后端，仅设备基准测试消费，不进入正式 APK） |
+| `@kishonti_gfxbench` | `89aa956f`（GFXBench 4.0） | 开源 Kishonti GFXBench 4.0（BSD-3-Clause 代码 + CC-BY-4.0 资产，经 `git_repository` 稀疏拉取 + `bazel/overlays/kishonti_gfxbench.BUILD.bazel` 静态编为无窗口 EGL PBuffer 执行器，运行 5 项官方 1920×1080 离屏 GLES 3.0 / 3.1 场景并打包 ETC2 资产，仅设备基准测试消费，不进入正式 APK） |
 | `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gfxmark/` 离屏 WSI 插件，不进入正式 APK） |
 | `@glm` | `1.0.1` | 头文件数学库（`bazel/overlays/glm.BUILD.bazel`，供 `@vkmark` 基准编译使用，不进入正式 APK） |
 | `@assimp` | `5.4.3` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |

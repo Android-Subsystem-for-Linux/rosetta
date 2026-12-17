@@ -1,0 +1,332 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE"])
+
+_COMMON_COPTS = [
+    "-O2",
+    "-w",
+]
+
+_CXX11_COPTS = _COMMON_COPTS + ["-std=c++11"]
+
+genrule(
+    name = "pnglibconf_h",
+    srcs = ["3rdparty/libpng/scripts/pnglibconf.h.prebuilt"],
+    outs = ["3rdparty/libpng/pnglibconf.h"],
+    cmd = "cp $< $@",
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "gfxbench_png",
+    srcs = glob(
+        ["3rdparty/libpng/png*.c"],
+        exclude = ["3rdparty/libpng/pngtest.c"],
+    ),
+    hdrs = glob(["3rdparty/libpng/*.h"]) + [":pnglibconf_h"],
+    copts = _COMMON_COPTS + ["-DPNG_ARM_NEON_OPT=0"],
+    includes = ["3rdparty/libpng"],
+    linkopts = [
+        "-lz",
+        "-lm",
+    ],
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "oglx_dummy_hdrs",
+    hdrs = glob(["frameworks/oglx/dummy/**/*.h"]),
+    includes = ["frameworks/oglx/dummy"],
+    tags = ["manual"],
+)
+
+[
+    cc_binary(
+        name = "lib%s_stub.so" % lib,
+        srcs = ["frameworks/oglx/dummy/src/%s.c" % lib],
+        copts = [
+            "-w",
+            "-Wno-return-type",
+            "-fvisibility=default",
+        ],
+        linkopts = ["-Wl,-soname,lib%s.so.%s" % (lib, ver)],
+        linkshared = True,
+        tags = ["manual"],
+        deps = [":oglx_dummy_hdrs"],
+    )
+    for lib, ver in [
+        ("EGL", "1"),
+        ("GLESv2", "2"),
+    ]
+]
+
+[
+    cc_import(
+        name = "linux_%s_stub" % name,
+        interface_library = ":lib%s_stub.so" % lib,
+        system_provided = True,
+        tags = ["manual"],
+    )
+    for name, lib in [
+        ("egl", "EGL"),
+        ("glesv2", "GLESv2"),
+    ]
+]
+
+cc_library(
+    name = "oglx",
+    hdrs = ["frameworks/oglx/gl.h"],
+    defines = [
+        "HAVE_EGL",
+        "HAVE_GLES3",
+        "USE_ANY_GL",
+    ],
+    includes = ["frameworks"],
+    linkopts = select({
+        "@platforms//os:android": [
+            "-lEGL",
+            "-lGLESv2",
+            "-lGLESv3",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = select({
+        "@platforms//os:linux": [
+            ":linux_egl_stub",
+            ":linux_glesv2_stub",
+            ":oglx_dummy_hdrs",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+cc_library(
+    name = "ngrtl_core",
+    srcs = glob([
+        "frameworks/ngrtl/libs/core/src/**/*.c",
+        "frameworks/ngrtl/libs/core/src/**/*.cpp",
+    ]),
+    hdrs = glob([
+        "frameworks/ngrtl/include/core/**/*.h",
+        "frameworks/ngrtl/libs/core/src/**/*.h",
+    ]),
+    copts = _COMMON_COPTS,
+    defines = ["NGLOG_ENABLE=NGLOG_SEVERITY_ANY"],
+    includes = [
+        "frameworks/ngrtl/include/core",
+        "frameworks/ngrtl/libs/core/src",
+    ],
+    linkopts = select({
+        "@platforms//os:android": ["-llog"],
+        "@platforms//os:linux": [
+            "-lpthread",
+            "-lrt",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "kcl_libraries",
+    srcs = glob([
+        "frameworks/kcl_framework/kcl_libraries/libogg_theora_vorbis/src/*.c",
+        "frameworks/kcl_framework/kcl_libraries/tinythread/*.cpp",
+        "frameworks/kcl_framework/kcl_libraries/tinyxml*/src/*.cpp",
+    ]),
+    hdrs = glob([
+        "frameworks/kcl_framework/kcl_libraries/libogg_theora_vorbis/**/*.h",
+        "frameworks/kcl_framework/kcl_libraries/tinythread/*.h",
+        "frameworks/kcl_framework/kcl_libraries/tinyxml*/src/*.h",
+    ]),
+    copts = _COMMON_COPTS,
+    includes = [
+        "frameworks/kcl_framework/kcl_libraries/libogg_theora_vorbis",
+        "frameworks/kcl_framework/kcl_libraries/tinythread",
+        "frameworks/kcl_framework/kcl_libraries/tinyxml/src",
+        "frameworks/kcl_framework/kcl_libraries/tinyxml2/src",
+    ],
+    tags = ["manual"],
+    deps = [":ngrtl_core"],
+)
+
+cc_library(
+    name = "kcl_framework",
+    srcs = glob(
+        ["frameworks/kcl_framework/kcl/src/*.cpp"],
+        exclude = ["frameworks/kcl_framework/kcl/src/forsyth.cpp"],
+    ) + [
+        "frameworks/kcl_framework/kcl/platforms/linux/src/kcl_io_os.cpp",
+        "frameworks/kcl_framework/kcl/platforms/linux/src/kcl_os.cpp",
+        "frameworks/kcl_framework/kcl_libraries/libetc1/src/etc1.cpp",
+    ],
+    hdrs = glob([
+        "frameworks/kcl_framework/kcl/src/*.h",
+        "frameworks/kcl_framework/kcl_libraries/libetc1/src/*.h",
+    ]),
+    copts = _CXX11_COPTS,
+    defines = ["GFXB_DEPRECATED"],
+    includes = [
+        "frameworks/kcl_framework/kcl/src",
+        "frameworks/kcl_framework/kcl_libraries/libetc1/src",
+    ],
+    tags = ["manual"],
+    textual_hdrs = ["frameworks/kcl_framework/kcl/src/forsyth.cpp"],
+    deps = [
+        ":gfxbench_png",
+        ":kcl_libraries",
+        ":ngrtl_core",
+    ],
+)
+
+cc_library(
+    name = "krl",
+    srcs = glob(["frameworks/krl/*.cpp"]),
+    hdrs = glob(["frameworks/krl/*.h"]),
+    copts = _CXX11_COPTS,
+    includes = ["frameworks/krl"],
+    tags = ["manual"],
+    deps = [
+        ":kcl_framework",
+        ":ngrtl_core",
+        ":oglx",
+    ],
+)
+
+cc_library(
+    name = "tfw_schemas",
+    srcs = glob(["frameworks/testfw/schemas/*.cpp"]),
+    hdrs = glob(["frameworks/testfw/schemas/*.h"]),
+    copts = _CXX11_COPTS,
+    includes = [
+        "frameworks/testfw",
+        "frameworks/testfw/schemas",
+    ],
+    tags = ["manual"],
+    deps = [":ngrtl_core"],
+)
+
+cc_library(
+    name = "tfw_egl",
+    srcs = [
+        "frameworks/testfw/graphics/eglgraphicscontext.cpp",
+        "frameworks/testfw/testfw.cpp",
+    ],
+    hdrs = glob([
+        "frameworks/testfw/*.h",
+        "frameworks/testfw/graphics/*.h",
+    ]),
+    copts = _CXX11_COPTS,
+    includes = ["frameworks/testfw"],
+    linkopts = ["-ldl"] + select({
+        "@platforms//os:android": ["-landroid"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = [
+        ":ngrtl_core",
+        ":oglx",
+        ":tfw_schemas",
+    ],
+)
+
+cc_library(
+    name = "gfxbench40_gl",
+    srcs = glob(
+        [
+            "gfxbench40/src/common/*.cpp",
+            "gfxbench40/src/common/opengl/**/*.cpp",
+            "gfxbench40/src/common_31/*.cpp",
+            "gfxbench40/src/common_31/opengl/*.cpp",
+            "gfxbench40/src/es2_common/*.cpp",
+            "gfxbench40/src/gfx3_0/high_level_tests_3/*.cpp",
+            "gfxbench40/src/gfx3_0/high_level_tests_3/opengl/**/*.cpp",
+            "gfxbench40/src/gfx3_1/high_level_tests_3/opengl/*.cpp",
+            "gfxbench40/src/gfx3_1/low_level_tests/*.cpp",
+            "gfxbench40/src/gfx3_1/low_level_tests/opengl/*.cpp",
+            "gfxbench40/src/gfxbench/*.cpp",
+        ],
+        exclude = ["gfxbench40/src/common/nulldriver.cpp"],
+    ) + ["gfxbench40/src/tests/40/corporate/create_factory_gfx31_corporate.cpp"],
+    hdrs = glob([
+        "gfxbench40/src/common/**/*.h",
+        "gfxbench40/src/common_31/**/*.h",
+        "gfxbench40/src/es2_common/*.h",
+        "gfxbench40/src/gfx3_0/**/*.h",
+        "gfxbench40/src/gfx3_1/**/*.h",
+        "gfxbench40/src/gfxbench/**/*.h",
+        "gfxbench40/resources/data/gfx/shaders_40/common.31/*",
+        "gfxbench40/resources/data/gfx/shaders_40/shaders.31/*",
+    ]),
+    copts = _CXX11_COPTS + [
+        "-DPRODUCT_VERSION=4.0.0",
+        "-DOPT_TEST_GFX2",
+        "-DOPT_TEST_GFX30",
+        "-DOPT_TEST_GFX31",
+    ],
+    includes = [
+        "gfxbench40/resources/data/gfx/shaders_40/common.31",
+        "gfxbench40/resources/data/gfx/shaders_40/shaders.31",
+        "gfxbench40/src",
+        "gfxbench40/src/common",
+        "gfxbench40/src/common_31",
+        "gfxbench40/src/es2_common",
+        "gfxbench40/src/gfx3_0/high_level_tests_3",
+        "gfxbench40/src/gfx3_0/low_level_tests",
+        "gfxbench40/src/gfx3_1/high_level_tests_3",
+        "gfxbench40/src/gfx3_1/low_level_tests",
+        "gfxbench40/src/gfxbench",
+        "gfxbench40/src/gfxbench/corporate",
+    ],
+    tags = ["manual"],
+    deps = [
+        ":gfxbench_png",
+        ":kcl_framework",
+        ":krl",
+        ":ngrtl_core",
+        ":oglx",
+        ":tfw_egl",
+        ":tfw_schemas",
+    ],
+    alwayslink = True,
+)
+
+filegroup(
+    name = "data_gles3",
+    srcs = glob(
+        [
+            "gfxbench-data40/data/gfx/common/**",
+            "gfxbench-data40/data/gfx/alu2/**",
+            "gfxbench-data40/data/gfx/fill2/**",
+            "gfxbench-data40/data/gfx/manhattan/**",
+            "gfxbench-data40/data/gfx/manhattan31/**",
+            "gfxbench40/resources/data/gfx/shaders_40/**",
+        ],
+        exclude = [
+            "gfxbench-data40/data/gfx/fill2/images_DXT5/**",
+            "gfxbench-data40/data/gfx/manhattan/images_ASTC/**",
+            "gfxbench-data40/data/gfx/manhattan/images_DXT1/**",
+            "gfxbench-data40/data/gfx/manhattan31/images_ASTC/**",
+            "gfxbench-data40/data/gfx/manhattan31/images_DXT1/**",
+        ],
+    ),
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "configs_gles3",
+    srcs = [
+        "gfxbench40/resources/gfxbench_gl/config/gl_%s_off.json" % name
+        for name in [
+            "alu2",
+            "driver2",
+            "fill2",
+            "manhattan",
+            "manhattan31",
+        ]
+    ],
+    tags = ["manual"],
+)

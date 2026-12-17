@@ -1,6 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
+load(":pack_data.bzl", "pack_data_tar")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -13,6 +14,7 @@ filegroup(
     name = "cpp_srcs",
     srcs = [
         "android_vk_stub.c",
+        "gfxbench4_runner.cpp",
         "offscreen_window_system_plugin.cpp",
     ],
 )
@@ -24,20 +26,51 @@ py_binary(
     main = "pack_data.py",
 )
 
-genrule(
-    name = "glmark2_data_tar",
-    srcs = ["@glmark2//:data"],
-    outs = ["glmark2_data.tar"],
-    cmd = "$(execpath :pack_data) $@ $(SRCS)",
-    tools = [":pack_data"],
+pack_data_tar(
+    name = "gfxbench4_data_tar",
+    srcs = [
+        "@kishonti_gfxbench//:configs_gles3",
+        "@kishonti_gfxbench//:data_gles3",
+    ],
+    out = "gfxbench4_data.tar",
 )
 
-genrule(
+pack_data_tar(
     name = "vkmark_data_tar",
     srcs = ["@vkmark//:data"],
-    outs = ["vkmark_data.tar"],
-    cmd = "$(execpath :pack_data) $@ $(SRCS)",
-    tools = [":pack_data"],
+    out = "vkmark_data.tar",
+)
+
+cc_binary(
+    name = "gfxbench4_raw",
+    srcs = ["gfxbench4_runner.cpp"],
+    copts = [
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wno-deprecated-declarations",
+    ],
+    linkopts = [
+        "-Wl,--export-dynamic",
+        "-lm",
+        "-ldl",
+    ] + select({
+        "@platforms//os:linux": [
+            "-lc++",
+            "-lc++abi",
+            "-lunwind",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = [
+        "@kishonti_gfxbench//:gfxbench40_gl",
+        "@kishonti_gfxbench//:ngrtl_core",
+        "@kishonti_gfxbench//:tfw_egl",
+        "@kishonti_gfxbench//:tfw_schemas",
+    ],
 )
 
 cc_binary(
@@ -101,15 +134,15 @@ cc_binary(
 )
 
 platform_binary(
-    name = "glmark2_es2_android",
-    src = "@glmark2//:glmark2-es2-null",
+    name = "gfxbench4_android",
+    src = ":gfxbench4_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:android_arm64_api29",
 )
 
 platform_binary(
-    name = "glmark2_es2_linux",
-    src = "@glmark2//:glmark2-es2-null",
+    name = "gfxbench4_linux",
+    src = ":gfxbench4_raw",
     compilation_mode = "opt",
     platform = "//bazel/platforms:linux_arm64_gnu",
 )
