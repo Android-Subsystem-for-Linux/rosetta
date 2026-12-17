@@ -13,9 +13,6 @@ mod ring;
 #[cfg(target_os = "android")]
 mod wake;
 
-#[global_allocator]
-static GLOBAL_ALLOCATOR: asl_mimalloc::MiMalloc = asl_mimalloc::MiMalloc;
-
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 uniffi::setup_scaffolding!();
 

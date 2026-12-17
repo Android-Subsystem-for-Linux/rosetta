@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 shim-abi = { path = "../../../contracts/shim-abi" }
 yaxpeax-x86 = { version = "=2.2.1", default-features = false, features = ["std", "behavior"] }
 thiserror = "2"
-# 宿主 Rust 库统一动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
+# 执行端 Rust 库动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
 asl-mimalloc = { path = "../../../framework/mimalloc" }
 asl-zstd = { path = "../../../framework/zstd" }
 yaxpeax-arm = "=0.5.0"

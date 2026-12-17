@@ -34,7 +34,6 @@ _ANDROID_ARM64 = [
 
 _KMS_DEPS = [
     "//framework/libyuv:asl_libyuv",
-    "//framework/mimalloc:asl_mimalloc",
     "@crates//:libc",
     "@crates//:log",
     "@crates//:prost",
@@ -212,7 +211,6 @@ android_elf_audit(
     extra_providers = [
         ":libgfxstream_backend_so",
         "//framework/libyuv:libyuv_so",
-        "//framework/mimalloc:libmimalloc_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

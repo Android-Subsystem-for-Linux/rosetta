@@ -25,7 +25,6 @@ android-display = [
 
 [dependencies]
 asl-libyuv = { path = "../../../framework/libyuv" }
-asl-mimalloc = { path = "../../../framework/mimalloc" }
 log = "0.4"
 prost = "=0.14.6"
 thiserror = "2"

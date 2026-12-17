@@ -141,7 +141,6 @@ dependencies = [
 name = "asl-audio"
 version = "0.1.0"
 dependencies = [
- "asl-mimalloc",
  "asl-oboe",
  "asl-pulseaudio",
  "libc",
@@ -157,7 +156,6 @@ dependencies = [
  "ash",
  "asl-adrenotools",
  "asl-libyuv",
- "asl-mimalloc",
  "asl-ndk-compat",
  "bindgen",
  "libc",
