@@ -9,6 +9,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
@@ -18,7 +19,6 @@ import com.github.asl.process.EmployeeManager
 import com.github.asl.process.TradeFactoryRegistry
 import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryChildBindings
-import com.github.asl.utils.ComponentService
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor

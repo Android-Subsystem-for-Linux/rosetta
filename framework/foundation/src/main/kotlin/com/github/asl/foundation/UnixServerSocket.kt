@@ -19,7 +19,7 @@
  * 注:FILESYSTEM 命名空间的 socket 文件在 close 后【不会】自动删除,
  * 重新 bind 前需自行 unlink。
  */
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket

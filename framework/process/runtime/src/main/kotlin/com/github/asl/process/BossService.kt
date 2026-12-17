@@ -10,13 +10,13 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.startup.StartupEngine
-import com.github.asl.utils.ComponentService
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject

@@ -12,7 +12,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.asl.utils.IOUtils
+import com.github.asl.foundation.openPipe
 import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream
@@ -147,7 +147,7 @@ class DevToolsProvider : ContentProvider() {
         } catch (error: Exception) {
             AttachResult.newBuilder().setError(error.stackTraceToString()).build()
         }
-        return IOUtils.openPipe(scope, ByteArrayInputStream(result.toByteArray()))
+        return openPipe(scope, ByteArrayInputStream(result.toByteArray()))
     }
 
     // The Fat APE host binary stays compressed in the APK, so it is read as a stream and
@@ -167,7 +167,7 @@ class DevToolsProvider : ContentProvider() {
         } catch (error: FileNotFoundException) {
             throw FileNotFoundException("APK 缺少 $path: ${error.message}")
         }
-        return IOUtils.openPipe(scope, asset)
+        return openPipe(scope, asset)
     }
 
     // The adb surface is also read by people, not only by devtools: `/help` repeats the paths
@@ -179,7 +179,7 @@ class DevToolsProvider : ContentProvider() {
         }
         val authority = authority(application)
         val text = application.getString(R.string.devtools_provider_help, authority)
-        return IOUtils.openPipe(scope, text.toByteArray().inputStream())
+        return openPipe(scope, text.toByteArray().inputStream())
     }
 
     private fun attach(port: Int, token: String) {

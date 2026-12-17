@@ -4,7 +4,7 @@
  * 调 connect;本工厂的 socket 忽略该地址,一律连接构造时给定的 [target]。
  * AF_UNIX 无 host:port 语义,带参接口方法一律抛 IOException。
  */
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import java.net.InetAddress
 import java.net.Socket

@@ -1,4 +1,4 @@
-package com.github.asl.utils
+package com.github.asl.foundation
 
 import android.annotation.SuppressLint
 import android.os.Handler

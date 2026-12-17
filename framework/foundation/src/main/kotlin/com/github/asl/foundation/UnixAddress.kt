@@ -1,4 +1,4 @@
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import android.net.LocalSocketAddress
 import java.io.File

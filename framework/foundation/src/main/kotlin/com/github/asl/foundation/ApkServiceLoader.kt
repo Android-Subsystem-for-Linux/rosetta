@@ -1,4 +1,4 @@
-package com.github.asl.utils
+package com.github.asl.foundation
 
 import android.content.Context
 import android.util.Log
@@ -26,7 +26,7 @@ object ApkServiceLoader {
 
         val path = "META-INF/services/${service.name}"
         val constructors = try {
-            IOUtils.openNonAsset(context, path).bufferedReader().useLines { lines ->
+            openNonAsset(context, path).bufferedReader().useLines { lines ->
                 lines.map { it.substringBefore('#').trim { character -> character <= ' ' } }
                     .filter { it.isNotEmpty() }
                     .distinct()
@@ -39,21 +39,18 @@ object ApkServiceLoader {
                     }.toList()
             }
         } catch (error: Exception) {
-            val cause = when (error) {
-                is InvocationTargetException ->
-                    error.targetException as? Exception
-                        ?: throw error.targetException
-
+            when (error) {
                 is ReflectiveOperationException, is IOException, is SecurityException,
                 is ClassCastException,
-                -> error
+                -> {
+                    if (Log.isLoggable(TAG, Log.DEBUG)) {
+                        Log.d(TAG, "openNonAsset failed for $path. Using ServiceLoader.", error)
+                    }
+                    return ServiceLoader.load(service, classLoader).toList()
+                }
 
                 else -> throw error
             }
-            if (Log.isLoggable(TAG, Log.DEBUG)) {
-                Log.d(TAG, "openNonAsset failed for $path. Using ServiceLoader.", cause)
-            }
-            return ServiceLoader.load(service, classLoader).toList()
         }
 
         // Resolve all providers before running constructors so fallback cannot replay them.

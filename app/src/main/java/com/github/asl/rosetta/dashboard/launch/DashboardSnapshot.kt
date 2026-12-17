@@ -5,8 +5,8 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.github.asl.foundation.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
-import com.github.asl.utils.QueuedWork
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 

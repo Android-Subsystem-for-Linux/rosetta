@@ -29,7 +29,7 @@
  *  - 出站 fd 数组【发送后不会自动清除】(JNI 每次写都读取该字段),
  *    若只发一次,写完需自行 setFileDescriptorsForSend(null)。
  */
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import android.net.Credentials
 import android.net.LocalSocket

@@ -1,0 +1,45 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "foundation",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.foundation",
+    manifest = None,
+    exports = [
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+    deps = [
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "android_test_lib",
+    testonly = True,
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+    associates = [":foundation"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "android_test_lib_detekt_test",
+    targets = [":android_test_lib"],
+)

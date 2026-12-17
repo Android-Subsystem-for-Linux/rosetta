@@ -1,4 +1,4 @@
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4

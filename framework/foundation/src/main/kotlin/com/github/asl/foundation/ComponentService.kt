@@ -1,4 +1,4 @@
-package com.github.asl.utils
+package com.github.asl.foundation
 
 import android.app.Service
 import android.content.Intent

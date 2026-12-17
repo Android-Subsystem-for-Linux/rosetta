@@ -11,6 +11,7 @@ import android.system.OsConstants
 import android.util.Log
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.process.EmployeeConnection
 import com.github.asl.parcel.process.EmployeeDescription
 import com.github.asl.parcel.process.EmployeeId
@@ -18,7 +19,6 @@ import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.process.annotations.EmployeeProcess
 import com.github.asl.process.di.EmployeeEntryPoint
-import com.github.asl.utils.ComponentService
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean

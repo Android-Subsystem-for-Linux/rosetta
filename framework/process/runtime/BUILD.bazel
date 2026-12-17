@@ -29,9 +29,9 @@ kt_android_module(
     deps = [
         "//contracts/parcel/process",
         "//framework/binder/runtime",
+        "//framework/foundation",
         "//framework/process/annotations",
         "//framework/startup/hilt",
-        "//framework/utils",
         "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:androidx_room_room_runtime",

@@ -6,7 +6,7 @@
  * UnixServerSocket 头部注释)。AF_UNIX 无端口语义,带参接口方法
  * 一律抛 IOException;UnixAddress 形态为本库扩展。
  */
-package com.github.asl.uds
+package com.github.asl.foundation
 
 import java.net.InetAddress
 import java.net.ServerSocket

@@ -10,8 +10,8 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.github.asl.foundation.openProxyFd
 import com.github.asl.parcel.process.AssetFileResult
-import com.github.asl.utils.IOUtils
 import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
@@ -159,7 +159,7 @@ internal class BossAssetFiles(private val context: Context, private val scope: C
             throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
         }
         try {
-            return IOUtils.openProxyFd(
+            return openProxyFd(
                 context,
                 ParcelFileDescriptor.MODE_READ_ONLY,
                 AssetCallback(asset),
