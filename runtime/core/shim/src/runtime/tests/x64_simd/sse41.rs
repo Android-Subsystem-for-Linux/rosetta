@@ -144,6 +144,27 @@ fn ptest_covers_all_zf_cf_combinations_and_clears_deferred_flags() {
         Stop::Boundary(ExitKind::Fallthrough)
     );
     assert_eq!(actual, expected);
+    drop(fixture);
+
+    // 覆盖 PTEST 寄存器/内存与 256 位 VPTEST 带有活跃延迟标志时的每个原生字双状态提交。
+    for (simd, memory) in [
+        (&[0x66, 0x0f, 0x38, 0x17, 0xdf][..], false),
+        (&[0x66, 0x0f, 0x38, 0x17, 0x1b][..], true),
+        (&[0xc4, 0xe2, 0x7d, 0x17, 0xdf][..], false),
+    ] {
+        let mut program = vec![0x83, 0xe8, 1]; // sub eax, 1（在 x19–x22 留下活跃延迟记录）
+        program.extend_from_slice(simd);
+        Fixture::every_word_resumes(CAPACITY, PC, 0x10000, &program, |fixture, frame| {
+            frame.gpr[3] = SLOT;
+            frame.q[3] = left;
+            frame.q[7] = right;
+            frame.q[19] = [0; 16];
+            frame.q[23] = [0xff; 16];
+            if memory {
+                fixture.write_bytes(SLOT as usize, &right);
+            }
+        });
+    }
 }
 
 fn widened(source: [u8; 16], from: Width, to: Width, signed: bool) -> [u8; 16] {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     backend::Compiler,
-    ir::{Binary, Flags, Register, Tls, Value, VectorShift, Width},
+    ir::{Binary, Flags, Register, Tls, Value, Width},
     recovery::{
         BinaryCompletion, Binding, Location, VectorCompletion, X64AtomicCompletion, X64AtomicKind,
         X64AtomicOutcome, X64FlagsResult,
@@ -74,11 +74,9 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
             width: Width::Double,
             flags: Flags::Preserve,
         })),
-        complete_vector: Some(Box::new(VectorCompletion::Shift {
-            kind: VectorShift::Bytes { left: true },
-            destination: 0,
-            left: 1,
-            count: Location::GuestPc(origin + 0x30),
+        complete_vector: Some(Box::new(VectorCompletion::FlagsAndStatus {
+            flags: Location::GuestPc(origin + 0x30),
+            status: Location::GuestPc(origin + 0x34),
         })),
         complete_mmx: None,
         complete_atomic: Some(Box::new(X64AtomicCompletion {
@@ -153,7 +151,9 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
     );
     assert!(matches!(
         decoded.complete_vector.as_deref(),
-        Some(VectorCompletion::Shift { count, .. }) if *count == Location::GuestPc(origin + 0x30 + delta)
+        Some(VectorCompletion::FlagsAndStatus { flags, status })
+            if *flags == Location::GuestPc(origin + 0x30 + delta)
+                && *status == Location::GuestPc(origin + 0x34 + delta)
     ));
     let atomic = decoded.complete_atomic.as_deref().unwrap();
     assert_eq!(atomic.pc, origin + 0x10 + delta);

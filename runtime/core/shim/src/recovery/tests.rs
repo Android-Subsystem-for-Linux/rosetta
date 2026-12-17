@@ -82,70 +82,78 @@ impl Fixture {
 }
 
 #[test]
-fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private() {
+fn x64_vector_pure_commit_variants_update_architectural_state_without_scratch_leak() {
     let mut fixture = Fixture::new(Isa::X64);
     fixture.saved.q[2] = [0xff; 16];
     fixture.native.q[2] = [0x0f; 16];
-    fixture.native.q[16] = [0xa5; 16];
-    let mut packed = [0; 16];
-    packed[..8].fill(0xff);
-    for (completion, value) in [
-        (
-            VectorCompletion::Move {
-                destination: 2,
-                source: 16,
-            },
-            [0xa5; 16],
-        ),
-        (
-            VectorCompletion::Binary {
-                kind: VectorBinary::AndNot,
-                destination: 2,
-                left: 2,
-                right: 16,
-            },
-            [0xa0; 16],
-        ),
-        (
-            VectorCompletion::Binary {
-                kind: VectorBinary::Pack {
-                    to: Width::Byte,
-                    unsigned: true,
-                },
-                destination: 2,
-                left: 2,
-                right: 16,
-            },
-            packed,
-        ),
-    ] {
-        let layout = Layout {
-            complete_vector: Some(Box::new(completion)),
-            ..Layout::default()
-        };
-        let mut expected = fixture.expected(0);
-        expected.q[2] = value;
-        assert_eq!(fixture.recover(&layout).unwrap(), expected);
-        assert_eq!(expected.q[16..], fixture.saved.q[16..]);
-    }
-}
+    fixture.native.q[18] = [0xa5; 16];
+    fixture.native.q[24] = [0x5a; 16];
+    fixture.native.gpr[16] = 0xff21;
+    fixture.native.gpr[25] = 0x1234_5678_9abc_def0;
 
-#[test]
-fn x64_reciprocal_completion_uses_the_captured_source_and_rounds_to_nearest() {
-    let mut fixture = Fixture::new(Isa::X64);
-    let lanes: [u32; 4] = [0x3e19_f4cf, 0xd2ad_8863, 0x6641_1cf7, 0xfad5_b08b];
-    let expected_lanes: [u32; 4] = [0x40d4_d6f3, 0xac3c_d433, 0x18a9_aed3, 0x8419_580a];
-    fixture.native.q[16] = core::array::from_fn(|index| lanes[index / 4].to_le_bytes()[index % 4]);
+    // FpResult：低 128 位 XMM + MXCSR（只 OR 低 6 位异常标志），不泄漏私有暂存 bank。
     let layout = Layout {
-        complete_vector: Some(Box::new(VectorCompletion::Reciprocal {
+        complete_vector: Some(Box::new(VectorCompletion::FpResult {
             destination: 2,
-            source: 16,
+            source: 18,
+            status: Location::Hardware(16),
         })),
         ..Layout::default()
     };
     let mut expected = fixture.expected(0);
-    expected.q[2] =
-        core::array::from_fn(|index| expected_lanes[index / 4].to_le_bytes()[index % 4]);
+    expected.q[2] = [0xa5; 16];
+    expected.mxcsr |= 0x21;
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
+    assert_eq!(expected.q[16..], fixture.saved.q[16..]);
+
+    // FpResult：256 位 VEX 提交高 128 位（destination >= 16）且不改 MXCSR。
+    let layout = Layout {
+        complete_vector: Some(Box::new(VectorCompletion::FpResult {
+            destination: 18,
+            source: 24,
+            status: Location::Constant(0),
+        })),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.q[18] = [0x5a; 16];
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
+
+    // ToInteger：32 位零扩展写入 GPR + MXCSR。
+    let layout = Layout {
+        complete_vector: Some(Box::new(VectorCompletion::ToInteger {
+            destination: Register::Gpr(3),
+            value: Location::Hardware(25),
+            status: Location::Hardware(16),
+            width: Width::Word,
+        })),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.gpr[3] = 0x9abc_def0;
+    expected.mxcsr |= 0x21;
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
+
+    // FlagsAndStatus：即使原生 x19–x22 仍残留旧延迟记录，也必须以已计算的 flags + MXCSR 提交并清零 deferred。
+    fixture.native.gpr[19..23].copy_from_slice(&[
+        1,
+        2,
+        u64::MAX,
+        Binary::Sub.flag_tag(Width::Double),
+    ]);
+    fixture.native.gpr[25] = 0x245;
+    let layout = Layout {
+        preserve_deferred: true,
+        complete_vector: Some(Box::new(VectorCompletion::FlagsAndStatus {
+            flags: Location::Hardware(25),
+            status: Location::Hardware(16),
+        })),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.flags = 0x245;
+    expected.deferred = [0; 4];
+    expected.mxcsr |= 0x21;
     assert_eq!(fixture.recover(&layout).unwrap(), expected);
 }
 

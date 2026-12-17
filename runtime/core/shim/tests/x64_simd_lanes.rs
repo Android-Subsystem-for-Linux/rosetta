@@ -518,7 +518,7 @@ fn hot_instruction_counts_do_not_depend_on_vector_contents() {
     ] {
         let artifact =
             Compiler::compile(Source::new(Isa::X64, 0x8000, input).unwrap(), target).unwrap();
-        // 掩码的纯计算允许冷恢复前滚；热体以出口的第一个原生字为界。
+        // 掩码全部在临时寄存器中归约，最后一条 ORR 原子写入目的；热体以出口的第一个原生字为界。
         let exit = artifact
             .state_points()
             .iter()

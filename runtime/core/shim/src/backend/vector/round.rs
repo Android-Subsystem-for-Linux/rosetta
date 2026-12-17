@@ -27,7 +27,6 @@ impl Compiler {
         }
         self.vector_index(destination)?;
         self.vector_index(left)?;
-        let memory = matches!(source, VectorSource::Memory { .. });
         let scalar_width = if width == Width::Word {
             SimdWidth::Word
         } else {
@@ -72,7 +71,7 @@ impl Compiler {
             } else {
                 self.vector_two_registers(Self::vector_round_current(scalar, width), 17, 16);
             }
-            if scalar && destination == left && self.vector_state.legacy() {
+            if scalar && destination == left {
                 self.vector_insert(
                     destination,
                     0,
@@ -83,7 +82,10 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 return Ok(());
             }
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+            if self.vector_state.wide && self.vector_state.upper_pass {
+                // vector_upper_finish 会把 x16 并入 MXCSR；快速路径不提交标志。
+                dynasm!(self.code; .arch aarch64; mov x16, xzr);
+            }
         } else {
             self.vector_round_words(control, scalar, width);
             self.vector_round_status(control, scalar, width)?;
@@ -98,30 +100,24 @@ impl Compiler {
         } else {
             17
         };
-        if final_pass {
-            if !fast {
+        if !fast {
+            if final_pass {
                 self.vector_fp_invalid(instruction);
                 self.vector_fp_inexact(instruction);
-            }
-            let completion = VectorCompletion::FpResult {
-                destination,
-                source: result,
-                status: Location::Hardware(16),
-            };
-            if memory {
-                self.vector_capture(instruction, completion);
+                self.vector_fp_checkpoint(
+                    instruction,
+                    VectorCompletion::FpResult {
+                        destination,
+                        source: result,
+                        status: Location::Hardware(16),
+                    },
+                );
+                if !self.vector_state.wide {
+                    self.vector_fp_status_commit();
+                }
             } else {
-                let layout = self.layout(Layout {
-                    complete_vector: Some(Box::new(completion)),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+                dynasm!(self.code; .arch aarch64; mov x26, x16);
             }
-            if !fast && !self.vector_state.wide {
-                self.vector_fp_status_commit();
-            }
-        } else if !fast {
-            dynasm!(self.code; .arch aarch64; mov x26, x16);
         }
         self.vector_move(destination, result, SimdWidth::Quad)
     }

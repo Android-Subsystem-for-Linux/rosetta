@@ -61,26 +61,30 @@ impl Case {
         }
     }
 
-    pub(super) fn read_commit(self, artifact: &Artifact) -> Option<usize> {
-        if !matches!(self.count, Count::Memory) {
-            return None;
-        }
-        let points: Vec<_> = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+    pub(super) fn commit_offset(self, artifact: &Artifact) -> usize {
+        let exit = artifact
+            .state_points()
             .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (u32::from_le_bytes(*b) == 0x3dc0_0210).then_some(i * 4 + 4))
-            .collect();
-        assert_eq!(points.len(), 1);
-        Some(points[0])
+            .find(|point| matches!(point.pc, crate::recovery::Pc::TargetConstant(_)))
+            .expect("fallthrough exit")
+            .start as usize;
+        if matches!(self.count, Count::Memory) {
+            let memory_points: Vec<_> = artifact
+                .state_points()
+                .iter()
+                .filter(|point| point.memory)
+                .collect();
+            assert_eq!(memory_points.len(), 1, "{self:?}");
+            assert_eq!(memory_points[0].end - memory_points[0].start, 4, "{self:?}");
+            assert!((memory_points[0].end as usize) < exit, "{self:?}");
+        }
+        exit
     }
 
     pub(super) fn reachable(self, artifact: &Artifact, count: u64) -> Vec<usize> {
         let mut fixture = Fixture::new(CAPACITY);
         let mut reached = Vec::new();
-        let read = self.read_commit(artifact);
+        let commit = self.commit_offset(artifact);
         let label = format!("{self:?}");
         fixture.for_each_trap_word(
             artifact,
@@ -91,9 +95,7 @@ impl Case {
             },
             |fixture, offset, actual, snapshot| {
                 let committed = snapshot.check(fixture, &actual);
-                if let Some(read) = read {
-                    assert_eq!(committed, offset >= read, "{self:?} offset={offset}");
-                }
+                assert_eq!(committed, offset >= commit, "{self:?} offset={offset}");
                 reached.push(offset);
             },
             |fixture, _, actual, snapshot| {

@@ -161,14 +161,14 @@ impl Layout {
     ) -> Result<Frame, RecoveryError> {
         let mut result = saved.clone();
         self.recover_registers(native, saved, target, &mut result)?;
-        if let Some(&operation) = self.complete_vector.as_deref() {
-            operation.recover(native, &mut result)?;
-        }
         if let Some(operation) = self.complete_mmx {
             Self::complete_mmx_state(native, &mut result, operation)?;
         }
         if self.complete_atomic.is_none() {
             self.complete_operation(native, saved, &mut result)?;
+        }
+        if let Some(&operation) = self.complete_vector.as_deref() {
+            operation.recover(native, &mut result)?;
         }
         result.pc = match pc {
             Pc::Guest(pc) | Pc::TargetConstant(pc) => pc,

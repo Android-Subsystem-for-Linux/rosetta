@@ -273,29 +273,57 @@ impl Fixture {
         )
     }
 
-    /// 在指令的内存提交点前后各注入一次 BRK，验证提交前精确为 `before`、提交后精确为 `after`。
+    /// 验证指令有且仅有精确的单字访存区间，且每个可达原生字注入 BRK 后精确落在 `before` 或
+    /// `after` 一侧（访存指令前必未提交，提交点前后与双状态冷提交窗口均被覆盖）。
     pub fn trap_memory_commit_points(
         &mut self,
         artifact: &Artifact,
         compare: FrameCompare,
         mut prepare: impl FnMut(&mut Self) -> (Frame, Frame),
     ) {
-        let point = artifact
+        let memory_point = artifact
             .state_points()
             .iter()
             .find(|point| point.memory)
             .expect("memory state point");
-        for (offset, committed) in [(point.start, false), (point.end, true)] {
-            self.ensure_arena(artifact.code().len());
-            let code = self.publish(artifact.with_trap(offset as usize));
-            let (before, after) = prepare(self);
-            let mut actual = before.clone();
-            let Stop::Fault(fault) = self.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            let details = format!("commit_point offset={offset} committed={committed}");
-            compare.assert_eq(&actual, if committed { &after } else { &before }, &details);
-        }
+        assert_eq!(
+            memory_point.end - memory_point.start,
+            4,
+            "memory state point must cover a single memory instruction"
+        );
+        let mut saw_memory_start = false;
+        let mut saw_committed = false;
+        self.for_each_trap_word(
+            artifact,
+            TrapConfig::new("memory-commit"),
+            |fixture| {
+                let (before, after) = prepare(fixture);
+                (before.clone(), (before, after))
+            },
+            |_fixture, offset, actual, (before, after)| {
+                let committed = actual.pc == after.pc;
+                if offset == memory_point.start as usize {
+                    assert!(
+                        !committed,
+                        "memory access start offset={offset} must not be committed"
+                    );
+                    saw_memory_start = true;
+                }
+                if committed {
+                    saw_committed = true;
+                }
+                let details = format!("commit_point offset={offset} committed={committed}");
+                compare.assert_eq(&actual, if committed { &after } else { &before }, &details);
+            },
+            |_fixture, offset, actual, (_before, after)| {
+                let details = format!("commit_point offset={offset} completion");
+                compare.assert_eq(&actual, &after, &details);
+            },
+        );
+        assert!(
+            saw_memory_start,
+            "memory access instruction was not reached"
+        );
+        assert!(saw_committed, "no committed recovery point was reached");
     }
 }

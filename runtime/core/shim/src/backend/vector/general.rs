@@ -40,7 +40,6 @@ impl Compiler {
         if lane >= 16 / bytes {
             return Err(CompileError::Unsupported("vector general insert lane"));
         }
-        let memory = matches!(source, Operand::Memory(_));
         let native = match source {
             Operand::Value(value) => self.read(value, 23)?,
             Operand::Memory(address) => {
@@ -54,25 +53,10 @@ impl Compiler {
                     Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
                 }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 23
             }
         };
-        let completion = VectorCompletion::InsertGeneral {
-            destination,
-            left,
-            value: Location::Hardware(native),
-            width,
-            lane,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
         if left == destination {
             self.vector_insert_general_lane(destination, lane, width, native);
         } else {
@@ -136,7 +120,6 @@ impl Compiler {
 
     pub(super) fn vector_mask(
         &mut self,
-        instruction: &Instruction,
         destination: Register,
         source: u8,
         width: Width,
@@ -150,15 +133,6 @@ impl Compiler {
             return Err(CompileError::Register);
         };
         let source = self.vector_index(source)?;
-        let layout = self.layout(Layout {
-            complete_vector: Some(Box::new(VectorCompletion::Mask {
-                destination: Register::Gpr(destination),
-                source: source as u8,
-                width,
-            })),
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         let bits = u32::from(width.bits());
         self.code
             .push_u32(0x6f00_0400 | ((bits + 1) << 16) | (source << 5) | 16);
@@ -170,19 +144,18 @@ impl Compiler {
             mask_bits *= 2;
             group *= 2;
         }
-        let destination_word = u32::from(destination);
-        let output = if self.vector_state.upper_pass {
-            26
+        let output = if self.vector_state.wide {
+            if self.vector_state.upper_pass { 26 } else { 25 }
         } else {
-            destination_word
+            u32::from(destination)
         };
-        self.code.push_u32(0x0e01_3c00 | (16 << 5) | output);
+        self.code.push_u32(0x0e01_3c00 | (16 << 5) | 26);
         self.code.push_u32(0x0e11_3c00 | (16 << 5) | 17);
         self.code
-            .push_u32(0x2a00_0000 | (17 << 16) | (mask_bits << 10) | (output << 5) | output);
+            .push_u32(0x2a00_0000 | (17 << 16) | (mask_bits << 10) | (26 << 5) | output);
         if self.vector_state.upper_pass {
             let shift = 128 / bits;
-            dynasm!(self.code; .arch aarch64; orr X(destination), X(destination), x26, lsl shift);
+            dynasm!(self.code; .arch aarch64; orr w25, w25, w26, lsl shift);
         }
         Ok(())
     }
@@ -195,12 +168,10 @@ impl Compiler {
         kind: VectorDuplicate,
     ) -> Result<(), CompileError> {
         self.vector_index(destination)?;
-        let (shuffle, control, bytes) = match kind {
-            VectorDuplicate::LowDoubles => (VectorShuffle::PackedDoubles, 0, 8),
-            VectorDuplicate::EvenWords => (VectorShuffle::PackedSingles, 0xa0, 16),
-            VectorDuplicate::OddWords => (VectorShuffle::PackedSingles, 0xf5, 16),
+        let bytes = match kind {
+            VectorDuplicate::LowDoubles => 8,
+            VectorDuplicate::EvenWords | VectorDuplicate::OddWords => 16,
         };
-        let memory = matches!(source, VectorSource::Memory { .. });
         let native = match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -222,22 +193,6 @@ impl Compiler {
                 16
             }
         };
-        let completion = VectorCompletion::Shuffle {
-            kind: shuffle,
-            destination,
-            left: native,
-            source: native,
-            control,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
         match kind {
             VectorDuplicate::LowDoubles => {
                 self.code
@@ -273,14 +228,6 @@ impl Compiler {
                     return Ok(());
                 };
                 self.vector_load(instruction, width, access);
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::Broadcast {
-                        destination,
-                        source: 16,
-                        width,
-                    },
-                );
                 16
             }
         };

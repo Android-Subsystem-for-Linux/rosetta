@@ -98,7 +98,7 @@ pub enum Ordering {
     Release,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdWidth {
     Byte,
     Half,

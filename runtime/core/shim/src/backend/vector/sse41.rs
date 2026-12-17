@@ -19,7 +19,6 @@ impl Compiler {
         self.vector_index(destination)?;
         self.vector_index(left)?;
         self.vector_index(mask)?;
-        let memory = matches!(right, VectorSource::Memory { .. });
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -40,18 +39,6 @@ impl Compiler {
             _ => return Err(CompileError::Unsupported("SSE4.1 select width")),
         };
         self.vector_two_registers(shift, 17, mask);
-        if memory {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::Select {
-                    destination,
-                    left,
-                    right: 16,
-                    mask,
-                    width,
-                },
-            );
-        }
         self.vector_three_registers(0x6e60_1c00, 17, right, left);
         self.vector_move(destination, 17, SimdWidth::Quad)
     }
@@ -111,7 +98,6 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         self.vector_index(destination)?;
         self.vector_index(left)?;
-        let memory = matches!(right, VectorSource::Memory { .. });
         match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -125,34 +111,21 @@ impl Compiler {
                 self.vector_move(19, 16, SimdWidth::Quad)?;
             }
         }
+        if control & 0xf0 == 0 {
+            self.vector_zero(u32::from(destination));
+            return Ok(());
+        }
         self.vector_move(18, left, SimdWidth::Quad)?;
-        let completion = if control & 0xf0 == 0 {
-            self.vector_three_registers(0x6e20_1c00, 17, 17, 17);
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
-            VectorCompletion::Move {
-                destination,
-                source: 17,
-            }
-        } else {
-            self.vector_dot_arithmetic(instruction, control)?;
+        self.vector_dot_arithmetic(instruction, control)?;
+        self.vector_fp_checkpoint(
+            instruction,
             VectorCompletion::FpResult {
                 destination,
                 source: 17,
                 status: Location::Hardware(16),
-            }
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
-        if control & 0xf0 != 0 {
-            self.vector_fp_status_commit();
-        }
+            },
+        );
+        self.vector_fp_status_commit();
         self.vector_move(destination, 17, SimdWidth::Quad)
     }
 
@@ -268,18 +241,6 @@ impl Compiler {
             self.vector_ext(17, source, source, source_bytes);
             source = 17;
         }
-        if memory {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::Widen {
-                    destination,
-                    source: 16,
-                    from,
-                    to,
-                    signed,
-                },
-            );
-        }
         let mut current = from;
         while current != to {
             let base = match (current, signed) {
@@ -310,7 +271,6 @@ impl Compiler {
         right: VectorSource,
     ) -> Result<(), CompileError> {
         self.vector_index(left)?;
-        let memory = matches!(right, VectorSource::Memory { .. });
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -328,36 +288,45 @@ impl Compiler {
         self.vector_three_registers(0x4e60_1c00, 18, right, left);
         self.vector_test_zero(17, 23);
         self.vector_test_zero(18, 24);
-        let completion = VectorCompletion::Test { left, right };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        if self.vector_state.wide && !self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64;
+                fmov d24, x23;
+                fmov d25, x24
+            );
+            return Ok(());
+        }
+        if self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64;
+                fmov x17, d24;
+                and x23, x23, x17;
+                fmov x17, d25;
+                and x24, x24, x17
+            );
         }
         self.load64(25, Frame::FLAGS);
-        if self.vector_state.upper_pass {
-            self.constant(17, !0x8d5);
-            dynasm!(self.code; .arch aarch64;
-                and x17, x25, x17;
-                and x26, x25, #0x40;
-                and x25, x25, #1;
-                and x25, x25, x24;
-                and x26, x26, x23, lsl 6;
-                orr x25, x25, x26;
-                orr x25, x25, x17
-            );
-        } else {
-            self.constant(17, 0x8d5);
-            dynasm!(self.code; .arch aarch64;
-                bic x25, x25, x17;
-                orr x25, x25, x24;
-                orr x25, x25, x23, lsl 6
-            );
+        self.constant(17, 0x8d5);
+        dynasm!(self.code; .arch aarch64;
+            bic x25, x25, x17;
+            orr x25, x25, x24;
+            orr x25, x25, x23, lsl 6
+        );
+        self.known_flags = None;
+        if !self.vector_state.wide {
+            self.vector_commit_flags(instruction);
         }
+        Ok(())
+    }
+
+    pub(super) fn vector_commit_flags(&mut self, instruction: &Instruction) {
+        let layout = self.layout(Layout {
+            preserve_deferred: true,
+            complete_vector: Some(Box::new(VectorCompletion::FlagsAndStatus {
+                flags: Location::Hardware(25),
+                status: Location::Constant(0),
+            })),
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         self.store64(25, Frame::FLAGS);
         let deferred = Frame::DEFERRED as i32;
         dynasm!(self.code; .arch aarch64;
@@ -368,8 +337,6 @@ impl Compiler {
             mov x21, xzr;
             mov x22, xzr
         );
-        self.known_flags = None;
-        Ok(())
     }
 
     fn vector_test_zero(&mut self, vector: u8, destination: u8) {

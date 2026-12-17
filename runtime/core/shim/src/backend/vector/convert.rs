@@ -24,7 +24,6 @@ impl Compiler {
         }
         self.vector_index(destination)?;
         self.vector_index(left)?;
-        let memory = matches!(source, Operand::Memory(_));
         let native = match source {
             Operand::Value(value) => self.read(value, 25)?,
             Operand::Memory(address) => {
@@ -37,6 +36,7 @@ impl Compiler {
                 } else {
                     dynasm!(self.code; .arch aarch64; ldr x25, [x16]);
                 }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 25
             }
         };
@@ -53,32 +53,31 @@ impl Compiler {
         };
         self.code.push_u32(word | (u32::from(native) << 5) | 17);
         let lane = if to == Width::Word { 2 } else { 3 };
-        if fast && destination == left && self.vector_state.legacy() {
-            // 同 Box64 默认：SCVTF 按跟随 MXCSR 的 FPCR 舍入，INS 是唯一提交指令。
-            self.vector_insert(destination, 0, 17, 0, lane);
+        if fast {
+            if destination == left {
+                // 同 Box64 默认：SCVTF 按跟随 MXCSR 的 FPCR 舍入，INS 是唯一提交指令。
+                self.vector_insert(destination, 0, 17, 0, lane);
+            } else {
+                self.vector_move(18, left, SimdWidth::Quad)?;
+                self.vector_insert(18, 0, 17, 0, lane);
+                self.vector_move(destination, 18, SimdWidth::Quad)?;
+            }
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             return Ok(());
         }
-        if fast {
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
-        } else {
-            self.vector_fp_status();
-            self.vector_fp_inexact(instruction);
-        }
+        self.vector_fp_status();
+        self.vector_fp_inexact(instruction);
         self.vector_move(18, left, SimdWidth::Quad)?;
         self.vector_insert(18, 0, 17, 0, lane);
         self.vector_fp_checkpoint(
             instruction,
-            memory,
             VectorCompletion::FpResult {
                 destination,
                 source: 18,
                 status: Location::Hardware(16),
             },
         );
-        if !fast {
-            self.vector_fp_status_commit();
-        }
+        self.vector_fp_status_commit();
         self.vector_move(destination, 18, SimdWidth::Quad)
     }
 
@@ -123,13 +122,13 @@ impl Compiler {
             }
         };
         if fast {
-            if !memory && !self.vector_state.wide {
+            if !self.vector_state.wide {
                 self.vector_packed_convert_word(kind, destination, native, false);
                 self.vector_fp_commit(instruction);
                 return Ok(());
             }
             self.vector_packed_convert_word(kind, 17, native, memory);
-            return self.vector_packed_finish_native(instruction, destination, 17, memory);
+            return self.vector_packed_finish_native(instruction, destination, 17);
         }
         let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         let float_to_float = matches!(
@@ -182,7 +181,6 @@ impl Compiler {
             }
             self.vector_fp_checkpoint(
                 instruction,
-                memory,
                 VectorCompletion::FpResult {
                     destination,
                     source: 17,
@@ -250,7 +248,6 @@ impl Compiler {
                 "scalar integer destination width",
             ));
         }
-        let memory = matches!(source, VectorSource::Memory { .. });
         match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -281,18 +278,15 @@ impl Compiler {
             self.vector_integer_status(from, width);
             self.vector_fp_invalid(instruction);
             self.vector_fp_inexact(instruction);
-        }
-        self.vector_fp_checkpoint(
-            instruction,
-            memory,
-            VectorCompletion::ToInteger {
-                destination,
-                value: Location::Hardware(25),
-                status: Location::Hardware(16),
-                width,
-            },
-        );
-        if !fast {
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::ToInteger {
+                    destination,
+                    value: Location::Hardware(25),
+                    status: Location::Hardware(16),
+                    width,
+                },
+            );
             self.vector_fp_status_commit();
         }
         self.write(destination, 25, width)?;
@@ -300,7 +294,7 @@ impl Compiler {
     }
 
     /// 原生 v16→x25：非截断形式先按 FPCR（与 MXCSR.RC 一致）取整。FCVTZS 饱和，
-    /// NaN 与超出目的宽度的值改成 x86 的 indefinite；x16=0 表示不提交 MXCSR 标志。
+    /// NaN 与超出目的宽度的值改成 x86 的 indefinite，不提交 MXCSR 标志。
     fn vector_integer_native(&mut self, from: Width, width: Width, truncate: bool) {
         match (from, truncate) {
             (Width::Word, false) => dynasm!(self.code; .arch aarch64; frinti s16, s16),
@@ -328,7 +322,6 @@ impl Compiler {
                 csel x25, x17, x25, eq
             );
         }
-        dynasm!(self.code; .arch aarch64; mov x16, xzr);
     }
 
     pub(super) fn vector_to_packed_integer(
@@ -343,7 +336,6 @@ impl Compiler {
             return Err(CompileError::Unsupported("packed integer source width"));
         }
         self.vector_index(destination)?;
-        let memory = matches!(source, VectorSource::Memory { .. });
         let fast = self.x64_fast_round.float_to_integer();
         let input = match source {
             VectorSource::Register(register) => {
@@ -365,7 +357,6 @@ impl Compiler {
                 input,
                 from,
                 truncate,
-                memory,
             );
         }
         self.vector_move(18, input, SimdWidth::Quad)?;
@@ -394,7 +385,6 @@ impl Compiler {
         self.vector_fp_inexact(instruction);
         self.vector_fp_checkpoint(
             instruction,
-            memory,
             VectorCompletion::FpResult {
                 destination,
                 source: 20,
@@ -416,7 +406,6 @@ impl Compiler {
         source: u8,
         from: Width,
         truncate: bool,
-        memory: bool,
     ) -> Result<(), CompileError> {
         let rounded = if truncate {
             source
@@ -450,7 +439,7 @@ impl Compiler {
             self.code.push_u32(0x0f04_6417); // movi v23.2s, #0x80, lsl #24
             self.vector_three_registers(0x6e60_1c00, 21, 22, 23);
         }
-        self.vector_packed_finish_native(instruction, destination, 21, memory)
+        self.vector_packed_finish_native(instruction, destination, 21)
     }
 
     fn vector_packed_finish_native(
@@ -458,21 +447,10 @@ impl Compiler {
         instruction: &Instruction,
         destination: u8,
         source: u8,
-        memory: bool,
     ) -> Result<(), CompileError> {
         if self.vector_state.wide && self.vector_state.upper_pass {
             // vector_upper_finish 会把 x16 并入 MXCSR；快速路径不提交标志。
             dynasm!(self.code; .arch aarch64; mov x16, xzr);
-        }
-        if memory && !self.vector_state.wide {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::FpResult {
-                    destination,
-                    source,
-                    status: Location::Constant(0),
-                },
-            );
         }
         self.vector_move(destination, source, SimdWidth::Quad)?;
         self.vector_fp_commit(instruction);

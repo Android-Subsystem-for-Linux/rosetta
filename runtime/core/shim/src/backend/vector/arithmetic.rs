@@ -19,7 +19,6 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         self.vector_index(destination)?;
         self.vector_index(left)?;
-        let memory = matches!(right, VectorSource::Memory { .. });
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -53,28 +52,21 @@ impl Compiler {
                     destination,
                     left,
                     right,
-                    memory,
                     width,
                     scalar,
                 ),
                 VectorFpBinary::HorizontalSub => {
-                    self.vector_fp_hsub_native(instruction, destination, left, right, memory, width)
+                    self.vector_fp_hsub_native(instruction, destination, left, right, width)
                 }
-                VectorFpBinary::AddSub => self.vector_fp_addsub_native(
-                    instruction,
-                    destination,
-                    left,
-                    right,
-                    memory,
-                    width,
-                ),
+                VectorFpBinary::AddSub => {
+                    self.vector_fp_addsub_native(instruction, destination, left, right, width)
+                }
                 _ => self.vector_fp_native(
                     instruction,
                     kind,
                     destination,
                     left,
                     right,
-                    memory,
                     width,
                     scalar,
                 ),
@@ -97,7 +89,6 @@ impl Compiler {
         };
         self.vector_fp_checkpoint(
             instruction,
-            memory,
             VectorCompletion::FpResult {
                 destination,
                 source: result,
@@ -109,9 +100,8 @@ impl Compiler {
     }
 
     /// 同 Box64 默认（fastnan）：原生指令按跟随 MXCSR 的 FPCR 舍入，异常标志累计在
-    /// FPSR，不逐条提交，也不交付未屏蔽的 #XM。寄存器源的 packed 运算本身就是提交点；
-    /// 标量结果先在 v17，INS 只替换目的低元素，此前目的未变，可以整条重做。内存源
-    /// 读取成功后按捕获值完成，不重读。
+    /// FPSR，不逐条提交，也不交付未屏蔽的 #XM。packed 运算本身就是提交点；标量结果先
+    /// 在 v17，写回目的前遇到异步信号按本指令重启。
     fn vector_fp_native(
         &mut self,
         instruction: &Instruction,
@@ -119,25 +109,17 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: u8,
-        memory: bool,
         width: Width,
         scalar: bool,
     ) -> Result<(), CompileError> {
         let word = Self::vector_fp_word(kind, width, scalar)?;
-        if !scalar && !memory {
+        if !scalar {
             self.vector_three_registers(word, destination, left, right);
             self.vector_fp_commit(instruction);
             return Ok(());
         }
         self.vector_three_registers(word, 17, left, right);
-        self.vector_fp_finish_native(
-            instruction,
-            destination,
-            17,
-            memory,
-            width,
-            scalar.then_some(left),
-        )
+        self.vector_fp_finish_native(instruction, destination, 17, width, Some(left))
     }
 
     /// Packed MIN/MAX 快速路径：FCMGT + BSL 对 ±0.0 与任意 NaN 都返回第二源，
@@ -149,7 +131,6 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: u8,
-        memory: bool,
         width: Width,
         scalar: bool,
     ) -> Result<(), CompileError> {
@@ -164,14 +145,7 @@ impl Compiler {
             self.vector_three_registers(compare, 18, left, right);
         }
         self.vector_three_registers(0x6e60_1c00, 18, left, right);
-        self.vector_fp_finish_native(
-            instruction,
-            destination,
-            18,
-            memory,
-            width,
-            scalar.then_some(left),
-        )
+        self.vector_fp_finish_native(instruction, destination, 18, width, scalar.then_some(left))
     }
 
     fn vector_fp_hsub_native(
@@ -180,7 +154,6 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: u8,
-        memory: bool,
         width: Width,
     ) -> Result<(), CompileError> {
         match width {
@@ -195,13 +168,9 @@ impl Compiler {
             _ => return Err(CompileError::Unsupported("horizontal FP sub width")),
         }
         let sub = Self::vector_fp_word(VectorFpBinary::Sub, width, false)?;
-        if !memory {
-            self.vector_three_registers(sub, destination, 17, 18);
-            self.vector_fp_commit(instruction);
-            return Ok(());
-        }
-        self.vector_three_registers(sub, 17, 17, 18);
-        self.vector_fp_finish_native(instruction, destination, 17, true, width, None)
+        self.vector_three_registers(sub, destination, 17, 18);
+        self.vector_fp_commit(instruction);
+        Ok(())
     }
 
     fn vector_fp_addsub_native(
@@ -210,7 +179,6 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: u8,
-        memory: bool,
         width: Width,
     ) -> Result<(), CompileError> {
         let sub = Self::vector_fp_word(VectorFpBinary::Sub, width, false)?;
@@ -221,19 +189,16 @@ impl Compiler {
             Width::Word => {
                 self.vector_three_registers(0x4e80_1800, 17, 17, 17);
                 self.vector_three_registers(0x4e80_5800, 18, 18, 18);
-                if !memory {
-                    self.vector_three_registers(0x4e80_3800, destination, 17, 18);
-                    self.vector_fp_commit(instruction);
-                    return Ok(());
-                }
-                self.vector_three_registers(0x4e80_3800, 17, 17, 18);
+                self.vector_three_registers(0x4e80_3800, destination, 17, 18);
+                self.vector_fp_commit(instruction);
+                Ok(())
             }
             Width::Double => {
                 self.vector_insert(17, 1, 18, 1, 3);
+                self.vector_fp_finish_native(instruction, destination, 17, width, None)
             }
-            _ => return Err(CompileError::Unsupported("FP addsub width")),
+            _ => Err(CompileError::Unsupported("FP addsub width")),
         }
-        self.vector_fp_finish_native(instruction, destination, 17, memory, width, None)
     }
 
     fn vector_fp_arithmetic(
@@ -415,7 +380,6 @@ impl Compiler {
         self.vector_index(destination)?;
         self.vector_index(left)?;
         let scalar = matches!(kind, VectorFpUnary::ScalarSquareRoot(_));
-        let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -439,7 +403,7 @@ impl Compiler {
             }
         };
         if kind == VectorFpUnary::Reciprocal {
-            return self.vector_reciprocal(instruction, destination, source, memory);
+            return self.vector_reciprocal(instruction, destination, source);
         }
         let (VectorFpUnary::SquareRoot(width) | VectorFpUnary::ScalarSquareRoot(width)) = kind
         else {
@@ -453,20 +417,13 @@ impl Compiler {
             _ => return Err(CompileError::Unsupported("packed FP unary operation")),
         };
         if self.x64_fast_nan {
-            if !scalar && !memory {
+            if !scalar {
                 self.vector_two_registers(word, destination, source);
                 self.vector_fp_commit(instruction);
                 return Ok(());
             }
             self.vector_two_registers(word, 17, source);
-            return self.vector_fp_finish_native(
-                instruction,
-                destination,
-                17,
-                memory,
-                width,
-                scalar.then_some(left),
-            );
+            return self.vector_fp_finish_native(instruction, destination, 17, width, Some(left));
         }
         self.vector_fp_environment();
         self.vector_fp_nan_inputs(source, None, width)?;
@@ -493,7 +450,6 @@ impl Compiler {
         };
         self.vector_fp_checkpoint(
             instruction,
-            memory,
             VectorCompletion::FpResult {
                 destination,
                 source: result,
@@ -509,23 +465,16 @@ impl Compiler {
         instruction: &Instruction,
         destination: u8,
         source: u8,
-        memory: bool,
     ) -> Result<(), CompileError> {
         self.vector_move(16, source, SimdWidth::Quad)?;
-        let completion = VectorCompletion::Reciprocal {
-            destination,
-            source: 16,
-        };
-        self.vector_fp_checkpoint(instruction, memory, completion);
         let preserved = self.layout(Layout {
-            complete_vector: Some(Box::new(completion)),
             fpcr: Some(Location::Hardware(16)),
             fpsr: Some(Location::Hardware(17)),
             ..Layout::default()
         });
         self.code.push_u32(0xd53b_4410);
         self.code.push_u32(0xd53b_4431);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), preserved, false);
+        self.checkpoint(Pc::Guest(instruction.pc), preserved, false);
         self.constant(23, 0x00c0_0000);
         self.code.push_u32(0xd53b_4412);
         dynasm!(self.code; .arch aarch64; bic x18, x18, x23);

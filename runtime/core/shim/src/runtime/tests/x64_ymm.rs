@@ -127,13 +127,21 @@ fn movemask_merges_all_32_sign_bits() {
     for index in [0, 15, 16, 31] {
         input[index] = 0x80;
     }
-    let mut before = state(&Fixture::new(CAPACITY));
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut before = state(&fixture);
     before.q[3].copy_from_slice(&input[..16]);
     before.q[19].copy_from_slice(&input[16..]);
     let mut expected = finish(&before, 4);
     expected.gpr[2] = 0x8001_8001;
-    let mut fixture = Fixture::new(CAPACITY);
     execute(&mut fixture, &before, &[0xc5, 0xfd, 0xd7, 0xd3], &expected);
+    every_brk_recovers_original_or_complete(
+        &mut fixture,
+        "vpmovmskb",
+        &[0xc5, 0xfd, 0xd7, 0xd3],
+        &before,
+        &expected,
+        None,
+    );
 }
 
 #[test]

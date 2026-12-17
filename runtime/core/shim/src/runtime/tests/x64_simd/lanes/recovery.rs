@@ -36,7 +36,7 @@ impl Case {
     pub(super) fn reachable(self, artifact: &Artifact) -> Vec<usize> {
         let mut fixture = Fixture::new(CAPACITY);
         let mut reached = Vec::new();
-        let read = self.read_commit(artifact);
+        let commit = self.commit_offset(artifact);
         let label = format!("{self:?}");
         fixture.for_each_trap_word(
             artifact,
@@ -47,13 +47,11 @@ impl Case {
             },
             |fixture, offset, actual, snapshot| {
                 snapshot.check(fixture, &actual);
-                if let Some(read) = read {
-                    assert_eq!(
-                        actual.pc == snapshot.after.pc,
-                        offset >= read,
-                        "{self:?} offset={offset}"
-                    );
-                }
+                assert_eq!(
+                    actual.pc == snapshot.after.pc,
+                    offset >= commit,
+                    "{self:?} offset={offset}"
+                );
                 reached.push(offset);
             },
             |_, _, actual, snapshot| assert_eq!(actual, snapshot.after),
@@ -61,20 +59,24 @@ impl Case {
         reached
     }
 
-    pub(super) fn read_commit(self, artifact: &Artifact) -> Option<usize> {
-        if !self.memory() {
-            return None;
-        }
-        let offsets: Vec<_> = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+    pub(super) fn commit_offset(self, artifact: &Artifact) -> usize {
+        let exit = artifact
+            .state_points()
             .iter()
-            .enumerate()
-            .filter_map(|(i, word)| (u32::from_le_bytes(*word) == 0x3dc0_0210).then_some(i * 4 + 4))
-            .collect();
-        assert_eq!(offsets.len(), 1);
-        Some(offsets[0])
+            .find(|point| matches!(point.pc, crate::recovery::Pc::TargetConstant(_)))
+            .expect("fallthrough exit")
+            .start as usize;
+        if self.memory() {
+            let memory_points: Vec<_> = artifact
+                .state_points()
+                .iter()
+                .filter(|point| point.memory)
+                .collect();
+            assert_eq!(memory_points.len(), 1, "{self:?}");
+            assert_eq!(memory_points[0].end - memory_points[0].start, 4, "{self:?}");
+            assert!((memory_points[0].end as usize) < exit, "{self:?}");
+        }
+        exit
     }
 }
 

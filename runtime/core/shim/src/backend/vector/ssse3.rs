@@ -107,14 +107,6 @@ impl Compiler {
                     return Ok(());
                 };
                 self.vector_load(instruction, SimdWidth::Quad, access);
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::Unary {
-                        kind,
-                        destination,
-                        source: 16,
-                    },
-                );
                 16
             }
         };

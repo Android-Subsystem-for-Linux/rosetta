@@ -55,20 +55,14 @@ impl Compiler {
         };
         match direction {
             // 整寄存器写入（S/D 形式清零其余位）：与全宽 GPR load 相同直接写目的，故障
-            // 后整条重做时被完整覆盖。VEX 形式与 MMX 经 v16 捕获再提交。
-            MemoryDirection::Load if self.vector_state.legacy() && self.mmx_pc.is_none() => {
+            // 后整条重做时被完整覆盖；128 位 VEX 随即通过 clear_vectors 清高半部。
+            // 256 位 VEX 与 MMX 经 v16 中转再提交。
+            MemoryDirection::Load if !self.vector_state.wide && self.mmx_pc.is_none() => {
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 self.code.push_u32(access.word(width, true, register));
             }
             MemoryDirection::Load => {
                 self.vector_load(instruction, width, access);
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::Move {
-                        destination: register,
-                        source: 16,
-                    },
-                );
                 self.vector_move(register, 16, SimdWidth::Quad)?;
             }
             MemoryDirection::Store => {
@@ -98,15 +92,6 @@ impl Compiler {
         match direction {
             MemoryDirection::Load => {
                 self.vector_load(instruction, SimdWidth::Double, access);
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::Insert {
-                        destination: register,
-                        left,
-                        source: 16,
-                        high,
-                    },
-                );
                 let output = if left == register {
                     register
                 } else {
@@ -195,7 +180,7 @@ impl Compiler {
         }))
     }
 
-    /// 以 `access` 寻址读入 v16。
+    /// 以 `access` 寻址读入 v16；读完后立即切回非访存点，未提交架构状态前按本指令重启。
     pub(in crate::backend) fn vector_load(
         &mut self,
         instruction: &Instruction,
@@ -209,17 +194,6 @@ impl Compiler {
             width
         };
         self.code.push_u32(access.word(width, true, 16));
-    }
-
-    pub(super) fn vector_capture(
-        &mut self,
-        instruction: &Instruction,
-        completion: VectorCompletion,
-    ) {
-        let layout = self.layout(Layout {
-            complete_vector: Some(Box::new(completion)),
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 }

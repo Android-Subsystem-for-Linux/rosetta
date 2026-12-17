@@ -83,36 +83,15 @@ fn visit_vector_completion(
     visit: &mut impl FnMut(&mut u64) -> Result<(), RecoveryError>,
 ) -> Result<(), RecoveryError> {
     match completion {
-        VectorCompletion::Shift {
-            count: location, ..
-        }
-        | VectorCompletion::ScalarResult {
-            invalid: location, ..
-        }
-        | VectorCompletion::InsertGeneral {
-            value: location, ..
-        }
-        | VectorCompletion::FpResult {
-            status: location, ..
-        } => visit_location(location, visit),
+        VectorCompletion::FpResult { status, .. } => visit_location(status, visit),
         VectorCompletion::ToInteger { value, status, .. } => {
             visit_location(value, visit)?;
             visit_location(status, visit)
         }
-        VectorCompletion::ShiftLanes { .. }
-        | VectorCompletion::Mask { .. }
-        | VectorCompletion::Compare { .. }
-        | VectorCompletion::Convert { .. }
-        | VectorCompletion::Shuffle { .. }
-        | VectorCompletion::Move { .. }
-        | VectorCompletion::Broadcast { .. }
-        | VectorCompletion::Reciprocal { .. }
-        | VectorCompletion::Insert { .. }
-        | VectorCompletion::Binary { .. }
-        | VectorCompletion::Unary { .. }
-        | VectorCompletion::Select { .. }
-        | VectorCompletion::Widen { .. }
-        | VectorCompletion::Test { .. } => Ok(()),
+        VectorCompletion::FlagsAndStatus { flags, status } => {
+            visit_location(flags, visit)?;
+            visit_location(status, visit)
+        }
     }
 }
 

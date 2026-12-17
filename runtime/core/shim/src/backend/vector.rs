@@ -157,7 +157,7 @@ impl Compiler {
                 destination,
                 source,
                 width,
-            } => self.vector_mask(instruction, destination, source, width)?,
+            } => self.vector_mask(destination, source, width)?,
             VectorOp::Compare {
                 kind,
                 left,
@@ -363,15 +363,6 @@ impl Compiler {
                     return Ok(());
                 };
                 self.vector_load(instruction, SimdWidth::Quad, access);
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::Binary {
-                        kind,
-                        destination,
-                        left,
-                        right: 16,
-                    },
-                );
                 16
             }
         };

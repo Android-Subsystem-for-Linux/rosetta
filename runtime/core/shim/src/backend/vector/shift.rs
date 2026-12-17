@@ -4,7 +4,6 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
-use crate::recovery::Location;
 use dynasmrt::DynasmLabelApi;
 
 impl Compiler {
@@ -25,20 +24,7 @@ impl Compiler {
         self.vector_index(left)?;
         match count {
             VectorCount::Immediate(count) => {
-                let layout = self.layout(Layout {
-                    complete_vector: Some(Box::new(VectorCompletion::Shift {
-                        kind,
-                        destination,
-                        left,
-                        count: Location::Constant(u64::from(count)),
-                    })),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-                if left != destination {
-                    self.vector_move(destination, left, SimdWidth::Quad)?;
-                }
-                self.vector_shift_immediate(kind, destination, count);
+                self.vector_shift_immediate(kind, destination, left, count)?;
             }
             VectorCount::Source(count) => {
                 let VectorShift::Lanes {
@@ -50,7 +36,6 @@ impl Compiler {
                         "byte shift requires an immediate",
                     ));
                 };
-                let memory = matches!(count, VectorSource::Memory { .. });
                 let count = match count {
                     VectorSource::Register(index) => {
                         self.vector_index(index)?;
@@ -65,24 +50,6 @@ impl Compiler {
                         16
                     }
                 };
-                let completion = VectorCompletion::Shift {
-                    kind,
-                    destination,
-                    left,
-                    count: Location::VectorLane {
-                        vector: count,
-                        lane: 0,
-                    },
-                };
-                if memory {
-                    self.vector_capture(instruction, completion);
-                } else {
-                    let layout = self.layout(Layout {
-                        complete_vector: Some(Box::new(completion)),
-                        ..Layout::default()
-                    });
-                    self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-                }
                 self.vector_shift_register(direction, width, left, destination, count);
             }
             VectorCount::Lanes(count) => {
@@ -112,7 +79,6 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("per-lane vector shift width"));
         }
-        let memory = matches!(count, VectorSource::Memory { .. });
         let count = match count {
             VectorSource::Register(index) => {
                 self.vector_index(index)?;
@@ -126,21 +92,6 @@ impl Compiler {
                 16
             }
         };
-        let completion = VectorCompletion::ShiftLanes {
-            kind,
-            destination,
-            left,
-            count,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
         self.vector_move(17, count, SimdWidth::Quad)?;
         let limit = u32::from(if direction == ShiftKind::Arithmetic {
             width.bits() - 1
@@ -229,11 +180,17 @@ impl Compiler {
         );
     }
 
-    fn vector_shift_immediate(&mut self, kind: VectorShift, destination: u8, count: u8) {
+    fn vector_shift_immediate(
+        &mut self,
+        kind: VectorShift,
+        destination: u8,
+        left: u8,
+        count: u8,
+    ) -> Result<(), CompileError> {
         if count == 0 {
-            return;
+            return self.vector_move(destination, left, SimdWidth::Quad);
         }
-        let destination = u32::from(destination);
+        let (destination, source) = (u32::from(destination), u32::from(left));
         let (direction, width) = match kind {
             VectorShift::Lanes { kind, width } => (kind, width),
             VectorShift::Bytes { left } => {
@@ -242,9 +199,9 @@ impl Compiler {
                 } else {
                     self.vector_zero(16);
                     let (a, b, offset) = if left {
-                        (16, destination, 16 - count)
+                        (16, source, 16 - count)
                     } else {
-                        (destination, 16, count)
+                        (source, 16, count)
                     };
                     self.code.push_u32(
                         0x6e00_0000
@@ -254,14 +211,14 @@ impl Compiler {
                             | destination,
                     );
                 }
-                return;
+                return Ok(());
             }
         };
         let bits = u32::from(width.bits());
         let count = u32::from(count);
         if count >= bits && direction != ShiftKind::Arithmetic {
             self.vector_zero(destination);
-            return;
+            return Ok(());
         }
         let count = count.min(bits - 1);
         let (word, immediate) = match direction {
@@ -270,7 +227,8 @@ impl Compiler {
             ShiftKind::Arithmetic => (0x4f00_0400, 2 * bits - count),
         };
         self.code
-            .push_u32(word | (immediate << 16) | (destination << 5) | destination);
+            .push_u32(word | (immediate << 16) | (source << 5) | destination);
+        Ok(())
     }
 
     pub(in crate::backend) fn vector_zero(&mut self, destination: u32) {

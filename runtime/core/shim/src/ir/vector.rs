@@ -47,51 +47,6 @@ pub enum VectorFpUnary {
     Reciprocal,
 }
 
-impl VectorFpUnary {
-    pub fn reciprocal(mut source: [u8; 16]) -> [u8; 16] {
-        const SIGN: u32 = 0x8000_0000;
-        const MIN_NORMAL: u32 = 0x0080_0000;
-        const INFINITY: u32 = 0x7f80_0000;
-        const TWO_TO_126: u32 = 0x7e80_0000;
-        for lane in 0..4 {
-            let start = lane * 4;
-            let bits = u32::from_le_bytes(source[start..start + 4].try_into().unwrap());
-            let sign = bits & SIGN;
-            let absolute = bits & !SIGN;
-            let result = if absolute < MIN_NORMAL {
-                sign | INFINITY
-            } else if absolute > INFINITY {
-                bits | 0x0040_0000
-            } else if absolute > TWO_TO_126 {
-                // 精确倒数已小于最小正规数，RCPPS 不交付逐渐下溢结果。
-                sign
-            } else {
-                sign | Self::reciprocal_normal(absolute)
-            };
-            source[start..start + 4].copy_from_slice(&result.to_le_bytes());
-        }
-        source
-    }
-
-    fn reciprocal_normal(absolute: u32) -> u32 {
-        let exponent = absolute >> 23;
-        let significand = u64::from((absolute & 0x007f_ffff) | 0x0080_0000);
-        let numerator = 1_u64 << 47;
-        let mut quotient = numerator / significand;
-        let remainder = numerator % significand;
-        let twice_remainder = remainder * 2;
-        if twice_remainder > significand || (twice_remainder == significand && quotient & 1 != 0) {
-            quotient += 1;
-        }
-        let mut result_exponent = 253 - exponent;
-        if quotient == 1 << 24 {
-            quotient >>= 1;
-            result_exponent += 1;
-        }
-        (result_exponent << 23) | (quotient as u32 & 0x007f_ffff)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorFpBinary {
     Add,
@@ -105,7 +60,7 @@ pub enum VectorFpBinary {
     AddSub,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorShuffle {
     Dwords,
     LowWords,
@@ -115,14 +70,6 @@ pub enum VectorShuffle {
 }
 
 impl VectorShuffle {
-    pub const fn width(self) -> Width {
-        match self {
-            Self::Dwords | Self::PackedSingles => Width::Word,
-            Self::LowWords | Self::HighWords => Width::Half,
-            Self::PackedDoubles => Width::Double,
-        }
-    }
-
     pub const fn first(self) -> u8 {
         if matches!(self, Self::HighWords) {
             4
@@ -130,36 +77,9 @@ impl VectorShuffle {
             0
         }
     }
-
-    pub fn evaluate(self, left: [u8; 16], source: [u8; 16], control: u8) -> [u8; 16] {
-        let bytes = usize::from(self.width().bits() / 8);
-        if matches!(self, Self::PackedSingles | Self::PackedDoubles) {
-            let (lanes, bits) = if self == Self::PackedSingles {
-                (4, 2)
-            } else {
-                (2, 1)
-            };
-            let mut result = [0; 16];
-            for lane in 0..lanes {
-                let input = if lane < lanes / 2 { left } else { source };
-                let from = usize::from((control >> (lane * bits)) & ((1 << bits) - 1));
-                result[lane * bytes..(lane + 1) * bytes]
-                    .copy_from_slice(&input[from * bytes..(from + 1) * bytes]);
-            }
-            return result;
-        }
-        let first = usize::from(self.first());
-        let mut result = source;
-        for lane in 0..4 {
-            let from = first + usize::from((control >> (lane * 2)) & 3);
-            result[(first + lane) * bytes..(first + lane + 1) * bytes]
-                .copy_from_slice(&source[from * bytes..(from + 1) * bytes]);
-        }
-        result
-    }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorCompare {
     Unordered,
     Ordered,

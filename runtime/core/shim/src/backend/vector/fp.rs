@@ -13,6 +13,8 @@ pub(in crate::backend) struct MinmaxNan {
     entry: DynamicLabel,
     join: DynamicLabel,
     instruction: Instruction,
+    destination: u8,
+    left: u8,
     minimum: bool,
     width: Width,
     select: ActivePoint,
@@ -37,7 +39,6 @@ impl Compiler {
         }
         self.vector_index(destination)?;
         self.vector_index(left)?;
-        let memory = matches!(source, VectorSource::Memory { .. });
         let fast =
             self.x64_fast_nan && (to == Width::Double || self.x64_fast_round.float_to_integer());
         let width = if from == Width::Word {
@@ -66,9 +67,9 @@ impl Compiler {
             }
         };
         if fast {
-            return self.vector_convert_native(instruction, destination, left, input, memory, to);
+            return self.vector_convert_native(instruction, destination, left, input, to);
         }
-        self.vector_convert_precise(instruction, destination, left, memory, from, to)
+        self.vector_convert_precise(instruction, destination, left, from, to)
     }
 
     /// 同 Box64 默认：FCVT 按跟随 MXCSR 的 FPCR 舍入并保留 NaN payload，
@@ -79,7 +80,6 @@ impl Compiler {
         destination: u8,
         left: u8,
         source: u8,
-        memory: bool,
         to: Width,
     ) -> Result<(), CompileError> {
         if to == Width::Double {
@@ -87,7 +87,7 @@ impl Compiler {
         } else {
             dynasm!(self.code; .arch aarch64; fcvt s17, D(source));
         }
-        self.vector_fp_finish_native(instruction, destination, 17, memory, to, Some(left))
+        self.vector_fp_finish_native(instruction, destination, 17, to, Some(left))
     }
 
     fn vector_convert_precise(
@@ -95,7 +95,6 @@ impl Compiler {
         instruction: &Instruction,
         destination: u8,
         left: u8,
-        memory: bool,
         from: Width,
         to: Width,
     ) -> Result<(), CompileError> {
@@ -116,42 +115,22 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; fcvt d17, s16);
         } else {
             dynasm!(self.code; .arch aarch64; fcvt s17, d16);
-        }
-        if to == Width::Double {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::Convert {
-                    destination,
-                    left,
-                    source: 16,
-                    from,
-                    to,
-                },
-            );
-        } else {
             self.vector_fp_status();
             dynasm!(self.code; .arch aarch64; orr x16, x16, x26);
             self.vector_fp_faults(instruction);
-            self.vector_move(18, left, SimdWidth::Quad)?;
-            self.vector_insert(18, 0, 17, 0, 2);
-            let completion = VectorCompletion::FpResult {
+        }
+        self.vector_move(18, left, SimdWidth::Quad)?;
+        self.vector_insert(18, 0, 17, 0, if to == Width::Word { 2 } else { 3 });
+        self.vector_fp_checkpoint(
+            instruction,
+            VectorCompletion::FpResult {
                 destination,
                 source: 18,
                 status: Location::Hardware(16),
-            };
-            self.vector_fp_checkpoint(instruction, memory, completion);
-        }
+            },
+        );
         self.vector_fp_status_commit();
-        if to == Width::Word {
-            self.vector_move(destination, 18, SimdWidth::Quad)?;
-        } else if left == destination {
-            self.vector_insert(destination, 0, 17, 0, 3);
-        } else {
-            self.vector_move(18, left, SimdWidth::Quad)?;
-            self.vector_insert(18, 0, 17, 0, 3);
-            self.vector_move(destination, 18, SimdWidth::Quad)?;
-        }
-        Ok(())
+        self.vector_move(destination, 18, SimdWidth::Quad)
     }
 
     pub(super) fn vector_minmax(
@@ -196,40 +175,36 @@ impl Compiler {
         self.vector_minmax_compare(width);
         dynasm!(self.code; .arch aarch64; b.vs =>entry);
         self.vector_minmax_select(width, minimum);
-        dynasm!(self.code; .arch aarch64; mov x16, xzr);
-        self.vector_capture(
+        let size = if width == Width::Word { 2 } else { 3 };
+        if left == destination {
+            self.vector_insert(destination, 0, 17, 0, size);
+        } else {
+            self.vector_move(18, left, SimdWidth::Quad)?;
+            self.vector_insert(18, 0, 17, 0, size);
+            self.vector_move(destination, 18, SimdWidth::Quad)?;
+        }
+        self.vector_fp_checkpoint(
             instruction,
-            VectorCompletion::ScalarResult {
+            VectorCompletion::FpResult {
                 destination,
-                left,
-                source: 17,
-                width,
-                invalid: Location::Hardware(16),
+                source: 18,
+                status: Location::Hardware(16),
             },
         );
+        let commit = self.active_point();
         self.minmax_nans.push(MinmaxNan {
             entry,
             join,
             instruction: instruction.clone(),
+            destination,
+            left,
             minimum,
             width,
             select,
-            commit: self.active_point(),
+            commit,
         });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         self.code.dynamic_label(join);
-        if left == destination {
-            self.vector_insert(
-                destination,
-                0,
-                17,
-                0,
-                if width == Width::Word { 2 } else { 3 },
-            );
-        } else {
-            self.vector_move(18, left, SimdWidth::Quad)?;
-            self.vector_insert(18, 0, 17, 0, if width == Width::Word { 2 } else { 3 });
-            self.vector_move(destination, 18, SimdWidth::Quad)?;
-        }
         Ok(())
     }
 
@@ -290,8 +265,11 @@ impl Compiler {
                 ),
                 _ => unreachable!("validated MIN/MAX width"),
             }
+            self.vector_move(18, path.left, SimdWidth::Quad)?;
+            self.vector_insert(18, 0, 17, 0, if path.width == Width::Word { 2 } else { 3 });
             self.restore_point(path.commit);
             self.vector_fp_status_commit();
+            self.vector_move(path.destination, 18, SimdWidth::Quad)?;
             dynasm!(self.code; .arch aarch64; b =>path.join);
         }
         Ok(())
@@ -495,46 +473,22 @@ impl Compiler {
         instruction: &Instruction,
         destination: u8,
         result: u8,
-        memory: bool,
         width: Width,
         scalar_left: Option<u8>,
     ) -> Result<(), CompileError> {
         let Some(left) = scalar_left else {
-            if memory {
-                self.vector_capture(
-                    instruction,
-                    VectorCompletion::FpResult {
-                        destination,
-                        source: result,
-                        status: Location::Constant(0),
-                    },
-                );
-            }
             self.vector_move(destination, result, SimdWidth::Quad)?;
             self.vector_fp_commit(instruction);
             return Ok(());
         };
-        // VEX 三操作数先把左源复制到目的，此后目的已改，同样从结果寄存器完成。
-        if memory || destination != left {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::ScalarResult {
-                    destination,
-                    left,
-                    source: result,
-                    width,
-                    invalid: Location::Constant(0),
-                },
-            );
-            self.vector_move(destination, left, SimdWidth::Quad)?;
+        let size = if width == Width::Word { 2 } else { 3 };
+        if destination == left {
+            self.vector_insert(destination, 0, result, 0, size);
+        } else {
+            self.vector_move(19, left, SimdWidth::Quad)?;
+            self.vector_insert(19, 0, result, 0, size);
+            self.vector_move(destination, 19, SimdWidth::Quad)?;
         }
-        self.vector_insert(
-            destination,
-            0,
-            result,
-            0,
-            if width == Width::Word { 2 } else { 3 },
-        );
         self.vector_fp_commit(instruction);
         Ok(())
     }
@@ -542,18 +496,13 @@ impl Compiler {
     pub(super) fn vector_fp_checkpoint(
         &mut self,
         instruction: &Instruction,
-        memory: bool,
         completion: VectorCompletion,
     ) {
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        let layout = self.layout(Layout {
+            complete_vector: Some(Box::new(completion)),
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
     }
 
     pub(super) fn vector_fp_status_commit(&mut self) {

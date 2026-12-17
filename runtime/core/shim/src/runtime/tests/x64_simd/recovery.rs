@@ -388,54 +388,44 @@ impl Probe {
     }
 
     pub fn commit_offset(self, artifact: &Artifact) -> usize {
-        let store = matches!(self.effect, Effect::Store);
-        let insert = matches!(self.effect, Effect::InsertGeneral { .. });
-        let word = if insert {
-            (match self.width {
-                1 => 0x3940_0000,
-                2 => 0x7940_0000,
-                4 => 0xb940_0000,
-                8 => 0xf940_0000,
-                _ => unreachable!("PINSR transfer width"),
-            }) | (16 << 5)
-                | 23
-        } else {
-            // size 与 opc；寻址可以是无符号立即数、寄存器偏移或非缩放立即数。
-            (match self.width {
-                4 => 0x8000_0000,
-                8 => 0xc000_0000,
-                16 => 0x0080_0000,
-                _ => unreachable!("SSE transfer width"),
-            }) | if store { 0 } else { 1 << 22 }
-        };
-        let simd_access = |actual: u32| {
-            actual & 0x3f00_0000 == 0x3d00_0000
-                || actual & 0x3f20_0c00 == 0x3c20_0800
-                || actual & 0x3f20_0c00 == 0x3c00_0000
-        };
-        let offsets: Vec<_> = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+        let memory_points: Vec<_> = artifact
+            .state_points()
             .iter()
-            .enumerate()
-            .filter_map(|(i, bytes)| {
-                let actual = u32::from_le_bytes(*bytes);
-                (if insert {
-                    actual == word
-                } else {
-                    simd_access(actual) && actual & 0xc0c0_0000 == word
-                })
-                .then_some(i * 4 + 4)
-            })
+            .filter(|point| point.memory)
             .collect();
         assert_eq!(
-            offsets.len(),
+            memory_points.len(),
             1,
             "{}: one architectural memory access",
             self.name
         );
-        offsets[0]
+        let memory_point = memory_points[0];
+        assert_eq!(
+            memory_point.end - memory_point.start,
+            4,
+            "{}: memory state point must cover a single word",
+            self.name
+        );
+        let exit = artifact
+            .state_points()
+            .iter()
+            .find(|point| matches!(point.pc, crate::recovery::Pc::TargetConstant(_)))
+            .expect("fallthrough exit")
+            .start as usize;
+        if matches!(self.effect, Effect::Load | Effect::Store) {
+            assert_eq!(
+                memory_point.end as usize, exit,
+                "{}: direct load/store commits at the memory word",
+                self.name
+            );
+        } else {
+            assert!(
+                (memory_point.end as usize) < exit,
+                "{}: load-and-compute restarts before final register write",
+                self.name
+            );
+        }
+        exit
     }
 }
 

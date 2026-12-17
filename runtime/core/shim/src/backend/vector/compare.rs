@@ -27,7 +27,6 @@ impl Compiler {
         }
         self.known_flags = None;
         self.vector_index(left)?;
-        let memory = matches!(right, VectorSource::Memory { .. });
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -57,24 +56,6 @@ impl Compiler {
             }
         } else {
             self.vector_compare_invalid(instruction, kind, left, right, width)?;
-        }
-        let completion = VectorCompletion::Compare {
-            kind,
-            left,
-            right,
-            width,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
-        if !self.x64_fast_nan {
-            self.vector_fp_status_commit();
         }
         self.vector_compare_commit(instruction);
         Ok(())
@@ -148,7 +129,6 @@ impl Compiler {
             Width::Double => SimdWidth::Double,
             _ => return Err(CompileError::Unsupported("scalar predicate width")),
         };
-        let memory = matches!(right, VectorSource::Memory { .. });
         let right_reg = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -190,7 +170,6 @@ impl Compiler {
                 destination,
                 left,
                 right_reg,
-                memory,
                 width,
                 scalar,
             );
@@ -217,7 +196,6 @@ impl Compiler {
         self.vector_fp_invalid(instruction);
         self.vector_fp_checkpoint(
             instruction,
-            memory,
             VectorCompletion::FpResult {
                 destination,
                 source: 20,
@@ -237,25 +215,17 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: u8,
-        memory: bool,
         width: Width,
         scalar: bool,
     ) -> Result<(), CompileError> {
-        let single_direct = !scalar && !memory && matches!(kind.categories(), 1 | 2 | 3 | 4 | 6);
+        let single_direct = !scalar && matches!(kind.categories(), 1 | 2 | 3 | 4 | 6);
         let out = if single_direct { destination } else { 17 };
         self.vector_predicate_mask_native(kind.categories(), out, left, right, width, scalar);
         if single_direct {
             self.vector_fp_commit(instruction);
             return Ok(());
         }
-        self.vector_fp_finish_native(
-            instruction,
-            destination,
-            out,
-            memory,
-            width,
-            scalar.then_some(left),
-        )
+        self.vector_fp_finish_native(instruction, destination, out, width, scalar.then_some(left))
     }
 
     fn vector_predicate_mask_native(
@@ -392,20 +362,36 @@ impl Compiler {
     }
 
     fn vector_compare_commit(&mut self, instruction: &Instruction) {
-        self.load64(23, Frame::FLAGS);
+        self.load64(25, Frame::FLAGS);
         self.constant(17, 0x8d5);
         // FCMP 的四种结果各对应一组 ZF/PF/CF：小于 N（CF），等于 Z（ZF），无序 V
-        // （ZF|PF|CF），大于全 0；OF/SF/AF 清零。
+        // （ZF|PF|CF），大于全 0；OF/SF/AF 清零。保留 x16 中的 MXCSR 状态与 NZCV。
         dynasm!(self.code; .arch aarch64;
-            bic x23, x23, x17;
-            cset w16, mi;
+            bic x25, x25, x17;
+            cset w24, mi;
             mov w17, 0x40;
-            csel w16, w17, w16, eq;
+            csel w24, w17, w24, eq;
             mov w17, 0x45;
-            csel w16, w17, w16, vs;
-            orr x23, x23, x16
+            csel w24, w17, w24, vs;
+            orr x25, x25, x24
         );
-        self.store64(23, Frame::FLAGS);
+        let layout = self.layout(Layout {
+            preserve_deferred: true,
+            complete_vector: Some(Box::new(VectorCompletion::FlagsAndStatus {
+                flags: Location::Hardware(25),
+                status: if self.x64_fast_nan {
+                    Location::Constant(0)
+                } else {
+                    Location::Hardware(16)
+                },
+            })),
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        if !self.x64_fast_nan {
+            self.vector_fp_status_commit();
+        }
+        self.store64(25, Frame::FLAGS);
         // 类型字为零即已物化，其余三个字无意义；Frame.deferred 由下一条需要它的指令
         // 按 x64_deferred_dirty 写回。
         dynasm!(self.code; .arch aarch64; mov x22, xzr);

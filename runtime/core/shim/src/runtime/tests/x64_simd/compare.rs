@@ -183,6 +183,16 @@ fn scalar_compare_read_faults_and_commit_points_preserve_or_complete_once() {
             (before, after)
         });
 
+        let precise = Fixture::artifact(PC, &bytes, target().with_x64_fast_nan(false));
+        fixture.write_bytes(SLOT as usize, &case.input(7));
+        fixture.trap_memory_commit_points(&precise, FrameCompare::NATIVE_FP, |fixture| {
+            let mut before = state(fixture);
+            before.q[1] = case.input(2);
+            let mut after = case.expected(&before, 2, 7);
+            after.mxcsr |= 1;
+            (before, after)
+        });
+
         let code = fixture.code(PC, &bytes);
         let mut actual = state(&fixture);
         actual.q[1] = case.input(2);
@@ -194,6 +204,22 @@ fn scalar_compare_read_faults_and_commit_points_preserve_or_complete_once() {
         };
         assert_eq!(fault.signal(), libc::SIGSEGV);
         assert_eq!(actual, before);
+        drop(fixture);
+
+        let mut with_deferred = vec![0x83, 0xe8, 1]; // sub eax, 1（留下活跃延迟记录）
+        with_deferred.extend_from_slice(&bytes);
+        Fixture::every_word_resumes_with(
+            CAPACITY,
+            PC,
+            0x10000,
+            &with_deferred,
+            target().with_x64_fast_nan(false),
+            |fixture, frame| {
+                frame.gpr[3] = SLOT;
+                frame.q[1] = case.input(2);
+                fixture.write_bytes(SLOT as usize, &case.input(7));
+            },
+        );
     }
 }
 

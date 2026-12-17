@@ -1,4 +1,4 @@
-//! SSE立即数重排：编译期选择广播/交换或DUP/INS，原输入保持到可恢复的提交点。
+//! SSE立即数重排：编译期选择广播/交换或临时寄存器拼装，最后一条指令原子提交目的。
 use super::*;
 
 impl Compiler {
@@ -24,7 +24,6 @@ impl Compiler {
         ) {
             return self.packed_shuffle(instruction, kind, destination, left, source, control);
         }
-        let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
             VectorSource::Register(source) => {
                 self.vector_index(source)?;
@@ -38,25 +37,13 @@ impl Compiler {
                 16
             }
         };
-        let completion = VectorCompletion::Shuffle {
-            kind,
-            destination,
-            left: source,
-            source,
-            control,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            self.shuffle_checkpoint(instruction, completion);
-        }
         if control == 0xe4 {
             return self.vector_move(destination, source, SimdWidth::Quad);
         }
         if kind == VectorShuffle::Dwords {
             self.shuffle_dwords(destination, source, control)?;
         } else {
-            self.shuffle_words(instruction, kind, destination, source, control)?;
+            self.shuffle_words(kind, destination, source, control)?;
         }
         Ok(())
     }
@@ -71,7 +58,6 @@ impl Compiler {
         control: u8,
     ) -> Result<(), CompileError> {
         self.vector_move(17, left, SimdWidth::Quad)?;
-        let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
             VectorSource::Register(source) => {
                 self.vector_index(source)?;
@@ -85,18 +71,6 @@ impl Compiler {
                 16
             }
         };
-        let completion = VectorCompletion::Shuffle {
-            kind,
-            destination,
-            left: 17,
-            source,
-            control,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            self.shuffle_checkpoint(instruction, completion);
-        }
         let (lanes, bits, size) = if kind == VectorShuffle::PackedSingles {
             (4, 2, 2)
         } else {
@@ -105,17 +79,9 @@ impl Compiler {
         for lane in 0..lanes {
             let input = if lane < lanes / 2 { 17 } else { source };
             let from = (control >> (lane * bits)) & ((1 << bits) - 1);
-            self.vector_insert(destination, lane, input, from, size);
+            self.vector_insert(18, lane, input, from, size);
         }
-        Ok(())
-    }
-
-    fn shuffle_checkpoint(&mut self, instruction: &Instruction, completion: VectorCompletion) {
-        let layout = self.layout(Layout {
-            complete_vector: Some(Box::new(completion)),
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        self.vector_move(destination, 18, SimdWidth::Quad)
     }
 
     fn shuffle_dwords(
@@ -134,25 +100,16 @@ impl Compiler {
                     .push_u32(0x4e00_0400 | ((4 | (lane << 3)) << 16) | (s << 5) | d);
             }
             _ => {
-                let temporary = if destination == source {
-                    16
-                } else {
-                    destination
-                };
                 let first = control & 3;
-                self.code.push_u32(
-                    0x4e00_0400
-                        | ((4 | (u32::from(first) << 3)) << 16)
-                        | (s << 5)
-                        | u32::from(temporary),
-                );
+                self.code
+                    .push_u32(0x4e00_0400 | ((4 | (u32::from(first) << 3)) << 16) | (s << 5) | 17);
                 for lane in 1..4 {
                     let from = (control >> (lane * 2)) & 3;
                     if from != first {
-                        self.vector_insert(temporary, lane, source, from, 2);
+                        self.vector_insert(17, lane, source, from, 2);
                     }
                 }
-                self.vector_move(destination, temporary, SimdWidth::Quad)?;
+                self.vector_move(destination, 17, SimdWidth::Quad)?;
             }
         }
         Ok(())
@@ -160,36 +117,19 @@ impl Compiler {
 
     fn shuffle_words(
         &mut self,
-        instruction: &Instruction,
         kind: VectorShuffle,
         destination: u8,
         source: u8,
         control: u8,
     ) -> Result<(), CompileError> {
-        let source = if destination == source {
-            self.vector_move(16, source, SimdWidth::Quad)?;
-            self.shuffle_checkpoint(
-                instruction,
-                VectorCompletion::Shuffle {
-                    kind,
-                    destination,
-                    left: 16,
-                    source: 16,
-                    control,
-                },
-            );
-            16
-        } else {
-            self.vector_move(destination, source, SimdWidth::Quad)?;
-            source
-        };
+        self.vector_move(17, source, SimdWidth::Quad)?;
         let first = kind.first();
         for lane in 0..4 {
             let from = (control >> (lane * 2)) & 3;
             if from != lane {
-                self.vector_insert(destination, first + lane, source, first + from, 1);
+                self.vector_insert(17, first + lane, source, first + from, 1);
             }
         }
-        Ok(())
+        self.vector_move(destination, 17, SimdWidth::Quad)
     }
 }

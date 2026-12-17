@@ -4,7 +4,7 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
-use crate::state::Frame;
+use crate::{recovery::Location, state::Frame};
 
 mod permutation;
 
@@ -14,6 +14,8 @@ pub(in crate::backend) struct VectorState {
     pub(in crate::backend) upper_pass: bool,
     commit: bool,
     commit_fp_status: bool,
+    commit_flags: bool,
+    commit_gpr: Option<u8>,
     instruction_pc: u64,
     next_pc: u64,
     clear_destination: Option<u8>,
@@ -103,6 +105,14 @@ impl VectorState {
                     | VectorOp::ToPackedInteger { .. }
                     | VectorOp::Round { .. }
             ),
+            commit_flags: matches!(operation, VectorOp::Test { .. }),
+            commit_gpr: match operation {
+                VectorOp::Mask {
+                    destination: Register::Gpr(destination @ 0..=15),
+                    ..
+                } => Some(destination),
+                _ => None,
+            },
             instruction_pc: instruction.pc,
             next_pc: instruction.next_pc(),
             clear_destination: None,
@@ -126,11 +136,6 @@ impl VectorState {
             destination_slot: 0,
             ..Self::default()
         }
-    }
-
-    /// 非 VEX 的普通 SSE 指令：没有高半部清除或两阶段提交，最后一条写入即提交。
-    pub(in crate::backend) fn legacy(&self) -> bool {
-        !self.wide && self.clear_destination.is_none() && self.clear_mask == 0
     }
 
     pub(in crate::backend) fn checkpoint_pc(&self, pc: Pc) -> Pc {
@@ -247,12 +252,19 @@ impl Compiler {
         if self.vector_state.commit_fp_status {
             self.vector_fp_status_commit();
         }
+        if self.vector_state.commit_flags {
+            self.vector_commit_flags(instruction);
+        }
+        if let Some(destination) = self.vector_state.commit_gpr {
+            dynasm!(self.code; .arch aarch64; mov W(destination), w25);
+        }
         if let Some(destination) = self.vector_state.destination {
             let source = 24 + self.vector_state.destination_slot;
             let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(VectorCompletion::Move {
+                complete_vector: Some(Box::new(VectorCompletion::FpResult {
                     destination: 16 + destination,
                     source,
+                    status: Location::Constant(0),
                 })),
                 ..Layout::default()
             });
