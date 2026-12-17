@@ -229,18 +229,7 @@ func installExecOutFenceFD(t *kernel.Task, io usermem.IO, addr hostarch.Addr, us
 		return err
 	}
 	defer desc.DecRef(t)
-	guestFD, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
-	if err != nil {
-		return err
-	}
-	put32(buf, 28, uint32(guestFD))
-	if err := copyOutStruct(t, io, addr, buf, usize); err != nil {
-		if removed := t.FDTable().Remove(t, guestFD); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+	return hostdev.InstallFDAndCopyOut(t, io, addr, buf, usize, 28, desc, kernel.FDFlags{CloseOnExec: true})
 }
 
 func execHostFlags(flags uint32, needFence bool) uint32 {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -31,30 +32,7 @@ func unixClose(fd int) error {
 // KWin, and Mutter discover both /dev/dri/card0 and /dev/dri/renderD128 under
 // the same parent device /sys/devices/platform/virtio_gpu.
 func (d *Device) PopulateSysfs(custom *sys.CustomSysfs) {
-	if custom.Devices == nil {
-		custom.Devices = make(map[string]*sys.CustomDir)
-	}
-	if custom.Bus == nil {
-		custom.Bus = make(map[string]*sys.CustomDir)
-	}
-	if custom.Class == nil {
-		custom.Class = make(map[string]*sys.CustomDir)
-	}
-	if custom.DevChar == nil {
-		custom.DevChar = make(map[string]string)
-	}
-
-	platform := custom.Devices["platform"]
-	if platform == nil {
-		platform = &sys.CustomDir{}
-		custom.Devices["platform"] = platform
-	}
-	if platform.Dirs == nil {
-		platform.Dirs = make(map[string]*sys.CustomDir)
-	}
-
-	cardUevent := fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n", CharMajor, CardMinor)
-	renderUevent := fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n", CharMajor, RenderMinor)
+	platform := hostdev.EnsureVirtualSysfsDir(custom, "platform")
 
 	kms := d.kms
 	connectorDir := &sys.CustomDir{
@@ -87,7 +65,7 @@ func (d *Device) PopulateSysfs(custom *sys.CustomSysfs) {
 					"card0": {
 						Files: map[string]string{
 							"dev":    fmt.Sprintf("%d:%d\n", CharMajor, CardMinor),
-							"uevent": cardUevent,
+							"uevent": fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n", CharMajor, CardMinor),
 						},
 						Symlinks: map[string]string{
 							"subsystem": "../../../../class/drm",
@@ -100,7 +78,7 @@ func (d *Device) PopulateSysfs(custom *sys.CustomSysfs) {
 					"renderD128": {
 						Files: map[string]string{
 							"dev":    fmt.Sprintf("%d:%d\n", CharMajor, RenderMinor),
-							"uevent": renderUevent,
+							"uevent": fmt.Sprintf("MAJOR=%d\nMINOR=%d\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n", CharMajor, RenderMinor),
 						},
 						Symlinks: map[string]string{
 							"subsystem": "../../../../class/drm",
@@ -113,22 +91,7 @@ func (d *Device) PopulateSysfs(custom *sys.CustomSysfs) {
 	}
 
 	// /sys/bus/platform/devices/virtio_gpu -> ../../../devices/platform/virtio_gpu
-	busPlatform := custom.Bus["platform"]
-	if busPlatform == nil {
-		busPlatform = &sys.CustomDir{}
-		custom.Bus["platform"] = busPlatform
-	}
-	if busPlatform.Dirs == nil {
-		busPlatform.Dirs = make(map[string]*sys.CustomDir)
-	}
-	busDevs := busPlatform.Dirs["devices"]
-	if busDevs == nil {
-		busDevs = &sys.CustomDir{}
-		busPlatform.Dirs["devices"] = busDevs
-	}
-	if busDevs.Symlinks == nil {
-		busDevs.Symlinks = make(map[string]string)
-	}
+	busDevs := hostdev.EnsureSysfsDir(&custom.Bus, "platform", "devices")
 	busDevs.Symlinks["virtio_gpu"] = "../../../devices/platform/virtio_gpu"
 
 	// /sys/class/drm/*

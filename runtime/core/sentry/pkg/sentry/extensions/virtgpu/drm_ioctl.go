@@ -129,18 +129,7 @@ func (c *drmFD) ioctlPrimeHandleToFD(t *kernel.Task, io usermem.IO, addr hostarc
 		return err
 	}
 	defer desc.DecRef(t)
-	num, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: flags&drmCloexec != 0})
-	if err != nil {
-		return err
-	}
-	put32(buf[:], 8, uint32(num))
-	if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
-		if removed := t.FDTable().Remove(t, num); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+	return hostdev.InstallFDAndCopyOut(t, io, addr, buf[:], usize, 8, desc, kernel.FDFlags{CloseOnExec: flags&drmCloexec != 0})
 }
 
 func (c *drmFD) ioctlPrimeFDToHandle(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {

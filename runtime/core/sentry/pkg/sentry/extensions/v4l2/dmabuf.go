@@ -245,42 +245,15 @@ func (d *videoDmaBufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, arg
 }
 
 func (d *videoDmaBufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
-	var buf [8]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
-		return err
-	}
-	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
-		return linuxerr.EINVAL
-	}
-	dupFence, err := d.DupAcquireFenceFD()
-	if err != nil {
-		return err
-	}
-	var fences []*hostdev.HostFence
-	if dupFence >= 0 {
+	return hostdev.InstallExportedSyncFile(t, io, addr, "asl-video", "mediacodec", func(uint32) ([]*hostdev.HostFence, error) {
+		dupFence, err := d.DupAcquireFenceFD()
+		if err != nil || dupFence < 0 {
+			return nil, err
+		}
 		hf, err := hostdev.NewHostFence(dupFence)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer hf.DecRef()
-		fences = []*hostdev.HostFence{hf}
-	}
-	desc, err := hostdev.NewSyncFileFD(t, "asl-video", "mediacodec", fences)
-	if err != nil {
-		return err
-	}
-	defer desc.DecRef(t)
-	num, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
-	if err != nil {
-		return err
-	}
-	put32(buf[:], 4, uint32(num))
-	if err := copyOutStruct(t, io, addr, buf[:]); err != nil {
-		if removed := t.FDTable().Remove(t, num); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+		return []*hostdev.HostFence{hf}, nil
+	})
 }

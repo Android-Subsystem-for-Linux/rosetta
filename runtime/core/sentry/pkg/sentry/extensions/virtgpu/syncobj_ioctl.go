@@ -159,19 +159,7 @@ func (c *drmFD) ioctlSyncobjHandleToFD(t *kernel.Task, io usermem.IO, addr hosta
 		}
 	}
 	defer desc.DecRef(t)
-
-	fdNum, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
-	if err != nil {
-		return err
-	}
-	put32(buf[:], 8, uint32(fdNum))
-	if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
-		if removed := t.FDTable().Remove(t, fdNum); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+	return hostdev.InstallFDAndCopyOut(t, io, addr, buf[:], usize, 8, desc, kernel.FDFlags{CloseOnExec: true})
 }
 
 func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {

@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -191,18 +192,7 @@ func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 		return err
 	}
 	defer desc.DecRef(t)
-	fdNum, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: flags&linux.O_CLOEXEC != 0})
-	if err != nil {
-		return err
-	}
-	put32(buf[:], 16, uint32(fdNum))
-	if err := copyOutStruct(t, io, addr, buf[:]); err != nil {
-		if removed := t.FDTable().Remove(t, fdNum); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+	return hostdev.InstallFDAndCopyOut(t, io, addr, buf[:], len(buf), 16, desc, kernel.FDFlags{CloseOnExec: flags&linux.O_CLOEXEC != 0})
 }
 
 func readBufferBytesUsed(ctx context.Context, io usermem.IO, buf []byte, bufType uint32) (uint32, uint32, error) {

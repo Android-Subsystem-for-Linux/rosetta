@@ -292,16 +292,70 @@ func (sf *SyncFileFD) ioctlMerge(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 		return err
 	}
 	defer desc.DecRef(t)
-	num, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
+	return InstallFDAndCopyOut(t, io, addr, buf[:], sizeSyncMergeData, 36, desc, kernel.FDFlags{CloseOnExec: true})
+}
+
+// InstallFDAndCopyOut installs desc into t's FD table, stores the new guest FD
+// number as a little-endian uint32 at buf[fdOffset:fdOffset+4], and copies
+// min(userSize, len(buf)) bytes to addr. On copy-out failure the installed FD
+// is removed and released.
+func InstallFDAndCopyOut(
+	t *kernel.Task,
+	io usermem.IO,
+	addr hostarch.Addr,
+	buf []byte,
+	userSize int,
+	fdOffset int,
+	desc *vfs.FileDescription,
+	flags kernel.FDFlags,
+) error {
+	num, err := t.NewFDFrom(0, desc, flags)
 	if err != nil {
 		return err
 	}
-	binary.LittleEndian.PutUint32(buf[36:40], uint32(num))
-	if err := CopyOutStruct(t, io, addr, buf[:], sizeSyncMergeData); err != nil {
+	binary.LittleEndian.PutUint32(buf[fdOffset:fdOffset+4], uint32(num))
+	if err := CopyOutStruct(t, io, addr, buf, userSize); err != nil {
 		if removed := t.FDTable().Remove(t, num); removed != nil {
 			removed.DecRef(t)
 		}
 		return err
 	}
 	return nil
+}
+
+// InstallExportedSyncFile implements DMA_BUF_IOCTL_EXPORT_SYNC_FILE: it copies
+// in and validates struct dma_buf_export_sync_file, obtains refcounted fences
+// via getFences (releasing one reference per returned fence after creating the
+// sync_file), installs the CLOEXEC sync_file FD, and copies the struct out to
+// addr (rolling back the FD on copy-out failure).
+func InstallExportedSyncFile(
+	t *kernel.Task,
+	io usermem.IO,
+	addr hostarch.Addr,
+	name, driver string,
+	getFences func(flags uint32) ([]*HostFence, error),
+) error {
+	var buf [8]byte
+	if err := CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
+		return err
+	}
+	flags := binary.LittleEndian.Uint32(buf[0:4])
+	if flags == 0 || flags&^uint32(DmaBufSyncRW) != 0 {
+		return linuxerr.EINVAL
+	}
+	fences, err := getFences(flags)
+	if err != nil {
+		return err
+	}
+	desc, err := NewSyncFileFD(t, name, driver, fences)
+	for _, f := range fences {
+		if f != nil {
+			f.DecRef()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer desc.DecRef(t)
+	return InstallFDAndCopyOut(t, io, addr, buf[:], len(buf), 4, desc, kernel.FDFlags{CloseOnExec: true})
 }

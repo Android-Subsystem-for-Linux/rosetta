@@ -5,6 +5,7 @@ package v4l2
 import (
 	"fmt"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
 
@@ -12,17 +13,7 @@ import (
 // its /sys/class/video4linux/video0 and /sys/dev/char/81:0 symlinks inside the
 // real SYSFS_MAGIC hierarchy.
 func PopulateSysfs(custom *sys.CustomSysfs) {
-	if custom.Devices == nil {
-		custom.Devices = make(map[string]*sys.CustomDir)
-	}
-	virtual := custom.Devices["virtual"]
-	if virtual == nil {
-		virtual = &sys.CustomDir{}
-		custom.Devices["virtual"] = virtual
-	}
-	if virtual.Dirs == nil {
-		virtual.Dirs = make(map[string]*sys.CustomDir)
-	}
+	virtual := hostdev.EnsureVirtualSysfsDir(custom, "virtual")
 	virtual.Dirs["video4linux"] = &sys.CustomDir{
 		Dirs: map[string]*sys.CustomDir{
 			"video0": {
@@ -39,17 +30,10 @@ func PopulateSysfs(custom *sys.CustomSysfs) {
 		},
 	}
 
-	if custom.Class == nil {
-		custom.Class = make(map[string]*sys.CustomDir)
-	}
 	custom.Class["video4linux"] = &sys.CustomDir{
 		Symlinks: map[string]string{
 			"video0": "../../devices/virtual/video4linux/video0",
 		},
-	}
-
-	if custom.DevChar == nil {
-		custom.DevChar = make(map[string]string)
 	}
 	custom.DevChar[fmt.Sprintf("%d:%d", CharMajor, VideoMinor)] = "../../devices/virtual/video4linux/video0"
 }

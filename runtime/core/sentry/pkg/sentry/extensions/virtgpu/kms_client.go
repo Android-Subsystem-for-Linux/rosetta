@@ -3,10 +3,6 @@
 package virtgpu
 
 import (
-	"errors"
-	"sync"
-	"sync/atomic"
-
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -51,12 +47,6 @@ type kmsWirePlane struct {
 	damage    []kmsWireRect
 }
 
-type kmsResp struct {
-	errno   uint32
-	payload []byte
-	fds     []int
-}
-
 type kmsEventHandler interface {
 	onDisplayChanged(info kmsDisplayInfo)
 	onFlipComplete(commitID, seq uint64, tsNs int64, presentFenceFD int)
@@ -68,122 +58,55 @@ type kmsEventHandler interface {
 // `<dir>/kms` server, multiplexing synchronous RPCs and async display/flip/vblank
 // events on a background reader goroutine.
 type kmsClient struct {
-	sendMu    sync.Mutex
-	fdMu      sync.RWMutex
-	fd        int
-	closeOnce sync.Once
-	closed    atomic.Bool
-	nextReq   atomic.Uint32
-
-	waitMu  sync.Mutex
-	waiters map[uint32]chan kmsResp
+	conn    *hostdev.SeqpacketClient
 	handler kmsEventHandler
-	done    chan struct{}
 }
 
 func dialKmsClient(socketPath string, handler kmsEventHandler) (*kmsClient, error) {
-	fd, err := hostdev.DialSeqpacket(socketPath)
+	c := &kmsClient{handler: handler}
+	conn, err := hostdev.DialSeqpacketClient(socketPath, hostdev.SeqpacketConfig{
+		MaxRecvSize: kmsWireMaxRecv,
+		MaxRecvFDs:  8,
+		OnMessage:   c.onMessage,
+		OnDisconnect: func(bool) {
+			if c.handler != nil {
+				c.handler.onHostDisconnected(c)
+			}
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	c := &kmsClient{
-		fd:      fd,
-		waiters: make(map[uint32]chan kmsResp),
-		handler: handler,
-		done:    make(chan struct{}),
-	}
-	go c.readLoop()
+	c.conn = conn
 	return c, nil
 }
 
-func (c *kmsClient) close() {
-	c.closeOnce.Do(func() {
-		c.waitMu.Lock()
-		c.closed.Store(true)
-		c.waitMu.Unlock()
-		c.fdMu.RLock()
-		if c.fd >= 0 {
-			_ = unix.Shutdown(c.fd, unix.SHUT_RDWR)
-		}
-		c.fdMu.RUnlock()
-		<-c.done
-	})
-}
+func (c *kmsClient) close()         { c.conn.Close() }
+func (c *kmsClient) isClosed() bool { return c.conn.Closed() }
 
-func (c *kmsClient) readLoop() {
-	defer func() {
-		c.failAllWaiters()
-		if c.handler != nil {
-			c.handler.onHostDisconnected(c)
-		}
-		c.fdMu.Lock()
-		fd := c.fd
-		c.fd = -1
-		c.fdMu.Unlock()
-		if fd >= 0 {
-			_ = unix.Close(fd)
-		}
-		close(c.done)
-	}()
-
-	buf := make([]byte, kmsWireMaxRecv)
-	oob := make([]byte, unix.CmsgSpace(8*4))
-	var fdScratch [8]int
-	for {
-		n, oobn, _, _, err := unix.Recvmsg(c.fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil || n < kmsWireHeaderSize {
-			return
-		}
-		fds, parseErr := hostdev.ParseUnixRights(oob[:oobn], fdScratch[:0])
-		if parseErr != nil {
-			continue
-		}
-		op := u32At(buf, kmsHdrOffOp)
-		reqID := u32At(buf, kmsHdrOffReqID)
-		flags := u32At(buf, kmsHdrOffFlags)
-		pLen := int(u32At(buf, kmsHdrOffPayloadLen))
-		if kmsWireHeaderSize+pLen > n {
-			hostdev.CloseFDs(fds)
-			continue
-		}
-		payload := buf[kmsWireHeaderSize : kmsWireHeaderSize+pLen]
-		if reqID == 0 {
-			c.dispatchEvent(op, payload, fds)
-			continue
-		}
-		var body []byte
-		if pLen > 0 {
-			body = make([]byte, pLen)
-			copy(body, payload)
-		}
-		var outFDs []int
-		if len(fds) > 0 {
-			outFDs = append([]int(nil), fds...)
-		}
-		c.waitMu.Lock()
-		ch := c.waiters[reqID]
-		delete(c.waiters, reqID)
-		c.waitMu.Unlock()
-		if ch != nil {
-			ch <- kmsResp{errno: flags, payload: body, fds: outFDs}
-		} else {
-			hostdev.CloseFDs(outFDs)
-		}
+func (c *kmsClient) onMessage(sc *hostdev.SeqpacketClient, pkt []byte, fds []int) {
+	if len(pkt) < kmsWireHeaderSize {
+		hostdev.CloseFDs(fds)
+		return
 	}
-}
-
-func (c *kmsClient) failAllWaiters() {
-	c.waitMu.Lock()
-	c.closed.Store(true)
-	waiters := c.waiters
-	c.waiters = make(map[uint32]chan kmsResp)
-	c.waitMu.Unlock()
-	for _, ch := range waiters {
-		ch <- kmsResp{errno: uint32(unix.EPIPE)}
+	op := u32At(pkt, kmsHdrOffOp)
+	reqID := u32At(pkt, kmsHdrOffReqID)
+	flags := u32At(pkt, kmsHdrOffFlags)
+	pLen := int(u32At(pkt, kmsHdrOffPayloadLen))
+	if kmsWireHeaderSize+pLen > len(pkt) {
+		hostdev.CloseFDs(fds)
+		return
 	}
+	payload := pkt[kmsWireHeaderSize : kmsWireHeaderSize+pLen]
+	if reqID == 0 {
+		c.dispatchEvent(op, payload, fds)
+		return
+	}
+	var err error
+	if flags != 0 {
+		err = unix.Errno(flags)
+	}
+	sc.DeliverReply(reqID, payload, fds, err)
 }
 
 func (c *kmsClient) dispatchEvent(op uint32, payload []byte, fds []int) {
@@ -224,52 +147,18 @@ func (c *kmsClient) dispatchEvent(op uint32, payload []byte, fds []int) {
 	}
 }
 
-func (c *kmsClient) call(op uint32, payload []byte, fds ...int) (kmsResp, error) {
-	if c.closed.Load() {
-		return kmsResp{}, linuxerr.EPIPE
-	}
-	reqID := c.nextReq.Add(1)
-	if reqID == 0 {
-		reqID = c.nextReq.Add(1)
-	}
-	ch := make(chan kmsResp, 1)
-	c.waitMu.Lock()
-	if c.closed.Load() {
-		c.waitMu.Unlock()
-		return kmsResp{}, linuxerr.EPIPE
-	}
-	c.waiters[reqID] = ch
-	c.waitMu.Unlock()
-
+func (c *kmsClient) call(op uint32, payload []byte, fds ...int) (hostdev.SeqpacketReply, error) {
 	pkt := make([]byte, kmsWireHeaderSize+len(payload))
 	put32(pkt, kmsHdrOffOp, op)
-	put32(pkt, kmsHdrOffReqID, reqID)
-	put32(pkt, kmsHdrOffFlags, 0)
 	put32(pkt, kmsHdrOffPayloadLen, uint32(len(payload)))
 	copy(pkt[kmsWireHeaderSize:], payload)
+	return c.conn.Call(pkt, kmsHdrOffReqID, fds...)
+}
 
-	c.sendMu.Lock()
-	c.fdMu.RLock()
-	var err error
-	if c.fd < 0 || c.closed.Load() {
-		err = linuxerr.EPIPE
-	} else {
-		err = hostdev.SendMsgRights(c.fd, pkt, unix.MSG_NOSIGNAL, fds...)
-	}
-	c.fdMu.RUnlock()
-	c.sendMu.Unlock()
-	if err != nil {
-		c.waitMu.Lock()
-		delete(c.waiters, reqID)
-		c.waitMu.Unlock()
-		return kmsResp{}, err
-	}
-	resp := <-ch
-	if resp.errno != 0 {
-		hostdev.CloseFDs(resp.fds)
-		return kmsResp{}, unix.Errno(resp.errno)
-	}
-	return resp, nil
+func (c *kmsClient) callDiscard(op uint32, payload []byte, fds ...int) error {
+	resp, err := c.call(op, payload, fds...)
+	hostdev.CloseFDs(resp.FDs)
+	return err
 }
 
 func decodeDisplayInfo(payload []byte) (kmsDisplayInfo, bool) {
@@ -303,11 +192,11 @@ func decodeDisplayInfo(payload []byte) (kmsDisplayInfo, bool) {
 
 func (c *kmsClient) getDisplayInfo() (kmsDisplayInfo, error) {
 	resp, err := c.call(kmsOpGetDisplayInfo, nil)
-	hostdev.CloseFDs(resp.fds)
+	hostdev.CloseFDs(resp.FDs)
 	if err != nil {
 		return kmsDisplayInfo{}, err
 	}
-	info, ok := decodeDisplayInfo(resp.payload)
+	info, ok := decodeDisplayInfo(resp.Data)
 	if !ok {
 		return kmsDisplayInfo{}, linuxerr.EIO
 	}
@@ -325,23 +214,16 @@ func (c *kmsClient) addFB(fbID, bufKind, resHandle, width, height, fourccVal, pi
 	put32(body[:], kmsAddFBOffPitch, pitch)
 	put32(body[:], kmsAddFBOffOffset, offset)
 	put64(body[:], kmsAddFBOffModifier, modifier)
-	var resp kmsResp
-	var err error
 	if memFD >= 0 {
-		resp, err = c.call(kmsOpAddFB, body[:], memFD)
-	} else {
-		resp, err = c.call(kmsOpAddFB, body[:])
+		return c.callDiscard(kmsOpAddFB, body[:], memFD)
 	}
-	hostdev.CloseFDs(resp.fds)
-	return err
+	return c.callDiscard(kmsOpAddFB, body[:])
 }
 
 func (c *kmsClient) rmFB(fbID uint32) error {
 	var body [4]byte
 	put32(body[:], 0, fbID)
-	resp, err := c.call(kmsOpRmFB, body[:])
-	hostdev.CloseFDs(resp.fds)
-	return err
+	return c.callDiscard(kmsOpRmFB, body[:])
 }
 
 func (c *kmsClient) atomicCommit(commitID uint64, active bool, flags uint32, planes []kmsWirePlane, fenceFDs []int) error {
@@ -387,17 +269,13 @@ func (c *kmsClient) atomicCommit(commitID uint64, active bool, flags uint32, pla
 			off += kmsWireRectSize
 		}
 	}
-	resp, err := c.call(kmsOpAtomicCommit, body, fenceFDs...)
-	hostdev.CloseFDs(resp.fds)
-	return err
+	return c.callDiscard(kmsOpAtomicCommit, body, fenceFDs...)
 }
 
 func (c *kmsClient) waitVBlank(targetSeq uint64) error {
 	var body [8]byte
 	put64(body[:], 0, targetSeq)
-	resp, err := c.call(kmsOpWaitVBlank, body[:])
-	hostdev.CloseFDs(resp.fds)
-	return err
+	return c.callDiscard(kmsOpWaitVBlank, body[:])
 }
 
 func (c *kmsClient) dirtyFB(fbID uint32, rects []kmsWireRect) error {
@@ -412,7 +290,5 @@ func (c *kmsClient) dirtyFB(fbID uint32, rects []kmsWireRect) error {
 		put32(body, off+kmsRectOffY2, uint32(r.y2))
 		off += kmsWireRectSize
 	}
-	resp, err := c.call(kmsOpDirtyFB, body)
-	hostdev.CloseFDs(resp.fds)
-	return err
+	return c.callDiscard(kmsOpDirtyFB, body)
 }

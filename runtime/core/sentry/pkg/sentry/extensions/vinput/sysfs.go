@@ -5,6 +5,7 @@ package vinput
 import (
 	"fmt"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
 
@@ -12,23 +13,10 @@ import (
 // /sys/class/input/{input*,event*}, and /sys/dev/char/13:{64..67} inside the
 // real SYSFS_MAGIC hierarchy so libudev and libinput discover all 4 devices.
 func PopulateSysfs(custom *sys.CustomSysfs) {
-	if custom.Devices == nil {
-		custom.Devices = make(map[string]*sys.CustomDir)
-	}
-	virtual := custom.Devices["virtual"]
-	if virtual == nil {
-		virtual = &sys.CustomDir{}
-		custom.Devices["virtual"] = virtual
-	}
-	if virtual.Dirs == nil {
-		virtual.Dirs = make(map[string]*sys.CustomDir)
-	}
+	virtual := hostdev.EnsureVirtualSysfsDir(custom, "virtual")
 
 	inputDirs := make(map[string]*sys.CustomDir, NumDevices)
 	classLinks := make(map[string]string, NumDevices*2)
-	if custom.DevChar == nil {
-		custom.DevChar = make(map[string]string)
-	}
 
 	specs := defaultDeviceSpecs()
 	for _, sp := range specs {
@@ -99,8 +87,5 @@ func PopulateSysfs(custom *sys.CustomSysfs) {
 	}
 
 	virtual.Dirs["input"] = &sys.CustomDir{Dirs: inputDirs}
-	if custom.Class == nil {
-		custom.Class = make(map[string]*sys.CustomDir)
-	}
 	custom.Class["input"] = &sys.CustomDir{Symlinks: classLinks}
 }

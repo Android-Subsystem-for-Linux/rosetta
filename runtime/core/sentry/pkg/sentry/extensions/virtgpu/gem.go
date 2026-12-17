@@ -607,33 +607,7 @@ func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 }
 
 func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
-	var buf [8]byte
-	if err := copyInStruct(t, io, addr, buf[:], 8); err != nil {
-		return err
-	}
-	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
-		return linuxerr.EINVAL
-	}
-	fences := d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0)
-	desc, err := hostdev.NewSyncFileFD(t, "dmabuf", "virtio_gpu", fences)
-	for _, f := range fences {
-		f.DecRef()
-	}
-	if err != nil {
-		return err
-	}
-	defer desc.DecRef(t)
-	num, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
-	if err != nil {
-		return err
-	}
-	put32(buf[:], 4, uint32(num))
-	if err := copyOutStruct(t, io, addr, buf[:], 8); err != nil {
-		if removed := t.FDTable().Remove(t, num); removed != nil {
-			removed.DecRef(t)
-		}
-		return err
-	}
-	return nil
+	return hostdev.InstallExportedSyncFile(t, io, addr, "dmabuf", "virtio_gpu", func(flags uint32) ([]*hostdev.HostFence, error) {
+		return d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0), nil
+	})
 }

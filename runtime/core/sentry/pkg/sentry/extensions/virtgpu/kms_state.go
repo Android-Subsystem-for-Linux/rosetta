@@ -307,7 +307,7 @@ func (s *kmsState) connectHost(kmsSocket string) {
 	}
 	info, err := client.getDisplayInfo()
 	s.mu.Lock()
-	if !client.closed.Load() {
+	if !client.isClosed() {
 		s.client = client
 		s.reArmOnce.Do(func() {
 			go s.vblankReArmLoop()

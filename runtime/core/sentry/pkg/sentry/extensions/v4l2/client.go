@@ -3,11 +3,7 @@
 package v4l2
 
 import (
-	"sync"
-	"sync/atomic"
-
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
 
@@ -61,138 +57,51 @@ type videoEventSink interface {
 	onFatalError(err error)
 }
 
-type videoReply struct {
-	opcode uint32
-	data   []byte
-	fds    []int
-	err    error
-}
-
 // videoClient manages one bidirectional AF_UNIX SOCK_SEQPACKET connection to
 // DisplayTrade's <socketDir>/video server.
 type videoClient struct {
-	fd     atomic.Int32
-	sendMu sync.Mutex
-	sink   videoEventSink
-
-	seqCounter atomic.Uint32
-	pendMu     sync.Mutex
-	pending    map[uint32]chan videoReply
-	closed     bool
-
-	done chan struct{}
+	conn *hostdev.SeqpacketClient
+	sink videoEventSink
 }
 
 func dialVideoClient(socketPath string, sink videoEventSink) (*videoClient, error) {
-	fd, err := hostdev.DialSeqpacket(socketPath)
+	c := &videoClient{sink: sink}
+	conn, err := hostdev.DialSeqpacketClient(socketPath, hostdev.SeqpacketConfig{
+		MaxRecvSize: 4096,
+		MaxRecvFDs:  4,
+		OnMessage:   c.onMessage,
+		OnDisconnect: func(unexpected bool) {
+			if unexpected && c.sink != nil {
+				c.sink.onFatalError(linuxerr.EPIPE)
+			}
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	c := &videoClient{
-		sink:    sink,
-		pending: make(map[uint32]chan videoReply),
-		done:    make(chan struct{}),
-	}
-	c.fd.Store(int32(fd))
-	go c.readLoop(fd)
+	c.conn = conn
 	return c, nil
 }
 
-func (c *videoClient) close() {
-	fd := int(c.fd.Swap(-1))
-	if fd < 0 {
-		return
-	}
-	_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-	<-c.done
-	c.sendMu.Lock()
-	_ = unix.Close(fd)
-	c.sendMu.Unlock()
-}
+func (c *videoClient) close() { c.conn.Close() }
 
 func (c *videoClient) sendRaw(payload []byte, fds ...int) error {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
-	fd := int(c.fd.Load())
-	if fd < 0 {
-		return linuxerr.EPIPE
-	}
-	return hostdev.SendMsgRights(fd, payload, unix.MSG_NOSIGNAL, fds...)
+	return c.conn.Send(payload, fds...)
 }
 
-func (c *videoClient) call(payload []byte, fds ...int) (videoReply, error) {
-	seq := c.seqCounter.Add(1)
-	put32(payload, videoOffSeq, seq)
-	ch := make(chan videoReply, 1)
-	c.pendMu.Lock()
-	if c.closed {
-		c.pendMu.Unlock()
-		return videoReply{}, linuxerr.EPIPE
-	}
-	c.pending[seq] = ch
-	c.pendMu.Unlock()
-
-	if err := c.sendRaw(payload, fds...); err != nil {
-		c.pendMu.Lock()
-		delete(c.pending, seq)
-		c.pendMu.Unlock()
-		return videoReply{}, err
-	}
-	rep, ok := <-ch
-	if !ok {
-		return videoReply{}, linuxerr.EPIPE
-	}
-	if rep.err != nil {
-		hostdev.CloseFDs(rep.fds)
-		return videoReply{}, rep.err
-	}
-	return rep, nil
+func (c *videoClient) call(payload []byte, fds ...int) (hostdev.SeqpacketReply, error) {
+	return c.conn.Call(payload, videoOffSeq, fds...)
 }
 
-func (c *videoClient) readLoop(fd int) {
-	defer close(c.done)
-	buf := make([]byte, 4096)
-	oob := make([]byte, unix.CmsgSpace(4*4))
-	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil || n == 0 {
-			c.failPending(linuxerr.EPIPE)
-			if c.sink != nil && c.fd.Load() >= 0 {
-				c.sink.onFatalError(linuxerr.EPIPE)
-			}
-			return
-		}
-		fds, parseErr := hostdev.ParseUnixRights(oob[:oobn], nil)
-		if parseErr != nil {
-			continue
-		}
-		if n < videoMsgHdrSize {
-			hostdev.CloseFDs(fds)
-			continue
-		}
-		msg := make([]byte, n)
-		copy(msg, buf[:n])
-		c.dispatchMessage(msg, fds)
+func (c *videoClient) onMessage(sc *hostdev.SeqpacketClient, msg []byte, fds []int) {
+	if len(msg) < videoMsgHdrSize {
+		hostdev.CloseFDs(fds)
+		return
 	}
-}
-
-func (c *videoClient) dispatchMessage(msg []byte, fds []int) {
 	opcode := u32At(msg, videoOffOpcode)
 	switch opcode {
 	case videoRespOK, videoRespCaps:
-		seq := u32At(msg, videoOffSeq)
-		c.pendMu.Lock()
-		ch := c.pending[seq]
-		delete(c.pending, seq)
-		c.pendMu.Unlock()
-		if ch != nil {
-			ch <- videoReply{opcode: opcode, data: msg, fds: fds}
-		} else {
-			hostdev.CloseFDs(fds)
-		}
+		sc.DeliverReply(u32At(msg, videoOffSeq), msg, fds, nil)
 	case videoEvtInputDone:
 		hostdev.CloseFDs(fds)
 		if c.sink != nil && len(msg) >= videoEvtInputDoneSize {
@@ -271,16 +180,6 @@ func (c *videoClient) dispatchOutputReady(msg []byte, fds []int) {
 	})
 }
 
-func (c *videoClient) failPending(err error) {
-	c.pendMu.Lock()
-	c.closed = true
-	for seq, ch := range c.pending {
-		ch <- videoReply{err: err}
-		delete(c.pending, seq)
-	}
-	c.pendMu.Unlock()
-}
-
 func (c *videoClient) queryCaps() ([]codecCap, error) {
 	var req [videoMsgHdrSize]byte
 	put32(req[:], videoOffOpcode, videoCmdQueryCaps)
@@ -288,22 +187,22 @@ func (c *videoClient) queryCaps() ([]codecCap, error) {
 	if err != nil {
 		return nil, err
 	}
-	hostdev.CloseFDs(rep.fds)
-	if rep.opcode != videoRespCaps || len(rep.data) < videoRespCapsHdrSize {
+	hostdev.CloseFDs(rep.FDs)
+	if len(rep.Data) < videoRespCapsHdrSize || u32At(rep.Data, videoOffOpcode) != videoRespCaps {
 		return nil, linuxerr.EIO
 	}
-	count := int(u32At(rep.data, videoRespCapsOffCount))
-	if len(rep.data) < videoRespCapsHdrSize+count*videoCodecCapSize {
+	count := int(u32At(rep.Data, videoRespCapsOffCount))
+	if len(rep.Data) < videoRespCapsHdrSize+count*videoCodecCapSize {
 		return nil, linuxerr.EIO
 	}
 	caps := make([]codecCap, 0, count)
 	for i := range count {
 		off := videoRespCapsHdrSize + i*videoCodecCapSize
 		caps = append(caps, codecCap{
-			codecID:   u32At(rep.data, off+videoCapOffCodecID),
-			maxWidth:  u32At(rep.data, off+videoCapOffMaxWidth),
-			maxHeight: u32At(rep.data, off+videoCapOffMaxHeight),
-			flags:     u32At(rep.data, off+videoCapOffFlags),
+			codecID:   u32At(rep.Data, off+videoCapOffCodecID),
+			maxWidth:  u32At(rep.Data, off+videoCapOffMaxWidth),
+			maxHeight: u32At(rep.Data, off+videoCapOffMaxHeight),
+			flags:     u32At(rep.Data, off+videoCapOffFlags),
 		})
 	}
 	return caps, nil
@@ -381,9 +280,9 @@ func (c *videoClient) callOK(req []byte, fds ...int) error {
 	if err != nil {
 		return err
 	}
-	hostdev.CloseFDs(rep.fds)
-	if rep.opcode != videoRespOK || len(rep.data) < videoRespOKOffStatus+4 {
+	hostdev.CloseFDs(rep.FDs)
+	if len(rep.Data) < videoRespOKOffStatus+4 || u32At(rep.Data, videoOffOpcode) != videoRespOK {
 		return linuxerr.EIO
 	}
-	return errnoToError(int32(u32At(rep.data, videoRespOKOffStatus)))
+	return errnoToError(int32(u32At(rep.Data, videoRespOKOffStatus)))
 }
