@@ -91,6 +91,6 @@ flowchart TB
 
 ## 启动页素材管线
 
-角色原图归档在 `docs/design/`（经 Git LFS 托管，规则见 [`.gitattributes`](../../.gitattributes)）。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `docs/design/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster`。
+角色原图归档在 `docs/design/`。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `docs/design/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster`。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。
