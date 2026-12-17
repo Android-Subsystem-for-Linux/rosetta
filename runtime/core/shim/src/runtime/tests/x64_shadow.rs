@@ -127,3 +127,91 @@ fn an_unreported_base_write_drops_the_shadows_of_the_whole_artifact() {
     // 第二次读取使用 FNSTSW 之后的 RAX。
     assert_eq!(state.gpr[2], fixture.read(state.gpr[0] + 8) as u32 as u64);
 }
+
+#[test]
+fn hoisted_loop_shadow_uses_updated_preheader_base_and_resumes_at_every_word() {
+    let bytes = [
+        0x48, 0x83, 0xc3, 0x40, // add rbx, 0x40 (h-1 更新基址)
+        0x03, 0x43, 0x08, // add eax, [rbx+8] (h：单次访存循环头)
+        0x83, 0xe9, 0x01, // sub ecx, 1
+        0x75, 0xf8, // jne h
+    ];
+    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
+    let emitted = words(&artifact);
+    // 影子只在循环前装入一次（位于 RBX 更新之后），循环体内零装入。
+    assert_eq!(emitted.iter().filter(|&&w| w == load(29, 3)).count(), 1);
+    assert_eq!(shadow_accesses(&artifact), 1);
+    let prepare = |fixture: &mut Fixture, state: &mut Frame| {
+        fixture.write(BASE + 8, 999);
+        fixture.write(BASE + 0x40 + 8, 17);
+        state.gpr[0] = 5;
+        state.gpr[1] = 4;
+        state.gpr[3] = BASE;
+    };
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut state = fixture.state(PC, STACK);
+    prepare(&mut fixture, &mut state);
+    let code = fixture.publish(artifact);
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(
+        (state.gpr[0], state.gpr[1], state.gpr[3]),
+        (5 + 17 * 4, 0, BASE + 0x40)
+    );
+    drop(fixture);
+    Fixture::every_word_resumes(CAPACITY, PC, STACK, &bytes, prepare);
+}
+
+#[test]
+fn scratch_x25_shadow_survives_simd_and_x26_only_inc_adc_in_loop() {
+    let bytes = [
+        0x90, // nop (preheader h-1)
+        0xf2, 0x0f, 0x10, 0x47, 0x08, // movsd xmm0, [rdi+8] (h)
+        0xf2, 0x0f, 0x58, 0x46, 0x08, // addsd xmm0, [rsi+8]
+        0x03, 0x43, 0x08, // add eax, [rbx+8] (x25 影子跨 INC/ADC 存活)
+        0x41, 0xff, 0xc2, // inc r10d (仅破坏 x26)
+        0x41, 0x83, 0xd2, 0x00, // adc r10d, 0 (仅破坏 x26)
+        0x83, 0xe9, 0x01, // sub ecx, 1
+        0x75, 0xe7, // jne h
+    ];
+    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
+    let emitted = words(&artifact);
+    for carrier in [29u32, 30, 25] {
+        assert_eq!(
+            emitted
+                .iter()
+                .filter(|&&w| (w & 0xffe0_ffff) == (0x8b00_0360 | carrier))
+                .count(),
+            1,
+            "missing hoisted load for x{carrier}: {emitted:08x?}"
+        );
+    }
+    let prepare = |fixture: &mut Fixture, state: &mut Frame| {
+        fixture.write(BASE + 8, 1.5f64.to_bits());
+        fixture.write(BASE + 0x100 + 8, 2.25f64.to_bits());
+        fixture.write(BASE + 0x200 + 8, 11);
+        state.gpr[0] = 0xffff_fff8;
+        state.gpr[1] = 4;
+        state.gpr[3] = BASE + 0x200;
+        state.gpr[6] = BASE + 0x100;
+        state.gpr[7] = BASE;
+        state.gpr[10] = 10;
+    };
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut state = fixture.state(PC, STACK);
+    prepare(&mut fixture, &mut state);
+    let code = fixture.publish(artifact);
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!((state.gpr[0], state.gpr[1], state.gpr[10]), (36, 0, 15));
+    assert_eq!(
+        u64::from_le_bytes(state.q[0][..8].try_into().unwrap()),
+        3.75f64.to_bits()
+    );
+    drop(fixture);
+    Fixture::every_word_resumes(CAPACITY, PC, STACK, &bytes, prepare);
+}

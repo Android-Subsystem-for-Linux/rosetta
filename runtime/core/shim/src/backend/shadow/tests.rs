@@ -162,47 +162,31 @@ fn verification_requires_every_use_to_follow_a_load_on_all_paths() {
 
 #[test]
 fn a64_loop_allocates_free_gpr_shadow_and_saves_carrier() {
-    use crate::{
-        backend::Compiler,
-        frontend::Block,
-        source::{Isa, Source},
-        target::{A64Features, Target},
-    };
-    // 0x1000: LDR X1, [X0, #8]
-    // 0x1004: LDR X2, [X0, #16]
-    // 0x1008: ADD X3, X1, X2
-    // 0x100c: SUBS X4, X4, #1
-    // 0x1010: B.NE 0x1000
-    // 0x1014: RET
-    let words: [u32; 6] = [
-        0xf940_0401,
+    use crate::target::{A64Features, Target};
+    // 0x1000: LDR X1,[X0,#8]; LDR X2,[X0,#16]; ADD X3,X1,X2; SUBS X4,X4,#1; B.NE 0x1000; RET
+    let bytes: Vec<u8> = [
+        0xf940_0401u32,
         0xf940_0802,
         0x8b02_0023,
         0xf100_0484,
         0x54ff_ff81,
         0xd65f_03c0,
-    ];
-    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
     let features = A64Features::new(false, false);
-    let source = Source::new(Isa::A64, 0x1000, bytes).unwrap();
-    let block = Block::linear(source, features).unwrap();
-    let artifact =
-        Compiler::compile_block(block, Target::new(features, features).unwrap()).unwrap();
-    let emitted: Vec<u32> = artifact
-        .code()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .collect();
+    let emitted = compile_words(
+        Isa::A64,
+        0x1000,
+        &bytes,
+        Target::new(features, features).unwrap(),
+    );
     // 首个未使用 GPR 为 X5：入口保存 X5、循环内零 ADD X16, X27, X0、两次访存改用 [X5, #8/#16]。
-    let add_x5_x27_x0 = 0x8b00_0365u32;
-    let add_x16_x27_x0 = 0x8b00_0370u32;
-    assert!(emitted.contains(&add_x5_x27_x0), "{emitted:08x?}");
-    assert!(!emitted.contains(&add_x16_x27_x0), "{emitted:08x?}");
+    assert!(emitted.contains(&0x8b00_0365), "{emitted:08x?}");
+    assert!(!emitted.contains(&0x8b00_0370), "{emitted:08x?}");
     assert!(emitted.contains(&0xf940_04a1), "{emitted:08x?}"); // LDR X1, [X5, #8]
     assert!(emitted.contains(&0xf940_08a2), "{emitted:08x?}"); // LDR X2, [X5, #16]
-    // 入口存 X5 到 Frame，出口从 Frame 恢复 X5。
     let str_x5_frame = 0xf900_0385 | ((crate::state::Frame::register_offset(5) / 8) << 10);
     let ldr_x5_frame = 0xf940_0385 | ((crate::state::Frame::register_offset(5) / 8) << 10);
     assert!(emitted.contains(&str_x5_frame), "{emitted:08x?}");
@@ -211,85 +195,35 @@ fn a64_loop_allocates_free_gpr_shadow_and_saves_carrier() {
 
 #[test]
 fn x64_four_slot_shadows_use_x25_x26_and_respect_clobbers() {
-    use crate::{
-        backend::Compiler,
-        frontend::Block,
-        source::{Isa, Source},
-        target::{A64Features, Target, X64AddressWidth},
-    };
+    use crate::target::{A64Features, Target, X64AddressWidth};
     let features = A64Features::new(false, false);
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
 
     // 4 个不改写基址（RDI/RSI/RDX/R8）在循环内各访存两次，零 x25/x26 破坏指令。
-    // loop:
-    //   mov eax, [rdi+8];  mov eax, [rdi+16]
-    //   mov eax, [rsi+8];  mov eax, [rsi+16]
-    //   mov eax, [rdx+8];  mov eax, [rdx+16]
-    //   mov eax, [r8+8];   mov eax, [r8+16]
-    //   dec ecx; jne loop
     let loop4: [u8; 32] = [
         0x8b, 0x47, 0x08, 0x8b, 0x47, 0x10, 0x8b, 0x46, 0x08, 0x8b, 0x46, 0x10, 0x8b, 0x42, 0x08,
         0x8b, 0x42, 0x10, 0x41, 0x8b, 0x40, 0x08, 0x41, 0x8b, 0x40, 0x10, 0xff, 0xc9, 0x75, 0xe2,
         0x31, 0xc0,
     ];
-    let block = Block::linear(
-        Source::new(Isa::X64, 0x1000, loop4.as_slice()).unwrap(),
-        features,
-    )
-    .unwrap();
-    let artifact = Compiler::compile_block(block, target).unwrap();
-    let emitted: Vec<u32> = artifact
-        .code()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .collect();
-    // 四个影子载体 x29/x30/x25/x26 都应出现 `ADD Xcarrier, X27, Xbase` 装入。
+    let emitted = compile_words(Isa::X64, 0x1000, &loop4, target);
     for carrier in [29u32, 30, 25, 26] {
         assert!(
-            emitted
-                .iter()
-                .any(|&w| (w & 0xffe0_ffff) == (0x8b00_0360 | carrier)),
+            emitted.iter().any(|&w| is_carrier_load(w, carrier)),
             "missing shadow load for x{carrier}: {emitted:08x?}"
         );
     }
 
-    // 含 `div r9d`（破坏 x25/x26）的循环：x29/x30 仍装入且跨过 div，但若第 3/4 基址在
-    // div 前后仅各访存一次则 x25/x26 不得在未重装情况下跨 div 使用。
+    // 含 `div r9d`（破坏 x25/x26）的循环：x29/x30 仍装入且跨过 div，但 R8 不跨 div 占 x25/x26。
     let mixed: [u8; 30] = [
-        0x8b, 0x47, 0x08, // mov eax, [rdi+8]
-        0x8b, 0x46, 0x08, // mov eax, [rsi+8]
-        0x8b, 0x42, 0x08, // mov eax, [rdx+8]
-        0x41, 0x8b, 0x40, 0x08, // mov eax, [r8+8]
-        0x41, 0xf7, 0xf1, // div r9d (clobbers x25/x26, writes rax/rdx)
-        0x8b, 0x47, 0x10, // mov eax, [rdi+16]
-        0x8b, 0x46, 0x10, // mov eax, [rsi+16]
-        0x41, 0x8b, 0x40, 0x10, // mov eax, [r8+16]
-        0x75, 0xe4, // jne loop (-28)
-        0x31, 0xc0, // xor eax, eax
+        0x8b, 0x47, 0x08, 0x8b, 0x46, 0x08, 0x8b, 0x42, 0x08, 0x41, 0x8b, 0x40, 0x08, 0x41, 0xf7,
+        0xf1, 0x8b, 0x47, 0x10, 0x8b, 0x46, 0x10, 0x41, 0x8b, 0x40, 0x10, 0x75, 0xe4, 0x31, 0xc0,
     ];
-    let mixed_block = Block::linear(
-        Source::new(Isa::X64, 0x1000, mixed.as_slice()).unwrap(),
-        features,
-    )
-    .unwrap();
-    let mixed_artifact = Compiler::compile_block(mixed_block, target).unwrap();
-    let mixed_words: Vec<u32> = mixed_artifact
-        .code()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .collect();
-    // RDI/RSI 保留在 x29/x30；R8 在 div 前后各只出现一次，被 div 杀死故不分配 x25/x26。
+    let mixed_words = compile_words(Isa::X64, 0x1000, &mixed, target);
     for carrier in [29u32, 30] {
         assert!(
-            mixed_words
-                .iter()
-                .any(|&w| (w & 0xffe0_ffff) == (0x8b00_0360 | carrier)),
+            mixed_words.iter().any(|&w| is_carrier_load(w, carrier)),
             "x{carrier} should remain shadowed across div: {mixed_words:08x?}"
         );
     }
@@ -311,10 +245,305 @@ fn x64_four_slot_shadows_use_x25_x26_and_respect_clobbers() {
         );
     });
     assert!(shared_ok.verify(&ok_code, &[0]));
-    // 若在 word 3 登记为影子读点，verify 必须捕捉到 x25 已被 word 2 改写而拒绝。
     let shared_stale = Shadows {
         shared_reads: vec![(3, 1 << 2)],
         ..shared_ok
     };
     assert!(!shared_stale.verify(&ok_code, &[0]));
+}
+
+fn compile_words(isa: Isa, entry: u64, bytes: &[u8], target: crate::target::Target) -> Vec<u32> {
+    use crate::{backend::Compiler, frontend::Block, source::Source};
+    let source = Source::new(isa, entry, bytes).unwrap();
+    let block = Block::linear(source, target.guest_a64()).unwrap();
+    let artifact = Compiler::compile_block(block, target).unwrap();
+    artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect()
+}
+
+/// 找出循环主回边（目标最靠前的条件向后分支）的 `(branch_word_idx, loop_head_word_idx)`。
+fn backward_branch_span(words: &[u32]) -> (usize, usize) {
+    words
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &w)| {
+            let eff = effect(w, &[]);
+            (eff.falls_through && eff.branch.is_some_and(|offset| offset < 0)).then(|| {
+                let head = (idx as isize + (eff.branch.unwrap() / 4) as isize) as usize;
+                (idx, head)
+            })
+        })
+        .min_by_key(|&(_, head)| head)
+        .expect("missing conditional backward loop branch")
+}
+
+fn is_carrier_load(word: u32, carrier: u32) -> bool {
+    (word & 0xffe0_ffff) == (0x8b00_0360 | carrier)
+}
+
+fn assert_hoisted_carriers(words: &[u32], hoisted: &[u32], absent: &[u32]) {
+    let (branch, head) = backward_branch_span(words);
+    for &carrier in hoisted {
+        assert_eq!(
+            words[..head]
+                .iter()
+                .filter(|&&w| is_carrier_load(w, carrier))
+                .count(),
+            1,
+            "x{carrier} should hoist once before loop: {words:08x?}"
+        );
+        assert!(
+            !words[head..=branch]
+                .iter()
+                .any(|&w| is_carrier_load(w, carrier)),
+            "x{carrier} must not reload inside loop: {words:08x?}"
+        );
+    }
+    for &carrier in absent {
+        assert!(
+            !words.iter().any(|&w| is_carrier_load(w, carrier)),
+            "x{carrier} must not be allocated: {words:08x?}"
+        );
+    }
+}
+
+#[test]
+fn single_use_natural_loop_hoists_shadow_to_preheader_for_a64_and_x64() {
+    use crate::target::{A64Features, Target, X64AddressWidth};
+    let features = A64Features::new(false, false);
+
+    // A64：h-1 更新基址 X0，h 为单次访存自然循环头（无提升时得分 0 < A64_MIN_SCORE=8）。
+    // 0x1000: ADD  X0, X0, #64      (h-1 写 X0)
+    // 0x1004: LDR  X1, [X0, #8]     (h=1 循环头，仅一次访存)
+    // 0x1008: ADD  X2, X2, X1
+    // 0x100c: SUBS X4, X4, #1
+    // 0x1010: B.NE 0x1004
+    // 0x1014: RET
+    let a64_src: Vec<u8> = [
+        0x9101_0000u32,
+        0xf940_0401,
+        0x8b01_0042,
+        0xf100_0484,
+        0x54ff_ffa1,
+        0xd65f_03c0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let a64_words = compile_words(
+        Isa::A64,
+        0x1000,
+        &a64_src,
+        Target::new(features, features).unwrap(),
+    );
+    let (branch_idx, head_idx) = backward_branch_span(&a64_words);
+    let write_x0 = a64_words
+        .iter()
+        .position(|&w| w == 0x9101_0000)
+        .expect("missing ADD X0, X0, #64");
+    let add_x3_x27_x0 = 0x8b00_0363u32;
+    let hoist_positions: Vec<usize> = a64_words[..head_idx]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| (w == add_x3_x27_x0).then_some(i))
+        .collect();
+    assert_eq!(hoist_positions.len(), 1, "{a64_words:08x?}");
+    assert!(
+        write_x0 < hoist_positions[0] && hoist_positions[0] < head_idx,
+        "hoist must run after h-1 writes X0 and before loop label: write={write_x0}, hoist={}, head={head_idx}",
+        hoist_positions[0]
+    );
+    assert!(
+        !a64_words[head_idx..=branch_idx].contains(&add_x3_x27_x0),
+        "loop body must not reload hoisted shadow: {a64_words:08x?}"
+    );
+    assert!(
+        a64_words[head_idx..=branch_idx].contains(&0xf940_0461),
+        "loop body must read via [X3, #8]: {a64_words:08x?}"
+    );
+
+    // x64：h-1 更新 RBX，h 为单次访存自然循环头。
+    // 0x1000: add rbx, 0x40
+    // 0x1004: add eax, [rbx+8]
+    // 0x1007: sub ecx, 1
+    // 0x100a: jne 0x1004
+    // 0x100c: xor eax, eax
+    let x64_target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    let x64_src: [u8; 14] = [
+        0x48, 0x83, 0xc3, 0x40, 0x03, 0x43, 0x08, 0x83, 0xe9, 0x01, 0x75, 0xf8, 0x31, 0xc0,
+    ];
+    let x64_words = compile_words(Isa::X64, 0x1000, &x64_src, x64_target);
+    let (x_branch, x_head) = backward_branch_span(&x64_words);
+    let add_x29_x27_x3 = 0x8b03_037du32;
+    let write_rbx = x64_words[..x_head]
+        .iter()
+        .position(|&w| effect(w, &[]).writes & (1 << 3) != 0)
+        .expect("missing RBX write before loop");
+    let x_hoist: Vec<usize> = x64_words[..x_head]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| (w == add_x29_x27_x3).then_some(i))
+        .collect();
+    assert_eq!(x_hoist.len(), 1, "{x64_words:08x?}");
+    assert!(write_rbx < x_hoist[0] && x_hoist[0] < x_head);
+    assert!(!x64_words[x_head..=x_branch].contains(&add_x29_x27_x3));
+    assert!(
+        x64_words[x_head..=x_branch]
+            .iter()
+            .any(|&w| w & 0x0a00_0000 == 0x0800_0000 && ((w >> 5) & 31) == 29),
+        "loop body must use x29 shadow: {x64_words:08x?}"
+    );
+}
+
+#[test]
+fn multi_entry_and_external_entry_loop_headers_do_not_hoist() {
+    use crate::{
+        backend::aliases::Aliases,
+        frontend::Block,
+        source::Source,
+        target::{A64Features, Target, X64AddressWidth},
+    };
+    let features = A64Features::new(false, false);
+    let x64_target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+
+    // 1. 外部条件分支直接跳到循环头 0x1008（绕过 h-1=0x1004）：不得在 0x1008 标签前提升。
+    // 0x1000: test esi, esi; jz 0x1008; add rbx, 0x40;
+    // 0x1008: mov eax, [rbx+8]; mov edx, [rbx+16]; sub ecx, 1; jne 0x1008; xor eax, eax
+    let multi_head: [u8; 21] = [
+        0x85, 0xf6, 0x74, 0x04, 0x48, 0x83, 0xc3, 0x40, 0x8b, 0x43, 0x08, 0x8b, 0x53, 0x10, 0x83,
+        0xe9, 0x01, 0x75, 0xf5, 0x31, 0xc0,
+    ];
+    let words = compile_words(Isa::X64, 0x1000, &multi_head, x64_target);
+    let (branch_idx, head_idx) = backward_branch_span(&words);
+    let add_x29_x27_x3 = 0x8b03_037du32;
+    assert!(
+        !words[..head_idx].contains(&add_x29_x27_x3),
+        "multi-entry header must not hoist before label: {words:08x?}"
+    );
+    assert!(
+        words[head_idx..=branch_idx].contains(&add_x29_x27_x3),
+        "multi-entry header must load inside loop: {words:08x?}"
+    );
+
+    // 2. 外部跳转进入循环体中部 0x100c（不可约多入口）：不得提升。
+    let mid_entry: [u8; 19] = [
+        0x85, 0xf6, 0x74, 0x08, 0x90, 0x8b, 0x43, 0x08, 0x03, 0x43, 0x10, 0x90, 0x83, 0xe9, 0x01,
+        0x75, 0xf4, 0x31, 0xc0,
+    ];
+    let mid_words = compile_words(Isa::X64, 0x1000, &mid_entry, x64_target);
+    let (mid_branch, mid_head) = backward_branch_span(&mid_words);
+    assert!(!mid_words[..mid_head].contains(&add_x29_x27_x3));
+    assert!(mid_words[mid_head..=mid_branch].contains(&add_x29_x27_x3));
+
+    // 3. h-1 自身同时分支到 h 并落空到 h（A64 CBZ X1, +4）：分支会越过提升代码，不得提升。
+    let branch_to_next: Vec<u8> = [
+        0xb400_0021u32, // cbz x1, 0x1004
+        0xf940_0402,    // ldr x2, [x0, #8]
+        0xf100_0484,    // subs x4, x4, #1
+        0x54ff_ffc1,    // b.ne 0x1004
+        0xd65f_03c0,    // ret
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let bnext_words = compile_words(
+        Isa::A64,
+        0x1000,
+        &branch_to_next,
+        Target::new(features, features).unwrap(),
+    );
+    assert!(
+        !bnext_words
+            .iter()
+            .any(|&w| (w & 0xffe0_ffe0) == 0x8b00_0360 && (w & 31) != 16),
+        "branch-to-next preheader must not hoist single-use A64 loop: {bnext_words:08x?}"
+    );
+
+    // 4. 外部入口 entries 包含循环头 PC（h > 0）：Shadows::plan 不得计划提升。
+    let single_x64: [u8; 14] = [
+        0x48, 0x83, 0xc3, 0x40, 0x03, 0x43, 0x08, 0x83, 0xe9, 0x01, 0x75, 0xf8, 0x31, 0xc0,
+    ];
+    let block = Block::linear(
+        Source::new(Isa::X64, 0x1000, single_x64.as_slice()).unwrap(),
+        features,
+    )
+    .unwrap();
+    let (_, _, instructions, _, continuations) = block.into_parts();
+    let targets = BTreeSet::from([0x1004u64]);
+    let plan = Shadows::plan(
+        Isa::X64,
+        &instructions,
+        &[0x1000, 0x1004],
+        &targets,
+        &continuations,
+        &Aliases::default(),
+        &[],
+        &[],
+        x64_target,
+        true,
+    );
+    assert!(plan.hoist.iter().all(|&mask| mask == 0), "{plan:?}");
+}
+
+#[test]
+fn x64_scratch_shadows_survive_simd_fast_vector_mem_binary_and_independent_clobbers() {
+    use crate::target::{A64Features, Target, X64AddressWidth};
+    let features = A64Features::new(false, false);
+    let fast_target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+
+    // 1. 循环内含 SimdMemory(MOVSD/MOVDQU)、快速路径 Vector(ADDSD/MULSD/PXOR/PADDD)
+    //    与非融合内存 Binary(ADD eax,[r8+8]; ADD ecx,[rdx+16])：4 槽全部提升且循环内零装入。
+    // 0x1000: nop (preheader h-1)
+    // 0x1001: movsd xmm0,[rdi+8]; movdqu xmm1,[rsi+16]; addsd xmm0,[rdx+8]; mulsd xmm0,xmm0;
+    //         pxor xmm1,xmm1; paddd xmm1,[r8+16]; add eax,[r8+8]; add ecx,[rdx+16];
+    //         sub r9d,1; jne 0x1001; xor eax,eax
+    let simd_loop: [u8; 45] = [
+        0x90, 0xf2, 0x0f, 0x10, 0x47, 0x08, 0xf3, 0x0f, 0x6f, 0x4e, 0x10, 0xf2, 0x0f, 0x58, 0x42,
+        0x08, 0xf2, 0x0f, 0x59, 0xc0, 0x66, 0x0f, 0xef, 0xc9, 0x66, 0x41, 0x0f, 0xfe, 0x48, 0x10,
+        0x41, 0x03, 0x40, 0x08, 0x03, 0x4a, 0x10, 0x41, 0x83, 0xe9, 0x01, 0x75, 0xd6, 0x31, 0xc0,
+    ];
+    let simd_words = compile_words(Isa::X64, 0x1000, &simd_loop, fast_target);
+    assert_hoisted_carriers(&simd_words, &[29, 30, 25, 26], &[]);
+
+    // 2. 活标志非融合 INC + ADC 仅破坏 x26、保留 x25：第 3 基址仍提升进 x25，x26 不分配。
+    let x26_clobber: [u8; 29] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x8b, 0x53, 0x08, 0x41, 0xff, 0xc2, 0x41, 0x83,
+        0xd2, 0x00, 0x45, 0x8b, 0x41, 0x08, 0x41, 0x83, 0xeb, 0x01, 0x75, 0xe6, 0x31, 0xc0,
+    ];
+    let x26_words = compile_words(Isa::X64, 0x1000, &x26_clobber, fast_target);
+    assert_hoisted_carriers(&x26_words, &[29, 30, 25], &[26]);
+
+    // 3. BT 仅破坏 x25、保留 x26：第 3 基址仍提升进 x26，x25 不分配。
+    let x25_clobber: [u8; 27] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x8b, 0x53, 0x08, 0x41, 0x0f, 0xba, 0xe2, 0x03,
+        0x45, 0x8b, 0x41, 0x08, 0x41, 0x83, 0xeb, 0x01, 0x75, 0xe8, 0x31, 0xc0,
+    ];
+    let x25_words = compile_words(Isa::X64, 0x1000, &x25_clobber, fast_target);
+    assert_hoisted_carriers(&x25_words, &[29, 30, 26], &[25]);
+
+    // 4. fast_nan=false 时 MINPD 破坏 x25/x26，不得跨它保留；fast_nan=true 时 4 槽全部提升。
+    let minpd_loop: [u8; 28] = [
+        0x90, 0xf2, 0x0f, 0x10, 0x47, 0x08, 0xf2, 0x0f, 0x10, 0x4e, 0x08, 0xf2, 0x0f, 0x10, 0x52,
+        0x08, 0x66, 0x41, 0x0f, 0x5d, 0x40, 0x10, 0x41, 0x83, 0xe9, 0x01, 0x75, 0xe5,
+    ];
+    let fast_min = compile_words(Isa::X64, 0x1000, &minpd_loop, fast_target);
+    assert_hoisted_carriers(&fast_min, &[29, 30, 25, 26], &[]);
+    let slow_min = compile_words(
+        Isa::X64,
+        0x1000,
+        &minpd_loop,
+        fast_target.with_x64_fast_nan(false),
+    );
+    assert_hoisted_carriers(&slow_min, &[29, 30], &[25, 26]);
 }

@@ -51,10 +51,12 @@ impl Compiler {
             source.isa(),
             &instructions,
             &entries,
+            &targets,
             &continuations,
             &aliases,
             &dead_flags,
             &fused_flags,
+            target,
             true,
         );
         let fallback_aliases = (!shadows.is_empty()).then(|| aliases.clone());
@@ -97,10 +99,12 @@ impl Compiler {
                 source.isa(),
                 &instructions,
                 &entries,
+                &targets,
                 &continuations,
                 &base_aliases,
                 &dead_flags,
                 &fused_flags,
+                target,
                 false,
             );
             if !preserved.is_empty() {
@@ -423,6 +427,7 @@ impl Compiler {
             }
             // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
             if let Some(label) = self.labels.get(&instruction.pc).copied() {
+                self.shadow_hoist(position, instruction.pc);
                 if loop_heads.contains(&instruction.pc) {
                     self.align_loop_head(instruction.pc);
                 }

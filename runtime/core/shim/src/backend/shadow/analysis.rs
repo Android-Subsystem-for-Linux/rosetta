@@ -1,9 +1,13 @@
 //! 基址影子的 IR 级读写与控制流分析（同时支持 A64 与 x64）。
 use super::super::aliases::Aliases;
-use crate::{ir::*, source::Isa};
+use crate::{ir::*, source::Isa, target::X64FastRound};
 use std::collections::HashMap;
 
 pub(super) type Index = HashMap<u64, usize, foldhash::fast::FixedState>;
+
+pub(super) const CLOBBER_X25: u8 = 1 << 0;
+pub(super) const CLOBBER_X26: u8 = 1 << 1;
+const CLOBBER_BOTH: u8 = CLOBBER_X25 | CLOBBER_X26;
 
 /// 区域内向后的转移界出一个循环；嵌套越深权重越大。
 pub(super) fn weights(successors: &[[Option<usize>; 2]]) -> Vec<i64> {
@@ -176,10 +180,16 @@ pub(super) fn uses(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 {
             source: operand, ..
         }
         | Operation::X64Jump { target: operand } => bases = memory_base(operand),
-        Operation::Vector(vector) => {
+        Operation::Vector(vector)
+        | Operation::Vex {
+            operation: vector, ..
+        } => {
             if let Some(address) = vector_address(vector) {
                 bases = memory_base(&Operand::Memory(address));
             }
+        }
+        Operation::VexMemory { address, .. } => {
+            bases = memory_base(&Operand::Memory(*address));
         }
         _ => {}
     }
@@ -214,8 +224,24 @@ fn vector_address(vector: &VectorOp) -> Option<Address> {
         | VectorOp::FpBinary { right: source, .. }
         | VectorOp::DotProduct { right: source, .. }
         | VectorOp::Select { right: source, .. }
-        | VectorOp::Test { right: source, .. } => source,
-        VectorOp::Extract128 {
+        | VectorOp::Test { right: source, .. }
+        | VectorOp::Shift {
+            count: VectorCount::Source(source) | VectorCount::Lanes(source),
+            ..
+        } => source,
+        VectorOp::FromInteger {
+            source: Operand::Memory(address),
+            ..
+        }
+        | VectorOp::InsertGeneral {
+            source: Operand::Memory(address),
+            ..
+        }
+        | VectorOp::ExtractGeneral {
+            destination: Operand::Memory(address),
+            ..
+        }
+        | VectorOp::Extract128 {
             destination: VectorDestination::Memory(address),
             ..
         }
@@ -291,12 +317,17 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         | Operation::X64Bmi { destination, .. }
         | Operation::X64ShiftX { destination, .. }
         | Operation::X64Byteswap { destination, .. }
-        | Operation::X64BitPermute { destination, .. }
-        | Operation::Vector(
+        | Operation::X64BitPermute { destination, .. } => reg(destination),
+        Operation::Vector(vector)
+        | Operation::Vex {
+            operation: vector, ..
+        } => match vector {
             VectorOp::ToInteger { destination, .. }
             | VectorOp::ToGeneral { destination, .. }
-            | VectorOp::Mask { destination, .. },
-        ) => reg(destination),
+            | VectorOp::Mask { destination, .. } => reg(destination),
+            VectorOp::ExtractGeneral { destination, .. } => operand(destination),
+            _ => 0,
+        },
         Operation::Binary { destination, .. } => match destination {
             Some(BinaryDestination::Register(destination)) => reg(destination),
             _ => 0,
@@ -308,8 +339,7 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         | Operation::X64CarryBinary { destination, .. }
         | Operation::X64DoubleShift { destination, .. }
         | Operation::X64BitTest { destination, .. }
-        | Operation::X64Movbe { destination, .. }
-        | Operation::Vector(VectorOp::ExtractGeneral { destination, .. }) => operand(destination),
+        | Operation::X64Movbe { destination, .. } => operand(destination),
         Operation::X64Xadd {
             destination,
             source,
@@ -353,8 +383,6 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         | Operation::X64LockedBinary { .. }
         | Operation::X64DirectionFlag { .. }
         | Operation::X64ZeroUpper { .. }
-        | Operation::Vector(_)
-        | Operation::Vex { .. }
         | Operation::VexMemory { .. }
         | Operation::Mmx(_)
         | Operation::X87(_)
@@ -365,38 +393,70 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
     }
 }
 
-/// x64 共享暂存槽（`x25`/`x26`）的破坏判定：仅放行经逐文件核实绝不触碰 `x25`/`x26`
-/// 的操作，其余一律视作杀死两槽（发射后仍由 `Shadows::verify` 在真实机器码上兜底核对）。
-pub(super) fn clobbers_scratch25_26(operation: &Operation, dead_flags: bool, fused: bool) -> bool {
-    let safe = match operation {
+/// x64 共享暂存槽（`x25`/`x26`）的逐寄存器破坏位图：`CLOBBER_X25` 表示可能写 `x25`，
+/// `CLOBBER_X26` 表示可能写 `x26`。仅放行经逐发射器核实不触碰对应寄存器的操作，
+/// 其余保守视作破坏（发射后仍由 `Shadows::verify` 在真实机器码上兜底核对）。
+pub(super) fn x64_scratch_clobbers(
+    operation: &Operation,
+    dead_flags: bool,
+    fused: bool,
+    fast_nan: bool,
+    fast_round: X64FastRound,
+) -> u8 {
+    match operation {
         Operation::Binary {
-            destination: None, ..
-        } if fused => true,
+            destination,
+            left,
+            right,
+            ..
+        } => binary_scratch_clobbers(*destination, left, right, dead_flags, fused),
         Operation::X64Unary {
             kind: UnaryKind::Inc | UnaryKind::Dec,
-            destination: Operand::Value(Value::Register(Register::Gpr(0..=15))),
+            destination,
             ..
-        } if dead_flags => true,
-        Operation::Load { .. }
+        } => {
+            let dead = dead_flags
+                && matches!(
+                    destination,
+                    Operand::Value(Value::Register(Register::Gpr(0..=15)))
+                );
+            if fused || dead { 0 } else { CLOBBER_X26 }
+        }
+        Operation::X64CarryBinary { .. } => CLOBBER_X26,
+        Operation::X64Crc32 { destination, .. }
+            if !matches!(destination, Register::Gpr(0..=15)) =>
+        {
+            CLOBBER_X25
+        }
+        Operation::X64BitTest {
+            kind: BitTestKind::Test,
+            ..
+        } => CLOBBER_X25,
+        Operation::Vector(vector) => vector_scratch_clobbers(vector, false, fast_nan, fast_round),
+        Operation::Vex { operation, wide } => {
+            vector_scratch_clobbers(operation, *wide, fast_nan, fast_round)
+        }
+        Operation::X64Crc32 { .. }
+        | Operation::X64Unary {
+            kind: UnaryKind::Not | UnaryKind::Neg,
+            ..
+        }
+        | Operation::Load { .. }
         | Operation::Store { .. }
         | Operation::Prefetch { .. }
+        | Operation::SimdMemory { .. }
+        | Operation::VexMemory { .. }
+        | Operation::TlsRead { .. }
+        | Operation::TlsWrite { .. }
         | Operation::Move { .. }
         | Operation::Extend { .. }
         | Operation::Address { .. }
-        | Operation::Binary {
-            left: Operand::Value(_),
-            right: Operand::Value(_),
-            ..
-        }
-        | Operation::X64Unary {
-            kind: UnaryKind::Not | UnaryKind::Neg,
-            destination: Operand::Value(_),
-            ..
-        }
         | Operation::X64Cmov { .. }
         | Operation::X64Set { .. }
         | Operation::X64Push { .. }
         | Operation::X64Pop { .. }
+        | Operation::X64PushFlags { .. }
+        | Operation::X64PopFlags { .. }
         | Operation::X64Leave { .. }
         | Operation::X64Shift { .. }
         | Operation::X64Multiply { .. }
@@ -410,13 +470,96 @@ pub(super) fn clobbers_scratch25_26(operation: &Operation, dead_flags: bool, fus
         | Operation::X64SignFill { .. }
         | Operation::X64Byteswap { .. }
         | Operation::X64Movbe { .. }
+        | Operation::X64Rdtsc
+        | Operation::X64ZeroUpper { .. }
         | Operation::Exit {
             kind: ExitKind::Jump | ExitKind::Fallthrough,
             ..
         }
         | Operation::Pause
-        | Operation::Nop => true,
-        _ => false,
+        | Operation::Nop => 0,
+        _ => CLOBBER_BOTH,
+    }
+}
+
+fn binary_scratch_clobbers(
+    destination: Option<BinaryDestination>,
+    left: &Operand,
+    right: &Operand,
+    dead_flags: bool,
+    fused: bool,
+) -> u8 {
+    if fused {
+        return 0;
+    }
+    let other = match (left, right) {
+        (Operand::Value(_), Operand::Value(_)) => return 0,
+        (Operand::Memory(_), Operand::Value(other))
+        | (Operand::Value(other), Operand::Memory(_)) => other,
+        _ => return CLOBBER_BOTH,
     };
-    !safe
+    let writes_x25 = if destination == Some(BinaryDestination::LeftMemory) {
+        dead_flags
+            && !matches!(
+                other,
+                Value::Register(Register::Gpr(0..=15) | Register::Zero) | Value::Immediate(0)
+            )
+    } else {
+        !matches!(
+            other,
+            Value::Register(Register::Gpr(0..=15)) | Value::Immediate(_)
+        ) || (dead_flags && matches!(other, Value::Immediate(_)))
+    };
+    if writes_x25 { CLOBBER_X25 } else { 0 }
+}
+
+fn vector_scratch_clobbers(
+    vector: &VectorOp,
+    wide: bool,
+    fast_nan: bool,
+    fast_round: X64FastRound,
+) -> u8 {
+    use VectorOp::*;
+    let f2i = fast_round.float_to_integer();
+    let both_if_wide = if wide { CLOBBER_BOTH } else { CLOBBER_X25 };
+    match vector {
+        FpBinary {
+            kind: VectorFpBinary::Min | VectorFpBinary::Max,
+            ..
+        } if !fast_nan => CLOBBER_BOTH,
+        Predicate { .. } if !fast_nan => CLOBBER_X25,
+        Convert {
+            to: Width::Word, ..
+        } if !(fast_nan && f2i) => CLOBBER_BOTH,
+        PackedConvert { kind, .. } => {
+            let fast = match kind {
+                VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
+                    fast_round.integer_to_float()
+                }
+                VectorPackedConvert::SinglesToDoubles => fast_nan,
+                VectorPackedConvert::DoublesToSingles => fast_nan && f2i,
+            };
+            if fast { 0 } else { both_if_wide }
+        }
+        FromInteger { source, .. }
+            if !matches!(
+                source,
+                Operand::Value(
+                    Value::Register(Register::Gpr(0..=15) | Register::Zero) | Value::Immediate(0)
+                )
+            ) =>
+        {
+            CLOBBER_X25
+        }
+        ToInteger { .. } if f2i => CLOBBER_X25,
+        ToPackedInteger { .. } if !f2i => CLOBBER_BOTH,
+        Round { control, .. } if !f2i => {
+            (if control & 8 == 0 { CLOBBER_X25 } else { 0 }) | (if wide { CLOBBER_X26 } else { 0 })
+        }
+        Mask { .. } if wide => CLOBBER_X26,
+        Test { .. } => both_if_wide,
+        ToInteger { .. } | MinMax { .. } | Hash { .. } => CLOBBER_BOTH,
+        // 其余向量操作经逐发射器核实仅用 v16..v31 与 x16..x24，不写 x25/x26。
+        _ => 0,
+    }
 }
