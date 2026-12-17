@@ -49,7 +49,7 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`librosetta_activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为标准 `IME` 预编辑/提交/退格/回车事件经 `AgentBridge` 送达 `asl-guest-agent`。
+Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`librosetta_activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 
@@ -58,7 +58,7 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 | 子模式 | 协议与职责 | 适用场景 |
 | --- | --- | --- |
 | `--session-broker` | 在容器级 system D-Bus 注册最小 `org.freedesktop.login1`（`Manager`/`Seat`/`Session`、`TakeControl` 与限定白名单 `/dev/dri/card0` + `/dev/input/event0..3` 的 `TakeDevice`），生成 `/run/systemd/{seats,sessions,users}` 与 `/run/systemd/journal/stdout` 流转发（不创建 `/run/systemd/system`） | 所有无 systemd 容器内的 `libseat` / `wlroots` / `KWin` / `Mutter` 会话引导 |
-| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交）+ `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl`） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
+| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交，经单在途提交队列、纯提交合并与 `wl_display.sync` 屏障防合成器 `done` serial 竞态丢字，仅在状态变化时上报宿主）+ `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl`） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
 | `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` 直连 `AgentBridge` 桥接 Android 输入法 | Plasma Mobile / `kwin_wayland` |
 | `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑与提交）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成剪贴板与防休眠同步 | GNOME Shell / `mutter` |
 
@@ -87,7 +87,7 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 
 ## 现成桌面参考镜像
 
-仓库随附两套基于未修改 Debian Trixie ARM64 的开箱即用非 root 移动桌面定义（均以 UID 1000 `user` 运行会话、配置免密 `sudo`、移除无 FUSE 环境的 `org.freedesktop.portal.Documents.service`，并声明 `dev.rosetta.display=true`、`dev.rosetta.audio=true` 与 `dev.rosetta.allow-suid=true` 标签）：
+仓库随附两套基于未修改 Debian Trixie ARM64 的开箱即用非 root 移动桌面定义（均以 UID 1000 `user` 运行会话、配置免密 `sudo`、移除无 FUSE 与无对应容器硬件的后台常驻服务如 `portal.Documents`、`localsearch-3`/`Tracker3`、`gvfs-{afc,gphoto2,goa,mtp,udisks2}`、`evolution-dataserver`、硬件无关 `gsd-*`、`baloo`、`powerdevil` 与 `kmtpd5`，并声明 `dev.rosetta.display=true`、`dev.rosetta.audio=true` 与 `dev.rosetta.allow-suid=true` 标签）：
 
 - **Phosh 桌面**（[`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)）：内置 `phoc`、`phosh-core`、`xwayland`、`gnome-console`、`gnome-text-editor`、`gnome-calculator`、`nautilus` 与中文/Emoji 字体；
 - **Plasma Mobile 桌面**（[`tests/desktop/plasma-mobile/Dockerfile`](../../../tests/desktop/plasma-mobile/Dockerfile)）：基于现代非 `wlroots` 合成器 `kwin_wayland` 6 + `plasma-mobile`，内置 `dolphin`、`qmlkonsole`、`konsole`、`kalk`、`kwrite`、`breeze-icon-theme`、`qt6-svg-plugins`、`xwayland` 与中文/Emoji 字体，自动协商 `ABGR8888`/`XBGR8888` 命中 Tier 1 `RosettaLayer-0` 与硬件光标 `RosettaLayer-3` 直扫。

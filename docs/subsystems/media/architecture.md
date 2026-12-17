@@ -56,19 +56,19 @@ flowchart TB
 
 | 呈现层级 | 适用范围 | 合成与扫描输出机制 | 同步与释放语义 |
 | --- | --- | --- | --- |
-| **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；虚拟 KMS 的 4 个 DRM 平面（`Primary` + 2×`Overlay` + `Cursor`）直接映射 HWC `DEVICE` 硬件 Overlay（`ABGR8888`/`XBGR8888` 与非 blob `ARGB8888`/`XRGB8888` 3D `ColorBuffer` 均以标准 NDK `R8G8B8A8_UNORM` AHB 直扫，2D Dumb 与硬件解码视频帧同样免 GPU 二次合成；保留对非 NDK format `5` 的安全底线拦截），透传 `FB_DAMAGE_CLIPS` 局部脏区（`ASurfaceTransaction_setDamageRegion`）与 HDR10 静态元数据 | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；API 31+ 通过 `ASurfaceTransaction_setOnCommit` 在事务提交锁存后立即发出 `KMS_EVENT_FLIP_COMPLETE`（实现单 VSYNC 流水线化），同时将旧缓冲保留至 `OnComplete` 返回真实 `latchTime` 与硬件 `previousReleaseFenceFd` 再释放；API 29–30 在 `OnComplete` 完成翻页与释放 |
+| **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；虚拟 KMS 的 4 个 DRM 平面（`Primary` + 2×`Overlay` + `Cursor`）直接映射 HWC `DEVICE` 硬件 Overlay（`ABGR8888`/`XBGR8888` 与非 blob `ARGB8888`/`XRGB8888` 3D `ColorBuffer` 均以标准 NDK `R8G8B8A8_UNORM` AHB 直扫，2D Dumb 与硬件解码视频帧同样免 GPU 二次合成；保留对非 NDK format `5` 的安全底线拦截），透传 `FB_DAMAGE_CLIPS` 局部脏区（`ASurfaceTransaction_setDamageRegion`）、HDR10 静态元数据，并经 API 30+/31+ `ASurfaceTransaction_setFrameRateWithChangeStrategy` 在活跃期投票目标刷新率、空闲 200 ms 后撤销回 `0.0` | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；API 31+ 通过 `ASurfaceTransaction_setOnCommit` 在事务提交锁存后立即发出 `KMS_EVENT_FLIP_COMPLETE`（实现单 VSYNC 流水线化），同时将旧缓冲保留至 `OnComplete` 返回真实 `latchTime` 与硬件 `previousReleaseFenceFd` 再释放；API 29–30 在 `OnComplete` 完成翻页与释放 |
 | **Tier 2：`NativeEglPresenter`** | 超硬件 Overlay 能力、非 SurfaceFlinger 窗口（如 `SurfaceTexture`）或 `debug.rosetta.presenter=egl` 时降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`） | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
 
-可通过系统属性 `debug.rosetta.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无新 KMS 提交时自动停止请求 `AChoreographer` 回调，保持零空闲 VSYNC 唤醒。
+可通过系统属性 `debug.rosetta.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无新 KMS 提交时自动停止请求 `AChoreographer` 回调并在 200 ms 冷却后撤销刷新率投票，回归无限 `ALooper_pollOnce(-1)` 阻塞保持零空闲唤醒；在支持 PowerHAL 提示会话的 API 33+ 设备上，`rosetta-vsync` 经 `dlsym` 打开进程内 `APerformanceHintSession` 按帧上报实际帧耗（无 HAL 支持时平滑静默降级）。
 
 ## 全链路显式同步（`sync_file` 与 `drm_syncobj`）
 
 虚拟 KMS 扫描输出与 3D 渲染采用标准 Linux `sync_file` 与 `drm_syncobj` 显式同步：
 
-1. **客户端渲染同步**：客体合成器（如 `phoc`、`kwin_wayland`、`mutter`）渲染到 `gbm_surface` 后，通过 `eglDupNativeFenceFDANDROID` 导出硬件 `sync_file` FD，附着在原子提交的 `IN_FENCE_FD` 属性上（或依赖 GEM 隐式写围栏）；
+1. **客户端渲染同步（原生 `sync_file` Out-Fence）**：宿主 GLES（`eglDupNativeFenceFDANDROID`）与 Vulkan（`VK_KHR_external_fence_fd` `vkGetFenceFdKHR`）将真实内核 `sync_file` FD 登记到 `ExternalObjectManager`（上下文销毁时按 `ctxId` 自动回收未消费项），客体经 `GFXSTREAM_ACQUIRE_SYNC` + `kShareableOut` 直接导出为客体 `sync_file` 或 `drm_syncobj`，跳过 `SyncThread` + `eventfd` 桥接；客体 `eglClientWaitSyncKHR` 与 `eglGetSyncAttribKHR` 直接本地 `poll(2)`，零 ASG 往返；
 2. **原子提交与 HWC 围栏直通**：Sentry 将 `IN_FENCE_FD` 解析为宿主 `sync_file` 或 `eventfd` 随 `KMS_OP_ATOMIC_COMMIT`（`SCM_RIGHTS`）交给 `KmsServer`，并同步签发 `OUT_FENCE_PTR` 对应的 `sync_file` FD 返回客体；真实 `sync_file` 直接透传至 `ASurfaceTransaction_setBuffer` 在 HWC 硬件侧等待，非 `sync_file` 等待对象由 `KmsServer` 异步等待后提交；
 3. **VSYNC 流水线完成与释放反馈**：API 31+ 上，`SurfaceControlPresenter` 在 `ASurfaceTransaction_setOnCommit` 触发即回传 `FrameResult::Committed`，`KmsServer` 立刻向客体发出 `KMS_EVENT_FLIP_COMPLETE`（触发 `DRM_EVENT_FLIP_COMPLETE` 与 `OUT_FENCE_PTR`）并将旧平面缓冲记入 `pending_release` 队列，待 `OnComplete` 回调携带真实硬件 `previousReleaseFenceFd` 到达后再释放引用，使客体合成器能在单个 VSYNC 周期内持续推进下一帧（API 29–30 回退至 `OnComplete` 单阶段完成）；附着窗口后的首帧锁存还会置位 `DisplayState.firstFramePresented`，供前端无缝转场精确对齐撤罩时机；
-4. **窗口分离回落**：当 Android `DisplayScreen` 离开前台（`attached=false`）时，`KmsServer` 按真实屏幕刷新周期驱动定时翻页回执，确保后台运行的桌面会话不卡死、重新打开 `DisplayScreen` 瞬时恢复画面。
+4. **窗口分离回落**：当 Android `DisplayScreen` 离开前台（`attached=false`）时，`KmsServer` 将离线配速降至 4 Hz（`250 ms`）防止后台桌面持续按 120 Hz 空转；重新附着时立即重置 `pace_timer` 零延迟唤醒恢复画面。
 
 ## Kumquat 并发模型与统一 `virtio-gpu-asg` 共享环
 
@@ -76,7 +76,7 @@ flowchart TB
 
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径堆分配；
 - **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`，无条件启用 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 使无硬件 Vulkan 设备也可通过 `RingBlob::CreateWithShmem` 导出 ASG memfd；`VirtioGpuFrontend` 使用 `mStateMutex` 保护资源/上下文表并在锁外执行销毁；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行资源回收与经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑；
-- **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环，消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，小包 `writeFully`（≤ 256 KiB）走 Type-1 异步合批快径，宿客体全路径使用 Dekker `SEQ_CST` 握手、分级退避（防音频线程饥饿）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
+- **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环，消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，小包 `writeFully`（≤ 256 KiB）走 Type-1 异步合批快径，宿客体全路径使用 Dekker `SEQ_CST` 握手、有界纯用户态自旋（客体 500 µs + 指数 `usleep`，宿主 200 µs + `eventfd` 休眠，全路径零 `sched_yield`）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
 
 ## 关键架构边界与决策依据
 
