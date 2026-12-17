@@ -1,14 +1,11 @@
 package com.github.asl.rosetta
 
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
-import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.BossDatabase
@@ -16,7 +13,6 @@ import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.TradeFactory
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.sys.core.ExecutorTrade
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
@@ -69,18 +65,13 @@ class TradeFactoryTest {
     @Test
     fun genericEmployeeLifecycleDoesNotRequireABusinessTradeTable() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "generic-trade-" + UUID.randomUUID()).apply { mkdirs() }
-        val context = DatabaseContext(app, directory)
+        val directory = TestFixtures.tempDir(app.cacheDir, "generic-trade")
+        val context = TestFixtures.DatabaseContext(app, directory)
         val trades = TradeFactoryRegistry.discover(app)
         val database = BossDatabase.open(context)
         val store = database.employeeStore(trades)
         val manager = EmployeeManager(context, store, this)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
-        val launch = EmployeeLaunch(
-            EmployeeId(UUID.randomUUID().toString()),
-            factory.key,
-            ExecutorArguments(2),
-        )
+        val launch = TestFixtures.executorLaunch()
         try {
             manager.reserve(launch, null, null)
             val connected = manager.connect(launch)
@@ -110,18 +101,13 @@ class TradeFactoryTest {
     @Test
     fun anotherManagerAdoptsTheOriginalEmployeeAndBinder() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "adopt-trade-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = TestFixtures.tempDir(app.cacheDir, "adopt-trade")
         val trades = TradeFactoryRegistry.discover(app)
-        val database = BossDatabase.open(DatabaseContext(app, directory))
+        val database = BossDatabase.open(TestFixtures.DatabaseContext(app, directory))
         val store = database.employeeStore(trades)
         val original = EmployeeManager(app, store, this)
         val replacement = EmployeeManager(app, store, this)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
-        val launch = EmployeeLaunch(
-            EmployeeId(UUID.randomUUID().toString()),
-            factory.key,
-            ExecutorArguments(2),
-        )
+        val launch = TestFixtures.executorLaunch()
         try {
             original.reserve(launch, null, null)
             val connected = original.connect(launch)
@@ -152,18 +138,13 @@ class TradeFactoryTest {
     @Test
     fun lostBindingPublishesFailureBeforeRetiringDependents() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "lost-trade-" + UUID.randomUUID()).apply { mkdirs() }
-        val context = DatabaseContext(app, directory, loseBinding = true)
+        val directory = TestFixtures.tempDir(app.cacheDir, "lost-trade")
+        val context = LosingBindingContext(app, directory)
         val trades = TradeFactoryRegistry.discover(app)
         val database = BossDatabase.open(context)
         val store = database.employeeStore(trades)
         val manager = EmployeeManager(context, store, this)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
-        val launch = EmployeeLaunch(
-            EmployeeId(UUID.randomUUID().toString()),
-            factory.key,
-            ExecutorArguments(2),
-        )
+        val launch = TestFixtures.executorLaunch()
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->
             assertTrue(runCatching { manager.callEmployee(id) { it.connect() } }.isFailure)
@@ -185,22 +166,14 @@ class TradeFactoryTest {
         }
     }
 
-    private class DatabaseContext(
-        base: Context,
-        private val directory: File,
-        private val loseBinding: Boolean = false,
-    ) : ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-
-        override fun getDatabasePath(name: String): File = File(directory, name)
-
+    private class LosingBindingContext(base: Context, directory: File) :
+        TestFixtures.DatabaseContext(base, directory) {
         override fun bindService(
             service: Intent,
             flags: Int,
             executor: Executor,
             conn: ServiceConnection,
         ): Boolean {
-            if (!loseBinding) return super.bindService(service, flags, executor, conn)
             executor.execute { conn.onServiceDisconnected(requireNotNull(service.component)) }
             return true
         }

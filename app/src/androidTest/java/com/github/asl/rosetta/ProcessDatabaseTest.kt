@@ -1,13 +1,6 @@
 package com.github.asl.rosetta
 
 import android.app.ActivityManager
-import android.content.ComponentName
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
-import android.content.ServiceConnection
-import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.hosted.ExecutorArguments
@@ -17,21 +10,14 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.parcel.process.TradeKey
-import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
 import com.github.asl.process.BossDatabase
-import com.github.asl.process.BossService
 import com.github.asl.process.EmployeeStore
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.sys.core.SentryListener
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,9 +29,9 @@ class ProcessDatabaseTest {
     @Test
     fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "employee-db-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = TestFixtures.tempDir(app.cacheDir, "employee-db")
         val trades = TradeFactoryRegistry.discover(app)
-        val context = DatabaseContext(app, directory)
+        val context = TestFixtures.DatabaseContext(app, directory)
         var database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
         val executor = EmployeeId(UUID.randomUUID().toString())
@@ -66,16 +52,7 @@ class ProcessDatabaseTest {
             assertEquals(executor, store.named("child-test")?.id)
             assertTrue(
                 runCatching {
-                    store.reserve(
-                        EmployeeLaunch(
-                            EmployeeId(UUID.randomUUID().toString()),
-                            TradeKey("executor"),
-                            ExecutorArguments(2),
-                        ),
-                        components,
-                        owner,
-                        "child-test",
-                    )
+                    store.reserve(TestFixtures.executorLaunch(), components, owner, "child-test")
                 }.exceptionOrNull() is EmployeeStore.NameTaken,
             )
 
@@ -95,11 +72,7 @@ class ProcessDatabaseTest {
             store.stopping(executor)
             assertTrue(store.dead(executor, executorComponent))
             store.retire(executor)
-            val generic = EmployeeLaunch(
-                EmployeeId(UUID.randomUUID().toString()),
-                TradeKey("executor"),
-                ExecutorArguments(2),
-            )
+            val generic = TestFixtures.executorLaunch()
             assertEquals("employee2", store.reserve(generic, listOf("employee2"), null, null))
             assertEquals(generic, store.get(generic.id)?.launch)
             assertNull(store.get(generic.id)?.parent)
@@ -112,9 +85,9 @@ class ProcessDatabaseTest {
     @Test
     fun deviceBootRetiresEmployees() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "employee-boot-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = TestFixtures.tempDir(app.cacheDir, "employee-boot")
         val trades = TradeFactoryRegistry.discover(app)
-        val context = DatabaseContext(app, directory)
+        val context = TestFixtures.DatabaseContext(app, directory)
         val database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
         try {
@@ -143,35 +116,22 @@ class ProcessDatabaseTest {
         check(File(root, "bin/busybox").canExecute()) {
             "Provide the rootfs fixture before running this test"
         }
-        withBoss(app) { boss ->
+        UpstreamGuest.withBoss(app) { guest ->
+            val boss = guest.boss
+            boss.listEmployees()
             val bossPid = app.getSystemService(ActivityManager::class.java)
                 .runningAppProcesses.single {
                     it.processName == app.packageName + ":boss"
                 }.pid
             assertNoGoRuntime(bossPid)
             val id = "decorfs-rootfs-" + UUID.randomUUID()
-            val container = GuestContainer.create(boss, id, decorFSRootSpec(root))
+            val spec = TestFixtures.ociSpec(root, listOf("/bin/busybox", "true"))
+            val container = GuestContainer.create(boss, id, spec)
             try {
-                val exit = CompletableDeferred<Int>()
-                container.addListener(object : SentryListener {
-                    override fun onExit(code: Int) {
-                        exit.complete(code)
-                    }
-                })
-                val stdio = mutableListOf<ParcelFileDescriptor?>()
-                try {
-                    repeat(3) {
-                        stdio +=
-                            ParcelFileDescriptor.open(
-                                File("/dev/null"),
-                                ParcelFileDescriptor.MODE_READ_WRITE,
-                            )
-                    }
-                    container.start(stdio.toTypedArray())
-                } finally {
-                    stdio.forEach { it?.close() }
+                val exitCode = TestFixtures.awaitExit(container, timeout = 60.seconds) {
+                    container.startWithDevNull()
                 }
-                assertEquals(0, withTimeout(60.seconds) { exit.await() })
+                assertEquals(0, exitCode)
                 val found = boss.find(id)
                 assertNotNull(found)
                 assertNoGoRuntime(Process.myPid())
@@ -184,48 +144,8 @@ class ProcessDatabaseTest {
         assertTrue("Missing decorfs state at ${state.path}", state.isFile)
     }
 
-    private fun decorFSRootSpec(root: File): String = Json.encodeToString(
-        OciSpec(
-            "1.0.2",
-            OciSpec.Root(root.absolutePath),
-            OciSpec.Process("/", listOf("/bin/busybox", "true")),
-        ),
-    )
-
-    private suspend fun <T> withBoss(context: Context, action: suspend (Boss) -> T): T {
-        val ready = CompletableDeferred<Boss>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                ready.complete(BossBinder.asClient(binder))
-            }
-
-            override fun onServiceDisconnected(name: ComponentName) = Unit
-        }
-        check(
-            context.bindService(
-                Intent(context, BossService::class.java),
-                connection,
-                Context.BIND_AUTO_CREATE,
-            ),
-        )
-        try {
-            val boss = withTimeout(30.seconds) { ready.await() }
-            boss.listEmployees()
-            return action(boss)
-        } finally {
-            context.unbindService(connection)
-        }
-    }
-
     private fun assertNoGoRuntime(pid: Int) {
         val maps = File("/proc/$pid/maps").readText()
         assertFalse("Go runtime loaded into management/UI PID $pid", maps.contains("libgojni.so"))
-    }
-
-    private class DatabaseContext(base: Context, private val directory: File) :
-        ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-
-        override fun getDatabasePath(name: String): File = File(directory, name)
     }
 }

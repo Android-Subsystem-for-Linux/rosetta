@@ -1,6 +1,5 @@
 package com.github.asl.rosetta
 
-import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.process.Boss
@@ -9,9 +8,7 @@ import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -53,8 +50,8 @@ class RunscWaitTest {
                 File(directory, "ready.json").writeText(
                     Json.encodeToString(Containers(runningID, stoppedID, sentryDeathID, sentryPID)),
                 )
-                withTimeout(120.seconds) {
-                    while (!File(directory, "done").exists()) delay(50.milliseconds)
+                TestFixtures.awaitCondition(timeout = 120.seconds, interval = 50.milliseconds) {
+                    File(directory, "done").exists()
                 }
                 assertEquals(143, awaitStoppedExitCode(guest.boss, runningID))
                 assertEquals(37, awaitStoppedExitCode(guest.boss, stoppedID))
@@ -78,16 +75,11 @@ class RunscWaitTest {
         root: String,
         vararg arguments: String,
     ): GuestContainer {
-        val spec = OciSpec(
-            "1.0.2",
-            OciSpec.Root(root),
-            OciSpec.Process("/", listOf("/bin/busybox") + arguments),
-        )
-        val container = GuestContainer.create(boss, id, Json.encodeToString(spec))
+        val spec = TestFixtures.ociSpec(File(root), listOf("/bin/busybox") + arguments)
+        val container = GuestContainer.create(boss, id, spec)
         var started = false
         try {
-            ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                .use { fd -> container.start(arrayOf(fd, fd, fd)) }
+            container.startWithDevNull()
             started = true
             return container
         } finally {
@@ -96,25 +88,20 @@ class RunscWaitTest {
     }
 
     private suspend fun awaitStoppedExitCode(boss: Boss, id: String): Int =
-        withTimeout(30.seconds) {
-            var exitCode: Int?
-            do {
-                val named = checkNotNull(boss.find(id)) { "Container missing: $id" }
-                val endpoint = named.endpoint
-                exitCode = if (endpoint == null) {
-                    named.info.exitCode
-                } else {
-                    try {
-                        SentryControlBinder.asClient(endpoint).state()
-                            .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
-                    } catch (_: android.os.DeadObjectException) {
-                        // The boss publishes the exit code after Binder death.
-                        null
-                    }
+        TestFixtures.awaitUntil(interval = 50.milliseconds) {
+            val named = checkNotNull(boss.find(id)) { "Container missing: $id" }
+            val endpoint = named.endpoint
+            if (endpoint == null) {
+                named.info.exitCode
+            } else {
+                try {
+                    SentryControlBinder.asClient(endpoint).state()
+                        .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
+                } catch (_: android.os.DeadObjectException) {
+                    // The boss publishes the exit code after Binder death.
+                    null
                 }
-                if (exitCode == null) delay(50.milliseconds)
-            } while (exitCode == null)
-            exitCode
+            }
         }
 
     @Serializable

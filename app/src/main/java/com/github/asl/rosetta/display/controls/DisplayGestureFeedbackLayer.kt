@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -256,52 +257,18 @@ internal object DisplayGestureFeedbackLayer {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (oneShotRightClick) {
-                Row(
-                    modifier = Modifier
-                        .clip(PillShape)
-                        .background(tokens.primary)
-                        .clickable(onClick = onCancelOneShotRightClick)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = DisplayIcons.TouchPointer,
-                        contentDescription = null,
-                        tint = tokens.onPrimary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.display_one_shot_right_banner),
-                        color = tokens.onPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                PrimaryBannerPill(
+                    icon = DisplayIcons.TouchPointer,
+                    text = stringResource(R.string.display_one_shot_right_banner),
+                    onClick = onCancelOneShotRightClick,
+                )
             }
             if (dragLocked) {
-                Row(
-                    modifier = Modifier
-                        .clip(PillShape)
-                        .background(tokens.primary)
-                        .clickable(onClick = onReleaseDragLock)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = DisplayIcons.DragLock,
-                        contentDescription = null,
-                        tint = tokens.onPrimary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.display_drag_lock_banner),
-                        color = tokens.onPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                PrimaryBannerPill(
+                    icon = DisplayIcons.DragLock,
+                    text = stringResource(R.string.display_drag_lock_banner),
+                    onClick = onReleaseDragLock,
+                )
             }
             if (zoom > 1.02f) {
                 val pct = String.format(Locale.US, "%.1f×", zoom)
@@ -335,6 +302,33 @@ internal object DisplayGestureFeedbackLayer {
                     )
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun PrimaryBannerPill(icon: ImageVector, text: String, onClick: () -> Unit) {
+        val tokens = RosettaTheme.tokens
+        Row(
+            modifier = Modifier
+                .clip(PillShape)
+                .background(tokens.primary)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tokens.onPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = text,
+                color = tokens.onPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

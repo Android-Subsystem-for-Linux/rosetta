@@ -2,16 +2,12 @@ package com.github.asl.rosetta
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,13 +68,9 @@ class UpstreamGuestTest {
                     )
                 }
                 try {
-                    withTimeout(15.seconds) {
-                        val output = File(directory, "stdout.log")
-                        while (!output.exists() ||
-                            output.readText() != "entered"
-                        ) {
-                            delay(20.milliseconds)
-                        }
+                    val output = File(directory, "stdout.log")
+                    TestFixtures.awaitCondition(timeout = 15.seconds) {
+                        output.exists() && output.readText() == "entered"
                     }
                 } finally {
                     withTimeout(10.seconds) { execution.cancelAndJoin() }
@@ -104,20 +96,7 @@ class UpstreamGuestTest {
         assertTrue(failed.completed.isEmpty())
     }
 
-    private fun directory(): File = File(context.filesDir, "guest-runner-${UUID.randomUUID()}")
-        .apply { check(mkdirs()) }
+    private fun directory(): File = TestFixtures.tempDir(context.filesDir, "guest-runner")
 
-    private fun spec(script: String): String {
-        val root = File(context.filesDir, "runsc-integration")
-        check(File(root, "bin/busybox").canExecute()) {
-            "Provide the ordinary rootfs fixture first"
-        }
-        return Json.encodeToString(
-            OciSpec(
-                "1.0.2",
-                OciSpec.Root(root.absolutePath),
-                OciSpec.Process("/", listOf("/bin/busybox", "sh", "-c", script)),
-            ),
-        )
-    }
+    private fun spec(script: String): String = TestFixtures.runscShellSpec(context, script)
 }

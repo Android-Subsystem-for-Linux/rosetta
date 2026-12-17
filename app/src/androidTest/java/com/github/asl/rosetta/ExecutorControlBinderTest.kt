@@ -1,28 +1,19 @@
 package com.github.asl.rosetta
 
 import android.app.Application
-import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.process.Boss
-import com.github.asl.proto.hosted.ExecOverrides
-import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
-import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionListener
 import java.io.File
 import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -37,7 +28,7 @@ class ExecutorControlBinderTest {
             val initPid = requireNotNull(initExecutor.pid)
             awaitComm(initPid, "busybox")
 
-            assertEquals(0, execAndWait(container, "/bin/busybox", "true"))
+            assertEquals(0, container.execAndWait("/bin/busybox", "true"))
             val idle = awaitExecutors(boss, container, ExecutorPhase.IDLE).single()
             val idlePid = requireNotNull(idle.pid)
             awaitComm(idlePid, "swapper")
@@ -58,7 +49,7 @@ class ExecutorControlBinderTest {
                         "/bin/busybox cat $dir/item-\$i.txt >/dev/null || exit 1; " +
                         "done"
                 repeat(3) {
-                    assertEquals(0, execAndWait(container, "/bin/busybox", "sh", "-c", script))
+                    assertEquals(0, container.execAndWait("/bin/busybox", "sh", "-c", script))
                 }
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
             } finally {
@@ -73,17 +64,8 @@ class ExecutorControlBinderTest {
             val beforeActive = awaitExecutors(boss, container, ExecutorPhase.ACTIVE)
                 .map { it.id }
                 .toSet()
-            val pipe = ParcelFileDescriptor.createPipe()
+            val (session, writeEnd) = container.holdCatExec()
             try {
-                val session = pipe[0].use { input ->
-                    openDevNull().use { output ->
-                        container.exec(
-                            container.id,
-                            execRequest("/bin/busybox", "cat").toByteArray(),
-                            arrayOf(input, output, output),
-                        )
-                    }
-                }
                 val exited = CompletableDeferred<Int>()
                 session.addListener(
                     object : ExecSessionListener {
@@ -92,25 +74,23 @@ class ExecutorControlBinderTest {
                         }
                     },
                 )
-                val victim = withTimeout(TIMEOUT) {
-                    var found: EmployeeInfo? = null
-                    while (found == null) {
-                        found = executorsByPhase(boss, container, ExecutorPhase.ACTIVE)
-                            .firstOrNull { it.id !in beforeActive && it.pid != null }
-                        if (found == null) delay(POLL_INTERVAL)
-                    }
-                    found
+                val victim = TestFixtures.awaitUntil {
+                    TestFixtures.executorsByPhase(
+                        container,
+                        boss.listEmployees(),
+                        ExecutorPhase.ACTIVE,
+                    ).firstOrNull { it.id !in beforeActive && it.pid != null }
                 }
                 Process.killProcess(requireNotNull(victim.pid))
-                val exitCode = withTimeout(TIMEOUT) { exited.await() }
+                val exitCode = withTimeout(TestFixtures.DEFAULT_TIMEOUT) { exited.await() }
                 assertNotEquals(0, exitCode)
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
-                assertEquals(0, execAndWait(container, "/bin/busybox", "true"))
+                assertEquals(0, container.execAndWait("/bin/busybox", "true"))
                 assertTrue(
                     boss.listEmployees().none { it.id == victim.id && it.pid == victim.pid },
                 )
             } finally {
-                pipe.forEach { runCatching { it.close() }.onFailure {} }
+                runCatching { writeEnd.close() }.onFailure {}
             }
         }
     }
@@ -121,21 +101,17 @@ class ExecutorControlBinderTest {
         val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
         UpstreamGuest.withBoss(app) { guest ->
             val id = "executor-binder-${UUID.randomUUID()}"
-            val spec = OciSpec(
-                ociVersion = "1.0.2",
-                root = OciSpec.Root(root.absolutePath),
-                process = OciSpec.Process(
-                    cwd = "/",
-                    args = listOf("/bin/busybox", "sleep", "300"),
-                ),
+            val spec = TestFixtures.ociSpec(
+                root = root,
+                args = listOf("/bin/busybox", "sleep", "300"),
                 mounts = listOf(
                     OciSpec.Mount("/proc", "proc"),
                     OciSpec.Mount("/dev", "devtmpfs"),
                 ),
             )
-            val container = GuestContainer.create(guest.boss, id, Json.encodeToString(spec))
+            val container = GuestContainer.create(guest.boss, id, spec)
             try {
-                openDevNull().use { fd -> container.start(arrayOf(fd, fd, fd)) }
+                container.startWithDevNull()
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 block(guest.boss, container, root)
             } finally {
@@ -144,69 +120,19 @@ class ExecutorControlBinderTest {
         }
     }
 
-    private suspend fun execAndWait(container: GuestContainer, vararg argv: String): Int {
-        val session = openDevNull().use { fd ->
-            container.exec(container.id, execRequest(*argv).toByteArray(), arrayOf(fd, fd, fd))
-        }
-        return awaitExit(session)
-    }
-
-    private suspend fun awaitExit(session: ExecSessionControl): Int {
-        val exited = CompletableDeferred<Int>()
-        session.addListener(
-            object : ExecSessionListener {
-                override fun onExit(code: Int) {
-                    exited.complete(code)
-                }
-            },
-        )
-        return withTimeout(TIMEOUT) { exited.await() }
-    }
-
-    private suspend fun executorsByPhase(
-        boss: Boss,
-        container: GuestContainer,
-        phase: ExecutorPhase,
-    ): List<EmployeeInfo> {
-        val phases = ExecutorUsageSnapshot.parseFrom(container.executorUsage())
-            .executorsList
-            .associate { it.employeeId to it.phase }
-        return boss.listEmployees().filter {
-            it.parent == container.employee && phases[it.id.value] == phase
-        }
-    }
-
     private suspend fun awaitExecutors(
         boss: Boss,
         container: GuestContainer,
         phase: ExecutorPhase,
-    ): List<EmployeeInfo> = withTimeout(TIMEOUT) {
-        var matched = emptyList<EmployeeInfo>()
-        while (matched.isEmpty()) {
-            matched = executorsByPhase(boss, container, phase)
-            if (matched.isEmpty()) delay(POLL_INTERVAL)
-        }
-        matched
+    ): List<EmployeeInfo> = TestFixtures.awaitUntil {
+        TestFixtures.executorsByPhase(container, boss.listEmployees(), phase)
+            .takeIf { it.isNotEmpty() }
     }
 
-    private suspend fun awaitComm(pid: Int, expected: String) = withTimeout(TIMEOUT) {
+    private suspend fun awaitComm(pid: Int, expected: String) {
         val commFile = File("/proc/$pid/comm")
-        while (true) {
-            val current = runCatching { commFile.readText().trim() }.getOrNull()
-            if (current == expected) return@withTimeout
-            delay(POLL_INTERVAL)
+        TestFixtures.awaitCondition {
+            runCatching { commFile.readText().trim() }.getOrNull() == expected
         }
-    }
-
-    private fun execRequest(vararg argv: String): ExecRequest = ExecRequest.newBuilder()
-        .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
-        .build()
-
-    private fun openDevNull(): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-
-    private companion object {
-        val TIMEOUT = 30.seconds
-        val POLL_INTERVAL = 20.milliseconds
     }
 }

@@ -47,14 +47,6 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
  */
 internal object DisplayExtraKeysBar {
     private val KeyShape = RosettaTheme.Shapes.md
-    private const val KEY_A = 30
-    private const val KEY_C = 46
-    private const val KEY_S = 31
-    private const val KEY_V = 47
-    private const val KEY_X = 45
-    private const val KEY_Z = 44
-    private const val KEY_INS = 110
-    private const val KEY_F4 = 62
 
     private data class KeySpec(
         val label: String,
@@ -79,24 +71,18 @@ internal object DisplayExtraKeysBar {
         KeySpec("PgUp", EvdevKeys.KEY_PAGEUP),
         KeySpec("PgDn", EvdevKeys.KEY_PAGEDOWN),
         KeySpec("Del", EvdevKeys.KEY_DELETE),
-        KeySpec("Ins", KEY_INS),
+        KeySpec("Ins", EvdevKeys.KEY_INSERT),
     )
 
     private val QUICK_COMBOS = listOf(
-        "Ctrl+C" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_C),
-        "Ctrl+V" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_V),
-        "Ctrl+X" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_X),
-        "Ctrl+Z" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_Z),
-        "Ctrl+A" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_A),
-        "Ctrl+S" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, KEY_S),
+        "Ctrl+C" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_C),
+        "Ctrl+V" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
+        "Ctrl+X" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_X),
+        "Ctrl+Z" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_Z),
+        "Ctrl+A" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_A),
+        "Ctrl+S" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_S),
         "Alt+Tab" to intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_TAB),
-        "Alt+F4" to intArrayOf(EvdevKeys.KEY_LEFTALT, KEY_F4),
-    )
-
-    private val FUNCTION_KEYS = listOf(
-        "F1" to 59, "F2" to 60, "F3" to 61, "F4" to 62,
-        "F5" to 63, "F6" to 64, "F7" to 65, "F8" to 66,
-        "F9" to 67, "F10" to 68, "F11" to 87, "F12" to 88,
+        "Alt+F4" to intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_F4),
     )
 
     @Composable
@@ -146,7 +132,7 @@ internal object DisplayExtraKeysBar {
                     for ((label, codes) in QUICK_COMBOS) {
                         KeyCap(label = label, active = false) { onSendCombo(codes) }
                     }
-                    for ((label, code) in FUNCTION_KEYS) {
+                    for ((label, code) in EvdevKeys.FUNCTION_KEYS) {
                         KeyCap(label = label, active = false) { onSendKeyTap(code) }
                     }
                 }

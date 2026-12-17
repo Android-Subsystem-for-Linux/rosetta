@@ -6,13 +6,9 @@ import com.github.asl.parcel.hosted.SentryState
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -138,21 +134,15 @@ class CheckpointRestoreTest {
                     spec,
                 )
                 try {
-                    ParcelFileDescriptor.open(
-                        File("/dev/null"),
-                        ParcelFileDescriptor.MODE_READ_WRITE,
-                    ).use { fd ->
+                    TestFixtures.openDevNull().use { fd ->
                         val failure = runCatching {
                             container.restore(damaged.absolutePath, arrayOf(fd, fd, fd))
                         }.exceptionOrNull()
                         assertTrue("Expected failure on truncated image", failure is Exception)
                     }
-                    withTimeout(30.seconds) {
-                        while (container.state().state != SentryState.STATE_STOPPED ||
-                            guest.boss.listEmployees().isNotEmpty()
-                        ) {
-                            delay(20.milliseconds)
-                        }
+                    TestFixtures.awaitCondition {
+                        container.state().state == SentryState.STATE_STOPPED &&
+                            guest.boss.listEmployees().isEmpty()
                     }
                 } finally {
                     container.delete()
@@ -173,8 +163,8 @@ class CheckpointRestoreTest {
         container.restore(image.absolutePath, Array(stdio.size) { stdio[it] })
     }
 
-    private suspend fun awaitLine(file: File, line: String) = withTimeout(30.seconds) {
-        while (!file.exists() || line !in file.readLines()) delay(20.milliseconds)
+    private suspend fun awaitLine(file: File, line: String) {
+        TestFixtures.awaitCondition { file.exists() && line in file.readLines() }
     }
 
     private fun lines(directory: File) =
@@ -182,22 +172,9 @@ class CheckpointRestoreTest {
 
     private fun deadline() = System.nanoTime() + 60.seconds.inWholeNanoseconds
 
-    private fun directory(): File = File(context.filesDir, "checkpoint-${UUID.randomUUID()}")
-        .apply { check(mkdirs()) }
+    private fun directory(): File = TestFixtures.tempDir(context.filesDir, "checkpoint")
 
-    private fun spec(script: String): String {
-        val root = File(context.filesDir, "runsc-integration")
-        check(File(root, "bin/busybox").canExecute()) {
-            "Provide the ordinary rootfs fixture first"
-        }
-        return Json.encodeToString(
-            OciSpec(
-                "1.0.2",
-                OciSpec.Root(root.absolutePath),
-                OciSpec.Process("/", listOf("/bin/busybox", "sh", "-c", script)),
-            ),
-        )
-    }
+    private fun spec(script: String): String = TestFixtures.runscShellSpec(context, script)
 
     private companion object {
         const val COUNT = 20

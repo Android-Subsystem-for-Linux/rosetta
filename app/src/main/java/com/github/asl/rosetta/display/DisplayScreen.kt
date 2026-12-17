@@ -50,6 +50,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.display.controls.DisplayConnectionOverlay
 import com.github.asl.rosetta.display.controls.DisplayControlHub
 import com.github.asl.rosetta.display.controls.DisplayExtraKeysBar
@@ -87,6 +88,7 @@ internal object DisplayScreen {
             DisplayController(
                 activity = activity,
                 bars = bars,
+                bossClient = BossClient.from(activity),
                 surfaceFlow = surfaceFlow,
                 prefs = model.displayPreferences,
                 target = target,

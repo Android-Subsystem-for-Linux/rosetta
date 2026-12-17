@@ -37,7 +37,6 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
     /** A download waiting for the user to pick where it goes. */
     private class Download(val name: String, val write: (OutputStream) -> Unit)
 
-    private val arcaneOrigin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
     private var files: ValueCallback<Array<Uri>>? = null
     private var download: Download? = null
 
@@ -98,7 +97,7 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
             Log.w(TAG, "Ignoring non-HTTP download URL (scheme=${parsed.scheme})")
             return
         }
-        val sameOrigin = isSameOrigin(parsed)
+        val sameOrigin = ArcaneBootstrap.isSameOrigin(parsed)
         save(fileName(contentDisposition, url)) { output ->
             val connection = URL(url).openConnection(Proxy.NO_PROXY) as? HttpURLConnection
                 ?: throw IOException("Unsupported download URL: $url")
@@ -171,10 +170,6 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
             }
         }
     }
-
-    private fun isSameOrigin(uri: Uri): Boolean = uri.scheme == arcaneOrigin.scheme &&
-        uri.host == arcaneOrigin.host &&
-        uri.port == arcaneOrigin.port
 
     private fun fileName(disposition: String, url: String): String =
         FILE_NAME.find(disposition)?.groupValues?.get(1)?.let(Uri::decode)

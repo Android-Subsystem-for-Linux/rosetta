@@ -3,24 +3,19 @@ package com.github.asl.rosetta
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.foundation.ComponentService
-import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
-import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.sys.core.ExecutorTrade
 import com.github.asl.sys.core.SentryChildBindings
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
@@ -45,18 +40,13 @@ class ComponentServiceTest {
     @Test
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = TestFixtures.tempDir(app.cacheDir, "executor-death")
         val trades = TradeFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val manager = EmployeeManager(context, database.employeeStore(trades), this)
         val children = SentryChildBindings(context, this)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
-        val launch = EmployeeLaunch(
-            EmployeeId(UUID.randomUUID().toString()),
-            factory.key,
-            ExecutorArguments(2),
-        )
+        val launch = TestFixtures.executorLaunch()
         try {
             manager.reserve(launch, null, null)
             manager.connect(launch)
@@ -93,9 +83,7 @@ class ComponentServiceTest {
     @Test
     fun destructionCancelsAnUnfinishedEmployeeConnection() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "lifecycle-trade-" + UUID.randomUUID()).apply {
-            mkdirs()
-        }
+        val directory = TestFixtures.tempDir(app.cacheDir, "lifecycle-trade")
         val context = PendingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val service = ComponentService()
@@ -105,12 +93,7 @@ class ComponentServiceTest {
         }
         val trades = TradeFactoryRegistry.discover(app)
         val manager = EmployeeManager(context, database.employeeStore(trades), root)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
-        val launch = EmployeeLaunch(
-            EmployeeId(UUID.randomUUID().toString()),
-            factory.key,
-            ExecutorArguments(2),
-        )
+        val launch = TestFixtures.executorLaunch()
         manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
         try {
@@ -138,23 +121,18 @@ class ComponentServiceTest {
     @Test
     fun stopRetainsImportantBindingUntilOriginalBinderDies() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "employee-stop-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = TestFixtures.tempDir(app.cacheDir, "employee-stop")
         val trades = TradeFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val store = database.employeeStore(trades)
         val manager = EmployeeManager(context, store, this)
-        val factory = trades.get(ExecutorTrade.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()
         var active: EmployeeId? = null
         try {
             repeat(3) {
-                val launch = EmployeeLaunch(
-                    EmployeeId(UUID.randomUUID().toString()),
-                    factory.key,
-                    ExecutorArguments(2),
-                )
+                val launch = TestFixtures.executorLaunch()
                 val component = manager.reserve(launch, null, null)
                 active = launch.id
                 val connected = manager.connect(launch)
@@ -207,14 +185,10 @@ class ComponentServiceTest {
         )
     }
 
-    private class RecordingBindingContext(base: Context, private val directory: File) :
-        ContextWrapper(base) {
+    private class RecordingBindingContext(base: Context, directory: File) :
+        TestFixtures.DatabaseContext(base, directory) {
         @Volatile var original: IBinder? = null
         val unboundWhileAlive = AtomicBoolean(false)
-
-        override fun getApplicationContext(): Context = this
-
-        override fun getDatabasePath(name: String): File = File(directory, name)
 
         override fun unbindService(connection: ServiceConnection) {
             if (original?.isBinderAlive == true) unboundWhileAlive.set(true)
@@ -222,15 +196,11 @@ class ComponentServiceTest {
         }
     }
 
-    private class PendingBindingContext(base: Context, private val directory: File) :
-        ContextWrapper(base) {
+    private class PendingBindingContext(base: Context, directory: File) :
+        TestFixtures.DatabaseContext(base, directory) {
         val bound = CompletableDeferred<Unit>()
         var unbound = false
             private set
-
-        override fun getApplicationContext(): Context = this
-
-        override fun getDatabasePath(name: String): File = File(directory, name)
 
         override fun bindService(
             service: Intent,

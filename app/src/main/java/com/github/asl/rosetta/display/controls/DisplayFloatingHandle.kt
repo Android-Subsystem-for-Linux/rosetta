@@ -5,8 +5,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -26,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -38,8 +35,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.display.DisplayModifiers
+import com.github.asl.rosetta.display.DisplayModifiers.clampedOverlayDrag
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -76,13 +74,16 @@ internal object DisplayFloatingHandle {
         val edgeMarginPx = with(density) { EDGE_MARGIN.toPx() }
         val dragSlopPx = DRAG_SLOP_DP * density.density
 
-        val minX = safeInsets.left + edgeMarginPx
-        val maxX = (parentWidthPx - safeInsets.right - sizePx - edgeMarginPx).coerceAtLeast(minX)
-        val minY = safeInsets.top + edgeMarginPx
-        val maxY = (parentHeightPx - safeInsets.bottom - sizePx - edgeMarginPx).coerceAtLeast(minY)
-
-        val dockedX = if (dockedRight) maxX else minX
-        val dockedY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
+        val bounds = DisplayModifiers.OverlayBounds.compute(
+            parentWidthPx = parentWidthPx,
+            parentHeightPx = parentHeightPx,
+            itemWidthPx = sizePx,
+            itemHeightPx = sizePx,
+            safeInsets = safeInsets,
+            marginPx = edgeMarginPx,
+        )
+        val dockedX = if (dockedRight) bounds.maxX else bounds.minX
+        val dockedY = bounds.yAt(yFraction)
 
         var dragging by remember { mutableStateOf(false) }
         var pressed by remember { mutableStateOf(false) }
@@ -142,15 +143,32 @@ internal object DisplayFloatingHandle {
             label = "handle_scale",
         )
 
-        val latestMinX by rememberUpdatedState(minX)
-        val latestMaxX by rememberUpdatedState(maxX)
-        val latestMinY by rememberUpdatedState(minY)
-        val latestMaxY by rememberUpdatedState(maxY)
-        val latestParentW by rememberUpdatedState(parentWidthPx)
-        val latestDockedX by rememberUpdatedState(dockedX)
-        val latestDockedY by rememberUpdatedState(dockedY)
-        val latestOnTap by rememberUpdatedState(onTap)
-        val latestOnSettled by rememberUpdatedState(onPositionSettled)
+        val dragCallbacks = rememberUpdatedState(
+            DisplayModifiers.OverlayDragCallbacks(
+                bounds = bounds,
+                startX = dockedX,
+                startY = dockedY,
+                onPressChanged = { isPressed ->
+                    pressed = isPressed
+                    if (isPressed) wakeNonce++
+                },
+                onDraggingChanged = { dragging = it },
+                onDrag = { x, y ->
+                    dragX = x
+                    dragY = y
+                },
+                onDragEnd = { x, y ->
+                    val snapRight = (x + sizePx / 2f) >= parentWidthPx / 2f
+                    onPositionSettled(snapRight, bounds.yFraction(y))
+                    wakeNonce++
+                },
+                onTap = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTap()
+                    wakeNonce++
+                },
+            ),
+        )
 
         val cd = stringResource(R.string.display_controls_cd)
 
@@ -188,60 +206,7 @@ internal object DisplayFloatingHandle {
                     contentDescription = cd
                     role = Role.Button
                 }
-                .pointerInput(sizePx, dragSlopPx) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        pressed = true
-                        wakeNonce++
-                        var moved = false
-                        var totalDx = 0f
-                        var totalDy = 0f
-                        val startX = latestDockedX
-                        val startY = latestDockedY
-                        var curX = startX
-                        var curY = startY
-
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    change.consume()
-                                    break
-                                }
-                                val delta = change.position - change.previousPosition
-                                totalDx += delta.x
-                                totalDy += delta.y
-                                if (!moved && hypot(totalDx, totalDy) > dragSlopPx) {
-                                    moved = true
-                                    dragging = true
-                                }
-                                if (moved) {
-                                    change.consume()
-                                    curX = (curX + delta.x).coerceIn(latestMinX, latestMaxX)
-                                    curY = (curY + delta.y).coerceIn(latestMinY, latestMaxY)
-                                    dragX = curX
-                                    dragY = curY
-                                }
-                            }
-                        } finally {
-                            pressed = false
-                            dragging = false
-                        }
-                        if (moved) {
-                            val snapRight = (curX + sizePx / 2f) >= latestParentW / 2f
-                            val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
-                            val nextFrac = ((curY - latestMinY) / spanY).coerceIn(0f, 1f)
-                            latestOnSettled(snapRight, nextFrac)
-                            wakeNonce++
-                        } else {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnTap()
-                            wakeNonce++
-                        }
-                    }
-                },
+                .clampedOverlayDrag(latest = dragCallbacks, dragSlopPx = dragSlopPx),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

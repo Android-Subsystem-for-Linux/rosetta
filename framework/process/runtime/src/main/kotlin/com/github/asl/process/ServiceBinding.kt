@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.RemoteException
 import com.github.asl.binder.BinderRpc
 import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -49,7 +50,7 @@ class ServiceBinding(
     @Volatile var endpoint: EmployeeControl? = null
         private set
 
-    private val deathRecipient = IBinder.DeathRecipient { finish() }
+    @Volatile private var deathHandle: DeathHandle? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -60,10 +61,16 @@ class ServiceBinding(
                 return
             }
             endpoint = remote
-            try {
-                binder.linkToDeath(deathRecipient, 0)
+            val handle = try {
+                binder.linkDeathHandle { finish() }
             } catch (_: RemoteException) {
                 finish()
+                return
+            }
+            deathHandle = handle
+            if (released.get()) {
+                handle.close()
+                unbind()
                 return
             }
             connected.complete(remote)
@@ -235,9 +242,8 @@ class ServiceBinding(
     override fun close() {
         if (!released.compareAndSet(false, true)) return
         unbind()
-        BinderRpc.binderOrNull(endpoint)?.let { binder ->
-            runCatching { binder.unlinkToDeath(deathRecipient, 0) }.onFailure {}
-        }
+        deathHandle?.close()
+        deathHandle = null
         connected.completeExceptionally(IllegalStateException("Binding released"))
         scope.cancel()
     }

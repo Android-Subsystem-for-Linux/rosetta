@@ -18,6 +18,7 @@ import androidx.lifecycle.lifecycleScope
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.sys.display.DisplayClipboardSync
@@ -49,6 +50,7 @@ import kotlinx.coroutines.withContext
 internal class DisplayController(
     private val activity: ComponentActivity,
     private val bars: WindowSystemBars,
+    bossClient: BossClient,
     private val surfaceFlow: StateFlow<SurfaceSlot?>,
     private val prefs: DisplayPreferences,
     private val target: MainViewModel.DisplayTarget,
@@ -70,6 +72,7 @@ internal class DisplayController(
     )
     private val sessionClient = DisplaySessionClient(
         context = activity,
+        bossClient = bossClient,
         scope = scope,
         cleanupScope = activity.lifecycleScope,
         containerId = target.containerId,
@@ -541,7 +544,9 @@ internal class DisplayController(
                     DisplayClipboardSync.SyncResult.UNCHANGED,
                     -> {
                         delay(CLIPBOARD_PASTE_SETTLE_MS)
-                        activityBridge.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTCTRL, KEY_V))
+                        activityBridge.sendKeyCombo(
+                            listOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
+                        )
                         showToast(activity.getString(R.string.display_clipboard_pasted))
                     }
                 }
@@ -593,7 +598,6 @@ internal class DisplayController(
     }
 
     private companion object {
-        const val KEY_V = 47
         const val QUICK_ZOOM_LEVEL = 1.75f
         const val TOAST_DURATION_MS = 1_800L
         const val IDLE_REVEAL_GRACE_MS = 350L

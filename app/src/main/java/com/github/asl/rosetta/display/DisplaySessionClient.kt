@@ -1,12 +1,8 @@
 package com.github.asl.rosetta.display
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.hardware.display.DisplayManager
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
@@ -17,8 +13,9 @@ import android.view.Surface
 import com.github.asl.binder.BinderRpc
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
-import com.github.asl.process.BossService
+import com.github.asl.process.DeathHandle
+import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.sys.display.DisplayControl
 import com.github.asl.sys.display.DisplayControlBinder
 import com.github.asl.sys.display.DisplaySessionListener
@@ -36,12 +33,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Manages the [BossService] binding, `display:<containerId>` endpoint discovery,
+ * Manages the shared [BossClient] lease, `display:<containerId>` endpoint discovery,
  * generation-guarded surface attach/detach, `SOCK_SEQPACKET` input channel opening, and
  * [DisplayControl] IPC for [DisplayController].
  */
 internal class DisplaySessionClient(
     private val context: Context,
+    private val bossClient: BossClient,
     private val scope: CoroutineScope,
     private val cleanupScope: CoroutineScope,
     private val containerId: String,
@@ -78,8 +76,7 @@ internal class DisplaySessionClient(
         data class Connected(
             val boss: Boss,
             val endpoint: DisplayControl,
-            val binder: IBinder,
-            val deathRecipient: IBinder.DeathRecipient,
+            val deathHandle: DeathHandle,
         ) : ConnectionPhase
     }
 
@@ -111,6 +108,8 @@ internal class DisplaySessionClient(
     @Volatile
     private var connectionPhase: ConnectionPhase = ConnectionPhase.Disconnected
 
+    private var bossLease: BossClient.Lease? = null
+    private var bossObserveJob: Job? = null
     private var connectJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
     private var currentScale = 2.0f
@@ -118,47 +117,6 @@ internal class DisplaySessionClient(
 
     private val endpoint: DisplayControl?
         get() = (connectionPhase as? ConnectionPhase.Connected)?.endpoint
-
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            val boss = BossBinder.asClient(service)
-            detachEndpoint(nextPhase = ConnectionPhase.Bound(boss))
-            discover(boss)
-        }
-
-        override fun onServiceDisconnected(name: ComponentName) {
-            connectJob?.cancel()
-            connectJob = null
-            detachEndpoint(
-                nextPhase = ConnectionPhase.Binding,
-                notifyUnavailable = UnavailableReason.DISCONNECTED,
-            )
-        }
-
-        override fun onBindingDied(name: ComponentName) {
-            Log.w(TAG, "Boss binding died for container=$containerId")
-            connectJob?.cancel()
-            connectJob = null
-            val wasBound = connectionPhase !is ConnectionPhase.Disconnected
-            detachEndpoint(
-                nextPhase = ConnectionPhase.Disconnected,
-                notifyUnavailable = UnavailableReason.DISCONNECTED,
-            )
-            if (wasBound) unbindQuietly()
-        }
-
-        override fun onNullBinding(name: ComponentName) {
-            Log.w(TAG, "Boss returned null binding for container=$containerId")
-            connectJob?.cancel()
-            connectJob = null
-            val wasBound = connectionPhase !is ConnectionPhase.Disconnected
-            detachEndpoint(
-                nextPhase = ConnectionPhase.Disconnected,
-                notifyUnavailable = UnavailableReason.BIND_FAILED,
-            )
-            if (wasBound) unbindQuietly()
-        }
-    }
 
     private val listener = DisplaySessionListenerBinder.bind(
         object : DisplaySessionListener {
@@ -186,18 +144,25 @@ internal class DisplaySessionClient(
     }
 
     fun retry() {
-        when (val phase = connectionPhase) {
-            ConnectionPhase.Disconnected -> bindBoss()
+        val boss = when (val phase = connectionPhase) {
+            ConnectionPhase.Disconnected -> {
+                bossLease?.retry() ?: bindBoss()
+                return
+            }
 
-            ConnectionPhase.Binding -> Unit
+            ConnectionPhase.Binding -> {
+                bossLease?.retry()
+                return
+            }
 
-            is ConnectionPhase.Bound -> discover(phase.boss)
+            is ConnectionPhase.Bound -> phase.boss
 
             is ConnectionPhase.Connected -> {
                 detachEndpoint(nextPhase = ConnectionPhase.Bound(phase.boss))
-                discover(phase.boss)
+                phase.boss
             }
         }
+        if (BinderRpc.binderOf(boss).isBinderAlive) discover(boss) else bossLease?.retry()
     }
 
     fun onSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
@@ -275,16 +240,18 @@ internal class DisplaySessionClient(
     }
 
     fun close() {
+        bossObserveJob?.cancel()
+        bossObserveJob = null
         connectJob?.cancel()
         connectJob = null
         if (displayListenerRegistered && displayManager != null) {
             displayManager.unregisterDisplayListener(displayListener)
             displayListenerRegistered = false
         }
-        val wasBound = connectionPhase !is ConnectionPhase.Disconnected
         detachEndpoint(nextPhase = ConnectionPhase.Disconnected)
         surfaceAttachment = null
-        if (wasBound) unbindQuietly()
+        bossLease?.close()
+        bossLease = null
     }
 
     private inline fun send(block: (DisplayControl) -> Unit) {
@@ -296,18 +263,46 @@ internal class DisplaySessionClient(
     }
 
     private fun bindBoss() {
-        if (connectionPhase !is ConnectionPhase.Disconnected) return
-        val intent = Intent(context, BossService::class.java)
-        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        if (context.bindService(intent, connection, flags)) {
-            connectionPhase = ConnectionPhase.Binding
-        } else {
-            callbacks.onUnavailable(UnavailableReason.BIND_FAILED)
+        if (bossLease != null) return
+        val lease = bossClient.acquire(startForeground = false)
+        bossLease = lease
+        connectionPhase = ConnectionPhase.Binding
+        bossObserveJob = scope.launch {
+            lease.state.collect(::handleBossState)
         }
     }
 
-    private fun unbindQuietly() {
-        runCatching { context.unbindService(connection) }.onFailure {}
+    private fun handleBossState(state: BossClient.State) {
+        when (state) {
+            BossClient.State.Connecting -> if (connectionPhase is ConnectionPhase.Disconnected) {
+                connectionPhase = ConnectionPhase.Binding
+            }
+
+            is BossClient.State.Connected -> {
+                detachEndpoint(nextPhase = ConnectionPhase.Bound(state.boss))
+                discover(state.boss)
+            }
+
+            BossClient.State.Disconnected -> resetBoss(ConnectionPhase.Disconnected, null)
+
+            BossClient.State.Reconnecting ->
+                resetBoss(ConnectionPhase.Binding, UnavailableReason.DISCONNECTED)
+
+            is BossClient.State.Failed -> resetBoss(
+                ConnectionPhase.Disconnected,
+                if (state.failure == BossClient.Failure.BINDING_DIED) {
+                    UnavailableReason.DISCONNECTED
+                } else {
+                    UnavailableReason.BIND_FAILED
+                },
+            )
+        }
+    }
+
+    private fun resetBoss(nextPhase: ConnectionPhase, reason: UnavailableReason?) {
+        connectJob?.cancel()
+        connectJob = null
+        detachEndpoint(nextPhase = nextPhase, notifyUnavailable = reason)
     }
 
     private fun discover(boss: Boss) {
@@ -322,36 +317,34 @@ internal class DisplaySessionClient(
                 return@launch
             }
             val binder = BinderRpc.binderOf(found)
-            val deathRecipient = IBinder.DeathRecipient {
-                scope.launch {
-                    val active = connectionPhase as? ConnectionPhase.Connected ?: return@launch
-                    if (active.endpoint === found) {
-                        Log.w(TAG, "Display endpoint process died for container=$containerId")
-                        detachEndpoint(
-                            nextPhase = ConnectionPhase.Bound(active.boss),
-                            notifyUnavailable = UnavailableReason.DISCONNECTED,
-                        )
-                    }
-                }
-            }
             var pfd: ParcelFileDescriptor? = null
             var handedOff = false
-            var linked = false
+            var deathHandle: DeathHandle? = null
             try {
-                binder.linkToDeath(deathRecipient, 0)
-                linked = true
+                deathHandle = binder.linkDeathHandle {
+                    scope.launch {
+                        val active = connectionPhase as? ConnectionPhase.Connected ?: return@launch
+                        if (active.endpoint === found) {
+                            Log.w(TAG, "Display endpoint process died for container=$containerId")
+                            detachEndpoint(
+                                nextPhase = ConnectionPhase.Bound(active.boss),
+                                notifyUnavailable = UnavailableReason.DISCONNECTED,
+                            )
+                        }
+                    }
+                }
                 found.registerListener(listener)
                 if ((connectionPhase as? ConnectionPhase.Bound)?.boss !== boss) {
                     runCatching { found.unregisterListener(listener) }.onFailure {}
                     return@launch
                 }
+                val ownedHandle = deathHandle
+                deathHandle = null
                 connectionPhase = ConnectionPhase.Connected(
                     boss = boss,
                     endpoint = found,
-                    binder = binder,
-                    deathRecipient = deathRecipient,
+                    deathHandle = ownedHandle,
                 )
-                linked = false
                 pfd = runCatching { found.openInputChannel() }.getOrNull()
                 found.updateSafeInsets(
                     lastSafeInsets.top,
@@ -381,8 +374,8 @@ internal class DisplaySessionClient(
                     val current = connectionPhase as? ConnectionPhase.Connected
                     if (current != null && current.endpoint === found) {
                         detachEndpoint(nextPhase = ConnectionPhase.Bound(current.boss))
-                    } else if (linked) {
-                        runCatching { binder.unlinkToDeath(deathRecipient, 0) }.onFailure {}
+                    } else {
+                        deathHandle?.close()
                     }
                 }
             }
@@ -411,9 +404,7 @@ internal class DisplaySessionClient(
         connectionPhase = nextPhase
         val connected = previous as? ConnectionPhase.Connected
         if (connected != null) {
-            runCatching {
-                connected.binder.unlinkToDeath(connected.deathRecipient, 0)
-            }.onFailure {}
+            connected.deathHandle.close()
             callbacks.onEndpointDisconnected()
             runCatching { connected.endpoint.unregisterListener(listener) }.onFailure {}
             val currentSurface = surfaceAttachment

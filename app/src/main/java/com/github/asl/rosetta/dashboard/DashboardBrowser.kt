@@ -132,7 +132,6 @@ class DashboardBrowser(
     val cookieManager: CookieManager = CookieManager.getInstance()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val origin = ArcaneBootstrap.ARCANE_ORIGIN.toUri()
     private val supportsDocumentStartScript =
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     private val script by lazy {
@@ -527,7 +526,7 @@ class DashboardBrowser(
         isMainFrame: Boolean,
         reply: JavaScriptReplyProxy,
     ) {
-        if (from !== view || !isMainFrame || !isSameOrigin(sourceOrigin)) return
+        if (from !== view || !isMainFrame || !ArcaneBootstrap.isSameOrigin(sourceOrigin)) return
         val raw = message.data ?: return
         bridge?.onMessage(from, raw, DashboardBridge.HostChannel(reply::postMessage))
     }
@@ -536,11 +535,14 @@ class DashboardBrowser(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
-        if (request.method == "GET" && isSameOrigin(request.url)) {
+        if (request.method == "GET" && ArcaneBootstrap.isSameOrigin(request.url)) {
             interceptBundledFont(request.url.encodedPath)?.let { return it }
         }
         if (supportsDocumentStartScript) return null
-        if (!request.isForMainFrame || request.method != "GET" || !isSameOrigin(request.url)) {
+        if (!request.isForMainFrame ||
+            request.method != "GET" ||
+            !ArcaneBootstrap.isSameOrigin(request.url)
+        ) {
             return null
         }
         return documentInjector.intercept(request)
@@ -581,7 +583,7 @@ class DashboardBrowser(
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
-        if (isSameOrigin(uri)) return false
+        if (ArcaneBootstrap.isSameOrigin(uri)) return false
         if (uri.scheme != "http" && uri.scheme != "https") return true
         try {
             host?.activity?.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -694,9 +696,6 @@ class DashboardBrowser(
         if (restorePending) restore(loadGeneration)
     }
 
-    private fun isSameOrigin(uri: Uri): Boolean =
-        uri.scheme == origin.scheme && uri.host == origin.host && uri.port == origin.port
-
     private inner class LegacyChannel(private val owner: WebView) : DashboardBridge.HostChannel {
         override fun postMessage(message: String) {
             if (owner !== view) return
@@ -719,7 +718,7 @@ class DashboardBrowser(
             mainHandler.post {
                 if (owner !== view) return@post
                 val currentUrl = owner.url ?: return@post
-                if (!isSameOrigin(currentUrl.toUri())) {
+                if (!ArcaneBootstrap.isSameOrigin(currentUrl.toUri())) {
                     Log.w(TAG, "Rejected legacy bridge message from $currentUrl")
                     return@post
                 }

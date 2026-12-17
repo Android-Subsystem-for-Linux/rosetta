@@ -8,13 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.parcel.hosted.SentryArguments
-import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.proto.hosted.ExecOverrides
-import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.sys.core.SentryControl
-import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryTrade
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -75,18 +69,15 @@ class UpstreamHostFixtureTest {
     @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
         UpstreamGuest.withBoss(context) { guest ->
             // A Sentry that was never initialized rejects stdio calls after receiving the FDs.
-            val arguments = SentryArguments(
+            val container = GuestContainer.createUninitialized(
+                guest.boss,
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )
-            val spawned = guest.boss.spawn(
-                EmployeeRequest(SentryTrade.Factory().key, arguments, arguments.containerId),
-            )
-            val container = SentryControlBinder.asClient(spawned.endpoint)
             try {
                 rejectStdio(container)
             } finally {
-                guest.boss.stopEmployee(spawned.id)
+                container.delete()
             }
         }
     }
@@ -97,20 +88,21 @@ class UpstreamHostFixtureTest {
             coroutineScope {
                 val output = UpstreamGuest.Output(directory, this)
                 try {
-                    ParcelFileDescriptor.open(
-                        File("/dev/null"),
-                        ParcelFileDescriptor.MODE_READ_ONLY,
-                    ).use { input ->
-                        val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
+                    TestFixtures.openDevNull(ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
+                        val stdio = arrayOf<ParcelFileDescriptor?>(
+                            input,
+                            output.stdout[1],
+                            output.stderr[1],
+                        )
                         val error = runCatching {
                             if (operation == "start") {
                                 container.start(stdio)
                             } else {
-                                val command = ExecOverrides.newBuilder().addArgv("/bin/true")
-                                val request = ExecRequest.newBuilder()
-                                    .setOverrides(command)
-                                    .build()
-                                container.exec("", request.toByteArray(), stdio)
+                                container.exec(
+                                    "",
+                                    TestFixtures.execRequest("/bin/true").toByteArray(),
+                                    stdio,
+                                )
                             }
                         }.exceptionOrNull()
                         assertTrue(

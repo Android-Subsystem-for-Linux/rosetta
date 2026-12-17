@@ -1,46 +1,28 @@
 package com.github.asl.rosetta
 
-import android.content.Context
-import android.content.ContextWrapper
 import android.os.DeadObjectException
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.parcel.hosted.ExecutorArguments
-import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
-import com.github.asl.parcel.process.EmployeeLaunch
-import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeServiceGroup
 import com.github.asl.process.EmployeeTree
 import com.github.asl.process.TradeFactoryRegistry
-import com.github.asl.proto.hosted.ExecOverrides
-import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
-import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.SentryControl
-import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryTrade
 import java.io.File
 import java.util.UUID
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -219,14 +201,10 @@ class ExecutorPressureTest {
         }
     }
 
-    private suspend fun awaitPublishedCache(directory: File): File = withTimeout(10.seconds) {
-        var published: File? = null
-        while (published == null) {
-            published = directory.walk().firstOrNull { isPublished(it) }
-            if (published == null) delay(20.milliseconds)
+    private suspend fun awaitPublishedCache(directory: File): File =
+        TestFixtures.awaitUntil(timeout = 10.seconds) {
+            directory.walk().firstOrNull { isPublished(it) }
         }
-        published
-    }
 
     private fun isPublished(file: File) = file.name.endsWith(".data") && file.length() > 0
 
@@ -249,9 +227,7 @@ class ExecutorPressureTest {
                 ),
                 capabilities = listOf("CAP_CHOWN"),
             )
-            withTimeout(TEST_TIMEOUT) {
-                while (!ready.isFile) delay(POLL_INTERVAL)
-            }
+            TestFixtures.awaitCondition(timeout = TEST_TIMEOUT) { ready.isFile }
             val check = arrayOf(
                 "/bin/busybox",
                 "sh",
@@ -278,102 +254,56 @@ class ExecutorPressureTest {
     private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         val platformCache = app.codeCacheDir
-        private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
-            mkdirs()
-        }
+        private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
         private val trades = TradeFactoryRegistry.discover(app)
-        private val context = DatabaseContext(app, directory)
+        private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)
         val database = BossDatabase.open(context)
         private val store = database.employeeStore(trades)
         private val employees = EmployeeManager(context, store, scope)
         val tree = EmployeeTree(context, employees, database, scope, trades)
-        private val containers = mutableListOf<Container>()
-
-        /** A test container: a named top-level Sentry of this fixture's tree. */
-        class Container(val id: String, val employee: EmployeeId, sentry: SentryControl) :
-            SentryControl by sentry
-
+        private val containers = mutableListOf<GuestContainer>()
         private val reservations = mutableListOf<Pair<EmployeeId, String>>()
 
         suspend fun start(
             run: Boolean = true,
             command: List<String> = listOf("/bin/busybox", "sleep", "300"),
             capabilities: List<String> = emptyList(),
-        ): Container {
+        ): GuestContainer {
             val root = File(app.filesDir, "upstream-rootfs-arm64")
             check(File(root, "bin/busybox").isFile) { "Prepare the upstream ARM64 rootfs first" }
-            val spec = OciSpec(
-                ociVersion = "1.0.2",
-                root = OciSpec.Root(root.absolutePath),
-                process = OciSpec.Process(
-                    cwd = "/",
-                    args = command,
-                    env = listOf("TEST_TMPDIR=/tmp"),
-                    capabilities = if (capabilities.isEmpty()) {
-                        null
-                    } else {
-                        OciSpec.Capabilities(
-                            bounding = capabilities,
-                            effective = capabilities,
-                            permitted = capabilities,
-                        )
-                    },
-                ),
+            val spec = TestFixtures.ociSpec(
+                root = root,
+                args = command,
+                env = listOf("TEST_TMPDIR=/tmp"),
                 mounts = listOf(
                     OciSpec.Mount("/proc", "proc"),
                     OciSpec.Mount("/tmp", "tmpfs"),
                     OciSpec.Mount("/dev", "devtmpfs"),
                 ),
+                capabilities = capabilities,
             )
             val id = "pressure-" + UUID.randomUUID()
-            val arguments = SentryArguments(id, Json.encodeToString(spec))
-            val spawned = tree.spawn(EmployeeRequest(SENTRY, arguments, id), null)
-            val container = Container(
-                id,
-                spawned.id,
-                SentryControlBinder.asClient(spawned.endpoint),
-            )
+            val container = call { GuestContainer.create(tree, id, spec) }
             containers.add(container)
-            call { container.initialize() }
             if (run) run(container)
             return container
         }
 
-        suspend fun run(container: Container) {
-            call {
-                ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                    .use { fd -> container.start(arrayOf(fd, fd, fd)) }
-            }
+        suspend fun run(container: GuestContainer) {
+            call { container.startWithDevNull() }
             assertEquals(SentryState.STATE_RUNNING, call { container.state().state })
         }
 
         /** The container's executors in phase, by the Sentry's own report. */
-        suspend fun executors(container: Container, phase: ExecutorPhase): List<EmployeeInfo> {
-            val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
-                .executorsList
-                .associate { it.employeeId to it.phase }
-            return tree.list().filter {
-                it.parent == container.employee && phases[it.id.value] == phase
-            }
-        }
+        suspend fun executors(container: GuestContainer, phase: ExecutorPhase): List<EmployeeInfo> =
+            call { TestFixtures.executorsByPhase(container, tree.list(), phase) }
 
         suspend fun storeRecord(id: EmployeeId) = requireNotNull(store.get(id))
 
         suspend fun employeeBinder(id: EmployeeId) = employees.reference(id).binder
 
-        suspend fun rejectExec(container: Container) {
-            val result = runCatching {
-                call {
-                    val request = execRequest("/missing-exec")
-                    ParcelFileDescriptor.open(
-                        File("/dev/null"),
-                        ParcelFileDescriptor.MODE_READ_WRITE,
-                    )
-                        .use { fd ->
-                            container.exec(container.id, request.toByteArray(), arrayOf(fd, fd, fd))
-                        }
-                }
-            }
+        suspend fun rejectExec(container: GuestContainer) {
+            val result = runCatching { call { container.execWithDevNull("/missing-exec") } }
             assertTrue(
                 "Missing executable must return a business error",
                 result.exceptionOrNull() is IllegalStateException,
@@ -382,103 +312,49 @@ class ExecutorPressureTest {
         }
 
         /** Until init stopped, or the Sentry died, and no executor is left. */
-        suspend fun awaitStopped(container: Container) {
-            withTimeout(30.seconds) {
-                while (true) {
-                    val named = tree.find(container.id)
-                    val stopped = named?.endpoint == null ||
-                        try {
-                            call { container.state().state } == SentryState.STATE_STOPPED
-                        } catch (_: DeadObjectException) {
-                            true
-                        }
-                    if (stopped && tree.list().none { it.parent == container.employee }) break
-                    delay(20.milliseconds)
-                }
+        suspend fun awaitStopped(container: GuestContainer) {
+            TestFixtures.awaitCondition(timeout = TEST_TIMEOUT) {
+                val named = tree.find(container.id)
+                val stopped = named?.endpoint == null ||
+                    try {
+                        call { container.state().state } == SentryState.STATE_STOPPED
+                    } catch (_: DeadObjectException) {
+                        true
+                    }
+                stopped && tree.list().none { it.parent == container.employee }
             }
         }
 
         suspend fun exec(
-            container: Container,
+            container: GuestContainer,
             argv: Array<String> = arrayOf("/bin/busybox", "true"),
         ) {
-            val session = call {
-                ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-                    .use { fd ->
-                        container.exec(
-                            container.id,
-                            execRequest(*argv).toByteArray(),
-                            arrayOf(fd, fd, fd),
-                        )
-                    }
-            }
-            awaitExit(session)
+            assertEquals(0, call { container.execAndWait(*argv, timeout = TEST_TIMEOUT) })
         }
 
         suspend fun holdExec(
-            container: Container,
-        ): Pair<ExecSessionControl, ParcelFileDescriptor> {
-            val pipe = ParcelFileDescriptor.createPipe()
-            try {
-                val session = call {
-                    pipe[0].use { input ->
-                        ParcelFileDescriptor.open(
-                            File("/dev/null"),
-                            ParcelFileDescriptor.MODE_READ_WRITE,
-                        )
-                            .use { output ->
-                                container.exec(
-                                    container.id,
-                                    execRequest("/bin/busybox", "cat").toByteArray(),
-                                    arrayOf(input, output, output),
-                                )
-                            }
-                    }
-                }
-                return session to pipe[1]
-            } catch (failure: Exception) {
-                pipe.forEach { runCatching { it.close() }.onFailure {} }
-                throw failure
-            }
-        }
-
-        private fun execRequest(vararg argv: String): ExecRequest = ExecRequest.newBuilder()
-            .setOverrides(ExecOverrides.newBuilder().addAllArgv(argv.asList()))
-            .build()
+            container: GuestContainer,
+        ): Pair<ExecSessionControl, ParcelFileDescriptor> = call { container.holdCatExec() }
 
         suspend fun awaitExit(session: ExecSessionControl) {
-            val exited = CompletableDeferred<Int>()
-            call {
-                session.addListener(object : ExecSessionListener {
-                    override fun onExit(code: Int) {
-                        exited.complete(code)
-                    }
-                })
-            }
-            assertEquals(0, withTimeout(TEST_TIMEOUT) { exited.await() })
+            assertEquals(0, TestFixtures.awaitExit(session, TEST_TIMEOUT))
         }
 
-        suspend fun awaitIdle(container: Container, count: Int = 1, active: Int? = null) =
-            withTimeout(TEST_TIMEOUT) {
-                while (true) {
-                    val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
-                        .executorsList
-                        .map { it.phase }
-                    val activeReady = active?.let { expected ->
-                        phases.size == count + expected &&
-                            phases.count { it == ExecutorPhase.ACTIVE } == expected
-                    } ?: true
-                    val cleanupPending = phases.any {
-                        it == ExecutorPhase.CLEANING || it == ExecutorPhase.RETIRING
-                    }
-                    if (phases.count { it == ExecutorPhase.IDLE } == count &&
-                        activeReady && !cleanupPending
-                    ) {
-                        return@withTimeout
-                    }
-                    delay(POLL_INTERVAL)
+        suspend fun awaitIdle(container: GuestContainer, count: Int = 1, active: Int? = null) {
+            TestFixtures.awaitCondition(timeout = TEST_TIMEOUT) {
+                val phases = call { ExecutorUsageSnapshot.parseFrom(container.executorUsage()) }
+                    .executorsList
+                    .map { it.phase }
+                val activeReady = active?.let { expected ->
+                    phases.size == count + expected &&
+                        phases.count { it == ExecutorPhase.ACTIVE } == expected
+                } ?: true
+                val cleanupPending = phases.any {
+                    it == ExecutorPhase.CLEANING || it == ExecutorPhase.RETIRING
                 }
+                phases.count { it == ExecutorPhase.IDLE } == count && activeReady && !cleanupPending
             }
+        }
 
         suspend fun fillReservations(owner: EmployeeId) {
             val occupied = database.employees().all().mapNotNull { it.component }.toSet()
@@ -486,18 +362,9 @@ class ExecutorPressureTest {
                 for (index in 0 until EmployeeServiceGroup.Count) {
                     val component = EmployeeServiceGroup.of(index).name
                     if (component in occupied) continue
-                    val id = EmployeeId(UUID.randomUUID().toString())
-                    store.reserve(
-                        EmployeeLaunch(
-                            id,
-                            TradeKey("executor"),
-                            ExecutorArguments(NATIVE_THREADS),
-                        ),
-                        listOf(component),
-                        owner,
-                        null,
-                    )
-                    reservations.add(id to component)
+                    val launch = TestFixtures.executorLaunch(NATIVE_THREADS)
+                    store.reserve(launch, listOf(component), owner, null)
+                    reservations.add(launch.id to component)
                 }
             }
             assertEquals(EmployeeServiceGroup.Count, database.employees().all().size)
@@ -513,8 +380,8 @@ class ExecutorPressureTest {
             }
         }
 
-        suspend fun delete(container: Container) {
-            tree.stop(container.employee)
+        suspend fun delete(container: GuestContainer) {
+            container.delete()
             containers.remove(container)
         }
 
@@ -534,23 +401,8 @@ class ExecutorPressureTest {
         }
     }
 
-    private class DatabaseContext(base: Context, private val directory: File) :
-        ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-
-        override fun getDataDir(): File = directory
-
-        override fun getCacheDir(): File = File(directory, "cache").apply { mkdirs() }
-
-        override fun getDatabasePath(name: String): File = File(directory, "databases").apply {
-            mkdirs()
-        }.resolve(name)
-    }
-
     private companion object {
         val TEST_TIMEOUT = 30.seconds
-        val POLL_INTERVAL = 20.milliseconds
         const val NATIVE_THREADS = 2
-        val SENTRY = SentryTrade.Factory().key
     }
 }

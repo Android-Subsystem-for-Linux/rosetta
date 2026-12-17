@@ -2,8 +2,6 @@ package com.github.asl.rosetta.display.controls
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -40,7 +35,6 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.activity.TouchMode
 
 /**
@@ -73,29 +67,12 @@ internal object DisplayControlHub {
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
-        val tokens = RosettaTheme.tokens
-        Column(
-            modifier = modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth()
-                .heightIn(max = 470.dp)
-                .elevatedSurface(
-                    shape = RosettaTheme.Shapes.xxxl,
-                    backgroundColor = tokens.card,
-                    borderColor = tokens.borderStrong,
-                    topHighlightColor = tokens.topHighlight,
-                    elevation = 16.dp,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp),
+        DisplayBottomSheet.Container(
+            maxWidth = 440.dp,
+            maxHeight = 470.dp,
+            onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            modifier = modifier,
         ) {
-            RosettaTheme.SheetDragHandle(
-                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-            )
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 HubHeader(state, actions)
                 Spacer(Modifier.height(14.dp))
@@ -168,23 +145,12 @@ internal object DisplayControlHub {
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.md,
-                    backgroundColor = tokens.surfaceSubtle,
-                    modifier = Modifier.size(32.dp),
-                    borderColor = tokens.border,
-                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = DisplayIcons.Close,
-                    contentDescription = stringResource(R.string.display_done),
-                    tint = tokens.ink,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
+            DisplayBottomSheet.HeaderIconButton(
+                icon = DisplayIcons.Close,
+                contentDescription = stringResource(R.string.display_done),
+                iconSize = 15.dp,
+                onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
         }
     }
 

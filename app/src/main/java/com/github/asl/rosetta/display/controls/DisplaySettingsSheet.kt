@@ -2,8 +2,6 @@ package com.github.asl.rosetta.display.controls
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,17 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
@@ -46,7 +40,6 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.activity.TouchMode
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -77,39 +70,38 @@ internal object DisplaySettingsSheet {
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
-        val tokens = RosettaTheme.tokens
         BoxWithConstraints(
             modifier = modifier.fillMaxWidth(),
             contentAlignment = Alignment.BottomCenter,
         ) {
             val maxCardHeight = (maxHeight * 0.84f).coerceAtLeast(240.dp)
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = maxCardHeight)
-                    .elevatedSurface(
-                        shape = RosettaTheme.Shapes.xxxl,
-                        backgroundColor = tokens.card,
-                        borderColor = tokens.borderStrong,
-                        topHighlightColor = tokens.topHighlight,
-                        elevation = 16.dp,
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 14.dp),
+            DisplayBottomSheet.Container(
+                maxWidth = 520.dp,
+                maxHeight = maxCardHeight,
+                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                bottomPadding = 14.dp,
             ) {
-                RosettaTheme.SheetDragHandle(
-                    onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                )
-                SheetHeader(
-                    state = state,
+                val tokens = RosettaTheme.tokens
+                DisplayBottomSheet.SubHeader(
+                    title = stringResource(R.string.display_sheet_title),
+                    subtitle = state.logicalStatusText(),
                     onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
-                    onDone = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                )
+                ) {
+                    Box(
+                        modifier = RosettaTheme.pressableSurface(
+                            shape = RosettaTheme.Shapes.lg,
+                            backgroundColor = tokens.primary,
+                            onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                        ).padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.display_done),
+                            color = tokens.onPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Column(
                     modifier = Modifier
@@ -123,64 +115,6 @@ internal object DisplaySettingsSheet {
                     SessionSection(state)
                     Spacer(Modifier.height(2.dp))
                 }
-            }
-        }
-    }
-
-    @Composable
-    private fun SheetHeader(state: DisplayUiState, onBack: () -> Unit, onDone: () -> Unit) {
-        val tokens = RosettaTheme.tokens
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.md,
-                    backgroundColor = tokens.surfaceSubtle,
-                    modifier = Modifier.size(32.dp),
-                    borderColor = tokens.border,
-                    onClick = onBack,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = DisplayIcons.ArrowBack,
-                    contentDescription = stringResource(R.string.display_back),
-                    tint = tokens.ink,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.display_sheet_title),
-                    color = tokens.ink,
-                    fontSize = 15.5.sp,
-                    letterSpacing = (-0.01).em,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = state.logicalStatusText(),
-                    color = tokens.inkMuted,
-                    fontFamily = RosettaTheme.MonoFontFamily,
-                    fontSize = 11.5.sp,
-                )
-            }
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.lg,
-                    backgroundColor = tokens.primary,
-                    onClick = onDone,
-                ).padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.display_done),
-                    color = tokens.onPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
             }
         }
     }

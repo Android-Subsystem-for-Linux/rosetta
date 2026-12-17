@@ -16,7 +16,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.unit.IntSize
@@ -24,6 +23,7 @@ import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
+import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -126,11 +126,7 @@ internal class DisplayTransitionOverlay(
             Box(
                 modifier = modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) awaitPointerEvent()
-                        }
-                    }
+                    .consumeAllTouches()
                     .onSizeChanged { sz ->
                         rootWidth = sz.width
                         rootHeight = sz.height

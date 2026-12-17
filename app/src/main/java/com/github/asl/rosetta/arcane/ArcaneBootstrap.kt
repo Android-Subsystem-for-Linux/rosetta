@@ -1,17 +1,12 @@
 package com.github.asl.rosetta.arcane
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.net.Uri
-import android.os.IBinder
 import android.webkit.CookieManager
 import com.github.asl.binder.BinderRpc
 import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
-import com.github.asl.process.BossService
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.core.EngineControlBinder
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -27,7 +22,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -46,7 +40,10 @@ import kotlinx.serialization.json.putJsonObject
 
 /** Boots Boss, loads the bundled Arcane OCI image, and starts the container. */
 @Singleton
-class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) {
+class ArcaneBootstrap @Inject constructor(
+    @ApplicationContext context: Context,
+    private val bossClient: BossClient,
+) {
     @Serializable
     data class BundledImage(val imageRef: String, val digest: String)
 
@@ -62,14 +59,14 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         val engine: EngineControl,
         val socketPath: String,
         val docker: DockerSocketClient,
-        private val unbindAction: () -> Unit,
+        private val bossLease: AutoCloseable,
     ) : AutoCloseable {
         fun isAlive(): Boolean =
             BinderRpc.binderOf(boss).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
 
         override fun close() {
             docker.close()
-            unbindAction()
+            bossLease.close()
         }
     }
 
@@ -174,8 +171,9 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     }
 
     suspend fun connectEngine(): EngineConnection {
-        val (boss, unbind) = bindBoss()
+        val lease = bossClient.acquire(startForeground = true)
         return try {
+            val boss = withTimeout(ENGINE_TIMEOUT) { lease.awaitBoss() }
             val engine = awaitEngine(boss)
             val socketPath = engine.socketPath()
             EngineConnection(
@@ -183,10 +181,10 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
                 engine = engine,
                 socketPath = socketPath,
                 docker = DockerSocketClient(socketPath),
-                unbindAction = unbind,
+                bossLease = lease,
             )
         } catch (error: Throwable) {
-            unbind()
+            lease.close()
             throw error
         }
     }
@@ -226,54 +224,6 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
         )
         awaitArcaneHealth(connection.docker)
         return Session(connection, config.secrets)
-    }
-
-    private suspend fun bindBoss(): Pair<Boss, () -> Unit> {
-        val intent = Intent(appContext, BossService::class.java)
-        appContext.startForegroundService(intent)
-        val ready = CompletableDeferred<Boss>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                ready.complete(BossBinder.asClient(service))
-            }
-
-            override fun onServiceDisconnected(name: ComponentName) {
-                if (!ready.isCompleted) {
-                    ready.completeExceptionally(IllegalStateException("Boss disconnected"))
-                }
-            }
-
-            override fun onBindingDied(name: ComponentName) {
-                if (!ready.isCompleted) {
-                    ready.completeExceptionally(IllegalStateException("Boss binding died"))
-                }
-            }
-
-            override fun onNullBinding(name: ComponentName) {
-                if (!ready.isCompleted) {
-                    ready.completeExceptionally(
-                        IllegalStateException("Boss returned null binding"),
-                    )
-                }
-            }
-        }
-        // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
-        // scheduling group, and the Boss's own BIND_IMPORTANT passes it on to the employees.
-        // In the foreground group the scheduler keeps their bursty threads on the little cores.
-        val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        check(appContext.bindService(intent, connection, flags)) {
-            "Failed to bind BossService"
-        }
-        val unbind = {
-            runCatching { appContext.unbindService(connection) }.onFailure {}
-            Unit
-        }
-        return try {
-            withTimeout(ENGINE_TIMEOUT) { ready.await() } to unbind
-        } catch (error: Throwable) {
-            unbind()
-            throw error
-        }
     }
 
     private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
@@ -519,13 +469,18 @@ class ArcaneBootstrap @Inject constructor(@ApplicationContext context: Context) 
     }
 
     companion object {
+        private const val ARCANE_SCHEME = "http"
+        private const val ARCANE_HOST = "127.0.0.1"
         const val ARCANE_PORT = 3552
 
         /**
          * Loopback only. Direct connections use `Proxy.NO_PROXY`: the platform `ProxySelector`
          * routes 127.0.0.1 to a Wi-Fi proxy whose exclusion list omits loopback.
          */
-        const val ARCANE_ORIGIN = "http://127.0.0.1:$ARCANE_PORT"
+        const val ARCANE_ORIGIN = "$ARCANE_SCHEME://$ARCANE_HOST:$ARCANE_PORT"
+
+        fun isSameOrigin(uri: Uri): Boolean =
+            uri.scheme == ARCANE_SCHEME && uri.host == ARCANE_HOST && uri.port == ARCANE_PORT
 
         private val JSON = Json { ignoreUnknownKeys = true }
         private const val ENGINE_TRADE_NAME = "engine"

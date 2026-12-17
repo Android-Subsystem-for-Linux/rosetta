@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.display.DisplayModifiers
+import com.github.asl.rosetta.display.DisplayModifiers.clampedOverlayDrag
 import com.github.asl.rosetta.display.EvdevKeys
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
@@ -90,25 +92,38 @@ internal object DisplayVirtualMousePod {
         var podW by remember { mutableIntStateOf(with(density) { 244.dp.roundToPx() }) }
         var podH by remember { mutableIntStateOf(with(density) { 56.dp.roundToPx() }) }
 
-        val minX = safeInsets.left + marginPx
-        val maxX = (parentWidthPx - safeInsets.right - podW - marginPx).coerceAtLeast(minX)
-        val minY = safeInsets.top + marginPx
-        val maxY = (parentHeightPx - safeInsets.bottom - podH - marginPx).coerceAtLeast(minY)
-
-        val storedX = (minX + (maxX - minX) * xFraction.coerceIn(0f, 1f)).coerceIn(minX, maxX)
-        val storedY = (minY + (maxY - minY) * yFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
+        val bounds = DisplayModifiers.OverlayBounds.compute(
+            parentWidthPx = parentWidthPx,
+            parentHeightPx = parentHeightPx,
+            itemWidthPx = podW.toFloat(),
+            itemHeightPx = podH.toFloat(),
+            safeInsets = safeInsets,
+            marginPx = marginPx,
+        )
+        val storedX = bounds.xAt(xFraction)
+        val storedY = bounds.yAt(yFraction)
 
         val draggingState = remember { mutableStateOf(false) }
         val dragXState = remember { mutableFloatStateOf(storedX) }
         val dragYState = remember { mutableFloatStateOf(storedY) }
 
-        val latestMinX by rememberUpdatedState(minX)
-        val latestMaxX by rememberUpdatedState(maxX)
-        val latestMinY by rememberUpdatedState(minY)
-        val latestMaxY by rememberUpdatedState(maxY)
         val latestStoredX by rememberUpdatedState(storedX)
         val latestStoredY by rememberUpdatedState(storedY)
-        val latestOnPosChanged by rememberUpdatedState(onPositionChanged)
+        val dragCallbacks = rememberUpdatedState(
+            DisplayModifiers.OverlayDragCallbacks(
+                bounds = bounds,
+                startX = storedX,
+                startY = storedY,
+                onDraggingChanged = { draggingState.value = it },
+                onDrag = { x, y ->
+                    dragXState.floatValue = x
+                    dragYState.floatValue = y
+                },
+                onDragEnd = { x, y ->
+                    onPositionChanged(bounds.xFraction(x), bounds.yFraction(y))
+                },
+            ),
+        )
 
         val dragCd = stringResource(R.string.display_mouse_drag_handle_cd)
 
@@ -140,41 +155,7 @@ internal object DisplayVirtualMousePod {
                 modifier = Modifier
                     .size(width = 24.dp, height = 44.dp)
                     .semantics { contentDescription = dragCd }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            down.consume()
-                            draggingState.value = true
-                            var px = latestStoredX
-                            var py = latestStoredY
-                            dragXState.floatValue = px
-                            dragYState.floatValue = py
-                            try {
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) {
-                                        ch.consume()
-                                        break
-                                    }
-                                    val d = ch.position - ch.previousPosition
-                                    ch.consume()
-                                    px = (px + d.x).coerceIn(latestMinX, latestMaxX)
-                                    py = (py + d.y).coerceIn(latestMinY, latestMaxY)
-                                    dragXState.floatValue = px
-                                    dragYState.floatValue = py
-                                }
-                            } finally {
-                                draggingState.value = false
-                            }
-                            val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
-                            val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
-                            latestOnPosChanged(
-                                ((px - latestMinX) / spanX).coerceIn(0f, 1f),
-                                ((py - latestMinY) / spanY).coerceIn(0f, 1f),
-                            )
-                        }
-                    },
+                    .clampedOverlayDrag(latest = dragCallbacks),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
