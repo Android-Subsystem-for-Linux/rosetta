@@ -5,6 +5,7 @@ members = [
     "runtime/display/native",
     "runtime/core/shim",
     "contracts/shim-abi",
+    "framework/compat/ndk",
     "framework/mimalloc",
     "framework/zstd",
     "tools/shim-cache-dict",

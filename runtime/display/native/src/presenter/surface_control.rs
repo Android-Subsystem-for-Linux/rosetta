@@ -68,7 +68,7 @@ impl SurfaceControlPresenter {
         if layers.len() > MAX_HW_OVERLAY_LAYERS {
             return false;
         }
-        let has_color_bounds = api31_color_bounds().is_some();
+        let has_color_bounds = rosetta_ndk_compat::surface_control::has_color_bounds();
         for layer in layers {
             match layer.compose_mode {
                 ROSETTA_COMPOSE_DEVICE => {
@@ -402,15 +402,17 @@ impl FramePresenter for SurfaceControlPresenter {
                     root.as_ptr(),
                     ASURFACE_TRANSACTION_VISIBILITY_SHOW,
                 );
-                if let Some(bounds_api) = api31_color_bounds() {
-                    let bounds = ARect {
-                        left: 0,
-                        top: 0,
-                        right: width.max(1),
-                        bottom: height.max(1),
-                    };
-                    (bounds_api.tx_set_crop)(tx, root.as_ptr(), &bounds);
-                }
+                let bounds = rosetta_ndk_compat::surface_control::Rect {
+                    left: 0,
+                    top: 0,
+                    right: width.max(1),
+                    bottom: height.max(1),
+                };
+                rosetta_ndk_compat::surface_control::set_crop(
+                    tx.cast(),
+                    root.as_ptr().cast(),
+                    &bounds,
+                );
                 ASurfaceTransaction_apply(tx);
                 ASurfaceTransaction_delete(tx);
             }
@@ -494,7 +496,11 @@ impl FramePresenter for SurfaceControlPresenter {
         unsafe {
             let tx = ASurfaceTransaction_create();
             if !tx.is_null() {
-                apply_surface_frame_rate(tx, root.as_ptr(), frame_rate_hz);
+                rosetta_ndk_compat::surface_control::set_frame_rate(
+                    tx.cast(),
+                    root.as_ptr().cast(),
+                    frame_rate_hz,
+                );
                 ASurfaceTransaction_apply(tx);
                 ASurfaceTransaction_delete(tx);
             }

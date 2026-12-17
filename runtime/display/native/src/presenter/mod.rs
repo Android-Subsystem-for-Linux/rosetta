@@ -120,8 +120,9 @@ pub trait FramePresenter {
 pub fn create_presenter(
     ahb_2d: Arc<ahb_2d::Native2dStore>,
 ) -> Result<Box<dyn FramePresenter>, String> {
-    let api_level = surface_control_api::device_api_level();
-    let prop_override = surface_control_api::read_system_property(c"debug.rosetta.presenter");
+    let api_level = rosetta_ndk_compat::system::device_api_level();
+    let prop_override =
+        rosetta_ndk_compat::system::read_system_property(c"debug.rosetta.presenter");
     let env_override = std::env::var("ROSETTA_PRESENTER").ok();
     let override_str = prop_override.as_deref().or(env_override.as_deref());
 

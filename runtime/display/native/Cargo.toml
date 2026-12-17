@@ -17,6 +17,7 @@ android-display = [
     "dep:magma-gpu",
     "dep:ndk",
     "dep:ndk-sys",
+    "dep:rosetta-ndk-compat",
     "dep:uniffi",
 ]
 
@@ -37,6 +38,7 @@ ash = { version = "0.38", default-features = false, features = ["loaded"], optio
 magma-gpu = { version = "=0.1.91", optional = true }
 ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
+rosetta-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [build-dependencies]

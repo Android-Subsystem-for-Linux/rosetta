@@ -278,6 +278,7 @@ rust_shared_library(
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
         ":rosetta_display_build_script",
+        "//framework/compat/ndk:rosetta_ndk_compat",
         "@crates//:android_logger",
         "@crates//:ash",
         "@crates//:magma-gpu",

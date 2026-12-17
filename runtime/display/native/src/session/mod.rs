@@ -551,7 +551,7 @@ impl NativeDisplaySession {
 }
 
 fn host_timezone_id() -> Option<String> {
-    let raw = crate::presenter::surface_control_api::read_system_property(c"persist.sys.timezone")?;
+    let raw = rosetta_ndk_compat::system::read_system_property(c"persist.sys.timezone")?;
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || !trimmed

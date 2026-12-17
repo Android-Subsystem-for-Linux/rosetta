@@ -14,9 +14,11 @@ use std::thread::{self, JoinHandle};
 use log::error;
 use ndk::looper::{ForeignLooper, ThreadLooper};
 use ndk::native_window::NativeWindow;
+use rosetta_ndk_compat::adpf::AdpfSession;
+use rosetta_ndk_compat::system::current_thread_tid;
 use tokio::sync::oneshot;
 
-use crate::adpf::{AdpfSession, FramePacingTracker, current_thread_tid};
+use crate::adpf::FramePacingTracker;
 use crate::bridge::{FrameResult, RosettaComposeLayer};
 use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{

@@ -34,6 +34,7 @@ py_test(
 _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
     "//contracts/shim-abi:sources",
+    "//framework/compat/ndk:rust_srcs",
     "//framework/mimalloc:rust_srcs",
     "//framework/zstd:rust_srcs",
     "//guest/graphics/agent:rust_srcs",
@@ -94,7 +95,7 @@ workspace_formatter(
 
 _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
-    "//framework/bionic-compat:cpp_srcs",
+    "//framework/compat/bionic:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
     "//guest/graphics/vaapi:cpp_srcs",
     "//guest/xta64:cpp_srcs",

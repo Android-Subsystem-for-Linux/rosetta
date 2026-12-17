@@ -1,10 +1,11 @@
 //! NDK API 29 `ASurfaceControl` / `ASurfaceTransaction` bindings generated from NDK headers via
-//! `bindgen`, optional API 31+ color-layer bounds helpers, and Android system property utilities.
+//! `bindgen` and layer transaction helpers. Post-API-29 `ASurfaceTransaction` extensions live in
+//! `rosetta_ndk_compat::surface_control`.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::bridge::{ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, RosettaComposeLayer};
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
@@ -40,149 +41,6 @@ pub(super) use sys::{
     ASurfaceTransactionStats_releaseASurfaceControls,
 };
 
-/// Reads an Android system property via `libc::__system_property_get`.
-pub fn read_system_property(name: &CStr) -> Option<String> {
-    let mut buf = [0u8; 92];
-    // SAFETY: `name` is NUL-terminated and `buf` has PROP_VALUE_MAX (92) writable bytes.
-    let len = unsafe { libc::__system_property_get(name.as_ptr(), buf.as_mut_ptr().cast()) };
-    if len <= 0 {
-        return None;
-    }
-    let slice = &buf[..(len as usize).min(buf.len() - 1)];
-    let s = std::str::from_utf8(slice).ok()?.trim();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.to_string())
-    }
-}
-
-/// Returns the running Android device's SDK API level via Bionic `android_get_device_api_level`.
-pub fn device_api_level() -> i32 {
-    // SAFETY: `android_get_device_api_level` is a thread-safe Bionic API 29+ libc function.
-    unsafe { sys::android_get_device_api_level() }
-}
-
-/// Optional Android API 31+ helpers for crisp color-layer bounds and root clipping.
-pub(super) struct Api31ColorBounds {
-    pub(super) tx_set_position:
-        unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, i32, i32),
-    pub(super) tx_set_crop:
-        unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, *const ARect),
-}
-
-// SAFETY: Immutable process-lifetime function pointers resolved from `libandroid.so`.
-unsafe impl Send for Api31ColorBounds {}
-// SAFETY: Function pointers are immutable after `OnceLock` initialization.
-unsafe impl Sync for Api31ColorBounds {}
-
-pub(super) type OnCommitCallback = unsafe extern "C" fn(*mut c_void, *mut ASurfaceTransactionStats);
-pub(super) type SetOnCommitFn =
-    unsafe extern "C" fn(*mut ASurfaceTransaction, *mut c_void, Option<OnCommitCallback>);
-
-pub(crate) fn libandroid_handle() -> *mut c_void {
-    static HANDLE: OnceLock<usize> = OnceLock::new();
-    *HANDLE.get_or_init(|| {
-        // SAFETY: Opening system `libandroid.so` for process lifetime if not globally visible.
-        let lib =
-            unsafe { libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if lib.is_null() {
-            libc::RTLD_DEFAULT as usize
-        } else {
-            lib as usize
-        }
-    }) as *mut c_void
-}
-
-pub(super) fn api31_color_bounds() -> Option<&'static Api31ColorBounds> {
-    static API31: OnceLock<Option<Api31ColorBounds>> = OnceLock::new();
-    API31
-        .get_or_init(|| {
-            let handle = libandroid_handle();
-            Some(Api31ColorBounds {
-                tx_set_position: load_sym(handle, c"ASurfaceTransaction_setPosition")?,
-                tx_set_crop: load_sym(handle, c"ASurfaceTransaction_setCrop")?,
-            })
-        })
-        .as_ref()
-}
-
-pub(super) fn api31_on_commit() -> Option<SetOnCommitFn> {
-    static ON_COMMIT: OnceLock<Option<SetOnCommitFn>> = OnceLock::new();
-    *ON_COMMIT.get_or_init(|| load_sym(libandroid_handle(), c"ASurfaceTransaction_setOnCommit"))
-}
-
-const ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT: i8 = 0;
-const ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS: i8 = 0;
-
-#[derive(Clone, Copy)]
-enum FrameRateApi {
-    Api31(unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, f32, i8, i8)),
-    Api30(unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, f32, i8)),
-}
-
-fn frame_rate_api() -> Option<FrameRateApi> {
-    static API: OnceLock<Option<FrameRateApi>> = OnceLock::new();
-    *API.get_or_init(|| {
-        let handle = libandroid_handle();
-        if let Some(f) = load_sym(
-            handle,
-            c"ASurfaceTransaction_setFrameRateWithChangeStrategy",
-        ) {
-            return Some(FrameRateApi::Api31(f));
-        }
-        load_sym(handle, c"ASurfaceTransaction_setFrameRate").map(FrameRateApi::Api30)
-    })
-}
-
-/// Applies an optional API 30+/31+ SurfaceFlinger frame-rate vote onto `sc`.
-///
-/// # Safety
-/// `tx` and `sc` must be live pointers.
-pub(super) unsafe fn apply_surface_frame_rate(
-    tx: *mut ASurfaceTransaction,
-    sc: *mut ASurfaceControl,
-    frame_rate_hz: f32,
-) {
-    match frame_rate_api() {
-        Some(FrameRateApi::Api31(f)) => {
-            // SAFETY: `tx` and `sc` are valid live pointers.
-            unsafe {
-                f(
-                    tx,
-                    sc,
-                    frame_rate_hz,
-                    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT,
-                    ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                );
-            }
-        }
-        Some(FrameRateApi::Api30(f)) => {
-            // SAFETY: `tx` and `sc` are valid live pointers.
-            unsafe {
-                f(
-                    tx,
-                    sc,
-                    frame_rate_hz,
-                    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT,
-                );
-            }
-        }
-        None => {}
-    }
-}
-
-pub(crate) fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
-    // SAFETY: `handle` is `RTLD_DEFAULT` or a valid `dlopen` handle, and `name` is NUL-terminated.
-    let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
-    if ptr.is_null() {
-        None
-    } else {
-        // SAFETY: Caller guarantees `T` matches the exact C ABI signature of `name` in `surface_control.h`.
-        Some(unsafe { std::mem::transmute_copy(&ptr) })
-    }
-}
-
 pub(super) struct OnCommitContext {
     pub(super) seq: u64,
     pub(super) fallback_time_ns: u64,
@@ -194,15 +52,13 @@ pub(super) struct OnCommitContext {
 ///
 /// # Safety
 /// `context` must be a non-null pointer allocated via `Box::into_raw(Box<OnCommitContext>)`.
-pub(super) unsafe extern "C" fn on_surface_tx_commit(
-    context: *mut c_void,
-    stats: *mut ASurfaceTransactionStats,
-) {
+pub(super) unsafe extern "C" fn on_surface_tx_commit(context: *mut c_void, stats: *mut c_void) {
     if context.is_null() {
         return;
     }
     // SAFETY: `context` was allocated by `Box::into_raw` and is invoked once by SurfaceFlinger.
     let ctx = unsafe { Box::from_raw(context.cast::<OnCommitContext>()) };
+    let stats = stats.cast::<ASurfaceTransactionStats>();
     let vsync_time_ns = if !stats.is_null() {
         // SAFETY: `ASurfaceTransactionStats_getLatchTime` is valid during `OnCommit`.
         let latch = unsafe { ASurfaceTransactionStats_getLatchTime(stats) };
@@ -252,15 +108,18 @@ pub(super) fn apply_transaction(
     // `raw_commit_ctx` transfers ownership to `on_surface_tx_commit`; SurfaceFlinger invokes
     // each registered callback exactly once per applied transaction.
     unsafe {
-        if let Some(set_on_commit) = api31_on_commit() {
-            let commit_ctx = Box::new(OnCommitContext {
-                seq,
-                fallback_time_ns,
-                on_frame_result: Arc::clone(on_frame_result),
-            });
-            let raw_commit_ctx = Box::into_raw(commit_ctx).cast::<c_void>();
-            set_on_commit(tx, raw_commit_ctx, Some(on_surface_tx_commit));
-        }
+        rosetta_ndk_compat::surface_control::set_on_commit_with(
+            tx.cast(),
+            || {
+                let commit_ctx = Box::new(OnCommitContext {
+                    seq,
+                    fallback_time_ns,
+                    on_frame_result: Arc::clone(on_frame_result),
+                });
+                Box::into_raw(commit_ctx).cast::<c_void>()
+            },
+            on_surface_tx_commit,
+        );
         ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_surface_tx_complete));
         ASurfaceTransaction_apply(tx);
         ASurfaceTransaction_delete(tx);
@@ -526,16 +385,19 @@ pub(super) unsafe fn apply_color_layer_tx(
     // SAFETY: Caller guarantees `tx` and `sc` are live.
     unsafe {
         ASurfaceTransaction_setColor(tx, sc, r, g, b, a_norm, ADATASPACE_SRGB as _);
-        if let Some(bounds) = api31_color_bounds() {
-            let crop = ARect {
-                left: 0,
-                top: 0,
-                right: (layer.dst_right - layer.dst_left).max(1),
-                bottom: (layer.dst_bottom - layer.dst_top).max(1),
-            };
-            (bounds.tx_set_position)(tx, sc, layer.dst_left, layer.dst_top);
-            (bounds.tx_set_crop)(tx, sc, &crop);
-        }
+        let crop = rosetta_ndk_compat::surface_control::Rect {
+            left: 0,
+            top: 0,
+            right: (layer.dst_right - layer.dst_left).max(1),
+            bottom: (layer.dst_bottom - layer.dst_top).max(1),
+        };
+        rosetta_ndk_compat::surface_control::set_bounds(
+            tx.cast(),
+            sc.cast(),
+            layer.dst_left,
+            layer.dst_top,
+            &crop,
+        );
         ASurfaceTransaction_setZOrder(tx, sc, z_order);
         ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     }

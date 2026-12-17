@@ -151,7 +151,7 @@ def main() -> int:
         ws,
         [
             "bazel/toolchains/smoke",
-            "framework/bionic-compat",
+            "framework/compat/bionic",
             "guest/graphics",
             "guest/xta64/interop",
             "runtime/audio/native",

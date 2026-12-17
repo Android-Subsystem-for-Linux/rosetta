@@ -1,0 +1,13 @@
+[package]
+name = "rosetta-ndk-compat"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "rosetta_ndk_compat"
+
+[dependencies]
+libc = "0.2"
+log = "0.4"

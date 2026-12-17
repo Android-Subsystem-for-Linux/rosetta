@@ -126,15 +126,14 @@ fn generate_android_bindings() {
     android_bindgen(&target_arg, &sysroot_arg)
         .header_contents(
             "surface_control_wrapper.h",
-            "#include <android/api-level.h>\n#include <android/surface_control.h>\n",
+            "#include <android/surface_control.h>\n",
         )
         .raw_line("use ndk_sys::{AHardwareBuffer, ANativeWindow, ARect};")
         .blocklist_type("(AHardwareBuffer|ANativeWindow|ARect)")
         .default_enum_style(bindgen::EnumVariation::Consts)
         .prepend_enum_name(false)
         .allowlist_function(
-            "android_get_device_api_level\
-            |ASurfaceControl_(create|createFromWindow|release)\
+            "ASurfaceControl_(create|createFromWindow|release)\
             |ASurfaceTransaction_(create|delete|apply|setOnComplete|reparent|setVisibility|setZOrder|setBuffer|setColor|setGeometry|setBufferTransparency|setBufferAlpha|setBufferDataSpace|setDamageRegion|setHdrMetadata_smpte2086|setHdrMetadata_cta861_3)\
             |ASurfaceTransactionStats_(getLatchTime|getPresentFenceFd|getASurfaceControls|releaseASurfaceControls|getPreviousReleaseFenceFd)",
         )

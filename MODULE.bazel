@@ -121,7 +121,7 @@ remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
     build_file_substitutions = {
-        "@@EXECINFO_DEP@@": "@@//framework/bionic-compat:execinfo",
+        "@@EXECINFO_DEP@@": "@@//framework/compat/bionic:execinfo",
         "@@LTDL_STUB_DEP@@": "@@//runtime/audio/native/pulseaudio:ltdl_stub",
         "@@LTDL_HEADER@@": "@@//runtime/audio/native/pulseaudio:ltdl.h",
     },
@@ -793,6 +793,7 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//contracts/shim-abi:Cargo.toml",
+        "//framework/compat/ndk:Cargo.toml",
         "//framework/mimalloc:Cargo.toml",
         "//framework/zstd:Cargo.toml",
         "//guest/graphics/agent:Cargo.toml",

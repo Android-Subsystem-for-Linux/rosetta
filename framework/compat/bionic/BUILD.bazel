@@ -50,7 +50,7 @@ cc_library(
 # Aggregate target exposing all Android Bionic API 29+ compatibility shims.
 # Static archive members are pulled on demand per referenced symbol (no alwayslink).
 cc_library(
-    name = "bionic-compat",
+    name = "bionic",
     linkstatic = True,
     deps = [
         ":execinfo",

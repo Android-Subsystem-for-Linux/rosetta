@@ -1281,6 +1281,7 @@ dependencies = [
  "prost",
  "prost-build",
  "rosetta-mimalloc",
+ "rosetta-ndk-compat",
  "rustix",
  "thiserror 2.0.21",
  "tokio",
@@ -1290,6 +1291,14 @@ dependencies = [
 [[package]]
 name = "rosetta-mimalloc"
 version = "0.1.0"
+
+[[package]]
+name = "rosetta-ndk-compat"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+]
 
 [[package]]
 name = "rosetta-zstd"

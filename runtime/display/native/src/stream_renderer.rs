@@ -3,7 +3,6 @@
 
 use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::OnceLock;
 
 use log::warn;
 use magma_gpu::util::{
@@ -62,9 +61,6 @@ const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = sys::STREAM_HANDLE_TYPE_PLATFORM_AH
 const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
 const HAL_PIXEL_FORMAT_YCBCR_420_888: i32 = 0x23;
 const HAL_PIXEL_FORMAT_YCBCR_P010: i32 = 0x36;
-
-const NATIVE_HANDLE_MAX_FDS: c_int = 1024;
-const NATIVE_HANDLE_MAX_INTS: c_int = 1024;
 
 pub type StreamBox = sys::stream_renderer_box;
 pub type ResourceCreateArgs = sys::stream_renderer_resource_create_args;
@@ -364,60 +360,6 @@ impl GfxstreamRenderer {
     }
 }
 
-/// Header prefix of AOSP `<cutils/native_handle.h>` `native_handle_t`,
-/// followed immediately in memory by `num_fds` file descriptors and `num_ints` ints.
-#[repr(C)]
-struct NativeHandle {
-    version: c_int,
-    num_fds: c_int,
-    num_ints: c_int,
-}
-
-type AhbGetNativeHandleFn =
-    unsafe extern "C" fn(buffer: *const ndk_sys::AHardwareBuffer) -> *const NativeHandle;
-
-fn ahb_get_native_handle_fn() -> Result<AhbGetNativeHandleFn, String> {
-    static GET_NATIVE_HANDLE: OnceLock<Option<AhbGetNativeHandleFn>> = OnceLock::new();
-    let cached = *GET_NATIVE_HANDLE.get_or_init(|| {
-        // SAFETY: `libnativewindow.so` is an Android system library kept loaded when it provides
-        // the symbol, and closed immediately if lookup fails.
-        let lib = unsafe {
-            libc::dlopen(
-                c"libnativewindow.so".as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL,
-            )
-        };
-        let mut sym = if !lib.is_null() {
-            // SAFETY: `lib` is a valid `dlopen` handle and the symbol name is NUL-terminated.
-            unsafe { libc::dlsym(lib, c"AHardwareBuffer_getNativeHandle".as_ptr()) }
-        } else {
-            std::ptr::null_mut()
-        };
-        if sym.is_null() {
-            if !lib.is_null() {
-                // SAFETY: `lib` did not provide the symbol; release the unused handle.
-                unsafe { libc::dlclose(lib) };
-            }
-            // SAFETY: Fallback lookup in global symbol scope with NUL-terminated name.
-            sym = unsafe {
-                libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    c"AHardwareBuffer_getNativeHandle".as_ptr(),
-                )
-            };
-        }
-        if sym.is_null() {
-            None
-        } else {
-            // SAFETY: Matches AOSP `const native_handle_t* AHardwareBuffer_getNativeHandle(const AHardwareBuffer*)`.
-            Some(unsafe { std::mem::transmute_copy(&sym) })
-        }
-    });
-    cached.ok_or_else(|| {
-        "AHardwareBuffer_getNativeHandle symbol unavailable in libnativewindow.so".to_owned()
-    })
-}
-
 fn min_expected_ahb_bytes(desc: &HardwareBufferDesc, expected_size: u64) -> u64 {
     let layers = u64::from(desc.layers.max(1));
     let pixels = u64::from(desc.stride.max(desc.width))
@@ -456,42 +398,9 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
     // transfers one owned `AHardwareBuffer` reference to the VMM; dropping `ahb_guard` releases it.
     let ahb_guard = unsafe { ndk::hardware_buffer::HardwareBufferRef::from_ptr(ahb_ptr) };
 
-    let get_native_handle = ahb_get_native_handle_fn()?;
-    // SAFETY: `ahb_guard` holds a live `AHardwareBuffer` reference across the call and handle scan.
-    let nh = unsafe { get_native_handle(ahb_guard.as_ptr()) };
-    if nh.is_null() {
-        return Err("AHardwareBuffer_getNativeHandle returned null".into());
-    }
-    if !(nh as usize).is_multiple_of(std::mem::align_of::<NativeHandle>()) {
-        return Err(format!("AHB native_handle pointer misaligned: {:p}", nh));
-    }
-
-    // SAFETY: `nh` is a non-null, properly aligned `native_handle_t*` owned by `ahb_guard`.
-    let hdr = unsafe { std::ptr::read(nh) };
-    let expected_version = std::mem::size_of::<NativeHandle>() as c_int;
-    if hdr.version != expected_version {
-        return Err(format!(
-            "AHB native_handle version mismatch: got {}, expected {expected_version}",
-            hdr.version
-        ));
-    }
-    if hdr.num_fds <= 0 || hdr.num_fds > NATIVE_HANDLE_MAX_FDS {
-        return Err(format!(
-            "AHB native_handle invalid numFds={} (expected 1..={NATIVE_HANDLE_MAX_FDS})",
-            hdr.num_fds
-        ));
-    }
-    if hdr.num_ints < 0 || hdr.num_ints > NATIVE_HANDLE_MAX_INTS {
-        return Err(format!(
-            "AHB native_handle invalid numInts={} (expected 0..={NATIVE_HANDLE_MAX_INTS})",
-            hdr.num_ints
-        ));
-    }
-
-    let num_fds = hdr.num_fds as usize;
-    // SAFETY: Per `<cutils/native_handle.h>`, `data[0..numFds]` immediately follows `NativeHandle`
-    // and remains valid while `ahb_guard` is alive.
-    let fds = unsafe { std::slice::from_raw_parts(nh.add(1).cast::<c_int>(), num_fds) };
+    // SAFETY: `ahb_guard` holds a live `AHardwareBuffer` reference across the FD scan.
+    let fds = unsafe { rosetta_ndk_compat::ahb::hardware_buffer_fds(ahb_guard.as_ptr().cast()) }?;
+    let num_fds = fds.len();
 
     let desc = ahb_guard.describe();
     let min_expected_bytes = min_expected_ahb_bytes(&desc, expected_size);
