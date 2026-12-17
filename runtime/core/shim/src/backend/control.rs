@@ -22,7 +22,7 @@ use crate::{
 use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 
-/// x64 区域外条件转移的出口：条件成立时从原处转来，按当时的恢复状态在产物末尾发射。
+/// 区域外条件转移的出口：条件成立时从原处转来，按当时的恢复状态在产物末尾发射。
 pub(super) struct FarExit {
     label: dynasmrt::DynamicLabel,
     point: super::ActivePoint,
@@ -56,6 +56,8 @@ impl Compiler {
                 "x64 CALL/RET require explicit guest stack effects",
             ));
         }
+        // A64 的 B.AL(14) / B.NV(15) 恒成立，按无条件分支处理，不发冷出口或死落空路径。
+        let condition = condition.filter(|condition| !matches!(condition, Condition::A64(14 | 15)));
         if self.isa == Isa::A64 && condition.is_none() {
             if kind == ExitKind::Call
                 && self.local_returns.contains(instruction.next_pc())
@@ -86,13 +88,13 @@ impl Compiler {
             return Ok(());
         }
         if let Some(condition) = condition
-            && self.isa == Isa::X64
             && kind == ExitKind::Jump
             && let Value::Immediate(target_pc) = target
-            && self
-                .x64_address_width
-                .expect("validated x64 target")
-                .is_canonical(target_pc)
+            && (self.isa == Isa::A64
+                || self
+                    .x64_address_width
+                    .expect("validated x64 target")
+                    .is_canonical(target_pc))
         {
             // 区域外的条件转移放到产物末尾：不转移的路径直接落到下一条指令。
             let label = self.code.new_dynamic_label();

@@ -50,8 +50,15 @@ impl Case {
         format!("{:?}:{:?}:{}", self.mode, self.segment, self.offset)
     }
 
-    /// 调用方产物内出口查表的字节范围：从读出口槽（常数目标）或表根到 BR。
+    /// 调用方产物内出口的字节范围：常数单字 `B` 槽，或动态查表至 `BR x17`。
     pub fn exit(caller: &Artifact) -> Range<u64> {
+        if let Some(slot) = caller.exit_slots().iter().find(|slot| {
+            slot.pc == CALLEE && matches!(slot.kind, crate::backend::ExitSlotKind::Branch { .. })
+        }) {
+            let start = u64::from(slot.offset);
+            return start..start + 4;
+        }
+        let lookup = 0xf940_0000 | ((Frame::LOOKUP / 8) << 10) | (28 << 5) | 17;
         let table = 0xf940_0000 | ((Frame::TABLES / 8) << 10) | (28 << 5) | 17;
         let words: Vec<_> = caller
             .code()
@@ -62,7 +69,7 @@ impl Case {
             .collect();
         let start = words
             .iter()
-            .position(|&word| word == table || word & 0xff00_001f == 0x5800_0011)
+            .position(|&word| word == lookup || word == table)
             .unwrap();
         let end = start
             + words[start..]

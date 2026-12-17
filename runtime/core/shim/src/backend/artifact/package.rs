@@ -1,7 +1,7 @@
 //! 精简持久缓存包与零解码 L1 物化：不存储源码与展开恢复表，命中时跳过恢复表解码直接发布。
 #![forbid(unsafe_code)]
 
-use super::{Artifact, ExitSlot, GuestPcRelocation, compact_layout::checked_delta};
+use super::{Artifact, ExitSlot, ExitSlotKind, GuestPcRelocation, compact_layout::checked_delta};
 use crate::{
     source::{Isa, Source},
     target::Target,
@@ -14,10 +14,16 @@ struct CompactRelocation {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+enum CompactExitSlotKind {
+    Branch { vacant: u32 },
+    Data,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 struct CompactExitSlot {
     offset: u32,
     pc_delta: i64,
-    vacant: Option<u32>,
+    kind: CompactExitSlotKind,
     isa: Isa,
 }
 
@@ -104,10 +110,14 @@ impl CachedPackage {
             .exit_slots
             .into_iter()
             .map(|slot| {
+                let kind = match slot.kind {
+                    ExitSlotKind::Branch { vacant } => CompactExitSlotKind::Branch { vacant },
+                    ExitSlotKind::Data => CompactExitSlotKind::Data,
+                };
                 Some(CompactExitSlot {
                     offset: slot.offset,
                     pc_delta: checked_delta(entry, slot.pc)?,
-                    vacant: slot.vacant,
+                    kind,
                     isa: slot.isa,
                 })
             })
@@ -258,10 +268,14 @@ impl CachedPackage {
             let pc = entry
                 .checked_add_signed(slot.pc_delta)
                 .ok_or("cached exit slot overflow")?;
+            let kind = match slot.kind {
+                CompactExitSlotKind::Branch { vacant } => ExitSlotKind::Branch { vacant },
+                CompactExitSlotKind::Data => ExitSlotKind::Data,
+            };
             let exit_slot = ExitSlot {
                 offset: slot.offset,
                 pc,
-                vacant: slot.vacant,
+                kind,
                 isa: slot.isa,
             };
             if !exit_slot.validate(&self.code) {
@@ -443,5 +457,104 @@ mod tests {
                 .as_deref()
                 .is_some_and(|a| a.pc >= 0x9000 && a.next_pc > a.pc)
         }));
+    }
+
+    #[test]
+    fn compact_branch_exit_slots_round_trip_and_validate() {
+        let mut words = vec![0xd503_201fu32; 4];
+        words.push(0x1400_0400); // B +0x1000
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0x1000, bytes.clone()).unwrap(),
+            target(),
+        )
+        .unwrap();
+        let [branch_slot] = artifact.exit_slots() else {
+            panic!("expected one branch exit slot: {:?}", artifact.exit_slots());
+        };
+        let ExitSlotKind::Branch { vacant } = branch_slot.kind else {
+            panic!("expected Branch slot, got {:?}", branch_slot.kind);
+        };
+        let encoded = package_from(&artifact).to_bytes().unwrap();
+        let shifted = Source::new(Isa::A64, 0x9000, bytes).unwrap();
+        let materialized = CachedPackage::from_bytes(&encoded)
+            .unwrap()
+            .materialize(0x9000, shifted, Vec::new(), target())
+            .unwrap();
+        assert_eq!(
+            materialized.exit_slots,
+            vec![ExitSlot {
+                offset: branch_slot.offset,
+                pc: branch_slot.pc + 0x8000,
+                kind: ExitSlotKind::Branch { vacant },
+                isa: Isa::A64,
+            }]
+        );
+
+        let pkg = package_from(&artifact);
+        let src = artifact.source().clone();
+        let reject = |bad: CachedPackage| {
+            assert_eq!(
+                bad.materialize(0x1000, src.clone(), Vec::new(), target())
+                    .err(),
+                Some("invalid cached exit slot")
+            );
+        };
+        let mut bad_word = pkg.clone();
+        let off = branch_slot.offset as usize;
+        bad_word.code[off..off + 4].copy_from_slice(&0xd503_201fu32.to_le_bytes());
+        reject(bad_word);
+
+        let mut bad_target = pkg.clone();
+        bad_target.exit_slots[0].kind = CompactExitSlotKind::Branch {
+            vacant: vacant.saturating_sub(4),
+        };
+        reject(bad_target);
+
+        let mut bad_align = pkg.clone();
+        bad_align.exit_slots[0].offset += 2;
+        reject(bad_align);
+
+        let mut bad_oob = pkg;
+        bad_oob.exit_slots[0].kind = CompactExitSlotKind::Branch {
+            vacant: bad_oob.code.len() as u32,
+        };
+        reject(bad_oob);
+    }
+
+    #[test]
+    fn compact_data_exit_slots_round_trip_and_validate() {
+        let bridge = crate::source::Bridge {
+            pc: 0x1000,
+            target: 0x2_0000,
+            continuation: 0x1001,
+        };
+        let reads = crate::source::Reads::new(Vec::new(), Some(bridge)).unwrap();
+        let x64_src = Source::new(Isa::X64, 0x1000, &[0xccu8][..])
+            .unwrap()
+            .with_reads(reads);
+        let x64_artifact = Compiler::compile(x64_src.clone(), target()).unwrap();
+        let data_slot = x64_artifact
+            .exit_slots()
+            .iter()
+            .copied()
+            .find(|slot| slot.kind == ExitSlotKind::Data)
+            .expect("folded INT3 must emit a Data exit slot");
+        let data_pkg = package_from(&x64_artifact);
+        let data_bytes = data_pkg.to_bytes().unwrap();
+        let data_mat = CachedPackage::from_bytes(&data_bytes)
+            .unwrap()
+            .materialize(0x1000, x64_src.clone(), Vec::new(), target())
+            .unwrap();
+        assert!(data_mat.exit_slots.contains(&data_slot));
+
+        let mut bad_data = data_pkg;
+        bad_data.code[data_slot.offset as usize] = 1;
+        assert_eq!(
+            bad_data
+                .materialize(0x1000, x64_src, Vec::new(), target())
+                .err(),
+            Some("invalid cached exit slot")
+        );
     }
 }

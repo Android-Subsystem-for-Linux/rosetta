@@ -50,13 +50,23 @@ fn folded_memory_targets_are_constant_exits_without_a_load() {
         assert!(!slots(&dynamic).contains(&0x2_0000));
 
         let folded = compile(&bytes, slot(0x2_0000));
-        // 只剩 CALL 压栈的 store；出口读 0x2_0000 的槽后 BR。
+        // 只剩 CALL 压栈的 store；常数出口在原地发射单条 B =>vacant，无 LDR/BR 或尾部数据槽。
         assert_eq!(accesses(&folded), stores);
         assert!(slots(&folded).contains(&0x2_0000));
+        let exit = folded
+            .exit_slots()
+            .iter()
+            .find(|slot| slot.pc == 0x2_0000)
+            .expect("folded target must have a Branch exit slot");
+        let ExitSlotKind::Branch { vacant } = exit.kind else {
+            panic!("folded constant jump/call must use Branch slot: {exit:?}");
+        };
+        assert_eq!(branch_target(&folded, exit.offset), vacant);
         let words = code_words(&folded);
-        let branch = words.iter().position(|&w| w == 0xd61f_0220).unwrap();
-        assert_eq!(words[branch - 1] & 0xff00_001f, 0x5800_0011, "{words:08x?}");
-        assert_eq!(literal(&folded, (branch as u32 - 1) * 4), 0);
+        assert!(
+            !words.iter().any(|&w| w & 0xff00_001f == 0x5800_0011),
+            "constant exit must not emit LDR x17, literal: {words:08x?}"
+        );
         assert!(!folded.rebase_safe);
 
         // 读取没有覆盖目标槽时照常访存。
@@ -113,14 +123,14 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
         assert_eq!(literal(&folded, offset), value);
     }
     let first = first as usize;
-    // 对齐的 A64 目标紧接一条 `ldr x24, =>slot` 读取跨 ISA 常数出口槽（vacant=None）。
+    // 对齐的 A64 目标紧接一条 `ldr x24, =>slot` 读取跨 ISA 常数数据出口槽（ExitSlotKind::Data）。
     assert_eq!(words[first + 3] & 0xff00_001f, 0x5800_0018, "{words:08x?}");
     assert_eq!(literal(&folded, (first as u32 + 3) * 4), 0);
     assert!(
         folded
             .exit_slots()
             .iter()
-            .any(|s| s.isa == Isa::A64 && s.pc == bridge.target && s.vacant.is_none()),
+            .any(|s| s.isa == Isa::A64 && s.pc == bridge.target && s.kind == ExitSlotKind::Data),
         "{:?}",
         folded.exit_slots()
     );
@@ -170,12 +180,8 @@ fn registered_int3_enters_the_bridge_past_the_probe() {
     ] {
         let dynamic = compile(&[0xcc], Reads::new(vec![(SLOT, empty())], bridge).unwrap());
         let words = code_words(&dynamic);
-        // 唯一的 LDR（literal）是 INT3 之后不可达的落空出口读槽。
-        assert!(
-            !words
-                .iter()
-                .any(|&w| w & 0xff00_0000 == 0x5800_0000 && w & 0x1f != 17)
-        );
+        // 常数落空出口改为原地 B，整份产物不含任何 LDR（literal）。
+        assert!(!words.iter().any(|&w| w & 0xff00_0000 == 0x5800_0000));
         let door = words
             .iter()
             .position(|&w| w == ldr(17, 28, Frame::INTERWORK))
@@ -216,10 +222,19 @@ fn a64_folded_plt_emits_constant_exit_slot_and_preserves_step_recovery() {
     )
     .unwrap();
     assert_eq!(folded.state_points().iter().filter(|p| p.memory).count(), 0);
-    assert!(folded.exit_slots().iter().any(|s| s.pc == target_pc));
+    let plt_exit = folded
+        .exit_slots()
+        .iter()
+        .find(|s| s.pc == target_pc)
+        .expect("folded PLT must emit Branch exit slot");
+    let ExitSlotKind::Branch { vacant } = plt_exit.kind else {
+        panic!("folded PLT exit must be Branch: {plt_exit:?}");
+    };
+    assert_eq!(plt_exit.offset, 16);
+    assert_eq!(branch_target(&folded, 16), vacant);
     assert!(!folded.rebase_safe);
 
-    // 核对 6 条热路径指令每个偏移点的精确恢复（adrp -> load -> add -> branch）。
+    // 核对 5 条热路径指令每个偏移点的精确恢复（adrp -> load -> add -> branch）。
     let mut saved = Frame::new(Isa::A64);
     saved.gpr[16] = 0xaaaa;
     saved.gpr[17] = 0xbbbb;

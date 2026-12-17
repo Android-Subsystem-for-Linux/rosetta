@@ -182,8 +182,12 @@ impl Code {
             .entries
             .extract_if(.., |&(_, isa), _| isa == Isa::X64)
             .collect();
+        self.arena.withdraw_batch(
+            stale
+                .iter()
+                .map(|((entry, isa), code)| (*isa, *entry, code.native_entry())),
+        );
         for ((entry, isa), code) in stale {
-            self.arena.withdraw(isa, entry, code.native_entry());
             self.admitted.remove(&(entry, isa));
             self.retired.push(code);
         }

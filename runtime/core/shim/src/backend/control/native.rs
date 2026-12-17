@@ -1,12 +1,13 @@
-//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标的入口
-//! 放在产物末尾的出口槽里，由代码区随跳转表的准入与撤销写入。
+//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标在出口原地
+//! 发射单条 `B` 指令，由代码区随跳转表的准入与撤销原地改写（跨 ISA 互调保留产物
+//! 末尾 8 字节数据槽）。
 #![expect(
     clippy::useless_conversion,
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::range::ConditionalBranch;
 use crate::{
-    backend::{CompileError, Compiler, ExitSlot},
+    backend::{CompileError, Compiler, ExitSlot, artifact::ExitSlotKind},
     ir::ExitKind,
     recovery::Pc,
     state::{Frame, JumpLayout},
@@ -55,15 +56,24 @@ impl ExitTarget {
     }
 }
 
-/// 一个常数出口槽：槽本身与目标未准入时槽所指的离场桩（`None` 表示跨 ISA 原始入口槽，
-/// 未准入时槽写 0，不发射离场桩）。
+enum SlotKind {
+    Branch {
+        offset: u32,
+        vacant: DynamicLabel,
+        emit_stub: bool,
+    },
+    Data(DynamicLabel),
+}
+
+/// 一个常数出口槽：
+/// - `Branch`：出口原地的 4 字节 `B` 指令，未准入时跳向产物末尾离场桩（同 `(isa, pc, kind, length)` 共用同一离场桩）；
+/// - `Data`：产物末尾 8 字节数据槽（跨 ISA `ldr x24, =>slot` 读取），未准入时写 0，不发射离场桩。
 pub(in crate::backend) struct SlotLabels {
     isa: crate::source::Isa,
     pc: u64,
     kind: ExitKind,
     length: u8,
-    slot: DynamicLabel,
-    vacant: Option<DynamicLabel>,
+    slot: SlotKind,
 }
 
 /// 出口留在产物末尾的部分：常数目标只有未命中离场；动态目标还有查表与写回。
@@ -97,9 +107,9 @@ impl Compiler {
 
     /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。命中直接跳到
     /// 目标入口；未命中时才写 Frame.pc 与出口类型回 Rust。全程不改写 NZCV 与向量
-    /// 寄存器，只用 x16/x17。常数目标读一次产物末尾的出口槽后直接 BR：槽里是目标
-    /// 当前的入口，或本槽的离场桩；其余目标按本 ISA 的 Frame.tables 根两级查表，
-    /// 根为 0 时未命中。
+    /// 寄存器，只用 x16/x17。常数目标在出口原地发射单条 `B`：未准入时跳向产物末尾
+    /// 离场桩，准入后由代码区原地改写为 `B target`；其余目标按本 ISA 的 Frame.tables
+    /// 根两级查表，根为 0 时未命中。
     pub(super) fn native_exit(
         &mut self,
         kind: ExitKind,
@@ -112,24 +122,18 @@ impl Compiler {
             self.leave_with(kind, length);
             return;
         }
-        let miss = self.code.new_dynamic_label();
         match target {
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 && pending.is_none() => {
-                // 读槽、BR 两条留在原处；未准入时槽指向产物末尾的离场桩。
-                let slot = self.exit_slot(pc, kind, length);
-                dynasm!(self.code; .arch aarch64; ldr x17, =>slot; br x17);
+                self.emit_branch_exit(pc, kind, length);
                 return;
             }
-            ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
             ExitTarget::Register(_) | ExitTarget::Frame | ExitTarget::Home(_) => {
+                let miss = self.code.new_dynamic_label();
                 self.cached_exit(miss, target, pending, kind, length);
                 return;
             }
+            ExitTarget::Constant(_) => {}
         }
-        if let Some(pending) = pending {
-            self.commit_transfer(target, pending);
-        }
-        dynasm!(self.code; .arch aarch64; br x17; =>miss);
         self.finish_transfer(target, pending);
         self.leave_with(kind, length);
     }
@@ -297,60 +301,70 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
     }
 
-    fn exit_slot(&mut self, pc: u64, kind: ExitKind, length: u8) -> DynamicLabel {
-        if let Some(labels) = self.exit_slots.iter().find(|labels| {
-            labels.vacant.is_some()
-                && (labels.isa, labels.pc, labels.kind, labels.length)
-                    == (self.isa, pc, kind, length)
-        }) {
-            return labels.slot;
-        }
-        let labels = SlotLabels {
+    fn emit_branch_exit(&mut self, pc: u64, kind: ExitKind, length: u8) {
+        let existing = self.exit_slots.iter().find_map(|labels| match labels.slot {
+            SlotKind::Branch { vacant, .. }
+                if (labels.isa, labels.pc, labels.kind, labels.length)
+                    == (self.isa, pc, kind, length) =>
+            {
+                Some(vacant)
+            }
+            _ => None,
+        });
+        let (vacant, emit_stub) = match existing {
+            Some(vacant) => (vacant, false),
+            None => (self.code.new_dynamic_label(), true),
+        };
+        let offset = self.offset();
+        dynasm!(self.code; .arch aarch64; b =>vacant);
+        self.exit_slots.push(SlotLabels {
             isa: self.isa,
             pc,
             kind,
             length,
-            slot: self.code.new_dynamic_label(),
-            vacant: Some(self.code.new_dynamic_label()),
-        };
-        let slot = labels.slot;
-        self.exit_slots.push(labels);
-        slot
+            slot: SlotKind::Branch {
+                offset,
+                vacant,
+                emit_stub,
+            },
+        });
     }
 
-    /// 跨 ISA 直连用的原始出口槽：不发射离场桩，目标未准入时由代码区填 0。
+    /// 跨 ISA 直连用的原始数据出口槽：不发射离场桩，目标未准入时由代码区填 0。
     pub(super) fn raw_exit_slot(&mut self, isa: crate::source::Isa, pc: u64) -> DynamicLabel {
-        if let Some(labels) = self
-            .exit_slots
-            .iter()
-            .find(|labels| labels.vacant.is_none() && (labels.isa, labels.pc) == (isa, pc))
-        {
-            return labels.slot;
+        if let Some(slot) = self.exit_slots.iter().find_map(|labels| match labels.slot {
+            SlotKind::Data(slot) if (labels.isa, labels.pc) == (isa, pc) => Some(slot),
+            _ => None,
+        }) {
+            return slot;
         }
-        let labels = SlotLabels {
+        let slot = self.code.new_dynamic_label();
+        self.exit_slots.push(SlotLabels {
             isa,
             pc,
             kind: ExitKind::Jump,
             length: 0,
-            slot: self.code.new_dynamic_label(),
-            vacant: None,
-        };
-        let slot = labels.slot;
-        self.exit_slots.push(labels);
+            slot: SlotKind::Data(slot),
+        });
         slot
     }
 
-    /// 每个出口槽的离场桩：转移已经提交，按常数目标写 Frame.pc 与出口类型后回 Rust。
+    /// 每个分支出口槽的离场桩：转移已经提交，按常数目标写 Frame.pc 与出口类型后回 Rust。
     pub(in crate::backend) fn finish_exit_stubs(&mut self) {
         for index in 0..self.exit_slots.len() {
             let SlotLabels {
                 pc,
                 kind,
                 length,
-                vacant,
+                slot:
+                    SlotKind::Branch {
+                        vacant,
+                        emit_stub: true,
+                        ..
+                    },
                 ..
-            } = self.exit_slots[index];
-            let Some(vacant) = vacant else {
+            } = self.exit_slots[index]
+            else {
                 continue;
             };
             self.checkpoint_raw(Pc::TargetConstant(pc), 0, false);
@@ -360,15 +374,22 @@ impl Compiler {
         }
     }
 
-    /// 出口槽在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
+    /// 原始数据出口槽在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
     pub(in crate::backend) fn finish_exit_slots(&mut self) {
-        if self.exit_slots.is_empty() {
+        let labels: Vec<_> = self
+            .exit_slots
+            .iter()
+            .filter_map(|labels| match labels.slot {
+                SlotKind::Data(slot) => Some(slot),
+                SlotKind::Branch { .. } => None,
+            })
+            .collect();
+        if labels.is_empty() {
             return;
         }
         if !self.offset().is_multiple_of(8) {
             dynasm!(self.code; .arch aarch64; .u32 0);
         }
-        let labels: Vec<_> = self.exit_slots.iter().map(|labels| labels.slot).collect();
         for label in labels {
             dynasm!(self.code; .arch aarch64; =>label; .u64 0);
         }
@@ -385,10 +406,19 @@ impl Compiler {
         self.exit_slots
             .iter()
             .map(|labels| {
+                let (offset, kind) = match labels.slot {
+                    SlotKind::Branch { offset, vacant, .. } => (
+                        offset,
+                        ExitSlotKind::Branch {
+                            vacant: resolve(vacant)?,
+                        },
+                    ),
+                    SlotKind::Data(slot) => (resolve(slot)?, ExitSlotKind::Data),
+                };
                 Ok(ExitSlot {
-                    offset: resolve(labels.slot)?,
+                    offset,
                     pc: labels.pc,
-                    vacant: labels.vacant.map(resolve).transpose()?,
+                    kind,
                     isa: labels.isa,
                 })
             })

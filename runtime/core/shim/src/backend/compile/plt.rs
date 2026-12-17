@@ -85,7 +85,7 @@ impl Compiler {
     }
 
     /// 发射 A64 PLT：若 GOT 项已在编译期折叠，直接写回 `x17`/`x16` 并把 `BR x17` 降为
-    /// 2 指令 `ExitSlot`（返回 `true`，调用方跳过全部后续 3 条）；未折叠时发射前三条并
+    /// 单指令分支 `ExitSlot`（返回 `true`，调用方跳过全部后续 3 条）；未折叠时发射前三条并
     /// 返回 `false`（由调用方照常发射 `BR x17`）。每条 guest 指令边界仍是精确恢复点。
     pub(in crate::backend) fn a64_plt_emit(
         &mut self,

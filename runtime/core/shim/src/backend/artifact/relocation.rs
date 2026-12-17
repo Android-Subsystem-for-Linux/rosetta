@@ -66,27 +66,84 @@ impl GuestPcRelocation {
     }
 }
 
-/// 常数目标出口槽：offset 处 8 字节在产物里恒为 0。发布进代码区后，槽值是 pc 在
-/// `isa` 跳转表中的入口，未准入时按 `vacant` 写入产物内离场桩地址（`None` 时写 0，
-/// 供跨 ISA 互调路径按 `cbz` 退回查找缓存），由代码区随准入与撤销写入。产物本身不持
-/// 运行时指针，重定位只平移 pc。
+/// ARM64 无条件分支 `B imm26` 的操作码（bits 31:26 = 0b000101）。
+const BRANCH_OPCODE: u32 = 0x1400_0000;
+const BRANCH_MASK: u32 = 0xfc00_0000;
+
+/// 常数目标出口槽的形态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitSlotKind {
+    /// 出口原地的 4 字节 ARM64 `B` 指令；产物内初始指向偏移 `vacant` 处的离场桩，
+    /// 准入后原地改写为直接跳向目标入口的 `B target`，撤销时改回 `B vacant`。
+    Branch { vacant: u32 },
+    /// 产物末尾 8 字节对齐数据槽（跨 ISA `ldr x24, =>slot` 读取）；产物内恒为 0，
+    /// 准入时写入目标入口地址，未准入时写 0（供跨 ISA 互调路径按 `cbz` 退回查找缓存）。
+    Data,
+}
+
+/// 常数目标出口槽。产物本身不持运行时指针，重定位只平移 `pc`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSlot {
     pub offset: u32,
     pub pc: u64,
-    pub vacant: Option<u32>,
+    pub kind: ExitSlotKind,
     pub isa: crate::source::Isa,
 }
 
 impl ExitSlot {
+    /// ARM64 `B` 指令有符号 26 位字偏移的可达半径（±128 MiB）；代码区预算不得超过此值。
+    pub(crate) const MAX_BRANCH_SPAN: usize = 128 * 1024 * 1024;
+
+    /// 是否为无条件直接分支 `B imm26` 指令字。
+    #[inline]
+    pub(crate) const fn is_branch_word(word: u32) -> bool {
+        word & BRANCH_MASK == BRANCH_OPCODE
+    }
+
+    /// 编码从 `site_va` 跳往 `target_va` 的 ARM64 `B` 指令；未按 4 字节对齐或超出 ±128 MiB 返回 `None`。
+    #[inline]
+    pub(crate) fn encode_branch(site_va: u64, target_va: u64) -> Option<u32> {
+        let delta = target_va.wrapping_sub(site_va) as i64;
+        let limit = Self::MAX_BRANCH_SPAN as i64;
+        if delta & 3 != 0 || !(-limit..limit).contains(&delta) {
+            return None;
+        }
+        Some(BRANCH_OPCODE | (((delta >> 2) as u32) & 0x03ff_ffff))
+    }
+
+    /// 若为分支槽，返回离场桩在产物内的字节偏移；数据槽返回 `None`。
+    #[inline]
+    pub const fn branch_vacant(&self) -> Option<u32> {
+        match self.kind {
+            ExitSlotKind::Branch { vacant } => Some(vacant),
+            ExitSlotKind::Data => None,
+        }
+    }
+
     pub(super) fn validate(&self, code: &[u8]) -> bool {
         let offset = self.offset as usize;
-        offset.is_multiple_of(8)
-            && code
-                .get(offset..offset + 8)
-                .is_some_and(|bytes| bytes == [0; 8])
-            && self
-                .vacant
-                .is_none_or(|vacant| vacant.is_multiple_of(4) && (vacant as usize) < code.len())
+        match self.kind {
+            ExitSlotKind::Branch { vacant } => {
+                if !self.offset.is_multiple_of(4)
+                    || !vacant.is_multiple_of(4)
+                    || self.offset == vacant
+                    || code.get(vacant as usize..vacant as usize + 4).is_none()
+                {
+                    return false;
+                }
+                let Some(bytes) = code.get(offset..offset + 4) else {
+                    return false;
+                };
+                let word = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
+                Self::encode_branch(u64::from(self.offset), u64::from(vacant))
+                    .is_some_and(|expected| Self::is_branch_word(word) && word == expected)
+            }
+            ExitSlotKind::Data => {
+                offset.is_multiple_of(8)
+                    && code
+                        .get(offset..offset + 8)
+                        .is_some_and(|bytes| bytes == [0; 8])
+            }
+        }
     }
 }

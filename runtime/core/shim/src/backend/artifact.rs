@@ -19,7 +19,7 @@ pub(crate) use package::CachedPackage;
 ))]
 pub(crate) use package::MaterializedPackage;
 pub use recovery::RecoveryTable;
-pub use relocation::{ExitSlot, GuestPcRelocation};
+pub use relocation::{ExitSlot, ExitSlotKind, GuestPcRelocation};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatePoint {

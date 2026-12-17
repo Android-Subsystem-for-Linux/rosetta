@@ -15,7 +15,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -29,8 +29,8 @@ pub(super) struct Mapping {
 }
 
 // SAFETY: 写视图只由唯一 Arena 在 &mut self 下访问，执行者只能观察已发布区间；
-// 已发布的指令不再修改，只有常数出口槽经原子写入。Arc 保持两份映射活到最后
-// 一个执行者退出。
+// 已发布的指令中仅常数出口分支槽按 ARMv8 B2.2.5 经原子写入与 DC CVAU/IC IVAU 改写，
+// 原始数据槽经原子写入。Arc 保持两份映射活到最后一个执行者退出。
 unsafe impl Send for Mapping {}
 // SAFETY: 同上。
 unsafe impl Sync for Mapping {}
@@ -45,12 +45,29 @@ pub struct Arena {
     links: Option<Links>,
 }
 
-/// 接入的跳转表与常数出口槽。槽值是目标在表中的入口，未准入时是本槽的离场桩：
-/// 准入、撤销与回收都经 Arena 同时改写两者；只写数据，已发布的指令不变。
+/// 代码区中随跳转表准入/撤销改写的常数出口位点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkSite {
+    /// 出口原地的 4 字节 ARM64 `B` 指令；撤销时恢复跳往离场桩执行地址 `vacant`。
+    Branch { offset: usize, vacant: u64 },
+    /// 产物末尾 8 字节对齐数据槽（跨 ISA `ldr x24, =>slot`）；撤销时写回 0。
+    Data { offset: usize },
+}
+
+impl LinkSite {
+    const fn offset(self) -> usize {
+        match self {
+            Self::Branch { offset, .. } | Self::Data { offset } => offset,
+        }
+    }
+}
+
+/// 接入的跳转表与常数出口位点。分支槽原地改写单条 `B` 指令，数据槽写 64 位入口地址；
+/// 准入、撤销与回收都经 Arena 同步改写跳转表与对应位点。
 struct Links {
     tables: Arc<JumpTables>,
-    /// 目标 (ISA, PC) → 读取它的出口槽在代码区中的偏移与离场桩的执行地址。
-    slots: HashMap<(Isa, u64), Vec<(usize, u64)>>,
+    /// 目标 (ISA, PC) → 指向它的常数出口位点集合。
+    slots: HashMap<(Isa, u64), Vec<LinkSite>>,
 }
 
 /// 代码区发布所需的借用视图：编译产物与持久缓存命中包共用同一条发布与构造路径。
@@ -128,6 +145,11 @@ impl Arena {
     }
 
     fn create(budget: usize, links: Option<Links>) -> io::Result<Self> {
+        assert!(
+            budget <= ExitSlot::MAX_BRANCH_SPAN,
+            "code arena budget {budget} exceeds ARM64 B reach ({})",
+            ExitSlot::MAX_BRANCH_SPAN,
+        );
         // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size =
@@ -158,54 +180,22 @@ impl Arena {
         if unsafe { libc::ftruncate(fd.as_raw_fd(), size) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `fd` 为刚按 `budget` 扩展的有效 memfd，映射独立虚拟区间。
-        let write = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                budget,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd.as_raw_fd(),
-                0,
-            )
-        };
-        if write == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: 同上；建立同一 memfd 的只读可执行别名映射。
-        let execute = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                budget,
-                libc::PROT_READ | libc::PROT_EXEC,
-                libc::MAP_SHARED,
-                fd.as_raw_fd(),
-                0,
-            )
-        };
-        if execute == libc::MAP_FAILED {
-            let error = io::Error::last_os_error();
-            // SAFETY: `write` 刚由本次 `mmap` 成功返回且尚未对外暴露。
-            unsafe {
-                libc::munmap(write, budget);
-            }
-            return Err(error);
-        }
+        let (write, execute) = Self::map_views(&fd, budget)?;
         let owners = match Owners::new(budget, page_size) {
             Ok(owners) => owners,
             Err(error) => {
                 // SAFETY: `write` 与 `execute` 刚由本次 `mmap` 成功返回且尚未对外暴露。
                 unsafe {
-                    libc::munmap(write, budget);
-                    libc::munmap(execute, budget);
+                    libc::munmap(write.as_ptr(), budget);
+                    libc::munmap(execute.as_ptr(), budget);
                 }
                 return Err(error);
             }
         };
         Ok(Self {
             mapping: Arc::new(Mapping {
-                write: NonNull::new(write).expect("mmap write address"),
-                execute: NonNull::new(execute).expect("mmap execute address"),
+                write,
+                execute,
                 bytes: budget,
                 owners,
                 code_epoch: AtomicU64::new(1),
@@ -215,6 +205,40 @@ impl Arena {
             used: 0,
             links,
         })
+    }
+
+    fn map_views(
+        fd: &OwnedFd,
+        budget: usize,
+    ) -> io::Result<(NonNull<libc::c_void>, NonNull<libc::c_void>)> {
+        let map = |prot| {
+            // SAFETY: `fd` 为已扩展到 `budget` 的有效 memfd，映射独立虚拟区间。
+            unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    budget,
+                    prot,
+                    libc::MAP_SHARED,
+                    fd.as_raw_fd(),
+                    0,
+                )
+            }
+        };
+        let write = map(libc::PROT_READ | libc::PROT_WRITE);
+        if write == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let execute = map(libc::PROT_READ | libc::PROT_EXEC);
+        if execute == libc::MAP_FAILED {
+            let error = io::Error::last_os_error();
+            // SAFETY: `write` 刚由本次 `mmap` 成功返回且尚未对外暴露。
+            unsafe { libc::munmap(write, budget) };
+            return Err(error);
+        }
+        Ok((
+            NonNull::new(write).expect("mmap write address"),
+            NonNull::new(execute).expect("mmap execute address"),
+        ))
     }
 
     /// 产物起点按缓存行对齐，产物内的循环头对齐因此与前面发布了多少字节无关；
@@ -237,7 +261,7 @@ impl Arena {
     }
 
     #[cfg(test)]
-    pub(super) fn exit_slots_for(&self, isa: Isa, pc: u64) -> &[(usize, u64)] {
+    pub(super) fn exit_slots_for(&self, isa: Isa, pc: u64) -> &[LinkSite] {
         self.links
             .as_ref()
             .and_then(|links| links.slots.get(&(isa, pc)))
@@ -245,19 +269,26 @@ impl Arena {
     }
 
     #[cfg(test)]
-    pub(super) fn read_slot(&self, offset: usize) -> u64 {
-        // SAFETY: offset 来自本 Arena 已发布的出口槽，8 字节对齐且在映射范围内。
-        unsafe {
-            AtomicU64::from_ptr(
-                self.mapping
-                    .execute
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(offset)
-                    .cast(),
-            )
-            .load(Ordering::Acquire)
-        }
+    pub(super) fn read_word(&self, offset: usize) -> u32 {
+        // SAFETY: offset 来自本 Arena 已发布产物，4 字节对齐且在映射范围内。
+        unsafe { AtomicU32::from_ptr(self.mapping.execute_ptr(offset)).load(Ordering::Acquire) }
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_branch_target(&self, offset: usize) -> u64 {
+        let word = self.read_word(offset);
+        assert!(
+            ExitSlot::is_branch_word(word),
+            "expected ARM64 B instruction at offset {offset:#x}, got {word:#010x}"
+        );
+        let site_va = self.mapping.execute.as_ptr() as u64 + offset as u64;
+        site_va.wrapping_add_signed(i64::from((word << 6) as i32 >> 6) * 4)
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_data_slot(&self, offset: usize) -> u64 {
+        // SAFETY: offset 来自本 Arena 已发布的数据出口槽，8 字节对齐且在映射范围内。
+        unsafe { AtomicU64::from_ptr(self.mapping.execute_ptr(offset)).load(Ordering::Acquire) }
     }
 
     /// 把分配点退回 `mark`，此后的空间被新产物覆盖；接入的跳转表整体清空，
@@ -292,15 +323,13 @@ impl Arena {
                 unsafe { links.tables.clear() }?;
             }
             links.slots.retain(|_, slots| {
-                slots.retain(|&(slot, _)| slot < mark);
+                slots.retain(|&site| site.offset() < mark);
                 !slots.is_empty()
             });
             if links.slots.is_empty() {
                 links.slots.shrink_to_fit();
             }
-            for &(slot, vacant) in links.slots.values().flatten() {
-                Self::store_slot(&self.mapping, slot, vacant);
-            }
+            Self::patch_sites(&self.mapping, links.slots.values().flatten().copied(), None);
         }
         // SAFETY: 调用方已排空全部执行者且 `mark` 之后的产物已撤销，无并发 `Owners::find`。
         unsafe { self.mapping.owners.truncate(mark, self.page_size) }?;
@@ -336,7 +365,7 @@ impl Arena {
         }
     }
 
-    /// 准入：表项与读取 pc 的全部常数出口槽都写为 entry。调用方持 Code 锁，
+    /// 准入：表项与读取 pc 的全部常数出口位点都指向 entry。调用方持 Code 锁，
     /// entry 的产物由所有者持有到撤销后的静止点。
     pub(super) fn admit(&mut self, isa: Isa, pc: u64, entry: u64) -> io::Result<()> {
         let links = self
@@ -344,34 +373,108 @@ impl Arena {
             .as_ref()
             .expect("admission requires a linked arena");
         links.tables.insert(isa, pc, entry)?;
-        for &(slot, _) in links.slots.get(&(isa, pc)).into_iter().flatten() {
-            Self::store_slot(&self.mapping, slot, entry);
+        if let Some(sites) = links.slots.get(&(isa, pc)) {
+            Self::patch_sites(&self.mapping, sites.iter().copied(), Some(entry));
         }
         Ok(())
     }
 
-    /// 撤下仍指向 entry 的表项，同址已有新产物时保持不动；撤下时读取 pc 的出口槽
-    /// 一并改回离场桩。仍在旧机器码中的线程在下一个出口经离场桩回 Rust。
+    /// 撤下仍指向 entry 的表项，同址已有新产物时保持不动；撤下时指向 pc 的出口位点
+    /// 一并改回离场桩（数据槽写 0）。仍在旧机器码中的线程在下一个出口经离场桩回 Rust。
     pub(super) fn withdraw(&mut self, isa: Isa, pc: u64, entry: u64) {
         let links = self
             .links
             .as_ref()
             .expect("withdrawal requires a linked arena");
-        if links.tables.remove(isa, pc, entry) {
-            for &(slot, vacant) in links.slots.get(&(isa, pc)).into_iter().flatten() {
-                Self::store_slot(&self.mapping, slot, vacant);
+        if links.tables.remove(isa, pc, entry)
+            && let Some(sites) = links.slots.get(&(isa, pc))
+        {
+            Self::patch_sites(&self.mapping, sites.iter().copied(), None);
+        }
+    }
+
+    /// 批量撤下多组 `(isa, pc, entry)` 的表项与常数出口位点，将全部改写分支的
+    /// `DC CVAU` / `IC IVAU` 屏障合并为单次 `DSB ISH` 与单次 `DSB ISH + ISB`。
+    pub(super) fn withdraw_batch(&mut self, entries: impl IntoIterator<Item = (Isa, u64, u64)>) {
+        let links = self
+            .links
+            .as_ref()
+            .expect("withdrawal requires a linked arena");
+        let mut branches = Vec::new();
+        for (isa, pc, entry) in entries {
+            if links.tables.remove(isa, pc, entry) {
+                for &site in links.slots.get(&(isa, pc)).into_iter().flatten() {
+                    if let Some(execute_va) = Self::patch_site(&self.mapping, site, None) {
+                        branches.push(execute_va);
+                    }
+                }
+            }
+        }
+        Self::finish_branch_icache(branches);
+    }
+
+    fn store_data_slot(mapping: &Mapping, slot: usize, value: u64) {
+        // SAFETY: 槽在已发布产物内、8 字节对齐；Release 使生成码读到入口时目标发布已完成。
+        unsafe { AtomicU64::from_ptr(mapping.write_ptr(slot)).store(value, Ordering::Release) };
+    }
+
+    fn store_branch_word(mapping: &Mapping, slot: usize, word: u32) {
+        // SAFETY: 位点在已发布产物内、4 字节对齐；ARMv8 B2.2.5 允许并发下原子改写 `B` 指令。
+        unsafe { AtomicU32::from_ptr(mapping.write_ptr(slot)).store(word, Ordering::Release) };
+    }
+
+    fn patch_site(mapping: &Mapping, site: LinkSite, target: Option<u64>) -> Option<u64> {
+        match site {
+            LinkSite::Branch { offset, vacant } => {
+                let write_va = mapping.write.as_ptr() as u64 + offset as u64;
+                let execute_va = mapping.execute.as_ptr() as u64 + offset as u64;
+                let word = ExitSlot::encode_branch(execute_va, target.unwrap_or(vacant))
+                    .expect("arena budget fits ARM64 B reach");
+                Self::store_branch_word(mapping, offset, word);
+                // SAFETY: `write_va` 指向本 Arena 有效写映射内刚写入的 4 字节指令。
+                unsafe { asm::clean_dcache_line(write_va) };
+                Some(execute_va)
+            }
+            LinkSite::Data { offset } => {
+                Self::store_data_slot(mapping, offset, target.unwrap_or(0));
+                None
             }
         }
     }
 
-    fn store_slot(mapping: &Mapping, slot: usize, value: u64) {
-        // SAFETY: 槽在已发布产物内、8 字节对齐（产物起点 64 字节对齐）；Rust 侧只经
-        // 本原子写入访问已发布的槽。Release 使生成码读到入口时，目标代码的发布维护
-        // 已经完成。
-        unsafe {
-            AtomicU64::from_ptr(mapping.write.as_ptr().cast::<u8>().add(slot).cast())
-                .store(value, Ordering::Release);
+    fn patch_sites(
+        mapping: &Mapping,
+        sites: impl Iterator<Item = LinkSite> + Clone,
+        target: Option<u64>,
+    ) {
+        let mut any_branch = false;
+        for site in sites.clone() {
+            if Self::patch_site(mapping, site, target).is_some() {
+                any_branch = true;
+            }
         }
+        if any_branch {
+            let execute_base = mapping.execute.as_ptr() as u64;
+            Self::finish_branch_icache(sites.filter_map(|site| match site {
+                LinkSite::Branch { offset, .. } => Some(execute_base + offset as u64),
+                LinkSite::Data { .. } => None,
+            }));
+        }
+    }
+
+    fn finish_branch_icache(execute_vas: impl IntoIterator<Item = u64>) {
+        let mut iter = execute_vas.into_iter().peekable();
+        if iter.peek().is_none() {
+            return;
+        }
+        // SAFETY: 调用方已对本批所有改写分支完成原子写与 DC CVAU(write_va)。
+        unsafe { asm::dsb_ish() };
+        for execute_va in iter {
+            // SAFETY: `execute_va` 为同一 memfd 的执行映射地址，覆盖 VIPT L1I 别名。
+            unsafe { asm::invalidate_icache_line(execute_va) };
+        }
+        // SAFETY: 本批所有改写分支已完成 IC IVAU，执行单次 DSB ISH + ISB 完成全局同步。
+        unsafe { asm::finish_icache_sync() };
     }
 
     /// 发布并登记产物；返回的 Arc 地址就是信号处理找回的产物。常数出口槽填入
@@ -433,27 +536,9 @@ impl Arena {
         let write = unsafe { self.mapping.write.as_ptr().cast::<u8>().add(offset) };
         // SAFETY: 同上。
         let execute = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(offset) };
-        // SAFETY: 已发布的指令永不重写；只持有映射的私有写视图，`write..write + length` 不与 `data.code` 重叠。
+        // SAFETY: 只持有映射的私有写视图，`write..write + length` 尚未对外暴露且不与 `data.code` 重叠。
         unsafe { std::ptr::copy_nonoverlapping(data.code.as_ptr(), write, length) };
-        // 槽值只由代码区决定，不取产物里的字节（测试会在任意字放 BRK）。
-        let mut links = self.links.as_mut().filter(|_| linked);
-        for slot in data.exit_slots {
-            let at = offset + slot.offset as usize;
-            let vacant = slot
-                .vacant
-                .map_or(0, |vacant| execute as u64 + u64::from(vacant));
-            let entry = links
-                .as_ref()
-                .map_or(0, |links| links.tables.get(slot.isa, slot.pc));
-            Self::store_slot(&self.mapping, at, if entry == 0 { vacant } else { entry });
-            if let Some(links) = &mut links {
-                links
-                    .slots
-                    .entry((slot.isa, slot.pc))
-                    .or_default()
-                    .push((at, vacant));
-            }
-        }
+        self.install_exit_slots(data, offset, execute as u64, linked);
         // SAFETY: `write` 与 `execute` 指向同一 memfd 映射中刚写入的 `length` 字节范围。
         unsafe { asm::publish(write, execute, length) };
         self.used += consumed;
@@ -465,6 +550,55 @@ impl Arena {
         }
         self.mapping.code_epoch.fetch_add(1, Ordering::Release);
         Ok(executable)
+    }
+
+    /// 填入新发布产物的常数出口位点并按需登记；若恢复测试以 `Artifact::with_trap` 在分支位点
+    /// 写入了 BRK，则保持原样且不登记，避免后续准入/撤销覆盖断点。
+    fn install_exit_slots(
+        &mut self,
+        data: &PublishData<'_>,
+        offset: usize,
+        execute_base: u64,
+        linked: bool,
+    ) {
+        let mut links = self.links.as_mut().filter(|_| linked);
+        for slot in data.exit_slots {
+            let at = offset + slot.offset as usize;
+            let entry = links
+                .as_ref()
+                .map_or(0, |links| links.tables.get(slot.isa, slot.pc));
+            let site = if let Some(vacant) = slot.branch_vacant() {
+                let initial = u32::from_le_bytes(
+                    data.code[slot.offset as usize..slot.offset as usize + 4]
+                        .try_into()
+                        .expect("validated branch exit slot"),
+                );
+                if !ExitSlot::is_branch_word(initial) {
+                    continue;
+                }
+                let site_va = execute_base + u64::from(slot.offset);
+                let vacant_va = execute_base + u64::from(vacant);
+                if entry != 0 {
+                    let word = ExitSlot::encode_branch(site_va, entry)
+                        .expect("arena budget fits ARM64 B reach");
+                    Self::store_branch_word(&self.mapping, at, word);
+                }
+                LinkSite::Branch {
+                    offset: at,
+                    vacant: vacant_va,
+                }
+            } else {
+                Self::store_data_slot(&self.mapping, at, entry);
+                LinkSite::Data { offset: at }
+            };
+            if let Some(links) = &mut links {
+                links
+                    .slots
+                    .entry((slot.isa, slot.pc))
+                    .or_default()
+                    .push(site);
+            }
+        }
     }
 }
 
@@ -497,6 +631,21 @@ impl Admissions {
 }
 
 impl Mapping {
+    /// 写视图内偏移 `offset` 处的类型指针。
+    ///
+    /// # Safety
+    /// 调用方保证 `offset` 在 `0..self.bytes` 内且满足 `T` 的对齐与长度要求。
+    unsafe fn write_ptr<T>(&self, offset: usize) -> *mut T {
+        // SAFETY: 由调用方保证范围与对齐。
+        unsafe { self.write.as_ptr().cast::<u8>().add(offset).cast() }
+    }
+
+    #[cfg(test)]
+    unsafe fn execute_ptr<T>(&self, offset: usize) -> *mut T {
+        // SAFETY: 由调用方保证范围与对齐。
+        unsafe { self.execute.as_ptr().cast::<u8>().add(offset).cast() }
+    }
+
     /// 宿主 PC 所在的已发布产物及其代码内偏移。
     ///
     /// # Safety

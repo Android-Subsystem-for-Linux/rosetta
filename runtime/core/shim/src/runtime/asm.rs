@@ -466,3 +466,51 @@ pub(super) unsafe fn publish(write: *mut u8, execute: *mut u8, length: usize) {
         core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
     }
 }
+
+/// 清理包含 `write_va` 的数据缓存行到 PoU，供批量原地改写分支指令的阶段 1 使用。
+///
+/// # Safety
+/// `write_va` 必须指向当前进程可读写的有效映射地址。
+#[inline]
+pub(super) unsafe fn clean_dcache_line(write_va: u64) {
+    // SAFETY: 调用方保证 `write_va` 为有效映射地址；不设 `nomem` 以禁止前序原子写跨过缓存维护重排。
+    unsafe {
+        core::arch::asm!("dc cvau, {line}", line = in(reg) write_va, options(nostack, preserves_flags));
+    }
+}
+
+/// 等待本批 `DC CVAU` 在 Inner Shareable 域内全部到达 PoU。
+///
+/// # Safety
+/// 无额外内存前提，但仅应在配套 `DC CVAU` 之后、`IC IVAU` 之前调用。
+#[inline]
+pub(super) unsafe fn dsb_ish() {
+    // SAFETY: 架构级内存屏障，不访问栈或标志位。
+    unsafe {
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+    }
+}
+
+/// 按执行视图虚拟地址 `execute_va` 失效对应指令缓存行（覆盖 VIPT L1I 别名）。
+///
+/// # Safety
+/// `execute_va` 必须指向与写入页同一底层对象的有效可执行映射地址，且前序 `DC CVAU` 已由 `dsb_ish` 完成。
+#[inline]
+pub(super) unsafe fn invalidate_icache_line(execute_va: u64) {
+    // SAFETY: 调用方保证 `execute_va` 为有效执行映射地址且数据已到达 PoU。
+    unsafe {
+        core::arch::asm!("ic ivau, {line}", line = in(reg) execute_va, options(nostack, preserves_flags));
+    }
+}
+
+/// 等待本批 `IC IVAU` 在 Inner Shareable 域完成并刷新当前核取指流水线。
+///
+/// # Safety
+/// 无额外内存前提，应在整批 `IC IVAU` 完成后调用一次。
+#[inline]
+pub(super) unsafe fn finish_icache_sync() {
+    // SAFETY: 架构级同步屏障，不访问栈或标志位。
+    unsafe {
+        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}

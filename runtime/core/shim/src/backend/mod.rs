@@ -15,7 +15,9 @@ mod registers;
 mod shadow;
 mod vector;
 
-pub use artifact::{Artifact, ExitSlot, GuestPcRelocation, RecoveryTable, StatePoint};
+pub use artifact::{
+    Artifact, ExitSlot, ExitSlotKind, GuestPcRelocation, RecoveryTable, StatePoint,
+};
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "android", target_os = "linux")

@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::{RunControl, memory::AddressSpace};
+use crate::runtime::{RunControl, arena::LinkSite, memory::AddressSpace};
 
 struct Catalog {
     _execution: crate::runtime::ExecutionThread,
@@ -47,36 +47,51 @@ fn constant_exit_slots_follow_admission_and_withdrawal() {
     let mut catalog = Catalog::new();
     // B 0x2000：先于目标发布的调用方。
     let _early = catalog.publish(0x1000, 0x1400_0400);
-    let (early_slot, early_vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0];
+    let LinkSite::Branch {
+        offset: early_slot,
+        vacant: early_vacant,
+    } = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0]
+    else {
+        panic!("same-ISA constant exit must be a Branch site");
+    };
     let target = catalog.publish(0x2000, 0xd503_201f);
-    assert_eq!(catalog.code.arena.read_slot(early_slot), early_vacant);
+    assert_eq!(
+        catalog.code.arena.read_branch_target(early_slot),
+        early_vacant
+    );
     let permit = catalog.control.enter().unwrap().unwrap();
     Catalog::admit(&mut catalog.code, &catalog.space, &target);
     assert_eq!(
-        catalog.code.arena.read_slot(early_slot),
+        catalog.code.arena.read_branch_target(early_slot),
         target.native_entry()
     );
     drop(permit);
-    // 目标准入之后发布的调用方在发布时就读到入口。
+    // 目标准入之后发布的调用方在发布时即原地写为跳往入口的 B。
     let _late = catalog.publish(0x1008, 0x1400_03fe);
-    let (late_slot, late_vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[1];
+    let LinkSite::Branch {
+        offset: late_slot,
+        vacant: late_vacant,
+    } = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[1]
+    else {
+        panic!("same-ISA constant exit must be a Branch site");
+    };
     assert_eq!(
-        catalog.code.arena.read_slot(late_slot),
+        catalog.code.arena.read_branch_target(late_slot),
         target.native_entry()
     );
 
     catalog.code.unadmit(0x2000..0x2004);
     assert_eq!(
         (
-            catalog.code.arena.read_slot(early_slot),
-            catalog.code.arena.read_slot(late_slot)
+            catalog.code.arena.read_branch_target(early_slot),
+            catalog.code.arena.read_branch_target(late_slot)
         ),
         (early_vacant, late_vacant)
     );
     let permit = catalog.control.enter().unwrap().unwrap();
     Catalog::admit(&mut catalog.code, &catalog.space, &target);
     assert_eq!(
-        catalog.code.arena.read_slot(late_slot),
+        catalog.code.arena.read_branch_target(late_slot),
         target.native_entry()
     );
     drop(permit);
@@ -86,8 +101,8 @@ fn constant_exit_slots_follow_admission_and_withdrawal() {
     assert!(unsafe { catalog.code.validate(&catalog.space, 0x2000, Isa::A64) }.is_none());
     assert_eq!(
         (
-            catalog.code.arena.read_slot(early_slot),
-            catalog.code.arena.read_slot(late_slot)
+            catalog.code.arena.read_branch_target(early_slot),
+            catalog.code.arena.read_branch_target(late_slot)
         ),
         (early_vacant, late_vacant)
     );
@@ -124,18 +139,110 @@ fn cross_isa_exit_slots_track_a64_target_admission_and_withdrawal() {
         .with_reads(reads);
     let x64_block = Block::linear(x64_source, features).unwrap();
     let _caller = catalog.code.publish(x64_block).unwrap();
-    let (slot, vacant) = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0];
-    assert_eq!(vacant, 0);
-    assert_eq!(catalog.code.arena.read_slot(slot), 0);
+    let LinkSite::Data { offset: slot } = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0]
+    else {
+        panic!("cross-ISA raw exit slot must remain a Data site");
+    };
+    assert_eq!(catalog.code.arena.read_data_slot(slot), 0);
 
     let target = catalog.publish(0x2000, 0xd65f_03c0);
     let permit = catalog.control.enter().unwrap().unwrap();
     Catalog::admit(&mut catalog.code, &catalog.space, &target);
-    assert_eq!(catalog.code.arena.read_slot(slot), target.native_entry());
+    assert_eq!(
+        catalog.code.arena.read_data_slot(slot),
+        target.native_entry()
+    );
     drop(permit);
 
     catalog.code.unadmit(0x2000..0x2004);
-    assert_eq!(catalog.code.arena.read_slot(slot), 0);
+    assert_eq!(catalog.code.arena.read_data_slot(slot), 0);
+}
+
+#[test]
+fn with_trap_on_branch_exit_slot_is_never_overwritten_by_publish_admit_or_withdraw() {
+    const BRK: u32 = 0xd420_0000;
+    let mut catalog = Catalog::new();
+    let features = A64Features::new(false, false);
+    let target_cfg = Target::new(features, features).unwrap();
+    let target = catalog.publish(0x2000, 0xd503_201f);
+
+    // 构造 `B 0x2000`，在其 Branch 出口位点放置 BRK 陷阱。
+    let caller_source = Source::new(Isa::A64, 0x1000, 0x1400_0400u32.to_le_bytes()).unwrap();
+    let caller_artifact = Compiler::compile(caller_source, target_cfg).unwrap();
+    let branch_offset = caller_artifact.exit_slots()[0].offset as usize;
+    let trapped = caller_artifact.with_trap(branch_offset);
+
+    // 情况 1：发布时目标未准入，随后准入与撤下，BRK 均不得被覆盖或登记。
+    let before = catalog.code.arena.publish(&trapped).unwrap();
+    let before_off = before.offset + branch_offset;
+    assert_eq!(catalog.code.arena.read_word(before_off), BRK);
+    assert!(
+        catalog
+            .code
+            .arena
+            .exit_slots_for(Isa::A64, 0x2000)
+            .is_empty()
+    );
+
+    let permit = catalog.control.enter().unwrap().unwrap();
+    Catalog::admit(&mut catalog.code, &catalog.space, &target);
+    drop(permit);
+    assert_eq!(catalog.code.arena.read_word(before_off), BRK);
+
+    // 情况 2：目标已准入后再发布带 BRK 的产物，publish_with 不得把 BRK 改写为 B target。
+    let after = catalog.code.arena.publish(&trapped).unwrap();
+    let after_off = after.offset + branch_offset;
+    assert_eq!(catalog.code.arena.read_word(after_off), BRK);
+    assert!(
+        catalog
+            .code
+            .arena
+            .exit_slots_for(Isa::A64, 0x2000)
+            .is_empty()
+    );
+
+    catalog.code.unadmit(0x2000..0x2004);
+    assert_eq!(catalog.code.arena.read_word(before_off), BRK);
+    assert_eq!(catalog.code.arena.read_word(after_off), BRK);
+}
+
+#[test]
+fn batched_unadmit_restores_multiple_branch_targets_to_vacant() {
+    let mut catalog = Catalog::new();
+    let _c1 = catalog.publish(0x1000, 0x1400_0400); // B 0x2000
+    let _c2 = catalog.publish(0x1008, 0x1400_03ff); // B 0x2004
+    let LinkSite::Branch {
+        offset: s1,
+        vacant: v1,
+    } = catalog.code.arena.exit_slots_for(Isa::A64, 0x2000)[0]
+    else {
+        panic!("expected Branch site for 0x2000");
+    };
+    let LinkSite::Branch {
+        offset: s2,
+        vacant: v2,
+    } = catalog.code.arena.exit_slots_for(Isa::A64, 0x2004)[0]
+    else {
+        panic!("expected Branch site for 0x2004");
+    };
+    let t1 = catalog.publish(0x2000, 0xd503_201f);
+    let t2 = catalog.publish(0x2004, 0x9100_0400);
+    let permit = catalog.control.enter().unwrap().unwrap();
+    Catalog::admit(&mut catalog.code, &catalog.space, &t1);
+    Catalog::admit(&mut catalog.code, &catalog.space, &t2);
+    drop(permit);
+    assert_eq!(catalog.code.arena.read_branch_target(s1), t1.native_entry());
+    assert_eq!(catalog.code.arena.read_branch_target(s2), t2.native_entry());
+
+    catalog.code.unadmit(0x2000..0x3000);
+    assert_eq!(catalog.code.arena.read_branch_target(s1), v1);
+    assert_eq!(catalog.code.arena.read_branch_target(s2), v2);
+}
+
+#[test]
+#[should_panic(expected = "exceeds ARM64 B reach")]
+fn arena_budget_exceeding_arm64_branch_reach_panics() {
+    let _ = Arena::new(128 * 1024 * 1024 + 4096);
 }
 
 #[test]

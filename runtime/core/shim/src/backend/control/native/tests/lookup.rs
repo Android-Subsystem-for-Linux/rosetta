@@ -4,11 +4,15 @@ use super::*;
 fn lookup(code: &Artifact) -> std::ops::Range<u32> {
     let start = (0..code.code().len() as u32)
         .step_by(4)
-        .find(|&offset| lookup_start(word(code, offset)))
+        .find(|&offset| lookup_start(code, offset))
         .unwrap();
-    // 常数目标是读槽、BR 两条，槽未准入时指向产物末尾的离场桩。
-    if word(code, start) & 0xff00_001f == 0x5800_0011 {
-        return start..start + 8;
+    // 常数目标是单条原地 B 指令，未准入时指向产物末尾的离场桩。
+    if code
+        .exit_slots()
+        .iter()
+        .any(|slot| slot.offset == start && slot.branch_vacant().is_some())
+    {
+        return start..start + 4;
     }
     // 动态目标的缓存命中与查表命中各有一条 BR x17；未命中路径从写 Frame.exit 开始。
     let exit = 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17;
@@ -24,30 +28,35 @@ fn lookup(code: &Artifact) -> std::ops::Range<u32> {
 }
 
 #[test]
-fn direct_exits_read_one_shared_entry_slot_after_the_code() {
+fn direct_exits_emit_inline_branches_sharing_one_vacant_stub_without_data_slots() {
     let pc = 0x12_3456_7000;
-    // CBZ x0, pc; B pc：两个出口同一目标。
+    // CBZ x0, pc; B pc：两个出口同一目标；CBZ 走 far_exit，B 原地发射，共用同一离场桩。
     let code = artifact(pc - 0x40, &[0xb400_0200, 0x1400_000f]);
-    let range = lookup(&code);
-    let words: Vec<_> = range
-        .clone()
-        .step_by(4)
-        .map(|offset| word(&code, offset))
-        .collect();
-    // LDR x17, slot; BR x17。
-    assert_eq!(words, [words[0], 0xd61f_0220], "{words:08x?}");
-    let literal = (i64::from(range.start) + i64::from((words[0] << 8) as i32 >> 13) * 4) as u32;
-    let [slot] = code.exit_slots() else {
-        panic!("one shared slot: {:?}", code.exit_slots());
+    let [inline_slot, far_slot] = code.exit_slots() else {
+        panic!("expected two branch slots: {:?}", code.exit_slots());
     };
-    assert_eq!((slot.offset, slot.pc, slot.isa), (literal, pc, Isa::A64));
-    let vacant = slot.vacant.expect("same-ISA slot has a leave stub");
-    // 离场桩在全部代码之后、槽之前，以 Jump 离场写回目标。
-    assert!(vacant > range.end && vacant < literal);
-    // 产物里为 0、8 字节对齐，位于全部恢复点之后。
-    assert!(literal.is_multiple_of(8));
-    assert_eq!(code.code()[literal as usize..literal as usize + 8], [0; 8]);
-    assert!(code.state_points().iter().all(|point| point.end <= literal));
+    let (ExitSlotKind::Branch { vacant }, ExitSlotKind::Branch { vacant: far_vacant }) =
+        (inline_slot.kind, far_slot.kind)
+    else {
+        panic!("expected Branch slots: {:?}", code.exit_slots());
+    };
+    assert_eq!(
+        vacant, far_vacant,
+        "same (isa, pc, kind, len) shares one vacant stub"
+    );
+    assert_eq!((inline_slot.pc, inline_slot.isa), (pc, Isa::A64));
+    assert_eq!((far_slot.pc, far_slot.isa), (pc, Isa::A64));
+    // 偏移 0 为 CBZ x0, =>far_exit，偏移 4 为内联 B =>vacant，far_exit 在其后，离场桩再在其后。
+    assert_eq!(inline_slot.offset, 4);
+    assert!(far_slot.offset > inline_slot.offset);
+    assert!(vacant > far_slot.offset);
+    assert_eq!(branch_target(&code, inline_slot.offset), vacant);
+    assert_eq!(branch_target(&code, far_slot.offset), vacant);
+    // 无 8 字节尾部数据槽：全部字节均为代码并被 StatePoint 覆盖。
+    assert_eq!(
+        code.state_points().last().unwrap().end,
+        code.code().len() as u32
+    );
 }
 
 #[test]
@@ -82,7 +91,7 @@ fn every_lookup_word_recovers_the_committed_target_and_live_bank() {
             let stub = code
                 .exit_slots()
                 .first()
-                .and_then(|slot| slot.vacant)
+                .and_then(crate::backend::ExitSlot::branch_vacant)
                 .map_or(0..0, |vacant| {
                     let end = (vacant..code.code().len() as u32)
                         .step_by(4)

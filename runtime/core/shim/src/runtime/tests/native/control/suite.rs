@@ -12,11 +12,9 @@ impl Case {
         };
         vec![
             make(Mode::Hit, Segment::Exit, exit.start),
-            make(Mode::Hit, Segment::Exit, exit.start + 4),
-            make(Mode::Hit, Segment::Exit, exit.end - 4),
             make(Mode::Hit, Segment::Entry, 0),
-            make(Mode::Miss, Segment::Exit, exit.start + 4),
-            make(Mode::Late, Segment::Exit, late.end - 4),
+            make(Mode::Miss, Segment::Exit, exit.start),
+            make(Mode::Late, Segment::Exit, late.start),
         ]
     }
 

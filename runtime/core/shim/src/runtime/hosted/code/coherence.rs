@@ -110,10 +110,14 @@ impl Code {
     }
 
     fn withdraw(&mut self, keys: Vec<(u64, Isa)>) {
-        for key @ (entry, isa) in keys {
-            if let Some(code) = self.entries.get(&key) {
-                self.arena.withdraw(isa, entry, code.native_entry());
-            }
+        let entries = &self.entries;
+        self.arena
+            .withdraw_batch(keys.iter().filter_map(|key @ &(entry, isa)| {
+                entries
+                    .get(key)
+                    .map(|code| (isa, entry, code.native_entry()))
+            }));
+        for key in keys {
             self.admitted.remove(&key);
         }
     }
@@ -236,8 +240,25 @@ impl Code {
     }
 
     pub(in super::super) fn retire_changed(&mut self, space: &AddressSpace, range: Range<u64>) {
-        for (entry, isa) in self.changed(space, range) {
-            self.revoke(entry, isa);
+        let mut removed = Vec::new();
+        for key @ (entry, isa) in self.changed(space, range) {
+            if let Some(code) = self.entries.remove(&key) {
+                self.admitted.remove(&key);
+                for (start, bytes) in code.source_segments() {
+                    let first = start / AddressSpace::PAGE_SIZE;
+                    let last = (start + bytes.len() as u64 - 1) / AddressSpace::PAGE_SIZE;
+                    self.rewritten
+                        .extend((first..=last).map(|page| page * AddressSpace::PAGE_SIZE));
+                }
+                removed.push((isa, entry, code));
+            }
         }
+        self.arena.withdraw_batch(
+            removed
+                .iter()
+                .map(|(isa, entry, code)| (*isa, *entry, code.native_entry())),
+        );
+        self.retired
+            .extend(removed.into_iter().map(|(_, _, code)| code));
     }
 }
