@@ -24,7 +24,7 @@ flowchart TB
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 12 个提交（`$ORIGIN` 配置目录解析与惰性初始化、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`、`GL_EXT_framebuffer_object` 全套入口/1D·3D FBO/非定长 RBO 格式映射与 `glTexStorage2D` 去同步 `glGetError`） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 11 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费、`GFXSTREAM_CONTEXT_PING` 读写锁与锁外唤醒解耦、`destroyContext` ASG RingBlob 保活与资源解绑） |
 | `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 4 个提交（保留上游测试环境变量补丁、Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj/DMA-BUF 一致性与设备销毁清理、`ring_buffer` 原子语义与 `AddressSpaceStream` Dekker 同步/退避/Type-1 冲刷、`vulkanCapset::hasAsyncResets` 异步重置协商与外部 SYNC_FD 围栏同步守卫） |
-| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 2 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`） |
+| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 4 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`、修复回调上下文析构顺序与 FFI 封装安全、暴露 ADPF 性能提示/子流采样率与空 `HintManager` 防护） |
 
 ---
 
@@ -124,7 +124,9 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 ### `3rdparty/oboe-rs`
 
 - **`Support Oboe 1.11.2 with thread-safe callback contexts`**：将内嵌 `sys/oboe` 升级至 Google Oboe 1.11.2、重新生成 Android 绑定并修正回调上下文所有权；
-- **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入。
+- **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入；
+- **`audio: fix callback context lifecycle, stream close ordering, and FFI wrapper safety`**：同步回调上下文析构与流停止/关闭时序，避免回调并发 UAF 并更新四架构 FFI 绑定；
+- **`audio: expose ADPF performance hint, device sample rate, and null-manager guard`**：在 `sys/{patch.bzl,BUILD.bazel}` 中以 Bazel 声明式补丁保持只读上游 `sys/oboe`（1.11.2）干净，将 `AudioStream::{set,is}PerformanceHintEnabled` 改为虚函数并由 `FilterAudioStream` 转发给子流，为 `AdpfWrapper::open` 补充 `APerformanceHint_getManager()` 空指针防护，新增 `AudioStream::getDeviceSampleRate()` 与四架构 FFI 及 `AudioStreamSafe` 绑定。
 
 ### Arcane 构建
 

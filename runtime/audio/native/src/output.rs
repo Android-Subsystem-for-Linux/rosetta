@@ -1,44 +1,76 @@
-use crate::ring::Ring;
+use crate::{
+    policy::{BurstGeometry, RetryBackoff, WatermarkState, frames_to_usec},
+    ring,
+    wake::WakeEvent,
+};
 use oboe::{
     AudioOutputCallback, AudioOutputStream, AudioOutputStreamSafe, AudioStreamBase,
     AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error, IsFormat,
-    PerformanceMode, SharingMode, Stereo, Usage,
+    PerformanceMode, SampleRateConversionQuality, SharingMode, Stereo, Usage,
 };
-use std::io::Write;
-use std::marker::PhantomData;
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicI32, AtomicU64, Ordering},
+use std::{
+    cell::UnsafeCell,
+    io::Write,
+    marker::PhantomData,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
-use std::time::{Duration, Instant};
 
-const MIN_CAPACITY: usize = 4096;
-const MAX_CAPACITY: usize = 32768;
 pub(crate) const MAX_TAIL: Duration = Duration::from_millis(500);
 const STALL_TIMEOUT: Duration = Duration::from_secs(1);
+const MIN_WATCHDOG_WAIT: Duration = Duration::from_millis(10);
 const LATENCY_INTERVAL: Duration = Duration::from_millis(50);
-const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
+const XRUN_WARMUP_CALLBACKS: u64 = 8;
 
-trait Sample: IsFormat + Copy + Default + Send + Sync + 'static {
-    fn from_float(value: f32) -> Self;
+/// Encapsulates Oboe's single-thread, non-reentrant data callback ownership of `ring::Consumer`.
+struct CallbackConsumer {
+    consumer: UnsafeCell<Option<ring::Consumer>>,
+    initialized: AtomicBool,
 }
 
-impl Sample for f32 {
-    fn from_float(value: f32) -> Self {
-        value
+// SAFETY: `init` runs once on the opening thread before `stream.start()` begins callbacks,
+// published via `initialized` (`Release`/`Acquire`). Thereafter only Oboe's serialized data
+// callback thread calls `with_mut`, and `Device` closes `stream` before `CallbackState` drops.
+unsafe impl Sync for CallbackConsumer {}
+
+impl CallbackConsumer {
+    fn new() -> Self {
+        Self {
+            consumer: UnsafeCell::new(None),
+            initialized: AtomicBool::new(false),
+        }
     }
-}
 
-impl Sample for i16 {
-    fn from_float(value: f32) -> Self {
-        // Rust float-to-integer casts saturate at full scale.
-        (value * 32768.).round() as i16
+    /// # Safety
+    /// Must be called at most once before the Oboe stream starts and while no callback can run.
+    unsafe fn init(&self, consumer: ring::Consumer) {
+        // SAFETY: Caller guarantees exclusive access prior to starting Oboe callbacks.
+        unsafe {
+            *self.consumer.get() = Some(consumer);
+        }
+        self.initialized.store(true, Ordering::Release);
+    }
+
+    /// # Safety
+    /// Must only be called from Oboe's serialized, non-reentrant `on_audio_ready` callback.
+    unsafe fn with_mut<R>(&self, f: impl FnOnce(&mut ring::Consumer) -> R) -> Option<R> {
+        if !self.initialized.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: `Acquire` pairs with `init`'s `Release`, and Oboe serializes data callbacks.
+        unsafe { (*self.consumer.get()).as_mut().map(f) }
     }
 }
 
 struct CallbackState {
-    pcm: OnceLock<Arc<Ring>>,
+    consumer: CallbackConsumer,
+    wake: Arc<WakeEvent>,
+    low_water: AtomicUsize,
+    draining: AtomicBool,
+    callbacks: AtomicU64,
     played: AtomicU64,
     underruns: AtomicU64,
     error: AtomicI32,
@@ -49,7 +81,7 @@ struct Callback<T> {
     sample: PhantomData<T>,
 }
 
-impl<T: Sample> AudioOutputCallback for Callback<T> {
+impl<T: ring::Sample + IsFormat> AudioOutputCallback for Callback<T> {
     type FrameType = (T, Stereo);
 
     fn on_audio_ready(
@@ -57,14 +89,25 @@ impl<T: Sample> AudioOutputCallback for Callback<T> {
         _: &mut dyn AudioOutputStreamSafe,
         output: &mut [(T, T)],
     ) -> DataCallbackResult {
-        let Some(pcm) = self.state.pcm.get() else {
+        // SAFETY: Oboe invokes `on_audio_ready` serially on one real-time callback thread after
+        // `Device::open` initialized `consumer`.
+        let Some((filled, remaining)) = (unsafe {
+            self.state
+                .consumer
+                .with_mut(|consumer| consumer.read(output))
+        }) else {
             output.fill((T::default(), T::default()));
             return DataCallbackResult::Stop;
         };
-        let filled = pcm.read(output, T::from_float);
-        if filled < output.len() {
-            self.state.underruns.fetch_add(1, Ordering::Relaxed);
+        if !self.state.draining.load(Ordering::Acquire) {
+            if filled < output.len() {
+                self.state.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            if remaining <= self.state.low_water.load(Ordering::Acquire) {
+                self.state.wake.signal();
+            }
         }
+        self.state.callbacks.fetch_add(1, Ordering::Relaxed);
         self.state
             .played
             .fetch_add(output.len() as u64, Ordering::Relaxed);
@@ -73,30 +116,95 @@ impl<T: Sample> AudioOutputCallback for Callback<T> {
 
     fn on_error_after_close(&self, _: &mut dyn AudioOutputStreamSafe, error: Error) {
         self.state.error.store(error as i32, Ordering::Release);
+        self.state.wake.signal();
     }
 }
 
+/// Monotonic AAudio buffer tuner aligned with Google Oboe `LatencyTuner`: warms up across the
+/// initial callbacks, bumps by `+raw_burst` on new XRuns, and never shrinks while playing.
+struct XRunTuner {
+    raw_burst: i32,
+    max_buffer: i32,
+    baseline: Option<(i32, i32)>,
+}
+
+impl XRunTuner {
+    fn new(raw_burst: i32, buffer_capacity: i32) -> Self {
+        let cap = buffer_capacity.max(raw_burst);
+        let max_buffer = cap.min(raw_burst.saturating_mul(8)).max(raw_burst);
+        Self {
+            raw_burst,
+            max_buffer,
+            baseline: None,
+        }
+    }
+
+    fn update(&mut self, stream: &mut dyn AudioOutputStream, callbacks_seen: u64) {
+        if callbacks_seen < XRUN_WARMUP_CALLBACKS || !stream.is_xrun_count_supported() {
+            return;
+        }
+        let Ok(xruns) = stream.get_xrun_count() else {
+            return;
+        };
+        match &mut self.baseline {
+            None => {
+                let current = stream.get_buffer_size_in_frames().max(self.raw_burst);
+                self.baseline = Some((xruns, current));
+            }
+            Some((last_xruns, current_buffer)) => {
+                if xruns > *last_xruns {
+                    let target = current_buffer
+                        .saturating_add(self.raw_burst)
+                        .min(self.max_buffer);
+                    if target > *current_buffer
+                        && let Ok(actual) = stream.set_buffer_size_in_frames(target)
+                    {
+                        *current_buffer = actual.max(*current_buffer);
+                    }
+                    *last_xruns = xruns;
+                }
+            }
+        }
+    }
+}
+
+enum DeviceError {
+    Disconnected { code: i32, played: u64 },
+    Failed(String),
+}
+
+struct DeviceTick {
+    wait: Duration,
+    high_water: usize,
+    water_floor: usize,
+    hw_latency_us: u64,
+}
+
 struct Device {
-    pcm: Arc<Ring>,
-    scratch: Box<[f32]>,
+    // Drop `stream` first so Oboe closes and joins callbacks before `producer`/`state` drop.
     stream: Box<dyn AudioOutputStream>,
+    producer: ring::Producer,
+    observer: ring::Observer,
     state: Arc<CallbackState>,
-    burst: usize,
-    water: usize,
+    watermarks: WatermarkState,
+    xrun_tuner: XRunTuner,
     period: Duration,
     hardware_latency: Duration,
     last_latency: Instant,
     last_progress: Instant,
-    last_adjustment: Instant,
     played: u64,
     underruns: u64,
     started: bool,
 }
 
 impl Device {
-    fn open<T: Sample>(rate: u32) -> Result<Self, String> {
+    fn open<T: ring::Sample + IsFormat>(rate: u32, wake: Arc<WakeEvent>) -> Result<Self, String> {
         let state = Arc::new(CallbackState {
-            pcm: OnceLock::new(),
+            consumer: CallbackConsumer::new(),
+            wake,
+            low_water: AtomicUsize::new(0),
+            draining: AtomicBool::new(false),
+            callbacks: AtomicU64::new(0),
             played: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             error: AtomicI32::new(0),
@@ -114,6 +222,7 @@ impl Device {
             .set_sharing_mode(SharingMode::Shared)
             .set_performance_mode(PerformanceMode::LowLatency)
             .set_format_conversion_allowed(true)
+            .set_sample_rate_conversion_quality(SampleRateConversionQuality::Medium)
             .set_callback(Callback {
                 state: Arc::clone(&state),
                 sample: PhantomData,
@@ -121,207 +230,296 @@ impl Device {
             .open_stream()
             .map_err(|error| error.to_string())?;
         drop(opening);
+
+        stream.set_performance_hint_enabled(true);
         let actual_rate = stream.get_sample_rate();
-        let burst = stream.get_frames_per_burst();
-        if actual_rate <= 0 || actual_rate as u32 != rate || burst <= 0 {
+        let raw_burst = stream.get_frames_per_burst();
+        if actual_rate <= 0 || actual_rate as u32 != rate || raw_burst <= 0 {
             return Err(format!(
-                "invalid stream configuration: requested {rate} Hz, opened {actual_rate} Hz, burst {burst}"
+                "invalid stream configuration: requested {rate} Hz, opened {actual_rate} Hz, burst {raw_burst}"
             ));
         }
-        if burst as usize > MAX_CAPACITY / 2 {
-            return Err(format!(
-                "device burst {burst} exceeds the bounded PCM queue"
-            ));
+        let child_rate = u32::try_from(stream.get_device_sample_rate()).unwrap_or(0);
+        let geometry = BurstGeometry::new(rate, child_rate, raw_burst as usize)?;
+        let (producer, consumer, observer) = ring::channel(geometry.capacity);
+        state.low_water.store(geometry.min_water, Ordering::Release);
+        // SAFETY: `stream` has not been started yet, so no data callback can overlap `init`.
+        unsafe {
+            state.consumer.init(consumer);
         }
-        let capacity = (burst as usize * 4)
-            .next_power_of_two()
-            .clamp(MIN_CAPACITY, MAX_CAPACITY);
-        let pcm = Arc::new(Ring::new(capacity));
-        state.pcm.get_or_init(|| Arc::clone(&pcm));
-        let period = Duration::from_secs_f64(f64::from(burst) / f64::from(rate));
         let buffer = stream
-            .set_buffer_size_in_frames(burst.saturating_mul(2))
+            .set_buffer_size_in_frames(raw_burst.saturating_mul(2))
             .unwrap_or_else(|_| stream.get_buffer_size_in_frames());
+        let buffer_capacity = stream.get_buffer_capacity_in_frames();
+        let device_rate = if child_rate > 0 { child_rate } else { rate };
         let now = Instant::now();
         Ok(Self {
-            pcm,
-            scratch: vec![0.; capacity * 2].into_boxed_slice(),
             stream: Box::new(stream),
+            producer,
+            observer,
             state,
-            burst: burst as usize,
-            water: (burst as usize * 3).min(capacity),
-            period,
+            watermarks: WatermarkState::new(geometry, now),
+            xrun_tuner: XRunTuner::new(raw_burst, buffer_capacity),
+            period: geometry.period(),
             hardware_latency: Duration::from_secs_f64(
-                f64::from(buffer.max(burst)) / f64::from(rate),
+                f64::from(buffer.max(raw_burst)) / f64::from(device_rate),
             ),
             last_latency: now,
             last_progress: now,
-            last_adjustment: now,
             played: 0,
             underruns: 0,
             started: false,
         })
     }
 
-    fn pump(&mut self, mut render: impl FnMut(&mut [f32])) -> Result<Duration, String> {
-        let now = Instant::now();
+    fn check_health(&mut self, now: Instant) -> Result<(), DeviceError> {
         let error = self.state.error.load(Ordering::Acquire);
         if error != 0 {
-            return Err(format!("Oboe stream disconnected with status {error}"));
+            if error == Error::Disconnected as i32 {
+                return Err(DeviceError::Disconnected {
+                    code: error,
+                    played: self.played,
+                });
+            }
+            return Err(DeviceError::Failed(format!(
+                "Oboe stream failed with status {error}"
+            )));
         }
         let played = self.state.played.load(Ordering::Relaxed);
         if played != self.played {
             self.played = played;
             self.last_progress = now;
         } else if self.started && now.duration_since(self.last_progress) >= STALL_TIMEOUT {
-            return Err(format!("Oboe callbacks stalled after {played} frames"));
+            return Err(DeviceError::Failed(format!(
+                "Oboe callbacks stalled after {played} frames"
+            )));
         }
+        Ok(())
+    }
+
+    fn pump(
+        &mut self,
+        requested_usec: u64,
+        render: impl FnMut(&mut [f32]),
+    ) -> Result<DeviceTick, DeviceError> {
+        let now = Instant::now();
+        let was_draining = self.state.draining.swap(false, Ordering::SeqCst);
+        self.check_health(now)?;
+
         let underruns = self.state.underruns.load(Ordering::Relaxed);
         if underruns != self.underruns {
-            self.water = (self.water + self.burst).min(self.pcm.capacity());
+            self.watermarks.on_underrun(now);
             self.underruns = underruns;
-            self.last_adjustment = now;
-        } else if now.duration_since(self.last_adjustment) >= Duration::from_secs(5) {
-            self.water = self
-                .water
-                .saturating_sub(self.burst)
-                .max((self.burst * 2).min(self.pcm.capacity()));
-            self.last_adjustment = now;
+        } else {
+            self.watermarks.maybe_decay(now);
         }
-        let needed = self.water.saturating_sub(self.pcm.queued());
-        if needed > 0 {
-            let samples = &mut self.scratch[..needed * 2];
-            render(samples);
-            self.pcm.write(samples);
+
+        let (high_water, low_water) = self.watermarks.targets(requested_usec);
+        self.state.low_water.store(low_water, Ordering::Release);
+
+        let queued = self.producer.queued();
+        if !self.started || was_draining || queued <= low_water {
+            let needed = high_water.saturating_sub(queued);
+            if needed > 0 {
+                self.producer.write_with(needed, render);
+            }
         }
+
         if !self.started {
-            self.stream.start().map_err(|error| error.to_string())?;
+            self.stream
+                .start()
+                .map_err(|error| DeviceError::Failed(error.to_string()))?;
             self.started = true;
             self.last_progress = Instant::now();
         }
+
         if now.duration_since(self.last_latency) >= LATENCY_INTERVAL {
             if let Ok(ms) = self.stream.calculate_latency_millis()
-                && let Ok(delay) = Duration::try_from_secs_f64(ms / 1000.)
+                && let Ok(delay) = Duration::try_from_secs_f64(ms / 1000.0)
             {
                 self.hardware_latency = delay;
             }
+            self.xrun_tuner.update(
+                self.stream.as_mut(),
+                self.state.callbacks.load(Ordering::Relaxed),
+            );
             self.last_latency = now;
         }
-        Ok(self.period)
+
+        let wait = STALL_TIMEOUT
+            .saturating_sub(now.duration_since(self.last_progress))
+            .max(MIN_WATCHDOG_WAIT);
+        Ok(DeviceTick {
+            wait,
+            high_water,
+            water_floor: self.watermarks.water_floor(),
+            hw_latency_us: self.hardware_latency.as_micros() as u64,
+        })
     }
 
     fn latency(&self, rate: u32) -> Duration {
         self.hardware_latency
-            .saturating_add(Duration::from_secs_f64(
-                self.pcm.queued() as f64 / f64::from(rate),
-            ))
+            .saturating_add(Duration::from_micros(frames_to_usec(
+                self.observer.queued(),
+                rate,
+            )))
     }
 }
 
-#[derive(Default)]
-struct RetryBackoff {
-    next_at: Option<Instant>,
-    attempts: u32,
+pub(crate) struct OpenedDevice {
+    #[cfg(feature = "pulse-server")]
+    pub(crate) geometry: BurstGeometry,
+    #[cfg(feature = "pulse-server")]
+    pub(crate) water_floor: usize,
+    #[cfg(feature = "pulse-server")]
+    pub(crate) hw_latency_us: u64,
+    #[cfg(feature = "pulse-server")]
+    pub(crate) observer: ring::Observer,
 }
 
-impl RetryBackoff {
-    fn reset(&mut self) {
-        self.next_at = None;
-        self.attempts = 0;
-    }
+pub(crate) enum OpenState {
+    Opened(OpenedDevice),
+    Ready,
+    Backoff(Duration),
+}
 
-    fn clear_deadline(&mut self) {
-        self.next_at = None;
-    }
-
-    fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.next_at
-            .and_then(|at| at.checked_duration_since(now))
-            .filter(|delay| !delay.is_zero())
-    }
-
-    fn schedule(&mut self, now: Instant) -> (Duration, bool) {
-        let first_failure = self.attempts == 0;
-        let shift = self.attempts.min(6);
-        let delay = INITIAL_RETRY_DELAY
-            .saturating_mul(1u32 << shift)
-            .min(MAX_RETRY_DELAY);
-        self.attempts = self.attempts.saturating_add(1);
-        self.next_at = Some(now + delay);
-        (delay, first_failure)
-    }
+pub(crate) enum PumpResult {
+    Active {
+        wait: Duration,
+        #[cfg(feature = "pulse-server")]
+        high_water: usize,
+        #[cfg(feature = "pulse-server")]
+        water_floor: usize,
+        #[cfg(feature = "pulse-server")]
+        hw_latency_us: u64,
+    },
+    Retry(Duration),
 }
 
 /// Owned exclusively by the PA sink I/O thread.
 pub(crate) struct Playback {
     rate: u32,
+    wake: Arc<WakeEvent>,
     device: Option<Device>,
     backoff: RetryBackoff,
     idle_until: Option<Instant>,
 }
 
 impl Playback {
-    pub(crate) fn new(logical_rate: u32) -> Self {
+    pub(crate) fn new(logical_rate: u32, wake: Arc<WakeEvent>) -> Self {
         Self {
             rate: logical_rate,
+            wake,
             device: None,
             backoff: RetryBackoff::default(),
             idle_until: None,
         }
     }
 
-    pub(crate) fn pump(
-        &mut self,
-        active: bool,
-        paused: bool,
-        render: impl FnMut(&mut [f32]),
-    ) -> Option<Duration> {
+    /// Stops immediately when paused, or drains remaining queued audio when idle unless the
+    /// underlying stream has already disconnected.
+    pub(crate) fn stop_or_drain(&mut self, paused: bool) -> Option<Duration> {
         let now = Instant::now();
-        if paused || !active {
-            self.backoff.reset();
-            if !paused && let Some(device) = &self.device {
-                let deadline = self.idle_until.get_or_insert_with(|| {
-                    now + device
-                        .latency(self.rate)
-                        .saturating_add(device.period)
-                        .min(MAX_TAIL)
-                });
-                if *deadline > now {
-                    return Some(*deadline - now);
-                }
+        self.backoff.reset();
+        if !paused && let Some(device) = &self.device {
+            if device.state.error.load(Ordering::Acquire) != 0 {
+                self.device = None;
+                self.idle_until = None;
+                return None;
             }
-            self.device = None;
-            self.idle_until = None;
-            return None;
+            device.state.draining.store(true, Ordering::Release);
+            let deadline = self.idle_until.get_or_insert_with(|| {
+                now + device
+                    .latency(self.rate)
+                    .saturating_add(device.period)
+                    .min(MAX_TAIL)
+            });
+            if *deadline > now {
+                return Some(*deadline - now);
+            }
         }
+        self.device = None;
+        self.idle_until = None;
+        None
+    }
+
+    /// Ensures an Oboe stream is open before rendering so PulseAudio can first synchronize the
+    /// sink's dynamic latency range and `max_request`.
+    pub(crate) fn ensure_open(&mut self) -> OpenState {
+        let now = Instant::now();
         self.idle_until = None;
         if let Some(remaining) = self.backoff.remaining(now) {
-            return Some(remaining);
+            return OpenState::Backoff(remaining);
         }
-        if self.device.is_none() {
-            let device = Device::open::<f32>(self.rate).or_else(|float_error| {
-                Device::open::<i16>(self.rate).map_err(|int_error| {
+        if self.device.is_some() {
+            return OpenState::Ready;
+        }
+        let device =
+            Device::open::<f32>(self.rate, Arc::clone(&self.wake)).or_else(|float_error| {
+                Device::open::<i16>(self.rate, Arc::clone(&self.wake)).map_err(|int_error| {
                     format!("F32 open failed ({float_error}), I16 open failed ({int_error})")
                 })
             });
-            match device {
-                Ok(device) => {
-                    self.backoff.clear_deadline();
-                    self.device = Some(device);
-                }
-                Err(error) => return Some(self.schedule_retry(now, &error)),
+        match device {
+            Ok(device) => {
+                self.backoff.clear_deadline();
+                let opened = OpenedDevice {
+                    #[cfg(feature = "pulse-server")]
+                    geometry: device.watermarks.geometry(),
+                    #[cfg(feature = "pulse-server")]
+                    water_floor: device.watermarks.water_floor(),
+                    #[cfg(feature = "pulse-server")]
+                    hw_latency_us: device.hardware_latency.as_micros() as u64,
+                    #[cfg(feature = "pulse-server")]
+                    observer: device.observer.clone(),
+                };
+                self.device = Some(device);
+                OpenState::Opened(opened)
             }
+            Err(error) => OpenState::Backoff(self.schedule_retry(now, &error)),
         }
-        let device = self.device.as_mut().expect("opened above");
-        match device.pump(render) {
-            Ok(wait) => {
+    }
+
+    /// Refills the SPSC ring according to hysteresis watermarks and starts the stream if needed.
+    pub(crate) fn pump_device(
+        &mut self,
+        requested_usec: u64,
+        render: impl FnMut(&mut [f32]),
+    ) -> PumpResult {
+        let now = Instant::now();
+        let device = self
+            .device
+            .as_mut()
+            .expect("ensure_open must succeed before pump_device");
+        match device.pump(requested_usec, render) {
+            Ok(tick) => {
                 // A start followed immediately by a disconnect still counts as one failed attempt.
                 if device.played >= u64::from(self.rate) {
                     self.backoff.reset();
                 }
-                Some(wait)
+                let _ = (tick.high_water, tick.water_floor, tick.hw_latency_us);
+                PumpResult::Active {
+                    wait: tick.wait,
+                    #[cfg(feature = "pulse-server")]
+                    high_water: tick.high_water,
+                    #[cfg(feature = "pulse-server")]
+                    water_floor: tick.water_floor,
+                    #[cfg(feature = "pulse-server")]
+                    hw_latency_us: tick.hw_latency_us,
+                }
             }
-            Err(error) => Some(self.schedule_retry(now, &error)),
+            Err(DeviceError::Disconnected { code, played }) => {
+                if played >= u64::from(self.rate) {
+                    self.device = None;
+                    self.backoff.reset();
+                    PumpResult::Retry(Duration::ZERO)
+                } else {
+                    PumpResult::Retry(
+                        self.schedule_retry(now, &format!("Oboe stream disconnected ({code})")),
+                    )
+                }
+            }
+            Err(DeviceError::Failed(error)) => PumpResult::Retry(self.schedule_retry(now, &error)),
         }
     }
 
@@ -337,6 +535,7 @@ impl Playback {
         delay
     }
 
+    #[cfg(test)]
     pub(crate) fn latency_micros(&self) -> u64 {
         self.device
             .as_ref()
@@ -349,47 +548,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_backoff_grows_exponentially_caps_at_two_seconds_and_resets() {
-        let mut backoff = RetryBackoff::default();
-        let now = Instant::now();
-        let expected_ms = [50, 100, 200, 400, 800, 1600, 2000, 2000, 2000];
-        for (idx, ms) in expected_ms.into_iter().enumerate() {
-            let (delay, first_failure) = backoff.schedule(now);
-            assert_eq!(delay, Duration::from_millis(ms));
-            assert_eq!(first_failure, idx == 0);
-            assert_eq!(backoff.remaining(now), Some(delay));
-            assert_eq!(backoff.remaining(now + delay), None);
-        }
-
-        backoff.reset();
-        assert_eq!(backoff.remaining(now), None);
-        let (delay, first_failure) = backoff.schedule(now);
-        assert_eq!(delay, INITIAL_RETRY_DELAY);
-        assert!(first_failure);
-    }
-
-    #[test]
-    fn callbacks_consume_rendered_pcm_before_pause() {
-        let mut playback = Playback::new(48_000);
-        let mut generated = 0;
-        let mut phase: f32 = 0.;
+    fn callbacks_wake_via_eventfd_with_adpf_and_zero_tail_underruns() {
+        let wake = Arc::new(WakeEvent::new().expect("create eventfd"));
+        let mut playback = Playback::new(48_000, Arc::clone(&wake));
+        let mut generated = 0usize;
+        let mut phase: f32 = 0.0;
+        let mut wakeups = 0usize;
         let deadline = Instant::now() + Duration::from_secs(3);
-        while playback.device.as_ref().map_or(0, |d| d.played) < 4800 {
-            let delay = playback
-                .pump(true, false, |samples| {
-                    for frame in samples.as_chunks_mut::<2>().0 {
-                        frame.fill(phase.sin() * 0.015);
-                        phase += std::f32::consts::TAU * 220. / 48000.;
+
+        while playback.device.as_ref().map_or(0, |d| d.played) < 9600 {
+            wake.clear_signal();
+            let wait = match playback.ensure_open() {
+                OpenState::Opened(_) | OpenState::Ready => {
+                    match playback.pump_device(8_000, |samples| {
+                        for frame in samples.as_chunks_mut::<2>().0 {
+                            frame.fill(phase.sin() * 0.015);
+                            phase += std::f32::consts::TAU * 220.0 / 48_000.0;
+                        }
+                        generated += samples.len() / 2;
+                    }) {
+                        PumpResult::Active { wait, .. } | PumpResult::Retry(wait) => wait,
                     }
-                    generated += samples.len() / 2;
-                })
-                .unwrap();
-            std::thread::sleep(delay);
+                }
+                OpenState::Backoff(wait) => wait,
+            };
+            if wake.wait_timeout(wait.min(Duration::from_millis(200))) {
+                wakeups += 1;
+            }
             assert!(Instant::now() < deadline, "device did not consume PCM");
         }
-        assert!(generated >= 4800);
+
+        let device = playback.device.as_ref().expect("stream open");
+        assert!(device.stream.is_performance_hint_enabled());
+        assert!(device.stream.get_device_sample_rate() > 0);
+        assert!(generated >= 9600);
+        assert!(wakeups > 0, "expected real Oboe callback eventfd wakeups");
         assert!(playback.latency_micros() > 0);
-        assert!(playback.pump(true, true, |_| unreachable!()).is_none());
+
+        // Drain the tail and confirm draining never increments underrun count.
+        let underruns_before_drain = device.state.underruns.load(Ordering::Relaxed);
+        let drain_wait = playback
+            .stop_or_drain(false)
+            .expect("tail drain should wait for queued frames");
+        std::thread::sleep(drain_wait);
+        let underruns_after_drain = playback
+            .device
+            .as_ref()
+            .expect("still open until drain completes")
+            .state
+            .underruns
+            .load(Ordering::Relaxed);
+        assert_eq!(underruns_after_drain, underruns_before_drain);
+
+        assert!(playback.stop_or_drain(false).is_none());
         assert_eq!(playback.latency_micros(), 0);
     }
 }

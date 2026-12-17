@@ -1,5 +1,6 @@
 mod limits;
 mod sink;
+mod sink_handles;
 
 use crate::{FocusMode, activity::ActivitySender};
 use ffi::*;

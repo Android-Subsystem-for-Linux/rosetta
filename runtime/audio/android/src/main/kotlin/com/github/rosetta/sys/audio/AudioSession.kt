@@ -30,7 +30,7 @@ internal class AudioSession private constructor(
     parentScope: CoroutineScope,
 ) {
     private sealed interface Event {
-        data class Demand(val active: Boolean) : Event
+        data class Demand(val activity: PlaybackActivity) : Event
 
         data class FocusChange(val owner: AudioFocusRequest, val change: Int) : Event
     }
@@ -44,8 +44,8 @@ internal class AudioSession private constructor(
         scope.launch {
             try {
                 while (true) {
-                    val active = server.nextActivity() ?: break
-                    events.send(Event.Demand(active))
+                    val activity = server.nextActivity() ?: break
+                    events.send(Event.Demand(activity))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -59,6 +59,7 @@ internal class AudioSession private constructor(
     }
 
     private suspend fun runFocusActor() {
+        val stateMachine = FocusStateMachine()
         var request: AudioFocusRequest? = null
         var applied = FocusMode.SUSPEND
 
@@ -78,58 +79,99 @@ internal class AudioSession private constructor(
         try {
             for (event in events) {
                 when (event) {
-                    is Event.Demand -> {
-                        if (!event.active) {
-                            applyFocus(FocusMode.SUSPEND)
-                            request?.let { current ->
-                                request = null
-                                manager.abandonAudioFocusRequest(current)
-                            }
-                        } else if (request == null) {
-                            val next = FocusListener().request
-                            request = next
-                            when (manager.requestAudioFocus(next)) {
-                                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                                    applyFocus(FocusMode.PLAY)
-                                }
+                    is Event.Demand -> handleDemand(
+                        stateMachine = stateMachine,
+                        activity = event.activity,
+                        currentRequest = request,
+                        setRequest = { request = it },
+                        applyFocus = ::applyFocus,
+                    )
 
-                                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                                    applyFocus(FocusMode.SUSPEND)
-                                }
-
-                                else -> {
-                                    request = null
-                                    applyFocus(FocusMode.SUSPEND)
-                                    Log.w(AudioRole.TAG, "Android denied audio focus")
-                                }
-                            }
-                        }
-                    }
-
-                    is Event.FocusChange -> {
-                        if (request !== event.owner) continue
-                        when (event.change) {
-                            AudioManager.AUDIOFOCUS_GAIN -> applyFocus(FocusMode.PLAY)
-
-                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                                applyFocus(FocusMode.DUCK)
-                            }
-
-                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> applyFocus(FocusMode.SUSPEND)
-
-                            AudioManager.AUDIOFOCUS_LOSS -> {
-                                request = null
-                                applyFocus(FocusMode.SUSPEND)
-                                manager.abandonAudioFocusRequest(event.owner)
-                            }
-                        }
-                    }
+                    is Event.FocusChange -> handleFocusChange(
+                        stateMachine = stateMachine,
+                        event = event,
+                        currentRequest = request,
+                        setRequest = { request = it },
+                        applyFocus = ::applyFocus,
+                    )
                 }
             }
         } finally {
             withContext(NonCancellable) {
                 request?.let { manager.abandonAudioFocusRequest(it) }
             }
+        }
+    }
+
+    private suspend fun handleDemand(
+        stateMachine: FocusStateMachine,
+        activity: PlaybackActivity,
+        currentRequest: AudioFocusRequest?,
+        setRequest: (AudioFocusRequest?) -> Unit,
+        applyFocus: suspend (FocusMode) -> Unit,
+    ) {
+        when (val action = stateMachine.onDemand(activity.active, activity.generation)) {
+            FocusStateMachine.DemandAction.None -> Unit
+
+            is FocusStateMachine.DemandAction.Stop -> {
+                applyFocus(FocusMode.SUSPEND)
+                if (action.abandonFocus && currentRequest != null) {
+                    setRequest(null)
+                    manager.abandonAudioFocusRequest(currentRequest)
+                }
+            }
+
+            is FocusStateMachine.DemandAction.RequestFocus -> {
+                val next = FocusListener().request
+                val outcome = when (manager.requestAudioFocus(next)) {
+                    AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                        FocusStateMachine.RequestOutcome.GRANTED
+                    }
+
+                    AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                        FocusStateMachine.RequestOutcome.DELAYED
+                    }
+
+                    else -> FocusStateMachine.RequestOutcome.FAILED
+                }
+                val mode = stateMachine.onRequestResult(action.generation, outcome)
+                if (outcome == FocusStateMachine.RequestOutcome.FAILED) {
+                    setRequest(null)
+                    Log.w(AudioRole.TAG, "Android denied audio focus")
+                } else {
+                    setRequest(next)
+                }
+                applyFocus(mode)
+            }
+        }
+    }
+
+    private suspend fun handleFocusChange(
+        stateMachine: FocusStateMachine,
+        event: Event.FocusChange,
+        currentRequest: AudioFocusRequest?,
+        setRequest: (AudioFocusRequest?) -> Unit,
+        applyFocus: suspend (FocusMode) -> Unit,
+    ) {
+        if (currentRequest !== event.owner) return
+        val change = when (event.change) {
+            AudioManager.AUDIOFOCUS_GAIN -> FocusStateMachine.FocusChange.GAIN
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                FocusStateMachine.FocusChange.LOSS_TRANSIENT_CAN_DUCK
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> FocusStateMachine.FocusChange.LOSS_TRANSIENT
+
+            AudioManager.AUDIOFOCUS_LOSS -> FocusStateMachine.FocusChange.LOSS
+
+            else -> return
+        }
+        val action = stateMachine.onFocusChange(change)
+        applyFocus(action.mode)
+        if (action.abandonFocus) {
+            setRequest(null)
+            manager.abandonAudioFocusRequest(event.owner)
         }
     }
 

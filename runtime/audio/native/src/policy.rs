@@ -1,0 +1,433 @@
+//! Pure scheduling, watermark, backoff, and duck-ramp policies shared between Android playback
+//! and host unit tests.
+
+use std::time::{Duration, Instant};
+
+pub(crate) const MIN_CAPACITY: usize = 4096;
+pub(crate) const MAX_CAPACITY: usize = 32768;
+pub(crate) const MAX_BATCH_FRAMES: usize = 3072; // 64 ms at 48 kHz
+pub(crate) const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
+pub(crate) const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
+pub(crate) const WATER_DECAY_INTERVAL: Duration = Duration::from_secs(5);
+
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) const ABSOLUTE_MIN_LATENCY_US: u64 = 500;
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) const ABSOLUTE_MAX_LATENCY_US: u64 = 10_000_000;
+#[cfg(feature = "pulse-server")]
+pub(crate) const DEFAULT_MIN_WATER: usize = 384; // 8 ms at 48 kHz
+#[cfg(feature = "pulse-server")]
+pub(crate) const DEFAULT_MAX_WATER: usize = MAX_BATCH_FRAMES;
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) const DUCK_GAIN: f32 = 0.2;
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) const DUCK_RAMP_FRAMES: usize = 480; // 10 ms at 48 kHz
+
+pub(crate) fn frames_to_usec(frames: usize, rate: u32) -> u64 {
+    if rate == 0 {
+        return 0;
+    }
+    (frames as u64).saturating_mul(1_000_000) / u64::from(rate)
+}
+
+pub(crate) fn usec_to_frames(usec: u64, rate: u32) -> usize {
+    if rate == 0 {
+        return 0;
+    }
+    let frames = (u128::from(usec) * u128::from(rate)).div_ceil(1_000_000);
+    usize::try_from(frames).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn target_high_water(
+    requested_usec: u64,
+    rate: u32,
+    min_water: usize,
+    max_water: usize,
+    water_floor: usize,
+) -> usize {
+    let target = if requested_usec == u64::MAX {
+        max_water
+    } else {
+        usec_to_frames(requested_usec, rate).clamp(min_water, max_water)
+    };
+    target.max(water_floor).min(max_water)
+}
+
+/// Unified ring capacity and watermark bounds derived from the logical rate, device child rate,
+/// and hardware burst size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BurstGeometry {
+    pub(crate) rate: u32,
+    pub(crate) effective_burst: usize,
+    pub(crate) capacity: usize,
+    pub(crate) min_water: usize,
+    pub(crate) max_water: usize,
+}
+
+impl BurstGeometry {
+    pub(crate) fn new(rate: u32, child_rate: u32, raw_burst: usize) -> Result<Self, String> {
+        if rate == 0 || raw_burst == 0 {
+            return Err(format!(
+                "invalid stream geometry: rate {rate} Hz, burst {raw_burst}"
+            ));
+        }
+        let device_rate = if child_rate > 0 { child_rate } else { rate };
+        let scaled = if device_rate != rate {
+            let frames =
+                (u128::from(raw_burst as u64) * u128::from(rate)).div_ceil(u128::from(device_rate));
+            usize::try_from(frames).unwrap_or(usize::MAX)
+        } else {
+            raw_burst
+        };
+        let effective_burst = scaled.max(raw_burst);
+        if effective_burst > MAX_CAPACITY / 2 {
+            return Err(format!(
+                "effective burst {effective_burst} (raw {raw_burst}, device {device_rate} Hz -> {rate} Hz) exceeds the bounded PCM queue"
+            ));
+        }
+        let capacity = effective_burst
+            .saturating_mul(4)
+            .next_power_of_two()
+            .clamp(MIN_CAPACITY, MAX_CAPACITY);
+        let min_multiplier = if device_rate != rate { 3 } else { 2 };
+        let min_water = effective_burst.saturating_mul(min_multiplier).min(capacity);
+        let max_water = capacity
+            .saturating_sub(effective_burst)
+            .min(MAX_BATCH_FRAMES)
+            .max(min_water)
+            .min(capacity);
+        Ok(Self {
+            rate,
+            effective_burst,
+            capacity,
+            min_water,
+            max_water,
+        })
+    }
+
+    pub(crate) fn period(&self) -> Duration {
+        Duration::from_secs_f64(self.effective_burst as f64 / f64::from(self.rate))
+    }
+
+    #[cfg(any(test, feature = "pulse-server"))]
+    pub(crate) fn latency_range_usec(&self) -> (u64, u64) {
+        let min_us = frames_to_usec(self.min_water, self.rate)
+            .clamp(ABSOLUTE_MIN_LATENCY_US, ABSOLUTE_MAX_LATENCY_US);
+        let max_us =
+            frames_to_usec(self.max_water, self.rate).clamp(min_us, ABSOLUTE_MAX_LATENCY_US);
+        (min_us, max_us)
+    }
+}
+
+/// Hysteresis watermark controller combining underrun adaptation with dynamic PA requested latency.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WatermarkState {
+    geometry: BurstGeometry,
+    water_floor: usize,
+    last_adjustment: Instant,
+}
+
+impl WatermarkState {
+    pub(crate) fn new(geometry: BurstGeometry, now: Instant) -> Self {
+        Self {
+            geometry,
+            water_floor: geometry.min_water,
+            last_adjustment: now,
+        }
+    }
+
+    #[cfg(feature = "pulse-server")]
+    pub(crate) fn geometry(&self) -> BurstGeometry {
+        self.geometry
+    }
+
+    pub(crate) fn water_floor(&self) -> usize {
+        self.water_floor
+    }
+
+    pub(crate) fn on_underrun(&mut self, now: Instant) {
+        self.water_floor = self
+            .water_floor
+            .saturating_add(self.geometry.effective_burst)
+            .min(self.geometry.max_water);
+        self.last_adjustment = now;
+    }
+
+    pub(crate) fn maybe_decay(&mut self, now: Instant) {
+        if now.duration_since(self.last_adjustment) >= WATER_DECAY_INTERVAL {
+            self.water_floor = self
+                .water_floor
+                .saturating_sub(self.geometry.effective_burst)
+                .max(self.geometry.min_water);
+            self.last_adjustment = now;
+        }
+    }
+
+    pub(crate) fn targets(&self, requested_usec: u64) -> (usize, usize) {
+        let high_water = target_high_water(
+            requested_usec,
+            self.geometry.rate,
+            self.geometry.min_water,
+            self.geometry.max_water,
+            self.water_floor,
+        );
+        let low_water = if high_water > self.water_floor {
+            self.water_floor
+        } else {
+            high_water
+                .saturating_sub(self.geometry.effective_burst)
+                .max(self.geometry.effective_burst.min(high_water))
+        };
+        (high_water, low_water)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RetryBackoff {
+    next_at: Option<Instant>,
+    attempts: u32,
+}
+
+impl RetryBackoff {
+    pub(crate) fn reset(&mut self) {
+        self.next_at = None;
+        self.attempts = 0;
+    }
+
+    pub(crate) fn clear_deadline(&mut self) {
+        self.next_at = None;
+    }
+
+    pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.next_at
+            .and_then(|at| at.checked_duration_since(now))
+            .filter(|delay| !delay.is_zero())
+    }
+
+    pub(crate) fn schedule(&mut self, now: Instant) -> (Duration, bool) {
+        let first_failure = self.attempts == 0;
+        let shift = self.attempts.min(6);
+        let delay = INITIAL_RETRY_DELAY
+            .saturating_mul(1u32 << shift)
+            .min(MAX_RETRY_DELAY);
+        self.attempts = self.attempts.saturating_add(1);
+        self.next_at = Some(now + delay);
+        (delay, first_failure)
+    }
+}
+
+/// Click-free 10 ms linear gain ramp between full volume (`1.0`) and `DUCK_GAIN` (`0.2`).
+///
+/// Uses an integer step counter so steady unity (`level == ramp_frames`) short-circuits with zero
+/// floating-point overhead and endpoints never drift.
+#[cfg(any(test, feature = "pulse-server"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DuckRamp {
+    level: u32,
+    target: u32,
+    ramp_frames: u32,
+}
+
+#[cfg(any(test, feature = "pulse-server"))]
+impl Default for DuckRamp {
+    fn default() -> Self {
+        Self::new(DUCK_RAMP_FRAMES)
+    }
+}
+
+#[cfg(any(test, feature = "pulse-server"))]
+impl DuckRamp {
+    pub(crate) fn new(ramp_frames: usize) -> Self {
+        let frames = u32::try_from(ramp_frames.max(1)).unwrap_or(u32::MAX);
+        Self {
+            level: frames,
+            target: frames,
+            ramp_frames: frames,
+        }
+    }
+
+    pub(crate) fn set_ducked(&mut self, ducked: bool) {
+        self.target = if ducked { 0 } else { self.ramp_frames };
+    }
+
+    pub(crate) fn reset(&mut self, ducked: bool) {
+        let pos = if ducked { 0 } else { self.ramp_frames };
+        self.level = pos;
+        self.target = pos;
+    }
+
+    pub(crate) fn apply(&mut self, samples: &mut [f32]) {
+        if self.level == self.ramp_frames && self.target == self.ramp_frames {
+            return;
+        }
+        if self.level == 0 && self.target == 0 {
+            for sample in samples {
+                *sample *= DUCK_GAIN;
+            }
+            return;
+        }
+        let inv = (1.0 - DUCK_GAIN) / self.ramp_frames as f32;
+        for frame in samples.as_chunks_mut::<2>().0 {
+            if self.level < self.target {
+                self.level += 1;
+            } else if self.level > self.target {
+                self.level -= 1;
+            }
+            let gain = DUCK_GAIN + self.level as f32 * inv;
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn burst_geometry_native_48k_matches_expected_range() {
+        let geom = BurstGeometry::new(48_000, 48_000, 192).unwrap();
+        assert_eq!(geom.effective_burst, 192);
+        assert_eq!(geom.capacity, 4096);
+        assert_eq!(geom.min_water, 384);
+        assert_eq!(geom.max_water, 3072);
+        assert_eq!(geom.period(), Duration::from_millis(4));
+        assert_eq!(geom.latency_range_usec(), (8_000, 64_000));
+    }
+
+    #[test]
+    fn burst_geometry_scales_44k1_and_8k_filter_streams() {
+        let bt_a2dp = BurstGeometry::new(48_000, 44_100, 192).unwrap();
+        assert_eq!(bt_a2dp.effective_burst, 209);
+        assert_eq!(bt_a2dp.min_water, 627);
+        assert_eq!(bt_a2dp.max_water, 3072);
+        assert_eq!(bt_a2dp.capacity, 4096);
+
+        let bt_hfp = BurstGeometry::new(48_000, 8_000, 160).unwrap();
+        assert_eq!(bt_hfp.effective_burst, 960);
+        assert_eq!(bt_hfp.capacity, 4096);
+        assert_eq!(bt_hfp.min_water, 2880);
+        assert_eq!(bt_hfp.max_water, 3072);
+
+        let bt_hfp_large = BurstGeometry::new(48_000, 8_000, 320).unwrap();
+        assert_eq!(bt_hfp_large.effective_burst, 1920);
+        assert_eq!(bt_hfp_large.capacity, 8192);
+        assert_eq!(bt_hfp_large.min_water, 5760);
+        assert_eq!(bt_hfp_large.max_water, 5760);
+    }
+
+    #[test]
+    fn burst_geometry_handles_extreme_burst_and_clamps_pa_latency_assertions() {
+        let max_allowed = BurstGeometry::new(48_000, 48_000, MAX_CAPACITY / 2).unwrap();
+        assert_eq!(max_allowed.capacity, MAX_CAPACITY);
+        assert_eq!(max_allowed.min_water, MAX_CAPACITY);
+        assert_eq!(max_allowed.max_water, MAX_CAPACITY);
+        let (min_us, max_us) = max_allowed.latency_range_usec();
+        assert!(min_us >= ABSOLUTE_MIN_LATENCY_US);
+        assert!(max_us <= ABSOLUTE_MAX_LATENCY_US);
+        assert!(min_us <= max_us);
+
+        let tiny = BurstGeometry::new(48_000, 48_000, 4).unwrap();
+        let (tiny_min, tiny_max) = tiny.latency_range_usec();
+        assert_eq!(tiny_min, ABSOLUTE_MIN_LATENCY_US);
+        assert!(tiny_min <= tiny_max);
+
+        assert!(BurstGeometry::new(48_000, 48_000, MAX_CAPACITY / 2 + 1).is_err());
+        assert!(BurstGeometry::new(48_000, 8_000, MAX_CAPACITY / 12 + 1).is_err());
+    }
+
+    #[test]
+    fn watermark_hysteresis_and_underrun_recovery() {
+        let geom = BurstGeometry::new(48_000, 48_000, 192).unwrap();
+        let start = Instant::now();
+        let mut state = WatermarkState::new(geom, start);
+
+        // Unconstrained request (2000 ms client): batch to 64 ms, wake at 8 ms.
+        assert_eq!(state.targets(u64::MAX), (3072, 384));
+        // Low-latency request (8 ms): high=384, low=192.
+        assert_eq!(state.targets(8_000), (384, 192));
+        // Mid-latency request (12 ms): high=576, low=384.
+        assert_eq!(state.targets(12_000), (576, 384));
+
+        // Underrun raises floor by +1 burst, capped strictly at max_water.
+        state.on_underrun(start + Duration::from_secs(1));
+        assert_eq!(state.water_floor(), 576);
+        assert_eq!(state.targets(8_000), (576, 384));
+        assert_eq!(state.targets(u64::MAX), (3072, 576));
+
+        for step in 0..32 {
+            state.on_underrun(start + Duration::from_secs(2 + step));
+        }
+        assert_eq!(state.water_floor(), geom.max_water);
+        assert_eq!(state.targets(u64::MAX), (3072, 2880));
+
+        // 5 s without underrun steps back down by 1 burst.
+        state.maybe_decay(start + Duration::from_secs(33 + 4));
+        assert_eq!(state.water_floor(), 3072);
+        state.maybe_decay(start + Duration::from_secs(33 + 5));
+        assert_eq!(state.water_floor(), 2880);
+    }
+
+    #[test]
+    fn retry_backoff_grows_exponentially_caps_at_two_seconds_and_resets() {
+        let mut backoff = RetryBackoff::default();
+        let now = Instant::now();
+        let expected_ms = [50, 100, 200, 400, 800, 1600, 2000, 2000, 2000];
+        for (idx, ms) in expected_ms.into_iter().enumerate() {
+            let (delay, first_failure) = backoff.schedule(now);
+            assert_eq!(delay, Duration::from_millis(ms));
+            assert_eq!(first_failure, idx == 0);
+            assert_eq!(backoff.remaining(now), Some(delay));
+            assert_eq!(backoff.remaining(now + delay), None);
+        }
+
+        backoff.clear_deadline();
+        assert_eq!(backoff.remaining(now), None);
+
+        backoff.reset();
+        assert_eq!(backoff.remaining(now), None);
+        let (delay, first_failure) = backoff.schedule(now);
+        assert_eq!(delay, INITIAL_RETRY_DELAY);
+        assert!(first_failure);
+    }
+
+    #[test]
+    fn duck_ramp_is_smooth_across_split_segments_and_unity_passthrough() {
+        let mut ramp = DuckRamp::new(4);
+        let mut unity = [0.5f32; 8];
+        ramp.apply(&mut unity);
+        assert_eq!(unity, [0.5f32; 8]);
+
+        // Ramp down over 4 frames split into two 2-frame segments (ring wrap).
+        ramp.set_ducked(true);
+        let mut seg1 = [1.0f32; 4];
+        let mut seg2 = [1.0f32; 4];
+        ramp.apply(&mut seg1);
+        ramp.apply(&mut seg2);
+        assert!((seg1[0] - 0.8).abs() < 1e-6);
+        assert!((seg1[1] - 0.8).abs() < 1e-6);
+        assert!((seg1[2] - 0.6).abs() < 1e-6);
+        assert!((seg2[0] - 0.4).abs() < 1e-6);
+        assert!((seg2[2] - 0.2).abs() < 1e-6);
+
+        // Steady ducked state stays at 0.2.
+        let mut steady = [1.0f32; 4];
+        ramp.apply(&mut steady);
+        assert!((steady[0] - DUCK_GAIN).abs() < 1e-6);
+        assert!((steady[3] - DUCK_GAIN).abs() < 1e-6);
+
+        // Ramp back up to 1.0 over 4 frames.
+        ramp.set_ducked(false);
+        let mut up = [1.0f32; 8];
+        ramp.apply(&mut up);
+        assert!((up[0] - 0.4).abs() < 1e-6);
+        assert!((up[6] - 1.0).abs() < 1e-6);
+        assert!((up[7] - 1.0).abs() < 1e-6);
+
+        // Reset jumps immediately without ramping.
+        ramp.reset(true);
+        let mut immediate = [1.0f32; 4];
+        ramp.apply(&mut immediate);
+        assert!((immediate[0] - DUCK_GAIN).abs() < 1e-6);
+    }
+}

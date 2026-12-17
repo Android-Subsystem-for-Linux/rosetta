@@ -1,36 +1,55 @@
 use tokio::sync::watch;
 
-/// Latest-state playback demand sender owned by the PA sink thread.
-pub(crate) struct ActivitySender {
-    tx: Option<watch::Sender<bool>>,
+/// Latest playback demand together with the monotonic stream-start generation so Android can
+/// distinguish a newly started stream from an existing stream whose focus was previously lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    all(target_os = "android", feature = "pulse-server"),
+    derive(uniffi::Record)
+)]
+pub struct PlaybackActivity {
+    pub active: bool,
+    pub generation: u64,
 }
 
-/// Async receiver delivering coalesced playback demand edges and draining the final edge before
-/// closing with `None`.
+impl PlaybackActivity {
+    pub(crate) const IDLE: Self = Self {
+        active: false,
+        generation: 0,
+    };
+}
+
+/// Latest-state playback demand sender owned by the PA sink thread.
+pub(crate) struct ActivitySender {
+    tx: Option<watch::Sender<PlaybackActivity>>,
+}
+
+/// Async receiver delivering coalesced playback demand transitions and draining the final edge
+/// before closing with `None`.
 pub(crate) struct ActivityReceiver {
-    rx: watch::Receiver<bool>,
-    delivered: bool,
+    rx: watch::Receiver<PlaybackActivity>,
+    delivered: PlaybackActivity,
 }
 
 pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
-    let (tx, rx) = watch::channel(false);
+    let (tx, rx) = watch::channel(PlaybackActivity::IDLE);
     (
         ActivitySender { tx: Some(tx) },
         ActivityReceiver {
             rx,
-            delivered: false,
+            delivered: PlaybackActivity::IDLE,
         },
     )
 }
 
 impl ActivitySender {
-    pub(crate) fn set(&mut self, active: bool) {
+    pub(crate) fn set(&mut self, next: PlaybackActivity) {
         if let Some(tx) = &self.tx {
             tx.send_if_modified(|current| {
-                if *current == active {
+                if *current == next {
                     false
                 } else {
-                    *current = active;
+                    *current = next;
                     true
                 }
             });
@@ -43,9 +62,9 @@ impl ActivitySender {
 }
 
 impl ActivityReceiver {
-    pub(crate) async fn next(&mut self) -> Option<bool> {
+    pub(crate) async fn next(&mut self) -> Option<PlaybackActivity> {
         let delivered = self.delivered;
-        match self.rx.wait_for(|&active| active != delivered).await {
+        match self.rx.wait_for(|&state| state != delivered).await {
             Ok(guard) => {
                 let next = *guard;
                 self.delivered = next;
@@ -64,7 +83,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     #[tokio::test(flavor = "current_thread")]
-    async fn delivers_transitions_coalesces_and_drains_before_close() {
+    async fn delivers_transitions_generation_bumps_and_drains_before_close() {
         let (mut tx, mut rx) = channel();
 
         // Pending before any state change.
@@ -74,23 +93,41 @@ mod tests {
             assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         }
 
-        // Transition false -> true delivers Some(true).
-        tx.set(true);
-        assert_eq!(rx.next().await, Some(true));
+        let first = PlaybackActivity {
+            active: true,
+            generation: 1,
+        };
+        tx.set(first);
+        assert_eq!(rx.next().await, Some(first));
 
-        // Rapid true -> false -> true before awaiting coalesces to already-delivered state.
-        tx.set(false);
-        tx.set(true);
+        // Same `active = true` with a newer `generation` passes through.
+        let second = PlaybackActivity {
+            active: true,
+            generation: 2,
+        };
+        tx.set(second);
+        assert_eq!(rx.next().await, Some(second));
+
+        // Rapid false -> same state coalesces to the already-delivered value.
+        tx.set(PlaybackActivity {
+            active: false,
+            generation: 2,
+        });
+        tx.set(second);
         {
             let mut fut = pin!(rx.next());
             let mut cx = Context::from_waker(Waker::noop());
             assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         }
 
-        // Shutdown flushes the trailing false edge before ending the stream with None.
-        tx.set(false);
+        // Shutdown flushes the trailing inactive edge before ending the stream with None.
+        let stopped = PlaybackActivity {
+            active: false,
+            generation: 2,
+        };
+        tx.set(stopped);
         tx.close();
-        assert_eq!(rx.next().await, Some(false));
+        assert_eq!(rx.next().await, Some(stopped));
         assert_eq!(rx.next().await, None);
     }
 

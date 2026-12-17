@@ -4,10 +4,14 @@ mod activity;
 mod endpoint;
 #[cfg(target_os = "android")]
 mod output;
+#[cfg(any(test, target_os = "android"))]
+mod policy;
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod pulse;
 #[cfg(any(test, target_os = "android"))]
 mod ring;
+#[cfg(target_os = "android")]
+mod wake;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
@@ -16,12 +20,14 @@ static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc
 uniffi::setup_scaffolding!();
 
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
+pub use activity::PlaybackActivity;
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub use api::{AudioError, AudioServer, FocusMode};
 
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod api {
     use crate::{
-        activity::{self, ActivityReceiver},
+        activity::{self, ActivityReceiver, PlaybackActivity},
         endpoint::Endpoint,
         pulse::Server,
     };
@@ -101,9 +107,9 @@ mod api {
             }))
         }
 
-        /// Suspends until playback demand changes from the last observed state, returning `None`
-        /// once the server shuts down.
-        pub async fn next_activity(&self) -> Option<bool> {
+        /// Suspends until playback demand or stream-start generation changes from the last
+        /// observed state, returning `None` once the server shuts down.
+        pub async fn next_activity(&self) -> Option<PlaybackActivity> {
             self.activity.lock().await.next().await
         }
 
