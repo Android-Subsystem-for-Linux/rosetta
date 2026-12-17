@@ -562,3 +562,38 @@ fn native_conversions_keep_x86_results_without_mxcsr_commit() {
         }
     }
 }
+
+#[test]
+fn native_packed_conversions_keep_x86_results_without_mxcsr_commit() {
+    let inputs = packed_inputs();
+    for (memory, source) in [(false, 3), (false, 7), (true, 3)] {
+        for truncate in [false, true] {
+            let insn = packed_instruction(truncate, memory, source);
+            let mut fixture = Fixture::new(CAPACITY);
+            let code = fixture.code(PC, &insn);
+            for rounding in 0..4 {
+                for bits in inputs.as_chunks::<4>().0.iter().copied() {
+                    let raw = core::array::from_fn(|i| bits[i / 4].to_le_bytes()[i % 4]);
+                    let mut before = state(&fixture);
+                    if memory {
+                        fixture.write_bytes(SLOT as usize, &raw);
+                    } else {
+                        before.q[source as usize] = raw;
+                    }
+                    before.mxcsr = rounding << 13;
+                    before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+                    let outcomes = packed_outcomes(bits, if truncate { 3 } else { rounding });
+                    let mut expected = finish(&before, insn.len());
+                    for (lane, outcome) in outcomes.iter().enumerate() {
+                        expected.q[3][lane * 4..lane * 4 + 4]
+                            .copy_from_slice(&(outcome.value as u32).to_le_bytes());
+                    }
+                    let mut actual = before;
+                    let stop = fixture.execute(&code, &mut actual);
+                    assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+                    assert_eq!(guest(actual), guest(expected));
+                }
+            }
+        }
+    }
+}

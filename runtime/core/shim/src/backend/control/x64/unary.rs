@@ -1,6 +1,6 @@
 //! 非锁定 NOT/NEG/INC/DEC：真实读改写、旧 CF 捕获与精确提交。
 use super::*;
-use crate::backend::KnownFlags;
+use crate::{backend::KnownFlags, recovery::X64FlagsResult};
 
 #[expect(
     clippy::useless_conversion,
@@ -104,6 +104,43 @@ impl Compiler {
             self.write(Register::Gpr(target), 16, width)?;
         }
         Ok(())
+    }
+
+    /// 融合 32/64 位寄存器 INC/DEC（[`Self::x64_flags_fused`]）：直接发射 ADDS/SUBS #1
+    /// 写目的并设 NZCV，不捕获旧 CF 也不写延迟记录；消费者链均不读 CF 且之后 CF 已死。
+    pub(in crate::backend) fn x64_unary_nzcv(&mut self, instruction: &Instruction) -> Layout {
+        let Operation::X64Unary {
+            kind: kind @ (UnaryKind::Inc | UnaryKind::Dec),
+            destination: Operand::Value(Value::Register(destination @ Register::Gpr(target))),
+            width: width @ (Width::Word | Width::Double),
+        } = instruction.operation
+        else {
+            unreachable!("validated fused INC/DEC");
+        };
+        let binary = if kind == UnaryKind::Inc {
+            Binary::Add
+        } else {
+            Binary::Sub
+        };
+        let base = match (kind, width == Width::Double) {
+            (UnaryKind::Inc, true) => 0xb100_0000,
+            (UnaryKind::Inc, false) => 0x3100_0000,
+            (UnaryKind::Dec, true) => 0xf100_0000,
+            _ => 0x7100_0000,
+        };
+        self.code
+            .push_u32(base | (1 << 10) | (u32::from(target) << 5) | u32::from(target));
+        let rebuilt_layout = Layout {
+            x64_flags: Some(Box::new(X64FlagsResult {
+                kind: binary,
+                width,
+                result: Location::Frame(destination),
+                right: Location::Constant(1),
+            })),
+            ..Layout::default()
+        };
+        self.known_flags = Some(KnownFlags::Arithmetic(binary));
+        rebuilt_layout
     }
 
     fn x64_unary_value(&mut self, kind: UnaryKind, width: Width) -> Result<(), CompileError> {

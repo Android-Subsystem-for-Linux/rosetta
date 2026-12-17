@@ -149,3 +149,104 @@ fn logical_producers_feed_branches_and_conditional_moves() {
         assert_eq!((state.gpr[0], state.gpr[1]), (result, rcx), "rax={rax:#x}");
     }
 }
+
+#[test]
+fn dec_inc_test_zero_and_multi_consumer_fusion_execute_and_resume_exactly() {
+    // dec eax; jne loop; add rdx, rsi
+    let dec_loop = [0xff, 0xc8, 0x75, 0xfc, 0x48, 0x01, 0xf2];
+    let prepare = |state: &mut Frame| {
+        state.gpr[0] = 4;
+        state.gpr[2] = 10;
+        state.gpr[6] = 5;
+        state.flags = 0x200 | 0x1;
+    };
+    every_word_resumes(&dec_loop, prepare);
+    let (stop, state) = run(&dec_loop, prepare);
+    assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+    assert_eq!((state.gpr[0], state.gpr[2]), (0, 15));
+
+    // test eax, eax; mov ebx, ecx; je +2; xor edx, edx; add rsi, rdi
+    let test_cbz = [
+        0x85, 0xc0, 0x89, 0xcb, 0x74, 0x02, 0x31, 0xd2, 0x48, 0x01, 0xfe,
+    ];
+    for (rax, expected_rdx) in [(0u64, 7u64), (3, 0)] {
+        let prepare = |state: &mut Frame| {
+            state.gpr[0] = rax;
+            state.gpr[1] = 0x55;
+            state.gpr[2] = 7;
+        };
+        every_word_resumes(&test_cbz, prepare);
+        let (stop, state) = run(&test_cbz, prepare);
+        assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+        assert_eq!((state.gpr[3], state.gpr[2]), (0x55, expected_rdx));
+    }
+
+    // 多消费者 cmp eax, ebx; jl L_less; je L_eq; mov ecx, 3; jmp end; L_less: mov ecx, 1; jmp end;
+    // L_eq: mov ecx, 2; end: xor esi, esi
+    let three_way = [
+        0x39, 0xd8, // 0: cmp eax, ebx
+        0x7c, 0x09, // 2: jl +9 -> 13
+        0x74, 0x0e, // 4: je +14 -> 20
+        0xb9, 0x03, 0x00, 0x00, 0x00, // 6: mov ecx, 3
+        0xeb, 0x0c, // 11: jmp +12 -> 25
+        0xb9, 0x01, 0x00, 0x00, 0x00, // 13: mov ecx, 1
+        0xeb, 0x05, // 18: jmp +5 -> 25
+        0xb9, 0x02, 0x00, 0x00, 0x00, // 20: mov ecx, 2
+        0x31, 0xf6, // 25: xor esi, esi
+    ];
+    for (eax, ebx, expected) in [(1u64, 5u64, 1u64), (5, 5, 2), (9, 5, 3)] {
+        let prepare = |state: &mut Frame| {
+            state.gpr[0] = eax;
+            state.gpr[3] = ebx;
+        };
+        every_word_resumes(&three_way, prepare);
+        let (stop, state) = run(&three_way, prepare);
+        assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+        assert_eq!(state.gpr[1], expected);
+    }
+}
+
+#[test]
+fn ucomis_fusion_matches_all_eight_branches_across_ordered_and_nan_inputs() {
+    let cases = [
+        (1.0_f64, 2.0_f64, "lt"),
+        (2.0, 2.0, "eq"),
+        (-0.0, 0.0, "eq"),
+        (3.0, 2.0, "gt"),
+        (f64::NAN, 1.0, "un"),
+        (1.0, f64::from_bits(0x7ff0_0000_0000_0001), "un"),
+    ];
+    let branches: [(u8, fn(&str) -> bool); 8] = [
+        (0x72, |r| matches!(r, "lt" | "un")),        // jb
+        (0x73, |r| matches!(r, "eq" | "gt")),        // jae
+        (0x76, |r| matches!(r, "lt" | "eq" | "un")), // jbe
+        (0x77, |r| r == "gt"),                       // ja
+        (0x7a, |r| r == "un"),                       // jp
+        (0x7b, |r| r != "un"),                       // jnp
+        (0x74, |r| matches!(r, "eq" | "un")),        // je
+        (0x75, |r| matches!(r, "lt" | "gt")),        // jne
+    ];
+    for (opcode, expected_taken) in branches {
+        let bytes = [
+            0x66, 0x0f, 0x2e, 0xc1, // ucomisd xmm0, xmm1
+            opcode, 0x05, // jcc +5 -> xor eax, eax
+            0xb9, 0x01, 0x00, 0x00, 0x00, // mov ecx, 1
+            0x31, 0xc0, // xor eax, eax
+        ];
+        for (left, right, relation) in cases {
+            let prepare = |state: &mut Frame| {
+                state.q[0][..8].copy_from_slice(&left.to_bits().to_le_bytes());
+                state.q[1][..8].copy_from_slice(&right.to_bits().to_le_bytes());
+                state.gpr[1] = 0;
+            };
+            every_word_resumes(&bytes, prepare);
+            let (stop, state) = run(&bytes, prepare);
+            assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+            let expected_ecx = u64::from(!expected_taken(relation));
+            assert_eq!(
+                state.gpr[1], expected_ecx,
+                "opcode={opcode:#x} relation={relation}"
+            );
+        }
+    }
+}

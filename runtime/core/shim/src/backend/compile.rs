@@ -43,7 +43,7 @@ impl Compiler {
             }
         }
         let (dead_flags, fused_flags) = if source.isa() == Isa::X64 {
-            Self::x64_flag_plan(&instructions, &targets)
+            Self::x64_flag_plan(&instructions, &targets, target.x64_fast_nan())
         } else {
             (Vec::new(), Vec::new())
         };
@@ -409,6 +409,7 @@ impl Compiler {
         // 通过 `recovery_base` 覆盖中间指令直到消费者提交。两种情况下 x19–x22 不变。
         let mut fused_compare_pc: Option<u64> = None;
         let mut fused_until: Option<usize> = None;
+        let mut fused_zero_branch: Option<(usize, u8, bool, bool)> = None;
         // PLT 入口一次发射前三条，跳过其后两条再照常发射 BR。
         let mut skip = 0;
         for (position, instruction) in instructions.iter().enumerate() {
@@ -433,7 +434,7 @@ impl Compiler {
                 self.known_preserved_carry = false;
                 self.x64_deferred_dirty = true;
             }
-            let pc = fused_compare_pc.take().unwrap_or(instruction.pc);
+            let pc = fused_compare_pc.unwrap_or(instruction.pc);
             self.checkpoint(Pc::Guest(pc), 0, false);
             self.shadow_load(position);
             if self.isa == Isa::A64
@@ -449,25 +450,14 @@ impl Compiler {
                 continue;
             }
             if let Some(consumer_pos) = fused_flags.get(position).copied().flatten() {
-                if Self::x64_nzcv_producer(&instruction.operation) {
-                    let rebuilt = self.x64_produce_nzcv(instruction)?;
-                    self.recovery_base = rebuilt;
-                    self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
-                    fused_until = Some(consumer_pos);
-                } else if self.x64_compare_nzcv(instruction)? {
-                    if consumer_pos == position + 1 {
-                        fused_compare_pc = Some(instruction.pc);
-                    } else {
-                        self.recovery_base = Layout {
-                            complete_binary: Some(Box::new(Self::x64_compare_completion(
-                                &instruction.operation,
-                            ))),
-                            ..Layout::default()
-                        };
-                        self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
-                    }
-                    fused_until = Some(consumer_pos);
-                }
+                self.x64_emit_fused_producer(
+                    instructions,
+                    position,
+                    consumer_pos,
+                    &mut fused_compare_pc,
+                    &mut fused_until,
+                    &mut fused_zero_branch,
+                )?;
                 next_pc = instruction.next_pc();
                 continue;
             }
@@ -492,7 +482,14 @@ impl Compiler {
                 self.x64_publish_deferred(&instruction.operation);
             }
             self.a64_reuse_base = self.a64_mapped_base.take();
-            self.emit(instruction)?;
+            if let Some((target_pos, reg, wide, nonzero)) = fused_zero_branch
+                && target_pos == position
+            {
+                fused_zero_branch = None;
+                self.x64_emit_zero_branch(instruction, reg, wide, nonzero)?;
+            } else {
+                self.emit(instruction)?;
+            }
             self.a64_reuse_base = None;
             self.x64_flags_dead = false;
             if self.isa == Isa::X64 {
@@ -529,6 +526,7 @@ impl Compiler {
                 }
                 if fused_until == Some(position) {
                     fused_until = None;
+                    fused_compare_pc = None;
                     self.recovery_base = Layout::default();
                     self.recovery_base_id = 0;
                     self.known_flags = None;

@@ -108,3 +108,36 @@ fn non_repeat_does_not_change_rcx_and_zero_rep_does_no_memory_access() {
         }
     }
 }
+
+#[test]
+fn rep_stosb_wide_store_crosses_page_boundary_and_handles_tail() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let bytes = encoding(StringKind::Store, 1, true, false);
+    let code = fixture.code(PC, &bytes);
+    for df in [false, true] {
+        for (start, count) in [
+            (DST + 0x0ff5, 37u64),
+            (DST + 0x0ff0, 16),
+            (DST + 0x0fe3, 65),
+        ] {
+            let (mut before, mut model) = initial_for_test(&fixture, true, false, df, count);
+            before.gpr[7] = start;
+            model.rdi = start;
+            fixture.write_bytes(0, &model.memory);
+            let expected_model =
+                model::run(StringKind::Store, 1, true, false, df, None, model.clone());
+            let mut after = before.clone();
+            after.gpr[1] = expected_model.rcx;
+            after.gpr[7] = expected_model.rdi;
+            after = finish(after, bytes.len());
+            let mut state = before;
+            assert_eq!(
+                fixture.execute(&code, &mut state),
+                Stop::Boundary(ExitKind::Fallthrough),
+                "df={df} start={start:#x} count={count}"
+            );
+            assert_eq!(state, after, "df={df} start={start:#x} count={count}");
+            assert_eq!(fixture.bytes(), expected_model.memory);
+        }
+    }
+}

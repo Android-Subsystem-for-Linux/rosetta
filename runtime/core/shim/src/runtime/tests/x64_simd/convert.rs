@@ -71,10 +71,16 @@ const CASES: &[Conversion] = &[
     },
 ];
 
-fn expected(before: &Frame, length: usize, case: &Conversion) -> Frame {
+fn precise_target() -> crate::target::Target {
+    target()
+        .with_x64_fast_nan(false)
+        .with_x64_fast_round(crate::target::X64FastRound::Precise)
+}
+
+fn expected(before: &Frame, length: usize, case: &Conversion, precise: bool) -> Frame {
     let mut after = finish(before, length);
     after.q[3][..8].copy_from_slice(&case.output.to_le_bytes());
-    if case.invalid {
+    if precise && case.invalid {
         after.mxcsr |= 1;
     }
     after
@@ -95,21 +101,32 @@ fn conversion_encoding(memory: bool) -> Vec<u8> {
 fn widening_preserves_the_high_lane_and_exact_independent_bit_patterns() {
     for case in CASES {
         for memory in [false, true] {
-            let mut fixture = Fixture::new(CAPACITY);
-            let bytes = conversion_encoding(memory);
-            let code = fixture.code(PC, &bytes);
-            fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-            let mut before = state(&fixture);
-            before.q[7][..4].copy_from_slice(&case.input.to_le_bytes());
-            let expected = expected(&before, bytes.len(), case);
-            let mut actual = before;
-            assert_eq!(
-                fixture.execute(&code, &mut actual),
-                Stop::Boundary(ExitKind::Fallthrough),
-                "{} memory={memory}",
-                case.name
-            );
-            assert_eq!(actual, expected, "{} memory={memory}", case.name);
+            for precise in [true, false] {
+                let mut fixture = Fixture::new(CAPACITY);
+                let bytes = conversion_encoding(memory);
+                let code = fixture.publish(Fixture::artifact(
+                    PC,
+                    &bytes,
+                    if precise { precise_target() } else { target() },
+                ));
+                fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
+                let mut before = state(&fixture);
+                before.q[7][..4].copy_from_slice(&case.input.to_le_bytes());
+                let expected = expected(&before, bytes.len(), case, precise);
+                let mut actual = before;
+                assert_eq!(
+                    fixture.execute(&code, &mut actual),
+                    Stop::Boundary(ExitKind::Fallthrough),
+                    "{} memory={memory} precise={precise}",
+                    case.name
+                );
+                assert_eq!(
+                    native(actual),
+                    native(expected),
+                    "{} memory={memory} precise={precise}",
+                    case.name
+                );
+            }
         }
     }
 }
@@ -216,29 +233,40 @@ const NARROW_CASES: &[NarrowConversion] = &[
     },
 ];
 
-fn narrow_expected(before: &Frame, length: usize, vex: bool, case: &NarrowConversion) -> Frame {
+fn narrow_expected(
+    before: &Frame,
+    length: usize,
+    vex: bool,
+    case: &NarrowConversion,
+    precise: bool,
+) -> Frame {
     let mut after = finish(before, length);
-    let native_rounding = match case.rounding {
-        0 => 0,
-        0x2000 => 2,
-        0x4000 => 1,
-        0x6000 => 3,
-        _ => unreachable!("x64 rounding mode"),
-    };
-    after.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+    if precise {
+        let native_rounding = match case.rounding {
+            0 => 0,
+            0x2000 => 2,
+            0x4000 => 1,
+            0x6000 => 3,
+            _ => unreachable!("x64 rounding mode"),
+        };
+        after.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+        after.mxcsr |= case.status;
+    }
     if vex {
         after.q[2] = before.q[1];
         after.q[18] = [0; 16];
     }
     after.q[2][..4].copy_from_slice(&case.output.to_le_bytes());
-    after.mxcsr |= case.status;
     after
 }
 
-fn narrow_before(fixture: &Fixture, vex: bool, case: &NarrowConversion) -> Frame {
+fn narrow_before(fixture: &Fixture, vex: bool, case: &NarrowConversion, precise: bool) -> Frame {
     let mut before = state(fixture);
     before.q[3][..8].copy_from_slice(&case.input.to_le_bytes());
     before.mxcsr = (before.mxcsr & !0x6000) | case.rounding;
+    if !precise {
+        before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+    }
     if vex {
         before.q[18] = [0xa5; 16];
     }
@@ -259,29 +287,35 @@ fn narrowing_preserves_payload_rounding_and_fp_status() {
     for case in NARROW_CASES {
         for vex in [false, true] {
             for memory in [false, true] {
-                let mut fixture = Fixture::new(CAPACITY);
-                let bytes = if vex {
-                    vec![0xc5, 0xf3, 0x5a, if memory { 0x13 } else { 0xd3 }]
-                } else {
-                    vec![0xf2, 0x0f, 0x5a, if memory { 0x13 } else { 0xd3 }]
-                };
-                fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-                let before = narrow_before(&fixture, vex, case);
-                let expected = narrow_expected(&before, bytes.len(), vex, case);
-                let code = fixture.code(PC, &bytes);
-                let mut actual = before;
-                assert_eq!(
-                    fixture.execute(&code, &mut actual),
-                    Stop::Boundary(ExitKind::Fallthrough),
-                    "{} vex={vex} memory={memory}",
-                    case.name
-                );
-                assert_eq!(
-                    native(actual),
-                    native(expected),
-                    "{} vex={vex} memory={memory}",
-                    case.name
-                );
+                for precise in [true, false] {
+                    let mut fixture = Fixture::new(CAPACITY);
+                    let bytes = if vex {
+                        vec![0xc5, 0xf3, 0x5a, if memory { 0x13 } else { 0xd3 }]
+                    } else {
+                        vec![0xf2, 0x0f, 0x5a, if memory { 0x13 } else { 0xd3 }]
+                    };
+                    fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
+                    let before = narrow_before(&fixture, vex, case, precise);
+                    let expected = narrow_expected(&before, bytes.len(), vex, case, precise);
+                    let code = fixture.publish(Fixture::artifact(
+                        PC,
+                        &bytes,
+                        if precise { precise_target() } else { target() },
+                    ));
+                    let mut actual = before;
+                    assert_eq!(
+                        fixture.execute(&code, &mut actual),
+                        Stop::Boundary(ExitKind::Fallthrough),
+                        "{} vex={vex} memory={memory} precise={precise}",
+                        case.name
+                    );
+                    assert_eq!(
+                        native(actual),
+                        native(expected),
+                        "{} vex={vex} memory={memory} precise={precise}",
+                        case.name
+                    );
+                }
             }
         }
     }
@@ -299,9 +333,9 @@ fn narrowing_unmasked_snan_preserves_the_original_instruction() {
                 vec![0xf2, 0x0f, 0x5a, if memory { 0x13 } else { 0xd3 }]
             };
             fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-            let mut before = narrow_before(&fixture, vex, case);
+            let mut before = narrow_before(&fixture, vex, case, true);
             before.mxcsr &= !0x80;
-            let code = fixture.code(PC, &bytes);
+            let code = fixture.publish(Fixture::artifact(PC, &bytes, precise_target()));
             let mut actual = before.clone();
             let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
                 panic!("unmasked SNaN did not fault")
@@ -321,34 +355,40 @@ fn narrowing_unmasked_snan_preserves_the_original_instruction() {
 fn narrowing_brk_points_and_memory_faults_are_exact() {
     let case = &NARROW_CASES[7];
     for memory in [false, true] {
-        let bytes = vec![0xc5, 0xf3, 0x5a, if memory { 0x13 } else { 0xd3 }];
-        let artifact = Fixture::artifact(PC, &bytes, target());
-        let mut fixture = Fixture::new(CAPACITY);
-        fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-        let before = narrow_before(&fixture, true, case);
-        let expected = narrow_expected(&before, bytes.len(), true, case);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut actual = before.clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                    assert!(
-                        same_native(&actual, &before) || same_native(&actual, &expected),
-                        "partial narrowing commit at {offset}: {actual:#x?}"
-                    );
+        for precise in [true, false] {
+            let bytes = vec![0xc5, 0xf3, 0x5a, if memory { 0x13 } else { 0xd3 }];
+            let artifact = Fixture::artifact(
+                PC,
+                &bytes,
+                if precise { precise_target() } else { target() },
+            );
+            let mut fixture = Fixture::new(CAPACITY);
+            fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
+            let before = narrow_before(&fixture, true, case, precise);
+            let expected = narrow_expected(&before, bytes.len(), true, case, precise);
+            for offset in (0..artifact.code().len()).step_by(4) {
+                let code = fixture.publish(artifact.with_trap(offset));
+                let mut actual = before.clone();
+                match fixture.execute(&code, &mut actual) {
+                    Stop::Fault(fault) => {
+                        assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
+                        assert!(
+                            same_native(&actual, &before) || same_native(&actual, &expected),
+                            "partial narrowing commit at {offset}: {actual:#x?}"
+                        );
+                    }
+                    Stop::Boundary(ExitKind::Fallthrough) => {
+                        assert!(same_native(&actual, &expected))
+                    }
+                    other => panic!("offset={offset}: {other:?}"),
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert!(same_native(&actual, &expected))
-                }
-                other => panic!("offset={offset}: {other:?}"),
             }
         }
     }
 
     let bytes = [0xc5, 0xf3, 0x5a, 0x13];
     let mut fixture = Fixture::new(CAPACITY);
-    let mut before = narrow_before(&fixture, true, case);
+    let mut before = narrow_before(&fixture, true, case, false);
     before.gpr[3] = CAPACITY as u64 - 2;
     let code = fixture.code(PC, &bytes);
     let mut actual = before.clone();
@@ -365,7 +405,7 @@ fn unmasked_snan_faults_before_either_result_or_ie_commits() {
         let case = &CASES[8];
         let mut fixture = Fixture::new(CAPACITY);
         let bytes = conversion_encoding(memory);
-        let code = fixture.code(PC, &bytes);
+        let code = fixture.publish(Fixture::artifact(PC, &bytes, precise_target()));
         fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
         let mut before = state(&fixture);
         before.q[7][..4].copy_from_slice(&case.input.to_le_bytes());
@@ -387,30 +427,38 @@ fn unmasked_snan_faults_before_either_result_or_ie_commits() {
 #[test]
 fn memory_conversion_faults_and_commit_points_are_exact() {
     let case = &CASES[7];
-    let mut fixture = Fixture::new(CAPACITY);
-    let bytes = conversion_encoding(true);
-    let artifact = Fixture::artifact(PC, &bytes, target());
-    let point = artifact
-        .state_points()
-        .iter()
-        .find(|point| point.memory)
-        .unwrap();
-    fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-    for (offset, after) in [(point.start, false), (point.end, true)] {
-        let code = fixture.publish(artifact.with_trap(offset as usize));
-        let before = state(&fixture);
-        let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("trap did not fire at {offset}")
-        };
-        assert_eq!(fault.signal(), libc::SIGTRAP);
-        if after {
-            assert_eq!(actual, expected(&before, bytes.len(), case));
-        } else {
-            assert_eq!(actual, before);
+    for precise in [true, false] {
+        let mut fixture = Fixture::new(CAPACITY);
+        let bytes = conversion_encoding(true);
+        let artifact = Fixture::artifact(
+            PC,
+            &bytes,
+            if precise { precise_target() } else { target() },
+        );
+        let point = artifact
+            .state_points()
+            .iter()
+            .find(|point| point.memory)
+            .unwrap();
+        fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
+        for (offset, after) in [(point.start, false), (point.end, true)] {
+            let code = fixture.publish(artifact.with_trap(offset as usize));
+            let before = state(&fixture);
+            let mut actual = before.clone();
+            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+                panic!("trap did not fire at {offset}")
+            };
+            assert_eq!(fault.signal(), libc::SIGTRAP);
+            if after {
+                assert_eq!(actual, expected(&before, bytes.len(), case, precise));
+            } else {
+                assert_eq!(actual, before);
+            }
         }
     }
 
+    let bytes = conversion_encoding(true);
+    let mut fixture = Fixture::new(CAPACITY);
     let code = fixture.code(PC, &bytes);
     let mut before = state(&fixture);
     before.gpr[3] = CAPACITY as u64 - 2;
@@ -426,25 +474,33 @@ fn memory_conversion_faults_and_commit_points_are_exact() {
 fn self_conversion_traps_never_reinterpret_the_overwritten_destination() {
     let case = &CASES[8];
     let bytes = encoding(Some(0xf3), 0x5a, 3, 3, false, false);
-    let artifact = Fixture::artifact(PC, &bytes, target());
-    for offset in (0..artifact.code().len()).step_by(4) {
-        let mut fixture = Fixture::new(CAPACITY);
-        let mut before = state(&fixture);
-        before.q[3][..4].copy_from_slice(&case.input.to_le_bytes());
-        let after = expected(&before, bytes.len(), case);
-        let code = fixture.publish(artifact.with_trap(offset));
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                if actual.pc == before.pc {
-                    assert_eq!(actual, before, "offset={offset}");
-                } else {
-                    assert_eq!(actual, after, "offset={offset}");
+    for precise in [true, false] {
+        let artifact = Fixture::artifact(
+            PC,
+            &bytes,
+            if precise { precise_target() } else { target() },
+        );
+        for offset in (0..artifact.code().len()).step_by(4) {
+            let mut fixture = Fixture::new(CAPACITY);
+            let mut before = state(&fixture);
+            before.q[3][..4].copy_from_slice(&case.input.to_le_bytes());
+            let after = expected(&before, bytes.len(), case, precise);
+            let code = fixture.publish(artifact.with_trap(offset));
+            let mut actual = before.clone();
+            match fixture.execute(&code, &mut actual) {
+                Stop::Fault(fault) => {
+                    assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
+                    if actual.pc == before.pc {
+                        assert_eq!(native(actual), native(before), "offset={offset}");
+                    } else {
+                        assert_eq!(native(actual), native(after), "offset={offset}");
+                    }
                 }
+                Stop::Boundary(ExitKind::Fallthrough) => {
+                    assert_eq!(native(actual), native(after))
+                }
+                other => panic!("offset={offset}: {other:?}"),
             }
-            Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(actual, after),
-            other => panic!("offset={offset}: {other:?}"),
         }
     }
 }

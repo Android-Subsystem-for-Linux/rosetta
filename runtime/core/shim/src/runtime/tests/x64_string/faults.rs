@@ -109,3 +109,66 @@ fn rep_second_iteration_faults_keep_exact_prefix_and_allow_retry() {
         }
     }
 }
+
+#[test]
+fn rep_stosb_wide_store_page_fault_keeps_exact_prefix_and_retries() {
+    let bytes = encoding(StringKind::Store, 1, true, false);
+    let mut fixture = Fixture::new(CAPACITY);
+    let code = fixture.code(PC, &bytes);
+    let (mut before, mut model) = values::initial_for_test(&fixture, true, false, false, 64);
+    let start = DST + 0x0fe5;
+    before.gpr[7] = start;
+    model.rdi = start;
+    let prefix = 0x1000 - 0x0fe5;
+    let completed = model::run(
+        StringKind::Store,
+        1,
+        true,
+        false,
+        false,
+        Some(prefix),
+        model.clone(),
+    );
+    let final_model = model::run(
+        StringKind::Store,
+        1,
+        true,
+        false,
+        false,
+        None,
+        model.clone(),
+    );
+    let fault_address = completed.rdi;
+    let guard_offset = (fault_address as usize) & !0xfff;
+    let guard = Guard::new(&mut fixture.memory, guard_offset, FaultPage::ReadOnly);
+    let mut memory = model.memory.clone();
+    fixture.write_bytes(0, &memory);
+    guard.arm(&mut fixture.memory);
+    let maps = guard.mappings(&fixture.memory);
+    let mut state = before.clone();
+    let stop = fixture.execute(&code, &mut state);
+    let reference = guard.write_fault_reference(&fixture.memory, fault_address);
+    guard.restore(&mut fixture.memory, &mut memory);
+    let Stop::Fault(fault) = stop else {
+        panic!("wide rep stosb did not fault at read-only page: {stop:?}")
+    };
+    guard.check(
+        &fault,
+        &reference,
+        fault_address,
+        1,
+        "string-rep-wide",
+        &maps,
+    );
+    let expected = expected_frame(&before, &completed, PC, state.exit);
+    assert_eq!(state, expected);
+    assert_eq!(fixture.bytes(), completed.memory);
+    fixture.write_bytes(0, &completed.memory);
+    let expected = expected_frame(&before, &final_model, PC + bytes.len() as u64, state.exit);
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(state, expected);
+    assert_eq!(fixture.bytes(), final_model.memory);
+}

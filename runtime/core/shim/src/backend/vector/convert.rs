@@ -67,20 +67,15 @@ impl Compiler {
         }
         self.vector_move(18, left, SimdWidth::Quad)?;
         self.vector_insert(18, 0, 17, 0, lane);
-        let completion = VectorCompletion::FpResult {
-            destination,
-            source: 18,
-            status: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(
+            instruction,
+            memory,
+            VectorCompletion::FpResult {
+                destination,
+                source: 18,
+                status: Location::Hardware(16),
+            },
+        );
         if !fast {
             self.vector_fp_status_commit();
         }
@@ -96,46 +91,58 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         self.vector_index(destination)?;
         let memory = matches!(source, VectorSource::Memory { .. });
-        let bytes = if matches!(
+        let wide_source = matches!(
             kind,
             VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles
-        ) {
-            16
-        } else {
-            8
-        };
+        );
         let native = match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
                 register
             }
             VectorSource::Memory { address, aligned } => {
+                let (bytes, width) = if wide_source {
+                    (16, SimdWidth::Quad)
+                } else {
+                    (8, SimdWidth::Double)
+                };
                 let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
                     return Ok(());
                 };
-                self.vector_load(
-                    instruction,
-                    if bytes == 8 {
-                        SimdWidth::Double
-                    } else {
-                        SimdWidth::Quad
-                    },
-                    access,
-                );
+                self.vector_load(instruction, width, access);
                 16
             }
         };
+        let fast = match kind {
+            VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
+                self.x64_fast_round.integer_to_float()
+            }
+            VectorPackedConvert::SinglesToDoubles => self.x64_fast_nan,
+            VectorPackedConvert::DoublesToSingles => {
+                self.x64_fast_nan && self.x64_fast_round.float_to_integer()
+            }
+        };
+        if fast {
+            if !memory && !self.vector_state.wide {
+                self.vector_packed_convert_word(kind, destination, native, false);
+                self.vector_fp_commit(instruction);
+                return Ok(());
+            }
+            self.vector_packed_convert_word(kind, 17, native, memory);
+            return self.vector_packed_finish_native(instruction, destination, 17, memory);
+        }
         let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
+        let float_to_float = matches!(
+            kind,
+            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DoublesToSingles
+        );
         if !self.vector_state.upper_pass {
             self.code.push_u32(0xd53b_4419);
             self.recovery_base.fpcr = Some(Location::Hardware(25));
             self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
-        if matches!(
-            kind,
-            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DoublesToSingles
-        ) {
+        if float_to_float {
             dynasm!(self.code; .arch aarch64; mov x24, xzr);
             let (first, width) = if kind == VectorPackedConvert::DoublesToSingles {
                 (0, Width::Double)
@@ -156,45 +163,12 @@ impl Compiler {
             self.vector_fp_invalid(instruction);
         }
         self.vector_fp_environment();
-        if matches!(
-            kind,
-            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DoublesToSingles
-        ) {
+        if float_to_float {
             dynasm!(self.code; .arch aarch64; mov x24, x16);
         }
-        match kind {
-            VectorPackedConvert::DwordsToSingles => {
-                dynasm!(self.code; .arch aarch64; scvtf V(17).S4, V(native).S4)
-            }
-            VectorPackedConvert::SinglesToDoubles => {
-                if self.vector_state.upper_pass && !memory {
-                    dynasm!(self.code; .arch aarch64; fcvtl2 V(17).D2, V(native).S4)
-                } else {
-                    dynasm!(self.code; .arch aarch64; fcvtl V(17).D2, V(native).S2)
-                }
-            }
-            VectorPackedConvert::DwordsToDoubles => {
-                if self.vector_state.upper_pass && !memory {
-                    dynasm!(self.code; .arch aarch64; sxtl2 V(17).D2, V(native).S4)
-                } else {
-                    dynasm!(self.code; .arch aarch64; sxtl V(17).D2, V(native).S2)
-                }
-                dynasm!(self.code; .arch aarch64; scvtf V(17).D2, V(17).D2)
-            }
-            VectorPackedConvert::DoublesToSingles => {
-                if self.vector_state.upper_pass {
-                    dynasm!(self.code; .arch aarch64; fcvtn2 V(17).S4, V(native).D2)
-                } else {
-                    dynasm!(self.code; .arch aarch64; movi V(17).D2, 0);
-                    dynasm!(self.code; .arch aarch64; fcvtn V(17).S2, V(native).D2)
-                }
-            }
-        }
+        self.vector_packed_convert_word(kind, 17, native, memory);
         self.vector_fp_status();
-        if matches!(
-            kind,
-            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DoublesToSingles
-        ) {
+        if float_to_float {
             dynasm!(self.code; .arch aarch64; orr x16, x16, x24);
         }
         if self.vector_state.upper_pass {
@@ -206,32 +180,55 @@ impl Compiler {
                 self.recovery_base.fpcr = None;
                 self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
             }
-            let completion = VectorCompletion::FpResult {
-                destination,
-                source: 17,
-                status: Location::Hardware(16),
-            };
-            if memory {
-                self.vector_capture(instruction, completion);
-            } else {
-                let layout = self.layout(Layout {
-                    complete_vector: Some(Box::new(completion)),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-            }
+            self.vector_fp_checkpoint(
+                instruction,
+                memory,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: 17,
+                    status: Location::Hardware(16),
+                },
+            );
             if !self.vector_state.wide {
                 self.vector_fp_status_commit();
             }
         } else {
             dynasm!(self.code; .arch aarch64; mov x26, x16);
         }
-        if kind == VectorPackedConvert::DoublesToSingles && self.vector_state.upper_pass {
-            self.vector_ext(17, 17, 17, 8);
-            self.vector_zero(16);
-            self.vector_insert(17, 1, 16, 0, 3);
-        }
         self.vector_move(destination, 17, SimdWidth::Quad)
+    }
+
+    fn vector_packed_convert_word(
+        &mut self,
+        kind: VectorPackedConvert,
+        destination: u8,
+        native: u8,
+        memory: bool,
+    ) {
+        match kind {
+            VectorPackedConvert::DwordsToSingles => {
+                dynasm!(self.code; .arch aarch64; scvtf V(destination).S4, V(native).S4)
+            }
+            VectorPackedConvert::SinglesToDoubles => {
+                if self.vector_state.upper_pass && !memory {
+                    dynasm!(self.code; .arch aarch64; fcvtl2 V(destination).D2, V(native).S4)
+                } else {
+                    dynasm!(self.code; .arch aarch64; fcvtl V(destination).D2, V(native).S2)
+                }
+            }
+            VectorPackedConvert::DwordsToDoubles => {
+                if self.vector_state.upper_pass && !memory {
+                    dynasm!(self.code; .arch aarch64; sxtl2 V(17).D2, V(native).S4)
+                } else {
+                    dynasm!(self.code; .arch aarch64; sxtl V(17).D2, V(native).S2)
+                }
+                dynasm!(self.code; .arch aarch64; scvtf V(destination).D2, V(17).D2)
+            }
+            VectorPackedConvert::DoublesToSingles => {
+                // FCVTN (2S) 写 64 位目的并由 A64 自动清零高 64 位，两半部格式相同。
+                dynasm!(self.code; .arch aarch64; fcvtn V(destination).S2, V(native).D2)
+            }
+        }
     }
 
     pub(super) fn vector_to_integer(
@@ -285,21 +282,16 @@ impl Compiler {
             self.vector_fp_invalid(instruction);
             self.vector_fp_inexact(instruction);
         }
-        let completion = VectorCompletion::ToInteger {
-            destination,
-            value: Location::Hardware(25),
-            status: Location::Hardware(16),
-            width,
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(
+            instruction,
+            memory,
+            VectorCompletion::ToInteger {
+                destination,
+                value: Location::Hardware(25),
+                status: Location::Hardware(16),
+                width,
+            },
+        );
         if !fast {
             self.vector_fp_status_commit();
         }
@@ -352,19 +344,31 @@ impl Compiler {
         }
         self.vector_index(destination)?;
         let memory = matches!(source, VectorSource::Memory { .. });
-        match source {
+        let fast = self.x64_fast_round.float_to_integer();
+        let input = match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
-                self.vector_move(18, register, SimdWidth::Quad)?;
+                register
             }
             VectorSource::Memory { address, aligned } => {
                 let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
                 };
                 self.vector_load(instruction, SimdWidth::Quad, access);
-                self.vector_move(18, 16, SimdWidth::Quad)?;
+                16
             }
+        };
+        if fast {
+            return self.vector_to_packed_integer_native(
+                instruction,
+                destination,
+                input,
+                from,
+                truncate,
+                memory,
+            );
         }
+        self.vector_move(18, input, SimdWidth::Quad)?;
         if !self.vector_state.upper_pass {
             self.vector_three_registers(0x6e20_1c00, 19, 19, 19);
         }
@@ -388,24 +392,91 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; fmov w16, s19);
         self.vector_fp_invalid(instruction);
         self.vector_fp_inexact(instruction);
-        let completion = VectorCompletion::FpResult {
-            destination,
-            source: 20,
-            status: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(
+            instruction,
+            memory,
+            VectorCompletion::FpResult {
+                destination,
+                source: 20,
+                status: Location::Hardware(16),
+            },
+        );
         if !self.vector_state.wide {
             self.vector_fp_status_commit();
         }
         self.vector_move(destination, 20, SimdWidth::Quad)
+    }
+
+    /// Packed 浮点转有符号 32 位整数快速路径：按跟随 MXCSR 的 FPCR 舍入，NaN 与越界统一
+    /// 修正为 x86 indefinite（0x80000000），不提交 MXCSR 标志。
+    fn vector_to_packed_integer_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        source: u8,
+        from: Width,
+        truncate: bool,
+        memory: bool,
+    ) -> Result<(), CompileError> {
+        let rounded = if truncate {
+            source
+        } else {
+            let frinti = if from == Width::Word {
+                0x6ea1_9800
+            } else {
+                0x6ee1_9800
+            };
+            self.vector_two_registers(frinti, 17, source);
+            17
+        };
+        if from == Width::Word {
+            // f32 小于 2^31 的最大值是 2^31-128，负向饱和已是 0x80000000；
+            // 仅 NaN 与 >= 2^31（不满足 2^31 > x）需要改成 0x80000000。
+            self.vector_two_registers(0x4ea1_b800, 20, rounded);
+            self.code.push_u32(0x4f02_65f5); // movi v21.4s, #0x4f, lsl #24 (2^31)
+            self.vector_three_registers(0x6ea0_e400, 21, 21, rounded);
+            self.code.push_u32(0x4f04_6416); // movi v22.4s, #0x80, lsl #24 (0x8000_0000)
+            self.vector_three_registers(0x6e60_1c00, 21, 20, 22);
+        } else {
+            self.vector_two_registers(0x4ee1_b800, 20, rounded);
+            self.vector_three_registers(0x4e60_e400, 21, rounded, rounded);
+            dynasm!(self.code; .arch aarch64;
+                xtn v22.s2, v20.d2;
+                sxtl v23.d2, v22.s2;
+                cmeq v23.d2, v23.d2, v20.d2;
+                and v21.b16, v21.b16, v23.b16;
+                xtn v21.s2, v21.d2
+            );
+            self.code.push_u32(0x0f04_6417); // movi v23.2s, #0x80, lsl #24
+            self.vector_three_registers(0x6e60_1c00, 21, 22, 23);
+        }
+        self.vector_packed_finish_native(instruction, destination, 21, memory)
+    }
+
+    fn vector_packed_finish_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        source: u8,
+        memory: bool,
+    ) -> Result<(), CompileError> {
+        if self.vector_state.wide && self.vector_state.upper_pass {
+            // vector_upper_finish 会把 x16 并入 MXCSR；快速路径不提交标志。
+            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+        }
+        if memory && !self.vector_state.wide {
+            self.vector_capture(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source,
+                    status: Location::Constant(0),
+                },
+            );
+        }
+        self.vector_move(destination, source, SimdWidth::Quad)?;
+        self.vector_fp_commit(instruction);
+        Ok(())
     }
 
     fn vector_integer_i64_range(&mut self, from: Width) {

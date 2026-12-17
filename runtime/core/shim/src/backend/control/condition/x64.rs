@@ -17,6 +17,16 @@ impl Compiler {
             Some(KnownFlags::FpCompare) => {
                 if let Some(native) = Self::x64_fp_compare_condition(condition) {
                     self.native_condition(native, taken);
+                } else if condition == 4 {
+                    // ZF = Z | V（等于或无序）：两次条件分支均不改写 NZCV。
+                    self.native_condition(0, taken);
+                    self.native_condition(6, taken);
+                } else if condition == 5 {
+                    let done = self.code.new_dynamic_label();
+                    self.native_condition(0, done);
+                    self.native_condition(6, done);
+                    dynasm!(self.code; .arch aarch64; b =>taken);
+                    self.code.dynamic_label(done);
                 } else {
                     // NZCV 未被比较后的提交改写；其余条件直接读已提交的 RFLAGS。
                     self.load64(16, Frame::FLAGS);
@@ -45,14 +55,16 @@ impl Compiler {
         }
     }
 
-    /// FP 比较后 NZCV 就是 FCMP 结果：CF=N|V、PF=V、ZF=V|Z。只有这四个
-    /// 只依赖 CF/ZF 的条件能直接映射；相等/奇偶需要额外的 V 位。
+    /// FP 比较后 NZCV 就是 FCMP 结果：CF=N|V、PF=V、ZF=V|Z。JB/JAE/JBE/JA/JP/JNP
+    /// 六个条件可直接映射为单条 A64 条件（LT/GE/LE/GT/VS/VC）；JE/JNE 需组合 Z|V。
     pub(in crate::backend) fn x64_fp_compare_condition(condition: u8) -> Option<u8> {
         Some(match condition {
             2 => 11,
             3 => 10,
             6 => 13,
             7 => 12,
+            10 => 6,
+            11 => 7,
             _ => return None,
         })
     }

@@ -65,6 +65,10 @@ impl Compiler {
                 ..
             } | Operation::X64Unary { .. }
                 | Operation::Vector(VectorOp::Compare { .. })
+                | Operation::Vex {
+                    operation: VectorOp::Compare { .. },
+                    wide: false,
+                }
                 | Operation::Move { .. }
                 | Operation::Extend { .. }
                 | Operation::Address { .. }
@@ -118,5 +122,90 @@ impl Compiler {
                 | Operation::X64String { .. }
                 | Operation::X64Xchg { .. }
         )
+    }
+
+    /// 发射已规划融合的 x64 标志生产者，更新 `fused_compare_pc`、`fused_until` 与
+    /// `fused_zero_branch`。
+    pub(super) fn x64_emit_fused_producer(
+        &mut self,
+        instructions: &[Instruction],
+        position: usize,
+        consumer_pos: usize,
+        fused_compare_pc: &mut Option<u64>,
+        fused_until: &mut Option<usize>,
+        fused_zero_branch: &mut Option<(usize, u8, bool, bool)>,
+    ) -> Result<(), CompileError> {
+        let instruction = &instructions[position];
+        if Self::x64_nzcv_producer(&instruction.operation) {
+            let rebuilt = self.x64_produce_nzcv(instruction)?;
+            self.recovery_base = rebuilt;
+            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            *fused_until = Some(consumer_pos);
+        } else if Self::x64_nzcv_unary(&instruction.operation) {
+            let rebuilt = self.x64_unary_nzcv(instruction);
+            self.recovery_base = rebuilt;
+            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            *fused_until = Some(consumer_pos);
+        } else if Self::x64_nzcv_fp_compare(&instruction.operation) {
+            if self.x64_fp_compare_nzcv(instruction)? {
+                *fused_compare_pc = Some(instruction.pc);
+                *fused_until = Some(consumer_pos);
+            }
+        } else if let Some((reg, wide, nonzero)) =
+            Self::x64_zero_branch_fusion(instructions, position, consumer_pos)
+        {
+            self.x64_arm_compare_recovery(instruction, position, consumer_pos, fused_compare_pc);
+            *fused_zero_branch = Some((consumer_pos, reg, wide, nonzero));
+            *fused_until = Some(consumer_pos);
+        } else if self.x64_compare_nzcv(instruction)? {
+            self.x64_arm_compare_recovery(instruction, position, consumer_pos, fused_compare_pc);
+            *fused_until = Some(consumer_pos);
+        }
+        Ok(())
+    }
+
+    fn x64_arm_compare_recovery(
+        &mut self,
+        instruction: &Instruction,
+        position: usize,
+        consumer_pos: usize,
+        fused_compare_pc: &mut Option<u64>,
+    ) {
+        if consumer_pos == position + 1 {
+            *fused_compare_pc = Some(instruction.pc);
+        } else {
+            self.recovery_base = Layout {
+                complete_binary: Some(Box::new(Self::x64_compare_completion(
+                    &instruction.operation,
+                ))),
+                ..Layout::default()
+            };
+            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+        }
+    }
+
+    pub(super) fn x64_emit_zero_branch(
+        &mut self,
+        instruction: &Instruction,
+        reg: u8,
+        wide: bool,
+        nonzero: bool,
+    ) -> Result<(), CompileError> {
+        let Operation::Exit { kind, target, .. } = instruction.operation else {
+            unreachable!("validated zero-branch fusion consumer");
+        };
+        let rewritten = Instruction {
+            operation: Operation::Exit {
+                kind,
+                target,
+                condition: Some(Condition::Zero {
+                    register: Register::Gpr(reg),
+                    wide,
+                    nonzero,
+                }),
+            },
+            ..*instruction
+        };
+        self.emit(&rewritten)
     }
 }

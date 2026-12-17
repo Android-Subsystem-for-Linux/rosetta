@@ -126,6 +126,9 @@ impl Compiler {
         bytes: u8,
         preserve_deferred: bool,
     ) {
+        if bytes <= 1 {
+            return;
+        }
         let preserved = self.layout(Layout {
             preserve_deferred,
             ..Layout::default()

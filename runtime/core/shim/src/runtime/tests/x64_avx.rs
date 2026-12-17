@@ -313,35 +313,48 @@ fn packed_predicates_match_all_32_independent_truth_tables() {
         Relation::Greater,
         Relation::Unordered,
     ];
-    for control in 0..32 {
-        let mut fixture = Fixture::new(CAPACITY);
-        let mut before = state(&fixture);
-        before.q[1] = pack_words(left);
-        before.q[3] = pack_words(right);
-        let result = pack_words(core::array::from_fn(|lane| {
-            if predicate(control, relations[lane]) {
-                u32::MAX
-            } else {
-                0
+    for fast_nan in [false, true] {
+        let compile_target = target().with_x64_fast_nan(fast_nan);
+        for control in 0..32 {
+            let mut fixture = Fixture::new(CAPACITY);
+            let mut before = state(&fixture);
+            before.q[1] = pack_words(left);
+            before.q[3] = pack_words(right);
+            let result = pack_words(core::array::from_fn(|lane| {
+                if predicate(control, relations[lane]) {
+                    u32::MAX
+                } else {
+                    0
+                }
+            }));
+            let mut expected = finish(&before, 5);
+            expected.q[2] = result;
+            expected.q[18] = [0; 16];
+            if !fast_nan
+                && matches!(
+                    control,
+                    1 | 2 | 5 | 6 | 9 | 10 | 13 | 14 | 16 | 19 | 20 | 23 | 24 | 27 | 28 | 31
+                )
+            {
+                expected.mxcsr |= 1;
             }
-        }));
-        let mut expected = finish(&before, 5);
-        expected.q[2] = result;
-        expected.q[18] = [0; 16];
-        if matches!(
-            control,
-            1 | 2 | 5 | 6 | 9 | 10 | 13 | 14 | 16 | 19 | 20 | 23 | 24 | 27 | 28 | 31
-        ) {
-            expected.mxcsr |= 1;
+            let code = fixture.publish(Fixture::artifact(
+                PC,
+                &[0xc5, 0xf0, 0xc2, 0xd3, control],
+                compile_target,
+            ));
+            let mut actual = before;
+            assert_eq!(
+                fixture.execute(&code, &mut actual),
+                Stop::Boundary(ExitKind::Fallthrough),
+                "fast_nan={fast_nan} control={control}"
+            );
+            if fast_nan {
+                actual.fpsr &= !0xbf;
+                expected.fpsr &= !0xbf;
+            }
+            assert_eq!(actual, expected, "fast_nan={fast_nan} control={control}");
         }
-        let code = fixture.code(PC, &[0xc5, 0xf0, 0xc2, 0xd3, control]);
-        let mut actual = before;
-        assert_eq!(
-            fixture.execute(&code, &mut actual),
-            Stop::Boundary(ExitKind::Fallthrough),
-            "control={control}"
-        );
-        assert_eq!(actual, expected, "control={control}");
     }
 }
 

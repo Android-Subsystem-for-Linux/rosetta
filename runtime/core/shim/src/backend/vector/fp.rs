@@ -38,15 +38,22 @@ impl Compiler {
         self.vector_index(destination)?;
         self.vector_index(left)?;
         let memory = matches!(source, VectorSource::Memory { .. });
-        match source {
+        let fast =
+            self.x64_fast_nan && (to == Width::Double || self.x64_fast_round.float_to_integer());
+        let width = if from == Width::Word {
+            SimdWidth::Word
+        } else {
+            SimdWidth::Double
+        };
+        let input = match source {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
-                let width = if from == Width::Word {
-                    SimdWidth::Word
+                if fast {
+                    register
                 } else {
-                    SimdWidth::Double
-                };
-                self.vector_move(16, register, width)?;
+                    self.vector_move(16, register, width)?;
+                    16
+                }
             }
             VectorSource::Memory { address, aligned } => {
                 let Some(access) =
@@ -54,17 +61,44 @@ impl Compiler {
                 else {
                     return Ok(());
                 };
-                self.vector_load(
-                    instruction,
-                    if from == Width::Word {
-                        SimdWidth::Word
-                    } else {
-                        SimdWidth::Double
-                    },
-                    access,
-                );
+                self.vector_load(instruction, width, access);
+                16
             }
+        };
+        if fast {
+            return self.vector_convert_native(instruction, destination, left, input, memory, to);
         }
+        self.vector_convert_precise(instruction, destination, left, memory, from, to)
+    }
+
+    /// 同 Box64 默认：FCVT 按跟随 MXCSR 的 FPCR 舍入并保留 NaN payload，
+    /// 异常只累计在 FPSR，不提交 MXCSR。
+    fn vector_convert_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        source: u8,
+        memory: bool,
+        to: Width,
+    ) -> Result<(), CompileError> {
+        if to == Width::Double {
+            dynasm!(self.code; .arch aarch64; fcvt d17, S(source));
+        } else {
+            dynasm!(self.code; .arch aarch64; fcvt s17, D(source));
+        }
+        self.vector_fp_finish_native(instruction, destination, 17, memory, to, Some(left))
+    }
+
+    fn vector_convert_precise(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        memory: bool,
+        from: Width,
+        to: Width,
+    ) -> Result<(), CompileError> {
         self.vector_nan_kind(16, from)?;
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.vector_fp_invalid(instruction);
@@ -105,15 +139,7 @@ impl Compiler {
                 source: 18,
                 status: Location::Hardware(16),
             };
-            if memory {
-                self.vector_capture(instruction, completion);
-            } else {
-                let layout = self.layout(Layout {
-                    complete_vector: Some(Box::new(completion)),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-            }
+            self.vector_fp_checkpoint(instruction, memory, completion);
         }
         self.vector_fp_status_commit();
         if to == Width::Word {
@@ -456,6 +482,78 @@ impl Compiler {
         self.vector_fp_exception(instruction, 4, ExitKind::X64Underflow);
         self.vector_fp_inexact(instruction);
         self.vector_fp_exception(instruction, 1, ExitKind::X64DenormalOperand);
+    }
+
+    pub(super) fn vector_fp_commit(&mut self, instruction: &Instruction) {
+        if !self.vector_state.wide {
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        }
+    }
+
+    pub(super) fn vector_fp_finish_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        result: u8,
+        memory: bool,
+        width: Width,
+        scalar_left: Option<u8>,
+    ) -> Result<(), CompileError> {
+        let Some(left) = scalar_left else {
+            if memory {
+                self.vector_capture(
+                    instruction,
+                    VectorCompletion::FpResult {
+                        destination,
+                        source: result,
+                        status: Location::Constant(0),
+                    },
+                );
+            }
+            self.vector_move(destination, result, SimdWidth::Quad)?;
+            self.vector_fp_commit(instruction);
+            return Ok(());
+        };
+        // VEX 三操作数先把左源复制到目的，此后目的已改，同样从结果寄存器完成。
+        if memory || destination != left {
+            self.vector_capture(
+                instruction,
+                VectorCompletion::ScalarResult {
+                    destination,
+                    left,
+                    source: result,
+                    width,
+                    invalid: Location::Constant(0),
+                },
+            );
+            self.vector_move(destination, left, SimdWidth::Quad)?;
+        }
+        self.vector_insert(
+            destination,
+            0,
+            result,
+            0,
+            if width == Width::Word { 2 } else { 3 },
+        );
+        self.vector_fp_commit(instruction);
+        Ok(())
+    }
+
+    pub(super) fn vector_fp_checkpoint(
+        &mut self,
+        instruction: &Instruction,
+        memory: bool,
+        completion: VectorCompletion,
+    ) {
+        if memory {
+            self.vector_capture(instruction, completion);
+        } else {
+            let layout = self.layout(Layout {
+                complete_vector: Some(Box::new(completion)),
+                ..Layout::default()
+            });
+            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        }
     }
 
     pub(super) fn vector_fp_status_commit(&mut self) {

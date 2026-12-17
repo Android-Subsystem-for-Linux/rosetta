@@ -210,6 +210,10 @@ fn expected_conversion(
     }
 }
 
+fn precise_target() -> crate::target::Target {
+    Fixture::precise_round().with_x64_fast_nan(false)
+}
+
 fn expected_frame(
     before: &Frame,
     length: usize,
@@ -217,25 +221,28 @@ fn expected_frame(
     wide: bool,
     conversion: &ExpectedConversion,
     rounding: u64,
+    precise: bool,
 ) -> Frame {
     let mut expected = finish(before, length);
     expected.q[2] = conversion.low;
     if vex {
         expected.q[18] = if wide { conversion.high } else { [0; 16] };
     }
-    expected.mxcsr |= if wide {
-        conversion.status
-    } else {
-        conversion.lower_status
-    };
-    let native_rounding = match rounding {
-        0 => 0,
-        0x2000 => 2,
-        0x4000 => 1,
-        0x6000 => 3,
-        _ => unreachable!("x64 rounding mode"),
-    };
-    expected.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+    if precise {
+        expected.mxcsr |= if wide {
+            conversion.status
+        } else {
+            conversion.lower_status
+        };
+        let native_rounding = match rounding {
+            0 => 0,
+            0x2000 => 2,
+            0x4000 => 1,
+            0x6000 => 3,
+            _ => unreachable!("x64 rounding mode"),
+        };
+        expected.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+    }
     expected
 }
 
@@ -253,6 +260,7 @@ fn conversion_cases(
     before: &Frame,
     conversion: ExpectedConversion,
     rounding: u64,
+    precise: bool,
 ) -> Vec<(Vec<u8>, Frame)> {
     let (legacy, narrow, wide) = forms(kind);
     let mut cases = Vec::new();
@@ -273,7 +281,15 @@ fn conversion_cases(
             }
             cases.push((
                 bytes.clone(),
-                expected_frame(before, bytes.len(), vex, upper, &conversion, rounding),
+                expected_frame(
+                    before,
+                    bytes.len(),
+                    vex,
+                    upper,
+                    &conversion,
+                    rounding,
+                    precise,
+                ),
             ));
         }
     }
@@ -329,38 +345,52 @@ fn before(fixture: &Fixture, source: [u32; 8], rounding: u64) -> Frame {
 
 #[test]
 fn packed_conversions_cover_rounding_source_slices_and_status() {
-    for kind in [
-        VectorPackedConvert::DwordsToSingles,
-        VectorPackedConvert::SinglesToDoubles,
-        VectorPackedConvert::DwordsToDoubles,
-        VectorPackedConvert::DoublesToSingles,
-    ] {
-        for source in inputs(kind) {
-            for rounding in [0, 0x2000, 0x4000, 0x6000] {
-                let conversion = expected_conversion(kind, source, rounding);
-                let mut fixture = Fixture::new(CAPACITY);
-                fixture.write_bytes(0x2000, &dword_bytes(source));
-                let before = before(&fixture, source, rounding);
-                for (bytes, expected) in conversion_cases(kind, &before, conversion, rounding) {
-                    let code = fixture.code(PC, &bytes);
-                    let mut actual = before.clone();
-                    assert_eq!(
-                        fixture.execute(&code, &mut actual),
-                        Stop::Boundary(ExitKind::Fallthrough)
-                    );
-                    assert!(
-                        same_native(&actual, &expected),
-                        "bytes={bytes:02x?} differences={}",
-                        differences(&actual, &expected)
-                    );
+    for precise in [false, true] {
+        let compile_target = if precise { precise_target() } else { target() };
+        for kind in [
+            VectorPackedConvert::DwordsToSingles,
+            VectorPackedConvert::SinglesToDoubles,
+            VectorPackedConvert::DwordsToDoubles,
+            VectorPackedConvert::DoublesToSingles,
+        ] {
+            for source in inputs(kind) {
+                for rounding in [0, 0x2000, 0x4000, 0x6000] {
+                    let conversion = expected_conversion(kind, source, rounding);
+                    let mut fixture = Fixture::new(CAPACITY);
+                    fixture.write_bytes(0x2000, &dword_bytes(source));
+                    let mut before = before(&fixture, source, rounding);
+                    if !precise {
+                        before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+                    }
+                    for (bytes, expected) in
+                        conversion_cases(kind, &before, conversion, rounding, precise)
+                    {
+                        let code = fixture.publish(Fixture::artifact(PC, &bytes, compile_target));
+                        let mut actual = before.clone();
+                        assert_eq!(
+                            fixture.execute(&code, &mut actual),
+                            Stop::Boundary(ExitKind::Fallthrough)
+                        );
+                        assert!(
+                            same_native(&actual, &expected),
+                            "precise={precise} bytes={bytes:02x?} differences={}",
+                            differences(&actual, &expected)
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-fn every_conversion_brk(fixture: &mut Fixture, bytes: &[u8], before: &Frame, expected: &Frame) {
-    let artifact = Fixture::artifact(PC, bytes, target());
+fn every_conversion_brk(
+    fixture: &mut Fixture,
+    bytes: &[u8],
+    before: &Frame,
+    expected: &Frame,
+    compile_target: crate::target::Target,
+) {
+    let artifact = Fixture::artifact(PC, bytes, compile_target);
     for offset in (0..artifact.code().len()).step_by(4) {
         let trapped = artifact.with_trap(offset);
         capture(&trapped);
@@ -390,19 +420,22 @@ fn every_conversion_brk(fixture: &mut Fixture, bytes: &[u8], before: &Frame, exp
 
 #[test]
 fn every_packed_conversion_brk_has_original_or_complete_state() {
-    for kind in [
-        VectorPackedConvert::DwordsToSingles,
-        VectorPackedConvert::SinglesToDoubles,
-        VectorPackedConvert::DwordsToDoubles,
-        VectorPackedConvert::DoublesToSingles,
-    ] {
-        let source = inputs(kind)[0];
-        let conversion = expected_conversion(kind, source, 0);
-        let mut fixture = Fixture::new(CAPACITY);
-        fixture.write_bytes(0x2000, &dword_bytes(source));
-        let before = before(&fixture, source, 0);
-        for (bytes, expected) in conversion_cases(kind, &before, conversion, 0) {
-            every_conversion_brk(&mut fixture, &bytes, &before, &expected);
+    for precise in [false, true] {
+        let compile_target = if precise { precise_target() } else { target() };
+        for kind in [
+            VectorPackedConvert::DwordsToSingles,
+            VectorPackedConvert::SinglesToDoubles,
+            VectorPackedConvert::DwordsToDoubles,
+            VectorPackedConvert::DoublesToSingles,
+        ] {
+            let source = inputs(kind)[0];
+            let conversion = expected_conversion(kind, source, 0);
+            let mut fixture = Fixture::new(CAPACITY);
+            fixture.write_bytes(0x2000, &dword_bytes(source));
+            let before = before(&fixture, source, 0);
+            for (bytes, expected) in conversion_cases(kind, &before, conversion, 0, precise) {
+                every_conversion_brk(&mut fixture, &bytes, &before, &expected, compile_target);
+            }
         }
     }
 }
@@ -414,7 +447,7 @@ fn packed_snan_fault_does_not_publish_either_half() {
     let mut before = before(&fixture, source, 0);
     before.mxcsr &= !0x80;
     let bytes = [0xc5, 0xfc, 0x5a, 0xd3];
-    let code = fixture.code(PC, &bytes);
+    let code = fixture.publish(Fixture::artifact(PC, &bytes, precise_target()));
     let mut actual = before.clone();
     let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
         panic!("unmasked packed SNaN did not fault")
@@ -436,7 +469,7 @@ fn packed_pd2ps_snan_fault_does_not_publish_either_half() {
     let mut before = before(&fixture, source, 0);
     before.mxcsr &= !0x80;
     let bytes = [0xc5, 0xfd, 0x5a, 0xd3];
-    let code = fixture.code(PC, &bytes);
+    let code = fixture.publish(Fixture::artifact(PC, &bytes, precise_target()));
     let mut actual = before.clone();
     let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
         panic!("unmasked PD2PS SNaN did not fault")

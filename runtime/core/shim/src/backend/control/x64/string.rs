@@ -43,6 +43,9 @@ impl Compiler {
         }
         // 字符串不改变 RFLAGS，但地址和循环辅助代码不保留原生 NZCV。
         self.known_flags = None;
+        if repeat && kind == StringKind::Store && width == Width::Byte && !address32 {
+            self.x64_string_wide_store(instruction, preserve, body, done);
+        }
         self.code.dynamic_label(body);
         let iteration = Iteration {
             kind,
@@ -58,6 +61,50 @@ impl Compiler {
         self.code.dynamic_label(done);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
+    }
+
+    /// `REP STOSB`（`DF=0` 且 64 位地址）：在单个 4 KiB 页内按 16 字节批量写入，
+    /// 跨页处退回单字节推进，保持与逐字节路径一致的故障地址、RCX/RDI 与内存前缀。
+    fn x64_string_wide_store(
+        &mut self,
+        instruction: &Instruction,
+        preserve: u32,
+        byte_body: DynamicLabel,
+        done: DynamicLabel,
+    ) {
+        let wide_body = self.code.new_dynamic_label();
+        let wide_edge = self.code.new_dynamic_label();
+        let layout = self.x64_string_commit_layout(StringKind::Store, true);
+        // DF=1 时 x25 为 -1（符号位为 1），直接走单字节循环。
+        self.x64_bit_condition(25, 63, true, byte_body);
+        dynasm!(self.code; .arch aarch64; cmp x1, 16; b.lo =>byte_body);
+        // DUP V16.16B, W23：把 AL 广播到 16 字节。
+        self.code.push_u32(0x4e01_0ef0);
+        self.code.dynamic_label(wide_body);
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        dynasm!(self.code; .arch aarch64;
+            add x16, x27, x7;
+            add x17, x16, 15;
+            eor x17, x17, x16
+        );
+        self.x64_bit_condition(17, 12, true, wide_edge);
+        self.x64_string_save_old(StringKind::Store, true);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        dynasm!(self.code; .arch aarch64; add x7, x7, 16; sub x1, x1, 16);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+        self.code.push_u32(0x3d80_0210); // str q16, [x16]
+        self.x64_string_iterated(instruction, true);
+        self.zero_condition(1, true, false, done);
+        dynasm!(self.code; .arch aarch64; cmp x1, 16; b.hs =>wide_body; b =>byte_body; =>wide_edge);
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        self.x64_string_save_old(StringKind::Store, true);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        dynasm!(self.code; .arch aarch64; add x7, x7, 1; sub x1, x1, 1);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+        dynasm!(self.code; .arch aarch64; strb w23, [x16]);
+        self.x64_string_iterated(instruction, true);
+        self.zero_condition(1, true, false, done);
+        dynasm!(self.code; .arch aarch64; cmp x1, 16; b.hs =>wide_body);
     }
 
     pub(in crate::backend) fn x64_string_step(&mut self, width: Width) {

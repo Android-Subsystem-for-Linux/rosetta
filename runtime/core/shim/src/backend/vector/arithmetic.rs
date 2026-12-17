@@ -23,8 +23,8 @@ impl Compiler {
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
-                // MIN/MAX 会就地 quiet 第二源，需要私有副本；其余算术只读。
-                if matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
+                // 精确 MIN/MAX 会就地 quiet 第二源，需要私有副本；快速路径与其余算术只读。
+                if !self.x64_fast_nan && matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
                     self.vector_move(16, register, SimdWidth::Quad)?;
                     16
                 } else {
@@ -45,25 +45,40 @@ impl Compiler {
                 16
             }
         };
-        let native = self.x64_fast_nan
-            && matches!(
-                kind,
-                VectorFpBinary::Add
-                    | VectorFpBinary::Sub
-                    | VectorFpBinary::Mul
-                    | VectorFpBinary::Div
-            );
-        if native {
-            return self.vector_fp_native(
-                instruction,
-                kind,
-                destination,
-                left,
-                right,
-                memory,
-                width,
-                scalar,
-            );
+        if self.x64_fast_nan {
+            return match kind {
+                VectorFpBinary::Min | VectorFpBinary::Max => self.vector_fp_minmax_native(
+                    instruction,
+                    kind == VectorFpBinary::Min,
+                    destination,
+                    left,
+                    right,
+                    memory,
+                    width,
+                    scalar,
+                ),
+                VectorFpBinary::HorizontalSub => {
+                    self.vector_fp_hsub_native(instruction, destination, left, right, memory, width)
+                }
+                VectorFpBinary::AddSub => self.vector_fp_addsub_native(
+                    instruction,
+                    destination,
+                    left,
+                    right,
+                    memory,
+                    width,
+                ),
+                _ => self.vector_fp_native(
+                    instruction,
+                    kind,
+                    destination,
+                    left,
+                    right,
+                    memory,
+                    width,
+                    scalar,
+                ),
+            };
         }
         let result = match kind {
             VectorFpBinary::Min => {
@@ -80,20 +95,15 @@ impl Compiler {
                 result
             }
         };
-        let completion = VectorCompletion::FpResult {
-            destination,
-            source: result,
-            status: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(
+            instruction,
+            memory,
+            VectorCompletion::FpResult {
+                destination,
+                source: result,
+                status: Location::Hardware(16),
+            },
+        );
         self.vector_fp_status_commit();
         self.vector_move(destination, result, SimdWidth::Quad)
     }
@@ -116,42 +126,114 @@ impl Compiler {
         let word = Self::vector_fp_word(kind, width, scalar)?;
         if !scalar && !memory {
             self.vector_three_registers(word, destination, left, right);
+            self.vector_fp_commit(instruction);
             return Ok(());
         }
         self.vector_three_registers(word, 17, left, right);
-        if !scalar {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::FpResult {
-                    destination,
-                    source: 17,
-                    status: Location::Constant(0),
-                },
-            );
-            return self.vector_move(destination, 17, SimdWidth::Quad);
-        }
-        // VEX 三操作数先把左源复制到目的，此后目的已改，同样从 v17 完成。
-        if memory || destination != left {
-            self.vector_capture(
-                instruction,
-                VectorCompletion::ScalarResult {
-                    destination,
-                    left,
-                    source: 17,
-                    width,
-                    invalid: Location::Constant(0),
-                },
-            );
-            self.vector_move(destination, left, SimdWidth::Quad)?;
-        }
-        self.vector_insert(
+        self.vector_fp_finish_native(
+            instruction,
             destination,
-            0,
             17,
-            0,
-            if width == Width::Word { 2 } else { 3 },
-        );
-        Ok(())
+            memory,
+            width,
+            scalar.then_some(left),
+        )
+    }
+
+    /// Packed MIN/MAX 快速路径：FCMGT + BSL 对 ±0.0 与任意 NaN 都返回第二源，
+    /// 与 x86 结果一致（跳过逐 lane SNaN 检测与 MXCSR 提交）。
+    fn vector_fp_minmax_native(
+        &mut self,
+        instruction: &Instruction,
+        minimum: bool,
+        destination: u8,
+        left: u8,
+        right: u8,
+        memory: bool,
+        width: Width,
+        scalar: bool,
+    ) -> Result<(), CompileError> {
+        let compare = match width {
+            Width::Word => 0x6ea0_e400,
+            Width::Double => 0x6ee0_e400,
+            _ => return Err(CompileError::Unsupported("packed FP min/max width")),
+        };
+        if minimum {
+            self.vector_three_registers(compare, 18, right, left);
+        } else {
+            self.vector_three_registers(compare, 18, left, right);
+        }
+        self.vector_three_registers(0x6e60_1c00, 18, left, right);
+        self.vector_fp_finish_native(
+            instruction,
+            destination,
+            18,
+            memory,
+            width,
+            scalar.then_some(left),
+        )
+    }
+
+    fn vector_fp_hsub_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        right: u8,
+        memory: bool,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        match width {
+            Width::Word => {
+                self.vector_three_registers(0x4e80_1800, 17, left, right);
+                self.vector_three_registers(0x4e80_5800, 18, left, right);
+            }
+            Width::Double => {
+                self.vector_three_registers(0x4ec0_1800, 17, left, right);
+                self.vector_three_registers(0x4ec0_5800, 18, left, right);
+            }
+            _ => return Err(CompileError::Unsupported("horizontal FP sub width")),
+        }
+        let sub = Self::vector_fp_word(VectorFpBinary::Sub, width, false)?;
+        if !memory {
+            self.vector_three_registers(sub, destination, 17, 18);
+            self.vector_fp_commit(instruction);
+            return Ok(());
+        }
+        self.vector_three_registers(sub, 17, 17, 18);
+        self.vector_fp_finish_native(instruction, destination, 17, true, width, None)
+    }
+
+    fn vector_fp_addsub_native(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        right: u8,
+        memory: bool,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let sub = Self::vector_fp_word(VectorFpBinary::Sub, width, false)?;
+        let add = Self::vector_fp_word(VectorFpBinary::Add, width, false)?;
+        self.vector_three_registers(sub, 17, left, right);
+        self.vector_three_registers(add, 18, left, right);
+        match width {
+            Width::Word => {
+                self.vector_three_registers(0x4e80_1800, 17, 17, 17);
+                self.vector_three_registers(0x4e80_5800, 18, 18, 18);
+                if !memory {
+                    self.vector_three_registers(0x4e80_3800, destination, 17, 18);
+                    self.vector_fp_commit(instruction);
+                    return Ok(());
+                }
+                self.vector_three_registers(0x4e80_3800, 17, 17, 18);
+            }
+            Width::Double => {
+                self.vector_insert(17, 1, 18, 1, 3);
+            }
+            _ => return Err(CompileError::Unsupported("FP addsub width")),
+        }
+        self.vector_fp_finish_native(instruction, destination, 17, memory, width, None)
     }
 
     fn vector_fp_arithmetic(
@@ -363,7 +445,6 @@ impl Compiler {
         else {
             unreachable!("validated SQRT width")
         };
-        self.vector_fp_environment();
         let word = match kind {
             VectorFpUnary::SquareRoot(Width::Word) => 0x6ea1_f800,
             VectorFpUnary::SquareRoot(Width::Double) => 0x6ee1_f800,
@@ -371,6 +452,23 @@ impl Compiler {
             VectorFpUnary::ScalarSquareRoot(Width::Double) => 0x1e61_c000,
             _ => return Err(CompileError::Unsupported("packed FP unary operation")),
         };
+        if self.x64_fast_nan {
+            if !scalar && !memory {
+                self.vector_two_registers(word, destination, source);
+                self.vector_fp_commit(instruction);
+                return Ok(());
+            }
+            self.vector_two_registers(word, 17, source);
+            return self.vector_fp_finish_native(
+                instruction,
+                destination,
+                17,
+                memory,
+                width,
+                scalar.then_some(left),
+            );
+        }
+        self.vector_fp_environment();
         self.vector_fp_nan_inputs(source, None, width)?;
         self.vector_two_registers(word, 17, source);
         self.vector_fp_indefinite(17, width)?;
@@ -393,20 +491,15 @@ impl Compiler {
         } else {
             17
         };
-        let completion = VectorCompletion::FpResult {
-            destination,
-            source: result,
-            status: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(
+            instruction,
+            memory,
+            VectorCompletion::FpResult {
+                destination,
+                source: result,
+                status: Location::Hardware(16),
+            },
+        );
         self.vector_fp_status_commit();
         self.vector_move(destination, result, SimdWidth::Quad)
     }
@@ -423,15 +516,7 @@ impl Compiler {
             destination,
             source: 16,
         };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(Box::new(completion)),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
+        self.vector_fp_checkpoint(instruction, memory, completion);
         let preserved = self.layout(Layout {
             complete_vector: Some(Box::new(completion)),
             fpcr: Some(Location::Hardware(16)),

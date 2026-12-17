@@ -101,13 +101,10 @@ fn encoding_for(kind: VectorFpBinary, width: Width, scalar: bool) -> (Option<u8>
     (prefix, opcode)
 }
 
-/// 同 Box64 默认（fastnan）：加减乘除直接执行原生指令，不提交 MXCSR 标志、不交付
-/// 未屏蔽异常，无效运算得到 A64 默认 NaN（正号）。
-fn native(kind: VectorFpBinary) -> bool {
-    matches!(
-        kind,
-        VectorFpBinary::Add | VectorFpBinary::Sub | VectorFpBinary::Mul | VectorFpBinary::Div
-    )
+/// 同 Box64 默认（fastnan）：全部 packed/scalar FP 二元运算直接执行原生指令，
+/// 不提交 MXCSR 标志、不交付未屏蔽异常，无效算术产生 A64 默认 NaN（正号）。
+fn native(_kind: VectorFpBinary) -> bool {
+    true
 }
 
 /// x86 的默认 QNaN 带负号；原生路径产生 A64 默认 NaN。
@@ -124,7 +121,7 @@ fn native_nan(kind: VectorFpBinary, value: u64, width: Width) -> u64 {
     }
 }
 
-fn check_raw(
+fn check_raw_with(
     kind: VectorFpBinary,
     width: Width,
     scalar: bool,
@@ -132,13 +129,18 @@ fn check_raw(
     right: u64,
     expected: u64,
     status: u64,
+    fast_nan: bool,
 ) {
     let (prefix, opcode) = encoding_for(kind, width, scalar);
     let bytes = usize::from(width.bits() / 8);
     for memory in [false, true] {
         let mut fixture = Fixture::new(CAPACITY);
         let instruction = encoding(prefix, opcode, 3, if memory { 3 } else { 7 }, memory, false);
-        let code = fixture.code(PC, &instruction);
+        let code = fixture.publish(Fixture::artifact(
+            PC,
+            &instruction,
+            target().with_x64_fast_nan(fast_nan),
+        ));
         let mut before = state(&fixture);
         for lane in 0..16 / bytes {
             before.q[3][lane * bytes..(lane + 1) * bytes]
@@ -150,10 +152,14 @@ fn check_raw(
             fixture.write_bytes(SLOT as usize, &before.q[7]);
         }
         let mut expected_frame = finish(&before, instruction.len());
-        if !native(kind) {
+        if !fast_nan || !native(kind) {
             expected_frame.mxcsr |= status;
         }
-        let expected = native_nan(kind, expected, width);
+        let expected = if fast_nan {
+            native_nan(kind, expected, width)
+        } else {
+            expected
+        };
         if scalar {
             expected_frame.q[3][..bytes].copy_from_slice(&expected.to_le_bytes()[..bytes]);
         } else {
@@ -178,15 +184,27 @@ fn check_raw(
         assert_eq!(
             fixture.execute(&code, &mut actual),
             Stop::Boundary(ExitKind::Fallthrough),
-            "{kind:?} scalar={scalar} memory={memory} left={left} right={right}"
+            "{kind:?} fast_nan={fast_nan} scalar={scalar} memory={memory} left={left} right={right}"
         );
         actual.fpsr &= !0xbf;
         expected_frame.fpsr &= !0xbf;
         assert_eq!(
             actual, expected_frame,
-            "{kind:?} scalar={scalar} left={left} right={right}"
+            "{kind:?} fast_nan={fast_nan} scalar={scalar} left={left} right={right}"
         );
     }
+}
+
+fn check_raw(
+    kind: VectorFpBinary,
+    width: Width,
+    scalar: bool,
+    left: u64,
+    right: u64,
+    expected: u64,
+    status: u64,
+) {
+    check_raw_with(kind, width, scalar, left, right, expected, status, true);
 }
 
 fn check(
@@ -387,8 +405,18 @@ fn minmax_uses_the_second_source_for_nan_and_signed_zero() {
             false,
             bits(width, 1.0),
             snan,
+            snan,
+            0,
+        );
+        check_raw_with(
+            VectorFpBinary::Min,
+            width,
+            false,
+            bits(width, 1.0),
+            snan,
             qnan,
             1,
+            false,
         );
         check_raw(
             VectorFpBinary::Max,
@@ -397,7 +425,17 @@ fn minmax_uses_the_second_source_for_nan_and_signed_zero() {
             snan,
             bits(width, 1.0),
             bits(width, 1.0),
+            0,
+        );
+        check_raw_with(
+            VectorFpBinary::Max,
+            width,
+            false,
+            snan,
+            bits(width, 1.0),
+            bits(width, 1.0),
             1,
+            false,
         );
     }
 }

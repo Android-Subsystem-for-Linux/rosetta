@@ -110,25 +110,10 @@ impl Compiler {
     }
 
     fn x64_popcount(&mut self) {
-        dynasm!(self.code; .arch aarch64;
-            mov x21, x19;
-            lsr x23, x21, 1;
-            and x23, x23, 0x5555_5555_5555_5555;
-            sub x21, x21, x23;
-            lsr x23, x21, 2;
-            and x21, x21, 0x3333_3333_3333_3333;
-            and x23, x23, 0x3333_3333_3333_3333;
-            add x21, x21, x23;
-            lsr x23, x21, 4;
-            add x21, x21, x23;
-            and x21, x21, 0x0f0f_0f0f_0f0f_0f0f;
-            lsl x23, x21, 8;
-            add x21, x21, x23;
-            lsl x23, x21, 16;
-            add x21, x21, x23;
-            lsl x23, x21, 32;
-            add x21, x21, x23;
-            lsr x21, x21, 56
-        );
+        // x19 已按宽度掩码零扩展：用 NEON CNT + ADDV 四条指令计数，不改写 x19。
+        self.code.push_u32(0x9e67_0270); // fmov d16, x19
+        self.code.push_u32(0x0e20_5a10); // cnt v16.8b, v16.8b
+        self.code.push_u32(0x0e31_ba10); // addv b16, v16.8b
+        self.code.push_u32(0x0e01_3e15); // umov w21, v16.b[0]
     }
 }

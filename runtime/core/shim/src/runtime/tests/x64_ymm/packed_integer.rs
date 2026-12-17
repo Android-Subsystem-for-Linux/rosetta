@@ -10,8 +10,14 @@ fn same_native(actual: &Frame, expected: &Frame) -> bool {
     native(actual.clone()) == native(expected.clone())
 }
 
-fn execute_integer(fixture: &mut Fixture, before: &Frame, bytes: &[u8], expected: &Frame) {
-    let code = fixture.code(PC, bytes);
+fn execute_integer(
+    fixture: &mut Fixture,
+    before: &Frame,
+    bytes: &[u8],
+    expected: &Frame,
+    compile_target: crate::target::Target,
+) {
+    let code = fixture.publish(Fixture::artifact(PC, bytes, compile_target));
     let mut actual = before.clone();
     assert_eq!(
         fixture.execute(&code, &mut actual),
@@ -26,8 +32,9 @@ fn every_integer_brk(
     before: &Frame,
     expected: &Frame,
     original: &[u8],
+    compile_target: crate::target::Target,
 ) {
-    let artifact = Fixture::artifact(PC, bytes, target());
+    let artifact = Fixture::artifact(PC, bytes, compile_target);
     for offset in (0..artifact.code().len()).step_by(4) {
         fixture.write_bytes(0x2000, original);
         let trapped = artifact.with_trap(offset);
@@ -157,6 +164,7 @@ fn expected_frame(
     wide: bool,
     output: [u32; 4],
     status: u64,
+    precise: bool,
 ) -> Frame {
     let mut expected = finish(before, length);
     expected.q[2] = dwords([output[0], output[1], 0, 0]);
@@ -167,7 +175,9 @@ fn expected_frame(
             [0; 16]
         };
     }
-    expected.mxcsr |= status;
+    if precise {
+        expected.mxcsr |= status;
+    }
     expected
 }
 
@@ -177,6 +187,7 @@ fn cases(
     output: [u32; 4],
     lower_status: u64,
     status: u64,
+    precise: bool,
 ) -> Vec<(Vec<u8>, Frame)> {
     let (legacy, narrow, wide) = if truncate {
         (vec![0x66, 0x0f, 0xe6], 0xf9, 0xfd)
@@ -205,6 +216,7 @@ fn cases(
                     [output[0], output[1], 0, 0]
                 },
                 if upper { status } else { lower_status },
+                precise,
             );
             result.push((std::mem::take(&mut bytes), frame));
         }
@@ -214,15 +226,27 @@ fn cases(
 
 #[test]
 fn packed_integer_conversions_cover_rounding_bounds_and_status() {
-    for source in inputs() {
-        for truncate in [false, true] {
-            for rounding in [0, 0x2000, 0x4000, 0x6000] {
-                let (output, lower_status, status) = expected(source, rounding, truncate);
-                let mut fixture = Fixture::new(CAPACITY);
-                fixture.write_bytes(0x2000, &dword_bytes(source));
-                let before = before(&fixture, source, rounding);
-                for (bytes, expected) in cases(&before, truncate, output, lower_status, status) {
-                    execute_integer(&mut fixture, &before, &bytes, &expected);
+    for precise in [false, true] {
+        let compile_target = if precise {
+            Fixture::precise_round()
+        } else {
+            target()
+        };
+        for source in inputs() {
+            for truncate in [false, true] {
+                for rounding in [0, 0x2000, 0x4000, 0x6000] {
+                    let (output, lower_status, status) = expected(source, rounding, truncate);
+                    let mut fixture = Fixture::new(CAPACITY);
+                    fixture.write_bytes(0x2000, &dword_bytes(source));
+                    let mut before = before(&fixture, source, rounding);
+                    if !precise {
+                        before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+                    }
+                    for (bytes, expected) in
+                        cases(&before, truncate, output, lower_status, status, precise)
+                    {
+                        execute_integer(&mut fixture, &before, &bytes, &expected, compile_target);
+                    }
                 }
             }
         }
@@ -232,19 +256,28 @@ fn packed_integer_conversions_cover_rounding_bounds_and_status() {
 #[test]
 fn every_packed_integer_conversion_brk_has_original_or_complete_state() {
     let source = inputs()[0];
-    for truncate in [false, true] {
-        let (output, lower_status, status) = expected(source, 0, truncate);
-        let mut fixture = Fixture::new(CAPACITY);
-        fixture.write_bytes(0x2000, &dword_bytes(source));
-        let before = before(&fixture, source, 0);
-        for (bytes, expected) in cases(&before, truncate, output, lower_status, status) {
-            every_integer_brk(
-                &mut fixture,
-                &bytes,
-                &before,
-                &expected,
-                &dword_bytes(source),
-            );
+    for precise in [false, true] {
+        let compile_target = if precise {
+            Fixture::precise_round()
+        } else {
+            target()
+        };
+        for truncate in [false, true] {
+            let (output, lower_status, status) = expected(source, 0, truncate);
+            let mut fixture = Fixture::new(CAPACITY);
+            fixture.write_bytes(0x2000, &dword_bytes(source));
+            let before = before(&fixture, source, 0);
+            for (bytes, expected) in cases(&before, truncate, output, lower_status, status, precise)
+            {
+                every_integer_brk(
+                    &mut fixture,
+                    &bytes,
+                    &before,
+                    &expected,
+                    &dword_bytes(source),
+                    compile_target,
+                );
+            }
         }
     }
 }
@@ -256,7 +289,7 @@ fn packed_integer_snan_fault_does_not_publish_either_half() {
     let mut before = before(&fixture, source, 0);
     before.mxcsr &= !0x80;
     let bytes = [0xc5, 0xff, 0xe6, 0xd3];
-    let code = fixture.code(PC, &bytes);
+    let code = fixture.precise_round_code(PC, &bytes);
     let mut actual = before.clone();
     let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
         panic!("unmasked PD2DQ SNaN did not fault")

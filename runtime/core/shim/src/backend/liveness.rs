@@ -111,10 +111,11 @@ impl Flow {
 }
 
 impl Compiler {
-    /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者及其消费者下标）。
+    /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者及其末消费者下标）。
     pub(super) fn x64_flag_plan(
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
+        fast_nan: bool,
     ) -> (Vec<bool>, Vec<Option<usize>>) {
         let flow = Flow::new(instructions);
         // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
@@ -123,7 +124,7 @@ impl Compiler {
         let readers = Self::x64_live_in(instructions, &flow, 0);
         (
             Self::x64_flags_dead(instructions, &flow, &exits, &readers),
-            Self::x64_flags_fused(instructions, &flow, &exits, targets),
+            Self::x64_flags_fused(instructions, &flow, &exits, targets, fast_nan),
         )
     }
 
