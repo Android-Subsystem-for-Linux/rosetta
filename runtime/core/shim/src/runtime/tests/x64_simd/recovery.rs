@@ -361,40 +361,29 @@ impl Probe {
         let mut fixture = Fixture::new(CAPACITY);
         let mut reached = Vec::new();
         let commit = self.commit_offset(artifact);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            if fixture.arena.remaining() < artifact.code().len().next_multiple_of(16) {
-                fixture.arena = Arena::new(4 << 20).unwrap();
-            }
-            let snapshot = self.snapshot(&mut fixture, prefix, self.slot());
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = fixture.publish(trapped);
-            let mut state = snapshot.trace[0].clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} prefix={prefix} offset={offset}",
-                        self.name
-                    );
-                    let committed = snapshot.check(&fixture, &state, self.name);
-                    assert_eq!(
-                        committed,
-                        offset >= commit,
-                        "{} offset={offset} commit={commit}",
-                        self.name
-                    );
-                    reached.push(offset);
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(state, snapshot.after);
-                    assert_eq!(fixture.bytes(), snapshot.after_memory);
-                }
-                other => panic!("{} prefix={prefix} offset={offset}: {other:?}", self.name),
-            }
-        }
-        assert!(!reached.is_empty());
+        let label = format!("{} prefix={prefix}", self.name);
+        fixture.for_each_trap_word(
+            artifact,
+            TrapConfig::new(&label).capture_trapped(),
+            |fixture| {
+                let snapshot = self.snapshot(fixture, prefix, self.slot());
+                (snapshot.trace[0].clone(), snapshot)
+            },
+            |fixture, offset, state, snapshot| {
+                let committed = snapshot.check(fixture, &state, self.name);
+                assert_eq!(
+                    committed,
+                    offset >= commit,
+                    "{} offset={offset} commit={commit}",
+                    self.name
+                );
+                reached.push(offset);
+            },
+            |fixture, _, state, snapshot| {
+                assert_eq!(state, snapshot.after);
+                assert_eq!(fixture.bytes(), snapshot.after_memory);
+            },
+        );
         reached
     }
 

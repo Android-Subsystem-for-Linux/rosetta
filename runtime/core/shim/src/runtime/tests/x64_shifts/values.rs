@@ -1,26 +1,5 @@
 use super::*;
 
-fn encoding(kind: ShiftKind, width: usize, cl: bool) -> Vec<u8> {
-    let opcode = match kind {
-        ShiftKind::Left => 0xe0,
-        ShiftKind::Right => 0xe8,
-        ShiftKind::Arithmetic => 0xf8,
-    };
-    let mut bytes = if width == 2 {
-        vec![0x66]
-    } else if width == 8 {
-        vec![0x48]
-    } else {
-        Vec::new()
-    };
-    bytes.extend(if width == 1 {
-        vec![if cl { 0xd2 } else { 0xc0 }, opcode]
-    } else {
-        vec![if cl { 0xd3 } else { 0xc1 }, opcode]
-    });
-    bytes
-}
-
 #[test]
 fn immediate_shifts_cover_width_counts_and_deferred_flags() {
     let mut fixture = Fixture::new(CAPACITY);
@@ -41,7 +20,7 @@ fn immediate_shifts_cover_width_counts_and_deferred_flags() {
                     64,
                     255,
                 ] {
-                    let mut bytes = encoding(kind, width, false);
+                    let mut bytes = encoding(kind, width, false, false);
                     bytes.push(shift_count as u8);
                     let code = fixture.code(PC, &bytes);
                     let mut before = fixture.state(PC, STACK);
@@ -77,7 +56,7 @@ fn cl_shifts_mask_counts_before_the_zero_check() {
     for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
         for width in [1, 2, 4, 8] {
             for shift_count in [0, 1, 31, 32, 33, 63, 64, 65, 255] {
-                let bytes = encoding(kind, width, true);
+                let bytes = encoding(kind, width, true, false);
                 let code = fixture.code(PC, &bytes);
                 let mut before = fixture.state(PC, STACK);
                 before.gpr[0] = 0x8000_0000_0000_0001;
@@ -123,7 +102,7 @@ fn every_condition_reads_the_shift_record_without_materializing_early() {
                 255,
             ] {
                 for condition in 0..16 {
-                    let mut bytes = encoding(kind, width, false);
+                    let mut bytes = encoding(kind, width, false, false);
                     bytes.extend([shift_count as u8, 0x0f, 0x90 | condition, 0xc2]);
                     let code = fixture.code(PC, &bytes);
                     for value in VALUES {
@@ -135,7 +114,7 @@ fn every_condition_reads_the_shift_record_without_materializing_early() {
                         let mut expected = before.clone();
                         expected.gpr[0] = result;
                         expected.gpr[2] = (expected.gpr[2] & !0xff)
-                            | u64::from(model::condition(flags, condition));
+                            | u64::from(super::condition(flags, condition));
                         expected.flags = flags;
                         expected.deferred = [0; 4];
                         expected = finish(expected, bytes.len());
@@ -164,7 +143,7 @@ fn zero_count_preserves_an_incoming_deferred_record() {
     for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
         for width in [1, 2, 4, 8] {
             for cl in [false, true] {
-                let mut bytes = encoding(kind, width, cl);
+                let mut bytes = encoding(kind, width, cl, false);
                 if !cl {
                     bytes.push(64);
                 }
@@ -173,12 +152,7 @@ fn zero_count_preserves_an_incoming_deferred_record() {
                 before.gpr[0] = DATA;
                 before.gpr[1] = 64;
                 before.flags = 0x202;
-                before.deferred = [
-                    0,
-                    1,
-                    u64::from(u32::MAX),
-                    crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-                ];
+                before.deferred = DEFERRED_SUB;
                 let mut expected = before.clone();
                 expected.materialize_flags().unwrap();
                 if width == 4 {

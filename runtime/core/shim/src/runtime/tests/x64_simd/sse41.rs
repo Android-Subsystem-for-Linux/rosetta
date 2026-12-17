@@ -69,28 +69,14 @@ fn blend_memory_commit_is_exact() {
     let bytes = encoding(Some(0x66), 0x3814, 3, 3, true, false);
     let mut fixture = Fixture::new(CAPACITY);
     let artifact = Fixture::artifact(PC, &bytes, target());
-    let point = artifact
-        .state_points()
-        .iter()
-        .find(|point| point.memory)
-        .unwrap();
     let input = vector(9, 0x53);
     fixture.write_bytes(SLOT as usize, &input);
-    for (offset, after) in [(point.start, false), (point.end, true)] {
-        let code = fixture.publish(artifact.with_trap(offset as usize));
-        let mut before = state(&fixture);
+    fixture.trap_memory_commit_points(&artifact, FrameCompare::Exact, |fixture| {
+        let mut before = state(fixture);
         before.q[0].fill(0x80);
-        let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("trap did not fire at {offset}")
-        };
-        assert_eq!(fault.signal(), libc::SIGTRAP);
-        if after {
-            assert_eq!(actual, select_expected(&before, 3, input, Width::Word));
-        } else {
-            assert_eq!(actual, before);
-        }
-    }
+        let after = select_expected(&before, 3, input, Width::Word);
+        (before, after)
+    });
 }
 
 fn test_expected(before: &Frame, zf: bool, cf: bool) -> Frame {

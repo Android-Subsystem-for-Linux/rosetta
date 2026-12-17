@@ -3,12 +3,12 @@ mod cases;
 mod faults;
 mod flags;
 mod model;
-mod recovery;
 mod values;
 
 use super::x64_fixture::{
-    Fixture,
-    guard::{FaultPage, Guard},
+    DEFERRED_SUB, Fixture,
+    boundary::{BoundaryOptions, BoundarySnapshot},
+    guard::{FaultCase, FaultPage, Guard, write_positions_at},
 };
 use super::*;
 use model::{Case, Effect, Source as Input};
@@ -30,26 +30,33 @@ fn compile(fixture: &mut Fixture, case: &Case, lse: bool) -> Arc<Executable> {
     fixture.publish(Fixture::artifact(PC, &case.bytes, Fixture::x64_target(lse)))
 }
 
-fn recovered(actual: &Frame, expected: &Frame) {
-    let mut expected = expected.clone();
-    assert!(actual.exit == expected.exit || actual.exit == ExitKind::Fallthrough.encode(0));
-    expected.exit = actual.exit;
-    assert_eq!(actual, &expected);
-}
-
-fn check_recovered(
-    fixture: &Fixture,
-    before: &Frame,
-    after: &Frame,
-    after_memory: &[u8],
-    state: &Frame,
-    memory: &mut [u8],
-) -> bool {
-    let committed = state.pc == after.pc;
-    if committed {
-        memory.copy_from_slice(after_memory);
+#[test]
+fn every_reachable_stack_word_recovers_one_complete_instruction_boundary() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut captured = 0;
+    let mut unreached = 0;
+    for case in [
+        Case::push_register(8, 4),
+        Case::push_memory(8),
+        Case::pop_register(8, 5),
+        Case::pop_memory(8),
+        Case::leave(8),
+        Case::push_memory(2),
+        Case::pop_memory(2),
+        Case::leave(2),
+    ] {
+        let artifact = Fixture::artifact(PC, &case.bytes, Fixture::x64_target(false));
+        let hit = fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::exact(&case.name),
+            |fixture| {
+                let (before, memory) = prepare(fixture, &case, DATA);
+                let (after, after_memory) = case.expected(&before, &memory);
+                BoundarySnapshot::memory(before, after, memory, after_memory)
+            },
+        );
+        captured += hit;
+        unreached += artifact.code().len() / 4 - hit;
     }
-    recovered(state, if committed { after } else { before });
-    assert_eq!(fixture.bytes(), memory);
-    committed
+    eprintln!("x64 stack BRK captured={captured}; unreachable_not_passed={unreached}");
 }

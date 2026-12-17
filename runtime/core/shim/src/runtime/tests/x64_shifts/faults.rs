@@ -1,6 +1,4 @@
 use super::*;
-use crate::runtime::tests::context_faults::native::{self, Access};
-use memory::encoding;
 
 const SLOT: usize = 0x3000;
 
@@ -10,60 +8,60 @@ fn expected(mut before: Frame, flags: u64, length: usize) -> Frame {
     finish(before, length)
 }
 
-fn bytes(value: u64, width: usize) -> Vec<u8> {
-    value.to_le_bytes()[..width].to_vec()
+fn prepare_slot(fixture: &mut Fixture, slot: usize, width: usize) -> (Frame, Vec<u8>) {
+    let mut before = fixture.state(PC, STACK);
+    before.gpr[0] = slot as u64;
+    before.flags = 0xed7;
+    let mut memory = fixture.bytes();
+    write_slot(&mut memory, slot, DATA, width);
+    fixture.write_bytes(0, &memory);
+    (before, memory)
+}
+
+fn retry_slot(
+    fixture: &mut Fixture,
+    before: &Frame,
+    kind: ShiftKind,
+    slot: usize,
+    width: usize,
+    count: u8,
+    length: usize,
+) -> (Frame, Vec<u8>) {
+    let retry = DATA ^ 0xffff;
+    let mut memory = fixture.bytes();
+    write_slot(&mut memory, slot, retry, width);
+    fixture.write_bytes(0, &memory);
+    let (result, flags) = shift(kind, retry, u64::from(count), width, before.flags);
+    write_slot(&mut memory, slot, result, width);
+    (expected(before.clone(), flags, length), memory)
 }
 
 #[test]
 fn memory_load_faults_include_zero_count_and_allow_a_fresh_retry() {
     let mut fixture = Fixture::new(CAPACITY);
-    for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
+    for kind in KINDS {
         for width in [1, 2, 4, 8] {
             for shift_count in [0, 1] {
-                let mut code_bytes = encoding(kind, width, false);
+                let mut code_bytes = encoding(kind, width, false, true);
                 code_bytes.push(shift_count);
                 let code = fixture.code(PC, &code_bytes);
                 for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
-                    let guard = Guard::new(&mut fixture.memory, SLOT, page);
-                    let mut before = fixture.state(PC, STACK);
-                    before.gpr[0] = SLOT as u64;
-                    before.flags = 0xed7;
-                    let mut memory = fixture.bytes();
-                    memory[SLOT..SLOT + width].copy_from_slice(&bytes(DATA, width));
-                    fixture.write_bytes(0, &memory);
-                    guard.arm(&mut fixture.memory);
-                    let maps = guard.mappings(&fixture.memory);
-                    let mut state = before.clone();
-                    let stop = fixture.execute(&code, &mut state);
-                    // SAFETY: The protected mapping remains owned by the serial fixture.
-                    let reference = unsafe {
-                        native::reference(
-                            Access::Load,
-                            (fixture.memory.base() + SLOT as u64) as *mut u8,
-                            0,
-                        )
-                    }
-                    .unwrap();
-                    guard.restore(&mut fixture.memory, &mut memory);
-                    let Stop::Fault(fault) = stop else {
-                        panic!("{kind:?} width={width} count={shift_count}: {stop:?}")
-                    };
-                    guard.check(&fault, &reference, SLOT as u64, width, "shift-load", &maps);
-                    assert_eq!(state, before);
-                    assert_eq!(fixture.bytes(), memory);
-                    let retry = DATA ^ 0xffff;
-                    memory[SLOT..SLOT + width].copy_from_slice(&bytes(retry, width));
-                    fixture.write_bytes(0, &memory);
-                    let (result, flags) =
-                        shift(kind, retry, u64::from(shift_count), width, before.flags);
-                    let after = expected(before, flags, code_bytes.len());
-                    memory[SLOT..SLOT + width].copy_from_slice(&bytes(result, width));
-                    assert_eq!(
-                        fixture.execute(&code, &mut state),
-                        Stop::Boundary(ExitKind::Fallthrough)
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::load(SLOT, width, page, "shift-load"),
+                        |fixture| prepare_slot(fixture, SLOT, width),
+                        |fixture, before| {
+                            retry_slot(
+                                fixture,
+                                before,
+                                kind,
+                                SLOT,
+                                width,
+                                shift_count,
+                                code_bytes.len(),
+                            )
+                        },
                     );
-                    assert_eq!(state, after);
-                    assert_eq!(fixture.bytes(), memory);
                 }
             }
         }
@@ -73,18 +71,13 @@ fn memory_load_faults_include_zero_count_and_allow_a_fresh_retry() {
 #[test]
 fn zero_count_memory_shift_does_not_require_write_permission() {
     let mut fixture = Fixture::new(CAPACITY);
-    for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
+    for kind in KINDS {
         for width in [1, 2, 4, 8] {
-            let mut code_bytes = encoding(kind, width, false);
+            let mut code_bytes = encoding(kind, width, false, true);
             code_bytes.push(0);
             let code = fixture.code(PC, &code_bytes);
             let guard = Guard::new(&mut fixture.memory, SLOT, FaultPage::ReadOnly);
-            let mut before = fixture.state(PC, STACK);
-            before.gpr[0] = SLOT as u64;
-            before.flags = 0xed7;
-            let mut memory = fixture.bytes();
-            memory[SLOT..SLOT + width].copy_from_slice(&bytes(DATA, width));
-            fixture.write_bytes(0, &memory);
+            let (before, mut memory) = prepare_slot(&mut fixture, SLOT, width);
             guard.arm(&mut fixture.memory);
             let mut state = before.clone();
             let stop = fixture.execute(&code, &mut state);
@@ -111,48 +104,21 @@ fn lse_memory_write_faults_preserve_old_memory_and_allow_retry() {
 fn write_matrix(lse: bool) {
     let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
-    for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
+    for kind in KINDS {
         for width in [1, 2, 4, 8] {
-            let mut code_bytes = encoding(kind, width, false);
+            let mut code_bytes = encoding(kind, width, false, true);
             code_bytes.push(1);
             let code =
                 fixture.publish(Fixture::artifact(PC, &code_bytes, Fixture::x64_target(lse)));
-            let mut positions = vec![(0x3180, 0x3000)];
-            for prefix in 1..width {
-                positions.extend([(0x4000 - prefix, 0x3000), (0x4000 - prefix, 0x4000)]);
-            }
-            for (slot, protected) in positions {
-                let guard = Guard::new(&mut fixture.memory, protected, FaultPage::ReadOnly);
-                let mut before = fixture.state(PC, STACK);
-                before.gpr[0] = slot as u64;
-                before.flags = 0xed7;
-                let mut memory = fixture.bytes();
-                memory[slot..slot + width].copy_from_slice(&bytes(DATA, width));
-                fixture.write_bytes(0, &memory);
-                guard.arm(&mut fixture.memory);
-                let maps = guard.mappings(&fixture.memory);
-                let mut state = before.clone();
-                let stop = fixture.execute(&code, &mut state);
-                let reference = guard.write_fault_reference(&fixture.memory, slot as u64);
-                guard.restore(&mut fixture.memory, &mut memory);
-                let Stop::Fault(fault) = stop else {
-                    panic!("{kind:?} width={width} slot={slot:#x}: {stop:?}")
-                };
-                guard.check(&fault, &reference, slot as u64, width, "shift-store", &maps);
-                assert_eq!(state, before);
-                assert_eq!(fixture.bytes(), memory, "partial memory shift");
-                let retry = DATA ^ 0xffff;
-                memory[slot..slot + width].copy_from_slice(&bytes(retry, width));
-                fixture.write_bytes(0, &memory);
-                let (result, flags) = shift(kind, retry, 1, width, before.flags);
-                let after = expected(before, flags, code_bytes.len());
-                memory[slot..slot + width].copy_from_slice(&bytes(result, width));
-                assert_eq!(
-                    fixture.execute(&code, &mut state),
-                    Stop::Boundary(ExitKind::Fallthrough)
+            for (slot, protected) in write_positions_at(SLOT, width) {
+                fixture.assert_memory_fault_and_retry(
+                    &code,
+                    FaultCase::write(slot, protected, width, "shift-store"),
+                    |fixture| prepare_slot(fixture, slot, width),
+                    |fixture, before| {
+                        retry_slot(fixture, before, kind, slot, width, 1, code_bytes.len())
+                    },
                 );
-                assert_eq!(state, after);
-                assert_eq!(fixture.bytes(), memory);
                 count += 1;
             }
         }

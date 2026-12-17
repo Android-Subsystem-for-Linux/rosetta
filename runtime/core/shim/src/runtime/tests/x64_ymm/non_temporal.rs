@@ -28,33 +28,30 @@ fn every_movnt_brk(
     after: &[u8; 32],
 ) {
     let artifact = Fixture::artifact(PC, bytes, target());
-    for offset in (0..artifact.code().len()).step_by(4) {
-        fixture.write_bytes(0x2000, original);
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                if actual == *expected {
-                    assert_eq!(&fixture.bytes()[0x2000..0x2020], after, "offset={offset}");
-                } else {
-                    assert_eq!(&actual, before, "offset={offset}");
-                    let memory = &fixture.bytes()[0x2000..0x2020];
-                    assert!(
-                        memory == original || memory == lower || memory == after,
-                        "unexpected store stage at {offset}: {memory:02x?}"
-                    );
-                }
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => {
-                assert_eq!(&actual, expected, "offset={offset}");
+    fixture.for_each_trap_word(
+        &artifact,
+        TrapConfig::new("movnt").capture_trapped(),
+        |fixture| {
+            fixture.write_bytes(0x2000, original);
+            (before.clone(), ())
+        },
+        |fixture, offset, actual, ()| {
+            if actual == *expected {
                 assert_eq!(&fixture.bytes()[0x2000..0x2020], after, "offset={offset}");
+            } else {
+                assert_eq!(&actual, before, "offset={offset}");
+                let memory = &fixture.bytes()[0x2000..0x2020];
+                assert!(
+                    memory == original || memory == lower || memory == after,
+                    "unexpected store stage at {offset}: {memory:02x?}"
+                );
             }
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+        },
+        |fixture, offset, actual, ()| {
+            assert_eq!(&actual, expected, "offset={offset}");
+            assert_eq!(&fixture.bytes()[0x2000..0x2020], after, "offset={offset}");
+        },
+    );
 }
 
 #[test]

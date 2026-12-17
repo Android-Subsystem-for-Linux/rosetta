@@ -48,19 +48,13 @@ impl Scenario {
     }
 
     fn bytes(self) -> Vec<u8> {
-        // ADD/ADC AL, BL；CMOVO/NO DX/EDX/RDX, CX/ECX/RCX 或 [RCX]。
         let mut bytes = vec![if self.carry { 0x10 } else { 0x00 }, 0xd8];
-        if self.width == 2 {
-            bytes.push(0x66);
-        }
-        if self.width == 8 {
-            bytes.push(0x48);
-        }
-        bytes.extend([
-            0x0f,
-            if self.inverted { 0x41 } else { 0x40 },
+        bytes.extend(legacy(
+            false,
+            self.width,
+            &[0x0f, if self.inverted { 0x41 } else { 0x40 }],
             if self.memory { 0x11 } else { 0xd1 },
-        ]);
+        ));
         bytes
     }
 
@@ -79,11 +73,7 @@ impl Scenario {
         before.flags = 0xa92;
         let mut after = before.clone();
         let value = if self.inverted { DATA } else { SOURCE };
-        if self.width == 4 {
-            after.gpr[2] = u64::from(value as u32);
-        } else {
-            write_width(&mut after, 2, value, self.width);
-        }
+        write_width(&mut after, 2, value, self.width);
         after = finish(after, self.bytes().len());
         States {
             initial,
@@ -110,34 +100,31 @@ impl States {
 
 #[test]
 fn every_cmov_word_recovers_prior_writes_and_the_loaded_result() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     let mut committed_loads = 0;
     for case in Scenario::all() {
-        let mut fixture = Fixture::new(CAPACITY);
         let artifact = Fixture::artifact(PC, &case.bytes(), Fixture::x64_target(false));
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let states = case.prepare(&mut fixture);
-            let mut actual = states.initial.clone();
-            let code = fixture.publish(artifact.with_trap(offset));
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        case.name()
-                    );
-                    states.check(&actual, &format!("{} offset={offset}", case.name()));
-                    captured += 1;
-                    if case.memory && actual.pc == states.after.pc {
-                        committed_loads += 1;
-                    }
+        let label = case.name();
+        captured += fixture.for_each_trap_word(
+            &artifact,
+            TrapConfig::new(&label),
+            |fixture| {
+                let states = case.prepare(fixture);
+                (states.initial.clone(), states)
+            },
+            |fixture, offset, actual, states| {
+                states.check(&actual, &format!("{label} offset={offset}"));
+                if case.memory && actual.pc == states.after.pc {
+                    committed_loads += 1;
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(actual, states.after),
-                other => panic!("{} offset={offset}: {other:?}", case.name()),
-            }
-            assert_eq!(fixture.bytes(), states.memory);
-        }
+                assert_eq!(fixture.bytes(), states.memory);
+            },
+            |fixture, _, actual, states| {
+                assert_eq!(actual, states.after);
+                assert_eq!(fixture.bytes(), states.memory);
+            },
+        );
     }
     assert!(captured > 0 && committed_loads > 0);
     eprintln!("CMOV full sequence BRK: captured={captured} completed-memory={committed_loads}");

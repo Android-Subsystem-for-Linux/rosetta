@@ -72,33 +72,6 @@ pub(super) fn shift(
     (result, updated)
 }
 
-pub(super) fn condition(flags: u64, condition: u8) -> bool {
-    let bit = |index| flags & (1u64 << index) != 0u64;
-    let overflow = bit(11);
-    let carry = bit(0);
-    let zero = bit(6);
-    let sign = bit(7);
-    match condition {
-        0 => overflow,
-        1 => !overflow,
-        2 => carry,
-        3 => !carry,
-        4 => zero,
-        5 => !zero,
-        6 => carry || zero,
-        7 => !carry && !zero,
-        8 => sign,
-        9 => !sign,
-        10 => bit(2),
-        11 => !bit(2),
-        12 => sign != overflow,
-        13 => sign == overflow,
-        14 => zero || sign != overflow,
-        15 => !zero && sign == overflow,
-        _ => unreachable!(),
-    }
-}
-
 fn mask(width: usize) -> u64 {
     if width == 8 {
         u64::MAX

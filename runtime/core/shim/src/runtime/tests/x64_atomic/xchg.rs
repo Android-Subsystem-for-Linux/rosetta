@@ -5,30 +5,12 @@ const OLD: u64 = 0x8000_0000_dead_beef;
 const SOURCE: u64 = 0x1234_5678_9abc_def0;
 
 fn encoding(width: usize, memory: bool, locked: bool) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if locked {
-        bytes.push(0xf0);
-    }
-    if width == 2 {
-        bytes.push(0x66);
-    }
-    if width == 8 {
-        bytes.push(0x48);
-    }
-    bytes.extend([
-        if width == 1 { 0x86 } else { 0x87 },
-        if memory { 0x13 } else { 0xd3 },
-    ]);
-    bytes
-}
-
-fn old_flags() -> [u64; 4] {
-    [
-        0,
-        1,
-        u64::from(u32::MAX),
-        crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-    ]
+    legacy(
+        locked,
+        width,
+        &[if width == 1 { 0x86 } else { 0x87 }],
+        modrm(2, 3, memory),
+    )
 }
 
 #[test]
@@ -52,7 +34,7 @@ fn register_and_memory_values_preserve_deferred_flags() {
                             before.gpr[2] = source;
                             before.gpr[3] = if memory { SLOT } else { old };
                             before.flags = 0xed7;
-                            before.deferred = old_flags();
+                            before.deferred = DEFERRED_SUB;
                             let mut after = before.clone();
                             write_width(&mut after, 2, old, width);
                             if !memory {
@@ -60,8 +42,7 @@ fn register_and_memory_values_preserve_deferred_flags() {
                             }
                             after = finish(after, bytes.len());
                             after.materialize_flags().unwrap();
-                            let original_memory = fixture.bytes();
-                            let mut expected_memory = original_memory.clone();
+                            let mut expected_memory = fixture.bytes();
                             if memory {
                                 expected_memory[SLOT as usize..SLOT as usize + width]
                                     .copy_from_slice(&source.to_le_bytes()[..width]);
@@ -95,7 +76,7 @@ fn unaligned_and_cross_page_values_preserve_neighbors() {
                 let mut before = fixture.state(PC, STACK);
                 before.gpr[2] = SOURCE;
                 before.gpr[3] = slot as u64;
-                before.deferred = old_flags();
+                before.deferred = DEFERRED_SUB;
                 let mut after = before.clone();
                 write_width(&mut after, 2, OLD, width);
                 after = finish(after, bytes.len());
@@ -120,6 +101,7 @@ fn fixture_code(lse: bool, bytes: &[u8]) -> Artifact {
 
 #[test]
 fn every_reachable_xchg_word_preserves_one_swap_and_old_flags() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for lse in [false, true] {
         for memory in [false, true] {
@@ -129,63 +111,126 @@ fn every_reachable_xchg_word_preserves_one_swap_and_old_flags() {
                 }
                 let bytes = encoding(4, memory, false);
                 let artifact = fixture_code(lse, &bytes);
-                let mut fixture = Fixture::new(CAPACITY);
                 let slot = if unaligned { SLOT + 1 } else { SLOT };
-                for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-                    if index != 0 && index % 16 == 0 {
-                        drop(fixture);
-                        fixture = Fixture::new(CAPACITY);
-                    }
-                    fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
-                    let mut before = fixture.state(PC, STACK);
-                    before.gpr[2] = SOURCE;
-                    before.gpr[3] = if memory { slot } else { OLD };
-                    before.flags = 0xed7;
-                    before.deferred = old_flags();
-                    let mut after = before.clone();
-                    write_width(&mut after, 2, OLD, 4);
-                    if !memory {
-                        write_width(&mut after, 3, SOURCE, 4);
-                    }
-                    after = finish(after, bytes.len());
-                    after.materialize_flags().unwrap();
-                    let original_memory = fixture.bytes();
-                    let mut committed_memory = original_memory.clone();
-                    if memory {
-                        committed_memory[slot as usize..slot as usize + 4]
-                            .copy_from_slice(&SOURCE.to_le_bytes()[..4]);
-                    }
-                    let code = fixture.publish(artifact.with_trap(offset));
-                    let mut state = before.clone();
-                    match fixture.execute(&code, &mut state) {
-                        Stop::Fault(fault) => {
-                            assert_eq!(fault.signal(), libc::SIGTRAP);
-                            let committed = state.pc == after.pc;
-                            assert_eq!(
-                                architectural(state.clone()),
-                                architectural((if committed { &after } else { &before }).clone()),
-                                "lse={lse} memory={memory} unaligned={unaligned} offset={offset}"
-                            );
-                            assert_eq!(
-                                &fixture.bytes(),
-                                if committed {
-                                    &committed_memory
-                                } else {
-                                    &original_memory
-                                },
-                                "lse={lse} memory={memory} unaligned={unaligned} offset={offset}"
-                            );
-                            captured += 1;
+                let label = format!("lse={lse} memory={memory} unaligned={unaligned}");
+                captured += fixture.every_word_matches_boundary(
+                    &artifact,
+                    BoundaryOptions::architectural(&label),
+                    |fixture| {
+                        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
+                        let mut before = fixture.state(PC, STACK);
+                        before.gpr[2] = SOURCE;
+                        before.gpr[3] = if memory { slot } else { OLD };
+                        before.flags = 0xed7;
+                        before.deferred = DEFERRED_SUB;
+                        let mut after = before.clone();
+                        write_width(&mut after, 2, OLD, 4);
+                        if !memory {
+                            write_width(&mut after, 3, SOURCE, 4);
                         }
-                        Stop::Boundary(ExitKind::Fallthrough) => {}
-                        other => panic!("unexpected XCHG stop: {other:?}"),
-                    }
-                }
+                        after = finish(after, bytes.len());
+                        after.materialize_flags().unwrap();
+                        let original_memory = fixture.bytes();
+                        let mut committed_memory = original_memory.clone();
+                        if memory {
+                            write_slot(&mut committed_memory, slot as usize, SOURCE, 4);
+                        }
+                        BoundarySnapshot::memory(before, after, original_memory, committed_memory)
+                    },
+                );
             }
         }
     }
-    assert!(captured > 0);
     eprintln!("x64 XCHG BRK captured={captured}");
+}
+
+fn fault_input(fixture: &Fixture, slot: usize) -> Frame {
+    let mut before = fixture.state(PC, STACK);
+    before.gpr[2] = SOURCE;
+    before.gpr[3] = slot as u64;
+    before.deferred = DEFERRED_SUB;
+    before
+}
+
+fn fault_expected(mut before: Frame, width: usize, old: u64, length: usize) -> Frame {
+    write_width(&mut before, 2, old, width);
+    before = finish(before, length);
+    before.materialize_flags().unwrap();
+    before
+}
+
+#[test]
+fn load_faults_restore_old_source_and_allow_a_fresh_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let slot = SLOT as usize;
+    for lse in [false, true] {
+        for width in [1, 2, 4, 8] {
+            let bytes = encoding(width, true, false);
+            let code = fixture.publish(fixture_code(lse, &bytes));
+            for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+                fixture.assert_memory_fault_and_retry(
+                    &code,
+                    FaultCase::load(slot, width, page, "xchg-load"),
+                    |fixture| {
+                        let before = fault_input(fixture, slot);
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, slot, OLD, width);
+                        fixture.write_bytes(0, &memory);
+                        (before, memory)
+                    },
+                    |fixture, before| {
+                        let retry = OLD ^ 0xffff;
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, slot, retry, width);
+                        fixture.write_bytes(0, &memory);
+                        write_slot(&mut memory, slot, SOURCE, width);
+                        (
+                            fault_expected(before.clone(), width, retry, bytes.len()),
+                            memory,
+                        )
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn readonly_and_cross_page_writes_do_not_partially_swap() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut count = 0;
+    for lse in [false, true] {
+        for width in [1, 2, 4, 8] {
+            let bytes = encoding(width, true, false);
+            let code = fixture.publish(fixture_code(lse, &bytes));
+            for (slot, protected) in write_positions(width) {
+                fixture.assert_memory_fault_and_retry(
+                    &code,
+                    FaultCase::write(slot, protected, width, "xchg-store"),
+                    |fixture| {
+                        let before = fault_input(fixture, slot);
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, slot, OLD, width);
+                        fixture.write_bytes(0, &memory);
+                        (before, memory)
+                    },
+                    |fixture, before| {
+                        let retry = OLD ^ 0xffff;
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, slot, retry, width);
+                        fixture.write_bytes(0, &memory);
+                        write_slot(&mut memory, slot, SOURCE, width);
+                        (
+                            fault_expected(before.clone(), width, retry, bytes.len()),
+                            memory,
+                        )
+                    },
+                );
+                count += 1;
+            }
+        }
+    }
+    eprintln!("x64 XCHG exact write faults and retries: {count}");
 }
 
 #[test]
@@ -351,7 +396,7 @@ fn high_byte_and_accumulator_short_forms_execute() {
             before.gpr[2] = OLD;
             before.gpr[3] = SOURCE;
             before.gpr[8] = 0xfeed_face_dead_beef;
-            before.deferred = old_flags();
+            before.deferred = DEFERRED_SUB;
             let old = read_part(&before, case.destination, case.width);
             let source = read_part(&before, case.source, case.width);
             let mut after = before.clone();

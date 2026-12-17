@@ -21,12 +21,14 @@ mod recovery;
 mod round;
 mod scalar;
 mod shifts;
-mod shuffle_bytes;
 mod sse41;
 mod ssse3;
 mod values;
 
-use super::x64_fixture::Fixture;
+pub(super) use super::x64_fixture::advance as finish;
+use super::x64_fixture::boundary::{BoundaryOptions, BoundarySnapshot, FrameCompare, TrapConfig};
+use super::x64_fixture::guard::{FaultCase, FaultPage, Guard};
+use super::x64_fixture::{Fixture, native_fp as native};
 use super::*;
 use cases::OperationCase;
 
@@ -72,11 +74,4 @@ pub(super) fn state(fixture: &Fixture) -> Frame {
     state.gpr[3] = SLOT;
     state.q = core::array::from_fn(|index| vector(index as u8, 0x91));
     state
-}
-
-pub(super) fn finish(before: &Frame, length: usize) -> Frame {
-    let mut result = before.clone();
-    result.pc += length as u64;
-    result.exit = ExitKind::Fallthrough.encode(0);
-    result
 }

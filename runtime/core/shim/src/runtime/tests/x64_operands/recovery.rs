@@ -1,3 +1,7 @@
+use super::super::x64_fixture::{
+    Fixture,
+    boundary::{BoundaryOptions, BoundarySnapshot, TrapConfig},
+};
 use super::*;
 use extension::Extension;
 use memory::MemoryCase;
@@ -212,35 +216,22 @@ impl RegisterCase {
 
 #[test]
 fn every_reachable_register_word_recovers_a_complete_before_or_after_instruction() {
-    let mut arena = Arena::new(4 << 20).unwrap();
-    let mut thread = ExecutionThread::new().unwrap();
+    let mut fixture = Fixture::new(65536);
+    let base = fixture.memory.base();
     let (mut captured, mut unreached) = (0, 0);
-    for case in RegisterCase::all() {
+    for mut case in RegisterCase::all() {
+        case.before.window_base = base;
+        case.expected.window_base = base;
         let artifact = artifact(&case.bytes);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = arena.publish(&trapped).unwrap();
-            let mut state = case.before.clone();
-            // SAFETY: Only the finite register fragment contains BRK; there is no guest memory.
-            match unsafe { thread.run(&code, &mut state, 0) }.unwrap() {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        case.name
-                    );
-                    case.check(&state);
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_frame(&state, &case.expected, case.undefined);
-                    unreached += 1;
-                }
-                stop => panic!("{} offset={offset}: {stop:?}", case.name),
-            }
-        }
+        let hit = fixture.for_each_trap_word(
+            &artifact,
+            TrapConfig::new(&case.name).capture_trapped(),
+            |_| (case.before.clone(), ()),
+            |_, _, state, _| case.check(&state),
+            |_, _, state, _| assert_frame(&state, &case.expected, case.undefined),
+        );
+        captured += hit;
+        unreached += artifact.code().len() / 4 - hit;
     }
     assert!(captured > 100);
     eprintln!("x64 operand register BRK captured={captured}; unreachable_not_passed={unreached}");
@@ -248,47 +239,31 @@ fn every_reachable_register_word_recovers_a_complete_before_or_after_instruction
 
 #[test]
 fn every_reachable_memory_word_recovers_committed_data_without_repeating_the_access() {
-    let mut arena = Arena::new(4 << 20).unwrap();
-    let mut thread = ExecutionThread::new().unwrap();
-    let mut memory = Bytes([0xc3; 4096]);
-    let base = memory.as_mut_ptr() as u64;
+    let mut fixture = Fixture::new(65536);
+    let base = fixture.memory.base();
     let (mut captured, mut unreached) = (0, 0);
     for case in MemoryCase::all() {
         let artifact = artifact(&case.bytes);
         let memory_end = case.memory_end(&artifact);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            memory.fill(0xc3);
-            memory[0x180..0x188].copy_from_slice(&0x8877_6655_4433_2280u64.to_le_bytes());
-            let before = case.input(base, 0x180);
-            let value = 0x8877_6655_4433_2280 & (u64::MAX >> (64 - case.from()));
-            let expected = case.expected(&before, value);
-            let mut data = memory.to_vec();
-            let mut state = before.clone();
-            let code = arena.publish(&artifact.with_trap(offset)).unwrap();
-            // SAFETY: The aligned array owns the full transfer; only the generated word is trapped.
-            match unsafe { thread.run(&code, &mut state, base) }.unwrap() {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        case.name
-                    );
-                    let committed = offset >= memory_end;
-                    assert_frame(&state, if committed { &expected } else { &before }, 0);
-                    if committed {
-                        case.committed_bytes(&before, &mut data);
-                    }
-                    assert_eq!(&memory[..], data, "{} offset={offset}", case.name);
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_frame(&state, &expected, 0);
-                    unreached += 1;
-                }
-                stop => panic!("{} offset={offset}: {stop:?}", case.name),
-            }
-        }
+        let hit = fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::exact(&case.name)
+                .with_commit_offset(memory_end)
+                .verify_completion(),
+            |fixture| {
+                fixture.write_bytes(0, &[0xc3; 4096]);
+                fixture.write(0x180, 0x8877_6655_4433_2280);
+                let before = case.input(base, 0x180);
+                let value = 0x8877_6655_4433_2280 & (u64::MAX >> (64 - case.from()));
+                let expected = case.expected(&before, value);
+                let before_memory = fixture.bytes();
+                let mut after_memory = before_memory.clone();
+                case.committed_bytes(&before, &mut after_memory);
+                BoundarySnapshot::memory(before, expected, before_memory, after_memory)
+            },
+        );
+        captured += hit;
+        unreached += artifact.code().len() / 4 - hit;
     }
     assert!(captured > 100);
     eprintln!("x64 operand memory BRK captured={captured}; unreachable_not_passed={unreached}");

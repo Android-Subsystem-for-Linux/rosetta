@@ -125,6 +125,16 @@ impl Guard {
         )
     }
 
+    pub fn load_fault_reference(&self, memory: &Reservation, slot: u64) -> Observation {
+        let offset = match self {
+            Self::Permission { offset, .. } | Self::EndOfFile { offset, .. } => *offset as u64,
+        };
+        let address = memory.base() + slot.max(offset);
+        // SAFETY: This byte lies in the fixture's retained guarded mapping. Guest
+        // execution is stopped and the serial test owns all access and oracle slots.
+        unsafe { native::reference(Access::Load, address as *mut u8, 0) }.unwrap()
+    }
+
     pub fn write_fault_reference(&self, memory: &Reservation, slot: u64) -> Observation {
         let offset = match self {
             Self::Permission { offset, .. } | Self::EndOfFile { offset, .. } => *offset as u64,
@@ -198,5 +208,151 @@ impl Guard {
             )
             .unwrap();
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::tests) enum FaultAccess {
+    Load,
+    Write,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime::tests) struct FaultCase<'a> {
+    pub slot: usize,
+    pub protected: usize,
+    pub width: usize,
+    pub page: FaultPage,
+    pub access: FaultAccess,
+    pub label: &'a str,
+}
+
+impl<'a> FaultCase<'a> {
+    pub const fn load(slot: usize, width: usize, page: FaultPage, label: &'a str) -> Self {
+        Self {
+            slot,
+            protected: slot & !4095,
+            width,
+            page,
+            access: FaultAccess::Load,
+            label,
+        }
+    }
+
+    pub const fn load_at(
+        slot: usize,
+        protected: usize,
+        width: usize,
+        page: FaultPage,
+        label: &'a str,
+    ) -> Self {
+        Self {
+            slot,
+            protected,
+            width,
+            page,
+            access: FaultAccess::Load,
+            label,
+        }
+    }
+
+    pub const fn write(slot: usize, protected: usize, width: usize, label: &'a str) -> Self {
+        Self {
+            slot,
+            protected,
+            width,
+            page: FaultPage::ReadOnly,
+            access: FaultAccess::Write,
+            label,
+        }
+    }
+
+    pub const fn write_page(
+        slot: usize,
+        protected: usize,
+        width: usize,
+        page: FaultPage,
+        label: &'a str,
+    ) -> Self {
+        Self {
+            slot,
+            protected,
+            width,
+            page,
+            access: FaultAccess::Write,
+            label,
+        }
+    }
+}
+
+pub(in crate::runtime::tests) fn write_positions_at(
+    base: usize,
+    width: usize,
+) -> Vec<(usize, usize)> {
+    let next = base + 0x1000;
+    let mut positions = vec![(base + 0x180, base)];
+    for prefix in 1..width {
+        positions.extend([(next - prefix, base), (next - prefix, next)]);
+    }
+    positions
+}
+
+pub(in crate::runtime::tests) fn write_positions(width: usize) -> Vec<(usize, usize)> {
+    write_positions_at(0x6000, width)
+}
+
+impl Fixture {
+    /// 安装受保护页、触发真实硬件缺页并与原生参考对照、恢复权限并返回恢复后的现场与预期内存。
+    pub fn run_guarded_fault(
+        &mut self,
+        code: &Executable,
+        case: FaultCase<'_>,
+        prepare: impl FnOnce(&mut Self) -> (Frame, Vec<u8>),
+    ) -> (Guard, Frame, Frame, Vec<u8>) {
+        let guard = Guard::new(&mut self.memory, case.protected, case.page);
+        let (before, mut memory) = prepare(self);
+        guard.arm(&mut self.memory);
+        let maps = guard.mappings(&self.memory);
+        let mut state = before.clone();
+        let stop = self.execute(code, &mut state);
+        let reference = match case.access {
+            FaultAccess::Load => guard.load_fault_reference(&self.memory, case.slot as u64),
+            FaultAccess::Write => guard.write_fault_reference(&self.memory, case.slot as u64),
+        };
+        guard.restore(&mut self.memory, &mut memory);
+        let Stop::Fault(fault) = stop else {
+            panic!("{}: {stop:?}", case.label)
+        };
+        guard.check(
+            &fault,
+            &reference,
+            case.slot as u64,
+            case.width,
+            case.label,
+            &maps,
+        );
+        (guard, before, state, memory)
+    }
+
+    /// 完整单指令缺页与重做验证：故障前状态与窗口内存精确不变，恢复权限并改写输入后重做精确提交。
+    pub fn assert_memory_fault_and_retry(
+        &mut self,
+        code: &Executable,
+        case: FaultCase<'_>,
+        prepare: impl FnOnce(&mut Self) -> (Frame, Vec<u8>),
+        retry: impl FnOnce(&mut Self, &Frame) -> (Frame, Vec<u8>),
+    ) {
+        let (_, before, mut state, memory) = self.run_guarded_fault(code, case, prepare);
+        assert_eq!(state, before, "{}", case.label);
+        assert_eq!(self.bytes(), memory, "{}", case.label);
+        let (after, after_memory) = retry(self, &before);
+        assert_eq!(
+            self.execute(code, &mut state),
+            Stop::Boundary(ExitKind::Fallthrough),
+            "{}",
+            case.label
+        );
+        assert_eq!(state, after, "{}", case.label);
+        assert_eq!(self.bytes(), after_memory, "{}", case.label);
     }
 }

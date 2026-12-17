@@ -1,3 +1,4 @@
+use super::x64_fixture::boundary::TrapConfig;
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -99,35 +100,30 @@ fn every_reachable_call_word_recovers_before_or_after_the_actual_stack_store() {
         CallCase::rip_relative(),
     ] {
         let artifact = Fixture::artifact(case.pc, &case.bytes, target());
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let mut state = fixture.prepare(&case);
-            let before = state.clone();
-            let mut memory = fixture.bytes();
-            let code = fixture.publish(artifact.with_trap(offset));
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        case.name
-                    );
-                    let committed = fixture.read(STACK - 8) == case.pc + case.bytes.len() as u64;
-                    let expected = if committed {
-                        memory[STACK as usize - 8..STACK as usize]
-                            .copy_from_slice(&(case.pc + case.bytes.len() as u64).to_le_bytes());
-                        Fixture::called(&before, case.target)
-                    } else {
-                        before
-                    };
-                    Fixture::recovered(&state, &expected, ExitKind::Call, case.bytes.len() as u8);
-                    assert_eq!(fixture.bytes(), memory, "{} offset={offset}", case.name);
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Call) => unreached += 1,
-                other => panic!("{} offset={offset}: {other:?}", case.name),
-            }
-        }
+        let hit = fixture.for_each_trap_word(
+            &artifact,
+            TrapConfig::new(case.name).with_exit(ExitKind::Call),
+            |fixture| {
+                let before = fixture.prepare(&case);
+                let memory = fixture.bytes();
+                (before.clone(), (before, memory))
+            },
+            |fixture, offset, state, (before, mut memory)| {
+                let committed = fixture.read(STACK - 8) == case.pc + case.bytes.len() as u64;
+                let expected = if committed {
+                    memory[STACK as usize - 8..STACK as usize]
+                        .copy_from_slice(&(case.pc + case.bytes.len() as u64).to_le_bytes());
+                    Fixture::called(&before, case.target)
+                } else {
+                    before
+                };
+                Fixture::recovered(&state, &expected, ExitKind::Call, case.bytes.len() as u8);
+                assert_eq!(fixture.bytes(), memory, "{} offset={offset}", case.name);
+            },
+            |_, _, _, _| {},
+        );
+        captured += hit;
+        unreached += artifact.code().len() / 4 - hit;
     }
     assert!(captured >= 16);
     eprintln!("x64 CALL BRK captured={captured}; unreachable_not_passed={unreached}");
@@ -140,33 +136,30 @@ fn every_reachable_ret_word_recovers_one_complete_architectural_state() {
     let mut unreached = 0;
     for (bytes, pop) in [(vec![0xc3], 0), (vec![0xc2, 0xff, 0xff], 0xffff)] {
         let artifact = Fixture::artifact(PC, &bytes, target());
-        for offset in (0..artifact.code().len()).step_by(4) {
-            fixture.write(STACK, 0x7fff_9876_4321);
-            let mut state = fixture.state(PC, STACK);
-            let before = state.clone();
-            let after = Fixture::returned(&before, 0x7fff_9876_4321, pop);
-            let memory = fixture.bytes();
-            let code = fixture.publish(artifact.with_trap(offset));
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "pop={pop:#x} offset={offset}"
-                    );
-                    let expected = if state.pc == before.pc {
-                        &before
-                    } else {
-                        &after
-                    };
-                    Fixture::recovered(&state, expected, ExitKind::Return, bytes.len() as u8);
-                    assert_eq!(fixture.bytes(), memory);
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Return) => unreached += 1,
-                other => panic!("pop={pop:#x} offset={offset}: {other:?}"),
-            }
-        }
+        let label = format!("pop={pop:#x}");
+        let hit = fixture.for_each_trap_word(
+            &artifact,
+            TrapConfig::new(&label).with_exit(ExitKind::Return),
+            |fixture| {
+                fixture.write(STACK, 0x7fff_9876_4321);
+                let before = fixture.state(PC, STACK);
+                let after = Fixture::returned(&before, 0x7fff_9876_4321, pop);
+                let memory = fixture.bytes();
+                (before.clone(), (before, after, memory))
+            },
+            |fixture, _, state, (before, after, memory)| {
+                let expected = if state.pc == before.pc {
+                    &before
+                } else {
+                    &after
+                };
+                Fixture::recovered(&state, expected, ExitKind::Return, bytes.len() as u8);
+                assert_eq!(fixture.bytes(), memory);
+            },
+            |_, _, _, _| {},
+        );
+        captured += hit;
+        unreached += artifact.code().len() / 4 - hit;
     }
     assert!(captured >= 12);
     eprintln!("x64 RET BRK captured={captured}; unreachable_not_passed={unreached}");

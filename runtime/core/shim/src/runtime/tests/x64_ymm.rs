@@ -1,7 +1,12 @@
 //! 256 位 YMM 的双半部、合并结果与精确状态提交。
-use super::x64_fixture::Fixture;
+use super::x64_fixture::boundary::{BoundaryOptions, BoundarySnapshot, TrapConfig};
+use super::x64_fixture::{Fixture, native_fp as native};
 use super::x64_simd::{CAPACITY, PC, finish, state};
 use super::*;
+
+fn same_native(actual: &Frame, expected: &Frame) -> bool {
+    native(actual.clone()) == native(expected.clone())
+}
 
 mod blend;
 mod duplicate;
@@ -224,34 +229,8 @@ fn every_brk_recovers_original_or_complete(
     memory: Option<(usize, &[u8], &[u8])>,
 ) {
     let artifact = Fixture::artifact(PC, bytes, target());
-    let mut completed = 0;
-    for offset in (0..artifact.code().len()).step_by(4) {
-        if let Some((address, original, _)) = memory {
-            fixture.write_bytes(address, original);
-        }
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        let committed = match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "{name} offset={offset}");
-                if actual == *expected {
-                    true
-                } else {
-                    assert_eq!(
-                        &actual, before,
-                        "partial vector commit: {name} offset={offset}"
-                    );
-                    false
-                }
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => {
-                assert_eq!(&actual, expected, "{name} offset={offset}");
-                true
-            }
-            other => panic!("{name} offset={offset}: {other:?}"),
-        };
+    let completed = std::cell::Cell::new(0usize);
+    let check_memory = |fixture: &Fixture, offset: usize, committed: bool| {
         if let Some((address, original, after)) = memory {
             assert_eq!(original.len(), after.len(), "{name} memory model length");
             let wanted = if committed { after } else { original };
@@ -261,8 +240,36 @@ fn every_brk_recovers_original_or_complete(
                 "partial memory commit: {name} offset={offset}"
             );
         }
-        completed += usize::from(committed);
-    }
+    };
+    fixture.for_each_trap_word(
+        &artifact,
+        TrapConfig::new(name).capture_trapped(),
+        |fixture| {
+            if let Some((address, original, _)) = memory {
+                fixture.write_bytes(address, original);
+            }
+            (before.clone(), ())
+        },
+        |fixture, offset, actual, ()| {
+            let committed = if actual == *expected {
+                true
+            } else {
+                assert_eq!(
+                    &actual, before,
+                    "partial vector commit: {name} offset={offset}"
+                );
+                false
+            };
+            check_memory(fixture, offset, committed);
+            completed.set(completed.get() + usize::from(committed));
+        },
+        |fixture, offset, actual, ()| {
+            assert_eq!(&actual, expected, "{name} offset={offset}");
+            check_memory(fixture, offset, true);
+            completed.set(completed.get() + 1);
+        },
+    );
+    let completed = completed.get();
     assert!(completed > 0, "{name} produced no committed recovery point");
     eprintln!("YMM {name} BRK committed={completed}");
 }

@@ -138,11 +138,6 @@ fn scalar_expected(
     after
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
 fn instruction(double: bool, memory: bool) -> Vec<u8> {
     encoding(
         if double { Some(0x66) } else { None },
@@ -359,40 +354,16 @@ fn sqrt_memory_commit_is_exact() {
     for precise in [true, false] {
         let mut fixture = Fixture::new(CAPACITY);
         let artifact = Fixture::artifact(PC, &instruction, target().with_x64_fast_nan(!precise));
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         let mut input = [0_u8; 16];
         for lane in 0..4 {
             input[lane * 4..lane * 4 + 4].copy_from_slice(&case.input.to_le_bytes()[..4]);
         }
         fixture.write_bytes(SLOT as usize, &input);
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let before = state(&fixture);
-            let mut actual = before.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(
-                    native(actual),
-                    native(expected(
-                        &before,
-                        instruction.len(),
-                        case,
-                        0,
-                        Width::Word,
-                        precise,
-                    ))
-                );
-            } else {
-                assert_eq!(native(actual), native(before));
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::NATIVE_FP, |fixture| {
+            let before = state(fixture);
+            let after = expected(&before, instruction.len(), case, 0, Width::Word, precise);
+            (before, after)
+        });
     }
 }
 
@@ -403,35 +374,11 @@ fn scalar_sqrt_memory_commit_preserves_high_lanes_at_either_side() {
     for precise in [true, false] {
         let mut fixture = Fixture::new(CAPACITY);
         let artifact = Fixture::artifact(PC, &instruction, target().with_x64_fast_nan(!precise));
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes()[..4]);
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let before = state(&fixture);
-            let mut actual = before.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(
-                    native(actual),
-                    native(scalar_expected(
-                        &before,
-                        instruction.len(),
-                        case,
-                        0,
-                        Width::Word,
-                        precise,
-                    ))
-                );
-            } else {
-                assert_eq!(native(actual), native(before));
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::NATIVE_FP, |fixture| {
+            let before = state(fixture);
+            let after = scalar_expected(&before, instruction.len(), case, 0, Width::Word, precise);
+            (before, after)
+        });
     }
 }

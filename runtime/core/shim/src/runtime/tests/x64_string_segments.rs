@@ -1,7 +1,9 @@
 //! 字符串的 FS/GS 只作用于源，地址宽度只截断偏移；目的始终使用 ES 的零基址。
 mod faults;
-mod recovery;
-use super::x64_fixture::Fixture;
+use super::x64_fixture::{
+    Fixture,
+    boundary::{BoundaryOptions, BoundarySnapshot},
+};
 use super::*;
 use crate::{ir::Tls, runtime::memory::Reservation};
 
@@ -248,5 +250,40 @@ fn address_override_truncates_the_index_before_adding_the_full_segment_base() {
             Stop::Boundary(ExitKind::Fallthrough)
         );
         assert_eq!(actual, expected, "{segment:?}");
+    }
+}
+
+#[test]
+fn every_segmented_word_preserves_the_original_offset_and_commit_side() {
+    let mut fixture = Fixture::new(128 * 1024);
+    for kind in [Kind::Move, Kind::Load, Kind::Compare] {
+        for segment in [Tls::Fs, Tls::Gs] {
+            for width in [2, 8] {
+                let case = Case {
+                    kind,
+                    segment,
+                    width,
+                    repeat: false,
+                    address32: true,
+                    backward: false,
+                };
+                let artifact = Fixture::artifact(PC, &case.bytes(), target());
+                let label = format!("{kind:?}-{segment:?}-{width}");
+                let captured = fixture.every_word_matches_boundary(
+                    &artifact,
+                    BoundaryOptions::exact(&label).verify_completion(),
+                    |fixture| {
+                        let (before, memory) = case.prepare(fixture, 3);
+                        let mut after_memory = memory.clone();
+                        let after = case.expected(&before, 3, &mut after_memory);
+                        BoundarySnapshot::memory(before, after, memory, after_memory)
+                    },
+                );
+                eprintln!(
+                    "{label} BRK captured={captured} unreachable={}",
+                    artifact.code().len() / 4 - captured
+                );
+            }
+        }
     }
 }

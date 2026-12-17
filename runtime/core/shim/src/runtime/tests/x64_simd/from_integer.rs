@@ -90,11 +90,6 @@ fn inputs(from: Width) -> [u64; 12] {
     }
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
 /// `precise` 为 false 时是默认的原生路径：FPCR 已跟随 MXCSR，异常全部不屏蔽也不交付
 /// `#XM`，MXCSR 不累计状态，结果值仍由同一模型决定。
 fn check(raw: u64, from: Width, to: Width, rounding: u64, memory: bool, precise: bool) {

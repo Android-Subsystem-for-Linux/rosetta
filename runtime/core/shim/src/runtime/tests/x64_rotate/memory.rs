@@ -74,12 +74,7 @@ fn zero_count_memory_reads_preserve_old_record_without_write() {
             before.gpr[3] = SLOT as u64;
             before.gpr[1] = 0;
             before.flags = 0x202;
-            before.deferred = [
-                0,
-                1,
-                u64::from(u32::MAX),
-                crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-            ];
+            before.deferred = DEFERRED_SUB;
             let mut after = before.clone();
             after.materialize_flags().unwrap();
             after = finish(after, bytes_code.len());

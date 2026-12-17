@@ -5,7 +5,7 @@ fn setcc_covers_all_conditions_and_preserves_register_high_bytes() {
     let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
     for code in 0..16 {
-        for &flags in model::FLAGS {
+        for &flags in FLAGS {
             for form in 0..3 {
                 let bytes = [0x0f, 0x90 | code, [0xc0, 0xc4, 0x00][form]];
                 let executable = fixture.code(PC, &bytes);
@@ -51,7 +51,7 @@ fn cmovcc_covers_all_conditions_widths_and_source_forms() {
     let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
     for code in 0..16 {
-        for &flags in model::FLAGS {
+        for &flags in FLAGS {
             for width in [2, 4, 8] {
                 for memory_source in [false, true] {
                     let mut bytes = match width {
@@ -117,10 +117,10 @@ fn conditions_use_and_preserve_the_preceding_deferred_record() {
             write_width(
                 &mut expected,
                 2,
-                u64::from(condition(model::add_byte_flags(left, right), code)),
+                u64::from(condition(add_byte_flags(left, right), code)),
                 1,
             );
-            if condition(model::add_byte_flags(left, right), code) {
+            if condition(add_byte_flags(left, right), code) {
                 expected.gpr[3] = (SOURCE as u32) as u64;
             }
             expected = finish(expected, bytes.len());
@@ -286,12 +286,12 @@ fn setcc_after_known_flags_writes_high_bytes_and_memory() {
                 expected.gpr[0] = (DATA & !255) | result;
                 expected.flags = 0x202 | flags;
                 let value = u64::from(condition(flags, cc));
-                let mut stored = SOURCE;
-                if memory {
-                    stored = (SOURCE & !255) | value;
+                let stored = if memory {
+                    (SOURCE & !255) | value
                 } else {
                     expected.gpr[2] = (DATA & !0xff00) | value << 8;
-                }
+                    SOURCE
+                };
                 expected = finish(expected, bytes.len());
                 assert_eq!(
                     fixture.execute(&code, &mut initial),

@@ -88,26 +88,12 @@ fn partial_load_trap_before_and_after_memory_commit_is_exact() {
         let mut fixture = Fixture::new(CAPACITY);
         let bytes = encoding(true, false, double);
         let artifact = Fixture::artifact(PC, &bytes, target());
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         let input = [2, 4, 6, 8, 10, 12, 14, 16];
         fixture.write_bytes(SLOT as usize, &input);
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let mut state = state(&fixture);
-            let before = state.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut state) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(state, expected_load(&before, true, input, bytes.len()));
-            } else {
-                assert_eq!(state, before);
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::Exact, |fixture| {
+            let before = state(fixture);
+            let after = expected_load(&before, true, input, bytes.len());
+            (before, after)
+        });
     }
 }

@@ -13,33 +13,13 @@ pub(super) const KINDS: [BitTestKind; 3] = [
 ];
 
 pub(super) fn encoding(kind: BitTestKind, width: usize, memory: bool, locked: bool) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if locked {
-        bytes.push(0xf0);
-    }
-    if width == 2 {
-        bytes.push(0x66);
-    }
-    if width == 8 {
-        bytes.push(0x48);
-    }
     let opcode = match kind {
         BitTestKind::Test => 0xa3,
         BitTestKind::Set => 0xab,
         BitTestKind::Reset => 0xb3,
         BitTestKind::Complement => 0xbb,
     };
-    bytes.extend([0x0f, opcode, if memory { 0x13 } else { 0xd3 }]);
-    bytes
-}
-
-pub(super) fn deferred() -> [u64; 4] {
-    [
-        0,
-        1,
-        u64::from(u32::MAX),
-        crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-    ]
+    legacy(locked, width, &[0x0f, opcode], modrm(2, 3, memory))
 }
 
 pub(super) fn evaluate(
@@ -73,29 +53,13 @@ pub(super) fn immediate_encoding(
     memory: bool,
     locked: bool,
 ) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if locked {
-        bytes.push(0xf0);
-    }
-    if width == 2 {
-        bytes.push(0x66);
-    }
-    if width == 8 {
-        bytes.push(0x48);
-    }
-    let extension = match kind {
+    let ext = match kind {
         BitTestKind::Test => 4,
         BitTestKind::Set => 5,
         BitTestKind::Reset => 6,
         BitTestKind::Complement => 7,
     };
-    bytes.extend([
-        0x0f,
-        0xba,
-        (extension << 3) | if memory { 3 } else { 0xc3 },
-        0xff,
-    ]);
-    bytes
+    legacy_imm(locked, width, &[0x0f, 0xba], modrm(ext, 3, memory), &[0xff])
 }
 
 pub(super) fn expected(
@@ -136,7 +100,7 @@ fn register_forms_mask_offsets_and_replace_only_cf() {
                     let mut before = fixture.state(PC, STACK);
                     before.gpr[2] = offset as u64;
                     before.gpr[3] = old;
-                    before.deferred = deferred();
+                    before.deferred = DEFERRED_SUB;
                     let mut materialized = before.clone();
                     materialized.materialize_flags().unwrap();
                     let (result, flags) = evaluate(kind, old, offset, width, materialized.flags);
@@ -174,7 +138,7 @@ fn consecutive_bit_tests_replace_the_previous_cf_patch() {
         before.gpr[3] = 1;
         before.flags = 0x242;
         before.deferred = if original_deferred {
-            deferred()
+            DEFERRED_SUB
         } else {
             [0; 4]
         };
@@ -215,7 +179,7 @@ fn memory_forms_cover_signed_offsets_backends_and_lock() {
                             let mut before = fixture.state(PC, STACK);
                             before.gpr[2] = offset as u64;
                             before.gpr[3] = slot as u64;
-                            before.deferred = deferred();
+                            before.deferred = DEFERRED_SUB;
                             let mut materialized = before.clone();
                             materialized.materialize_flags().unwrap();
                             let (result, flags) =
@@ -261,7 +225,7 @@ fn immediate_forms_ignore_high_offset_bits_for_memory_address() {
                         let mut before = fixture.state(PC, STACK);
                         before.gpr[2] = 0x5555_5555_5555_5555;
                         before.gpr[3] = if memory { SLOT + 1 } else { OLD };
-                        before.deferred = deferred();
+                        before.deferred = DEFERRED_SUB;
                         let (mut after, result) =
                             expected(&before, kind, OLD, 0xff, width, bytes.len());
                         if !memory {
@@ -300,7 +264,7 @@ fn memory_half_offsets_sign_extend_the_low_sixteen_bits() {
             let mut before = fixture.state(PC, STACK);
             before.gpr[2] = 0xffff;
             before.gpr[3] = SLOT + 1;
-            before.deferred = deferred();
+            before.deferred = DEFERRED_SUB;
             let (after, result) = expected(&before, kind, OLD, bit, 2, bytes.len());
             let mut expected_memory = fixture.bytes();
             expected_memory[address..address + 2].copy_from_slice(&result.to_le_bytes()[..2]);
@@ -318,6 +282,7 @@ fn memory_half_offsets_sign_extend_the_low_sixteen_bits() {
 
 #[test]
 fn every_reachable_bit_test_word_commits_once_with_only_cf_changed() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for lse in [false, true] {
         for kind in KINDS {
@@ -328,67 +293,39 @@ fn every_reachable_bit_test_word_commits_once_with_only_cf_changed() {
                     }
                     let bytes = encoding(kind, 4, memory, memory);
                     let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
-                    let mut fixture = Fixture::new(CAPACITY);
                     let slot = if unaligned { SLOT + 1 } else { SLOT };
-                    for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-                        if index != 0 && index % 16 == 0 {
-                            drop(fixture);
-                            fixture = Fixture::new(CAPACITY);
-                        }
-                        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
-                        let mut before = fixture.state(PC, STACK);
-                        before.gpr[2] = 3;
-                        before.gpr[3] = if memory { slot } else { OLD };
-                        before.deferred = deferred();
-                        let mut materialized = before.clone();
-                        materialized.materialize_flags().unwrap();
-                        let (result, flags) = evaluate(kind, OLD, 3, 4, materialized.flags);
-                        let mut after = before.clone();
-                        if !memory {
-                            write_width(&mut after, 3, result, 4);
-                        }
-                        after.flags = flags;
-                        after.deferred = [0; 4];
-                        after = finish(after, bytes.len());
-                        let original_memory = fixture.bytes();
-                        let mut committed_memory = original_memory.clone();
-                        if memory {
-                            committed_memory[slot as usize..slot as usize + 4]
-                                .copy_from_slice(&result.to_le_bytes()[..4]);
-                        }
-                        let code = fixture.publish(artifact.with_trap(offset));
-                        let mut state = before.clone();
-                        match fixture.execute(&code, &mut state) {
-                            Stop::Fault(fault) => {
-                                assert_eq!(fault.signal(), libc::SIGTRAP);
-                                let committed = state.pc == after.pc;
-                                assert_eq!(
-                                    architectural(state.clone()),
-                                    architectural(
-                                        (if committed { &after } else { &before }).clone()
-                                    ),
-                                    "lse={lse} {kind:?} memory={memory} unaligned={unaligned} offset={offset}"
-                                );
-                                assert_eq!(
-                                    &fixture.bytes(),
-                                    if committed {
-                                        &committed_memory
-                                    } else {
-                                        &original_memory
-                                    },
-                                    "lse={lse} {kind:?} memory={memory} unaligned={unaligned} offset={offset}"
-                                );
-                                captured += 1;
+                    let label = format!("lse={lse} {kind:?} memory={memory} unaligned={unaligned}");
+                    captured += fixture.every_word_matches_boundary(
+                        &artifact,
+                        BoundaryOptions::architectural(&label),
+                        |fixture| {
+                            fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
+                            let mut before = fixture.state(PC, STACK);
+                            before.gpr[2] = 3;
+                            before.gpr[3] = if memory { slot } else { OLD };
+                            before.deferred = DEFERRED_SUB;
+                            let (mut after, result) =
+                                expected(&before, kind, OLD, 3, 4, bytes.len());
+                            if !memory {
+                                write_width(&mut after, 3, result, 4);
                             }
-                            Stop::Boundary(ExitKind::Fallthrough) => {}
-                            other => panic!("unexpected bit test stop: {other:?}"),
-                        }
-                    }
+                            let original_memory = fixture.bytes();
+                            let mut committed_memory = original_memory.clone();
+                            if memory {
+                                write_slot(&mut committed_memory, slot as usize, result, 4);
+                            }
+                            BoundarySnapshot::memory(
+                                before,
+                                after,
+                                original_memory,
+                                committed_memory,
+                            )
+                        },
+                    );
                 }
             }
         }
     }
-    assert!(captured > 0);
     eprintln!("x64 bit test BRK captured={captured}");
 }
 
@@ -453,33 +390,10 @@ fn real_threads_do_not_lose_set_or_reset_updates() {
     }
 }
 
-pub(super) fn condition(flags: u64, condition: u8) -> bool {
-    let bit = |index| flags & (1u64 << index) != 0u64;
-    match condition {
-        0 => bit(11),
-        1 => !bit(11),
-        2 => bit(0),
-        3 => !bit(0),
-        4 => bit(6),
-        5 => !bit(6),
-        6 => bit(0) || bit(6),
-        7 => !bit(0) && !bit(6),
-        8 => bit(7),
-        9 => !bit(7),
-        10 => bit(2),
-        11 => !bit(2),
-        12 => bit(7) != bit(11),
-        13 => bit(7) == bit(11),
-        14 => bit(6) || bit(7) != bit(11),
-        15 => !bit(6) && bit(7) == bit(11),
-        _ => unreachable!(),
-    }
-}
-
 #[test]
 fn every_condition_replaces_cf_for_each_deferred_family() {
     let records = [
-        deferred(),
+        DEFERRED_SUB,
         [0x80, 1, 0, ShiftKind::Left.flag_tag(Width::Byte)],
         [1, 0, 0, MultiplyKind::Unsigned.flag_tag(Width::Byte)],
         [0, 0, 0, BitCountKind::Popcount.flag_tag(Width::Word)],
@@ -553,7 +467,7 @@ fn every_condition_observes_new_cf_and_original_other_flags() {
                         before.gpr[3] = old;
                         before.flags = original_flags;
                         before.deferred = if original_deferred {
-                            deferred()
+                            DEFERRED_SUB
                         } else {
                             [0; 4]
                         };

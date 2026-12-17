@@ -5,36 +5,29 @@ use locked_binary::{OLD, SOURCE, immediate};
 pub(super) const KINDS: [CarryBinaryKind; 2] = [CarryBinaryKind::Add, CarryBinaryKind::Subtract];
 
 pub(super) fn encoding(kind: CarryBinaryKind, width: usize, immediate_form: bool) -> Vec<u8> {
-    let mut bytes = vec![0xf0];
-    if width == 2 {
-        bytes.push(0x66);
-    }
-    if width == 8 {
-        bytes.push(0x48);
-    }
     if immediate_form {
-        bytes.extend([
-            if width == 1 { 0x80 } else { 0x81 },
-            (if kind == CarryBinaryKind::Add { 2 } else { 3 } << 3) | 3,
-        ]);
-        bytes.extend([0xef, 0xbe, 0xad, 0xde].iter().take(if width == 1 {
+        let ext = if kind == CarryBinaryKind::Add { 2 } else { 3 };
+        let len = if width == 1 {
             1
         } else if width == 2 {
             2
         } else {
             4
-        }));
-    } else {
-        bytes.extend([
-            (if kind == CarryBinaryKind::Add {
-                0x10
-            } else {
-                0x18
-            }) + u8::from(width != 1),
-            0x13,
-        ]);
+        };
+        return legacy_imm(
+            true,
+            width,
+            &[if width == 1 { 0x80 } else { 0x81 }],
+            modrm(ext, 3, true),
+            &[0xef, 0xbe, 0xad, 0xde][..len],
+        );
     }
-    bytes
+    let opcode = (if kind == CarryBinaryKind::Add {
+        0x10
+    } else {
+        0x18
+    }) + u8::from(width != 1);
+    legacy(true, width, &[opcode], 0x13)
 }
 
 pub(super) fn input(fixture: &Fixture, slot: u64, right: u64, carry: u64) -> Frame {
@@ -189,94 +182,100 @@ fn unaligned_locked_carry_preserves_neighbors() {
     }
 }
 
+fn check_locked_carry_traps(
+    fixture: &mut Fixture,
+    kind: CarryBinaryKind,
+    lse: bool,
+    slot: u64,
+    carry: u64,
+    verify_completion: bool,
+    label: &str,
+) -> usize {
+    let bytes = encoding(kind, 4, false);
+    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
+    let normal = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+    fixture.for_each_trap_word(
+        &artifact,
+        TrapConfig::new(label),
+        |fixture| {
+            fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
+            let before = input(fixture, slot, SOURCE, carry);
+            let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
+            let original_memory = fixture.bytes();
+            let mut committed_memory = original_memory.clone();
+            write_slot(&mut committed_memory, slot as usize, result, 4);
+            (
+                before.clone(),
+                (before, after, original_memory, committed_memory),
+            )
+        },
+        |fixture, offset, mut state, (before, after, original_memory, committed_memory)| {
+            let committed = state.pc == after.pc;
+            assert_eq!(
+                architectural(state.clone()),
+                architectural((if committed { &after } else { &before }).clone()),
+                "{label} offset={offset}"
+            );
+            assert_eq!(
+                &fixture.bytes(),
+                if committed {
+                    &committed_memory
+                } else {
+                    &original_memory
+                },
+                "{label} offset={offset}"
+            );
+            if !committed {
+                assert_eq!(
+                    execute(
+                        fixture,
+                        &normal,
+                        &mut state,
+                        &format!("retry {label} offset={offset}")
+                    ),
+                    Stop::Boundary(ExitKind::Fallthrough),
+                    "retry {label} offset={offset}"
+                );
+                assert_eq!(state, after, "retry {label} offset={offset}");
+                assert_eq!(
+                    fixture.bytes(),
+                    committed_memory,
+                    "retry {label} offset={offset}"
+                );
+            }
+        },
+        |fixture, offset, state, (_, after, _, committed_memory)| {
+            if verify_completion {
+                assert_eq!(state, after, "{label} offset={offset}");
+                assert_eq!(fixture.bytes(), committed_memory, "{label} offset={offset}");
+            }
+        },
+    )
+}
+
 #[test]
 fn every_reachable_locked_carry_word_commits_once_with_old_cf() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for lse in [false, true] {
         for kind in KINDS {
             for unaligned in [false, true] {
+                let slot = if unaligned { SLOT + 1 } else { SLOT };
                 for carry in [0, 1] {
-                    let bytes = encoding(kind, 4, false);
-                    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
-                    let mut fixture = Fixture::new(CAPACITY);
-                    let slot = if unaligned { SLOT + 1 } else { SLOT };
-                    for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-                        if index != 0 && index % 16 == 0 {
-                            drop(fixture);
-                            fixture = Fixture::new(CAPACITY);
-                        }
-                        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
-                        let before = input(&fixture, slot, SOURCE, carry);
-                        let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
-                        let original_memory = fixture.bytes();
-                        let mut committed_memory = original_memory.clone();
-                        committed_memory[slot as usize..slot as usize + 4]
-                            .copy_from_slice(&result.to_le_bytes()[..4]);
-                        let code = fixture.publish(artifact.with_trap(offset));
-                        let mut state = before.clone();
-                        match execute(
-                            &mut fixture,
-                            &code,
-                            &mut state,
-                            &format!(
-                                "trap lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
-                            ),
-                        ) {
-                            Stop::Fault(fault) => {
-                                assert_eq!(fault.signal(), libc::SIGTRAP);
-                                let committed = state.pc == after.pc;
-                                assert_eq!(
-                                    architectural(state.clone()),
-                                    architectural(
-                                        (if committed { &after } else { &before }).clone()
-                                    ),
-                                    "lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
-                                );
-                                assert_eq!(
-                                    &fixture.bytes(),
-                                    if committed {
-                                        &committed_memory
-                                    } else {
-                                        &original_memory
-                                    },
-                                    "lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
-                                );
-                                if !committed {
-                                    let normal = fixture.publish(Fixture::artifact(
-                                        PC,
-                                        &bytes,
-                                        Fixture::x64_target(lse),
-                                    ));
-                                    assert_eq!(
-                                        execute(
-                                            &mut fixture,
-                                            &normal,
-                                            &mut state,
-                                            &format!(
-                                                "retry lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
-                                            ),
-                                        ),
-                                        Stop::Boundary(ExitKind::Fallthrough),
-                                        "retry lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
-                                    );
-                                    assert_eq!(state, after, "retry offset={offset}");
-                                    assert_eq!(
-                                        fixture.bytes(),
-                                        committed_memory,
-                                        "retry offset={offset}"
-                                    );
-                                }
-                                captured += 1;
-                            }
-                            Stop::Boundary(ExitKind::Fallthrough) => {}
-                            other => panic!("unexpected LOCK carry stop: {other:?}"),
-                        }
-                    }
+                    let label = format!("lse={lse} {kind:?} unaligned={unaligned} cf={carry}");
+                    captured += check_locked_carry_traps(
+                        &mut fixture,
+                        kind,
+                        lse,
+                        slot,
+                        carry,
+                        false,
+                        &label,
+                    );
                 }
             }
         }
     }
-    assert!(captured > 0);
     eprintln!("x64 LOCK ADC/SBB BRK captured={captured}");
 }
 
@@ -342,70 +341,94 @@ fn straight_line_binary_cf_fast_path_matches_generic_execution() {
 
 #[test]
 fn repeated_generic_capture_traps_keep_flags_and_retry_states_valid() {
-    let kind = CarryBinaryKind::Add;
-    let lse = false;
-    let carry = 1;
-    let bytes = encoding(kind, 4, false);
-    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
+    let mut fixture = Fixture::new(CAPACITY);
     for round in 0..100 {
-        let mut fixture = Fixture::new(CAPACITY);
-        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-            if index != 0 && index % 16 == 0 {
-                drop(fixture);
-                fixture = Fixture::new(CAPACITY);
-            }
-            fixture.write(SLOT, OLD);
-            let before = input(&fixture, SLOT, SOURCE, carry);
-            let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
-            let original_memory = fixture.bytes();
-            let mut committed_memory = original_memory.clone();
-            committed_memory[SLOT as usize..SLOT as usize + 4]
-                .copy_from_slice(&result.to_le_bytes()[..4]);
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut state = before.clone();
-            let details = format!("round={round} offset={offset}");
-            match execute(&mut fixture, &code, &mut state, &details) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{details}");
-                    let committed = state.pc == after.pc;
-                    assert_eq!(
-                        architectural(state.clone()),
-                        architectural((if committed { &after } else { &before }).clone()),
-                        "{details}"
-                    );
-                    assert_eq!(
-                        &fixture.bytes(),
-                        if committed {
-                            &committed_memory
-                        } else {
-                            &original_memory
+        let label = format!("round={round}");
+        check_locked_carry_traps(
+            &mut fixture,
+            CarryBinaryKind::Add,
+            false,
+            SLOT,
+            1,
+            true,
+            &label,
+        );
+    }
+    eprintln!("x64 generic CF capture: 100 complete trap/retry rounds");
+}
+
+#[test]
+fn load_faults_preserve_old_cf_memory_and_allow_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let slot = SLOT as usize;
+    for lse in [false, true] {
+        for kind in KINDS {
+            for width in [1, 2, 4, 8] {
+                let bytes = encoding(kind, width, false);
+                let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+                for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::load(slot, width, page, "locked-carry-load"),
+                        |fixture| {
+                            let before = input(fixture, SLOT, SOURCE, 1);
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, OLD, width);
+                            fixture.write_bytes(0, &memory);
+                            (before, memory)
                         },
-                        "{details}"
+                        |fixture, before| {
+                            let retry = OLD ^ 0xffff;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, retry, width);
+                            fixture.write_bytes(0, &memory);
+                            let (after, result) = expected(before, kind, retry, width, bytes.len());
+                            write_slot(&mut memory, slot, result, width);
+                            (after, memory)
+                        },
                     );
-                    if !committed {
-                        let normal = fixture.publish(Fixture::artifact(
-                            PC,
-                            &bytes,
-                            Fixture::x64_target(lse),
-                        ));
-                        assert_eq!(
-                            execute(&mut fixture, &normal, &mut state, &details),
-                            Stop::Boundary(ExitKind::Fallthrough),
-                            "{details}"
-                        );
-                        assert_eq!(state, after, "{details}");
-                        assert_eq!(fixture.bytes(), committed_memory, "{details}");
-                    }
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(state, after, "{details}");
-                    assert_eq!(fixture.bytes(), committed_memory, "{details}");
-                }
-                other => panic!("{details}: {other:?}"),
             }
         }
     }
-    eprintln!("x64 generic CF capture: 100 complete trap/retry rounds");
+}
+
+#[test]
+fn readonly_and_cross_page_writes_preserve_old_cf_and_memory() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut count = 0;
+    for lse in [false, true] {
+        for kind in KINDS {
+            for width in [1, 2, 4, 8] {
+                let bytes = encoding(kind, width, false);
+                let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+                for (slot, protected) in write_positions(width) {
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::write(slot, protected, width, "locked-carry-store"),
+                        |fixture| {
+                            let before = input(fixture, slot as u64, SOURCE, 1);
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, OLD, width);
+                            fixture.write_bytes(0, &memory);
+                            (before, memory)
+                        },
+                        |fixture, before| {
+                            let retry = OLD ^ 0xffff;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, retry, width);
+                            fixture.write_bytes(0, &memory);
+                            let (after, result) = expected(before, kind, retry, width, bytes.len());
+                            write_slot(&mut memory, slot, result, width);
+                            (after, memory)
+                        },
+                    );
+                    count += 1;
+                }
+            }
+        }
+    }
+    eprintln!("x64 LOCK ADC/SBB exact write faults and retries: {count}");
 }
 
 #[test]

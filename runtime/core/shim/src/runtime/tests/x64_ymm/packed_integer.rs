@@ -1,15 +1,6 @@
 //! CVTPD2DQ/CVTTPD2DQ 的逐 lane 舍入、indefinite 与精确恢复。
 use super::*;
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
-fn same_native(actual: &Frame, expected: &Frame) -> bool {
-    native(actual.clone()) == native(expected.clone())
-}
-
 fn execute_integer(
     fixture: &mut Fixture,
     before: &Frame,
@@ -35,34 +26,16 @@ fn every_integer_brk(
     compile_target: crate::target::Target,
 ) {
     let artifact = Fixture::artifact(PC, bytes, compile_target);
-    for offset in (0..artifact.code().len()).step_by(4) {
-        fixture.write_bytes(0x2000, original);
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                assert!(
-                    same_native(&actual, before) || same_native(&actual, expected),
-                    "partial PD2DQ commit at {offset}: pc={:x}/{:x} q2={:02x?}/{:02x?} q18={:02x?}/{:02x?} mxcsr={:x}/{:x} fpsr={:x}/{:x}",
-                    actual.pc,
-                    expected.pc,
-                    actual.q[2],
-                    expected.q[2],
-                    actual.q[18],
-                    expected.q[18],
-                    actual.mxcsr,
-                    expected.mxcsr,
-                    actual.fpsr,
-                    expected.fpsr,
-                );
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => assert!(same_native(&actual, expected)),
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+    fixture.every_word_matches_boundary(
+        &artifact,
+        BoundaryOptions::native_fp("packed-integer")
+            .verify_completion()
+            .capture_trapped(),
+        |fixture| {
+            fixture.write_bytes(0x2000, original);
+            BoundarySnapshot::registers(before.clone(), expected.clone())
+        },
+    );
 }
 
 fn nearest(value: f64) -> f64 {

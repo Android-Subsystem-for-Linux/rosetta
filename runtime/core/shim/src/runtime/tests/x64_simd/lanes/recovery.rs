@@ -1,5 +1,4 @@
 use super::*;
-use crate::runtime::tests::x64_fixture::guard::{FaultPage, Guard};
 
 pub(super) struct Snapshot {
     pub trace: Vec<Frame>,
@@ -38,33 +37,27 @@ impl Case {
         let mut fixture = Fixture::new(CAPACITY);
         let mut reached = Vec::new();
         let read = self.read_commit(artifact);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            if fixture.arena.remaining() < artifact.code().len().next_multiple_of(16) {
-                fixture.arena = Arena::new(4 << 20).unwrap();
-            }
-            let snapshot = self.snapshot(&mut fixture);
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = fixture.publish(trapped);
-            let mut actual = snapshot.trace[0].clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{self:?} offset={offset}");
-                    snapshot.check(&fixture, &actual);
-                    if let Some(read) = read {
-                        assert_eq!(
-                            actual.pc == snapshot.after.pc,
-                            offset >= read,
-                            "{self:?} offset={offset}"
-                        );
-                    }
-                    reached.push(offset);
+        let label = format!("{self:?}");
+        fixture.for_each_trap_word(
+            artifact,
+            TrapConfig::new(&label).capture_trapped(),
+            |fixture| {
+                let snapshot = self.snapshot(fixture);
+                (snapshot.trace[0].clone(), snapshot)
+            },
+            |fixture, offset, actual, snapshot| {
+                snapshot.check(fixture, &actual);
+                if let Some(read) = read {
+                    assert_eq!(
+                        actual.pc == snapshot.after.pc,
+                        offset >= read,
+                        "{self:?} offset={offset}"
+                    );
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(actual, snapshot.after),
-                other => panic!("{self:?} offset={offset}: {other:?}"),
-            }
-        }
-        assert!(!reached.is_empty());
+                reached.push(offset);
+            },
+            |_, _, actual, snapshot| assert_eq!(actual, snapshot.after),
+        );
         reached
     }
 
@@ -125,40 +118,37 @@ fn shuffle_reads_the_full_operand_and_keeps_prefix_on_real_memory_faults() {
                 };
                 let mut fixture = Fixture::new(CAPACITY);
                 let code = fixture.code(PC, &case.program());
-                let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
-                let mut snapshot = case.snapshot(&mut fixture);
-                guard.arm(&mut fixture.memory);
-                let mut actual = snapshot.trace[0].clone();
-                let stop = fixture.execute(&code, &mut actual);
-                guard.restore(&mut fixture.memory, &mut snapshot.memory);
                 if matches!(protection, FaultPage::ReadOnly) {
+                    let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
+                    let mut snapshot = case.snapshot(&mut fixture);
+                    guard.arm(&mut fixture.memory);
+                    let mut actual = snapshot.trace[0].clone();
+                    let stop = fixture.execute(&code, &mut actual);
+                    guard.restore(&mut fixture.memory, &mut snapshot.memory);
                     assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
                     assert_eq!(actual, snapshot.after);
-                } else {
-                    let Stop::Fault(fault) = stop else {
-                        panic!("real shuffle read fault");
-                    };
-                    assert_eq!(
-                        fault.signal(),
-                        if matches!(protection, FaultPage::EndOfFile) {
-                            libc::SIGBUS
-                        } else {
-                            libc::SIGSEGV
-                        }
-                    );
-                    assert_eq!(fault.address(), SLOT);
-                    assert_eq!(&actual, snapshot.trace.last().unwrap());
-                    let fresh = vector(9, 0x87);
-                    fixture.write_bytes(SLOT as usize, &fresh);
-                    let expected = case.apply(&actual, fresh);
-                    let resume =
-                        fixture.publish(Fixture::artifact(actual.pc, &case.bytes(), target()));
-                    assert_eq!(
-                        fixture.execute(&resume, &mut actual),
-                        Stop::Boundary(ExitKind::Fallthrough)
-                    );
-                    assert_eq!(actual, expected);
+                    continue;
                 }
+                let mut ready = None;
+                let (_, _, mut actual, _) = fixture.run_guarded_fault(
+                    &code,
+                    FaultCase::load(SLOT as usize, 1, protection, "shuffle"),
+                    |fixture| {
+                        let snapshot = case.snapshot(fixture);
+                        ready = snapshot.trace.last().cloned();
+                        (snapshot.trace[0].clone(), snapshot.memory)
+                    },
+                );
+                assert_eq!(actual, ready.unwrap());
+                let fresh = vector(9, 0x87);
+                fixture.write_bytes(SLOT as usize, &fresh);
+                let expected = case.apply(&actual, fresh);
+                let resume = fixture.publish(Fixture::artifact(actual.pc, &case.bytes(), target()));
+                assert_eq!(
+                    fixture.execute(&resume, &mut actual),
+                    Stop::Boundary(ExitKind::Fallthrough)
+                );
+                assert_eq!(actual, expected);
             }
         }
     }

@@ -1,20 +1,20 @@
 //! BMI 的 VEX 操作数、零输入、独立标志与内存故障。
-mod faults;
-mod model;
-mod recovery;
-mod values;
-
 use super::x64_fixture::{
-    Fixture,
-    guard::{FaultPage, Guard},
+    DEFERRED_SUB, Fixture,
+    boundary::{BoundaryOptions, BoundarySnapshot},
+    condition,
+    encode::{modrm, vex3_0f38},
+    finish,
+    guard::{FaultCase, FaultPage},
+    write_slot, write_width,
 };
 use super::*;
 use crate::ir::BmiKind;
-use model::bmi;
 
 const PC: u64 = 0x6800;
 const STACK: u64 = 0x8000;
 const CAPACITY: usize = 128 * 1024;
+const SLOT: usize = 0x7000;
 const DATA: u64 = 0x1122_3344_5566_7788;
 const VALUES: &[u64] = &[
     0,
@@ -26,70 +26,306 @@ const VALUES: &[u64] = &[
     0x8000_0000_0000_0000,
     u64::MAX,
 ];
-
-fn finish(mut state: Frame, length: usize) -> Frame {
-    state.pc = PC + length as u64;
-    state.exit = ExitKind::Fallthrough.encode(0);
-    state
-}
-
-fn write_width(state: &mut Frame, register: usize, value: u64, width: usize) {
-    if width == 4 {
-        state.gpr[register] = value as u32 as u64;
-    } else {
-        let mut bytes = state.gpr[register].to_le_bytes();
-        bytes[..width].copy_from_slice(&value.to_le_bytes()[..width]);
-        state.gpr[register] = u64::from_le_bytes(bytes);
-    }
-}
+const KINDS: [BmiKind; 4] = [
+    BmiKind::Andn,
+    BmiKind::Blsi,
+    BmiKind::BlsMask,
+    BmiKind::BlsReset,
+];
 
 fn encoding(kind: BmiKind, width: usize, memory: bool) -> Vec<u8> {
     if kind == BmiKind::Andn {
-        return vec![
-            0xc4,
-            0xe2,
-            if width == 8 { 0xf0 } else { 0x70 },
-            0xf2,
-            if memory { 0x03 } else { 0xc3 },
-        ];
+        return vex3_0f38(width == 8, 0x70, 0xf2, modrm(0, 3, memory));
     }
-    let modrm = match (kind, memory) {
-        (BmiKind::Blsi, false) => 0xd9,
-        (BmiKind::BlsMask, false) => 0xd1,
-        (BmiKind::BlsReset, false) => 0xc9,
-        (BmiKind::Blsi, true) => 0x19,
-        (BmiKind::BlsMask, true) => 0x11,
-        (BmiKind::BlsReset, true) => 0x09,
-        (BmiKind::Andn, _) => unreachable!(),
+    let ext = match kind {
+        BmiKind::BlsReset => 1,
+        BmiKind::BlsMask => 2,
+        BmiKind::Blsi => 3,
+        BmiKind::Andn => unreachable!(),
     };
-    vec![
-        0xc4,
-        0xe2,
-        if width == 8 { 0xf8 } else { 0x78 },
-        0xf3,
-        modrm,
-    ]
+    vex3_0f38(width == 8, 0x78, 0xf3, modrm(ext, 1, memory))
 }
 
-fn condition(flags: u64, condition: u8) -> bool {
-    let bit = |index| flags & (1u64 << index) != 0u64;
-    match condition {
-        0 => bit(11),
-        1 => !bit(11),
-        2 => bit(0),
-        3 => !bit(0),
-        4 => bit(6),
-        5 => !bit(6),
-        6 => bit(0) || bit(6),
-        7 => !bit(0) && !bit(6),
-        8 => bit(7),
-        9 => !bit(7),
-        10 => bit(2),
-        11 => !bit(2),
-        12 => bit(7) != bit(11),
-        13 => bit(7) == bit(11),
-        14 => bit(6) || bit(7) != bit(11),
-        15 => !bit(6) && bit(7) == bit(11),
-        _ => unreachable!(),
+fn bmi(kind: BmiKind, width: usize, first: u64, source: u64, flags: u64) -> (u64, u64) {
+    let bits = width * 8;
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let (first, source) = (first & mask, source & mask);
+    let result = match kind {
+        BmiKind::Andn => !first & source,
+        BmiKind::Blsi => source.isolate_lowest_one(),
+        BmiKind::BlsMask => source ^ source.wrapping_sub(1),
+        BmiKind::BlsReset => source & source.wrapping_sub(1),
+    } & mask;
+    let carry = match kind {
+        BmiKind::Andn => false,
+        BmiKind::Blsi => source != 0,
+        BmiKind::BlsMask | BmiKind::BlsReset => source == 0,
+    };
+    let mut flags = flags & !0x8d5;
+    flags |= u64::from(carry)
+        | (u64::from((result as u8).count_ones().is_multiple_of(2)) << 2)
+        | (u64::from(result == 0) << 6)
+        | (u64::from(result & (1u64 << (bits - 1)) != 0) << 7);
+    (result, flags)
+}
+
+fn assign(before: &mut Frame, kind: BmiKind, first: u64, source: u64, memory: bool) {
+    match (kind, memory) {
+        (BmiKind::Andn, true) => {
+            before.gpr[1] = first;
+            before.gpr[3] = SLOT as u64;
+        }
+        (BmiKind::Andn, false) => {
+            before.gpr[1] = first;
+            before.gpr[3] = source;
+        }
+        (_, true) => before.gpr[1] = SLOT as u64,
+        (_, false) => before.gpr[1] = source,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Case {
+    name: &'static str,
+    kind: BmiKind,
+    memory: bool,
+    first: u64,
+    source: u64,
+}
+
+const CASES: [Case; 6] = [
+    Case {
+        name: "andn",
+        kind: BmiKind::Andn,
+        memory: false,
+        first: 0xaaaa_5555,
+        source: 0xdead_beef,
+    },
+    Case {
+        name: "blsi",
+        kind: BmiKind::Blsi,
+        memory: false,
+        first: 0,
+        source: 0xdead_beef,
+    },
+    Case {
+        name: "bls-mask",
+        kind: BmiKind::BlsMask,
+        memory: false,
+        first: 0,
+        source: 0xdead_beef,
+    },
+    Case {
+        name: "bls-reset",
+        kind: BmiKind::BlsReset,
+        memory: false,
+        first: 0,
+        source: 0xdead_beef,
+    },
+    Case {
+        name: "bls-reset-zero",
+        kind: BmiKind::BlsReset,
+        memory: false,
+        first: 0,
+        source: 0,
+    },
+    Case {
+        name: "andn-memory",
+        kind: BmiKind::Andn,
+        memory: true,
+        first: 0xaaaa_5555,
+        source: 0xdead_beef,
+    },
+];
+
+fn prepare_source(fixture: &mut Fixture, case: Case, source: u64) -> BoundarySnapshot {
+    let bytes = encoding(case.kind, 8, case.memory);
+    let mut before = fixture.state(PC, STACK);
+    before.gpr[0] = DATA;
+    before.gpr[2] = DATA;
+    assign(&mut before, case.kind, case.first, source, case.memory);
+    before.flags = 0x202;
+    before.deferred = DEFERRED_SUB;
+    let mut memory = fixture.bytes();
+    if case.memory {
+        write_slot(&mut memory, SLOT, source, 8);
+    }
+    fixture.write_bytes(0, &memory);
+    let mut old = before.clone();
+    old.materialize_flags().unwrap();
+    let (result, flags) = bmi(case.kind, 8, case.first, source, old.flags);
+    let mut after = before.clone();
+    write_width(&mut after, 0, result, 8);
+    after.flags = flags;
+    after.deferred = [0; 4];
+    after = finish(after, PC, bytes.len());
+    BoundarySnapshot::unchanged(before, after, memory)
+}
+
+#[test]
+fn register_forms_cover_all_results_and_carry_rules() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for kind in KINDS {
+        for width in [4, 8] {
+            let bytes = encoding(kind, width, false);
+            let code = fixture.code(PC, &bytes);
+            for first in [0, 0xaaaa_5555, u64::MAX] {
+                for &source in VALUES {
+                    let (result, flags) = bmi(kind, width, first, source, 0xed7);
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[0] = DATA;
+                    assign(&mut before, kind, first, source, false);
+                    before.flags = 0xed7;
+                    let mut after = before.clone();
+                    write_width(&mut after, 0, result, width);
+                    after.flags = flags;
+                    after.deferred = [0; 4];
+                    after = finish(after, PC, bytes.len());
+                    let mut state = before;
+                    assert_eq!(
+                        fixture.execute(&code, &mut state),
+                        Stop::Boundary(ExitKind::Fallthrough),
+                        "{kind:?} width={width} first={first:#x} source={source:#x}"
+                    );
+                    assert_eq!(
+                        state, after,
+                        "{kind:?} width={width} first={first:#x} source={source:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn memory_sources_supply_the_actual_second_operand() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for kind in KINDS {
+        for width in [4, 8] {
+            let bytes = encoding(kind, width, true);
+            let code = fixture.code(PC, &bytes);
+            for &source in VALUES {
+                fixture.write_bytes(SLOT, &source.to_le_bytes()[..width]);
+                let first = if kind == BmiKind::Andn {
+                    0xaaaa_5555
+                } else {
+                    0
+                };
+                let (result, flags) = bmi(kind, width, first, source, 0xed7);
+                let mut before = fixture.state(PC, STACK);
+                before.gpr[0] = DATA;
+                assign(&mut before, kind, first, source, true);
+                before.flags = 0xed7;
+                let mut after = before.clone();
+                write_width(&mut after, 0, result, width);
+                after.flags = flags;
+                after.deferred = [0; 4];
+                after = finish(after, PC, bytes.len());
+                let mut state = before;
+                assert_eq!(
+                    fixture.execute(&code, &mut state),
+                    Stop::Boundary(ExitKind::Fallthrough),
+                    "{kind:?} width={width} first={first:#x} source={source:#x}"
+                );
+                assert_eq!(
+                    state, after,
+                    "{kind:?} width={width} first={first:#x} source={source:#x}"
+                );
+                assert_eq!(
+                    &fixture.bytes()[SLOT..SLOT + width],
+                    &source.to_le_bytes()[..width]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_condition_uses_the_bmi_specific_flags() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut count = 0;
+    for kind in KINDS {
+        for width in [4, 8] {
+            for condition_code in 0..16 {
+                let mut bytes = encoding(kind, width, false);
+                bytes.extend([0x0f, 0x90 | condition_code, 0xc2]);
+                let code = fixture.code(PC, &bytes);
+                for first in [0, 0xaaaa_5555, u64::MAX] {
+                    for &source in VALUES {
+                        let (result, flags) = bmi(kind, width, first, source, 0xed7);
+                        let mut before = fixture.state(PC, STACK);
+                        before.gpr[0] = DATA;
+                        assign(&mut before, kind, first, source, false);
+                        before.gpr[2] = DATA;
+                        before.flags = 0xed7;
+                        let mut after = before.clone();
+                        write_width(&mut after, 0, result, width);
+                        write_width(
+                            &mut after,
+                            2,
+                            u64::from(condition(flags, condition_code)),
+                            1,
+                        );
+                        after.flags = flags;
+                        after.deferred = [0; 4];
+                        after = finish(after, PC, bytes.len());
+                        let mut state = before;
+                        assert_eq!(
+                            fixture.execute(&code, &mut state),
+                            Stop::Boundary(ExitKind::Fallthrough),
+                            "{kind:?} width={width} first={first:#x} source={source:#x} condition={condition_code}"
+                        );
+                        assert_eq!(
+                            state, after,
+                            "{kind:?} width={width} first={first:#x} source={source:#x}"
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("x64 BMI conditions: {count} full Frame cases");
+}
+
+#[test]
+fn every_reachable_bmi_word_restores_the_correct_commit_side() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut captured = 0;
+    for case in CASES {
+        let bytes = encoding(case.kind, 8, case.memory);
+        let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
+        captured += fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::architectural_exit(case.name),
+            |fixture| prepare_source(fixture, case, case.source),
+        );
+    }
+    eprintln!("x64 BMI BRK captured={captured}");
+}
+
+#[test]
+fn memory_source_faults_preserve_destination_and_allow_a_fresh_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for case in CASES.into_iter().filter(|case| case.memory) {
+        let code = fixture.code(PC, &encoding(case.kind, 8, true));
+        for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+            fixture.assert_memory_fault_and_retry(
+                &code,
+                FaultCase::load(SLOT, 8, page, case.name),
+                |fixture| {
+                    let snapshot = prepare_source(fixture, case, case.source);
+                    (snapshot.before, snapshot.before_memory.unwrap())
+                },
+                |fixture, _| {
+                    let snapshot = prepare_source(fixture, case, case.source ^ 0xffff);
+                    (snapshot.after, snapshot.before_memory.unwrap())
+                },
+            );
+        }
     }
 }

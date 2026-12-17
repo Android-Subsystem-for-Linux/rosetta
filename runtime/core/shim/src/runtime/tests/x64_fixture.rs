@@ -1,8 +1,72 @@
 //! x64 指令设备测试的执行者与独占地址窗口，不包含指令族语义。
+pub(super) mod boundary;
+pub(super) mod encode;
 pub(super) mod guard;
 
 use super::*;
 use crate::runtime::memory::Reservation;
+
+pub(super) const DEFERRED_SUB: [u64; 4] = [
+    0,
+    1,
+    0xffff_ffff,
+    crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
+];
+
+pub(super) fn finish(mut state: Frame, pc: u64, length: usize) -> Frame {
+    state.pc = pc + length as u64;
+    state.exit = ExitKind::Fallthrough.encode(0);
+    state
+}
+
+pub(super) fn advance(before: &Frame, length: usize) -> Frame {
+    let mut state = before.clone();
+    state.pc += length as u64;
+    state.exit = ExitKind::Fallthrough.encode(0);
+    state
+}
+
+pub(super) fn write_width(state: &mut Frame, register: usize, value: u64, width: usize) {
+    if width == 4 {
+        state.gpr[register] = value as u32 as u64;
+    } else {
+        let mut bytes = state.gpr[register].to_le_bytes();
+        bytes[..width].copy_from_slice(&value.to_le_bytes()[..width]);
+        state.gpr[register] = u64::from_le_bytes(bytes);
+    }
+}
+
+pub(super) fn write_slot(memory: &mut [u8], slot: usize, value: u64, width: usize) {
+    memory[slot..slot + width].copy_from_slice(&value.to_le_bytes()[..width]);
+}
+
+pub(super) fn condition(flags: u64, code: u8) -> bool {
+    let bit = |index| flags & (1u64 << index) != 0u64;
+    match code {
+        0 => bit(11),
+        1 => !bit(11),
+        2 => bit(0),
+        3 => !bit(0),
+        4 => bit(6),
+        5 => !bit(6),
+        6 => bit(0) || bit(6),
+        7 => !bit(0) && !bit(6),
+        8 => bit(7),
+        9 => !bit(7),
+        10 => bit(2),
+        11 => !bit(2),
+        12 => bit(7) != bit(11),
+        13 => bit(7) == bit(11),
+        14 => bit(6) || bit(7) != bit(11),
+        15 => !bit(6) && bit(7) == bit(11),
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn native_fp(mut frame: Frame) -> Frame {
+    frame.fpsr &= !0xbf;
+    frame
+}
 
 pub(super) struct Fixture {
     pub memory: Reservation,
@@ -30,8 +94,8 @@ impl Fixture {
         artifact
     }
 
-    pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
-        self.arena.publish(&artifact).unwrap()
+    pub fn publish(&mut self, artifact: impl std::borrow::Borrow<Artifact>) -> Arc<Executable> {
+        self.arena.publish(artifact.borrow()).unwrap()
     }
 
     pub fn code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
@@ -114,6 +178,12 @@ impl Fixture {
         .to_vec()
     }
 
+    pub fn ensure_arena(&mut self, bytes: usize) {
+        if self.arena.remaining() < bytes.next_multiple_of(64) + 64 {
+            self.arena = Arena::new(4 << 20).unwrap();
+        }
+    }
+
     /// 每个原生字注入 BRK：恢复到某条指令边界并从那里续跑，Frame 与窗口内存都必须
     /// 与不打断执行完全一致。返回实际打断的次数。
     pub fn every_word_resumes(
@@ -123,17 +193,35 @@ impl Fixture {
         bytes: &[u8],
         prepare: impl Fn(&mut Self, &mut Frame),
     ) -> usize {
-        fn run(fixture: &mut Fixture, pc: u64, bytes: &[u8], state: &mut Frame) -> Stop {
-            let code = fixture.code(pc, bytes);
+        Self::every_word_resumes_with(capacity, pc, stack, bytes, Self::x64_target(false), prepare)
+    }
+
+    /// 可指定 `Target` 的多指令逐字 BRK 续跑驱动。
+    pub fn every_word_resumes_with(
+        capacity: usize,
+        pc: u64,
+        stack: u64,
+        bytes: &[u8],
+        target: crate::target::Target,
+        prepare: impl Fn(&mut Self, &mut Frame),
+    ) -> usize {
+        fn run(
+            fixture: &mut Fixture,
+            pc: u64,
+            bytes: &[u8],
+            target: crate::target::Target,
+            state: &mut Frame,
+        ) -> Stop {
+            let code = fixture.publish(Fixture::artifact(pc, bytes, target));
             fixture.execute(&code, state)
         }
         // 每个线程只能登记一个执行者：同一时刻只保留一个夹具，并定期换新的代码区。
         let mut fixture = Self::new(capacity);
         let mut expected = fixture.state(pc, stack);
         prepare(&mut fixture, &mut expected);
-        let end = run(&mut fixture, pc, bytes, &mut expected);
+        let end = run(&mut fixture, pc, bytes, target, &mut expected);
         let expected = (architectural(expected), fixture.bytes());
-        let artifact = Self::artifact(pc, bytes, Self::x64_target(false));
+        let artifact = Self::artifact(pc, bytes, target);
         let mut captured = 0;
         for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
             if index % 16 == 0 {
@@ -154,7 +242,7 @@ impl Fixture {
                         .and_then(|offset| bytes.get(offset as usize..))
                         && !rest.is_empty()
                     {
-                        stop = run(&mut fixture, state.pc, rest, &mut state);
+                        stop = run(&mut fixture, state.pc, rest, target, &mut state);
                         if stop != Stop::Boundary(ExitKind::Jump) {
                             break;
                         }

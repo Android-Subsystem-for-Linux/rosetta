@@ -2,6 +2,7 @@
 use super::*;
 use crate::ir::Width;
 
+#[derive(Clone, Copy)]
 struct Outcome {
     value: i64,
     invalid: bool,
@@ -345,33 +346,12 @@ fn packed_integer_memory_commit_publishes_all_lanes_and_status_together() {
     let instruction = packed_instruction(false, true, 3);
     let mut fixture = Fixture::new(CAPACITY);
     let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
-    let point = artifact
-        .state_points()
-        .iter()
-        .find(|point| point.memory)
-        .unwrap();
     fixture.write_bytes(SLOT as usize, &input);
-    for (offset, after) in [(point.start, false), (point.end, true)] {
-        let code = fixture.publish(artifact.with_trap(offset as usize));
-        let before = state(&fixture);
-        let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("trap did not fire at {offset}")
-        };
-        assert_eq!(fault.signal(), libc::SIGTRAP);
-        if after {
-            assert_eq!(
-                guest(actual),
-                guest(packed_expected(
-                    &before,
-                    instruction.len(),
-                    &packed_outcomes(bits, 0),
-                ))
-            );
-        } else {
-            assert_eq!(guest(actual), guest(before));
-        }
-    }
+    fixture.trap_memory_commit_points(&artifact, FrameCompare::FpsrMask(0x11), |fixture| {
+        let before = state(fixture);
+        let after = packed_expected(&before, instruction.len(), &packed_outcomes(bits, 0));
+        (before, after)
+    });
 }
 
 #[test]
@@ -436,34 +416,17 @@ fn integer_conversion_memory_faults_and_commit_points_are_exact() {
     let instruction = instruction(Width::Double, true);
     let mut fixture = Fixture::new(CAPACITY);
     let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
-    let point = artifact
-        .state_points()
-        .iter()
-        .find(|point| point.memory)
-        .unwrap();
     fixture.write_bytes(SLOT as usize, &input.to_bits().to_le_bytes());
-    for (offset, after) in [(point.start, false), (point.end, true)] {
-        let code = fixture.publish(artifact.with_trap(offset as usize));
-        let before = state(&fixture);
-        let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("trap did not fire at {offset}")
-        };
-        assert_eq!(fault.signal(), libc::SIGTRAP);
-        if after {
-            assert_eq!(
-                guest(actual),
-                guest(expected(
-                    &before,
-                    instruction.len(),
-                    model(input, 0, Width::Double),
-                    Width::Double
-                ))
-            );
-        } else {
-            assert_eq!(guest(actual), guest(before));
-        }
-    }
+    fixture.trap_memory_commit_points(&artifact, FrameCompare::FpsrMask(0x11), |fixture| {
+        let before = state(fixture);
+        let after = expected(
+            &before,
+            instruction.len(),
+            model(input, 0, Width::Double),
+            Width::Double,
+        );
+        (before, after)
+    });
 
     let code = fixture.precise_round_code(PC, &instruction);
     let mut before = state(&fixture);
@@ -481,32 +444,23 @@ fn integer_conversion_traps_commit_the_temporary_result_once() {
     let input = 1.49_f64;
     let instruction = instruction(Width::Double, false);
     let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
-    for offset in (0..artifact.code().len()).step_by(4) {
-        let mut fixture = Fixture::new(CAPACITY);
-        let mut before = state(&fixture);
-        before.q[7][..8].copy_from_slice(&input.to_bits().to_le_bytes());
-        before.mxcsr = 0x5f80;
-        let after = expected(
-            &before,
-            instruction.len(),
-            model(input, 2, Width::Double),
-            Width::Double,
-        );
-        let code = fixture.publish(artifact.with_trap(offset));
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                if actual.pc == before.pc {
-                    assert_eq!(guest(actual), guest(before), "offset={offset}");
-                } else {
-                    assert_eq!(guest(actual), guest(after), "offset={offset}");
-                }
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(guest(actual), guest(after)),
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+    let mut fixture = Fixture::new(CAPACITY);
+    fixture.every_word_matches_boundary(
+        &artifact,
+        BoundaryOptions::fpsr_mask("integer-convert", 0x11).verify_completion(),
+        |fixture| {
+            let mut before = state(fixture);
+            before.q[7][..8].copy_from_slice(&input.to_bits().to_le_bytes());
+            before.mxcsr = 0x5f80;
+            let after = expected(
+                &before,
+                instruction.len(),
+                model(input, 2, Width::Double),
+                Width::Double,
+            );
+            BoundarySnapshot::registers(before, after)
+        },
+    );
 }
 
 #[test]

@@ -78,27 +78,13 @@ fn scalar_load_fault_and_memory_commit_points_are_exact() {
         let mut fixture = Fixture::new(CAPACITY);
         let bytes = encoding(prefix, false, true);
         let artifact = Fixture::artifact(PC, &bytes, target());
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         let input = [2, 4, 6, 8, 10, 12, 14, 16];
         fixture.write_bytes(SLOT as usize, &input);
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let mut actual = state(&fixture);
-            let before = actual.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(actual, expected_load(&before, prefix, input));
-            } else {
-                assert_eq!(actual, before);
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::Exact, |fixture| {
+            let before = state(fixture);
+            let after = expected_load(&before, prefix, input);
+            (before, after)
+        });
 
         let code = fixture.code(PC, &bytes);
         let mut actual = state(&fixture);

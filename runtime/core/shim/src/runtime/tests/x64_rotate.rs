@@ -2,12 +2,15 @@
 mod faults;
 mod memory;
 mod model;
-mod recovery;
 mod values;
 
 use super::x64_fixture::{
-    Fixture,
-    guard::{FaultPage, Guard},
+    DEFERRED_SUB, Fixture,
+    boundary::{BoundaryOptions, BoundarySnapshot},
+    condition,
+    encode::shift_group,
+    guard::{FaultCase, FaultPage, Guard, write_positions_at},
+    write_slot, write_width,
 };
 use super::*;
 use crate::ir::RotateKind;
@@ -17,6 +20,12 @@ const PC: u64 = 0x3000;
 const STACK: u64 = 0x8000;
 const CAPACITY: usize = 192 * 1024;
 const DATA: u64 = 0x1122_3344_5566_7788;
+const KINDS: [RotateKind; 4] = [
+    RotateKind::Left,
+    RotateKind::Right,
+    RotateKind::CarryLeft,
+    RotateKind::CarryRight,
+];
 const VALUES: &[u64] = &[
     0,
     1,
@@ -28,65 +37,63 @@ const VALUES: &[u64] = &[
     u64::MAX,
 ];
 
-fn finish(mut state: Frame, length: usize) -> Frame {
-    state.pc = PC + length as u64;
-    state.exit = ExitKind::Fallthrough.encode(0);
-    state
-}
-
-fn write_width(state: &mut Frame, register: usize, value: u64, width: usize) {
-    if width == 4 {
-        state.gpr[register] = value as u32 as u64;
-    } else {
-        let mut bytes = state.gpr[register].to_le_bytes();
-        bytes[..width].copy_from_slice(&value.to_le_bytes()[..width]);
-        state.gpr[register] = u64::from_le_bytes(bytes);
-    }
+fn finish(state: Frame, length: usize) -> Frame {
+    super::x64_fixture::finish(state, PC, length)
 }
 
 fn encoding(kind: RotateKind, width: usize, memory: bool, cl: bool, implicit: bool) -> Vec<u8> {
-    let mut bytes = match width {
-        2 => vec![0x66],
-        8 => vec![0x48],
-        _ => Vec::new(),
-    };
-    let group = match (width, cl, implicit) {
-        (1, false, false) => 0xc0,
-        (1, false, true) => 0xd0,
-        (1, true, _) => 0xd2,
-        (_, false, false) => 0xc1,
-        (_, false, true) => 0xd1,
-        (_, true, _) => 0xd3,
-    };
-    let field = match kind {
+    let ext = match kind {
         RotateKind::Left => 0,
         RotateKind::Right => 1,
         RotateKind::CarryLeft => 2,
         RotateKind::CarryRight => 3,
     };
-    bytes.extend([group, (field << 3) | if memory { 3 } else { 0xc3 }]);
-    bytes
+    shift_group(width, cl, implicit, ext, 3, memory)
 }
 
-fn condition(flags: u64, condition: u8) -> bool {
-    let bit = |index| flags & (1u64 << index) != 0u64;
-    match condition {
-        0 => bit(11),
-        1 => !bit(11),
-        2 => bit(0),
-        3 => !bit(0),
-        4 => bit(6),
-        5 => !bit(6),
-        6 => bit(0) || bit(6),
-        7 => !bit(0) && !bit(6),
-        8 => bit(7),
-        9 => !bit(7),
-        10 => bit(2),
-        11 => !bit(2),
-        12 => bit(7) != bit(11),
-        13 => bit(7) == bit(11),
-        14 => bit(6) || bit(7) != bit(11),
-        15 => !bit(6) && bit(7) == bit(11),
-        _ => unreachable!(),
+#[test]
+fn every_reachable_rotate_word_restores_old_or_new_deferred_state() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut captured = 0;
+    for kind in KINDS {
+        for memory in [false, true] {
+            let mut bytes = encoding(kind, 4, memory, false, false);
+            bytes.push(1);
+            let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
+            let label = format!("{kind:?} memory={memory}");
+            captured += fixture.every_word_matches_boundary(
+                &artifact,
+                BoundaryOptions::architectural(&label),
+                |fixture| {
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[3] = if memory { 0x4000 } else { DATA };
+                    before.flags = 0xed7;
+                    before.deferred = DEFERRED_SUB;
+                    let mut old = before.clone();
+                    old.materialize_flags().unwrap();
+                    let (result, flags) = rotate(kind, 4, DATA, 1, old.flags);
+                    let mut after = before.clone();
+                    if memory {
+                        fixture.write_bytes(0x4000, &DATA.to_le_bytes()[..4]);
+                    } else {
+                        after.gpr[3] = result;
+                    }
+                    after.flags = flags;
+                    after.deferred = [0; 4];
+                    let before_memory = fixture.bytes();
+                    let mut after_memory = before_memory.clone();
+                    if memory {
+                        write_slot(&mut after_memory, 0x4000, result, 4);
+                    }
+                    BoundarySnapshot::memory(
+                        before,
+                        finish(after, bytes.len()),
+                        before_memory,
+                        after_memory,
+                    )
+                },
+            );
+        }
     }
+    eprintln!("x64 rotate BRK captured={captured}");
 }

@@ -190,7 +190,7 @@ fn high_byte_and_accumulator_aliases_follow_x86_write_order() {
         for delta in [0, 1, 1u64 << 63] {
             let before = input(&fixture, &case, delta);
             let after = expected(&case, &before);
-            let mut state = before.clone();
+            let mut state = before;
             assert_eq!(
                 fixture.execute(&code, &mut state),
                 Stop::Boundary(ExitKind::Fallthrough),
@@ -204,44 +204,19 @@ fn high_byte_and_accumulator_aliases_follow_x86_write_order() {
 
 #[test]
 fn alias_completion_covers_every_reachable_word() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for case in [cases()[0], cases()[6], cases()[8], cases()[9]] {
         let artifact = Fixture::artifact(PC, &bytes(&case), Fixture::x64_target(false));
-        let mut fixture = Fixture::new(CAPACITY);
-        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-            if index != 0 && index % 16 == 0 {
-                drop(fixture);
-                fixture = Fixture::new(CAPACITY);
-            }
-            let before = input(&fixture, &case, 0);
-            let after = expected(&case, &before);
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut state = before.clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        case.name
-                    );
-                    assert_eq!(
-                        &state,
-                        if state.pc == after.pc {
-                            &after
-                        } else {
-                            &before
-                        },
-                        "{} offset={offset}",
-                        case.name
-                    );
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {}
-                other => panic!("{} offset={offset}: {other:?}", case.name),
-            }
-        }
+        captured += fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::exact(case.name),
+            |fixture| {
+                let before = input(fixture, &case, 0);
+                let after = expected(&case, &before);
+                BoundarySnapshot::registers(before, after)
+            },
+        );
     }
-    assert!(captured > 0);
     eprintln!("x64 atomic alias BRK captured={captured}");
 }

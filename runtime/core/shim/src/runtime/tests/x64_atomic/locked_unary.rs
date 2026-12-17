@@ -10,27 +10,13 @@ pub(super) const KINDS: [UnaryKind; 4] = [
 ];
 
 pub(super) fn encoding(kind: UnaryKind, width: usize) -> Vec<u8> {
-    let mut bytes = vec![0xf0];
-    if width == 2 {
-        bytes.push(0x66);
-    }
-    if width == 8 {
-        bytes.push(0x48);
-    }
-    let modrm = match kind {
-        UnaryKind::Not => 0x13,
-        UnaryKind::Neg => 0x1b,
-        UnaryKind::Inc => 0x03,
-        UnaryKind::Dec => 0x0b,
+    let (inc_dec, ext) = match kind {
+        UnaryKind::Inc => (true, 0),
+        UnaryKind::Dec => (true, 1),
+        UnaryKind::Not => (false, 2),
+        UnaryKind::Neg => (false, 3),
     };
-    let group = match (kind, width == 1) {
-        (UnaryKind::Not | UnaryKind::Neg, true) => 0xf6,
-        (UnaryKind::Not | UnaryKind::Neg, false) => 0xf7,
-        (UnaryKind::Inc | UnaryKind::Dec, true) => 0xfe,
-        (UnaryKind::Inc | UnaryKind::Dec, false) => 0xff,
-    };
-    bytes.extend([group, modrm]);
-    bytes
+    unary_group(inc_dec, true, width, ext, 3, true)
 }
 
 pub(super) fn input(fixture: &Fixture, slot: u64, carry: u64) -> Frame {
@@ -144,57 +130,106 @@ fn unaligned_locked_unary_preserves_neighbors() {
 
 #[test]
 fn every_reachable_locked_unary_word_commits_once() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for lse in [false, true] {
         for kind in KINDS {
+            let bytes = encoding(kind, 4);
+            let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
             for unaligned in [false, true] {
-                let bytes = encoding(kind, 4);
-                let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
-                let mut fixture = Fixture::new(CAPACITY);
                 let slot = if unaligned { SLOT + 1 } else { SLOT };
-                for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-                    if index != 0 && index % 16 == 0 {
-                        drop(fixture);
-                        fixture = Fixture::new(CAPACITY);
-                    }
-                    fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
-                    let before = input(&fixture, slot, 1);
-                    let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
-                    let original_memory = fixture.bytes();
-                    let mut committed_memory = original_memory.clone();
-                    committed_memory[slot as usize..slot as usize + 4]
-                        .copy_from_slice(&result.to_le_bytes()[..4]);
-                    let code = fixture.publish(artifact.with_trap(offset));
-                    let mut state = before.clone();
-                    match fixture.execute(&code, &mut state) {
-                        Stop::Fault(fault) => {
-                            assert_eq!(fault.signal(), libc::SIGTRAP);
-                            let committed = state.pc == after.pc;
-                            assert_eq!(
-                                architectural(state.clone()),
-                                architectural((if committed { &after } else { &before }).clone()),
-                                "lse={lse} {kind:?} unaligned={unaligned} offset={offset}"
-                            );
-                            assert_eq!(
-                                &fixture.bytes(),
-                                if committed {
-                                    &committed_memory
-                                } else {
-                                    &original_memory
-                                },
-                                "lse={lse} {kind:?} unaligned={unaligned} offset={offset}"
-                            );
-                            captured += 1;
-                        }
-                        Stop::Boundary(ExitKind::Fallthrough) => {}
-                        other => panic!("unexpected LOCK unary stop: {other:?}"),
-                    }
+                let label = format!("lse={lse} {kind:?} unaligned={unaligned}");
+                captured += fixture.every_word_matches_boundary(
+                    &artifact,
+                    BoundaryOptions::architectural(&label),
+                    |fixture| {
+                        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
+                        let before = input(fixture, slot, 1);
+                        let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
+                        let original_memory = fixture.bytes();
+                        let mut committed_memory = original_memory.clone();
+                        write_slot(&mut committed_memory, slot as usize, result, 4);
+                        BoundarySnapshot::memory(before, after, original_memory, committed_memory)
+                    },
+                );
+            }
+        }
+    }
+    eprintln!("x64 LOCK unary BRK captured={captured}");
+}
+
+#[test]
+fn load_faults_preserve_old_state_and_allow_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let slot = SLOT as usize;
+    for lse in [false, true] {
+        for kind in KINDS {
+            for width in [1, 2, 4, 8] {
+                let bytes = encoding(kind, width);
+                let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+                for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::load(slot, width, page, "locked-unary-load"),
+                        |fixture| {
+                            let before = input(fixture, SLOT, 1);
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, OLD, width);
+                            fixture.write_bytes(0, &memory);
+                            (before, memory)
+                        },
+                        |fixture, before| {
+                            let retry = OLD ^ 0xffff;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, retry, width);
+                            fixture.write_bytes(0, &memory);
+                            let (after, result) = expected(before, kind, retry, width, bytes.len());
+                            write_slot(&mut memory, slot, result, width);
+                            (after, memory)
+                        },
+                    );
                 }
             }
         }
     }
-    assert!(captured > 0);
-    eprintln!("x64 LOCK unary BRK captured={captured}");
+}
+
+#[test]
+fn readonly_and_cross_page_writes_never_partially_commit() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut count = 0;
+    for lse in [false, true] {
+        for kind in KINDS {
+            for width in [1, 2, 4, 8] {
+                let bytes = encoding(kind, width);
+                let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+                for (slot, protected) in write_positions(width) {
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::write(slot, protected, width, "locked-unary-store"),
+                        |fixture| {
+                            let before = input(fixture, slot as u64, 1);
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, OLD, width);
+                            fixture.write_bytes(0, &memory);
+                            (before, memory)
+                        },
+                        |fixture, before| {
+                            let retry = OLD ^ 0xffff;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, retry, width);
+                            fixture.write_bytes(0, &memory);
+                            let (after, result) = expected(before, kind, retry, width, bytes.len());
+                            write_slot(&mut memory, slot, result, width);
+                            (after, memory)
+                        },
+                    );
+                    count += 1;
+                }
+            }
+        }
+    }
+    eprintln!("x64 LOCK unary exact write faults and retries: {count}");
 }
 
 #[test]

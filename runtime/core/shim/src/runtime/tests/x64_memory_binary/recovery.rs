@@ -1,4 +1,8 @@
 use super::*;
+use crate::runtime::tests::x64_fixture::{
+    boundary::{BoundaryOptions, BoundarySnapshot, TrapConfig},
+    write_slot,
+};
 
 pub(super) struct Probe {
     pub name: String,
@@ -80,68 +84,31 @@ impl Probe {
         }
     }
 
-    pub fn reachable(&self, artifact: &Artifact) -> Vec<usize> {
-        let mut fixture = Fixture::new(CAPACITY);
-        let mut offsets = Vec::new();
-        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-            if index != 0 && index % 16 == 0 {
-                drop(fixture);
-                fixture = Fixture::new(CAPACITY);
-            }
-            let snapshot = self.snapshot(&mut fixture);
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut state = snapshot.before.clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{} offset={offset}",
-                        self.name
-                    );
-                    snapshot.check(&fixture, &state, &format!("{} offset={offset}", self.name));
-                    offsets.push(offset);
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {}
-                other => panic!("{} offset={offset}: {other:?}", self.name),
-            }
-        }
-        assert!(!offsets.is_empty());
-        offsets
-    }
-}
-
-impl Snapshot {
-    pub fn check(&self, fixture: &Fixture, state: &Frame, details: &str) -> bool {
-        let committed = state.pc == self.after.pc;
-        let mut expected = if committed { &self.after } else { &self.before }.clone();
-        assert!(state.exit == expected.exit || state.exit == ExitKind::Fallthrough.encode(0));
-        expected.exit = state.exit;
-        // 延迟记录与物化后的 RFLAGS 是同一架构状态；比较物化后的结果。
-        let mut actual = state.clone();
-        actual.materialize_flags().unwrap();
-        expected.materialize_flags().unwrap();
-        assert_eq!(actual, expected, "{details}");
-        assert_eq!(
-            &fixture.bytes(),
-            if committed {
-                &self.after_memory
-            } else {
-                &self.memory
+    pub fn reachable(&self, fixture: &mut Fixture, artifact: &Artifact) -> usize {
+        fixture.every_word_matches_boundary(
+            artifact,
+            BoundaryOptions::architectural_exit(&self.name),
+            |fixture| {
+                let snapshot = self.snapshot(fixture);
+                BoundarySnapshot::memory(
+                    snapshot.before,
+                    snapshot.after,
+                    snapshot.memory,
+                    snapshot.after_memory,
+                )
             },
-            "{details}"
-        );
-        committed
+        )
     }
 }
 
 #[test]
 fn every_reachable_word_is_before_or_after_one_memory_alu_commit() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
     for probe in Probe::all() {
         let artifact =
             Fixture::artifact(PC, &probe.case.bytes(), Fixture::x64_target(probe.case.lse));
-        count += probe.reachable(&artifact).len();
+        count += probe.reachable(&mut fixture, &artifact);
     }
     eprintln!("memory ALU reachable BRK points={count}");
 }
@@ -150,6 +117,7 @@ fn every_reachable_word_is_before_or_after_one_memory_alu_commit() {
 /// 字仍只在唯一一次内存提交之前或之后，跨页写入在提交前不改两页任何字节。
 #[test]
 fn an_elided_memory_destination_commits_once_and_keeps_the_record() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
     for op in [Alu::Add, Alu::Sub, Alu::And, Alu::Or, Alu::Xor] {
         for (bits, form, slot) in [
@@ -184,59 +152,44 @@ fn an_elided_memory_destination_commits_once_and_keeps_the_record() {
             let length = bytes.len();
             bytes.extend_from_slice(&[0x48, 0x01, 0xcb]);
             let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(true));
-            let mut fixture = Fixture::new(CAPACITY);
-            let old = 0x8000_0000_dead_beef;
-            for offset in (0..artifact.code().len()).step_by(4) {
-                if offset != 0 && offset % 64 == 0 {
-                    drop(fixture);
-                    fixture = Fixture::new(CAPACITY);
-                }
-                fixture.write(slot, old);
-                let before = case.input(&fixture, slot, 0x1234_5678_9abc_def0);
-                let (after, result) = case.expected(&before, old, length);
-                let memory = fixture.bytes();
-                let mut after_memory = memory.clone();
-                let width = usize::from(bits / 8);
-                after_memory[slot as usize..][..width]
-                    .copy_from_slice(&result.to_le_bytes()[..width]);
-                let code = fixture.publish(artifact.with_trap(offset));
-                let mut state = before.clone();
-                let name = format!("{op:?}-{bits}-{form:?} offset={offset}");
-                match fixture.execute(&code, &mut state) {
-                    Stop::Fault(fault) => {
-                        assert_eq!(fault.signal(), libc::SIGTRAP, "{name}");
-                        count += 1;
-                        // 被打断时还在读改写之内（PC 未前进），已到 ADD RBX,RCX，或已执行完。
-                        let committed = state.pc != PC;
-                        let expected_memory = if committed { &after_memory } else { &memory };
-                        assert_eq!(&fixture.bytes(), expected_memory, "{name}");
-                        if committed {
-                            let mut gpr = before.gpr;
-                            if state.pc == after.pc + 3 {
-                                gpr[3] += before.gpr[1];
-                            } else {
-                                assert_eq!(state.pc, after.pc, "{name}");
-                            }
-                            assert_eq!(state.gpr, gpr, "{name}");
+            let width = usize::from(bits / 8);
+            let label = format!("{op:?}-{bits}-{form:?}");
+            count += fixture.for_each_trap_word(
+                &artifact,
+                TrapConfig::new(&label),
+                |fixture| {
+                    fixture.write(slot, 0x8000_0000_dead_beef);
+                    let before = case.input(fixture, slot, 0x1234_5678_9abc_def0);
+                    let (after, result) = case.expected(&before, 0x8000_0000_dead_beef, length);
+                    let memory = fixture.bytes();
+                    let mut after_memory = memory.clone();
+                    write_slot(&mut after_memory, slot as usize, result, width);
+                    (before.clone(), (before, after, memory, after_memory))
+                },
+                |fixture, offset, state, (before, after, memory, after_memory)| {
+                    let name = format!("{label} offset={offset}");
+                    let committed = state.pc != PC;
+                    let expected_memory = if committed { &after_memory } else { &memory };
+                    assert_eq!(&fixture.bytes(), expected_memory, "{name}");
+                    if committed {
+                        let mut gpr = before.gpr;
+                        if state.pc == after.pc + 3 {
+                            gpr[3] += before.gpr[1];
                         } else {
-                            // 延迟记录原样保留：物化出与入场相同的 RFLAGS。
-                            let mut actual = state.clone();
-                            let mut expected = before.clone();
-                            actual.materialize_flags().unwrap();
-                            expected.materialize_flags().unwrap();
-                            expected.exit = actual.exit;
-                            assert_eq!(actual, expected, "{name}");
+                            assert_eq!(state.pc, after.pc, "{name}");
                         }
+                        assert_eq!(state.gpr, gpr, "{name}");
+                    } else {
+                        assert_eq!(architectural(state), architectural(before), "{name}");
                     }
-                    Stop::Boundary(ExitKind::Fallthrough) => {
-                        assert_eq!(&fixture.bytes(), &after_memory, "{name}");
-                        assert_eq!(state.gpr[3], slot + before.gpr[1], "{name}");
-                    }
-                    other => panic!("{name}: {other:?}"),
-                }
-            }
+                },
+                |fixture, offset, state, (before, _, _, after_memory)| {
+                    let name = format!("{label} offset={offset}");
+                    assert_eq!(&fixture.bytes(), &after_memory, "{name}");
+                    assert_eq!(state.gpr[3], slot + before.gpr[1], "{name}");
+                },
+            );
         }
     }
-    assert!(count > 0);
     eprintln!("elided memory ALU BRK points={count}");
 }

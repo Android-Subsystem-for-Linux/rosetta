@@ -2,15 +2,6 @@
 use super::*;
 use crate::ir::VectorPackedConvert;
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
-fn same_native(actual: &Frame, expected: &Frame) -> bool {
-    native(actual.clone()) == native(expected.clone())
-}
-
 pub(super) fn differences(actual: &Frame, expected: &Frame) -> String {
     let actual = native(actual.clone());
     let expected = native(expected.clone());
@@ -391,31 +382,13 @@ fn every_conversion_brk(
     compile_target: crate::target::Target,
 ) {
     let artifact = Fixture::artifact(PC, bytes, compile_target);
-    for offset in (0..artifact.code().len()).step_by(4) {
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                assert!(
-                    same_native(&actual, before) || same_native(&actual, expected),
-                    "partial conversion commit at {offset}: {}",
-                    differences(
-                        &actual,
-                        if actual.pc == before.pc {
-                            before
-                        } else {
-                            expected
-                        }
-                    )
-                );
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => assert!(same_native(&actual, expected)),
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+    fixture.every_word_matches_boundary(
+        &artifact,
+        BoundaryOptions::native_fp("packed-convert")
+            .verify_completion()
+            .capture_trapped(),
+        |_| BoundarySnapshot::registers(before.clone(), expected.clone()),
+    );
 }
 
 #[test]

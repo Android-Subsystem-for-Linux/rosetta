@@ -1,7 +1,7 @@
 use super::*;
-use crate::runtime::tests::{
-    context_faults::native::{self, Access},
-    x64_fixture::guard::{FaultPage, Guard},
+use crate::runtime::tests::x64_fixture::{
+    guard::{FaultCase, FaultPage, Guard},
+    write_slot,
 };
 
 const OLD: u64 = 0x8000_0000_dead_beef;
@@ -58,49 +58,34 @@ fn run(
     page: u64,
     protection: FaultPage,
 ) {
-    let guard = Guard::new(&mut fixture.memory, page as usize, protection);
-    fixture.write(slot, OLD);
-    let before = case.input(fixture, slot, 0x1234_5678_9abc_def0);
-    let mut memory = fixture.bytes();
-    guard.arm(&mut fixture.memory);
-    let maps = guard.mappings(&fixture.memory);
-    let mut state = before.clone();
-    let stop = fixture.execute(code, &mut state);
-    let read_only_success = matches!(protection, FaultPage::ReadOnly) && !case.writes_memory();
-    if read_only_success {
+    if matches!(protection, FaultPage::ReadOnly) && !case.writes_memory() {
+        let guard = Guard::new(&mut fixture.memory, page as usize, protection);
+        fixture.write(slot, OLD);
+        let before = case.input(fixture, slot, 0x1234_5678_9abc_def0);
+        let mut memory = fixture.bytes();
         let (expected, _) = case.expected(&before, OLD, case.bytes().len());
+        guard.arm(&mut fixture.memory);
+        let mut state = before;
+        let stop = fixture.execute(code, &mut state);
         guard.restore(&mut fixture.memory, &mut memory);
         assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough), "{case:?}");
         assert_eq!(state, expected, "{case:?}");
         assert_eq!(fixture.bytes(), memory);
         return;
     }
-    let fault_address = slot.max(page);
-    // SAFETY: 串行夹具保留该不可读/不可写映射，oracle只访问已确定的故障地址。
-    let reference = unsafe {
-        native::reference(
-            if matches!(protection, FaultPage::ReadOnly) {
-                Access::StoreByte
-            } else {
-                Access::Load
-            },
-            (fixture.memory.base() + fault_address) as *mut u8,
-            0,
-        )
-    }
-    .unwrap();
-    guard.restore(&mut fixture.memory, &mut memory);
-    let Stop::Fault(fault) = stop else {
-        panic!("{case:?} {protection:?} slot={slot:#x}: {stop:?}")
+    let width = usize::from(case.bits / 8);
+    let label = format!("{case:?}");
+    let fault_case = if matches!(protection, FaultPage::ReadOnly) {
+        FaultCase::write(slot as usize, page as usize, width, &label)
+    } else {
+        FaultCase::load_at(slot as usize, page as usize, width, protection, &label)
     };
-    guard.check(
-        &fault,
-        &reference,
-        slot,
-        usize::from(case.bits / 8),
-        &format!("{case:?}"),
-        &maps,
-    );
+    let (_, before, mut state, mut memory) =
+        fixture.run_guarded_fault(code, fault_case, |fixture| {
+            fixture.write(slot, OLD);
+            let before = case.input(fixture, slot, 0x1234_5678_9abc_def0);
+            (before, fixture.bytes())
+        });
     assert_eq!(
         materialized(&state),
         materialized(&before),
@@ -108,11 +93,10 @@ fn run(
     );
     assert_eq!(fixture.bytes(), memory, "partial memory ALU write");
     let fresh = OLD ^ 0x55aa;
-    let width = usize::from(case.bits / 8);
-    memory[slot as usize..slot as usize + width].copy_from_slice(&fresh.to_le_bytes()[..width]);
+    write_slot(&mut memory, slot as usize, fresh, width);
     fixture.write_bytes(0, &memory);
     let (expected, result) = case.expected(&before, fresh, case.bytes().len());
-    memory[slot as usize..slot as usize + width].copy_from_slice(&result.to_le_bytes()[..width]);
+    write_slot(&mut memory, slot as usize, result, width);
     assert_eq!(
         fixture.execute(code, &mut state),
         Stop::Boundary(ExitKind::Fallthrough)

@@ -87,32 +87,26 @@ impl RegisterCase {
         let mut fixture = Fixture::new(CAPACITY);
         let snapshot = self.snapshot(&fixture);
         let commit = Self::commit(artifact);
+        let name = self.name();
         let mut reached = Vec::new();
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = fixture.publish(trapped);
-            let mut actual = snapshot.trace[0].clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP);
-                    snapshot.check(&fixture, &actual);
-                    assert_eq!(
-                        actual.pc == snapshot.after.pc,
-                        offset >= commit,
-                        "{} offset={offset}",
-                        self.name()
-                    );
-                    reached.push(offset);
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(actual, snapshot.after);
-                    assert_eq!(fixture.bytes(), snapshot.memory);
-                }
-                other => panic!("{} offset={offset}: {other:?}", self.name()),
-            }
-        }
-        assert!(!reached.is_empty());
+        fixture.for_each_trap_word(
+            artifact,
+            TrapConfig::new(&name).capture_trapped(),
+            |_| (snapshot.trace[0].clone(), ()),
+            |fixture, offset, actual, ()| {
+                snapshot.check(fixture, &actual);
+                assert_eq!(
+                    actual.pc == snapshot.after.pc,
+                    offset >= commit,
+                    "{name} offset={offset}"
+                );
+                reached.push(offset);
+            },
+            |fixture, _, actual, ()| {
+                assert_eq!(actual, snapshot.after);
+                assert_eq!(fixture.bytes(), snapshot.memory);
+            },
+        );
         reached
     }
 }

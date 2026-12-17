@@ -86,11 +86,6 @@ fn instruction(width: Width, scalar: bool, control: u8, memory: bool, source: u8
     bytes
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
 fn expected(
     before: &Frame,
     length: usize,

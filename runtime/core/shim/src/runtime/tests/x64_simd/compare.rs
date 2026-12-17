@@ -174,28 +174,14 @@ fn scalar_compare_read_faults_and_commit_points_preserve_or_complete_once() {
         let mut fixture = Fixture::new(CAPACITY);
         let bytes = case.bytes(true);
         let artifact = Fixture::artifact(PC, &bytes, target());
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         fixture.write_bytes(SLOT as usize, &case.input(3));
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let mut actual = state(&fixture);
-            actual.q[1] = case.input(2);
-            actual.q[3] = case.input(3);
-            let before = actual.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(actual, case.expected(&before, 2, 3));
-            } else {
-                assert_eq!(actual, before);
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::Exact, |fixture| {
+            let mut before = state(fixture);
+            before.q[1] = case.input(2);
+            before.q[3] = case.input(3);
+            let after = case.expected(&before, 2, 3);
+            (before, after)
+        });
 
         let code = fixture.code(PC, &bytes);
         let mut actual = state(&fixture);

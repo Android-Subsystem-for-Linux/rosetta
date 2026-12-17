@@ -174,7 +174,8 @@ pub(super) const RECORDS: &[Record] = &[
 
 #[test]
 fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
-    let mut execution = ExecutionThread::new().unwrap();
+    use crate::runtime::tests::x64_fixture::{Fixture, boundary::TrapConfig};
+    let mut fixture = Fixture::new(16 * 1024);
     let mut cold_origins = std::collections::BTreeSet::new();
     for name in [
         "adc-byte-overflow",
@@ -182,16 +183,11 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
         "shrd-word-overflow",
     ] {
         let record = RECORDS.iter().find(|record| record.name == name).unwrap();
-        let artifact = Compiler::compile(
-            Source::new(
-                Isa::X64,
-                0x1000,
-                [0x0f, 0x90, 0xc0, 0x0f, 0x94, 0xc1, 0x90].as_slice(),
-            )
-            .unwrap(),
+        let artifact = Fixture::artifact(
+            0x1000,
+            &[0x0f, 0x90, 0xc0, 0x0f, 0x94, 0xc1, 0x90],
             target(),
-        )
-        .unwrap();
+        );
         let first_exit = artifact
             .state_points()
             .iter()
@@ -205,7 +201,6 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
             })
             .unwrap()
             .start as usize;
-        let mut arena = Arena::new(4 << 20).unwrap();
         let mut original = record.frame();
         original.pc = 0x1000;
         let mut before = original.clone();
@@ -217,13 +212,7 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
         let mut second = first.clone();
         second.pc = 0x1006;
         second.gpr[1] = (second.gpr[1] & !0xff) | u64::from(record.flags & 0x40 != 0);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = arena.publish(&trapped).unwrap();
-            let mut actual = original.clone();
-            // SAFETY: 片段只写 AL/CL，不访问 guest 内存；所有产物在执行期间存活。
-            let stop = unsafe { execution.run(&code, &mut actual, 0) }.unwrap();
+        let check = |offset: usize, actual: &Frame| {
             let mut expected = match actual.pc {
                 0x1000 => before.clone(),
                 0x1003 => first.clone(),
@@ -232,19 +221,24 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
             };
             expected.pc = actual.pc;
             expected.exit = actual.exit;
-            assert_eq!(actual, expected, "{name} offset={offset}");
-            match stop {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP);
-                    // 公共出口也位于首次 Exit 之后，只统计这两个条件使用点。
-                    if offset > first_exit && matches!(actual.pc, 0x1000 | 0x1003) {
-                        cold_origins.insert(actual.pc);
-                    }
+            assert_eq!(actual, &expected, "{name} offset={offset}");
+        };
+        fixture.for_each_trap_word(
+            &artifact,
+            TrapConfig::new(name).capture_trapped(),
+            |_| (original.clone(), ()),
+            |_, offset, actual, ()| {
+                check(offset, &actual);
+                // 公共出口也位于首次 Exit 之后，只统计这两个条件使用点。
+                if offset > first_exit && matches!(actual.pc, 0x1000 | 0x1003) {
+                    cold_origins.insert(actual.pc);
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(actual.pc, 0x1007),
-                other => panic!("{name} offset={offset}: {other:?}"),
-            }
-        }
+            },
+            |_, offset, actual, ()| {
+                check(offset, &actual);
+                assert_eq!(actual.pc, 0x1007);
+            },
+        );
     }
     assert_eq!(
         cold_origins,

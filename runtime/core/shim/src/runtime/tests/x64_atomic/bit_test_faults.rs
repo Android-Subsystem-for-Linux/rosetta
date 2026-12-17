@@ -1,56 +1,40 @@
 use super::*;
-use crate::runtime::tests::context_faults::native::{self, Access};
-use bit_test::{KINDS, OLD, deferred, encoding, expected, memory_location};
+use bit_test::{KINDS, OLD, encoding, expected, memory_location};
 
 #[test]
 fn load_faults_preserve_old_memory_and_allow_retry() {
     let mut fixture = Fixture::new(CAPACITY);
+    let slot = SLOT as usize;
     for lse in [false, true] {
         for kind in KINDS {
             for width in [2, 4, 8] {
                 let bytes = encoding(kind, width, true, true);
                 let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
                 for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
-                    let slot = SLOT as usize;
-                    let guard = Guard::new(&mut fixture.memory, slot, page);
-                    let mut before = fixture.state(PC, STACK);
-                    before.gpr[2] = 0;
-                    before.gpr[3] = SLOT;
-                    before.deferred = deferred();
-                    let mut memory = fixture.bytes();
-                    memory[slot..slot + width].copy_from_slice(&OLD.to_le_bytes()[..width]);
-                    fixture.write_bytes(0, &memory);
-                    guard.arm(&mut fixture.memory);
-                    let maps = guard.mappings(&fixture.memory);
-                    let mut state = before.clone();
-                    let stop = fixture.execute(&code, &mut state);
-                    // SAFETY: The serial fixture retains the protected source page.
-                    let reference = unsafe {
-                        native::reference(
-                            Access::Load,
-                            (fixture.memory.base() + SLOT) as *mut u8,
-                            0,
-                        )
-                    }
-                    .unwrap();
-                    guard.restore(&mut fixture.memory, &mut memory);
-                    let Stop::Fault(fault) = stop else {
-                        panic!("lse={lse} {kind:?} width={width}: {stop:?}")
-                    };
-                    guard.check(&fault, &reference, SLOT, width, "bit-test-load", &maps);
-                    assert_eq!(state, before);
-                    assert_eq!(fixture.bytes(), memory);
-                    let retry = OLD ^ 0xffff;
-                    memory[slot..slot + width].copy_from_slice(&retry.to_le_bytes()[..width]);
-                    fixture.write_bytes(0, &memory);
-                    let (after, result) = expected(&before, kind, retry, 0, width, bytes.len());
-                    memory[slot..slot + width].copy_from_slice(&result.to_le_bytes()[..width]);
-                    assert_eq!(
-                        fixture.execute(&code, &mut state),
-                        Stop::Boundary(ExitKind::Fallthrough)
+                    fixture.assert_memory_fault_and_retry(
+                        &code,
+                        FaultCase::load(slot, width, page, "bit-test-load"),
+                        |fixture| {
+                            let mut before = fixture.state(PC, STACK);
+                            before.gpr[2] = 0;
+                            before.gpr[3] = SLOT;
+                            before.deferred = DEFERRED_SUB;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, OLD, width);
+                            fixture.write_bytes(0, &memory);
+                            (before, memory)
+                        },
+                        |fixture, before| {
+                            let retry = OLD ^ 0xffff;
+                            let mut memory = fixture.bytes();
+                            write_slot(&mut memory, slot, retry, width);
+                            fixture.write_bytes(0, &memory);
+                            let (after, result) =
+                                expected(before, kind, retry, 0, width, bytes.len());
+                            write_slot(&mut memory, slot, result, width);
+                            (after, memory)
+                        },
                     );
-                    assert_eq!(state, after);
-                    assert_eq!(fixture.bytes(), memory);
                 }
             }
         }
@@ -76,51 +60,30 @@ fn readonly_and_cross_page_writes_never_partially_commit() {
                         let first = address & !0xfff;
                         let last = (address + width - 1) & !0xfff;
                         let protected = if protect_last { last } else { first };
-                        let guard = Guard::new(&mut fixture.memory, protected, FaultPage::ReadOnly);
-                        let mut before = fixture.state(PC, STACK);
-                        before.gpr[2] = bit_offset as u64;
-                        before.gpr[3] = slot as u64;
-                        before.deferred = deferred();
-                        let mut memory = fixture.bytes();
-                        memory[address..address + width]
-                            .copy_from_slice(&OLD.to_le_bytes()[..width]);
-                        fixture.write_bytes(0, &memory);
-                        guard.arm(&mut fixture.memory);
-                        let maps = guard.mappings(&fixture.memory);
-                        let mut state = before.clone();
-                        let stop = fixture.execute(&code, &mut state);
-                        let reference =
-                            guard.write_fault_reference(&fixture.memory, address as u64);
-                        guard.restore(&mut fixture.memory, &mut memory);
-                        let Stop::Fault(fault) = stop else {
-                            panic!(
-                                "lse={lse} {kind:?} width={width} slot={slot:#x} offset={bit_offset}: {stop:?}"
-                            )
-                        };
-                        guard.check(
-                            &fault,
-                            &reference,
-                            address as u64,
-                            width,
-                            "bit-test-store",
-                            &maps,
+                        fixture.assert_memory_fault_and_retry(
+                            &code,
+                            FaultCase::write(address, protected, width, "bit-test-store"),
+                            |fixture| {
+                                let mut before = fixture.state(PC, STACK);
+                                before.gpr[2] = bit_offset as u64;
+                                before.gpr[3] = slot as u64;
+                                before.deferred = DEFERRED_SUB;
+                                let mut memory = fixture.bytes();
+                                write_slot(&mut memory, address, OLD, width);
+                                fixture.write_bytes(0, &memory);
+                                (before, memory)
+                            },
+                            |fixture, before| {
+                                let retry = OLD ^ 0xffff;
+                                let mut memory = fixture.bytes();
+                                write_slot(&mut memory, address, retry, width);
+                                fixture.write_bytes(0, &memory);
+                                let (after, result) =
+                                    expected(before, kind, retry, bit, width, bytes.len());
+                                write_slot(&mut memory, address, result, width);
+                                (after, memory)
+                            },
                         );
-                        assert_eq!(state, before);
-                        assert_eq!(fixture.bytes(), memory, "partial bit test write");
-                        let retry = OLD ^ 0xffff;
-                        memory[address..address + width]
-                            .copy_from_slice(&retry.to_le_bytes()[..width]);
-                        fixture.write_bytes(0, &memory);
-                        let (after, result) =
-                            expected(&before, kind, retry, bit, width, bytes.len());
-                        memory[address..address + width]
-                            .copy_from_slice(&result.to_le_bytes()[..width]);
-                        assert_eq!(
-                            fixture.execute(&code, &mut state),
-                            Stop::Boundary(ExitKind::Fallthrough)
-                        );
-                        assert_eq!(state, after);
-                        assert_eq!(fixture.bytes(), memory);
                         count += 1;
                     }
                 }

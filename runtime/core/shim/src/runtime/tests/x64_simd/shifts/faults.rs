@@ -1,9 +1,5 @@
 //! 内存计数的真实读取、对齐异常与读失败后的重试。
 use super::*;
-use crate::runtime::tests::{
-    context_faults::native::{self, Access},
-    x64_fixture::guard::{FaultPage, Guard},
-};
 
 #[test]
 fn read_faults_keep_live_destination_and_flags_then_retry_fresh_count() {
@@ -18,49 +14,41 @@ fn read_faults_keep_live_destination_and_flags_then_retry_fresh_count() {
         ] {
             let mut fixture = Fixture::new(CAPACITY);
             let code = fixture.code(PC, &case.program());
-            let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
-            let mut snapshot = case.snapshot(&mut fixture, u64::MAX);
-            guard.arm(&mut fixture.memory);
-            let mut actual = snapshot.trace[0].clone();
-            let stop = fixture.execute(&code, &mut actual);
             if matches!(protection, FaultPage::ReadOnly) {
+                let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
+                let mut snapshot = case.snapshot(&mut fixture, u64::MAX);
+                guard.arm(&mut fixture.memory);
+                let mut actual = snapshot.trace[0].clone();
+                let stop = fixture.execute(&code, &mut actual);
                 guard.restore(&mut fixture.memory, &mut snapshot.memory);
                 assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
                 assert_eq!(actual, snapshot.after);
-            } else {
-                let mappings = guard.mappings(&fixture.memory);
-                // SAFETY: 计数地址位于夹具仍持有的受保护页；执行已停，无并发映射操作。
-                let reference = unsafe {
-                    native::reference(Access::Load, (fixture.memory.base() + SLOT) as *mut u8, 0)
-                }
-                .unwrap();
-                let Stop::Fault(fault) = stop else {
-                    panic!("{case:?} {protection:?}: {stop:?}");
-                };
-                guard.check(
-                    &fault,
-                    &reference,
-                    SLOT,
-                    16,
-                    &format!("{case:?}"),
-                    &mappings,
-                );
-                guard.restore(&mut fixture.memory, &mut snapshot.memory);
-                assert_eq!(&actual, snapshot.trace.last().unwrap());
+                assert_eq!(fixture.bytes(), snapshot.memory);
+                continue;
             }
-            assert_eq!(fixture.bytes(), snapshot.memory);
-            if !matches!(protection, FaultPage::ReadOnly) {
-                fixture.write(SLOT, 1);
-                let memory = fixture.bytes();
-                let expected = case.result(&actual, 1);
-                let resume = fixture.code(actual.pc, &case.bytes());
-                assert_eq!(
-                    fixture.execute(&resume, &mut actual),
-                    Stop::Boundary(ExitKind::Fallthrough)
-                );
-                assert_eq!(actual, expected);
-                assert_eq!(fixture.bytes(), memory);
-            }
+            let label = format!("{case:?}");
+            let mut ready = None;
+            let (_, _, mut actual, memory) = fixture.run_guarded_fault(
+                &code,
+                FaultCase::load(SLOT as usize, 16, protection, &label),
+                |fixture| {
+                    let snapshot = case.snapshot(fixture, u64::MAX);
+                    ready = snapshot.trace.last().cloned();
+                    (snapshot.trace[0].clone(), snapshot.memory)
+                },
+            );
+            assert_eq!(actual, ready.unwrap());
+            assert_eq!(fixture.bytes(), memory);
+            fixture.write(SLOT, 1);
+            let memory = fixture.bytes();
+            let expected = case.result(&actual, 1);
+            let resume = fixture.code(actual.pc, &case.bytes());
+            assert_eq!(
+                fixture.execute(&resume, &mut actual),
+                Stop::Boundary(ExitKind::Fallthrough)
+            );
+            assert_eq!(actual, expected);
+            assert_eq!(fixture.bytes(), memory);
         }
     }
 }

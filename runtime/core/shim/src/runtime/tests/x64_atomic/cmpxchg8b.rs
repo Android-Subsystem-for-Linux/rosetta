@@ -1,16 +1,10 @@
 use super::*;
-use bit_test::{condition, deferred};
 
 pub(super) const OLD: u64 = 0x8000_0000_dead_beef;
 pub(super) const NEW: u64 = 0x1234_5678_9abc_def0;
 
 pub(super) fn encoding(locked: bool) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if locked {
-        bytes.push(0xf0);
-    }
-    bytes.extend([0x0f, 0xc7, 0x0f]);
-    bytes
+    legacy(locked, 4, &[0x0f, 0xc7], 0x0f)
 }
 
 pub(super) fn input(fixture: &Fixture, slot: u64, expected: u64) -> Frame {
@@ -21,7 +15,7 @@ pub(super) fn input(fixture: &Fixture, slot: u64, expected: u64) -> Frame {
     before.gpr[1] = 0x4444_4444_0000_0000 | ((NEW >> 32) & u64::from(u32::MAX));
     before.gpr[7] = slot;
     before.flags = 0xed7;
-    before.deferred = deferred();
+    before.deferred = DEFERRED_SUB;
     before
 }
 
@@ -146,58 +140,109 @@ fn consecutive_pairs_replace_zf_and_preserve_the_other_patch() {
 
 #[test]
 fn every_reachable_pair_word_commits_once_with_exact_registers_and_flags() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
+    let bytes = encoding(true);
     for lse in [false, true] {
+        let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
         for unaligned in [false, true] {
+            let slot = if unaligned { SLOT + 1 } else { SLOT };
             for success in [false, true] {
-                let bytes = encoding(true);
-                let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
-                let mut fixture = Fixture::new(CAPACITY);
-                let slot = if unaligned { SLOT + 1 } else { SLOT };
-                for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-                    if index != 0 && index % 16 == 0 {
-                        drop(fixture);
-                        fixture = Fixture::new(CAPACITY);
-                    }
-                    let old = if success { OLD } else { OLD ^ 1 };
-                    fixture.write(slot, OLD);
-                    let before = input(&fixture, slot, old);
-                    let (after, result) = expected(&before, OLD, bytes.len());
-                    let original_memory = fixture.bytes();
-                    let mut committed_memory = original_memory.clone();
-                    committed_memory[slot as usize..slot as usize + 8]
-                        .copy_from_slice(&result.to_le_bytes());
-                    let code = fixture.publish(artifact.with_trap(offset));
-                    let mut state = before.clone();
-                    match fixture.execute(&code, &mut state) {
-                        Stop::Fault(fault) => {
-                            assert_eq!(fault.signal(), libc::SIGTRAP);
-                            let committed = state.pc == after.pc;
-                            assert_eq!(
-                                architectural(state.clone()),
-                                architectural((if committed { &after } else { &before }).clone()),
-                                "lse={lse} unaligned={unaligned} success={success} offset={offset}"
-                            );
-                            assert_eq!(
-                                &fixture.bytes(),
-                                if committed {
-                                    &committed_memory
-                                } else {
-                                    &original_memory
-                                },
-                                "lse={lse} unaligned={unaligned} success={success} offset={offset}"
-                            );
-                            captured += 1;
-                        }
-                        Stop::Boundary(ExitKind::Fallthrough) => {}
-                        other => panic!("unexpected CMPXCHG8B stop: {other:?}"),
-                    }
-                }
+                let label = format!("lse={lse} unaligned={unaligned} success={success}");
+                captured += fixture.every_word_matches_boundary(
+                    &artifact,
+                    BoundaryOptions::architectural(&label),
+                    |fixture| {
+                        let old = if success { OLD } else { OLD ^ 1 };
+                        fixture.write(slot, OLD);
+                        let before = input(fixture, slot, old);
+                        let (after, result) = expected(&before, OLD, bytes.len());
+                        let original_memory = fixture.bytes();
+                        let mut committed_memory = original_memory.clone();
+                        write_slot(&mut committed_memory, slot as usize, result, 8);
+                        BoundarySnapshot::memory(before, after, original_memory, committed_memory)
+                    },
+                );
             }
         }
     }
-    assert!(captured > 0);
     eprintln!("x64 CMPXCHG8B BRK captured={captured}");
+}
+
+#[test]
+fn load_faults_preserve_pair_state_and_allow_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let bytes = encoding(true);
+    for lse in [false, true] {
+        let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+        for success in [false, true] {
+            for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+                fixture.assert_memory_fault_and_retry(
+                    &code,
+                    FaultCase::load(SLOT as usize, 8, page, "cmpxchg8b-load"),
+                    |fixture| {
+                        fixture.write(SLOT, OLD);
+                        let before = input(fixture, SLOT, if success { OLD } else { OLD ^ 1 });
+                        (before, fixture.bytes())
+                    },
+                    |fixture, before| {
+                        let retry = OLD ^ 0xffff;
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, SLOT as usize, retry, 8);
+                        fixture.write_bytes(0, &memory);
+                        let (after, result) = expected(before, retry, bytes.len());
+                        write_slot(&mut memory, SLOT as usize, result, 8);
+                        (after, memory)
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn readonly_and_cross_page_pairs_never_partially_commit() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut count = 0;
+    let bytes = encoding(true);
+    for lse in [false, true] {
+        let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+        for (slot, protect_last) in [
+            (SLOT, false),
+            (SLOT + 1, false),
+            (0x7000 - 1, false),
+            (0x7000 - 1, true),
+            (0x7000 - 3, false),
+            (0x7000 - 3, true),
+            (0x7000 - 7, false),
+            (0x7000 - 7, true),
+        ] {
+            let protected = if protect_last {
+                (slot as usize + 7) & !0xfff
+            } else {
+                slot as usize & !0xfff
+            };
+            for success in [false, true] {
+                fixture.assert_memory_fault_and_retry(
+                    &code,
+                    FaultCase::write(slot as usize, protected, 8, "cmpxchg8b-store"),
+                    |fixture| {
+                        fixture.write(slot, OLD);
+                        let before = input(fixture, slot, if success { OLD } else { OLD ^ 1 });
+                        (before, fixture.bytes())
+                    },
+                    |fixture, before| {
+                        let (after, result) = expected(before, OLD, bytes.len());
+                        let mut memory = fixture.bytes();
+                        write_slot(&mut memory, slot as usize, result, 8);
+                        (after, memory)
+                    },
+                );
+                count += 1;
+            }
+        }
+    }
+    eprintln!("x64 CMPXCHG8B exact write faults and retries: {count}");
 }
 
 #[test]

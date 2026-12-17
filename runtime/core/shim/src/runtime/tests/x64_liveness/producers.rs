@@ -1,7 +1,7 @@
 //! 带目的的 ADD/SUB/AND/OR/XOR 与紧邻的唯一读取者只经 NZCV 衔接：结果直接写目的，
 //! 不写延迟记录。消费者提交前被打断时由结果重建完整 RFLAGS；任意原生字被打断后
 //! 续跑都与不打断执行一致。
-use super::super::x64_fixture::Fixture;
+use super::super::x64_fixture::{Fixture, boundary::TrapConfig};
 use super::super::*;
 use super::{CAPACITY, PC, STACK};
 
@@ -14,20 +14,24 @@ fn every_word_resumes(bytes: &[u8], prepare: impl Fn(&mut Frame)) {
 /// 在每个原生字注入 BRK，收集停在 `consumer` 时恢复出的 x86 算术标志。
 fn flags_before(bytes: &[u8], consumer: u64, prepare: impl Fn(&mut Frame)) -> Vec<u64> {
     let artifact = Fixture::artifact(PC, bytes, Fixture::x64_target(false));
+    let mut fixture = Fixture::new(CAPACITY);
     let mut flags = Vec::new();
-    for offset in (0..artifact.code().len()).step_by(4) {
-        let mut fixture = Fixture::new(CAPACITY);
-        let mut state = fixture.state(PC, STACK);
-        prepare(&mut state);
-        let code = fixture.publish(artifact.with_trap(offset));
-        if let Stop::Fault(fault) = fixture.execute(&code, &mut state)
-            && fault.signal() == libc::SIGTRAP
-            && state.pc == consumer
-        {
-            state.materialize_flags().unwrap();
-            flags.push(state.flags & ARITHMETIC);
-        }
-    }
+    fixture.for_each_trap_word(
+        &artifact,
+        TrapConfig::new("liveness-flags"),
+        |fixture| {
+            let mut state = fixture.state(PC, STACK);
+            prepare(&mut state);
+            (state, ())
+        },
+        |_, _, mut state, ()| {
+            if state.pc == consumer {
+                state.materialize_flags().unwrap();
+                flags.push(state.flags & ARITHMETIC);
+            }
+        },
+        |_, _, _, ()| {},
+    );
     flags
 }
 
@@ -216,7 +220,8 @@ fn ucomis_fusion_matches_all_eight_branches_across_ordered_and_nan_inputs() {
         (f64::NAN, 1.0, "un"),
         (1.0, f64::from_bits(0x7ff0_0000_0000_0001), "un"),
     ];
-    let branches: [(u8, fn(&str) -> bool); 8] = [
+    type BranchPredicate = fn(&str) -> bool;
+    let branches: [(u8, BranchPredicate); 8] = [
         (0x72, |r| matches!(r, "lt" | "un")),        // jb
         (0x73, |r| matches!(r, "eq" | "gt")),        // jae
         (0x76, |r| matches!(r, "lt" | "eq" | "un")), // jbe

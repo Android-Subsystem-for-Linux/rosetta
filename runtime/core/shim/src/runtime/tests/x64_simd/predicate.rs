@@ -64,11 +64,6 @@ impl Pair {
     }
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
 fn pairs(double: bool) -> [Pair; 6] {
     let (one, two, qnan, snan) = if double {
         (
@@ -232,28 +227,17 @@ fn self_predicate_traps_use_the_captured_mask_not_the_overwritten_source() {
     instruction.push(5);
     for precise in [true, false] {
         let artifact = Fixture::artifact(PC, &instruction, target().with_x64_fast_nan(!precise));
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let mut fixture = Fixture::new(CAPACITY);
-            let mut before = state(&fixture);
-            before.q[3][..4].copy_from_slice(&case.left.to_le_bytes()[..4]);
-            let after = case.expected(&before, 5, 5, Width::Word, precise);
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut actual = before.clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                    if actual.pc == before.pc {
-                        assert_eq!(native(actual), native(before), "offset={offset}");
-                    } else {
-                        assert_eq!(native(actual), native(after), "offset={offset}");
-                    }
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(native(actual), native(after))
-                }
-                other => panic!("offset={offset}: {other:?}"),
-            }
-        }
+        let mut fixture = Fixture::new(CAPACITY);
+        fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::native_fp("self-predicate").verify_completion(),
+            |fixture| {
+                let mut before = state(fixture);
+                before.q[3][..4].copy_from_slice(&case.left.to_le_bytes()[..4]);
+                let after = case.expected(&before, 5, 5, Width::Word, precise);
+                BoundarySnapshot::registers(before, after)
+            },
+        );
     }
 }
 
@@ -264,30 +248,13 @@ fn predicate_memory_faults_and_commit_points_are_exact() {
     for precise in [true, false] {
         let mut fixture = Fixture::new(CAPACITY);
         let artifact = Fixture::artifact(PC, &instruction, target().with_x64_fast_nan(!precise));
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         fixture.write_bytes(SLOT as usize, &case.right.to_le_bytes()[..4]);
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let mut before = state(&fixture);
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::NATIVE_FP, |fixture| {
+            let mut before = state(fixture);
             before.q[3][..4].copy_from_slice(&case.left.to_le_bytes()[..4]);
-            let mut actual = before.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(
-                    native(actual),
-                    native(case.expected(&before, 5, 1, Width::Word, precise))
-                );
-            } else {
-                assert_eq!(native(actual), native(before));
-            }
-        }
+            let after = case.expected(&before, 5, 1, Width::Word, precise);
+            (before, after)
+        });
     }
 
     let mut fixture = Fixture::new(CAPACITY);

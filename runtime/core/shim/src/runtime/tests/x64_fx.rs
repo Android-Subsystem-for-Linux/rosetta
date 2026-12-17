@@ -1,5 +1,5 @@
 //! FXSAVE/FXRSTOR的独立映像模型、异常与逐提交点恢复。
-use super::x64_fixture::Fixture;
+use super::x64_fixture::{Fixture, boundary::TrapConfig, encode::legacy};
 use super::*;
 
 const PC: u64 = 0x2003;
@@ -8,12 +8,12 @@ const STACK: u64 = 0x8000;
 const CAPACITY: usize = 65536;
 
 fn encoding(restore: bool, wide: bool) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(4);
-    if wide {
-        bytes.push(0x48);
-    }
-    bytes.extend([0x0f, 0xae, if restore { 0x0b } else { 0x03 }]);
-    bytes
+    legacy(
+        false,
+        if wide { 8 } else { 4 },
+        &[0x0f, 0xae],
+        if restore { 0x0b } else { 0x03 },
+    )
 }
 
 fn input(fixture: &Fixture) -> Frame {
@@ -209,45 +209,31 @@ fn fxrstor_rejects_reserved_mxcsr_and_fx_rejects_misalignment_atomically() {
 
 #[test]
 fn every_fx_trap_has_only_old_or_new_architectural_values() {
+    let mut fixture = Fixture::new(CAPACITY);
     for restore in [false, true] {
         for wide in [false, true] {
             let bytes = encoding(restore, wide);
             let artifact = Fixture::artifact(PC, &bytes, target());
-            for offset in (0..artifact.code().len()).step_by(4) {
-                let mut fixture = Fixture::new(CAPACITY);
-                let source = input(&fixture);
-                let image = saved_image(&source, wide, [0xcc; 512]);
-                fixture.write_bytes(SLOT as usize, &image);
-                let before = source.clone();
-                let after = if restore {
-                    restored_frame(&before, &image, wide, bytes.len())
-                } else {
-                    let mut after = before.clone();
-                    after.pc += bytes.len() as u64;
-                    after
-                };
-                let trapped = artifact.with_trap(offset);
-                capture(&trapped);
-                let code = fixture.publish(trapped);
-                let mut actual = before.clone();
-                match fixture.execute(&code, &mut actual) {
-                    Stop::Fault(fault) => assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "FX trap restore={restore} wide={wide} offset={offset} actual_pc={:#x} native_pc={:?}",
-                        actual.pc,
-                        fault.native_pc
-                    ),
-                    Stop::Boundary(ExitKind::Fallthrough) => {
-                        assert_eq!(actual, after);
-                        continue;
-                    }
-                    other => {
-                        panic!("FX trap restore={restore} wide={wide} offset={offset}: {other:?}")
-                    }
-                }
-                check_trap_state(&before, &after, &actual);
-            }
+            let label = format!("FX trap restore={restore} wide={wide}");
+            fixture.for_each_trap_word(
+                &artifact,
+                TrapConfig::new(&label).capture_trapped(),
+                |fixture| {
+                    let before = input(fixture);
+                    let image = saved_image(&before, wide, [0xcc; 512]);
+                    fixture.write_bytes(SLOT as usize, &image);
+                    let after = if restore {
+                        restored_frame(&before, &image, wide, bytes.len())
+                    } else {
+                        let mut after = before.clone();
+                        after.pc += bytes.len() as u64;
+                        after
+                    };
+                    (before.clone(), (before, after))
+                },
+                |_, _, actual, (before, after)| check_trap_state(&before, &after, &actual),
+                |_, _, actual, (_, after)| assert_eq!(actual, after),
+            );
         }
     }
 }

@@ -238,32 +238,16 @@ fn masked_off_elements_do_not_generate_addresses_or_access_memory() {
 
 fn every_masked_load_brk(fixture: &mut Fixture, bytes: &[u8], before: &Frame, expected: &Frame) {
     let artifact = Fixture::artifact(PC, bytes, target());
-    for offset in (0..artifact.code().len()).step_by(4) {
-        fixture.write_bytes(0x2000, &data());
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                assert!(
-                    actual == *before || actual == *expected,
-                    "partial masked load at {offset}: {}",
-                    super::packed_convert::differences(
-                        &actual,
-                        if actual.pc == before.pc {
-                            before
-                        } else {
-                            expected
-                        }
-                    )
-                );
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(&actual, expected),
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+    fixture.every_word_matches_boundary(
+        &artifact,
+        BoundaryOptions::exact("masked-load")
+            .verify_completion()
+            .capture_trapped(),
+        |fixture| {
+            fixture.write_bytes(0x2000, &data());
+            BoundarySnapshot::registers(before.clone(), expected.clone())
+        },
+    );
 }
 
 #[test]
@@ -290,51 +274,48 @@ fn every_masked_store_brk(
     let bytes = encoding(form, false, wide, 0x1b);
     let artifact = Fixture::artifact(PC, &bytes, target());
     let final_memory = expected_store(form, wide);
-    for offset in (0..artifact.code().len()).step_by(4) {
-        fixture.write_bytes(0x2000, &[0xa5; 32]);
-        let trapped = artifact.with_trap(offset);
-        capture(&trapped);
-        let code = fixture.publish(trapped);
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                if actual == *expected {
-                    assert_eq!(&fixture.bytes()[0x2000..0x2020], &final_memory);
-                } else {
-                    assert_eq!(
-                        &actual, before,
-                        "offset={offset} actual_q2={:02x?} before_q2={:02x?} actual_q18={:02x?} before_q18={:02x?}",
-                        actual.q[2], before.q[2], actual.q[18], before.q[18]
-                    );
-                    let memory = &fixture.bytes()[0x2000..0x2020];
-                    let bytes = if wide { 32 } else { 16 };
-                    let mask = mask();
-                    let data = data();
-                    let valid = (0..=bytes / form.bytes).any(|committed| {
-                        let mut stage = [0xa5; 32];
-                        for lane in 0..committed {
-                            if mask[lane * form.bytes + form.bytes - 1] & 0x80 != 0 {
-                                stage[lane * form.bytes..(lane + 1) * form.bytes].copy_from_slice(
-                                    &data[lane * form.bytes..(lane + 1) * form.bytes],
-                                );
-                            }
-                        }
-                        memory == stage
-                    });
-                    assert!(
-                        valid,
-                        "unexpected masked store stage at {offset}: {memory:02x?}"
-                    );
-                }
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => {
-                assert_eq!(&actual, expected, "offset={offset}");
+    let total_bytes = if wide { 32 } else { 16 };
+    let mask = mask();
+    let data = data();
+    fixture.for_each_trap_word(
+        &artifact,
+        TrapConfig::new("masked-store").capture_trapped(),
+        |fixture| {
+            fixture.write_bytes(0x2000, &[0xa5; 32]);
+            (before.clone(), ())
+        },
+        |fixture, offset, actual, ()| {
+            if actual == *expected {
                 assert_eq!(&fixture.bytes()[0x2000..0x2020], &final_memory);
+            } else {
+                assert_eq!(
+                    &actual, before,
+                    "offset={offset} actual_q2={:02x?} before_q2={:02x?} actual_q18={:02x?} before_q18={:02x?}",
+                    actual.q[2], before.q[2], actual.q[18], before.q[18]
+                );
+                let memory = &fixture.bytes()[0x2000..0x2020];
+                let valid = (0..=total_bytes / form.bytes).any(|committed| {
+                    let mut stage = [0xa5; 32];
+                    for lane in 0..committed {
+                        if mask[lane * form.bytes + form.bytes - 1] & 0x80 != 0 {
+                            stage[lane * form.bytes..(lane + 1) * form.bytes].copy_from_slice(
+                                &data[lane * form.bytes..(lane + 1) * form.bytes],
+                            );
+                        }
+                    }
+                    memory == stage
+                });
+                assert!(
+                    valid,
+                    "unexpected masked store stage at {offset}: {memory:02x?}"
+                );
             }
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+        },
+        |fixture, offset, actual, ()| {
+            assert_eq!(&actual, expected, "offset={offset}");
+            assert_eq!(&fixture.bytes()[0x2000..0x2020], &final_memory);
+        },
+    );
 }
 
 #[test]

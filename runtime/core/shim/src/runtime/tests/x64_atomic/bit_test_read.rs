@@ -1,6 +1,6 @@
 use super::*;
 use crate::ir::BitTestKind;
-use bit_test::{OLD, condition, deferred, encoding, expected, immediate_encoding};
+use bit_test::{OLD, encoding, expected, immediate_encoding};
 
 #[test]
 fn read_forms_preserve_register_and_memory_destinations() {
@@ -16,7 +16,7 @@ fn read_forms_preserve_register_and_memory_destinations() {
                     let mut before = fixture.state(PC, STACK);
                     before.gpr[2] = offset as u64;
                     before.gpr[3] = if memory { slot as u64 } else { OLD };
-                    before.deferred = deferred();
+                    before.deferred = DEFERRED_SUB;
                     let (after, _) =
                         expected(&before, BitTestKind::Test, OLD, bit, width, bytes.len());
                     let expected_memory = fixture.bytes();
@@ -44,7 +44,7 @@ fn immediate_read_forms_ignore_high_offset_bits() {
             fixture.write_bytes(SLOT as usize + 1, &OLD.to_le_bytes()[..width]);
             let mut before = fixture.state(PC, STACK);
             before.gpr[3] = if memory { SLOT + 1 } else { OLD };
-            before.deferred = deferred();
+            before.deferred = DEFERRED_SUB;
             let (after, _) = expected(&before, BitTestKind::Test, OLD, 0xff, width, bytes.len());
             let expected_memory = fixture.bytes();
             let mut state = before;
@@ -72,13 +72,13 @@ fn every_condition_observes_only_the_tested_cf() {
                 before.gpr[3] = old;
                 before.flags = 0x242;
                 before.deferred = if original_deferred {
-                    deferred()
+                    DEFERRED_SUB
                 } else {
                     [0; 4]
                 };
                 let (mut after, _) = expected(&before, BitTestKind::Test, old, 0, 4, bytes.len());
-                let predicate = condition(after.flags, condition_code);
-                write_width(&mut after, 2, u64::from(predicate), 1);
+                let predicate = u64::from(condition(after.flags, condition_code));
+                write_width(&mut after, 2, predicate, 1);
                 let mut state = before;
                 assert_eq!(
                     fixture.execute(&code, &mut state),
@@ -92,48 +92,89 @@ fn every_condition_observes_only_the_tested_cf() {
 
 #[test]
 fn every_reachable_read_word_preserves_one_complete_cf_commit() {
+    let mut fixture = Fixture::new(CAPACITY);
     let mut captured = 0;
     for memory in [false, true] {
         let bytes = encoding(BitTestKind::Test, 4, memory, false);
         let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
-        let mut fixture = Fixture::new(CAPACITY);
-        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-            if index != 0 && index % 16 == 0 {
-                drop(fixture);
-                fixture = Fixture::new(CAPACITY);
-            }
-            fixture.write(SLOT, OLD);
-            let mut before = fixture.state(PC, STACK);
-            before.gpr[2] = 3;
-            before.gpr[3] = if memory { SLOT } else { OLD };
-            before.deferred = deferred();
-            let (after, _) = expected(&before, BitTestKind::Test, OLD, 3, 4, bytes.len());
-            let original_memory = fixture.bytes();
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut state = before.clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP);
-                    assert_eq!(
-                        architectural(state.clone()),
-                        architectural(
-                            (if state.pc == after.pc {
-                                &after
-                            } else {
-                                &before
-                            })
-                            .clone()
-                        ),
-                        "memory={memory} offset={offset}"
-                    );
-                    assert_eq!(fixture.bytes(), original_memory);
-                    captured += 1;
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {}
-                other => panic!("unexpected BT stop: {other:?}"),
+        let label = format!("memory={memory}");
+        captured += fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::architectural(&label),
+            |fixture| {
+                fixture.write(SLOT, OLD);
+                let mut before = fixture.state(PC, STACK);
+                before.gpr[2] = 3;
+                before.gpr[3] = if memory { SLOT } else { OLD };
+                before.deferred = DEFERRED_SUB;
+                let (after, _) = expected(&before, BitTestKind::Test, OLD, 3, 4, bytes.len());
+                BoundarySnapshot::unchanged(before, after, fixture.bytes())
+            },
+        );
+    }
+    eprintln!("x64 BT BRK captured={captured}");
+}
+
+#[test]
+fn noaccess_and_eof_load_faults_allow_a_fresh_retry() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let slot = SLOT as usize;
+    for width in [2, 4, 8] {
+        let bytes = encoding(BitTestKind::Test, width, true, false);
+        let code = fixture.code(PC, &bytes);
+        for page in [FaultPage::NoAccess, FaultPage::EndOfFile] {
+            fixture.assert_memory_fault_and_retry(
+                &code,
+                FaultCase::load(slot, width, page, "bt-load"),
+                |fixture| {
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[2] = 0;
+                    before.gpr[3] = SLOT;
+                    before.deferred = DEFERRED_SUB;
+                    let mut memory = fixture.bytes();
+                    write_slot(&mut memory, slot, OLD, width);
+                    fixture.write_bytes(0, &memory);
+                    (before, memory)
+                },
+                |fixture, before| {
+                    let retry = OLD ^ 0xffff;
+                    let mut memory = fixture.bytes();
+                    write_slot(&mut memory, slot, retry, width);
+                    fixture.write_bytes(0, &memory);
+                    let (after, _) =
+                        expected(before, BitTestKind::Test, retry, 0, width, bytes.len());
+                    (after, memory)
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn readonly_and_cross_page_reads_complete_without_a_write_probe() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for width in [2, 4, 8] {
+        let bytes = encoding(BitTestKind::Test, width, true, false);
+        let code = fixture.code(PC, &bytes);
+        for slot in [SLOT as usize, 0x7000 - width + 1] {
+            for protected in [0x6000usize, 0x7000] {
+                let guard = Guard::new(&mut fixture.memory, protected, FaultPage::ReadOnly);
+                let mut before = fixture.state(PC, STACK);
+                before.gpr[2] = 0;
+                before.gpr[3] = slot as u64;
+                before.deferred = DEFERRED_SUB;
+                let mut memory = fixture.bytes();
+                write_slot(&mut memory, slot, OLD, width);
+                fixture.write_bytes(0, &memory);
+                guard.arm(&mut fixture.memory);
+                let (after, _) = expected(&before, BitTestKind::Test, OLD, 0, width, bytes.len());
+                let mut state = before;
+                let stop = fixture.execute(&code, &mut state);
+                guard.restore(&mut fixture.memory, &mut memory);
+                assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+                assert_eq!(state, after);
+                assert_eq!(fixture.bytes(), memory);
             }
         }
     }
-    assert!(captured > 0);
-    eprintln!("x64 BT BRK captured={captured}");
 }

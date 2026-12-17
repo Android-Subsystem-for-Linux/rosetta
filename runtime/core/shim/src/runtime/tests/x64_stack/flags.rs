@@ -8,15 +8,6 @@ fn finished(before: &Frame, length: usize, stack: u64) -> Frame {
     after
 }
 
-fn deferred_sub(before: &mut Frame) {
-    before.deferred = [
-        0,
-        1,
-        u64::from(u32::MAX),
-        crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-    ];
-}
-
 #[test]
 fn pushf_exports_all_flags_and_materializes_at_the_cold_boundary() {
     for (bytes, width) in [(&[0x9c][..], 8), (&[0x66, 0x9c][..], 2)] {
@@ -39,7 +30,7 @@ fn pushf_exports_all_flags_and_materializes_at_the_cold_boundary() {
 
         let mut before = fixture.state(PC, STACK);
         before.flags = 0x202;
-        deferred_sub(&mut before);
+        before.deferred = DEFERRED_SUB;
         let mut materialized = before.clone();
         materialized.materialize_flags().unwrap();
         let mut actual = before;
@@ -81,7 +72,7 @@ fn popf_uses_the_user_mode_mask_and_discards_deferred_arithmetic() {
         fixture.write(STACK, popped);
         let mut before = fixture.state(PC, STACK);
         before.flags = old;
-        deferred_sub(&mut before);
+        before.deferred = DEFERRED_SUB;
         let mut expected = finished(&before, bytes.len(), STACK + width);
         expected.flags = flags;
         expected.deferred = [0; 4];
@@ -121,26 +112,18 @@ fn flags_stack_faults_leave_the_guest_state_unchanged() {
 
 #[test]
 fn every_popf_trap_recovers_the_old_or_new_complete_state() {
+    let mut fixture = Fixture::new(CAPACITY);
     let artifact = Fixture::artifact(PC, &[0x9d], target());
-    for offset in (0..artifact.code().len()).step_by(4) {
-        let mut fixture = Fixture::new(CAPACITY);
-        fixture.write(STACK, u64::MAX);
-        let mut before = fixture.state(PC, STACK);
-        before.flags = 0x202;
-        let mut after = finished(&before, 1, STACK + 8);
-        after.flags = 0x0024_4fd7;
-        let code = fixture.publish(artifact.with_trap(offset));
-        let mut actual = before.clone();
-        match fixture.execute(&code, &mut actual) {
-            Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                let committed = actual.pc == after.pc;
-                let mut expected = if committed { after } else { before };
-                expected.exit = actual.exit;
-                assert_eq!(actual, expected, "offset={offset}");
-            }
-            Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(actual, after),
-            other => panic!("offset={offset}: {other:?}"),
-        }
-    }
+    fixture.every_word_matches_boundary(
+        &artifact,
+        BoundaryOptions::exact("popf").verify_completion(),
+        |fixture| {
+            fixture.write(STACK, u64::MAX);
+            let mut before = fixture.state(PC, STACK);
+            before.flags = 0x202;
+            let mut after = finished(&before, 1, STACK + 8);
+            after.flags = 0x0024_4fd7;
+            BoundarySnapshot::registers(before, after)
+        },
+    );
 }

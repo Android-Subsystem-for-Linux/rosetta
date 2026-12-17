@@ -1,9 +1,5 @@
 use super::recovery::{Effect, Probe};
 use super::*;
-use crate::runtime::tests::{
-    context_faults::native::{self, Access},
-    x64_fixture::guard::{FaultPage, Guard},
-};
 
 #[test]
 fn actual_load_store_faults_keep_old_xmm_and_retry_current_memory() {
@@ -30,64 +26,57 @@ fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage) 
     let mut fixture = Fixture::new(CAPACITY);
     let target = Fixture::x64_target(false);
     let code = fixture.publish(Fixture::artifact(PC, &probe.program(prefix), target));
-    let guard = Guard::new(&mut fixture.memory, page as usize, protection);
-    let mut snapshot = probe.snapshot(&mut fixture, prefix, slot);
-    guard.arm(&mut fixture.memory);
-    let mappings = guard.mappings(&fixture.memory);
-    let mut actual = snapshot.trace[0].clone();
-    let stop = fixture.execute(&code, &mut actual);
     if matches!(protection, FaultPage::ReadOnly) && !matches!(probe.effect, Effect::Store) {
+        let guard = Guard::new(&mut fixture.memory, page as usize, protection);
+        let mut snapshot = probe.snapshot(&mut fixture, prefix, slot);
+        guard.arm(&mut fixture.memory);
+        let mut actual = snapshot.trace[0].clone();
+        let stop = fixture.execute(&code, &mut actual);
         guard.restore(&mut fixture.memory, &mut snapshot.memory);
         assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
         assert_eq!(actual, snapshot.after);
         assert_eq!(fixture.bytes(), snapshot.memory);
         return;
     }
-    // SAFETY: 夹具持有仍受保护的真实映射，oracle只访问已知故障地址。
-    let reference = unsafe {
-        native::reference(
-            if matches!(protection, FaultPage::ReadOnly) {
-                Access::StoreByte
-            } else {
-                Access::Load
-            },
-            (fixture.memory.base() + slot.max(page)) as *mut u8,
-            0,
+    let case = if matches!(protection, FaultPage::ReadOnly) {
+        FaultCase::write(slot as usize, page as usize, probe.width, probe.name)
+    } else {
+        FaultCase::load_at(
+            slot as usize,
+            page as usize,
+            probe.width,
+            protection,
+            probe.name,
         )
-    }
-    .unwrap();
-    guard.restore(&mut fixture.memory, &mut snapshot.memory);
-    let Stop::Fault(fault) = stop else {
-        panic!("{} {protection:?}: {stop:?}", probe.name);
     };
-    guard.check(&fault, &reference, slot, probe.width, probe.name, &mappings);
-    let ready = snapshot.trace.last().unwrap();
+    let mut ready = None;
+    let (guard, _, mut actual, memory) = fixture.run_guarded_fault(&code, case, |fixture| {
+        let snapshot = probe.snapshot(fixture, prefix, slot);
+        ready = snapshot.trace.last().cloned();
+        (snapshot.trace[0].clone(), snapshot.memory)
+    });
+    let ready = ready.unwrap();
     assert_eq!(
-        &actual, ready,
+        actual, ready,
         "{} prefix={prefix} {protection:?}",
         probe.name
     );
     if matches!(probe.effect, Effect::Store) {
-        let complete = probe.memory_after(ready, slot, &snapshot.memory);
-        guard.check_plain_store(&snapshot.memory, &complete, &fixture.bytes(), probe.name);
+        let complete = probe.memory_after(&ready, slot, &memory);
+        guard.check_plain_store(&memory, &complete, &fixture.bytes(), probe.name);
     } else {
-        assert_eq!(
-            fixture.bytes(),
-            snapshot.memory,
-            "{} changed memory",
-            probe.name
-        );
+        assert_eq!(fixture.bytes(), memory, "{} changed memory", probe.name);
     }
     let input = vector(9, 0x81);
     fixture.write_bytes(slot as usize, &input);
-    let memory = probe.memory_after(ready, slot, &fixture.bytes());
+    let expected_memory = probe.memory_after(&ready, slot, &fixture.bytes());
     let resume = fixture.publish(Fixture::artifact(ready.pc, probe.bytes, target));
     assert_eq!(
         fixture.execute(&resume, &mut actual),
         Stop::Boundary(ExitKind::Fallthrough)
     );
-    assert_eq!(actual, probe.apply(ready, input));
-    assert_eq!(fixture.bytes(), memory);
+    assert_eq!(actual, probe.apply(&ready, input));
+    assert_eq!(fixture.bytes(), expected_memory);
 }
 
 #[test]

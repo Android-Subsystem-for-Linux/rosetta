@@ -273,15 +273,6 @@ fn narrow_before(fixture: &Fixture, vex: bool, case: &NarrowConversion, precise:
     before
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
-fn same_native(actual: &Frame, expected: &Frame) -> bool {
-    native(actual.clone()) == native(expected.clone())
-}
-
 #[test]
 fn narrowing_preserves_payload_rounding_and_fp_status() {
     for case in NARROW_CASES {
@@ -366,23 +357,11 @@ fn narrowing_brk_points_and_memory_faults_are_exact() {
             fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
             let before = narrow_before(&fixture, true, case, precise);
             let expected = narrow_expected(&before, bytes.len(), true, case, precise);
-            for offset in (0..artifact.code().len()).step_by(4) {
-                let code = fixture.publish(artifact.with_trap(offset));
-                let mut actual = before.clone();
-                match fixture.execute(&code, &mut actual) {
-                    Stop::Fault(fault) => {
-                        assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                        assert!(
-                            same_native(&actual, &before) || same_native(&actual, &expected),
-                            "partial narrowing commit at {offset}: {actual:#x?}"
-                        );
-                    }
-                    Stop::Boundary(ExitKind::Fallthrough) => {
-                        assert!(same_native(&actual, &expected))
-                    }
-                    other => panic!("offset={offset}: {other:?}"),
-                }
-            }
+            fixture.every_word_matches_boundary(
+                &artifact,
+                BoundaryOptions::native_fp("narrowing").verify_completion(),
+                |_| BoundarySnapshot::registers(before.clone(), expected.clone()),
+            );
         }
     }
 
@@ -435,26 +414,12 @@ fn memory_conversion_faults_and_commit_points_are_exact() {
             &bytes,
             if precise { precise_target() } else { target() },
         );
-        let point = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory)
-            .unwrap();
         fixture.write_bytes(SLOT as usize, &case.input.to_le_bytes());
-        for (offset, after) in [(point.start, false), (point.end, true)] {
-            let code = fixture.publish(artifact.with_trap(offset as usize));
-            let before = state(&fixture);
-            let mut actual = before.clone();
-            let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                panic!("trap did not fire at {offset}")
-            };
-            assert_eq!(fault.signal(), libc::SIGTRAP);
-            if after {
-                assert_eq!(actual, expected(&before, bytes.len(), case, precise));
-            } else {
-                assert_eq!(actual, before);
-            }
-        }
+        fixture.trap_memory_commit_points(&artifact, FrameCompare::Exact, |fixture| {
+            let before = state(fixture);
+            let after = expected(&before, bytes.len(), case, precise);
+            (before, after)
+        });
     }
 
     let bytes = conversion_encoding(true);
@@ -480,27 +445,16 @@ fn self_conversion_traps_never_reinterpret_the_overwritten_destination() {
             &bytes,
             if precise { precise_target() } else { target() },
         );
-        for offset in (0..artifact.code().len()).step_by(4) {
-            let mut fixture = Fixture::new(CAPACITY);
-            let mut before = state(&fixture);
-            before.q[3][..4].copy_from_slice(&case.input.to_le_bytes());
-            let after = expected(&before, bytes.len(), case, precise);
-            let code = fixture.publish(artifact.with_trap(offset));
-            let mut actual = before.clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
-                    if actual.pc == before.pc {
-                        assert_eq!(native(actual), native(before), "offset={offset}");
-                    } else {
-                        assert_eq!(native(actual), native(after), "offset={offset}");
-                    }
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(native(actual), native(after))
-                }
-                other => panic!("offset={offset}: {other:?}"),
-            }
-        }
+        let mut fixture = Fixture::new(CAPACITY);
+        fixture.every_word_matches_boundary(
+            &artifact,
+            BoundaryOptions::native_fp("self-convert").verify_completion(),
+            |fixture| {
+                let mut before = state(fixture);
+                before.q[3][..4].copy_from_slice(&case.input.to_le_bytes());
+                let after = expected(&before, bytes.len(), case, precise);
+                BoundarySnapshot::registers(before, after)
+            },
+        );
     }
 }

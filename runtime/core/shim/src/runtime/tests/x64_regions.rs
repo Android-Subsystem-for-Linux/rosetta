@@ -1,7 +1,7 @@
 //! 变长、重叠入口的真实执行与独立架构轨迹。
 mod values;
 
-use super::x64_fixture::Fixture;
+use super::x64_fixture::{Fixture, boundary::TrapConfig};
 use super::*;
 use crate::frontend::{Block, Scan};
 
@@ -119,43 +119,34 @@ impl Case {
         );
     }
 
-    fn reachable(self, artifact: &Artifact) -> Vec<usize> {
-        let mut fixture = Fixture::new(65536);
-        let trace = self.trace(&fixture);
+    fn reachable(self, fixture: &mut Fixture, artifact: &Artifact) -> usize {
+        let trace = self.trace(fixture);
         let memory = fixture.bytes();
-        let mut reached = Vec::new();
-        for offset in (0..artifact.code().len()).step_by(4) {
-            if fixture.arena.remaining() < artifact.code().len().next_multiple_of(16) {
-                fixture.arena = Arena::new(4 << 20).unwrap();
-            }
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = fixture.publish(trapped);
-            let mut state = trace[0].clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{self:?} offset={offset}");
-                    self.check(&trace, &state);
-                    reached.push(offset);
-                }
-                Stop::Boundary(kind) => {
-                    assert_eq!(kind, self.kind());
-                    assert_eq!(&state, trace.last().unwrap());
-                }
-                other => panic!("{self:?} offset={offset}: {other:?}"),
-            }
-            assert_eq!(fixture.bytes(), memory);
-        }
-        assert!(!reached.is_empty());
-        reached
+        let label = format!("{self:?}");
+        fixture.for_each_trap_word(
+            artifact,
+            TrapConfig::new(&label)
+                .with_exit(self.kind())
+                .capture_trapped(),
+            |_| (trace[0].clone(), ()),
+            |fixture, _, state, _| {
+                self.check(&trace, &state);
+                assert_eq!(fixture.bytes(), memory);
+            },
+            |fixture, _, state, _| {
+                assert_eq!(&state, trace.last().unwrap());
+                assert_eq!(fixture.bytes(), memory);
+            },
+        )
     }
 }
 
 #[test]
 fn each_reachable_native_word_restores_an_independent_architectural_boundary() {
+    let mut fixture = Fixture::new(65536);
     let mut reached = 0;
     for case in Case::all() {
-        reached += case.reachable(&artifact(PC, case.bytes())).len();
+        reached += case.reachable(&mut fixture, &artifact(PC, case.bytes()));
     }
     eprintln!("x64 overlapping regions: BRK captured={reached}");
 }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::runtime::tests::context_faults::native::{self, Access};
 use model::Model;
 
 fn expected(before: &Frame, model: &Model, pc: u64, exit: u64) -> Frame {
@@ -142,9 +141,19 @@ impl FaultCase {
         } else {
             completed.rdi
         };
-        let mut memory = model.memory.clone();
-        let mut state = before;
-        self.fault(&mut fixture, &code, &mut state, &mut memory, fault_address);
+        let (_, _, mut state, memory) = fixture.run_guarded_fault(
+            &code,
+            super::FaultCase::load(
+                fault_address as usize,
+                self.width,
+                self.page,
+                "compare-string",
+            ),
+            |fixture| {
+                fixture.write_bytes(0, &model.memory);
+                (before, model.memory.clone())
+            },
+        );
         let mut prefix = expected(&entry, &completed, entry.pc, state.exit);
         prefix.flags = entry.flags;
         assert_eq!(state, prefix, "{self:?}");
@@ -158,41 +167,5 @@ impl FaultCase {
         );
         assert_eq!(state, after, "{self:?}");
         assert_eq!(fixture.bytes(), final_model.memory);
-    }
-
-    fn fault(
-        self,
-        fixture: &mut Fixture,
-        code: &Executable,
-        state: &mut Frame,
-        memory: &mut [u8],
-        address: u64,
-    ) {
-        let guard = Guard::new(&mut fixture.memory, (address as usize) & !0xfff, self.page);
-        fixture.write_bytes(0, memory);
-        guard.arm(&mut fixture.memory);
-        let maps = guard.mappings(&fixture.memory);
-        let stop = fixture.execute(code, state);
-        // SAFETY: 故障页仍由串行夹具持有，参照访问与 guest 使用同一映射。
-        let reference = unsafe {
-            native::reference(
-                Access::Load,
-                (fixture.memory.base() + address) as *mut u8,
-                0,
-            )
-        }
-        .unwrap();
-        guard.restore(&mut fixture.memory, memory);
-        let Stop::Fault(fault) = stop else {
-            panic!("{self:?}: {stop:?}")
-        };
-        guard.check(
-            &fault,
-            &reference,
-            address,
-            self.width,
-            "compare-string",
-            &maps,
-        );
     }
 }

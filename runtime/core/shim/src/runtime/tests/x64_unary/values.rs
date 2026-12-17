@@ -22,7 +22,7 @@ fn register_unary_covers_values_widths_and_both_carry_inputs() {
                     write_width(&mut after, 3, result, width);
                     after.flags = expected_flags;
                     after.deferred = [0; 4];
-                    after = finish(after, bytes.len());
+                    after = finish(after, PC, bytes.len());
                     let mut state = before;
                     assert_eq!(
                         fixture.execute(&code, &mut state),
@@ -62,7 +62,7 @@ fn memory_unary_commits_results_without_changing_other_bytes() {
                     let mut after = before.clone();
                     after.flags = expected_flags;
                     after.deferred = [0; 4];
-                    after = finish(after, bytes.len());
+                    after = finish(after, PC, bytes.len());
                     let mut state = before;
                     assert_eq!(
                         fixture.execute(&code, &mut state),
@@ -112,7 +112,7 @@ fn every_condition_reads_the_correct_unary_record() {
                         );
                         after.flags = expected_flags;
                         after.deferred = [0; 4];
-                        after = finish(after, bytes.len());
+                        after = finish(after, PC, bytes.len());
                         let mut state = before;
                         assert_eq!(
                             fixture.execute(&code, &mut state),
@@ -179,12 +179,7 @@ fn every_jcc_after_a_register_unary_takes_the_architectural_branch() {
 fn inc_dec_capture_carry_from_every_deferred_family_and_from_their_own_record() {
     let mut fixture = Fixture::new(CAPACITY);
     let records = [
-        [
-            0,
-            1,
-            u64::from(u32::MAX),
-            crate::ir::Binary::Sub.flag_tag(crate::ir::Width::Word),
-        ],
+        DEFERRED_SUB,
         [
             0x80,
             1,
@@ -214,7 +209,7 @@ fn inc_dec_capture_carry_from_every_deferred_family_and_from_their_own_record() 
             write_width(&mut after, 3, result, 4);
             after.flags = flags;
             after.deferred = [0; 4];
-            after = finish(after, bytes.len());
+            after = finish(after, PC, bytes.len());
             let mut state = before;
             assert_eq!(
                 fixture.execute(&code, &mut state),
@@ -236,7 +231,7 @@ fn inc_dec_capture_carry_from_every_deferred_family_and_from_their_own_record() 
             write_width(&mut after, 3, result, 4);
             after.flags = expected_flags;
             after.deferred = [0; 4];
-            after = finish(after, bytes.len());
+            after = finish(after, PC, bytes.len());
             let mut state = before;
             assert_eq!(
                 fixture.execute(&code, &mut state),
@@ -296,7 +291,7 @@ fn chained_inc_dec_keep_the_entry_carry_through_static_records() {
                     let taken = condition(after.flags, condition_code);
                     write_width(&mut after, 2, u64::from(taken), 1);
                     after.deferred = [0; 4];
-                    after = finish(after, bytes.len());
+                    after = finish(after, PC, bytes.len());
                     let mut state = before;
                     assert_eq!(
                         fixture.execute(&code, &mut state),

@@ -52,11 +52,6 @@ fn expected(before: &Frame, length: usize, left: [u32; 4], right: [u32; 4], cont
     after
 }
 
-fn native(mut frame: Frame) -> Frame {
-    frame.fpsr &= !0xbf;
-    frame
-}
-
 fn instruction(control: u8, memory: bool, source: u8) -> Vec<u8> {
     let mut bytes = encoding(
         Some(0x66),
@@ -243,28 +238,11 @@ fn dpps_memory_commit_publishes_the_selected_outputs_once() {
     let instruction = instruction(0x53, true, 3);
     let mut fixture = Fixture::new(CAPACITY);
     let artifact = Fixture::artifact(PC, &instruction, target());
-    let point = artifact
-        .state_points()
-        .iter()
-        .find(|point| point.memory)
-        .unwrap();
     fixture.write_bytes(SLOT as usize, &vector(right));
-    for (offset, after) in [(point.start, false), (point.end, true)] {
-        let code = fixture.publish(artifact.with_trap(offset as usize));
-        let mut before = state(&fixture);
+    fixture.trap_memory_commit_points(&artifact, FrameCompare::NATIVE_FP, |fixture| {
+        let mut before = state(fixture);
         before.q[3] = vector(left);
-        let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("trap did not fire at {offset}")
-        };
-        assert_eq!(fault.signal(), libc::SIGTRAP);
-        if after {
-            assert_eq!(
-                native(actual),
-                native(expected(&before, instruction.len(), left, right, 0x53))
-            );
-        } else {
-            assert_eq!(native(actual), native(before));
-        }
-    }
+        let after = expected(&before, instruction.len(), left, right, 0x53);
+        (before, after)
+    });
 }

@@ -81,32 +81,26 @@ impl Case {
         let mut fixture = Fixture::new(CAPACITY);
         let mut reached = Vec::new();
         let read = self.read_commit(artifact);
-        for offset in (0..artifact.code().len()).step_by(4) {
-            if fixture.arena.remaining() < artifact.code().len().next_multiple_of(16) {
-                fixture.arena = Arena::new(4 << 20).unwrap();
-            }
-            let snapshot = self.snapshot(&mut fixture, count);
-            let trapped = artifact.with_trap(offset);
-            capture(&trapped);
-            let code = fixture.publish(trapped);
-            let mut actual = snapshot.trace[0].clone();
-            match fixture.execute(&code, &mut actual) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP);
-                    let committed = snapshot.check(&fixture, &actual);
-                    if let Some(read) = read {
-                        assert_eq!(committed, offset >= read, "{self:?} offset={offset}");
-                    }
-                    reached.push(offset);
+        let label = format!("{self:?}");
+        fixture.for_each_trap_word(
+            artifact,
+            TrapConfig::new(&label).capture_trapped(),
+            |fixture| {
+                let snapshot = self.snapshot(fixture, count);
+                (snapshot.trace[0].clone(), snapshot)
+            },
+            |fixture, offset, actual, snapshot| {
+                let committed = snapshot.check(fixture, &actual);
+                if let Some(read) = read {
+                    assert_eq!(committed, offset >= read, "{self:?} offset={offset}");
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    assert_eq!(actual, snapshot.after);
-                    assert_eq!(fixture.bytes(), snapshot.memory);
-                }
-                other => panic!("{self:?} offset={offset}: {other:?}"),
-            }
-        }
-        assert!(!reached.is_empty());
+                reached.push(offset);
+            },
+            |fixture, _, actual, snapshot| {
+                assert_eq!(actual, snapshot.after);
+                assert_eq!(fixture.bytes(), snapshot.memory);
+            },
+        );
         reached
     }
 }

@@ -1,12 +1,6 @@
 use super::*;
 use crate::runtime::execution::X64_SOFTWARE_GP_ESR;
-use crate::{
-    runtime::tests::{
-        context_faults::native::{self, Access},
-        x64_fixture::guard::{FaultPage, Guard},
-    },
-    target::X64AddressWidth,
-};
+use crate::target::X64AddressWidth;
 
 #[test]
 fn target_slot_faults_preserve_current_registers_and_can_retry() {
@@ -25,23 +19,15 @@ fn target_slot_fault(case: &Case, page: FaultPage) {
     let mut fixture = Fixture::new(128 * 1024);
     let code = fixture.code(PC, &case.bytes());
     let tail = fixture.code(case.jump_pc(), case.jump);
-    let guard = Guard::new(&mut fixture.memory, 0x4000, page);
-    let before = case.prepare(&mut fixture);
     let slot = case.slot.unwrap();
-    let mut memory = fixture.bytes();
-    guard.arm(&mut fixture.memory);
-    let mappings = guard.mappings(&fixture.memory);
-    let mut actual = before.clone();
-    let stop = fixture.execute(&code, &mut actual);
-    // SAFETY: 本串行测试持有完整跨页映射，原生读取只用于独立核对真实内存故障。
-    let reference =
-        unsafe { native::reference(Access::Load, (fixture.memory.base() + slot) as *mut u8, 0) }
-            .unwrap();
-    guard.restore(&mut fixture.memory, &mut memory);
-    let Stop::Fault(fault) = stop else {
-        panic!("{} {page:?}: {stop:?}", case.name)
-    };
-    guard.check(&fault, &reference, slot, 8, case.name, &mappings);
+    let (_, before, mut actual, memory) = fixture.run_guarded_fault(
+        &code,
+        FaultCase::load_at(slot as usize, 0x4000, 8, page, case.name),
+        |fixture| {
+            let before = case.prepare(fixture);
+            (before, fixture.bytes())
+        },
+    );
     assert_eq!(actual, case.before_jump(&before));
     assert_eq!(fixture.bytes(), memory);
     fixture.write(slot, DESTINATION);
