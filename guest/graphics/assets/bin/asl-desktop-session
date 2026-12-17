@@ -45,10 +45,14 @@ fi
 export ASL_SESSION_UID="${SESSION_UID}"
 
 mkdir -p "${XDG_RUNTIME_DIR}" /tmp/.X11-unix
+MG_CACHE_ROOT="${XDG_CACHE_HOME:-${SESSION_HOME}/.cache}"
+MG_CACHE_DIR="${MG_CACHE_ROOT}/mobileglues"
+mkdir -p "${MG_CACHE_DIR}" 2>/dev/null || true
 if [ -n "${SESSION_USER}" ]; then
     mkdir -p "${SESSION_HOME}"
-    chown "${SESSION_UID}:${SESSION_GID}" "${SESSION_HOME}" "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+    chown "${SESSION_UID}:${SESSION_GID}" "${SESSION_HOME}" "${XDG_RUNTIME_DIR}" "${MG_CACHE_ROOT}" "${MG_CACHE_DIR}" 2>/dev/null || true
 fi
+export MG_DIR_PATH="${MG_DIR_PATH:-${MG_CACHE_DIR}}"
 chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 

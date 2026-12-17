@@ -248,7 +248,7 @@ func execHostFlags(flags uint32, needFence bool) uint32 {
 	if flags&virtgpuExecbufRingIdx != 0 {
 		hostFlags |= kumquatFlagRingIdx
 	}
-	if flags&virtgpuExecbufShareableOut != 0 && flags&virtgpuExecbufFenceFDOut != 0 {
+	if flags&virtgpuExecbufShareableOut != 0 && needFence {
 		hostFlags |= kumquatFlagFence | kumquatFlagFenceShareable
 	} else if needFence {
 		hostFlags |= kumquatFlagFence
