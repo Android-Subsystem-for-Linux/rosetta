@@ -24,25 +24,23 @@ struct Inner {
 
 /// Sample formats directly readable from the stereo `f32` ring buffer.
 pub(crate) trait Sample: Copy + Default + Send + Sync + 'static {
-    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [(Self, Self)]);
+    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [[Self; 2]]);
 }
 
 impl Sample for f32 {
-    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [(Self, Self)]) {
-        for (out, &[left, right]) in dst.iter_mut().zip(src) {
-            *out = (left, right);
-        }
+    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [[Self; 2]]) {
+        dst.copy_from_slice(src);
     }
 }
 
 impl Sample for i16 {
-    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [(Self, Self)]) {
+    fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [[Self; 2]]) {
         for (out, &[left, right]) in dst.iter_mut().zip(src) {
             // Rust float-to-integer casts saturate at full scale.
-            *out = (
+            *out = [
                 (left * 32768.0).round() as i16,
                 (right * 32768.0).round() as i16,
-            );
+            ];
         }
     }
 }
@@ -166,7 +164,7 @@ impl Producer {
 impl Consumer {
     /// Copies available frames into `output`, zero-fills any tail shortfall, and returns
     /// `(filled_frames, remaining_frames_after_read)`.
-    pub(crate) fn read<T: Sample>(&mut self, output: &mut [(T, T)]) -> (usize, usize) {
+    pub(crate) fn read<T: Sample>(&mut self, output: &mut [[T; 2]]) -> (usize, usize) {
         let start = self.inner.read.0.load(Ordering::Relaxed);
         let written = self.inner.written.0.load(Ordering::Acquire);
         let available = written.wrapping_sub(start);
@@ -204,7 +202,7 @@ impl Consumer {
                 .store(start.wrapping_add(count), Ordering::Release);
         }
 
-        missing.fill((T::default(), T::default()));
+        missing.fill([T::default(); 2]);
         (count, available - count)
     }
 }
@@ -239,9 +237,9 @@ mod tests {
         assert_eq!(write_slice(&mut producer, &[1., -1., 2., -2., 3., -3.]), 3);
         assert_eq!(observer.queued(), 3);
 
-        let mut first = [(0., 0.); 2];
+        let mut first = [[0., 0.]; 2];
         assert_eq!(consumer.read(&mut first), (2, 1));
-        assert_eq!(first, [(1., -1.), (2., -2.)]);
+        assert_eq!(first, [[1., -1.], [2., -2.]]);
         assert_eq!(observer.queued(), 1);
 
         // Wraps across indices [3] and [0] in two contiguous segments.
@@ -258,9 +256,9 @@ mod tests {
         assert_eq!(segments, vec![2, 2]);
         assert_eq!(observer.queued(), 3);
 
-        let mut rest = [(9., 9.); 4];
+        let mut rest = [[9., 9.]; 4];
         assert_eq!(consumer.read(&mut rest), (3, 0));
-        assert_eq!(rest, [(3., -3.), (4., -4.), (5., -5.), (0., 0.)]);
+        assert_eq!(rest, [[3., -3.], [4., -4.], [5., -5.], [0., 0.]]);
         assert_eq!(producer.queued(), 0);
         assert_eq!(observer.queued(), 0);
     }
@@ -272,11 +270,11 @@ mod tests {
             write_slice(&mut producer, &[0.0, 0.5, 2.0, -2.0, -0.25, 1.0]),
             3
         );
-        let mut out = [(1i16, 1i16); 4];
+        let mut out = [[1i16, 1i16]; 4];
         assert_eq!(consumer.read(&mut out), (3, 0));
         assert_eq!(
             out,
-            [(0, 16384), (i16::MAX, i16::MIN), (-8192, i16::MAX), (0, 0)]
+            [[0, 16384], [i16::MAX, i16::MIN], [-8192, i16::MAX], [0, 0]]
         );
     }
 
@@ -288,9 +286,9 @@ mod tests {
         assert_eq!(producer.queued(), 4);
         assert_eq!(write_slice(&mut producer, &[7., -7.]), 0);
 
-        let mut out = [(0., 0.); 4];
+        let mut out = [[0., 0.]; 4];
         assert_eq!(consumer.read(&mut out), (4, 0));
-        assert_eq!(out, [(1., -1.), (2., -2.), (3., -3.), (4., -4.)]);
+        assert_eq!(out, [[1., -1.], [2., -2.], [3., -3.], [4., -4.]]);
         assert_eq!(producer.queued(), 0);
     }
 
@@ -318,11 +316,11 @@ mod tests {
         });
 
         let mut expected = 0usize;
-        let mut buf = [(0.0f32, 0.0f32); 29];
+        let mut buf = [[0.0f32, 0.0f32]; 29];
         while expected < TOTAL_FRAMES {
             let need = (TOTAL_FRAMES - expected).min(buf.len());
             let (filled, _) = consumer.read(&mut buf[..need]);
-            for &(left, right) in &buf[..filled] {
+            for &[left, right] in &buf[..filled] {
                 let val = expected as f32;
                 assert_eq!(left, val);
                 assert_eq!(right, -val);

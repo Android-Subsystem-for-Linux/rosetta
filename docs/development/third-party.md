@@ -25,6 +25,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
+| `@oboe` | `1.11.2` | Google Oboe Android 低延迟音频库（`bazel/overlays/oboe.BUILD.bazel` + `bazel/patches/oboe.patch`，编为独立 16 KB 对齐 `liboboe.so` 动态链接 `libc++_shared.so`，经 `runtime/audio/native` 内 `cxx.rs` 薄桥接直接调用） |
 | `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，复用共享 Bionic API 29–32 兼容模块（`//framework/compat/bionic:execinfo`） |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
@@ -49,17 +50,17 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@assimp` | `5.4.3` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |
 | `@gvisor_upstream_tests` | `release-20261207.0`（`78acc7ac`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |
 
-Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-rs 分支](https://github.com/Android-Subsystem-for-Linux/oboe-rs/tree/rosetta)），通过 `MODULE.bazel` 原生 Bzlmod 模块 `@oboe_rs` 直接编译 `sys/oboe`（[Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2)）为独立 16 KB 对齐的 `liboboe.so`。升级 Oboe 时，从同一 NDK 与新头文件重新生成 Android ABI 绑定，再验证回调并发、格式协商与设备关闭。
+Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2) 归档（`@oboe` + `bazel/patches/oboe.patch` + `bazel/overlays/oboe.BUILD.bazel`）编译独立 16 KB 对齐的 `liboboe.so`，在 `runtime/audio/native/src/oboe{,.rs,/bridge.{hpp,cc}}` 经 `cxx.rs`（`#[cxx::bridge]`）对接 Rust，无需维护第三方 Rust wrapper fork。升级 Oboe 时，更新 `MODULE.bazel` 版本并核对 `bazel/patches/oboe.patch`，再验证回调并发、格式协商与设备关闭。
 
 客体桌面会话代理 `asl-guest-agent`（`guest/graphics/agent/`）以纯 Rust 消费上游 `wayland-client`、`wayland-protocols{,-wlr,-misc}`、`zbus`、`x11rb`、`xim`、`prost` 与 `tokio`，运行在容器内部对接未修改原生桌面合成器（Phosh / Plasma Mobile / GNOME Shell）与 Xwayland，不引入额外 C 依赖或上游 fork。
 
 ## Android 音频发布材料
 
-宿主 APK 在 `assets/licenses/audio/` 提供 16 份音频授权文本、作者声明与 fork 修改说明，由 `runtime/audio/native` 的 Bazel 目标从源码与归档直接收集，版本由 `Cargo.lock`、`MODULE.bazel`、`3rdparty/oboe-rs` 与 `bazel/toolchains/android_versions.bzl` 固定：
+宿主 APK 在 `assets/licenses/audio/` 提供 16 份音频授权文本、作者声明与补丁说明，由 `runtime/audio/native` 的 Bazel 目标从源码与归档直接收集，版本由 `Cargo.lock`、`MODULE.bazel` 与 `bazel/toolchains/android_versions.bzl` 固定：
 
 | 链接组件 | 宿主授权文件的来源 |
 |---|---|
-| oboe、oboe-sys、Google Oboe（`liboboe.so`） | Apache-2.0 正文（`Oboe-LICENSE.txt`）、原作者署名以及组织 fork 的修改说明。[Oboe 许可证](https://github.com/google/oboe/blob/1.11.2/LICENSE) |
+| Google Oboe（`liboboe.so`） | Apache-2.0 正文（`Oboe-LICENSE.txt`）、原作者署名以及 `bazel/patches/oboe.patch` 修改说明。[Oboe 许可证](https://github.com/google/oboe/blob/1.11.2/LICENSE) |
 | PulseAudio 17.0 | 上游 `LICENSE`、`LGPL`、`src/pulsecore/filter/LICENSE.WEBKIT` 及 `src/pulsecore/g711.c` 开头的 Sun 声明。[上游许可说明](https://github.com/pulseaudio/pulseaudio/blob/v17.0/LICENSE) |
 | `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1） | 上游归档中的 `COPYING` 以及 libsndfile 包含的 Apple ALAC（`src/ALAC/LICENSE`）、GSM 06.10（`src/GSM610/COPYRIGHT`）和 Sun G.72x（`src/G72x/g72x.c`）声明。[libsndfile 源码说明](https://github.com/libsndfile/libsndfile/blob/1.2.2/README) |
 | 动态 C++ 运行时（`libc++_shared.so`）、Rust 运行时依赖 | NDK `NOTICE.toolchain` 中 libc++、libc++abi 等实际链接运行时的声明；`Rust-runtime.txt` 记录音频 crate 的 Android 目标 Rust 依赖署名与许可正文。[LLVM 许可证](https://llvm.org/LICENSE.txt) |
@@ -81,7 +82,6 @@ Android 音频输出使用子模块 `3rdparty/oboe-rs`（组织维护的 [oboe-r
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/media/rendering.md) |
 | `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/media/rendering.md) |
 | `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
-| `oboe-rs` | katyo/oboe-rs | fork | Android 音频 Oboe 绑定与独立 `liboboe.so` 构建 | [oboe-rs 补丁](forks.md#3rdpartyoboe-rs) · [音频系统](../subsystems/media/audio.md) |
 | `box64` | ptitSeb/box64 | 原版（`v0.4.4`） | `guest/xta64` 的兼容层源码与官方测试集 | [x64 验收](../testing/x64-validation.md) |
 
 MobileGlues 的 `rosetta` 分支经 `MODULE.bazel` 原生 Bzlmod 模块 `@mobileglues` 接入，自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块（版本由上游固定，同时提供主机端 `@mobileglues//:glslangValidator` 与无 GPU 宿主单测）。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。

@@ -24,7 +24,6 @@ flowchart TB
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 13 个提交（`$ORIGIN` 只读配置与 `$XDG_CACHE_HOME` 可写缓存分离、32 MiB 持久化 GLSL 着色器缓存与按 PID 原子落盘、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`、`GL_EXT_framebuffer_object` 全套入口/1D·3D FBO/非定长 RBO 格式映射与 `glTexStorage2D` 去同步 `glGetError`） |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 17 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费、`GFXSTREAM_CONTEXT_PING` 读写锁与锁外唤醒解耦、`destroyContext` ASG RingBlob 保活与资源解绑、ASG 双端有界纯用户态自旋零 `sched_yield`、GLES `EGL_SYNC_NATIVE_FENCE_ANDROID` 与 Vulkan 真内核 `sync_file` Out-Fence 导出与本地 `poll`、ASG `2 MiB / 256 KiB` 环扩容与 `rcDestroySyncKHRAsync`、硬件 ETC2/ASTC 压缩纹理直通与 `NativeTextureDecompression` 修复、宿→客持久 `eventfd` 对称 ASG 唤醒） |
 | `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 个提交（保留上游测试环境变量补丁、Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj/DMA-BUF 一致性与设备销毁清理、`ring_buffer` 原子语义与 `AddressSpaceStream` Dekker 同步/退避/Type-1 冲刷、`vulkanCapset::hasAsyncResets` 异步重置协商与外部 SYNC_FD 围栏同步守卫、ASG 客体 500 µs 纯用户态自旋零 `sched_yield`、Vulkan 真内核 `sync_file` 导出经 `GFXSTREAM_ACQUIRE_SYNC` + `kShareableOut`、ASG Type-1 写合批/CAS 通知去重与 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 阻塞唤醒） |
-| `3rdparty/oboe-rs` | `katyo/oboe-rs`（`0.6.1` `7ea2b9b`） | 4 个提交（升级内嵌 Google Oboe 至 1.11.2 及线程安全回调所有权、新增原生 Bzlmod 模块并构建独立 16 KB 对齐 `liboboe.so`、修复回调上下文析构顺序与 FFI 封装安全、暴露 ADPF 性能提示/子流采样率与空 `HintManager` 防护） |
 
 ---
 
@@ -129,13 +128,6 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`gfxstream/asg: replace guest sched_yield spin with 500us userspace backoff`**：将 `AddressSpaceStream::backoff()` 与 `ring_buffer.cpp` 的 `sched_yield()` 替换为 500 µs 纯用户态 `yield`/`pause` 自旋加指数 `usleep(50..1000 µs)`，消除 gVisor 内核态 `sched_yield` 风暴。
 - **`gfxstream/vulkan: acquire host sync_file out-fences via GFXSTREAM_ACQUIRE_SYNC`**：在 `on_vkGetFenceFdKHR` 与 `exportSyncVkToSyncobjs` 中经宿主 `vkGetFenceFdKHR` + `GFXSTREAM_ACQUIRE_SYNC(kShareableOut)` 直接获取真实内核 `sync_file`（已触发围栏本地 `DRM_IOCTL_SYNCOBJ_{TIMELINE_,}SIGNAL` 完成，无宿主支持时平滑回退 `createFence`）。
 - **`gfxstream/asg: batch Type-1 writes, deduplicate host pings, and wait on host-to-guest eventfd`**：移除 `AddressSpaceStream::writeFully` 小包路径的逐次强制 `flush()`（`writeFullyAsync` 保持及时冲刷）并将 `writeFullyLarge` 分块提至 `m_writeBufferSize / 2`（1 MiB）；在 `maybeNotifyHost` 先做 `SEQ_CST` 只读检查再原子 CAS `NEED_NOTIFY → CAN_CONSUME` 消除重入 `GFXSTREAM_CONTEXT_PING` 风暴；在 `DrmVirtGpuResource` 暴露 `waitAsgEvent()`（`DRM_IOCTL_VIRTGPU_WAIT` `flags = 0x02`）并将 `AddressSpaceStream` 500 µs 纯用户态自旋之后的 `usleep(50)` 替换为 Dekker `SEQ_CST` 持久 `eventfd` 阻塞唤醒。
-
-### `3rdparty/oboe-rs`
-
-- **`Support Oboe 1.11.2 with thread-safe callback contexts`**：将内嵌 `sys/oboe` 升级至 Google Oboe 1.11.2、重新生成 Android 绑定并修正回调上下文所有权；
-- **`build: add native Bazel module building standalone liboboe.so`**：新增原生 Bzlmod 定义（`MODULE.bazel`、`BUILD.bazel`、`defs.bzl`、`sys/BUILD.bazel`），直接以 Bazel 并行编译上游 Google Oboe 1.11.2 为独立 16 KB 对齐的 `liboboe.so`（动态链接 `libc++_shared.so`），取代 Cargo `build.rs` 静态编入；
-- **`audio: fix callback context lifecycle, stream close ordering, and FFI wrapper safety`**：同步回调上下文析构与流停止/关闭时序，避免回调并发 UAF 并更新四架构 FFI 绑定；
-- **`audio: expose ADPF performance hint, device sample rate, and null-manager guard`**：在 `sys/{patch.bzl,BUILD.bazel}` 中以 Bazel 声明式补丁保持只读上游 `sys/oboe`（1.11.2）干净，将 `AudioStream::{set,is}PerformanceHintEnabled` 改为虚函数并由 `FilterAudioStream` 转发给子流，为 `AdpfWrapper::open` 补充 `APerformanceHint_getManager()` 空指针防护，新增 `AudioStream::getDeviceSampleRate()` 与四架构 FFI 及 `AudioStreamSafe` 绑定。
 
 ### Arcane 构建
 

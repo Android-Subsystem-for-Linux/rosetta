@@ -118,6 +118,13 @@ remote_deps.archive(
     url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
 )
 remote_deps.archive(
+    name = "oboe",
+    build_file = "//bazel/overlays:oboe.BUILD.bazel",
+    patches = ["//bazel/patches:oboe.patch"],
+    strip_prefix = "oboe-1.11.2",
+    url = "https://github.com/google/oboe/archive/refs/tags/1.11.2.tar.gz",
+)
+remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
     build_file_substitutions = {
@@ -312,6 +319,7 @@ use_repo(
     "linux_ntsync_selftests",
     "mimalloc",
     "mozilla_cacerts",
+    "oboe",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
     "protoc_gen_grpc_java_osx_arm64",
@@ -901,12 +909,6 @@ bazel_dep(name = "mobileglues", version = "2.0.1")
 local_path_override(
     module_name = "mobileglues",
     path = "3rdparty/mobileglues",
-)
-
-bazel_dep(name = "oboe_rs", version = "0.7.0")
-local_path_override(
-    module_name = "oboe_rs",
-    path = "3rdparty/oboe-rs",
 )
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,131 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "include/oboe/Oboe.h",
+])
+
+filegroup(
+    name = "public_headers",
+    srcs = glob(["include/oboe/*.h"]),
+)
+
+_ANDROID = ["@platforms//os:android"]
+
+_OBOE_COPTS = [
+    "-std=c++17",
+    "-O3",
+    "-fPIC",
+    "-fno-rtti",
+    "-fno-exceptions",
+    "-w",
+]
+
+cc_library(
+    name = "oboe_headers",
+    hdrs = glob([
+        "include/**/*.h",
+        "src/**/*.h",
+    ]),
+    includes = [
+        "include",
+        "src",
+        "src/common",
+    ],
+    target_compatible_with = _ANDROID,
+)
+
+cc_binary(
+    name = "liboboe.so",
+    srcs = [
+        "src/aaudio/AAudioLoader.cpp",
+        "src/aaudio/AudioStreamAAudio.cpp",
+        "src/common/AdpfWrapper.cpp",
+        "src/common/AudioSourceCaller.cpp",
+        "src/common/AudioStream.cpp",
+        "src/common/AudioStreamBuilder.cpp",
+        "src/common/DataConversionFlowGraph.cpp",
+        "src/common/FilterAudioStream.cpp",
+        "src/common/FixedBlockAdapter.cpp",
+        "src/common/FixedBlockReader.cpp",
+        "src/common/FixedBlockWriter.cpp",
+        "src/common/LatencyTuner.cpp",
+        "src/common/OboeExtensions.cpp",
+        "src/common/QuirksManager.cpp",
+        "src/common/SourceFloatCaller.cpp",
+        "src/common/SourceI16Caller.cpp",
+        "src/common/SourceI24Caller.cpp",
+        "src/common/SourceI32Caller.cpp",
+        "src/common/StabilizedCallback.cpp",
+        "src/common/Trace.cpp",
+        "src/common/Utilities.cpp",
+        "src/common/Version.cpp",
+        "src/fifo/FifoBuffer.cpp",
+        "src/fifo/FifoController.cpp",
+        "src/fifo/FifoControllerBase.cpp",
+        "src/fifo/FifoControllerIndirect.cpp",
+        "src/flowgraph/ChannelCountConverter.cpp",
+        "src/flowgraph/ClipToRange.cpp",
+        "src/flowgraph/FlowGraphNode.cpp",
+        "src/flowgraph/Limiter.cpp",
+        "src/flowgraph/ManyToMultiConverter.cpp",
+        "src/flowgraph/MonoBlend.cpp",
+        "src/flowgraph/MonoToMultiConverter.cpp",
+        "src/flowgraph/MultiToManyConverter.cpp",
+        "src/flowgraph/MultiToMonoConverter.cpp",
+        "src/flowgraph/RampLinear.cpp",
+        "src/flowgraph/SampleRateConverter.cpp",
+        "src/flowgraph/SinkFloat.cpp",
+        "src/flowgraph/SinkI16.cpp",
+        "src/flowgraph/SinkI24.cpp",
+        "src/flowgraph/SinkI32.cpp",
+        "src/flowgraph/SinkI8_24.cpp",
+        "src/flowgraph/SourceFloat.cpp",
+        "src/flowgraph/SourceI16.cpp",
+        "src/flowgraph/SourceI24.cpp",
+        "src/flowgraph/SourceI32.cpp",
+        "src/flowgraph/SourceI8_24.cpp",
+        "src/flowgraph/resampler/IntegerRatio.cpp",
+        "src/flowgraph/resampler/LinearResampler.cpp",
+        "src/flowgraph/resampler/MultiChannelResampler.cpp",
+        "src/flowgraph/resampler/PolyphaseResampler.cpp",
+        "src/flowgraph/resampler/PolyphaseResamplerMono.cpp",
+        "src/flowgraph/resampler/PolyphaseResamplerStereo.cpp",
+        "src/flowgraph/resampler/SincResampler.cpp",
+        "src/flowgraph/resampler/SincResamplerStereo.cpp",
+        "src/opensles/AudioInputStreamOpenSLES.cpp",
+        "src/opensles/AudioOutputStreamOpenSLES.cpp",
+        "src/opensles/AudioStreamBuffered.cpp",
+        "src/opensles/AudioStreamOpenSLES.cpp",
+        "src/opensles/EngineOpenSLES.cpp",
+        "src/opensles/OpenSLESUtilities.cpp",
+        "src/opensles/OutputMixerOpenSLES.cpp",
+    ],
+    copts = _OBOE_COPTS,
+    linkopts = [
+        "-Wl,-soname,liboboe.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--no-undefined",
+        "-llog",
+        "-lOpenSLES",
+    ],
+    linkshared = True,
+    target_compatible_with = _ANDROID,
+    deps = [":oboe_headers"],
+)
+
+cc_import(
+    name = "oboe_import",
+    shared_library = ":liboboe.so",
+    target_compatible_with = _ANDROID,
+)
+
+cc_library(
+    name = "oboe",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+    target_compatible_with = _ANDROID,
+    deps = [":oboe_import"],
+)

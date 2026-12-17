@@ -3,6 +3,8 @@ mod activity;
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod endpoint;
 #[cfg(target_os = "android")]
+mod oboe;
+#[cfg(target_os = "android")]
 mod output;
 #[cfg(any(test, target_os = "android"))]
 mod policy;

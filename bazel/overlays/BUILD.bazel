@@ -29,6 +29,7 @@ exports_files([
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",
     "mimalloc.BUILD.bazel",
+    "oboe.BUILD.bazel",
     "pulseaudio.BUILD.bazel",
     "speexdsp.BUILD.bazel",
     "vkmark.BUILD.bazel",

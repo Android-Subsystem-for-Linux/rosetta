@@ -1,0 +1,162 @@
+#include "bridge.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "oboe/Oboe.h"
+#include "oboe_cxxbridge.h"
+
+namespace rosetta::audio::oboe {
+namespace {
+
+::rust::String format_result(::oboe::Result result) noexcept {
+  const char* text = ::oboe::convertToText(result);
+  std::string message = text != nullptr ? text : "Oboe error";
+  message.append(" (");
+  message.append(std::to_string(static_cast<int32_t>(result)));
+  message.push_back(')');
+  return ::rust::String(message);
+}
+
+class CallbackAdapter final : public ::oboe::AudioStreamDataCallback,
+                              public ::oboe::AudioStreamErrorCallback {
+ public:
+  CallbackAdapter(SampleFormat format, ::rust::Box<OutputCallback> callback) noexcept
+      : format_(format), callback_(std::move(callback)) {}
+
+  ::oboe::DataCallbackResult onAudioReady(::oboe::AudioStream* /*stream*/, void* audio_data,
+                                          int32_t num_frames) override {
+    const size_t sample_count =
+        num_frames > 0 && audio_data != nullptr ? static_cast<size_t>(num_frames) * 2 : 0;
+    bool cont = false;
+    if (format_ == SampleFormat::Float) {
+      float empty = 0.0f;
+      auto* ptr = sample_count > 0 ? static_cast<float*>(audio_data) : &empty;
+      cont = callback_->on_audio_ready_f32(::rust::Slice<float>(ptr, sample_count));
+    } else {
+      int16_t empty = 0;
+      auto* ptr = sample_count > 0 ? static_cast<int16_t*>(audio_data) : &empty;
+      cont = callback_->on_audio_ready_i16(::rust::Slice<int16_t>(ptr, sample_count));
+    }
+    return cont ? ::oboe::DataCallbackResult::Continue : ::oboe::DataCallbackResult::Stop;
+  }
+
+  void onErrorAfterClose(::oboe::AudioStream* /*stream*/, ::oboe::Result error) override {
+    callback_->on_error_after_close(static_cast<int32_t>(error));
+  }
+
+ private:
+  SampleFormat format_;
+  ::rust::Box<OutputCallback> callback_;
+};
+
+}  // namespace
+
+OboeStream::OboeStream(std::shared_ptr<::oboe::AudioStream> inner) noexcept
+    : inner_(std::move(inner)) {}
+
+OboeStream::~OboeStream() noexcept {
+  if (inner_ != nullptr) {
+    (void)inner_->close();
+  }
+}
+
+StatusOutcome OboeStream::start() noexcept {
+  const ::oboe::Result result = inner_->start();
+  if (result == ::oboe::Result::OK) {
+    return StatusOutcome{true, ::rust::String()};
+  }
+  return StatusOutcome{false, format_result(result)};
+}
+
+void OboeStream::set_performance_hint_enabled(bool enabled) noexcept {
+  inner_->setPerformanceHintEnabled(enabled);
+}
+
+bool OboeStream::is_performance_hint_enabled() const noexcept {
+  return inner_->isPerformanceHintEnabled();
+}
+
+int32_t OboeStream::get_sample_rate() const noexcept {
+  return inner_->getSampleRate();
+}
+
+int32_t OboeStream::get_device_sample_rate() const noexcept {
+  return inner_->getDeviceSampleRate();
+}
+
+int32_t OboeStream::get_frames_per_burst() noexcept {
+  return inner_->getFramesPerBurst();
+}
+
+int32_t OboeStream::get_buffer_size_in_frames() const noexcept {
+  return inner_->getBufferSizeInFrames();
+}
+
+int32_t OboeStream::get_buffer_capacity_in_frames() const noexcept {
+  return inner_->getBufferCapacityInFrames();
+}
+
+ValueI32Outcome OboeStream::set_buffer_size_in_frames(int32_t requested_frames) noexcept {
+  const auto result = inner_->setBufferSizeInFrames(requested_frames);
+  if (!result) {
+    return ValueI32Outcome{false, 0};
+  }
+  return ValueI32Outcome{true, result.value()};
+}
+
+bool OboeStream::is_xrun_count_supported() const noexcept {
+  return inner_->isXRunCountSupported();
+}
+
+ValueI32Outcome OboeStream::get_xrun_count() noexcept {
+  const auto result = inner_->getXRunCount();
+  if (!result) {
+    return ValueI32Outcome{false, 0};
+  }
+  return ValueI32Outcome{true, result.value()};
+}
+
+ValueF64Outcome OboeStream::calculate_latency_millis() noexcept {
+  const auto result = inner_->calculateLatencyMillis();
+  if (!result) {
+    return ValueF64Outcome{false, 0.0};
+  }
+  return ValueF64Outcome{true, result.value()};
+}
+
+int32_t error_disconnected_code() noexcept {
+  return static_cast<int32_t>(::oboe::Result::ErrorDisconnected);
+}
+
+OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
+                               ::rust::Box<OutputCallback> callback) noexcept {
+  auto adapter = std::make_shared<CallbackAdapter>(format, std::move(callback));
+
+  ::oboe::AudioStreamBuilder builder;
+  builder.setDirection(::oboe::Direction::Output)
+      ->setChannelCount(::oboe::ChannelCount::Stereo)
+      ->setFormat(format == SampleFormat::Float ? ::oboe::AudioFormat::Float
+                                                : ::oboe::AudioFormat::I16)
+      ->setSampleRate(sample_rate)
+      ->setUsage(::oboe::Usage::Media)
+      ->setContentType(::oboe::ContentType::Music)
+      ->setSharingMode(::oboe::SharingMode::Shared)
+      ->setPerformanceMode(::oboe::PerformanceMode::LowLatency)
+      ->setFormatConversionAllowed(true)
+      ->setSampleRateConversionQuality(::oboe::SampleRateConversionQuality::Medium)
+      ->setDataCallback(adapter)
+      ->setErrorCallback(adapter);
+
+  std::shared_ptr<::oboe::AudioStream> stream;
+  const ::oboe::Result result = builder.openStream(stream);
+  if (result != ::oboe::Result::OK || stream == nullptr) {
+    return OpenOutcome{false, format_result(result), nullptr};
+  }
+  return OpenOutcome{true, ::rust::String(), std::make_unique<OboeStream>(std::move(stream))};
+}
+
+}  // namespace rosetta::audio::oboe

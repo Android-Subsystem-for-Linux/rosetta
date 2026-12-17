@@ -27,10 +27,6 @@
 	path = 3rdparty/moby
 	url = https://github.com/Android-Subsystem-for-Linux/moby.git
 	branch = rosetta
-[submodule "3rdparty/oboe-rs"]
-	path = 3rdparty/oboe-rs
-	url = https://github.com/Android-Subsystem-for-Linux/oboe-rs.git
-	branch = rosetta
 [submodule "3rdparty/platforms"]
 	path = 3rdparty/platforms
 	url = https://github.com/Android-Subsystem-for-Linux/platforms.git

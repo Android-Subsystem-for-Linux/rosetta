@@ -61,7 +61,7 @@ flowchart TB
 | `guest/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `devtools/{cli,android}/` | Python、Kotlin | 开发者工具域：`cli` 基于 `cosmo-python` + `uv` 打包双架构纯 Python Fat APE（`devtools runsc` / `devtools docker` / `devtools display`）；`android` 提供运行在 `:supervisor` 的 `DevToolsProvider`、`DevToolsSession` 与基于 `ContentProvider.call` + `@BinderService` 的跨进程扩展点机制（`DevToolsExtensions` / `DisplayExtension`） |
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、KSP2/Hilt/Lint/APK 打包与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成与检查驱动（`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与测试，不进入产品 |
-| `3rdparty/` | — | 10 个只读子模块（组织 fork 与上游源码树，含 `oboe-rs`），见[第三方依赖](../development/third-party.md) |
+| `3rdparty/` | — | 10 个只读子模块（9 个组织 fork 与 1 个原版上游 `box64`），见[第三方依赖](../development/third-party.md) |
 
 一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.rosetta.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 

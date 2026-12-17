@@ -1,17 +1,12 @@
 use crate::{
+    oboe::{self, CallbackHandler, SampleFormat, Stream},
     policy::{BurstGeometry, RetryBackoff, WatermarkState, frames_to_usec},
     ring,
     wake::WakeEvent,
 };
-use oboe::{
-    AudioOutputCallback, AudioOutputStream, AudioOutputStreamSafe, AudioStreamBase,
-    AudioStreamBuilder, AudioStreamSafe, ContentType, DataCallbackResult, Error, IsFormat,
-    PerformanceMode, SampleRateConversionQuality, SharingMode, Stereo, Usage,
-};
 use std::{
     cell::UnsafeCell,
     io::Write,
-    marker::PhantomData,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
@@ -76,28 +71,21 @@ struct CallbackState {
     error: AtomicI32,
 }
 
-struct Callback<T> {
+struct Callback {
     state: Arc<CallbackState>,
-    sample: PhantomData<T>,
 }
 
-impl<T: ring::Sample + IsFormat> AudioOutputCallback for Callback<T> {
-    type FrameType = (T, Stereo);
-
-    fn on_audio_ready(
-        &self,
-        _: &mut dyn AudioOutputStreamSafe,
-        output: &mut [(T, T)],
-    ) -> DataCallbackResult {
-        // SAFETY: Oboe invokes `on_audio_ready` serially on one real-time callback thread after
+impl Callback {
+    fn render_frames<T: ring::Sample>(&self, output: &mut [[T; 2]]) -> bool {
+        // SAFETY: Oboe invokes `onAudioReady` serially on one real-time callback thread after
         // `Device::open` initialized `consumer`.
         let Some((filled, remaining)) = (unsafe {
             self.state
                 .consumer
                 .with_mut(|consumer| consumer.read(output))
         }) else {
-            output.fill((T::default(), T::default()));
-            return DataCallbackResult::Stop;
+            output.fill([T::default(); 2]);
+            return false;
         };
         if !self.state.draining.load(Ordering::Acquire) {
             if filled < output.len() {
@@ -111,11 +99,21 @@ impl<T: ring::Sample + IsFormat> AudioOutputCallback for Callback<T> {
         self.state
             .played
             .fetch_add(output.len() as u64, Ordering::Relaxed);
-        DataCallbackResult::Continue
+        true
+    }
+}
+
+impl CallbackHandler for Callback {
+    fn on_audio_ready_f32(&self, output: &mut [[f32; 2]]) -> bool {
+        self.render_frames(output)
     }
 
-    fn on_error_after_close(&self, _: &mut dyn AudioOutputStreamSafe, error: Error) {
-        self.state.error.store(error as i32, Ordering::Release);
+    fn on_audio_ready_i16(&self, output: &mut [[i16; 2]]) -> bool {
+        self.render_frames(output)
+    }
+
+    fn on_error_after_close(&self, error_code: i32) {
+        self.state.error.store(error_code, Ordering::Release);
         self.state.wake.signal();
     }
 }
@@ -139,11 +137,11 @@ impl XRunTuner {
         }
     }
 
-    fn update(&mut self, stream: &mut dyn AudioOutputStream, callbacks_seen: u64) {
+    fn update(&mut self, stream: &mut Stream, callbacks_seen: u64) {
         if callbacks_seen < XRUN_WARMUP_CALLBACKS || !stream.is_xrun_count_supported() {
             return;
         }
-        let Ok(xruns) = stream.get_xrun_count() else {
+        let Some(xruns) = stream.get_xrun_count() else {
             return;
         };
         match &mut self.baseline {
@@ -157,7 +155,7 @@ impl XRunTuner {
                         .saturating_add(self.raw_burst)
                         .min(self.max_buffer);
                     if target > *current_buffer
-                        && let Ok(actual) = stream.set_buffer_size_in_frames(target)
+                        && let Some(actual) = stream.set_buffer_size_in_frames(target)
                     {
                         *current_buffer = actual.max(*current_buffer);
                     }
@@ -182,7 +180,7 @@ struct DeviceTick {
 
 struct Device {
     // Drop `stream` first so Oboe closes and joins callbacks before `producer`/`state` drop.
-    stream: Box<dyn AudioOutputStream>,
+    stream: Stream,
     producer: ring::Producer,
     observer: ring::Observer,
     state: Arc<CallbackState>,
@@ -198,7 +196,7 @@ struct Device {
 }
 
 impl Device {
-    fn open<T: ring::Sample + IsFormat>(rate: u32, wake: Arc<WakeEvent>) -> Result<Self, String> {
+    fn open<T: SampleFormat>(rate: u32, wake: Arc<WakeEvent>) -> Result<Self, String> {
         let state = Arc::new(CallbackState {
             consumer: CallbackConsumer::new(),
             wake,
@@ -213,22 +211,12 @@ impl Device {
         // and temporarily changes the process-wide MMAP policy for device quirks.
         static OPEN: Mutex<()> = Mutex::new(());
         let opening = OPEN.lock().map_err(|_| "Oboe device-open mutex poisoned")?;
-        let mut stream = AudioStreamBuilder::default()
-            .set_stereo()
-            .set_format::<T>()
-            .set_sample_rate(rate as i32)
-            .set_usage(Usage::Media)
-            .set_content_type(ContentType::Music)
-            .set_sharing_mode(SharingMode::Shared)
-            .set_performance_mode(PerformanceMode::LowLatency)
-            .set_format_conversion_allowed(true)
-            .set_sample_rate_conversion_quality(SampleRateConversionQuality::Medium)
-            .set_callback(Callback {
+        let mut stream = Stream::open::<T>(
+            rate as i32,
+            Callback {
                 state: Arc::clone(&state),
-                sample: PhantomData,
-            })
-            .open_stream()
-            .map_err(|error| error.to_string())?;
+            },
+        )?;
         drop(opening);
 
         stream.set_performance_hint_enabled(true);
@@ -249,12 +237,12 @@ impl Device {
         }
         let buffer = stream
             .set_buffer_size_in_frames(raw_burst.saturating_mul(2))
-            .unwrap_or_else(|_| stream.get_buffer_size_in_frames());
+            .unwrap_or_else(|| stream.get_buffer_size_in_frames());
         let buffer_capacity = stream.get_buffer_capacity_in_frames();
         let device_rate = if child_rate > 0 { child_rate } else { rate };
         let now = Instant::now();
         Ok(Self {
-            stream: Box::new(stream),
+            stream,
             producer,
             observer,
             state,
@@ -275,7 +263,7 @@ impl Device {
     fn check_health(&mut self, now: Instant) -> Result<(), DeviceError> {
         let error = self.state.error.load(Ordering::Acquire);
         if error != 0 {
-            if error == Error::Disconnected as i32 {
+            if error == oboe::error_disconnected_code() {
                 return Err(DeviceError::Disconnected {
                     code: error,
                     played: self.played,
@@ -326,21 +314,19 @@ impl Device {
         }
 
         if !self.started {
-            self.stream
-                .start()
-                .map_err(|error| DeviceError::Failed(error.to_string()))?;
+            self.stream.start().map_err(DeviceError::Failed)?;
             self.started = true;
             self.last_progress = Instant::now();
         }
 
         if now.duration_since(self.last_latency) >= LATENCY_INTERVAL {
-            if let Ok(ms) = self.stream.calculate_latency_millis()
+            if let Some(ms) = self.stream.calculate_latency_millis()
                 && let Ok(delay) = Duration::try_from_secs_f64(ms / 1000.0)
             {
                 self.hardware_latency = delay;
             }
             self.xrun_tuner.update(
-                self.stream.as_mut(),
+                &mut self.stream,
                 self.state.callbacks.load(Ordering::Relaxed),
             );
             self.last_latency = now;
