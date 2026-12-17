@@ -17,10 +17,9 @@
  * 真实存在但 LocalSocket 未公开 → 经 android.system.Os 直达 fd:
  * SO_KEEPALIVE、SO_REUSEADDR。
  *
- * 无法覆盖(已核对 android.jar API 36):SO_LINGER —— LocalSocketImpl
- * 虽支持,但 Os.setsockoptLinger/StructLinger 均为 @hide,近似用的
- * Os.ioctlInt/OsConstants.TIOCOUTQ 同为 @hide → 仅能做存储语义
- * (校验、暂存、getSoLinger 回报),close 行为不受影响。
+ * 经 framework/compat/jna 的 LibC(经公开 ParcelFileDescriptor.dup 取原生 fd,
+ * 零 @hide 反射)直达 libc:SO_LINGER(setsockopt)与待发字节查询
+ * pendingOutputBytes(ioctl TIOCOUTQ)。
  *
  * 语义差异(包装层修正):
  *  - SO_TIMEOUT 实为 SO_RCVTIMEO + SO_SNDTIMEO(读/写都生效);fd 是阻塞
@@ -33,8 +32,8 @@ package com.github.asl.foundation
 
 import android.net.Credentials
 import android.net.LocalSocket
-import android.system.ErrnoException
 import android.system.OsConstants
+import com.github.asl.compat.jna.LibC
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InputStream
@@ -251,6 +250,7 @@ class UnixSocket private constructor(
         val fd = c.fileDescriptor ?: return
         if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
         if (keepAlive) fd.setSockOpt(OsConstants.SO_KEEPALIVE, 1)
+        if (soLinger >= 0) fd.setSoLinger(true, soLinger)
     }
 
     private fun requireConnected(): LocalSocket {
@@ -290,22 +290,11 @@ class UnixSocket private constructor(
         isWrite && outputShutdown ->
             SocketException("Socket output is shutdown").also { it.initCause(e) }
 
-        soTimeout > 0 && isTimeoutError(e) ->
+        soTimeout > 0 && e.isWouldBlock() ->
             SocketTimeoutException(if (isWrite) "Write timed out" else "Read timed out")
                 .also { it.initCause(e) }
 
         else -> e
-    }
-
-    private fun isTimeoutError(e: IOException): Boolean {
-        var cur: Throwable? = e
-        while (cur != null) {
-            if (cur is ErrnoException) {
-                return cur.errno == OsConstants.EAGAIN
-            }
-            cur = cur.cause
-        }
-        return e.message?.contains("Try again") == true
     }
 
     private inner class UnixInputStream(private val raw: InputStream) : InputStream() {
@@ -460,14 +449,19 @@ class UnixSocket private constructor(
 
     override fun getSendBufferSize(): Int = sendBufferSize ?: conn?.sendBufferSize ?: 0
 
-    /**
-     * SO_LINGER 存储语义(校验 + 暂存 + getSoLinger 回报)。
-     * 边界:Os.setsockoptLinger/StructLinger/ioctlInt/TIOCOUTQ 均为
-     * @hide(核对 android.jar API 36),无公开下发入口,近似手段亦不存在。
-     */
+    /** 真实 setsockopt(SOL_SOCKET, SO_LINGER);未建 fd 时暂存并在 connect/bind 后下发。 */
     override fun setSoLinger(on: Boolean, linger: Int) {
+        if (closed.get()) throw SocketException("Socket is closed")
         if (on && linger < 0) {
             throw IllegalArgumentException("invalid value for SO_LINGER: $linger")
+        }
+        val seconds = if (on) linger else 0
+        try {
+            conn?.fileDescriptor?.setSoLinger(on, seconds)
+        } catch (e: IOException) {
+            throw SocketException("setsockopt(SO_LINGER) failed: ${e.message}").also {
+                it.initCause(e)
+            }
         }
         soLinger = if (on) linger else -1
     }
@@ -548,6 +542,14 @@ class UnixSocket private constructor(
     /** 对端进程凭据(pid/uid/gid;SO_PEERCRED),仅已连接 socket 有效。 */
     @Throws(IOException::class)
     fun getPeerCredentials(): Credentials = requireConnected().peerCredentials
+
+    /** 查询内核发送队列中尚未被对端读取的字节数(`ioctl(TIOCOUTQ)`)，仅已连接 socket 有效。 */
+    @Throws(IOException::class)
+    fun pendingOutputBytes(): Int {
+        val fd = requireConnected().fileDescriptor
+            ?: throw SocketException("Socket is closed")
+        return fd.ioctlInt(LibC.TIOCOUTQ)
+    }
 
     // ── 关闭面 ──
 

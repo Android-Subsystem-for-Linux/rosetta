@@ -11,8 +11,9 @@
  *    close 无效果);fd 由 LocalSocket.bind 创建并持有 → close 只关
  *    LocalSocket 即可。又:LocalSocketImpl.getSockAddress() 从未实现
  *    (返回 null),故本地地址只能在 bind 时自存。
- *  - Os.accept 不感知 SO_RCVTIMEO:accept 前用 Os.poll(POLLIN)。
- *    有界轮询还保证跨线程 close 后及时退出。
+ *  - Os.accept 不感知 SO_RCVTIMEO:accept 前用 Os.poll(POLLIN) 与关闭唤醒
+ *    管道协同等待,同时经 LibC.ioctlInt(FIONBIO, 1) 将监听 fd 设为非阻塞,
+ *    防止 poll 返回后对端瞬断导致 accept 无限阻塞(EAGAIN/EWOULDBLOCK 自动重试)。
  *  - accept 串行化(acceptLock):避免多线程并发 accept 时 poll→accept
  *    之间的竞态(另一个线程抢走连接后本线程在 accept 上无限阻塞)。
  *
@@ -28,6 +29,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import com.github.asl.compat.jna.LibC
 import java.io.FileDescriptor
 import java.io.IOException
 import java.net.InetAddress
@@ -113,6 +115,8 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 if (effective != DEFAULT_BACKLOG) {
                     fd.listen(effective)
                 }
+                // 监听 fd 设为非阻塞，防止 poll 返回后对端瞬断导致 accept 无限阻塞。
+                fd.ioctlInt(LibC.FIONBIO, 1)
                 // SO_RCVBUF 设在监听 socket 上,且逐个应用到 accept 产物(见 accept)。
                 receiveBufferSize?.let { holder.receiveBufferSize = it }
                 if (reuseAddress) fd.setSockOpt(OsConstants.SO_REUSEADDR, 1)
@@ -144,8 +148,14 @@ class UnixServerSocket private constructor() : ServerSocket() {
             try {
                 val fd = boundState.holder.fileDescriptor
                     ?: throw SocketException("Socket is closed")
+                val timeout = soTimeout
+                val deadline = if (timeout > 0) {
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
+                } else {
+                    0L
+                }
                 while (true) {
-                    awaitReadable(fd, boundState.wakeRead)
+                    awaitReadable(fd, boundState.wakeRead, timeout, deadline)
                     if (closed.get()) throw SocketException("Socket is closed")
                     val c = try {
                         boundState.server.accept()
@@ -155,6 +165,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
                                 it.initCause(e)
                             }
                         }
+                        if (e.isTransientAcceptError()) continue
                         throw e
                     }
                     if (closed.get()) {
@@ -198,13 +209,12 @@ class UnixServerSocket private constructor() : ServerSocket() {
      * SO_TIMEOUT = accept 超时:同时 poll 监听 fd 与关闭唤醒管道。
      * timeout=0 → waitMs=-1 零空载唤醒;close() 写唤醒管道立即返回 SocketException。
      */
-    private fun awaitReadable(fd: FileDescriptor, wakeRead: FileDescriptor) {
-        val timeout = soTimeout
-        val deadline = if (timeout > 0) {
-            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout.toLong())
-        } else {
-            0L
-        }
+    private fun awaitReadable(
+        fd: FileDescriptor,
+        wakeRead: FileDescriptor,
+        timeout: Int,
+        deadline: Long,
+    ) {
         val listenPoll = StructPollfd().apply {
             this.fd = fd
             events = OsConstants.POLLIN.toShort()

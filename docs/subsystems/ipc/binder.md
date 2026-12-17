@@ -95,7 +95,7 @@ sequenceDiagram
 flowchart TB
     S["Sentry Go 生产者<br/>（8 × 16 KiB 环形槽）"] -->|"逐槽写入"| M["共享 memfd"]
     S <-->|"ready_bytes / consumed / finished"| C["Unix 控制 socket"]
-    M -->|"FileChannel 按偏移读取"| R["Android SharedByteStream"]
+    M -->|"LibC.mmap 只读映射零拷贝读取"| R["Android SharedByteStream"]
     C <--> R
     R --> UI["App UI 消费端"]
     R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]

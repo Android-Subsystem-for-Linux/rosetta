@@ -84,7 +84,7 @@ JSON 仅保留在四处边界：`config.json` / `SentryArguments.specJson`（OCI
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-执行端、音频与显示三个原生 Rust 运行时库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android NDK 系统库并统一收口于 `//framework/compat/jna`（按 `.so` 命名：`LibBinderNdk` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
+执行端、音频与显示三个原生 Rust 运行时库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android 系统库并统一收口于 `//framework/compat/jna`（按 `.so` 命名：`LibBinderNdk` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`；`LibC` 调用 `libc.so` 的 `mmap`/`munmap`/`ioctl`/`setsockopt(SO_LINGER)`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
 
 | 原生库与所属工种 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|

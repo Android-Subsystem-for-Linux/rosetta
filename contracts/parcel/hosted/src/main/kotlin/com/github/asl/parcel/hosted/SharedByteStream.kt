@@ -2,11 +2,12 @@ package com.github.asl.parcel.hosted
 
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
-import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.github.asl.compat.jna.LibC
 import com.github.asl.proto.hosted.StreamControl
 import com.google.protobuf.Empty
+import com.sun.jna.Pointer
 import java.io.Closeable
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -49,7 +50,10 @@ class SharedByteStream(
     private var activeReads = 0
 
     @IgnoredOnParcel
-    private val reader = lazy { Reader() }
+    private var mappedAddress: Pointer? = null
+
+    @IgnoredOnParcel
+    private var reader: Reader? = null
 
     /** Advances destination by the bytes read. A successful end of stream returns -1. */
     suspend fun read(destination: ByteBuffer): Int {
@@ -60,7 +64,7 @@ class SharedByteStream(
                 activeReads++
             }
             try {
-                runInterruptible(Dispatchers.IO) { reader.value.read(destination) }
+                runInterruptible(Dispatchers.IO) { getOrCreateReader().read(destination) }
             } finally {
                 val closeNow = synchronized(closeLock) {
                     activeReads--
@@ -101,14 +105,44 @@ class SharedByteStream(
         if (closeNow) closeDescriptors()
     }
 
+    private fun getOrCreateReader(): Reader {
+        reader?.let { return it }
+        val address = LibC.mmap(
+            length = capacity.toLong(),
+            prot = LibC.PROT_READ,
+            flags = LibC.MAP_SHARED,
+            fd = memory.fd,
+            offset = 0L,
+        )
+        val created = try {
+            Reader(address.getByteBuffer(0L, capacity.toLong()).asReadOnlyBuffer())
+        } catch (t: Throwable) {
+            runCatching { LibC.munmap(address, capacity.toLong()) }.onFailure {}
+            throw t
+        }
+        mappedAddress = address
+        reader = created
+        return created
+    }
+
     private fun closeDescriptors() {
+        val address = mappedAddress
+        mappedAddress = null
+        reader = null
+        if (address != null) {
+            runCatching { LibC.munmap(address, capacity.toLong()) }.onFailure {}
+        }
         runCatching { control.close() }.onFailure {}
         runCatching { memory.close() }.onFailure {}
     }
 
-    private inner class Reader {
+    private inner class Reader(
+        // Read-only view of the mmap'd ring; never exposed outside SharedByteStream and
+        // cleared before LibC.munmap runs in closeDescriptors() once activeReads == 0.
+        private val mappedBuffer: ByteBuffer,
+    ) {
         // ParcelFileDescriptor owns both FDs; control keeps interruptible blocking reads while
-        // data uses stateless Os.pread so cancelling one read never permanently closes `memory`.
+        // memory stays mmap'd read-only so cancelling one read never invalidates `memory`.
         private val input = Channels.newInputStream(FileInputStream(control.fileDescriptor).channel)
             .buffered()
         private val output =
@@ -121,33 +155,19 @@ class SharedByteStream(
         fun read(destination: ByteBuffer): Int {
             if (finished) return -1
             if (consumed == slotSize && !nextSlot()) return -1
-            val state: Buffer = destination
             val count = minOf(destination.remaining(), slotSize - consumed)
-            val oldLimit = state.limit()
-            state.limit(state.position() + count)
-            val received = try {
-                preadSlice(destination, (slotOffset + consumed).toLong())
-            } finally {
-                state.limit(oldLimit)
-            }
-            if (received <= 0) throw IOException("Shared byte stream slot at $slotOffset is short")
-            consumed += received
+            val start = slotOffset + consumed
+            val source: Buffer = mappedBuffer
+            source.clear()
+            source.position(start)
+            source.limit(start + count)
+            destination.put(mappedBuffer)
+            consumed += count
             if (consumed == slotSize) {
                 CONSUMED.writeDelimitedTo(output)
                 slotOffset = (slotOffset + slotBytes) % capacity
             }
-            return received
-        }
-
-        private fun preadSlice(destination: ByteBuffer, offset: Long): Int {
-            while (true) {
-                try {
-                    return Os.pread(memory.fileDescriptor, destination, offset)
-                } catch (e: ErrnoException) {
-                    if (e.errno == OsConstants.EINTR && !closed.get()) continue
-                    throw IOException("Shared byte stream pread failed at $offset", e)
-                }
-            }
+            return count
         }
 
         private fun nextSlot(): Boolean {

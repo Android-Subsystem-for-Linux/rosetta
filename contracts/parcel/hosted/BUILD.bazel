@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -8,6 +12,7 @@ kt_android_module(
     custom_package = "com.github.asl.parcel.hosted",
     enable_parcelize = True,
     enable_serialization = True,
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,
     exports = [
         "//contracts/proto:proto_jvm",
@@ -15,7 +20,45 @@ kt_android_module(
     ],
     deps = [
         "//contracts/proto:proto_jvm",
+        "//framework/compat/jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":hosted"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/proto:proto_jvm",
+        "//framework/compat/jna",
+        "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "shared_byte_stream_test",
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.parcel.hosted.SharedByteStreamTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )
