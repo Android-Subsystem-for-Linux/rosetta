@@ -58,7 +58,7 @@ sequenceDiagram
 |---|---|
 | `SHIM_PREPARE_EXECUTION` | 返回 `O_CLOEXEC` 映像 FD；未知命令 `ENOTTY`，非法配置 `EINVAL`。`mmap` 仅允许 `PROT_READ \| PROT_EXEC`（禁止可写）；映像含 6 个固定偏移入口：`EXECUTION_ENTER`（+0，A64 常规入场）、`EXECUTION_RETURN`（+4，A64 bridge 返回点）、`EXECUTION_SYSCALL_RESTART`（+8，A64 直通 syscall 重启点）、`EXECUTION_SYSCALL_RESUME`（+12，A64 直通 syscall 恢复点）、`EXECUTION_CALL`（+16，A64 反向回调快入场）与 `EXECUTION_CALLBACK_RETURN`（+20，x64 反向回调哨兵返回点）；拷贝字节到普通内存仅得 `UDF`（`SIGILL`）。同一地址空间只允许一组配置（冲突 `EINVAL`），`fork` 继承，`exec` 后可重设 |
 | `ExecutionConfig` | `isa = EXECUTION_ISA_X64`；`nan_mode`（0 精确 / 1 原生）；`round_mode`（0 精确 / 1 原生 / 2 仅整数转浮点原生）；`bridge_cache`（0 或 `ExecutionBridgeCache` 地址）；`syscall_map`（512 项 `u16`，`0` 表示禁用、`a64_nr + 1` 表示直通目标 A64 系统调用号，由 Sentry `validConfig` 逐项校验） |
-| `ExecutionStateView` | 三段独立地址（`ExecutionRegisters`、`ExecutionSegments`、`ExecutionFloatingPoint`）及 `flags`（`EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 逐线程控制直通系统调用开关，如 Box64 SUD 开启时置位）。读入缺页保留 A64 参数重试；写回缺页暂存 x64 现场经 Sentry 建映射后再完成写回 |
+| `ExecutionStateView` | 三段独立地址（`ExecutionRegisters`、`ExecutionSegments`、`ExecutionFloatingPoint`）及 `flags`（`EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 逐线程控制直通系统调用开关，如 Box64 SUD 开启时置位；`EXECUTION_VIEW_ZERO_YMM` / `EXECUTION_VIEW_ZERO_X87` 为调用方可选声明入场时 YMM 高半部或 `FTW == 0xffff` 且 MMX 全零）。读入缺页保留 A64 参数重试；写回缺页暂存 x64 现场经 Sentry 建映射后再完成写回 |
 | `ExecutionEvent` | `Retry`（缺页/异步信号已交付）、`Syscall`（已越过 `SYSCALL`，RCX/R11 更新）、`Breakpoint`（已越过 `INT3`）、`Interrupt`（指向 `INT n`）、`GeneralProtection`/`DivideError`/`FloatingPoint`（指向故障指令）、`Unsupported`（未实现指令，无回退）、`Returned`（反向回调命中 `EXECUTION_CALLBACK_RETURN`，`detail` 携带 `RAX`） |
 
 **调用方的 A64 信号处理器开始运行前，公开状态必然已写回。**
@@ -101,7 +101,7 @@ flowchart TB
 
 全部跨 ISA 原生互调统一经 `Frame.interwork` 首部 8 槽 4 字节分支表进入 `interwork.S` / `interwork_entry.S` / `interwork_callback.S`（DIT 下经 `shim_interwork_dit` 退回 Rust 冷路径 `Gate`），零 Rust 往返：
 
-1. **常规入场与离场（`enter` / `leave`）**：`EXECUTION_ENTER` 与未命中简单缓存（或带前缀）的 `INT3`、状态型 `SYSCALL` 均在纯汇编中完成边界与读写探测、按需内联停放外层 bridge、全 160 B `ExecutionFloatingPoint` 与 256 B `YMM` 高半同步、5 指令 `fpcr_from_mxcsr`、8/16/32/64 位 `ADD`/`SUB`/`AND`/`OR`/`XOR`/`INC`/`DEC` 无分支延迟标志物化，并经 `LookupCache` 直跳目标。罕见延迟标志、缺页或暂存 IC 非空时无副作用退回 `Gate`。
+1. **常规入场与离场（`enter` / `leave`）**：`EXECUTION_ENTER` 与未命中简单缓存（或带前缀）的 `INT3`、状态型 `SYSCALL` 均在纯汇编中完成边界与读写探测、按需内联停放外层 bridge、5 指令 `fpcr_from_mxcsr`（`leave` 与 `callback_return` 同样以 `Frame.mxcsr` 整数换算代替串行 `MRS FPCR`）、8/16/32/64 位 `ADD`/`SUB`/`AND`/`OR`/`XOR`/`INC`/`DEC` 无分支延迟标志物化，并经 `LookupCache` 直跳目标。当调用方置位 `EXECUTION_VIEW_ZERO_YMM` / `EXECUTION_VIEW_ZERO_X87` 且地址空间未编译 256 位 VEX/XSAVE 或 x87/MMX/FXSAVE（`Code.x64_features` 随 `SHC3` 持久化单调锁存）且 `Frame.x64_dirty` 干净时，跳过 256 B `YMM` 高半部与 128 B `x87/MMX` 搬运（`xta64` 仅在 `FTW == 0xffff` 且 `mmx[0..8]` 全零时置 `ZERO_X87`，信号/fork/`EmuInt3` 改写 `ymm` 时撤下 `ZERO_YMM`）。罕见延迟标志、缺页或暂存 IC 非空时无副作用退回 `Gate`。
 2. **高频 x64 `SYSCALL` 直达 Sentry**：`interwork_syscall` 用 8 条指令检查 `!(view.flags & DISABLE)` 与 `syscall_map[RAX]`；命中白名单的 77 项系统调用直接离场到 `State::run()`，L1 预写 `ExecutionStateView` 与 288 B A64 栈 `ExecutionCall` 后保持 `Frame` 为 `Isa::X64`，经 `platform/asl` 亲和门铃 `DOORBELL_RUN_AFFINE_RET` 零 `xta64` 往返直接回传 `ret_val`。阻塞迁移或 Checkpoint 恢复至 `EXECUTION_SYSCALL_RESUME` 重载 x64，`SA_RESTART` 恢复至 `EXECUTION_SYSCALL_RESTART`（强制重载 A64 浮点寄存器防 `D8..D15` 污染，推进 `PC += 4` 后重发）。
 3. **反向回调直通（`EXECUTION_CALL` / `EXECUTION_CALLBACK_RETURN`）**：`xta64::callback::dyna_call` 经 `EXECUTION_CALL(target_pc, &view)` 在纯汇编内校验 `FTW == 0xffff` 并向 x64 栈压入 `EXECUTION_CALLBACK_RETURN` 哨兵后直跳 x64；x64 `RET` 命中哨兵后校验 `FTW == 0xffff`、写回 `RAX`/`RDX`/`R12..R15`/`XMM0`/`XMM1`/`x87_status`/`mxcsr` 并恢复 A64 调用方现场返回 `ExecutionExit::Returned`；非空 x87 栈（如 `long double` 返回）自动退回 `Gate::leave` 完整导出，回调中途出现 `INT3`/状态型 syscall/缺页时无缝衔接共享 `Run` 循环至 `Returned`。
 
@@ -123,9 +123,9 @@ sequenceDiagram
     R->>X: 直接弹出 x64 栈顶返回地址并跳回调用方
 ```
 
-- **低开销现场保存与热路径布局**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`interwork_enter` / `interwork_callback_call` 内联停放或冷路径 `Gate::park`）。返回未停放时首探测收窄为 96 B 热头部（`+88 B`），冷停放探测/搬运与 `LookupCache` 未命中均外置以保持热路径直落，并在 `shim_bridge_return_guarded_end` 开头提前计算 x64 `LookupCache` 槽地址并发出 `PRFM` 与寄存器/FPCR 恢复重叠；本线程私有的 `slot.pending` 检查使用普通 `LDR`。
-- **浮点环境优化**：`bridge_direct` 直接由 `Frame.mxcsr` 纯整数换算当前 FPCR 替代串行 `MRS FPCR`，仅在两侧不同时写入；FPSR 两侧共用不保存不切换（原每次往返四次读写 FPSR 占 SQLite `speedtest1` bridge 耗时约一半）。
-- **编译期折叠与跨 ISA 常数出口槽**：单 `INT3` 产物编译期折叠已登记槽，直接从 `Frame::INTERWORK_BRIDGE_DIRECT` 进入跳过 10 条探测指令，并附带指向 A64 目标的跨 ISA 常数出口槽（`ldr x24, =>slot`），已准入时直落 `shim_bridge_call_window` 跳过 A64 `LookupCache`；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
+- **低开销现场保存与热路径布局**：在调用方 A64 SP 下保存 544 字节 `ExecutionBridgeRecord`（SysV callee-saved GPR、RFLAGS、FPCR、FS/GS；XMM/YMM 由调用方保存不存入）；A64 `x19–x22` 即 x64 延迟标志记录自然保持；外层 `Frame.execution` 仅在交回 Sentry 或嵌套回调前才转存（`interwork_enter` / `interwork_callback_call` 内联停放或冷路径 `Gate::park`）。非 DIT 下 `EXECUTION_RETURN` 在跳转表直接指向 `shim_interwork_bridge_return`（省略二次间接跳板）；返回未停放时首探测收窄为 96 B 热头部（`+88 B`），经 64 B 对齐的 16 项 L1D 返回缓存（256 B）绕开 256 KiB `LookupCache`；冷停放探测/搬运与返回缓存未命中均外置以保持热路径直落；本线程私有的 `slot.pending` 检查使用普通 `LDR`。
+- **浮点环境优化**：`bridge_direct` 由 `Frame.mxcsr` 纯整数换算当前 FPCR 替代串行 `MRS FPCR`；`bridge_return` 未停放热路径直接与 `Frame.execution.resume.fpcr` 比对（简单包装按 AAPCS64 不改 FPCR），同样免除串行 `MRS FPCR`（停放/嵌套冷路径保留 `MRS FPCR`）；FPSR 两侧共用不保存不切换（原每次往返四次读写 FPSR 占 SQLite `speedtest1` bridge 耗时约一半）。
+- **编译期折叠与跨 ISA 常数出口槽**：单 `INT3` 及指向 `0xcc` 的经典/CET x64 PLT（`[ENDBR64;] JMP [got]`）在编译期折叠已登记槽，直接从 `Frame::INTERWORK_BRIDGE_DIRECT` 进入跳过探测与二次跳转，并附带指向 A64 目标的跨 ISA 常数出口槽（`ldr x24, =>slot`），已准入时直落 `shim_bridge_call_window` 跳过 A64 `LookupCache`；外层调用离开 `Frame` 后返回（含 checkpoint 恢复场景）先触及三段公开状态首尾页确认可写，再切回 x64，缺页时保留 A64 返回点走常规 Sentry 缺页。
 
 ---
 
