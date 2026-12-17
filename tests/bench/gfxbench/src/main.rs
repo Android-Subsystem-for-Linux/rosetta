@@ -1,6 +1,7 @@
 //! Rosetta graphics contract probe and regression gate (`gfxbench`).
 //! Emits one JSONL record per probe case on stdout.
 
+mod cases_compressed;
 mod cases_core;
 #[cfg(target_os = "linux")]
 mod cases_guest;
@@ -108,6 +109,7 @@ fn run_selected(
                 "context_capacity",
                 "cross_group_image",
                 "concurrent_pipe_latency",
+                "compressed_textures",
             ],
             "guest" => vec![
                 "desktop_gl_mobileglues",
@@ -118,6 +120,7 @@ fn run_selected(
                 "context_capacity",
                 "cross_group_image",
                 "concurrent_pipe_latency",
+                "compressed_textures",
                 "desktop_gl_mobileglues",
                 "kms_scanout_xrgb8888",
                 "kms_scanout_abgr8888",
@@ -129,7 +132,10 @@ fn run_selected(
     let needs_default_env = cases.iter().any(|c| {
         matches!(
             *c,
-            "context_capacity" | "cross_group_image" | "concurrent_pipe_latency"
+            "context_capacity"
+                | "cross_group_image"
+                | "concurrent_pipe_latency"
+                | "compressed_textures"
         )
     });
     let env = if needs_default_env {
@@ -152,6 +158,12 @@ fn run_selected(
                 gles,
                 env.as_ref().unwrap(),
                 cli.frames.max(60),
+            ),
+            "compressed_textures" => cases_compressed::run_compressed_textures(
+                egl,
+                gles,
+                env.as_ref().unwrap(),
+                cli.frames,
             ),
             #[cfg(target_os = "linux")]
             "desktop_gl_mobileglues" => cases_guest::run_desktop_gl_mobileglues(egl, cli.frames),

@@ -288,5 +288,20 @@ func (c *drmFD) submitExec(boHandles []uint32, ringIdx uint8, hostFlags uint32, 
 		}
 		return nil, -1, err
 	}
+	if len(cmd) >= 8 && u32At(cmd, 0) == gfxstreamContextCreate && len(objs) == 1 {
+		wakeFD, wakeErr := conn.asgAttachWake(c.ctxID, objs[0].resHandle)
+		if wakeErr == nil {
+			wakeErr = objs[0].attachAsgWake(wakeFD)
+		}
+		if wakeErr != nil {
+			if hostFenceFD >= 0 {
+				closeFDs([]int{hostFenceFD})
+			}
+			for _, obj := range objs {
+				obj.decRef()
+			}
+			return nil, -1, wakeErr
+		}
+	}
 	return objs, hostFenceFD, nil
 }

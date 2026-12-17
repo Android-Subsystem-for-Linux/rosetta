@@ -2,7 +2,7 @@
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
 use std::ffi::{c_char, c_int, c_void};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 
 use log::warn;
 use magma_gpu::util::{
@@ -23,14 +23,14 @@ mod sys {
 }
 
 use sys::{
-    stream_renderer_context_create, stream_renderer_context_destroy, stream_renderer_create_blob,
-    stream_renderer_create_fence, stream_renderer_ctx_attach_resource,
-    stream_renderer_ctx_detach_resource, stream_renderer_export_blob, stream_renderer_export_fence,
-    stream_renderer_fill_caps, stream_renderer_get_cap_set, stream_renderer_init,
-    stream_renderer_resource_attach_iov, stream_renderer_resource_create,
-    stream_renderer_resource_detach_iov, stream_renderer_resource_unref,
-    stream_renderer_submit_cmd, stream_renderer_teardown, stream_renderer_transfer_read_iov,
-    stream_renderer_transfer_write_iov,
+    stream_renderer_asg_set_guest_notify_fd, stream_renderer_context_create,
+    stream_renderer_context_destroy, stream_renderer_create_blob, stream_renderer_create_fence,
+    stream_renderer_ctx_attach_resource, stream_renderer_ctx_detach_resource,
+    stream_renderer_export_blob, stream_renderer_export_fence, stream_renderer_fill_caps,
+    stream_renderer_get_cap_set, stream_renderer_init, stream_renderer_resource_attach_iov,
+    stream_renderer_resource_create, stream_renderer_resource_detach_iov,
+    stream_renderer_resource_unref, stream_renderer_submit_cmd, stream_renderer_teardown,
+    stream_renderer_transfer_read_iov, stream_renderer_transfer_write_iov,
 };
 
 // Exact capset IDs from 3rdparty/gfxstream/host/virtgpu_gfxstream_protocol.h.
@@ -297,6 +297,14 @@ impl GfxstreamRenderer {
         // `cmd.num_in_fences` valid `StreamHandle`s for the duration of the call.
         let rc = unsafe { stream_renderer_submit_cmd(&mut cmd) };
         check_rc("stream_renderer_submit_cmd", rc)
+    }
+
+    pub fn asg_set_guest_notify_fd(ctx_id: u32, res_id: u32, fd: OwnedFd) -> Result<(), String> {
+        let raw_fd = fd.into_raw_fd();
+        // SAFETY: ownership of `raw_fd` transfers unconditionally to gfxstream, which closes it
+        // on failure or when the ASG context is destroyed.
+        let rc = unsafe { stream_renderer_asg_set_guest_notify_fd(ctx_id, res_id, raw_fd) };
+        check_rc("stream_renderer_asg_set_guest_notify_fd", rc)
     }
 
     pub fn create_fence(fence: &StreamFence) -> Result<(), String> {

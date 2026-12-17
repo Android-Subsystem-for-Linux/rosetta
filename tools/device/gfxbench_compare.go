@@ -42,6 +42,7 @@ var gfxCaseOrder = []string{
 	"context_capacity",
 	"cross_group_image",
 	"concurrent_pipe_latency",
+	"compressed_textures",
 	"desktop_gl_mobileglues",
 	"kms_scanout_xrgb8888",
 	"kms_scanout_abgr8888",

@@ -12,6 +12,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -25,6 +26,41 @@ import (
 type dmabufFenceHook struct {
 	fence *hostdev.HostFence
 	entry waiter.Entry
+}
+
+type asgWakeChannel struct {
+	fd       int
+	rawQ     waiter.Queue
+	rawEntry waiter.Entry
+	wq       waiter.Queue
+}
+
+type asgWakeCB struct {
+	ch *asgWakeChannel
+}
+
+// NotifyEvent runs under fdnotifier's locks and MUST NOT acquire gemObject.mu
+// or call back into fdnotifier.
+func (cb asgWakeCB) NotifyEvent(waiter.EventMask) {
+	cb.ch.wq.Notify(waiter.ReadableEvents)
+}
+
+func newAsgWakeChannel(fd int) (*asgWakeChannel, error) {
+	ch := &asgWakeChannel{fd: fd}
+	ch.rawEntry.Init(asgWakeCB{ch: ch}, waiter.ReadableEvents)
+	ch.rawQ.EventRegister(&ch.rawEntry)
+	if err := fdnotifier.AddFD(int32(fd), &ch.rawQ); err != nil {
+		ch.rawQ.EventUnregister(&ch.rawEntry)
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	return ch, nil
+}
+
+func (ch *asgWakeChannel) close() {
+	ch.rawQ.EventUnregister(&ch.rawEntry)
+	fdnotifier.RemoveFD(int32(ch.fd))
+	_ = unix.Close(ch.fd)
 }
 
 type gemKind uint8
@@ -54,6 +90,7 @@ type gemObject struct {
 	writeFences    []*dmabufFenceHook `state:"nosave"`
 	readFences     []*dmabufFenceHook `state:"nosave"`
 	wq             waiter.Queue       `state:"nosave"`
+	asgWake        *asgWakeChannel    `state:"nosave"`
 }
 
 var (
@@ -158,7 +195,12 @@ func (o *gemObject) decRef() {
 	o.readFences = nil
 	extRel := o.externalRelease
 	o.externalRelease = nil
+	asgWake := o.asgWake
+	o.asgWake = nil
 	o.mu.Unlock()
+	if asgWake != nil {
+		asgWake.close()
+	}
 	for _, h := range attached {
 		h.fence.Unregister(&h.entry)
 		h.fence.DecRef()
@@ -176,6 +218,55 @@ func (o *gemObject) decRef() {
 	}
 	if extRel != nil {
 		extRel()
+	}
+}
+
+func (o *gemObject) attachAsgWake(wakeFD int) error {
+	ch, err := newAsgWakeChannel(wakeFD)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	if o.asgWake != nil {
+		o.mu.Unlock()
+		ch.close()
+		return linuxerr.EEXIST
+	}
+	o.asgWake = ch
+	o.mu.Unlock()
+	return nil
+}
+
+func (o *gemObject) waitAsgWake(t *kernel.Task, done <-chan struct{}) error {
+	o.mu.Lock()
+	ch := o.asgWake
+	o.mu.Unlock()
+	if ch == nil {
+		return linuxerr.ENODEV
+	}
+	var drain [8]byte
+	if _, err := unix.Read(ch.fd, drain[:]); err == nil {
+		return nil
+	} else if err != unix.EAGAIN && err != unix.EWOULDBLOCK && err != unix.EINTR {
+		return err
+	}
+	w, waitCh := waiter.NewChannelEntry(waiter.ReadableEvents)
+	ch.wq.EventRegister(&w)
+	defer ch.wq.EventUnregister(&w)
+	for {
+		if _, err := unix.Read(ch.fd, drain[:]); err == nil {
+			return nil
+		} else if err != unix.EAGAIN && err != unix.EWOULDBLOCK && err != unix.EINTR {
+			return err
+		}
+		select {
+		case <-done:
+			return linuxerr.EIO
+		default:
+		}
+		if err := t.Block(waitCh); err != nil {
+			return linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)
+		}
 	}
 }
 

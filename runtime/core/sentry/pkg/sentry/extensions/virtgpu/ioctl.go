@@ -371,6 +371,9 @@ func (c *drmFD) ioctlWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usi
 	}
 	boHandle := u32At(buf[:], 0)
 	flags := u32At(buf[:], 4)
+	if flags&^(virtgpuWaitNoWait|virtgpuWaitAsgEvent) != 0 {
+		return linuxerr.EINVAL
+	}
 	c.mu.Lock()
 	entry, ok := c.handles[boHandle]
 	if ok {
@@ -381,5 +384,11 @@ func (c *drmFD) ioctlWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usi
 		return linuxerr.ENOENT
 	}
 	defer entry.obj.decRef()
+	if flags&virtgpuWaitAsgEvent != 0 {
+		if flags&virtgpuWaitNoWait != 0 {
+			return linuxerr.EINVAL
+		}
+		return entry.obj.waitAsgWake(t, c.dev.done)
+	}
 	return entry.obj.waitAttached(t, flags&virtgpuWaitNoWait != 0)
 }

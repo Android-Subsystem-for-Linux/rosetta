@@ -408,6 +408,31 @@ func (c *kumquatConn) queryHostCaps() (uint32, error) {
 	return u32At(resp, 4), nil
 }
 
+func (c *kumquatConn) asgAttachWake(ctxID, resHandle uint32) (int, error) {
+	var req [16]byte
+	put32(req[:], 0, kumquatCmdAsgAttachWake)
+	put32(req[:], 4, ctxID)
+	put32(req[:], 8, resHandle)
+	if err := c.send(req[:]); err != nil {
+		return -1, err
+	}
+	resp, fds, err := c.recv()
+	if err != nil {
+		closeFDs(fds)
+		return -1, err
+	}
+	if len(resp) < 8 || u32At(resp, 0) != kumquatRespAsgAttachWake {
+		closeFDs(fds)
+		return -1, linuxerr.EIO
+	}
+	if u32At(resp, 4) != 0 || len(fds) < 1 {
+		closeFDs(fds)
+		return -1, linuxerr.ENOENT
+	}
+	closeFDs(fds[1:])
+	return fds[0], nil
+}
+
 func sendOneShotSyncDestroy(socketPath string, syncobjID uint32) {
 	if socketPath == "" || syncobjID == 0 {
 		return

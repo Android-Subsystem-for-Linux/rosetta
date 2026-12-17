@@ -114,8 +114,12 @@ const (
 	virtgpuExecbufRingIdx      = 0x04
 	virtgpuExecbufShareableOut = 0x10
 
-	// VIRTGPU_WAIT_NOWAIT flag.
-	virtgpuWaitNoWait = 0x01
+	// VIRTGPU_WAIT_* flags.
+	virtgpuWaitNoWait   = 0x01
+	virtgpuWaitAsgEvent = 0x02
+
+	// Gfxstream ASG execbuf opcode (matches 3rdparty/gfxstream/host/virtgpu_gfxstream_protocol.h).
+	gfxstreamContextCreate = 0x1001
 
 	// Linux UAPI struct sizes (64-bit little-endian).
 	sizeDrmVersion                = 64
@@ -162,6 +166,7 @@ const (
 	kumquatCmdSyncSignalPoint    = 0x402
 	kumquatCmdSyncExportPoint    = 0x403
 	kumquatCmdQueryHostCaps      = 0x404
+	kumquatCmdAsgAttachWake      = 0x405
 
 	kumquatRespNumCapsets      = 0x3002
 	kumquatRespCapsetInfo      = 0x3003
@@ -172,6 +177,7 @@ const (
 	kumquatRespSyncCreate      = 0x3400
 	kumquatRespSyncExportPoint = 0x3403
 	kumquatRespHostCaps        = 0x3404
+	kumquatRespAsgAttachWake   = 0x3405
 
 	kumquatHostCapGLES        = 1 << 0
 	kumquatHostCapVulkan      = 1 << 1

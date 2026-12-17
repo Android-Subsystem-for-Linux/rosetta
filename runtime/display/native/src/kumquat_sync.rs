@@ -7,9 +7,12 @@ use std::os::fd::{FromRawFd, OwnedFd};
 
 use magma_gpu::protocols::kumquat_gpu_protocol::kumquat_gpu_protocol_ctrl_hdr;
 use magma_gpu::util::{IntoRawDescriptor, OwnedDescriptor, Reader};
+use rustix::event::{EventfdFlags, eventfd};
+use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::kumquat::GpuState;
 use crate::kumquat_client::ClientConnection;
+use crate::stream_renderer::GfxstreamRenderer;
 
 // Rosetta extension wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
 pub(crate) const KUMQUAT_CMD_SYNC_CREATE: u32 = 0x400;
@@ -17,10 +20,12 @@ pub(crate) const KUMQUAT_CMD_SYNC_DESTROY: u32 = 0x401;
 pub(crate) const KUMQUAT_CMD_SYNC_SIGNAL_POINT: u32 = 0x402;
 pub(crate) const KUMQUAT_CMD_SYNC_EXPORT_POINT: u32 = 0x403;
 pub(crate) const KUMQUAT_CMD_QUERY_HOST_CAPS: u32 = 0x404;
+pub(crate) const KUMQUAT_CMD_ASG_ATTACH_WAKE: u32 = 0x405;
 
 const KUMQUAT_RESP_SYNC_CREATE: u32 = 0x3400;
 const KUMQUAT_RESP_SYNC_EXPORT_POINT: u32 = 0x3403;
 const KUMQUAT_RESP_HOST_CAPS: u32 = 0x3404;
+const KUMQUAT_RESP_ASG_ATTACH_WAKE: u32 = 0x3405;
 
 pub(crate) const HOST_CAP_GLES: u32 = 1 << 0;
 pub(crate) const HOST_CAP_VULKAN: u32 = 1 << 1;
@@ -78,6 +83,16 @@ pub(crate) fn dispatch_extension_opcode(
         KUMQUAT_CMD_QUERY_HOST_CAPS => {
             reader.consume(size_of::<kumquat_gpu_protocol_ctrl_hdr>());
             conn.send_ctrl(KUMQUAT_RESP_HOST_CAPS, gpu.host_caps, Vec::new())?;
+            Ok(true)
+        }
+        KUMQUAT_CMD_ASG_ATTACH_WAKE => {
+            let mut req = [0u8; 16];
+            reader
+                .read_exact(&mut req)
+                .map_err(|e| format!("kumquat asg_attach_wake: {e}"))?;
+            let ctx_id = u32::from_le_bytes(req[4..8].try_into().unwrap());
+            let res_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
+            handle_asg_attach_wake(conn, ctx_id, res_id)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -145,5 +160,25 @@ fn handle_sync_export_point(
             SYNC_EXPORT_STATUS_UNAVAILABLE,
             Vec::new(),
         ),
+    }
+}
+
+fn handle_asg_attach_wake(
+    conn: &mut ClientConnection,
+    ctx_id: u32,
+    res_id: u32,
+) -> Result<(), String> {
+    conn.ensure_owned_context(ctx_id, "asg_attach_wake")?;
+    let wake_fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+        .map_err(|e| format!("asg_attach_wake eventfd: {e}"))?;
+    let host_fd =
+        fcntl_dupfd_cloexec(&wake_fd, 0).map_err(|e| format!("asg_attach_wake dup: {e}"))?;
+    match GfxstreamRenderer::asg_set_guest_notify_fd(ctx_id, res_id, host_fd) {
+        Ok(()) => conn.send_ctrl(
+            KUMQUAT_RESP_ASG_ATTACH_WAKE,
+            0,
+            vec![OwnedDescriptor::from(wake_fd)],
+        ),
+        Err(_) => conn.send_ctrl(KUMQUAT_RESP_ASG_ATTACH_WAKE, 1, Vec::new()),
     }
 }

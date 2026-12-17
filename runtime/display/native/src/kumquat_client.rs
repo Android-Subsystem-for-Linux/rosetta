@@ -79,7 +79,7 @@ impl ClientConnection {
         }
     }
 
-    fn ensure_owned_context(&self, ctx_id: u32, op: &str) -> Result<(), String> {
+    pub(crate) fn ensure_owned_context(&self, ctx_id: u32, op: &str) -> Result<(), String> {
         if self.contexts.contains(&ctx_id) {
             Ok(())
         } else {

@@ -76,7 +76,7 @@ flowchart TB
 
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径堆分配；
 - **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`，无条件启用 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 使无硬件 Vulkan 设备也可通过 `RingBlob::CreateWithShmem` 导出 ASG memfd；`VirtioGpuFrontend` 使用 `mStateMutex` 保护资源/上下文表并在锁外执行销毁；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行资源回收与经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑；
-- **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环，消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，小包 `writeFully`（≤ 256 KiB）走 Type-1 异步合批快径，宿客体全路径使用 Dekker `SEQ_CST` 握手、有界纯用户态自旋（客体 500 µs + 指数 `usleep`，宿主 200 µs + `eventfd` 休眠，全路径零 `sched_yield`）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
+- **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环（写缓冲 **2 MiB**、`kAsgWriteStepSize` **256 KiB**、`maxOutstanding = 7`，宿主 `kStreamBufferSize` **288 KiB**，大包分块 `1 MiB`），消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，`writeFully` 小包（≤ 256 KiB）留在流本地缓冲随指令流自然合批（`writeFullyAsync` 保持及时冲刷），客体 `eglDestroySyncKHR` 无条件走异步 `rcDestroySyncKHRAsync`；宿客体全路径采用**双向对称 Dekker `SEQ_CST` + 持久 `eventfd` 阻塞唤醒**（`GFXSTREAM_CONTEXT_CREATE` 时经 `KUMQUAT_CMD_ASG_ATTACH_WAKE` `0x405` 绑定持久宿主 `eventfd` 并复用 `from_host_large_xfer.ring->state` 作为 `asg_guest_state`；客体 500 µs 纯用户态自旋后经 `DRM_IOCTL_VIRTGPU_WAIT` `VIRTGPU_WAIT_ASG_EVENT` `0x02` 阻塞等待宿主事件通知、不再触发 gVisor `usleep(50)` 休眠悬崖，且 `maybeNotifyHost` 先只读核对再原子 CAS `NEED_NOTIFY → CAN_CONSUME` 避免重入 ping 风暴；宿主 200 µs 自旋、唤醒休眠客体后单次延展至 600 µs 避免宿客体双睡乒乓，全路径零 `sched_yield`）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合宿主 `NativeTextureDecompression = true`（硬件 ETC2/ASTC 压缩纹理直通）、单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
 
 ## 关键架构边界与决策依据
 
@@ -94,7 +94,11 @@ flowchart TB
 
 ### 为什么 GLES 与 Vulkan 统一使用上游 `virtio-gpu-asg`
 
-客体默认不注入 `GFXSTREAM_TRANSPORT`，由 `HostConnection` 统一使用上游 `virtio-gpu-asg`（GLES 走 `kCapsetGfxStreamGles`，Vulkan 走 `kCapsetGfxStreamVulkan`），不再维护私有 32 MiB 共享纹理上传环与 `PipeWriteCoalescer`。上游原本在 GLES 禁用 ASG 源于 50M 次 `sched_yield()` 忙等导致音频线程饥饿与缺少维护；通过在宿客体两侧补齐分级退避、Dekker `SEQ_CST` 握手、只读附着初始化、客体强杀退出通知与小包 Type-1 异步合批快径，GLES 与 Vulkan 共享同一套高吞吐、零死锁的共享环传输。
+客体默认不注入 `GFXSTREAM_TRANSPORT`，由 `HostConnection` 统一使用上游 `virtio-gpu-asg`（GLES 走 `kCapsetGfxStreamGles`，Vulkan 走 `kCapsetGfxStreamVulkan`），不再维护私有 32 MiB 共享纹理上传环与 `PipeWriteCoalescer`。上游原本在 GLES 禁用 ASG 源于 50M 次 `sched_yield()` 忙等导致音频线程饥饿与缺少维护；通过在宿客体两侧补齐双向对称 Dekker `SEQ_CST` + 持久 `eventfd` 唤醒（客体 500 µs 自旋 + `VIRTGPU_WAIT_ASG_EVENT`、宿主 200/600 µs 自旋 + `eventfd`）、CAS 通知去重、只读附着初始化、客体强杀退出通知与 2 MiB / 256 KiB Type-1 异步合批快径，GLES 与 Vulkan 共享同一套高吞吐、低延迟、零死锁的共享环传输。
+
+### 为什么全屏 3D 不强行切换 `DRM_FORMAT_MOD_LINEAR` 走合成器 KMS Direct Scanout
+
+虚拟 KMS 平面按 Linux DRM 规范在 `IN_FORMATS` 中仅声明 `DRM_FORMAT_MOD_LINEAR`，而 `libasl-egl.so` 导出的 3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU（如 Adreno UBWC）硬件帧缓冲压缩。若通过 `zwp_linux_dmabuf_v4` scanout tranche 强迫全屏 3D 应用分配 `DRM_FORMAT_MOD_LINEAR`（`VIRGL_BIND_LINEAR`），会直接关闭 3D 渲染目标自身的硬件带宽压缩；因此保持 `MOD_INVALID` 经客体合成器零拷贝纹理采样输出至主平面，并由宿主 `SurfaceControlPresenter` 命中 Tier 1 HWC `DEVICE` 直扫。
 
 ## 容器接入与命名边界
 
