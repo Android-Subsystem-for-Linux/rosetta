@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/v2/daemon/snapshotter"

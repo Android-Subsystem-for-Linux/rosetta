@@ -10,7 +10,7 @@ import threading
 from collections.abc import Sequence
 
 import click
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from .._version import REVISION
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
@@ -216,7 +216,7 @@ def runsc_group(
     if show_version:
 
         def _print_version() -> None:
-            out_line(f"runsc version rosetta {REVISION}")
+            out_line(f"runsc version asl {REVISION}")
             out_line(f"spec: {_OCI_SPEC_VERSION}")
 
         return ParsedCommand(local=_print_version)

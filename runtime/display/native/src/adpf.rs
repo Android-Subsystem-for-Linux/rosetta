@@ -1,6 +1,6 @@
 //! Adaptive frame-rate voting and work-duration pacing state machine for the `DisplayRole`
 //! presenter thread. Android API 33+ ADPF (`APerformanceHintManager`) bindings live in
-//! `rosetta_ndk_compat::adpf`.
+//! `asl_ndk_compat::adpf`.
 
 use std::time::Duration;
 

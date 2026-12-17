@@ -95,55 +95,40 @@ fn transform_layer_culls_offscreen_and_keeps_adjacent_tiles_seamless() {
 
 #[test]
 fn clip_layer_to_bounds_handles_all_8_transforms_and_offscreen() {
-    use crate::bridge::ROSETTA_TRANSFORM_NONE;
+    use crate::bridge::ASL_TRANSFORM_NONE;
     struct ClipCase(u32, f32, f32, [f32; 4]);
     // A 200x100 destination dragged halfway past the left edge: dst=[-100..100, 0..100].
     // Visible dest normalized rect is u in [0.5..1.0], v in [0.0..1.0].
     let cases = [
+        ClipCase(ASL_TRANSFORM_NONE, 200.0, 100.0, [100.0, 0.0, 200.0, 100.0]),
+        ClipCase(ASL_TRANSFORM_FLIP_H, 200.0, 100.0, [0.0, 0.0, 100.0, 100.0]),
         ClipCase(
-            ROSETTA_TRANSFORM_NONE,
+            ASL_TRANSFORM_FLIP_V,
             200.0,
             100.0,
             [100.0, 0.0, 200.0, 100.0],
         ),
         ClipCase(
-            ROSETTA_TRANSFORM_FLIP_H,
+            ASL_TRANSFORM_ROT_180,
             200.0,
             100.0,
             [0.0, 0.0, 100.0, 100.0],
         ),
+        ClipCase(ASL_TRANSFORM_ROT_90, 100.0, 200.0, [0.0, 0.0, 100.0, 100.0]),
         ClipCase(
-            ROSETTA_TRANSFORM_FLIP_V,
-            200.0,
-            100.0,
-            [100.0, 0.0, 200.0, 100.0],
-        ),
-        ClipCase(
-            ROSETTA_TRANSFORM_ROT_180,
-            200.0,
-            100.0,
-            [0.0, 0.0, 100.0, 100.0],
-        ),
-        ClipCase(
-            ROSETTA_TRANSFORM_ROT_90,
+            ASL_TRANSFORM_FLIP_H_ROT_90,
             100.0,
             200.0,
             [0.0, 0.0, 100.0, 100.0],
         ),
         ClipCase(
-            ROSETTA_TRANSFORM_FLIP_H_ROT_90,
-            100.0,
-            200.0,
-            [0.0, 0.0, 100.0, 100.0],
-        ),
-        ClipCase(
-            ROSETTA_TRANSFORM_FLIP_V_ROT_90,
+            ASL_TRANSFORM_FLIP_V_ROT_90,
             100.0,
             200.0,
             [0.0, 100.0, 100.0, 200.0],
         ),
         ClipCase(
-            ROSETTA_TRANSFORM_ROT_270,
+            ASL_TRANSFORM_ROT_270,
             100.0,
             200.0,
             [0.0, 100.0, 100.0, 200.0],
@@ -184,7 +169,7 @@ fn clip_layer_to_bounds_handles_all_8_transforms_and_offscreen() {
         src_top: 0.0,
         src_right: 200.0,
         src_bottom: 100.0,
-        transform: ROSETTA_TRANSFORM_NONE,
+        transform: ASL_TRANSFORM_NONE,
         is_textured: true,
     };
     assert!(clip_layer_to_bounds(off, 800, 600).is_none());
@@ -193,13 +178,13 @@ fn clip_layer_to_bounds_handles_all_8_transforms_and_offscreen() {
 #[test]
 fn cull_occluded_layers_collapses_fullscreen_over_desktop_to_single_layer() {
     use crate::bridge::{
-        ADATASPACE_SRGB, HdrStaticMetadata, ROSETTA_BLEND_PREMULTIPLIED, ROSETTA_COMPOSE_DEVICE,
-        ROSETTA_TRANSFORM_NONE,
+        ADATASPACE_SRGB, ASL_BLEND_PREMULTIPLIED, ASL_COMPOSE_DEVICE, ASL_TRANSFORM_NONE,
+        HdrStaticMetadata,
     };
-    let make = |cb: u32, l: i32, t: i32, r: i32, b: i32, opaque: bool| RosettaComposeLayer {
+    let make = |cb: u32, l: i32, t: i32, r: i32, b: i32, opaque: bool| AslComposeLayer {
         plane_id: cb,
         cb_handle: cb,
-        compose_mode: ROSETTA_COMPOSE_DEVICE,
+        compose_mode: ASL_COMPOSE_DEVICE,
         dst_left: l,
         dst_top: t,
         dst_right: r,
@@ -209,16 +194,16 @@ fn cull_occluded_layers_collapses_fullscreen_over_desktop_to_single_layer() {
         src_right: (r - l) as f32,
         src_bottom: (b - t) as f32,
         blend_mode: if opaque {
-            ROSETTA_BLEND_NONE
+            ASL_BLEND_NONE
         } else {
-            ROSETTA_BLEND_PREMULTIPLIED
+            ASL_BLEND_PREMULTIPLIED
         },
         alpha: 1.0,
         color_r: 0,
         color_g: 0,
         color_b: 0,
         color_a: 255,
-        transform: ROSETTA_TRANSFORM_NONE,
+        transform: ASL_TRANSFORM_NONE,
         drm_fourcc: 0,
         dataspace: ADATASPACE_SRGB,
         hdr_metadata: HdrStaticMetadata::default(),

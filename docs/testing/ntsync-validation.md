@@ -35,7 +35,7 @@ bazel build //tests/ntsync:all_bins
 ```sh
 bazel build //app:rosetta_debug //app:rosetta_android_test
 # 按统一验收说明部署；安装结束后固定 APK，不再改装。
-adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
+adb -s <设备> shell cmd package compile -m speed -f com.github.asl.rosetta
 bazel run //tools/device -- ntsync -serial <设备>
 ```
 

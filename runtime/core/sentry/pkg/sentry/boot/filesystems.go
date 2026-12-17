@@ -122,7 +122,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 }
 
 var resourceImageCheckpointID = checkpoint.ResourceID{
-	ContainerName: "rosetta",
+	ContainerName: "asl",
 	Path:          assets.ImageName,
 }
 

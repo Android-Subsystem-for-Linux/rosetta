@@ -1,1 +1,1 @@
-"""Rosetta host devtools CLI package."""
+"""ASL host devtools CLI package."""

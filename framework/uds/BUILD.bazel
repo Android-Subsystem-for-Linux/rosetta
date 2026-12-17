@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 kt_android_module(
     name = "uds",
     srcs = glob(["src/main/java/**/*.kt"]),
-    custom_package = "com.github.rosetta.uds",
+    custom_package = "com.github.asl.uds",
     manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
     deps = [

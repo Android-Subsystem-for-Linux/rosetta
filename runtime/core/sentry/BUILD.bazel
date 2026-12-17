@@ -9,8 +9,8 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta/core
 # gazelle:build_file_name BUILD.bazel
 # gazelle:proto disable_global
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted //runtime/core/sentry/api:hosted
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/devtools //runtime/core/sentry/api:devtools
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted //runtime/core/sentry/api:hosted
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools //runtime/core/sentry/api:devtools
 
 exports_files([
     "go.mod",
@@ -26,7 +26,7 @@ _ANDROID_ARM64 = [
 
 # The excluded graphdrivers mount on the host, which an Android app cannot do.
 _LIBGOJNI_TAGS = [
-    "rosetta_mobile_assets",
+    "asl_mobile_assets",
     "exclude_graphdriver_btrfs",
     "exclude_graphdriver_fuseoverlayfs",
     "exclude_graphdriver_overlay2",
@@ -36,7 +36,7 @@ _LIBGOJNI_TAGS = [
 gobind_generate(
     name = "gobind",
     gotags = _LIBGOJNI_TAGS,
-    java_pkg = "com.github.rosetta.sys.core.gobind",
+    java_pkg = "com.github.asl.sys.core.gobind",
     package_names = [
         "bind",
         "goasync",
@@ -157,6 +157,6 @@ golangci_lint_test(
 golangci_lint_test(
     name = "golangci_lint_mobile_test",
     config = "//:.golangci.yml",
-    gotags = ["rosetta_mobile_assets"],
+    gotags = ["asl_mobile_assets"],
     targets = _LINT_TARGETS,
 )

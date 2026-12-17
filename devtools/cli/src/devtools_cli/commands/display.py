@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import click
 from google.protobuf import empty_pb2
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from ..adb import Device
 from ..click_go import GoFlagCommand, GoFlagGroup

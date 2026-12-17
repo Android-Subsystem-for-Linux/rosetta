@@ -31,9 +31,9 @@ const (
 )
 
 var (
-	reRosettaLayer    = regexp.MustCompile(`RosettaLayer-\d+`)
-	reRosettaFallback = regexp.MustCompile(`RosettaFallback`)
-	reEglMtrack       = regexp.MustCompile(`EGL mtrack\s+(\d+)`)
+	reAslLayer    = regexp.MustCompile(`AslLayer-\d+`)
+	reAslFallback = regexp.MustCompile(`AslFallback`)
+	reEglMtrack   = regexp.MustCompile(`EGL mtrack\s+(\d+)`)
 )
 
 type gfxbenchRunner struct {
@@ -330,7 +330,7 @@ func (r *gfxbenchRunner) runGuestSuite() ([]string, error) {
 
 func (r *gfxbenchRunner) runOneShotContainer(tag string, cmd []string) (string, string, error) {
 	id, err := r.docker.createContainer(r.image, cmd, map[string]string{
-		"dev.rosetta.display": "true",
+		"dev.asl.display": "true",
 	}, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("create %s container: %w", tag, err)
@@ -359,7 +359,7 @@ func (r *gfxbenchRunner) runAttachedKmsAndLeakAudit() ([]string, error) {
 	if cid == "" {
 		var err error
 		cid, err = r.docker.createContainer(r.image, []string{"/bin/sh", "-c", "sleep 600"}, map[string]string{
-			"dev.rosetta.display": "true",
+			"dev.asl.display": "true",
 		}, nil)
 		if err != nil {
 			return nil, fmt.Errorf("create kms container: %w", err)
@@ -541,11 +541,11 @@ func (r *gfxbenchRunner) execKmsCaseWithSFAudit(cid, gfxBin, caseName string) (s
 	if !wasAudited {
 		lCount, fCount = r.sampleSurfaceFlingerLayers()
 	}
-	rec.SFRosettaLayer = &lCount
-	rec.SFRosettaFallback = &fCount
+	rec.SFAslLayer = &lCount
+	rec.SFAslFallback = &fCount
 	if lCount == 0 && fCount == 0 {
 		rec.OK = false
-		rec.Error = "surface_not_attached: SurfaceFlinger observed neither RosettaLayer-0 nor RosettaFallback"
+		rec.Error = "surface_not_attached: SurfaceFlinger observed neither AslLayer-0 nor AslFallback"
 	}
 	merged, err := json.Marshal(rec)
 	if err != nil {
@@ -564,7 +564,7 @@ func (r *gfxbenchRunner) sampleSurfaceFlingerLayers() (layers, fallbacks int) {
 
 func parseSurfaceFlingerLayers(dump string) (layers, fallbacks int) {
 	// Prefer the active HWC layers table so hidden/retained child SurfaceControls (such as an
-	// invisible RosettaFallback slot kept after switching back to Tier 1 direct scanout) are not
+	// invisible AslFallback slot kept after switching back to Tier 1 direct scanout) are not
 	// miscounted as actively composited layers.
 	lines := strings.Split(dump, "\n")
 	hasHwcSection := false
@@ -594,11 +594,11 @@ func parseSurfaceFlingerLayers(dump string) (layers, fallbacks int) {
 		if !inHwc {
 			continue
 		}
-		if m := reRosettaLayer.FindString(line); m != "" {
+		if m := reAslLayer.FindString(line); m != "" {
 			seenLayers[m] = struct{}{}
 		}
-		if reRosettaFallback.MatchString(line) {
-			seenFallbacks["RosettaFallback"] = struct{}{}
+		if reAslFallback.MatchString(line) {
+			seenFallbacks["AslFallback"] = struct{}{}
 		}
 	}
 	return len(seenLayers), len(seenFallbacks)
@@ -653,20 +653,20 @@ func parseEglMtrackKiB(meminfo string) (int64, bool, error) {
 }
 
 type desktopAuditReport struct {
-	Desktop         string   `json:"desktop"`
-	RosettaLayers   int      `json:"sf_rosetta_layer"`
-	RosettaFallback int      `json:"sf_rosetta_fallback"`
-	BadAllocHits    int      `json:"egl_bad_alloc_hits"`
-	NoFboHits       int      `json:"offscreen_no_fbo_hits"`
-	GlErr500Hits    int      `json:"gl_error_0x500_hits"`
-	TopSnippet      []string `json:"top_snippet"`
+	Desktop      string   `json:"desktop"`
+	AslLayers    int      `json:"sf_asl_layer"`
+	AslFallback  int      `json:"sf_asl_fallback"`
+	BadAllocHits int      `json:"egl_bad_alloc_hits"`
+	NoFboHits    int      `json:"offscreen_no_fbo_hits"`
+	GlErr500Hits int      `json:"gl_error_0x500_hits"`
+	TopSnippet   []string `json:"top_snippet"`
 }
 
 func (a desktopAuditReport) summary() string {
 	return fmt.Sprintf(
-		"- SurfaceFlinger: RosettaLayer=%d, RosettaFallback=%d\n"+
+		"- SurfaceFlinger: AslLayer=%d, AslFallback=%d\n"+
 			"- Logcat anomalies: EGL_BAD_ALLOC=%d, OffscreenQuickView=%d, GL_error_0x500=%d\n",
-		a.RosettaLayers, a.RosettaFallback, a.BadAllocHits, a.NoFboHits, a.GlErr500Hits,
+		a.AslLayers, a.AslFallback, a.BadAllocHits, a.NoFboHits, a.GlErr500Hits,
 	)
 }
 
@@ -684,13 +684,13 @@ func (r *gfxbenchRunner) auditDesktop(kind string) desktopAuditReport {
 		}
 	}
 	return desktopAuditReport{
-		Desktop:         kind,
-		RosettaLayers:   layers,
-		RosettaFallback: fallbacks,
-		BadAllocHits:    strings.Count(logOut, "EGL_BAD_ALLOC"),
-		NoFboHits:       strings.Count(logOut, "OffscreenQuickView has no fbo"),
-		GlErr500Hits:    strings.Count(logOut, "GL error 0x500"),
-		TopSnippet:      snippet,
+		Desktop:      kind,
+		AslLayers:    layers,
+		AslFallback:  fallbacks,
+		BadAllocHits: strings.Count(logOut, "EGL_BAD_ALLOC"),
+		NoFboHits:    strings.Count(logOut, "OffscreenQuickView has no fbo"),
+		GlErr500Hits: strings.Count(logOut, "GL error 0x500"),
+		TopSnippet:   snippet,
 	}
 }
 

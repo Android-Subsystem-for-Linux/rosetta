@@ -45,8 +45,8 @@ kt_jvm_library(
 
 kt_jvm_test(
     name = "startup_task_processor_test",
-    srcs = ["src/test/kotlin/com/github/rosetta/startup/ksp/StartupTaskProcessorTest.kt"],
-    test_class = "com.github.rosetta.startup.ksp.StartupTaskProcessorTest",
+    srcs = ["src/test/kotlin/com/github/asl/startup/ksp/StartupTaskProcessorTest.kt"],
+    test_class = "com.github.asl.startup.ksp.StartupTaskProcessorTest",
     deps = [
         ":ksp",
         "//framework/startup/annotations",

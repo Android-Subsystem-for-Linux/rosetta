@@ -45,7 +45,7 @@ fn oboe_cxx() -> io::Result<()> {
         .flag_if_supported("-Wall")
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Werror");
-    cxx.compile("rosetta-audio-oboe-bridge");
+    cxx.compile("asl-audio-oboe-bridge");
     // cxx-build creates symlinks under OUT_DIR/cxxbridge pointing into sandbox inputs; remove
     // them once the archive is built so Bazel actions never leave dangling links.
     let _ = fs::remove_dir_all(out_dir.join("cxxbridge"));

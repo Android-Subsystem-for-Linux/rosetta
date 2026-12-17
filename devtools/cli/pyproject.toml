@@ -39,5 +39,5 @@ module = ["google.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
-module = ["rosetta.*"]
+module = ["asl.*"]
 ignore_errors = false

@@ -164,7 +164,7 @@ impl KumquatServer {
         let thread_path = socket_path.clone();
 
         let thread = thread::Builder::new()
-            .name("rosetta-kumquat".into())
+            .name("asl-kumquat".into())
             .spawn(move || {
                 match init_kumquat(
                     &thread_path,
@@ -324,7 +324,7 @@ impl KumquatRunner {
                 let gpu = Arc::clone(&self.gpu);
                 let tracker = Arc::clone(&self.tracker);
                 let spawn_res = thread::Builder::new()
-                    .name(format!("rosetta-kq-{conn_id}"))
+                    .name(format!("asl-kq-{conn_id}"))
                     .spawn(move || run_client_loop(conn_id, client, gpu, &tracker));
                 if let Err(err) = spawn_res {
                     warn!("kumquat spawn client {conn_id} thread failed: {err}");
@@ -358,7 +358,7 @@ fn run_client_loop(
     }
     gpu.cleanup_contexts(&client.contexts);
     // Drop `Arc<GpuState>` before signaling `tracker` so `stream_renderer_teardown()`
-    // always runs on the original `rosetta-kumquat` thread after all workers drain.
+    // always runs on the original `asl-kumquat` thread after all workers drain.
     drop(gpu);
     tracker.unregister_and_close(conn_id, client);
 }

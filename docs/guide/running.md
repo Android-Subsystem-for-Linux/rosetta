@@ -41,8 +41,8 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 bazel run --config=local //tools/device -- install -serial "$DEVICE_SERIAL"
-adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
-adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
+adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
+adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
 bazel build //devtools/cli:devtools
 devtools=bazel-bin/devtools/cli/devtools
 ```
@@ -61,7 +61,7 @@ Android 13 及以上在管理界面首次打开并在前台稳定停留 3 秒后
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
-  --uri content://com.github.rosetta.app.devtools/host/devtools > devtools.new
+  --uri content://com.github.asl.rosetta.devtools/host/devtools > devtools.new
 chmod +x devtools.new && ./devtools.new runsc --version
 ```
 
@@ -71,7 +71,7 @@ Provider 的路由（`/host/devtools`、`/attach/<port>/<token>` 与 `/help`）�
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
-  --uri content://com.github.rosetta.app.devtools/help
+  --uri content://com.github.asl.rosetta.devtools/help
 ```
 
 ## 2. 在手机 App 与主机 Docker CLI 中运行
@@ -81,8 +81,8 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 打开 Rosetta 后，App 自动连接内置 `engine` Worker，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
 
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
-- 给容器启用 `dev.rosetta.display=true` 后，可在容器列表中点击「打开显示」进入全屏 Wayland 显示页，退出后返回同一仪表盘；
-- 给容器启用 `dev.rosetta.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
+- 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示」进入全屏 Wayland 显示页，退出后返回同一仪表盘；
+- 给容器启用 `dev.asl.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
 - 点击底部引擎状态栏的「Rosetta」可查看本机引擎信息、配置 `daemon.json` 镜像源并诊断连通性。
 
 ### 使用 Docker CLI（含显示与音频）
@@ -90,24 +90,24 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 大多数场景可在宿主机上直接通过标准 Docker CLI 与 Compose 操作手机上的引擎：
 
 ```sh
-# 1. 启动 Docker API 隧道（保持前台或在后台运行，自动创建 rosetta context）
+# 1. 启动 Docker API 隧道（保持前台或在后台运行，自动创建 asl context）
 "$devtools" --device "$DEVICE_SERIAL" docker &
 
 # 2. 运行标准 Linux 容器（支持 linux/arm64 与 linux/amd64）
-docker --context rosetta run --rm alpine uname -m
+docker --context asl run --rm alpine uname -m
 
 # 3. 启用图形显示（DRM/KMS / GPU / 硬解视频）与音频（PulseAudio / Oboe）
-docker --context rosetta run -d --name desktop \
-  --label dev.rosetta.display=true \
-  --label dev.rosetta.audio=true \
+docker --context asl run -d --name desktop \
+  --label dev.asl.display=true \
+  --label dev.asl.audio=true \
   ubuntu:24.04 sleep infinity
 
 # 4. 使用仓库内置 Phosh 移动桌面 Dockerfile 直接构建并运行开箱即用的图形桌面
-docker --context rosetta build -t rosetta-phosh:trixie tests/desktop/phosh
-docker --context rosetta run -d --name rosetta-desktop rosetta-phosh:trixie
+docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
+docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ```
 
-`tests/desktop/phosh/Dockerfile` 已内置 `dev.rosetta.display=true` / `dev.rosetta.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示」即可进入全屏 Phosh 桌面。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+`tests/desktop/phosh/Dockerfile` 已内置 `dev.asl.display=true` / `dev.asl.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示」即可进入全屏 Phosh 桌面。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
 
 ## 3. 进阶：直接使用 `devtools runsc`
 
@@ -119,7 +119,7 @@ rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下
 
 ```sh
 adb -s "$DEVICE_SERIAL" push rootfs.tar /data/local/tmp/rosetta-rootfs.tar
-adb -s "$DEVICE_SERIAL" shell "run-as com.github.rosetta.app sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rosetta-rootfs.tar -C files/rootfs'"
+adb -s "$DEVICE_SERIAL" shell "run-as com.github.asl.rosetta sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rosetta-rootfs.tar -C files/rootfs'"
 adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 ```
 
@@ -139,7 +139,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
     "env": ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
     "cwd": "/"
   },
-  "root": {"path": "/data/user/0/com.github.rosetta.app/files/rootfs"},
+  "root": {"path": "/data/user/0/com.github.asl.rosetta/files/rootfs"},
   "mounts": [
     {"destination": "/proc", "type": "proc"},
     {"destination": "/tmp", "type": "tmpfs"},
@@ -173,7 +173,7 @@ flowchart TB
 "$devtools" --device "$DEVICE_SERIAL" runsc exec demo -- /bin/ls /
 "$devtools" --device "$DEVICE_SERIAL" runsc pause demo
 "$devtools" --device "$DEVICE_SERIAL" runsc resume demo
-"$devtools" --device "$DEVICE_SERIAL" runsc checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+"$devtools" --device "$DEVICE_SERIAL" runsc checkpoint --leave-running --image-path /data/user/0/com.github.asl.rosetta/files/checkpoints/demo demo
 "$devtools" --device "$DEVICE_SERIAL" runsc kill demo TERM
 ```
 

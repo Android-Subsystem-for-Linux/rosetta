@@ -38,7 +38,7 @@ impl Mainloop {
         let ptr = unsafe { NonNull::new(pa_threaded_mainloop_new()) }.ok_or(libc::ENOMEM)?;
         // SAFETY: `ptr` is uniquely owned before the mainloop thread starts.
         unsafe {
-            pa_threaded_mainloop_set_name(ptr.as_ptr(), c"rosetta-pa".as_ptr());
+            pa_threaded_mainloop_set_name(ptr.as_ptr(), c"asl-pa".as_ptr());
         }
         Ok(Self(ptr))
     }

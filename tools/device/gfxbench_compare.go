@@ -10,25 +10,25 @@ import (
 )
 
 type gfxRecord struct {
-	Suite             string  `json:"suite"`
-	Case              string  `json:"case"`
-	OK                bool    `json:"ok"`
-	Checksum          uint64  `json:"checksum"`
-	FPS               float64 `json:"fps"`
-	P50MS             float64 `json:"p50_ms"`
-	P95MS             float64 `json:"p95_ms"`
-	P99MS             float64 `json:"p99_ms"`
-	MaxMS             float64 `json:"max_ms"`
-	GLErrors          uint32  `json:"gl_errors"`
-	LiveContexts      uint32  `json:"live_contexts"`
-	TargetContexts    uint32  `json:"target_contexts"`
-	GBMChecksum       uint64  `json:"gbm_checksum"`
-	SFRosettaLayer    *int    `json:"sf_rosetta_layer"`
-	SFRosettaFallback *int    `json:"sf_rosetta_fallback"`
-	MtrackBeforeKiB   *int64  `json:"mtrack_before_kib"`
-	MtrackAfterKiB    *int64  `json:"mtrack_after_kib"`
-	MtrackDeltaKiB    *int64  `json:"mtrack_delta_kib"`
-	Error             string  `json:"error"`
+	Suite           string  `json:"suite"`
+	Case            string  `json:"case"`
+	OK              bool    `json:"ok"`
+	Checksum        uint64  `json:"checksum"`
+	FPS             float64 `json:"fps"`
+	P50MS           float64 `json:"p50_ms"`
+	P95MS           float64 `json:"p95_ms"`
+	P99MS           float64 `json:"p99_ms"`
+	MaxMS           float64 `json:"max_ms"`
+	GLErrors        uint32  `json:"gl_errors"`
+	LiveContexts    uint32  `json:"live_contexts"`
+	TargetContexts  uint32  `json:"target_contexts"`
+	GBMChecksum     uint64  `json:"gbm_checksum"`
+	SFAslLayer      *int    `json:"sf_asl_layer"`
+	SFAslFallback   *int    `json:"sf_asl_fallback"`
+	MtrackBeforeKiB *int64  `json:"mtrack_before_kib"`
+	MtrackAfterKiB  *int64  `json:"mtrack_after_kib"`
+	MtrackDeltaKiB  *int64  `json:"mtrack_delta_kib"`
+	Error           string  `json:"error"`
 }
 
 const (
@@ -200,13 +200,13 @@ func auditCandidateRecord(name string, base gfxRecord, hasBase bool, cand gfxRec
 	}
 	if strings.HasPrefix(name, "kms_scanout_") {
 		switch {
-		case cand.SFRosettaLayer == nil || cand.SFRosettaFallback == nil:
+		case cand.SFAslLayer == nil || cand.SFAslFallback == nil:
 			fails = append(fails, fmt.Sprintf("%s: missing SurfaceFlinger layer audit fields", name))
-		case *cand.SFRosettaLayer == 0 && *cand.SFRosettaFallback == 0:
-			fails = append(fails, fmt.Sprintf("%s: surface_not_attached (RosettaLayer=0, RosettaFallback=0)", name))
-		case *cand.SFRosettaLayer == 0 || *cand.SFRosettaFallback > 0:
-			fails = append(fails, fmt.Sprintf("%s: expected Tier 1 scanout (RosettaLayer=%d, RosettaFallback=%d)",
-				name, *cand.SFRosettaLayer, *cand.SFRosettaFallback))
+		case *cand.SFAslLayer == 0 && *cand.SFAslFallback == 0:
+			fails = append(fails, fmt.Sprintf("%s: surface_not_attached (AslLayer=0, AslFallback=0)", name))
+		case *cand.SFAslLayer == 0 || *cand.SFAslFallback > 0:
+			fails = append(fails, fmt.Sprintf("%s: expected Tier 1 scanout (AslLayer=%d, AslFallback=%d)",
+				name, *cand.SFAslLayer, *cand.SFAslFallback))
 		}
 	}
 	if name == "egl_mtrack_leak" {
@@ -249,8 +249,8 @@ func formatAuditNote(rec gfxRecord) string {
 	if rec.TargetContexts > 0 {
 		parts = append(parts, fmt.Sprintf("ctx=%d/%d", rec.LiveContexts, rec.TargetContexts))
 	}
-	if rec.SFRosettaLayer != nil && rec.SFRosettaFallback != nil {
-		parts = append(parts, fmt.Sprintf("Layer=%d Fallback=%d", *rec.SFRosettaLayer, *rec.SFRosettaFallback))
+	if rec.SFAslLayer != nil && rec.SFAslFallback != nil {
+		parts = append(parts, fmt.Sprintf("Layer=%d Fallback=%d", *rec.SFAslLayer, *rec.SFAslFallback))
 	}
 	if rec.MtrackBeforeKiB != nil && rec.MtrackAfterKiB != nil && rec.MtrackDeltaKiB != nil {
 		parts = append(parts, fmt.Sprintf("mtrack %d->%d (%+d KiB)", *rec.MtrackBeforeKiB, *rec.MtrackAfterKiB, *rec.MtrackDeltaKiB))

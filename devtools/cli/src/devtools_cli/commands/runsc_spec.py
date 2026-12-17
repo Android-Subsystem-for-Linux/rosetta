@@ -8,7 +8,7 @@ import secrets
 from collections.abc import Sequence
 
 import click
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import DevToolsError, UsageError, message_of

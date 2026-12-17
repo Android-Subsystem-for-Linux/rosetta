@@ -41,12 +41,12 @@ cargo_build_script(
     srcs = ["build.rs"],
     build_script_env = {
         "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
+        "AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
         "PROTO_ROOT": "contracts/proto",
     },
     crate_name = "build_script_build",
     data = [
-        "//contracts/proto:rosetta/display/agent.proto",
+        "//contracts/proto:asl/display/agent.proto",
     ],
     edition = "2024",
     rundir = ".",

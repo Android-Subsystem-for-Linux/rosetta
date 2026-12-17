@@ -25,8 +25,8 @@ flowchart TB
 |---|---|
 | OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](#加入的网卡)。`host` 报错，App UID 不能接管 Android 网卡 |
 | 宿主 CLI 全局 `--network sandbox\|none` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [DevTools CLI](../devtools/overview.md#runsc-命令参考) |
-| `dev.rosetta.network.extra-nics` | 只能与 `none` 一起使用，`eth0` 的名字归网关，见[额外测试网卡](#额外测试网卡) |
-| `dev.rosetta.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
+| `dev.asl.network.extra-nics` | 只能与 `none` 一起使用，`eth0` 的名字归网关，见[额外测试网卡](#额外测试网卡) |
+| `dev.asl.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
 
 只有初始网络命名空间有 `eth0`；guest 新建的网络命名空间仍只有 `lo`。[gVisor 上游测试](../../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
 
@@ -79,7 +79,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 ## 发布端口
 
-`dev.rosetta.network.ports` 是逗号分隔的 `[IP:]Android端口:guest端口[/tcp|/udp]`，IP 缺省 `127.0.0.1`，IPv6 地址写在方括号内，协议缺省 tcp。例如 `8080:80,15353:53/udp` 让 Android 上 `127.0.0.1:8080` 的连接到达 guest 的 80 端口。
+`dev.asl.network.ports` 是逗号分隔的 `[IP:]Android端口:guest端口[/tcp|/udp]`，IP 缺省 `127.0.0.1`，IPv6 地址写在方括号内，协议缺省 tcp。例如 `8080:80,15353:53/udp` 让 Android 上 `127.0.0.1:8080` 的连接到达 guest 的 80 端口。
 
 | 项目 | 行为 |
 |---|---|
@@ -96,7 +96,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | 输入 | 契约 |
 |---|---|
-| OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0。大于 0 时要求 `dev.gvisor.flag.network=none` |
+| OCI annotation `dev.asl.network.extra-nics` | 非负整数；缺省为 0。大于 0 时要求 `dev.gvisor.flag.network=none` |
 | 值为 N | 在初始 guest network namespace 创建 `eth0`…`eth(N-1)` |
 | 需要额外网卡的测试 | 设置为 5，提供 `eth0`…`eth4`；sequence 最多同时需要 `eth1`…`eth4` |
 

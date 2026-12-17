@@ -8,13 +8,13 @@ package host
 #include <stdint.h>
 #include <stdlib.h>
 
-int rosetta_binder_open(
+int asl_binder_open(
     uintptr_t raw_binder,
     int wake_eventfd,
     uintptr_t* out_client,
     char* err_buf,
     size_t err_cap);
-int rosetta_binder_attach(
+int asl_binder_attach(
     uintptr_t client,
     const uint8_t* config,
     int32_t config_len,
@@ -26,14 +26,14 @@ int rosetta_binder_attach(
     int* out_proc_limits_fd,
     char* err_buf,
     size_t err_cap);
-int rosetta_binder_create_thread(
+int asl_binder_create_thread(
     uintptr_t client,
     uint32_t thread_id,
     int interrupt_fd,
     int32_t* out_tid,
     char* err_buf,
     size_t err_cap);
-int rosetta_binder_files_updated(
+int asl_binder_files_updated(
     uintptr_t client,
     const uint8_t* update,
     int32_t update_len,
@@ -42,14 +42,14 @@ int rosetta_binder_files_updated(
     uint64_t* out_applied,
     char* err_buf,
     size_t err_cap);
-int rosetta_binder_set_process_name(
+int asl_binder_set_process_name(
     uintptr_t client,
     const uint8_t* name,
     int32_t name_len,
     char* err_buf,
     size_t err_cap);
-int rosetta_binder_is_dead(uintptr_t client);
-void rosetta_binder_close(uintptr_t client);
+int asl_binder_is_dead(uintptr_t client);
+void asl_binder_close(uintptr_t client);
 */
 import "C"
 
@@ -104,7 +104,7 @@ func openBinderTransport(worker proxy.SpawnedExecutor) (ExecutorTransport, error
 	wakeFile := os.NewFile(uintptr(eventFD), "executor-binder-wake")
 	var client C.uintptr_t
 	var errBuf [256]C.char
-	if C.rosetta_binder_open(
+	if C.asl_binder_open(
 		C.uintptr_t(raw),
 		C.int(eventFD),
 		&client,
@@ -145,7 +145,7 @@ func (c *ndkBinderClient) isDead() bool {
 	client := c.client
 	dead := C.int(1)
 	if client != 0 {
-		dead = C.rosetta_binder_is_dead(C.uintptr_t(client))
+		dead = C.asl_binder_is_dead(C.uintptr_t(client))
 	}
 	c.mu.RUnlock()
 	return dead != 0
@@ -168,7 +168,7 @@ func (c *ndkBinderClient) Attach(config []byte, memoryFD, killFD int) ([]byte, i
 	var readyLen C.int32_t
 	var procFdDir, procLimitsFD C.int
 	var errBuf [256]C.char
-	rc := C.rosetta_binder_attach(
+	rc := C.asl_binder_attach(
 		C.uintptr_t(c.client),
 		configPtr,
 		C.int32_t(len(config)),
@@ -202,7 +202,7 @@ func (c *ndkBinderClient) CreateThread(threadID uint32, interruptFD int) (int32,
 	}
 	var tid C.int32_t
 	var errBuf [256]C.char
-	rc := C.rosetta_binder_create_thread(
+	rc := C.asl_binder_create_thread(
 		C.uintptr_t(c.client),
 		C.uint32_t(threadID),
 		C.int(interruptFD),
@@ -240,7 +240,7 @@ func (c *ndkBinderClient) FilesUpdated(update []byte, fds []int) (uint64, error)
 	}
 	var applied C.uint64_t
 	var errBuf [256]C.char
-	rc := C.rosetta_binder_files_updated(
+	rc := C.asl_binder_files_updated(
 		C.uintptr_t(c.client),
 		updatePtr,
 		C.int32_t(len(update)),
@@ -270,7 +270,7 @@ func (c *ndkBinderClient) SetProcessName(name []byte) error {
 		namePtr = (*C.uint8_t)(unsafe.Pointer(&name[0]))
 	}
 	var errBuf [256]C.char
-	rc := C.rosetta_binder_set_process_name(
+	rc := C.asl_binder_set_process_name(
 		C.uintptr_t(c.client),
 		namePtr,
 		C.int32_t(len(name)),
@@ -298,7 +298,7 @@ func (c *ndkBinderClient) Close() {
 	c.client = 0
 	c.mu.Unlock()
 	if client != 0 {
-		C.rosetta_binder_close(C.uintptr_t(client))
+		C.asl_binder_close(C.uintptr_t(client))
 		<-c.watchDone
 	}
 }

@@ -11,11 +11,11 @@
 
 ## 引导消息与就绪握手
 
-**引导配置和就绪结果各只有一份 proto 定义（`contracts/proto/rosetta/hosted/executor.proto`）。Go 与 Rust 直接使用生成类型，不经 Kotlin 编解码；FD 与 `IExecutor` 端点随 NDK Binder 事务直传。**
+**引导配置和就绪结果各只有一份 proto 定义（`contracts/proto/asl/hosted/executor.proto`）。Go 与 Rust 直接使用生成类型，不经 Kotlin 编解码；FD 与 `IExecutor` 端点随 NDK Binder 事务直传。**
 
 ```mermaid
 flowchart TB
-    Schema["contracts/proto/rosetta/hosted/executor.proto"] --> Go["Go 生成类型"]
+    Schema["contracts/proto/asl/hosted/executor.proto"] --> Go["Go 生成类型"]
     Schema --> Rust["prost 生成类型"]
     Go -->|"一次 PB 编码 + 借用 FD<br/>cgo + AIDL NDK BpExecutor"| Engine["cxx.rs + AIDL NDK BnExecutor<br/>dup_borrowed 接管 OwnedFd"]
     Rust -.-> Engine
@@ -46,7 +46,7 @@ flowchart TB
 
 | 关键实现文件 | 职责 |
 |---|---|
-| `contracts/proto/rosetta/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
+| `contracts/proto/asl/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
 | `runtime/core/android/src/main/aidl/.../{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
 | `runtime/core/sentry/pkg/sentry/platform/asl/{wire/wire.go,address_space.go}`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
 | `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName` |

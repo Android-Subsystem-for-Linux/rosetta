@@ -62,4 +62,4 @@ Detekt 通过 `KtJvmInfo.module_jars` 还原测试目标的 `internal` 访问权
 CLI 与补丁源码取自 `MODULE.bazel` 中同一 Detekt 版本。Bazel 从发行包移除补丁覆盖的类，仅编译对应的三个源文件。升级 Kotlin 或 Detekt 时需一起核对分析 API 和插件兼容性。
 
 - Go 侧无平台豁免规则；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
-- `rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译与打包校验，由设备测试实测覆盖。
+- `asl_mobile_assets` 资源后端要求 APK 进程里的 JVM，宿主上只做编译与打包校验，由设备测试实测覆盖。

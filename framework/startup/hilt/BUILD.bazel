@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 kt_android_module(
     name = "hilt",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.startup.hilt",
+    custom_package = "com.github.asl.startup.hilt",
     enable_hilt = True,
     manifest = None,
     proguard_specs = ["consumer-rules.pro"],

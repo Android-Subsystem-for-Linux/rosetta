@@ -33,7 +33,7 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
-    "//framework/mimalloc:rosetta_mimalloc",
+    "//framework/mimalloc:asl_mimalloc",
     "@crates//:libc",
     "@crates//:log",
     "@crates//:prost",
@@ -158,14 +158,14 @@ android_elf_audit(
     elf = ":libgfxstream_backend_built",
     extra_providers = ["//bazel/toolchains/ndk:libc++_shared_so"],
     required_exports = [
-        "rosetta_gfxstream_open_color_buffer",
-        "rosetta_gfxstream_close_color_buffer",
-        "rosetta_gfxstream_acquire_ahb",
-        "rosetta_gfxstream_get_device_info",
-        "rosetta_gfxstream_set_vulkan_loader",
-        "rosetta_gfxstream_set_env",
-        "rosetta_gfxstream_set_external_ahb_resolver",
-        "rosetta_adrenotools_open_libvulkan",
+        "asl_gfxstream_open_color_buffer",
+        "asl_gfxstream_close_color_buffer",
+        "asl_gfxstream_acquire_ahb",
+        "asl_gfxstream_get_device_info",
+        "asl_gfxstream_set_vulkan_loader",
+        "asl_gfxstream_set_env",
+        "asl_gfxstream_set_external_ahb_resolver",
+        "asl_adrenotools_open_libvulkan",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -177,7 +177,7 @@ cc_import(
 )
 
 # ---------------------------------------------------------------------------
-# 2. librosetta_display.so (Android host display service + UniFFI + host test)
+# 2. libasl_display.so (Android host display service + UniFFI + host test)
 # ---------------------------------------------------------------------------
 cc_header_files(
     name = "gfxstream_backend_header_files",
@@ -190,7 +190,7 @@ cc_header_files(
 )
 
 cargo_build_script(
-    name = "rosetta_display_build_script",
+    name = "asl_display_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "ANDROID_WINDOW_BRIDGE_H": "$(execpath bridge/android_window_bridge.h)",
@@ -200,8 +200,8 @@ cargo_build_script(
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
         "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
-        "ROSETTA_PROTO_ROOT": "contracts/proto",
+        "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
+        "ASL_PROTO_ROOT": "contracts/proto",
     },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
@@ -213,7 +213,7 @@ cargo_build_script(
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
-        "//contracts/proto:rosetta/display/agent.proto",
+        "//contracts/proto:asl/display/agent.proto",
         "@gfxstream//:LICENSE",
         "@libyuv//:LICENSE",
     ],
@@ -230,7 +230,7 @@ cargo_build_script(
 )
 
 cargo_build_script(
-    name = "rosetta_display_host_build_script",
+    name = "asl_display_host_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
@@ -238,8 +238,8 @@ cargo_build_script(
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
         "LIBYUV_MARKER": "$(execpath @libyuv//:LICENSE)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ROSETTA_AGENT_PROTO": "$(execpath //contracts/proto:rosetta/display/agent.proto)",
-        "ROSETTA_PROTO_ROOT": "contracts/proto",
+        "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
+        "ASL_PROTO_ROOT": "contracts/proto",
     },
     crate_name = "build_script_build",
     data = [
@@ -248,7 +248,7 @@ cargo_build_script(
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
-        "//contracts/proto:rosetta/display/agent.proto",
+        "//contracts/proto:asl/display/agent.proto",
         "@libyuv//:LICENSE",
     ],
     edition = "2024",
@@ -263,13 +263,13 @@ cargo_build_script(
 )
 
 rust_shared_library(
-    name = "rosetta_display",
+    name = "asl_display",
     srcs = glob(["src/**/*.rs"]),
     compile_data = [
         "Cargo.toml",
     ],
     crate_features = ["android-display"],
-    crate_name = "rosetta_display",
+    crate_name = "asl_display",
     edition = "2024",
     link_deps = [
         ":gfxstream_backend_import",
@@ -277,8 +277,8 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
-        ":rosetta_display_build_script",
-        "//framework/compat/ndk:rosetta_ndk_compat",
+        ":asl_display_build_script",
+        "//framework/compat/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:ash",
         "@crates//:magma-gpu",
@@ -289,8 +289,8 @@ rust_shared_library(
 )
 
 android_elf_audit(
-    name = "rosetta_display_so",
-    elf = ":rosetta_display",
+    name = "asl_display_so",
+    elf = ":asl_display",
     extra_providers = [
         ":libgfxstream_backend_so",
         ":libyuv_so",
@@ -302,31 +302,31 @@ android_elf_audit(
 uniffi_kotlin_bindings(
     name = "uniffi_kotlin",
     config = ":uniffi.toml",
-    library = ":rosetta_display_so",
+    library = ":asl_display_so",
     target_compatible_with = _ANDROID_ARM64,
     visibility = ["//runtime/display/android:__pkg__"],
 )
 
 rust_library(
-    name = "rosetta_display_host",
+    name = "asl_display_host",
     srcs = glob(["src/**/*.rs"]),
-    crate_name = "rosetta_display",
+    crate_name = "asl_display",
     edition = "2024",
     link_deps = ["@libyuv//:libyuv"],
     deps = _KMS_DEPS + [
-        ":rosetta_display_host_build_script",
+        ":asl_display_host_build_script",
     ],
 )
 
 rust_test(
     name = "host_test",
-    crate = ":rosetta_display_host",
+    crate = ":asl_display_host",
 )
 
 rust_clippy_test(
     name = "display_clippy_host_test",
     targets = [
-        ":rosetta_display_host",
+        ":asl_display_host",
         ":host_test",
     ],
 )
@@ -334,7 +334,7 @@ rust_clippy_test(
 rust_clippy_test(
     name = "display_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":rosetta_display"],
+    targets = [":asl_display"],
 )
 
 test_suite(

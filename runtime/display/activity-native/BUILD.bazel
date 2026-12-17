@@ -58,7 +58,7 @@ cc_import(
 )
 
 cargo_build_script(
-    name = "rosetta_activity_build_script",
+    name = "asl_activity_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "ACTIVITY_ANDROID_API": str(ANDROID_MIN_SDK),
@@ -84,14 +84,14 @@ cargo_build_script(
 )
 
 rust_shared_library(
-    name = "rosetta_activity",
+    name = "asl_activity",
     srcs = glob(["src/**/*.rs"]),
     compile_data = [
         "Cargo.toml",
         ":exports.map",
     ],
     crate_features = ["android-activity-runtime"],
-    crate_name = "rosetta_activity",
+    crate_name = "asl_activity",
     edition = "2024",
     link_deps = [
         ":game_activity_static_import",
@@ -105,7 +105,7 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        ":rosetta_activity_build_script",
+        ":asl_activity_build_script",
         "@crates//:android_logger",
         "@crates//:libc",
         "@crates//:log",
@@ -116,8 +116,8 @@ rust_shared_library(
 )
 
 android_elf_audit(
-    name = "rosetta_activity_so",
-    elf = ":rosetta_activity",
+    name = "asl_activity_so",
+    elf = ":asl_activity",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
     ],
@@ -133,15 +133,15 @@ android_elf_audit(
 uniffi_kotlin_bindings(
     name = "uniffi_kotlin",
     config = ":uniffi.toml",
-    library = ":rosetta_activity_so",
+    library = ":asl_activity_so",
     target_compatible_with = _ANDROID_ARM64,
     visibility = ["//runtime/display/android:__pkg__"],
 )
 
 rust_library(
-    name = "rosetta_activity_host",
+    name = "asl_activity_host",
     srcs = glob(["src/**/*.rs"]),
-    crate_name = "rosetta_activity",
+    crate_name = "asl_activity",
     edition = "2024",
     deps = [
         "@crates//:libc",
@@ -152,13 +152,13 @@ rust_library(
 
 rust_test(
     name = "host_test",
-    crate = ":rosetta_activity_host",
+    crate = ":asl_activity_host",
 )
 
 rust_clippy_test(
     name = "activity_clippy_host_test",
     targets = [
-        ":rosetta_activity_host",
+        ":asl_activity_host",
         ":host_test",
     ],
 )
@@ -166,5 +166,5 @@ rust_clippy_test(
 rust_clippy_test(
     name = "activity_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":rosetta_activity"],
+    targets = [":asl_activity"],
 )

@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package asl.hosted;
+
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted;hostedpb";
+option java_package = "com.github.asl.proto.hosted";
+option java_multiple_files = true;
+
+// Delimited control frames for a SharedByteStream. Both sides visit its memfd
+// slots in order. Each consumed frame returns exactly one slot to the writer.
+message StreamControl {
+  oneof kind {
+    uint32 ready_bytes = 1;
+    google.protobuf.Empty consumed = 2;
+    // Sent after the last ready frame. Empty string means success.
+    string finished = 3;
+  }
+}

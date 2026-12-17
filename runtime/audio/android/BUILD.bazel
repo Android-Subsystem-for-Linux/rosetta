@@ -9,14 +9,14 @@ package(default_visibility = ["//visibility:public"])
 
 uniffi_android_library(
     name = "audio_uniffi",
-    custom_package = "com.github.rosetta.sys.audio.bindings",
+    custom_package = "com.github.asl.sys.audio.bindings",
     src_dir = "//runtime/audio/native:uniffi_kotlin",
 )
 
 kt_android_module(
     name = "audio",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.sys.audio",
+    custom_package = "com.github.asl.sys.audio",
     enable_parcelize = True,
     enable_serialization = True,
     ksp_plugins = [
@@ -52,7 +52,7 @@ kt_jvm_library(
 
 java_test(
     name = "focus_state_machine_test",
-    test_class = "com.github.rosetta.sys.audio.FocusStateMachineTest",
+    test_class = "com.github.asl.sys.audio.FocusStateMachineTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

@@ -45,7 +45,7 @@ func (f *androidFixture) checkpointForRestore(t *testing.T, detach bool) (string
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
 		defer cancel()
-		if _, err := f.bridge.Run(ctx, "shell", "run-as", "com.github.rosetta.app", "rm", "-rf", image); err != nil {
+		if _, err := f.bridge.Run(ctx, "shell", "run-as", "com.github.asl.rosetta", "rm", "-rf", image); err != nil {
 			t.Errorf("checkpoint cleanup: %v", err)
 		}
 	})

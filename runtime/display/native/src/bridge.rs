@@ -12,23 +12,23 @@ use std::ptr::NonNull;
 
 use crate::pixel::PixelRect;
 
-pub const ROSETTA_COMPOSE_DEVICE: u32 = 2;
-pub const ROSETTA_COMPOSE_SOLID_COLOR: u32 = 3;
+pub const ASL_COMPOSE_DEVICE: u32 = 2;
+pub const ASL_COMPOSE_SOLID_COLOR: u32 = 3;
 
-pub const ROSETTA_BLEND_NONE: i32 = 1;
-pub const ROSETTA_BLEND_PREMULTIPLIED: i32 = 2;
+pub const ASL_BLEND_NONE: i32 = 1;
+pub const ASL_BLEND_PREMULTIPLIED: i32 = 2;
 
-pub const ROSETTA_TRANSFORM_NONE: u32 = 0;
-pub const ROSETTA_TRANSFORM_FLIP_H: u32 = 1;
-pub const ROSETTA_TRANSFORM_FLIP_V: u32 = 2;
-pub const ROSETTA_TRANSFORM_ROT_180: u32 = 3;
-pub const ROSETTA_TRANSFORM_ROT_90: u32 = 4;
-pub const ROSETTA_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
-pub const ROSETTA_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
-pub const ROSETTA_TRANSFORM_ROT_270: u32 = 7;
+pub const ASL_TRANSFORM_NONE: u32 = 0;
+pub const ASL_TRANSFORM_FLIP_H: u32 = 1;
+pub const ASL_TRANSFORM_FLIP_V: u32 = 2;
+pub const ASL_TRANSFORM_ROT_180: u32 = 3;
+pub const ASL_TRANSFORM_ROT_90: u32 = 4;
+pub const ASL_TRANSFORM_FLIP_H_ROT_90: u32 = 5;
+pub const ASL_TRANSFORM_FLIP_V_ROT_90: u32 = 6;
+pub const ASL_TRANSFORM_ROT_270: u32 = 7;
 
-pub const ROSETTA_LAYER_FLAG_DIRECT_SCANOUT: u32 = 1 << 0;
-pub const ROSETTA_LAYER_FLAG_ALLOW_TEARING: u32 = 1 << 1;
+pub const ASL_LAYER_FLAG_DIRECT_SCANOUT: u32 = 1 << 0;
+pub const ASL_LAYER_FLAG_ALLOW_TEARING: u32 = 1 << 1;
 
 /// Android `ADATASPACE_SRGB` (`STANDARD_BT709 | TRANSFER_SRGB | RANGE_FULL`).
 pub const ADATASPACE_SRGB: i32 = 142_671_872;
@@ -76,7 +76,7 @@ pub struct HdrStaticMetadata {
 }
 
 #[derive(Debug)]
-pub struct RosettaComposeLayer {
+pub struct AslComposeLayer {
     pub plane_id: u32,
     pub cb_handle: u32,
     pub compose_mode: u32,
@@ -175,7 +175,7 @@ pub trait DisplayBackend: Send + Sync + 'static {
     ) -> Result<(), ShmUploadError>;
     fn open_color_buffer(&self, cb_handle: u32) -> bool;
     fn close_color_buffer(&self, cb_handle: u32);
-    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>);
+    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>);
     fn request_vblank(&self);
 }
 
@@ -193,13 +193,13 @@ mod sys {
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn open_color_buffer(cb_handle: u32) -> bool {
     // SAFETY: Pure value parameter forwarded to FrameBuffer::openColorBuffer.
-    unsafe { sys::rosetta_gfxstream_open_color_buffer(cb_handle) == 0 }
+    unsafe { sys::asl_gfxstream_open_color_buffer(cb_handle) == 0 }
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn close_color_buffer(cb_handle: u32) {
     // SAFETY: Safe for any valid handle (0 is ignored in C++).
-    unsafe { sys::rosetta_gfxstream_close_color_buffer(cb_handle) };
+    unsafe { sys::asl_gfxstream_close_color_buffer(cb_handle) };
 }
 
 /// Acquires one owned `AHardwareBuffer*` reference from gfxstream for `cb_handle`.
@@ -207,7 +207,7 @@ pub fn close_color_buffer(cb_handle: u32) {
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn acquire_ahb(cb_handle: u32) -> Option<NonNull<c_void>> {
     // SAFETY: Pure value parameter; C++ returns an acquired AHardwareBuffer* or null.
-    NonNull::new(unsafe { sys::rosetta_gfxstream_acquire_ahb(cb_handle) })
+    NonNull::new(unsafe { sys::asl_gfxstream_acquire_ahb(cb_handle) })
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -217,7 +217,7 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
     let mut version: *const c_char = std::ptr::null();
     // SAFETY: Output pointers are valid stack addresses; returned strings are owned by FrameBuffer.
     let rc =
-        unsafe { sys::rosetta_gfxstream_get_device_info(&mut vendor, &mut renderer, &mut version) };
+        unsafe { sys::asl_gfxstream_get_device_info(&mut vendor, &mut renderer, &mut version) };
     if rc != 0 {
         return None;
     }
@@ -237,7 +237,7 @@ pub fn device_info() -> Option<GpuDeviceInfo> {
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub use sys::{RosettaExternalAhbInfo, RosettaExternalAhbResolver};
+pub use sys::{AslExternalAhbInfo, AslExternalAhbResolver};
 
 /// Registers or clears the external `AHardwareBuffer` resolver callback invoked by gfxstream.
 ///
@@ -245,16 +245,16 @@ pub use sys::{RosettaExternalAhbInfo, RosettaExternalAhbResolver};
 /// `opaque` must remain valid for any concurrent `resolver` invocation until cleared via
 /// `set_external_ahb_resolver(None, std::ptr::null_mut())`.
 #[cfg(all(target_os = "android", feature = "android-display"))]
-pub unsafe fn set_external_ahb_resolver(resolver: RosettaExternalAhbResolver, opaque: *mut c_void) {
+pub unsafe fn set_external_ahb_resolver(resolver: AslExternalAhbResolver, opaque: *mut c_void) {
     // SAFETY: Caller upholds the `# Safety` contract for `resolver` and `opaque`.
-    unsafe { sys::rosetta_gfxstream_set_external_ahb_resolver(resolver, opaque) };
+    unsafe { sys::asl_gfxstream_set_external_ahb_resolver(resolver, opaque) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub fn set_vulkan_loader(handle: Option<NonNull<c_void>>) {
     let raw = handle.map_or(std::ptr::null_mut(), NonNull::as_ptr);
     // SAFETY: Caller keeps `handle` alive for gfxstream's process lifetime (or passes null).
-    unsafe { sys::rosetta_gfxstream_set_vulkan_loader(raw) };
+    unsafe { sys::asl_gfxstream_set_vulkan_loader(raw) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -263,7 +263,7 @@ pub fn set_gfxstream_env(key: &str, value: &str) {
         return;
     };
     // SAFETY: `c_key` and `c_val` are valid NUL-terminated C strings for the duration of the call.
-    unsafe { sys::rosetta_gfxstream_set_env(c_key.as_ptr(), c_val.as_ptr()) };
+    unsafe { sys::asl_gfxstream_set_env(c_key.as_ptr(), c_val.as_ptr()) };
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -281,7 +281,7 @@ pub fn open_adrenotools_vulkan(
     let mut gipa: *mut c_void = std::ptr::null_mut();
     // SAFETY: All three string arguments are valid NUL-terminated C strings and `gipa` is a valid stack slot.
     let ptr = unsafe {
-        sys::rosetta_adrenotools_open_libvulkan(
+        sys::asl_adrenotools_open_libvulkan(
             hook_lib_dir.as_ptr(),
             custom_driver_dir.as_ptr(),
             custom_driver_name.as_ptr(),

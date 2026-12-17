@@ -128,8 +128,8 @@ func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 		Root:    &specs.Root{Path: rootfs},
 		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
 		Annotations: map[string]string{
-			"dev.gvisor.flag.host-uds":   "open",
-			"dev.rosetta.virtgpu.socket": srv.sockPath,
+			"dev.gvisor.flag.host-uds": "open",
+			"dev.asl.virtgpu.socket":   srv.sockPath,
 		},
 		Mounts: []specs.Mount{
 			{Destination: "/dev", Type: "tmpfs"},

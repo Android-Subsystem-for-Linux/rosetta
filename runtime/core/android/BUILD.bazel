@@ -9,8 +9,8 @@ package(default_visibility = ["//visibility:public"])
 aidl_ndk_library(
     name = "executor_ndk_aidl",
     srcs = [
-        "src/main/aidl/com/github/rosetta/sys/core/ExecutorAttachResult.aidl",
-        "src/main/aidl/com/github/rosetta/sys/core/IExecutor.aidl",
+        "src/main/aidl/com/github/asl/sys/core/ExecutorAttachResult.aidl",
+        "src/main/aidl/com/github/asl/sys/core/IExecutor.aidl",
     ],
 )
 
@@ -21,7 +21,7 @@ dir_to_srcjar(
 
 uniffi_android_library(
     name = "shim_uniffi",
-    custom_package = "com.github.rosetta.sys.core.bindings",
+    custom_package = "com.github.asl.sys.core.bindings",
     src_dir = "//runtime/core/shim:uniffi_kotlin",
 )
 
@@ -33,7 +33,7 @@ android_arm64_artifact(
 kt_android_module(
     name = "core",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.sys.core",
+    custom_package = "com.github.asl.sys.core",
     enable_parcelize = True,
     enable_serialization = True,
     extra_srcjars = [":gobind_srcjar"],

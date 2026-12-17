@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-use rosetta_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict, train_dictionary};
+use asl_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict, train_dictionary};
 use shim::{
     backend::Compiler,
     frontend::{Block, Scan},

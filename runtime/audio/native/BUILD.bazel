@@ -136,12 +136,12 @@ cc_import(
 )
 
 # ---------------------------------------------------------------------------
-# 2. librosetta_audio.so (Rust PulseAudio server + Oboe output + UniFFI)
+# 2. libasl_audio.so (Rust PulseAudio server + Oboe output + UniFFI)
 # ---------------------------------------------------------------------------
 _AUDIO_SRCS = glob(["src/**/*.rs"])
 
 cargo_build_script(
-    name = "rosetta_audio_build_script",
+    name = "asl_audio_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
@@ -176,11 +176,11 @@ cargo_build_script(
 )
 
 rust_shared_library(
-    name = "rosetta_audio",
+    name = "asl_audio",
     srcs = _AUDIO_SRCS,
     compile_data = ["Cargo.toml"],
     crate_features = ["pulse-server"],
-    crate_name = "rosetta_audio",
+    crate_name = "asl_audio",
     edition = "2024",
     link_deps = [
         ":oboe_import",
@@ -191,8 +191,8 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        ":rosetta_audio_build_script",
-        "//framework/mimalloc:rosetta_mimalloc",
+        ":asl_audio_build_script",
+        "//framework/mimalloc:asl_mimalloc",
         "@crates//:cxx",
         "@crates//:libc",
         "@crates//:tokio",
@@ -201,28 +201,28 @@ rust_shared_library(
 )
 
 rust_library(
-    name = "rosetta_audio_host",
+    name = "asl_audio_host",
     srcs = _AUDIO_SRCS,
     crate_features = ["pulse-server"],
-    crate_name = "rosetta_audio",
+    crate_name = "asl_audio",
     edition = "2024",
     deps = [
-        "//framework/mimalloc:rosetta_mimalloc",
+        "//framework/mimalloc:asl_mimalloc",
         "@crates//:tokio",
     ],
 )
 
 rust_test(
     name = "audio_host_test",
-    crate = ":rosetta_audio_host",
+    crate = ":asl_audio_host",
     deps = [
         "@crates//:tokio",
     ],
 )
 
 android_elf_audit(
-    name = "librosetta_audio_so",
-    elf = ":rosetta_audio",
+    name = "libasl_audio_so",
+    elf = ":asl_audio",
     extra_providers = [
         ":liboboe_so",
         ":libprotocol_native_so",
@@ -238,14 +238,14 @@ android_elf_audit(
 uniffi_kotlin_bindings(
     name = "uniffi_kotlin",
     config = ":uniffi.toml",
-    library = ":librosetta_audio_so",
+    library = ":libasl_audio_so",
     target_compatible_with = _ANDROID_ARM64,
     visibility = ["//runtime/audio/android:__pkg__"],
 )
 
 # Standalone Oboe-only library & device unit tests (run via `bazel run //tools/device -- audio-oboe`).
 cargo_build_script(
-    name = "rosetta_audio_oboe_build_script",
+    name = "asl_audio_oboe_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "OBOE_HEADER": "$(execpath @oboe//:include/oboe/Oboe.h)",
@@ -267,16 +267,16 @@ cargo_build_script(
 )
 
 rust_library(
-    name = "rosetta_audio_oboe",
+    name = "asl_audio_oboe",
     srcs = _AUDIO_SRCS,
     compile_data = ["Cargo.toml"],
-    crate_name = "rosetta_audio",
+    crate_name = "asl_audio",
     edition = "2024",
     link_deps = [":oboe_import"],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        ":rosetta_audio_oboe_build_script",
-        "//framework/mimalloc:rosetta_mimalloc",
+        ":asl_audio_oboe_build_script",
+        "//framework/mimalloc:asl_mimalloc",
         "@crates//:cxx",
         "@crates//:libc",
     ],
@@ -284,7 +284,7 @@ rust_library(
 
 rust_test(
     name = "audio_oboe_device_test",
-    crate = ":rosetta_audio_oboe",
+    crate = ":asl_audio_oboe",
     tags = ["manual"],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -293,7 +293,7 @@ rust_clippy_test(
     name = "audio_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
     targets = [
-        ":rosetta_audio",
+        ":asl_audio",
         ":audio_oboe_device_test",
     ],
 )

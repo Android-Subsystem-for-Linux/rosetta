@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"

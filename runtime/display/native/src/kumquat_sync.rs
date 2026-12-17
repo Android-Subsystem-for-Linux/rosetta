@@ -1,4 +1,4 @@
-//! Rosetta Kumquat extension opcodes (`0x400..0x404`): DRM timeline syncobj management
+//! ASL Kumquat extension opcodes (`0x400..0x404`): DRM timeline syncobj management
 //! and host graphics/video capability probing, executed completely outside `VirtioGpuFrontend`.
 
 use std::collections::VecDeque;
@@ -14,7 +14,7 @@ use crate::kumquat::GpuState;
 use crate::kumquat_client::ClientConnection;
 use crate::stream_renderer::GfxstreamRenderer;
 
-// Rosetta extension wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
+// ASL extension wire opcodes (disjoint from upstream magma-gpu 0x100..0x2ff / 0x3000..0x30ff).
 pub(crate) const KUMQUAT_CMD_SYNC_CREATE: u32 = 0x400;
 pub(crate) const KUMQUAT_CMD_SYNC_DESTROY: u32 = 0x401;
 pub(crate) const KUMQUAT_CMD_SYNC_SIGNAL_POINT: u32 = 0x402;

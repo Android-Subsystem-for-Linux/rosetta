@@ -94,19 +94,19 @@ cargo_build_script(
 )
 
 rust_library(
-    name = "rosetta_zstd",
+    name = "asl_zstd",
     srcs = ["src/lib.rs"],
-    crate_name = "rosetta_zstd",
+    crate_name = "asl_zstd",
     edition = "2024",
     link_deps = ["@zstd//:zstd"],
     deps = [":zstd_build_script"],
 )
 
 rust_library(
-    name = "rosetta_zstd_dict",
+    name = "asl_zstd_dict",
     srcs = ["src/lib.rs"],
     crate_features = ["dict-builder"],
-    crate_name = "rosetta_zstd",
+    crate_name = "asl_zstd",
     edition = "2024",
     link_deps = ["@zstd//:zstd_dictbuilder"],
     deps = [":zstd_dict_build_script"],
@@ -114,19 +114,19 @@ rust_library(
 
 rust_test(
     name = "zstd_unit_test",
-    crate = ":rosetta_zstd",
+    crate = ":asl_zstd",
 )
 
 rust_test(
     name = "zstd_dict_unit_test",
-    crate = ":rosetta_zstd_dict",
+    crate = ":asl_zstd_dict",
 )
 
 rust_clippy_test(
     name = "zstd_clippy_host_test",
     targets = [
-        ":rosetta_zstd",
-        ":rosetta_zstd_dict",
+        ":asl_zstd",
+        ":asl_zstd_dict",
         ":zstd_unit_test",
         ":zstd_dict_unit_test",
     ],
@@ -135,5 +135,5 @@ rust_clippy_test(
 rust_clippy_test(
     name = "zstd_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":rosetta_zstd"],
+    targets = [":asl_zstd"],
 )

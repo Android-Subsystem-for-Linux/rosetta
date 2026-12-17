@@ -109,7 +109,7 @@ func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 	id := b.id
 	f.cleanupContainer(t, id)
 	startCLI(t, b.runDetached(t)).success(t)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.rosetta.app:supervisor"))
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:supervisor"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
 		t.Fatalf("ambiguous Supervisor PID %q", pid)
 	}
@@ -223,7 +223,7 @@ func (f *androidFixture) checkCreatedSnapshot(t *testing.T, state cliContainerSt
 	for _, row := range strings.Split(f.adb(t, "shell", "ps", "-A", "-o", "PID,NAME"), "\n") {
 		fields := strings.Fields(row)
 		if len(fields) == 2 && fields[0] == strconv.Itoa(state.Pid) &&
-			(fields[1] == "runsc-sandbox" || strings.HasPrefix(fields[1], "com.github.rosetta.app:worker")) {
+			(fields[1] == "runsc-sandbox" || strings.HasPrefix(fields[1], "com.github.asl.rosetta:worker")) {
 			return
 		}
 	}

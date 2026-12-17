@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package asl.hosted;
+
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted;hostedpb";
+option java_package = "com.github.asl.proto.hosted";
+option java_multiple_files = true;
+
+// One-time runtime input for attaching an executor to a hosted asl AddressSpace.
+// Static protocol layout constants are derived from Go at build time via tools/hosted-abi.
+// Real descriptors and the Executor Binder proxy travel outside this message.
+message ExecutorBootstrap {
+  uint64 minimum_capacity = 1;
+  uint64 protocol_file_offset = 2;
+  int32 memory_file_id = 3;
+  uint64 memory_descriptor_id = 4;
+  uint64 deep_sleep_ticks = 5;
+  uint32 maximum_threads = 6;
+  uint64 hwcap1 = 7;
+  int32 thread_priority = 8;
+}
+
+message ExecutorReady {
+  uint64 capacity = 1;
+  int32 pid = 2;
+  int32 syscall_tid = 3;
+}
+
+enum DescriptorKind {
+  DESCRIPTOR_KIND_UNSPECIFIED = 0;
+  DESCRIPTOR_KIND_EXECUTION_IMAGE = 1;
+}
+
+message DescriptorImport {
+  uint64 id = 1;
+  uint32 fd_index = 2;
+  DescriptorKind kind = 3;
+}
+
+message SourceBinding {
+  uint64 source_fd = 1;
+  uint64 descriptor_id = 2;
+}
+
+message FilesUpdate {
+  uint64 base_revision = 1;
+  uint64 revision = 2;
+  repeated DescriptorImport descriptors = 3;
+  repeated SourceBinding upsert = 4;
+  repeated uint64 removed = 5;
+  repeated uint64 retired = 6;
+}

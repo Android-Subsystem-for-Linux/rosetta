@@ -42,10 +42,10 @@ flowchart LR
 宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayRole` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
-2. **自定义宿主 Vulkan 驱动（`dev.rosetta.display.vulkan-driver`）**：容器额外声明 `dev.rosetta.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：
-   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `rosetta_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
+2. **自定义宿主 Vulkan 驱动（`dev.asl.display.vulkan-driver`）**：容器额外声明 `dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：
+   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `asl_adrenotools_open_libvulkan()` 按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
    - 枚举设备后核对 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`，杜绝上游 `libadrenotools` 静默回退到系统驱动；
-   - 经 `rosetta_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
+   - 经 `asl_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_GPU_SELECT` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 
 客体 `libasl-vulkan.so` 通过 `3rdparty/mesa`（`rosetta` fork，详见 [mesa 补丁](../../development/forks.md#3rdpartymesa)）落地五项关键契约：
@@ -58,7 +58,7 @@ flowchart LR
 
 宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，详见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream)）负责 Android 原生 AHB→EGLImage 零拷贝跨 API 互操作（`ColorBufferGl::importAndroidHardwareBuffer` + `eglSetImageInfoANDROID`）、无头 GLES `COMPOSER_OVERLAY` AHB 导出（含非 blob `RESOURCE_CREATE_3D` `B8G8R8A8`/`B8G8R8X8` 统一以标准 NDK `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM` AHB 支撑并由 `ColorBufferGl` 处理 CPU `subUpdate`/`readPixels` R/B 字节序转换）、按客体共享组隔离的宿主原生 EGL 共享组与跨共享组 `EGLImage`/`EGLSyncKHR` 同步、硬件 ETC2/ASTC 压缩纹理直通（`NativeTextureDecompression = true`，补齐 `TextureData` 尺寸初始化、格式去重与 `GL_KHR_texture_compression_astc_ldr` 扩展暴露）、2 MiB / 256 KiB ASG 共享环与对称宿→客 `eventfd` 唤醒（`stream_renderer_asg_set_guest_notify_fd`）、GL+VK 共存内存 flush 保护、Vulkan 1.1 `vkQueueSubmit2` 自动降级、外部预打开 `libvulkan.so` 句柄注入（`setVulkanLibraryHandle`，供 `libadrenotools` 自定义驱动复用），以及在未绑定 AHB 图像上按 `rowPitch == 0 || size == 0` 触发 deferred AHB stride 补全（兼容 Turnip `fdl_pitch` 未解析时返回 `rowPitch=1, size=0`）。
 
-**非 blob `B8G8R8A8`/`B8G8R8X8` 的 Vulkan 边界**：`wlroots`/`phoc` 通过非 blob `RESOURCE_CREATE_3D` 分配的 `XRGB8888`/`ARGB8888` `ColorBuffer` 在 Android GLES 宿主侧跳过 `ColorBufferVk`、直接分配标准 NDK `R8G8B8A8_UNORM` AHB，从而直通 Android HWC Tier 1 硬件叠加层（零 `RosettaFallback`）；该类非 blob `B8G8R8A8` 缓冲不支持再通过 `VkImportColorBufferGOOGLE` 导入 Vulkan（触发时宿主直接快失败；纯 Vulkan WSI 与跨 API Vulkan 消费者走 `RESOURCE_CREATE_BLOB` 或 `ABGR8888`/`XBGR8888`）。
+**非 blob `B8G8R8A8`/`B8G8R8X8` 的 Vulkan 边界**：`wlroots`/`phoc` 通过非 blob `RESOURCE_CREATE_3D` 分配的 `XRGB8888`/`ARGB8888` `ColorBuffer` 在 Android GLES 宿主侧跳过 `ColorBufferVk`、直接分配标准 NDK `R8G8B8A8_UNORM` AHB，从而直通 Android HWC Tier 1 硬件叠加层（零 `AslFallback`）；该类非 blob `B8G8R8A8` 缓冲不支持再通过 `VkImportColorBufferGOOGLE` 导入 Vulkan（触发时宿主直接快失败；纯 Vulkan WSI 与跨 API Vulkan 消费者走 `RESOURCE_CREATE_BLOB` 或 `ABGR8888`/`XBGR8888`）。
 
 ## 桌面 OpenGL 双路径（MobileGlues 与 Zink）
 
@@ -70,7 +70,7 @@ flowchart LR
 | **MobileGlues**（桌面 GL 程序，默认） | 不设置 `ASL_GL_BACKEND` | 桌面 GL 4.0 → MobileGlues 翻译为 GLES 3.2（`libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`）→ GLES 直通 |
 | **Zink**（桌面 GL 与 GLES） | `-e ASL_GL_BACKEND=zink` | GL 4.6 / GLES 3.1 → Mesa Zink → gfxstream Vulkan（ASG）→ 宿主 Vulkan 驱动 |
 
-`ASL_GL_BACKEND` 只接受 `zink`，其他值与宿主未置位 `HOST_CAP_ZINK` 时的 `zink` 都在容器启动或 `docker exec` 时报错。`HOST_CAP_ZINK` 由 `pixel::validate_zink_capable` 判定：Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp`。Adreno 619 原厂 Vulkan `1.1.128` 不满足；换装 Turnip（`dev.rosetta.display.vulkan-driver`）后满足。Zink 的 GL 调用要先展开为 Vulkan 再逐条编码转发，GLES 场景明显慢于 GLES 直通，因此只作为需要 GL 4.1+ 的程序的显式选项。
+`ASL_GL_BACKEND` 只接受 `zink`，其他值与宿主未置位 `HOST_CAP_ZINK` 时的 `zink` 都在容器启动或 `docker exec` 时报错。`HOST_CAP_ZINK` 由 `pixel::validate_zink_capable` 判定：Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp`。Adreno 619 原厂 Vulkan `1.1.128` 不满足；换装 Turnip（`dev.asl.display.vulkan-driver`）后满足。Zink 的 GL 调用要先展开为 Vulkan 再逐条编码转发，GLES 场景明显慢于 GLES 直通，因此只作为需要 GL 4.1+ 的程序的显式选项。
 
 `libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；只读 `config.json` 默认从 `/mnt/asl/opt/graphics/share/mobileglues` 发现，可写持久化 GLSL 着色器缓存（默认 32 MiB，可在 `config.json` 中显式设为 `0` 关闭，4 条/1 s 按进程 PID 原子 `.new.<pid>` 落盘）自动落盘到 `${XDG_CACHE_HOME:-$HOME/.cache}/mobileglues`（`asl-desktop-session` 同步创建并导出 `MG_DIR_PATH`）。在 `libasl-egl.so` 与 `libmobileglues.so` 两侧均按需惰性激活：仅当应用显式调用 `eglBindAPI(EGL_OPENGL_API)`、请求 `EGL_OPENGL_BIT` 配置或调用 `glXGetProcAddress` 时才初始化 MobileGlues，被动通过 `DT_NEEDED: libGL.so.1` 链接它的纯 GLES/Vulkan 程序（如经 GStreamer 间接链接 `libGL.so.1` 的 GTK4 应用）保持零 MobileGlues 开销并直走 GLES 通路。
 
@@ -86,7 +86,7 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ## EGL / GBM / GLES 关键设计
 
-- **惰性 6 槽 Wayland / 4 槽 GBM 硬件交换链与 `EGL_EXT_buffer_age`**：`libasl-egl.so`（Wayland WSI）采用按需分配的最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`；低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz `ASurfaceControl` 不限帧模式按需扩展至 6 槽以覆盖 SurfaceFlinger ~2 个 VSYNC 的异步 `OnComplete` 管线），`libasl-gbm.so`（`gbm_surface`）保持 4 槽，均配合 `wp_linux_drm_syncobj_v1` 硬件 release fence 与按帧序号精确维护的 `EGL_EXT_buffer_age`（`frame_seq - last_submitted + 1`），使 GTK4、KWin 等客户端在拖拽框选与局部更新时启用增量重绘与精确 `damage_buffer` 裁剪；GBM 8-bit 配置默认返回 `ABGR8888`/`XBGR8888` `EGL_NATIVE_VISUAL_ID`，使遵循 DRM 平面格式的现代合成器（如 KWin 6）直接输出原生 NDK `R8G8B8A8_UNORM`/`R8G8B8X8_UNORM` AHB 并零拷贝直达 Tier 1 `RosettaLayer-0`；
+- **惰性 6 槽 Wayland / 4 槽 GBM 硬件交换链与 `EGL_EXT_buffer_age`**：`libasl-egl.so`（Wayland WSI）采用按需分配的最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`；低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz `ASurfaceControl` 不限帧模式按需扩展至 6 槽以覆盖 SurfaceFlinger ~2 个 VSYNC 的异步 `OnComplete` 管线），`libasl-gbm.so`（`gbm_surface`）保持 4 槽，均配合 `wp_linux_drm_syncobj_v1` 硬件 release fence 与按帧序号精确维护的 `EGL_EXT_buffer_age`（`frame_seq - last_submitted + 1`），使 GTK4、KWin 等客户端在拖拽框选与局部更新时启用增量重绘与精确 `damage_buffer` 裁剪；GBM 8-bit 配置默认返回 `ABGR8888`/`XBGR8888` `EGL_NATIVE_VISUAL_ID`，使遵循 DRM 平面格式的现代合成器（如 KWin 6）直接输出原生 NDK `R8G8B8A8_UNORM`/`R8G8B8X8_UNORM` AHB 并零拷贝直达 Tier 1 `AslLayer-0`；
 - **`$ORIGIN` 自发现与标准配置评分**：`libasl-egl.so` 通过 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 在筛选离屏/窗口配置时按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的原版 `glmark2` / `glmark2-es2-wayland` 零额外参数开箱运行；
 - **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` / `eglQueryDmaBufModifiersEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），供 `labwc`、`mpv` 与 `Xwayland` glamor 零拷贝导入 3D 与硬件视频解码纹理；3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU 硬件 UBWC 压缩（不强切 `DRM_FORMAT_MOD_LINEAR`）。
 
@@ -103,7 +103,7 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ```sh
 bazel build //guest/graphics:payload                                                 # 客体图形与视频驱动包
-bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:rosetta_display_so
+bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:asl_display_so
 bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
 ```
 
@@ -112,4 +112,4 @@ bazel test //guest/graphics/... //runtime/display/...                           
   - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
   - **Zink 专项**：零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`——Mesa 自带仿真与 glibc `<threads.h>` 返回码不同，`libgbm`/`libGL`/`dri_gbm` 按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 裁剪只导出公开 ABI），且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`（供着色器磁盘缓存作键）；
   - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
-- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`librosetta_display.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。
+- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验 `libgfxstream_backend.so`、`libasl_display.so`、`liblinkernsbypass.so` 与 `libadrenotools` 三件套（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

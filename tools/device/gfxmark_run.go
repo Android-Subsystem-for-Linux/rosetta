@@ -552,7 +552,7 @@ func (r *gfxmarkRunner) runOne(suite, side string, round int) (markRunResult, er
 			"LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:/mnt/asl/opt/graphics/lib/xta64",
 		}
 		id, err := r.docker.createContainer(gfxmarkImageRef, argv, map[string]string{
-			"dev.rosetta.display": "true",
+			"dev.asl.display": "true",
 		}, env)
 		if err != nil {
 			return markRunResult{}, err

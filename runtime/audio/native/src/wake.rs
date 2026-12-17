@@ -1,5 +1,5 @@
 //! MPSC `eventfd` wakeup primitive using a Dekker `SeqCst` protocol to eliminate both lost
-//! wakeups and spin loops across `rosetta-sink`, Oboe callbacks, and PA core hooks.
+//! wakeups and spin loops across `asl-sink`, Oboe callbacks, and PA core hooks.
 
 use std::{
     io,

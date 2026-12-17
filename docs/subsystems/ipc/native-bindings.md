@@ -62,7 +62,7 @@ flowchart TB
 |---|---|---|
 | 状态快照 | `State`（同步） | 同一锁内生成只读 `*StateSnapshot`（`Status()` 对应 `ContainerStatus` 枚举值、`ExitCode()`），Kotlin 构造 `SentryState` 不重读实时状态 |
 | 子容器生命周期 | `CreateSubcontainerAsync` / `StartSubcontainerAsync` / `WaitSubcontainerAsync` / `DestroySubcontainerAsync`（`suspend`） | 传 `containerID`、`specJSON`、`Rootfs` bytes、可选 `pidTargetID`/`ipcTargetID` 与 stdio FD；`Wait*` 返回退出码 |
-| 进程与 exec | `ExecAsync`、`ProcessesAsync`、`StatsAsync`、`MemoryUsageAsync`（`suspend`） | 使用 `contracts/proto/rosetta/hosted/bindings.proto` 编码字节（`ExecRequest`、`ProcessList`、`ContainerStats`、`MemoryUsage`）；`Processes` 复用 gVisor `control.Processes` 不暂停 guest；`ExecSession.WaitExitAsync` 挂起等待退出码 |
+| 进程与 exec | `ExecAsync`、`ProcessesAsync`、`StatsAsync`、`MemoryUsageAsync`（`suspend`） | 使用 `contracts/proto/asl/hosted/bindings.proto` 编码字节（`ExecRequest`、`ProcessList`、`ContainerStats`、`MemoryUsage`）；`Processes` 复用 gVisor `control.Processes` 不暂停 guest；`ExecSession.WaitExitAsync` 挂起等待退出码 |
 | cgroup 与文件 | `ReadCgroupControl` / `WriteCgroupControl` / `UpdatePidsLimit`；`StatPathAsync` / `ArchivePathAsync` / `ExtractToDirAsync`（`suspend`） | cgroup 传字符串与 `int64`（见[cgroup 控制](../kernel/capabilities.md#cgroup-控制)）；文件操作传容器路径、管道 FD（Kotlin `detachFd` 移交 Go）与 `ExtractOptions` bytes，返回 `PathStat` / `FileOpResult` bytes |
 | 流式导出与跟踪 | `ReadFile` / `DumpStacks` / `Profile` / `MetricMetadata` / `ExportMetrics` / `TraceMetadata` / `StreamTrace`（同步建链）；`CreateTrace` / `ListTrace` / `DeleteTrace`（同步） | 流式方法返回 `StreamDescriptors` 两个 FD，由 Kotlin `adoptFd` 构造 [`SharedByteStream`](binder.md#共享内存字节流sharedbytestream)；trace 使用 `trace.proto` 的 `TraceCreateRequest` / `TraceSessionList` |
 | 网络与转发 | `ConnectAsync`（`suspend`）；`Redirect` / `AddNetworkInterface` / `RemoveNetworkInterface` / `AddRoute` / `RemoveRoute`（同步） | `ConnectAsync` 连上后才交付 Unix socket FD（中途取消立即关闭）；网卡与路由传 `NetworkInterface`/`Route` bytes 与 `link` FD（出错时 Go 关闭 `link`），语义见[连接与转发](../kernel/network.md#连接与转发)与[加入的网卡](../kernel/network.md#加入的网卡) |
@@ -90,7 +90,7 @@ JSON 仅保留在四处边界：`config.json` / `SentryRole.Arguments.specJson`�
 |---|---|---|---|
 | `runtime/core/shim`（`ExecutorRole`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` / `filesUpdated` / `setProcessName` | `ExecutorRole` 调 UniFFI `createExecutorBinder`，经 JNA `NdkBinderInterop.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `NdkBinderInterop.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管并挂接 `AIBinder_linkToDeath`。Rust 入参 FD 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，`attach` 返回的 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 序列化后立即释放本地副本 |
 | `runtime/audio/native`（`AudioRole`） | Tokio 异步 UniFFI（`async_runtime = "tokio"`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`shutdown()` | `open`/`setFocus`/`shutdown` 经 `spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`nextActivity()` 驱动 Android AudioFocus 状态机，见[音频子系统](../media/audio.md) |
-| `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 非阻塞推送 | `NativeDisplaySession`：`open`、`gpuInfo`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`setViewport`、`nextDisplayEvent`、`nextVideoCommand`、`sendInputEvents`、`setClipboard`、`sendImeCommit`、`video_*` 回调、`shutdown` | 窗口附着/分离异步投递到 `rosetta-vsync` 线程并等 `oneshot` 回执；Wayland 事件与视频解码命令经 `mpsc` 以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞入队，见[显示与图形架构](../media/architecture.md) |
+| `runtime/display/native`（`DisplayRole`） | Tokio 异步 UniFFI + 非阻塞推送 | `NativeDisplaySession`：`open`、`gpuInfo`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`setViewport`、`nextDisplayEvent`、`nextVideoCommand`、`sendInputEvents`、`setClipboard`、`sendImeCommit`、`video_*` 回调、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；Wayland 事件与视频解码命令经 `mpsc` 以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞入队，见[显示与图形架构](../media/architecture.md) |
 
 Rust 原生库加载时均初始化 Android logcat 后端，不经回调回传日志。UniFFI 错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 通过 `ndk::ScopedAStatus`（`EX_SECURITY`/`EX_ILLEGAL_ARGUMENT`/`EX_ILLEGAL_STATE`）回传明确状态。
 
@@ -120,7 +120,7 @@ flowchart TB
 
 工具版本分别由 [MODULE.bazel](../../../MODULE.bazel)、[bazel/toolchains/android_versions.bzl](../../../bazel/toolchains/android_versions.bzl)、[Cargo.lock](../../../Cargo.lock) 与 [devtools/cli/uv.lock](../../../devtools/cli/uv.lock) 固定。
 
-| schema（位于 `contracts/proto/rosetta/`） | 消费端与职责 |
+| schema（位于 `contracts/proto/asl/`） | 消费端与职责 |
 |---|---|
 | `devtools/edge.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`DevToolsEdge` 双向流与 `runsc`/`display` 命令帧，见[启动握手与流协议](../devtools/protocol.md) |
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |

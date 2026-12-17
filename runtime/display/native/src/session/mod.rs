@@ -381,7 +381,7 @@ impl NativeDisplaySession {
         }
     }
 
-    /// Asynchronously detaches the active `ANativeWindow` on `rosetta-vsync`.
+    /// Asynchronously detaches the active `ANativeWindow` on `asl-vsync`.
     pub async fn detach_window(&self) {
         let Some(running) = self.running() else {
             return;
@@ -551,7 +551,7 @@ impl NativeDisplaySession {
 }
 
 fn host_timezone_id() -> Option<String> {
-    let raw = rosetta_ndk_compat::system::read_system_property(c"persist.sys.timezone")?;
+    let raw = asl_ndk_compat::system::read_system_property(c"persist.sys.timezone")?;
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || !trimmed

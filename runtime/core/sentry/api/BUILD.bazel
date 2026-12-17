@@ -7,32 +7,32 @@ package(default_visibility = ["//visibility:public"])
 go_buf_proto_gen(
     name = "generated_protos",
     outs = [
-        "rosetta/devtools/edge.pb.go",
-        "rosetta/devtools/edge_grpc.pb.go",
-        "rosetta/hosted/bindings.pb.go",
-        "rosetta/hosted/executor.pb.go",
-        "rosetta/hosted/stream.pb.go",
-        "rosetta/hosted/trace.pb.go",
+        "asl/devtools/edge.pb.go",
+        "asl/devtools/edge_grpc.pb.go",
+        "asl/hosted/bindings.pb.go",
+        "asl/hosted/executor.pb.go",
+        "asl/hosted/stream.pb.go",
+        "asl/hosted/trace.pb.go",
     ],
     buf_yaml = "//contracts/proto:buf.yaml",
     protos = [
-        "//contracts/proto:rosetta/devtools/edge.proto",
-        "//contracts/proto:rosetta/hosted/bindings.proto",
-        "//contracts/proto:rosetta/hosted/executor.proto",
-        "//contracts/proto:rosetta/hosted/stream.proto",
-        "//contracts/proto:rosetta/hosted/trace.proto",
+        "//contracts/proto:asl/devtools/edge.proto",
+        "//contracts/proto:asl/hosted/bindings.proto",
+        "//contracts/proto:asl/hosted/executor.proto",
+        "//contracts/proto:asl/hosted/stream.proto",
+        "//contracts/proto:asl/hosted/trace.proto",
     ],
 )
 
 go_library(
     name = "hosted",
     srcs = [
-        "rosetta/hosted/bindings.pb.go",
-        "rosetta/hosted/executor.pb.go",
-        "rosetta/hosted/stream.pb.go",
-        "rosetta/hosted/trace.pb.go",
+        "asl/hosted/bindings.pb.go",
+        "asl/hosted/executor.pb.go",
+        "asl/hosted/stream.pb.go",
+        "asl/hosted/trace.pb.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted",
     deps = [
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//runtime/protoimpl",
@@ -43,10 +43,10 @@ go_library(
 go_library(
     name = "devtools",
     srcs = [
-        "rosetta/devtools/edge.pb.go",
-        "rosetta/devtools/edge_grpc.pb.go",
+        "asl/devtools/edge.pb.go",
+        "asl/devtools/edge_grpc.pb.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/devtools",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools",
     deps = [
         ":hosted",
         "@org_golang_google_grpc//:grpc",

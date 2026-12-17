@@ -34,10 +34,10 @@ const (
 	// metadataContainer is the container ID inside the saved kernel: task
 	// container IDs, cgroup paths and stdio restore keys keep it, so a restore
 	// under another Supervisor container ID needs no remapping.
-	metadataContainer = "rosetta.container"
+	metadataContainer = "asl.container"
 	// metadataMounts pins the OCI root and mounts; decorfs reopens saved dentries
 	// below the same sources.
-	metadataMounts = "rosetta.mounts"
+	metadataMounts = "asl.mounts"
 )
 
 // stateCause returns the error a save or load panicked with. The state
@@ -77,7 +77,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if len(r.subs) > 0 {
 		return fmt.Errorf("boot: 存在子容器，不支持 checkpoint")
 	}
-	if r.virtgpuEnabled || (r.Spec != nil && r.Spec.Annotations["dev.rosetta.display"] == "true") {
+	if r.virtgpuEnabled || (r.Spec != nil && r.Spec.Annotations["dev.asl.display"] == "true") {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 checkpoint")
 	}
 	mounts, err := mountFingerprint(r.Spec, r.sources)
@@ -147,7 +147,7 @@ func OpenImage(path string) (*Image, error) {
 	}
 	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" {
 		_ = reader.Close()
-		return nil, fmt.Errorf("boot: %q 不是 rosetta checkpoint 镜像", path)
+		return nil, fmt.Errorf("boot: %q 不是 ASL checkpoint 镜像", path)
 	}
 	return &Image{reader: reader, Metadata: metadata}, nil
 }

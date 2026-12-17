@@ -515,7 +515,7 @@ impl Playback {
         if first_failure {
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "rosetta audio output failed ({reason}); retrying with bounded backoff"
+                "asl audio output failed ({reason}); retrying with bounded backoff"
             );
         }
         delay

@@ -29,7 +29,7 @@ sequenceDiagram
     P-->>C: stdout / stderr / Exit
 ```
 
-接入 URI 为 `content://com.github.rosetta.app.devtools/attach/<port>/<token>`（authority `${applicationId}.devtools`，`mode` 必为 `r`，声明 `DUMP` 权限并在同步入口先核对 Binder UID；拒绝非规范路径、尾斜杠、query 与 fragment）。`openFile` 将序列化 `AttachResult` 写入新管道并返回读端，宿主机顺序读到 EOF 后反序列化；`/host/devtools` 与 `/help` 路由见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
+接入 URI 为 `content://com.github.asl.rosetta.devtools/attach/<port>/<token>`（authority `${applicationId}.devtools`，`mode` 必为 `r`，声明 `DUMP` 权限并在同步入口先核对 Binder UID；拒绝非规范路径、尾斜杠、query 与 fragment）。`openFile` 将序列化 `AttachResult` 写入新管道并返回读端，宿主机顺序读到 EOF 后反序列化；`/host/devtools` 与 `/help` 路由见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|
@@ -68,7 +68,7 @@ stateDiagram-v2
 
 ## gRPC 双向流与业务帧
 
-唯一 schema 为 `contracts/proto/rosetta/devtools/edge.proto`（`package rosetta.devtools`）。服务 `DevToolsEdge.Attach(stream UpFrame) returns (stream DownFrame)` 运行于 h2c：Android 侧 `DevToolsProvider` 是 client，宿主机 CLI 是 server，经 `adb reverse` 连接宿主机回环，认证 metadata 为 `x-rosetta-token`。
+唯一 schema 为 `contracts/proto/asl/devtools/edge.proto`（`package asl.devtools`）。服务 `DevToolsEdge.Attach(stream UpFrame) returns (stream DownFrame)` 运行于 h2c：Android 侧 `DevToolsProvider` 是 client，宿主机 CLI 是 server，经 `adb reverse` 连接宿主机回环，认证 metadata 为 `x-asl-token`。
 
 宿主机只有在 `content` 返回 `accepted`、gRPC 认证通过并收到 `SupervisorConnected` 后才提交唯一业务 `Start`；`Start` 后不再接受启动控制帧，空帧、重复/提前 `Start`、乱序及未知值一律报错。
 

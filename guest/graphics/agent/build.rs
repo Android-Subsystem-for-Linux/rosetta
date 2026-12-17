@@ -26,7 +26,7 @@ fn main() {
     let agent_proto = resolve_path(
         env::var_os("AGENT_PROTO")
             .map(PathBuf::from)
-            .unwrap_or_else(|| proto_root.join("rosetta/display/agent.proto")),
+            .unwrap_or_else(|| proto_root.join("asl/display/agent.proto")),
     );
     println!("cargo:rerun-if-changed={}", agent_proto.display());
     println!("cargo:rerun-if-env-changed=PROTOC");
@@ -38,5 +38,5 @@ fn main() {
         cfg.protoc_executable(resolve_path(PathBuf::from(protoc)));
     }
     cfg.compile_protos(&[agent_proto], &[proto_root])
-        .expect("compile rosetta/display/agent.proto");
+        .expect("compile asl/display/agent.proto");
 }

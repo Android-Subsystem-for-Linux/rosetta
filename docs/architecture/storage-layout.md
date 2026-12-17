@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [decorfs](../subsystems/storage/overview.md) · [安全模型](security.md) · [术语表](../guide/glossary.md)
 
-**Rosetta 在 Android `<dataDir>`（`/data/user/0/com.github.rosetta.app`）下按单一所有权划分子目录：每个存储区只由一个组件定义格式并读写，没有跨库事务或跨版本迁移逻辑。** 升级或切换构建采用卸载重装、从空数据开始；Android 自动备份与设备迁移规则（`backup_rules.xml` / `data_extraction_rules.xml`）明确排除了 `databases/` 域（`supervisor.db` 绑定当前安装实例）。
+**Rosetta 在 Android `<dataDir>`（`/data/user/0/com.github.asl.rosetta`）下按单一所有权划分子目录：每个存储区只由一个组件定义格式并读写，没有跨库事务或跨版本迁移逻辑。** 升级或切换构建采用卸载重装、从空数据开始；Android 自动备份与设备迁移规则（`backup_rules.xml` / `data_extraction_rules.xml`）明确排除了 `databases/` 域（`supervisor.db` 绑定当前安装实例）。
 
 ```text
 <dataDir>/

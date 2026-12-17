@@ -198,7 +198,7 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 		Root:    &specs.Root{Path: rootfs},
 		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
 		Annotations: map[string]string{
-			"dev.rosetta.virtgpu.socket": srv.sockPath,
+			"dev.asl.virtgpu.socket": srv.sockPath,
 		},
 		Mounts: []specs.Mount{
 			{Destination: "/dev", Type: "tmpfs"},

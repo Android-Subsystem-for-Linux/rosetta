@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:name="com.github.rosetta.app.RosettaApplication"
+        android:name="com.github.asl.rosetta.RosettaApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:extractNativeLibs="false"
@@ -16,14 +16,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Rosetta">
         <activity
-            android:name="com.github.rosetta.app.MainActivity"
+            android:name="com.github.asl.rosetta.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true"
             android:theme="@style/Theme.Rosetta.Starting"
             android:windowSoftInputMode="adjustResize">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="rosetta_activity" />
+                android:value="asl_activity" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

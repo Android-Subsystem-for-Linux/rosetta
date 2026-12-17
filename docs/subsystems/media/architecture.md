@@ -4,7 +4,7 @@
 
 **宿主 `DisplayRole` 在按容器派生的独立 Android Worker 进程内，集中提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、硬件视频解码服务和原生分层呈现管线。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
 
-容器声明 `--label dev.rosetta.display=true` 后，通过标准 Linux 内核设备与协议（`/dev/dri/card0` Atomic KMS、`/dev/dri/renderD128`、`DMA-BUF`、`sync_file` / `drm_syncobj`、`/dev/input/event0..3`、`NETLINK_KOBJECT_UEVENT` + `/sys/class/{drm,input}` + `/run/udev/`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）驱动宿主硬件，不引入私有显示协议或软件渲染回退。
+容器声明 `--label dev.asl.display=true` 后，通过标准 Linux 内核设备与协议（`/dev/dri/card0` Atomic KMS、`/dev/dri/renderD128`、`DMA-BUF`、`sync_file` / `drm_syncobj`、`/dev/input/event0..3`、`NETLINK_KOBJECT_UEVENT` + `/sys/class/{drm,input}` + `/run/udev/`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 M2M 与 VA-API）驱动宿主硬件，不引入私有显示协议或软件渲染回退。
 
 ```mermaid
 flowchart TB
@@ -52,14 +52,14 @@ flowchart TB
 
 ## 宿主无头渲染与按 API 分层呈现
 
-`libgfxstream_backend.so` 不持有宿主 `ANativeWindow`、不创建窗口 `EGLSurface`，也不运行上游 AEMU `CompositorGl` 或 `FrameBuffer::post()`。它只执行客体 GLES/Vulkan 渲染命令并将 3D `ColorBuffer` 导出为带 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY` 标志的 `AHardwareBuffer`；屏幕呈现与窗口附着/分离由 `runtime/display/native/src/vsync.rs` 独占线程（`rosetta-vsync`，基于 `ALooper` + `AChoreographer`）按 Android API 级别分层驱动：
+`libgfxstream_backend.so` 不持有宿主 `ANativeWindow`、不创建窗口 `EGLSurface`，也不运行上游 AEMU `CompositorGl` 或 `FrameBuffer::post()`。它只执行客体 GLES/Vulkan 渲染命令并将 3D `ColorBuffer` 导出为带 `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY` 标志的 `AHardwareBuffer`；屏幕呈现与窗口附着/分离由 `runtime/display/native/src/vsync.rs` 独占线程（`asl-vsync`，基于 `ALooper` + `AChoreographer`）按 Android API 级别分层驱动：
 
 | 呈现层级 | 适用范围 | 合成与扫描输出机制 | 同步与释放语义 |
 | --- | --- | --- | --- |
 | **Tier 1：`SurfaceControlPresenter`** | 默认主路径（Android 10 / API 29+ 全系直连） | `ASurfaceControl` + `ASurfaceTransaction` 原子提交；虚拟 KMS 的 4 个 DRM 平面（`Primary` + 2×`Overlay` + `Cursor`）直接映射 HWC `DEVICE` 硬件 Overlay（`ABGR8888`/`XBGR8888` 与非 blob `ARGB8888`/`XRGB8888` 3D `ColorBuffer` 均以标准 NDK `R8G8B8A8_UNORM` AHB 直扫，2D Dumb 与硬件解码视频帧同样免 GPU 二次合成；保留对非 NDK format `5` 的安全底线拦截），透传 `FB_DAMAGE_CLIPS` 局部脏区（`ASurfaceTransaction_setDamageRegion`）、HDR10 静态元数据，并经 API 30+/31+ `ASurfaceTransaction_setFrameRateWithChangeStrategy` 在活跃期投票目标刷新率、空闲 200 ms 后撤销回 `0.0` | `ASurfaceTransaction_setBuffer` 透传内核 `sync_file` acquire fence；API 31+ 通过 `ASurfaceTransaction_setOnCommit` 在事务提交锁存后立即发出 `KMS_EVENT_FLIP_COMPLETE`（实现单 VSYNC 流水线化），同时将旧缓冲保留至 `OnComplete` 返回真实 `latchTime` 与硬件 `previousReleaseFenceFd` 再释放；API 29–30 在 `OnComplete` 完成翻页与释放 |
-| **Tier 2：`NativeEglPresenter`** | 超硬件 Overlay 能力、非 SurfaceFlinger 窗口（如 `SurfaceTexture`）或 `debug.rosetta.presenter=egl` 时降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`） | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
+| **Tier 2：`NativeEglPresenter`** | 超硬件 Overlay 能力、非 SurfaceFlinger 窗口（如 `SurfaceTexture`）或 `debug.asl.presenter=egl` 时降级 | 独立 `EGLContext` 单 Pass `samplerExternalOES` 硬件合成（`eglSwapBuffersWithDamageKHR`） | `EGL_ANDROID_native_fence_sync` GPU 侧等待 acquire fence 并导出绘制完成 release `sync_file` |
 
-可通过系统属性 `debug.rosetta.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无新 KMS 提交时自动停止请求 `AChoreographer` 回调并在 200 ms 冷却后撤销刷新率投票，回归无限 `ALooper_pollOnce(-1)` 阻塞保持零空闲唤醒；在支持 PowerHAL 提示会话的 API 33+ 设备上，`rosetta-vsync` 经 `dlsym` 打开进程内 `APerformanceHintSession` 按帧上报实际帧耗（无 HAL 支持时平滑静默降级）。
+可通过系统属性 `debug.asl.presenter=egl` 在 API 29+ 设备上强制回落到 Tier 2 做对比回归。静态桌面在无新 KMS 提交时自动停止请求 `AChoreographer` 回调并在 200 ms 冷却后撤销刷新率投票，回归无限 `ALooper_pollOnce(-1)` 阻塞保持零空闲唤醒；在支持 PowerHAL 提示会话的 API 33+ 设备上，`asl-vsync` 经 `dlsym` 打开进程内 `APerformanceHintSession` 按帧上报实际帧耗（无 HAL 支持时平滑静默降级）。
 
 ## 全链路显式同步（`sync_file` 与 `drm_syncobj`）
 
@@ -75,7 +75,7 @@ flowchart TB
 每个客体 `/dev/dri/{card0,renderD128}` 渲染连接独占一条到宿主 `<dir>/gpu` 的 `AF_UNIX SOCK_SEQPACKET` 连接：
 
 - **Sentry 侧（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/kumquat.go`）**：`kumquatConn` 在 `drmFD.mu` 保护下复用固定 `recvBuf`、`oobBuf`、`submitBuf` 与 `fdsBuf`，消除热路径堆分配；
-- **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`rosetta-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`，无条件启用 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 使无硬件 Vulkan 设备也可通过 `RingBlob::CreateWithShmem` 导出 ASG memfd；`VirtioGpuFrontend` 使用 `mStateMutex` 保护资源/上下文表并在锁外执行销毁；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行资源回收与经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑；
+- **宿主侧（`runtime/display/native/src/{kumquat.rs,kumquat_client.rs,stream_renderer.rs}`）**：`KumquatServer` 为每个客户端连接派生独立工作线程（`asl-kq-<id>`），每线程复用栈上 `read_buf` 与 `cmd_buf`，无条件启用 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 使无硬件 Vulkan 设备也可通过 `RingBlob::CreateWithShmem` 导出 ASG memfd；`VirtioGpuFrontend` 使用 `mStateMutex` 保护资源/上下文表并在锁外执行销毁；Rust `Kumquat` 仅在短暂持锁内校验资源归属并克隆 `Arc<MemoryMapping>` 钉住页映射，随即在锁外执行资源回收与经 `libnativewindow.so` `AHardwareBuffer_getNativeHandle` 配合 `/proc/self/fd` 与 `lseek` 直接提取主 DMA-BUF FD 的导出逻辑；
 - **统一 `virtio-gpu-asg` 共享环传输与零拷贝 3D 资源**：GLES 与 Vulkan 均使用上游 `virtio-gpu-asg` 共享内存环（写缓冲 **2 MiB**、`kAsgWriteStepSize` **256 KiB**、`maxOutstanding = 7`，宿主 `kStreamBufferSize` **288 KiB**，大包分块 `1 MiB`），消除逐命令 `virtio-gpu-pipe` ioctl 往返与冗余 `GLProcessPipe`；客体 `AddressSpaceStream` 以 `asg_context_attach` 只读附着避免覆写运行中宿主环头，`writeFully` 小包（≤ 256 KiB）留在流本地缓冲随指令流自然合批（`writeFullyAsync` 保持及时冲刷），客体 `eglDestroySyncKHR` 无条件走异步 `rcDestroySyncKHRAsync`；宿客体全路径采用**双向对称 Dekker `SEQ_CST` + 持久 `eventfd` 阻塞唤醒**（`GFXSTREAM_CONTEXT_CREATE` 时经 `KUMQUAT_CMD_ASG_ATTACH_WAKE` `0x405` 绑定持久宿主 `eventfd` 并复用 `from_host_large_xfer.ring->state` 作为 `asg_guest_state`；客体 500 µs 纯用户态自旋后经 `DRM_IOCTL_VIRTGPU_WAIT` `VIRTGPU_WAIT_ASG_EVENT` `0x02` 阻塞等待宿主事件通知、不再触发 gVisor `usleep(50)` 休眠悬崖，且 `maybeNotifyHost` 先只读核对再原子 CAS `NEED_NOTIFY → CAN_CONSUME` 避免重入 ping 风暴；宿主 200 µs 自旋、唤醒休眠客体后单次延展至 600 µs 避免宿客体双睡乒乓，全路径零 `sched_yield`）与退出信号感知（防客体 `SIGKILL` 宿主挂死），配合宿主 `NativeTextureDecompression = true`（硬件 ETC2/ASTC 压缩纹理直通）、单线程 `GLSharedGroup` 异步 `glBufferData`、256 KiB 跨行纹理打包与 `AsyncUnmapBufferEnabled`（`glUnmapBuffer` / `glFlushMappedBufferRange`）；3D `RESOURCE_CREATE_3D` 对非 `VIRGL_BIND_LINEAR` 的纯 GPU 渲染目标采用惰性线性暂存分配（零匿名页开销），并在 `GLEScontext` 析构时释放内部 `m_blitState.eglImageTex` / `resolveFbo`，确保 GLES Wayland 应用反复启停时宿主 `EGL mtrack` 零泄漏。
 
 ## 关键架构边界与决策依据
@@ -102,7 +102,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.rosetta.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<filesDir>/d/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayRole` Worker（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.rosetta.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
+容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<filesDir>/d/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayRole` Worker（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
@@ -118,6 +118,6 @@ flowchart TB
 
 - **始终注入**：`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`、`MG_DIR_PATH=/mnt/asl/opt/graphics/share/mobileglues`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（不再预注入 `WAYLAND_DISPLAY` 或 `GFXSTREAM_TRANSPORT`，GLES/Vulkan 统一默认走 `virtio-gpu-asg`）。
 - **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；`HOST_CAP_VIDEO_DECODE` 注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`。
-- **隔离保证**：未声明 `dev.rosetta.display=true` 的容器不暴露任何图形/输入/视频设备节点或环境变量。
+- **隔离保证**：未声明 `dev.asl.display=true` 的容器不暴露任何图形/输入/视频设备节点或环境变量。
 
-Android 侧由 `runtime/display/android` 提供 `DisplayRole`（含 `DisplayControl.openInputChannel()` 零拷贝输入套接字与 `updateSafeInsets()`）、`DisplayActivityBridge` 与 `DisplayClipboardSync`，由 `runtime/display/activity-native`（`librosetta_activity.so`）基于 Jetpack `GameActivity` 4.4.2 与 `GameTextInput` 在纯 Rust `ALooper` 线程中直接消费原生触控/按键/输入法事件并经 `SOCK_SEQPACKET` 投递给 `InputHub` 与 `AgentBridge`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/rosetta/app/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控悬浮条（进入全屏显示后自动暂停隐藏的 Dashboard `WebView` 渲染与定时器并在退出转场前同步恢复，消除后台 WebView CPU 占用，详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。
+Android 侧由 `runtime/display/android` 提供 `DisplayRole`（含 `DisplayControl.openInputChannel()` 零拷贝输入套接字与 `updateSafeInsets()`）、`DisplayActivityBridge` 与 `DisplayClipboardSync`，由 `runtime/display/activity-native`（`libasl_activity.so`）基于 Jetpack `GameActivity` 4.4.2 与 `GameTextInput` 在纯 Rust `ALooper` 线程中直接消费原生触控/按键/输入法事件并经 `SOCK_SEQPACKET` 投递给 `InputHub` 与 `AgentBridge`，由 `app/` 的全屏 [DisplayScreen](../../../app/src/main/java/com/github/asl/rosetta/display/DisplayScreen.kt) 提供 1.0×–4.0× 视口缩放平移与远控悬浮条（进入全屏显示后自动暂停隐藏的 Dashboard `WebView` 渲染与定时器并在退出转场前同步恢复，消除后台 WebView CPU 占用，详见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频开关与实时 `kmsActive` 状态。

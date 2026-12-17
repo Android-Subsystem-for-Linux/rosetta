@@ -67,7 +67,7 @@ splash_portraits_res(
 
 android_library(
     name = "app_res",
-    custom_package = "com.github.rosetta.app",
+    custom_package = "com.github.asl.rosetta",
     exports_manifest = 1,
     manifest = "src/main/AndroidManifest.xml",
     resource_files = _STATIC_RES + [":splash_portraits"],
@@ -121,7 +121,7 @@ kt_android_library(
         ":app_ksp_java",
         ":app_ksp_kt",
     ],
-    custom_package = "com.github.rosetta.app.impl",
+    custom_package = "com.github.asl.rosetta.impl",
     plugins = [
         "//bazel/toolchains/kotlin:compose_plugin",
         "//bazel/toolchains/kotlin:parcelize_plugin",
@@ -178,7 +178,7 @@ hilt_transform(
 )
 
 _MANIFEST_VALUES = {
-    "applicationId": "com.github.rosetta.app",
+    "applicationId": "com.github.asl.rosetta",
     "minSdkVersion": str(ANDROID_MIN_SDK),
     "targetSdkVersion": str(ANDROID_TARGET_SDK),
     "versionCode": "1",
@@ -194,7 +194,7 @@ android_binary(
     name = "app_base",
     assets = _STATIC_ASSETS,
     assets_dir = "src/main/assets",
-    custom_package = "com.github.rosetta.app",
+    custom_package = "com.github.asl.rosetta",
     manifest = "src/main/AndroidManifest.xml",
     manifest_values = _MANIFEST_VALUES,
     resource_files = _STATIC_RES + [":splash_portraits"],
@@ -210,17 +210,17 @@ _NATIVE_LIBS = {
     "//runtime/audio/native:libpulse_so": "arm64-v8a/libpulse.so",
     "//runtime/audio/native:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
     "//runtime/audio/native:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
-    "//runtime/audio/native:librosetta_audio_so": "arm64-v8a/librosetta_audio.so",
+    "//runtime/audio/native:libasl_audio_so": "arm64-v8a/libasl_audio.so",
     "//runtime/audio/native:libsndfile_so": "arm64-v8a/libsndfile.so",
     "//runtime/audio/native:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
-    "//runtime/display/activity-native:rosetta_activity_so": "arm64-v8a/librosetta_activity.so",
+    "//runtime/display/activity-native:asl_activity_so": "arm64-v8a/libasl_activity.so",
     "//runtime/display/native:libadrenotools_so": "arm64-v8a/libadrenotools.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
     "//runtime/display/native:libhook_impl_so": "arm64-v8a/libhook_impl.so",
     "//runtime/display/native:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//runtime/display/native:libmain_hook_so": "arm64-v8a/libmain_hook.so",
     "//runtime/display/native:libyuv_so": "arm64-v8a/libyuv.so",
-    "//runtime/display/native:rosetta_display_so": "arm64-v8a/librosetta_display.so",
+    "//runtime/display/native:asl_display_so": "arm64-v8a/libasl_display.so",
     "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
     "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
 }
@@ -361,12 +361,12 @@ genrule(
     cmd = """cat > $@ <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.github.rosetta.app.test">
+    package="com.github.asl.rosetta.test">
     <uses-sdk android:minSdkVersion="%d" android:targetSdkVersion="%d" />
     <application android:debuggable="true" />
     <instrumentation
         android:name="androidx.test.runner.AndroidJUnitRunner"
-        android:targetPackage="com.github.rosetta.app" />
+        android:targetPackage="com.github.asl.rosetta" />
 </manifest>
 EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 )
@@ -412,7 +412,7 @@ java_import(
 android_binary(
     name = "app_android_test_base",
     testonly = True,
-    custom_package = "com.github.rosetta.app.test",
+    custom_package = "com.github.asl.rosetta.test",
     instruments = ":app_base",
     manifest = ":android_test_manifest",
     deps = [":app_android_test_jar"],
@@ -438,7 +438,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":worker": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+        "META-INF/services/com.github.asl.worker.RoleFactory",
     ],
 )
 
@@ -448,7 +448,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":worker": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+        "META-INF/services/com.github.asl.worker.RoleFactory",
     ],
 )
 
@@ -457,7 +457,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+        "META-INF/services/com.github.asl.worker.RoleFactory",
     ],
 )
 
@@ -466,7 +466,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.rosetta.worker.RoleFactory",
+        "META-INF/services/com.github.asl.worker.RoleFactory",
     ],
 )
 
@@ -501,7 +501,7 @@ kt_jvm_library(
 
 java_test(
     name = "dashboard_browser_pause_test",
-    test_class = "com.github.rosetta.app.dashboard.DashboardBrowserPauseTest",
+    test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
     runtime_deps = [":app_unit_tests_lib"],
 )
 

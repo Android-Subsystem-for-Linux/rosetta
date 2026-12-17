@@ -1,4 +1,4 @@
 [bindings.kotlin]
-package_name = "com.github.rosetta.sys.audio"
+package_name = "com.github.asl.sys.audio"
 android = true
 android_cleaner = true

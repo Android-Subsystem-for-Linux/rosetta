@@ -9,8 +9,8 @@ from typing import Literal
 
 import click
 from google.protobuf import empty_pb2
-from rosetta.hosted import bindings_pb2
-from rosetta.devtools import edge_pb2
+from asl.hosted import bindings_pb2
+from asl.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import UsageError, message_of

@@ -223,7 +223,7 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
-            .with_tag("RosettaActivity"),
+            .with_tag("AslActivity"),
     );
     if app.is_null() {
         warn!("android_main received null android_app");

@@ -46,7 +46,7 @@ flowchart TB
 
 ## `devtools docker`
 
-`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.rosetta/docker.sock`，Windows 默认 `\\.\pipe\rosetta-docker`）并创建或更新指向它的 docker context（默认 `rosetta`），经 `adb forward` 直连设备端 `EngineRole` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`），经 `adb forward` 直连设备端 `EngineRole` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
 
 ---
 
@@ -54,7 +54,7 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
-- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.rosetta.app/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:supervisor` 内的 `DevToolsCommand`；
+- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.asl.rosetta/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:supervisor` 内的 `DevToolsCommand`；
 - 主进程 `MainStage` 实现 `@BinderService` 扩展点 `DisplayExtension`，由 `DevToolsExtensions.register` 经 unstable `ContentProviderClient.call()` 注册至 `DevToolsProvider`（通过 `IBinder.linkToDeath` 自动清理死进程、借助 `ContentObserver` + `pingBinder()` 在 `:supervisor` 重启后自愈补注册）；`DevToolsCommand` 直接通过 `framework/binder` 协程 RPC 调用 `DisplayExtension.open` / `close`，无需额外导出 Activity、清单组件或有序广播。
 
 ---
@@ -85,8 +85,8 @@ flowchart TB
 参数分三层，沿用 Go `flag` 兼容的终止与单/双横杠规则：`devtools` 全局选项（仅 `--device`）、`runsc` 全局选项、各子命令选项。`devtools` 解析到第一个非选项参数即停止，其余 argv 原样交给 `runsc`，guest 自己的 `--device` 不受影响。`run`/`create`/`restore` 新建容器 ID 只能含字母、数字与 `_+.-`；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，查询命令可用它查看引擎容器。
 
 ```sh
-devtools runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
-devtools --device emulator-5554 runsc do --root /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh -c 'echo ok'
+devtools runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.asl.rosetta/files/rootfs -- /bin/sh
+devtools --device emulator-5554 runsc do --root /data/user/0/com.github.asl.rosetta/files/rootfs -- /bin/sh -c 'echo ok'
 devtools --device emulator-5554 runsc run --bundle ./bundle demo
 devtools --device emulator-5554 runsc create --bundle ./bundle background
 devtools --device emulator-5554 runsc start background
@@ -94,8 +94,8 @@ devtools --device emulator-5554 runsc wait background
 devtools --device emulator-5554 runsc delete background
 devtools --device emulator-5554 runsc exec demo -- /bin/ls -l /
 devtools --device emulator-5554 runsc kill --all demo TERM
-devtools --device emulator-5554 runsc checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-devtools --device emulator-5554 runsc restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+devtools --device emulator-5554 runsc checkpoint --image-path /data/user/0/com.github.asl.rosetta/files/checkpoints/demo demo
+devtools --device emulator-5554 runsc restore --bundle ./bundle --image-path /data/user/0/com.github.asl.rosetta/files/checkpoints/demo demo
 devtools --device emulator-5554 runsc usage --full demo
 devtools --device emulator-5554 runsc events --stats demo
 devtools --device emulator-5554 runsc list --format=json

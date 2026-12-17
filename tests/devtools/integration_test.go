@@ -54,7 +54,7 @@ type androidFixture struct {
 	directory string
 }
 
-const fixtureAnnotation = "com.github.rosetta.test"
+const fixtureAnnotation = "com.github.asl.test"
 const fixtureAnnotationValue = "saved \"annotation\"\n雪"
 
 type cliClient struct {
@@ -115,7 +115,7 @@ func newAndroidFixture(t *testing.T) *androidFixture {
 func TestAndroidProvider(t *testing.T) {
 	fixture := newAndroidFixture(t)
 	t.Run("cold_boot_and_exit", func(t *testing.T) {
-		fixture.adb(t, "shell", "am", "force-stop", "com.github.rosetta.app")
+		fixture.adb(t, "shell", "am", "force-stop", "com.github.asl.rosetta")
 		stdout, stderr, code := fixture.run(t, []string{"sh", "-c", "printf 'stdout-marker'; printf 'stderr-marker' >&2; exit 37"}, nil)
 		if code != 37 || string(stdout) != "stdout-marker" || string(stderr) != "stderr-marker" {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -396,7 +396,7 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	wait := f.startWait(t, id, true)
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.rosetta.app:supervisor"))
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:supervisor"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
 		t.Fatalf("ambiguous Supervisor PID %q", pid)
 	}

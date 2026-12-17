@@ -9,7 +9,7 @@ namespace oboe {
 class AudioStream;
 }  // namespace oboe
 
-namespace rosetta::audio::oboe {
+namespace asl::audio::oboe {
 
 enum class SampleFormat : uint8_t;
 struct OpenOutcome;
@@ -47,4 +47,4 @@ int32_t error_disconnected_code() noexcept;
 OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
                                ::rust::Box<OutputCallback> callback) noexcept;
 
-}  // namespace rosetta::audio::oboe
+}  // namespace asl::audio::oboe

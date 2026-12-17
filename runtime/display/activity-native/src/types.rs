@@ -1,5 +1,5 @@
 //! Shared input configuration, touch/gesture feedback enums, and UI event types exchanged between
-//! `librosetta_activity.so` and `:app` Compose UI.
+//! `libasl_activity.so` and `:app` Compose UI.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "android-activity-runtime", derive(uniffi::Enum))]

@@ -10,7 +10,7 @@
 
 `MainActivity` 继承自 Jetpack `GameActivity`（4.4.2），是唯一的应用 Activity，仅作为 65 行生命周期与 `SurfaceHolder` 壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`。显示目标的容器 ID、名称和主题存进 `MainViewModel` 的 `SavedStateHandle`，重建界面时按目标重新连接。`MainStage` 实现 `DefaultLifecycleObserver` 并管理常驻三层栈：
 
-1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，经 `surfaceFlow` 驱动 `DisplayController` 并由 `librosetta_activity.so` 的 `ALooper` 线程直发输入；
+1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，经 `surfaceFlow` 驱动 `DisplayController` 并由 `libasl_activity.so` 的 `ALooper` 线程直发输入；
 2. **中层（`dashboardContainer`）**：永久挂载进程级 `DashboardHost` WebView，切入显示页时仅置为 `View.INVISIBLE` 而不从视图树卸载，彻底避免切回仪表盘时重载页面或丢失滚动位置；
 3. **顶层（透明 `ComposeView`）**：托管 `DashboardScreen`（冷启动/恢复覆盖层）、`DisplayScreen`（悬浮快捷条与设置抽屉），以及由 `DisplayTransitionHost` 统一驱动的进出转场遮罩。
 
@@ -24,7 +24,7 @@ flowchart LR
     VM -->|有目标| S["DisplayScreen<br/>GameActivity SurfaceView + Rust 输入"]
     D --> H["DashboardHost<br/>进程级 WebView"]
     S --> C["DisplayController<br/>会话、剪贴板、安全区与悬浮 HUD"]
-    S --> N["librosetta_activity.so<br/>GameActivity 触控/手势/GameTextInput → SOCK_SEQPACKET"]
+    S --> N["libasl_activity.so<br/>GameActivity 触控/手势/GameTextInput → SOCK_SEQPACKET"]
 ```
 
 | Kotlin / Rust 模块 | 职责 |
@@ -33,7 +33,7 @@ flowchart LR
 | `app.arcane` | 容器引导、登录凭据和 Docker API 通信 |
 | `app.dashboard`、`app.dashboard.launch` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥与启动/恢复覆盖层 |
 | `app.display`、`app.display.controls` | `DisplayTransitionHost` 进出转场状态机、`DisplayController`、`DisplayTransitionOverlay`、悬浮快捷条与触控设置抽屉 |
-| `runtime/display/activity-native` | `librosetta_activity.so`：原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发 |
+| `runtime/display/activity-native` | `libasl_activity.so`：原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发 |
 | `app.preferences`、`app.ui`、`app.ui.theme` | DataStore 偏好、`WindowSystemBars` 全面屏/沉浸式系统栏单一所有者与共享 Compose 主题 |
 
 显示进出转场由 `@ActivityScoped` 的 `DisplayTransitionHost` 以单一 `State` 状态机（`Idle` / `Entering` / `Exiting`）集中管理：进入显示页时先用 `PixelCopy` 冻结当前仪表盘画面覆于顶层并紧随其后经 `WindowSystemBars` 隐去系统栏（避免切入瞬间露出过渡栏），后台挂载 `mSurfaceView` 并等待 `DisplayState.firstFramePresented`（首帧由 `SurfaceFlinger` 锁存，且在分辨率/方向与当前窗口匹配或超时前拦截旧方向陈旧帧；若超过 300 ms 未到达再柔和展开状态胶囊），随后以 260 ms 缓动穿透淡出；退出显示页时将 `dashboardContainer` 先以 `alpha = 0.004f` 预热合成层、等待 `WebView.postVisualStateCallback` 与 2 帧 VSync 锁存后再拉起仪表盘缩放淡入，消除退出瞬间的黑闪与残影。退出显示页只断开前端表面与输入通道，容器继续在后台运行；显示模式下的系统返回手势由 `OnBackPressedCallback` 拦截（优先关闭抽屉与软键盘，正常连接态按偏好向客体发送 `Esc` / `Alt+←` / `Super`，不再误触退出；退出显示统一由悬浮快捷条「退出显示」完成）。

@@ -33,7 +33,7 @@ import (
 
 // differID is the ID of the differ, which the containerd configuration that
 // Start writes selects in the diff service.
-const differID = "rosetta"
+const differID = "asl"
 
 // layerDiffer is containerd's differ for layer directories. containerd's
 // walking differ mounts snapshots on the host to apply and compare layers; this
@@ -312,7 +312,7 @@ func mountLayers(mounts []mount.Mount) ([]string, error) {
 func uniqueDiffRef() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("rosetta-diff-%d-%s", time.Now().UnixNano(), base64.URLEncoding.EncodeToString(b[:]))
+	return fmt.Sprintf("asl-diff-%d-%s", time.Now().UnixNano(), base64.URLEncoding.EncodeToString(b[:]))
 }
 
 type countingReader struct {

@@ -12,7 +12,7 @@ import (
 	"net"
 	"os"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/encoding/protodelim"
 	"gvisor.dev/gvisor/pkg/cleanup"
@@ -46,7 +46,7 @@ func Start(owner context.Context, produce func(context.Context, *Writer) error) 
 	if err := owner.Err(); err != nil {
 		return Reader{}, err
 	}
-	memory, err := memutil.CreateMemFD("rosetta-byte-stream", unix.MFD_CLOEXEC)
+	memory, err := memutil.CreateMemFD("asl-byte-stream", unix.MFD_CLOEXEC)
 	if err != nil {
 		return Reader{}, fmt.Errorf("byte stream memfd: %w", err)
 	}

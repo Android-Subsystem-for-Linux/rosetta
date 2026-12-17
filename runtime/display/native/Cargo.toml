@@ -1,12 +1,12 @@
 [package]
-name = "rosetta-display"
+name = "asl-display"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
 [lib]
-name = "rosetta_display"
+name = "asl_display"
 crate-type = ["cdylib", "rlib"]
 
 [features]
@@ -17,14 +17,14 @@ android-display = [
     "dep:magma-gpu",
     "dep:ndk",
     "dep:ndk-sys",
-    "dep:rosetta-ndk-compat",
+    "dep:asl-ndk-compat",
     "dep:uniffi",
 ]
 
 [dependencies]
 log = "0.4"
 prost = "=0.14.6"
-rosetta-mimalloc = { path = "../../../framework/mimalloc" }
+asl-mimalloc = { path = "../../../framework/mimalloc" }
 thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]
@@ -38,7 +38,7 @@ ash = { version = "0.38", default-features = false, features = ["loaded"], optio
 magma-gpu = { version = "=0.1.91", optional = true }
 ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
-rosetta-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
+asl-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [build-dependencies]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import click
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from ..adb import Device
 from ..click_go import GoFlagCommand

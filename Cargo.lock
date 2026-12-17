@@ -118,6 +118,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-activity"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "bindgen",
+ "libc",
+ "log",
+ "ndk-sys",
+ "rustix",
+ "uniffi",
+]
+
+[[package]]
+name = "asl-audio"
+version = "0.1.0"
+dependencies = [
+ "asl-mimalloc",
+ "bindgen",
+ "cxx",
+ "cxx-build",
+ "libc",
+ "tokio",
+ "uniffi",
+]
+
+[[package]]
+name = "asl-display"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "ash",
+ "asl-mimalloc",
+ "asl-ndk-compat",
+ "bindgen",
+ "libc",
+ "log",
+ "magma-gpu",
+ "ndk",
+ "ndk-sys",
+ "prost",
+ "prost-build",
+ "rustix",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+]
+
+[[package]]
 name = "asl-egl"
 version = "0.1.0"
 dependencies = [
@@ -165,12 +213,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-mimalloc"
+version = "0.1.0"
+
+[[package]]
+name = "asl-ndk-compat"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+]
+
+[[package]]
 name = "asl-vaapi"
 version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "asl-zstd"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
 ]
 
 [[package]]
@@ -1230,73 +1297,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rosetta-activity"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "bindgen",
- "libc",
- "log",
- "ndk-sys",
- "rustix",
- "uniffi",
-]
-
-[[package]]
-name = "rosetta-audio"
-version = "0.1.0"
-dependencies = [
- "bindgen",
- "cxx",
- "cxx-build",
- "libc",
- "rosetta-mimalloc",
- "tokio",
- "uniffi",
-]
-
-[[package]]
-name = "rosetta-display"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "ash",
- "bindgen",
- "libc",
- "log",
- "magma-gpu",
- "ndk",
- "ndk-sys",
- "prost",
- "prost-build",
- "rosetta-mimalloc",
- "rosetta-ndk-compat",
- "rustix",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
-]
-
-[[package]]
-name = "rosetta-mimalloc"
-version = "0.1.0"
-
-[[package]]
-name = "rosetta-ndk-compat"
-version = "0.1.0"
-dependencies = [
- "libc",
- "log",
-]
-
-[[package]]
-name = "rosetta-zstd"
-version = "0.1.0"
-dependencies = [
- "bindgen",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1421,6 +1421,8 @@ name = "shim"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "asl-mimalloc",
+ "asl-zstd",
  "cxx",
  "cxx-build",
  "dynasm",
@@ -1433,8 +1435,6 @@ dependencies = [
  "postcard",
  "prost",
  "prost-build",
- "rosetta-mimalloc",
- "rosetta-zstd",
  "rustix",
  "serde",
  "shim-abi",
@@ -1458,7 +1458,7 @@ dependencies = [
 name = "shim-cache-dict"
 version = "0.1.0"
 dependencies = [
- "rosetta-zstd",
+ "asl-zstd",
  "shim",
 ]
 

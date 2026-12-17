@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"testing"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"

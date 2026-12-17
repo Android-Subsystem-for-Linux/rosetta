@@ -68,8 +68,8 @@ HOME=/home/user XDG_CONFIG_HOME=/home/user/.config XDG_DATA_HOME=/home/user/.loc
 exec /mnt/asl/opt/graphics/bin/asl-desktop-session startplasma-wayland --xwayland
 EOF
 
-LABEL dev.rosetta.display="true" \
-      dev.rosetta.audio="true" \
-      dev.rosetta.allow-suid="true"
+LABEL dev.asl.display="true" \
+      dev.asl.audio="true" \
+      dev.asl.allow-suid="true"
 
 CMD ["/usr/local/bin/start-plasma-mobile"]

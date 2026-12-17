@@ -21,7 +21,7 @@ from ..npipe_win import NamedPipeConn, NamedPipeServer
 from ..platform_util import CancelToken, is_windows
 from ..subprocess_util import exec_file
 
-_TUNNEL_REMOTE = "localabstract:com.github.rosetta.app.docker"
+_TUNNEL_REMOTE = "localabstract:com.github.asl.rosetta.docker"
 _CONNECT_AUTHORITY = "docker"
 _RELAY_CHUNK_BYTES = 65536
 
@@ -96,11 +96,11 @@ class _WinPipeAsyncConn:
 
 def default_docker_socket() -> str:
     if is_windows():
-        return r"\\.\pipe\rosetta-docker"
+        return r"\\.\pipe\asl-docker"
     home = os.environ.get("HOME", "")
     if home == "":
         raise DevToolsError("devtools docker: $HOME is not defined")
-    return os.path.join(home, ".rosetta", "docker.sock")
+    return os.path.join(home, ".asl", "docker.sock")
 
 
 @click.command(
@@ -108,7 +108,7 @@ def default_docker_socket() -> str:
     cls=GoFlagCommand,
     help=(
         "在本机地址上提供设备 Docker Engine 的 API，并让同名 docker context 指向它，直到中断。"
-        "Unix 上缺省监听 ~/.rosetta/docker.sock，Windows 上缺省监听 \\\\.\\pipe\\rosetta-docker。"
+        "Unix 上缺省监听 ~/.asl/docker.sock，Windows 上缺省监听 \\\\.\\pipe\\asl-docker。"
     ),
 )
 @click.option(
@@ -120,7 +120,7 @@ def default_docker_socket() -> str:
 @click.option(
     "--context",
     "context_name",
-    default="rosetta",
+    default="asl",
     show_default=True,
     help="指向该地址的 docker context 名字",
 )
@@ -461,7 +461,7 @@ async def _configure_docker_context(
             action,
             name,
             "--description",
-            f"Rosetta on {serial}",
+            f"ASL on {serial}",
             "--docker",
             f"host={endpoint}",
         ],

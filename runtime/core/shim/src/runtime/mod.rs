@@ -41,7 +41,7 @@ pub use signal::{Fault, SignalInfo};
 /// mimalloc v3 的 `mi_collect` 只作用于调用线程的 `theap`，因此回收代码区后
 /// 需要由释放线程和唤醒后的执行线程各自调用。
 pub(in crate::runtime) fn purge_thread_heap() {
-    rosetta_mimalloc::collect(true);
+    asl_mimalloc::collect(true);
 }
 
 /// 罕见的产物元数据：多段源码、折叠数据读取、缺边、原子续点与执行映像入口。

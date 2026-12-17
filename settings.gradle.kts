@@ -21,7 +21,7 @@ bazelIde.configure {
     versionsFile = "bazel/toolchains/android_versions.bzl"
     aspect = "//bazel/ide:project_info.bzl%ide_project_info_aspect"
     appPackage = "app"
-    applicationId = "com.github.rosetta.app"
+    applicationId = "com.github.asl.rosetta"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ideTargets = listOf(
         "//app:app_impl",

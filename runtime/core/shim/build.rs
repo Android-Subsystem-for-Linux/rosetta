@@ -14,7 +14,7 @@ fn main() {
     let root = resolve_path(PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"),
     ));
-    let workspace = env::var_os("ROSETTA_WORKSPACE_ROOT")
+    let workspace = env::var_os("ASL_WORKSPACE_ROOT")
         .map(PathBuf::from)
         .map(resolve_path)
         .unwrap_or_else(|| {
@@ -24,20 +24,20 @@ fn main() {
                 .to_path_buf()
         });
     let schemas = resolve_path(
-        env::var_os("ROSETTA_PROTO_ROOT")
+        env::var_os("ASL_PROTO_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace.join("contracts/proto")),
     );
     let executor = resolve_path(
-        env::var_os("ROSETTA_EXECUTOR_PROTO")
+        env::var_os("ASL_EXECUTOR_PROTO")
             .map(PathBuf::from)
-            .unwrap_or_else(|| schemas.join("rosetta/hosted/executor.proto")),
+            .unwrap_or_else(|| schemas.join("asl/hosted/executor.proto")),
     );
     println!("cargo:rerun-if-changed={}", executor.display());
     println!("cargo:rerun-if-env-changed=PROTOC");
-    println!("cargo:rerun-if-env-changed=ROSETTA_PROTO_ROOT");
-    println!("cargo:rerun-if-env-changed=ROSETTA_EXECUTOR_PROTO");
-    println!("cargo:rerun-if-env-changed=ROSETTA_WORKSPACE_ROOT");
+    println!("cargo:rerun-if-env-changed=ASL_PROTO_ROOT");
+    println!("cargo:rerun-if-env-changed=ASL_EXECUTOR_PROTO");
+    println!("cargo:rerun-if-env-changed=ASL_WORKSPACE_ROOT");
     println!("cargo:rerun-if-env-changed=HOSTED_ABI_RS");
 
     let protocol = fs::read(&executor).expect("executor protocol source");
@@ -66,7 +66,7 @@ fn main() {
     collect_sources(&root.join("src"), &mut paths);
     paths.sort();
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
-    hash_field(&mut compiler, b"proto/rosetta/hosted/executor.proto");
+    hash_field(&mut compiler, b"proto/asl/hosted/executor.proto");
     hash_field(&mut compiler, &protocol);
     hash_field(&mut compiler, b"hosted_arm64.rs");
     hash_field(&mut compiler, &hosted_abi);

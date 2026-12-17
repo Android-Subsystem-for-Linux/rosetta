@@ -167,7 +167,7 @@ impl Sink {
             pa_sink_set_latency_range(raw_sink, INITIAL_MIN_LATENCY_US, INITIAL_MAX_LATENCY_US);
             pa_sink_set_max_request(raw_sink, DEFAULT_MIN_WATER * FRAME_BYTES);
             let thread = NonNull::new(pa_thread_new(
-                c"rosetta-sink".as_ptr(),
+                c"asl-sink".as_ptr(),
                 Some(SinkIo::thread_main),
                 userdata,
             ))
@@ -350,7 +350,7 @@ impl SinkIo {
             activity.close();
         }
         if let Err(error) = result {
-            let _ = writeln!(std::io::stderr().lock(), "rosetta audio output: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "asl audio output: {error}");
             // SAFETY: outq dispatches on the mainloop. Continue servicing control messages
             // until shutdown, including the synchronous state change from pa_sink_suspend.
             unsafe {

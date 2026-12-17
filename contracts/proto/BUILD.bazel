@@ -5,32 +5,32 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "buf.yaml",
-    "rosetta/devtools/edge.proto",
-    "rosetta/display/agent.proto",
-    "rosetta/hosted/bindings.proto",
-    "rosetta/hosted/executor.proto",
-    "rosetta/hosted/stream.proto",
-    "rosetta/hosted/trace.proto",
+    "asl/devtools/edge.proto",
+    "asl/display/agent.proto",
+    "asl/hosted/bindings.proto",
+    "asl/hosted/executor.proto",
+    "asl/hosted/stream.proto",
+    "asl/hosted/trace.proto",
 ])
 
 filegroup(
     name = "all_protos",
-    srcs = glob(["rosetta/**/*.proto"]) + ["buf.yaml"],
+    srcs = glob(["asl/**/*.proto"]) + ["buf.yaml"],
 )
 
 proto_library(
     name = "display_agent_proto",
-    srcs = ["rosetta/display/agent.proto"],
+    srcs = ["asl/display/agent.proto"],
     strip_import_prefix = "",
 )
 
 proto_library(
     name = "hosted_proto",
     srcs = [
-        "rosetta/hosted/bindings.proto",
-        "rosetta/hosted/executor.proto",
-        "rosetta/hosted/stream.proto",
-        "rosetta/hosted/trace.proto",
+        "asl/hosted/bindings.proto",
+        "asl/hosted/executor.proto",
+        "asl/hosted/stream.proto",
+        "asl/hosted/trace.proto",
     ],
     strip_import_prefix = "",
     deps = [
@@ -40,7 +40,7 @@ proto_library(
 
 proto_library(
     name = "devtools_edge_proto",
-    srcs = ["rosetta/devtools/edge.proto"],
+    srcs = ["asl/devtools/edge.proto"],
     strip_import_prefix = "",
     deps = [
         ":hosted_proto",
@@ -51,17 +51,17 @@ proto_library(
 jvm_proto_library(
     name = "stream_proto_jvm",
     srcs = [
-        "rosetta/hosted/stream.proto",
+        "asl/hosted/stream.proto",
     ],
 )
 
 jvm_grpc_kotlin_proto_library(
     name = "proto_jvm",
     srcs = [
-        "rosetta/devtools/edge.proto",
-        "rosetta/hosted/bindings.proto",
-        "rosetta/hosted/executor.proto",
-        "rosetta/hosted/trace.proto",
+        "asl/devtools/edge.proto",
+        "asl/hosted/bindings.proto",
+        "asl/hosted/executor.proto",
+        "asl/hosted/trace.proto",
     ],
     exports = [":stream_proto_jvm"],
     deps = [":stream_proto_jvm"],

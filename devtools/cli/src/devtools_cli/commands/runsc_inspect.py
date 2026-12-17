@@ -8,8 +8,8 @@ from typing import override
 
 import click
 from google.protobuf import empty_pb2, json_format
-from rosetta.hosted import bindings_pb2, trace_pb2
-from rosetta.devtools import edge_pb2
+from asl.hosted import bindings_pb2, trace_pb2
+from asl.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, emit_help
 from ..io_util import UsageError, message_of

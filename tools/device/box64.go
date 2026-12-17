@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const appPackage = "com.github.rosetta.app"
+const appPackage = "com.github.asl.rosetta"
 
 // box64Test is one entry of @box64_src//:official_tests_manifest.
 type box64Test struct {

@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"sync"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
@@ -38,7 +38,7 @@ const (
 	// checkpointImage is the statefile inside a checkpoint directory, as in runsc.
 	checkpointImage  = "checkpoint.img"
 	checkpointBuffer = 1 << 20
-	metadataCapacity = "rosetta.logical-capacity"
+	metadataCapacity = "asl.logical-capacity"
 )
 
 // SentryCompletion receives the initialized Sentry from Bind.SentryBootAsync.
@@ -279,7 +279,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		s.platform = hosted
 		s.mu.Unlock()
 	}
-	memory, err := s.host.NewMemoryFile("rosetta-sentry-memory")
+	memory, err := s.host.NewMemoryFile("asl-sentry-memory")
 	if err != nil {
 		return err
 	}

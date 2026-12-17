@@ -5,16 +5,16 @@ from __future__ import annotations
 import secrets
 from collections.abc import Sequence
 
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from .io_util import DevToolsError, trim_space
 from .net_addr import parse_port
 from .platform_util import CancelToken
 from .subprocess_util import exec_file
 
-_AUTHORITY = "com.github.rosetta.app.devtools"
-_SUPERVISOR_COMPONENT = "com.github.rosetta.app/com.github.rosetta.worker.SupervisorService"
-_MAIN_ACTIVITY_COMPONENT = "com.github.rosetta.app/com.github.rosetta.app.MainActivity"
+_AUTHORITY = "com.github.asl.rosetta.devtools"
+_SUPERVISOR_COMPONENT = "com.github.asl.rosetta/com.github.asl.worker.SupervisorService"
+_MAIN_ACTIVITY_COMPONENT = "com.github.asl.rosetta/com.github.asl.rosetta.MainActivity"
 _ADB_TIMEOUT_MS = 30_000
 
 

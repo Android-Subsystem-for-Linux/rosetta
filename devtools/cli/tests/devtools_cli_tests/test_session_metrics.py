@@ -15,7 +15,7 @@ from google.protobuf import empty_pb2
 from grpclib.client import Channel
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
-from rosetta.devtools import edge_grpc, edge_pb2
+from asl.devtools import edge_grpc, edge_pb2
 
 from devtools_cli.adb import parse_attach_result
 from devtools_cli.commands.runsc import _AsyncStdinInput
@@ -124,8 +124,8 @@ class SessionMetricsTest(unittest.TestCase):
                 # 1. Missing, wrong, and duplicate tokens return UNAUTHENTICATED.
                 bad_cases: list[list[tuple[str, str]]] = [
                     [],
-                    [("x-rosetta-token", "wrong")],
-                    [("x-rosetta-token", session.token), ("x-rosetta-token", session.token)],
+                    [("x-asl-token", "wrong")],
+                    [("x-asl-token", session.token), ("x-asl-token", session.token)],
                 ]
                 for meta in bad_cases:
                     with self.assertRaises(GRPCError) as ctx_err:
@@ -136,7 +136,7 @@ class SessionMetricsTest(unittest.TestCase):
 
                 # 2. Cold-start StartSupervisor -> SupervisorStartResult, plus concurrent ABORTED.
                 async with stub.Attach.open(
-                    metadata=[("x-rosetta-token", session.token)]
+                    metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
                         edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
@@ -157,7 +157,7 @@ class SessionMetricsTest(unittest.TestCase):
 
                     with self.assertRaises(GRPCError) as dup_err:
                         async with stub.Attach.open(
-                            metadata=[("x-rosetta-token", session.token)]
+                            metadata=[("x-asl-token", session.token)]
                         ) as dup_stream:
                             await dup_stream.send_request(end=True)
                             await dup_stream.recv_message()
@@ -173,7 +173,7 @@ class SessionMetricsTest(unittest.TestCase):
 
                     with self.assertRaises(GRPCError) as late_err:
                         async with stub.Attach.open(
-                            metadata=[("x-rosetta-token", session.token)]
+                            metadata=[("x-asl-token", session.token)]
                         ) as late_stream:
                             await late_stream.send_request(end=True)
                             await late_stream.recv_message()
@@ -231,7 +231,7 @@ class SessionMetricsTest(unittest.TestCase):
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
-                        metadata=[("x-rosetta-token", session.token)]
+                        metadata=[("x-asl-token", session.token)]
                     ) as stream:
                         await stream.send_message(
                             edge_pb2.UpFrame(error=edge_pb2.EdgeError(message="boom"))
@@ -267,7 +267,7 @@ class SessionMetricsTest(unittest.TestCase):
             stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 async with stub.Attach.open(
-                    metadata=[("x-rosetta-token", session.token)]
+                    metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
                         edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
@@ -315,7 +315,7 @@ class SessionMetricsTest(unittest.TestCase):
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
-                        metadata=[("x-rosetta-token", session.token)]
+                        metadata=[("x-asl-token", session.token)]
                     ) as stream:
                         await stream.send_message(
                             edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
@@ -363,7 +363,7 @@ class SessionMetricsTest(unittest.TestCase):
             try:
                 with self.assertRaises(GRPCError) as ctx_err:
                     async with stub.Attach.open(
-                        metadata=[("x-rosetta-token", session.token)]
+                        metadata=[("x-asl-token", session.token)]
                     ) as stream:
                         await stream.send_message(
                             edge_pb2.UpFrame(start_supervisor=empty_pb2.Empty())
@@ -568,7 +568,7 @@ class SessionMetricsTest(unittest.TestCase):
             stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
                 async with stub.Attach.open(
-                    metadata=[("x-rosetta-token", session.token)]
+                    metadata=[("x-asl-token", session.token)]
                 ) as stream:
                     await stream.send_message(
                         edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())

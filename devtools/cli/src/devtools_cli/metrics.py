@@ -9,7 +9,7 @@ import urllib.parse
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from .adb import Device
 from .io_util import UsageError, message_of, out_line, trim_space

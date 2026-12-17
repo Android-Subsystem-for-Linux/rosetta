@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/log"

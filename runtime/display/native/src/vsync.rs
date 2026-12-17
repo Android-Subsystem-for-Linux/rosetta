@@ -1,7 +1,7 @@
 //! VSYNC-paced scene presenter powered by Android NDK `ALooper` + `AChoreographer`.
 //!
 //! All `FramePresenter` operations (`attach`, `detach`, `present`, `evict_handles`) execute
-//! exclusively on the dedicated `rosetta-vsync` thread so native EGL contexts never migrate
+//! exclusively on the dedicated `asl-vsync` thread so native EGL contexts never migrate
 //! threads, `ANativeWindow` lifecycle never touches AEMU `FrameBuffer` locks, and idle scenes
 //! cause zero VSYNC wakeups.
 
@@ -11,15 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
+use asl_ndk_compat::adpf::AdpfSession;
+use asl_ndk_compat::system::current_thread_tid;
 use log::error;
 use ndk::looper::{ForeignLooper, ThreadLooper};
 use ndk::native_window::NativeWindow;
-use rosetta_ndk_compat::adpf::AdpfSession;
-use rosetta_ndk_compat::system::current_thread_tid;
 use tokio::sync::oneshot;
 
 use crate::adpf::FramePacingTracker;
-use crate::bridge::{FrameResult, RosettaComposeLayer};
+use crate::bridge::{AslComposeLayer, FrameResult};
 use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{
     FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, create_presenter,
@@ -28,7 +28,7 @@ use crate::viewport::{DisplayViewport, apply_viewport_layers};
 
 pub struct PendingScene {
     pub frame_seq: u64,
-    pub layers: Vec<RosettaComposeLayer>,
+    pub layers: Vec<AslComposeLayer>,
 }
 
 type RedrawFn = Arc<dyn Fn() + Send + Sync>;
@@ -104,7 +104,7 @@ impl VsyncPresenter {
         let (tx, rx) = mpsc::sync_channel::<Result<ForeignLooper, String>>(1);
         let loop_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
-            .name("rosetta-vsync".into())
+            .name("asl-vsync".into())
             .spawn(move || vsync_thread_main(&loop_shared, &ahb_2d, &tx))
             .map_err(|e| format!("spawn vsync thread: {e}"))?;
 
@@ -120,7 +120,7 @@ impl VsyncPresenter {
     }
 
     /// Takes ownership of a `NativeWindow` (from `ANativeWindow_fromSurface`) and attaches it
-    /// asynchronously on the `rosetta-vsync` thread without blocking the caller.
+    /// asynchronously on the `asl-vsync` thread without blocking the caller.
     pub async fn attach_window_async(
         &self,
         window: Option<NativeWindow>,
@@ -144,7 +144,7 @@ impl VsyncPresenter {
             .map_err(|_| "vsync thread terminated during attach_window".to_string())?
     }
 
-    /// Asynchronously detaches any attached `ANativeWindow` on the `rosetta-vsync` thread.
+    /// Asynchronously detaches any attached `ANativeWindow` on the `asl-vsync` thread.
     pub async fn detach_window_async(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.push_command(ControlCmd::Detach { reply: reply_tx });

@@ -7,8 +7,8 @@ use log::warn;
 use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::bridge::{
-    DisplayBackend, ROSETTA_BLEND_NONE, ROSETTA_BLEND_PREMULTIPLIED, ROSETTA_COMPOSE_DEVICE,
-    ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer, ShmSource,
+    ASL_BLEND_NONE, ASL_BLEND_PREMULTIPLIED, ASL_COMPOSE_DEVICE, ASL_LAYER_FLAG_DIRECT_SCANOUT,
+    AslComposeLayer, DisplayBackend, ShmSource,
 };
 use crate::pixel::{PixelRect, is_opaque_fourcc, is_supported_fourcc};
 
@@ -73,11 +73,11 @@ impl SavedPlaneSpec {
         &self,
         damage_rect: Option<PixelRect>,
         acquire_fence: Option<OwnedFd>,
-    ) -> RosettaComposeLayer {
-        RosettaComposeLayer {
+    ) -> AslComposeLayer {
+        AslComposeLayer {
             plane_id: self.plane_idx,
             cb_handle: self.buf.cb_handle,
-            compose_mode: ROSETTA_COMPOSE_DEVICE,
+            compose_mode: ASL_COMPOSE_DEVICE,
             dst_left: self.dst_left,
             dst_top: self.dst_top,
             dst_right: self.dst_right,
@@ -106,7 +106,7 @@ impl SavedPlaneSpec {
 pub(super) struct PreparedCommit {
     pub(super) commit_id: u64,
     pub(super) active: bool,
-    pub(super) layers: Vec<RosettaComposeLayer>,
+    pub(super) layers: Vec<AslComposeLayer>,
     pub(super) saved_planes: Vec<SavedPlaneSpec>,
     pub(super) buffers: Vec<Arc<OwnedBackendBuffer>>,
 }
@@ -316,9 +316,9 @@ impl ServerState {
             || plane.blend_mode == KMS_BLEND_NONE
             || (is_opaque_fourcc(fourcc) && plane.alpha >= 0xffff)
         {
-            ROSETTA_BLEND_NONE
+            ASL_BLEND_NONE
         } else {
-            ROSETTA_BLEND_PREMULTIPLIED
+            ASL_BLEND_PREMULTIPLIED
         };
         let damage_rect = if is_dumb {
             None
@@ -326,7 +326,7 @@ impl ServerState {
             merge_damage_rects(&plane.damage, fb_w, fb_h)
         };
         let flags = if plane.plane_idx == 0 {
-            ROSETTA_LAYER_FLAG_DIRECT_SCANOUT
+            ASL_LAYER_FLAG_DIRECT_SCANOUT
         } else {
             0
         };

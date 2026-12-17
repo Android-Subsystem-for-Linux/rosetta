@@ -1,4 +1,4 @@
-//go:build !rosetta_mobile_assets
+//go:build !asl_mobile_assets
 
 package assets
 

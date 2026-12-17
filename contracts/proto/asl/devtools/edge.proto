@@ -1,0 +1,264 @@
+syntax = "proto3";
+
+package asl.devtools;
+
+import "asl/hosted/bindings.proto";
+import "asl/hosted/trace.proto";
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools;devtoolspb";
+option java_package = "com.github.asl.devtools";
+option java_multiple_files = true;
+
+// CLI 已解析好的命令。命令行语法与 bundle 读取都在宿主 CLI 完成，
+// DevToolsProvider 接入会话只按命令类型分派，不再解析 argv。
+message Start {
+  oneof command {
+    Run run = 1;
+    Exec exec = 2;
+    Kill kill = 3;
+    ContainerRef state = 4;
+    ContainerRef delete = 5;
+    ContainerRef pause = 6;
+    ContainerRef resume = 7;
+    ListContainers list_containers = 8;
+    Checkpoint checkpoint = 9;
+    Restore restore = 10;
+    ContainerRef wait = 11;
+    Ps ps = 12;
+    ContainerConfig create = 13;
+    ContainerRef start_container = 14;
+    google.protobuf.Empty list_platforms = 15;
+    MemoryUsageRequest memory_usage = 16;
+    CgroupControlRef read_control = 17;
+    CgroupControlWrite write_control = 18;
+    Events events = 19;
+    google.protobuf.Empty features = 20;
+    UpdatePidsLimit update_pids_limit = 21;
+    ReadFile read_file = 22;
+    Debug debug = 23;
+    Profile profile = 24;
+    ContainerRef metric_metadata = 25;
+    ExportMetrics export_metrics = 26;
+    CpuFeaturesRequest cpu_features = 27;
+    SyscallsRequest syscalls = 28;
+    PortForward port_forward = 29;
+    Trace trace = 30;
+    Display display = 31;
+  }
+}
+
+message DisplayOpen {
+  string container_id = 1;
+  string container_name = 2;
+}
+
+message Display {
+  oneof operation {
+    DisplayOpen open = 1;
+    google.protobuf.Empty close = 2;
+  }
+}
+
+message Trace {
+  string container_id = 1;
+  oneof operation {
+    asl.hosted.TraceCreateRequest create = 2;
+    string delete_name = 3;
+    google.protobuf.Empty list = 4;
+    google.protobuf.Empty metadata = 5;
+    google.protobuf.Empty stream = 6;
+  }
+}
+
+// run:创建并启动容器。前台等待 init 退出后删除;detach 时启动成功即返回并保留容器。
+// detach 的 stdin EOF,输出由 Android 消费后丢弃。
+message Run {
+  ContainerConfig container = 1;
+  bool detach = 2;
+}
+
+// bundle_path 是 Mac 上读取 config.json 的绝对目录，仅用于报告状态；do 没有 bundle。
+message ContainerConfig {
+  string container_id = 1;
+  string spec_json = 2;
+  optional string bundle_path = 3;
+}
+
+// exec:在运行中的容器里执行一个进程。
+message Exec {
+  string container_id = 1;
+  asl.hosted.ExecRequest request = 2;
+}
+
+// kill:向容器 init(all 时为全部进程)发送信号。
+message Kill {
+  string container_id = 1;
+  int32 signal = 2;
+  bool all = 3;
+}
+
+// checkpoint:把运行中的容器内核保存到 Android 上的 image_path 目录。
+// leave_running 为 false 时,镜像落盘后容器内全部进程以 0 退出。
+message Checkpoint {
+  string container_id = 1;
+  string image_path = 2;
+  bool leave_running = 3;
+}
+
+// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器。
+// detach 的生命周期与 stdio 语义同 run;root 与 mounts 必须与 checkpoint 时相同。
+message Restore {
+  ContainerConfig container = 1;
+  string image_path = 2;
+  bool detach = 3;
+}
+
+message ContainerRef {
+  string container_id = 1;
+}
+
+message Ps {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TABLE = 1;
+    JSON = 2;
+  }
+  string container_id = 1;
+  Format format = 2;
+}
+
+message ListContainers {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TEXT = 1;
+    JSON = 2;
+    IDS = 3;
+  }
+  Format format = 1;
+}
+
+message MemoryUsageRequest {
+  string container_id = 1;
+  bool full = 2;
+}
+
+message CgroupControlRef {
+  string container_id = 1;
+  string controller = 2;
+  string path = 3;
+  string name = 4;
+}
+
+message CgroupControlWrite {
+  CgroupControlRef file = 1;
+  string value = 2;
+}
+
+message Events {
+  string container_id = 1;
+  bool stats = 2;
+  int32 interval_seconds = 3;
+}
+
+message UpdatePidsLimit {
+  string container_id = 1;
+  int64 limit = 2;
+}
+
+message ReadFile {
+  string container_id = 1;
+  string path = 2;
+  int64 offset = 3;
+  int64 size = 4;
+}
+
+message Debug {
+  string container_id = 1;
+  bool stacks = 2;
+  bool ps = 3;
+  optional int32 log_level = 4;
+}
+
+message Profile {
+  string container_id = 1;
+  asl.hosted.ProfileRequest request = 2;
+}
+
+message ExportMetrics {
+  string container_id = 1;
+  string prefix = 2;
+  string filter = 3;
+}
+
+message CpuFeaturesRequest {
+  string container_id = 1;
+  bool bitmask = 2;
+}
+
+message SyscallsRequest {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TABLE = 1;
+    CSV = 2;
+    JSON = 3;
+  }
+  string container_id = 1;
+  string os = 2;
+  string arch = 3;
+  Format format = 4;
+}
+
+message PortForward {
+  string container_id = 1;
+  uint32 port = 2;
+}
+
+message Exit {
+  int32 code = 1;
+}
+
+message EdgeError {
+  string message = 1;
+}
+
+message SupervisorStartResult {
+  oneof result {
+    google.protobuf.Empty ok = 1;
+    string error = 2;
+  }
+}
+
+// content read 的同步回执：accepted 表示 Provider 已接受接入，
+// error 是完整 Java 异常文本（消息与堆栈）。
+message AttachResult {
+  oneof result {
+    google.protobuf.Empty accepted = 1;
+    string error = 2;
+  }
+}
+
+message DownFrame {
+  oneof kind {
+    SupervisorStartResult supervisor_start_result = 1;
+    Start start = 2;
+    bytes stdin = 3;
+    google.protobuf.Empty stdin_eof = 4;
+  }
+}
+
+message UpFrame {
+  oneof kind {
+    google.protobuf.Empty start_supervisor = 1;
+    google.protobuf.Empty supervisor_connected = 2;
+    bytes stdout = 3;
+    bytes stderr = 4;
+    Exit exit = 5;
+    EdgeError error = 6;
+    google.protobuf.Empty stdout_eof = 7;
+  }
+}
+
+service DevToolsEdge {
+  rpc Attach(stream UpFrame) returns (stream DownFrame);
+}

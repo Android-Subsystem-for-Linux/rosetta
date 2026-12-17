@@ -10,9 +10,9 @@ filegroup(
 )
 
 rust_library(
-    name = "rosetta_ndk_compat",
+    name = "asl_ndk_compat",
     srcs = glob(["src/**/*.rs"]),
-    crate_name = "rosetta_ndk_compat",
+    crate_name = "asl_ndk_compat",
     edition = "2024",
     deps = [
         "@crates//:libc",
@@ -22,13 +22,13 @@ rust_library(
 
 rust_test(
     name = "ndk_compat_unit_test",
-    crate = ":rosetta_ndk_compat",
+    crate = ":asl_ndk_compat",
 )
 
 rust_clippy_test(
     name = "ndk_compat_clippy_host_test",
     targets = [
-        ":rosetta_ndk_compat",
+        ":asl_ndk_compat",
         ":ndk_compat_unit_test",
     ],
 )
@@ -36,5 +36,5 @@ rust_clippy_test(
 rust_clippy_test(
     name = "ndk_compat_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":rosetta_ndk_compat"],
+    targets = [":asl_ndk_compat"],
 )

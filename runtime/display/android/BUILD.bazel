@@ -9,20 +9,20 @@ package(default_visibility = ["//visibility:public"])
 
 uniffi_android_library(
     name = "display_uniffi",
-    custom_package = "com.github.rosetta.sys.display.bindings",
+    custom_package = "com.github.asl.sys.display.bindings",
     src_dir = "//runtime/display/native:uniffi_kotlin",
 )
 
 uniffi_android_library(
     name = "activity_uniffi",
-    custom_package = "com.github.rosetta.sys.display.activity.bindings",
+    custom_package = "com.github.asl.sys.display.activity.bindings",
     src_dir = "//runtime/display/activity-native:uniffi_kotlin",
 )
 
 kt_android_module(
     name = "display",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.sys.display",
+    custom_package = "com.github.asl.sys.display",
     enable_parcelize = True,
     enable_serialization = True,
     ksp_plugins = [
@@ -60,7 +60,7 @@ kt_jvm_library(
 [
     java_test(
         name = test_name,
-        test_class = "com.github.rosetta.sys.display." + cls,
+        test_class = "com.github.asl.sys.display." + cls,
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [

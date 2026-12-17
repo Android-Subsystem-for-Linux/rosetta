@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    HostCLI["宿主机 docker CLI（context: rosetta）"] -->|"本机 Unix socket / 命名管道"| Fwd["宿主 devtools docker"]
+    HostCLI["宿主机 docker CLI（context: asl）"] -->|"本机 Unix socket / 命名管道"| Fwd["宿主 devtools docker"]
     Fwd -->|"HTTP/2 CONNECT（adb forward）"| T
     subgraph EngP["engine Worker 进程"]
         subgraph Go["engine（Go · libgojni.so）"]
@@ -41,7 +41,7 @@ flowchart TB
 | `<dataDir>/engine/` 路径 | 内容 |
 |---|---|
 | `daemon.json` | 首次写入 `{}` 后不覆盖；`EngineControl.readConfig`/`updateConfig` 校验、原子写入并发 `SIGHUP` 热重载（`registry-mirrors`、`insecure-registries` 等）；`EngineControl.probeRegistry` 分步探测镜像源（DNS/TCP/TLS/`/v2/`/鉴权/manifest） |
-| `containerd.d/00-rosetta.toml` | 每次启动重写，强制加载 task 运行时、differ `rosetta` 与 overlayfs snapshotter，先于用户配置合并 |
+| `containerd.d/00-asl.toml` | 每次启动重写，强制加载 task 运行时、differ `rosetta` 与 overlayfs snapshotter，先于用户配置合并 |
 | `docker/` | data-root：containerd content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）与每次启动写入的 [`run/resolv.conf`](#内嵌-dns) |
 
@@ -57,15 +57,15 @@ dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660）。`
 
 | 一端 | 做法 |
 |---|---|
-| 宿主机：`devtools docker` | 启动 `SupervisorService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.rosetta/docker.sock`，Windows 默认 `\\.\pipe\rosetta-docker`）并创建/更新 docker context（默认 `rosetta`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
+| 宿主机：`devtools docker` | 启动 `SupervisorService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建/更新 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
 | 设备端：`engine/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
 
 Windows 命名管道经 Cosmopolitan NT 接口创建 `PIPE_TYPE_MESSAGE` 消息模式管道，以零长度消息表达写端半关闭，并通过 ACL `D:P(A;;GA;;;OW)` 限定仅创建者用户可访问（`--socket` 改名时同样生效）。
 
 ```sh
 bazel run --config=local //devtools/cli:devtools -- --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
-docker --context rosetta run --rm alpine echo hi
-docker context use rosetta             # 或者设为当前 context
+docker --context asl run --rm alpine echo hi
+docker context use asl                 # 或者设为当前 context
 ```
 
 `devtools docker` 只做 API 隧道，镜像、容器、compose 均用原版 `docker` CLI 操作。
@@ -100,7 +100,7 @@ Rosetta 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 eng
 
 | task API | 映射与关键语义 |
 |---|---|
-| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.rosetta.sandbox.multi-container=true` 与 `host-uds` annotation。独立容器经 `WorkerHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry，经 `SentryControl.createSubcontainer` 挂载独立 rootfs/UTS/IPC/cgroup/子 PID 命名空间（同目标 `--pid`/`--ipc` 可共享对应命名空间）。task PID 记为 Sentry PID |
+| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation。独立容器经 `WorkerHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry，经 `SentryControl.createSubcontainer` 挂载独立 rootfs/UTS/IPC/cgroup/子 PID 命名空间（同目标 `--pid`/`--ipc` 可共享对应命名空间）。task PID 记为 Sentry PID |
 | `Start` / `ResizePty` / `CloseIO` | 移交三路 stdio FD（`-t` 为 PTY 副端三份复制）调 `SentryControl.start` 或 `startSubcontainer`（带 checkpoint 调 `SentryControl.restore`，子容器不支持恢复）。`-t` 转发主端与 FIFO，并在宿主 termios 开 `ISIG` 时将 `VINTR`/`VQUIT`/`VSUSP` 转为前台进程组信号；`ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 关 stdin FIFO 读端 |
 | `Checkpoint` / `Update` | `Checkpoint` 调 `SentryControl.checkpoint`（存在子容器时拒绝；非 `--leave-running` 须等 init 退出再返回防 restore 竞态）；`Update` 经 `SentryControl.writeCgroupControl` 更新 memory/cpu/cpuset/pids 并刷新 `Stats` 上限 |
 | `Kill` / `Pause` / `Resume` / `Delete` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`）；`Delete` 对子容器调 `destroySubcontainer`，最后成员删除时才 `WorkerHost.stop` 停 Sentry |

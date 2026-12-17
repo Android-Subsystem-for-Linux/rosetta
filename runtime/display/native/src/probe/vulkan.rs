@@ -159,9 +159,9 @@ fn probe_with_entry(
     expected_driver: Option<(&str, u64, u64)>,
 ) -> Result<VulkanDeviceInfo, String> {
     let app_info = vk::ApplicationInfo::default()
-        .application_name(c"RosettaDisplayProbe")
+        .application_name(c"AslDisplayProbe")
         .application_version(1)
-        .engine_name(c"Rosetta")
+        .engine_name(c"ASL")
         .engine_version(1)
         .api_version(vk::API_VERSION_1_1);
     let create_info = vk::InstanceCreateInfo::default().application_info(&app_info);

@@ -44,8 +44,8 @@ flowchart TB
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:supervisor` 各自触发，`:worker*` 零任务）、单飞缓存与传递失效 |
 | `framework/worker/` | Kotlin | 通用多进程 Worker 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime` 基于 `framework/binder` 提供 `SupervisorService`、`WorkerService`、进程树、Room 存储、SPI 注册表与 `SharedByteStream` |
 | `framework/uds/` | Kotlin | 基于 `LocalSocket` 的 AF_UNIX `Socket`/`ServerSocket` 适配，供 App 经 `docker.sock` 访问容器引擎 |
-| `framework/compat/` | C / Rust / JS | Android API 29+ 平台兼容层：`compat/bionic/` 为纯 C 静态库（当前提供 `<execinfo.h>` 的 `backtrace*` 回退，非 Android 退化为空操作）；`compat/ndk/` 为纯 Rust 库（`rosetta_ndk_compat`），集中以运行期 `dlsym` 封装超 API 29 与私有 NDK 符号（系统属性/API 级别、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle` 与 API 30/31 `ASurfaceTransaction` 扩展）；`compat/webview/` 提供面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |
-| `framework/mimalloc/` | Rust / C | 全仓 Rust 原生库共享的独立 `libmimalloc.so` 审计目标与 `rosetta_mimalloc` 全局分配器 crate |
+| `framework/compat/` | C / Rust / JS | Android API 29+ 平台兼容层：`compat/bionic/` 为纯 C 静态库（当前提供 `<execinfo.h>` 的 `backtrace*` 回退，非 Android 退化为空操作）；`compat/ndk/` 为纯 Rust 库（`asl_ndk_compat`），集中以运行期 `dlsym` 封装超 API 29 与私有 NDK 符号（系统属性/API 级别、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle` 与 API 30/31 `ASurfaceTransaction` 扩展）；`compat/webview/` 提供面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |
+| `framework/mimalloc/` | Rust / C | 全仓 Rust 原生库共享的独立 `libmimalloc.so` 审计目标与 `asl_mimalloc` 全局分配器 crate |
 
 ### 运行时、客体、开发者工具与基础设施
 
@@ -53,8 +53,8 @@ flowchart TB
 |---|---|---|
 | `contracts/` | Protobuf、Rust | 跨语言单一契约源：`contracts/proto/`（Go / JVM / Python / Rust 同源生成）与 `contracts/shim-abi/`（`/dev/shim` 接口） |
 | `runtime/core/` | Kotlin、Go、Rust | 核心执行域：`sentry`（gVisor 内核、decorfs、Resources、hosted 接缝与容器引擎，产出 `libgojni.so`）、`shim`（DBT 执行端与持久缓存，产出 `libshim.so`）与 `android`（`EngineRole`/`SentryRole`/`ExecutorRole`、`IExecutor` NDK AIDL 与绑定桥接） |
-| `runtime/audio/` | Kotlin、Rust + C | 可选宿主音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `librosetta_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
-| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`librosetta_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole` |
+| `runtime/audio/` | Kotlin、Rust + C | 可选宿主音频域：`native` 编译嵌入式 PulseAudio 17.0（4 个 `.so`）、`libsndfile 1.2.2`、`speexdsp 1.2.1`、Oboe 与 `libasl_audio.so`；`android` 只依赖 `//framework/worker/runtime`，注册常驻 `AudioRole` |
+| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示与媒体域：`native` 承载虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解、Tier 1/2 分层呈现与 `libgfxstream_backend.so`/`libasl_display.so`；`android` 只依赖 `//framework/worker/runtime`，注册命名子角色 `DisplayRole` |
 | `guest/graphics/` | Rust + C/C++ | Linux ARM64 客体图形、会话代理与硬解栈（`libasl-{egl,gbm,gles,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 x64 隔离包装） |
 | `guest/xta64/` | Rust + Box64 C | x64 兼容层：Bazel 直接编排只读 `3rdparty/box64` 与 Rust 逻辑，经 `//tools/xta64-elf-patch` 产出 `boot` |
 | `guest/{glibc,init}/` | Bazel 打包 | 客体只读运行载荷：固定 Debian ARM64 glibc/libgcc（`@guest_glibc`）与静态 `tini`（`--init`） |
@@ -63,7 +63,7 @@ flowchart TB
 | `bazel/`、`tools/`、`tests/` | Starlark、Kotlin、Go、Rust | 通用构建规则与工具链（`bazel/`）、KSP2/Hilt/Lint/APK 打包与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、代码生成与检查驱动（`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`stateify`、`uniffi-bindgen`、`xta64-*`）、设备总控（`//tools/device`）与测试，不进入产品 |
 | `3rdparty/` | — | 10 个只读子模块（9 个组织 fork 与 1 个原版上游 `box64`），见[第三方依赖](../development/third-party.md) |
 
-一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.rosetta.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
+一个进程只能有一个 Go 运行时，所有导出的 Go 包在 `runtime/core/sentry` 里一次经 `tools/gobind-bazel` 绑定成 `libgojni.so` 与 `com.github.asl.sys.core.gobind` 下的 Java/Kotlin 协程封装。原生库在对应角色初始化时加载，模块依赖不触发 Go/Rust 初始化。
 
 ## Kotlin 的分层
 
@@ -94,7 +94,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Annotation["@RosettaProcess(count=512, name=worker)"] --> Processor["KSP2 Service 生成器"]
+    Annotation["@WorkerProcess(count=512, name=worker)"] --> Processor["KSP2 Service 生成器"]
     Processor --> Classes["WorkerServiceGroup<br/>Process0…511"]
     Processor --> Index["Count / of(index)<br/>零反射组件索引"]
     Processor --> Manifest["非导出 Service 清单<br/>:worker0…511"]

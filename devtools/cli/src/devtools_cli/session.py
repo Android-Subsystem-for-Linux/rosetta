@@ -15,7 +15,7 @@ from grpclib.config import Configuration
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
 from grpclib.server import Server, Stream
-from rosetta.devtools import edge_grpc, edge_pb2
+from asl.devtools import edge_grpc, edge_pb2
 
 from .adb import Device, ReverseBridge, token_hex
 from .io_util import err_line, message_of
@@ -272,7 +272,7 @@ class EdgeSession:
     def _claim(self, stream: Stream[edge_pb2.UpFrame, edge_pb2.DownFrame]) -> None:
         raw_tokens: list[str] = []
         if stream.metadata is not None:
-            for val in stream.metadata.getall("x-rosetta-token", []):
+            for val in stream.metadata.getall("x-asl-token", []):
                 if isinstance(val, str):
                     raw_tokens.append(val)
                 else:

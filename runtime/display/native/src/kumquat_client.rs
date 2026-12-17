@@ -1,6 +1,6 @@
 //! Per-connection Kumquat wire protocol handlers operating on shared `GpuState`.
 //!
-//! Speaks standard `magma-gpu` Kumquat opcodes (`0x101..0x207`) plus Rosetta's DRM syncobj
+//! Speaks standard `magma-gpu` Kumquat opcodes (`0x101..0x207`) plus ASL's DRM syncobj
 //! and host capability opcodes (`0x400..0x404`) directly over `magma_gpu::util::Tube`.
 
 use std::collections::{BTreeSet, VecDeque};
@@ -384,7 +384,7 @@ impl ClientConnection {
     ) -> Result<(), String> {
         self.ensure_owned_context(cmd.ctx_id, "resource_create_3d")?;
         let size = cmd.size as usize;
-        let descriptor: OwnedDescriptor = SharedMemory::new("rosetta_kumquat", size as u64)
+        let descriptor: OwnedDescriptor = SharedMemory::new("asl_kumquat", size as u64)
             .map_err(|e| format!("SharedMemory::new({size}): {e}"))?
             .into();
         let clone = descriptor

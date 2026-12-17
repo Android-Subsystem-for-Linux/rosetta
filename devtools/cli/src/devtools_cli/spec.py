@@ -17,7 +17,7 @@ from .io_util import DevToolsError, message_of
 
 # Must match core/pkg/sentry/gateway/config.go.
 NETWORK_ANNOTATION = "dev.gvisor.flag.network"
-PORTS_ANNOTATION = "dev.rosetta.network.ports"
+PORTS_ANNOTATION = "dev.asl.network.ports"
 
 JsonDict = dict[str, Any]
 

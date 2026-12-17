@@ -13,7 +13,7 @@ import (
 	"time"
 	"unsafe"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	hostedfiles "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl/wire"

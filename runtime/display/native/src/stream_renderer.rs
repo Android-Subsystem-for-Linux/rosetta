@@ -407,7 +407,7 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
     let ahb_guard = unsafe { ndk::hardware_buffer::HardwareBufferRef::from_ptr(ahb_ptr) };
 
     // SAFETY: `ahb_guard` holds a live `AHardwareBuffer` reference across the FD scan.
-    let fds = unsafe { rosetta_ndk_compat::ahb::hardware_buffer_fds(ahb_guard.as_ptr().cast()) }?;
+    let fds = unsafe { asl_ndk_compat::ahb::hardware_buffer_fds(ahb_guard.as_ptr().cast()) }?;
     let num_fds = fds.len();
 
     let desc = ahb_guard.describe();

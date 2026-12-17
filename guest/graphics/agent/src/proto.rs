@@ -11,7 +11,7 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/rosetta.display.rs"));
+    include!(concat!(env!("OUT_DIR"), "/asl.display.rs"));
 }
 
 pub const DEFAULT_AGENT_SOCKET: &str = "/mnt/asl/run/display/agent";

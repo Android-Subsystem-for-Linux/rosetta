@@ -1,5 +1,5 @@
-#ifndef ROSETTA_PA_LTDL_STUB_H
-#define ROSETTA_PA_LTDL_STUB_H
+#ifndef ASL_PA_LTDL_STUB_H
+#define ASL_PA_LTDL_STUB_H
 
 /* Embedded PulseAudio disables dynamic module loading (disallow_module_loading = true).
  * Provide minimal ltdl declarations so libpulsecore builds without GNU libtool/libltdl. */

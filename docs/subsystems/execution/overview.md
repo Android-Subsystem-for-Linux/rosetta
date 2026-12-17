@@ -79,7 +79,7 @@ flowchart TB
 
 | 依赖 | 职责与状态 |
 |---|---|
-| `rosetta-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接共享 `libmimalloc.so`，宿主与 Android 统一） |
+| `asl-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接共享 `libmimalloc.so`，宿主与 Android 统一） |
 | `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
 | `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` / `BpExecutorObserver` 与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |

@@ -17,7 +17,7 @@ const (
 	// eth0，none 只保留 lo。缺省为 sandbox。
 	NetworkAnnotation = "dev.gvisor.flag.network"
 	// PortsAnnotation 是逗号分隔的发布端口列表，格式见 ParsePorts。
-	PortsAnnotation = "dev.rosetta.network.ports"
+	PortsAnnotation = "dev.asl.network.ports"
 )
 
 // ParseNetwork 解析 NetworkAnnotation 的取值，返回是否启用网关。

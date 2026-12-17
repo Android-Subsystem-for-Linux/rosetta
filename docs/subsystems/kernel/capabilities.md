@@ -91,7 +91,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 
 ## 多容器沙箱
 
-OCI annotation `dev.rosetta.sandbox.multi-container=true` 为单个 Sentry 启用多容器沙箱模式，对标上游 `runsc` 的单沙箱多容器模型：
+OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多容器沙箱模式，对标上游 `runsc` 的单沙箱多容器模型：
 
 - 内核启动前对 `RootPIDNamespace` 调用 `ReserveInitTID()`，主容器与后续经 `CreateSubcontainer` 加入的子容器各自运行在独立的子 PID 命名空间内（也可在同沙箱内按目标容器 ID 共享 PID 或 IPC 命名空间）；`/proc` 与 `/dev/mqueue` 挂载绑定到对应容器的 PID/IPC 命名空间。
 - 所有容器共享该 Sentry 的初始网络命名空间（回环 `127.0.0.1`、已加入网卡、路由与发布端口），同时各自持有独立的 `MountNamespace`、`UTSNamespace`、`IPCNamespace` 与 `/<容器 ID>` cgroup 子目录。
@@ -105,8 +105,8 @@ Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核
 |---|---|---|
 | `/dev/shim` | A64 → x64 执行映像设备（始终注册） | [`/dev/shim` 执行接口](../execution/x64-compat.md#devshim-执行接口) |
 | `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
-| `/dev/dri/renderD128` | VirtIO-GPU DRM 渲染节点（字符设备 `226:128` 及只读 `/sys/dev/char/226:128` 拓扑，按 `dev.rosetta.virtgpu.socket` 注解启用） | [显示与图形架构](../media/architecture.md) |
-| `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0`、`/sys/dev/char/81:0` 及 `/sys/class/video4linux/video0`；当 `dev.rosetta.virtgpu.socket` 非空且 `virtgpu.QueryHostCaps` 探测到宿主具备 `HasVideoDecode` 能力时，自动派生同目录 `video` socket 路径启用） | [硬件视频解码](../media/video.md) |
+| `/dev/dri/renderD128` | VirtIO-GPU DRM 渲染节点（字符设备 `226:128` 及只读 `/sys/dev/char/226:128` 拓扑，按 `dev.asl.virtgpu.socket` 注解启用） | [显示与图形架构](../media/architecture.md) |
+| `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0`、`/sys/dev/char/81:0` 及 `/sys/class/video4linux/video0`；当 `dev.asl.virtgpu.socket` 非空且 `virtgpu.QueryHostCaps` 探测到宿主具备 `HasVideoDecode` 能力时，自动派生同目录 `video` socket 路径启用） | [硬件视频解码](../media/video.md) |
 
 ## NT 同步设备
 

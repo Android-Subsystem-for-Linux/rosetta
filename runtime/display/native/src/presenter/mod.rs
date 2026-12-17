@@ -20,9 +20,9 @@ pub(crate) mod surface_control_api;
 mod surface_control_slots;
 
 use crate::bridge::{
-    ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90, ROSETTA_TRANSFORM_FLIP_V,
-    ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180,
-    ROSETTA_TRANSFORM_ROT_270,
+    ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
+    ASL_TRANSFORM_FLIP_V_ROT_90, ASL_TRANSFORM_ROT_90, ASL_TRANSFORM_ROT_180,
+    ASL_TRANSFORM_ROT_270,
 };
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
@@ -36,7 +36,7 @@ use std::sync::Arc;
 use log::info;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-use crate::bridge::{FrameResult, RosettaComposeLayer};
+use crate::bridge::{AslComposeLayer, FrameResult};
 
 /// Maximum number of layers submitted directly as hardware `ASurfaceControl` overlays before
 /// falling back to a single-pass Tier 2 composition into an offscreen scanout `AHardwareBuffer`.
@@ -63,7 +63,7 @@ pub fn resolve_presenter_tier(override_value: Option<&str>) -> PresenterTier {
 /// Computes the 4 source texture coordinates `(u, v)` in top-down buffer UV space
 /// (`0,0` = top-left of buffer, `1,1` = bottom-right) corresponding to the 4 destination
 /// quad corners in order `[top-left, top-right, bottom-left, bottom-right]`, applying
-/// `transform` (`ANATIVEWINDOW_TRANSFORM_*` / `ROSETTA_TRANSFORM_*`).
+/// `transform` (`ANATIVEWINDOW_TRANSFORM_*` / `ASL_TRANSFORM_*`).
 pub fn layer_quad_uvs(u0: f32, v0: f32, u1: f32, v1: f32, transform: u32) -> [(f32, f32); 4] {
     let dest_corners = [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
     let mut out = [(0.0f32, 0.0f32); 4];
@@ -76,13 +76,13 @@ pub fn layer_quad_uvs(u0: f32, v0: f32, u1: f32, v1: f32, transform: u32) -> [(f
 
 fn dest_point_to_source_uv(transform: u32, dx: f32, dy: f32) -> (f32, f32) {
     match transform {
-        ROSETTA_TRANSFORM_FLIP_H => (1.0 - dx, dy),
-        ROSETTA_TRANSFORM_FLIP_V => (dx, 1.0 - dy),
-        ROSETTA_TRANSFORM_ROT_180 => (1.0 - dx, 1.0 - dy),
-        ROSETTA_TRANSFORM_ROT_90 => (dy, 1.0 - dx),
-        ROSETTA_TRANSFORM_FLIP_H_ROT_90 => (1.0 - dy, 1.0 - dx),
-        ROSETTA_TRANSFORM_FLIP_V_ROT_90 => (dy, dx),
-        ROSETTA_TRANSFORM_ROT_270 => (1.0 - dy, dx),
+        ASL_TRANSFORM_FLIP_H => (1.0 - dx, dy),
+        ASL_TRANSFORM_FLIP_V => (dx, 1.0 - dy),
+        ASL_TRANSFORM_ROT_180 => (1.0 - dx, 1.0 - dy),
+        ASL_TRANSFORM_ROT_90 => (dy, 1.0 - dx),
+        ASL_TRANSFORM_FLIP_H_ROT_90 => (1.0 - dy, 1.0 - dx),
+        ASL_TRANSFORM_FLIP_V_ROT_90 => (dy, dx),
+        ASL_TRANSFORM_ROT_270 => (1.0 - dy, dx),
         _ => (dx, dy),
     }
 }
@@ -106,7 +106,7 @@ pub trait FramePresenter {
     fn present(
         &mut self,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         width: i32,
         height: i32,
         vsync_time_ns: u64,
@@ -120,10 +120,9 @@ pub trait FramePresenter {
 pub fn create_presenter(
     ahb_2d: Arc<ahb_2d::Native2dStore>,
 ) -> Result<Box<dyn FramePresenter>, String> {
-    let api_level = rosetta_ndk_compat::system::device_api_level();
-    let prop_override =
-        rosetta_ndk_compat::system::read_system_property(c"debug.rosetta.presenter");
-    let env_override = std::env::var("ROSETTA_PRESENTER").ok();
+    let api_level = asl_ndk_compat::system::device_api_level();
+    let prop_override = asl_ndk_compat::system::read_system_property(c"debug.asl.presenter");
+    let env_override = std::env::var("ASL_PRESENTER").ok();
     let override_str = prop_override.as_deref().or(env_override.as_deref());
 
     match resolve_presenter_tier(override_str) {
@@ -173,22 +172,22 @@ mod tests {
         );
         // Flip V: top samples bottom (v=1), bottom samples top (v=0)
         assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ROSETTA_TRANSFORM_FLIP_V),
+            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_FLIP_V),
             [(0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0)]
         );
         // Rot 90 CW: dest TL (0,0) shows source BL (0,1); dest TR (1,0) shows source TL (0,0)
         assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ROSETTA_TRANSFORM_ROT_90),
+            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_ROT_90),
             [(0.0, 1.0), (0.0, 0.0), (1.0, 1.0), (1.0, 0.0)]
         );
         // Rot 270 CW: dest TL (0,0) shows source TR (1,0); dest TR (1,0) shows source BR (1,1)
         assert_eq!(
-            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ROSETTA_TRANSFORM_ROT_270),
+            layer_quad_uvs(0.0, 0.0, 1.0, 1.0, ASL_TRANSFORM_ROT_270),
             [(1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (0.0, 1.0)]
         );
         // Sub-crop [0.25..0.75, 0.5..1.0] with Flip H
         assert_eq!(
-            layer_quad_uvs(0.25, 0.5, 0.75, 1.0, ROSETTA_TRANSFORM_FLIP_H),
+            layer_quad_uvs(0.25, 0.5, 0.75, 1.0, ASL_TRANSFORM_FLIP_H),
             [(0.75, 0.5), (0.25, 0.5), (0.75, 1.0), (0.25, 1.0)]
         );
     }

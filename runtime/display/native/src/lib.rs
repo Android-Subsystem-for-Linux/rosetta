@@ -44,7 +44,7 @@ pub use video::protocol::NativeVideoCodecCap;
 pub use video::server::NativeVideoInputMeta;
 
 #[global_allocator]
-static GLOBAL_ALLOCATOR: rosetta_mimalloc::MiMalloc = rosetta_mimalloc::MiMalloc;
+static GLOBAL_ALLOCATOR: asl_mimalloc::MiMalloc = asl_mimalloc::MiMalloc;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
 uniffi::setup_scaffolding!();
@@ -57,7 +57,7 @@ pub(crate) fn init_android_logger() {
         android_logger::init_once(
             android_logger::Config::default()
                 .with_max_level(log::LevelFilter::Info)
-                .with_tag("RosettaDisplay"),
+                .with_tag("AslDisplay"),
         );
     });
 }

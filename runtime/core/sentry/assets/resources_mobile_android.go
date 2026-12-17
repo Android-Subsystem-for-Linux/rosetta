@@ -1,4 +1,4 @@
-//go:build android && rosetta_mobile_assets
+//go:build android && asl_mobile_assets
 
 package assets
 

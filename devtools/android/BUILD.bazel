@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 kt_android_module(
     name = "devtools",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.devtools",
+    custom_package = "com.github.asl.devtools",
     enable_serialization = True,
     ksp_plugins = [
         "//framework/binder/ksp",

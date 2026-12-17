@@ -12,11 +12,11 @@ fn main() {
     compile_agent_proto();
     generate_libyuv_bindings();
 
-    println!("cargo:rerun-if-env-changed=ROSETTA_GFXSTREAM_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=ASL_GFXSTREAM_LIB_DIR");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
         && env::var_os("CARGO_FEATURE_ANDROID_DISPLAY").is_some()
     {
-        if let Some(lib_dir) = env::var_os("ROSETTA_GFXSTREAM_LIB_DIR") {
+        if let Some(lib_dir) = env::var_os("ASL_GFXSTREAM_LIB_DIR") {
             println!(
                 "cargo:rustc-link-search=native={}",
                 PathBuf::from(lib_dir).display()
@@ -44,26 +44,26 @@ fn compile_agent_proto() {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| manifest_dir.clone());
     let proto_root = resolve_path(
-        env::var_os("ROSETTA_PROTO_ROOT")
+        env::var_os("ASL_PROTO_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace.join("contracts/proto")),
     );
     let agent_proto = resolve_path(
-        env::var_os("ROSETTA_AGENT_PROTO")
+        env::var_os("ASL_AGENT_PROTO")
             .map(PathBuf::from)
-            .unwrap_or_else(|| proto_root.join("rosetta/display/agent.proto")),
+            .unwrap_or_else(|| proto_root.join("asl/display/agent.proto")),
     );
     println!("cargo:rerun-if-changed={}", agent_proto.display());
     println!("cargo:rerun-if-env-changed=PROTOC");
-    println!("cargo:rerun-if-env-changed=ROSETTA_PROTO_ROOT");
-    println!("cargo:rerun-if-env-changed=ROSETTA_AGENT_PROTO");
+    println!("cargo:rerun-if-env-changed=ASL_PROTO_ROOT");
+    println!("cargo:rerun-if-env-changed=ASL_AGENT_PROTO");
 
     let mut cfg = prost_build::Config::new();
     if let Some(protoc) = env::var_os("PROTOC") {
         cfg.protoc_executable(resolve_path(PathBuf::from(protoc)));
     }
     cfg.compile_protos(&[agent_proto], &[proto_root])
-        .expect("compile rosetta/display/agent.proto");
+        .expect("compile asl/display/agent.proto");
 }
 
 fn env_path(key: &str) -> PathBuf {
@@ -173,8 +173,8 @@ fn generate_android_bindings() {
     println!("cargo:rerun-if-changed={}", bridge_h.display());
     android_bindgen(&target_arg, &sysroot_arg)
         .header(bridge_h.to_str().expect("UTF-8 ANDROID_WINDOW_BRIDGE_H"))
-        .allowlist_function("rosetta_(gfxstream|adrenotools)_.*")
-        .allowlist_type("RosettaExternalAhb.*")
+        .allowlist_function("asl_(gfxstream|adrenotools)_.*")
+        .allowlist_type("AslExternalAhb.*")
         .generate()
         .expect("generate android_window_bridge bindings")
         .write_to_file(out_dir.join("android_window_bridge_sys.rs"))

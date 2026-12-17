@@ -52,8 +52,8 @@ type ExecSessionCompletion interface {
 	Reject(msg string, canceled bool)
 }
 
-// Host runs the Rosetta containers that back containerd tasks. Container IDs
-// are Rosetta container IDs. FDs passed to Host belong to the callee.
+// Host runs the ASL containers that back containerd tasks. Container IDs
+// are ASL container IDs. FDs passed to Host belong to the callee.
 type Host interface {
 	// CreateAsync creates a container from an OCI spec and an encoded hosted
 	// Rootfs, and resolves with the Sentry PID. When sandboxID is non-empty, the
@@ -269,7 +269,7 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 		return nil, err
 	}
 	daemon.SetAnnotationLabelFilter(func(key string) bool {
-		return strings.HasPrefix(key, "dev.rosetta.")
+		return strings.HasPrefix(key, "dev.asl.")
 	})
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
@@ -347,7 +347,7 @@ func writeConfig(root string) (string, error) {
 	if err := os.MkdirAll(dropIns, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dropIns, "00-rosetta.toml"), []byte(containerdConfig), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropIns, "00-asl.toml"), []byte(containerdConfig), 0o600); err != nil {
 		return "", err
 	}
 	configFile := filepath.Join(root, "daemon.json")

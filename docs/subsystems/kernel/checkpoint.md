@@ -21,8 +21,8 @@ flowchart TB
 ## 命令
 
 ```sh
-devtools --device "$DEVICE_SERIAL" runsc checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-devtools --device "$DEVICE_SERIAL" runsc restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo2
+devtools --device "$DEVICE_SERIAL" runsc checkpoint --image-path /data/user/0/com.github.asl.rosetta/files/checkpoints/demo demo
+devtools --device "$DEVICE_SERIAL" runsc restore --bundle ./bundle --image-path /data/user/0/com.github.asl.rosetta/files/checkpoints/demo demo2
 ```
 
 | 命令与选项 | 行为 |
@@ -40,7 +40,7 @@ devtools --device "$DEVICE_SERIAL" runsc restore --bundle ./bundle --image-path 
 
 ```sh
 devtools runsc statefile --list ./checkpoint.img
-devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
+devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 ```
 
 内核装载失败时，新建的 sentry 终止并回收部分加载的内核和宿主资源，目标容器进入 stopped；更正镜像后须创建新容器恢复。保存侧容器与已有镜像不受恢复失败影响。
@@ -76,7 +76,7 @@ devtools runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | 地址容量 | 恢复前承诺镜像记录的逻辑地址上限；新 executor 的容量不足时 restore 失败 |
 | 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 decorfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
 | 多容器沙箱 | 沙箱内存在子容器（`len(r.subs) > 0`）时不支持 checkpoint，直接报错返回 |
-| 显示与 virtgpu | 开启 `dev.rosetta.display=true` 或 `dev.rosetta.virtgpu.socket` 的容器不支持 checkpoint，直接报错返回 |
+| 显示与 virtgpu | 开启 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 的容器不支持 checkpoint，直接报错返回 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
 | 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |

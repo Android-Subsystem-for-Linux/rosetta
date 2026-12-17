@@ -7,7 +7,7 @@ use std::ops::Range;
 
 #[allow(clippy::all, clippy::pedantic, clippy::nursery)]
 mod generated {
-    include!(concat!(env!("OUT_DIR"), "/rosetta.hosted.rs"));
+    include!(concat!(env!("OUT_DIR"), "/asl.hosted.rs"));
 }
 
 pub use generated::{

@@ -38,11 +38,11 @@ void setVulkanLibraryHandle(void* handle);
 }  // namespace host
 }  // namespace gfxstream
 
-#define ROSETTA_EXPORT __attribute__((visibility("default")))
+#define ASL_EXPORT __attribute__((visibility("default")))
 
 extern "C" {
 
-ROSETTA_EXPORT int32_t rosetta_gfxstream_open_color_buffer(uint32_t cb_handle) {
+ASL_EXPORT int32_t asl_gfxstream_open_color_buffer(uint32_t cb_handle) {
   if (cb_handle == 0) {
     return -1;
   }
@@ -53,7 +53,7 @@ ROSETTA_EXPORT int32_t rosetta_gfxstream_open_color_buffer(uint32_t cb_handle) {
   return fb->openColorBuffer(cb_handle) == 0 ? 0 : -1;
 }
 
-ROSETTA_EXPORT void rosetta_gfxstream_close_color_buffer(uint32_t cb_handle) {
+ASL_EXPORT void asl_gfxstream_close_color_buffer(uint32_t cb_handle) {
   if (cb_handle == 0) {
     return;
   }
@@ -64,7 +64,7 @@ ROSETTA_EXPORT void rosetta_gfxstream_close_color_buffer(uint32_t cb_handle) {
   fb->closeColorBuffer(cb_handle);
 }
 
-ROSETTA_EXPORT void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle) {
+ASL_EXPORT void* asl_gfxstream_acquire_ahb(uint32_t cb_handle) {
   if (cb_handle == 0) {
     return nullptr;
   }
@@ -96,8 +96,8 @@ ROSETTA_EXPORT void* rosetta_gfxstream_acquire_ahb(uint32_t cb_handle) {
   return ahb;
 }
 
-ROSETTA_EXPORT int32_t rosetta_gfxstream_get_device_info(const char** vendor, const char** renderer,
-                                                         const char** version) {
+ASL_EXPORT int32_t asl_gfxstream_get_device_info(const char** vendor, const char** renderer,
+                                                 const char** version) {
   if (!vendor || !renderer || !version) {
     return -1;
   }
@@ -109,11 +109,11 @@ ROSETTA_EXPORT int32_t rosetta_gfxstream_get_device_info(const char** vendor, co
   return 0;
 }
 
-ROSETTA_EXPORT void rosetta_gfxstream_set_vulkan_loader(void* dlopen_handle) {
+ASL_EXPORT void asl_gfxstream_set_vulkan_loader(void* dlopen_handle) {
   gfxstream::host::vk::setVulkanLibraryHandle(dlopen_handle);
 }
 
-ROSETTA_EXPORT void rosetta_gfxstream_set_env(const char* key, const char* value) {
+ASL_EXPORT void asl_gfxstream_set_env(const char* key, const char* value) {
   if (!key || key[0] == '\0') {
     return;
   }
@@ -122,7 +122,7 @@ ROSETTA_EXPORT void rosetta_gfxstream_set_env(const char* key, const char* value
 
 namespace {
 std::mutex gExternalAhbMutex;
-RosettaExternalAhbResolver gExternalAhbResolver = nullptr;
+AslExternalAhbResolver gExternalAhbResolver = nullptr;
 void* gExternalAhbOpaque = nullptr;
 
 bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
@@ -132,7 +132,7 @@ bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
   if (!resolver || !out) {
     return false;
   }
-  RosettaExternalAhbInfo info = {nullptr, 0, 0, 0, -1};
+  AslExternalAhbInfo info = {nullptr, 0, 0, 0, -1};
   if (!resolver(gExternalAhbOpaque, handle, &info) || !info.ahb) {
     return false;
   }
@@ -145,8 +145,8 @@ bool dispatchExternalAhbResolver(void* /*opaque*/, uint32_t handle,
 }
 }  // namespace
 
-ROSETTA_EXPORT void rosetta_gfxstream_set_external_ahb_resolver(RosettaExternalAhbResolver resolver,
-                                                                void* opaque) {
+ASL_EXPORT void asl_gfxstream_set_external_ahb_resolver(AslExternalAhbResolver resolver,
+                                                        void* opaque) {
   if (resolver) {
     {
       std::lock_guard<std::mutex> lock(gExternalAhbMutex);
@@ -163,10 +163,10 @@ ROSETTA_EXPORT void rosetta_gfxstream_set_external_ahb_resolver(RosettaExternalA
   }
 }
 
-ROSETTA_EXPORT void* rosetta_adrenotools_open_libvulkan(const char* hook_lib_dir,
-                                                        const char* custom_driver_dir,
-                                                        const char* custom_driver_name,
-                                                        void** out_get_instance_proc_addr) {
+ASL_EXPORT void* asl_adrenotools_open_libvulkan(const char* hook_lib_dir,
+                                                const char* custom_driver_dir,
+                                                const char* custom_driver_name,
+                                                void** out_get_instance_proc_addr) {
   if (!hook_lib_dir || !custom_driver_dir || !custom_driver_name) {
     return nullptr;
   }

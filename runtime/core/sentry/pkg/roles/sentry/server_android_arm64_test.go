@@ -13,7 +13,7 @@ import (
 
 // gomobile redirects stdout/stderr to asynchronous logcat pipes during init.
 // The standalone device test explicitly requests a synchronous result file.
-var resultPath = flag.String("rosetta-test-output", "", "standalone device test output file")
+var resultPath = flag.String("asl-test-output", "", "standalone device test output file")
 
 func TestMain(m *testing.M) {
 	flag.Parse()

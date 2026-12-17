@@ -46,7 +46,7 @@ import (
 // MultiContainerAnnotation enables isolated per-container child PID namespaces
 // with ReserveInitTID on the root PID namespace, so subcontainers can join this
 // Sentry and survive the root container's exit.
-const MultiContainerAnnotation = "dev.rosetta.sandbox.multi-container"
+const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
 
 var initGlobal struct {
 	once sync.Once
@@ -123,11 +123,11 @@ type Runtime struct {
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
-	fd, err := memutil.CreateMemFD("rosetta-sentry-memory", 0)
+	fd, err := memutil.CreateMemFD("asl-sentry-memory", 0)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), "rosetta-sentry-memory")
+	file := os.NewFile(uintptr(fd), "asl-sentry-memory")
 	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
 	if err != nil {
 		_ = file.Close()
@@ -208,7 +208,7 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.PortsAnnotation, err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.rosetta.network.extra-nics"]; ok {
+	if raw, ok := spec.Annotations["dev.asl.network.extra-nics"]; ok {
 		opts.network.extraNICs, err = strconv.Atoi(raw)
 		if err != nil || opts.network.extraNICs < 0 {
 			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
@@ -223,9 +223,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.rosetta.allow-suid"]; ok {
+	if raw, ok := spec.Annotations["dev.asl.allow-suid"]; ok {
 		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
-			return opts, fmt.Errorf("boot: dev.rosetta.allow-suid annotation: %w", err)
+			return opts, fmt.Errorf("boot: dev.asl.allow-suid annotation: %w", err)
 		}
 	}
 	if raw, ok := spec.Annotations[MultiContainerAnnotation]; ok {
@@ -233,7 +233,7 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.rosetta.virtgpu.socket"]; ok {
+	if raw, ok := spec.Annotations["dev.asl.virtgpu.socket"]; ok {
 		opts.virtgpuSocket = raw
 	}
 	return opts, nil

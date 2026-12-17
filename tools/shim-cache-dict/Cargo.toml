@@ -10,5 +10,5 @@ name = "shim-cache-dict"
 path = "src/main.rs"
 
 [dependencies]
-rosetta-zstd = { path = "../../framework/zstd", features = ["dict-builder"] }
+asl-zstd = { path = "../../framework/zstd", features = ["dict-builder"] }
 shim = { path = "../../runtime/core/shim" }

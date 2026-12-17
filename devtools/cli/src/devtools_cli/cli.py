@@ -19,7 +19,7 @@ from .platform_util import CancelToken
     name="devtools",
     cls=GoFlagGroup,
     invoke_without_command=True,
-    help="Rosetta 宿主机命令行工具：提供 devtools docker 隧道、devtools runsc 容器管理与 devtools display 显示控制。",
+    help="ASL 宿主机命令行工具：提供 devtools docker 隧道、devtools runsc 容器管理与 devtools display 显示控制。",
 )
 @click.option(
     "--device",

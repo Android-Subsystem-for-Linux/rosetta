@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**容器开启 `--label dev.rosetta.display=true` 且宿主设备存在硬件视频解码器时，Rosetta 通过 V4L2 M2M 状态解码节点 `/dev/video0` 与 VA-API 驱动 `asl_drv_video.so` 提供端到端零拷贝硬件视频解码：客体压缩码流经 UniFFI `&mut [u8]` 零拷贝填入 Android `MediaCodec` 原生 `DirectByteBuffer`，硬件解码出的 `NV12`/`P010` 帧直接落入 NDK `AImageReader` 的 `AHardwareBuffer`，并经 `zwp_linux_dmabuf_v1` 交由 Tier 1 `ASurfaceControl` HWC `DEVICE` Overlay 直接扫描输出。** 整体架构见 [图形与媒体架构](architecture.md)，真机 PSNR 与 CPU 卸载实测见 [图形与桌面渲染实测](../../results/graphics-and-desktop.md)。
+**容器开启 `--label dev.asl.display=true` 且宿主设备存在硬件视频解码器时，Rosetta 通过 V4L2 M2M 状态解码节点 `/dev/video0` 与 VA-API 驱动 `asl_drv_video.so` 提供端到端零拷贝硬件视频解码：客体压缩码流经 UniFFI `&mut [u8]` 零拷贝填入 Android `MediaCodec` 原生 `DirectByteBuffer`，硬件解码出的 `NV12`/`P010` 帧直接落入 NDK `AImageReader` 的 `AHardwareBuffer`，并经 `zwp_linux_dmabuf_v1` 交由 Tier 1 `ASurfaceControl` HWC `DEVICE` Overlay 直接扫描输出。** 整体架构见 [图形与媒体架构](architecture.md)，真机 PSNR 与 CPU 卸载实测见 [图形与桌面渲染实测](../../results/graphics-and-desktop.md)。
 
 ```mermaid
 flowchart TB
@@ -35,7 +35,7 @@ flowchart TB
 
 ## 支持范围与硬件探测规则
 
-`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/rosetta/sys/display/VideoDecoderHost.kt`）在 `DisplayRole` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
+`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/asl/sys/display/VideoDecoderHost.kt`）在 `DisplayRole` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出像素格式 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ flowchart TB
 
 只有当至少探测到一个硬件解码器且 `VideoServer` 成功监听 `<dir>/video` 时，宿主才在 Kumquat `QUERY_HOST_CAPS` 中置位 `HOST_CAP_VIDEO_DECODE`：
 
-- Sentry 仅在容器声明 `--label dev.rosetta.display=true` 且宿主具备 `HOST_CAP_VIDEO_DECODE` 时创建 `/dev/video0`（字符设备 `81:0`）并注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`；
+- Sentry 仅在容器声明 `--label dev.asl.display=true` 且宿主具备 `HOST_CAP_VIDEO_DECODE` 时创建 `/dev/video0`（字符设备 `81:0`）并注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/graphics/lib/dri`；
 - 非显示容器或无硬件解码器的设备均不暴露 `/dev/video0` 与 VA-API 环境变量。
 
 ## 关键零拷贝与稳定性机制

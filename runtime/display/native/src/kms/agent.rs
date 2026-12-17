@@ -1,5 +1,5 @@
 //! Host bridge to guest `asl-guest-agent` processes over `<socketDir>/s/agent` (`AF_UNIX` +
-//! `SOCK_STREAM`), exchanging 4-byte little-endian length-prefixed `rosetta.display` protobuf
+//! `SOCK_STREAM`), exchanging 4-byte little-endian length-prefixed `asl.display` protobuf
 //! frames for native Android IME, bidirectional clipboard, idle-inhibit wakelock, and manual OSK
 //! toggle. Supports multiple concurrent guest connections (e.g. primary clipboard/XIM agent alongside
 //! KWin's `--kwin-im` or IBus's `--ibus` subprocess).
@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 use super::KmsEvents;
 
 pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/rosetta.display.rs"));
+    include!(concat!(env!("OUT_DIR"), "/asl.display.rs"));
 }
 
 const MAX_AGENT_FRAME_BYTES: usize = 16 * 1024 * 1024;

@@ -1,7 +1,7 @@
 #if defined(__ANDROID__) && defined(__aarch64__)
 
-#include <aidl/com/github/rosetta/sys/core/ExecutorAttachResult.h>
-#include <aidl/com/github/rosetta/sys/core/IExecutor.h>
+#include <aidl/com/github/asl/sys/core/ExecutorAttachResult.h>
+#include <aidl/com/github/asl/sys/core/IExecutor.h>
 #include <android/binder_auto_utils.h>
 #include <android/binder_ibinder.h>
 #include <fcntl.h>
@@ -22,8 +22,8 @@
 
 namespace {
 
-using ::aidl::com::github::rosetta::sys::core::ExecutorAttachResult;
-using ::aidl::com::github::rosetta::sys::core::IExecutor;
+using ::aidl::com::github::asl::sys::core::ExecutorAttachResult;
+using ::aidl::com::github::asl::sys::core::IExecutor;
 
 // Wraps a caller-owned file descriptor in ScopedFileDescriptor for the duration
 // of a synchronous Binder call without transferring close ownership to C++.
@@ -189,8 +189,8 @@ ClientHolder* unwrap_holder(uintptr_t client, char* err_buf, size_t err_cap) {
 
 extern "C" {
 
-int rosetta_binder_open(uintptr_t raw_binder, int wake_eventfd, uintptr_t* out_client,
-                        char* err_buf, size_t err_cap) {
+int asl_binder_open(uintptr_t raw_binder, int wake_eventfd, uintptr_t* out_client, char* err_buf,
+                    size_t err_cap) {
   *out_client = 0;
   if (raw_binder == 0) {
     set_error(err_buf, err_cap, "null executor AIBinder");
@@ -238,10 +238,10 @@ int rosetta_binder_open(uintptr_t raw_binder, int wake_eventfd, uintptr_t* out_c
   return 0;
 }
 
-int rosetta_binder_attach(uintptr_t client, const uint8_t* config, int32_t config_len,
-                          int memory_fd, int kill_fd, uint8_t** out_ready, int32_t* out_ready_len,
-                          int* out_proc_fd_dir, int* out_proc_limits_fd, char* err_buf,
-                          size_t err_cap) {
+int asl_binder_attach(uintptr_t client, const uint8_t* config, int32_t config_len, int memory_fd,
+                      int kill_fd, uint8_t** out_ready, int32_t* out_ready_len,
+                      int* out_proc_fd_dir, int* out_proc_limits_fd, char* err_buf,
+                      size_t err_cap) {
   *out_ready = nullptr;
   *out_ready_len = 0;
   *out_proc_fd_dir = -1;
@@ -292,8 +292,8 @@ int rosetta_binder_attach(uintptr_t client, const uint8_t* config, int32_t confi
   return 0;
 }
 
-int rosetta_binder_create_thread(uintptr_t client, uint32_t thread_id, int interrupt_fd,
-                                 int32_t* out_tid, char* err_buf, size_t err_cap) {
+int asl_binder_create_thread(uintptr_t client, uint32_t thread_id, int interrupt_fd,
+                             int32_t* out_tid, char* err_buf, size_t err_cap) {
   *out_tid = 0;
   ClientHolder* holder = unwrap_holder(client, err_buf, err_cap);
   if (holder == nullptr) {
@@ -311,9 +311,9 @@ int rosetta_binder_create_thread(uintptr_t client, uint32_t thread_id, int inter
   return 0;
 }
 
-int rosetta_binder_files_updated(uintptr_t client, const uint8_t* update, int32_t update_len,
-                                 const int* fds, int32_t fds_len, uint64_t* out_applied,
-                                 char* err_buf, size_t err_cap) {
+int asl_binder_files_updated(uintptr_t client, const uint8_t* update, int32_t update_len,
+                             const int* fds, int32_t fds_len, uint64_t* out_applied, char* err_buf,
+                             size_t err_cap) {
   *out_applied = 0;
   if (update_len < 0 || fds_len < 0) {
     set_error(err_buf, err_cap, "negative filesUpdated payload length");
@@ -343,8 +343,8 @@ int rosetta_binder_files_updated(uintptr_t client, const uint8_t* update, int32_
   return 0;
 }
 
-int rosetta_binder_set_process_name(uintptr_t client, const uint8_t* name, int32_t name_len,
-                                    char* err_buf, size_t err_cap) {
+int asl_binder_set_process_name(uintptr_t client, const uint8_t* name, int32_t name_len,
+                                char* err_buf, size_t err_cap) {
   if (name_len < 0) {
     set_error(err_buf, err_cap, "negative process name length");
     return -1;
@@ -365,7 +365,7 @@ int rosetta_binder_set_process_name(uintptr_t client, const uint8_t* name, int32
   return 0;
 }
 
-int rosetta_binder_is_dead(uintptr_t client) {
+int asl_binder_is_dead(uintptr_t client) {
   auto* holder = reinterpret_cast<ClientHolder*>(client);
   if (holder == nullptr || holder->death == nullptr) {
     return 1;
@@ -374,7 +374,7 @@ int rosetta_binder_is_dead(uintptr_t client) {
   return (holder->death->dead || holder->death->closed) ? 1 : 0;
 }
 
-void rosetta_binder_close(uintptr_t client) {
+void asl_binder_close(uintptr_t client) {
   auto* holder = reinterpret_cast<ClientHolder*>(client);
   if (holder == nullptr) {
     return;

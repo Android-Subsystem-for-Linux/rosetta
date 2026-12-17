@@ -10,13 +10,13 @@
 
 ```mermaid
 flowchart LR
-    subgraph Guest["Linux 容器（--label dev.rosetta.inference=true）"]
+    subgraph Guest["Linux 容器（--label dev.asl.inference=true）"]
         App["程序 + 官方 ORT ≥ 1.24"] --> Ep["libasl_ort_ep.so"]
         App --> Cpu["客体 CPU EP（回落）"]
     end
     Ep -->|"/mnt/asl/run/inference/server<br/>SEQPACKET + memfd"| Srv
     subgraph Host["InferenceRole（独立常驻 Worker）"]
-        Srv["librosetta_inference.so"] -->|"高通"| Qnn["ORT QNN 构建 → HTP"]
+        Srv["libasl_inference.so"] -->|"高通"| Qnn["ORT QNN 构建 → HTP"]
         Srv -->|"其他"| Nnapi["ORT 标准构建 → NNAPI"]
     end
 ```
@@ -34,12 +34,12 @@ flowchart LR
 
 | 组件 | 位置 | 职责 |
 | --- | --- | --- |
-| 协议 | `contracts/proto/rosetta/inference/inference.proto` | 宿主与客体唯一的控制面定义（§3） |
-| 宿主原生服务 | `runtime/inference/native/` → `librosetta_inference.so` | 监听 socket、选后端、`dlopen` ORT、执行会话 |
-| 宿主 Worker | `runtime/inference/android/`（包 `com.github.rosetta.sys.inference`） | `InferenceRole`：`RoleKey("inference")`、`retainSelf = true`，与 `AudioRole` 同型 |
+| 协议 | `contracts/proto/asl/inference/inference.proto` | 宿主与客体唯一的控制面定义（§3） |
+| 宿主原生服务 | `runtime/inference/native/` → `libasl_inference.so` | 监听 socket、选后端、`dlopen` ORT、执行会话 |
+| 宿主 Worker | `runtime/inference/android/`（包 `com.github.asl.sys.inference`） | `InferenceRole`：`RoleKey("inference")`、`retainSelf = true`，与 `AudioRole` 同型 |
 | 客体插件 EP | `guest/inference/` → `/mnt/asl/opt/inference/lib/libasl_ort_ep.so` | 向客体 ORT 报告虚拟 NPU、整图认领、转发执行 |
 | 客体诊断 CLI | `/mnt/asl/opt/inference/bin/asl-inference-info` | 打印宿主后端与 SoC |
-| 引擎 | `runtime/core/sentry/pkg/engine/runtime.go` | 标签 `dev.rosetta.inference=true` 时只读挂载 socket 目录 |
+| 引擎 | `runtime/core/sentry/pkg/engine/runtime.go` | 标签 `dev.asl.inference=true` 时只读挂载 socket 目录 |
 
 一次会话的流程：
 
@@ -85,7 +85,7 @@ runtime/inference/
 │   ├── consumer-rules.pro          # 照抄音频的 JNA/UniFFI 规则
 │   └── src/main/
 │       ├── AndroidManifest.xml     # <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
-│       └── kotlin/com/github/rosetta/sys/inference/
+│       └── kotlin/com/github/asl/sys/inference/
 │           ├── InferenceRole.kt    # @AutoService(RoleFactory::class)
 │           ├── InferenceControl.kt # @BinderService：socketPath()、caps()
 │           └── InferenceSession.kt # 原生服务句柄，挂在 Role 作用域
@@ -121,7 +121,7 @@ runtime/inference/
 
 1. `dlopen("libcdsprpc.so")` 成功即视为高通。加载 `libonnxruntime_qnn.so`，QNN EP 选项 `backend_path=libQnnHtp.so`，初始化失败则报告无后端。API 29/30 没有 `ro.soc.*`，所以不用平台名列表判断；`ro.soc.manufacturer`、`ro.soc.model`、`ro.board.platform` 只写进 `Caps.soc` 供诊断。
 2. 其他 SoC：用 NDK `ANeuralNetworks_getDeviceCount`/`ANeuralNetworksDevice_getName` 枚举设备并排除 `nnapi-reference`。还有设备就加载 `libonnxruntime.so`，会话启用 NNAPI EP 并设 `NNAPI_FLAG_CPU_DISABLED`；没有设备就报告无后端。
-3. 一个进程只加载一个 ORT 构建。两者 SONAME 都是 `libonnxruntime.so`，按文件名 `dlopen`。`librosetta_inference.so` 不对 ORT 建 `DT_NEEDED`，只经 `dlsym("OrtGetApiBase")` 取函数表，请求 `ORT_API_VERSION` 29，bindgen 用 `onnxruntime-android-qnn-1.29.0` AAR 的 `headers/`。
+3. 一个进程只加载一个 ORT 构建。两者 SONAME 都是 `libonnxruntime.so`，按文件名 `dlopen`。`libasl_inference.so` 不对 ORT 建 `DT_NEEDED`，只经 `dlsym("OrtGetApiBase")` 取函数表，请求 `ORT_API_VERSION` 29，bindgen 用 `onnxruntime-android-qnn-1.29.0` AAR 的 `headers/`。
 
 ### 2.4 QNN 落盘与编译缓存（Phase 2）
 
@@ -137,19 +137,19 @@ runtime/inference/
 
 ---
 
-## 3. 协议（`contracts/proto/rosetta/inference/inference.proto`）
+## 3. 协议（`contracts/proto/asl/inference/inference.proto`）
 
 - 每条 `SOCK_SEQPACKET` 报文恰好一个 `Request` 或 `Response`，上限 64 KiB；模型、权重和张量全部放在 `SCM_RIGHTS` 附带的 memfd 里。
 - 宿主与客体出自同一 APK，不做版本协商。宿主遇到未知枚举、越界偏移、缺封印时一律返回 `STATUS_INVALID_ARGUMENT`。
 - **memfd 必须先发后写**：Sentry 在第一次发送客体 memfd 时新建宿主 memfd，并把已有内容整份拷过去（`3rdparty/gvisor/pkg/sentry/fsimpl/tmpfs/regular_file.go` 的 `prepareHostMemFD`），之后客体映射直接落在宿主 memfd 上。先写后发会多一次全量拷贝。
-- 接入方式照 `contracts/proto/rosetta/display/agent.proto`：加进 `contracts/proto/BUILD.bazel` 的 `exports_files`，两侧 Rust 用 `prost-build` + `//bazel/rules:protoc` 生成。
+- 接入方式照 `contracts/proto/asl/display/agent.proto`：加进 `contracts/proto/BUILD.bazel` 的 `exports_files`，两侧 Rust 用 `prost-build` + `//bazel/rules:protoc` 生成。
 
 ```protobuf
 syntax = "proto3";
 
-package rosetta.inference;
+package asl.inference;
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/inference;inferencepb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/inference;inferencepb";
 
 message Request {
   uint64 id = 1;
@@ -314,7 +314,7 @@ C/C++ 用 `OrtApi::RegisterExecutionProviderLibrary` + `SessionOptionsAppendExec
 | 文件 | 改动 |
 | --- | --- |
 | `runtime/core/sentry/assets/resources.go` | 新增 `InferenceRunMount = RunMountPath + "/inference"` |
-| `runtime/core/sentry/pkg/engine/runtime.go` | 新增 `inferenceAnnotation = "dev.rosetta.inference"` 与 `configureInference`，照 `configureAudio`：值只认 `true`/`false`；建 `<dataDir>/files/inference`（0700）与 `.../inference/run`（0755）；以 `bind,ro` 挂到 `/mnt/asl/run/inference`；更新 `sentrySpec` 的注释。不注入环境变量，`exec.go` 不改。 |
+| `runtime/core/sentry/pkg/engine/runtime.go` | 新增 `inferenceAnnotation = "dev.asl.inference"` 与 `configureInference`，照 `configureAudio`：值只认 `true`/`false`；建 `<dataDir>/files/inference`（0700）与 `.../inference/run`（0755）；以 `bind,ro` 挂到 `/mnt/asl/run/inference`；更新 `sentrySpec` 的注释。不注入环境变量，`exec.go` 不改。 |
 | `app/BUILD.bazel` | `mnt_erofs.empty_dirs` 加 `"run/inference"`；`layers` 加 `"//guest/inference:payload": "opt/inference"`；`_NATIVE_LIBS`、`_STORED_ASSET_FILES`（`skel.tar.zst`）、`_COMPRESSED_ASSET_FILES`（许可证）与应用依赖按 §5.2 登记 |
 
 ### 5.2 APK 内容
@@ -323,7 +323,7 @@ APK 审计（`bazel/rules/apk_audit.py`）要求 `lib/` 下全是 ELF64、`PT_LO
 
 | APK 路径 | 来源 | 阶段 |
 | --- | --- | --- |
-| `lib/arm64-v8a/librosetta_inference.so` | `//runtime/inference/native`，共享 `libc++_shared.so`、`libmimalloc.so`（Phase 2 另共享 `libzstd.so`） | 1 |
+| `lib/arm64-v8a/libasl_inference.so` | `//runtime/inference/native`，共享 `libc++_shared.so`、`libmimalloc.so`（Phase 2 另共享 `libzstd.so`） | 1 |
 | `lib/arm64-v8a/libonnxruntime.so` | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`（36.3 MB，CPU/XNNPACK/NNAPI） | 1 |
 | `lib/arm64-v8a/libonnxruntime_qnn.so` | `com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0` 的 `libonnxruntime.so` 改名（24.0 MB，CPU/QNN） | 2 |
 | `lib/arm64-v8a/libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81}Stub.so` | `com.qualcomm.qti:qnn-runtime:2.42.0`（版本跟随 ORT-QNN 1.29.0 的 POM），合计 92.9 MB | 2 |

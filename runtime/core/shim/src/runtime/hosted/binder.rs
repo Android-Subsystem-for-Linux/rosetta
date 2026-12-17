@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cxx::bridge(namespace = "rosetta::core::shim")]
+#[cxx::bridge(namespace = "asl::core::shim")]
 mod ffi {
     #[repr(i32)]
     enum BinderErrorKind {

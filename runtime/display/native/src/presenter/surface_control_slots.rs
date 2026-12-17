@@ -86,7 +86,7 @@ impl SurfaceControlPresenter {
     ) -> Option<&mut BufferSlot> {
         while self.buffer_slots.len() <= idx {
             let n = self.buffer_slots.len();
-            let name = CString::new(format!("RosettaLayer-{n}")).ok()?;
+            let name = CString::new(format!("AslLayer-{n}")).ok()?;
             // SAFETY: `root` is a live `ASurfaceControl*` and `name` is NUL-terminated.
             let sc = NonNull::new(unsafe { ASurfaceControl_create(root.as_ptr(), name.as_ptr()) })?;
             self.buffer_slots.push(BufferSlot {
@@ -106,7 +106,7 @@ impl SurfaceControlPresenter {
     ) -> Option<&mut ColorSlot> {
         while self.color_slots.len() <= idx {
             let n = self.color_slots.len();
-            let name = CString::new(format!("RosettaColor-{n}")).ok()?;
+            let name = CString::new(format!("AslColor-{n}")).ok()?;
             // SAFETY: `root` is a live `ASurfaceControl*` and `name` is NUL-terminated.
             let sc = NonNull::new(unsafe { ASurfaceControl_create(root.as_ptr(), name.as_ptr()) })?;
             self.color_slots.push(ColorSlot { sc, in_tree: true });
@@ -121,7 +121,7 @@ impl SurfaceControlPresenter {
         if self.fallback_slot.is_none() {
             // SAFETY: `root` is a live `ASurfaceControl*`.
             let sc = NonNull::new(unsafe {
-                ASurfaceControl_create(root.as_ptr(), c"RosettaFallback".as_ptr())
+                ASurfaceControl_create(root.as_ptr(), c"AslFallback".as_ptr())
             })?;
             self.fallback_slot = Some(BufferSlot {
                 sc,

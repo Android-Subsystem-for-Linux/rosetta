@@ -8,11 +8,11 @@
 
 ```sh
 bazel build //app:rosetta_debug //app:rosetta_android_test
-adb -s <设备> uninstall com.github.rosetta.app.test
-adb -s <设备> uninstall com.github.rosetta.app
+adb -s <设备> uninstall com.github.asl.rosetta.test
+adb -s <设备> uninstall com.github.asl.rosetta
 adb -s <设备> install bazel-bin/app/outputs/apk/debug/rosetta-debug.apk
 adb -s <设备> install bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk
-adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
+adb -s <设备> shell cmd package compile -m speed -f com.github.asl.rosetta
 # upstream 会按需经 Bazel 构建 //tests/upstream 下的原版测试件、aux、运行库与 policy.json（开启 RBE 时推荐 --config=rbe_run）
 bazel run --config=rbe_run //tools/device -- upstream -serial <设备> -supplemental-timeout 900
 # 需要复验时，单独运行一个完整目标（仅构建对应单个目标与运行库）并把原始结果放入本轮目录

@@ -26,7 +26,7 @@ flowchart TB
 | `WorkerTree` | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Worker 签发绑定到其 `WorkerId` 的 `WorkerHost`；父死级联停后代；维护命名顶层 Worker 死亡记录、常驻角色退避重启与组件压力回收 |
 | `WorkerManager` | 共同生命周期与组件池；持有各 Worker 的原管理连接，上报 Binder 死亡 |
 | `SupervisorDatabase` / `WorkerStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字与退出码 |
-| `WorkerService` | `@RosettaProcess(count = 512, name = "worker")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止 |
+| `WorkerService` | `@WorkerProcess(count = 512, name = "worker")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止 |
 | `RoleFactoryRegistry` | Hilt `WorkerModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `RoleKey → RoleFactory` 只读映射 |
 | `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:supervisor` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Supervisor 严格隔离，仅经公开 `Supervisor`/`SentryControl` 操作容器 |
 

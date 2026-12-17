@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 kt_android_module(
     name = "runtime",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.binder",
+    custom_package = "com.github.asl.binder",
     manifest = None,
     proguard_specs = ["consumer-rules.pro"],
     exports = [

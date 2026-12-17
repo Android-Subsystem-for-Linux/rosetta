@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	"github.com/moby/moby/v2/daemon/libnetwork/types"
@@ -24,7 +24,7 @@ import (
 // Containers changes the network stacks of containers: the initial network
 // namespaces of their Sentries, which ISentry configures.
 type Containers interface {
-	// ContainerByPID returns the Rosetta container whose Sentry has pid.
+	// ContainerByPID returns the ASL container whose Sentry has pid.
 	ContainerByPID(pid int) (string, bool)
 	// AddNetworkInterface adds an interface on link, which the callee owns.
 	AddNetworkInterface(containerID string, link int, config *hostedpb.NetworkInterface) error
@@ -41,7 +41,7 @@ type Containers interface {
 }
 
 // Namespace implements osl.Network. libnetwork names the network namespace
-// of a task by /proc/<pid>/ns/net of its process, which for a Rosetta
+// of a task by /proc/<pid>/ns/net of its process, which for an ASL
 // container is its Sentry.
 func (h *Host) Namespace(path string) (osl.NetworkNamespace, error) {
 	raw, ok := strings.CutPrefix(path, "/proc/")

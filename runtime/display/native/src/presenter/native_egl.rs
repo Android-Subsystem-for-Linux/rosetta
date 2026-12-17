@@ -1,5 +1,5 @@
 //! Tier 2 single-pass native EGL / GLES 3.2 hardware presenter (Tier 1 >8-layer /
-//! non-SurfaceFlinger offscreen AHB fallback composer and `debug.rosetta.presenter=egl` override).
+//! non-SurfaceFlinger offscreen AHB fallback composer and `debug.asl.presenter=egl` override).
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_uint, c_void};
@@ -10,8 +10,8 @@ use std::sync::Arc;
 use log::{error, warn};
 
 use crate::bridge::{
-    ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_DEVICE,
-    ROSETTA_COMPOSE_SOLID_COLOR, RosettaComposeLayer,
+    ADATASPACE_SRGB, ASL_BLEND_NONE, ASL_COMPOSE_DEVICE, ASL_COMPOSE_SOLID_COLOR, AslComposeLayer,
+    FrameResult,
 };
 use crate::pixel::is_opaque_fourcc;
 
@@ -235,12 +235,12 @@ impl NativeEglPresenter {
     fn bind_layer_source(
         &mut self,
         seq: u64,
-        layer: &RosettaComposeLayer,
+        layer: &AslComposeLayer,
         ahb: Option<&OwnedAhb>,
         used_cbs: &mut Vec<u32>,
     ) -> Option<[(f32, f32); 4]> {
         match layer.compose_mode {
-            ROSETTA_COMPOSE_DEVICE => {
+            ASL_COMPOSE_DEVICE => {
                 let ahb = ahb?;
                 let (gl_tex, buf_w, buf_h) =
                     self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
@@ -252,7 +252,7 @@ impl NativeEglPresenter {
                 let u1 = (layer.src_right / bw).clamp(0.0, 1.0);
                 let v1 = (layer.src_bottom / bh).clamp(0.0, 1.0);
                 let force_opaque = i32::from(
-                    layer.blend_mode == ROSETTA_BLEND_NONE || is_opaque_fourcc(layer.drm_fourcc),
+                    layer.blend_mode == ASL_BLEND_NONE || is_opaque_fourcc(layer.drm_fourcc),
                 );
                 let swizzle_rb = i32::from(self.ahb_2d.needs_rb_swizzle(layer.cb_handle));
                 // SAFETY: Binding layer external texture and uniforms on current context.
@@ -265,7 +265,7 @@ impl NativeEglPresenter {
                 }
                 Some(layer_quad_uvs(u0, v0, u1, v1, layer.transform))
             }
-            ROSETTA_COMPOSE_SOLID_COLOR => {
+            ASL_COMPOSE_SOLID_COLOR => {
                 // SAFETY: Setting solid color uniforms on current context.
                 unsafe {
                     glUniform1i(self.shader.u_mode, 1);
@@ -286,7 +286,7 @@ impl NativeEglPresenter {
     fn draw_layers(
         &mut self,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         fb_w: i32,
         fb_h: i32,
         flip_output_y: bool,
@@ -309,7 +309,7 @@ impl NativeEglPresenter {
             if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
                 continue;
             }
-            let acquired_ahb = if layer.compose_mode == ROSETTA_COMPOSE_DEVICE {
+            let acquired_ahb = if layer.compose_mode == ASL_COMPOSE_DEVICE {
                 let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
                     continue;
                 };
@@ -345,7 +345,7 @@ impl NativeEglPresenter {
                 )
             };
 
-            let blend = layer.blend_mode != ROSETTA_BLEND_NONE || layer.alpha < 1.0;
+            let blend = layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 1.0;
             // SAFETY: Setting GL blend state for this layer.
             unsafe {
                 if blend {
@@ -441,7 +441,7 @@ impl NativeEglPresenter {
     pub fn compose_to_ahb(
         &mut self,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         width: i32,
         height: i32,
     ) -> Result<ComposedAhbFrame, String> {
@@ -522,7 +522,7 @@ impl FramePresenter for NativeEglPresenter {
     fn present(
         &mut self,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         width: i32,
         height: i32,
         vsync_time_ns: u64,

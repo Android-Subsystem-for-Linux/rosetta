@@ -413,7 +413,7 @@ func (r *upstreamRun) baseSpec(target string, arguments ...string) map[string]an
 	annotations := map[string]string{"dev.gvisor.flag.allow-suid": "true", "dev.gvisor.flag.allow-packet-socket-write": "true",
 		"dev.gvisor.flag.network": "none"}
 	if extraNICTargets[target] {
-		annotations["dev.rosetta.network.extra-nics"] = "5"
+		annotations["dev.asl.network.extra-nics"] = "5"
 	}
 	var mounts []map[string]string
 	for _, mount := range [][2]string{{"/proc", "proc"}, {"/sys", "sysfs"}, {"/tmp", "tmpfs"}, {"/dev", "devtmpfs"},

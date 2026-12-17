@@ -6,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 config_setting(
     name = "mobile_assets",
     flag_values = {
-        "@io_bazel_rules_go//go/config:tags": "rosetta_mobile_assets",
+        "@io_bazel_rules_go//go/config:tags": "asl_mobile_assets",
     },
 )
 

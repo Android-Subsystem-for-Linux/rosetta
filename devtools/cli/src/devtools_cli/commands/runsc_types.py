@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from rosetta.devtools import edge_pb2
+from asl.devtools import edge_pb2
 
 from ..io_util import UsageError
 from ..metrics import MetricServerConfig

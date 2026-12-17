@@ -17,7 +17,7 @@ flowchart TB
 ## 设备规则
 
 - 正在运行容器或 baseline 时不安装 APK：包管理器会重启应用，所有容器随之终止。
-- 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.rosetta.app`），原因见[构建](../development/building.md#常用命令)。
+- 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.asl.rosetta`），原因见[构建](../development/building.md#常用命令)。
 - 版本升级按空数据部署。需要保留设备安装状态的定点实验，应单独记录清数据与安装方式，不能把它当作升级兼容验证。
 - 测试入口先正常打开已安装 App 的主界面并保持前台。部分真机 ROM 在 instrumentation 结束或覆盖安装后会拒绝 shell 从后台启动前台服务，或使后台执行线程停滞且不消耗 CPU；打开主界面后恢复，根因未定位。不修改电源或后台策略；停滞或超时的原记录不改写为通过。
 - 模拟器只证明正确性；性能结论在真机得出，条件见[测量方法](performance.md#条件)。
@@ -35,7 +35,7 @@ Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta
 |---|---|
 | 静态检查与宿主测试 | `bazel test --build_tests_only //...`，见[质量检查](../development/quality.md) |
 | 设备测试入口 | `bazel run //tools/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
-| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tools/device -- instrument -serial <序列号> com.github.rosetta.app.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
+| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tools/device -- instrument -serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
 | Rust 设备测试 | [tests/shim-device](../../tests/shim-device/README.md) |
 | Go 设备测试 | `bazel run //tools/device -- go -serial <设备> [-run REGEX] [-root]`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `-root` |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
@@ -62,7 +62,7 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 可用 `-run` 选取定点用例，例如 `-run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.rosetta.app.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Supervisor）：
+`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument -serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Supervisor）：
 
 | 用例（`tests/devtools/`） | 覆盖范围 |
 |---|---|
@@ -79,13 +79,13 @@ bazel run //tools/device -- runsc -serial "$DEVICE_SERIAL" -rootfs "$ANDROID_ROO
 
 ### Worker 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `WorkerControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/asl/rosetta/ExecutorPressureTest.kt) 验证并发 exec 下的原 Worker ID/Binder 复用、组件槽位压力触发 `WorkerControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 4，见[空闲 executor 复用](../subsystems/workers/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 
 ### DBT 缓存
 
-shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim -serial SERIAL -emission=false -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim -serial SERIAL -emission=false -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 

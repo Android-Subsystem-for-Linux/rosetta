@@ -29,20 +29,20 @@ android_elf_audit(
 )
 
 rust_library(
-    name = "rosetta_mimalloc",
+    name = "asl_mimalloc",
     srcs = ["src/lib.rs"],
-    crate_name = "rosetta_mimalloc",
+    crate_name = "asl_mimalloc",
     edition = "2024",
     link_deps = ["@mimalloc//:mimalloc"],
 )
 
 rust_clippy_test(
     name = "mimalloc_clippy_host_test",
-    targets = [":rosetta_mimalloc"],
+    targets = [":asl_mimalloc"],
 )
 
 rust_clippy_test(
     name = "mimalloc_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":rosetta_mimalloc"],
+    targets = [":asl_mimalloc"],
 )

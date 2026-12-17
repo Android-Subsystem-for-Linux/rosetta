@@ -9,7 +9,7 @@
 #include "oboe/Oboe.h"
 #include "oboe_cxxbridge.h"
 
-namespace rosetta::audio::oboe {
+namespace asl::audio::oboe {
 namespace {
 
 ::rust::String format_result(::oboe::Result result) noexcept {
@@ -159,4 +159,4 @@ OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
   return OpenOutcome{true, ::rust::String(), std::make_unique<OboeStream>(std::move(stream))};
 }
 
-}  // namespace rosetta::audio::oboe
+}  // namespace asl::audio::oboe

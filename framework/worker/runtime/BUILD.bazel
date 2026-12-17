@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 kt_android_module(
     name = "runtime",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
-    custom_package = "com.github.rosetta.worker",
+    custom_package = "com.github.asl.worker",
     enable_hilt = True,
     enable_parcelize = True,
     enable_serialization = True,

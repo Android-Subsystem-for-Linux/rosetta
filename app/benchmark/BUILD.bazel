@@ -25,15 +25,15 @@ genrule(
     cmd = """cat > $@ <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.github.rosetta.baselineprofile">
+    package="com.github.asl.rosetta.baselineprofile">
     <uses-sdk android:minSdkVersion="%d" android:targetSdkVersion="%d" />
     <queries>
-        <package android:name="com.github.rosetta.app" />
+        <package android:name="com.github.asl.rosetta" />
     </queries>
     <application />
     <instrumentation
         android:name="androidx.test.runner.AndroidJUnitRunner"
-        android:targetPackage="com.github.rosetta.baselineprofile" />
+        android:targetPackage="com.github.asl.rosetta.baselineprofile" />
 </manifest>
 EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 )
@@ -41,13 +41,13 @@ EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 kt_android_library(
     name = "benchmark_lib",
     srcs = _SRCS,
-    custom_package = "com.github.rosetta.baselineprofile.lib",
+    custom_package = "com.github.asl.rosetta.baselineprofile.lib",
     deps = _DEPS,
 )
 
 android_binary(
     name = "benchmark_base",
-    custom_package = "com.github.rosetta.baselineprofile",
+    custom_package = "com.github.asl.rosetta.baselineprofile",
     manifest = ":benchmark_manifest",
     deps = [":benchmark_lib"],
 )

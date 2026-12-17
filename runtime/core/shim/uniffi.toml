@@ -1,4 +1,4 @@
 [bindings.kotlin]
-package_name = "com.github.rosetta.sys.core.shim"
+package_name = "com.github.asl.sys.core.shim"
 android = true
 android_cleaner = true

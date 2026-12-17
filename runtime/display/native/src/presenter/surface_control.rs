@@ -10,8 +10,7 @@ use std::sync::Arc;
 use log::{error, warn};
 
 use crate::bridge::{
-    ADATASPACE_SRGB, FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR,
-    RosettaComposeLayer,
+    ADATASPACE_SRGB, ASL_COMPOSE_DEVICE, ASL_COMPOSE_SOLID_COLOR, AslComposeLayer, FrameResult,
 };
 use crate::video::store::is_video_frame_handle;
 
@@ -60,7 +59,7 @@ impl SurfaceControlPresenter {
 
     fn can_present_directly(
         &mut self,
-        layers: &[RosettaComposeLayer],
+        layers: &[AslComposeLayer],
         fb_w: i32,
         fb_h: i32,
         seq: u64,
@@ -68,10 +67,10 @@ impl SurfaceControlPresenter {
         if layers.len() > MAX_HW_OVERLAY_LAYERS {
             return false;
         }
-        let has_color_bounds = rosetta_ndk_compat::surface_control::has_color_bounds();
+        let has_color_bounds = asl_ndk_compat::surface_control::has_color_bounds();
         for layer in layers {
             match layer.compose_mode {
-                ROSETTA_COMPOSE_DEVICE => {
+                ASL_COMPOSE_DEVICE => {
                     if layer.cb_handle == 0 {
                         return false;
                     }
@@ -89,7 +88,7 @@ impl SurfaceControlPresenter {
                         return false;
                     }
                 }
-                ROSETTA_COMPOSE_SOLID_COLOR => {
+                ASL_COMPOSE_SOLID_COLOR => {
                     if !has_color_bounds
                         && (layer.dst_left != 0
                             || layer.dst_top != 0
@@ -109,7 +108,7 @@ impl SurfaceControlPresenter {
         &mut self,
         root: NonNull<ASurfaceControl>,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         fb_size: (i32, i32),
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
@@ -131,7 +130,7 @@ impl SurfaceControlPresenter {
                 continue;
             }
             match layer.compose_mode {
-                ROSETTA_COMPOSE_DEVICE => {
+                ASL_COMPOSE_DEVICE => {
                     let mut layer = layer;
                     let (ahb, buf_w, buf_h) = if !is_native_2d_handle(layer.cb_handle)
                         && !is_video_frame_handle(layer.cb_handle)
@@ -227,7 +226,7 @@ impl SurfaceControlPresenter {
                     }
                     held_ahbs.push(ahb);
                 }
-                ROSETTA_COMPOSE_SOLID_COLOR => {
+                ASL_COMPOSE_SOLID_COLOR => {
                     let mut layer = layer;
                     if !clip_color_layer_bounds(&mut layer, fb_w, fb_h) {
                         continue;
@@ -273,7 +272,7 @@ impl SurfaceControlPresenter {
         &mut self,
         root: NonNull<ASurfaceControl>,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         fb_size: (i32, i32),
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
@@ -381,7 +380,7 @@ impl FramePresenter for SurfaceControlPresenter {
         self.detach();
         // SAFETY: `window` is a valid live `ANativeWindow*` kept alive until `detach()`.
         let Some(root) = NonNull::new(unsafe {
-            ASurfaceControl_createFromWindow(window.as_ptr().cast(), c"RosettaRoot".as_ptr())
+            ASurfaceControl_createFromWindow(window.as_ptr().cast(), c"AslRoot".as_ptr())
         }) else {
             // Non-SurfaceFlinger windows (e.g. app-side SurfaceTexture) have no parent SurfaceControl.
             warn!(
@@ -402,17 +401,13 @@ impl FramePresenter for SurfaceControlPresenter {
                     root.as_ptr(),
                     ASURFACE_TRANSACTION_VISIBILITY_SHOW,
                 );
-                let bounds = rosetta_ndk_compat::surface_control::Rect {
+                let bounds = asl_ndk_compat::surface_control::Rect {
                     left: 0,
                     top: 0,
                     right: width.max(1),
                     bottom: height.max(1),
                 };
-                rosetta_ndk_compat::surface_control::set_crop(
-                    tx.cast(),
-                    root.as_ptr().cast(),
-                    &bounds,
-                );
+                asl_ndk_compat::surface_control::set_crop(tx.cast(), root.as_ptr().cast(), &bounds);
                 ASurfaceTransaction_apply(tx);
                 ASurfaceTransaction_delete(tx);
             }
@@ -437,7 +432,7 @@ impl FramePresenter for SurfaceControlPresenter {
     fn present(
         &mut self,
         seq: u64,
-        layers: Vec<RosettaComposeLayer>,
+        layers: Vec<AslComposeLayer>,
         width: i32,
         height: i32,
         vsync_time_ns: u64,
@@ -496,7 +491,7 @@ impl FramePresenter for SurfaceControlPresenter {
         unsafe {
             let tx = ASurfaceTransaction_create();
             if !tx.is_null() {
-                rosetta_ndk_compat::surface_control::set_frame_rate(
+                asl_ndk_compat::surface_control::set_frame_rate(
                     tx.cast(),
                     root.as_ptr().cast(),
                     frame_rate_hz,

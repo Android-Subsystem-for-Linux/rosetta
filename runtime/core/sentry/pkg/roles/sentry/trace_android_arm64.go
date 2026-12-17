@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"

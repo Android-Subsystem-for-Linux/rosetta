@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/rosetta/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
 	eventstypes "github.com/containerd/containerd/api/events"
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
@@ -24,7 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// task is a containerd task backed by one Rosetta container. Its init process
+// task is a containerd task backed by one ASL container. Its init process
 // is the container's init; the stdio FIFOs that dockerd created are opened at
 // creation, as a shim opens them, and handed to the container at start.
 type task struct {

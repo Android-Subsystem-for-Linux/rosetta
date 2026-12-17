@@ -10,7 +10,7 @@
 
 use super::store::MAX_PACKAGE;
 use crate::backend::CachedPackage;
-use rosetta_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict};
+use asl_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict};
 use std::sync::OnceLock;
 
 const ZSTD_LEVEL: i32 = 3;

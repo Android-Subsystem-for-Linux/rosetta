@@ -1,4 +1,4 @@
-//go:build linux && !rosetta_mobile_assets
+//go:build linux && !asl_mobile_assets
 
 package assets
 
@@ -12,7 +12,7 @@ import (
 )
 
 func (*ResourceManager) OpenImageFD() (int, error) {
-	raw, err := unix.MemfdCreate("rosetta-resource-erofs", unix.MFD_CLOEXEC)
+	raw, err := unix.MemfdCreate("asl-resource-erofs", unix.MFD_CLOEXEC)
 	if err != nil {
 		return -1, &fs.PathError{Op: "openimagefd", Path: ImageName, Err: err}
 	}

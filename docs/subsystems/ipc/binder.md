@@ -46,7 +46,7 @@ flowchart TB
 
 ## 协程异步 Binder RPC（`framework/binder`）
 
-`framework/binder/{annotations,ksp,runtime}`（包 `com.github.rosetta.binder`）是完全独立于 Worker 业务的通用 Kotlin 协程 Binder RPC 框架：
+`framework/binder/{annotations,ksp,runtime}`（包 `com.github.asl.binder`）是完全独立于 Worker 业务的通用 Kotlin 协程 Binder RPC 框架：
 
 - **声明即契约**：服务接口只写标准 Kotlin `interface` 并标注 `@BinderService`——`suspend fun` 表示双端非阻塞异步调用，`@Oneway fun` 表示单向异步，普通 `fun` 表示同步短调用；原生支持基础类型、`String`、`ByteArray`、`IBinder`、`Parcelable`（含 `@Parcelize`、多态与可空）、`List<T>`、`Array<T>` 及嵌套 `@BinderService`，无需 `ParcelUnit`/`ParcelableSlz`/`ParcelableList` 包装类或任何 `.aidl` 文件。
 - **KSP2 代码生成**：`BinderServiceProcessor` 在同包生成 `<Name>Binder` 对象，提供 `asClient(binder)`、`asBinder(impl, scope)`（纯同步/单向服务还提供 `asBinder(impl)` 与保留句柄身份的 `bind(impl)`），内含继承 `BinderRpcClient` 的 `Proxy` 与继承 `BinderRpcStub` 的 `Stub`。`asClient` 始终返回经过 `Parcel` 编解码的 `Proxy`，确保同进程调用与跨进程调用保持一致的 FD/`Surface` 所有权语义。
@@ -89,7 +89,7 @@ sequenceDiagram
 
 ## 共享内存字节流（`SharedByteStream`）
 
-`SharedByteStream`（`com.github.rosetta.worker.parcel.SharedByteStream`）是通用框架的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
+`SharedByteStream`（`com.github.asl.worker.parcel.SharedByteStream`）是通用框架的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
 
 ```mermaid
 flowchart TB
@@ -102,7 +102,7 @@ flowchart TB
 ```
 
 - **交付与读取**：Parcel 传递 memfd、控制 socket 读端、总容量与槽大小（当前 8 × 16 KiB，与 runsc 输出分块一致）。首次读取前可跨层转交，最终消费方独占读取（`read(ByteBuffer)` / `copyTo(OutputStream)`）并负责关闭两个 FD。
-- **控制帧（`contracts/proto/rosetta/hosted/stream.proto`，独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）**：长度前缀 Protobuf，两端按槽序各自维护游标：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
+- **控制帧（`contracts/proto/asl/hosted/stream.proto`，独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）**：长度前缀 Protobuf，两端按槽序各自维护游标：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
 - **取消与隔离**：消费方关闭控制 FD 即取消生产；文件读取占用 guest VFS 期间不持运行时控制锁，checkpoint 或容器关闭会先中止在途读取。
 
 ### 容器连接

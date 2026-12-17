@@ -23,7 +23,7 @@ func TestCompareGfxBench_AcceptsImprovementAndPassesGate(t *testing.T) {
 		`{"suite":"gfx","case":"context_capacity","ok":false,"checksum":111,"fps":20.0,"p50_ms":4.0,"p95_ms":6.0,"p99_ms":7.0,"max_ms":8.0,"gl_errors":1,"live_contexts":31,"target_contexts":48,"error":"EGL_BAD_ALLOC"}`,
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0,"gbm_checksum":777}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":555,"fps":40.0,"p50_ms":10.0,"p95_ms":22.0,"p99_ms":25.0,"max_ms":28.0,"gl_errors":0}`,
-		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":58.0,"p50_ms":16.5,"p95_ms":19.0,"p99_ms":21.0,"max_ms":22.0,"gl_errors":0,"sf_rosetta_layer":0,"sf_rosetta_fallback":1}`,
+		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":58.0,"p50_ms":16.5,"p95_ms":19.0,"p99_ms":21.0,"max_ms":22.0,"gl_errors":0,"sf_asl_layer":0,"sf_asl_fallback":1}`,
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":10240,"mtrack_delta_kib":0}`,
 	}, "\n")+"\n")
 
@@ -31,7 +31,7 @@ func TestCompareGfxBench_AcceptsImprovementAndPassesGate(t *testing.T) {
 		`{"suite":"gfx","case":"context_capacity","ok":true,"checksum":222,"fps":25.0,"p50_ms":3.5,"p95_ms":5.0,"p99_ms":6.0,"max_ms":6.5,"gl_errors":0,"live_contexts":48,"target_contexts":48}`,
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":110.0,"p50_ms":7.0,"p95_ms":9.0,"p99_ms":10.0,"max_ms":11.0,"gl_errors":0,"gbm_checksum":777}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":555,"fps":180.0,"p50_ms":2.0,"p95_ms":3.0,"p99_ms":3.5,"max_ms":4.0,"gl_errors":0}`,
-		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_rosetta_layer":1,"sf_rosetta_fallback":0}`,
+		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_asl_layer":1,"sf_asl_fallback":0}`,
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":10240,"mtrack_delta_kib":0}`,
 	}, "\n")+"\n")
 
@@ -51,16 +51,16 @@ func TestCompareGfxBench_CatchesRegressionsAndUnattachedSurface(t *testing.T) {
 	base := writeTempJSONL(t, "before.jsonl", strings.Join([]string{
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":999,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":60.0,"p50_ms":14.0,"p95_ms":16.0,"p99_ms":17.0,"max_ms":18.0,"gl_errors":0}`,
-		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_rosetta_layer":1,"sf_rosetta_fallback":0}`,
-		`{"suite":"gfx","case":"kms_scanout_abgr8888","ok":true,"checksum":444,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_rosetta_layer":1,"sf_rosetta_fallback":0}`,
+		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_asl_layer":1,"sf_asl_fallback":0}`,
+		`{"suite":"gfx","case":"kms_scanout_abgr8888","ok":true,"checksum":444,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_asl_layer":1,"sf_asl_fallback":0}`,
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":10240,"mtrack_delta_kib":0}`,
 	}, "\n")+"\n")
 
 	cand := writeTempJSONL(t, "after.jsonl", strings.Join([]string{
 		`{"suite":"gfx","case":"cross_group_image","ok":true,"checksum":123,"fps":100.0,"p50_ms":8.0,"p95_ms":10.0,"p99_ms":11.0,"max_ms":12.0,"gl_errors":0}`,
 		`{"suite":"gfx","case":"concurrent_pipe_latency","ok":true,"checksum":888,"fps":35.0,"p50_ms":25.0,"p95_ms":30.0,"p99_ms":32.0,"max_ms":35.0,"gl_errors":0}`,
-		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_rosetta_layer":0,"sf_rosetta_fallback":0}`,
-		`{"suite":"gfx","case":"kms_scanout_abgr8888","ok":true,"checksum":444,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_rosetta_layer":0,"sf_rosetta_fallback":1}`,
+		`{"suite":"gfx","case":"kms_scanout_xrgb8888","ok":true,"checksum":333,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_asl_layer":0,"sf_asl_fallback":0}`,
+		`{"suite":"gfx","case":"kms_scanout_abgr8888","ok":true,"checksum":444,"fps":60.0,"p50_ms":16.6,"p95_ms":17.0,"p99_ms":17.5,"max_ms":18.0,"gl_errors":0,"sf_asl_layer":0,"sf_asl_fallback":1}`,
 		`{"suite":"gfx","case":"egl_mtrack_leak","ok":true,"checksum":0,"fps":0,"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0,"gl_errors":0,"mtrack_before_kib":10240,"mtrack_after_kib":92160,"mtrack_delta_kib":81920}`,
 	}, "\n")+"\n")
 
@@ -85,18 +85,18 @@ func TestCompareGfxBench_CatchesRegressionsAndUnattachedSurface(t *testing.T) {
 
 func TestParsers_SurfaceFlingerAndEglMtrack(t *testing.T) {
 	sf := strings.Join([]string{
-		"* Layer 0x1 (RosettaFallback#456)",
+		"* Layer 0x1 (AslFallback#456)",
 		"Display 123 (active) HWC layers:",
 		"--------------------------------",
-		" RosettaLayer-0#123",
+		" AslLayer-0#123",
 		"  rel 0 | 1 | 0 | DEVICE | 0 | 0 0 1080 2400",
 		"",
 		"Planner is disabled",
-		"+ Layer (RosettaFallback#456)",
+		"+ Layer (AslFallback#456)",
 	}, "\n")
 	layers, fallbacks := parseSurfaceFlingerLayers(sf)
 	if layers != 1 || fallbacks != 0 {
-		t.Fatalf("parseSurfaceFlingerLayers got (%d, %d), want (1, 0) (hidden RosettaFallback outside HWC layers must be ignored)", layers, fallbacks)
+		t.Fatalf("parseSurfaceFlingerLayers got (%d, %d), want (1, 0) (hidden AslFallback outside HWC layers must be ignored)", layers, fallbacks)
 	}
 	mem := "  Native Heap    12000\n  EGL mtrack     49152    49152        0\n"
 	got, ok, err := parseEglMtrackKiB(mem)

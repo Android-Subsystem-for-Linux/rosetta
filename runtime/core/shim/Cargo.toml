@@ -16,8 +16,8 @@ shim-abi = { path = "../../../contracts/shim-abi" }
 yaxpeax-x86 = { version = "=2.2.1", default-features = false, features = ["std", "behavior"] }
 thiserror = "2"
 # 宿主 Rust 库统一动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
-rosetta-mimalloc = { path = "../../../framework/mimalloc" }
-rosetta-zstd = { path = "../../../framework/zstd" }
+asl-mimalloc = { path = "../../../framework/mimalloc" }
+asl-zstd = { path = "../../../framework/zstd" }
 yaxpeax-arm = "=0.5.0"
 yaxpeax-arch = "0.3"
 zerocopy = { version = "0.8", features = ["derive"] }

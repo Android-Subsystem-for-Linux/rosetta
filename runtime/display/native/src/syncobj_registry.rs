@@ -411,12 +411,12 @@ fn create_shared_sync_memfd() -> Result<OwnedFd, String> {
     {
         use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
         let fd = memfd_create(
-            "rosetta_syncobj",
+            "asl_syncobj",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )
-        .map_err(|e| format!("memfd_create(rosetta_syncobj): {e}"))?;
+        .map_err(|e| format!("memfd_create(asl_syncobj): {e}"))?;
         ftruncate(&fd, SHARED_PAGE_SIZE as u64)
-            .map_err(|e| format!("ftruncate(rosetta_syncobj): {e}"))?;
+            .map_err(|e| format!("ftruncate(asl_syncobj): {e}"))?;
         let _ = fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL);
         Ok(fd)
     }
@@ -425,7 +425,7 @@ fn create_shared_sync_memfd() -> Result<OwnedFd, String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("rosetta-syncobj-{}-{seq}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("asl-syncobj-{}-{seq}.tmp", std::process::id()));
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

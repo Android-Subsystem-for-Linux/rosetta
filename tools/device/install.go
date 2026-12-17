@@ -68,7 +68,7 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	if _, err := d.output("install", "-r", "-t", benchApk); err != nil {
 		return err
 	}
-	const remoteDir = "/sdcard/Android/media/com.github.rosetta.baselineprofile"
+	const remoteDir = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
 	if _, err := d.shell("rm", "-rf", remoteDir); err != nil {
 		return fmt.Errorf("clear stale profiles in %s: %w", remoteDir, err)
 	}
@@ -76,9 +76,9 @@ func runBaselineProfile(t *tool, arguments []string) error {
 	code, err := d.runLogged(
 		[]string{
 			"am", "instrument", "-w",
-			"-e", "class", "com.github.rosetta.baselineprofile.BaselineProfileGenerator",
-			"-e", "targetAppId", "com.github.rosetta.app",
-			"com.github.rosetta.baselineprofile/androidx.test.runner.AndroidJUnitRunner",
+			"-e", "class", "com.github.asl.rosetta.baselineprofile.BaselineProfileGenerator",
+			"-e", "targetAppId", "com.github.asl.rosetta",
+			"com.github.asl.rosetta.baselineprofile/androidx.test.runner.AndroidJUnitRunner",
 		},
 		logPath,
 	)

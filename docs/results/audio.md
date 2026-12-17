@@ -21,7 +21,7 @@
 
 ## 2. 活跃播放延迟与硬件通路
 
-条件：同第 1 节，App 前台（`top-app`），容器开启 `--label dev.rosetta.audio=true`，使用预生成 48 kHz 立体声 PCM 文件由 `pacat` 持续播放，同时抓取 `PULSE_LOG=4`、`dumpsys media.audio_flinger` 与 `pactl list sink-inputs`。
+条件：同第 1 节，App 前台（`top-app`），容器开启 `--label dev.asl.audio=true`，使用预生成 48 kHz 立体声 PCM 文件由 `pacat` 持续播放，同时抓取 `PULSE_LOG=4`、`dumpsys media.audio_flinger` 与 `pactl list sink-inputs`。
 
 | 指标 | 实测结果 | 说明 |
 | --- | --- | --- |
@@ -64,6 +64,6 @@
 
 | 未覆盖项 | 当前边界 |
 | --- | --- |
-| Release APK 实测 | 上述数据基于 `rosetta_debug.apk`（PulseAudio 17.0 与 Sentry Go 为 `fastbuild`）；全量 `opt` Release 构建下 `rosetta-pa` 与 Sentry CPU 预期更低，尚未同机复测 |
+| Release APK 实测 | 上述数据基于 `rosetta_debug.apk`（PulseAudio 17.0 与 Sentry Go 为 `fastbuild`）；全量 `opt` Release 构建下 `asl-pa` 与 Sentry CPU 预期更低，尚未同机复测 |
 | 蓝牙 / USB DAC 与声学端到端延迟 | 实测仅覆盖本机扬声器通路与软件/AudioFlinger 报告延迟；蓝牙 A2DP/LE Audio 抖动与麦克风闭环声学延迟未测 |
 | Guest PipeWire / ALSA 插件路径 | 实测使用原生 `libpulse`（`pacat`）；经 Guest PipeWire `pulse-tunnel` 或 ALSA `libasound2-plugins` 额外增加的一跳客体开销未单独量化 |

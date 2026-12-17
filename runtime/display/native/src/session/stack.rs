@@ -9,7 +9,7 @@ use log::info;
 use tokio::sync::mpsc;
 use tokio::task;
 
-use crate::bridge::{self, DisplayBackend, RosettaComposeLayer, ShmSource, ShmUploadError};
+use crate::bridge::{self, AslComposeLayer, DisplayBackend, ShmSource, ShmUploadError};
 use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
@@ -83,7 +83,7 @@ impl KmsEvents for KmsEventChannel {
 unsafe extern "C" fn resolve_external_video_ahb(
     opaque: *mut c_void,
     cb_handle: u32,
-    out: *mut bridge::RosettaExternalAhbInfo,
+    out: *mut bridge::AslExternalAhbInfo,
 ) -> i32 {
     if opaque.is_null() || out.is_null() || !is_video_frame_handle(cb_handle) {
         return 0;
@@ -180,7 +180,7 @@ impl DisplayBackend for AndroidDisplayBackend {
         }
     }
 
-    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
+    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
         self.presenter.submit_scene(PendingScene {
             frame_seq: seq,
             layers,

@@ -56,10 +56,10 @@ impl DisplayViewport {
 }
 
 use crate::bridge::{
-    ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR,
-    ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
-    ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_ROT_90,
-    ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270, RosettaComposeLayer,
+    ASL_BLEND_NONE, ASL_COMPOSE_DEVICE, ASL_COMPOSE_SOLID_COLOR, ASL_LAYER_FLAG_DIRECT_SCANOUT,
+    ASL_TRANSFORM_FLIP_H, ASL_TRANSFORM_FLIP_H_ROT_90, ASL_TRANSFORM_FLIP_V,
+    ASL_TRANSFORM_FLIP_V_ROT_90, ASL_TRANSFORM_ROT_90, ASL_TRANSFORM_ROT_180,
+    ASL_TRANSFORM_ROT_270, AslComposeLayer,
 };
 
 /// Geometry of a single composition layer in framebuffer pixel coordinates.
@@ -78,7 +78,7 @@ pub struct LayerGeometry {
 }
 
 /// Clips `layer` to framebuffer bounds `[0..fb_width, 0..fb_height]` at 1:1 scale,
-/// proportionally cropping `src_*` across all 8 `ROSETTA_TRANSFORM_*` orientations.
+/// proportionally cropping `src_*` across all 8 `ASL_TRANSFORM_*` orientations.
 /// Returns `None` if the layer is empty or falls completely outside the framebuffer.
 pub fn clip_layer_to_bounds(
     layer: LayerGeometry,
@@ -232,13 +232,13 @@ pub(crate) fn map_dest_uv_to_source(
     v1: f32,
 ) -> (f32, f32, f32, f32) {
     match transform {
-        ROSETTA_TRANSFORM_FLIP_H => (1.0 - u1, 1.0 - u0, v0, v1),
-        ROSETTA_TRANSFORM_FLIP_V => (u0, u1, 1.0 - v1, 1.0 - v0),
-        ROSETTA_TRANSFORM_ROT_180 => (1.0 - u1, 1.0 - u0, 1.0 - v1, 1.0 - v0),
-        ROSETTA_TRANSFORM_ROT_90 => (v0, v1, 1.0 - u1, 1.0 - u0),
-        ROSETTA_TRANSFORM_FLIP_H_ROT_90 => (1.0 - v1, 1.0 - v0, 1.0 - u1, 1.0 - u0),
-        ROSETTA_TRANSFORM_FLIP_V_ROT_90 => (v0, v1, u0, u1),
-        ROSETTA_TRANSFORM_ROT_270 => (1.0 - v1, 1.0 - v0, u0, u1),
+        ASL_TRANSFORM_FLIP_H => (1.0 - u1, 1.0 - u0, v0, v1),
+        ASL_TRANSFORM_FLIP_V => (u0, u1, 1.0 - v1, 1.0 - v0),
+        ASL_TRANSFORM_ROT_180 => (1.0 - u1, 1.0 - u0, 1.0 - v1, 1.0 - v0),
+        ASL_TRANSFORM_ROT_90 => (v0, v1, 1.0 - u1, 1.0 - u0),
+        ASL_TRANSFORM_FLIP_H_ROT_90 => (1.0 - v1, 1.0 - v0, 1.0 - u1, 1.0 - u0),
+        ASL_TRANSFORM_FLIP_V_ROT_90 => (v0, v1, u0, u1),
+        ASL_TRANSFORM_ROT_270 => (1.0 - v1, 1.0 - v0, u0, u1),
         _ => (u0, u1, v0, v1),
     }
 }
@@ -270,11 +270,11 @@ impl ScreenRect {
     }
 }
 
-fn is_layer_opaque(layer: &RosettaComposeLayer) -> bool {
-    if layer.blend_mode != ROSETTA_BLEND_NONE || layer.alpha < 0.999 {
+fn is_layer_opaque(layer: &AslComposeLayer) -> bool {
+    if layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 0.999 {
         return false;
     }
-    if layer.compose_mode == ROSETTA_COMPOSE_SOLID_COLOR && layer.color_a < 255 {
+    if layer.compose_mode == ASL_COMPOSE_SOLID_COLOR && layer.color_a < 255 {
         return false;
     }
     true
@@ -341,15 +341,15 @@ fn is_rect_covered(target: ScreenRect, occluders: &[ScreenRect]) -> bool {
 /// Top-down offscreen and exact opaque-rectangle occlusion culling on a bottom-to-top layer stack.
 /// Returns `(surviving_layers, screen_fully_covered_opaquely)`.
 pub fn cull_occluded_layers(
-    layers: Vec<RosettaComposeLayer>,
+    layers: Vec<AslComposeLayer>,
     fb_width: i32,
     fb_height: i32,
-) -> (Vec<RosettaComposeLayer>, bool) {
+) -> (Vec<AslComposeLayer>, bool) {
     if fb_width <= 0 || fb_height <= 0 || layers.is_empty() {
         return (Vec::new(), false);
     }
     let mut occluders: Vec<ScreenRect> = Vec::with_capacity(layers.len());
-    let mut kept_rev: Vec<RosettaComposeLayer> = Vec::with_capacity(layers.len());
+    let mut kept_rev: Vec<AslComposeLayer> = Vec::with_capacity(layers.len());
     for layer in layers.into_iter().rev() {
         let Some(vis) = ScreenRect::clipped(
             layer.dst_left,
@@ -383,11 +383,11 @@ pub fn cull_occluded_layers(
 /// Projects composition layers through an active zoom/pan viewport, dropping layers outside
 /// the visible crop and clearing partial damage / direct-scanout hints when zoomed.
 pub fn apply_viewport_layers(
-    layers: Vec<RosettaComposeLayer>,
+    layers: Vec<AslComposeLayer>,
     fb_width: i32,
     fb_height: i32,
     viewport: DisplayViewport,
-) -> Vec<RosettaComposeLayer> {
+) -> Vec<AslComposeLayer> {
     if !viewport.is_zoomed() {
         return layers;
     }
@@ -403,7 +403,7 @@ pub fn apply_viewport_layers(
             src_right: layer.src_right,
             src_bottom: layer.src_bottom,
             transform: layer.transform,
-            is_textured: layer.compose_mode == ROSETTA_COMPOSE_DEVICE,
+            is_textured: layer.compose_mode == ASL_COMPOSE_DEVICE,
         };
         if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
             layer.dst_left = mapped.dst_left;
@@ -415,7 +415,7 @@ pub fn apply_viewport_layers(
             layer.src_right = mapped.src_right;
             layer.src_bottom = mapped.src_bottom;
             layer.damage_rect = None;
-            layer.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
+            layer.flags &= !ASL_LAYER_FLAG_DIRECT_SCANOUT;
             out.push(layer);
         }
     }

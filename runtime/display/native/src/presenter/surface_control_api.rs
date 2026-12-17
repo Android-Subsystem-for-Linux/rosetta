@@ -1,13 +1,13 @@
 //! NDK API 29 `ASurfaceControl` / `ASurfaceTransaction` bindings generated from NDK headers via
 //! `bindgen` and layer transaction helpers. Post-API-29 `ASurfaceTransaction` extensions live in
-//! `rosetta_ndk_compat::surface_control`.
+//! `asl_ndk_compat::surface_control`.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
-use crate::bridge::{ADATASPACE_SRGB, FrameResult, ROSETTA_BLEND_NONE, RosettaComposeLayer};
+use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
@@ -108,7 +108,7 @@ pub(super) fn apply_transaction(
     // `raw_commit_ctx` transfers ownership to `on_surface_tx_commit`; SurfaceFlinger invokes
     // each registered callback exactly once per applied transaction.
     unsafe {
-        rosetta_ndk_compat::surface_control::set_on_commit_with(
+        asl_ndk_compat::surface_control::set_on_commit_with(
             tx.cast(),
             || {
                 let commit_ctx = Box::new(OnCommitContext {
@@ -226,7 +226,7 @@ pub(super) fn clamp_source_rect(
 /// Clips a textured buffer layer to `[0..fb_w, 0..fb_h]` while proportionally cropping its
 /// source rect across all 8 transforms. Returns `(src_rect, dst_rect, was_clipped)`.
 pub(super) fn clip_buffer_layer_rects(
-    layer: &RosettaComposeLayer,
+    layer: &AslComposeLayer,
     buf_w: i32,
     buf_h: i32,
     fb_w: i32,
@@ -266,11 +266,7 @@ pub(super) fn clip_buffer_layer_rects(
     Some((src_rect, dst_rect, was_clipped))
 }
 
-pub(super) fn clip_color_layer_bounds(
-    layer: &mut RosettaComposeLayer,
-    fb_w: i32,
-    fb_h: i32,
-) -> bool {
+pub(super) fn clip_color_layer_bounds(layer: &mut AslComposeLayer, fb_w: i32, fb_h: i32) -> bool {
     let geom = LayerGeometry {
         dst_left: layer.dst_left,
         dst_top: layer.dst_top,
@@ -303,11 +299,11 @@ pub(super) unsafe fn apply_buffer_layer_tx(
     ahb: &OwnedAhb,
     rects: (&ARect, &ARect),
     z_order: i32,
-    layer: RosettaComposeLayer,
+    layer: AslComposeLayer,
 ) {
     let (src_rect, dst_rect) = rects;
     let acq_fd = layer.acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
-    let transparency = if layer.blend_mode == ROSETTA_BLEND_NONE {
+    let transparency = if layer.blend_mode == ASL_BLEND_NONE {
         ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE
     } else {
         ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT
@@ -369,7 +365,7 @@ pub(super) unsafe fn apply_color_layer_tx(
     tx: *mut ASurfaceTransaction,
     sc: *mut ASurfaceControl,
     z_order: i32,
-    layer: &RosettaComposeLayer,
+    layer: &AslComposeLayer,
 ) {
     let a_norm = (f32::from(layer.color_a) / 255.0) * layer.alpha.clamp(0.0, 1.0);
     let (r, g, b) = if layer.color_a > 0 {
@@ -385,13 +381,13 @@ pub(super) unsafe fn apply_color_layer_tx(
     // SAFETY: Caller guarantees `tx` and `sc` are live.
     unsafe {
         ASurfaceTransaction_setColor(tx, sc, r, g, b, a_norm, ADATASPACE_SRGB as _);
-        let crop = rosetta_ndk_compat::surface_control::Rect {
+        let crop = asl_ndk_compat::surface_control::Rect {
             left: 0,
             top: 0,
             right: (layer.dst_right - layer.dst_left).max(1),
             bottom: (layer.dst_bottom - layer.dst_top).max(1),
         };
-        rosetta_ndk_compat::surface_control::set_bounds(
+        asl_ndk_compat::surface_control::set_bounds(
             tx.cast(),
             sc.cast(),
             layer.dst_left,

@@ -31,7 +31,7 @@ import (
 
 // taskRuntime is containerd's task runtime, the RuntimePluginV2 "task" that
 // the tasks service drives. Where containerd starts a shim process that runs
-// runc, each task here is a Rosetta container run by Host, and the runtime
+// runc, each task here is an ASL container run by Host, and the runtime
 // publishes the task events that a shim would.
 type taskRuntime struct {
 	host      Host
@@ -39,7 +39,7 @@ type taskRuntime struct {
 	publisher events.Publisher
 
 	mu sync.Mutex
-	// tasks is keyed by Rosetta container ID, which encodes the namespace.
+	// tasks is keyed by ASL container ID, which encodes the namespace.
 	tasks map[string]*task
 }
 
@@ -62,7 +62,7 @@ func registerTaskRuntime(host Host, dataDir string, supported []ocispec.Platform
 	return rt
 }
 
-// containerID returns the Rosetta container ID of a task. Task IDs are unique
+// containerID returns the ASL container ID of a task. Task IDs are unique
 // only within a containerd namespace.
 func containerID(namespace, taskID string) string {
 	return namespace + ":" + taskID
@@ -148,27 +148,27 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation      = "dev.rosetta.sandbox.multi-container"
-	audioAnnotation               = "dev.rosetta.audio"
+	multiContainerAnnotation      = "dev.asl.sandbox.multi-container"
+	audioAnnotation               = "dev.asl.audio"
 	guestPulseServerEnv           = "PULSE_SERVER=unix:" + assets.PulseRunMount + "/native"
-	displayAnnotation             = "dev.rosetta.display"
-	displayVulkanDriverAnnotation = "dev.rosetta.display.vulkan-driver"
-	virtgpuSocketAnnotation       = "dev.rosetta.virtgpu.socket"
+	displayAnnotation             = "dev.asl.display"
+	displayVulkanDriverAnnotation = "dev.asl.display.vulkan-driver"
+	virtgpuSocketAnnotation       = "dev.asl.virtgpu.socket"
 	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + assets.XDGRuntimeMount
 	guestGraphicsLibraryDir       = assets.OptMountPath + "/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
-// and sets the runsc/rosetta annotations that the engine chooses; an annotation
+// and sets the runsc/asl annotations that the engine chooses; an annotation
 // already present in the spec takes precedence:
 //   - for standalone containers: the network (see sentryNetwork) and
 //     multi-container PID namespace isolation so later containers can join;
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry;
-//   - dev.rosetta.audio=true: bind-mounts the global AudioRole socket directory
+//   - dev.asl.audio=true: bind-mounts the global AudioRole socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.rosetta.display=true: bind-mounts the per-container DisplayRole agent
+//   - dev.asl.display=true: bind-mounts the per-container DisplayRole agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, and injects default display
 //     environment variables.
@@ -409,7 +409,7 @@ func hasEnvKey(env []string, key string) bool {
 	return false
 }
 
-// resolveSandboxLocked validates namespace joins under Rosetta's single-netns
+// resolveSandboxLocked validates namespace joins under ASL's single-netns
 // Sentry model (matching runsc's pod sandbox): sharing PID or IPC namespaces
 // requires also sharing the same target container's network namespace.
 func (rt *taskRuntime) resolveSandboxLocked(shared sharedNamespaces) (sandboxID, pidTargetID, ipcTargetID string, err error) {
@@ -500,7 +500,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	return exit, nil
 }
 
-// containerByPID returns a Rosetta container whose Sentry has pid, preferring
+// containerByPID returns an ASL container whose Sentry has pid, preferring
 // the sandbox's root container when still present.
 func (rt *taskRuntime) containerByPID(pid uint32) (string, bool) {
 	rt.mu.Lock()
@@ -527,7 +527,7 @@ func (rt *taskRuntime) containerByPIDLocked(pid uint32) (string, bool) {
 	return fallback, fallback != ""
 }
 
-// containerByTaskID returns the Rosetta container ID of the active task with taskID.
+// containerByTaskID returns the ASL container ID of the active task with taskID.
 func (rt *taskRuntime) containerByTaskID(taskID string) (string, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()

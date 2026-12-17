@@ -12,7 +12,7 @@ use std::time::Duration;
 use prost::Message;
 use tokio::net::UnixStream;
 
-use crate::bridge::{DisplayBackend, FrameResult, RosettaComposeLayer, ShmSource, ShmUploadError};
+use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmSource, ShmUploadError};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
 
 use crate::seqpacket::{connect_client, recv_packet_blocking, send_packet_blocking};
@@ -29,7 +29,7 @@ impl TestDir {
         static SEQ: AtomicU32 = AtomicU32::new(1);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("rosetta-kms-test-{tag}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("asl-kms-test-{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create test dir");
         Self(dir)
@@ -137,7 +137,7 @@ impl DisplayBackend for MockBackend {
         }
     }
 
-    fn submit_scene(&self, seq: u64, layers: Vec<RosettaComposeLayer>) {
+    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
         let cbs: Vec<u32> = layers.iter().map(|l| l.cb_handle).collect();
         self.submitted_scenes.lock().unwrap().push((seq, cbs));
         if seq != 0 {
@@ -374,7 +374,7 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
                 }
             }
         }
-        fn submit_scene(&self, seq: u64, _: Vec<RosettaComposeLayer>) {
+        fn submit_scene(&self, seq: u64, _: Vec<AslComposeLayer>) {
             self.seqs.lock().unwrap().push(seq);
         }
         fn request_vblank(&self) {}

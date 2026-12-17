@@ -1,0 +1,46 @@
+package com.github.asl.sys.display
+
+import android.os.ParcelFileDescriptor
+import android.view.Surface
+import com.github.asl.binder.annotations.BinderService
+import com.github.asl.binder.annotations.Oneway
+
+@BinderService
+interface DisplayControl {
+    fun socketDirectory(): String
+
+    fun state(): DisplayState
+
+    fun openInputChannel(): ParcelFileDescriptor
+
+    suspend fun attachSurface(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        refreshMhz: Int,
+        scale: Float,
+        physWidthMm: Int,
+        physHeightMm: Int,
+        generation: Long,
+    )
+
+    suspend fun detachSurface(generation: Long)
+
+    @Oneway
+    fun updateScale(scale: Float)
+
+    @Oneway
+    fun updateDisplayMetrics(refreshMhz: Int, physWidthMm: Int, physHeightMm: Int)
+
+    @Oneway
+    fun updateSafeInsets(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int)
+
+    @Oneway
+    fun setViewport(zoom: Float, panX: Float, panY: Float)
+
+    suspend fun setClipboard(mimeType: String, data: ByteArray)
+
+    fun registerListener(listener: DisplaySessionListener)
+
+    fun unregisterListener(listener: DisplaySessionListener)
+}

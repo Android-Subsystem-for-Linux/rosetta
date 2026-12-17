@@ -6,7 +6,7 @@
 bazel run --config=local //tools/device -- syscall -serial SERIAL
 ```
 
-工具以产品的 CGO=1、`rosetta_mobile_assets` 构建 Android ARM64 驱动，与 Rust `syscall_peer` 一同推到设备运行；驱动与 peer 的 SHA-256 和设备日志保存到报告目录。
+工具以产品的 CGO=1、`asl_mobile_assets` 构建 Android ARM64 驱动，与 Rust `syscall_peer` 一同推到设备运行；驱动与 peer 的 SHA-256 和设备日志保存到报告目录。
 
 Rust 测试 peer 满足以下契约：
 

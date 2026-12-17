@@ -13,7 +13,7 @@ use cxx::UniquePtr;
 mod bridge {
     use super::OutputCallback;
 
-    #[cxx::bridge(namespace = "rosetta::audio::oboe")]
+    #[cxx::bridge(namespace = "asl::audio::oboe")]
     pub(super) mod ffi {
         #[repr(u8)]
         enum SampleFormat {
