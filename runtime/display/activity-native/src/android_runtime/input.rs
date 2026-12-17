@@ -191,10 +191,6 @@ pub(super) fn drain_text_input(activity: *mut sys::GameActivity) {
         for snap in &snapshots {
             if engine.process_ime_snapshot(snap, now, pkts, ui) {
                 needs_reset = true;
-                // Stop draining once the engine resets its baseline to the sentinel so later
-                // queued snapshots from the pre-reset Android buffer do not diff against `""`
-                // and duplicate the committed text before `push_sentinel_state` runs.
-                break;
             }
         }
     });

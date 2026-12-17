@@ -33,6 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xwayland \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /usr/share/dbus-1/services/org.freedesktop.portal.Documents.service \
+        /usr/share/dbus-1/services/org.kde.kmtpd5.service \
+        /usr/share/dbus-1/services/org.kde.runners.baloo.service \
+        /etc/xdg/autostart/baloo_file.desktop \
+        /etc/xdg/autostart/powerdevil.desktop \
     && cp /usr/bin/kwin_wayland /usr/bin/kwin_wayland.nocap \
     && mv -f /usr/bin/kwin_wayland.nocap /usr/bin/kwin_wayland \
     && fc-cache -f

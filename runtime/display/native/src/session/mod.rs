@@ -287,15 +287,16 @@ impl NativeDisplaySession {
         let Some(running) = self.running() else {
             return Err(DisplayError::msg("display session is closed"));
         };
+        let resolved_refresh_mhz = refresh_mhz.max(1_000) as u32;
         running
             .presenter
-            .attach_window_async(window, width, height)
+            .attach_window_async(window, width, height, resolved_refresh_mhz)
             .await
             .map_err(DisplayError::msg)?;
         let cfg = KmsDisplayConfig {
             width: width.max(1) as u32,
             height: height.max(1) as u32,
-            refresh_mhz: refresh_mhz.max(1_000) as u32,
+            refresh_mhz: resolved_refresh_mhz,
             scale: if scale > 0.0 { scale } else { 1.0 },
             phys_width_mm: phys_width_mm.max(0) as u32,
             phys_height_mm: phys_height_mm.max(0) as u32,
@@ -365,6 +366,7 @@ impl NativeDisplaySession {
             };
             running.with_kms(|kms| kms.update_display_metrics(rmhz, w_mm, h_mm));
             if let Some(cfg) = updated_cfg {
+                running.presenter.set_refresh_rate(cfg.refresh_mhz);
                 running.with_agent(|agent| {
                     agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
                 });

@@ -939,7 +939,12 @@ async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach()
         add[12..16].copy_from_slice(&1080u32.to_le_bytes());
         add[16..20].copy_from_slice(&2400u32.to_le_bytes());
         add[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
-        assert_eq!(send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add, &[]).0.flags, 0);
+        assert_eq!(
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add, &[])
+                .0
+                .flags,
+            0
+        );
 
         let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
         commit[0..8].copy_from_slice(&1u64.to_le_bytes());
@@ -957,7 +962,9 @@ async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach()
 
         let t0 = std::time::Instant::now();
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 2, &commit, &[]).0.flags,
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 2, &commit, &[])
+                .0
+                .flags,
             0
         );
         let mut ev_buf = vec![0u8; 4096];
@@ -975,7 +982,9 @@ async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach()
         // Second detached commit: caller will re-attach after 30ms and expect immediate wake.
         commit[0..8].copy_from_slice(&2u64.to_le_bytes());
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[]).0.flags,
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[])
+                .0
+                .flags,
             0
         );
         sock

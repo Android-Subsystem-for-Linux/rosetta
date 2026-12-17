@@ -2,6 +2,7 @@
 //! virtual DRM/KMS server (`<dir>/kms`), evdev input hub (`<dir>/input`), guest agent bridge
 //! (`<dir>/s/agent`), hardware video decoder server, and `AChoreographer` VSYNC presenter.
 
+pub mod adpf;
 pub mod bridge;
 #[cfg(unix)]
 pub mod kms;

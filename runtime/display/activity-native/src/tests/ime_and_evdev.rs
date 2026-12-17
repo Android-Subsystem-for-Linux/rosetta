@@ -213,9 +213,9 @@ fn ime_engine_handles_cjk_preedit_commit_backspace_emoji_and_ascii_fallback() {
         &mut h.pkts,
         &mut h.ui,
     );
-    assert_eq!(h.pkts.ime.len(), 2);
+    assert_eq!(h.pkts.ime.len(), 1);
     assert_eq!(h.pkts.ime[0].delete_before, 2);
-    assert_eq!(h.pkts.ime[1].commit, "he");
+    assert_eq!(h.pkts.ime[0].commit, "he");
     h.engine.mark_ime_reset_to_sentinel();
 
     // 2. Guest IME inactive (e.g. terminal): ASCII goes to evdev keys, backspace -> KEY_BACKSPACE.
@@ -303,9 +303,9 @@ fn ime_full_replacement_strips_sentinel_without_over_deleting() {
         &mut h.pkts,
         &mut h.ui,
     );
-    assert_eq!(h.pkts.ime.len(), 2);
+    assert_eq!(h.pkts.ime.len(), 1);
     assert_eq!(h.pkts.ime[0].delete_before, 3);
-    assert_eq!(h.pkts.ime[1].commit, "xyz");
+    assert_eq!(h.pkts.ime[0].commit, "xyz");
 
     // Replacing a sentinel-only buffer directly with new text must not delete 1 extra char.
     h.engine.mark_ime_reset_to_sentinel();
@@ -346,6 +346,174 @@ fn ime_full_replacement_strips_sentinel_without_over_deleting() {
     assert_eq!(h.pkts.ime.len(), 1);
     assert_eq!(h.pkts.ime[0].preedit, "ni");
     assert_eq!(h.pkts.ime[0].delete_before, 0);
+}
+
+#[test]
+fn ime_soft_sentinel_reset_does_not_duplicate_inflight_keystrokes() {
+    let mut h = Harness::new(TouchMode::Multitouch);
+    h.engine.set_guest_ime_state(true, 0);
+    h.engine.mark_ime_reset_to_sentinel();
+
+    // Grow buffer past MAX_IDLE_BUFFER_BYTES (256) to trigger a soft sentinel reset.
+    let long_base = "a".repeat(260);
+    let len_u16 = (1 + long_base.len()) as i32;
+    let reset = h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}{long_base}"),
+            sel_start_u16: len_u16,
+            sel_end_u16: len_u16,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        100,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(reset);
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].commit, long_base);
+
+    // Another keystroke arrives from the Android UI thread BEFORE `push_sentinel_state` executes:
+    // must emit ONLY "b" (not all 260 old bytes) and not re-request a duplicate reset.
+    h.pkts.clear();
+    let reset2 = h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}{long_base}b"),
+            sel_start_u16: len_u16 + 1,
+            sel_end_u16: len_u16 + 1,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        110,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(!reset2);
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].commit, "b");
+    assert_eq!(h.pkts.ime[0].delete_before, 0);
+
+    // Now the delayed sentinel echo arrives: must reset internal baseline with zero deletions.
+    h.pkts.clear();
+    let reset3 = h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: IME_SENTINEL.to_owned(),
+            sel_start_u16: 1,
+            sel_end_u16: 1,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        120,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(!reset3);
+    assert!(h.pkts.ime.is_empty());
+    assert!(h.pkts.evdev.is_empty());
+
+    // Subsequent keystroke after echo emits cleanly.
+    h.pkts.clear();
+    h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}c"),
+            sel_start_u16: 2,
+            sel_end_u16: 2,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        130,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].commit, "c");
+
+    // Coalesced reset case 1: UI thread coalesces >256B sentinel reset + "c" (same first char as
+    // the old buffer!) into one callback — must emit "c" with zero spurious deletions.
+    h.pkts.clear();
+    let reset4 = h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}c{long_base}"),
+            sel_start_u16: len_u16 + 1,
+            sel_end_u16: len_u16 + 1,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        140,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(reset4);
+    h.pkts.clear();
+    h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}c"),
+            sel_start_u16: 2,
+            sel_end_u16: 2,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        150,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].delete_before, 0);
+    assert_eq!(h.pkts.ime[0].commit, "c");
+    assert!(h.pkts.evdev.is_empty());
+
+    // Coalesced reset case 2: backspace through sentinel -> UI coalesces reset + "k" -> later
+    // backspace back to sentinel must emit KEY_BACKSPACE rather than being swallowed as echo.
+    h.engine.mark_ime_reset_to_sentinel();
+    h.pkts.clear();
+    let empty_reset = h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: String::new(),
+            sel_start_u16: 0,
+            sel_end_u16: 0,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        160,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(empty_reset);
+    h.pkts.clear();
+    h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: format!("{IME_SENTINEL}k"),
+            sel_start_u16: 2,
+            sel_end_u16: 2,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        170,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].commit, "k");
+    h.pkts.clear();
+    h.engine.process_ime_snapshot(
+        &TextInputSnapshot {
+            text: IME_SENTINEL.to_owned(),
+            sel_start_u16: 1,
+            sel_end_u16: 1,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        180,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(
+        h.pkts
+            .evdev
+            .iter()
+            .any(|e| e.dev_idx == DEV_KEYBOARD && e.code == KEY_BACKSPACE && e.value == 1),
+        "backspace after coalesced empty-buffer reset must not be swallowed as sentinel echo"
+    );
 }
 
 #[test]

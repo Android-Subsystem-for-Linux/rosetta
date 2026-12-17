@@ -80,7 +80,7 @@ pub(super) type OnCommitCallback = unsafe extern "C" fn(*mut c_void, *mut ASurfa
 pub(super) type SetOnCommitFn =
     unsafe extern "C" fn(*mut ASurfaceTransaction, *mut c_void, Option<OnCommitCallback>);
 
-fn libandroid_handle() -> *mut c_void {
+pub(crate) fn libandroid_handle() -> *mut c_void {
     static HANDLE: OnceLock<usize> = OnceLock::new();
     *HANDLE.get_or_init(|| {
         // SAFETY: Opening system `libandroid.so` for process lifetime if not globally visible.
@@ -112,7 +112,67 @@ pub(super) fn api31_on_commit() -> Option<SetOnCommitFn> {
     *ON_COMMIT.get_or_init(|| load_sym(libandroid_handle(), c"ASurfaceTransaction_setOnCommit"))
 }
 
-fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
+const ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT: i8 = 0;
+const ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS: i8 = 0;
+
+#[derive(Clone, Copy)]
+enum FrameRateApi {
+    Api31(unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, f32, i8, i8)),
+    Api30(unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, f32, i8)),
+}
+
+fn frame_rate_api() -> Option<FrameRateApi> {
+    static API: OnceLock<Option<FrameRateApi>> = OnceLock::new();
+    *API.get_or_init(|| {
+        let handle = libandroid_handle();
+        if let Some(f) = load_sym(
+            handle,
+            c"ASurfaceTransaction_setFrameRateWithChangeStrategy",
+        ) {
+            return Some(FrameRateApi::Api31(f));
+        }
+        load_sym(handle, c"ASurfaceTransaction_setFrameRate").map(FrameRateApi::Api30)
+    })
+}
+
+/// Applies an optional API 30+/31+ SurfaceFlinger frame-rate vote onto `sc`.
+///
+/// # Safety
+/// `tx` and `sc` must be live pointers.
+pub(super) unsafe fn apply_surface_frame_rate(
+    tx: *mut ASurfaceTransaction,
+    sc: *mut ASurfaceControl,
+    frame_rate_hz: f32,
+) {
+    match frame_rate_api() {
+        Some(FrameRateApi::Api31(f)) => {
+            // SAFETY: `tx` and `sc` are valid live pointers.
+            unsafe {
+                f(
+                    tx,
+                    sc,
+                    frame_rate_hz,
+                    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                );
+            }
+        }
+        Some(FrameRateApi::Api30(f)) => {
+            // SAFETY: `tx` and `sc` are valid live pointers.
+            unsafe {
+                f(
+                    tx,
+                    sc,
+                    frame_rate_hz,
+                    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT,
+                );
+            }
+        }
+        None => {}
+    }
+}
+
+pub(crate) fn load_sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
     // SAFETY: `handle` is `RTLD_DEFAULT` or a valid `dlopen` handle, and `name` is NUL-terminated.
     let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
     if ptr.is_null() {

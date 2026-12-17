@@ -56,10 +56,10 @@ impl DisplayViewport {
 }
 
 use crate::bridge::{
-    ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_SOLID_COLOR, ROSETTA_TRANSFORM_FLIP_H,
-    ROSETTA_TRANSFORM_FLIP_H_ROT_90, ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90,
-    ROSETTA_TRANSFORM_ROT_90, ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270,
-    RosettaComposeLayer,
+    ROSETTA_BLEND_NONE, ROSETTA_COMPOSE_DEVICE, ROSETTA_COMPOSE_SOLID_COLOR,
+    ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, ROSETTA_TRANSFORM_FLIP_H, ROSETTA_TRANSFORM_FLIP_H_ROT_90,
+    ROSETTA_TRANSFORM_FLIP_V, ROSETTA_TRANSFORM_FLIP_V_ROT_90, ROSETTA_TRANSFORM_ROT_90,
+    ROSETTA_TRANSFORM_ROT_180, ROSETTA_TRANSFORM_ROT_270, RosettaComposeLayer,
 };
 
 /// Geometry of a single composition layer in framebuffer pixel coordinates.
@@ -378,6 +378,48 @@ pub fn cull_occluded_layers(
     };
     let screen_covered = is_rect_covered(full, &occluders);
     (kept_rev, screen_covered)
+}
+
+/// Projects composition layers through an active zoom/pan viewport, dropping layers outside
+/// the visible crop and clearing partial damage / direct-scanout hints when zoomed.
+pub fn apply_viewport_layers(
+    layers: Vec<RosettaComposeLayer>,
+    fb_width: i32,
+    fb_height: i32,
+    viewport: DisplayViewport,
+) -> Vec<RosettaComposeLayer> {
+    if !viewport.is_zoomed() {
+        return layers;
+    }
+    let mut out = Vec::with_capacity(layers.len());
+    for mut layer in layers {
+        let geom = LayerGeometry {
+            dst_left: layer.dst_left,
+            dst_top: layer.dst_top,
+            dst_right: layer.dst_right,
+            dst_bottom: layer.dst_bottom,
+            src_left: layer.src_left,
+            src_top: layer.src_top,
+            src_right: layer.src_right,
+            src_bottom: layer.src_bottom,
+            transform: layer.transform,
+            is_textured: layer.compose_mode == ROSETTA_COMPOSE_DEVICE,
+        };
+        if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
+            layer.dst_left = mapped.dst_left;
+            layer.dst_top = mapped.dst_top;
+            layer.dst_right = mapped.dst_right;
+            layer.dst_bottom = mapped.dst_bottom;
+            layer.src_left = mapped.src_left;
+            layer.src_top = mapped.src_top;
+            layer.src_right = mapped.src_right;
+            layer.src_bottom = mapped.src_bottom;
+            layer.damage_rect = None;
+            layer.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
+            out.push(layer);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

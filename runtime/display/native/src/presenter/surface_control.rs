@@ -32,6 +32,7 @@ pub struct SurfaceControlPresenter {
     pub(super) ahb_cache: HashMap<u32, Cached3dAhb>,
     fallback_egl: Option<NativeEglPresenter>,
     window_egl_mode: bool,
+    voted_frame_rate_hz: Option<f32>,
 }
 
 impl SurfaceControlPresenter {
@@ -46,6 +47,7 @@ impl SurfaceControlPresenter {
             ahb_cache: HashMap::new(),
             fallback_egl: None,
             window_egl_mode: false,
+            voted_frame_rate_hz: None,
         }
     }
 
@@ -424,6 +426,7 @@ impl FramePresenter for SurfaceControlPresenter {
         self.fallback_release_slot = None;
         self.ahb_cache.clear();
         self.window_egl_mode = false;
+        self.voted_frame_rate_hz = None;
         if let Some(egl) = self.fallback_egl.as_mut() {
             egl.detach();
         }
@@ -478,6 +481,25 @@ impl FramePresenter for SurfaceControlPresenter {
         if let Some(egl) = self.fallback_egl.as_mut() {
             egl.evict_handles(handles);
         }
+    }
+
+    fn set_frame_rate(&mut self, frame_rate_hz: f32) {
+        if self.window_egl_mode || self.voted_frame_rate_hz == Some(frame_rate_hz) {
+            return;
+        }
+        let Some(root) = self.root_sc else {
+            return;
+        };
+        // SAFETY: Applying a lightweight frame-rate vote transaction onto live `root`.
+        unsafe {
+            let tx = ASurfaceTransaction_create();
+            if !tx.is_null() {
+                apply_surface_frame_rate(tx, root.as_ptr(), frame_rate_hz);
+                ASurfaceTransaction_apply(tx);
+                ASurfaceTransaction_delete(tx);
+            }
+        }
+        self.voted_frame_rate_hz = Some(frame_rate_hz);
     }
 }
 

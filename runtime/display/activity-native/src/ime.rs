@@ -61,12 +61,23 @@ pub struct TextInputSnapshot {
     pub comp_end_u16: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SentinelReset {
+    None,
+    /// `ShowSoftKeyboard` replaced the Android buffer; baseline was cleared to `IME_SENTINEL`.
+    Hard,
+    /// `process_state` requested a background `push_sentinel_state` after hitting the idle buffer
+    /// cap or deleting through the sentinel; `self.committed` keeps tracking pre-reset UI events
+    /// until the sentinel echo arrives so in-flight keystrokes are neither dropped nor duplicated.
+    Soft,
+}
+
 pub struct ImeEngine {
     guest_ime_active: bool,
     content_purpose: i32,
     committed: String,
     last_preedit: String,
-    expect_sentinel_echo: bool,
+    sentinel_reset: SentinelReset,
 }
 
 impl Default for ImeEngine {
@@ -82,7 +93,7 @@ impl ImeEngine {
             content_purpose: 0,
             committed: IME_SENTINEL.to_owned(),
             last_preedit: String::new(),
-            expect_sentinel_echo: false,
+            sentinel_reset: SentinelReset::None,
         }
     }
 
@@ -106,7 +117,7 @@ impl ImeEngine {
         self.committed.clear();
         self.committed.push_str(IME_SENTINEL);
         self.last_preedit.clear();
-        self.expect_sentinel_echo = true;
+        self.sentinel_reset = SentinelReset::Hard;
     }
 
     /// Maps Wayland `zwp_text_input_v3` `content_purpose` to `GameActivity_setImeEditorInfo` args.
@@ -141,16 +152,20 @@ impl ImeEngine {
             resolve_composing_bytes(&snap.text, snap.comp_start_u16, snap.comp_end_u16);
         let has_composing = comp_start < comp_end;
 
-        if self.expect_sentinel_echo
-            && !has_composing
+        let is_sentinel_echo = !has_composing
             && snap.text == IME_SENTINEL
             && snap.sel_start_u16 == 1
-            && snap.sel_end_u16 == 1
-        {
-            self.expect_sentinel_echo = false;
+            && snap.sel_end_u16 == 1;
+        if self.sentinel_reset != SentinelReset::None && is_sentinel_echo {
+            self.committed.clear();
+            self.committed.push_str(IME_SENTINEL);
+            self.last_preedit.clear();
+            self.sentinel_reset = SentinelReset::None;
             return out;
         }
-        self.expect_sentinel_echo = false;
+        if self.sentinel_reset == SentinelReset::Hard {
+            self.sentinel_reset = SentinelReset::None;
+        }
 
         let new_preedit = if has_composing {
             &snap.text[comp_start..comp_end]
@@ -168,9 +183,28 @@ impl ImeEngine {
 
         // Strip unsent `\u{200B}` sentinels before computing the prefix diff so full-buffer
         // replacements that drop the sentinel do not over-delete by 1 UTF-16 unit / character.
-        let prev_clean = self.committed.replace(IME_SENTINEL, "");
+        let mut prev_clean = self.committed.replace(IME_SENTINEL, "");
         let next_clean = new_committed.replace(IME_SENTINEL, "");
-        let common_bytes = common_prefix_bytes(&prev_clean, &next_clean);
+        let mut common_bytes = common_prefix_bytes(&prev_clean, &next_clean);
+
+        // If `GameTextInput` coalesced our async `Soft` sentinel reset with a new keystroke on the
+        // UI thread before firing `onTextInputEvent`:
+        // 1. After an empty-buffer reset, seeing the sentinel reappear proves the reset already
+        //    ran, so clear `Soft` immediately so a later backspace back to sentinel is not eaten.
+        // 2. After an over-cap (>256B) reset, a fresh sentinel-prefixed buffer much shorter than
+        //    `prev_clean` proves the reset ran even if the first typed char matches `prev_clean`.
+        if self.sentinel_reset == SentinelReset::Soft && snap.text.starts_with(IME_SENTINEL) {
+            if self.committed.is_empty() {
+                self.sentinel_reset = SentinelReset::None;
+            } else if prev_clean.len() > MAX_IDLE_BUFFER_BYTES
+                && next_clean.len().saturating_mul(2) < prev_clean.len()
+            {
+                prev_clean.clear();
+                common_bytes = 0;
+                self.sentinel_reset = SentinelReset::None;
+            }
+        }
+
         let removed_clean = &prev_clean[common_bytes..];
         let inserted_clean = &next_clean[common_bytes..];
         let sentinel_deleted = prev_clean.is_empty()
@@ -186,15 +220,22 @@ impl ImeEngine {
         // 1. Handle deletions of previously committed text (Backspace / correction).
         // Pure deletions emit `KEY_BACKSPACE` even when `zwp_text_input_v3` is active so terminals
         // (VTE/kgx, which never expose surrounding text) and GTK/Qt text fields all handle
-        // Backspace identically; in-place IME replacements keep atomic `delete_surrounding_text`.
+        // Backspace identically; in-place IME replacements combine `delete_surrounding_text` with
+        // the replacement commit in one atomic packet.
+        let atomic_ime_replace = del_before_u16 > 0
+            && self.guest_ime_active
+            && !inserted_clean.is_empty()
+            && !(has_sticky_modifiers && inserted_clean.is_ascii());
         if del_before_u16 > 0 && self.guest_ime_active && !inserted_clean.is_empty() {
-            out.ime_packets.push(encode_ime_commit_packet(
-                "",
-                "",
-                clearing_preedit,
-                del_before_u16,
-                0,
-            ));
+            if !atomic_ime_replace {
+                out.ime_packets.push(encode_ime_commit_packet(
+                    "",
+                    "",
+                    clearing_preedit,
+                    del_before_u16,
+                    0,
+                ));
+            }
         } else if del_before_chars > 0 {
             if clearing_preedit {
                 out.ime_packets
@@ -213,7 +254,11 @@ impl ImeEngine {
                     new_preedit,
                     inserted_clean,
                     new_preedit.is_empty(),
-                    0,
+                    if atomic_ime_replace {
+                        del_before_u16
+                    } else {
+                        0
+                    },
                     0,
                 ));
             } else {
@@ -236,12 +281,15 @@ impl ImeEngine {
         self.last_preedit.clear();
         self.last_preedit.push_str(new_preedit);
 
-        // Re-arm the sentinel only when no composition is active AND either the user backspaced
-        // all the way through the sentinel (empty buffer) or the idle buffer grew past cap.
+        // Re-arm the sentinel only when no composition is active, no soft reset is already in
+        // flight, AND either the user backspaced all the way through the sentinel (empty buffer)
+        // or the idle buffer grew past cap. Keep `self.committed` intact until the UI thread echoes
+        // the sentinel so queued pre-reset keystrokes diff accurately without duplicating text.
         if !has_composing
+            && self.sentinel_reset == SentinelReset::None
             && (self.committed.is_empty() || self.committed.len() > MAX_IDLE_BUFFER_BYTES)
         {
-            self.mark_reset_to_sentinel();
+            self.sentinel_reset = SentinelReset::Soft;
             out.reset_to_sentinel = true;
         }
         out

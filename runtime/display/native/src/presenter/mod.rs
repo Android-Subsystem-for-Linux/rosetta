@@ -113,6 +113,7 @@ pub trait FramePresenter {
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome;
     fn evict_handles(&mut self, handles: &[u32]);
+    fn set_frame_rate(&mut self, _frame_rate_hz: f32) {}
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

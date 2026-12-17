@@ -16,14 +16,13 @@ use ndk::looper::{ForeignLooper, ThreadLooper};
 use ndk::native_window::NativeWindow;
 use tokio::sync::oneshot;
 
-use crate::bridge::{
-    FrameResult, ROSETTA_COMPOSE_DEVICE, ROSETTA_LAYER_FLAG_DIRECT_SCANOUT, RosettaComposeLayer,
-};
+use crate::adpf::{AdpfSession, FramePacingTracker, current_thread_tid};
+use crate::bridge::{FrameResult, RosettaComposeLayer};
 use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{
     FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, create_presenter,
 };
-use crate::viewport::{DisplayViewport, LayerGeometry, transform_layer};
+use crate::viewport::{DisplayViewport, apply_viewport_layers};
 
 pub struct PendingScene {
     pub frame_seq: u64,
@@ -38,11 +37,13 @@ enum ControlCmd {
         window: NativeWindow,
         width: i32,
         height: i32,
+        refresh_mhz: u32,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Detach {
         reply: oneshot::Sender<()>,
     },
+    SetRefreshRate(u32),
     SetViewport {
         viewport: DisplayViewport,
     },
@@ -68,6 +69,8 @@ struct ThreadState {
     width: i32,
     height: i32,
     viewport: DisplayViewport,
+    pacing: FramePacingTracker,
+    adpf: Option<AdpfSession>,
 }
 
 pub struct VsyncPresenter {
@@ -121,6 +124,7 @@ impl VsyncPresenter {
         window: Option<NativeWindow>,
         width: i32,
         height: i32,
+        refresh_mhz: u32,
     ) -> Result<(), String> {
         let Some(window) = window else {
             return Err("attach_window called with null ANativeWindow".into());
@@ -130,6 +134,7 @@ impl VsyncPresenter {
             window,
             width,
             height,
+            refresh_mhz,
             reply: reply_tx,
         });
         reply_rx
@@ -158,6 +163,12 @@ impl VsyncPresenter {
     pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
         let viewport = DisplayViewport::clamped(zoom, pan_x, pan_y);
         self.push_command(ControlCmd::SetViewport { viewport });
+    }
+
+    pub fn set_refresh_rate(&self, refresh_mhz: u32) {
+        if refresh_mhz >= 1_000 {
+            self.push_command(ControlCmd::SetRefreshRate(refresh_mhz));
+        }
     }
 
     pub fn evict_handle(&self, cb_handle: u32) {
@@ -279,10 +290,12 @@ fn vsync_thread_main(
         width: 0,
         height: 0,
         viewport: DisplayViewport::default(),
+        pacing: FramePacingTracker::new(60_000),
+        adpf: None,
     }));
 
     while !shared.stop.load(Ordering::Acquire) {
-        {
+        let idle_timeout = {
             // SAFETY: `state_ptr` is uniquely accessed on the VSYNC thread outside `poll_once()`,
             // keeping its borrow strictly disjoint from `choreographer_frame_callback`.
             let state = unsafe { &mut *state_ptr };
@@ -295,6 +308,11 @@ fn vsync_thread_main(
                 && let Some(scene) = take_pending_scene(shared)
             {
                 present_scene(state, scene, monotonic_time_ns());
+            }
+
+            let now_ns = monotonic_time_ns();
+            if let Some(clear_hz) = state.pacing.check_idle(now_ns) {
+                state.presenter.set_frame_rate(clear_hz);
             }
 
             let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
@@ -315,8 +333,13 @@ fn vsync_thread_main(
                     );
                 }
             }
+            state.pacing.idle_timeout_remaining(now_ns)
+        };
+        if let Some(timeout) = idle_timeout {
+            let _ = thread_looper.poll_once_timeout(timeout);
+        } else {
+            let _ = thread_looper.poll_once();
         }
-        let _ = thread_looper.poll_once();
     }
 
     // SAFETY: Loop has exited and no further `poll_once()` or Choreographer callback will run.
@@ -340,14 +363,26 @@ fn process_control_commands(state: &mut ThreadState) {
                 window,
                 width,
                 height,
+                refresh_mhz,
                 reply,
             } => {
-                let res = attach_state(state, window, width, height);
+                let res = attach_state(state, window, width, height, refresh_mhz);
                 let _ = reply.send(res);
             }
             ControlCmd::Detach { reply } => {
                 detach_state(state);
                 let _ = reply.send(());
+            }
+            ControlCmd::SetRefreshRate(refresh_mhz) => {
+                let (new_target, active_vote) = state.pacing.set_refresh_mhz(refresh_mhz);
+                if let Some(target_ns) = new_target
+                    && let Some(adpf) = state.adpf.as_mut()
+                {
+                    adpf.update_target_duration(target_ns);
+                }
+                if let Some(hz) = active_vote {
+                    state.presenter.set_frame_rate(hz);
+                }
             }
             ControlCmd::SetViewport { viewport } => {
                 if state.viewport != viewport {
@@ -366,6 +401,7 @@ fn attach_state(
     new_win: NativeWindow,
     width: i32,
     height: i32,
+    refresh_mhz: u32,
 ) -> Result<(), String> {
     if width <= 0 || height <= 0 {
         return Err(format!("attach_window invalid dimensions {width}x{height}"));
@@ -383,12 +419,20 @@ fn attach_state(
     }
     state.width = width;
     state.height = height;
+    let _ = state.pacing.on_detach();
+    let _ = state.pacing.set_refresh_mhz(refresh_mhz);
+    state.adpf = None;
+    state.adpf = AdpfSession::try_open(current_thread_tid(), state.pacing.target_duration_ns());
     state.shared.attached.store(true, Ordering::Release);
     Ok(())
 }
 
 fn detach_state(state: &mut ThreadState) {
     state.shared.attached.store(false, Ordering::Release);
+    if let Some(clear_hz) = state.pacing.on_detach() {
+        state.presenter.set_frame_rate(clear_hz);
+    }
+    state.adpf = None;
     state.presenter.detach();
     drop(state.window.take());
     state.width = 0;
@@ -462,26 +506,33 @@ fn present_scene(state: &mut ThreadState, scene: PendingScene, vsync_ts: u64) {
         return;
     }
 
-    let layers = apply_viewport(scene.layers, state.width, state.height, state.viewport);
-    match state.presenter.present(
+    let frame_start_ns = monotonic_time_ns();
+    let layers = apply_viewport_layers(scene.layers, state.width, state.height, state.viewport);
+    let outcome = state.presenter.present(
         scene.frame_seq,
         layers,
         state.width,
         state.height,
         vsync_ts,
         &state.shared.on_frame_result,
-    ) {
+    );
+    let frame_end_ns = monotonic_time_ns();
+    match outcome {
         PresentOutcome::Immediate(result) => {
-            if matches!(result, FrameResult::Discarded { .. }) {
+            let discarded = matches!(result, FrameResult::Discarded { .. });
+            if discarded {
                 error!(
                     "presenter({:?}) discarded frame seq={}",
                     state.presenter.tier(),
                     scene.frame_seq
                 );
+            } else {
+                record_presented_pacing(state, frame_start_ns, frame_end_ns);
             }
             (state.shared.on_frame_result)(result);
         }
         PresentOutcome::AsyncDispatched => {
+            record_presented_pacing(state, frame_start_ns, frame_end_ns);
             (state.shared.on_frame_result)(FrameResult::Submitted {
                 seq: scene.frame_seq,
             });
@@ -489,44 +540,18 @@ fn present_scene(state: &mut ThreadState, scene: PendingScene, vsync_ts: u64) {
     }
 }
 
-fn apply_viewport(
-    layers: Vec<RosettaComposeLayer>,
-    fb_width: i32,
-    fb_height: i32,
-    viewport: DisplayViewport,
-) -> Vec<RosettaComposeLayer> {
-    if !viewport.is_zoomed() {
-        return layers;
+fn record_presented_pacing(state: &mut ThreadState, frame_start_ns: u64, frame_end_ns: u64) {
+    let action = state
+        .pacing
+        .on_frame_presented(frame_start_ns, frame_end_ns);
+    if let Some(hz) = action.desired_frame_rate_hz {
+        state.presenter.set_frame_rate(hz);
     }
-    let mut out = Vec::with_capacity(layers.len());
-    for mut layer in layers {
-        let geom = LayerGeometry {
-            dst_left: layer.dst_left,
-            dst_top: layer.dst_top,
-            dst_right: layer.dst_right,
-            dst_bottom: layer.dst_bottom,
-            src_left: layer.src_left,
-            src_top: layer.src_top,
-            src_right: layer.src_right,
-            src_bottom: layer.src_bottom,
-            transform: layer.transform,
-            is_textured: layer.compose_mode == ROSETTA_COMPOSE_DEVICE,
-        };
-        if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
-            layer.dst_left = mapped.dst_left;
-            layer.dst_top = mapped.dst_top;
-            layer.dst_right = mapped.dst_right;
-            layer.dst_bottom = mapped.dst_bottom;
-            layer.src_left = mapped.src_left;
-            layer.src_top = mapped.src_top;
-            layer.src_right = mapped.src_right;
-            layer.src_bottom = mapped.src_bottom;
-            layer.damage_rect = None;
-            layer.flags &= !ROSETTA_LAYER_FLAG_DIRECT_SCANOUT;
-            out.push(layer);
-        }
+    if let Some(work_ns) = action.report_work_ns
+        && let Some(adpf) = state.adpf.as_mut()
+    {
+        adpf.report_work_duration(work_ns, frame_end_ns);
     }
-    out
 }
 
 fn monotonic_time_ns() -> u64 {
