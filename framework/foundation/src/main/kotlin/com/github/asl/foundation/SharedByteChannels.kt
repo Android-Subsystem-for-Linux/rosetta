@@ -1,5 +1,6 @@
 package com.github.asl.foundation
 
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.SharedReaderState
 import com.github.asl.foundation.bindings.SharedWriterState
@@ -26,22 +27,20 @@ object SharedByteChannels {
         } catch (e: StreamException) {
             throw toIoException(e)
         }
-        val readerMem = ParcelFileDescriptor.adoptFd(pair.readerMemoryFd)
-        val readerCtrl = ParcelFileDescriptor.adoptFd(pair.readerControlFd)
-        val writerMem = ParcelFileDescriptor.adoptFd(pair.writerMemoryFd)
-        val writerCtrl = ParcelFileDescriptor.adoptFd(pair.writerControlFd)
+        val cap = pair.capacity.toInt()
+        val slot = pair.slotBytes.toInt()
         return Pair(
             SharedReadableChannel(
-                readerMem,
-                readerCtrl,
-                pair.capacity.toInt(),
-                pair.slotBytes.toInt(),
+                ParcelFileDescriptor.adoptFd(pair.readerMemoryFd),
+                ParcelFileDescriptor.adoptFd(pair.readerControlFd),
+                cap,
+                slot,
             ),
             SharedWritableChannel(
-                writerMem,
-                writerCtrl,
-                pair.capacity.toInt(),
-                pair.slotBytes.toInt(),
+                ParcelFileDescriptor.adoptFd(pair.writerMemoryFd),
+                ParcelFileDescriptor.adoptFd(pair.writerControlFd),
+                cap,
+                slot,
             ),
         )
     }
@@ -52,16 +51,19 @@ object SharedByteChannels {
         }
     }
 
-    internal fun validateReaderState(state: SharedReaderState) {
-        val capacity = state.capacity.toInt()
-        val slotBytes = state.slotBytes.toInt()
-        val slotOffset = state.slotOffset.toInt()
-        val slotSize = state.slotSize.toInt()
-        val consumed = state.consumed.toInt()
+    internal fun validateSlotOffset(capacity: Int, slotBytes: Int, slotOffset: Int): Int {
         validateGeometry(capacity, slotBytes)
         require(slotOffset in 0 until capacity && slotOffset % slotBytes == 0) {
-            "Invalid reader slotOffset=$slotOffset for capacity=$capacity slotBytes=$slotBytes"
+            "Invalid slotOffset=$slotOffset for capacity=$capacity slotBytes=$slotBytes"
         }
+        return capacity / slotBytes
+    }
+
+    internal fun validateReaderState(state: SharedReaderState) {
+        val slotBytes = state.slotBytes.toInt()
+        val slotSize = state.slotSize.toInt()
+        val consumed = state.consumed.toInt()
+        validateSlotOffset(state.capacity.toInt(), slotBytes, state.slotOffset.toInt())
         require(slotSize in 0..slotBytes && consumed in 0..slotSize) {
             "Invalid reader cursor consumed=$consumed slotSize=$slotSize slotBytes=$slotBytes"
         }
@@ -71,17 +73,36 @@ object SharedByteChannels {
     }
 
     internal fun validateWriterState(state: SharedWriterState) {
-        val capacity = state.capacity.toInt()
-        val slotBytes = state.slotBytes.toInt()
-        val slotOffset = state.slotOffset.toInt()
+        val slotCount = validateSlotOffset(
+            state.capacity.toInt(),
+            state.slotBytes.toInt(),
+            state.slotOffset.toInt(),
+        )
         val pending = state.pending.toInt()
-        validateGeometry(capacity, slotBytes)
-        val slotCount = capacity / slotBytes
-        require(slotOffset in 0 until capacity && slotOffset % slotBytes == 0) {
-            "Invalid writer slotOffset=$slotOffset for capacity=$capacity slotBytes=$slotBytes"
-        }
         require(pending in 0..slotCount) {
             "Invalid writer pending=$pending for slotCount=$slotCount"
+        }
+    }
+
+    internal inline fun <S, T> readParcelChannel(
+        source: Parcel,
+        readState: (Parcel) -> S,
+        build: (ParcelFileDescriptor, ParcelFileDescriptor, S) -> T,
+    ): T {
+        val state = readState(source)
+        val memory = ParcelFileDescriptor.CREATOR.createFromParcel(source)
+        val control = try {
+            ParcelFileDescriptor.CREATOR.createFromParcel(source)
+        } catch (t: Throwable) {
+            runQuietly { memory.close() }
+            throw t
+        }
+        return try {
+            build(memory, control, state)
+        } catch (t: Throwable) {
+            runQuietly { control.close() }
+            runQuietly { memory.close() }
+            throw t
         }
     }
 

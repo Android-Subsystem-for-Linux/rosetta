@@ -11,6 +11,7 @@ mod tests;
 
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use prost::Message;
@@ -82,10 +83,7 @@ pub fn open_shared_byte_stream_pair(
     ftruncate(&writer_memory, u64::from(capacity)).map_err(|e| StreamError::Io {
         detail: format!("ftruncate({capacity}) failed: {e}"),
     })?;
-    let reader_memory =
-        rustix::io::fcntl_dupfd_cloexec(&writer_memory, 0).map_err(|e| StreamError::Io {
-            detail: format!("dup memfd failed: {e}"),
-        })?;
+    let reader_memory = dup_stream_fd(&writer_memory, "memfd")?;
     let (writer_control, reader_control) = socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -130,6 +128,129 @@ pub fn send_shared_stream_finished(
     send_control_frame(borrowed, &frame, &wake, &closed)
 }
 
+pub(crate) struct ActiveStream<S> {
+    pub(crate) memory_fd: OwnedFd,
+    pub(crate) control_fd: OwnedFd,
+    pub(crate) mapping: MmapGuard,
+    pub(crate) state: S,
+}
+
+/// Shared lifecycle, parcel export, and deterministic munmap/FD teardown for reader and writer.
+pub(crate) struct StreamCore<S> {
+    wake: WakeEvent,
+    closed: AtomicBool,
+    inner: Mutex<Option<ActiveStream<S>>>,
+}
+
+impl<S: Copy> StreamCore<S> {
+    pub(crate) fn open(
+        memory_fd: i32,
+        control_fd: i32,
+        capacity: u32,
+        writable: bool,
+        state: S,
+        validate: impl FnOnce(&S) -> Result<(), StreamError>,
+    ) -> Result<Self, StreamError> {
+        let memory = adopt_raw_fd(memory_fd, "memory")?;
+        let control = adopt_raw_fd(control_fd, "control")?;
+        validate(&state)?;
+        let mapping = MmapGuard::map(&memory, capacity, writable)?;
+        let wake = WakeEvent::new().map_err(|e| StreamError::Io {
+            detail: format!("eventfd failed: {e}"),
+        })?;
+        Ok(Self {
+            wake,
+            closed: AtomicBool::new(false),
+            inner: Mutex::new(Some(ActiveStream {
+                memory_fd: memory,
+                control_fd: control,
+                mapping,
+                state,
+            })),
+        })
+    }
+
+    pub(crate) fn with_active<T>(
+        &self,
+        f: impl FnOnce(&mut ActiveStream<S>, &WakeEvent, &AtomicBool) -> Result<T, StreamError>,
+    ) -> Result<T, StreamError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(StreamError::Closed);
+        }
+        let mut guard = crate::lock_unpoison(&self.inner);
+        let result = match guard.as_mut() {
+            Some(active) if !self.closed.load(Ordering::Acquire) => {
+                f(active, &self.wake, &self.closed)
+            }
+            _ => Err(StreamError::Closed),
+        };
+        if self.closed.load(Ordering::Acquire) {
+            // Deterministically munmap and close FDs as soon as an interrupted I/O exits.
+            guard.take();
+        }
+        result
+    }
+
+    pub(crate) fn export_for_parcel(
+        &self,
+        take_ownership: bool,
+    ) -> Result<(i32, i32, S), StreamError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(StreamError::Closed);
+        }
+        let mut guard = match self.inner.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(StreamError::Busy),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
+        if self.closed.load(Ordering::Acquire) {
+            guard.take();
+            return Err(StreamError::Closed);
+        }
+        if take_ownership {
+            self.closed.store(true, Ordering::Release);
+            let ActiveStream {
+                memory_fd,
+                control_fd,
+                mapping,
+                state,
+            } = guard.take().ok_or(StreamError::Closed)?;
+            // Drop mapping (`munmap`) immediately before returning raw FDs.
+            drop(mapping);
+            Ok((memory_fd.into_raw_fd(), control_fd.into_raw_fd(), state))
+        } else {
+            let active = guard.as_ref().ok_or(StreamError::Closed)?;
+            let mem_dup = dup_stream_fd(&active.memory_fd, "memory_fd")?;
+            let ctrl_dup = dup_stream_fd(&active.control_fd, "control_fd")?;
+            Ok((mem_dup.into_raw_fd(), ctrl_dup.into_raw_fd(), active.state))
+        }
+    }
+
+    pub(crate) fn shutdown(
+        &self,
+        before_close: impl FnOnce(&mut ActiveStream<S>, &WakeEvent, &AtomicBool),
+    ) {
+        if !self.closed.load(Ordering::Acquire)
+            && let Ok(mut guard) = self.inner.try_lock()
+        {
+            if !self.closed.load(Ordering::Acquire)
+                && let Some(active) = guard.as_mut()
+            {
+                before_close(active, &self.wake, &self.closed);
+            }
+            self.closed.store(true, Ordering::Release);
+            self.wake.notify();
+            guard.take();
+            return;
+        }
+        self.closed.store(true, Ordering::Release);
+        self.wake.notify();
+        if let Ok(mut guard) = self.inner.try_lock() {
+            guard.take();
+        }
+    }
+}
+
 pub(crate) fn validate_geometry(capacity: u32, slot_bytes: u32) -> Result<u32, StreamError> {
     if slot_bytes == 0 || capacity < slot_bytes || !capacity.is_multiple_of(slot_bytes) {
         return Err(StreamError::InvalidState {
@@ -137,6 +258,22 @@ pub(crate) fn validate_geometry(capacity: u32, slot_bytes: u32) -> Result<u32, S
         });
     }
     Ok(capacity / slot_bytes)
+}
+
+pub(crate) fn validate_slot_offset(
+    capacity: u32,
+    slot_bytes: u32,
+    slot_offset: u32,
+) -> Result<u32, StreamError> {
+    let slot_count = validate_geometry(capacity, slot_bytes)?;
+    if slot_offset >= capacity || !slot_offset.is_multiple_of(slot_bytes) {
+        return Err(StreamError::InvalidState {
+            detail: format!(
+                "invalid slot_offset={slot_offset} for capacity={capacity} slot_bytes={slot_bytes}"
+            ),
+        });
+    }
+    Ok(slot_count)
 }
 
 pub(crate) fn adopt_raw_fd(raw_fd: i32, label: &str) -> Result<OwnedFd, StreamError> {
@@ -152,6 +289,12 @@ pub(crate) fn adopt_raw_fd(raw_fd: i32, label: &str) -> Result<OwnedFd, StreamEr
         detail: format!("set FD_CLOEXEC on {label} fd {raw_fd}: {e}"),
     })?;
     Ok(fd)
+}
+
+fn dup_stream_fd(fd: &OwnedFd, label: &str) -> Result<OwnedFd, StreamError> {
+    rustix::io::fcntl_dupfd_cloexec(fd, 0).map_err(|e| StreamError::Io {
+        detail: format!("dup {label} failed: {e}"),
+    })
 }
 
 /// Owned `MAP_SHARED` mapping whose address is never exposed as a Rust slice across FFI.
@@ -228,26 +371,21 @@ impl Drop for MmapGuard {
     }
 }
 
-pub(crate) fn encode_control_frame(frame: &StreamControl) -> Result<Vec<u8>, StreamError> {
-    let encoded = frame.encode_to_vec();
-    if encoded.len() > MAX_CONTROL_FRAME_BYTES {
-        return Err(StreamError::Protocol {
-            detail: format!(
-                "control frame length {} exceeds max {MAX_CONTROL_FRAME_BYTES}",
-                encoded.len()
-            ),
-        });
-    }
-    Ok(encoded)
-}
-
 pub(crate) fn send_control_frame(
     control_fd: BorrowedFd<'_>,
     frame: &StreamControl,
     wake: &WakeEvent,
     closed: &AtomicBool,
 ) -> Result<(), StreamError> {
-    let bytes = encode_control_frame(frame)?;
+    let bytes = frame.encode_to_vec();
+    if bytes.len() > MAX_CONTROL_FRAME_BYTES {
+        return Err(StreamError::Protocol {
+            detail: format!(
+                "control frame length {} exceeds max {MAX_CONTROL_FRAME_BYTES}",
+                bytes.len()
+            ),
+        });
+    }
     let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
     loop {
         if closed.load(Ordering::Acquire) {
@@ -262,13 +400,13 @@ pub(crate) fn send_control_frame(
             }
             Err(Errno::INTR) => {}
             Err(Errno::AGAIN) => {
-                match wake
+                if let WaitOutcome::Woken = wake
                     .wait_fd(control_fd, rustix::event::PollFlags::OUT, None, closed)
                     .map_err(|e| StreamError::Io {
                         detail: format!("poll(control OUT) failed: {e}"),
-                    })? {
-                    WaitOutcome::Woken => return Err(StreamError::Closed),
-                    WaitOutcome::Ready(_) | WaitOutcome::TimedOut => {}
+                    })?
+                {
+                    return Err(StreamError::Closed);
                 }
             }
             Err(Errno::PIPE | Errno::CONNRESET) => {
@@ -285,20 +423,18 @@ pub(crate) fn send_control_frame(
     }
 }
 
-/// Receives one atomic SEQPACKET control frame. Returns `Ok(None)` on clean peer socket EOF.
-pub(crate) fn recv_control_frame(
-    control_fd: BorrowedFd<'_>,
-    wake: &WakeEvent,
-    closed: &AtomicBool,
-) -> Result<Option<StreamControl>, StreamError> {
+enum RecvStep {
+    Frame(StreamControl),
+    Eof,
+    WouldBlock,
+    Reset,
+}
+
+fn recv_control_once(control_fd: BorrowedFd<'_>) -> Result<RecvStep, StreamError> {
     let mut buf = [0u8; MAX_CONTROL_FRAME_BYTES];
-    let mut cleared_reset = false;
     loop {
-        if closed.load(Ordering::Acquire) {
-            return Err(StreamError::Closed);
-        }
         match recv(control_fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
-            Ok((_, 0)) => return Ok(None),
+            Ok((_, 0)) => return Ok(RecvStep::Eof),
             Ok((_, full_len)) if full_len > buf.len() => {
                 return Err(StreamError::Protocol {
                     detail: format!(
@@ -311,30 +447,47 @@ pub(crate) fn recv_control_frame(
                     StreamControl::decode(&buf[..copied]).map_err(|e| StreamError::Protocol {
                         detail: format!("decode StreamControl failed: {e}"),
                     })?;
-                return Ok(Some(frame));
+                return Ok(RecvStep::Frame(frame));
             }
             Err(Errno::INTR) => {}
-            Err(Errno::AGAIN) => {
-                match wake
-                    .wait_fd(control_fd, rustix::event::PollFlags::IN, None, closed)
-                    .map_err(|e| StreamError::Io {
-                        detail: format!("poll(control IN) failed: {e}"),
-                    })? {
-                    WaitOutcome::Woken => return Err(StreamError::Closed),
-                    WaitOutcome::Ready(_) | WaitOutcome::TimedOut => {}
-                }
-            }
-            // On Linux AF_UNIX SOCK_SEQPACKET, if the peer closes with unread data in its own
-            // receive queue, `sk_err = ECONNRESET` is delivered once before queued packets. Retry
-            // once after clearing `sk_err` so any queued `ReadyBytes` / `Finished` frame is read.
-            Err(Errno::CONNRESET) if !cleared_reset => {
-                cleared_reset = true;
-            }
-            Err(Errno::CONNRESET) => return Ok(None),
+            Err(Errno::AGAIN) => return Ok(RecvStep::WouldBlock),
+            Err(Errno::CONNRESET) => return Ok(RecvStep::Reset),
             Err(err) => {
                 return Err(StreamError::Io {
                     detail: format!("recv(control) failed: {err}"),
                 });
+            }
+        }
+    }
+}
+
+/// Receives one atomic SEQPACKET control frame. Returns `Ok(None)` on clean peer socket EOF.
+pub(crate) fn recv_control_frame(
+    control_fd: BorrowedFd<'_>,
+    wake: &WakeEvent,
+    closed: &AtomicBool,
+) -> Result<Option<StreamControl>, StreamError> {
+    let mut cleared_reset = false;
+    loop {
+        if closed.load(Ordering::Acquire) {
+            return Err(StreamError::Closed);
+        }
+        match recv_control_once(control_fd)? {
+            RecvStep::Frame(frame) => return Ok(Some(frame)),
+            // On Linux AF_UNIX SOCK_SEQPACKET, if the peer closes with unread data in its own
+            // receive queue, `sk_err = ECONNRESET` is delivered once before queued packets. Retry
+            // once after clearing `sk_err` so any queued `ReadyBytes` / `Finished` frame is read.
+            RecvStep::Reset if !cleared_reset => cleared_reset = true,
+            RecvStep::Eof | RecvStep::Reset => return Ok(None),
+            RecvStep::WouldBlock => {
+                if let WaitOutcome::Woken = wake
+                    .wait_fd(control_fd, rustix::event::PollFlags::IN, None, closed)
+                    .map_err(|e| StreamError::Io {
+                        detail: format!("poll(control IN) failed: {e}"),
+                    })?
+                {
+                    return Err(StreamError::Closed);
+                }
             }
         }
     }
@@ -345,41 +498,12 @@ pub(crate) fn recv_control_frame(
 pub(crate) fn try_recv_control_frame(
     control_fd: BorrowedFd<'_>,
 ) -> Result<Option<StreamControl>, StreamError> {
-    let mut buf = [0u8; MAX_CONTROL_FRAME_BYTES];
-    loop {
-        match recv(control_fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
-            Ok((_, 0)) => {
-                return Err(StreamError::BrokenPipe {
-                    detail: "peer closed control socket".into(),
-                });
-            }
-            Ok((_, full_len)) if full_len > buf.len() => {
-                return Err(StreamError::Protocol {
-                    detail: format!(
-                        "control frame truncated ({full_len} > {MAX_CONTROL_FRAME_BYTES})"
-                    ),
-                });
-            }
-            Ok((copied, _)) => {
-                let frame =
-                    StreamControl::decode(&buf[..copied]).map_err(|e| StreamError::Protocol {
-                        detail: format!("decode StreamControl failed: {e}"),
-                    })?;
-                return Ok(Some(frame));
-            }
-            Err(Errno::INTR) => {}
-            Err(Errno::AGAIN) => return Ok(None),
-            Err(Errno::CONNRESET) => {
-                return Err(StreamError::BrokenPipe {
-                    detail: "peer reset control socket".into(),
-                });
-            }
-            Err(err) => {
-                return Err(StreamError::Io {
-                    detail: format!("nonblocking recv(control) failed: {err}"),
-                });
-            }
-        }
+    match recv_control_once(control_fd)? {
+        RecvStep::Frame(frame) => Ok(Some(frame)),
+        RecvStep::WouldBlock => Ok(None),
+        RecvStep::Eof | RecvStep::Reset => Err(StreamError::BrokenPipe {
+            detail: "peer closed control socket".into(),
+        }),
     }
 }
 

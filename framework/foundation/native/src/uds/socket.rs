@@ -4,29 +4,27 @@ use std::io::{IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{
-    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, Shutdown, SocketFlags, SocketType, bind, connect, recvmsg,
-    sendmsg, shutdown, socket_with, sockopt,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, Shutdown, bind, connect, recvmsg, sendmsg, shutdown, sockopt,
 };
 
-use crate::wake::{WaitOutcome, WakeEvent};
+use crate::wake::WaitOutcome;
 
 use super::{
-    MAX_ANCILLARY_FDS, NativePeerCredentials, NativeUnixAddress, UnixSocketError, deadline_from_ms,
-    dup_raw_fd_cloexec, encode_unix_addr, ioctl_int_query,
+    FdSlot, MAX_ANCILLARY_FDS, NativePeerCredentials, NativeUnixAddress, UnixSocketError,
+    deadline_from_ms, dup_raw_fd_cloexec, encode_unix_addr, ensure_positive_buf, ioctl_int_query,
+    socket_unix_stream,
 };
 
 #[derive(uniffi::Object)]
 pub struct NativeUnixSocket {
-    fd: RwLock<Option<OwnedFd>>,
-    wake: WakeEvent,
-    closed: AtomicBool,
+    slot: FdSlot,
     input_shutdown: AtomicBool,
     output_shutdown: AtomicBool,
     read_mu: Mutex<()>,
@@ -39,14 +37,7 @@ pub struct NativeUnixSocket {
 impl NativeUnixSocket {
     #[uniffi::constructor]
     pub fn new() -> Result<Arc<Self>, UnixSocketError> {
-        let fd = socket_with(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            None,
-        )
-        .map_err(|e| UnixSocketError::from_errno("socket(AF_UNIX)", e))?;
-        Self::from_owned_fd(fd)
+        Self::from_owned_fd(socket_unix_stream()?)
     }
 
     #[expect(
@@ -55,9 +46,8 @@ impl NativeUnixSocket {
     )]
     pub fn bind(&self, address: NativeUnixAddress) -> Result<(), UnixSocketError> {
         let addr = encode_unix_addr(&address)?;
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        bind(fd, &addr).map_err(|e| UnixSocketError::from_errno("bind", e))
+        self.slot
+            .with_fd(|fd| bind(fd, &addr).map_err(|e| UnixSocketError::from_errno("bind", e)))
     }
 
     #[expect(
@@ -71,11 +61,8 @@ impl NativeUnixSocket {
     ) -> Result<(), UnixSocketError> {
         let addr = encode_unix_addr(&address)?;
         let deadline = deadline_from_ms(timeout_ms);
-        let guard = self.borrow_fd()?;
-        let result = self.connect_with_guard(&guard, &addr, deadline);
-        drop(guard);
-        self.reap_if_closed();
-        result
+        self.slot
+            .with_fd(|fd| self.connect_loop(fd, &addr, deadline))
     }
 
     /// Reads up to `dst.len()` bytes into a direct `ByteBuffer`. Returns `> 0` bytes read, `0` if
@@ -84,27 +71,21 @@ impl NativeUnixSocket {
         if dst.is_empty() {
             return Ok(0);
         }
-        if self.closed.load(Ordering::Acquire) {
+        if self.slot.is_closed() {
             return Err(UnixSocketError::Closed);
         }
         if self.input_shutdown.load(Ordering::Acquire) {
             return Ok(-1);
         }
-        let _read_guard = self
-            .read_mu
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fd_guard = self.borrow_fd()?;
-        let result = self.read_with_guard(&fd_guard, dst, deadline_from_ms(timeout_ms));
-        drop(fd_guard);
-        self.reap_if_closed();
-        result
+        let _guard = crate::lock_unpoison(&self.read_mu);
+        self.slot
+            .with_fd(|fd| self.read_loop(fd, dst, deadline_from_ms(timeout_ms)))
     }
 
     /// Writes all bytes of `src` from a direct `ByteBuffer`, attaching any staged `SCM_RIGHTS`
     /// FDs to the first write chunk and clearing them once transmitted.
     pub fn write_from(&self, src: &[u8], timeout_ms: u32) -> Result<u32, UnixSocketError> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.slot.is_closed() {
             return Err(UnixSocketError::Closed);
         }
         if self.output_shutdown.load(Ordering::Acquire) {
@@ -113,40 +94,32 @@ impl NativeUnixSocket {
         if src.is_empty() {
             return Ok(0);
         }
-        let _write_guard = self
-            .write_mu
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fd_guard = self.borrow_fd()?;
-        let result = self.write_with_guard(&fd_guard, src, deadline_from_ms(timeout_ms));
-        drop(fd_guard);
-        self.reap_if_closed();
-        result
+        let _guard = crate::lock_unpoison(&self.write_mu);
+        self.slot
+            .with_fd(|fd| self.write_loop(fd, src, deadline_from_ms(timeout_ms)))
     }
 
     pub fn available(&self) -> Result<u32, UnixSocketError> {
         if self.input_shutdown.load(Ordering::Acquire) {
             return Ok(0);
         }
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        ioctl_int_query(fd.as_fd(), libc::FIONREAD as libc::c_ulong, "FIONREAD")
+        self.slot
+            .with_fd(|fd| ioctl_int_query(fd, libc::FIONREAD as libc::c_ulong, "FIONREAD"))
     }
 
     pub fn pending_output_bytes(&self) -> Result<u32, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        ioctl_int_query(fd.as_fd(), libc::TIOCOUTQ as libc::c_ulong, "TIOCOUTQ")
+        self.slot
+            .with_fd(|fd| ioctl_int_query(fd, libc::TIOCOUTQ as libc::c_ulong, "TIOCOUTQ"))
     }
 
     pub fn shutdown_input(&self) -> Result<(), UnixSocketError> {
         if self.input_shutdown.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        shutdown(fd, Shutdown::Read).map_err(|e| UnixSocketError::from_errno("shutdown(RD)", e))?;
-        self.wake.notify();
+        self.slot.with_fd(|fd| {
+            shutdown(fd, Shutdown::Read).map_err(|e| UnixSocketError::from_errno("shutdown(RD)", e))
+        })?;
+        self.slot.notify();
         Ok(())
     }
 
@@ -154,90 +127,72 @@ impl NativeUnixSocket {
         if self.output_shutdown.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        shutdown(fd, Shutdown::Write).map_err(|e| UnixSocketError::from_errno("shutdown(WR)", e))
+        self.slot.with_fd(|fd| {
+            shutdown(fd, Shutdown::Write)
+                .map_err(|e| UnixSocketError::from_errno("shutdown(WR)", e))
+        })
     }
 
     pub fn set_so_linger(&self, on: bool, seconds: u32) -> Result<(), UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
         let linger = on.then(|| Duration::from_secs(u64::from(seconds)));
-        sockopt::set_socket_linger(fd, linger)
-            .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_LINGER)", e))
+        self.slot.with_fd(|fd| {
+            sockopt::set_socket_linger(fd, linger)
+                .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_LINGER)", e))
+        })
     }
 
     pub fn get_so_linger(&self) -> Result<i32, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let linger = sockopt::socket_linger(fd)
-            .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_LINGER)", e))?;
-        Ok(linger.map_or(-1, |d| d.as_secs().min(i32::MAX as u64) as i32))
+        self.slot.with_fd(|fd| {
+            let linger = sockopt::socket_linger(fd)
+                .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_LINGER)", e))?;
+            Ok(linger.map_or(-1, |d| d.as_secs().min(i32::MAX as u64) as i32))
+        })
     }
 
     pub fn set_receive_buffer_size(&self, size: u32) -> Result<(), UnixSocketError> {
-        if size == 0 {
-            return Err(UnixSocketError::InvalidArgument {
-                detail: "receive buffer size must be positive".into(),
-            });
-        }
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        sockopt::set_socket_recv_buffer_size(fd, size as usize)
-            .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_RCVBUF)", e))
+        self.slot.set_recv_buf(size)
     }
 
     pub fn get_receive_buffer_size(&self) -> Result<u32, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let size = sockopt::socket_recv_buffer_size(fd)
-            .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_RCVBUF)", e))?;
-        Ok(size.min(u32::MAX as usize) as u32)
+        self.slot.recv_buf()
     }
 
     pub fn set_send_buffer_size(&self, size: u32) -> Result<(), UnixSocketError> {
-        if size == 0 {
-            return Err(UnixSocketError::InvalidArgument {
-                detail: "send buffer size must be positive".into(),
-            });
-        }
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        sockopt::set_socket_send_buffer_size(fd, size as usize)
-            .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_SNDBUF)", e))
+        ensure_positive_buf("send", size)?;
+        self.slot.with_fd(|fd| {
+            sockopt::set_socket_send_buffer_size(fd, size as usize)
+                .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_SNDBUF)", e))
+        })
     }
 
     pub fn get_send_buffer_size(&self) -> Result<u32, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let size = sockopt::socket_send_buffer_size(fd)
-            .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_SNDBUF)", e))?;
-        Ok(size.min(u32::MAX as usize) as u32)
+        self.slot.with_fd(|fd| {
+            let size = sockopt::socket_send_buffer_size(fd)
+                .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_SNDBUF)", e))?;
+            Ok(size.min(u32::MAX as usize) as u32)
+        })
     }
 
     pub fn set_keep_alive(&self, on: bool) -> Result<(), UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        sockopt::set_socket_keepalive(fd, on)
-            .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_KEEPALIVE)", e))
+        self.slot.with_fd(|fd| {
+            sockopt::set_socket_keepalive(fd, on)
+                .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_KEEPALIVE)", e))
+        })
     }
 
     pub fn set_reuse_address(&self, on: bool) -> Result<(), UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        sockopt::set_socket_reuseaddr(fd, on)
-            .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_REUSEADDR)", e))
+        self.slot.set_reuse_addr(on)
     }
 
     pub fn peer_credentials(&self) -> Result<NativePeerCredentials, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let cred = sockopt::socket_peercred(fd)
-            .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_PEERCRED)", e))?;
-        Ok(NativePeerCredentials {
-            pid: cred.pid.as_raw_nonzero().get(),
-            uid: cred.uid.as_raw(),
-            gid: cred.gid.as_raw(),
+        self.slot.with_fd(|fd| {
+            let cred = sockopt::socket_peercred(fd)
+                .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_PEERCRED)", e))?;
+            Ok(NativePeerCredentials {
+                pid: cred.pid.as_raw_nonzero().get(),
+                uid: cred.uid.as_raw(),
+                gid: cred.gid.as_raw(),
+            })
         })
     }
 
@@ -252,60 +207,40 @@ impl NativeUnixSocket {
                 ),
             });
         }
-        let mut owned = Vec::with_capacity(raw_fds.len());
-        for raw in raw_fds {
-            owned.push(dup_raw_fd_cloexec(raw)?);
-        }
-        let mut slot = self
-            .send_fds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = owned;
+        let owned: Vec<OwnedFd> = raw_fds
+            .into_iter()
+            .map(dup_raw_fd_cloexec)
+            .collect::<Result<_, _>>()?;
+        *crate::lock_unpoison(&self.send_fds) = owned;
         Ok(())
     }
 
     /// Moves out all FDs received via `SCM_RIGHTS` since the previous call.
     pub fn take_received_fds(&self) -> Vec<i32> {
-        let mut slot = self
-            .recv_fds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.drain(..).map(OwnedFd::into_raw_fd).collect()
+        crate::lock_unpoison(&self.recv_fds)
+            .drain(..)
+            .map(OwnedFd::into_raw_fd)
+            .collect()
     }
 
     /// Returns a `F_DUPFD_CLOEXEC` duplicate of the underlying socket FD.
     pub fn dup_fd(&self) -> Result<i32, UnixSocketError> {
-        let guard = self.borrow_fd()?;
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let dup = rustix::io::fcntl_dupfd_cloexec(fd, 0)
-            .map_err(|e| UnixSocketError::from_errno("fcntl(F_DUPFD_CLOEXEC)", e))?;
-        Ok(dup.into_raw_fd())
+        self.slot.dup_fd()
     }
 
     pub fn close_socket(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
+        if !self.slot.close() {
             return;
         }
-        self.wake.notify();
-        self.reap_if_closed();
-        self.send_fds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.recv_fds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        crate::lock_unpoison(&self.send_fds).clear();
+        crate::lock_unpoison(&self.recv_fds).clear();
     }
 }
 
 impl NativeUnixSocket {
     pub(crate) fn from_owned_fd(fd: OwnedFd) -> Result<Arc<Self>, UnixSocketError> {
-        let wake = WakeEvent::new().map_err(|e| UnixSocketError::from_errno("eventfd", e))?;
         Ok(Arc::new(Self {
-            fd: RwLock::new(Some(fd)),
-            wake,
-            closed: AtomicBool::new(false),
+            slot: FdSlot::new(fd)?,
             input_shutdown: AtomicBool::new(false),
             output_shutdown: AtomicBool::new(false),
             read_mu: Mutex::new(()),
@@ -315,66 +250,50 @@ impl NativeUnixSocket {
         }))
     }
 
-    fn borrow_fd(
+    fn connect_loop(
         &self,
-    ) -> Result<std::sync::RwLockReadGuard<'_, Option<OwnedFd>>, UnixSocketError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(UnixSocketError::Closed);
-        }
-        let guard = self
-            .fd
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() || self.closed.load(Ordering::Acquire) {
-            return Err(UnixSocketError::Closed);
-        }
-        Ok(guard)
-    }
-
-    fn reap_if_closed(&self) {
-        if self.closed.load(Ordering::Acquire)
-            && let Ok(mut guard) = self.fd.try_write()
-        {
-            guard.take();
-        }
-    }
-
-    fn connect_with_guard(
-        &self,
-        guard: &Option<OwnedFd>,
+        fd: BorrowedFd<'_>,
         addr: &rustix::net::SocketAddrUnix,
         deadline: Option<Instant>,
     ) -> Result<(), UnixSocketError> {
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
         loop {
-            if self.closed.load(Ordering::Acquire) {
+            if self.slot.is_closed() {
                 return Err(UnixSocketError::Closed);
             }
             match connect(fd, addr) {
                 Ok(()) | Err(Errno::ISCONN) => return Ok(()),
                 Err(Errno::INTR) => {}
                 Err(Errno::INPROGRESS) => {
-                    return self.await_connect_complete(fd.as_fd(), deadline);
+                    return match self
+                        .slot
+                        .wait(fd, PollFlags::OUT, deadline, "poll(connect)")?
+                    {
+                        WaitOutcome::Woken => Err(UnixSocketError::Closed),
+                        WaitOutcome::TimedOut => Err(UnixSocketError::Timeout {
+                            detail: "connect timed out".into(),
+                        }),
+                        WaitOutcome::Ready(_) => match sockopt::socket_error(fd) {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(err)) => Err(UnixSocketError::from_errno("connect", err)),
+                            Err(err) => {
+                                Err(UnixSocketError::from_errno("getsockopt(SO_ERROR)", err))
+                            }
+                        },
+                    };
                 }
                 Err(Errno::AGAIN) => {
-                    // On Linux AF_UNIX, a non-blocking connect returns EAGAIN when the listener's
-                    // backlog is full; wait briefly or until closed/timed out, then retry.
-                    let step = match deadline {
-                        Some(limit) => {
-                            let now = Instant::now();
-                            if now >= limit {
-                                return Err(UnixSocketError::Timeout {
-                                    detail: "connect timed out".into(),
-                                });
-                            }
-                            Some((now + Duration::from_millis(5)).min(limit))
-                        }
-                        None => Some(Instant::now() + Duration::from_millis(5)),
-                    };
-                    if let WaitOutcome::Woken = self
-                        .wake
-                        .wait_fd(fd.as_fd(), PollFlags::OUT, step, &self.closed)
-                        .map_err(|e| UnixSocketError::from_errno("poll(connect)", e))?
+                    // On Linux AF_UNIX, non-blocking connect returns EAGAIN when listener backlog
+                    // is full; pause briefly (bounded by `deadline`) and retry.
+                    let now = Instant::now();
+                    if deadline.is_some_and(|limit| now >= limit) {
+                        return Err(UnixSocketError::Timeout {
+                            detail: "connect timed out".into(),
+                        });
+                    }
+                    let backoff = now + Duration::from_millis(5);
+                    let step = Some(deadline.map_or(backoff, |limit| backoff.min(limit)));
+                    if let WaitOutcome::Woken =
+                        self.slot.wait(fd, PollFlags::OUT, step, "poll(connect)")?
                     {
                         return Err(UnixSocketError::Closed);
                     }
@@ -384,39 +303,16 @@ impl NativeUnixSocket {
         }
     }
 
-    fn await_connect_complete(
+    fn read_loop(
         &self,
         fd: BorrowedFd<'_>,
-        deadline: Option<Instant>,
-    ) -> Result<(), UnixSocketError> {
-        match self
-            .wake
-            .wait_fd(fd, PollFlags::OUT, deadline, &self.closed)
-            .map_err(|e| UnixSocketError::from_errno("poll(connect)", e))?
-        {
-            WaitOutcome::Woken => Err(UnixSocketError::Closed),
-            WaitOutcome::TimedOut => Err(UnixSocketError::Timeout {
-                detail: "connect timed out".into(),
-            }),
-            WaitOutcome::Ready(_) => match sockopt::socket_error(fd) {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(err)) => Err(UnixSocketError::from_errno("connect", err)),
-                Err(err) => Err(UnixSocketError::from_errno("getsockopt(SO_ERROR)", err)),
-            },
-        }
-    }
-
-    fn read_with_guard(
-        &self,
-        guard: &Option<OwnedFd>,
         dst: &mut [u8],
         deadline: Option<Instant>,
     ) -> Result<i32, UnixSocketError> {
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
         let mut cmsg_space =
             [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_ANCILLARY_FDS))];
         loop {
-            if self.closed.load(Ordering::Acquire) {
+            if self.slot.is_closed() {
                 return Err(UnixSocketError::Closed);
             }
             if self.input_shutdown.load(Ordering::Acquire) {
@@ -431,73 +327,57 @@ impl NativeUnixSocket {
                 RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC,
             ) {
                 Ok(msg) => {
-                    let mut received = Vec::new();
-                    for cmsg in anc.drain() {
-                        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
-                            received.extend(iter);
-                        }
-                    }
+                    let received: Vec<OwnedFd> = anc
+                        .drain()
+                        .filter_map(|cmsg| match cmsg {
+                            RecvAncillaryMessage::ScmRights(iter) => Some(iter),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
                     if !received.is_empty() {
-                        self.recv_fds
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .extend(received);
+                        crate::lock_unpoison(&self.recv_fds).extend(received);
                     }
-                    if msg.bytes == 0 {
-                        return Ok(-1);
-                    }
-                    return Ok(msg.bytes as i32);
+                    return Ok(if msg.bytes == 0 { -1 } else { msg.bytes as i32 });
                 }
                 Err(Errno::INTR) => {}
                 Err(Errno::AGAIN) => {
-                    match self
-                        .wake
-                        .wait_fd(fd.as_fd(), PollFlags::IN, deadline, &self.closed)
-                        .map_err(|e| UnixSocketError::from_errno("poll(read)", e))?
-                    {
-                        WaitOutcome::Woken => {
-                            if self.closed.load(Ordering::Acquire) {
-                                return Err(UnixSocketError::Closed);
-                            }
-                            if self.input_shutdown.load(Ordering::Acquire) {
-                                return Ok(-1);
-                            }
+                    match self.slot.wait(fd, PollFlags::IN, deadline, "poll(read)")? {
+                        WaitOutcome::Woken if self.slot.is_closed() => {
+                            return Err(UnixSocketError::Closed);
+                        }
+                        WaitOutcome::Woken if self.input_shutdown.load(Ordering::Acquire) => {
+                            return Ok(-1);
                         }
                         WaitOutcome::TimedOut => {
                             return Err(UnixSocketError::Timeout {
                                 detail: "read timed out".into(),
                             });
                         }
-                        WaitOutcome::Ready(_) => {}
+                        WaitOutcome::Woken | WaitOutcome::Ready(_) => {}
                     }
                 }
                 Err(err) => {
-                    if self.closed.load(Ordering::Acquire) {
-                        return Err(UnixSocketError::Closed);
-                    }
-                    return Err(UnixSocketError::from_errno("recvmsg", err));
+                    return if self.slot.is_closed() {
+                        Err(UnixSocketError::Closed)
+                    } else {
+                        Err(UnixSocketError::from_errno("recvmsg", err))
+                    };
                 }
             }
         }
     }
 
-    fn write_with_guard(
+    fn write_loop(
         &self,
-        guard: &Option<OwnedFd>,
+        fd: BorrowedFd<'_>,
         src: &[u8],
         deadline: Option<Instant>,
     ) -> Result<u32, UnixSocketError> {
-        let fd = guard.as_ref().ok_or(UnixSocketError::Closed)?;
-        let mut staged_fds = {
-            let mut slot = self
-                .send_fds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *slot)
-        };
+        let mut staged_fds = std::mem::take(&mut *crate::lock_unpoison(&self.send_fds));
         let mut written = 0usize;
         while written < src.len() {
-            if self.closed.load(Ordering::Acquire) {
+            if self.slot.is_closed() {
                 return Err(UnixSocketError::Closed);
             }
             if self.output_shutdown.load(Ordering::Acquire) {
@@ -533,17 +413,13 @@ impl NativeUnixSocket {
                 Err(Errno::INTR) => {}
                 Err(Errno::AGAIN) => {
                     match self
-                        .wake
-                        .wait_fd(fd.as_fd(), PollFlags::OUT, deadline, &self.closed)
-                        .map_err(|e| UnixSocketError::from_errno("poll(write)", e))?
+                        .slot
+                        .wait(fd, PollFlags::OUT, deadline, "poll(write)")?
                     {
                         WaitOutcome::Woken => return Err(UnixSocketError::Closed),
                         WaitOutcome::TimedOut => {
                             if !staged_fds.is_empty() {
-                                let mut slot = self
-                                    .send_fds
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let mut slot = crate::lock_unpoison(&self.send_fds);
                                 if slot.is_empty() {
                                     *slot = staged_fds;
                                 }
@@ -556,7 +432,7 @@ impl NativeUnixSocket {
                     }
                 }
                 Err(err) => {
-                    if self.closed.load(Ordering::Acquire) {
+                    if self.slot.is_closed() {
                         return Err(UnixSocketError::Closed);
                     }
                     if self.output_shutdown.load(Ordering::Acquire) {

@@ -18,3 +18,9 @@ pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,
     NativeUnixSocket, UnixSocketError,
 };
+
+pub(crate) fn lock_unpoison<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

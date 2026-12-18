@@ -2,7 +2,6 @@ package com.github.asl.foundation
 
 import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.NativeUnixServerSocket
-import com.github.asl.foundation.bindings.UnixSocketException
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -53,17 +52,14 @@ class UnixServerSocket private constructor() : ServerSocket() {
         synchronized(stateLock) {
             if (closed.get()) throw SocketException("Socket is closed")
             if (bound) throw SocketException("Socket is already bound")
-            val listener = try {
+            native = UnixSocket.mapUnixError {
                 NativeUnixServerSocket.bindAndListen(
                     address = endpoint.toNative(),
                     backlog = backlog,
                     receiveBufferSize = receiveBufferSize?.toUInt(),
                     reuseAddress = reuseAddress,
                 )
-            } catch (e: UnixSocketException) {
-                throw UnixSocket.translateUnixError(e)
             }
-            native = listener
             local = endpoint
             bound = true
         }
@@ -74,14 +70,12 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (closed.get()) throw SocketException("Socket is closed")
         val handle = native ?: throw SocketException("Socket is closed")
         val serverAddress = local ?: throw SocketException("Socket is not bound")
-        val peer = try {
+        val peer = UnixSocket.mapUnixError {
             handle.accept(
                 timeoutMs = soTimeout.toUInt(),
                 requireSameUid = true,
                 receiveBufferSize = receiveBufferSize?.toUInt(),
             )
-        } catch (e: UnixSocketException) {
-            throw UnixSocket.translateUnixError(e)
         }
         return UnixSocket.accepted(peer, serverAddress)
     }
@@ -117,16 +111,12 @@ class UnixServerSocket private constructor() : ServerSocket() {
     override fun setReceiveBufferSize(size: Int) {
         if (size <= 0) throw IllegalArgumentException("size must be positive: $size")
         synchronized(stateLock) {
-            receiveBufferSize = size
             if (!closed.get()) {
                 native?.let { handle ->
-                    try {
-                        handle.setReceiveBufferSize(size.toUInt())
-                    } catch (e: UnixSocketException) {
-                        throw UnixSocket.translateUnixError(e)
-                    }
+                    UnixSocket.mapUnixError { handle.setReceiveBufferSize(size.toUInt()) }
                 }
             }
+            receiveBufferSize = size
         }
     }
 
@@ -134,28 +124,16 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (closed.get()) {
             0
         } else {
-            native?.let { handle ->
-                try {
-                    handle.getReceiveBufferSize().toInt()
-                } catch (e: UnixSocketException) {
-                    throw UnixSocket.translateUnixError(e)
-                }
-            } ?: 0
+            native?.let { UnixSocket.mapUnixError { it.getReceiveBufferSize().toInt() } } ?: 0
         }
     }
 
     override fun setReuseAddress(on: Boolean) {
         synchronized(stateLock) {
-            reuseAddress = on
             if (!closed.get()) {
-                native?.let { handle ->
-                    try {
-                        handle.setReuseAddress(on)
-                    } catch (e: UnixSocketException) {
-                        throw UnixSocket.translateUnixError(e)
-                    }
-                }
+                native?.let { handle -> UnixSocket.mapUnixError { handle.setReuseAddress(on) } }
             }
+            reuseAddress = on
         }
     }
 
@@ -168,12 +146,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
     fun dupFileDescriptor(): ParcelFileDescriptor {
         if (closed.get()) throw SocketException("Socket is closed")
         val handle = native ?: throw SocketException("Socket is not bound")
-        val raw = try {
-            handle.dupFd()
-        } catch (e: UnixSocketException) {
-            throw UnixSocket.translateUnixError(e)
-        }
-        return ParcelFileDescriptor.adoptFd(raw)
+        return ParcelFileDescriptor.adoptFd(UnixSocket.mapUnixError { handle.dupFd() })
     }
 
     override fun toString(): String = "UnixServerSocket[addr=$local, closed=${closed.get()}]"

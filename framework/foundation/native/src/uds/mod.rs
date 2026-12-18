@@ -11,12 +11,17 @@ mod tests;
 
 #[cfg(test)]
 use std::os::fd::FromRawFd;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use rustix::event::PollFlags;
 use rustix::io::Errno;
-use rustix::net::SocketAddrUnix;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with, sockopt};
 use thiserror::Error;
+
+use crate::wake::{WaitOutcome, WakeEvent};
 
 pub use listener::NativeUnixServerSocket;
 pub use socket::NativeUnixSocket;
@@ -67,6 +72,131 @@ impl UnixSocketError {
     }
 }
 
+/// Shared non-blocking socket FD holder with `eventfd` wakeup and deterministic close-on-idle.
+pub(crate) struct FdSlot {
+    fd: RwLock<Option<OwnedFd>>,
+    wake: WakeEvent,
+    closed: AtomicBool,
+}
+
+impl FdSlot {
+    pub(crate) fn new(fd: OwnedFd) -> Result<Self, UnixSocketError> {
+        let wake = WakeEvent::new().map_err(|e| UnixSocketError::from_errno("eventfd", e))?;
+        Ok(Self {
+            fd: RwLock::new(Some(fd)),
+            wake,
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn notify(&self) {
+        self.wake.notify();
+    }
+
+    pub(crate) fn close(&self) -> bool {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.wake.notify();
+        self.reap_if_closed();
+        true
+    }
+
+    pub(crate) fn with_fd<T>(
+        &self,
+        f: impl FnOnce(BorrowedFd<'_>) -> Result<T, UnixSocketError>,
+    ) -> Result<T, UnixSocketError> {
+        if self.is_closed() {
+            return Err(UnixSocketError::Closed);
+        }
+        let guard = self
+            .fd
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = match guard.as_ref() {
+            Some(fd) if !self.is_closed() => f(fd.as_fd()),
+            _ => Err(UnixSocketError::Closed),
+        };
+        drop(guard);
+        self.reap_if_closed();
+        result
+    }
+
+    pub(crate) fn wait(
+        &self,
+        fd: BorrowedFd<'_>,
+        flags: PollFlags,
+        deadline: Option<Instant>,
+        op: &str,
+    ) -> Result<WaitOutcome, UnixSocketError> {
+        self.wake
+            .wait_fd(fd, flags, deadline, &self.closed)
+            .map_err(|e| UnixSocketError::from_errno(op, e))
+    }
+
+    pub(crate) fn dup_fd(&self) -> Result<i32, UnixSocketError> {
+        self.with_fd(|fd| {
+            let dup = rustix::io::fcntl_dupfd_cloexec(fd, 0)
+                .map_err(|e| UnixSocketError::from_errno("fcntl(F_DUPFD_CLOEXEC)", e))?;
+            Ok(dup.into_raw_fd())
+        })
+    }
+
+    pub(crate) fn set_recv_buf(&self, size: u32) -> Result<(), UnixSocketError> {
+        ensure_positive_buf("receive", size)?;
+        self.with_fd(|fd| {
+            sockopt::set_socket_recv_buffer_size(fd, size as usize)
+                .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_RCVBUF)", e))
+        })
+    }
+
+    pub(crate) fn recv_buf(&self) -> Result<u32, UnixSocketError> {
+        self.with_fd(|fd| {
+            let size = sockopt::socket_recv_buffer_size(fd)
+                .map_err(|e| UnixSocketError::from_errno("getsockopt(SO_RCVBUF)", e))?;
+            Ok(size.min(u32::MAX as usize) as u32)
+        })
+    }
+
+    pub(crate) fn set_reuse_addr(&self, on: bool) -> Result<(), UnixSocketError> {
+        self.with_fd(|fd| {
+            sockopt::set_socket_reuseaddr(fd, on)
+                .map_err(|e| UnixSocketError::from_errno("setsockopt(SO_REUSEADDR)", e))
+        })
+    }
+
+    fn reap_if_closed(&self) {
+        if self.is_closed()
+            && let Ok(mut guard) = self.fd.try_write()
+        {
+            guard.take();
+        }
+    }
+}
+
+pub(crate) fn socket_unix_stream() -> Result<OwnedFd, UnixSocketError> {
+    socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )
+    .map_err(|e| UnixSocketError::from_errno("socket(AF_UNIX)", e))
+}
+
+pub(crate) fn ensure_positive_buf(kind: &str, size: u32) -> Result<(), UnixSocketError> {
+    if size == 0 {
+        return Err(UnixSocketError::InvalidArgument {
+            detail: format!("{kind} buffer size must be positive"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn encode_unix_addr(
     addr: &NativeUnixAddress,
 ) -> Result<SocketAddrUnix, UnixSocketError> {
@@ -90,54 +220,35 @@ pub(crate) fn encode_unix_addr(
                 detail: format!("invalid abstract address '{}': {e}", addr.name),
             })
         }
-        NativeUnixNamespace::Filesystem => {
-            if addr.name.as_bytes().contains(&0) {
-                return Err(UnixSocketError::InvalidArgument {
-                    detail: "filesystem AF_UNIX address must not contain NUL".into(),
-                });
-            }
-            if addr.name.len() > MAX_ADDR_BYTES {
-                return Err(UnixSocketError::InvalidArgument {
-                    detail: format!(
-                        "AF_UNIX filesystem path length {} exceeds {MAX_ADDR_BYTES}",
-                        addr.name.len()
-                    ),
-                });
-            }
-            SocketAddrUnix::new(addr.name.as_bytes()).map_err(|e| {
-                UnixSocketError::InvalidArgument {
-                    detail: format!("invalid filesystem address '{}': {e}", addr.name),
-                }
-            })
-        }
+        NativeUnixNamespace::Filesystem => encode_path_addr("filesystem", &addr.name),
         NativeUnixNamespace::Reserved => {
-            if addr.name.as_bytes().contains(&0) {
-                return Err(UnixSocketError::InvalidArgument {
-                    detail: "reserved AF_UNIX address must not contain NUL".into(),
-                });
-            }
             let full = format!("/dev/socket/{}", addr.name);
-            if full.len() > MAX_ADDR_BYTES {
-                return Err(UnixSocketError::InvalidArgument {
-                    detail: format!(
-                        "AF_UNIX reserved path length {} exceeds {MAX_ADDR_BYTES}",
-                        full.len()
-                    ),
-                });
-            }
-            SocketAddrUnix::new(full.as_bytes()).map_err(|e| UnixSocketError::InvalidArgument {
-                detail: format!("invalid reserved address '{full}': {e}"),
-            })
+            encode_path_addr("reserved", &full)
         }
     }
 }
 
-pub(crate) fn deadline_from_ms(timeout_ms: u32) -> Option<Instant> {
-    if timeout_ms == 0 {
-        None
-    } else {
-        Some(Instant::now() + Duration::from_millis(u64::from(timeout_ms)))
+fn encode_path_addr(kind: &str, path: &str) -> Result<SocketAddrUnix, UnixSocketError> {
+    if path.as_bytes().contains(&0) {
+        return Err(UnixSocketError::InvalidArgument {
+            detail: format!("{kind} AF_UNIX address must not contain NUL"),
+        });
     }
+    if path.len() > MAX_ADDR_BYTES {
+        return Err(UnixSocketError::InvalidArgument {
+            detail: format!(
+                "AF_UNIX {kind} path length {} exceeds {MAX_ADDR_BYTES}",
+                path.len()
+            ),
+        });
+    }
+    SocketAddrUnix::new(path.as_bytes()).map_err(|e| UnixSocketError::InvalidArgument {
+        detail: format!("invalid {kind} address '{path}': {e}"),
+    })
+}
+
+pub(crate) fn deadline_from_ms(timeout_ms: u32) -> Option<Instant> {
+    (timeout_ms != 0).then(|| Instant::now() + Duration::from_millis(u64::from(timeout_ms)))
 }
 
 pub(crate) fn ioctl_int_query(

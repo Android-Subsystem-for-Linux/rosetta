@@ -97,9 +97,7 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
             throw translateUnixError(e)
         }
         synchronized(stateLock) {
-            if (closed.get()) {
-                throw SocketException("Socket is closed")
-            }
+            if (closed.get()) throw SocketException("Socket is closed")
             remote = address
             connected = true
             bound = true
@@ -121,7 +119,9 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
             try {
                 handle.bind(bindpoint.toNative())
             } catch (e: UnixSocketException) {
-                discardNativeLocked(handle)
+                if (native === handle) native = null
+                handle.closeSocket()
+                handle.close()
                 throw translateUnixError(e)
             }
             localBound = bindpoint
@@ -146,22 +146,14 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
     override fun shutdownInput() {
         val handle = requireConnected()
         if (inputShutdown) return
-        try {
-            handle.shutdownInput()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
+        mapUnixError { handle.shutdownInput() }
         inputShutdown = true
     }
 
     override fun shutdownOutput() {
         val handle = requireConnected()
         if (outputShutdown) return
-        try {
-            handle.shutdownOutput()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
+        mapUnixError { handle.shutdownOutput() }
         outputShutdown = true
     }
 
@@ -198,52 +190,20 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
 
     override fun setReceiveBufferSize(size: Int) {
         if (size <= 0) throw IllegalArgumentException("size must be positive: $size")
-        synchronized(stateLock) {
-            if (closed.get()) throw SocketException("Socket is closed")
-            receiveBufferSize = size
-            native?.let { handle ->
-                try {
-                    handle.setReceiveBufferSize(size.toUInt())
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
-            }
-        }
+        updateOption({ it.setReceiveBufferSize(size.toUInt()) }) { receiveBufferSize = size }
     }
 
     override fun getReceiveBufferSize(): Int = synchronized(stateLock) {
-        receiveBufferSize ?: native?.let { handle ->
-            try {
-                handle.getReceiveBufferSize().toInt()
-            } catch (e: UnixSocketException) {
-                throw translateUnixError(e)
-            }
-        } ?: 0
+        receiveBufferSize ?: native?.let { mapUnixError { it.getReceiveBufferSize().toInt() } } ?: 0
     }
 
     override fun setSendBufferSize(size: Int) {
         if (size <= 0) throw IllegalArgumentException("size must be positive: $size")
-        synchronized(stateLock) {
-            if (closed.get()) throw SocketException("Socket is closed")
-            sendBufferSize = size
-            native?.let { handle ->
-                try {
-                    handle.setSendBufferSize(size.toUInt())
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
-            }
-        }
+        updateOption({ it.setSendBufferSize(size.toUInt()) }) { sendBufferSize = size }
     }
 
     override fun getSendBufferSize(): Int = synchronized(stateLock) {
-        sendBufferSize ?: native?.let { handle ->
-            try {
-                handle.getSendBufferSize().toInt()
-            } catch (e: UnixSocketException) {
-                throw translateUnixError(e)
-            }
-        } ?: 0
+        sendBufferSize ?: native?.let { mapUnixError { it.getSendBufferSize().toInt() } } ?: 0
     }
 
     override fun setSoLinger(on: Boolean, linger: Int) {
@@ -252,50 +212,18 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
             throw IllegalArgumentException("invalid value for SO_LINGER: $linger")
         }
         val seconds = if (on) linger else 0
-        synchronized(stateLock) {
-            if (closed.get()) throw SocketException("Socket is closed")
-            native?.let { handle ->
-                try {
-                    handle.setSoLinger(on, seconds.toUInt())
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
-            }
-            soLinger = if (on) linger else -1
-        }
+        updateOption({ it.setSoLinger(on, seconds.toUInt()) }) { soLinger = if (on) linger else -1 }
     }
 
     override fun getSoLinger(): Int = soLinger
 
-    override fun setKeepAlive(on: Boolean) {
-        synchronized(stateLock) {
-            if (closed.get()) throw SocketException("Socket is closed")
-            keepAlive = on
-            native?.let { handle ->
-                try {
-                    handle.setKeepAlive(on)
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
-            }
-        }
-    }
+    override fun setKeepAlive(on: Boolean) =
+        updateOption({ it.setKeepAlive(on) }) { keepAlive = on }
 
     override fun getKeepAlive(): Boolean = keepAlive
 
-    override fun setReuseAddress(on: Boolean) {
-        synchronized(stateLock) {
-            if (closed.get()) throw SocketException("Socket is closed")
-            reuseAddress = on
-            native?.let { handle ->
-                try {
-                    handle.setReuseAddress(on)
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
-            }
-        }
-    }
+    override fun setReuseAddress(on: Boolean) =
+        updateOption({ it.setReuseAddress(on) }) { reuseAddress = on }
 
     override fun getReuseAddress(): Boolean = reuseAddress
 
@@ -328,54 +256,29 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
     @Throws(IOException::class)
     fun sendFileDescriptors(fds: List<ParcelFileDescriptor>) {
         val handle = requireConnected()
-        try {
-            handle.setSendFds(fds.map { it.fd })
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
+        mapUnixError { handle.setSendFds(fds.map { it.fd }) }
     }
 
     /** Takes all file descriptors received via `SCM_RIGHTS` since the last call. */
     @Throws(IOException::class)
-    fun takeReceivedFileDescriptors(): List<ParcelFileDescriptor> {
-        val handle = requireConnected()
-        return handle.takeReceivedFds().map { ParcelFileDescriptor.adoptFd(it) }
-    }
+    fun takeReceivedFileDescriptors(): List<ParcelFileDescriptor> =
+        requireConnected().takeReceivedFds().map { ParcelFileDescriptor.adoptFd(it) }
 
     /** Returns peer process credentials (`SO_PEERCRED`). */
     @Throws(IOException::class)
     fun peerCredentials(): UnixPeerCredentials {
-        val handle = requireConnected()
-        val cred = try {
-            handle.peerCredentials()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
+        val cred = mapUnixError { requireConnected().peerCredentials() }
         return UnixPeerCredentials(cred.pid, cred.uid.toInt(), cred.gid.toInt())
     }
 
     /** Returns queued outbound bytes in the kernel send buffer (`ioctl(TIOCOUTQ)`). */
     @Throws(IOException::class)
-    fun pendingOutputBytes(): Int {
-        val handle = requireConnected()
-        return try {
-            handle.pendingOutputBytes().toInt()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
-    }
+    fun pendingOutputBytes(): Int = mapUnixError { requireConnected().pendingOutputBytes().toInt() }
 
     /** Returns a duplicated [ParcelFileDescriptor] referencing this open socket. */
     @Throws(IOException::class)
-    fun dupFileDescriptor(): ParcelFileDescriptor {
-        val handle = requireConnected()
-        val raw = try {
-            handle.dupFd()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
-        return ParcelFileDescriptor.adoptFd(raw)
-    }
+    fun dupFileDescriptor(): ParcelFileDescriptor =
+        ParcelFileDescriptor.adoptFd(mapUnixError { requireConnected().dupFd() })
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -389,15 +292,28 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
     override fun toString(): String =
         "UnixSocket[remote=$remote, local=$localBound, connected=$connected, closed=${closed.get()}]"
 
+    private inline fun updateOption(
+        applyNative: (NativeUnixSocket) -> Unit,
+        updateCached: () -> Unit,
+    ) {
+        synchronized(stateLock) {
+            if (closed.get()) throw SocketException("Socket is closed")
+            native?.let { handle -> mapUnixError { applyNative(handle) } }
+            updateCached()
+        }
+    }
+
     private fun ensureNativeLocked(): NativeUnixSocket {
         native?.let { return it }
-        val created = try {
-            NativeUnixSocket()
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
+        val created = mapUnixError { NativeUnixSocket() }
         try {
-            applyStagedOptions(created)
+            mapUnixError {
+                receiveBufferSize?.let { created.setReceiveBufferSize(it.toUInt()) }
+                sendBufferSize?.let { created.setSendBufferSize(it.toUInt()) }
+                if (soLinger >= 0) created.setSoLinger(true, soLinger.toUInt())
+                if (keepAlive) created.setKeepAlive(true)
+                if (reuseAddress) created.setReuseAddress(true)
+            }
         } catch (t: Throwable) {
             created.closeSocket()
             created.close()
@@ -405,24 +321,6 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
         }
         native = created
         return created
-    }
-
-    private fun applyStagedOptions(handle: NativeUnixSocket) {
-        try {
-            receiveBufferSize?.let { handle.setReceiveBufferSize(it.toUInt()) }
-            sendBufferSize?.let { handle.setSendBufferSize(it.toUInt()) }
-            if (soLinger >= 0) handle.setSoLinger(true, soLinger.toUInt())
-            if (keepAlive) handle.setKeepAlive(true)
-            if (reuseAddress) handle.setReuseAddress(true)
-        } catch (e: UnixSocketException) {
-            throw translateUnixError(e)
-        }
-    }
-
-    private fun discardNativeLocked(handle: NativeUnixSocket) {
-        if (native === handle) native = null
-        handle.closeSocket()
-        handle.close()
     }
 
     private fun discardIfUnbound(handle: NativeUnixSocket) {
@@ -465,11 +363,7 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
                 val view: Buffer = buf
                 view.clear()
                 view.limit(minOf(len, buf.capacity()))
-                val count = try {
-                    handle.readInto(buf, soTimeout.toUInt())
-                } catch (e: UnixSocketException) {
-                    throw translateUnixError(e)
-                }
+                val count = mapUnixError { handle.readInto(buf, soTimeout.toUInt()) }
                 if (count > 0) {
                     view.position(0)
                     view.limit(count)
@@ -481,14 +375,8 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
 
         override fun read(b: ByteArray): Int = read(b, 0, b.size)
 
-        override fun available(): Int {
-            if (inputShutdown) return 0
-            return try {
-                handle.available().toInt()
-            } catch (e: UnixSocketException) {
-                throw translateUnixError(e)
-            }
-        }
+        override fun available(): Int =
+            if (inputShutdown) 0 else mapUnixError { handle.available().toInt() }
 
         override fun close() = this@UnixSocket.close()
     }
@@ -518,11 +406,7 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
                     view.clear()
                     buf.put(b, offset, chunk)
                     view.flip()
-                    try {
-                        handle.writeFrom(buf, soTimeout.toUInt())
-                    } catch (e: UnixSocketException) {
-                        throw translateUnixError(e)
-                    }
+                    mapUnixError { handle.writeFrom(buf, soTimeout.toUInt()) }
                     offset += chunk
                     remaining -= chunk
                 }
@@ -563,6 +447,12 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
                 connected = true
                 bound = true
             }
+
+        internal inline fun <T> mapUnixError(block: () -> T): T = try {
+            block()
+        } catch (e: UnixSocketException) {
+            throw translateUnixError(e)
+        }
 
         internal fun translateUnixError(error: UnixSocketException): IOException = when (error) {
             is UnixSocketException.Timeout ->
