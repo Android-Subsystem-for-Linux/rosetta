@@ -13,13 +13,9 @@ from h2.connection import H2Connection
 from h2.errors import ErrorCodes
 from h2.events import DataReceived, RequestReceived, StreamEnded, StreamReset, WindowUpdated
 
-from devtools_cli.commands.docker import (
-    _ActiveConns,
-    _relay_docker_conn,
-    _TunnelForward,
-)
 from devtools_cli.net_addr import listen_tcp_socket
 from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.docker_tunnel import ActiveConns, TunnelForward, relay_docker_conn
 from devtools_common.h2_connect import (
     H2ConnectPool,
     H2ConnectStream,
@@ -389,7 +385,7 @@ class H2DockerTest(unittest.TestCase):
                 started = True
                 await asyncio.sleep(10)
 
-            active = _ActiveConns(cancel, _relay)
+            active = ActiveConns(cancel, _relay)
             conn1 = _SpyLocalConn()
             active.on_conn(conn1)
             # Shut down immediately BEFORE _worker gets its first event-loop turn.
@@ -415,16 +411,15 @@ class H2DockerTest(unittest.TestCase):
             server = _ProgrammableH2Server()
             port = await server.start()
             pool = H2ConnectPool("127.0.0.1", port)
-            forward = _TunnelForward(AsyncAdbDevice("test"), port, pool)
+            forward = TunnelForward(AsyncAdbDevice("test"), port, pool)
             cancel = CancelToken()
             try:
                 # 1. Remote RST_STREAM must close local and unblock blocked local.read().
                 local_rst = _SpyLocalConn(block_reads_until_close=True)
-                with mock.patch("devtools_cli.commands.docker._CONNECT_AUTHORITY", "reset"):
-                    await asyncio.wait_for(
-                        _relay_docker_conn(local_rst, pool, forward, cancel),
-                        timeout=2.0,
-                    )
+                await asyncio.wait_for(
+                    relay_docker_conn(local_rst, pool, forward, cancel, authority="reset"),
+                    timeout=2.0,
+                )
                 self.assertTrue(local_rst.closed)
 
                 # 2. local.write() error must close local and unblock blocked local.read().
@@ -432,18 +427,17 @@ class H2DockerTest(unittest.TestCase):
                     block_reads_until_close=True,
                     fail_write=BrokenPipeError("client gone"),
                 )
-                with mock.patch("devtools_cli.commands.docker._CONNECT_AUTHORITY", "push_once"):
-                    await asyncio.wait_for(
-                        _relay_docker_conn(local_werr, pool, forward, cancel),
-                        timeout=2.0,
-                    )
+                await asyncio.wait_for(
+                    relay_docker_conn(local_werr, pool, forward, cancel, authority="push_once"),
+                    timeout=2.0,
+                )
                 self.assertTrue(local_werr.closed)
 
                 # 3. Normal unidirectional half-close: local sends EOF then receives full response.
                 server.seen_resets.clear()
                 local_ok = _SpyLocalConn(reads=[b"hello-docker"])
                 await asyncio.wait_for(
-                    _relay_docker_conn(local_ok, pool, forward, cancel),
+                    relay_docker_conn(local_ok, pool, forward, cancel),
                     timeout=2.0,
                 )
                 self.assertEqual(b"".join(local_ok.written), b"hello-docker")

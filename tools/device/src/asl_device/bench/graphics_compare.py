@@ -7,10 +7,9 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from ..core.context import DeviceContext
-from ..core.stats import render_markdown_table
+from ..core.stats import JsonModel, render_markdown_table
 
 GRAPHICS_DEFAULT_CTX = 48
 GFX_MAX_FPS_DROP_RATIO = 0.20
@@ -36,7 +35,7 @@ _EGL_MTRACK_RE = re.compile(r"EGL mtrack\s+(\d+)")
 
 
 @dataclass
-class GfxRecord:
+class GfxRecord(JsonModel):
     suite: str = "gfx"
     case: str = ""
     ok: bool = False
@@ -57,60 +56,9 @@ class GfxRecord:
     mtrack_delta_kib: int | None = None
     error: str = ""
 
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> GfxRecord:
-        def _opt_int(key: str) -> int | None:
-            val = data.get(key)
-            return int(val) if val is not None else None
-
-        return cls(
-            suite=str(data.get("suite") or ""),
-            case=str(data.get("case") or ""),
-            ok=bool(data.get("ok", False)),
-            checksum=int(data.get("checksum", 0)),
-            fps=float(data.get("fps", 0.0)),
-            p50_ms=float(data.get("p50_ms", 0.0)),
-            p95_ms=float(data.get("p95_ms", 0.0)),
-            p99_ms=float(data.get("p99_ms", 0.0)),
-            max_ms=float(data.get("max_ms", 0.0)),
-            gl_errors=int(data.get("gl_errors", 0)),
-            live_contexts=int(data.get("live_contexts", 0)),
-            target_contexts=int(data.get("target_contexts", 0)),
-            gbm_checksum=int(data.get("gbm_checksum", 0)),
-            sf_asl_layer=_opt_int("sf_asl_layer"),
-            sf_asl_fallback=_opt_int("sf_asl_fallback"),
-            mtrack_before_kib=_opt_int("mtrack_before_kib"),
-            mtrack_after_kib=_opt_int("mtrack_after_kib"),
-            mtrack_delta_kib=_opt_int("mtrack_delta_kib"),
-            error=str(data.get("error") or ""),
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "suite": self.suite,
-            "case": self.case,
-            "ok": self.ok,
-            "checksum": self.checksum,
-            "fps": self.fps,
-            "p50_ms": self.p50_ms,
-            "p95_ms": self.p95_ms,
-            "p99_ms": self.p99_ms,
-            "max_ms": self.max_ms,
-            "gl_errors": self.gl_errors,
-            "live_contexts": self.live_contexts,
-            "target_contexts": self.target_contexts,
-            "gbm_checksum": self.gbm_checksum,
-            "sf_asl_layer": self.sf_asl_layer,
-            "sf_asl_fallback": self.sf_asl_fallback,
-            "mtrack_before_kib": self.mtrack_before_kib,
-            "mtrack_after_kib": self.mtrack_after_kib,
-            "mtrack_delta_kib": self.mtrack_delta_kib,
-            "error": self.error,
-        }
-
 
 @dataclass(frozen=True)
-class DesktopAuditReport:
+class DesktopAuditReport(JsonModel):
     desktop: str
     sf_asl_layer: int
     sf_asl_fallback: int
@@ -118,17 +66,6 @@ class DesktopAuditReport:
     offscreen_no_fbo_hits: int
     gl_error_0x500_hits: int
     top_snippet: list[str]
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "desktop": self.desktop,
-            "sf_asl_layer": self.sf_asl_layer,
-            "sf_asl_fallback": self.sf_asl_fallback,
-            "egl_bad_alloc_hits": self.egl_bad_alloc_hits,
-            "offscreen_no_fbo_hits": self.offscreen_no_fbo_hits,
-            "gl_error_0x500_hits": self.gl_error_0x500_hits,
-            "top_snippet": list(self.top_snippet),
-        }
 
     def summary(self) -> str:
         return (

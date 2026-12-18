@@ -286,7 +286,7 @@ class UpstreamRun:
             "device": self.ctx.serial,
             "arch": self.arch,
             "execution_policy": self.upstream.frozen,
-            "target_policy": {k: v.to_json() for k, v in self.policies.items()},
+            "target_policy": self.policies,
             "jobs": self.jobs,
             "gtest_filter": self.gtest_filter or None,
             "targets": list(self.targets),
@@ -338,7 +338,7 @@ class UpstreamRun:
             "failed": failed,
             "apk": frozen["apk"],
             "cli": frozen["cli"],
-            "targets": [r.to_json() for r in reports],
+            "targets": reports,
             "scopes": scopes,
         }
         write_json(os.path.join(self.ctx.report, "summary.json"), summary)

@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
-import sys
-import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -14,12 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from devtools_common.adb_core import APP_PACKAGE, resolve_adb_bin
-from devtools_common.subprocess_util import shell_quote
 
 from ..core.bazel import bazel_build_outputs
 from ..core.context import DeviceContext
 from ..core.docker import DockerClient
-from ..core.rootfs import TarArchiveBuilder, resolve_glibc_and_busybox, write_tar_file
+from ..core.rootfs import TarArchiveBuilder, resolve_glibc_and_busybox
 from ..core.stats import file_digest, write_json
 from ..core.workspace import DeviceWorkspace
 from .net_parse import (
@@ -163,34 +159,15 @@ class NetBenchRunner:
     def _import_image(self) -> None:
         assert self.docker is not None
         libc_path, busybox_path = resolve_glibc_and_busybox(self.ctx)
-        digest = self._image_content_digest(libc_path, busybox_path)
-        try:
-            if self.docker.image_label(NETBENCH_IMAGE_REF, NETBENCH_DIGEST_LABEL) == digest:
-                print(
-                    f"netbench: reusing cached image {NETBENCH_IMAGE_REF} (digest={digest})",
-                    file=sys.stderr,
-                )
-                return
-        except Exception:
-            pass
-        fd, tmp_path = tempfile.mkstemp(prefix="rosetta-netbench-", suffix=".tar")
-        os.close(fd)
-        try:
-            write_tar_file(tmp_path, 0, 0, self._build_image_tar)
-            print(
-                f"netbench: importing container image {NETBENCH_IMAGE_REF} (digest={digest})...",
-                file=sys.stderr,
-            )
-            self.docker.import_image_file(
-                NETBENCH_IMAGE_REPO,
-                NETBENCH_IMAGE_TAG,
-                tmp_path,
-                labels={NETBENCH_DIGEST_LABEL: digest},
-                timeout=300.0,
-            )
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+        self.docker.ensure_image(
+            repo=NETBENCH_IMAGE_REPO,
+            tag=NETBENCH_IMAGE_TAG,
+            digest_label=NETBENCH_DIGEST_LABEL,
+            digest=self._image_content_digest(libc_path, busybox_path),
+            log_prefix="netbench",
+            build_tar=self._build_image_tar,
+            timeout=300.0,
+        )
 
     def start_host_servers(self, bind_ip: str, iperf_port: int, netperf_port: int) -> None:
         assert self.ws is not None
@@ -226,17 +203,9 @@ class NetBenchRunner:
 
         def _run(argv: Sequence[str], timeout_sec: float) -> tuple[str, str]:
             full = self.ctx.taskset([ws.path(f"bin/{argv[0]}"), *argv[1:]])
-            res = subprocess.run(
-                ws.adb.argv("shell", shell_quote(full)),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout_sec,
-                check=False,
-            )
-            stdout = res.stdout.decode("utf-8", errors="replace")
-            stderr = res.stderr.decode("utf-8", errors="replace")
-            if res.returncode != 0:
-                raise RuntimeError(f"exit {res.returncode}: {truncate_str(stderr, 200)}")
+            code, stdout, stderr = ws.adb.shell_capture(full, timeout=timeout_sec)
+            if code != 0:
+                raise RuntimeError(f"exit {code}: {truncate_str(stderr, 200)}")
             return stdout, stderr
 
         return _run
@@ -307,11 +276,11 @@ class NetBenchRunner:
 
         report: dict[str, Any] = {
             "paths": list(self.paths),
-            "rounds": {p: [r.to_json() for r in items] for p, items in rounds_by_path.items()},
-            "median": {p: m.to_json() for p, m in medians.items()},
+            "rounds": rounds_by_path,
+            "median": medians,
         }
         if profiles:
-            report["cpu_profiles"] = {k: v.to_json() for k, v in profiles.items()}
+            report["cpu_profiles"] = profiles
         write_json(os.path.join(self.ctx.report, "results.json"), report)
         summary = format_netbench_summary(self.paths, medians, profiles)
         print(summary)

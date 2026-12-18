@@ -6,9 +6,8 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from devtools_common.adb_core import APP_PACKAGE
 
@@ -16,7 +15,7 @@ from ..core.bazel import bazel_build_outputs, first_target_output, target_output
 from ..core.context import DeviceContext, check_exit_code
 from ..core.native_runner import cleanup_runsc, wait_until
 from ..core.rootfs import write_tar_file
-from ..core.stats import copy_file, read_json, write_json
+from ..core.stats import OMIT_EMPTY, JsonModel, copy_file, read_json, write_json
 from ..runtime.hosted import HostedRun, prepare_hosted
 
 BOX64_BASE_ENV: tuple[str, ...] = ("BOX64_LOG=0", "BOX64_NOBANNER=1", "BOX64_DYNACACHE=0")
@@ -32,28 +31,14 @@ class Box64Test:
 
 
 @dataclass
-class Box64Result:
+class Box64Result(JsonModel):
     name: str
     passed: bool
     exit: int
     reference_match: bool
-    timed_out: bool
+    timed_out: bool = field(metadata=OMIT_EMPTY)
     seconds: float
-    env: tuple[str, ...]
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "name": self.name,
-            "passed": self.passed,
-            "exit": self.exit,
-            "reference_match": self.reference_match,
-            "seconds": self.seconds,
-        }
-        if self.timed_out:
-            out["timed_out"] = True
-        if self.env:
-            out["env"] = list(self.env)
-        return out
+    env: tuple[str, ...] = field(metadata=OMIT_EMPTY)
 
 
 Box64Executor = Callable[[Box64Test, list[str]], tuple[int, bool, bytes]]
@@ -166,11 +151,7 @@ def run_box64_tests(
     passed = sum(1 for r in results if r.passed)
     write_json(
         os.path.join(ctx.report, "summary.json"),
-        {
-            "passed": passed,
-            "total": len(results),
-            "tests": [r.to_json() for r in results],
-        },
+        {"passed": passed, "total": len(results), "tests": results},
     )
     print(f"{label}: {passed}/{len(results)} passed; results: {ctx.report}")
     if passed != len(results):

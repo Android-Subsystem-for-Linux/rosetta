@@ -5,60 +5,33 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, override
 
 from ..core.bazel import bazel_build_single
 from ..core.context import DeviceContext
-from ..core.stats import read_json
+from ..core.stats import OMIT_EMPTY, JsonModel, read_json
 
 _CASE_PARTS_RE = re.compile(r"[./]")
 
 
 @dataclass(frozen=True)
-class TargetPolicy:
+class TargetPolicy(JsonModel):
     timeout_seconds: int
     shard_count: int
     one_sandbox: bool
     budget_source: str
-    label: str = ""
-    declaration: str = ""
-    size: str = ""
-    timeout: str = ""
+    label: str = field(default="", metadata=OMIT_EMPTY)
+    declaration: str = field(default="", metadata=OMIT_EMPTY)
+    size: str = field(default="", metadata=OMIT_EMPTY)
+    timeout: str = field(default="", metadata=OMIT_EMPTY)
     timeout_explicit: bool = False
 
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> TargetPolicy:
-        return cls(
-            label=str(data.get("label") or ""),
-            declaration=str(data.get("declaration") or ""),
-            size=str(data.get("size") or ""),
-            timeout=str(data.get("timeout") or ""),
-            timeout_explicit=bool(data.get("timeout_explicit", False)),
-            timeout_seconds=int(data.get("timeout_seconds", 0)),
-            shard_count=int(data.get("shard_count", 0)),
-            one_sandbox=bool(data.get("one_sandbox", False)),
-            budget_source=str(data.get("budget_source") or ""),
-        )
-
+    @override
     def to_json(self) -> dict[str, Any]:
         if self.budget_source == "upstream":
-            out: dict[str, Any] = {}
-            if self.label:
-                out["label"] = self.label
-            if self.declaration:
-                out["declaration"] = self.declaration
-            if self.size:
-                out["size"] = self.size
-            if self.timeout:
-                out["timeout"] = self.timeout
-            out["timeout_explicit"] = self.timeout_explicit
-            out["timeout_seconds"] = self.timeout_seconds
-            out["shard_count"] = self.shard_count
-            out["one_sandbox"] = self.one_sandbox
-            out["budget_source"] = self.budget_source
-            return out
+            return super().to_json()
         budget: dict[str, Any] = {
             "budget_source": self.budget_source,
             "timeout_seconds": self.timeout_seconds,
@@ -76,60 +49,21 @@ class TargetPolicy:
 
 
 @dataclass(frozen=True)
-class PlannedShard:
+class PlannedShard(JsonModel):
     index: int
     selected: list[str]
     cases: list[str]
 
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> PlannedShard:
-        return cls(
-            index=int(data.get("index", 0)),
-            selected=[str(x) for x in (data.get("selected") or [])],
-            cases=[str(x) for x in (data.get("cases") or [])],
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "index": self.index,
-            "selected": list(self.selected),
-            "cases": list(self.cases),
-        }
-
 
 @dataclass
-class UpstreamPlan:
+class UpstreamPlan(JsonModel):
     target: str
     policy: TargetPolicy
     discovered: list[str]
     shards: list[PlannedShard]
     gtest_filter: str | None = None
     discovery_sha256: str = ""
-    empty_compiled: bool = False
-
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> UpstreamPlan:
-        gf = data.get("gtest_filter")
-        return cls(
-            target=str(data.get("target") or ""),
-            policy=TargetPolicy.from_json(data.get("policy") or {}),
-            discovered=[str(x) for x in (data.get("discovered") or [])],
-            shards=[PlannedShard.from_json(s) for s in (data.get("shards") or [])],
-            gtest_filter=str(gf) if gf is not None else None,
-            discovery_sha256=str(data.get("discovery_sha256") or ""),
-            empty_compiled=bool(data.get("empty_compiled_target", False)),
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "target": self.target,
-            "policy": self.policy.to_json(),
-            "discovered": list(self.discovered),
-            "shards": [s.to_json() for s in self.shards],
-            "gtest_filter": self.gtest_filter,
-            "discovery_sha256": self.discovery_sha256,
-            "empty_compiled_target": self.empty_compiled,
-        }
+    empty_compiled: bool = field(default=False, metadata={"json_name": "empty_compiled_target"})
 
 
 @dataclass(frozen=True)

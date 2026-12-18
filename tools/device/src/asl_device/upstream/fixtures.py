@@ -180,7 +180,7 @@ def run_fixtures(
     budget_sec = 120.0
     for target in targets:
         local = os.path.join(ctx.report, f"fixture-{target}.json")
-        write_json(local, {"spec": base_spec_fn(target), "execution": plans[target].to_json()})
+        write_json(local, {"spec": base_spec_fn(target), "execution": plans[target]})
         name = f"fixture-{target}.json"
         ws.adb.output("push", local, ws.path(name))
         ws.run_as("cp", ws.path(name), f"files/upstream-inputs/{target}.json")

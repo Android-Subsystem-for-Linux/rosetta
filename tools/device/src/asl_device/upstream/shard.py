@@ -10,11 +10,19 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from ..core.context import DeviceContext
 from ..core.native_runner import cleanup_runsc, wait_until
-from ..core.stats import file_digest, parallel_map, write_json
+from ..core.stats import (
+    JSON_SKIP,
+    OMIT_EMPTY,
+    OMIT_NONE,
+    JsonModel,
+    file_digest,
+    parallel_map,
+    write_json,
+)
 from .policy import PlannedShard, TargetPolicy, UpstreamPlan
 
 _GTEST_COMPLETED_RE = re.compile(
@@ -25,89 +33,50 @@ _GTEST_FAILURE_RE = re.compile(r":\d+: Failure\b|\[\s*FAILED\s*\]")
 
 
 @dataclass
-class RunReport:
+class RunReport(JsonModel):
     label: str
     rc: int = 0
-    error_present: bool = False
-    error: str | None = None
-    command: list[str] = field(default_factory=list)
-    container_id: str = ""
-    config: str = ""
-    config_sha256: str = ""
+    error_present: bool = field(default=False, metadata=JSON_SKIP)
+    error: str | None = field(default=None, metadata=JSON_SKIP)
+    command: list[str] = field(default_factory=list, metadata=OMIT_EMPTY)
+    container_id: str = field(default="", metadata=OMIT_EMPTY)
+    config: str = field(default="", metadata=OMIT_EMPTY)
+    config_sha256: str = field(default="", metadata=OMIT_EMPTY)
     started: list[str] = field(default_factory=list)
     completed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     exit_completed: list[str] = field(default_factory=list)
-    cases: list[str] | None = None
-    timings_seconds: dict[str, float] | None = None
-    process_rc: int | None = None
-    fixture_error: str | None = None
+    cases: list[str] | None = field(default=None, metadata=OMIT_NONE)
+    timings_seconds: dict[str, float] | None = field(default=None, metadata=OMIT_NONE)
+    process_rc: int | None = field(default=None, metadata=OMIT_NONE)
+    fixture_error: str | None = field(default=None, metadata=OMIT_NONE)
 
     @classmethod
+    @override
     def from_json(cls, data: Mapping[str, Any]) -> RunReport:
-        has_err = "error" in data
+        obj = super().from_json(data)
+        obj.error_present = "error" in data
         raw_err = data.get("error")
-        raw_prc = data.get("process_rc")
-        raw_fe = data.get("fixture_error")
-        raw_cases = data.get("cases")
-        raw_timings = data.get("timings_seconds")
-        return cls(
-            label=str(data.get("label") or ""),
-            rc=int(data.get("rc", 0)),
-            error_present=has_err,
-            error=str(raw_err) if raw_err is not None else None,
-            command=[str(x) for x in (data.get("command") or [])],
-            container_id=str(data.get("container_id") or ""),
-            config=str(data.get("config") or ""),
-            config_sha256=str(data.get("config_sha256") or ""),
-            started=[str(x) for x in (data.get("started") or [])],
-            completed=[str(x) for x in (data.get("completed") or [])],
-            failed=[str(x) for x in (data.get("failed") or [])],
-            exit_completed=[str(x) for x in (data.get("exit_completed") or [])],
-            cases=[str(x) for x in raw_cases] if raw_cases is not None else None,
-            timings_seconds={str(k): float(v) for k, v in raw_timings.items()}
-            if raw_timings is not None
-            else None,
-            process_rc=int(raw_prc) if raw_prc is not None else None,
-            fixture_error=str(raw_fe) if raw_fe is not None else None,
-        )
+        obj.error = str(raw_err) if raw_err is not None else None
+        return obj
 
+    @override
     def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"label": self.label, "rc": self.rc}
+        out = super().to_json()
         if self.error_present:
             out["error"] = self.error
-        if self.command:
-            out["command"] = list(self.command)
-        if self.container_id:
-            out["container_id"] = self.container_id
-        if self.config:
-            out["config"] = self.config
-        if self.config_sha256:
-            out["config_sha256"] = self.config_sha256
-        out["started"] = list(self.started)
-        out["completed"] = list(self.completed)
-        out["failed"] = list(self.failed)
-        out["exit_completed"] = list(self.exit_completed)
-        if self.cases is not None:
-            out["cases"] = list(self.cases)
-        if self.timings_seconds is not None:
-            out["timings_seconds"] = dict(self.timings_seconds)
-        if self.process_rc is not None:
-            out["process_rc"] = self.process_rc
-        if self.fixture_error is not None:
-            out["fixture_error"] = self.fixture_error
         return out
 
 
 @dataclass
-class ShardReport:
+class ShardReport(JsonModel):
     index: int
     timeout_seconds: int
     rc: int = 0
-    started_monotonic_ns: int = 0
-    deadline_monotonic_ns: int = 0
-    started_monotonic: float = 0.0
-    deadline_monotonic: float = 0.0
+    started_monotonic_ns: int = field(default=0, metadata=OMIT_EMPTY)
+    deadline_monotonic_ns: int = field(default=0, metadata=OMIT_EMPTY)
+    started_monotonic: float = field(default=0.0, metadata=OMIT_EMPTY)
+    deadline_monotonic: float = field(default=0.0, metadata=OMIT_EMPTY)
     elapsed_seconds: float = 0.0
     expected: list[str] = field(default_factory=list)
     completed: list[str] = field(default_factory=list)
@@ -118,63 +87,13 @@ class ShardReport:
     runs: list[RunReport] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> ShardReport:
-        return cls(
-            index=int(data.get("index", 0)),
-            rc=int(data.get("rc", 0)),
-            timeout_seconds=int(data.get("timeout_seconds", 0)),
-            started_monotonic_ns=int(data.get("started_monotonic_ns", 0)),
-            deadline_monotonic_ns=int(data.get("deadline_monotonic_ns", 0)),
-            started_monotonic=float(data.get("started_monotonic", 0.0)),
-            deadline_monotonic=float(data.get("deadline_monotonic", 0.0)),
-            elapsed_seconds=float(data.get("elapsed_seconds", 0.0)),
-            expected=[str(x) for x in (data.get("expected") or [])],
-            completed=[str(x) for x in (data.get("completed") or [])],
-            failed=[str(x) for x in (data.get("failed") or [])],
-            missing=[str(x) for x in (data.get("missing") or [])],
-            unexpected=[str(x) for x in (data.get("unexpected") or [])],
-            duplicates=[str(x) for x in (data.get("duplicates") or [])],
-            runs=[RunReport.from_json(r) for r in (data.get("runs") or [])],
-            errors=[str(x) for x in (data.get("errors") or [])],
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "index": self.index,
-            "rc": self.rc,
-            "timeout_seconds": self.timeout_seconds,
-        }
-        if self.started_monotonic_ns:
-            out["started_monotonic_ns"] = self.started_monotonic_ns
-        if self.deadline_monotonic_ns:
-            out["deadline_monotonic_ns"] = self.deadline_monotonic_ns
-        if self.started_monotonic:
-            out["started_monotonic"] = self.started_monotonic
-        if self.deadline_monotonic:
-            out["deadline_monotonic"] = self.deadline_monotonic
-        out.update(
-            {
-                "elapsed_seconds": self.elapsed_seconds,
-                "expected": list(self.expected),
-                "completed": list(self.completed),
-                "failed": list(self.failed),
-                "missing": list(self.missing),
-                "unexpected": list(self.unexpected),
-                "duplicates": list(self.duplicates),
-                "runs": [r.to_json() for r in self.runs],
-                "errors": list(self.errors),
-            }
-        )
-        return out
-
 
 @dataclass
-class TargetReport:
+class TargetReport(JsonModel):
     target: str
     policy: TargetPolicy
     rc: int = 0
-    error: str = ""
+    error: str = field(default="", metadata=OMIT_EMPTY)
     shards: list[ShardReport] = field(default_factory=list)
     elapsed_seconds: float = 0.0
     expected: list[str] = field(default_factory=list)
@@ -183,64 +102,13 @@ class TargetReport:
     missing: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)
     duplicates: list[str] = field(default_factory=list)
-    errors: list[str] | None = None
+    errors: list[str] | None = field(default=None, metadata=OMIT_NONE)
     runs: list[RunReport] = field(default_factory=list)
-    empty_compiled: bool | None = None
-    jobs: int = 0
-    peak_active_kernels: int | None = None
-
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> TargetReport:
-        raw_ec = data.get("empty_compiled_target")
-        raw_peak = data.get("peak_active_kernels")
-        raw_errors = data.get("errors")
-        return cls(
-            target=str(data.get("target") or ""),
-            rc=int(data.get("rc", 0)),
-            error=str(data.get("error") or ""),
-            policy=TargetPolicy.from_json(data.get("policy") or {}),
-            shards=[ShardReport.from_json(s) for s in (data.get("shards") or [])],
-            elapsed_seconds=float(data.get("elapsed_seconds", 0.0)),
-            expected=[str(x) for x in (data.get("expected") or [])],
-            completed=[str(x) for x in (data.get("completed") or [])],
-            failed=[str(x) for x in (data.get("failed") or [])],
-            missing=[str(x) for x in (data.get("missing") or [])],
-            unexpected=[str(x) for x in (data.get("unexpected") or [])],
-            duplicates=[str(x) for x in (data.get("duplicates") or [])],
-            errors=[str(x) for x in raw_errors] if raw_errors is not None else None,
-            runs=[RunReport.from_json(r) for r in (data.get("runs") or [])],
-            empty_compiled=bool(raw_ec) if raw_ec is not None else None,
-            jobs=int(data.get("jobs", 0)),
-            peak_active_kernels=int(raw_peak) if raw_peak is not None else None,
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"target": self.target, "rc": self.rc}
-        if self.error:
-            out["error"] = self.error
-        out.update(
-            {
-                "policy": self.policy.to_json(),
-                "shards": [s.to_json() for s in self.shards],
-                "elapsed_seconds": self.elapsed_seconds,
-                "expected": list(self.expected),
-                "completed": list(self.completed),
-                "failed": list(self.failed),
-                "missing": list(self.missing),
-                "unexpected": list(self.unexpected),
-                "duplicates": list(self.duplicates),
-            }
-        )
-        if self.errors is not None:
-            out["errors"] = list(self.errors)
-        out["runs"] = [r.to_json() for r in self.runs]
-        if self.empty_compiled is not None:
-            out["empty_compiled_target"] = self.empty_compiled
-        if self.jobs:
-            out["jobs"] = self.jobs
-        if self.peak_active_kernels is not None:
-            out["peak_active_kernels"] = self.peak_active_kernels
-        return out
+    empty_compiled: bool | None = field(
+        default=None, metadata={"omit_none": True, "json_name": "empty_compiled_target"}
+    )
+    jobs: int = field(default=0, metadata=OMIT_EMPTY)
+    peak_active_kernels: int | None = field(default=None, metadata=OMIT_NONE)
 
 
 def coverage(

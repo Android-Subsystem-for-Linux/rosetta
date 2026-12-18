@@ -111,10 +111,7 @@ def cpubench_score(benchmark: str, output: str) -> tuple[float, str]:
     if benchmark == "coremark":
         if "Correct operation validated." not in output:
             raise ValueError("result not validated")
-        crcs = _COREMARK_CRC_RE.findall(output)
-        # Re-extract full matched lines to match original CRC check string.
         crc_lines = [m.group(0) for m in _COREMARK_CRC_RE.finditer(output)]
-        _ = crcs
         return _number(r"^Iterations/Sec\s*: ([0-9.]+)$"), " ".join(crc_lines)
     if benchmark == "scimark2":
         for kernel in ("FFT", "SOR", "MonteCarlo", "Sparse matmult", "LU"):

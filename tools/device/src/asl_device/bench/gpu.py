@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +15,7 @@ from devtools_common.subprocess_util import shell_quote
 from ..core.bazel import bazel_build_outputs, first_target_output
 from ..core.context import DeviceContext
 from ..core.docker import DockerClient
-from ..core.rootfs import TarArchiveBuilder, resolve_glibc_and_busybox, write_tar_file
+from ..core.rootfs import TarArchiveBuilder, resolve_glibc_and_busybox
 from ..core.stats import file_stamp, run_benchmark_rounds, write_json
 from ..core.workspace import DeviceWorkspace
 from .gpu_gfxbench import (
@@ -265,34 +263,15 @@ class GPUBenchRunner:
     def _import_image(self) -> None:
         assert self.docker is not None
         libc_path, busybox_path = resolve_glibc_and_busybox(self.ctx)
-        digest = self._image_content_digest(libc_path, busybox_path)
-        try:
-            if self.docker.image_label(GPUBENCH_IMAGE_REF, GPUBENCH_DIGEST_LABEL) == digest:
-                print(
-                    f"gpubench: reusing cached image {GPUBENCH_IMAGE_REF} (digest={digest})",
-                    file=sys.stderr,
-                )
-                return
-        except Exception:
-            pass
-        fd, tmp_path = tempfile.mkstemp(prefix="rosetta-gpubench-", suffix=".tar")
-        os.close(fd)
-        try:
-            write_tar_file(tmp_path, 0, 0, self._build_image_tar)
-            print(
-                f"gpubench: importing container image {GPUBENCH_IMAGE_REF} (digest={digest})...",
-                file=sys.stderr,
-            )
-            self.docker.import_image_file(
-                GPUBENCH_IMAGE_REPO,
-                GPUBENCH_IMAGE_TAG,
-                tmp_path,
-                labels={GPUBENCH_DIGEST_LABEL: digest},
-                timeout=600.0,
-            )
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+        self.docker.ensure_image(
+            repo=GPUBENCH_IMAGE_REPO,
+            tag=GPUBENCH_IMAGE_TAG,
+            digest_label=GPUBENCH_DIGEST_LABEL,
+            digest=self._image_content_digest(libc_path, busybox_path),
+            log_prefix="gpubench",
+            build_tar=self._build_image_tar,
+            timeout=600.0,
+        )
 
     def _exec_side(
         self,
@@ -304,17 +283,9 @@ class GPUBenchRunner:
         assert self.ws is not None and self.docker is not None
         if side == "native":
             full = self.ctx.taskset(["env", f"LD_LIBRARY_PATH={self.ws.dir}", *argv])
-            res = subprocess.run(
-                self.ws.adb.argv("shell", shell_quote(full)),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout_sec,
-                check=False,
-            )
-            stdout = res.stdout.decode("utf-8", errors="replace")
-            stderr = res.stderr.decode("utf-8", errors="replace")
-            if res.returncode != 0:
-                raise RuntimeError(f"exit {res.returncode}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+            code, stdout, stderr = self.ws.adb.shell_capture(full, timeout=timeout_sec)
+            if code != 0:
+                raise RuntimeError(f"exit {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
         else:
             env = [
                 "LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib:/mnt/asl/opt/graphics/lib/private:"
@@ -465,11 +436,7 @@ class GPUBenchRunner:
 
                     run_benchmark_rounds(self.rounds, (), ("native", "guest"), _step)
                     sections.append(summarize_gpubench(s, suite_res["native"], suite_res["guest"]))
-        serialized = {
-            s: {side: [r.to_json() for r in runs] for side, runs in sides.items()}
-            for s, sides in all_results.items()
-        }
-        write_json(os.path.join(self.ctx.report, "results.json"), serialized)
+        write_json(os.path.join(self.ctx.report, "results.json"), all_results)
         summary = "\n\n".join(sections)
         print(summary)
         Path(self.ctx.report, "summary.txt").write_text(summary + "\n", encoding="utf-8")

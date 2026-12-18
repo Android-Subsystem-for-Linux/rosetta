@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, TypeVar
+from collections.abc import Callable, Sequence
+from typing import Any, override
 
 import click
 
-from .cli_bench import register_bench_and_upstream_commands
+from .bench.cpu import run_cpubench
+from .bench.gpu import run_gpubench
+from .bench.gpu_gfxbench import GFXBENCH4_DEFAULT_SCENES, GFXBENCH5_DEFAULT_SCENES
+from .bench.graphics import run_graphics
+from .bench.graphics_compare import GRAPHICS_DEFAULT_CTX, run_graphics_compare
+from .bench.net import run_netbench
+from .bench.net_parse import NETBENCH_ALL_PATHS
 from .core.context import DeviceContext, parse_duration_seconds
 from .ops.install import run_baseline_profile, run_install
 from .ops.instrument import run_instrument
@@ -16,50 +22,52 @@ from .runtime.gotest import run_go_tests, run_runsc_tests
 from .runtime.hosted import run_hosted
 from .runtime.interop import run_execution, run_floating, run_queue, run_syscall
 from .runtime.shim import run_shim
+from .upstream.compare import run_upstream_compare
+from .upstream.ntsync import run_ntsync
+from .upstream.runner import run_upstream_with_bins
 from .x64.box64 import run_box64, run_box64_suite
 from .x64.inputs import run_x64_inputs
 
-_F = TypeVar("_F", bound=Callable[..., Any])
+
+class _DurationSeconds(click.ParamType[float]):
+    name = "duration"
+
+    @override
+    def convert(
+        self,
+        value: Any,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> float:
+        if isinstance(value, (int, float)):
+            return float(value)
+        try:
+            return parse_duration_seconds(str(value))
+        except ValueError as exc:
+            self.fail(str(exc), param, ctx)
 
 
-def _common_options(fn: _F) -> _F:
-    """Attach shared --serial, --report, --mask, and --bazel-config options."""
-    decorators: list[Callable[[Any], Any]] = [
-        click.option(
-            "--bazel-config",
-            default=None,
-            help="Bazel --config profile for inner builds (e.g. local, rbe).",
-        ),
-        click.option("--mask", default="", help="Hexadecimal CPU affinity mask for taskset."),
-        click.option(
-            "--report",
+_DURATION = _DurationSeconds()
+
+
+def _common_params() -> list[click.Parameter]:
+    return [
+        click.Option(["--serial"], default="", help="ADB device serial (default $ANDROID_SERIAL)."),
+        click.Option(
+            ["--report"],
             default="",
             help="Report directory (default tests/build/reports/COMMAND-TIME).",
         ),
-        click.option("--serial", default="", help="ADB device serial (default $ANDROID_SERIAL)."),
+        click.Option(["--mask"], default="", help="Hexadecimal CPU affinity mask for taskset."),
+        _bazel_config_option(),
     ]
-    wrapped: Any = fn
-    for dec in decorators:
-        wrapped = dec(wrapped)
-    return wrapped  # type: ignore[no-any-return]
 
 
-def _make_ctx(
-    name: str,
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    *,
-    create_report_dir: bool = True,
-) -> DeviceContext:
-    return DeviceContext.create(
-        name,
-        serial=serial,
-        report=report,
-        mask=mask,
-        bazel_config=bazel_config,
-        create_report_dir=create_report_dir,
+def _bazel_config_option() -> click.Option:
+    return click.Option(
+        ["--bazel-config"],
+        default=None,
+        help="Bazel --config profile for inner builds (e.g. local, rbe).",
     )
 
 
@@ -74,322 +82,428 @@ def cli() -> None:
     pass
 
 
-@cli.command("audio-oboe", help="Run the Android Oboe output tests on a device.")
-@_common_options
-@click.option("--binary", default="", help="Use an already built Android audio test executable.")
-@click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
-def cmd_audio_oboe(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    binary: str,
-    extra_args: tuple[str, ...],
+def _register(
+    name: str,
+    help_text: str,
+    handler: Callable[..., None],
+    params: Sequence[click.Parameter] = (),
+    *,
+    common: bool = True,
+    bazel_config_only: bool = False,
+    create_report_dir: bool = True,
 ) -> None:
-    ctx = _make_ctx("audio-oboe", serial, report, mask, bazel_config)
-    run_audio_oboe(ctx, binary=binary, extra_args=extra_args)
+    def _callback(**kwargs: Any) -> None:
+        serial = str(kwargs.pop("serial", ""))
+        report = str(kwargs.pop("report", ""))
+        mask = str(kwargs.pop("mask", ""))
+        bazel_config: str | None = kwargs.pop("bazel_config", None)
+        ctx = DeviceContext.create(
+            name,
+            serial=serial,
+            report=report,
+            mask=mask,
+            bazel_config=bazel_config,
+            create_report_dir=create_report_dir,
+        )
+        handler(ctx, **kwargs)
+
+    all_params: list[click.Parameter] = []
+    if common:
+        all_params.extend(_common_params())
+    elif bazel_config_only:
+        all_params.append(_bazel_config_option())
+    all_params.extend(params)
+    cli.add_command(click.Command(name=name, help=help_text, params=all_params, callback=_callback))
 
 
-@cli.command("shim", help="Run shim library unit tests on the device.")
-@_common_options
-@click.option("--release", is_flag=True, default=False, help="Build tests with release profile.")
-@click.option("--binary", default="", help="Run an already built test executable.")
-@click.option(
-    "--emission/--no-emission",
-    default=True,
-    help="Capture SHIM_EMIT_DIR artifacts and decode them with NDK LLVM.",
-)
-@click.option("--env", "env_vars", multiple=True, help="NAME=VALUE for test process; repeatable.")
-@click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
-def cmd_shim(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    release: bool,
-    binary: str,
-    emission: bool,
-    env_vars: tuple[str, ...],
-    extra_args: tuple[str, ...],
-) -> None:
-    ctx = _make_ctx("shim", serial, report, mask, bazel_config)
-    run_shim(
-        ctx,
-        release=release,
-        binary=binary,
-        emission=emission,
-        env_vars=env_vars,
-        extra_args=extra_args,
+def _opt(*decls: str, **kwargs: Any) -> click.Option:
+    return click.Option(list(decls), **kwargs)
+
+
+def _arg(name: str, **kwargs: Any) -> click.Argument:
+    return click.Argument([name], **kwargs)
+
+
+def _register_runtime_commands() -> None:
+    _register(
+        "audio-oboe",
+        "Run the Android Oboe output tests on a device.",
+        run_audio_oboe,
+        [
+            _opt("--binary", default="", help="Use an already built Android audio test binary."),
+            _arg("extra_args", nargs=-1, type=click.UNPROCESSED),
+        ],
+    )
+    _register(
+        "shim",
+        "Run shim library unit tests on the device.",
+        run_shim,
+        [
+            _opt(
+                "--release", is_flag=True, default=False, help="Build tests with release profile."
+            ),
+            _opt("--binary", default="", help="Run an already built test executable."),
+            _opt(
+                "--emission/--no-emission",
+                default=True,
+                help="Capture SHIM_EMIT_DIR artifacts and decode them with NDK LLVM.",
+            ),
+            _opt(
+                "--env", "env_vars", multiple=True, help="NAME=VALUE for test process; repeatable."
+            ),
+            _arg("extra_args", nargs=-1, type=click.UNPROCESSED),
+        ],
+    )
+    _register(
+        "hosted",
+        "Run a guest rootfs program through Go Sentry and the shim executor.",
+        run_hosted,
+        [
+            _opt(
+                "--rootfs",
+                required=True,
+                help="Ordinary guest rootfs directory prepared by caller.",
+            ),
+            _opt(
+                "--remote-dir",
+                default="",
+                help="Reuse and keep this /data/local/tmp directory, including Sentry data.",
+            ),
+            _opt(
+                "--timeout",
+                "timeout_sec",
+                type=_DURATION,
+                default=0.0,
+                help="Child cancellation and guest wait deadline (e.g. 60s, 2m).",
+            ),
+            _opt(
+                "--checkpoint",
+                "checkpoint_sec",
+                type=_DURATION,
+                default=0.0,
+                help="Checkpoint after this delay, then restore in a new driver (e.g. 5s).",
+            ),
+            _opt(
+                "--emission/--no-emission",
+                default=False,
+                help="Build the emission feature and keep captured artifacts.",
+            ),
+            _opt("--env", "env_vars", multiple=True, help="Guest NAME=VALUE; repeatable."),
+            _arg("argv", nargs=-1, required=True, type=click.UNPROCESSED),
+        ],
+    )
+    _register(
+        "queue",
+        "Run the Go context queue against the Rust queue peer.",
+        run_queue,
+        [
+            _opt(
+                "--reuse",
+                default="released",
+                help="released: detached across slots; state: slot 0; affine: affine handover.",
+            ),
+            _opt(
+                "--rounds",
+                type=int,
+                default=16390,
+                help="Producer/resume count; 16390 crosses the uint32 ticket wrap.",
+            ),
+            _opt("--event", default="syscall", help="syscall, read, write, or interrupt."),
+        ],
+    )
+    _register("syscall", "Run the Go syscall thread against the Rust syscall peer.", run_syscall)
+    _register(
+        "execution",
+        "Run the /dev/shim execution entry through a static A64 guest.",
+        run_execution,
+    )
+    _register("floating", "Run the xta64 x87/MMX conversion probe.", run_floating)
+
+
+def _register_x64_and_ops_commands() -> None:
+    _register(
+        "x64-inputs",
+        "Build the xta64 loader and raw x64 guest programs into a rootfs.",
+        run_x64_inputs,
+        [
+            _opt("--output", default="tests/build/xta64", help="Directory that receives rootfs/."),
+            _opt(
+                "--official",
+                is_flag=True,
+                default=False,
+                help="Include @box64_src//:official_tests_manifest programs and x64lib.",
+            ),
+            _opt(
+                "--manifest",
+                default="",
+                help="Custom Box64 manifest JSON; also copies its test programs and x64lib.",
+            ),
+        ],
+    )
+    _register(
+        "box64",
+        "Run the official Box64 tests through the installed APK and runsc.",
+        run_box64,
+        [
+            _opt(
+                "--list",
+                "list_only",
+                is_flag=True,
+                default=False,
+                help="Only write manifest.json; no device.",
+            )
+        ],
+    )
+    _register(
+        "box64-suite",
+        "Run official Box64 manifest tests through hosted runs.",
+        run_box64_suite,
+        [
+            _opt("--rootfs", required=True, help="Rootfs from x64-inputs --official."),
+            _opt(
+                "--manifest",
+                default="",
+                help="Optional Box64 manifest JSON (default @box64_src//:official_tests_manifest).",
+            ),
+            _opt(
+                "--timeout", "timeout_sec", type=_DURATION, default="2m", help="Per-test deadline."
+            ),
+        ],
+    )
+    _register(
+        "go",
+        "Run core Go package tests on the device.",
+        run_go_tests,
+        [
+            _opt("--run", "run_filter", default="", help="go test -run expression."),
+            _opt(
+                "--root",
+                "as_root",
+                is_flag=True,
+                default=False,
+                help="Run as root through `su 0` (userdebug devices).",
+            ),
+        ],
+    )
+    _register(
+        "runsc",
+        "Run host devtools/runsc integration tests against the installed APK.",
+        run_runsc_tests,
+        [
+            _opt("--rootfs", required=True, help="Existing Android rootfs with /bin/busybox."),
+            _opt(
+                "--run",
+                "run_filter",
+                default="^TestAndroid",
+                help="go test -run expression for black-box tests in tests/devtools.",
+            ),
+        ],
+    )
+    _register(
+        "install",
+        "Build and install debug/release APK (and optional test APK).",
+        run_install,
+        [
+            _opt(
+                "--release",
+                is_flag=True,
+                default=False,
+                help="Build and install //app:rosetta_release instead of //app:rosetta_debug.",
+            ),
+            _opt(
+                "--test",
+                "with_test",
+                is_flag=True,
+                default=False,
+                help="Also build and install //app:rosetta_android_test.",
+            ),
+        ],
+    )
+    _register(
+        "baseline-profile",
+        "Collect ART Baseline & Startup Profiles into app/profiles/ on a connected device.",
+        run_baseline_profile,
+    )
+    _register(
+        "instrument",
+        "Run a JUnit class or method from the installed Android test APK.",
+        run_instrument,
+        [_arg("target_class")],
     )
 
 
-@cli.command("hosted", help="Run a guest rootfs program through Go Sentry and the shim executor.")
-@_common_options
-@click.option("--rootfs", required=True, help="Ordinary guest rootfs directory prepared by caller.")
-@click.option(
-    "--remote-dir",
-    default="",
-    help="Reuse and keep this /data/local/tmp directory, including Sentry data.",
-)
-@click.option(
-    "--timeout",
-    "timeout_raw",
-    default="0",
-    help="Child cancellation and guest wait deadline (e.g. 60s, 2m).",
-)
-@click.option(
-    "--checkpoint",
-    "checkpoint_raw",
-    default="0",
-    help="Checkpoint after this delay, then restore in a new driver (e.g. 5s).",
-)
-@click.option(
-    "--emission/--no-emission",
-    default=False,
-    help="Build the emission feature and keep captured artifacts.",
-)
-@click.option("--env", "env_vars", multiple=True, help="Guest NAME=VALUE; repeatable.")
-@click.argument("argv", nargs=-1, required=True, type=click.UNPROCESSED)
-def cmd_hosted(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    rootfs: str,
-    remote_dir: str,
-    timeout_raw: str,
-    checkpoint_raw: str,
-    emission: bool,
-    env_vars: tuple[str, ...],
-    argv: tuple[str, ...],
-) -> None:
-    ctx = _make_ctx("hosted", serial, report, mask, bazel_config)
-    run_hosted(
-        ctx,
-        rootfs=rootfs,
-        remote_dir=remote_dir,
-        timeout_sec=parse_duration_seconds(timeout_raw),
-        checkpoint_sec=parse_duration_seconds(checkpoint_raw),
-        emission=emission,
-        env_vars=env_vars,
-        argv=argv,
+def _register_upstream_commands() -> None:
+    _register(
+        "upstream",
+        "Run fixed-release gVisor syscall tests through APK and runsc.",
+        run_upstream_with_bins,
+        [
+            _opt("--arch", default="arm64", help="Guest architecture: arm64 or x86_64."),
+            _opt("--jobs", type=int, default=2, help="Concurrent shards: 1 or 2."),
+            _opt("--filter", "gtest_filter", default="", help="GTest filter for diagnostic runs."),
+            _opt(
+                "--supplemental-timeout",
+                type=int,
+                default=0,
+                help="Seconds for binaries without an upstream syscall_test declaration.",
+            ),
+            _opt(
+                "--probe",
+                is_flag=True,
+                default=False,
+                help="Run standalone guest programs instead of GTest binaries.",
+            ),
+            _opt(
+                "--bin",
+                "bin_dir",
+                default="",
+                help="Directory of custom guest programs (default: Bazel //tests/upstream targets).",
+            ),
+            _opt("--probe-timeout", type=int, default=300, help="Seconds per standalone probe."),
+            _opt("--env", "env_vars", multiple=True, help="NAME=VALUE for guest; repeatable."),
+            _arg("targets", nargs=-1),
+        ],
+    )
+    _register(
+        "upstream-compare",
+        "Check a baseline against a reference run and historical pass sets; no device.",
+        run_upstream_compare,
+        [
+            _opt("--reference-run", required=True, help="summary.json of the previous baseline."),
+            _opt(
+                "--pass-sets",
+                "pass_sets_path",
+                default="tests/upstream/reference/pass-sets.json",
+                help="Historical target pass sets JSON.",
+            ),
+            _arg("summary_path"),
+        ],
+        common=False,
+        bazel_config_only=True,
+        create_report_dir=False,
+    )
+    _register(
+        "ntsync", "Run Linux ntsync selftests and contract tests through the APK.", run_ntsync
     )
 
 
-@cli.command("queue", help="Run the Go context queue against the Rust queue peer.")
-@_common_options
-@click.option(
-    "--reuse",
-    default="released",
-    help="released: detached across slots; state: reusing slot 0; affine: affine handover.",
-)
-@click.option(
-    "--rounds",
-    type=int,
-    default=16390,
-    help="Producer/resume count; 16390 crosses the uint32 ticket wrap.",
-)
-@click.option("--event", default="syscall", help="syscall, read, write, or interrupt.")
-def cmd_queue(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    reuse: str,
-    rounds: int,
-    event: str,
-) -> None:
-    ctx = _make_ctx("queue", serial, report, mask, bazel_config)
-    run_queue(ctx, reuse=reuse, rounds=rounds, event=event)
-
-
-@cli.command("syscall", help="Run the Go syscall thread against the Rust syscall peer.")
-@_common_options
-def cmd_syscall(serial: str, report: str, mask: str, bazel_config: str | None) -> None:
-    ctx = _make_ctx("syscall", serial, report, mask, bazel_config)
-    run_syscall(ctx)
-
-
-@cli.command("execution", help="Run the /dev/shim execution entry through a static A64 guest.")
-@_common_options
-def cmd_execution(serial: str, report: str, mask: str, bazel_config: str | None) -> None:
-    ctx = _make_ctx("execution", serial, report, mask, bazel_config)
-    run_execution(ctx)
-
-
-@cli.command("floating", help="Run the xta64 x87/MMX conversion probe.")
-@_common_options
-def cmd_floating(serial: str, report: str, mask: str, bazel_config: str | None) -> None:
-    ctx = _make_ctx("floating", serial, report, mask, bazel_config)
-    run_floating(ctx)
-
-
-@cli.command("x64-inputs", help="Build the xta64 loader and raw x64 guest programs into a rootfs.")
-@_common_options
-@click.option("--output", default="tests/build/xta64", help="Directory that receives rootfs/.")
-@click.option(
-    "--official",
-    is_flag=True,
-    default=False,
-    help="Include @box64_src//:official_tests_manifest programs and x64lib.",
-)
-@click.option(
-    "--manifest",
-    default="",
-    help="Custom Box64 manifest JSON; also copies its test programs and x64lib.",
-)
-def cmd_x64_inputs(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    output: str,
-    official: bool,
-    manifest: str,
-) -> None:
-    ctx = _make_ctx("x64-inputs", serial, report, mask, bazel_config)
-    run_x64_inputs(ctx, output=output, official=official, manifest=manifest)
-
-
-@cli.command("box64", help="Run the official Box64 tests through the installed APK and runsc.")
-@_common_options
-@click.option(
-    "--list",
-    "list_only",
-    is_flag=True,
-    default=False,
-    help="Only write manifest.json; no device.",
-)
-def cmd_box64(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    list_only: bool,
-) -> None:
-    ctx = _make_ctx("box64", serial, report, mask, bazel_config)
-    run_box64(ctx, list_only=list_only)
-
-
-@cli.command("box64-suite", help="Run official Box64 manifest tests through hosted runs.")
-@_common_options
-@click.option("--rootfs", required=True, help="Rootfs from x64-inputs --official.")
-@click.option(
-    "--manifest",
-    default="",
-    help="Optional Box64 manifest JSON (default @box64_src//:official_tests_manifest).",
-)
-@click.option("--timeout", "timeout_raw", default="2m", help="Per-test driver deadline.")
-def cmd_box64_suite(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    rootfs: str,
-    manifest: str,
-    timeout_raw: str,
-) -> None:
-    ctx = _make_ctx("box64-suite", serial, report, mask, bazel_config)
-    run_box64_suite(
-        ctx,
-        rootfs=rootfs,
-        manifest=manifest,
-        timeout_sec=parse_duration_seconds(timeout_raw),
+def _register_bench_commands() -> None:
+    _register(
+        "cpubench",
+        "Run public CPU benchmarks on native A64, native Box64, and shim Hosted peers.",
+        run_cpubench,
+        [
+            _opt("--driver", default="", help="hosted-probe executable for shim sides."),
+            _opt("--peer", "peers", multiple=True, help="LABEL=PATH of a hosted_peer; repeatable."),
+            _opt(
+                "--side",
+                "sides",
+                multiple=True,
+                help="native, box64, a64:LABEL, or x64:LABEL; repeatable.",
+            ),
+            _opt(
+                "--bench",
+                "benchmarks",
+                multiple=True,
+                help="coremark, scimark2, 7zz, or speedtest1; repeatable.",
+            ),
+            _opt("--rounds", type=int, default=3, help="Number of rounds."),
+        ],
+    )
+    _register(
+        "graphics",
+        "Run the graphics regression gate natively and in a display container.",
+        run_graphics,
+        [
+            _opt("--apk", default="", help="Install this APK before running (preserves data)."),
+            _opt("--rounds", type=int, default=1, help="Rounds; odd rounds run guest first."),
+            _opt("--frames", type=int, default=60, help="Frames for core/desktop-gl benchmarks."),
+            _opt("--kms-frames", type=int, default=200, help="Frames for kms_scanout_* cases."),
+            _opt(
+                "--contexts",
+                type=int,
+                default=GRAPHICS_DEFAULT_CTX,
+                help="Concurrent independent contexts for context_capacity.",
+            ),
+            _opt("--image", default="", help="Reuse this existing container image."),
+            _opt("--container", default="", help="Reuse this running display container ID."),
+            _opt("--desktop", default="", help="Optional desktop audit: phosh or plasma."),
+        ],
+    )
+    _register(
+        "graphics-compare",
+        "Compare baseline and candidate graphics JSONL against regression gates; no device.",
+        run_graphics_compare,
+        [_arg("baseline"), _arg("candidate")],
+        common=False,
+        create_report_dir=False,
+    )
+    _register(
+        "gpubench",
+        "Run GPU benchmarks (GFXBench 4.0, GFXBench 5.0, vkmark) natively and in container.",
+        run_gpubench,
+        [
+            _opt("--suite", default="all", help="Suite: all, gfxbench4, gfxbench5, or vkmark."),
+            _opt(
+                "--scenes",
+                "scenes_raw",
+                default=",".join(GFXBENCH4_DEFAULT_SCENES),
+                help="Comma-separated GFXBench 4.0 test IDs.",
+            ),
+            _opt(
+                "--scenes5",
+                "scenes5_raw",
+                default=",".join(GFXBENCH5_DEFAULT_SCENES),
+                help="Comma-separated GFXBench 5.0 test IDs.",
+            ),
+            _opt(
+                "--play-time",
+                "play_time_ms",
+                type=int,
+                default=0,
+                help="GFXBench 4.0/5.0 play_time override in ms (0 = official 60-64.3s).",
+            ),
+            _opt(
+                "--texture-type",
+                default="Auto",
+                help="GFXBench texture_type: Auto (ETC2 for 4.0, ASTC for 5.0), ETC2, or ASTC.",
+            ),
+            _opt("--size", default="800x600", help="vkmark offscreen render resolution WxH."),
+            _opt(
+                "--duration",
+                type=int,
+                default=5,
+                help="vkmark per-scene duration in seconds (10 = upstream default).",
+            ),
+            _opt(
+                "--rounds", type=int, default=1, help="Alternating rounds (odd runs guest first)."
+            ),
+        ],
+    )
+    _register(
+        "netbench",
+        "Run network benchmarks (iperf3, netperf) across native, lo, sandbox, and bridge.",
+        run_netbench,
+        [
+            _opt(
+                "--paths",
+                "paths_raw",
+                default="all",
+                help=f"Comma-separated paths: all or subset of {','.join(NETBENCH_ALL_PATHS)}.",
+            ),
+            _opt("--duration", type=int, default=5, help="Per-test duration in seconds."),
+            _opt("--crr-duration", type=int, default=3, help="TCP_CRR duration in seconds."),
+            _opt("--rounds", type=int, default=1, help="Number of rounds (median reported)."),
+            _opt(
+                "--cpu-profile/--no-cpu-profile",
+                default=True,
+                help="Capture per-process user/sys CPU% during TCP TX.",
+            ),
+        ],
     )
 
 
-@cli.command("go", help="Run core Go package tests on the device.")
-@_common_options
-@click.option("--run", "run_filter", default="", help="go test -run expression.")
-@click.option(
-    "--root",
-    "as_root",
-    is_flag=True,
-    default=False,
-    help="Run as root through `su 0` (userdebug devices).",
-)
-def cmd_go(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    run_filter: str,
-    as_root: bool,
-) -> None:
-    ctx = _make_ctx("go", serial, report, mask, bazel_config)
-    run_go_tests(ctx, run_filter=run_filter, as_root=as_root)
-
-
-@cli.command("runsc", help="Run host devtools/runsc integration tests against the installed APK.")
-@_common_options
-@click.option("--rootfs", required=True, help="Existing Android rootfs with /bin/busybox.")
-@click.option(
-    "--run",
-    "run_filter",
-    default="^TestAndroid",
-    help="go test -run expression for black-box tests in tests/devtools.",
-)
-def cmd_runsc(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    rootfs: str,
-    run_filter: str,
-) -> None:
-    ctx = _make_ctx("runsc", serial, report, mask, bazel_config)
-    run_runsc_tests(ctx, rootfs=rootfs, run_filter=run_filter)
-
-
-@cli.command("install", help="Build and install debug/release APK (and optional test APK).")
-@_common_options
-@click.option(
-    "--release",
-    is_flag=True,
-    default=False,
-    help="Build and install //app:rosetta_release instead of //app:rosetta_debug.",
-)
-@click.option(
-    "--test",
-    "with_test",
-    is_flag=True,
-    default=False,
-    help="Also build and install //app:rosetta_android_test.",
-)
-def cmd_install(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    release: bool,
-    with_test: bool,
-) -> None:
-    ctx = _make_ctx("install", serial, report, mask, bazel_config)
-    run_install(ctx, release=release, with_test=with_test)
-
-
-@cli.command(
-    "baseline-profile",
-    help="Collect ART Baseline & Startup Profiles into app/profiles/ on a connected device.",
-)
-@_common_options
-def cmd_baseline_profile(serial: str, report: str, mask: str, bazel_config: str | None) -> None:
-    ctx = _make_ctx("baseline-profile", serial, report, mask, bazel_config)
-    run_baseline_profile(ctx)
-
-
-@cli.command("instrument", help="Run a JUnit class or method from the installed Android test APK.")
-@_common_options
-@click.argument("target_class")
-def cmd_instrument(
-    serial: str,
-    report: str,
-    mask: str,
-    bazel_config: str | None,
-    target_class: str,
-) -> None:
-    ctx = _make_ctx("instrument", serial, report, mask, bazel_config)
-    run_instrument(ctx, target_class)
-
-
-register_bench_and_upstream_commands(cli, _common_options, _make_ctx)
+_register_runtime_commands()
+_register_x64_and_ops_commands()
+_register_upstream_commands()
+_register_bench_commands()

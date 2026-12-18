@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
 
-from ..core.stats import calc_median, render_markdown_table
+from ..core.stats import OMIT_NONE, JsonModel, calc_median, render_markdown_table
+
+_T = TypeVar("_T")
 
 NETBENCH_ALL_PATHS: tuple[str, ...] = (
     "native_lo",
@@ -28,25 +30,16 @@ def _round_half_away(val: float, places: int) -> float:
 
 
 @dataclass(frozen=True)
-class NetBenchIperfTCP:
+class NetBenchIperfTCP(JsonModel):
     send_mbps: float
     recv_mbps: float
     retransmits: int
     host_cpu_pct: float
     remote_cpu_pct: float
 
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "send_mbps": self.send_mbps,
-            "recv_mbps": self.recv_mbps,
-            "retransmits": self.retransmits,
-            "host_cpu_pct": self.host_cpu_pct,
-            "remote_cpu_pct": self.remote_cpu_pct,
-        }
-
 
 @dataclass(frozen=True)
-class NetBenchIperfUDP:
+class NetBenchIperfUDP(JsonModel):
     send_mbps: float
     recv_mbps: float
     sent_packets: int
@@ -58,107 +51,49 @@ class NetBenchIperfUDP:
     host_cpu_pct: float
     remote_cpu_pct: float
 
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "send_mbps": self.send_mbps,
-            "recv_mbps": self.recv_mbps,
-            "sent_packets": self.sent_packets,
-            "lost_packets": self.lost_packets,
-            "lost_percent": self.lost_percent,
-            "jitter_ms": self.jitter_ms,
-            "pps_sent": self.pps_sent,
-            "pps_recv": self.pps_recv,
-            "host_cpu_pct": self.host_cpu_pct,
-            "remote_cpu_pct": self.remote_cpu_pct,
-        }
-
 
 @dataclass(frozen=True)
-class NetBenchNetperfRR:
+class NetBenchNetperfRR(JsonModel):
     tps: float
     mean_us: float
     p50_us: float
     p90_us: float
     p99_us: float
 
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "tps": self.tps,
-            "mean_us": self.mean_us,
-            "p50_us": self.p50_us,
-            "p90_us": self.p90_us,
-            "p99_us": self.p99_us,
-        }
-
 
 @dataclass(frozen=True)
-class NetBenchNetperfCRR:
+class NetBenchNetperfCRR(JsonModel):
     tps: float
     mean_us: float
     p99_us: float
 
-    def to_json(self) -> dict[str, Any]:
-        return {"tps": self.tps, "mean_us": self.mean_us, "p99_us": self.p99_us}
-
 
 @dataclass
-class NetBenchPathResult:
-    tcp_1s_tx: NetBenchIperfTCP | None = None
-    tcp_1s_rx: NetBenchIperfTCP | None = None
-    tcp_4s_tx: NetBenchIperfTCP | None = None
-    udp_1400_tx: NetBenchIperfUDP | None = None
-    udp_64_tx: NetBenchIperfUDP | None = None
-    tcp_rr: NetBenchNetperfRR | None = None
-    udp_rr: NetBenchNetperfRR | None = None
-    tcp_crr: NetBenchNetperfCRR | None = None
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key, val in (
-            ("tcp_1s_tx", self.tcp_1s_tx),
-            ("tcp_1s_rx", self.tcp_1s_rx),
-            ("tcp_4s_tx", self.tcp_4s_tx),
-            ("udp_1400_tx", self.udp_1400_tx),
-            ("udp_64_tx", self.udp_64_tx),
-            ("tcp_rr", self.tcp_rr),
-            ("udp_rr", self.udp_rr),
-            ("tcp_crr", self.tcp_crr),
-        ):
-            if val is not None:
-                out[key] = val.to_json()
-        return out
+class NetBenchPathResult(JsonModel):
+    tcp_1s_tx: NetBenchIperfTCP | None = field(default=None, metadata=OMIT_NONE)
+    tcp_1s_rx: NetBenchIperfTCP | None = field(default=None, metadata=OMIT_NONE)
+    tcp_4s_tx: NetBenchIperfTCP | None = field(default=None, metadata=OMIT_NONE)
+    udp_1400_tx: NetBenchIperfUDP | None = field(default=None, metadata=OMIT_NONE)
+    udp_64_tx: NetBenchIperfUDP | None = field(default=None, metadata=OMIT_NONE)
+    tcp_rr: NetBenchNetperfRR | None = field(default=None, metadata=OMIT_NONE)
+    udp_rr: NetBenchNetperfRR | None = field(default=None, metadata=OMIT_NONE)
+    tcp_crr: NetBenchNetperfCRR | None = field(default=None, metadata=OMIT_NONE)
 
 
 @dataclass(frozen=True)
-class NetBenchProcCPU:
+class NetBenchProcCPU(JsonModel):
     pid: int
     comm: str
     user_pct: float
     sys_pct: float
     total_pct: float
 
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "pid": self.pid,
-            "comm": self.comm,
-            "user_pct": self.user_pct,
-            "sys_pct": self.sys_pct,
-            "total_pct": self.total_pct,
-        }
-
 
 @dataclass(frozen=True)
-class NetBenchCPUProfile:
+class NetBenchCPUProfile(JsonModel):
     recv_mbps: float
     wall_s: float
     procs: list[NetBenchProcCPU]
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "recv_mbps": self.recv_mbps,
-            "wall_s": self.wall_s,
-            "procs": [p.to_json() for p in self.procs],
-        }
 
 
 @dataclass(frozen=True)
@@ -344,71 +279,44 @@ def diff_proc_cpu(
     return rows
 
 
-def _median_tcp(
+def _median_model(
     rounds: Sequence[NetBenchPathResult],
-    getter: Callable[[NetBenchPathResult], NetBenchIperfTCP | None],
-) -> NetBenchIperfTCP | None:
-    vals = [v for r in rounds if (v := getter(r)) is not None]
+    attr: str,
+    cls: type[_T],
+    precisions: Mapping[str, int],
+) -> _T | None:
+    vals = [v for r in rounds if (v := getattr(r, attr)) is not None]
     if not vals:
         return None
-    return NetBenchIperfTCP(
-        send_mbps=_round_half_away(calc_median([v.send_mbps for v in vals]), 2),
-        recv_mbps=_round_half_away(calc_median([v.recv_mbps for v in vals]), 2),
-        retransmits=int(_round_half_away(calc_median([float(v.retransmits) for v in vals]), 0)),
-        host_cpu_pct=_round_half_away(calc_median([v.host_cpu_pct for v in vals]), 1),
-        remote_cpu_pct=_round_half_away(calc_median([v.remote_cpu_pct for v in vals]), 1),
-    )
+    kwargs: dict[str, Any] = {}
+    for name, places in precisions.items():
+        sample0 = getattr(vals[0], name)
+        med = _round_half_away(calc_median([float(getattr(v, name)) for v in vals]), places)
+        kwargs[name] = int(med) if isinstance(sample0, int) else med
+    return cls(**kwargs)
 
 
-def _median_udp(
-    rounds: Sequence[NetBenchPathResult],
-    getter: Callable[[NetBenchPathResult], NetBenchIperfUDP | None],
-) -> NetBenchIperfUDP | None:
-    vals = [v for r in rounds if (v := getter(r)) is not None]
-    if not vals:
-        return None
-    return NetBenchIperfUDP(
-        send_mbps=_round_half_away(calc_median([v.send_mbps for v in vals]), 2),
-        recv_mbps=_round_half_away(calc_median([v.recv_mbps for v in vals]), 2),
-        sent_packets=int(_round_half_away(calc_median([float(v.sent_packets) for v in vals]), 0)),
-        lost_packets=int(_round_half_away(calc_median([float(v.lost_packets) for v in vals]), 0)),
-        lost_percent=_round_half_away(calc_median([v.lost_percent for v in vals]), 2),
-        jitter_ms=_round_half_away(calc_median([v.jitter_ms for v in vals]), 3),
-        pps_sent=_round_half_away(calc_median([v.pps_sent for v in vals]), 1),
-        pps_recv=_round_half_away(calc_median([v.pps_recv for v in vals]), 1),
-        host_cpu_pct=_round_half_away(calc_median([v.host_cpu_pct for v in vals]), 1),
-        remote_cpu_pct=_round_half_away(calc_median([v.remote_cpu_pct for v in vals]), 1),
-    )
-
-
-def _median_rr(
-    rounds: Sequence[NetBenchPathResult],
-    getter: Callable[[NetBenchPathResult], NetBenchNetperfRR | None],
-) -> NetBenchNetperfRR | None:
-    vals = [v for r in rounds if (v := getter(r)) is not None]
-    if not vals:
-        return None
-    return NetBenchNetperfRR(
-        tps=_round_half_away(calc_median([v.tps for v in vals]), 2),
-        mean_us=_round_half_away(calc_median([v.mean_us for v in vals]), 2),
-        p50_us=_round_half_away(calc_median([v.p50_us for v in vals]), 1),
-        p90_us=_round_half_away(calc_median([v.p90_us for v in vals]), 1),
-        p99_us=_round_half_away(calc_median([v.p99_us for v in vals]), 1),
-    )
-
-
-def _median_crr(
-    rounds: Sequence[NetBenchPathResult],
-    getter: Callable[[NetBenchPathResult], NetBenchNetperfCRR | None],
-) -> NetBenchNetperfCRR | None:
-    vals = [v for r in rounds if (v := getter(r)) is not None]
-    if not vals:
-        return None
-    return NetBenchNetperfCRR(
-        tps=_round_half_away(calc_median([v.tps for v in vals]), 2),
-        mean_us=_round_half_away(calc_median([v.mean_us for v in vals]), 2),
-        p99_us=_round_half_away(calc_median([v.p99_us for v in vals]), 1),
-    )
+_TCP_PREC = {
+    "send_mbps": 2,
+    "recv_mbps": 2,
+    "retransmits": 0,
+    "host_cpu_pct": 1,
+    "remote_cpu_pct": 1,
+}
+_UDP_PREC = {
+    "send_mbps": 2,
+    "recv_mbps": 2,
+    "sent_packets": 0,
+    "lost_packets": 0,
+    "lost_percent": 2,
+    "jitter_ms": 3,
+    "pps_sent": 1,
+    "pps_recv": 1,
+    "host_cpu_pct": 1,
+    "remote_cpu_pct": 1,
+}
+_RR_PREC = {"tps": 2, "mean_us": 2, "p50_us": 1, "p90_us": 1, "p99_us": 1}
+_CRR_PREC = {"tps": 2, "mean_us": 2, "p99_us": 1}
 
 
 def aggregate_path_rounds(rounds: Sequence[NetBenchPathResult]) -> NetBenchPathResult:
@@ -417,14 +325,14 @@ def aggregate_path_rounds(rounds: Sequence[NetBenchPathResult]) -> NetBenchPathR
     if len(rounds) == 1:
         return rounds[0]
     return NetBenchPathResult(
-        tcp_1s_tx=_median_tcp(rounds, lambda r: r.tcp_1s_tx),
-        tcp_1s_rx=_median_tcp(rounds, lambda r: r.tcp_1s_rx),
-        tcp_4s_tx=_median_tcp(rounds, lambda r: r.tcp_4s_tx),
-        udp_1400_tx=_median_udp(rounds, lambda r: r.udp_1400_tx),
-        udp_64_tx=_median_udp(rounds, lambda r: r.udp_64_tx),
-        tcp_rr=_median_rr(rounds, lambda r: r.tcp_rr),
-        udp_rr=_median_rr(rounds, lambda r: r.udp_rr),
-        tcp_crr=_median_crr(rounds, lambda r: r.tcp_crr),
+        tcp_1s_tx=_median_model(rounds, "tcp_1s_tx", NetBenchIperfTCP, _TCP_PREC),
+        tcp_1s_rx=_median_model(rounds, "tcp_1s_rx", NetBenchIperfTCP, _TCP_PREC),
+        tcp_4s_tx=_median_model(rounds, "tcp_4s_tx", NetBenchIperfTCP, _TCP_PREC),
+        udp_1400_tx=_median_model(rounds, "udp_1400_tx", NetBenchIperfUDP, _UDP_PREC),
+        udp_64_tx=_median_model(rounds, "udp_64_tx", NetBenchIperfUDP, _UDP_PREC),
+        tcp_rr=_median_model(rounds, "tcp_rr", NetBenchNetperfRR, _RR_PREC),
+        udp_rr=_median_model(rounds, "udp_rr", NetBenchNetperfRR, _RR_PREC),
+        tcp_crr=_median_model(rounds, "tcp_crr", NetBenchNetperfCRR, _CRR_PREC),
     )
 
 

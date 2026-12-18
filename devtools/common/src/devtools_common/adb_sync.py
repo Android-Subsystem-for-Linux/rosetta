@@ -58,6 +58,22 @@ class AdbClient:
     def shell(self, *argv: str, timeout: float | None = None) -> str:
         return trim_space(self.output("shell", shell_quote(argv), timeout=timeout))
 
+    def shell_capture(
+        self, argv: Sequence[str], *, timeout: float | None = None
+    ) -> tuple[int, str, str]:
+        res = subprocess.run(
+            self.argv("shell", shell_quote(argv)),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (
+            res.returncode,
+            res.stdout.decode("utf-8", errors="replace"),
+            res.stderr.decode("utf-8", errors="replace"),
+        )
+
     def run_as(self, pkg: str, *argv: str, timeout: float | None = None) -> str:
         return self.shell("run-as", pkg, *argv, timeout=timeout)
 

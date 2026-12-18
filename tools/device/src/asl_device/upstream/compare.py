@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.context import DeviceContext, check_exit_code
-from ..core.stats import read_json, valid_digest
+from ..core.stats import JsonModel, read_json, valid_digest
 from .fixtures import EXTERNAL_TARGETS
 from .policy import (
     PlannedShard,
@@ -25,7 +25,7 @@ MINIMUM_PASS = 229
 
 
 @dataclass(frozen=True)
-class FrozenRun:
+class FrozenRun(JsonModel):
     execution_policy: Any
     target_policy: dict[str, TargetPolicy]
     jobs: int
@@ -39,26 +39,6 @@ class FrozenRun:
     arch: str
     test_apk: str
     cli: str
-
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> FrozenRun:
-        gf = data.get("gtest_filter")
-        raw_tp = data.get("target_policy") or {}
-        return cls(
-            execution_policy=data.get("execution_policy"),
-            target_policy={str(k): TargetPolicy.from_json(v) for k, v in raw_tp.items()},
-            jobs=int(data.get("jobs", 0)),
-            gtest_filter=str(gf) if gf is not None else None,
-            kind=str(data.get("kind") or ""),
-            targets=[str(x) for x in (data.get("targets") or [])],
-            elf={str(k): str(v) for k, v in (data.get("elf") or {}).items()},
-            rootfs_inputs={str(k): str(v) for k, v in (data.get("rootfs_inputs") or {}).items()},
-            apk=str(data.get("apk") or ""),
-            device=str(data.get("device") or ""),
-            arch=str(data.get("arch") or ""),
-            test_apk=str(data.get("test_apk") or ""),
-            cli=str(data.get("cli") or ""),
-        )
 
     def same_target_inputs(self, other: FrozenRun, target: str) -> bool:
         pol = self.target_policy.get(target)
@@ -81,24 +61,13 @@ class FrozenRun:
 
 
 @dataclass
-class UpstreamSummary:
+class UpstreamSummary(JsonModel):
     total: int
-    passed: int
+    passed: int = field(metadata={"json_name": "pass"})
     failed: list[str]
     apk: str
     cli: str
     targets: list[TargetReport]
-
-    @classmethod
-    def from_json(cls, data: Mapping[str, Any]) -> UpstreamSummary:
-        return cls(
-            total=int(data.get("total", 0)),
-            passed=int(data.get("pass", 0)),
-            failed=[str(x) for x in (data.get("failed") or [])],
-            apk=str(data.get("apk") or ""),
-            cli=str(data.get("cli") or ""),
-            targets=[TargetReport.from_json(t) for t in (data.get("targets") or [])],
-        )
 
 
 def same_json(a: Any, b: Any) -> bool:

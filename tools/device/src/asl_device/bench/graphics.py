@@ -15,7 +15,6 @@ from typing import Any
 
 from devtools_common.adb_core import APP_PACKAGE, resolve_adb_bin
 from devtools_common.platform import ape_argv
-from devtools_common.subprocess_util import shell_quote
 
 from ..core.bazel import bazel_build_outputs, first_target_output
 from ..core.context import DeviceContext
@@ -97,14 +96,7 @@ class GraphicsRunner:
                 str(self.frames),
             ]
         )
-        res = subprocess.run(
-            self.ws.adb.argv("shell", shell_quote(argv)),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-        stdout = res.stdout.decode("utf-8", errors="replace")
-        stderr = res.stderr.decode("utf-8", errors="replace")
+        _, stdout, stderr = self.ws.adb.shell_capture(argv)
         lines = extract_gfx_jsonl(stdout)
         if not lines:
             raise RuntimeError(f"native gfxbench produced no JSONL records; stderr={stderr}")
@@ -433,7 +425,7 @@ class GraphicsRunner:
                 run_benchmark_rounds(rounds, (), ("native", "guest"), _run_side, _on_round_end)
             if desktop:
                 audit = self._audit_desktop(desktop)
-                write_json(os.path.join(self.ctx.report, "desktop-audit.json"), audit.to_json())
+                write_json(os.path.join(self.ctx.report, "desktop-audit.json"), audit)
                 all_tables.append(f"## desktop audit ({desktop})\n\n{audit.summary()}")
             summary = "\n\n".join(all_tables)
             print(summary)

@@ -1,4 +1,4 @@
-"""Click `devtools docker` command and pure-asyncio HTTP/2 CONNECT tunnel."""
+"""Click `devtools docker` command backed by the shared devtools_common HTTP/2 tunnel."""
 
 from __future__ import annotations
 
@@ -7,25 +7,29 @@ import os
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 import click
 from click.core import ParameterSource
 
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.adb_core import DOCKER_TUNNEL_REMOTE
-from devtools_common.h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
-from devtools_common.platform import CancelError, CancelToken, is_windows
+from devtools_common.docker_tunnel import (
+    RELAY_CHUNK_BYTES,
+    ActiveConns,
+    AsyncLocalConn,
+    StreamLocalConn,
+    TunnelForward,
+    relay_docker_conn,
+    safe_remove_forward,
+)
+from devtools_common.h2_connect import H2ConnectPool
+from devtools_common.platform import CancelToken, is_windows
 from devtools_common.subprocess_util import exec_file
 
 from ..click_go import GoFlagCommand
-from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line, trim_space
+from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line
 from ..net_addr import close_server, listen_unix_socket, remove_unix_socket
 from ..npipe_win import NamedPipeConn, NamedPipeServer
-
-_TUNNEL_REMOTE = DOCKER_TUNNEL_REMOTE
-_CONNECT_AUTHORITY = "docker"
-_RELAY_CHUNK_BYTES = 65536
 
 
 @dataclass(frozen=True)
@@ -35,55 +39,11 @@ class DockerCommandSpec:
     context_explicit: bool = False
 
 
-class AsyncLocalConn(Protocol):
-    async def read(self, size: int = _RELAY_CHUNK_BYTES) -> bytes: ...
-    async def write(self, data: bytes) -> None: ...
-    async def shutdown_write(self) -> None: ...
-    async def close(self) -> None: ...
-
-
-class _StreamConn:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self._reader = reader
-        self._writer = writer
-        self._closed = False
-
-    async def read(self, size: int = _RELAY_CHUNK_BYTES) -> bytes:
-        try:
-            return await self._reader.read(size)
-        except OSError:
-            return b""
-
-    async def write(self, data: bytes) -> None:
-        if not data:
-            return
-        self._writer.write(data)
-        await self._writer.drain()
-
-    async def shutdown_write(self) -> None:
-        try:
-            if self._writer.can_write_eof():
-                self._writer.write_eof()
-        except OSError:
-            pass
-
-    async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if not self._writer.is_closing():
-            self._writer.close()
-        try:
-            await self._writer.wait_closed()
-        except OSError:
-            pass
-
-
 class _WinPipeAsyncConn:
     def __init__(self, conn: NamedPipeConn) -> None:
         self._conn = conn
 
-    async def read(self, size: int = _RELAY_CHUNK_BYTES) -> bytes:
+    async def read(self, size: int = RELAY_CHUNK_BYTES) -> bytes:
         return await asyncio.to_thread(self._conn.read, size)
 
     async def write(self, data: bytes) -> None:
@@ -187,7 +147,7 @@ async def _start_local_listener(
     sock = listen_unix_socket(abs_path, backlog=128)
     try:
         server = await asyncio.start_unix_server(
-            lambda r, w: on_conn(_StreamConn(r, w)),
+            lambda r, w: on_conn(StreamLocalConn(r, w)),
             sock=sock,
         )
     except Exception:
@@ -205,105 +165,20 @@ async def _start_local_listener(
     return f"unix://{abs_path}", _close_unix
 
 
-class _TunnelForward:
-    """Tracks the current adb forward port and serializes recovery after USB/adbd resets."""
-
-    def __init__(self, device: AsyncAdbDevice, port: int, pool: H2ConnectPool) -> None:
-        self._device = device
-        self.port = port
-        self._pool = pool
-        self._lock = asyncio.Lock()
-
-    async def recover(self, failed_port: int, cancel: CancelToken) -> bool:
-        async with self._lock:
-            if cancel.cancelled:
-                return False
-            # Another concurrent connection already rebuilt the forward while we waited.
-            if self.port != failed_port:
-                return True
-            try:
-                await self._device.start_boss(cancel)
-            except Exception as start_exc:
-                err_line(f"devtools docker: {message_of(start_exc)}")
-            old_port = self.port
-            try:
-                new_port = await self._device.forward(_TUNNEL_REMOTE, cancel)
-            except Exception as fwd_exc:
-                err_line(f"devtools docker: 重建 adb forward 失败: {message_of(fwd_exc)}")
-                return False
-            self.port = new_port
-            self._pool.set_port(new_port)
-            if old_port != new_port:
-                await _safe_remove_forward(self._device, old_port)
-            return True
-
-
-class _ActiveConns:
-    """Tracks accepted local connections synchronously so shutdown never misses unstarted tasks."""
-
-    def __init__(
-        self,
-        cancel: CancelToken,
-        relay: Callable[[AsyncLocalConn], Awaitable[None]],
-    ) -> None:
-        self._cancel = cancel
-        self._relay = relay
-        self.conns: set[AsyncLocalConn] = set()
-        self.tasks: set[asyncio.Task[None]] = set()
-
-    def on_conn(self, conn: AsyncLocalConn) -> None:
-        self.conns.add(conn)
-        if self._cancel.cancelled:
-
-            async def _close_now() -> None:
-                try:
-                    await conn.close()
-                finally:
-                    self.conns.discard(conn)
-
-            self._track(asyncio.create_task(_close_now()), conn)
-            return
-
-        async def _worker() -> None:
-            try:
-                await self._relay(conn)
-            finally:
-                self.conns.discard(conn)
-                await conn.close()
-
-        self._track(asyncio.create_task(_worker()), conn)
-
-    def _track(self, task: asyncio.Task[None], conn: AsyncLocalConn) -> None:
-        self.tasks.add(task)
-
-        def _done(done: asyncio.Task[None]) -> None:
-            self.tasks.discard(done)
-            self.conns.discard(conn)
-
-        task.add_done_callback(_done)
-
-    async def shutdown(self, on_conns_closed: Callable[[], None] | None = None) -> None:
-        for conn in list(self.conns):
-            await conn.close()
-        if on_conns_closed is not None:
-            on_conns_closed()
-        for task in list(self.tasks):
-            task.cancel()
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
-
-
 async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelToken) -> int:
+    def _log_err(msg: str) -> None:
+        err_line(f"devtools docker: {msg}")
+
     device = AsyncAdbDevice(serial)
     await device.resolve(cancel)
     await device.start_boss(cancel)
-    forward_port = await device.forward(_TUNNEL_REMOTE, cancel)
+    forward_port = await device.forward(DOCKER_TUNNEL_REMOTE, cancel)
 
     pool = H2ConnectPool("127.0.0.1", forward_port)
-    forward = _TunnelForward(device, forward_port, pool)
-    active = _ActiveConns(
+    forward = TunnelForward(device, forward_port, pool, on_error=_log_err)
+    active = ActiveConns(
         cancel,
-        lambda conn: _relay_docker_conn(conn, pool, forward, cancel),
+        lambda conn: relay_docker_conn(conn, pool, forward, cancel, on_error=_log_err),
     )
 
     try:
@@ -311,7 +186,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
             spec.socket_address, active.on_conn, cancel
         )
     except Exception as exc:
-        await _safe_remove_forward(device, forward.port)
+        await safe_remove_forward(device, forward.port, on_error=_log_err)
         raise DevToolsError(f"devtools docker: {message_of(exc)}") from exc
 
     try:
@@ -331,104 +206,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
     finally:
         await close_listener()
         await active.shutdown(pool.close_all)
-        await _safe_remove_forward(device, forward.port)
-
-
-async def _read_error_body(stream: H2ConnectStream, limit: int, cancel: CancelToken) -> str:
-    buf = bytearray()
-    while len(buf) < limit and not cancel.cancelled:
-        try:
-            chunk = await stream.read(cancel)
-        except H2StreamError:
-            break
-        if not chunk:
-            break
-        buf.extend(chunk[: limit - len(buf)])
-    return buf.decode("utf-8", errors="replace")
-
-
-async def _relay_docker_conn(
-    local: AsyncLocalConn,
-    pool: H2ConnectPool,
-    forward: _TunnelForward,
-    parent_cancel: CancelToken,
-) -> None:
-    conn_cancel, unlink = CancelToken.link(parent_cancel)
-    try:
-        port_before = forward.port
-        try:
-            opened = await pool.open_connect(_CONNECT_AUTHORITY, conn_cancel)
-        except Exception as exc:
-            if parent_cancel.cancelled:
-                await local.close()
-                return
-            err_line(f"devtools docker: {message_of(exc)}")
-            if not await forward.recover(port_before, parent_cancel):
-                await local.close()
-                return
-            try:
-                opened = await pool.open_connect(_CONNECT_AUTHORITY, conn_cancel)
-            except Exception as retry_exc:
-                await local.close()
-                if not parent_cancel.cancelled:
-                    err_line(f"devtools docker: 重连失败: {message_of(retry_exc)}")
-                return
-
-        stream = opened.stream
-        if opened.status != 200:
-            body = await _read_error_body(stream, 4096, conn_cancel)
-            stream.close()
-            await local.close()
-            if not parent_cancel.cancelled:
-                err_line(f"devtools docker: 设备拒绝隧道: {opened.status}: {trim_space(body)}")
-            return
-
-        async def _remote_to_local() -> None:
-            while not conn_cancel.cancelled:
-                chunk = await stream.read(conn_cancel)
-                if not chunk:
-                    await local.shutdown_write()
-                    return
-                await local.write(chunk)
-
-        async def _local_to_remote() -> None:
-            while not conn_cancel.cancelled:
-                chunk = await local.read(_RELAY_CHUNK_BYTES)
-                if not chunk:
-                    await stream.end()
-                    return
-                if not await stream.write(chunk):
-                    raise H2StreamError("remote write failed")
-
-        async def _wait_relay() -> None:
-            pending: set[asyncio.Task[None]] = {r2l, l2r}
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    if task.cancelled() or task.exception() is not None:
-                        conn_cancel.cancel("relay error")
-                        return
-
-        unreg_abort = conn_cancel.add_callback(stream.close)
-        r2l = asyncio.create_task(_remote_to_local())
-        l2r = asyncio.create_task(_local_to_remote())
-        try:
-            try:
-                await CancelToken.race(_wait_relay(), conn_cancel)
-            except CancelError:
-                pass
-        finally:
-            unreg_abort()
-            for task in (r2l, l2r):
-                if not task.done():
-                    task.cancel()
-            stream.close()
-            try:
-                await local.close()
-            finally:
-                await asyncio.gather(r2l, l2r, return_exceptions=True)
-    finally:
-        unlink()
+        await safe_remove_forward(device, forward.port, on_error=_log_err)
 
 
 async def _configure_docker_context(
@@ -470,10 +248,3 @@ async def _configure_docker_context(
     if (err := result.format_error(f"docker context {action} {name}")) is not None:
         raise DevToolsError(err)
     return True
-
-
-async def _safe_remove_forward(device: AsyncAdbDevice, port: int) -> None:
-    try:
-        await device.remove_forward(port)
-    except Exception as exc:
-        err_line(f"devtools docker: {message_of(exc)}")

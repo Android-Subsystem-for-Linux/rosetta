@@ -11,7 +11,7 @@ from typing import Any
 
 from ..core.bazel import bazel_build_outputs, target_outputs
 from ..core.context import DeviceContext, ExitCodeError, check_exit_code
-from ..core.stats import read_json, write_json
+from ..core.stats import JsonModel, read_json, write_json
 from .runner import run_upstream_with_bins
 from .shard import coverage
 
@@ -25,23 +25,13 @@ _KSELFTEST_CASE_RE = re.compile(r"(?m)^TEST\(([^)]+)\)")
 
 
 @dataclass(frozen=True)
-class TapReport:
+class TapReport(JsonModel):
     expected: list[str]
     completed: list[str]
     failed: list[str]
     missing: list[str]
     extra: list[str]
     skipped: list[str]
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "expected": list(self.expected),
-            "completed": list(self.completed),
-            "failed": list(self.failed),
-            "missing": list(self.missing),
-            "extra": list(self.extra),
-            "skipped": list(self.skipped),
-        }
 
 
 def parse_tap_report(source_path: str, log_path: str) -> tuple[TapReport, bool]:

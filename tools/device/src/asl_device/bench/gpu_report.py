@@ -6,9 +6,8 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
-from ..core.stats import calc_median, render_markdown_table
+from ..core.stats import OMIT_EMPTY, JsonModel, calc_median, render_markdown_table
 
 _MARK_SCENE_RE = re.compile(r"^\s*(\[[^\]]+\]\s*.+?):\s+FPS:\s+(\d+)\s+FrameTime:\s+([0-9.]+)\s+ms")
 _MARK_SCORE_RE = re.compile(r"vkmark\s+Score:\s+(\d+)")
@@ -16,54 +15,25 @@ _VK_DEVICE_RE = re.compile(r"Device Name:\s+(.+)")
 
 
 @dataclass
-class MarkSceneResult:
+class MarkSceneResult(JsonModel):
     scene: str
     fps: float
-    frame_time_ms: float = 0.0
-    frames: float = 0.0
-    elapsed_ms: float = 0.0
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"scene": self.scene, "fps": self.fps}
-        if self.frame_time_ms:
-            out["frame_time_ms"] = self.frame_time_ms
-        if self.frames:
-            out["frames"] = self.frames
-        if self.elapsed_ms:
-            out["elapsed_ms"] = self.elapsed_ms
-        return out
+    frame_time_ms: float = field(default=0.0, metadata=OMIT_EMPTY)
+    frames: float = field(default=0.0, metadata=OMIT_EMPTY)
+    elapsed_ms: float = field(default=0.0, metadata=OMIT_EMPTY)
 
 
 @dataclass
-class MarkRunResult:
+class MarkRunResult(JsonModel):
     suite: str
     side: str
     device: str = ""
-    gl_version: str = ""
-    vulkan_device: str = ""
-    vulkan_version: str = ""
-    score: int = 0
+    gl_version: str = field(default="", metadata=OMIT_EMPTY)
+    vulkan_device: str = field(default="", metadata=OMIT_EMPTY)
+    vulkan_version: str = field(default="", metadata=OMIT_EMPTY)
+    score: int = field(default=0, metadata=OMIT_EMPTY)
     scenes: list[MarkSceneResult] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-
-    def to_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "suite": self.suite,
-            "side": self.side,
-            "device": self.device,
-        }
-        if self.gl_version:
-            out["gl_version"] = self.gl_version
-        if self.vulkan_device:
-            out["vulkan_device"] = self.vulkan_device
-        if self.vulkan_version:
-            out["vulkan_version"] = self.vulkan_version
-        if self.score:
-            out["score"] = self.score
-        out["scenes"] = [s.to_json() for s in self.scenes]
-        if self.warnings:
-            out["warnings"] = list(self.warnings)
-        return out
+    warnings: list[str] = field(default_factory=list, metadata=OMIT_EMPTY)
 
 
 def parse_vkmark_output(side: str, stdout: str, stderr: str) -> MarkRunResult:
