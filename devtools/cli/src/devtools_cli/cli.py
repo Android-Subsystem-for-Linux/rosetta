@@ -6,13 +6,14 @@ from collections.abc import Sequence
 
 import click
 
+from devtools_common.platform import CancelToken
+
 from .click_go import GoFlagCommand, GoFlagGroup, emit_help, invoke_click
 from .commands.display import DisplayCommandSpec, display_group, run_display_spec
 from .commands.docker import DockerCommandSpec, docker_cmd, run_docker_spec
 from .commands.runsc import execute_runsc_parsed, runsc_group
 from .commands.runsc_types import ParseContext, ParsedCommand
 from .io_util import UsageError
-from .platform_util import CancelToken
 
 
 @click.group(

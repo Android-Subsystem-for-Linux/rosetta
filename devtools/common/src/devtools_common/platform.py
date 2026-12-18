@@ -1,4 +1,4 @@
-"""Cross-platform host OS detection, PollSelector asyncio loop, and async CancelToken."""
+"""Cross-platform host OS detection, APE argv helper, PollSelector loop, and async CancelToken."""
 
 from __future__ import annotations
 
@@ -23,6 +23,13 @@ def is_windows() -> bool:
     except AttributeError:
         return os.name == "nt"
     return sysname.lower().startswith("windows")
+
+
+def ape_argv(binary: str, *arguments: str) -> list[str]:
+    """Build a cross-platform argv invoking a Fat APE executable without binfmt_misc."""
+    if is_windows():
+        return [binary, *arguments]
+    return ["/bin/sh", binary, *arguments]
 
 
 def new_poll_event_loop() -> asyncio.SelectorEventLoop:

@@ -12,16 +12,18 @@ from typing import Protocol
 import click
 from click.core import ParameterSource
 
-from ..adb import Device
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.adb_core import DOCKER_TUNNEL_REMOTE
+from devtools_common.h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
+from devtools_common.platform import CancelError, CancelToken, is_windows
+from devtools_common.subprocess_util import exec_file
+
 from ..click_go import GoFlagCommand
-from ..h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
 from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line, trim_space
 from ..net_addr import close_server, listen_unix_socket, remove_unix_socket
 from ..npipe_win import NamedPipeConn, NamedPipeServer
-from ..platform_util import CancelError, CancelToken, is_windows
-from ..subprocess_util import exec_file
 
-_TUNNEL_REMOTE = "localabstract:com.github.asl.rosetta.docker"
+_TUNNEL_REMOTE = DOCKER_TUNNEL_REMOTE
 _CONNECT_AUTHORITY = "docker"
 _RELAY_CHUNK_BYTES = 65536
 
@@ -206,7 +208,7 @@ async def _start_local_listener(
 class _TunnelForward:
     """Tracks the current adb forward port and serializes recovery after USB/adbd resets."""
 
-    def __init__(self, device: Device, port: int, pool: H2ConnectPool) -> None:
+    def __init__(self, device: AsyncAdbDevice, port: int, pool: H2ConnectPool) -> None:
         self._device = device
         self.port = port
         self._pool = pool
@@ -292,7 +294,7 @@ class _ActiveConns:
 
 
 async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelToken) -> int:
-    device = Device(serial)
+    device = AsyncAdbDevice(serial)
     await device.resolve(cancel)
     await device.start_boss(cancel)
     forward_port = await device.forward(_TUNNEL_REMOTE, cancel)
@@ -470,7 +472,7 @@ async def _configure_docker_context(
     return True
 
 
-async def _safe_remove_forward(device: Device, port: int) -> None:
+async def _safe_remove_forward(device: AsyncAdbDevice, port: int) -> None:
     try:
         await device.remove_forward(port)
     except Exception as exc:

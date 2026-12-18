@@ -10,6 +10,8 @@ import socket
 import stat
 from typing import Protocol
 
+from devtools_common.adb_core import parse_port as parse_port
+
 
 def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     if "%" in host:
@@ -29,15 +31,6 @@ def is_loopback_ip(host: str) -> bool:
     """Check whether literal IP is 127.0.0.0/8 or ::1; rejects hostnames."""
     addr = _parse_ip(host)
     return addr is not None and addr.is_loopback
-
-
-def parse_port(text: str, *, allow_zero: bool = False) -> int | None:
-    """Parse an ASCII base-10 port in [1, 65535] (or [0, 65535] when allow_zero=True)."""
-    if not text.isascii() or not text.isdigit():
-        return None
-    port = int(text, 10)
-    min_port = 0 if allow_zero else 1
-    return port if min_port <= port <= 65535 else None
 
 
 def split_host_port(address: str) -> tuple[str, str] | None:

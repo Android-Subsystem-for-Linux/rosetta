@@ -8,11 +8,11 @@ import click
 from google.protobuf import empty_pb2
 
 from asl.devtools import edge_pb2
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.platform import CancelToken
 
-from ..adb import Device
 from ..click_go import GoFlagCommand, GoFlagGroup
 from ..io_util import UsageError, err_bytes, out_bytes
-from ..platform_util import CancelToken
 from ..session import EdgeSession, EdgeSessionOptions
 
 
@@ -75,7 +75,7 @@ async def run_display_spec(spec: DisplayCommandSpec, serial: str, cancel: Cancel
     if spec.close:
         display = edge_pb2.Display(close=empty_pb2.Empty())
     else:
-        device = Device(serial)
+        device = AsyncAdbDevice(serial)
         await device.start_main_activity(cancel)
         display = edge_pb2.Display(
             open=edge_pb2.DisplayOpen(

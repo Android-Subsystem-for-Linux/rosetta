@@ -8,7 +8,7 @@ import unittest
 import zipfile
 
 from devtools_cli._version import REVISION
-from devtools_cli.platform_util import is_windows
+from devtools_common.platform import is_windows
 
 
 class ApePackagingTest(unittest.TestCase):

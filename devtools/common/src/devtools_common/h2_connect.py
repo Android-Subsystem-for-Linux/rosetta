@@ -23,7 +23,7 @@ from h2.events import (
 from h2.exceptions import H2Error
 from h2.settings import SettingCodes
 
-from .platform_util import CancelError, CancelToken
+from .platform import CancelError, CancelToken
 
 HeaderTuple = tuple[str, str]
 HeaderList = list[HeaderTuple]

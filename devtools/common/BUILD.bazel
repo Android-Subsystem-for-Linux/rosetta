@@ -1,0 +1,43 @@
+load("//bazel/lint:mypy.bzl", "mypy_test")
+load("//bazel/rules:cosmo_python.bzl", "cosmo_python_test", "py_cosmo_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "pyproject.toml",
+])
+
+_PY_SRCS = glob(["src/devtools_common/**/*.py"])
+
+_TEST_SRCS = glob(["tests/devtools_common_tests/**/*.py"])
+
+filegroup(
+    name = "py_srcs",
+    srcs = _PY_SRCS + _TEST_SRCS,
+)
+
+py_cosmo_library(
+    name = "common",
+    srcs = _PY_SRCS,
+    site_package_roots = ["@py_deps//:asl_devtools_common_runtime_roots"],
+    site_packages = ["@py_deps//:asl_devtools_common_runtime"],
+    src_strip_prefix = "src",
+)
+
+cosmo_python_test(
+    name = "common_test",
+    size = "small",
+    srcs = _TEST_SRCS,
+    site_package_roots = ["@py_deps//:dev_roots"],
+    site_packages = ["@py_deps//:dev"],
+    src_strip_prefix = "tests",
+    deps = [":common"],
+)
+
+mypy_test(
+    name = "typecheck_test",
+    size = "small",
+    srcs = _TEST_SRCS,
+    check_deps = [":common"],
+    src_strip_prefix = "tests",
+)

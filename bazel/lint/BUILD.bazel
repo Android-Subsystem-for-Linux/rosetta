@@ -159,6 +159,7 @@ _PY_LINT_TARGETS = [
     "//bazel/toolchains/ndk:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",
     "//devtools/cli:py_srcs",
+    "//devtools/common:py_srcs",
     "//framework/compat/webview:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",

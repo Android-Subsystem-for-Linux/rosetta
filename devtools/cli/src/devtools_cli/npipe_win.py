@@ -6,7 +6,7 @@ import ctypes
 import threading
 from typing import Any
 
-from .platform_util import is_windows
+from devtools_common.platform import is_windows
 
 _PIPE_BUFFER_SIZE = 65536
 _SDDL_OWNER_ONLY = "D:P(A;;GA;;;OW)"

@@ -13,21 +13,21 @@ from h2.connection import H2Connection
 from h2.errors import ErrorCodes
 from h2.events import DataReceived, RequestReceived, StreamEnded, StreamReset, WindowUpdated
 
-from devtools_cli.adb import Device
 from devtools_cli.commands.docker import (
     _ActiveConns,
     _relay_docker_conn,
     _TunnelForward,
 )
-from devtools_cli.h2_connect import (
+from devtools_cli.net_addr import listen_tcp_socket
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.h2_connect import (
     H2ConnectPool,
     H2ConnectStream,
     H2StreamError,
     HeaderList,
     header_value,
 )
-from devtools_cli.net_addr import listen_tcp_socket
-from devtools_cli.platform_util import CancelToken, new_poll_event_loop
+from devtools_common.platform import CancelToken, new_poll_event_loop
 
 _T = TypeVar("_T")
 
@@ -415,7 +415,7 @@ class H2DockerTest(unittest.TestCase):
             server = _ProgrammableH2Server()
             port = await server.start()
             pool = H2ConnectPool("127.0.0.1", port)
-            forward = _TunnelForward(Device("test"), port, pool)
+            forward = _TunnelForward(AsyncAdbDevice("test"), port, pool)
             cancel = CancelToken()
             try:
                 # 1. Remote RST_STREAM must close local and unblock blocked local.read().

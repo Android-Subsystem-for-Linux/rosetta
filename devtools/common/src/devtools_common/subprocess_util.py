@@ -1,14 +1,23 @@
-"""Async subprocess runner enforcing stdin=DEVNULL, timeout termination, and cancellation."""
+"""Sync and async subprocess runners with stdin=DEVNULL, timeout termination, and POSIX quoting."""
 
 from __future__ import annotations
 
 import asyncio
+import shlex
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from .io_util import trim_space
-from .platform_util import CancelError, CancelToken
+from .platform import CancelError, CancelToken
+
+
+def trim_space(value: str) -> str:
+    return value.strip(" \t\r\n")
+
+
+def shell_quote(argv: Sequence[str]) -> str:
+    """Join argv into one POSIX shell command string suitable for `adb shell`."""
+    return shlex.join(argv)
 
 
 @dataclass(frozen=True)
@@ -132,3 +141,32 @@ async def exec_file(
         transport = getattr(proc, "_transport", None)
         if isinstance(transport, asyncio.BaseTransport):
             transport.close()
+
+
+def run_process(
+    argv: Sequence[str],
+    *,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
+    timeout: float | None = None,
+    stdin_devnull: bool = True,
+    capture_output: bool = False,
+    merge_stderr: bool = False,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run one synchronous host subprocess returning raw bytes when captured."""
+    stdin_arg = subprocess.DEVNULL if stdin_devnull else None
+    stdout_arg = subprocess.PIPE if capture_output else None
+    if capture_output:
+        stderr_arg = subprocess.STDOUT if merge_stderr else subprocess.PIPE
+    else:
+        stderr_arg = None
+    return subprocess.run(
+        list(argv),
+        cwd=cwd,
+        env=dict(env) if env is not None else None,
+        stdin=stdin_arg,
+        stdout=stdout_arg,
+        stderr=stderr_arg,
+        timeout=timeout,
+        check=False,
+    )

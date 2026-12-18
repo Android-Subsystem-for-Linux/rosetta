@@ -7,12 +7,12 @@ import asyncio
 import click
 
 from asl.devtools import edge_pb2
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.platform import CancelToken
 
-from ..adb import Device
 from ..click_go import GoFlagCommand
 from ..io_util import UsageError, err_bytes, err_line, message_of, out_line
 from ..net_addr import close_server, format_host_port, listen_tcp_socket, parse_port
-from ..platform_util import CancelToken
 from ..session import EdgeSession, EdgeSessionOptions
 from .runsc_types import ParsedCommand, PortForwardConfig
 
@@ -130,7 +130,7 @@ async def run_port_forward(
     serial: str,
     cancel: CancelToken,
 ) -> int:
-    device = Device(serial)
+    device = AsyncAdbDevice(serial)
     try:
         await device.resolve(cancel)
     except Exception as exc:

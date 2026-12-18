@@ -50,6 +50,7 @@ py_cosmo_library(
     site_package_roots = ["@py_deps//:devtools_cli_runtime_roots"],
     site_packages = ["@py_deps//:devtools_cli_runtime"],
     src_strip_prefix = "src",
+    deps = ["//devtools/common"],
 )
 
 cosmo_python_binary(

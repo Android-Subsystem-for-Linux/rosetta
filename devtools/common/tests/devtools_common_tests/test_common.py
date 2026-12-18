@@ -1,0 +1,207 @@
+"""Unit tests for devtools_common shared runtime, ADB, subprocess, and H2 CONNECT helpers."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine
+from pathlib import Path
+from typing import TypeVar
+from unittest import mock
+
+import pytest
+
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.adb_core import (
+    AdbError,
+    build_adb_args,
+    parse_port,
+    parse_port_line,
+    resolve_adb_bin,
+)
+from devtools_common.adb_sync import AdbClient
+from devtools_common.platform import (
+    CancelError,
+    CancelToken,
+    ape_argv,
+    is_windows,
+    new_poll_event_loop,
+)
+from devtools_common.subprocess_util import ExecResult, exec_file, run_process, shell_quote
+
+_T = TypeVar("_T")
+
+
+def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
+    loop = new_poll_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.close()
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["echo", "hello"], "echo hello"),
+        (["sh", "-c", "echo a b"], "sh -c 'echo a b'"),
+        (["cmd", ""], "cmd ''"),
+        (["printf", "it's"], "printf 'it'\"'\"'s'"),
+    ],
+)
+def test_shell_quote(argv: list[str], expected: str) -> None:
+    assert shell_quote(argv) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "allow_zero", "expected"),
+    [
+        ("1", False, 1),
+        ("65535", False, 65535),
+        ("0", False, None),
+        ("0", True, 0),
+        ("65536", False, None),
+        ("-1", False, None),
+        ("abc", False, None),
+        ("80 ", False, None),
+    ],
+)
+def test_parse_port(raw: str, allow_zero: bool, expected: int | None) -> None:
+    assert parse_port(raw, allow_zero=allow_zero) == expected
+
+
+def test_parse_port_line_valid_and_invalid() -> None:
+    assert parse_port_line("  43210\r\n", "forward") == 43210
+    with pytest.raises(AdbError):
+        parse_port_line("not-a-port", "forward")
+
+
+def test_resolve_adb_bin_env_and_local_properties(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = "adb.exe" if is_windows() else "adb"
+    sdk_env = tmp_path / "sdk-env"
+    (sdk_env / "platform-tools").mkdir(parents=True)
+    adb_env = sdk_env / "platform-tools" / exe
+    adb_env.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("ANDROID_HOME", str(sdk_env))
+    monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
+    assert resolve_adb_bin(str(tmp_path)) == str(adb_env)
+
+    sdk_prop = tmp_path / "sdk-prop"
+    (sdk_prop / "platform-tools").mkdir(parents=True)
+    adb_prop = sdk_prop / "platform-tools" / exe
+    adb_prop.write_text("", encoding="utf-8")
+    (tmp_path / "local.properties").write_text(f"# comment\nsdk.dir={sdk_prop}\n", encoding="utf-8")
+
+    monkeypatch.delenv("ANDROID_HOME", raising=False)
+    assert resolve_adb_bin(str(tmp_path)) == str(adb_prop)
+    assert resolve_adb_bin(str(tmp_path / "missing")) == "adb"
+
+
+def test_build_adb_args_and_ape_argv() -> None:
+    assert build_adb_args("", ["devices"]) == ["devices"]
+    assert build_adb_args("SER123", ["shell", "id"]) == ["-s", "SER123", "shell", "id"]
+    argv = ape_argv("/path/to/devtools", "--help")
+    if is_windows():
+        assert argv == ["/path/to/devtools", "--help"]
+    else:
+        assert argv == ["/bin/sh", "/path/to/devtools", "--help"]
+
+
+def test_adb_client_helpers(tmp_path: Path) -> None:
+    client = AdbClient(serial="DEV1", adb_bin="/usr/bin/adb")
+    assert client.argv("devices") == ["/usr/bin/adb", "-s", "DEV1", "devices"]
+    assert client.runsc_argv("/bin/devtools", "list")[-3:] == ["DEV1", "runsc", "list"]
+
+    with mock.patch.object(client, "shell", return_value="package:/data/app/base.apk"):
+        assert client.apk_path("com.example.app") == "/data/app/base.apk"
+
+    with mock.patch.object(client, "shell", return_value=""):
+        with pytest.raises(AdbError):
+            client.apk_path("com.example.app")
+
+    with mock.patch.object(
+        client,
+        "shell",
+        side_effect=["package:/data/app/base.apk", "deadbeef  /data/app/base.apk"],
+    ):
+        assert client.installed_sha256("com.example.app") == "deadbeef"
+
+    with mock.patch.object(client, "shell", side_effect=["10234", "10234"]):
+        assert client.owner("run-as", "com.example.app") == (10234, 10234)
+
+    with mock.patch.object(client, "shell", return_value="mWakefulness=Asleep"):
+        with pytest.raises(AdbError):
+            client.check_screen_awake()
+
+    if not is_windows():
+        log_path = tmp_path / "cmd.log"
+        res = run_process(["/bin/sh", "-c", "printf hello"], capture_output=True)
+        assert res.returncode == 0
+        assert res.stdout == b"hello"
+        with mock.patch.object(
+            client, "argv", return_value=["/bin/sh", "-c", "printf 'logged\\n'"]
+        ):
+            rc = client.run_logged(["ignored"], log_path)
+            assert rc == 0
+            assert log_path.read_text(encoding="utf-8") == "logged\n"
+
+
+def test_cancel_token_link_and_race() -> None:
+    async def _scenario() -> None:
+        parent = CancelToken()
+        child, unlink = CancelToken.link(parent)
+        try:
+            parent.cancel("stop-now")
+            assert child.cancelled
+            assert child.reason == "stop-now"
+            with pytest.raises(CancelError):
+                await CancelToken.race(asyncio.sleep(10), child)
+        finally:
+            unlink()
+
+    _run_poll(_scenario())
+
+
+def test_async_adb_device_resolve_and_forward() -> None:
+    async def _scenario() -> None:
+        dev = AsyncAdbDevice("", adb_bin="/fake/adb")
+
+        async def _fake_exec(
+            file: str,
+            args: list[str],
+            **_kwargs: object,
+        ) -> ExecResult:
+            assert file == "/fake/adb"
+            if args == ["get-serialno"]:
+                return ExecResult(0, b"EMU5554\n", b"", False, False, "")
+            if args == ["-s", "EMU5554", "forward", "tcp:0", "localabstract:test"]:
+                return ExecResult(0, b"51234\n", b"", False, False, "")
+            raise AssertionError(f"unexpected args: {args}")
+
+        with mock.patch("devtools_common.adb_async.exec_file", side_effect=_fake_exec):
+            port = await dev.forward("localabstract:test")
+        assert dev.serial == "EMU5554"
+        assert port == 51234
+
+    _run_poll(_scenario())
+
+
+def test_exec_file_basic() -> None:
+    if is_windows():
+        return
+
+    async def _scenario() -> None:
+        res = await exec_file("/bin/sh", ["-c", "printf 'ok'"], timeout_ms=5000)
+        assert res.exit_code == 0
+        assert res.stdout == b"ok"
+        assert res.format_error("sh") is None
+
+    _run_poll(_scenario())

@@ -18,7 +18,6 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, RequestReceived, StreamEnded
 
-from devtools_cli.h2_connect import H2ConnectPool, H2ConnectStream, HeaderList, header_value
 from devtools_cli.net_addr import listen_tcp_socket, listen_unix_socket, remove_unix_socket
 from devtools_cli.npipe_win import (
     OVERLAPPED,
@@ -28,13 +27,14 @@ from devtools_cli.npipe_win import (
     NamedPipeServer,
     _utf16z,
 )
-from devtools_cli.platform_util import (
+from devtools_common.h2_connect import H2ConnectPool, H2ConnectStream, HeaderList, header_value
+from devtools_common.platform import (
     CancelToken,
     install_cancel_signals,
     is_windows,
     new_poll_event_loop,
 )
-from devtools_cli.subprocess_util import exec_file
+from devtools_common.subprocess_util import exec_file
 
 _T = TypeVar("_T")
 

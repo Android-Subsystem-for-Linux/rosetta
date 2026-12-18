@@ -17,11 +17,12 @@ from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
 from grpclib.server import Server, Stream
 
 from asl.devtools import edge_grpc, edge_pb2
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.platform import CancelError, CancelToken
 
-from .adb import Device, ReverseBridge, token_hex
+from .adb import ReverseBridge, token_hex
 from .io_util import err_line, message_of
 from .net_addr import close_server, listen_tcp_socket
-from .platform_util import CancelError, CancelToken
 
 _BOOTSTRAP_DEADLINE_SEC = 90.0
 _RETRY_DELAY_SEC = 0.25
@@ -76,7 +77,7 @@ class EdgeSession:
     def __init__(self, options: EdgeSessionOptions) -> None:
         self._options = options
         self.token: str = options.token if options.token is not None else token_hex()
-        self._bridge = ReverseBridge(Device(options.serial))
+        self._bridge = ReverseBridge(AsyncAdbDevice(options.serial))
         self._service = _DevToolsEdgeService(self)
         self._server: Server | None = None
         self._listen_sock: socket.socket | None = None

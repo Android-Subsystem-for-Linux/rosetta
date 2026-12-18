@@ -12,12 +12,12 @@ from collections.abc import Sequence
 import click
 
 from asl.devtools import edge_pb2
+from devtools_common.platform import CancelToken
 
 from .._version import REVISION
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
 from ..io_util import DevToolsError, UsageError, err_bytes, message_of, out, out_bytes, out_line
 from ..metrics import start_metric_server
-from ..platform_util import CancelToken
 from ..session import EdgeSession, EdgeSessionOptions
 from ..spec import parse_network_mode
 from .runsc_inspect import INSPECT_COMMANDS, make_help_group

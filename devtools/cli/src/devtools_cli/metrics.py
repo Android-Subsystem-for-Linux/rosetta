@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from http import HTTPStatus
 
 from asl.devtools import edge_pb2
+from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.platform import CancelToken
 
-from .adb import Device
 from .io_util import UsageError, message_of, out_line, trim_space
 from .net_addr import (
     close_server,
@@ -22,7 +23,6 @@ from .net_addr import (
     parse_port,
     split_host_port,
 )
-from .platform_util import CancelToken
 from .prometheus import (
     MetricFamilyMap,
     format_prometheus_text,
@@ -350,7 +350,7 @@ async def start_metric_server(
     serial: str,
     cancel: CancelToken,
 ) -> int:
-    device = Device(serial)
+    device = AsyncAdbDevice(serial)
     await device.resolve(cancel)
     server = MetricServer(config, device.serial)
     return await server.run(cancel)

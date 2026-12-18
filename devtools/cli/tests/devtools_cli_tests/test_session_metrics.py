@@ -20,13 +20,13 @@ from asl.devtools import edge_grpc, edge_pb2
 from devtools_cli.adb import parse_attach_result
 from devtools_cli.commands.runsc import _AsyncStdinInput
 from devtools_cli.metrics import MetricServer, MetricServerConfig
-from devtools_cli.platform_util import CancelToken, new_poll_event_loop
 from devtools_cli.prometheus import (
     format_prometheus_text,
     merge_metric_families,
     parse_prometheus_text,
 )
 from devtools_cli.session import EdgeSession, EdgeSessionOptions
+from devtools_common.platform import CancelToken, new_poll_event_loop
 
 _T = TypeVar("_T")
 
