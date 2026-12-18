@@ -76,6 +76,7 @@ go_test(
     name = "device_test",
     srcs = [
         "build_test.go",
+        "cpubench_test.go",
         "gpubench_test.go",
         "graphics_test.go",
         "upstream_test.go",

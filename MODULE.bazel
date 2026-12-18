@@ -193,10 +193,22 @@ remote_deps.archive(
     build_file = "//bazel/overlays:bench_scimark2.BUILD.bazel",
     url = "https://math.nist.gov/scimark2/scimark2_1c.zip",
 )
+
+_BENCH_7ZIP_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["7zzs"])
+"""
+
 remote_deps.archive(
-    name = "bench_7zip",
-    build_file = "//bazel/overlays:bench_7zip.BUILD.bazel",
-    url = "https://www.7-zip.org/a/7z2600-src.tar.xz",
+    name = "bench_7zip_arm64",
+    build_file_content = _BENCH_7ZIP_BUILD_FILE,
+    url = "https://www.7-zip.org/a/7z2600-linux-arm64.tar.xz",
+)
+remote_deps.archive(
+    name = "bench_7zip_x64",
+    build_file_content = _BENCH_7ZIP_BUILD_FILE,
+    url = "https://www.7-zip.org/a/7z2600-linux-x64.tar.xz",
 )
 remote_deps.archive(
     name = "bench_sqlite",
@@ -298,7 +310,8 @@ remote_deps.file(
 use_repo(
     remote_deps,
     "assimp",
-    "bench_7zip",
+    "bench_7zip_arm64",
+    "bench_7zip_x64",
     "bench_coremark",
     "bench_scimark2",
     "bench_sqlite",

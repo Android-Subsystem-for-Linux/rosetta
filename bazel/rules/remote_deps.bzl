@@ -118,16 +118,18 @@ def _remote_deps_impl(mctx):
             "strip_prefix": tag.strip_prefix,
             "urls": [tag.url],
         }
-        if tag.build_file_substitutions or (tag.patches and tag.build_file):
-            if not tag.build_file:
-                fail("remote_deps.archive '{}': build_file_substitutions requires build_file".format(tag.name))
-            content = mctx.read(tag.build_file)
+        if tag.build_file and tag.build_file_content:
+            fail("remote_deps.archive '{}': cannot specify both build_file and build_file_content".format(tag.name))
+        if tag.build_file_substitutions or (tag.patches and (tag.build_file or tag.build_file_content)):
+            if not tag.build_file and not tag.build_file_content:
+                fail("remote_deps.archive '{}': build_file_substitutions requires build_file or build_file_content".format(tag.name))
+            content = mctx.read(tag.build_file) if tag.build_file else tag.build_file_content
             for placeholder, replacement in sorted(tag.build_file_substitutions.items()):
                 if placeholder not in content:
                     fail("remote_deps.archive '{}': placeholder '{}' not found in {}".format(
                         tag.name,
                         placeholder,
-                        tag.build_file,
+                        tag.build_file or "build_file_content",
                     ))
                 content = content.replace(placeholder, replacement)
             if tag.patches:
@@ -146,6 +148,8 @@ def _remote_deps_impl(mctx):
             kwargs["build_file_content"] = content
         elif tag.build_file:
             kwargs["build_file"] = tag.build_file
+        elif tag.build_file_content:
+            kwargs["build_file_content"] = tag.build_file_content
         http_archive(**kwargs)
     for tag in file_tags:
         http_file(
@@ -178,6 +182,7 @@ remote_deps = module_extension(
             "sha256_url": attr.string(default = ""),
             "strip_prefix": attr.string(default = ""),
             "build_file": attr.label(),
+            "build_file_content": attr.string(default = ""),
             "build_file_substitutions": attr.string_dict(default = {}),
             "patches": attr.label_list(default = []),
             "patch_strip": attr.int(default = 1),

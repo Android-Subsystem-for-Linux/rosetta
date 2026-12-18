@@ -5,7 +5,6 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "adrenotools.BUILD.bazel",
     "assimp.BUILD.bazel",
-    "bench_7zip.BUILD.bazel",
     "bench_coremark.BUILD.bazel",
     "bench_scimark2.BUILD.bazel",
     "bench_sqlite.BUILD.bazel",

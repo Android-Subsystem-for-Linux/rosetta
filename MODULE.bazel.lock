@@ -3984,7 +3984,8 @@
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-aarch_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5",
-      "https://www.7-zip.org/a/7z2600-src.tar.xz": "3e596155744af055a77fc433c703d54e3ea9212246287b5b1436a6beac060f16",
+      "https://www.7-zip.org/a/7z2600-linux-arm64.tar.xz": "aa8f3d0a19af9674d3af0ec788b4e261501071e626cd75ad149f1c2c176cc87d",
+      "https://www.7-zip.org/a/7z2600-linux-x64.tar.xz": "c74dc4a48492cde43f5fec10d53fb2a66f520e4a62a69d630c44cb22c477edc6",
       "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
     },
     "//bazel/rules:remote_deps.bzl%remote_deps%<root>+gfxstream_remote_deps": {

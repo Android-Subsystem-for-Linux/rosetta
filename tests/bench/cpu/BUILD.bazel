@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
 
@@ -17,10 +18,9 @@ cc_binary(
     deps = ["@bench_sqlite//:sqlite3"],
 )
 
-_BENCH_TARGETS = {
+_COMPILED_BENCH_TARGETS = {
     "coremark": "@bench_coremark//:coremark",
     "scimark2": "@bench_scimark2//:scimark2",
-    "7zz": "@bench_7zip//:7zz",
     "speedtest1": ":speedtest1_raw",
 }
 
@@ -36,8 +36,23 @@ _PLATFORMS = {
         out = "{}-{}".format(prog, isa),
         platform = plat,
     )
-    for prog, src in _BENCH_TARGETS.items()
+    for prog, src in _COMPILED_BENCH_TARGETS.items()
     for isa, plat in _PLATFORMS.items()
+]
+
+_PREBUILT_7ZZ = {
+    "aarch64": "@bench_7zip_arm64//:7zzs",
+    "x86_64": "@bench_7zip_x64//:7zzs",
+}
+
+[
+    copy_file(
+        name = "7zz_{}".format(isa),
+        src = src,
+        out = "7zz-{}".format(isa),
+        is_executable = True,
+    )
+    for isa, src in _PREBUILT_7ZZ.items()
 ]
 
 alias(
@@ -49,7 +64,7 @@ filegroup(
     name = "all_bins",
     srcs = [
         ":{}_{}".format(prog, isa)
-        for prog in _BENCH_TARGETS
+        for prog in list(_COMPILED_BENCH_TARGETS) + ["7zz"]
         for isa in _PLATFORMS
     ],
 )

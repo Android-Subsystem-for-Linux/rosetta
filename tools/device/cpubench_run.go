@@ -1,6 +1,7 @@
 package main
 
 import (
+	"debug/elf"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,21 +40,27 @@ var cpubenchGuestLibs = []string{
 }
 
 type cpubench struct {
-	t          *tool
-	d          *device
-	peers      map[string]string
-	sides      []string
-	benchmarks []string
-	rounds     int
-	checks     map[string]string
-	records    []map[string]any
+	t            *tool
+	d            *device
+	peers        map[string]string
+	sides        []string
+	benchmarks   []string
+	rounds       int
+	staticNative map[string]bool
+	checks       map[string]string
+	records      []map[string]any
 }
 
 // runCPUBench measures the public CPU benchmarks on native A64, native Box64 and shim Hosted
 // peers, alternating the sides inside each benchmark and reversing them every other round.
 func runCPUBench(t *tool, arguments []string) error {
 	set := t.flags("-mask MASK [-driver HOSTED_PROBE -peer LABEL=PATH...] [-side SIDE]... [-bench NAME]... [-rounds 3]")
-	c := &cpubench{t: t, peers: map[string]string{}, checks: map[string]string{}}
+	c := &cpubench{
+		t:            t,
+		peers:        map[string]string{},
+		staticNative: map[string]bool{},
+		checks:       map[string]string{},
+	}
 	driver := set.String("driver", "", "hosted-probe built from shim/tools/hosted-tests/cmd")
 	var peers, sides, benchmarks values
 	set.Func("peer", "LABEL=PATH of a hosted_peer to measure; repeatable", peers.Set)
@@ -232,6 +239,20 @@ func (c *cpubench) prepare(driver string) error {
 	return writeJSON(filepath.Join(c.t.report, "identity.json"), identity)
 }
 
+func isStaticELF(path string) (bool, error) {
+	file, err := elf.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("inspect ELF %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	for _, prog := range file.Progs {
+		if prog.Type == elf.PT_INTERP {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func copyAndDigest(src, dst string) (string, error) {
 	if err := copyFile(src, dst, 0o755); err != nil {
 		return "", err
@@ -264,6 +285,13 @@ func (c *cpubench) stageRefAndBins(
 			var src string
 			if src, err = firstTargetOutput(outputs, "//tests/bench/cpu:"+bench+"_"+isa); err != nil {
 				return
+			}
+			if isa == "aarch64" {
+				var static bool
+				if static, err = isStaticELF(src); err != nil {
+					return
+				}
+				c.staticNative[bench] = static
 			}
 			name := bench + "-" + isa
 			if binaries[name], err = copyAndDigest(src, filepath.Join(binDir, name)); err != nil {
@@ -317,7 +345,12 @@ func (c *cpubench) command(side, benchmark string) string {
 	var program []string
 	switch side {
 	case "native":
-		program = append(append(loader, "bin/"+benchmark+"-aarch64"), arguments...)
+		bin := "bin/" + benchmark + "-aarch64"
+		if c.staticNative[benchmark] {
+			program = append([]string{"./" + bin}, arguments...)
+		} else {
+			program = append(append(loader, bin), arguments...)
+		}
 	case "box64":
 		program = append(append(append(append([]string{"env"}, cpubenchBox64...), loader...),
 			"ref/box64", "bin/"+benchmark+"-x86_64"), arguments...)
