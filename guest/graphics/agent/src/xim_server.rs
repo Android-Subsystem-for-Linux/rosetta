@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
 #[cfg(target_os = "linux")]
-use x11rb::protocol::xproto::KeyPressEvent;
+use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent, Window};
 #[cfg(target_os = "linux")]
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 #[cfg(target_os = "linux")]
@@ -31,7 +31,7 @@ use xim::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::proto::{WakeReceiver, make_ime_state, pb, poll_fd_with_wake};
+use crate::proto::{CursorRect, WakeReceiver, make_ime_state, pb, poll_fd_with_wake};
 
 const FAMILY_LOCAL: u16 = 256;
 const FAMILY_LOCAL_HOST: u16 = 252;
@@ -223,20 +223,88 @@ fn find_x11_display() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+const XIM_DEFAULT_LINE_HEIGHT_PX: i32 = 24;
+#[cfg(target_os = "linux")]
+// XIM `XNSpotLocation` specifies the text baseline; add a small descender margin so glyph
+// descenders and terminal block cursors stay fully clear of the host keyboard bar.
+const XIM_BASELINE_DESCENT_PX: i32 = 8;
+
+#[cfg(target_os = "linux")]
 struct XimHandler<'a> {
+    conn: &'a RustConnection,
+    root_win: Window,
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     xim_focused: &'a AtomicBool,
     focused_ic: Option<InputContext>,
+    reported_cursor: Option<Option<(u16, u16, u16, u16)>>,
+    debug: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl<'a> XimHandler<'a> {
-    fn new(host_tx: mpsc::UnboundedSender<pb::GuestToHost>, xim_focused: &'a AtomicBool) -> Self {
+    fn new(
+        conn: &'a RustConnection,
+        root_win: Window,
+        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        xim_focused: &'a AtomicBool,
+    ) -> Self {
         Self {
+            conn,
+            root_win,
             host_tx,
             xim_focused,
             focused_ic: None,
+            reported_cursor: None,
+            debug: std::env::var_os("ASL_AGENT_DEBUG").is_some(),
         }
+    }
+
+    fn resolve_spot_cursor(&self, ic: &InputContext) -> Option<CursorRect> {
+        let spot = ic.preedit_spot();
+        if spot.x == 0 && spot.y == 0 {
+            return None;
+        }
+        let tr = self
+            .conn
+            .translate_coordinates(ic.client_win(), self.root_win, spot.x, spot.y)
+            .ok()?
+            .reply()
+            .ok()?;
+        let geom = self.conn.get_geometry(self.root_win).ok()?.reply().ok()?;
+        let root_w = i32::from(geom.width);
+        let root_h = i32::from(geom.height);
+        let dst_x = i32::from(tr.dst_x);
+        let dst_y = i32::from(tr.dst_y);
+        if self.debug {
+            eprintln!(
+                "asl-guest-agent: xim spot=({},{}) root=({dst_x},{dst_y}) screen=({root_w},{root_h})",
+                spot.x, spot.y
+            );
+        }
+        if root_w <= 0 || root_h <= 0 {
+            return None;
+        }
+        let bottom = (dst_y + XIM_BASELINE_DESCENT_PX).clamp(0, root_h);
+        let top = (bottom - XIM_DEFAULT_LINE_HEIGHT_PX).max(0);
+        let h = (bottom - top).max(XIM_DEFAULT_LINE_HEIGHT_PX.min(root_h - top));
+        CursorRect::from_display_coords(dst_x.clamp(0, root_w - 1), top, 2, h, root_w, root_h)
+    }
+
+    fn emit_focused_state(&mut self, ic: &InputContext, force: bool) {
+        let cursor = self.resolve_spot_cursor(ic);
+        let q = cursor.map(CursorRect::quantize);
+        if !force && self.reported_cursor == Some(q) {
+            return;
+        }
+        self.reported_cursor = Some(q);
+        let _ = self.host_tx.send(make_ime_state(true, cursor, 0, 0));
+    }
+
+    fn clear_focus(&mut self) {
+        self.focused_ic = None;
+        self.reported_cursor = None;
+        self.xim_focused.store(false, Ordering::Release);
+        let _ = self.host_tx.send(make_ime_state(false, None, 0, 0));
     }
 
     fn apply_ime_update<S: Server>(&mut self, server: &mut S, upd: &pb::ImeUpdate) {
@@ -302,9 +370,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
             ic.client_win() == user_ic.ic.client_win()
                 && ic.input_context_id() == user_ic.ic.input_context_id()
         }) {
-            self.focused_ic = None;
-            self.xim_focused.store(false, Ordering::Release);
-            let _ = self.host_tx.send(make_ime_state(false, 0, 0, 0, 0, 0, 0));
+            self.clear_focus();
         }
         Ok(())
     }
@@ -322,7 +388,6 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
         _server: &mut S,
         user_ic: &mut UserInputContext<Self::InputContextData>,
     ) -> Result<(), ServerError> {
-        let spot = user_ic.ic.preedit_spot();
         self.focused_ic = Some(InputContext::new(
             user_ic.ic.client_win(),
             user_ic.ic.input_method_id(),
@@ -330,15 +395,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
             user_ic.ic.locale().to_owned(),
         ));
         self.xim_focused.store(true, Ordering::Release);
-        let _ = self.host_tx.send(make_ime_state(
-            true,
-            i32::from(spot.x),
-            i32::from(spot.y),
-            0,
-            0,
-            0,
-            0,
-        ));
+        self.emit_focused_state(&user_ic.ic, true);
         Ok(())
     }
 
@@ -351,9 +408,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
             ic.client_win() == user_ic.ic.client_win()
                 && ic.input_context_id() == user_ic.ic.input_context_id()
         }) {
-            self.focused_ic = None;
-            self.xim_focused.store(false, Ordering::Release);
-            let _ = self.host_tx.send(make_ime_state(false, 0, 0, 0, 0, 0, 0));
+            self.clear_focus();
         }
         Ok(())
     }
@@ -361,8 +416,14 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
     fn handle_set_ic_values(
         &mut self,
         _server: &mut S,
-        _user_ic: &mut UserInputContext<Self::InputContextData>,
+        user_ic: &mut UserInputContext<Self::InputContextData>,
     ) -> Result<(), ServerError> {
+        if self.focused_ic.as_ref().is_some_and(|ic| {
+            ic.client_win() == user_ic.ic.client_win()
+                && ic.input_context_id() == user_ic.ic.input_context_id()
+        }) {
+            self.emit_focused_state(&user_ic.ic, false);
+        }
         Ok(())
     }
 
@@ -410,10 +471,11 @@ fn serve_x11_display(
     xim_focused: &AtomicBool,
 ) -> Result<(), String> {
     let (conn, screen_num) = connect_x11(display)?;
+    let root_win = conn.setup().roots[screen_num].root;
     let mut server = X11rbServer::init(&conn, screen_num, "asl", xim::ALL_LOCALES)
         .map_err(|e| format!("X11rbServer::init: {e}"))?;
     let mut connections = XimConnections::new();
-    let mut handler = XimHandler::new(host_tx.clone(), xim_focused);
+    let mut handler = XimHandler::new(&conn, root_win, host_tx.clone(), xim_focused);
 
     loop {
         loop {
@@ -424,7 +486,8 @@ fn serve_x11_display(
                 }
                 Ok(
                     pb::host_to_guest::Payload::ClipboardSet(_)
-                    | pb::host_to_guest::Payload::DisplayConfig(_),
+                    | pb::host_to_guest::Payload::DisplayConfig(_)
+                    | pb::host_to_guest::Payload::ImeOcclusion(_),
                 ) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),

@@ -21,6 +21,12 @@ data class DisplayState(
     val zinkCapable: Boolean = false,
     val videoDecodeSupported: Boolean = false,
     val imeActive: Boolean = false,
+    val imeHasCursorRect: Boolean = false,
+    val imeCursorX: Float = 0f,
+    val imeCursorY: Float = 0f,
+    val imeCursorWidth: Float = 0f,
+    val imeCursorHeight: Float = 0f,
+    val imeInsetsReserved: Boolean = false,
     val imeContentPurpose: Int = 0,
     val idleInhibited: Boolean = false,
 ) : Parcelable

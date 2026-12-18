@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -64,7 +65,9 @@ import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.activity.SafeInsets
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Transparent Compose remote-control HUD layered directly above Jetpack `GameActivity`'s
@@ -118,6 +121,14 @@ internal object DisplayScreen {
         suppressHud: Boolean,
         transitionCovering: Boolean,
         onCutoutInsetsChanged: (SafeInsets) -> Unit,
+        onImeViewportChanged: (
+            occludedBottomPx: Int,
+            cutoutTopPx: Int,
+            hasCursorRect: Boolean,
+            cursorTopNorm: Float,
+            cursorBottomNorm: Float,
+        ) -> Unit,
+        onImeOcclusionChanged: (Float) -> Unit,
         actions: DisplayUiState.Actions,
     ) {
         if (suppressHud) return
@@ -176,6 +187,61 @@ internal object DisplayScreen {
             var extraKeysHeightPx by remember { mutableIntStateOf(0) }
             val extraKeysVisible = state.isConnectedAndReady && state.keyboardOpen
             val effectiveExtraKeysHeightPx = if (extraKeysVisible) extraKeysHeightPx else 0
+            val occludedBottomPx = imeBottomPx + effectiveExtraKeysHeightPx
+            val hasCursorRect = state.displayState.imeHasCursorRect
+            val rawCursorTop = state.displayState.imeCursorY
+            val rawCursorBottom = state.displayState.imeCursorY + state.displayState.imeCursorHeight
+            val cursorTopAnim = remember { Animatable(0f) }
+            val cursorBottomAnim = remember { Animatable(0f) }
+            var hadCursorRect by remember { mutableStateOf(false) }
+            LaunchedEffect(hasCursorRect, rawCursorTop, rawCursorBottom, occludedBottomPx > 0) {
+                if (!hasCursorRect) {
+                    hadCursorRect = false
+                    return@LaunchedEffect
+                }
+                val animate = hadCursorRect && occludedBottomPx > 0
+                hadCursorRect = true
+                if (animate) {
+                    launch { cursorTopAnim.animateTo(rawCursorTop, tween(durationMillis = 120)) }
+                    launch {
+                        cursorBottomAnim.animateTo(rawCursorBottom, tween(durationMillis = 120))
+                    }
+                } else {
+                    cursorTopAnim.snapTo(rawCursorTop)
+                    cursorBottomAnim.snapTo(rawCursorBottom)
+                }
+            }
+            val occludedBottomFrac = if (rootHeight > 0 && occludedBottomPx > 0) {
+                (occludedBottomPx.toFloat() / rootHeight.toFloat()).coerceIn(0f, 0.95f)
+            } else {
+                0f
+            }
+            LaunchedEffect(occludedBottomFrac, imeBottomPx > 0) {
+                if (occludedBottomFrac > 0f) {
+                    // Wait slightly longer before reporting an ExtraKeysBar-only occlusion so
+                    // compositors using layer-shell exclusive zones (Phosh) do not resize twice
+                    // while Android's soft keyboard is still starting its slide-up animation.
+                    delay(if (imeBottomPx > 0) 80L else 220L)
+                }
+                onImeOcclusionChanged(occludedBottomFrac)
+            }
+            LaunchedEffect(
+                rootHeight,
+                occludedBottomPx,
+                cutoutInsets.top,
+                hasCursorRect,
+                state.displayState.imeInsetsReserved,
+                cursorTopAnim.value,
+                cursorBottomAnim.value,
+            ) {
+                onImeViewportChanged(
+                    occludedBottomPx,
+                    cutoutInsets.top,
+                    hasCursorRect,
+                    cursorTopAnim.value,
+                    cursorBottomAnim.value,
+                )
+            }
             val handleSafeInsets = Insets.of(
                 hudSafeInsets.left,
                 hudSafeInsets.top,

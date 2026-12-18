@@ -148,6 +148,10 @@ impl InputEngine {
         active: bool,
         content_purpose: i32,
     ) -> Option<ImeEditorConfig> {
+        let was_active = self.ime.is_guest_ime_active();
+        if active && !was_active {
+            self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
+        }
         if self.ime.set_guest_state(active, content_purpose) {
             Some(ImeEngine::editor_config(content_purpose))
         } else {

@@ -48,8 +48,11 @@ struct RecordedEvents {
     kms_active: AtomicBool,
     surface_presented: AtomicBool,
     ime_active: AtomicBool,
+    ime_has_cursor: AtomicBool,
+    ime_cursor_rect: Mutex<Option<(f32, f32, f32, f32)>>,
     ime_purpose: AtomicU32,
     idle_inhibited: AtomicBool,
+    ime_insets_reserved: AtomicBool,
     manual_toggle: Mutex<Option<bool>>,
     clipboard: Mutex<Option<(String, Vec<u8>)>>,
 }
@@ -74,14 +77,19 @@ impl KmsEvents for RecordedEvents {
     fn on_ime_state(
         &self,
         active: bool,
-        _cursor_x: i32,
-        _cursor_y: i32,
-        _width: i32,
-        _height: i32,
+        has_cursor_rect: bool,
+        cursor_x: f32,
+        cursor_y: f32,
+        width: f32,
+        height: f32,
         content_purpose: i32,
         _content_hint: i32,
     ) {
         self.ime_active.store(active, Ordering::Release);
+        self.ime_has_cursor
+            .store(has_cursor_rect, Ordering::Release);
+        *self.ime_cursor_rect.lock().unwrap() =
+            has_cursor_rect.then_some((cursor_x, cursor_y, width, height));
         self.ime_purpose
             .store(content_purpose as u32, Ordering::Release);
     }
@@ -92,6 +100,10 @@ impl KmsEvents for RecordedEvents {
 
     fn on_manual_ime_toggle(&self, show: bool) {
         *self.manual_toggle.lock().unwrap() = Some(show);
+    }
+
+    fn on_ime_insets_reserved(&self, reserved: bool) {
+        self.ime_insets_reserved.store(reserved, Ordering::Release);
     }
 }
 
@@ -639,12 +651,13 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
         pb::GuestToHost {
             payload: Some(pb::guest_to_host::Payload::ImeState(pb::ImeState {
                 active: true,
-                cursor_x: 10,
-                cursor_y: 20,
-                cursor_w: 2,
-                cursor_h: 18,
+                cursor_x: 0.2,
+                cursor_y: 0.85,
+                cursor_w: 0.01,
+                cursor_h: 0.03,
                 content_purpose: 7,
                 content_hint: 0,
+                has_cursor_rect: true,
             })),
         },
         pb::GuestToHost {
@@ -684,6 +697,12 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
 
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(events.ime_active.load(Ordering::Acquire));
+    assert!(events.ime_has_cursor.load(Ordering::Acquire));
+    let (cx, cy, cw, ch) = events.ime_cursor_rect.lock().unwrap().expect("cursor rect");
+    assert!((cx - 0.2).abs() < 1e-5);
+    assert!((cy - 0.85).abs() < 1e-5);
+    assert!((cw - 0.01).abs() < 1e-5);
+    assert!((ch - 0.03).abs() < 1e-5);
     assert_eq!(events.ime_purpose.load(Ordering::Acquire), 7);
     assert!(events.idle_inhibited.load(Ordering::Acquire));
     assert!(output_mgr_active.load(Ordering::Acquire));

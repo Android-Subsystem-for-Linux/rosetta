@@ -1,5 +1,6 @@
 mod gestures;
 mod ime_and_evdev;
+mod ime_viewport;
 
 use crate::engine::InputEngine;
 use crate::evdev::{DEV_IME_COMMIT, EV_SYN, EVENT_SIZE_BYTES, PACKET_HEADER_BYTES};

@@ -9,6 +9,7 @@ message GuestToHost {
     IdleInhibit idle_inhibit = 3;
     ManualImeToggle manual_ime_toggle = 4;
     OutputManagerState output_manager_state = 5;
+    ImeInsetsState ime_insets_state = 6;
   }
 }
 
@@ -17,17 +18,21 @@ message HostToGuest {
     ImeUpdate ime_update = 1;
     ClipboardPayload clipboard_set = 2;
     DisplayConfig display_config = 3;
+    ImeOcclusion ime_occlusion = 4;
   }
 }
 
 message ImeState {
   bool active = 1;
-  int32 cursor_x = 2;
-  int32 cursor_y = 3;
-  int32 cursor_w = 4;
-  int32 cursor_h = 5;
+  // Cursor bounding box normalized to display space [0.0, 1.0], independent of
+  // guest compositor integer or fractional HiDPI scaling.
+  float cursor_x = 2;
+  float cursor_y = 3;
+  float cursor_w = 4;
+  float cursor_h = 5;
   uint32 content_purpose = 6;
   uint32 content_hint = 7;
+  bool has_cursor_rect = 8;
 }
 
 message ClipboardPayload {
@@ -53,6 +58,15 @@ message ImeUpdate {
 
 message OutputManagerState {
   bool active = 1;
+}
+
+message ImeInsetsState {
+  bool reserved = 1;
+}
+
+message ImeOcclusion {
+  // Fraction of display height occluded at the bottom by the host soft keyboard + extra keys bar [0.0, 1.0].
+  float bottom_fraction = 1;
 }
 
 message DisplayConfig {

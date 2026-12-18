@@ -132,16 +132,17 @@ impl PointerEngine {
         let h = viewport.height.max(1) as f32;
 
         let anchor_x = viewport.pan_x + (self.two_last_cx / w) / viewport.zoom;
-        let anchor_y = viewport.pan_y + (self.two_last_cy / h) / viewport.zoom;
+        let anchor_y = viewport.effective_pan_y() + (self.two_last_cy / h) / viewport.zoom;
         let raw_zoom = (viewport.zoom * (cur_span / prev_span)).clamp(1.0, MAX_VIEWPORT_ZOOM);
         let next_zoom = if raw_zoom < ZOOM_SNAP_EPS {
             1.0
         } else {
             raw_zoom
         };
-        let max_pan = (1.0 - 1.0 / next_zoom).max(0.0);
-        let next_pan_x = (anchor_x - (cx / w) / next_zoom).clamp(0.0, max_pan);
-        let next_pan_y = (anchor_y - (cy / h) / next_zoom).clamp(0.0, max_pan);
+        let max_pan_x = (1.0 - 1.0 / next_zoom).max(0.0);
+        let max_pan_y = viewport.max_pan_y_for(next_zoom);
+        let next_pan_x = (anchor_x - (cx / w) / next_zoom).clamp(0.0, max_pan_x);
+        let next_pan_y = (anchor_y - (cy / h) / next_zoom).clamp(0.0, max_pan_y);
 
         self.two_last_cx = cx;
         self.two_last_cy = cy;

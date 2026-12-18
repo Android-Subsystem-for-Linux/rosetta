@@ -26,11 +26,15 @@ mod xim_server;
 #[cfg(target_os = "linux")]
 mod ibus;
 #[cfg(target_os = "linux")]
+mod kwin_cursor;
+#[cfg(target_os = "linux")]
 mod kwin_im;
 #[cfg(target_os = "linux")]
 mod wl_ime;
 #[cfg(target_os = "linux")]
 mod wl_output;
+#[cfg(target_os = "linux")]
+mod wl_shm_buf;
 
 use std::env;
 use std::process::ExitCode;

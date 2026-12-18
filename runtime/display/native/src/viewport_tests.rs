@@ -3,18 +3,79 @@ use super::*;
 #[test]
 fn clamped_viewport_enforces_zoom_and_pan_bounds() {
     assert_eq!(
-        DisplayViewport::clamped(0.5, 0.3, 0.3),
+        DisplayViewport::clamped(0.5, 0.3, 0.0),
         DisplayViewport::default()
     );
-    assert_eq!(
-        DisplayViewport::clamped(1.0005, 0.2, 0.2),
-        DisplayViewport::default()
-    );
+    // At 1.0x zoom horizontal pan collapses to 0, while vertical IME pan stays permitted.
+    let ime_pan = DisplayViewport::clamped(1.0005, 0.2, 0.35);
+    assert_eq!(ime_pan.zoom, MIN_ZOOM);
+    assert_eq!(ime_pan.pan_x, 0.0);
+    assert!((ime_pan.pan_y - 0.35).abs() < 1e-6);
+    assert!(!ime_pan.is_identity());
+
     let vp = DisplayViewport::clamped(2.0, 0.9, -0.5);
     assert_eq!(vp.zoom, 2.0);
     assert!((vp.pan_x - 0.5).abs() < 1e-6);
     assert_eq!(vp.pan_y, 0.0);
-    assert_eq!(DisplayViewport::clamped(9.0, 1.0, 1.0).zoom, MAX_ZOOM);
+    assert_eq!(DisplayViewport::clamped(9.0, 1.0, 2.0).zoom, MAX_ZOOM);
+    assert!((DisplayViewport::clamped(9.0, 1.0, 2.0).pan_y - MAX_PAN_Y).abs() < 1e-6);
+}
+
+#[test]
+fn transform_layer_shifts_fullscreen_and_cursor_layers_up_at_1x_ime_pan() {
+    let vp = DisplayViewport::clamped(1.0, 0.0, 0.35);
+    let full = LayerGeometry {
+        dst_left: 0,
+        dst_top: 0,
+        dst_right: 1080,
+        dst_bottom: 2400,
+        src_left: 0.0,
+        src_top: 0.0,
+        src_right: 1080.0,
+        src_bottom: 2400.0,
+    };
+    let out = transform_layer(full, 1080, 2400, vp).expect("visible desktop");
+    assert_eq!(
+        (out.dst_left, out.dst_top, out.dst_right, out.dst_bottom),
+        (0, 0, 1080, 1560)
+    );
+    assert!((out.src_top - 840.0).abs() < 1e-3);
+    assert!((out.src_bottom - 2400.0).abs() < 1e-3);
+
+    // Hardware cursor near bottom moves up by the exact same 840px shift.
+    let cursor = LayerGeometry {
+        dst_left: 500,
+        dst_top: 2000,
+        dst_right: 564,
+        dst_bottom: 2064,
+        src_left: 0.0,
+        src_top: 0.0,
+        src_right: 64.0,
+        src_bottom: 64.0,
+    };
+    let shifted_cursor = transform_layer(cursor, 1080, 2400, vp).expect("visible cursor");
+    assert_eq!(
+        (
+            shifted_cursor.dst_left,
+            shifted_cursor.dst_top,
+            shifted_cursor.dst_right,
+            shifted_cursor.dst_bottom
+        ),
+        (500, 1160, 564, 1224)
+    );
+
+    // Layer wholly above the crop top (y=840) is culled cleanly.
+    let top_bar = LayerGeometry {
+        dst_left: 0,
+        dst_top: 0,
+        dst_right: 1080,
+        dst_bottom: 100,
+        src_left: 0.0,
+        src_top: 0.0,
+        src_right: 1080.0,
+        src_bottom: 100.0,
+    };
+    assert!(transform_layer(top_bar, 1080, 2400, vp).is_none());
 }
 
 #[test]

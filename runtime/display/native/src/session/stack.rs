@@ -48,15 +48,17 @@ impl KmsEvents for KmsEventChannel {
     fn on_ime_state(
         &self,
         active: bool,
-        cursor_x: i32,
-        cursor_y: i32,
-        width: i32,
-        height: i32,
+        has_cursor_rect: bool,
+        cursor_x: f32,
+        cursor_y: f32,
+        width: f32,
+        height: f32,
         content_purpose: i32,
         content_hint: i32,
     ) {
         let _ = self.0.send(NativeDisplayEvent::ImeState {
             active,
+            has_cursor_rect,
             cursor_x,
             cursor_y,
             width,
@@ -72,6 +74,12 @@ impl KmsEvents for KmsEventChannel {
 
     fn on_manual_ime_toggle(&self, show: bool) {
         let _ = self.0.send(NativeDisplayEvent::ManualImeToggle { show });
+    }
+
+    fn on_ime_insets_reserved(&self, reserved: bool) {
+        let _ = self
+            .0
+            .send(NativeDisplayEvent::ImeInsetsReserved { reserved });
     }
 }
 

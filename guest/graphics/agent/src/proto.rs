@@ -29,15 +29,90 @@ pub fn decode_host_frame(bytes: &[u8]) -> Option<pb::host_to_guest::Payload> {
     pb::HostToGuest::decode(bytes).ok()?.payload
 }
 
+/// Normalized text-input cursor bounding box in display space (`[0.0, 1.0]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl CursorRect {
+    /// Normalizes a compositor-space rectangle `(x, y, w, h)` against the active display space
+    /// `(space_w, space_h)`. Rejects non-positive display dimensions or coordinates outside the
+    /// screen bounds (e.g. unclamped negative relative popup offsets).
+    pub fn from_display_coords(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        space_w: i32,
+        space_h: i32,
+    ) -> Option<Self> {
+        if space_w <= 0 || space_h <= 0 {
+            return None;
+        }
+        if x < 0 || y < 0 || x >= space_w || y >= space_h {
+            return None;
+        }
+        let sw = space_w as f32;
+        let sh = space_h as f32;
+        let nx = (x as f32 / sw).clamp(0.0, 1.0);
+        let ny = (y as f32 / sh).clamp(0.0, 1.0);
+        let nw = (w.max(0) as f32 / sw).clamp(0.0, 1.0 - nx);
+        let nh = (h.max(0) as f32 / sh).clamp(0.0, 1.0 - ny);
+        Some(Self {
+            x: nx,
+            y: ny,
+            w: nw,
+            h: nh,
+        })
+    }
+
+    /// Quantized key (1/10_000 display units) used to deduplicate noisy cursor updates without
+    /// relying on exact float bit equality.
+    pub fn quantize(self) -> (u16, u16, u16, u16) {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 10_000.0).round() as u16;
+        (q(self.x), q(self.y), q(self.w), q(self.h))
+    }
+}
+
+/// Deduplication key for outgoing `ImeState` messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedImeKey {
+    pub active: bool,
+    pub cursor: Option<(u16, u16, u16, u16)>,
+    pub content_purpose: u32,
+    pub content_hint: u32,
+}
+
+impl ReportedImeKey {
+    pub fn new(
+        active: bool,
+        cursor: Option<CursorRect>,
+        content_purpose: u32,
+        content_hint: u32,
+    ) -> Self {
+        Self {
+            active,
+            cursor: cursor.filter(|_| active).map(CursorRect::quantize),
+            content_purpose,
+            content_hint,
+        }
+    }
+}
+
 pub fn make_ime_state(
     active: bool,
-    cursor_x: i32,
-    cursor_y: i32,
-    cursor_w: i32,
-    cursor_h: i32,
+    cursor: Option<CursorRect>,
     content_purpose: u32,
     content_hint: u32,
 ) -> pb::GuestToHost {
+    let (has_cursor_rect, cursor_x, cursor_y, cursor_w, cursor_h) = match cursor {
+        Some(c) if active => (true, c.x, c.y, c.w, c.h),
+        _ => (false, 0.0, 0.0, 0.0, 0.0),
+    };
     pb::GuestToHost {
         payload: Some(pb::guest_to_host::Payload::ImeState(pb::ImeState {
             active,
@@ -47,6 +122,7 @@ pub fn make_ime_state(
             cursor_h,
             content_purpose,
             content_hint,
+            has_cursor_rect,
         })),
     }
 }
@@ -63,6 +139,14 @@ pub fn make_manual_ime_toggle(show: bool) -> pb::GuestToHost {
     pb::GuestToHost {
         payload: Some(pb::guest_to_host::Payload::ManualImeToggle(
             pb::ManualImeToggle { show },
+        )),
+    }
+}
+
+pub fn make_ime_insets_state(reserved: bool) -> pb::GuestToHost {
+    pb::GuestToHost {
+        payload: Some(pb::guest_to_host::Payload::ImeInsetsState(
+            pb::ImeInsetsState { reserved },
         )),
     }
 }
@@ -302,43 +386,7 @@ pub fn poll_fd_with_wake<T>(
     }
 }
 
-#[cfg(target_os = "linux")]
-pub fn spawn_host_client_wake_thread(
-    socket_path: impl AsRef<Path>,
-) -> Result<
-    (
-        mpsc::UnboundedSender<pb::GuestToHost>,
-        WakeReceiver<pb::host_to_guest::Payload>,
-    ),
-    String,
-> {
-    let path: PathBuf = socket_path.as_ref().to_path_buf();
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (wake_tx, wake_rx) = wake_channel()?;
-    std::thread::Builder::new()
-        .name("asl-host-link".into())
-        .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            rt.block_on(async move {
-                let (in_tx, mut in_rx) = mpsc::unbounded_channel();
-                tokio::spawn(run_host_client_loop(path, out_rx, in_tx));
-                while let Some(msg) = in_rx.recv().await {
-                    if !wake_tx.send(msg) {
-                        break;
-                    }
-                }
-            });
-        })
-        .map_err(|e| format!("spawn host wake link thread: {e}"))?;
-    Ok((out_tx, wake_rx))
-}
-
-async fn run_host_client_loop(
+pub(crate) async fn run_host_client_loop(
     path: PathBuf,
     mut out_rx: mpsc::UnboundedReceiver<pb::GuestToHost>,
     in_tx: mpsc::UnboundedSender<pb::host_to_guest::Payload>,
@@ -492,5 +540,16 @@ mod tests {
         };
         assert_eq!(decoded.commit_text, "你好");
         assert_eq!(decoded.delete_before_utf16, 2);
+    }
+
+    #[test]
+    fn cursor_rect_normalizes_valid_bounds_and_rejects_unclamped_offsets() {
+        let c = CursorRect::from_display_coords(108, 1080, 4, 24, 540, 1200).expect("valid");
+        assert!((c.x - 0.2).abs() < 1e-5);
+        assert!((c.y - 0.9).abs() < 1e-5);
+        assert!((c.h - 0.02).abs() < 1e-5);
+        assert!(CursorRect::from_display_coords(10, -24, 2, 24, 540, 1200).is_none());
+        assert!(CursorRect::from_display_coords(10, 1200, 2, 24, 540, 1200).is_none());
+        assert!(CursorRect::from_display_coords(10, 20, 2, 24, 0, 1200).is_none());
     }
 }

@@ -39,6 +39,9 @@ interface DisplayControl {
     @Oneway
     fun setViewport(zoom: Float, panX: Float, panY: Float)
 
+    @Oneway
+    fun setImeOcclusion(bottomFraction: Float)
+
     suspend fun setClipboard(mimeType: String, data: ByteArray)
 
     fun registerListener(listener: DisplaySessionListener)

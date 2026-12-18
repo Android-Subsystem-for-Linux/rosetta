@@ -40,7 +40,9 @@ struct AgentState {
     ime_owner: Option<u64>,
     inhibit_clients: HashSet<u64>,
     output_mgr_clients: HashSet<u64>,
+    ime_insets_clients: HashSet<u64>,
     last_display_config: Option<pb::DisplayConfig>,
+    last_ime_occlusion: f32,
 }
 
 pub type OutputManagerCallback = Arc<dyn Fn(bool) + Send + Sync>;
@@ -164,6 +166,34 @@ impl AgentBridge {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.last_display_config = Some(cfg);
+        guard.clients.retain(|_, tx| {
+            tx.send(OutboundFrame {
+                bytes: frame.clone(),
+                flushed: None,
+            })
+            .is_ok()
+        });
+    }
+
+    pub fn set_ime_occlusion(&self, bottom_fraction: f32) {
+        let clamped = if bottom_fraction.is_finite() {
+            bottom_fraction.clamp(0.0, 0.95)
+        } else {
+            0.0
+        };
+        let frame = encode_frame(&pb::HostToGuest {
+            payload: Some(pb::host_to_guest::Payload::ImeOcclusion(pb::ImeOcclusion {
+                bottom_fraction: clamped,
+            })),
+        });
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if (guard.last_ime_occlusion - clamped).abs() < 1e-4 {
+            return;
+        }
+        guard.last_ime_occlusion = clamped;
         guard.clients.retain(|_, tx| {
             tx.send(OutboundFrame {
                 bytes: frame.clone(),
@@ -313,6 +343,16 @@ async fn serve_agent(
                 flushed: None,
             });
         }
+        if guard.last_ime_occlusion > 1e-4 {
+            let _ = tx.send(OutboundFrame {
+                bytes: encode_frame(&pb::HostToGuest {
+                    payload: Some(pb::host_to_guest::Payload::ImeOcclusion(pb::ImeOcclusion {
+                        bottom_fraction: guard.last_ime_occlusion,
+                    })),
+                }),
+                flushed: None,
+            });
+        }
         guard.clients.insert(client_id, tx);
     }
 
@@ -373,7 +413,7 @@ async fn serve_agent(
         }
     }
 
-    let (clear_ime, clear_inhibit, clear_output_mgr) = {
+    let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets) = {
         let mut guard = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -390,16 +430,22 @@ async fn serve_agent(
         let had_om = !guard.output_mgr_clients.is_empty();
         guard.output_mgr_clients.remove(&client_id);
         let clear_output_mgr = had_om && guard.output_mgr_clients.is_empty();
-        (clear_ime, clear_inhibit, clear_output_mgr)
+        let had_insets = !guard.ime_insets_clients.is_empty();
+        guard.ime_insets_clients.remove(&client_id);
+        let clear_ime_insets = had_insets && guard.ime_insets_clients.is_empty();
+        (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets)
     };
     if clear_ime {
-        events.on_ime_state(false, 0, 0, 0, 0, 0, 0);
+        events.on_ime_state(false, false, 0.0, 0.0, 0.0, 0.0, 0, 0);
     }
     if clear_inhibit {
         events.on_idle_inhibit(false);
     }
     if clear_output_mgr {
         on_output_manager(false);
+    }
+    if clear_ime_insets {
+        events.on_ime_insets_reserved(false);
     }
 }
 
@@ -487,12 +533,28 @@ fn dispatch_guest_frame(
                 }
             };
             if forward {
+                let (has_rect, cx, cy, cw, ch) = if st.active
+                    && st.has_cursor_rect
+                    && st.cursor_x.is_finite()
+                    && st.cursor_y.is_finite()
+                    && st.cursor_w.is_finite()
+                    && st.cursor_h.is_finite()
+                {
+                    let nx = st.cursor_x.clamp(0.0, 1.0);
+                    let ny = st.cursor_y.clamp(0.0, 1.0);
+                    let nw = st.cursor_w.clamp(0.0, 1.0 - nx);
+                    let nh = st.cursor_h.clamp(0.0, 1.0 - ny);
+                    (true, nx, ny, nw, nh)
+                } else {
+                    (false, 0.0, 0.0, 0.0, 0.0)
+                };
                 events.on_ime_state(
                     st.active,
-                    st.cursor_x,
-                    st.cursor_y,
-                    st.cursor_w,
-                    st.cursor_h,
+                    has_rect,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
                     st.content_purpose as i32,
                     st.content_hint as i32,
                 );
@@ -538,6 +600,24 @@ fn dispatch_guest_frame(
             };
             if let Some(active) = changed_to {
                 on_output_manager(active);
+            }
+        }
+        pb::guest_to_host::Payload::ImeInsetsState(st) => {
+            let changed_to = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let prev = !guard.ime_insets_clients.is_empty();
+                if st.reserved {
+                    guard.ime_insets_clients.insert(client_id);
+                } else {
+                    guard.ime_insets_clients.remove(&client_id);
+                }
+                let next = !guard.ime_insets_clients.is_empty();
+                (prev != next).then_some(next)
+            };
+            if let Some(reserved) = changed_to {
+                events.on_ime_insets_reserved(reserved);
             }
         }
     }

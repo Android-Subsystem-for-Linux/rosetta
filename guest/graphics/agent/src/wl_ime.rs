@@ -5,6 +5,8 @@
 //! - `sm.puri.OSK0` D-Bus service -> Phosh OSK toggle button forwards `ManualImeToggle` to host.
 
 mod clipboard;
+mod cursor_probe;
+mod ime_zone;
 #[cfg(test)]
 mod tests;
 
@@ -14,9 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
+use wayland_client::backend::WaylandError;
+use wayland_client::protocol::{
+    wl_callback, wl_compositor, wl_output, wl_registry, wl_seat, wl_shm,
+};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     zwp_input_method_v2::{self, ZwpInputMethodV2},
@@ -26,11 +33,16 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 use wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
 
 use self::clipboard::ClipboardState;
+use self::cursor_probe::CursorProbe;
+use self::ime_zone::ImeZone;
+pub use self::ime_zone::run_phosh_osk0_dbus;
 use crate::proto::{
-    WakeReceiver, make_ime_state, make_manual_ime_toggle, pb, utf16_delete_to_utf8_bytes,
+    ReportedImeKey, WakeReceiver, make_ime_insets_state, make_ime_state, pb,
+    utf16_delete_to_utf8_bytes,
 };
 use crate::vkb::VirtualKeyboard;
 use crate::wl_output::OutputManager;
@@ -70,8 +82,11 @@ pub fn run_wayland_bridge(
                 .poll_with_clipboard(guard.connection_fd(), &host_rx, &state.host_tx)
                 .map_err(|err| format!("wayland poll failed: {err}"))?;
             if wl_ready {
-                if let Err(err) = guard.read() {
-                    return Err(format!("wayland read failed: {err}"));
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(ref err))
+                        if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(err) => return Err(format!("wayland read failed: {err}")),
                 }
             } else {
                 drop(guard);
@@ -147,6 +162,8 @@ pub(crate) struct WlState {
     xim_focused: Arc<AtomicBool>,
     pub(crate) output: OutputManager,
     clipboard: ClipboardState,
+    cursor_probe: CursorProbe,
+    ime_zone: ImeZone,
     seat: Option<wl_seat::WlSeat>,
     im_mgr: Option<ZwpInputMethodManagerV2>,
     im: Option<ZwpInputMethodV2>,
@@ -159,7 +176,7 @@ pub(crate) struct WlState {
     activation_epoch: u64,
     pending_purpose: u32,
     pending_hint: u32,
-    reported_ime_state: Option<(bool, u32, u32)>,
+    reported_ime_state: Option<ReportedImeKey>,
     pending_surrounding: Option<(String, usize)>,
     surrounding: String,
     cursor_byte: usize,
@@ -176,6 +193,8 @@ impl WlState {
             xim_focused,
             output,
             clipboard: ClipboardState::new(),
+            cursor_probe: CursorProbe::new(),
+            ime_zone: ImeZone::new(),
             seat: None,
             im_mgr: None,
             im: None,
@@ -197,15 +216,35 @@ impl WlState {
         }
     }
 
+    pub(crate) fn sync_cursor_probe(&mut self, qh: &QueueHandle<Self>) {
+        let om_size = self.output.logical_size();
+        self.cursor_probe
+            .sync(self.active, self.im.as_ref(), om_size, qh);
+        self.sync_ime_zone(qh);
+    }
+
+    pub(crate) fn sync_ime_zone(&mut self, qh: &QueueHandle<Self>) {
+        let om_size = self.output.logical_size();
+        if let Some(reserved) =
+            self.ime_zone
+                .sync(self.im.is_some(), &self.cursor_probe, om_size, qh)
+        {
+            let _ = self.host_tx.send(make_ime_insets_state(reserved));
+        }
+    }
+
     fn bind_seat_protocols(&mut self, qh: &QueueHandle<Self>) {
         let Some(seat) = self.seat.as_ref() else {
             return;
         };
-        if self.im.is_none()
+        let bound_im = if self.im.is_none()
             && let Some(mgr) = self.im_mgr.as_ref()
         {
             self.im = Some(mgr.get_input_method(seat, qh, ()));
-        }
+            true
+        } else {
+            false
+        };
         if self.vkb.is_none()
             && let Some(mgr) = self.vkb_mgr.as_ref()
         {
@@ -216,6 +255,9 @@ impl WlState {
             )));
         }
         self.clipboard.bind_for_seat(seat, qh);
+        if bound_im {
+            self.sync_ime_zone(qh);
+        }
     }
 
     fn handle_host_msg(&mut self, msg: pb::host_to_guest::Payload, qh: &QueueHandle<Self>) {
@@ -224,7 +266,16 @@ impl WlState {
             pb::host_to_guest::Payload::ClipboardSet(cb) => {
                 self.clipboard.apply_host_clipboard(cb, qh);
             }
-            pb::host_to_guest::Payload::DisplayConfig(cfg) => self.output.set_desired(&cfg, qh),
+            pb::host_to_guest::Payload::DisplayConfig(cfg) => {
+                self.cursor_probe
+                    .set_fallback_display_config(cfg.width, cfg.height, cfg.scale);
+                self.output.set_desired(&cfg, qh);
+                self.sync_cursor_probe(qh);
+            }
+            pb::host_to_guest::Payload::ImeOcclusion(occ) => {
+                self.ime_zone.set_occluded_fraction(occ.bottom_fraction);
+                self.sync_ime_zone(qh);
+            }
         }
     }
 
@@ -303,17 +354,20 @@ impl WlState {
     }
 
     fn report_ime_state_if_changed(&mut self) {
-        let next = (self.active, self.pending_purpose, self.pending_hint);
+        let cursor = if self.active {
+            self.cursor_probe.cursor
+        } else {
+            None
+        };
+        let next =
+            ReportedImeKey::new(self.active, cursor, self.pending_purpose, self.pending_hint);
         if self.reported_ime_state == Some(next) {
             return;
         }
         self.reported_ime_state = Some(next);
         let _ = self.host_tx.send(make_ime_state(
             self.active,
-            0,
-            0,
-            0,
-            0,
+            cursor,
             self.pending_purpose,
             self.pending_hint,
         ));
@@ -368,9 +422,38 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                     ));
                 state.bind_seat_protocols(qh);
             }
+            "wl_compositor" if !state.cursor_probe.has_compositor() => {
+                let comp =
+                    reg.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(4), qh, ());
+                state.cursor_probe.set_compositor(comp);
+                state.sync_cursor_probe(qh);
+            }
+            "wl_shm" if !state.cursor_probe.has_shm() => {
+                let shm = reg.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ());
+                state.cursor_probe.set_shm(shm);
+                state.sync_cursor_probe(qh);
+            }
+            "wp_viewporter" if !state.cursor_probe.has_viewporter() => {
+                let vp = reg.bind::<WpViewporter, _, _>(name, 1, qh, ());
+                state.cursor_probe.set_viewporter(vp);
+                state.sync_cursor_probe(qh);
+            }
+            "wl_output" if !state.cursor_probe.has_output() => {
+                let output = reg.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
+                state.cursor_probe.set_output(output, qh);
+            }
+            "zxdg_output_manager_v1" if !state.cursor_probe.has_xdg_output_mgr() => {
+                let mgr = reg.bind::<ZxdgOutputManagerV1, _, _>(name, version.min(3), qh, ());
+                state.cursor_probe.set_xdg_output_mgr(mgr, qh);
+            }
             "zwlr_output_manager_v1" if !state.output.is_bound() => {
                 let mgr = reg.bind::<ZwlrOutputManagerV1, _, _>(name, version.min(4), qh, ());
                 state.output.bind(mgr);
+            }
+            "zwlr_layer_shell_v1" if !state.ime_zone.has_layer_shell() => {
+                let shell = reg.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
+                state.ime_zone.set_layer_shell(shell);
+                state.sync_ime_zone(qh);
             }
             _ => {}
         }
@@ -418,7 +501,7 @@ impl Dispatch<ZwpInputMethodV2, ()> for WlState {
         event: zwp_input_method_v2::Event,
         (): &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             zwp_input_method_v2::Event::Activate => {
@@ -445,6 +528,7 @@ impl Dispatch<ZwpInputMethodV2, ()> for WlState {
                     state.activation_epoch = state.activation_epoch.wrapping_add(1);
                     state.pending_ime.clear();
                     state.inflight_ime = None;
+                    state.cursor_probe.teardown();
                 }
                 if !state.active {
                     state.pending_surrounding = None;
@@ -453,6 +537,9 @@ impl Dispatch<ZwpInputMethodV2, ()> for WlState {
                 } else if let Some((text, cursor)) = state.pending_surrounding.take() {
                     state.surrounding = text;
                     state.cursor_byte = cursor;
+                }
+                if state.active {
+                    state.sync_cursor_probe(qh);
                 }
                 if state.active || prev_active {
                     state.report_ime_state_if_changed();
@@ -463,6 +550,8 @@ impl Dispatch<ZwpInputMethodV2, ()> for WlState {
                 state.activation_epoch = state.activation_epoch.wrapping_add(1);
                 state.pending_ime.clear();
                 state.inflight_ime = None;
+                state.cursor_probe.teardown();
+                state.sync_ime_zone(qh);
                 if state.active {
                     state.active = false;
                     state.pending_purpose = 0;
@@ -480,41 +569,4 @@ fn wenum_to_u32<T: Into<u32>>(v: WEnum<T>) -> u32 {
         WEnum::Value(val) => val.into(),
         WEnum::Unknown(raw) => raw,
     }
-}
-
-pub async fn run_phosh_osk0_dbus(
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
-) -> Result<(), String> {
-    struct PhoshOsk {
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
-        visible: Arc<AtomicBool>,
-    }
-
-    #[zbus::interface(name = "sm.puri.OSK0")]
-    impl PhoshOsk {
-        #[zbus(property)]
-        fn visible(&self) -> bool {
-            self.visible.load(Ordering::Relaxed)
-        }
-
-        fn set_visible(&self, value: bool) {
-            self.visible.store(value, Ordering::Relaxed);
-            let _ = self.host_tx.send(make_manual_ime_toggle(value));
-        }
-    }
-
-    let _conn = zbus::connection::Builder::session()
-        .name("sm.puri.OSK0")
-        .serve_at(
-            "/sm/puri/OSK0",
-            PhoshOsk {
-                host_tx,
-                visible: Arc::new(AtomicBool::new(false)),
-            },
-        )
-        .build()
-        .await
-        .map_err(|e| format!("connect session bus for sm.puri.OSK0: {e}"))?;
-    std::future::pending::<()>().await;
-    Ok(())
 }

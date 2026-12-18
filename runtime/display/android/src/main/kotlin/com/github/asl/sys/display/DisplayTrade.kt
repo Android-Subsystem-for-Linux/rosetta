@@ -198,6 +198,11 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
             session.setViewport(zoom, panX, panY)
         }
 
+        override fun setImeOcclusion(bottomFraction: Float) {
+            val session = activeSession() ?: return
+            session.setImeOcclusion(bottomFraction)
+        }
+
         override suspend fun setClipboard(mimeType: String, data: ByteArray) {
             val session = activeSession() ?: return
             session.setClipboard(mimeType, data)
@@ -301,6 +306,12 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
                     kmsActive = if (event.ready) kmsActive else false,
                     firstFramePresented = if (event.ready) firstFramePresented else false,
                     imeActive = if (event.ready) imeActive else false,
+                    imeHasCursorRect = if (event.ready) imeHasCursorRect else false,
+                    imeCursorX = if (event.ready) imeCursorX else 0f,
+                    imeCursorY = if (event.ready) imeCursorY else 0f,
+                    imeCursorWidth = if (event.ready) imeCursorWidth else 0f,
+                    imeCursorHeight = if (event.ready) imeCursorHeight else 0f,
+                    imeInsetsReserved = if (event.ready) imeInsetsReserved else false,
                     imeContentPurpose = if (event.ready) imeContentPurpose else 0,
                     idleInhibited = if (event.ready) idleInhibited else false,
                 )
@@ -321,6 +332,11 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
             is NativeDisplayEvent.ImeState -> updateState {
                 copy(
                     imeActive = event.active,
+                    imeHasCursorRect = event.active && event.hasCursorRect,
+                    imeCursorX = if (event.active && event.hasCursorRect) event.cursorX else 0f,
+                    imeCursorY = if (event.active && event.hasCursorRect) event.cursorY else 0f,
+                    imeCursorWidth = if (event.active && event.hasCursorRect) event.width else 0f,
+                    imeCursorHeight = if (event.active && event.hasCursorRect) event.height else 0f,
                     imeContentPurpose = event.contentPurpose,
                 )
             }
@@ -331,6 +347,9 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
             is NativeDisplayEvent.ManualImeToggle -> broadcast {
                 it.onManualImeToggle(event.show)
             }
+
+            is NativeDisplayEvent.ImeInsetsReserved ->
+                updateState { copy(imeInsetsReserved = event.reserved) }
         }
     }
 

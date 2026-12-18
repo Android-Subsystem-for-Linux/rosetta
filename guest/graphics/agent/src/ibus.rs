@@ -16,8 +16,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};
 
 use crate::proto::{
-    make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb, spawn_host_client,
-    utf16_delete_to_chars,
+    CursorRect, ReportedImeKey, make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb,
+    spawn_host_client, utf16_delete_to_chars,
 };
 
 pub async fn run_gnome_display_bridge(
@@ -26,6 +26,7 @@ pub async fn run_gnome_display_bridge(
 ) -> Result<(), String> {
     struct DisplayBridgeIface {
         host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        stage_size: Arc<Mutex<(i32, i32)>>,
     }
 
     #[zbus::interface(name = "org.asl.DisplayBridge")]
@@ -38,6 +39,47 @@ pub async fn run_gnome_display_bridge(
             let _ = self.host_tx.send(make_manual_ime_toggle(show));
         }
 
+        async fn report_stage_size(
+            &self,
+            #[zbus(connection)] conn: &zbus::Connection,
+            width: i32,
+            height: i32,
+        ) {
+            if width <= 0 || height <= 0 {
+                return;
+            }
+            let changed = {
+                let mut guard = self
+                    .stage_size
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *guard == (width, height) {
+                    false
+                } else {
+                    *guard = (width, height);
+                    true
+                }
+            };
+            if changed {
+                let _ = conn
+                    .call_method(
+                        Some("org.asl.IbusStageTarget"),
+                        "/org/asl/IbusStageTarget",
+                        Some("org.asl.IbusStageTarget"),
+                        "SetStageSize",
+                        &(width, height),
+                    )
+                    .await;
+            }
+        }
+
+        fn get_stage_size(&self) -> (i32, i32) {
+            *self
+                .stage_size
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
         #[zbus(signal)]
         async fn set_clipboard(
             emitter: &SignalEmitter<'_>,
@@ -48,7 +90,13 @@ pub async fn run_gnome_display_bridge(
 
     let conn = Builder::session()
         .name("org.asl.DisplayBridge")
-        .serve_at("/org/asl/DisplayBridge", DisplayBridgeIface { host_tx })
+        .serve_at(
+            "/org/asl/DisplayBridge",
+            DisplayBridgeIface {
+                host_tx,
+                stage_size: Arc::new(Mutex::new((0, 0))),
+            },
+        )
         .build()
         .await
         .map_err(|e| format!("connect session bus for org.asl.DisplayBridge: {e}"))?;
@@ -76,14 +124,35 @@ pub async fn run_gnome_display_bridge(
 #[derive(Default)]
 struct IbusEngineState {
     focused: bool,
+    has_raw_cursor: bool,
     cursor_x: i32,
     cursor_y: i32,
     cursor_w: i32,
     cursor_h: i32,
+    stage_size: Option<(i32, i32)>,
+    fallback_display_size: Option<(i32, i32)>,
     purpose: u32,
     hint: u32,
     surrounding: String,
     cursor_byte: usize,
+    reported: Option<ReportedImeKey>,
+}
+
+impl IbusEngineState {
+    fn normalized_cursor(&self) -> Option<CursorRect> {
+        if !self.focused || !self.has_raw_cursor {
+            return None;
+        }
+        let (sw, sh) = self.stage_size.or(self.fallback_display_size)?;
+        CursorRect::from_display_coords(
+            self.cursor_x,
+            self.cursor_y,
+            self.cursor_w,
+            self.cursor_h,
+            sw,
+            sh,
+        )
+    }
 }
 
 fn discover_ibus_address() -> Result<String, String> {
@@ -154,19 +223,20 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
     struct IbusEngine {
         host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
         state: Arc<Mutex<IbusEngineState>>,
+        debug: bool,
     }
 
     impl IbusEngine {
-        fn emit_state(&self, st: &IbusEngineState) {
-            let _ = self.host_tx.send(make_ime_state(
-                st.focused,
-                st.cursor_x,
-                st.cursor_y,
-                st.cursor_w,
-                st.cursor_h,
-                st.purpose,
-                st.hint,
-            ));
+        fn emit_state(&self, st: &mut IbusEngineState) {
+            let cursor = st.normalized_cursor();
+            let next = ReportedImeKey::new(st.focused, cursor, st.purpose, st.hint);
+            if st.reported == Some(next) {
+                return;
+            }
+            st.reported = Some(next);
+            let _ = self
+                .host_tx
+                .send(make_ime_state(st.focused, cursor, st.purpose, st.hint));
         }
     }
 
@@ -187,7 +257,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.focused = true;
-            self.emit_state(&st);
+            self.emit_state(&mut st);
         }
 
         fn focus_in_id(&self, _object_path: &str, _client: &str) {
@@ -200,7 +270,8 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.focused = false;
-            self.emit_state(&st);
+            st.has_raw_cursor = false;
+            self.emit_state(&mut st);
         }
 
         fn focus_out_id(&self, _object_path: &str) {
@@ -220,12 +291,19 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.has_raw_cursor = w > 0 || h > 0 || x > 0 || y > 0;
             st.cursor_x = x;
             st.cursor_y = y;
             st.cursor_w = w;
             st.cursor_h = h;
+            if self.debug {
+                eprintln!(
+                    "asl-guest-agent: ibus cursor=({x},{y},{w},{h}) stage={:?} fallback={:?}",
+                    st.stage_size, st.fallback_display_size
+                );
+            }
             if st.focused {
-                self.emit_state(&st);
+                self.emit_state(&mut st);
             }
         }
 
@@ -237,7 +315,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
             st.purpose = purpose;
             st.hint = hints;
             if st.focused {
-                self.emit_state(&st);
+                self.emit_state(&mut st);
             }
         }
 
@@ -284,6 +362,11 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
     let addr = discover_ibus_address()?;
     let mut host = spawn_host_client(socket_path);
     let state = Arc::new(Mutex::new(IbusEngineState::default()));
+    let debug = std::env::var_os("ASL_AGENT_DEBUG").is_some();
+
+    let stage_state = Arc::clone(&state);
+    let stage_tx = host.tx.clone();
+    tokio::spawn(watch_gnome_stage_size(stage_state, stage_tx));
 
     let conn = Builder::address(addr.as_str())
         .name("org.asl.IBus.Bridge")
@@ -293,6 +376,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
             IbusEngine {
                 host_tx: host.tx.clone(),
                 state: Arc::clone(&state),
+                debug,
             },
         )
         .build()
@@ -306,45 +390,137 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         .map_err(|e| format!("lookup ibus engine iface: {e}"))?;
 
     while let Some(msg) = host.rx.recv().await {
-        let pb::host_to_guest::Payload::ImeUpdate(upd) = msg else {
-            continue;
-        };
-        let (focused, surrounding, cursor_byte) = {
-            let st = state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (st.focused, st.surrounding.clone(), st.cursor_byte)
-        };
-        if !focused {
-            continue;
-        }
-        let emitter = engine_ref.signal_emitter();
-        if upd.delete_before_utf16 > 0 || upd.delete_after_utf16 > 0 {
-            let (offset, nchars) = utf16_delete_to_chars(
-                &surrounding,
-                cursor_byte,
-                upd.delete_before_utf16,
-                upd.delete_after_utf16,
-            );
-            if nchars > 0 {
-                let _ = IbusEngine::delete_surrounding_text(emitter, offset, nchars).await;
+        match msg {
+            pb::host_to_guest::Payload::DisplayConfig(cfg) => {
+                if cfg.width > 0 && cfg.height > 0 {
+                    let scale = if cfg.scale.is_finite() && cfg.scale > 0.0 {
+                        cfg.scale
+                    } else {
+                        1.0
+                    };
+                    let lw = (cfg.width as f32 / scale).round() as i32;
+                    let lh = (cfg.height as f32 / scale).round() as i32;
+                    if lw > 0 && lh > 0 {
+                        let mut st = state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        st.fallback_display_size = Some((lw, lh));
+                    }
+                }
             }
-        }
-        if !upd.preedit_text.is_empty() {
-            let chars = upd.preedit_text.chars().count() as u32;
-            let _ = IbusEngine::update_preedit_text(
-                emitter,
-                ibus_text_variant(&upd.preedit_text),
-                chars,
-                true,
-            )
-            .await;
-        } else if upd.clear_preedit {
-            let _ = IbusEngine::update_preedit_text(emitter, ibus_text_variant(""), 0, false).await;
-        }
-        if !upd.commit_text.is_empty() {
-            let _ = IbusEngine::commit_text(emitter, ibus_text_variant(&upd.commit_text)).await;
+            pb::host_to_guest::Payload::ClipboardSet(_)
+            | pb::host_to_guest::Payload::ImeOcclusion(_) => {}
+            pb::host_to_guest::Payload::ImeUpdate(upd) => {
+                let (focused, surrounding, cursor_byte) = {
+                    let st = state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (st.focused, st.surrounding.clone(), st.cursor_byte)
+                };
+                if !focused {
+                    continue;
+                }
+                let emitter = engine_ref.signal_emitter();
+                if upd.delete_before_utf16 > 0 || upd.delete_after_utf16 > 0 {
+                    let (offset, nchars) = utf16_delete_to_chars(
+                        &surrounding,
+                        cursor_byte,
+                        upd.delete_before_utf16,
+                        upd.delete_after_utf16,
+                    );
+                    if nchars > 0 {
+                        let _ = IbusEngine::delete_surrounding_text(emitter, offset, nchars).await;
+                    }
+                }
+                if !upd.preedit_text.is_empty() {
+                    let chars = upd.preedit_text.chars().count() as u32;
+                    let _ = IbusEngine::update_preedit_text(
+                        emitter,
+                        ibus_text_variant(&upd.preedit_text),
+                        chars,
+                        true,
+                    )
+                    .await;
+                } else if upd.clear_preedit {
+                    let _ =
+                        IbusEngine::update_preedit_text(emitter, ibus_text_variant(""), 0, false)
+                            .await;
+                }
+                if !upd.commit_text.is_empty() {
+                    let _ =
+                        IbusEngine::commit_text(emitter, ibus_text_variant(&upd.commit_text)).await;
+                }
+            }
         }
     }
     Ok(())
+}
+
+async fn watch_gnome_stage_size(
+    state: Arc<Mutex<IbusEngineState>>,
+    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+) {
+    fn apply_stage_size(
+        state: &Arc<Mutex<IbusEngineState>>,
+        host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
+        w: i32,
+        h: i32,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut st = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.stage_size = Some((w, h));
+        if st.focused {
+            let cursor = st.normalized_cursor();
+            let next = ReportedImeKey::new(st.focused, cursor, st.purpose, st.hint);
+            if st.reported != Some(next) {
+                st.reported = Some(next);
+                let _ = host_tx.send(make_ime_state(st.focused, cursor, st.purpose, st.hint));
+            }
+        }
+    }
+
+    struct StageTarget {
+        state: Arc<Mutex<IbusEngineState>>,
+        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    }
+
+    #[zbus::interface(name = "org.asl.IbusStageTarget")]
+    impl StageTarget {
+        fn set_stage_size(&self, width: i32, height: i32) {
+            apply_stage_size(&self.state, &self.host_tx, width, height);
+        }
+    }
+
+    let target = StageTarget {
+        state: Arc::clone(&state),
+        host_tx: host_tx.clone(),
+    };
+    let Ok(session) = Builder::session()
+        .name("org.asl.IbusStageTarget")
+        .serve_at("/org/asl/IbusStageTarget", target)
+        .build()
+        .await
+    else {
+        return;
+    };
+
+    if let Ok(reply) = session
+        .call_method(
+            Some("org.asl.DisplayBridge"),
+            "/org/asl/DisplayBridge",
+            Some("org.asl.DisplayBridge"),
+            "GetStageSize",
+            &(),
+        )
+        .await
+        && let Ok((w, h)) = reply.body().deserialize::<(i32, i32)>()
+    {
+        apply_stage_size(&state, &host_tx, w, h);
+    }
+
+    std::future::pending::<()>().await;
 }

@@ -4,6 +4,7 @@
 mod keyboard;
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use crate::evdev::{
     ABS_X, ABS_Y, BTN_EXTRA, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, DEV_ABS_MOUSE,
@@ -30,6 +31,18 @@ const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
     (BUTTON_FORWARD, BTN_EXTRA),
 ];
 
+const FALLBACK_TOUCH_MAX_AGE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImeViewportInput {
+    pub occluded_bottom_px: i32,
+    pub cutout_top_px: i32,
+    pub has_cursor_rect: bool,
+    pub cursor_top: f32,
+    pub cursor_bottom: f32,
+    pub insets_reserved: bool,
+}
+
 pub struct InputEngine {
     touch_mode: TouchMode,
     one_shot_right_click: bool,
@@ -44,6 +57,9 @@ pub struct InputEngine {
     last_abs_mouse_buttons: i32,
     wheel_rem_v: i32,
     wheel_rem_h: i32,
+    pub(super) last_touch_anchor: Option<(f32, Instant)>,
+    pub(super) ime_fallback_anchor_y: Option<f32>,
+    last_ime_input: Option<ImeViewportInput>,
 }
 
 impl Default for InputEngine {
@@ -68,6 +84,9 @@ impl InputEngine {
             last_abs_mouse_buttons: 0,
             wheel_rem_v: 0,
             wheel_rem_h: 0,
+            last_touch_anchor: None,
+            ime_fallback_anchor_y: None,
+            last_ime_input: None,
         }
     }
 
@@ -138,8 +157,73 @@ impl InputEngine {
         self.viewport.set_zoom_centered(zoom, ui);
     }
 
+    pub fn reset_session_viewport(&mut self, ui: &mut dyn UiEventSink) {
+        self.last_touch_anchor = None;
+        self.ime_fallback_anchor_y = None;
+        self.last_ime_input = None;
+        self.viewport.reset_all(None, ui);
+    }
+
     pub fn reset_viewport(&mut self, ui: &mut dyn UiEventSink) {
-        self.viewport.update(1.0, 0.0, 0.0, ui);
+        self.last_touch_anchor = None;
+        self.ime_fallback_anchor_y = None;
+        // Preserve live cursor IME lift across orientation/surface resets and zoom resets so a
+        // rotation race between Compose insets and SurfaceView.surfaceChanged cannot drop the
+        // lifted viewport back under the keyboard.
+        let preserve_ime = self.last_ime_input.and_then(|last| {
+            (last.occluded_bottom_px > 0 && last.has_cursor_rect && !last.insets_reserved)
+                .then_some((
+                    last.occluded_bottom_px,
+                    last.cutout_top_px,
+                    (last.cursor_top, last.cursor_bottom),
+                ))
+        });
+        self.viewport.reset_all(preserve_ime, ui);
+    }
+
+    pub(super) fn fresh_touch_anchor_y(&self) -> Option<f32> {
+        self.last_touch_anchor
+            .filter(|(_, at)| at.elapsed() <= FALLBACK_TOUCH_MAX_AGE)
+            .map(|(y, _)| y)
+    }
+
+    /// Updates automatic vertical IME viewport panning using either the guest's live cursor
+    /// bounds (`[cursor_top, cursor_bottom]` in normalized display space) or, when unavailable and
+    /// the guest compositor has not reserved its own IME insets, the recent tapped position.
+    pub fn update_ime_viewport(&mut self, input: ImeViewportInput, ui: &mut dyn UiEventSink) {
+        self.last_ime_input = Some(input);
+        if input.occluded_bottom_px <= 0 {
+            self.ime_fallback_anchor_y = None;
+            self.viewport
+                .update_ime_pan(0, input.cutout_top_px, None, ui);
+            return;
+        }
+        let cursor_range = if input.insets_reserved {
+            self.ime_fallback_anchor_y = None;
+            None
+        } else if input.has_cursor_rect {
+            self.ime_fallback_anchor_y = None;
+            Some((input.cursor_top, input.cursor_bottom))
+        } else {
+            if self.ime_fallback_anchor_y.is_none() {
+                self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
+            }
+            self.ime_fallback_anchor_y.map(|anchor_y| {
+                let half_line = (14.0 * self.viewport.px_per_dp()
+                    / self.viewport.height.max(1) as f32)
+                    .min(0.08);
+                (
+                    (anchor_y - half_line).max(0.0),
+                    (anchor_y + half_line).min(1.0),
+                )
+            })
+        };
+        self.viewport.update_ime_pan(
+            input.occluded_bottom_px,
+            input.cutout_top_px,
+            cursor_range,
+            ui,
+        );
     }
 
     pub fn next_deadline_ms(&self) -> Option<i64> {
@@ -169,6 +253,16 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
+        if sample.action == MOTION_ACTION_DOWN
+            && sample.points.len() == 1
+            && matches!(
+                self.touch_mode,
+                TouchMode::Multitouch | TouchMode::TouchPointer
+            )
+            && let Some(p) = sample.points.first()
+        {
+            self.last_touch_anchor = Some((self.viewport.norm_y_f32(p.y), Instant::now()));
+        }
         let swipe = match self.touch_mode {
             TouchMode::Multitouch => self.multitouch.process(
                 sample,
@@ -178,6 +272,7 @@ impl InputEngine {
                 ui,
             ),
             TouchMode::Touchpad | TouchMode::TouchPointer => {
+                let prev_zoom = self.viewport.zoom;
                 let outcome = self.pointer.process(
                     self.touch_mode,
                     sample,
@@ -186,6 +281,13 @@ impl InputEngine {
                     packets,
                     ui,
                 );
+                if prev_zoom > crate::gesture::ZOOM_ACTIVE_EPS
+                    && self.viewport.zoom <= crate::gesture::ZOOM_ACTIVE_EPS
+                    && let Some(last) = self.last_ime_input
+                    && last.occluded_bottom_px > 0
+                {
+                    self.update_ime_viewport(last, ui);
+                }
                 if let Some((dv, dh)) = outcome.scroll_delta {
                     self.emit_wheel(dv, dh, sample.time_ms, packets);
                 }

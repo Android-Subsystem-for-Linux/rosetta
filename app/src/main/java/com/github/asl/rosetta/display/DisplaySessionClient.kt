@@ -229,6 +229,10 @@ internal class DisplaySessionClient(
         send { it.setViewport(zoom, panX, panY) }
     }
 
+    fun setImeOcclusion(bottomFraction: Float) {
+        send { it.setImeOcclusion(bottomFraction) }
+    }
+
     suspend fun setClipboard(mimeType: String, data: ByteArray): Boolean {
         val target = endpoint ?: return false
         return try {

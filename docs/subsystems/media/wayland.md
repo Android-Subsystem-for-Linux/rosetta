@@ -49,7 +49,20 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`libasl.display.activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
+Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/display/activity-native`（`libasl.display.activity.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
+
+## 软键盘输入框避让（自动抬升与原生安全区）
+
+当 Android 软键盘及底部辅助键栏（`DisplayExtraKeysBar`）展开时，显示栈根据客体桌面能力自动选择零重排的宿主 GPU 视口垂直抬升（120 Hz 平滑过渡，触控坐标自动反向对齐）或客体合成器原生 `exclusive_zone` 工作区收缩，避免输入框与光标被遮挡：
+
+| 客体环境 / 协议 | 光标定位与避让机制 | 宿主视口行为 |
+| --- | --- | --- |
+| **GNOME Shell（`mutter`）** | `--ibus` 接收 IBus `SetCursorLocation` 屏幕坐标，配合扩展 `asl-bridge@asl.local` 上报的 `global.stage` 逻辑尺寸归一化上报 `ImeState.cursor_*` | 宿主以 1.0× 垂直视口平移（`pan_y`）抬升画面，留出 24 dp 底边距并保留顶部挖孔安全区 |
+| **Plasma Mobile（`kwin_wayland` 6）** | `--kwin-im` 映射 1×1 零输入透明 `zwp_input_panel_surface_v1`（`set_overlay_panel`），由 KWin 6 脚本 `asl-cursor-tracker.js` 经 `org.asl.CursorTracker` 回传 KWin 定位的全局逻辑坐标与 `virtualScreenSize` | 宿主垂直视口抬升（横屏旋转时按新高度重算并保持抬升） |
+| **wlroots（Sway / Hyprland / labwc）** | `--desktop` 通过 `wp_viewporter` 映射全屏零输入透明 `zwp_input_popup_surface_v2` 探测 `text_input_rectangle` 全局逻辑坐标 | 收到 `text_input_rectangle` 后由宿主垂直视口抬升 |
+| **Phosh（`phoc`）** | `phoc` 不实现 `zwp_input_popup_surface_v2`，由 `asl-guest-agent` 依据宿主下发的 `ImeOcclusion` 底部遮挡比例映射底部零输入透明 `zwlr_layer_surface_v1` 独占区（`exclusive_zone`）并上报 `ImeInsetsState(reserved=true)`，原生收缩应用窗口与终端 | 竖屏宿主退让（`pan_y = 0`）杜绝与 Xwayland 窗口双重抬升；紧凑横屏可用高度不足 260 逻辑像素时客体自动撤回独占区，交由宿主视口抬升 |
+| **Xwayland（`@im=asl`）** | 内嵌纯 Rust XIM 服务通过 `x11rb` `translate_coordinates` 将 `PreeditSpot` 换算为根窗口坐标并补齐基线下沿余量 | 宿主垂直视口抬升（Phosh 独占区生效时退让） |
+| **无 IME / 终端 / 游戏等回退** | 未上报光标矩形且客体未保留独占区时，取 5 秒内的最近单指触控点作为回退锚点 | 宿主按锚点抬升并限制底边不越过键盘上沿，键盘关闭后立即复位 |
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 
@@ -58,9 +71,9 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 | 子模式 | 协议与职责 | 适用场景 |
 | --- | --- | --- |
 | `--session-broker` | 在容器级 system D-Bus 注册最小 `org.freedesktop.login1`（`Manager`/`Seat`/`Session`、`TakeControl` 与限定白名单 `/dev/dri/card0` + `/dev/input/event0..3` 的 `TakeDevice`），生成 `/run/systemd/{seats,sessions,users}` 与 `/run/systemd/journal/stdout` 流转发（不创建 `/run/systemd/system`） | 所有无 systemd 容器内的 `libseat` / `wlroots` / `KWin` / `Mutter` 会话引导 |
-| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交，经单在途提交队列、纯提交合并与 `wl_display.sync` 屏障防合成器 `done` serial 竞态丢字，仅在状态变化时上报宿主）+ `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl`） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
-| `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` 直连 `AgentBridge` 桥接 Android 输入法 | Plasma Mobile / `kwin_wayland` |
-| `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑与提交）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成剪贴板与防休眠同步 | GNOME Shell / `mutter` |
+| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交，经单在途提交队列、纯提交合并与 `wl_display.sync` 屏障防合成器 `done` serial 竞态丢字，仅在状态变化时上报宿主）+ `zwp_input_popup_surface_v2` 全屏透明光标探测 / `zwlr_layer_surface_v1` 底部独占区回退 + `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl` 含根坐标光标追踪） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
+| `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` + 透明 `zwp_input_panel_v1` + KWin 6 脚本 `asl-cursor-tracker.js` 直连 `AgentBridge` 桥接 Android 输入法与光标坐标 | Plasma Mobile / `kwin_wayland` |
+| `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑、提交与光标位置上报）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成舞台尺寸、剪贴板与防休眠同步 | GNOME Shell / `mutter` |
 
 ## 桌面启动脚本
 

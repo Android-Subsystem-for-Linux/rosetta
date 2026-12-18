@@ -118,6 +118,8 @@ internal class DisplayController(
             suppressHud = suppressHud,
             transitionCovering = transitionCovering,
             onCutoutInsetsChanged = ::forwardCutoutInsets,
+            onImeViewportChanged = ::forwardImeViewport,
+            onImeOcclusionChanged = ::forwardImeOcclusion,
             actions = actions,
         )
     }
@@ -145,6 +147,7 @@ internal class DisplayController(
     fun applyImmersiveBars() = bars.enterImmersive()
 
     fun prepareExit() {
+        sessionClient.setImeOcclusion(0f)
         activityBridge.setDisplayActive(false)
         activityBridge.hideSoftKeyboard()
     }
@@ -295,6 +298,27 @@ internal class DisplayController(
 
     private fun forwardCutoutInsets(insets: SafeInsets) {
         sessionClient.updateSafeInsets(insets)
+    }
+
+    private fun forwardImeViewport(
+        occludedBottomPx: Int,
+        cutoutTopPx: Int,
+        hasCursorRect: Boolean,
+        cursorTopNorm: Float,
+        cursorBottomNorm: Float,
+    ) {
+        activityBridge.updateImeViewport(
+            occludedBottomPx,
+            cutoutTopPx,
+            hasCursorRect,
+            cursorTopNorm,
+            cursorBottomNorm,
+            uiState.displayState.imeInsetsReserved,
+        )
+    }
+
+    private fun forwardImeOcclusion(bottomFraction: Float) {
+        sessionClient.setImeOcclusion(bottomFraction)
     }
 
     private fun setSoftKeyboardOpen(open: Boolean) {

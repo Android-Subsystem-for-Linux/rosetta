@@ -4,6 +4,8 @@
 pub const MIN_ZOOM: f32 = 1.0;
 pub const MAX_ZOOM: f32 = 4.0;
 pub const ZOOM_EPSILON: f32 = 1.001;
+pub const PAN_EPSILON: f32 = 1e-4;
+pub const MAX_PAN_Y: f32 = 0.95;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayViewport {
@@ -24,25 +26,31 @@ impl Default for DisplayViewport {
 
 impl DisplayViewport {
     pub fn clamped(zoom: f32, pan_x: f32, pan_y: f32) -> Self {
-        let z = if zoom.is_finite() {
+        let raw_z = if zoom.is_finite() {
             zoom.clamp(MIN_ZOOM, MAX_ZOOM)
         } else {
             MIN_ZOOM
         };
-        if z <= ZOOM_EPSILON {
-            return Self::default();
-        }
-        let max_pan = (1.0 - 1.0 / z).max(0.0);
-        let px = if pan_x.is_finite() {
-            pan_x.clamp(0.0, max_pan)
+        let z = if raw_z <= ZOOM_EPSILON {
+            MIN_ZOOM
+        } else {
+            raw_z
+        };
+        let max_pan_x = (1.0 - 1.0 / z).max(0.0);
+        let raw_px = if pan_x.is_finite() {
+            pan_x.clamp(0.0, max_pan_x)
         } else {
             0.0
         };
-        let py = if pan_y.is_finite() {
-            pan_y.clamp(0.0, max_pan)
+        let px = if raw_px <= PAN_EPSILON { 0.0 } else { raw_px };
+        // Vertical pan is permitted even at 1.0x zoom so the host can lift the desktop above an
+        // active Android soft keyboard without resizing guest windows.
+        let raw_py = if pan_y.is_finite() {
+            pan_y.clamp(0.0, MAX_PAN_Y)
         } else {
             0.0
         };
+        let py = if raw_py <= PAN_EPSILON { 0.0 } else { raw_py };
         Self {
             zoom: z,
             pan_x: px,
@@ -50,8 +58,8 @@ impl DisplayViewport {
         }
     }
 
-    pub fn is_zoomed(self) -> bool {
-        self.zoom > ZOOM_EPSILON
+    pub fn is_identity(self) -> bool {
+        self.zoom <= ZOOM_EPSILON && self.pan_x <= PAN_EPSILON && self.pan_y <= PAN_EPSILON
     }
 }
 
@@ -121,7 +129,7 @@ pub fn transform_layer(
     fb_height: i32,
     viewport: DisplayViewport,
 ) -> Option<LayerGeometry> {
-    if !viewport.is_zoomed() {
+    if viewport.is_identity() {
         return clip_layer_to_bounds(layer, fb_width, fb_height);
     }
     if fb_width <= 0 || fb_height <= 0 {
@@ -212,7 +220,7 @@ pub fn apply_viewport_layers(
     fb_height: i32,
     viewport: DisplayViewport,
 ) -> Vec<AslComposeLayer> {
-    if !viewport.is_zoomed() {
+    if viewport.is_identity() {
         return layers;
     }
     let mut out = Vec::with_capacity(layers.len());

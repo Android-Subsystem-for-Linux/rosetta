@@ -114,10 +114,11 @@ pub enum NativeDisplayEvent {
     },
     ImeState {
         active: bool,
-        cursor_x: i32,
-        cursor_y: i32,
-        width: i32,
-        height: i32,
+        has_cursor_rect: bool,
+        cursor_x: f32,
+        cursor_y: f32,
+        width: f32,
+        height: f32,
         content_purpose: i32,
         content_hint: i32,
     },
@@ -126,6 +127,9 @@ pub enum NativeDisplayEvent {
     },
     ManualImeToggle {
         show: bool,
+    },
+    ImeInsetsReserved {
+        reserved: bool,
     },
 }
 
@@ -378,6 +382,12 @@ impl NativeDisplaySession {
     pub fn set_viewport(&self, zoom: f32, pan_x: f32, pan_y: f32) {
         if let Some(running) = self.running() {
             running.presenter.set_viewport(zoom, pan_x, pan_y);
+        }
+    }
+
+    pub fn set_ime_occlusion(&self, bottom_fraction: f32) {
+        if let Some(running) = self.running() {
+            running.with_agent(|agent| agent.set_ime_occlusion(bottom_fraction));
         }
     }
 

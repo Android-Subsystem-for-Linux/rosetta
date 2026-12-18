@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
+use crate::engine::ImeViewportInput;
 use crate::types::{ActivityUiEvent, SafeInsets, TouchMode};
 
 /// Control handle for configuring `libasl.display.activity.so` and collecting low-frequency UI events.
@@ -41,6 +42,7 @@ impl DisplayActivityBridge {
             let now = monotonic_ms();
             RuntimeState::global().with_engine(|engine, pkts, ui| {
                 engine.release_all(now, pkts, ui);
+                engine.reset_session_viewport(ui);
             });
             RuntimeState::global().post_cmd(ActivityCmd::HideSoftKeyboard);
         } else {
@@ -98,6 +100,28 @@ impl DisplayActivityBridge {
 
     pub fn reset_viewport(&self) {
         RuntimeState::global().with_engine(|engine, _, ui| engine.reset_viewport(ui));
+    }
+
+    pub fn update_ime_viewport(
+        &self,
+        occluded_bottom_px: i32,
+        cutout_top_px: i32,
+        has_cursor_rect: bool,
+        cursor_top: f32,
+        cursor_bottom: f32,
+        insets_reserved: bool,
+    ) {
+        let input = ImeViewportInput {
+            occluded_bottom_px,
+            cutout_top_px,
+            has_cursor_rect,
+            cursor_top,
+            cursor_bottom,
+            insets_reserved,
+        };
+        RuntimeState::global().with_engine(|engine, _, ui| {
+            engine.update_ime_viewport(input, ui);
+        });
     }
 
     pub fn send_scroll(&self, delta_v_hi_res: i32, delta_h_hi_res: i32) {

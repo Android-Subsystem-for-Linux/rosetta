@@ -23,6 +23,13 @@ pub enum ThreeFingerSwipe {
     PrevWindow,
 }
 
+const IME_BOTTOM_MARGIN_DP: f32 = 24.0;
+const IME_TOP_MARGIN_DP: f32 = 16.0;
+const IME_MIN_LINE_DP: f32 = 24.0;
+const IME_MAX_CARET_BAND_DP: f32 = 64.0;
+const IME_HYSTERESIS_PX: f32 = 4.0;
+const MAX_IME_OCCLUDED_FRAC: f32 = 0.92;
+
 /// Viewport geometry & zoom/pan state shared by touch, pointer, and mouse mappers.
 #[derive(Clone, Copy, Debug)]
 pub struct Viewport {
@@ -32,6 +39,8 @@ pub struct Viewport {
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
+    pub ime_occluded_frac: f32,
+    pub ime_pan_y: f32,
 }
 
 impl Default for Viewport {
@@ -43,6 +52,8 @@ impl Default for Viewport {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            ime_occluded_frac: 0.0,
+            ime_pan_y: 0.0,
         }
     }
 }
@@ -52,40 +63,102 @@ impl Viewport {
         self.density.max(1.0)
     }
 
+    pub fn max_pan_y_for(&self, zoom: f32) -> f32 {
+        let visible_frac = (1.0 - self.ime_occluded_frac.clamp(0.0, MAX_IME_OCCLUDED_FRAC))
+            .max(1.0 - MAX_IME_OCCLUDED_FRAC);
+        (1.0 - visible_frac / zoom.max(1.0)).max(0.0)
+    }
+
+    pub fn max_pan_y(&self) -> f32 {
+        self.max_pan_y_for(self.zoom)
+    }
+
+    pub fn effective_pan_y(&self) -> f32 {
+        (self.pan_y + self.ime_pan_y).clamp(0.0, self.max_pan_y())
+    }
+
     pub fn norm_x(&self, x: f32) -> i32 {
         let w = self.width.max(1) as f32;
         let norm = self.pan_x + (x / w) / self.zoom;
         (norm * ABS_MAX as f32).round().clamp(0.0, ABS_MAX as f32) as i32
     }
 
-    pub fn norm_y(&self, y: f32) -> i32 {
+    pub fn norm_y_f32(&self, y: f32) -> f32 {
         let h = self.height.max(1) as f32;
-        let norm = self.pan_y + (y / h) / self.zoom;
-        (norm * ABS_MAX as f32).round().clamp(0.0, ABS_MAX as f32) as i32
+        (self.effective_pan_y() + (y / h) / self.zoom).clamp(0.0, 1.0)
+    }
+
+    pub fn norm_y(&self, y: f32) -> i32 {
+        (self.norm_y_f32(y) * ABS_MAX as f32)
+            .round()
+            .clamp(0.0, ABS_MAX as f32) as i32
     }
 
     pub fn update(&mut self, zoom: f32, pan_x: f32, pan_y: f32, ui: &mut dyn UiEventSink) {
+        let prev_zoom = self.zoom;
+        let prev_pan_x = self.pan_x;
+        let prev_eff_y = self.effective_pan_y();
+
         let next_zoom = zoom.clamp(1.0, MAX_VIEWPORT_ZOOM);
-        let max_pan = (1.0 - 1.0 / next_zoom).max(0.0);
+        let max_pan_x = (1.0 - 1.0 / next_zoom).max(0.0);
+        let max_pan_y = self.max_pan_y_for(next_zoom);
         let (next_pan_x, next_pan_y) = if next_zoom <= ZOOM_ACTIVE_EPS {
             (0.0, 0.0)
         } else {
-            (pan_x.clamp(0.0, max_pan), pan_y.clamp(0.0, max_pan))
+            (pan_x.clamp(0.0, max_pan_x), pan_y.clamp(0.0, max_pan_y))
         };
-        if (next_zoom - self.zoom).abs() < f32::EPSILON
-            && (next_pan_x - self.pan_x).abs() < f32::EPSILON
-            && (next_pan_y - self.pan_y).abs() < f32::EPSILON
-        {
-            return;
-        }
+        let next_ime_pan_y = if next_zoom > ZOOM_ACTIVE_EPS {
+            // User manually panned/zoomed; absorb pan into base `pan_y` so auto-pan does not fight it.
+            0.0
+        } else {
+            self.ime_pan_y.clamp(0.0, max_pan_y)
+        };
         self.zoom = next_zoom;
         self.pan_x = next_pan_x;
         self.pan_y = next_pan_y;
+        self.ime_pan_y = next_ime_pan_y;
+
+        let next_eff_y = self.effective_pan_y();
+        if (next_zoom - prev_zoom).abs() < 1e-5
+            && (next_pan_x - prev_pan_x).abs() < 1e-5
+            && (next_eff_y - prev_eff_y).abs() < 1e-5
+        {
+            return;
+        }
         ui.emit_ui(ActivityUiEvent::ViewportChanged {
-            zoom: next_zoom,
-            pan_x: next_pan_x,
-            pan_y: next_pan_y,
+            zoom: self.zoom,
+            pan_x: self.pan_x,
+            pan_y: next_eff_y,
         });
+    }
+
+    pub fn reset_all(
+        &mut self,
+        preserve_ime: Option<(i32, i32, (f32, f32))>,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let prev_zoom = self.zoom;
+        let prev_pan_x = self.pan_x;
+        let prev_eff_y = self.effective_pan_y();
+        self.zoom = 1.0;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.ime_occluded_frac = 0.0;
+        self.ime_pan_y = 0.0;
+        if let Some((occluded_bottom_px, cutout_top_px, cursor_range)) = preserve_ime {
+            self.apply_ime_pan(occluded_bottom_px, cutout_top_px, Some(cursor_range));
+        }
+        let next_eff_y = self.effective_pan_y();
+        if (prev_zoom - 1.0).abs() >= 1e-5
+            || prev_pan_x.abs() >= 1e-5
+            || (next_eff_y - prev_eff_y).abs() >= 1e-5
+        {
+            ui.emit_ui(ActivityUiEvent::ViewportChanged {
+                zoom: 1.0,
+                pan_x: 0.0,
+                pan_y: next_eff_y,
+            });
+        }
     }
 
     pub fn set_zoom_centered(&mut self, zoom: f32, ui: &mut dyn UiEventSink) {
@@ -95,8 +168,82 @@ impl Viewport {
             return;
         }
         let cx = self.pan_x + 0.5 / self.zoom;
-        let cy = self.pan_y + 0.5 / self.zoom;
+        let cy = self.effective_pan_y() + 0.5 / self.zoom;
         self.update(target, cx - 0.5 / target, cy - 0.5 / target, ui);
+    }
+
+    fn apply_ime_pan(
+        &mut self,
+        occluded_bottom_px: i32,
+        cutout_top_px: i32,
+        cursor_range: Option<(f32, f32)>,
+    ) {
+        let h = self.height.max(1) as f32;
+        if occluded_bottom_px <= 0 {
+            self.ime_occluded_frac = 0.0;
+            self.ime_pan_y = 0.0;
+            self.pan_y = self.pan_y.clamp(0.0, self.max_pan_y());
+            return;
+        }
+        let d = self.px_per_dp();
+        let occ_px = (occluded_bottom_px as f32).clamp(0.0, h * MAX_IME_OCCLUDED_FRAC);
+        self.ime_occluded_frac = occ_px / h;
+        let max_y = self.max_pan_y();
+        self.pan_y = self.pan_y.clamp(0.0, max_y);
+        let max_ime_pan = (max_y - self.pan_y).max(0.0);
+
+        let target = match cursor_range {
+            Some((raw_top, raw_bottom)) if raw_top.is_finite() && raw_bottom.is_finite() => {
+                let min_line = (IME_MIN_LINE_DP * d / h).min(0.15);
+                let max_band = (IME_MAX_CARET_BAND_DP * d / h).max(min_line);
+                let c_bottom = raw_bottom.max(raw_top + min_line).clamp(0.0, 1.0);
+                let c_top = raw_top.clamp(0.0, c_bottom).max(c_bottom - max_band);
+
+                let visible_bottom = h - occ_px;
+                let visible_top = (cutout_top_px.max(0) as f32) + IME_TOP_MARGIN_DP * d;
+                let bottom_margin = IME_BOTTOM_MARGIN_DP * d;
+
+                let screen_bottom = (c_bottom - self.pan_y) * self.zoom * h;
+                let screen_top = (c_top - self.pan_y) * self.zoom * h;
+                let overflow_px = (screen_bottom + bottom_margin) - visible_bottom;
+                if overflow_px <= 0.0 {
+                    0.0
+                } else {
+                    let max_preserve_top = (screen_top - visible_top).max(0.0);
+                    let shift_px = overflow_px.min(max_preserve_top);
+                    (shift_px / (self.zoom * h)).clamp(0.0, max_ime_pan)
+                }
+            }
+            _ => 0.0,
+        };
+
+        let delta_px = ((target - self.ime_pan_y) * self.zoom * h).abs();
+        self.ime_pan_y = if target <= 1e-5 || delta_px >= IME_HYSTERESIS_PX {
+            target
+        } else {
+            self.ime_pan_y.min(max_ime_pan)
+        };
+    }
+
+    /// Updates automatic vertical IME pan so `cursor_range` (`[top_norm, bottom_norm]`) remains
+    /// clearly visible above the bottom `occluded_bottom_px` band (soft keyboard + extra keys).
+    pub fn update_ime_pan(
+        &mut self,
+        occluded_bottom_px: i32,
+        cutout_top_px: i32,
+        cursor_range: Option<(f32, f32)>,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let prev_eff_y = self.effective_pan_y();
+        self.apply_ime_pan(occluded_bottom_px, cutout_top_px, cursor_range);
+        let next_eff_y = self.effective_pan_y();
+        if (next_eff_y - prev_eff_y).abs() >= 1e-5 {
+            ui.emit_ui(ActivityUiEvent::ViewportChanged {
+                zoom: self.zoom,
+                pan_x: self.pan_x,
+                pan_y: next_eff_y,
+            });
+        }
     }
 }
 

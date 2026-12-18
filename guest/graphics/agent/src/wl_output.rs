@@ -97,6 +97,29 @@ impl OutputManager {
         self.manager.is_some()
     }
 
+    /// Returns the primary output's current logical dimensions `(width, height)` in compositor
+    /// coordinates, accounting for output scale and 90/270-degree transforms.
+    pub(crate) fn logical_size(&self) -> Option<(i32, i32)> {
+        let primary_id = self.pick_primary_head_id()?;
+        let head = self.heads.get(&primary_id)?;
+        let mode_id = head.current_mode_id?;
+        let mode = self.modes.get(&mode_id)?;
+        if mode.width <= 0 || mode.height <= 0 {
+            return None;
+        }
+        let scale = if head.scale > 0.0 { head.scale } else { 1.0 };
+        let (pw, ph) = match head.transform {
+            wl_output::Transform::_90
+            | wl_output::Transform::_270
+            | wl_output::Transform::Flipped90
+            | wl_output::Transform::Flipped270 => (mode.height, mode.width),
+            _ => (mode.width, mode.height),
+        };
+        let lw = (f64::from(pw) / scale).round() as i32;
+        let lh = (f64::from(ph) / scale).round() as i32;
+        (lw > 0 && lh > 0).then_some((lw, lh))
+    }
+
     pub(crate) fn bind(&mut self, mgr: ZwlrOutputManagerV1) {
         self.manager = Some(mgr);
         let _ = self.host_tx.send(make_output_manager_state(true));
@@ -227,6 +250,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for WlState {
             zwlr_output_manager_v1::Event::Done { serial } => {
                 state.output.serial = Some(serial);
                 state.output.maybe_apply(qh);
+                state.sync_cursor_probe(qh);
             }
             zwlr_output_manager_v1::Event::Finished => {
                 state.output.manager = None;

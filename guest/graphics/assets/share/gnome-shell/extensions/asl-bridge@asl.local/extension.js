@@ -15,6 +15,10 @@ const IFACE_XML = `
     <method name="ReportManualImeToggle">
       <arg type="b" direction="in" name="show"/>
     </method>
+    <method name="ReportStageSize">
+      <arg type="i" direction="in" name="width"/>
+      <arg type="i" direction="in" name="height"/>
+    </method>
     <signal name="SetClipboard">
       <arg type="s" name="mime_type"/>
       <arg type="ay" name="data"/>
@@ -75,9 +79,48 @@ export default class AslBridgeExtension extends Extension {
         Main.keyboard.open = () => {
             this._proxy.ReportManualImeToggleRemote(true);
         };
+
+        this._lastStageWidth = 0;
+        this._lastStageHeight = 0;
+        this._reportStageSize();
+        this._nameOwnerId = this._proxy.connect('notify::g-name-owner', () => {
+            if (this._proxy.g_name_owner) {
+                this._lastStageWidth = 0;
+                this._lastStageHeight = 0;
+                this._reportStageSize();
+            }
+        });
+        this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
+            this._reportStageSize();
+        });
+        this._stageAllocId = global.stage.connect('notify::allocation', () => {
+            this._reportStageSize();
+        });
+    }
+
+    _reportStageSize() {
+        if (!this._proxy)
+            return;
+        const w = Math.round(global.stage.width);
+        const h = Math.round(global.stage.height);
+        if (w <= 0 || h <= 0)
+            return;
+        if (w === this._lastStageWidth && h === this._lastStageHeight)
+            return;
+        this._lastStageWidth = w;
+        this._lastStageHeight = h;
+        this._proxy.ReportStageSizeRemote(w, h);
     }
 
     disable() {
+        if (this._stageAllocId) {
+            global.stage.disconnect(this._stageAllocId);
+            this._stageAllocId = 0;
+        }
+        if (this._monitorsChangedId) {
+            Main.layoutManager.disconnect(this._monitorsChangedId);
+            this._monitorsChangedId = 0;
+        }
         if (this._suppressTimerId) {
             GLib.source_remove(this._suppressTimerId);
             this._suppressTimerId = 0;
@@ -90,6 +133,10 @@ export default class AslBridgeExtension extends Extension {
         if (this._ownerChangedId) {
             global.display.get_selection().disconnect(this._ownerChangedId);
             this._ownerChangedId = 0;
+        }
+        if (this._nameOwnerId && this._proxy) {
+            this._proxy.disconnect(this._nameOwnerId);
+            this._nameOwnerId = 0;
         }
         if (this._proxy && this._setClipSignal) {
             this._proxy.disconnectSignal(this._setClipSignal);
