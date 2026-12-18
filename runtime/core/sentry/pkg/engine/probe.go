@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/containerd/containerd/v2/core/remotes/docker/auth"
 )
 
 const (
@@ -271,13 +272,13 @@ func probeRegistry(
 	_, _ = io.Copy(io.Discard, io.LimitReader(v2Resp.Body, 64<<10))
 	_ = v2Resp.Body.Close()
 
-	wwwAuth := v2Resp.Header.Get("Www-Authenticate")
+	challenges := auth.ParseAuthHeader(v2Resp.Header)
 	switch {
 	case v2Resp.StatusCode == http.StatusOK:
 		res.Steps = append(res.Steps, RegistryProbeStep{
 			Name: "v2", Status: "ok", DurationMs: v2Dur.Milliseconds(), Detail: "200 OK",
 		})
-	case v2Resp.StatusCode == http.StatusUnauthorized && wwwAuth != "":
+	case v2Resp.StatusCode == http.StatusUnauthorized && len(challenges) > 0:
 		res.Steps = append(res.Steps, RegistryProbeStep{
 			Name: "v2", Status: "ok", DurationMs: v2Dur.Milliseconds(), Detail: "401 challenge",
 		})
@@ -292,7 +293,7 @@ func probeRegistry(
 	}
 
 	// Step 5: Bearer token authentication if requested by /v2/.
-	token, authStep, authErr := fetchProbeToken(ctx, baseTransport, insecureRegistries, wwwAuth)
+	token, authStep, authErr := fetchProbeToken(ctx, baseTransport, insecureRegistries, challenges)
 	if authErr != nil && parent.Err() != nil {
 		return RegistryProbeResult{}, parent.Err()
 	}
@@ -394,12 +395,20 @@ func newProbeTransport(baseTransport *http.Transport, host string, insecureRegis
 	return transport
 }
 
-func fetchProbeToken(ctx context.Context, baseTransport *http.Transport, insecureRegistries []string, wwwAuth string) (string, RegistryProbeStep, error) {
-	if wwwAuth == "" {
+func fetchProbeToken(ctx context.Context, baseTransport *http.Transport, insecureRegistries []string, challenges []auth.Challenge) (string, RegistryProbeStep, error) {
+	if len(challenges) == 0 {
 		return "", RegistryProbeStep{Name: "auth", Status: "skipped", Detail: "anonymous"}, nil
 	}
-	realm, params, ok := parseBearerChallenge(wwwAuth)
-	if !ok {
+	var realm string
+	var params map[string]string
+	for _, ch := range challenges {
+		if ch.Scheme == auth.BearerAuth && ch.Parameters["realm"] != "" {
+			realm = ch.Parameters["realm"]
+			params = ch.Parameters
+			break
+		}
+	}
+	if realm == "" {
 		return "", RegistryProbeStep{Name: "auth", Status: "skipped", Detail: "non-bearer"}, nil
 	}
 	tokenURL, err := url.Parse(realm)
@@ -452,48 +461,6 @@ func fetchProbeToken(ctx context.Context, baseTransport *http.Transport, insecur
 		return "", RegistryProbeStep{Name: "auth", Status: "error", DurationMs: dur.Milliseconds(), Detail: err.Error()}, err
 	}
 	return tok, RegistryProbeStep{Name: "auth", Status: "ok", DurationMs: dur.Milliseconds(), Detail: "200 Bearer"}, nil
-}
-
-func parseBearerChallenge(header string) (string, map[string]string, bool) {
-	trimmed := strings.TrimSpace(header)
-	if len(trimmed) < 7 || !strings.EqualFold(trimmed[:7], "bearer ") {
-		return "", nil, false
-	}
-	rest := trimmed[7:]
-	params := make(map[string]string)
-	for len(rest) > 0 {
-		rest = strings.TrimLeft(rest, " ,")
-		eq := strings.IndexByte(rest, '=')
-		if eq <= 0 {
-			break
-		}
-		key := strings.ToLower(strings.TrimSpace(rest[:eq]))
-		rest = rest[eq+1:]
-		var val string
-		if strings.HasPrefix(rest, `"`) {
-			rest = rest[1:]
-			end := strings.IndexByte(rest, '"')
-			if end < 0 {
-				val = rest
-				rest = ""
-			} else {
-				val = rest[:end]
-				rest = rest[end+1:]
-			}
-		} else {
-			comma := strings.IndexByte(rest, ',')
-			if comma < 0 {
-				val = strings.TrimSpace(rest)
-				rest = ""
-			} else {
-				val = strings.TrimSpace(rest[:comma])
-				rest = rest[comma+1:]
-			}
-		}
-		params[key] = val
-	}
-	realm := params["realm"]
-	return realm, params, realm != ""
 }
 
 func fetchProbeManifest(ctx context.Context, client *http.Client, baseURL, token string) (RegistryProbeStep, error) {

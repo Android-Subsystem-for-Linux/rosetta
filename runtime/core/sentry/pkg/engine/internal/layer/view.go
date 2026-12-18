@@ -454,7 +454,7 @@ func (v *View) StatRootfs(containerPath string) (os.FileMode, bool, error) {
 		return 0, false, err
 	}
 	defer node.close()
-	return unixModeToFileMode(node.stat.Mode), true, nil
+	return UnixModeToFileMode(uint32(node.stat.Mode)), true, nil
 }
 
 // Stat returns lstat-equivalent metadata for containerPath (following symlinks
@@ -481,7 +481,7 @@ func (v *View) Stat(containerPath string) (*StatInfo, error) {
 	return &StatInfo{
 		Name:       path.Base(containerPath),
 		Size:       int64(node.stat.Size),
-		Mode:       unixModeToFileMode(node.stat.Mode),
+		Mode:       UnixModeToFileMode(uint32(node.stat.Mode)),
 		Mtime:      node.stat.Mtime.Sec,
 		MtimeNsec:  int64(node.stat.Mtime.Nsec),
 		LinkTarget: linkTarget,
@@ -600,9 +600,10 @@ func mapHostErr(err error) error {
 	return err
 }
 
-func unixModeToFileMode(m uint16) os.FileMode {
+// UnixModeToFileMode converts a POSIX st_mode bitmask into Go's os.FileMode.
+func UnixModeToFileMode(m uint32) os.FileMode {
 	fm := os.FileMode(m & 0o777)
-	switch uint32(m) & unix.S_IFMT {
+	switch m & unix.S_IFMT {
 	case unix.S_IFDIR:
 		fm |= os.ModeDir
 	case unix.S_IFLNK:

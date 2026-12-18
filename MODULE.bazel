@@ -819,6 +819,7 @@ use_repo(
     "com_github_moby_moby_api",
     "com_github_moby_moby_v2",
     "com_github_moby_patternmatcher",
+    "com_github_moby_sys_atomicwriter",
     "com_github_moby_sys_user",
     "com_github_opencontainers_go_digest",
     "com_github_opencontainers_image_spec",

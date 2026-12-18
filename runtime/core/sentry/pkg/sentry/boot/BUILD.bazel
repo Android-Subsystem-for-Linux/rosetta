@@ -278,6 +278,7 @@ go_test(
         "decorfs_exclusive_test.go",
         "decorfs_revalidate_test.go",
         "decorfs_test.go",
+        "device_testutil_test.go",
         "hostinet_test.go",
         "kernel_test.go",
         "kms_vinput_test.go",

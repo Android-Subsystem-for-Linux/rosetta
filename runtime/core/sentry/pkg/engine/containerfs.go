@@ -177,7 +177,7 @@ func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*conta
 		return &containertypes.PathStat{
 			Name:       info.GetName(),
 			Size:       info.GetSize(),
-			Mode:       unixModeToFileMode(info.GetMode()),
+			Mode:       layer.UnixModeToFileMode(info.GetMode()),
 			Mtime:      time.Unix(info.GetMtimeSec(), info.GetMtimeNsec()),
 			LinkTarget: info.GetLinkTarget(),
 		}, nil
@@ -322,32 +322,4 @@ func fileStatusError(status hostedpb.FileStatus, msg string) error {
 	default:
 		return fmt.Errorf("unexpected file operation status %v (%s)", status, msg)
 	}
-}
-
-func unixModeToFileMode(m uint32) os.FileMode {
-	fm := os.FileMode(m & 0o777)
-	switch m & unix.S_IFMT {
-	case unix.S_IFDIR:
-		fm |= os.ModeDir
-	case unix.S_IFLNK:
-		fm |= os.ModeSymlink
-	case unix.S_IFIFO:
-		fm |= os.ModeNamedPipe
-	case unix.S_IFSOCK:
-		fm |= os.ModeSocket
-	case unix.S_IFCHR:
-		fm |= os.ModeDevice | os.ModeCharDevice
-	case unix.S_IFBLK:
-		fm |= os.ModeDevice
-	}
-	if m&unix.S_ISUID != 0 {
-		fm |= os.ModeSetuid
-	}
-	if m&unix.S_ISGID != 0 {
-		fm |= os.ModeSetgid
-	}
-	if m&unix.S_ISVTX != 0 {
-		fm |= os.ModeSticky
-	}
-	return fm
 }

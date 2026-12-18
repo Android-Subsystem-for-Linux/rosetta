@@ -191,6 +191,25 @@ func (c *Channel) SendFrameWait(hdr abi.FrameHeader, frame []byte) bool {
 	return c.sendFrame(hdr, frame, pushWaitBudget)
 }
 
+func (c *Channel) notifyTxLocked() {
+	if c.txNotify.Load() != 0 && c.txNotify.CompareAndSwap(1, 0) {
+		notifyEventFD(c.txEventFD)
+	}
+}
+
+func waitPushRetry(attempts int, wait time.Duration, deadline *time.Time) bool {
+	if wait <= 0 {
+		return false
+	}
+	if attempts == 0 {
+		*deadline = time.Now().Add(wait)
+	} else if !time.Now().Before(*deadline) {
+		return false
+	}
+	backoffPush(attempts)
+	return true
+}
+
 func (c *Channel) sendFrame(hdr abi.FrameHeader, frame []byte, wait time.Duration) bool {
 	if uint32(len(frame)) == 0 || uint32(len(frame)) > abi.MaxFrameBytes {
 		return false
@@ -204,30 +223,19 @@ func (c *Channel) sendFrame(hdr abi.FrameHeader, frame []byte, wait time.Duratio
 			c.txMu.Unlock()
 			return false
 		}
-		slot := c.tx.Push(need)
-		if slot != nil {
+		if slot := c.tx.Push(need); slot != nil {
 			abi.EncodeFrameHeader(slot, hdr)
 			copy(slot[abi.FrameHeaderSize:], frame)
 			c.tx.Flush()
-			if c.txNotify.Load() != 0 && c.txNotify.CompareAndSwap(1, 0) {
-				notifyEventFD(c.txEventFD)
-			}
+			c.notifyTxLocked()
 			c.txMu.Unlock()
 			return true
 		}
-		if c.txNotify.Load() != 0 && c.txNotify.CompareAndSwap(1, 0) {
-			notifyEventFD(c.txEventFD)
-		}
+		c.notifyTxLocked()
 		c.txMu.Unlock()
-		if wait <= 0 {
+		if !waitPushRetry(attempts, wait, &deadline) {
 			return false
 		}
-		if attempts == 0 {
-			deadline = time.Now().Add(wait)
-		} else if !time.Now().Before(deadline) {
-			return false
-		}
-		backoffPush(attempts)
 	}
 }
 
@@ -256,8 +264,7 @@ func (c *Channel) sendPacket(pkt *stack.PacketBuffer, wait time.Duration) bool {
 			c.txMu.Unlock()
 			return false
 		}
-		slot := c.tx.Push(need)
-		if slot != nil {
+		if slot := c.tx.Push(need); slot != nil {
 			abi.EncodeFrameHeader(slot, packetFrameHeader(pkt, uint32(size)))
 			dst := slot[abi.FrameHeaderSize:]
 			for _, s := range pkt.AsSlices() {
@@ -265,25 +272,15 @@ func (c *Channel) sendPacket(pkt *stack.PacketBuffer, wait time.Duration) bool {
 				dst = dst[n:]
 			}
 			c.tx.Flush()
-			if c.txNotify.Load() != 0 && c.txNotify.CompareAndSwap(1, 0) {
-				notifyEventFD(c.txEventFD)
-			}
+			c.notifyTxLocked()
 			c.txMu.Unlock()
 			return true
 		}
-		if c.txNotify.Load() != 0 && c.txNotify.CompareAndSwap(1, 0) {
-			notifyEventFD(c.txEventFD)
-		}
+		c.notifyTxLocked()
 		c.txMu.Unlock()
-		if wait <= 0 {
+		if !waitPushRetry(attempts, wait, &deadline) {
 			return false
 		}
-		if attempts == 0 {
-			deadline = time.Now().Add(wait)
-		} else if !time.Now().Before(deadline) {
-			return false
-		}
-		backoffPush(attempts)
 	}
 }
 
@@ -305,12 +302,9 @@ func (c *Channel) SendBatch(pkts stack.PacketBufferList) int {
 			attempts = 0
 			continue
 		}
-		if attempts == 0 {
-			deadline = time.Now().Add(pushWaitBudget)
-		} else if !time.Now().Before(deadline) {
+		if !waitPushRetry(attempts, pushWaitBudget, &deadline) {
 			break
 		}
-		backoffPush(attempts)
 		attempts++
 	}
 	return sent

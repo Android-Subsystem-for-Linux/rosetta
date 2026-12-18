@@ -9,7 +9,6 @@ import (
 
 	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
-	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -287,32 +286,7 @@ func (g *bridgeGateLink) deliverFrame(hdr abi.FrameHeader, frame []byte) {
 	if g.bridge.internal.Load() && isGatewayDNSFrame(frame) {
 		return
 	}
-	view := buffer.NewViewWithData(frame)
-	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-		Payload: buffer.MakeWithView(view),
-	})
-	if _, ok := pkt.LinkHeader().Consume(header.EthernetMinimumSize); !ok {
-		pkt.DecRef()
-		return
-	}
-	pkt.RXChecksumValidated = true
-	if hdr.GSOSize > 0 {
-		pkt.GROSegmentSize = hdr.GSOSize
-	}
-	eth := header.Ethernet(pkt.LinkHeader().Slice())
-	dst := eth.DestinationAddress()
-	switch {
-	case dst == header.EthernetBroadcastAddress:
-		pkt.PktType = tcpip.PacketBroadcast
-	case header.IsMulticastEthernetAddress(dst):
-		pkt.PktType = tcpip.PacketMulticast
-	case dst == g.LinkAddress():
-		pkt.PktType = tcpip.PacketHost
-	default:
-		pkt.PktType = tcpip.PacketOtherHost
-	}
-	d.DeliverNetworkPacket(eth.Type(), pkt)
-	pkt.DecRef()
+	netring.DeliverEthernetFrame(d, g.LinkAddress(), hdr, frame)
 }
 
 func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {

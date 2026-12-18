@@ -209,12 +209,7 @@ func (c *drmFD) removeFB(fbID uint32, deferIfInUse bool) error {
 	return nil
 }
 
-func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
-	var buf [sizeDrmModeFBCmd]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
-		return err
-	}
-	fbID := u32At(buf[:], 0)
+func (c *drmFD) acquireFBHandle(fbID uint32, multiPlane bool) (*kmsFB, uint32, uint32, error) {
 	kms := c.dev.kms
 	isMaster := kms.isMaster(c)
 	kms.mu.Lock()
@@ -224,17 +219,33 @@ func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch
 	}
 	kms.mu.Unlock()
 	if !ok {
-		return linuxerr.ENOENT
+		return nil, 0, 0, linuxerr.ENOENT
+	}
+	refDelta := uint32(1)
+	if multiPlane {
+		refDelta = uint32(max(fb.numPlanes, 1))
 	}
 	var handle uint32
 	if isMaster && fb.obj != nil {
 		c.mu.Lock()
 		var reused bool
-		handle, reused = c.addHandleRefLocked(fb.obj, 1)
+		handle, reused = c.addHandleRefLocked(fb.obj, refDelta)
 		c.mu.Unlock()
 		if reused {
 			fb.obj.decRef()
 		}
+	}
+	return fb, handle, refDelta, nil
+}
+
+func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+	var buf [sizeDrmModeFBCmd]byte
+	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+		return err
+	}
+	fb, handle, refDelta, err := c.acquireFBHandle(u32At(buf[:], 0), false)
+	if err != nil {
+		return err
 	}
 	put32(buf[:], 4, fb.width)
 	put32(buf[:], 8, fb.height)
@@ -244,7 +255,7 @@ func (c *drmFD) ioctlModeGetFB(ctx context.Context, io usermem.IO, addr hostarch
 	put32(buf[:], 24, handle)
 	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
 		if handle != 0 {
-			c.rollbackHandle(handle, fb.obj, 1)
+			c.rollbackHandle(handle, fb.obj, refDelta)
 		}
 		return err
 	}
@@ -256,28 +267,9 @@ func (c *drmFD) ioctlModeGetFB2(ctx context.Context, io usermem.IO, addr hostarc
 	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	fbID := u32At(buf[:], 0)
-	kms := c.dev.kms
-	isMaster := kms.isMaster(c)
-	kms.mu.Lock()
-	fb, ok := kms.fbs[fbID]
-	if ok && fb.obj != nil && isMaster {
-		fb.obj.incRef()
-	}
-	kms.mu.Unlock()
-	if !ok {
-		return linuxerr.ENOENT
-	}
-	var handle uint32
-	refDelta := uint32(max(fb.numPlanes, 1))
-	if isMaster && fb.obj != nil {
-		c.mu.Lock()
-		var reused bool
-		handle, reused = c.addHandleRefLocked(fb.obj, refDelta)
-		c.mu.Unlock()
-		if reused {
-			fb.obj.decRef()
-		}
+	fb, handle, refDelta, err := c.acquireFBHandle(u32At(buf[:], 0), true)
+	if err != nil {
+		return err
 	}
 	put32(buf[:], 4, fb.width)
 	put32(buf[:], 8, fb.height)

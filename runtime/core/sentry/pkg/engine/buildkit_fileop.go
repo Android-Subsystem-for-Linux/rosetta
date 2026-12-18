@@ -181,7 +181,7 @@ func bkTimestamp(ts int64) *time.Time {
 }
 
 func fileActionMode(mode int32) os.FileMode {
-	fm := unixModeToFileMode(uint32(mode) & 0o7777)
+	fm := layer.UnixModeToFileMode(uint32(mode) & 0o7777)
 	fm |= os.FileMode(mode) & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	return fm
 }
@@ -291,20 +291,9 @@ func (b *buildkitFS) Checksum(ctx context.Context, ref cache.ImmutableRef, p str
 }
 
 func checksumView(ctx context.Context, v *layer.View, p string, opts contenthash.ChecksumOpts) (digest.Digest, error) {
-	var incMatcher, excMatcher *patternmatcher.PatternMatcher
-	if len(opts.IncludePatterns) > 0 {
-		var err error
-		incMatcher, err = patternmatcher.New(opts.IncludePatterns)
-		if err != nil {
-			return "", fmt.Errorf("invalid include patterns: %w", err)
-		}
-	}
-	if len(opts.ExcludePatterns) > 0 {
-		var err error
-		excMatcher, err = patternmatcher.New(opts.ExcludePatterns)
-		if err != nil {
-			return "", fmt.Errorf("invalid exclude patterns: %w", err)
-		}
+	filter, err := layer.NewPathFilter(opts.IncludePatterns, opts.ExcludePatterns)
+	if err != nil {
+		return "", err
 	}
 
 	var roots []string
@@ -338,7 +327,7 @@ func checksumView(ctx context.Context, v *layer.View, p string, opts contenthash
 		if err != nil {
 			return "", err
 		}
-		if _, err := hashEntryRecursive(ctx, v, info, "", incMatcher, excMatcher, opts.IncludePatterns, &matchedPaths, h); err != nil {
+		if _, err := hashEntryRecursive(ctx, v, info, "", filter, &matchedPaths, h); err != nil {
 			return "", err
 		}
 	}
@@ -359,8 +348,7 @@ func hashEntryRecursive(
 	v *layer.View,
 	info *layer.EntryInfo,
 	rel string,
-	incMatcher, excMatcher *patternmatcher.PatternMatcher,
-	incPatterns []string,
+	filter *layer.PathFilter,
 	matchedPaths *[]string,
 	h io.Writer,
 ) (bool, error) {
@@ -369,21 +357,12 @@ func hashEntryRecursive(
 	}
 	directMatch := true
 	if rel != "" {
-		if excMatcher != nil {
-			if m, err := excMatcher.MatchesOrParentMatches(rel); err == nil && m {
-				return false, nil
-			}
+		direct, recurse := filter.Classify(rel, info.IsDir())
+		if !direct && !recurse {
+			return false, nil
 		}
-		if incMatcher != nil {
-			m, err := incMatcher.MatchesOrParentMatches(rel)
-			if err != nil || !m {
-				directMatch = false
-				if !info.IsDir() || !layer.DirCouldMatchInclude(rel, incPatterns) {
-					return false, nil
-				}
-			}
-		}
-	} else if info.IsDir() && incMatcher != nil {
+		directMatch = direct
+	} else if info.IsDir() && filter.HasInclude() {
 		directMatch = false
 	}
 
@@ -407,7 +386,7 @@ func hashEntryRecursive(
 		if rel != "" {
 			childRel = rel + "/" + child.Name
 		}
-		m, err := hashEntryRecursive(ctx, v, child, childRel, incMatcher, excMatcher, incPatterns, matchedPaths, h)
+		m, err := hashEntryRecursive(ctx, v, child, childRel, filter, matchedPaths, h)
 		if err != nil {
 			return false, err
 		}
@@ -544,7 +523,7 @@ func (b *buildkitFS) StatFile(_ context.Context, mounts []mount.Mount, p string)
 }
 
 func entryToFSStat(e *layer.EntryInfo, statPath string) *fstypes.Stat {
-	mode := uint32(unixModeToFileMode(uint32(e.Stat.Mode)))
+	mode := uint32(layer.UnixModeToFileMode(uint32(e.Stat.Mode)))
 	return &fstypes.Stat{
 		Path:     statPath,
 		Mode:     mode,

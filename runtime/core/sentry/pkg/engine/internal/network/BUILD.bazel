@@ -38,7 +38,6 @@ go_library(
         "@com_github_moby_moby_v2//daemon/libnetwork/portmappers/nat",
         "@com_github_moby_moby_v2//daemon/libnetwork/scope",
         "@com_github_moby_moby_v2//daemon/libnetwork/types",
-        "@dev_gvisor_gvisor//pkg/buffer",
         "@dev_gvisor_gvisor//pkg/tcpip",
         "@dev_gvisor_gvisor//pkg/tcpip/adapters/gonet",
         "@dev_gvisor_gvisor//pkg/tcpip/header",

@@ -107,30 +107,91 @@ func resolveCopySources(src *View, cleanSrc string, opts CopyOptions) ([]string,
 	return matches, nil
 }
 
-func newViewCopier(ctx context.Context, src, dst *View, opts CopyOptions) (*viewCopier, error) {
-	var incMatcher, excMatcher *patternmatcher.PatternMatcher
-	if len(opts.IncludePatterns) > 0 {
-		var err error
-		incMatcher, err = patternmatcher.New(opts.IncludePatterns)
+// PathFilter evaluates BuildKit include/exclude glob patterns against paths
+// relative to a copy or checksum root.
+type PathFilter struct {
+	includePatterns []string
+	incMatcher      *patternmatcher.PatternMatcher
+	excMatcher      *patternmatcher.PatternMatcher
+}
+
+// NewPathFilter compiles optional include and exclude pattern lists.
+func NewPathFilter(includes, excludes []string) (*PathFilter, error) {
+	f := &PathFilter{includePatterns: includes}
+	if len(includes) > 0 {
+		m, err := patternmatcher.New(includes)
 		if err != nil {
 			return nil, fmt.Errorf("invalid include patterns: %w", err)
 		}
+		f.incMatcher = m
 	}
-	if len(opts.ExcludePatterns) > 0 {
-		var err error
-		excMatcher, err = patternmatcher.New(opts.ExcludePatterns)
+	if len(excludes) > 0 {
+		m, err := patternmatcher.New(excludes)
 		if err != nil {
 			return nil, fmt.Errorf("invalid exclude patterns: %w", err)
 		}
+		f.excMatcher = m
+	}
+	return f, nil
+}
+
+// HasInclude reports whether any include patterns are configured.
+func (f *PathFilter) HasInclude() bool {
+	return f != nil && f.incMatcher != nil
+}
+
+// MatchesDirect reports whether rel directly matches the filter as a non-dir entry.
+func (f *PathFilter) MatchesDirect(rel string) bool {
+	direct, _ := f.Classify(rel, false)
+	return direct
+}
+
+// Classify reports whether rel directly matches and whether traversal should
+// recurse into rel when isDir is true.
+func (f *PathFilter) Classify(rel string, isDir bool) (direct, recurse bool) {
+	if f == nil {
+		return true, isDir
+	}
+	if f.excMatcher != nil {
+		if matched, err := f.excMatcher.MatchesOrParentMatches(rel); err == nil && matched {
+			return false, false
+		}
+	}
+	if f.incMatcher == nil {
+		return true, isDir
+	}
+	if matched, err := f.incMatcher.MatchesOrParentMatches(rel); err == nil && matched {
+		return true, isDir
+	}
+	if isDir && dirCouldMatchInclude(rel, f.includePatterns) {
+		return false, true
+	}
+	return false, false
+}
+
+func dirCouldMatchInclude(rel string, patterns []string) bool {
+	prefix := rel + "/"
+	for _, pat := range patterns {
+		cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
+		if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
+			return true
+		}
+	}
+	return false
+}
+
+func newViewCopier(ctx context.Context, src, dst *View, opts CopyOptions) (*viewCopier, error) {
+	filter, err := NewPathFilter(opts.IncludePatterns, opts.ExcludePatterns)
+	if err != nil {
+		return nil, err
 	}
 	return &viewCopier{
-		ctx:        ctx,
-		src:        src,
-		dst:        dst,
-		opts:       opts,
-		incMatcher: incMatcher,
-		excMatcher: excMatcher,
-		links:      make(map[inodeID]string),
+		ctx:    ctx,
+		src:    src,
+		dst:    dst,
+		opts:   opts,
+		filter: filter,
+		links:  make(map[inodeID]string),
 	}, nil
 }
 
@@ -141,14 +202,13 @@ type deferredCopyDir struct {
 }
 
 type viewCopier struct {
-	ctx        context.Context
-	src        *View
-	dst        *View
-	opts       CopyOptions
-	incMatcher *patternmatcher.PatternMatcher
-	excMatcher *patternmatcher.PatternMatcher
-	links      map[inodeID]string
-	dirs       []deferredCopyDir
+	ctx    context.Context
+	src    *View
+	dst    *View
+	opts   CopyOptions
+	filter *PathFilter
+	links  map[inodeID]string
+	dirs   []deferredCopyDir
 }
 
 func (c *viewCopier) tryUnpack(srcPath, destPath string) (bool, error) {
@@ -233,7 +293,7 @@ func (c *viewCopier) copyOne(srcPath, destPath string, destHintDir bool) error {
 	if destIsDir {
 		targetPath = path.Join(destClean, srcBase)
 	}
-	if !c.matchesFilterDirect(srcBase) {
+	if !c.filter.MatchesDirect(srcBase) {
 		return nil
 	}
 	return c.copyNode(srcNode, targetPath)
@@ -261,7 +321,7 @@ func (c *viewCopier) copyDirChildren(dirNode *resolvedNode, dstDirPath, relPrefi
 			return err
 		}
 		isDir := childNode.isDir()
-		direct, recurse := c.classifyFilter(childRel, isDir)
+		direct, recurse := c.filter.Classify(childRel, isDir)
 		if !direct && !recurse {
 			childNode.close()
 			continue
@@ -288,42 +348,6 @@ func (c *viewCopier) copyDirChildren(dirNode *resolvedNode, dstDirPath, relPrefi
 		}
 	}
 	return nil
-}
-
-func (c *viewCopier) matchesFilterDirect(rel string) bool {
-	direct, _ := c.classifyFilter(rel, false)
-	return direct
-}
-
-func (c *viewCopier) classifyFilter(rel string, isDir bool) (direct, recurse bool) {
-	if c.excMatcher != nil {
-		if matched, err := c.excMatcher.MatchesOrParentMatches(rel); err == nil && matched {
-			return false, false
-		}
-	}
-	if c.incMatcher == nil {
-		return true, isDir
-	}
-	if matched, err := c.incMatcher.MatchesOrParentMatches(rel); err == nil && matched {
-		return true, isDir
-	}
-	if isDir && DirCouldMatchInclude(rel, c.opts.IncludePatterns) {
-		return false, true
-	}
-	return false, false
-}
-
-// DirCouldMatchInclude reports whether any include pattern could match an entry
-// under the directory at rel (relative to the filter root, without leading slash).
-func DirCouldMatchInclude(rel string, patterns []string) bool {
-	prefix := rel + "/"
-	for _, pat := range patterns {
-		cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
-		if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) error {
@@ -543,7 +567,7 @@ func (c *viewCopier) entryPerm(srcNode *resolvedNode) (uint16, error) {
 		if err != nil {
 			return 0, fmt.Errorf("invalid mode %q: %w", c.opts.ModeStr, err)
 		}
-		return fileModeToUnixPerm(parsed.Apply(unixModeToFileMode(srcNode.stat.Mode))), nil
+		return fileModeToUnixPerm(parsed.Apply(UnixModeToFileMode(uint32(srcNode.stat.Mode)))), nil
 	}
 	if c.opts.Mode != nil {
 		return *c.opts.Mode & 0o7777, nil

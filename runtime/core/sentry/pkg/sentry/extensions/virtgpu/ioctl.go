@@ -193,15 +193,32 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 	if err != nil {
 		return err
 	}
-	obj, err := newGemObject(resID, uint64(size), 0, memfd, false)
+	return c.finishResourceCreateLocked(ctx, io, addr, buf[:], usize, conn, ctxID, resID, uint64(size), 0, memfd, false, 40, 44)
+}
+
+func (c *drmFD) finishResourceCreateLocked(
+	ctx context.Context,
+	io usermem.IO,
+	addr hostarch.Addr,
+	buf []byte,
+	usize int,
+	conn *kumquatConn,
+	ctxID, resID uint32,
+	size uint64,
+	blobMem uint32,
+	hostFD int,
+	isDmaBuf bool,
+	handleOff, resOff int,
+) error {
+	obj, err := newGemObject(resID, size, blobMem, hostFD, isDmaBuf)
 	if err != nil {
 		_ = conn.ctxDetachResource(ctxID, resID)
 		return err
 	}
 	boHandle := c.allocHandleLocked(obj, true, ctxID)
-	put32(buf[:], 40, boHandle)
-	put32(buf[:], 44, resID)
-	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
+	put32(buf, handleOff, boHandle)
+	put32(buf, resOff, resID)
+	if err := copyOutStruct(ctx, io, addr, buf, usize); err != nil {
 		delete(c.handles, boHandle)
 		_ = conn.ctxDetachResource(ctxID, resID)
 		obj.decRef()
@@ -262,22 +279,22 @@ func (c *drmFD) ioctlResourceCreateBlob(ctx context.Context, io usermem.IO, addr
 	if err != nil {
 		return err
 	}
-	isDmaBuf := handleType == kumquatHandleTypeMemDmaBuf
-	obj, err := newGemObject(resID, size, blobMem, hostFD, isDmaBuf)
-	if err != nil {
-		_ = conn.ctxDetachResource(ctxID, resID)
-		return err
-	}
-	boHandle := c.allocHandleLocked(obj, true, ctxID)
-	put32(buf[:], 8, boHandle)
-	put32(buf[:], 12, resID)
-	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
-		delete(c.handles, boHandle)
-		_ = conn.ctxDetachResource(ctxID, resID)
-		obj.decRef()
-		return err
-	}
-	return nil
+	return c.finishResourceCreateLocked(
+		ctx,
+		io,
+		addr,
+		buf[:],
+		usize,
+		conn,
+		ctxID,
+		resID,
+		size,
+		blobMem,
+		hostFD,
+		handleType == kumquatHandleTypeMemDmaBuf,
+		8,
+		12,
+	)
 }
 
 func (c *drmFD) ioctlResourceInfo(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {

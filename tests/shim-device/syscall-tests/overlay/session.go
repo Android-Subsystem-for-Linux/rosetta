@@ -3,13 +3,10 @@
 package asl
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -53,62 +50,21 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 		(*hosted.MappingReply)(unsafe.Pointer(&message[hosted.MappingReplyOffset])),
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, path)
-	command.ExtraFiles = []*os.File{file} // The Rust peer receives the memfd as FD 3.
-	command.Stderr = os.Stderr
-	input, err := command.StdinPipe()
+	err = runRustPeer(
+		path,
+		nil,
+		[]*os.File{file}, // The Rust peer receives the memfd as FD 3.
+		timeout,
+		func() {
+			dead.Store(true)
+			ch.markDead()
+		},
+		func(context.Context) error {
+			return shimProbeCalls(&ch, &dead)
+		},
+	)
 	if err != nil {
 		return err
-	}
-	defer func() { _ = input.Close() }()
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = reader.Close() }()
-	command.Stdout = writer
-	if err := command.Start(); err != nil {
-		_ = writer.Close()
-		return fmt.Errorf("start Rust peer: %w", err)
-	}
-	_ = writer.Close()
-	exited := make(chan error, 1)
-	go func() {
-		err := command.Wait()
-		dead.Store(true)
-		ch.markDead()
-		exited <- err
-	}()
-	waited := false
-	defer func() {
-		if !waited {
-			cancel()
-			<-exited //nolint:errcheck // cleanup drain after context cancel
-		}
-	}()
-	output := bufio.NewReader(reader)
-	line, err := output.ReadString('\n')
-	if err != nil || line != "READY\n" {
-		return fmt.Errorf("rust peer readiness: line=%q error=%w", line, err)
-	}
-	if err := shimProbeCalls(&ch, &dead); err != nil {
-		return err
-	}
-	if err := input.Close(); err != nil {
-		return fmt.Errorf("stop Rust peer: %w", err)
-	}
-	if _, err := io.Copy(os.Stdout, output); err != nil {
-		return fmt.Errorf("read Rust peer completion: %w", err)
-	}
-	err = <-exited
-	waited = true
-	if ctx.Err() != nil {
-		return fmt.Errorf("syscall peer deadline: %w", ctx.Err())
-	}
-	if err != nil {
-		return fmt.Errorf("rust peer exited: %w", err)
 	}
 	page := make([]byte, 4096)
 	if n, err := file.ReadAt(page, 8192); err != nil || n != len(page) {

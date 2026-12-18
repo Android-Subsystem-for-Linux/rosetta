@@ -5,11 +5,8 @@ package boot
 import (
 	"encoding/binary"
 	"path/filepath"
-	"sync"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -43,49 +40,13 @@ const (
 
 type mockVideoServer struct {
 	sockPath string
-	listenFD int
-	wg       sync.WaitGroup
 }
 
 func startMockVideoServer(t *testing.T, sockPath string) *mockVideoServer {
 	t.Helper()
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("video socket: %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("video bind(%s): %v", sockPath, err)
-	}
-	if err := unix.Listen(fd, 4); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("video listen: %v", err)
-	}
-	s := &mockVideoServer{sockPath: sockPath, listenFD: fd}
-	s.wg.Add(1)
-	go s.acceptLoop()
-	t.Cleanup(func() {
-		_ = unix.Shutdown(s.listenFD, unix.SHUT_RDWR)
-		_ = unix.Close(s.listenFD)
-		s.wg.Wait()
-	})
+	s := &mockVideoServer{sockPath: sockPath}
+	startSeqpacketMockServer(t, sockPath, s.serveConn)
 	return s
-}
-
-func (s *mockVideoServer) acceptLoop() {
-	defer s.wg.Done()
-	for {
-		cfd, _, err := unix.Accept4(s.listenFD, unix.SOCK_CLOEXEC)
-		if err != nil {
-			return
-		}
-		s.wg.Add(1)
-		go func(fd int) {
-			defer s.wg.Done()
-			defer func() { _ = unix.Close(fd) }()
-			s.serveConn(fd)
-		}(cfd)
-	}
 }
 
 func (s *mockVideoServer) serveConn(fd int) {
@@ -94,20 +55,12 @@ func (s *mockVideoServer) serveConn(fd int) {
 	var pendingCap uint32
 	hasCap := false
 	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
+		for _, rfd := range rfds {
+			_ = unix.Close(rfd)
+		}
 		if err != nil || n < 8 {
 			return
-		}
-		if oobn > 0 {
-			if cmsgs, cerr := unix.ParseSocketControlMessage(oob[:oobn]); cerr == nil {
-				for _, cm := range cmsgs {
-					if rfds, rerr := unix.ParseUnixRights(&cm); rerr == nil {
-						for _, rfd := range rfds {
-							_ = unix.Close(rfd)
-						}
-					}
-				}
-			}
 		}
 		op := binary.LittleEndian.Uint32(buf[0:4])
 		seq := binary.LittleEndian.Uint32(buf[4:8])
@@ -196,28 +149,13 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	videoSock := filepath.Join(filepath.Dir(srv.sockPath), "video")
 	startMockVideoServer(t, videoSock)
 
-	rootfs := t.TempDir()
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Root:    &specs.Root{Path: rootfs},
-		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
-		Annotations: map[string]string{
-			"dev.asl.virtgpu.socket": srv.sockPath,
-		},
-		Mounts: []specs.Mount{
-			{Destination: "/dev", Type: "tmpfs"},
-		},
-	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
-		Root: []decorfs.MountOptions{{Source: rootfs}},
-	})
-	if err != nil {
-		t.Fatalf("boot.New: %v", err)
-	}
-	defer r.Close()
-	if err := r.Stage("v4l2-probe", bootProbeStdio(t)); err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
+	r, ctx, root, task := stageTestRuntime(
+		t,
+		"v4l2-probe",
+		map[string]string{"dev.asl.virtgpu.socket": srv.sockPath},
+		[]specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+		nil,
+	)
 
 	env, err := r.applyGraphicsEnv([]string{"FOO=1"})
 	if err != nil {
@@ -230,11 +168,7 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 		t.Fatalf("LIBVA_DRIVERS_PATH = %q", got)
 	}
 
-	ctx := r.Kernel.SupervisorContext()
 	vfsObj := r.Kernel.VFS()
-	root := r.rootMount.Root(ctx)
-	defer root.DecRef(ctx)
-	task := newVirtgpuTestTask(t, r, ctx, root)
 
 	devPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/video0")}
 	st, err := vfsObj.StatAt(ctx, r.RootCreds, devPop, &vfs.StatOptions{})

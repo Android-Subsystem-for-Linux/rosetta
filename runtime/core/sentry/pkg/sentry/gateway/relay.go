@@ -83,17 +83,58 @@ type writerOnly struct{ io.Writer }
 // TCP 的 host 以 SO_LINGER 0 关闭。Relay 拥有并关闭两个连接，返回提前结束
 // 转发的错误；ctx 取消不算错误。
 func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tcpip.Endpoint) error {
+	failure, cancelled := relayStreams(
+		ctx,
+		host,
+		guest,
+		guest,
+		guest.CloseWrite,
+		func() {
+			if tcpHost, ok := host.(*net.TCPConn); ok {
+				_ = tcpHost.SetLinger(0) // 复位：随后的 Close 发 RST。
+			}
+			_ = host.Close()
+			_ = guest.SetDeadline(time.Now())
+		},
+	)
+	if cancelled {
+		endpoint.Abort()
+	}
+	return failure
+}
+
+// RelayHost 双向复制调用方 Unix 流 socket 与宿主 TCP 连接，处理半关闭并在调用方
+// 完全挂断或 ctx 取消时主动中断对端，避免静默远端阻塞回收。
+func RelayHost(ctx context.Context, host *net.UnixConn, target *net.TCPConn) {
+	_, _ = relayStreams(
+		ctx,
+		host,
+		target,
+		writerOnly{target},
+		target.CloseWrite,
+		func() {
+			_ = target.SetLinger(0)
+			_ = target.Close()
+			_ = host.Close()
+		},
+	)
+}
+
+func relayStreams(
+	ctx context.Context,
+	host HostConn,
+	peer io.ReadWriteCloser,
+	peerWriter io.Writer,
+	peerCloseWrite func() error,
+	onCancel func(),
+) (error, bool) {
 	defer func() { _ = host.Close() }()
-	defer func() { _ = guest.Close() }()
+	defer func() { _ = peer.Close() }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		if tcpHost, ok := host.(*net.TCPConn); ok {
-			_ = tcpHost.SetLinger(0) // 复位：随后的 Close 发 RST。
-		}
-		_ = host.Close()
-		_ = guest.SetDeadline(time.Now())
+		onCancel()
 		close(interrupted)
 	})
 	var failure error
@@ -104,13 +145,13 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 			cancel()
 		}
 	}
-	guestOutputDone := make(chan struct{})
+	peerOutputDone := make(chan struct{})
 	var pumps sync.WaitGroup
 	pumps.Go(func() {
 		bp := relayBufPool.Get().(*[]byte)
 		defer relayBufPool.Put(bp)
-		_, err := io.CopyBuffer(writerOnly{host}, guest, *bp)
-		close(guestOutputDone)
+		_, err := io.CopyBuffer(writerOnly{host}, peer, *bp)
+		close(peerOutputDone)
 		if err == nil {
 			err = host.CloseWrite()
 		}
@@ -119,9 +160,9 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 	pumps.Go(func() {
 		bp := relayBufPool.Get().(*[]byte)
 		defer relayBufPool.Put(bp)
-		_, err := io.CopyBuffer(guest, host, *bp)
+		_, err := io.CopyBuffer(peerWriter, host, *bp)
 		if err == nil {
-			err = guest.CloseWrite()
+			err = peerCloseWrite()
 		}
 		if err != nil {
 			stopOnError(err)
@@ -132,7 +173,7 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 			return
 		}
 		select {
-		case <-guestOutputDone:
+		case <-peerOutputDone:
 		default:
 			cancel()
 		}
@@ -141,65 +182,7 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 	if !stop() {
 		<-interrupted
 	}
-	if ctx.Err() != nil {
-		endpoint.Abort()
-	}
-	return failure
-}
-
-// RelayHost 双向复制调用方 Unix 流 socket 与宿主 TCP 连接，处理半关闭并在调用方
-// 完全挂断或 ctx 取消时主动中断对端，避免静默远端阻塞回收。
-func RelayHost(ctx context.Context, host *net.UnixConn, target *net.TCPConn) {
-	defer func() { _ = host.Close() }()
-	defer func() { _ = target.Close() }()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	interrupted := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		_ = target.SetLinger(0)
-		_ = target.Close()
-		_ = host.Close()
-		close(interrupted)
-	})
-	targetOutputDone := make(chan struct{})
-	var pumps sync.WaitGroup
-	pumps.Go(func() {
-		bp := relayBufPool.Get().(*[]byte)
-		defer relayBufPool.Put(bp)
-		_, err := io.CopyBuffer(writerOnly{host}, target, *bp)
-		close(targetOutputDone)
-		if err == nil {
-			err = host.CloseWrite()
-		}
-		if err != nil {
-			cancel()
-		}
-	})
-	pumps.Go(func() {
-		bp := relayBufPool.Get().(*[]byte)
-		defer relayBufPool.Put(bp)
-		_, err := io.CopyBuffer(writerOnly{target}, host, *bp)
-		if err == nil {
-			err = target.CloseWrite()
-		}
-		if err != nil {
-			cancel()
-			return
-		}
-		if err := waitForHangup(host); err != nil {
-			cancel()
-			return
-		}
-		select {
-		case <-targetOutputDone:
-		default:
-			cancel()
-		}
-	})
-	pumps.Wait()
-	if !stop() {
-		<-interrupted
-	}
+	return failure, ctx.Err() != nil
 }
 
 // waitForHangup 在 host 读到 EOF 后等待它挂断：不请求事件的 poll 只报告

@@ -265,7 +265,13 @@ func (c *drmFD) lookupSyncobjsLocked(handles []uint32) ([]*drmSyncobj, error) {
 	return out, nil
 }
 
-func (c *drmFD) ioctlSyncobjReset(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+func (c *drmFD) forEachSyncobjArray(
+	ctx context.Context,
+	io usermem.IO,
+	addr hostarch.Addr,
+	usize int,
+	fn func(conn *kumquatConn, sobj *drmSyncobj) error,
+) error {
 	var buf [sizeDrmSyncobjArray]byte
 	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
@@ -288,41 +294,23 @@ func (c *drmFD) ioctlSyncobjReset(ctx context.Context, io usermem.IO, addr hosta
 		return err
 	}
 	for _, sobj := range sobjs {
-		if err := sobj.resetLockedConn(conn); err != nil {
+		if err := fn(conn, sobj); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func (c *drmFD) ioctlSyncobjReset(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
+	return c.forEachSyncobjArray(ctx, io, addr, usize, func(conn *kumquatConn, sobj *drmSyncobj) error {
+		return sobj.resetLockedConn(conn)
+	})
+}
+
 func (c *drmFD) ioctlSyncobjSignal(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
-	var buf [sizeDrmSyncobjArray]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
-		return err
-	}
-	if u32At(buf[:], 12) != 0 {
-		return linuxerr.EINVAL
-	}
-	handles, err := readU32Array(ctx, io, hostarch.Addr(u64At(buf[:], 0)), u32At(buf[:], 8))
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	sobjs, err := c.lookupSyncobjsLocked(handles)
-	if err != nil {
-		return err
-	}
-	conn, err := c.ensureConnLocked()
-	if err != nil {
-		return err
-	}
-	for _, sobj := range sobjs {
-		if err := sobj.setPointLockedConn(conn, 0, nil, c.dev.done); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.forEachSyncobjArray(ctx, io, addr, usize, func(conn *kumquatConn, sobj *drmSyncobj) error {
+		return sobj.setPointLockedConn(conn, 0, nil, c.dev.done)
+	})
 }
 
 func (c *drmFD) ioctlSyncobjTimelineSignal(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {

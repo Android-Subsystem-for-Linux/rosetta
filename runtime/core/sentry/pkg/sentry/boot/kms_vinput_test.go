@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -54,18 +52,7 @@ type mockKmsServer struct {
 
 func startMockKmsServer(t *testing.T, sockPath string) *mockKmsServer {
 	t.Helper()
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("mock kms socket: %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("mock kms bind: %v", err)
-	}
-	if err := unix.Listen(fd, 4); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("mock kms listen: %v", err)
-	}
+	fd := listenSeqpacket(t, sockPath)
 	srv := &mockKmsServer{
 		sockPath: sockPath,
 		connFD:   -1,
@@ -104,20 +91,12 @@ func (s *mockKmsServer) serveConn(fd int) {
 	buf := make([]byte, 8192)
 	oob := make([]byte, unix.CmsgSpace(8*4))
 	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
+		for _, f := range rfds {
+			_ = unix.Close(f)
+		}
 		if err != nil || n < 16 {
 			return
-		}
-		if oobn > 0 {
-			if scms, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
-				for _, m := range scms {
-					if fds, err := unix.ParseUnixRights(&m); err == nil {
-						for _, f := range fds {
-							_ = unix.Close(f)
-						}
-					}
-				}
-			}
 		}
 		op := binary.LittleEndian.Uint32(buf[0:4])
 		reqID := binary.LittleEndian.Uint32(buf[4:8])
@@ -206,18 +185,7 @@ func (s *mockKmsServer) sendHotplug(t *testing.T, w, h uint32) {
 
 func startMockInputServer(t *testing.T, sockPath string) chan int {
 	t.Helper()
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("mock input socket: %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("mock input bind: %v", err)
-	}
-	if err := unix.Listen(fd, 4); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("mock input listen: %v", err)
-	}
+	fd := listenSeqpacket(t, sockPath)
 	accepted := make(chan int, 1)
 	go func() {
 		cfd, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
@@ -243,36 +211,18 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	kmsSrv := startMockKmsServer(t, filepath.Join(dir, "kms"))
 	inputCh := startMockInputServer(t, filepath.Join(dir, "input"))
 
-	rootfs := t.TempDir()
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Root:    &specs.Root{Path: rootfs},
-		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
-		Annotations: map[string]string{
-			"dev.asl.virtgpu.socket": srv.sockPath,
-		},
-		Mounts: []specs.Mount{
+	r, ctx, root, task := stageTestRuntime(
+		t,
+		"kms-vinput-probe",
+		map[string]string{"dev.asl.virtgpu.socket": srv.sockPath},
+		[]specs.Mount{
 			{Destination: "/dev", Type: "tmpfs"},
 			// Explicit /run tmpfs must NOT shadow post-mounted /run/udev/data.
 			{Destination: "/run", Type: "tmpfs"},
 		},
-	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
-		Root: []decorfs.MountOptions{{Source: rootfs}},
-	})
-	if err != nil {
-		t.Fatalf("boot.New: %v", err)
-	}
-	defer r.Close()
-	if err := r.Stage("kms-vinput-probe", bootProbeStdio(t)); err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
-
-	ctx := r.Kernel.SupervisorContext()
+		nil,
+	)
 	vfsObj := r.Kernel.VFS()
-	root := r.rootMount.Root(ctx)
-	defer root.DecRef(ctx)
-	task := newVirtgpuTestTask(t, r, ctx, root)
 
 	// 1. Verify /run/udev/{control,data,tags} survived `--tmpfs /run`
 	// and sysfs reports live 1080x2400 mode.

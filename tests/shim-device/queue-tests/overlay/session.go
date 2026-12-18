@@ -3,13 +3,10 @@
 package asl
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"os"
-	"os/exec"
 	"sync/atomic"
 	"time"
 
@@ -29,70 +26,32 @@ func ShimQueueProbeRun(path string, rounds int, timeout time.Duration, reuse, ev
 		return err
 	}
 	defer f.close()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, path, f.arguments()...)
-	command.ExtraFiles = []*os.File{f.file}
-	command.Stderr = os.Stderr
-	input, err := command.StdinPipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = input.Close() }()
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = reader.Close() }()
-	command.Stdout = writer
-	if err := command.Start(); err != nil {
-		_ = writer.Close()
-		return err
-	}
-	_ = writer.Close()
-	exited := make(chan error, 1)
-	go func() {
-		err := command.Wait()
-		f.as.dead.Store(true)
-		for i := range hosted.MaxContexts {
-			raw := &f.as.slots[i]
-			if atomic.SwapUint32(&raw.Doorbell, hosted.DoorbellUnexpectedDeath)&hosted.DoorbellWaitBit != 0 {
-				futexWake(&raw.Doorbell, math.MaxInt32)
-			}
-		}
-		exited <- err
-	}()
-	waited := false
-	defer func() {
-		if !waited {
-			cancel()
-			<-exited //nolint:errcheck // cleanup drain after context cancel
-		}
-	}()
-	output := bufio.NewReader(reader)
-	line, err := output.ReadString('\n')
-	if err != nil || line != "READY\n" {
-		return fmt.Errorf("peer readiness: %q %w", line, err)
-	}
 	start := atomic.LoadUint32(&f.as.queue.raw.Head)
-	for round := range rounds {
-		if err := f.round(ctx, round, reuse); err != nil {
-			return err
-		}
-	}
-	if err := input.Close(); err != nil {
-		return err
-	}
-	if _, err := io.Copy(os.Stdout, output); err != nil {
-		return err
-	}
-	err = <-exited
-	waited = true
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	err = runRustPeer(
+		path,
+		f.arguments(),
+		[]*os.File{f.file},
+		timeout,
+		func() {
+			f.as.dead.Store(true)
+			for i := range hosted.MaxContexts {
+				raw := &f.as.slots[i]
+				if atomic.SwapUint32(&raw.Doorbell, hosted.DoorbellUnexpectedDeath)&hosted.DoorbellWaitBit != 0 {
+					futexWake(&raw.Doorbell, math.MaxInt32)
+				}
+			}
+		},
+		func(ctx context.Context) error {
+			for round := range rounds {
+				if err := f.round(ctx, round, reuse); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	)
 	if err != nil {
-		return fmt.Errorf("rust peer: %w", err)
+		return err
 	}
 	end := atomic.LoadUint32(&f.as.queue.raw.Tail)
 	head := atomic.LoadUint32(&f.as.queue.raw.Head)

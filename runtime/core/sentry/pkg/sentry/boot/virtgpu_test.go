@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -59,7 +58,6 @@ func testAddr(off int) hostarch.Addr { return hostarch.Addr(off) }
 
 type mockKumquatServer struct {
 	sockPath string
-	listenFD int
 
 	mu             sync.Mutex
 	enableVulkan   bool
@@ -73,7 +71,6 @@ type mockKumquatServer struct {
 	attachDone     chan uint32
 	lastSubmitCmd  []byte
 	detachedResIDs []uint32
-	wg             sync.WaitGroup
 }
 
 type mockSyncobj struct {
@@ -96,21 +93,8 @@ func startMockKumquatServerWithVulkan(t *testing.T, enableVulkan bool) *mockKumq
 func startMockKumquatServerWithCaps(t *testing.T, enableVulkan, enableZink bool) *mockKumquatServer {
 	t.Helper()
 	sockPath := filepath.Join(t.TempDir(), "gpu")
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("socket(AF_UNIX, SOCK_SEQPACKET): %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("bind(%s): %v", sockPath, err)
-	}
-	if err := unix.Listen(fd, 4); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("listen: %v", err)
-	}
 	s := &mockKumquatServer{
 		sockPath:     sockPath,
-		listenFD:     fd,
 		enableVulkan: enableVulkan,
 		enableZink:   enableZink,
 		nextID:       0x4000_0000,
@@ -119,12 +103,9 @@ func startMockKumquatServerWithCaps(t *testing.T, enableVulkan, enableZink bool)
 		xferDone:     make(chan struct{}, 8),
 		attachDone:   make(chan uint32, 8),
 	}
-	s.wg.Add(1)
-	go s.acceptLoop()
+	// Register resource cleanup before startSeqpacketMockServer so LIFO
+	// t.Cleanup drains all connection goroutines before closing FDs.
 	t.Cleanup(func() {
-		_ = unix.Shutdown(s.listenFD, unix.SHUT_RDWR)
-		_ = unix.Close(s.listenFD)
-		s.wg.Wait()
 		s.mu.Lock()
 		for _, mfd := range s.memfds {
 			_ = unix.Close(mfd)
@@ -144,42 +125,17 @@ func startMockKumquatServerWithCaps(t *testing.T, enableVulkan, enableZink bool)
 		}
 		s.mu.Unlock()
 	})
+	startSeqpacketMockServer(t, sockPath, s.serveConn)
 	return s
-}
-
-func (s *mockKumquatServer) acceptLoop() {
-	defer s.wg.Done()
-	for {
-		cfd, _, err := unix.Accept4(s.listenFD, unix.SOCK_CLOEXEC)
-		if err != nil {
-			return
-		}
-		s.wg.Add(1)
-		go func(connFD int) {
-			defer s.wg.Done()
-			defer func() { _ = unix.Close(connFD) }()
-			s.serveConn(connFD)
-		}(cfd)
-	}
 }
 
 func (s *mockKumquatServer) serveConn(fd int) {
 	buf := make([]byte, 4096)
 	oob := make([]byte, unix.CmsgSpace(4*4))
 	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
 		if err != nil || n == 0 {
 			return
-		}
-		var rfds []int
-		if oobn > 0 {
-			if cmsgs, err := unix.ParseSocketControlMessage(oob[:oobn]); err == nil {
-				for _, cm := range cmsgs {
-					if fds, err := unix.ParseUnixRights(&cm); err == nil {
-						rfds = append(rfds, fds...)
-					}
-				}
-			}
 		}
 		if n < 8 {
 			return
@@ -350,34 +306,14 @@ func invokeIoctl(t *testing.T, ctx context.Context, fd *vfs.FileDescription, io 
 
 func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 	srv := startMockKumquatServer(t)
-	rootfs := t.TempDir()
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Root:    &specs.Root{Path: rootfs},
-		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
-		Annotations: map[string]string{
-			"dev.asl.virtgpu.socket": srv.sockPath,
-		},
-		Mounts: []specs.Mount{
-			{Destination: "/dev", Type: "tmpfs"},
-		},
-	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
-		Root: []decorfs.MountOptions{{Source: rootfs}},
-	})
-	if err != nil {
-		t.Fatalf("boot.New: %v", err)
-	}
-	defer r.Close()
-	if err := r.Stage("virtgpu-probe", bootProbeStdio(t)); err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
-
-	ctx := r.Kernel.SupervisorContext()
+	r, ctx, root, task := stageTestRuntime(
+		t,
+		"virtgpu-probe",
+		map[string]string{"dev.asl.virtgpu.socket": srv.sockPath},
+		[]specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+		nil,
+	)
 	vfsObj := r.Kernel.VFS()
-	root := r.rootMount.Root(ctx)
-	defer root.DecRef(ctx)
-	task := newVirtgpuTestTask(t, r, ctx, root)
 
 	// 1. Verify /dev/dri/card0, /dev/dri/renderD128, and real SYSFS_MAGIC hierarchy.
 	cardPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/dri/card0")}
@@ -731,28 +667,13 @@ func readGuestTextFile(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds
 
 func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 	srv := startMockKumquatServerWithVulkan(t, true)
-	rootfs := t.TempDir()
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Root:    &specs.Root{Path: rootfs},
-		Process: &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
-		Annotations: map[string]string{
-			"dev.asl.virtgpu.socket": srv.sockPath,
-		},
-		Mounts: []specs.Mount{
-			{Destination: "/dev", Type: "tmpfs"},
-		},
-	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
-		Root: []decorfs.MountOptions{{Source: rootfs}},
-	})
-	if err != nil {
-		t.Fatalf("boot.New: %v", err)
-	}
-	defer r.Close()
-	if err := r.Stage("virtgpu-vk-probe", bootProbeStdio(t)); err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
+	r, _, root, task := stageTestRuntime(
+		t,
+		"virtgpu-vk-probe",
+		map[string]string{"dev.asl.virtgpu.socket": srv.sockPath},
+		[]specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+		nil,
+	)
 
 	env, err := r.applyGraphicsEnv([]string{"A=1", "LD_LIBRARY_PATH=" + guestGraphicsLibDir})
 	if err != nil {
@@ -794,11 +715,7 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 		}
 	}
 
-	ctx := r.Kernel.SupervisorContext()
 	vfsObj := r.Kernel.VFS()
-	root := r.rootMount.Root(ctx)
-	defer root.DecRef(ctx)
-	task := newVirtgpuTestTask(t, r, ctx, root)
 
 	drm, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/dev/dri/renderD128"),

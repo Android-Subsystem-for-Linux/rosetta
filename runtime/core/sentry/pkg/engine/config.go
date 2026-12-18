@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/moby/sys/atomicwriter"
 	"golang.org/x/sys/unix"
 )
 
@@ -64,36 +64,8 @@ func writeDaemonConfigAtomically(configFile, raw string) error {
 	}
 	formatted = append(formatted, '\n')
 
-	dir := filepath.Dir(configFile)
-	tmp, err := os.CreateTemp(dir, ".daemon.json.*")
-	if err != nil {
-		return fmt.Errorf("engine: creating temp config in %s: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("engine: chmod temp config: %w", err)
-	}
-	if _, err := tmp.Write(formatted); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("engine: writing temp config: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("engine: syncing temp config: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("engine: closing temp config: %w", err)
-	}
-	if err := os.Rename(tmpPath, configFile); err != nil {
+	if err := atomicwriter.WriteFile(configFile, formatted, 0o600); err != nil {
 		return fmt.Errorf("engine: replacing %s: %w", configFile, err)
 	}
-	keep = true
 	return nil
 }

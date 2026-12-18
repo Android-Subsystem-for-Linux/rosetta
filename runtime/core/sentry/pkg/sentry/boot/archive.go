@@ -72,36 +72,32 @@ func pathStatError(status hostedpb.FileStatus, msg string) *hostedpb.PathStat {
 	}
 }
 
-func (r *Runtime) StatPathFor(caller stdcontext.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
+func (r *Runtime) withContainerPathStat(
+	caller stdcontext.Context,
+	cid, rawPath, statOp string,
+	onReady func(ctx context.Context, root vfs.VirtualDentry, clean string, assertDir bool, st linux.Statx) error,
+) (hostedpb.FileStatus, string, error) {
 	if !validGuestPath(rawPath) {
-		return pathStatError(
-			hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			fmt.Sprintf("invalid path %q", rawPath),
-		), nil
+		return hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT, fmt.Sprintf("invalid path %q", rawPath), nil
 	}
 	request, finish, err := r.beginKernelIO(caller)
 	if err != nil {
-		return nil, err
+		return hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED, "", err
 	}
 	defer finish()
 	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
-	return r.statPath(ctx, cid, rawPath)
-}
-
-func (r *Runtime) statPath(ctx context.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
 	mounts, err := r.containerMountNamespace(cid)
 	if err != nil {
-		return nil, err
+		return hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED, "", err
 	}
 	defer mounts.DecRef(ctx)
 	root := mounts.Root(ctx)
 	defer root.DecRef(ctx)
-	ctx = vfs.WithRoot(vfs.WithMountNamespace(ctx, mounts), root)
+	vfsCtx := vfs.WithRoot(vfs.WithMountNamespace(ctx, mounts), root)
 
 	assertDir := assertDirPath(rawPath)
 	clean := path.Clean(rawPath)
-	vfsObj := r.Kernel.VFS()
-	st, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{
+	st, err := r.Kernel.VFS().StatAt(vfsCtx, r.RootCreds, &vfs.PathOperation{
 		Root:               root,
 		Start:              root,
 		Path:               fspath.Parse(clean),
@@ -109,35 +105,57 @@ func (r *Runtime) statPath(ctx context.Context, cid, rawPath string) (*hostedpb.
 	}, &vfs.StatOptions{Mask: linux.STATX_BASIC_STATS})
 	if err != nil {
 		if status := fileStatusFromVFSErr(err); status != hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED {
-			return pathStatError(status, err.Error()), nil
+			return status, err.Error(), nil
 		}
-		return nil, fmt.Errorf("boot: stat %q: %w", rawPath, err)
+		return hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED, "", fmt.Errorf("boot: %s %q: %w", statOp, rawPath, err)
 	}
 	if assertDir && st.Mode&linux.S_IFMT != linux.S_IFDIR {
-		return pathStatError(
-			hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			fmt.Sprintf("%q is not a directory", rawPath),
-		), nil
+		return hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT, fmt.Sprintf("%q is not a directory", rawPath), nil
 	}
-	var linkTarget string
-	if st.Mode&linux.S_IFMT == linux.S_IFLNK {
-		linkTarget, err = r.resolveLinkTargetVFS(ctx, root, clean)
-		if err != nil {
-			return nil, fmt.Errorf("boot: readlink %q: %w", rawPath, err)
-		}
+	if err := onReady(vfsCtx, root, clean, assertDir, st); err != nil {
+		return hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED, "", err
 	}
-	return &hostedpb.PathStat{
-		Result: &hostedpb.PathStat_Stat{
-			Stat: &hostedpb.PathStat_Info{
-				Name:       path.Base(rawPath),
-				Size:       int64(st.Size),
-				Mode:       uint32(st.Mode),
-				MtimeSec:   st.Mtime.Sec,
-				MtimeNsec:  int64(st.Mtime.Nsec),
-				LinkTarget: linkTarget,
-			},
+	return hostedpb.FileStatus_FILE_STATUS_OK, "", nil
+}
+
+func (r *Runtime) StatPathFor(caller stdcontext.Context, cid, rawPath string) (*hostedpb.PathStat, error) {
+	var result *hostedpb.PathStat
+	status, msg, err := r.withContainerPathStat(
+		caller,
+		cid,
+		rawPath,
+		"stat",
+		func(ctx context.Context, root vfs.VirtualDentry, clean string, _ bool, st linux.Statx) error {
+			var linkTarget string
+			if st.Mode&linux.S_IFMT == linux.S_IFLNK {
+				var lerr error
+				linkTarget, lerr = r.resolveLinkTargetVFS(ctx, root, clean)
+				if lerr != nil {
+					return fmt.Errorf("boot: readlink %q: %w", rawPath, lerr)
+				}
+			}
+			result = &hostedpb.PathStat{
+				Result: &hostedpb.PathStat_Stat{
+					Stat: &hostedpb.PathStat_Info{
+						Name:       path.Base(rawPath),
+						Size:       int64(st.Size),
+						Mode:       uint32(st.Mode),
+						MtimeSec:   st.Mtime.Sec,
+						MtimeNsec:  int64(st.Mtime.Nsec),
+						LinkTarget: linkTarget,
+					},
+				},
+			}
+			return nil
 		},
-	}, nil
+	)
+	if err != nil {
+		return nil, err
+	}
+	if status != hostedpb.FileStatus_FILE_STATUS_OK {
+		return pathStatError(status, msg), nil
+	}
+	return result, nil
 }
 
 // resolveLinkTargetVFS resolves symlinks within the container root, matching
@@ -204,81 +222,49 @@ func (r *Runtime) ArchivePath(caller stdcontext.Context, rawPath string, w io.Wr
 }
 
 func (r *Runtime) ArchivePathFor(caller stdcontext.Context, cid, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
-	if !validGuestPath(rawPath) {
-		return &hostedpb.FileOpResult{
-			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			Error:  fmt.Sprintf("invalid path %q", rawPath),
-		}, nil
-	}
-	request, finish, err := r.beginKernelIO(caller)
+	status, msg, err := r.withContainerPathStat(
+		caller,
+		cid,
+		rawPath,
+		"archive stat",
+		func(ctx context.Context, root vfs.VirtualDentry, clean string, assertDir bool, st linux.Statx) error {
+			tw := tar.NewWriter(w)
+			arch := &vfsArchiver{
+				r:      r,
+				ctx:    ctx,
+				vfsObj: r.Kernel.VFS(),
+				root:   root,
+				tw:     tw,
+				links:  make(map[vfsInodeID]string),
+			}
+
+			base := path.Base(rawPath)
+			var writeErr error
+			switch {
+			case st.Mode&linux.S_IFMT != linux.S_IFDIR:
+				writeErr = arch.writeEntry(clean, base, &st, assertDir)
+			case base == "/" || base == ".":
+				writeErr = arch.walkDir(clean, "")
+			default:
+				if writeErr = arch.writeHeader(clean, base+"/", &st, tar.TypeDir, "", 0, assertDir); writeErr == nil {
+					writeErr = arch.walkDir(clean, base)
+				}
+			}
+			closeErr := tw.Close()
+			if writeErr != nil {
+				return fmt.Errorf("boot: archive %q: %w", rawPath, writeErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("boot: archive %q close: %w", rawPath, closeErr)
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
-	defer finish()
-	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
-	return r.archivePath(ctx, cid, rawPath, w)
-}
-
-func (r *Runtime) archivePath(ctx context.Context, cid, rawPath string, w io.Writer) (*hostedpb.FileOpResult, error) {
-	mounts, err := r.containerMountNamespace(cid)
-	if err != nil {
-		return nil, err
-	}
-	defer mounts.DecRef(ctx)
-	root := mounts.Root(ctx)
-	defer root.DecRef(ctx)
-	ctx = vfs.WithRoot(vfs.WithMountNamespace(ctx, mounts), root)
-
-	assertDir := assertDirPath(rawPath)
-	clean := path.Clean(rawPath)
-	vfsObj := r.Kernel.VFS()
-	st, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{
-		Root:               root,
-		Start:              root,
-		Path:               fspath.Parse(clean),
-		FollowFinalSymlink: assertDir,
-	}, &vfs.StatOptions{Mask: linux.STATX_BASIC_STATS})
-	if err != nil {
-		if status := fileStatusFromVFSErr(err); status != hostedpb.FileStatus_FILE_STATUS_UNSPECIFIED {
-			return &hostedpb.FileOpResult{Status: status, Error: err.Error()}, nil
-		}
-		return nil, fmt.Errorf("boot: archive stat %q: %w", rawPath, err)
-	}
-	if assertDir && st.Mode&linux.S_IFMT != linux.S_IFDIR {
-		return &hostedpb.FileOpResult{
-			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
-			Error:  fmt.Sprintf("%q is not a directory", rawPath),
-		}, nil
-	}
-
-	tw := tar.NewWriter(w)
-	arch := &vfsArchiver{
-		r:      r,
-		ctx:    ctx,
-		vfsObj: vfsObj,
-		root:   root,
-		tw:     tw,
-		links:  make(map[vfsInodeID]string),
-	}
-
-	base := path.Base(rawPath)
-	var writeErr error
-	switch {
-	case st.Mode&linux.S_IFMT != linux.S_IFDIR:
-		writeErr = arch.writeEntry(clean, base, &st, assertDir)
-	case base == "/" || base == ".":
-		writeErr = arch.walkDir(clean, "")
-	default:
-		if writeErr = arch.writeHeader(clean, base+"/", &st, tar.TypeDir, "", 0, assertDir); writeErr == nil {
-			writeErr = arch.walkDir(clean, base)
-		}
-	}
-	closeErr := tw.Close()
-	if writeErr != nil {
-		return nil, fmt.Errorf("boot: archive %q: %w", rawPath, writeErr)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("boot: archive %q close: %w", rawPath, closeErr)
+	if status != hostedpb.FileStatus_FILE_STATUS_OK {
+		return &hostedpb.FileOpResult{Status: status, Error: msg}, nil
 	}
 	return &hostedpb.FileOpResult{Status: hostedpb.FileStatus_FILE_STATUS_OK}, nil
 }

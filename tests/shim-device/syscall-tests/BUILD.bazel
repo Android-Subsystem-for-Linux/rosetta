@@ -15,6 +15,7 @@ go_library(
         "overlay/cases.go",
         "overlay/session.go",
         "//runtime/core/sentry/pkg/sentry/platform/asl:asl_srcs",
+        "//tests/shim-device:peer_runner.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl",
     target_compatible_with = _ANDROID_ARM64,

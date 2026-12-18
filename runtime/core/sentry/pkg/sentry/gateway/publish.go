@@ -3,7 +3,6 @@
 package gateway
 
 import (
-	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -183,8 +183,7 @@ type UDPForwarder struct {
 
 	mu      sync.Mutex
 	closed  bool
-	clients map[netip.AddrPort]*list.Element
-	order   list.List
+	clients *simplelru.LRU[netip.AddrPort, *udpForwardClient]
 }
 
 type udpForwardClient struct {
@@ -207,6 +206,10 @@ func NewUDPForwarder(cfg UDPForwarderConfig) *UDPForwarder {
 	if spawn == nil {
 		spawn = func(fn func()) bool { go fn(); return true }
 	}
+	clients, err := simplelru.NewLRU[netip.AddrPort, *udpForwardClient](maxClients, nil)
+	if err != nil {
+		panic(fmt.Sprintf("gateway: invalid UDP forwarder LRU size %d: %v", maxClients, err))
+	}
 	return &UDPForwarder{
 		epoch:       epoch,
 		maxClients:  maxClients,
@@ -217,7 +220,7 @@ func NewUDPForwarder(cfg UDPForwarderConfig) *UDPForwarder {
 		write:       cfg.Write,
 		dial:        cfg.Dial,
 		onSend:      cfg.OnSend,
-		clients:     make(map[netip.AddrPort]*list.Element),
+		clients:     clients,
 	}
 }
 
@@ -265,9 +268,7 @@ func (u *UDPForwarder) forward(pkt UDPPacket) {
 
 func (u *UDPForwarder) client(from netip.AddrPort) *udpForwardClient {
 	u.mu.Lock()
-	if elem := u.clients[from]; elem != nil {
-		u.order.MoveToFront(elem)
-		client := elem.Value.(*udpForwardClient)
+	if client, ok := u.clients.Get(from); ok {
 		u.mu.Unlock()
 		return client
 	}
@@ -287,18 +288,17 @@ func (u *UDPForwarder) client(from netip.AddrPort) *udpForwardClient {
 		_ = peer.Close()
 		return nil
 	}
-	if len(u.clients) >= u.maxClients {
-		if oldest := u.order.Back(); oldest != nil {
-			evicted = oldest.Value.(*udpForwardClient)
-			u.order.Remove(oldest)
-			delete(u.clients, evicted.key)
-		}
+	if existing, ok := u.clients.Get(from); ok {
+		u.mu.Unlock()
+		_ = peer.Close()
+		return existing
 	}
-	elem := u.order.PushFront(client)
-	u.clients[from] = elem
+	if u.clients.Len() >= u.maxClients {
+		_, evicted, _ = u.clients.RemoveOldest()
+	}
+	u.clients.Add(from, client)
 	if !u.spawn(func() { u.reply(client) }) {
-		u.order.Remove(elem)
-		delete(u.clients, from)
+		u.clients.Remove(from)
 		u.mu.Unlock()
 		_ = peer.Close() // 关闭中，端点未使用。
 		if evicted != nil {
@@ -339,9 +339,8 @@ func (u *UDPForwarder) reply(client *udpForwardClient) {
 
 func (u *UDPForwarder) remove(client *udpForwardClient) {
 	u.mu.Lock()
-	if elem := u.clients[client.key]; elem != nil && elem.Value.(*udpForwardClient) == client {
-		delete(u.clients, client.key)
-		u.order.Remove(elem)
+	if current, ok := u.clients.Peek(client.key); ok && current == client {
+		u.clients.Remove(client.key)
 	}
 	u.mu.Unlock()
 	_ = client.peer.Close() // 唤醒或结束 reply；端点没有待发数据。
@@ -350,14 +349,10 @@ func (u *UDPForwarder) remove(client *udpForwardClient) {
 func (u *UDPForwarder) closeAll() {
 	u.mu.Lock()
 	u.closed = true
-	peers := make([]net.Conn, 0, len(u.clients))
-	for address, elem := range u.clients {
-		delete(u.clients, address)
-		u.order.Remove(elem)
-		peers = append(peers, elem.Value.(*udpForwardClient).peer)
-	}
+	clients := u.clients.Values()
+	u.clients.Purge()
 	u.mu.Unlock()
-	for _, peer := range peers {
-		_ = peer.Close() // 唤醒 reply。
+	for _, client := range clients {
+		_ = client.peer.Close() // 唤醒 reply。
 	}
 }

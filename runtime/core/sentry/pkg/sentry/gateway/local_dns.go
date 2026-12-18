@@ -22,14 +22,14 @@ var (
 	sentinelV6Gateway = netip.MustParseAddr("fd00::3").As16()
 	loopbackV4        = [4]byte{127, 0, 0, 1}
 	loopbackV6        = netip.MustParseAddr("::1").As16()
+	loopbackV4Addr    = netip.AddrFrom4(loopbackV4)
+	loopbackV6Addr    = netip.AddrFrom16(loopbackV6)
 )
 
 type localDNSBinding struct {
-	sentinel4 [4]byte
-	sentinel6 [16]byte
-	isV6      bool
-	udpPort   uint16
-	tcpPort   uint16
+	sentinel netip.Addr
+	udpPort  uint16
+	tcpPort  uint16
 }
 
 // LocalDNS 在 Android 宿主回环非特权端口上运行与网关相同的 DNS 解析服务，并
@@ -57,19 +57,17 @@ func ServeLocalDNS() (*LocalDNS, error) {
 		cancel: cancel,
 		slots:  make(chan struct{}, dnsConcurrency),
 	}
-	v4Sentinels := [][4]byte{sentinelV4Gateway, sentinelV4Local}
-	for _, sentinel := range v4Sentinels {
+	for _, sentinel := range [][4]byte{sentinelV4Gateway, sentinelV4Local} {
 		b, err := l.bindLoopback("udp4", "tcp4", "127.0.0.1:0")
 		if err != nil {
 			l.Close()
 			return nil, fmt.Errorf("gateway: 本地 IPv4 DNS 代理: %w", err)
 		}
-		b.sentinel4 = sentinel
+		b.sentinel = netip.AddrFrom4(sentinel)
 		l.bindings = append(l.bindings, b)
 	}
 	if b, err := l.bindLoopback("udp6", "tcp6", "[::1]:0"); err == nil {
-		b.sentinel6 = sentinelV6Gateway
-		b.isV6 = true
+		b.sentinel = netip.AddrFrom16(sentinelV6Gateway)
 		l.bindings = append(l.bindings, b)
 	}
 	return l, nil
@@ -129,14 +127,21 @@ func (l *LocalDNS) RewriteOutbound(family, stype int, dst []byte) ([]byte, bool)
 	if l == nil || (stype != unix.SOCK_DGRAM && stype != unix.SOCK_STREAM) {
 		return nil, false
 	}
-	switch family {
-	case unix.AF_INET:
-		return l.rewriteV4(stype, dst)
-	case unix.AF_INET6:
-		return l.rewriteV6(stype, dst)
-	default:
+	addr, port, ok := parseSockaddrRaw(dst, family)
+	if !ok || port != dnsPort {
 		return nil, false
 	}
+	for _, b := range l.bindings {
+		if b.sentinel != addr {
+			continue
+		}
+		target := loopbackV4Addr
+		if addr.Is6() {
+			target = loopbackV6Addr
+		}
+		return patchSockaddr(dst, family, target, bindingPort(b, stype), true), true
+	}
+	return nil, false
 }
 
 // RestoreInbound 实现 hostinet.AddrRewriter：把本地 DNS 端口回包还原为哨兵 :53。
@@ -144,128 +149,62 @@ func (l *LocalDNS) RestoreInbound(family, stype int, src []byte) ([]byte, bool) 
 	if l == nil || (stype != unix.SOCK_DGRAM && stype != unix.SOCK_STREAM) {
 		return nil, false
 	}
+	addr, port, ok := parseSockaddrRaw(src, family)
+	if !ok {
+		return nil, false
+	}
+	expectedLoopback := loopbackV4Addr
+	if addr.Is6() {
+		expectedLoopback = loopbackV6Addr
+	}
+	if addr != expectedLoopback {
+		return nil, false
+	}
+	for _, b := range l.bindings {
+		if b.sentinel.Is6() == addr.Is6() && bindingPort(b, stype) == port {
+			return patchSockaddr(src, family, b.sentinel, dnsPort, false), true
+		}
+	}
+	return nil, false
+}
+
+func parseSockaddrRaw(raw []byte, family int) (netip.Addr, uint16, bool) {
 	switch family {
 	case unix.AF_INET:
-		return l.restoreV4(stype, src)
+		if len(raw) < 16 || binary.NativeEndian.Uint16(raw[0:2]) != unix.AF_INET {
+			return netip.Addr{}, 0, false
+		}
+		return netip.AddrFrom4([4]byte(raw[4:8])), binary.BigEndian.Uint16(raw[2:4]), true
 	case unix.AF_INET6:
-		return l.restoreV6(stype, src)
+		if len(raw) < 28 || binary.NativeEndian.Uint16(raw[0:2]) != unix.AF_INET6 {
+			return netip.Addr{}, 0, false
+		}
+		addr := netip.AddrFrom16([16]byte(raw[8:24]))
+		if addr.Is4In6() {
+			addr = addr.Unmap()
+		}
+		return addr, binary.BigEndian.Uint16(raw[2:4]), true
 	default:
-		return nil, false
+		return netip.Addr{}, 0, false
 	}
 }
 
-func (l *LocalDNS) rewriteV4(stype int, dst []byte) ([]byte, bool) {
-	if len(dst) < 16 || binary.NativeEndian.Uint16(dst[0:2]) != unix.AF_INET {
-		return nil, false
+func patchSockaddr(raw []byte, family int, ip netip.Addr, port uint16, clearScope bool) []byte {
+	if family == unix.AF_INET {
+		out := append([]byte(nil), raw[:16]...)
+		binary.BigEndian.PutUint16(out[2:4], port)
+		a4 := ip.As4()
+		copy(out[4:8], a4[:])
+		return out
 	}
-	if binary.BigEndian.Uint16(dst[2:4]) != dnsPort {
-		return nil, false
-	}
-	ip := [4]byte(dst[4:8])
-	for _, b := range l.bindings {
-		if b.isV6 || b.sentinel4 != ip {
-			continue
-		}
-		out := append([]byte(nil), dst[:16]...)
-		binary.BigEndian.PutUint16(out[2:4], bindingPort(b, stype))
-		copy(out[4:8], loopbackV4[:])
-		return out, true
-	}
-	return nil, false
-}
-
-func (l *LocalDNS) rewriteV6(stype int, dst []byte) ([]byte, bool) {
-	if len(dst) < 28 || binary.NativeEndian.Uint16(dst[0:2]) != unix.AF_INET6 {
-		return nil, false
-	}
-	if binary.BigEndian.Uint16(dst[2:4]) != dnsPort {
-		return nil, false
-	}
-	addr := netip.AddrFrom16([16]byte(dst[8:24]))
-	if addr.Is4In6() {
-		ip4 := addr.Unmap().As4()
-		for _, b := range l.bindings {
-			if b.isV6 || b.sentinel4 != ip4 {
-				continue
-			}
-			out := append([]byte(nil), dst[:28]...)
-			binary.BigEndian.PutUint16(out[2:4], bindingPort(b, stype))
-			mapped := netip.AddrFrom4(loopbackV4).As16()
-			copy(out[8:24], mapped[:])
-			clear(out[24:28])
-			return out, true
-		}
-		return nil, false
-	}
-	ip6 := addr.As16()
-	for _, b := range l.bindings {
-		if !b.isV6 || b.sentinel6 != ip6 {
-			continue
-		}
-		out := append([]byte(nil), dst[:28]...)
-		binary.BigEndian.PutUint16(out[2:4], bindingPort(b, stype))
-		copy(out[8:24], loopbackV6[:])
+	out := append([]byte(nil), raw[:28]...)
+	binary.BigEndian.PutUint16(out[2:4], port)
+	a16 := ip.As16()
+	copy(out[8:24], a16[:])
+	if clearScope {
 		clear(out[24:28])
-		return out, true
 	}
-	return nil, false
-}
-
-func (l *LocalDNS) restoreV4(stype int, src []byte) ([]byte, bool) {
-	if len(src) < 16 || binary.NativeEndian.Uint16(src[0:2]) != unix.AF_INET {
-		return nil, false
-	}
-	if [4]byte(src[4:8]) != loopbackV4 {
-		return nil, false
-	}
-	port := binary.BigEndian.Uint16(src[2:4])
-	for _, b := range l.bindings {
-		if b.isV6 || bindingPort(b, stype) != port {
-			continue
-		}
-		out := append([]byte(nil), src[:16]...)
-		binary.BigEndian.PutUint16(out[2:4], dnsPort)
-		copy(out[4:8], b.sentinel4[:])
-		return out, true
-	}
-	return nil, false
-}
-
-func (l *LocalDNS) restoreV6(stype int, src []byte) ([]byte, bool) {
-	if len(src) < 28 || binary.NativeEndian.Uint16(src[0:2]) != unix.AF_INET6 {
-		return nil, false
-	}
-	port := binary.BigEndian.Uint16(src[2:4])
-	addr := netip.AddrFrom16([16]byte(src[8:24]))
-	if addr.Is4In6() {
-		if addr.Unmap().As4() != loopbackV4 {
-			return nil, false
-		}
-		for _, b := range l.bindings {
-			if b.isV6 || bindingPort(b, stype) != port {
-				continue
-			}
-			out := append([]byte(nil), src[:28]...)
-			binary.BigEndian.PutUint16(out[2:4], dnsPort)
-			mapped := netip.AddrFrom4(b.sentinel4).As16()
-			copy(out[8:24], mapped[:])
-			return out, true
-		}
-		return nil, false
-	}
-	if addr.As16() != loopbackV6 {
-		return nil, false
-	}
-	for _, b := range l.bindings {
-		if !b.isV6 || bindingPort(b, stype) != port {
-			continue
-		}
-		out := append([]byte(nil), src[:28]...)
-		binary.BigEndian.PutUint16(out[2:4], dnsPort)
-		copy(out[8:24], b.sentinel6[:])
-		return out, true
-	}
-	return nil, false
+	return out
 }
 
 func bindingPort(b localDNSBinding, stype int) uint16 {

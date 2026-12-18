@@ -202,30 +202,36 @@ func (e *Endpoint) dispatchLoop(dispatcher stack.NetworkDispatcher) {
 	}()
 	for !e.closed.Load() {
 		_, ok := e.ch.RecvBatch(defaultRecvBatch, func(hdr abi.FrameHeader, frame []byte) {
-			if len(frame) < header.EthernetMinimumSize {
-				return
-			}
-			view := buffer.NewViewWithData(frame)
-			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-				Payload: buffer.MakeWithView(view),
-			})
-			if _, consumed := pkt.LinkHeader().Consume(header.EthernetMinimumSize); !consumed {
-				pkt.DecRef()
-				return
-			}
-			pkt.RXChecksumValidated = true
-			if hdr.GSOSize > 0 {
-				pkt.GROSegmentSize = hdr.GSOSize
-			}
-			eth := header.Ethernet(pkt.LinkHeader().Slice())
-			pkt.PktType = classifyPacketType(eth.DestinationAddress(), e.LinkAddress())
-			dispatcher.DeliverNetworkPacket(eth.Type(), pkt)
-			pkt.DecRef()
+			DeliverEthernetFrame(dispatcher, e.LinkAddress(), hdr, frame)
 		})
 		if !ok {
 			return
 		}
 	}
+}
+
+// DeliverEthernetFrame decodes one Ethernet frame carrying optional GRO/GSO
+// metadata from a netring slot and delivers it into a gVisor NetworkDispatcher.
+func DeliverEthernetFrame(dispatcher stack.NetworkDispatcher, localMAC tcpip.LinkAddress, hdr abi.FrameHeader, frame []byte) {
+	if dispatcher == nil || len(frame) < header.EthernetMinimumSize {
+		return
+	}
+	view := buffer.NewViewWithData(frame)
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		Payload: buffer.MakeWithView(view),
+	})
+	if _, consumed := pkt.LinkHeader().Consume(header.EthernetMinimumSize); !consumed {
+		pkt.DecRef()
+		return
+	}
+	pkt.RXChecksumValidated = true
+	if hdr.GSOSize > 0 {
+		pkt.GROSegmentSize = hdr.GSOSize
+	}
+	eth := header.Ethernet(pkt.LinkHeader().Slice())
+	pkt.PktType = classifyPacketType(eth.DestinationAddress(), localMAC)
+	dispatcher.DeliverNetworkPacket(eth.Type(), pkt)
+	pkt.DecRef()
 }
 
 func classifyPacketType(dst, local tcpip.LinkAddress) tcpip.PacketType {
