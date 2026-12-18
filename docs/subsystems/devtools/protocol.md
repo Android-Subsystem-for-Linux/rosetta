@@ -116,7 +116,7 @@ flowchart TB
 | 交给 `start`/`restore`/`exec` 的 PFD | AIDL 调用层持有到调用返回，`finally` 关闭本层引用；接收方保留自持引用 |
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建心跳或额外查询 RPC |
 | 前台 vs 分离容器 | 前台 `run`/`restore` 登记在当前会话，正常结束或断连清理时删除；`create`/`start` 与 `--detach` 成功后由 Boss 保留（分离启动失败则删除），分离 stdio 以三路 `null` 由 Sentry 自建管道 |
-| `exec` / `wait` / `SharedByteStream` / `port-forward` | `exec` 取消仅终止 exec 不删容器；`wait` 取消仅解除监听；流式诊断取消关闭 `SharedByteStream`；`port-forward` 按 `stdin_eof`/`stdout_eof` 双向半关闭并在结束时关闭 socket FD |
+| `exec` / `wait` / `SharedReadableChannel` / `port-forward` | `exec` 取消仅终止 exec 不删容器；`wait` 取消仅解除监听；流式诊断取消关闭 `SharedReadableChannel`；`port-forward` 按 `stdin_eof`/`stdout_eof` 双向半关闭并在结束时关闭 socket FD |
 
 ### 期限、背压与故障处理
 

@@ -2,8 +2,8 @@ package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
 import com.github.asl.binder.annotations.BinderService
+import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.parcel.hosted.SharedByteStream
 
 /**
  * 一个容器的 gVisor 内核。init 退出后 Sentry 通知监听者、经 EmployeeHost.exited 报告退出码，然后结束进程。
@@ -76,16 +76,16 @@ interface SentryControl {
 
     suspend fun updatePidsLimit(limit: Long)
 
-    fun readFile(path: String, offset: Long, size: Long): SharedByteStream
+    fun readFile(path: String, offset: Long, size: Long): SharedReadableChannel
 
-    fun dumpStacks(): SharedByteStream
+    fun dumpStacks(): SharedReadableChannel
 
     /** request: asl.hosted.ProfileRequest */
-    fun profile(request: ByteArray): SharedByteStream
+    fun profile(request: ByteArray): SharedReadableChannel
 
-    fun metricMetadata(): SharedByteStream
+    fun metricMetadata(): SharedReadableChannel
 
-    fun exportMetrics(prefix: String, filter: String): SharedByteStream
+    fun exportMetrics(prefix: String, filter: String): SharedReadableChannel
 
     /** request: asl.hosted.TraceCreateRequest */
     fun createTrace(request: ByteArray)
@@ -95,9 +95,9 @@ interface SentryControl {
     /** 返回 asl.hosted.TraceSessionList */
     fun listTrace(): ByteArray
 
-    fun traceMetadata(): SharedByteStream
+    fun traceMetadata(): SharedReadableChannel
 
-    fun streamTrace(): SharedByteStream
+    fun streamTrace(): SharedReadableChannel
 
     /** 返回 asl.hosted.CpuFeatures */
     fun cpuFeatures(): ByteArray

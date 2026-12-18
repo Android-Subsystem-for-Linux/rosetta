@@ -11,7 +11,6 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
-import com.github.asl.compat.jna.LibC
 import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -152,57 +151,6 @@ internal inline fun runQuietly(block: () -> Unit) {
     try {
         block()
     } catch (_: IOException) {
-        // Best-effort socket cleanup or option propagation.
+        // Best-effort descriptor cleanup.
     }
 }
-
-// ── Os / LibC 直达工具 ──
-
-internal fun FileDescriptor.setSockOpt(opt: Int, value: Int) {
-    try {
-        Os.setsockoptInt(this, OsConstants.SOL_SOCKET, opt, value)
-    } catch (e: ErrnoException) {
-        throw IOException(e.message, e)
-    }
-}
-
-internal fun FileDescriptor.listen(backlog: Int) {
-    try {
-        Os.listen(this, backlog)
-    } catch (e: ErrnoException) {
-        throw IOException(e.message, e)
-    }
-}
-
-internal inline fun <T> FileDescriptor.withNativeFd(block: (Int) -> T): T =
-    ParcelFileDescriptor.dup(this).use { dup -> block(dup.fd) }
-
-internal fun FileDescriptor.setSoLinger(on: Boolean, lingerSeconds: Int) {
-    withNativeFd { fd -> LibC.setsockoptLinger(fd, on, lingerSeconds) }
-}
-
-internal fun FileDescriptor.ioctlInt(request: Int, value: Int = 0): Int =
-    withNativeFd { fd -> LibC.ioctlInt(fd, request, value) }
-
-internal fun IOException.hasErrno(vararg errnos: Int): Boolean {
-    var cur: Throwable? = this
-    while (cur != null) {
-        if (cur is ErrnoException) {
-            return cur.errno in errnos
-        }
-        cur = cur.cause
-    }
-    return false
-}
-
-internal fun IOException.isWouldBlock(): Boolean = hasErrno(OsConstants.EAGAIN) ||
-    message?.let {
-        it.contains("Try again") || it.contains("Resource temporarily unavailable")
-    } == true
-
-internal fun IOException.isTransientAcceptError(): Boolean = isWouldBlock() ||
-    hasErrno(OsConstants.EINTR, OsConstants.ECONNABORTED) ||
-    message?.let {
-        it.contains("Interrupted system call") ||
-            it.contains("Software caused connection abort")
-    } == true

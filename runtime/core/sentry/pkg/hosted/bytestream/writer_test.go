@@ -3,7 +3,6 @@
 package bytestream
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -14,9 +13,35 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"google.golang.org/protobuf/encoding/protodelim"
-	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/proto"
 )
+
+func recvFrame(t *testing.T, control *os.File) hostedpb.StreamControl {
+	t.Helper()
+	var buf [4096]byte
+	n, err := control.Read(buf[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame hostedpb.StreamControl
+	if err := proto.Unmarshal(buf[:n], &frame); err != nil {
+		t.Fatal(err)
+	}
+	return frame
+}
+
+func sendAck(t *testing.T, control *os.File) {
+	t.Helper()
+	ack, err := proto.Marshal(&hostedpb.StreamControl{
+		Kind: &hostedpb.StreamControl_Consumed{Consumed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.Write(ack); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSharedByteStreamWrapAndTerminal(t *testing.T) {
 	owner, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -37,15 +62,10 @@ func TestSharedByteStreamWrapAndTerminal(t *testing.T) {
 	defer func() { _ = data.Close() }()
 	control := os.NewFile(uintptr(descriptors.ControlFD), "stream-test-control")
 	defer func() { _ = control.Close() }()
-	input := bufio.NewReader(control)
-	ack := &hostedpb.StreamControl{Kind: &hostedpb.StreamControl_Consumed{Consumed: &emptypb.Empty{}}}
 
 	var result []byte
 	for index := 0; ; index++ {
-		var frame hostedpb.StreamControl
-		if err := protodelim.UnmarshalFrom(input, &frame); err != nil {
-			t.Fatal(err)
-		}
+		frame := recvFrame(t, control)
 		if end, ok := frame.Kind.(*hostedpb.StreamControl_Finished); ok {
 			if end.Finished != failure.Error() || !bytes.Equal(result, payload) {
 				t.Fatalf("terminal error=%q, received %d of %d bytes", end.Finished, len(result), len(payload))
@@ -60,9 +80,7 @@ func TestSharedByteStreamWrapAndTerminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		result = append(result, segment...)
-		if _, err := protodelim.MarshalTo(control, ack); err != nil {
-			t.Fatal(err)
-		}
+		sendAck(t, control)
 	}
 }
 
@@ -82,12 +100,8 @@ func TestSharedByteStreamCloseReleasesBackpressure(t *testing.T) {
 	t.Cleanup(func() { _ = data.Close() })
 	control := os.NewFile(uintptr(descriptors.ControlFD), "stream-test-control")
 	t.Cleanup(func() { _ = control.Close() })
-	input := bufio.NewReader(control)
 	for range slotCount {
-		var frame hostedpb.StreamControl
-		if err := protodelim.UnmarshalFrom(input, &frame); err != nil {
-			t.Fatal(err)
-		}
+		frame := recvFrame(t, control)
 		if frame.GetReadyBytes() != SlotBytes {
 			t.Fatalf("expected a full slot, got %v", &frame)
 		}

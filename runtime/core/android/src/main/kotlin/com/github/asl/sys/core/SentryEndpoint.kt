@@ -1,8 +1,8 @@
 package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
+import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.parcel.hosted.SharedByteStream
 import com.github.asl.sys.core.gobind.sentry.archivePath
 import com.github.asl.sys.core.gobind.sentry.checkpoint
 import com.github.asl.sys.core.gobind.sentry.connect
@@ -142,19 +142,19 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         trade.requireNative().updatePidsLimit(limit)
     }
 
-    override fun readFile(path: String, offset: Long, size: Long): SharedByteStream =
+    override fun readFile(path: String, offset: Long, size: Long): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().readFile(path, offset, size))
 
-    override fun dumpStacks(): SharedByteStream =
+    override fun dumpStacks(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().dumpStacks())
 
-    override fun profile(request: ByteArray): SharedByteStream =
+    override fun profile(request: ByteArray): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().profile(request))
 
-    override fun metricMetadata(): SharedByteStream =
+    override fun metricMetadata(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().metricMetadata())
 
-    override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
+    override fun exportMetrics(prefix: String, filter: String): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().exportMetrics(prefix, filter))
 
     override fun createTrace(request: ByteArray) {
@@ -168,10 +168,10 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     override fun listTrace(): ByteArray = // gomobile delivers a zero-byte Protobuf slice as null.
         trade.requireNative().listTrace() ?: EMPTY_BYTES
 
-    override fun traceMetadata(): SharedByteStream =
+    override fun traceMetadata(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().traceMetadata())
 
-    override fun streamTrace(): SharedByteStream =
+    override fun streamTrace(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().streamTrace())
 
     override fun cpuFeatures(): ByteArray = trade.requireNative().cpuFeatures() ?: EMPTY_BYTES

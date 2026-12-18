@@ -77,7 +77,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 边界 | 机制 | 契约 |
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
-| 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedByteStream`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节流](../subsystems/ipc/binder.md) |
+| 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedReadableChannel`/`SharedWritableChannel`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节通道](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
 | Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
 | sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 侧直接采样 FD 压力）、线程创建、映射 FD 交付与进程名同步（`attach`/`createThread`/`filesUpdated`/`setProcessName`）统一走 `contracts/abi/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |

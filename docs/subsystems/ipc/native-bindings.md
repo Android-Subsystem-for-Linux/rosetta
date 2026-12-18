@@ -50,7 +50,7 @@ flowchart TB
 
 - **`[]byte` 临时借用防 UAF**：gomobile 对所有 Java → Go 的 `[]byte` 入参采用 `modeTransient`（`GetByteArrayElements` 零拷贝），Go 方法返回时 C 侧立即 `ReleaseByteArrayElements`。所有 Kotlin → Go 的 `*Async(..., data []byte, ...)` 必须在起 goroutine 前同步 `bytes.Clone(data)`，`BytesCompletion.Resolve` 同样在发往 channel 前先 `bytes.Clone`。
 - **跨 JNI 接口值必须可哈希**：gomobile 的 `seq.ToRefNum` 以 `map[any]int32` 索引所有跨边界 Go 对象，含函数字段的 `CancelHandle` 与 `*Completion` 实现一律使用指针接收者。
-- **热路径与瞬时操作保持同步**：`State`、`SwapHost`、`ExecutorUsage`、`SetLogLevel`、`Signal`、`SignalForeground`、`SocketPath`、`ContainerExited` 以及仅做非阻塞建链的 `SharedByteStream` 启动方法保持同步；`CreateThread`/`StartThread` 由 Sentry Go 经 NDK `libbinder_ndk.so` 直连 Executor Rust，不经 Kotlin。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `EmployeeHost.openAssetFd`，避免冷打开 APK `mnt.erofs` 资产时阻塞 `:boss` Binder 线程。
+- **热路径与瞬时操作保持同步**：`State`、`SwapHost`、`ExecutorUsage`、`SetLogLevel`、`Signal`、`SignalForeground`、`SocketPath`、`ContainerExited` 以及仅做非阻塞建链的 `SharedReadableChannel` 启动方法保持同步；`CreateThread`/`StartThread` 由 Sentry Go 经 NDK `libbinder_ndk.so` 直连 Executor Rust，不经 Kotlin。`OpenAssetFDAsync` 经 `goasync.AwaitInt64` 接入 `EmployeeHost.openAssetFd`，避免冷打开 APK `mnt.erofs` 资产时阻塞 `:boss` Binder 线程。
 
 ### 入口与工种方法契约
 
@@ -64,7 +64,7 @@ flowchart TB
 | 子容器生命周期 | `CreateSubcontainerAsync` / `StartSubcontainerAsync` / `WaitSubcontainerAsync` / `DestroySubcontainerAsync`（`suspend`） | 传 `containerID`、`specJSON`、`Rootfs` bytes、可选 `pidTargetID`/`ipcTargetID` 与 stdio FD；`Wait*` 返回退出码 |
 | 进程与 exec | `ExecAsync`、`ProcessesAsync`、`StatsAsync`、`MemoryUsageAsync`（`suspend`） | 使用 `contracts/proto/asl/hosted/bindings.proto` 编码字节（`ExecRequest`、`ProcessList`、`ContainerStats`、`MemoryUsage`）；`Processes` 复用 gVisor `control.Processes` 不暂停 guest；`ExecSession.WaitExitAsync` 挂起等待退出码 |
 | cgroup 与文件 | `ReadCgroupControl` / `WriteCgroupControl` / `UpdatePidsLimit`；`StatPathAsync` / `ArchivePathAsync` / `ExtractToDirAsync`（`suspend`） | cgroup 传字符串与 `int64`（见[cgroup 控制](../kernel/capabilities.md#cgroup-控制)）；文件操作传容器路径、管道 FD（Kotlin `detachFd` 移交 Go）与 `ExtractOptions` bytes，返回 `PathStat` / `FileOpResult` bytes |
-| 流式导出与跟踪 | `ReadFile` / `DumpStacks` / `Profile` / `MetricMetadata` / `ExportMetrics` / `TraceMetadata` / `StreamTrace`（同步建链）；`CreateTrace` / `ListTrace` / `DeleteTrace`（同步） | 流式方法返回 `StreamDescriptors` 两个 FD，由 Kotlin `adoptFd` 构造 [`SharedByteStream`](binder.md#共享内存字节流sharedbytestream)；trace 使用 `trace.proto` 的 `TraceCreateRequest` / `TraceSessionList` |
+| 流式导出与跟踪 | `ReadFile` / `DumpStacks` / `Profile` / `MetricMetadata` / `ExportMetrics` / `TraceMetadata` / `StreamTrace`（同步建链）；`CreateTrace` / `ListTrace` / `DeleteTrace`（同步） | 流式方法返回 `StreamDescriptors` 两个 FD，由 Kotlin `adoptFd` 构造 [`SharedReadableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel)；trace 使用 `trace.proto` 的 `TraceCreateRequest` / `TraceSessionList` |
 | 网络与转发 | `ConnectAsync`（`suspend`）；`Redirect` / `AddNetworkInterface` / `RemoveNetworkInterface` / `AddRoute` / `RemoveRoute`（同步） | `ConnectAsync` 连上后才交付 Unix socket FD（中途取消立即关闭）；网卡与路由传 `NetworkInterface`/`Route` bytes 与 `link` FD（出错时 Go 关闭 `link`），语义见[连接与转发](../kernel/network.md#连接与转发)与[加入的网卡](../kernel/network.md#加入的网卡) |
 | 能力与诊断 | `ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`（同步） | 返回 `ExecutorUsageSnapshot`、`CpuFeatures`、`SyscallCompatibility` 编码字节（`ExecutorPhase` 仅接受 `ACTIVE`/`CLEANING`/`IDLE`/`RETIRING`） |
 
@@ -84,10 +84,11 @@ JSON 仅保留在四处边界：`config.json` / `SentryArguments.specJson`（OCI
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-执行端、音频与显示三个原生 Rust 运行时库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android 系统库并统一收口于 `//framework/compat/jna`（按 `.so` 命名：`LibBinderNdk` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`；`LibC` 调用 `libc.so` 的 `mmap`/`munmap`/`ioctl`/`setsockopt(SO_LINGER)`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
+基础底座、执行端、音频与显示四个原生 Rust 库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成 Kotlin 绑定；JNA 仅用于直接调用 Android NDK 系统库并统一收口于 `//framework/compat/jna`（按 `.so` 命名：`LibBinderNdk` 经 `Library.OPTION_ALLOW_OBJECTS` + `JNIEnv.CURRENT` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`），Go 与 Rust 两侧均不导出自定义 JNI 符号。
 
 | 原生库与所属工种 | 导出模式 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|---|
+| `framework/foundation/native`（`libasl_foundation.so`，零 Tokio） | 同步 UniFFI + `&[u8]`/`&mut [u8]` 零拷贝 | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 供 `framework/foundation` 的 `SharedReadableChannel`/`SharedWritableChannel` 与 `UnixSocket`/`UnixServerSocket` 懒加载调用；`MmapGuard`、`OwnedFd` 与进程本地 `eventfd` 协同 `poll` 阻塞等待，无锁唤醒并确定性 `munmap`/关 FD |
 | `runtime/core/shim`（`ExecutorTrade`） | UniFFI + AIDL NDK Binder（`libbinder_ndk.so` + `cxx.rs`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`（`ULong`）；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `startThread` / `filesUpdated` / `setProcessName` | `ExecutorTrade` 调 UniFFI `createExecutorBinder`，经 `LibBinderNdk.toJavaBinder`（含 `AIBinder_decStrong`）转为 `IBinder`；Sentry 经 `LibBinderNdk.fromJavaBinder` 转 `+1` `AIBinder*` 交 Go `BpExecutor` 独占接管并挂接 `AIBinder_linkToDeath`。Rust 入参 FD 经 `dup_borrowed`（`F_DUPFD_CLOEXEC`）接管独立 `OwnedFd`，`attach` 返回的 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 序列化后立即释放本地副本 |
 | `runtime/audio/native`（`AudioTrade`） | Tokio 异步 UniFFI（`async_runtime = "tokio"`） | `AudioServer`：`open(path)`、`nextActivity()`、`setFocus(FocusMode)`、`shutdown()` | `open`/`setFocus`/`shutdown` 经 `spawn_blocking` 与 `tokio::sync::Mutex` 串行进入 PulseAudio 主循环，不阻塞 Kotlin 协程；`nextActivity()` 驱动 Android AudioFocus 状态机，见[音频子系统](../media/audio.md) |
 | `runtime/display/native`（`DisplayTrade`） | Tokio 异步 UniFFI + 非阻塞推送 | `NativeDisplaySession`：`open`、`gpuInfo`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`setViewport`、`nextDisplayEvent`、`nextVideoCommand`、`sendInputEvents`、`setClipboard`、`sendImeCommit`、`video_*` 回调、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；Wayland 事件与视频解码命令经 `mpsc` 以 `suspend` 拉取回传 Kotlin；输入与视口变更走非阻塞入队，见[显示与图形架构](../media/architecture.md) |
@@ -124,7 +125,7 @@ flowchart TB
 |---|---|
 | `devtools/edge.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`DevToolsEdge` 双向流与 `runsc`/`display` 命令帧，见[启动握手与流协议](../devtools/protocol.md) |
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |
-| `hosted/stream.proto` | Go / JVM（独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）；[`SharedByteStream`](binder.md#共享内存字节流sharedbytestream) 控制帧 |
+| `hosted/stream.proto` | Go / Rust（`framework/foundation/native`）；[`SharedReadableChannel`/`SharedWritableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) 的 `SOCK_SEQPACKET` 控制帧 |
 | `hosted/trace.proto` | Go / JVM / Python；gVisor seccheck 事件会话配置 |
 | `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[Executor 引导、就绪与映射批次协议](executor-channel.md#引导消息与就绪握手) |
 | `sandboxexec/proto/sandbox_options.proto`（`3rdparty/gvisor` 只读描述符） | Python（`devtools/cli`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |

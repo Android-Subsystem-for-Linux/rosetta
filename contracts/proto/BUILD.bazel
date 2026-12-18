@@ -1,5 +1,5 @@
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
-load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library", "jvm_proto_library")
+load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -47,13 +47,6 @@ proto_library(
     ],
 )
 
-jvm_proto_library(
-    name = "stream_proto_jvm",
-    srcs = [
-        "asl/hosted/stream.proto",
-    ],
-)
-
 jvm_grpc_kotlin_proto_library(
     name = "proto_jvm",
     srcs = [
@@ -62,6 +55,4 @@ jvm_grpc_kotlin_proto_library(
         "asl/hosted/executor.proto",
         "asl/hosted/trace.proto",
     ],
-    exports = [":stream_proto_jvm"],
-    deps = [":stream_proto_jvm"],
 )

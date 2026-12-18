@@ -31,7 +31,7 @@ flowchart TB
 | `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
 | `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`stop(child)`、`exited(code)`、`openAssetFd(name)` → `AssetFileResult` |
 | `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
-| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore`/子容器）、查询与 cgroup（`processes`/`memoryUsage`/`stats`/`*CgroupControl`/`updatePidsLimit`）、网络（`connect`/`redirect`/`*NetworkInterface`/`*Route`）、文件与 exec（`statPath`/`archivePath`/`extractToDir`/`exec` → `ExecSessionControl`）。同步：瞬时查询（`state`/`executorUsage`/`cpuFeatures`/`syscallCompatibility`/`listTrace`）、`signal`/`signalForeground`/`setLogLevel`/监听订阅、`createTrace`/`deleteTrace` 与非阻塞 `SharedByteStream` 建链 |
+| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore`/子容器）、查询与 cgroup（`processes`/`memoryUsage`/`stats`/`*CgroupControl`/`updatePidsLimit`）、网络（`connect`/`redirect`/`*NetworkInterface`/`*Route`）、文件与 exec（`statPath`/`archivePath`/`extractToDir`/`exec` → `ExecSessionControl`）。同步：瞬时查询（`state`/`executorUsage`/`cpuFeatures`/`syscallCompatibility`/`listTrace`）、`signal`/`signalForeground`/`setLogLevel`/监听订阅、`createTrace`/`deleteTrace` 与非阻塞 `SharedReadableChannel` 建链 |
 | `SentryListener` | `SentryTrade` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
 | `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryTrade` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
 | `EngineControl` | App / 测试 → `EngineTrade` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
@@ -73,7 +73,7 @@ sequenceDiagram
     end
 ```
 
-- **FD 自动移交与异常映射**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`AssetFileResult`、`SharedByteStream` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化，保证 FD 句柄有效。`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
+- **FD 自动移交与异常映射**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`AssetFileResult`、`SharedReadableChannel`/`SharedWritableChannel` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化，保证 FD 句柄有效。`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
 - **回调注册表（`BinderCallbackRegistry<T>`）**：取代仅面向 `IInterface` 的 `RemoteCallbackList`，按底层 `IBinder` 索引回调并自动在远端死亡时摘除；需配对 `register`/`unregister` 的回调通过 `<Listener>Binder.bind(impl)` 固定单个 `Stub` 实例身份。
 
 ---
@@ -87,23 +87,24 @@ sequenceDiagram
 
 ---
 
-## 共享内存字节流（`SharedByteStream`）
+## 共享内存字节通道（`SharedReadableChannel` / `SharedWritableChannel`）
 
-`SharedByteStream`（`com.github.asl.parcel.hosted.SharedByteStream`）是中立契约层的大块顺序输出接口，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据。
+`SharedReadableChannel` / `SharedWritableChannel`（`com.github.asl.foundation`，由 `framework/foundation/native` 产出 `libasl_foundation.so` 经 UniFFI 0.33 提供零拷贝 Rust 底座）是基于 `AbstractInterruptibleChannel` 的标准 NIO 读写通道，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据，也支持 `SharedByteChannels.openPair()` 创建对称读写端对。
 
 ```mermaid
 flowchart TB
-    S["Sentry Go 生产者<br/>（8 × 16 KiB 环形槽）"] -->|"逐槽写入"| M["共享 memfd"]
-    S <-->|"ready_bytes / consumed / finished"| C["Unix 控制 socket"]
-    M -->|"LibC.mmap 只读映射零拷贝读取"| R["Android SharedByteStream"]
+    S["Sentry Go / Rust 生产者<br/>（8 × 16 KiB 环形槽）"] -->|"逐槽写入"| M["共享 memfd"]
+    S <-->|"SOCK_SEQPACKET<br/>ready_bytes / consumed / finished"| C["Unix 控制 socket"]
+    M -->|"Rust MmapGuard + UniFFI &mut [u8] 零拷贝直填 DirectByteBuffer"| R["SharedReadableChannel<br/>（AbstractInterruptibleChannel + Parcelable）"]
     C <--> R
     R --> UI["App UI 消费端"]
     R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
-- **交付与读取**：Parcel 传递 memfd、控制 socket 读端、总容量与槽大小（当前 8 × 16 KiB，与 runsc 输出分块一致）。首次读取前可跨层转交，最终消费方独占读取（`read(ByteBuffer)` / `copyTo(OutputStream)`）并负责关闭两个 FD。
-- **控制帧（`contracts/proto/asl/hosted/stream.proto`，独立零 gRPC 目标 `//contracts/proto:stream_proto_jvm`）**：长度前缀 Protobuf，两端按槽序各自维护游标：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
-- **取消与隔离**：消费方关闭控制 FD 即取消生产；文件读取占用 guest VFS 期间不持运行时控制锁，checkpoint 或容器关闭会先中止在途读取。
+- **外观与零拷贝**：分别实现标准 `java.nio.channels.ReadableByteChannel` / `WritableByteChannel` 与 `InterruptibleChannel`；传入 `DirectByteBuffer` 时经 UniFFI 0.33 `&mut [u8]`/`&[u8]` 一步零拷贝读写，传入堆 `ByteBuffer` 或经 `Channels.newInputStream`/`newOutputStream` 适配时透明走复用直接缓冲区。
+- **`Surface` 风格 `Parcelable` 交接**：显式实现 `Parcelable`（`describeContents() = CONTENTS_FILE_DESCRIPTOR`），Parcel 仅序列化最小协议游标状态与 2 个 FD（`memory`、`control`），不序列化原生指针或 Binder 代理。建链与反序列化阶段懒挂载（不触发 `libasl_foundation.so` 加载与 `mmap`）；支持首次 I/O 前与读写中途无损转交——带 `PARCELABLE_WRITE_RETURN_VALUE` 写出时同步解映射并释放本端句柄，带 `flags = 0` 写出时仅复制 FD 且本端关闭绝不 `shutdown` 对端 socket。
+- **控制帧（`contracts/proto/asl/hosted/stream.proto`）**：Go 与 Rust 双端统一走 `AF_UNIX` `SOCK_SEQPACKET` 裸 Protobuf 原子帧（零长度前缀、零用户态预读）：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
+- **取消与隔离**：Rust 侧通过进程本地 `eventfd` 协同 `poll` 阻塞等待；`close()` 或协程 `runInterruptible` 触发 `Thread.interrupt()`（经 `AbstractInterruptibleChannel.implCloseChannel()`）立即唤醒阻塞中的读/写并确定性 `munmap` 与关闭 FD，对端感知控制 socket 关闭即取消生产。文件读取占用 guest VFS 期间不持运行时控制锁，checkpoint 或容器关闭会先中止在途读取。
 
 ### 容器连接
 

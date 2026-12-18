@@ -863,6 +863,7 @@ crate.from_cargo(
         "//contracts/abi/video:Cargo.toml",
         "//framework/adrenotools:Cargo.toml",
         "//framework/compat/ndk:Cargo.toml",
+        "//framework/foundation/native:Cargo.toml",
         "//framework/game-activity:Cargo.toml",
         "//framework/libyuv:Cargo.toml",
         "//framework/mimalloc:Cargo.toml",

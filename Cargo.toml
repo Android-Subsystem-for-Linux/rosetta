@@ -10,6 +10,7 @@ members = [
     "contracts/abi/video",
     "framework/adrenotools",
     "framework/compat/ndk",
+    "framework/foundation/native",
     "framework/game-activity",
     "framework/libyuv",
     "framework/mimalloc",

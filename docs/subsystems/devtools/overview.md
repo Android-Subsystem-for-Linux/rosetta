@@ -122,7 +122,7 @@ devtools runsc help run
 | `usage [--full] <ID>` | 输出[容器内存用量](../kernel/capabilities.md#内存文件与用量) JSON |
 | `events [--stats] [--interval <秒>] <ID>` | 立即输出统计 JSON，默认每 5 秒采样；`--stats` 只采一次 |
 | `read-control` / `write-control` / `update --pids-limit <上限>` | 读写或更新 [guest cgroup 控制文件](../kernel/capabilities.md#cgroup-控制) |
-| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 经 `SharedByteStream` 读取容器内文件原始字节到 stdout（`size=0` 读到 EOF） |
+| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 经 `SharedReadableChannel` 读取容器内文件原始字节到 stdout（`size=0` 读到 EOF） |
 | `debug` / `profile` / `trace` | 调 Sentry 日志级别或导出栈/进程表；采集 Go 运行时 profile；管理 [gVisor 事件会话](#流式诊断指标trace-与-events) |
 | `metric-metadata` / `export-metrics` / `metric-server` | 查询指标定义、导出 Prometheus 文本格式指标，或在宿主机回环聚合全设备容器指标 |
 | `features` / `help platforms` / `cpu-features` / `help syscalls` | 查询 OCI 能力常量、支持平台（仅 `asl`）、目标容器宿主 CPU 特征与 `linux/arm64` syscall 兼容表 |
@@ -154,7 +154,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### 流式诊断、指标、`trace` 与 `events`
 
-- **`read`/`debug --stacks`/`profile`/`metric-*`/`trace stream`**：均经 [`SharedByteStream`](../ipc/binder.md#共享内存字节流sharedbytestream) 传输，容器关闭或 checkpoint 会中止在途读取。`profile`（`cpu`/`block`/`mutex`/`trace` 默认 30 s，`heap`/`goroutine` 立即输出）采集 Sentry Go 运行时数据，可用 `go tool pprof`/`trace` 分析。
+- **`read`/`debug --stacks`/`profile`/`metric-*`/`trace stream`**：均经 [`SharedReadableChannel`](../ipc/binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) 传输，容器关闭或 checkpoint 会中止在途读取。`profile`（`cpu`/`block`/`mutex`/`trace` 默认 30 s，`heap`/`goroutine` 立即输出）采集 Sentry Go 运行时数据，可用 `go tool pprof`/`trace` 分析。
 - **指标与 `metric-server`**：`export-metrics` 默认前缀 `runsc_`，`sandbox` 标签为容器 ID；`metric-server` 默认在宿主机 `127.0.0.1:8080` 提供 `GET /metrics`（`--listen 127.0.0.1:0` 自动选端口），设备异常或并发抓取返回 HTTP 503。
 - **`trace`**：管理 gVisor seccheck 事件会话（非 Go `profile trace`）：每容器一个 `Default` 会话与一个 sink（`null` 或 `remote`）。`trace stream <ID>` 独占读取 `remote` 事件，stdout 每条记录为 **4 字节小端长度 + 上游完整数据包**（`wire.Header` + 事件 Protobuf），关闭读者不删除会话。
 - **`events`**：经 `SentryControl.stats(containerId)` 输出上游 `type: "stats"` JSON（`data.cpu.usage.total`、`data.memory.usage.usage`、`data.pids.current` 与 `data.network_interfaces`）。

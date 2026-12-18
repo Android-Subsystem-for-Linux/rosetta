@@ -4,7 +4,6 @@
 package bytestream
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +13,7 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/encoding/protodelim"
+	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/cleanup"
 	"gvisor.dev/gvisor/pkg/memutil"
 )
@@ -60,7 +59,7 @@ func Start(owner context.Context, produce func(context.Context, *Writer) error) 
 		return Reader{}, fmt.Errorf("byte stream mmap: %w", err)
 	}
 	cu.Add(func() { _ = unix.Munmap(data) })
-	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return Reader{}, fmt.Errorf("byte stream control socket: %w", err)
 	}
@@ -114,11 +113,14 @@ func (w *Writer) run(owner context.Context, produce func(context.Context, *Write
 
 func (w *Writer) receiveConsumed(cancel context.CancelFunc) {
 	defer cancel()
-	control := bufio.NewReader(w.control)
-	options := protodelim.UnmarshalOptions{MaxSize: 64}
+	var buf [64]byte
 	for {
+		n, err := w.control.Read(buf[:])
+		if err != nil {
+			return
+		}
 		var frame hostedpb.StreamControl
-		if err := options.UnmarshalFrom(control, &frame); err != nil || frame.GetConsumed() == nil {
+		if err := proto.Unmarshal(buf[:n], &frame); err != nil || !frame.GetConsumed() {
 			return
 		}
 		select {
@@ -142,7 +144,11 @@ func (w *Writer) waitConsumed(ctx context.Context) error {
 }
 
 func (w *Writer) send(frame *hostedpb.StreamControl) error {
-	_, err := protodelim.MarshalTo(w.control, frame)
+	encoded, err := proto.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	_, err = w.control.Write(encoded)
 	return err
 }
 

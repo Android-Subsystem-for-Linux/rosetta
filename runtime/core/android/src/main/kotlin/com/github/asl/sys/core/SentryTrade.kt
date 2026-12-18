@@ -5,9 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.parcel.hosted.SharedByteStream
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
@@ -133,7 +133,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     internal fun requireNative(): NativeSentry =
         requireNotNull(native) { "Sentry has not been initialized" }
 
-    internal fun adoptStream(descriptors: StreamDescriptors) = SharedByteStream(
+    internal fun adoptStream(descriptors: StreamDescriptors) = SharedReadableChannel(
         ParcelFileDescriptor.adoptFd(descriptors.memoryFD().toInt()),
         ParcelFileDescriptor.adoptFd(descriptors.controlFD().toInt()),
         descriptors.capacity().toInt(),

@@ -227,6 +227,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-foundation"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "prost",
+ "prost-build",
+ "rustix",
+ "thiserror 2.0.21",
+ "uniffi",
+]
+
+[[package]]
 name = "asl-game-activity"
 version = "0.1.0"
 dependencies = [

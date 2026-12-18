@@ -39,6 +39,7 @@ _RUST_2024_TARGETS = [
     "//contracts/abi/video:sources",
     "//framework/adrenotools:rust_srcs",
     "//framework/compat/ndk:rust_srcs",
+    "//framework/foundation/native:rust_srcs",
     "//framework/game-activity:rust_srcs",
     "//framework/libyuv:rust_srcs",
     "//framework/mimalloc:rust_srcs",

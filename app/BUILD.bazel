@@ -240,6 +240,7 @@ _NATIVE_LIBS = {
     "//framework/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
     "//framework/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//framework/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+    "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl_foundation.so",
     "//framework/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//framework/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
     "//framework/oboe:liboboe_so": "arm64-v8a/liboboe.so",

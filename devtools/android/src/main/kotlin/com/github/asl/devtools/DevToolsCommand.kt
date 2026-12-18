@@ -5,9 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.parcel.hosted.SharedByteStream
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
@@ -489,7 +489,7 @@ internal class DevToolsCommand(
         )
     }
 
-    private suspend fun stream(open: suspend () -> SharedByteStream): Int {
+    private suspend fun stream(open: suspend () -> SharedReadableChannel): Int {
         session.stopInput()
         session.relayOutput(open())
         return 0

@@ -6,7 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.foundation.QueuedWork
-import com.github.asl.parcel.hosted.SharedByteStream
+import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.process.Boss
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
@@ -25,14 +25,17 @@ import io.grpc.okhttp.OkHttpChannelBuilder
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.ReadableByteChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
@@ -228,11 +231,17 @@ internal class DevToolsSession(
         }
     }
 
-    suspend fun relayOutput(channel: FileChannel, stderr: Boolean) =
-        relayOutput(stderr) { runInterruptible { channel.read(it) } }
+    suspend fun relayOutput(channel: ReadableByteChannel, stderr: Boolean) = relayOutput(stderr) {
+        try {
+            runInterruptible(Dispatchers.IO) { channel.read(it) }
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw error
+        }
+    }
 
-    suspend fun relayOutput(stream: SharedByteStream) {
-        stream.use { relayOutput(false) { destination -> it.read(destination) } }
+    suspend fun relayOutput(stream: SharedReadableChannel) {
+        stream.use { relayOutput(it, false) }
     }
 
     suspend fun relaySocket(socket: ParcelFileDescriptor) = socket.use {
