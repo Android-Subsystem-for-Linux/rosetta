@@ -60,7 +60,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
-| 共享属性映射 `filesystem/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
+| 共享属性映射 `decorfs/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与 `buckets/` 各桶表，属性按重开后的真实 dev/ino 查找 |
 | init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../devtools/overview.md#分离模式exec-与-wait) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
 | 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前 `r.kernelIO.stop()` 会结束由 `Connect` 建立的[宿主 TCP 转发](../devtools/overview.md#port-forward)并回收对应外部端点（`Redirect` 端点随内核关闭回收）。恢复后可以重新建立转发连接 |

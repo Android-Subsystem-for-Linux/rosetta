@@ -19,7 +19,7 @@ flowchart TB
         end
         RT <-->|"engine.Host"| Trade["EngineTrade（Kotlin）"]
     end
-    Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + filesystem/"]
+    Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + decorfs/"]
     Trade -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
     S -->|"分层 rootfs"| FS
     Net <-->|"eth0 · netring（2 MiB memfd）"| S
@@ -100,12 +100,12 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 
 | task API | 映射与关键语义 |
 |---|---|
-| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation；并解析 `dev.asl.audio=true`（挂 `<dataDir>/files/audio/pulse` → `/mnt/asl/run/pulse`、`XDG_RUNTIME_DIR` 与 `PULSE_SERVER`）及 `dev.asl.display=true` / `dev.asl.display.vulkan-driver`（建 `<dataDir>/files/d/<sha256[:8]>/s` → `/mnt/asl/run/display`、设 `dev.asl.virtgpu.socket`、`XDG_RUNTIME_DIR` 与图形 `LD_LIBRARY_PATH`，拒绝子容器启用 display）。独立容器经 `EmployeeHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry 经 `createSubcontainer` 加入。task PID 记为 Sentry PID |
+| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation；并解析 `dev.asl.audio=true`（挂 `<dataDir>/run/audio/pulse` → `/mnt/asl/run/pulse`、`XDG_RUNTIME_DIR` 与 `PULSE_SERVER`）及 `dev.asl.display=true` / `dev.asl.display.vulkan-driver`（建 `<dataDir>/run/display/<sha256[:8]>/s` → `/mnt/asl/run/display`、设 `dev.asl.virtgpu.socket`、`XDG_RUNTIME_DIR` 与图形 `LD_LIBRARY_PATH`，拒绝子容器启用 display）。独立容器经 `EmployeeHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry 经 `createSubcontainer` 加入。task PID 记为 Sentry PID |
 | `Start` | 移交三路 stdio FD（`-t` 为 PTY 副端三份复制）调 `SentryControl.start` 或 `startSubcontainer`（带 checkpoint 调 `restore`，子容器不支持恢复）；`-t` 转发主端与 FIFO 并在宿主 termios 开 `ISIG` 时将 `VINTR`/`VQUIT`/`VSUSP` 转为前台进程组信号 |
 | `ResizePty` / `CloseIO` | `ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 仅对终端（`-t`）任务关闭 PTY stdin 转发端（非终端任务的 stdin FIFO 句柄已直接移交 Sentry，为 no-op） |
 | `Checkpoint` / `Update` | `Checkpoint` 调 `SentryControl.checkpoint`（存在子容器时拒绝；非 `--leave-running` 须等 init 退出再返回防 restore 竞态）；`Update` 经 `SentryControl.writeCgroupControl` 更新 memory/cpu/cpuset/pids 并刷新 `Stats` 上限 |
 | `Kill` / `Pause` / `Resume` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`） |
-| `Delete` | 对子容器调 `destroySubcontainer`，最后成员删除时才 `EmployeeHost.stop` 停 Sentry（并清理显示目录 `files/d/<hex16>/`） |
+| `Delete` | 对子容器调 `destroySubcontainer`，最后成员删除时才 `EmployeeHost.stop` 停 Sentry（并清理显示目录 `run/display/<hex16>/`） |
 | `Exec` | 打开 FIFO（`-t` 同样分配 PTY），调 `SentryControl.exec` 在目标容器命名空间按 OCI 设置启动；`ResizePty` 与 `ISIG` 走 `ExecSessionControl.signalForeground`。容器 init 退出时存活 exec 按 `SIGKILL`（137）结束 |
 | `Pids` / `Stats` / 事件 | `Pids` 经 `SentryControl.processes` 返回 `ps -ef` 列（`docker top` 仅支持缺省 `-ef`）；`Stats` 经 `SentryControl.stats` 转 cgroup v2 Metrics（CPU/任务数按容器，内存/网卡按 Sentry）；按 shim 语义发布全部 `Task*` 事件 |
 

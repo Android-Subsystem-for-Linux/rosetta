@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,12 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, assets.PulseRunMount) {
 		t.Fatalf("expected %s mount in %+v", assets.PulseRunMount, spec.Mounts)
 	}
+	wantPulseSrc := filepath.Join(dataDir, "run", "audio", "pulse")
+	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
+		return m.Destination == assets.PulseRunMount && m.Source == wantPulseSrc
+	}) {
+		t.Fatalf("expected %s source %q in %+v", assets.PulseRunMount, wantPulseSrc, spec.Mounts)
+	}
 	if !hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
 		t.Fatalf("expected %s tmpfs mount in %+v", assets.XDGRuntimeMount, spec.Mounts)
 	}
@@ -145,11 +152,21 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, assets.DisplayRunMount) {
 		t.Fatalf("expected %s mount in %+v", assets.DisplayRunMount, spec.Mounts)
 	}
+	wantDisplayDir := displaySocketDir(dataDir, container)
+	if !strings.HasPrefix(wantDisplayDir, filepath.Join(dataDir, "run", "display")+string(filepath.Separator)) {
+		t.Fatalf("displaySocketDir = %q, want under <dataDir>/run/display", wantDisplayDir)
+	}
+	wantDisplaySrc := filepath.Join(wantDisplayDir, "s")
+	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
+		return m.Destination == assets.DisplayRunMount && m.Source == wantDisplaySrc
+	}) {
+		t.Fatalf("expected %s source %q in %+v", assets.DisplayRunMount, wantDisplaySrc, spec.Mounts)
+	}
 	if !hasMountDestination(spec.Mounts, assets.XDGRuntimeMount) {
 		t.Fatalf("expected %s tmpfs mount in %+v", assets.XDGRuntimeMount, spec.Mounts)
 	}
-	if got := spec.Annotations[virtgpuSocketAnnotation]; !strings.HasSuffix(got, "/gpu") {
-		t.Fatalf("%s = %q, want .../gpu", virtgpuSocketAnnotation, got)
+	if got, want := spec.Annotations[virtgpuSocketAnnotation], filepath.Join(wantDisplayDir, "gpu"); got != want {
+		t.Fatalf("%s = %q, want %q", virtgpuSocketAnnotation, got, want)
 	}
 	for _, key := range []string{"XDG_RUNTIME_DIR", "LD_LIBRARY_PATH"} {
 		if !hasEnvKey(spec.Process.Env, key) {

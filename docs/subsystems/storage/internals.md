@@ -2,15 +2,15 @@
 
 [文档目录](../../README.md) · [decorfs 概览](overview.md) · [实测性能](../../results/filesystem.md) · [术语表](../../guide/glossary.md)
 
-**decorfs 的全部共享状态位于 `<dataDir>/filesystem/`：一页永不替换的 `state` 页（`AFS2`）协调跨进程可见性与快速路径索引，256 个持久桶目录各含一个 `m` 属性映射文件（`AFM2`）与 l2s 承载对象。设计取舍是最终一致性 + Scrub 修复：取消全局名称屏障锁与逐操作待办决定记录，常规文件创建、删除、改名、目录枚举与写入均零 `flock`；进程被杀留下的异常状态由打开时的 Quick Scrub 与定期/崩溃后的全量 `Scrub` 修复并压缩；Sentry VFS 在容器 rootfs / overlay 层启用 `Exclusive` 缓存，bind 挂载保留 `Shared` 重验证。**
+**decorfs 的全部共享状态位于 `<dataDir>/decorfs/`：一页永不替换的 `state` 页（`AFS2`）协调跨进程可见性与快速路径索引，`buckets/` 下 256 个持久桶目录各含一个 `m` 属性映射文件（`AFM2`）与 l2s 承载对象。设计取舍是最终一致性 + Scrub 修复：取消全局名称屏障锁与逐操作待办决定记录，常规文件创建、删除、改名、目录枚举与写入均零 `flock`；进程被杀留下的异常状态由打开时的 Quick Scrub 与定期/崩溃后的全量 `Scrub` 修复并压缩；Sentry VFS 在容器 rootfs / overlay 层启用 `Exclusive` 缓存，bind 挂载保留 `Shared` 重验证。**
 
 ```text
-<dataDir>/filesystem/
-  state                  4096 B，mmap（AFS2 v2），永不替换
-  000..255/m             表头 1 页（无待办记录）+ 双副本槽数组 + xattr arena
-  000..255/m.new         扩容/压缩时的临时文件，rename 原子替换
-  000..255/dac           冷路径临时 DAC 撤销记录（仅 EACCES 补位期间存在）
-  000..255/<object_id>   l2s 承载对象（原 inode）
+<dataDir>/decorfs/
+  state                          4096 B，mmap（AFS2 v2），永不替换
+  buckets/000..255/m             表头 1 页（无待办记录）+ 双副本槽数组 + xattr arena
+  buckets/000..255/m.new         扩容/压缩时的临时文件，rename 原子替换
+  buckets/000..255/dac           冷路径临时 DAC 撤销记录（仅 EACCES 补位期间存在）
+  buckets/000..255/<object_id>   l2s 承载对象（原 inode）
 ```
 
 ---
@@ -21,7 +21,7 @@
 
 - 桶号是三位补零十进制数（`000`～`255`），由 `FNV-1a 64(LE64(host_dev) || LE64(host_ino)) % 256` 无随机种子计算。
 - `object_id` 是首次 l2s 转换时生成的 128 位随机十六进制标识，固定不变。
-- 初始化建齐全部 256 个桶目录并永久保留（不删除重建），目录本身即桶 `flock` 载体。`dataDir` 规范化至真实路径，避免 `/data/user/0` 与 `/data/data` 分裂；宽泛 bind 按父目录 `dev/ino` 与名字隐藏 `filesystem/`，直接导出被拒绝。
+- 初始化建齐 `buckets/000..255` 全部 256 个桶目录并永久保留（不删除重建），目录本身即桶 `flock` 载体。`dataDir` 规范化至真实路径，避免 `/data/user/0` 与 `/data/data` 分裂；宽泛 bind 按父目录 `dev/ino` 与名字隐藏 `decorfs/`，直接导出被拒绝。
 
 ### `state` 页（`AFS2` v2）
 
@@ -64,7 +64,7 @@
 
 ## 并发协调
 
-同一 `dataDir` 下的所有 Sentry 与 Engine 共享一份 `filesystem/`，取消全局名称屏障锁后仅保留按需的桶锁与罕见首次 l2s 转换锁。
+同一 `dataDir` 下的所有 Sentry 与 Engine 共享一份 `decorfs/`，取消全局名称屏障锁后仅保留按需的桶锁与罕见首次 l2s 转换锁。
 
 ```mermaid
 flowchart TB
@@ -112,7 +112,7 @@ flowchart TB
 | 阶段 | 触发时机 | 修复与维护内容 |
 |---|---|---|
 | **Quick Scrub** | 每次 `OpenHost` 自动执行 | 全部使用非阻塞 `LOCK_EX \| LOCK_NB` 探测，绝不干扰存活写者：清理死转换者遗留的 `l2sConverting`；补偶奇数 `lease` 并删除对应桶残留的 `m.new`；按 `state.dacPending` 位图恢复 `<桶>/dac` 记录的临时权限 |
-| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（上次发生过崩溃恢复或距上次 Scrub 超过 24 小时），或显式调用 | 1. 扫描前记录 `beforeRename = state.renameEpoch` 与 256 个桶的 `beforeAttr[b]`；<br/>2. 遍历 `roots`（跳过 `filesystem/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数；<br/>3. 按桶取 EX：仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（遍历期间无并发改名且该桶无元数据写入），才安全删除孤儿 `<桶>/<object_id>`、校准 `links` 计数、剪枝死槽；<br/>4. 校验并重算全局 `capTotal` 与每桶 `bucketCap`（`renameEpoch` 未变时推进 `lastScrub` 并清除崩溃标记）；<br/>5. 对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 压缩 |
+| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（上次发生过崩溃恢复或距上次 Scrub 超过 24 小时），或显式调用 | 1. 扫描前记录 `beforeRename = state.renameEpoch` 与 256 个桶的 `beforeAttr[b]`；<br/>2. 遍历 `roots`（跳过 `decorfs/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数；<br/>3. 按桶取 EX：仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（遍历期间无并发改名且该桶无元数据写入），才安全删除孤儿 `buckets/<桶>/<object_id>`、校准 `links` 计数、剪枝死槽；<br/>4. 校验并重算全局 `capTotal` 与每桶 `bucketCap`（`renameEpoch` 未变时推进 `lastScrub` 并清除崩溃标记）；<br/>5. 对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 压缩 |
 
 在线保护机制：遍历前记录全局 `beforeRename` 与每桶 `beforeAttr[b]`；所有改名都会递增 `renameEpoch`，新槽创建、l2s 转换与链接变更都会递增 `attrEpoch[b]`。即使在有并发写入或改名时调用 `Scrub`，受影响的桶也会自动跳过当轮破坏性剪枝与孤儿删除，只做安全的租约/能力重算与压缩。
 
@@ -141,9 +141,9 @@ Sentry 之外准备和清理 guest 文件的组件（容器引擎镜像解层、
 
 | 入口 | 作用 |
 |---|---|
-| `OpenHost(dataDir)` | 打开 `<dataDir>/filesystem/` 并运行非阻塞 Quick Scrub；用完 `Close` |
+| `OpenHost(dataDir)` | 打开 `<dataDir>/decorfs/` 并运行非阻塞 Quick Scrub；用完 `Close` |
 | `Host.NeedsScrub(interval)` / `Host.Scrub(roots...)` | 检查崩溃标记或周期并执行全量扫描修复与压缩，返回 `ScrubReport` |
-| `Host.Resolve(path, readonly)` | 直接打开并固定绝对路径上的 inode（遇到 `EACCES`/`EPERM` 才按路径补祖先 search 位）；拒绝 `filesystem/` 内部路径 |
+| `Host.Resolve(path, readonly)` | 直接打开并固定绝对路径上的 inode（遇到 `EACCES`/`EPERM` 才按路径补祖先 search 位）；拒绝 `decorfs/` 内部路径 |
 | `Lookup` / `ReadDir` / `Stat` / `Readlink` / `Open` | guest 视角的查找、无 `statx` 目录枚举、stat、链接目标和数据 FD |
 | `Create` / `Mkdir` / `Mknod` / `Symlink` | 单步原生创建；仅非默认 owner 或 `ino` 存在旧槽时取子桶 EX 写槽 |
 | `Link` / `Unlink` / `Rename` / `RemoveAll` | 名字变更；宿主拒绝硬链接时走 l2s；`RemoveAll` 逐项释放 l2s 计数与承载对象 |

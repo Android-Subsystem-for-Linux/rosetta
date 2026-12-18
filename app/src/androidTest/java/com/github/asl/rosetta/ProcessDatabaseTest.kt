@@ -140,7 +140,7 @@ class ProcessDatabaseTest {
                 container.delete()
             }
         }
-        val state = File(app.dataDir, "filesystem/state")
+        val state = File(app.dataDir, "decorfs/state")
         assertTrue("Missing decorfs state at ${state.path}", state.isFile)
     }
 

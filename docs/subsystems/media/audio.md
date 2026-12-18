@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
 
-**全局只运行一个常驻独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`persistentArguments = EmptyArgument`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe（优先 AAudio MMAP Exclusive / Fast Track）输出，固定监听 `<filesDir>/audio/pulse/native`。** 容器声明 `--label dev.asl.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放由单一 PulseAudio 原生混音，全局只向 Android 申请一份音频焦点；空闲时彻底关闭 Oboe 硬件流与 AudioFlinger 音轨、放弃焦点，保持零 CPU 唤醒。
+**全局只运行一个常驻独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`persistentArguments = EmptyArgument`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe（优先 AAudio MMAP Exclusive / Fast Track）输出，固定监听 `<dataDir>/run/audio/pulse/native`。** 容器声明 `--label dev.asl.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放由单一 PulseAudio 原生混音，全局只向 Android 申请一份音频焦点；空闲时彻底关闭 Oboe 硬件流与 AudioFlinger 音轨、放弃焦点，保持零 CPU 唤醒。
 
 ```mermaid
 flowchart TB
@@ -34,7 +34,7 @@ flowchart TB
 
 `runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`，不依赖 `//runtime/core/android`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
 
-- **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<filesDir>/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
+- **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<dataDir>/run/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
 - **跨重启保活**：`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；异常崩溃时由 `EmployeeTree` 按常驻工种退避策略（1 s～60 s）自动拉起。
 - **空闲零开销**：所有客体流停止后，sink 在排空剩余尾帧（≤ 500 ms）后彻底关闭 Oboe 硬件流、停用 `pa_rtpoll` 定时器并经 `ActivityReceiver` 通知 `AudioSession` 放弃 Android 音频焦点；此时进程内无活跃 AudioFlinger 音轨、无定时轮询，CPU 占用回落至 0%（实测见[音频真机性能与开销](../../results/audio.md)）。
 
@@ -73,7 +73,7 @@ Oboe 优先请求 `SharingMode::Exclusive`（AAudio MMAP 直通，绕过 AudioFl
 
 APK 构建将 `runtime/audio/native/assets/guest/` 经 `//runtime/audio/native:guest_payload` 打包进 `assets/mnt.erofs` 的 `opt/audio/`，随 EROFS 镜像只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
 
-- **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<filesDir>/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
+- **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
 - **手动 OCI / runsc 容器**：为允许宿主 UDS 的容器增加 `/mnt/asl/run/pulse` 只读 bind（源目录由 `AudioTrade.socketDirectory(context)` 提供）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
 
 | 客体音频框架 | 配置方式 | 验证命令 |

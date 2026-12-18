@@ -302,12 +302,12 @@ func TestPrivateFilesystemDirectoryIsHiddenFromDataDirMount(t *testing.T) {
 	}
 	var f fixture
 	f.open(t, data, data)
-	statePath := filepath.Join(data, "filesystem", "state")
+	statePath := filepath.Join(data, "decorfs", "state")
 	if state, err := os.Stat(statePath); err != nil || !state.Mode().IsRegular() {
 		t.Fatalf("shared state at %s: %v %v", statePath, state, err)
 	}
 	f.lookup("files")
-	if _, err := f.root.Lookup("filesystem"); err != unix.ENOENT {
+	if _, err := f.root.Lookup("decorfs"); err != unix.ENOENT {
 		t.Fatalf("private directory lookup: %v", err)
 	}
 	entries, err := f.readDir(f.root)
@@ -315,7 +315,7 @@ func TestPrivateFilesystemDirectoryIsHiddenFromDataDirMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name == "filesystem" {
+		if entry.Name == "decorfs" {
 			t.Fatalf("private directory listed: %+v", entries)
 		}
 	}

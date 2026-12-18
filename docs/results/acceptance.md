@@ -39,7 +39,7 @@ flowchart TB
 | ARM64 baseline | 255/259 | 全部原版目标，Jobs2，沿用上游分片与时限 |
 | ARM64 ntsync（真机） | Linux 原测 12 项通过、1 项跳过，补充契约 5/5 | 原测保留时间命名空间跳过项，TAP 覆盖完整，性能探针返回一条结果 |
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
-| decorfs 目录和挂载 | 通过（decorfs 专项） | 空数据安装后在应用数据根目录创建 `filesystem/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
+| decorfs 目录和挂载 | 通过（decorfs 专项） | 空数据安装后在应用数据根目录创建 `decorfs/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
 | runsc checkpoint/restore | 6/6 | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
 | A64 checkpoint/restore | 4/4（较早专项） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
 | 跨容器文件所有权 | 1/1（较早专项） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |

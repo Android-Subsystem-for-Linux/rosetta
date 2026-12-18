@@ -6,8 +6,8 @@ import java.security.MessageDigest
 
 /**
  * Deterministic short host socket directory for a container's display session.
- * Matches `runtime/sentry/pkg/engine/runtime.go`: `<filesDir>/d/<sha256(containerId)[0..16]>`
- * so `<dir>/gpu` and `<dir>/s/wayland-0` stay well below Linux's 108-byte `sun_path` limit.
+ * Matches `runtime/core/sentry/pkg/engine/runtime.go`: `<dataDir>/run/display/<sha256(containerId)[0..16]>`
+ * so `<dir>/gpu` and `<dir>/s/agent` stay well below Linux's 108-byte `sun_path` limit.
  */
 object DisplaySockets {
     @JvmStatic
@@ -23,7 +23,7 @@ object DisplaySockets {
                 append(HEX[value and 0x0f])
             }
         }
-        return File(context.filesDir, "d/$shortHash")
+        return File(context.dataDir, "run/display/$shortHash")
     }
 
     @JvmStatic

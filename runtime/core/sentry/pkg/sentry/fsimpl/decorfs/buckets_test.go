@@ -213,12 +213,20 @@ func probeBucketProcess(t testing.TB, dataDir string, index uint8, write, blocke
 func TestBucketDirectoriesArePersistentAndDescriptorsLazy(t *testing.T) {
 	data := t.TempDir()
 	fs := openBucketFilesystem(t, data)
-	entries, err := os.ReadDir(fs.linkRoot)
+	rootEntries, err := os.ReadDir(fs.linkRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != bucketCount+1 {
-		t.Fatalf("private root entries: %d, want %d buckets plus the state page", len(entries), bucketCount+1)
+	if len(rootEntries) != 2 || rootEntries[0].Name() != "buckets" || !rootEntries[0].IsDir() ||
+		rootEntries[1].Name() != "state" || rootEntries[1].IsDir() {
+		t.Fatalf("private root entries: %+v, want [buckets/ state]", rootEntries)
+	}
+	entries, err := os.ReadDir(fs.bucketsRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != bucketCount {
+		t.Fatalf("bucket entries: %d, want %d", len(entries), bucketCount)
 	}
 	identities := make([]unix.Stat_t, bucketCount)
 	for i := 0; i < bucketCount; i++ {

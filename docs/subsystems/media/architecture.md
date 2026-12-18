@@ -108,7 +108,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<filesDir>/d/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayTrade` Employee（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
+容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/display/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayTrade` Employee（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |

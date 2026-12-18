@@ -23,7 +23,7 @@ ALSA_CONFIG_PATH=/mnt/asl/opt/audio/alsa/pulse.conf aplay -q -D default /tone.wa
 	dd if=/dev/zero bs=192000 count=5 2>/dev/null | pacat --playback --raw --format=s16le --channels=2 --rate=48000
 	echo playback-drained`
 	dataDir := strings.TrimSpace(f.adb(t, "shell", "run-as", "com.github.asl.rosetta", "pwd"))
-	socketDir := path.Join(dataDir, "files", "audio", "pulse")
+	socketDir := path.Join(dataDir, "run", "audio", "pulse")
 	b := f.newBundleForProcess(t, specs.Process{
 		Args: []string{"/bin/sh", "-ec", script},
 		Cwd:  "/",

@@ -35,8 +35,9 @@ type nameRef struct {
 // such as an image layer applier. Persistent attributes and link groups span
 // all processes sharing the data directory.
 type Host struct {
-	store    *store
-	linkRoot string
+	store       *store
+	linkRoot    string
+	bucketsRoot string
 	// linkParent is the host directory that contains linkRoot. Hiding the
 	// private name by inode covers every alias without resolving FD paths.
 	linkParent     fileID
@@ -52,7 +53,7 @@ type Host struct {
 	closeError     error
 }
 
-// OpenHost opens the shared state under dataDir/filesystem, creating it on
+// OpenHost opens the shared state under dataDir/decorfs, creating it on
 // first use, and runs a nonblocking Quick Scrub to settle dead leases and
 // restore interrupted temporary DAC widenings.
 func OpenHost(dataDir string) (*Host, error) {
@@ -70,12 +71,13 @@ func (fs *Host) open(dataDir string) (*Host, error) {
 		return nil, err
 	}
 	dataDir = canonical
-	fs.linkRoot = filepath.Join(dataDir, "filesystem")
+	fs.linkRoot = filepath.Join(dataDir, "decorfs")
+	fs.bucketsRoot = filepath.Join(fs.linkRoot, "buckets")
 	fs.hostUID, fs.hostGID = uint32(os.Geteuid()), uint32(os.Getegid())
-	if err := os.MkdirAll(fs.linkRoot, 0o700); err != nil {
+	if err := os.MkdirAll(fs.bucketsRoot, 0o700); err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(fs.linkRoot)
+	entries, err := os.ReadDir(fs.bucketsRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +91,7 @@ func (fs *Host) open(dataDir string) (*Host, error) {
 	// directory inode. One listing suffices to find the existing buckets.
 	for i := range fs.buckets {
 		name := bucketName(uint8(i))
-		path := filepath.Join(fs.linkRoot, name)
+		path := filepath.Join(fs.bucketsRoot, name)
 		fs.buckets[i].path = path
 		if _, exists := directories[name]; !exists {
 			if err := os.MkdirAll(path, 0o700); err != nil {
@@ -97,7 +99,7 @@ func (fs *Host) open(dataDir string) (*Host, error) {
 			}
 		}
 	}
-	s, err := openStore(fs.linkRoot)
+	s, err := openStore(fs.linkRoot, fs.bucketsRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -297,11 +299,12 @@ func (fs *Host) bodyIndex(path string) (uint8, bool) {
 	clean := filepath.Clean(path)
 	dir := filepath.Dir(clean)
 	name := filepath.Base(clean)
-	if filepath.Dir(dir) != fs.linkRoot || !isObjectName(name) {
+	if filepath.Dir(dir) != fs.bucketsRoot || !isObjectName(name) {
 		return 0, false
 	}
-	index, err := strconv.Atoi(filepath.Base(dir))
-	if err != nil || index < 0 || index >= bucketCount {
+	base := filepath.Base(dir)
+	index, err := strconv.Atoi(base)
+	if err != nil || index < 0 || index >= bucketCount || base != bucketName(uint8(index)) {
 		return 0, false
 	}
 	return uint8(index), true

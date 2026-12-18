@@ -51,14 +51,14 @@ type store struct {
 	tables [bucketCount]*bucketTable
 }
 
-func openStore(privateRoot string) (*store, error) {
+func openStore(privateRoot, bucketsRoot string) (*store, error) {
 	state, err := openStateFile(filepath.Join(privateRoot, "state"))
 	if err != nil {
 		return nil, err
 	}
 	s := &store{state: state, root: privateRoot}
 	for index := range s.tables {
-		dir := filepath.Join(privateRoot, bucketName(uint8(index)))
+		dir := filepath.Join(bucketsRoot, bucketName(uint8(index)))
 		s.tables[index] = newBucketTable(dir, uint8(index), state)
 	}
 	return s, nil

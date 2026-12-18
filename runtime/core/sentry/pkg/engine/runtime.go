@@ -217,7 +217,7 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	}
 	// Create the permanent audio socket directory before AudioTrade finishes
 	// starting so concurrent persistent-trade startup never races bind mount.
-	audioDir := filepath.Join(dataDir, "files", "audio")
+	audioDir := filepath.Join(dataDir, "run", "audio")
 	if err := os.MkdirAll(audioDir, 0o700); err != nil {
 		return fmt.Errorf("creating audio parent directory %s: %w", audioDir, err)
 	}
@@ -279,10 +279,11 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 
 // displaySocketDir derives the deterministic short host directory matching
 // sys.display.DisplaySockets.socketDirectory so `<dir>/s/agent`, `<dir>/gpu`,
-// `<dir>/kms`, and `<dir>/input` stay well below Linux's 108-byte sun_path limit.
+// `<dir>/kms`, `<dir>/input`, and `<dir>/video` stay well below Linux's
+// 108-byte sun_path limit.
 func displaySocketDir(dataDir, container string) string {
 	sum := sha256.Sum256([]byte(container))
-	return filepath.Join(dataDir, "files", "d", hex.EncodeToString(sum[:8]))
+	return filepath.Join(dataDir, "run", "display", hex.EncodeToString(sum[:8]))
 }
 
 func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
@@ -308,7 +309,7 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if dataDir == "" || container == "" {
 		return fmt.Errorf("%s requested without host data directory or container ID", displayAnnotation)
 	}
-	parentDir := filepath.Join(dataDir, "files", "d")
+	parentDir := filepath.Join(dataDir, "run", "display")
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return fmt.Errorf("creating display parent directory %s: %w", parentDir, err)
 	}

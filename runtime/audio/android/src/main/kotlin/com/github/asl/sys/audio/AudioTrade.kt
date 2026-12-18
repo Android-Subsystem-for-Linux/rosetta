@@ -83,7 +83,7 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
         /** The host source directory of an OCI bind exposing the global PulseAudio endpoint. */
         @JvmStatic
-        fun socketDirectory(context: Context): File = File(context.filesDir, "audio/pulse")
+        fun socketDirectory(context: Context): File = File(context.dataDir, "run/audio/pulse")
 
         /** The host Unix socket path served by the persistent [AudioTrade]. */
         @JvmStatic

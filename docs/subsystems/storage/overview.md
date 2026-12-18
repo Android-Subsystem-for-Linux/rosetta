@@ -12,7 +12,7 @@ flowchart TB
     Program["容器内普通 Linux 程序"] --> VFS["Sentry VFS（路径 · 负 dentry · 元数据/xattr/dirents 缓存）"]
     Mount --> VFS
     VFS --> Host["Android 宿主文件<br/>内容 · mode · 大小 · 时间"]
-    VFS --> Metadata["&lt;dataDir&gt;/filesystem/<br/>稀疏 UID/GID · xattr · l2s 计数 · Scrub"]
+    VFS --> Metadata["&lt;dataDir&gt;/decorfs/<br/>稀疏 UID/GID · xattr · l2s 计数 · Scrub"]
 ```
 
 ## 文件操作可见行为
@@ -142,4 +142,4 @@ flowchart TB
 - guest `flock`/`fcntl` 文件锁属于单实例 VFS 锁表，跨独立挂载实例或 Sentry 不共享。
 - `Exclusive` 挂载假定宿主目录不会被绕过 decorfs 的外部程序修改（跨 decorfs 挂载/容器的元数据变更仍通过 `attrEpoch` 即时可见）；外部共享目录必须使用 `Shared`（默认 OCI bind 行为）。
 - 进程崩溃后不提供逐操作实时事务回滚，由 `OpenHost` 的 Quick Scrub 与引擎启动/定期的全量 `Scrub` 保证最终一致性；掉电或内核崩溃同样通过 `Scrub` 校准计数与回收孤儿承载对象。
-- 不要绕过 decorfs 直接编辑 `filesystem/` 下的属性表、`state` 页或 l2s 承载对象；Sentry 之外读写 guest 文件（如镜像解层与删除）须走[宿主侧调用方](internals.md#宿主侧调用方)接口。guest root 仍受 Android App UID 安全边界约束，见[安全模型](../../architecture/security.md)。
+- 不要绕过 decorfs 直接编辑 `decorfs/` 下的属性表、`state` 页或 l2s 承载对象；Sentry 之外读写 guest 文件（如镜像解层与删除）须走[宿主侧调用方](internals.md#宿主侧调用方)接口。guest root 仍受 Android App UID 安全边界约束，见[安全模型](../../architecture/security.md)。

@@ -51,7 +51,7 @@ flowchart TB
 
 #### `SentryBootAsync` 与 `Sentry`
 
-`bind.SentryBootAsync`（Kotlin `suspend fun sentryBoot(...)`）一次传入 `containerID`、`dataDir`（decorfs 在其下定位 `filesystem/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes（Go 入口同步 `bytes.Clone`）与 `SuspendSentryHostProxy`（包装本 Employee 的 `EmployeeHost`：`SpawnExecutorAsync` 返回的 `SpawnedExecutor` 提供 `TakeBinder` 一次性移交 NDK `AIBinder*`、`DetachAsync` 等待死亡、`AbortAsync` 先调 `stop` 再等死亡；Boss 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../storage/overview.md)。
+`bind.SentryBootAsync`（Kotlin `suspend fun sentryBoot(...)`）一次传入 `containerID`、`dataDir`（decorfs 在其下定位 `decorfs/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes（Go 入口同步 `bytes.Clone`）与 `SuspendSentryHostProxy`（包装本 Employee 的 `EmployeeHost`：`SpawnExecutorAsync` 返回的 `SpawnedExecutor` 提供 `TakeBinder` 一次性移交 NDK `AIBinder*`、`DetachAsync` 等待死亡、`AbortAsync` 先调 `stop` 再等死亡；Boss 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../storage/overview.md)。
 
 | 方法分组 | 典型方法与调用模式 | 参数与返回契约 |
 |---|---|---|
