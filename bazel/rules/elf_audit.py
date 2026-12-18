@@ -91,6 +91,13 @@ def audit_android_api(readelf_bin, nm_bin, spec):
 
     dynamic = run_tool([readelf_bin, "-d", elf])
     verify_no_static_tls(readelf_bin, elf, dynamic)
+    expected_soname = spec.get("expected_soname", "")
+    if expected_soname:
+        sonames = re.findall(r"\(SONAME\)[^\n]*\[([^\]]+)\]", dynamic)
+        if sonames != [expected_soname]:
+            raise RuntimeError(
+                f"{elf} DT_SONAME is {sonames!r}, expected [{expected_soname!r}]"
+            )
     needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
 
     available = set()

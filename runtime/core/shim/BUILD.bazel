@@ -155,12 +155,14 @@ rust_shared_library(
     edition = "2024",
     link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.core.shim.so"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
 )
 
 android_elf_audit(
     name = "libshim_so",
+    out = "libasl.core.shim.so",
     elf = ":shim_so_raw",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",

@@ -41,7 +41,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** End-to-end host Linux JVM tests exercising Kotlin facades + UniFFI + `libasl_foundation.so`. */
+/** End-to-end host Linux JVM tests exercising Kotlin facades + UniFFI + `libasl.foundation.so`. */
 class FoundationNativeJvmTest {
 
     private interface Posix : Library {

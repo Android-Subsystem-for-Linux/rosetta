@@ -54,9 +54,9 @@ class TradeFactoryTest {
         val after = File("/proc/self/maps").readText()
         for (name in listOf(
             "libgojni.so",
-            "libshim.so",
-            "libasl_audio.so",
-            "libasl_display.so",
+            "libasl.core.shim.so",
+            "libasl.audio.so",
+            "libasl.display.so",
         )) {
             assertEquals(before.contains(name), after.contains(name))
         }

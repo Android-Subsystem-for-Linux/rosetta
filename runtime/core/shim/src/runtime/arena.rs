@@ -431,7 +431,7 @@ impl Arena {
             LinkSite::Branch { offset, vacant } => {
                 let write_va = mapping.write.as_ptr() as u64 + offset as u64;
                 let execute_va = mapping.execute.as_ptr() as u64 + offset as u64;
-                // 目标落在 Arena ±128 MiB 之外（如 libshim.so 的 shim_interwork_bridge_return）
+                // 目标落在 Arena ±128 MiB 之外（如 libasl.core.shim.so 的 shim_interwork_bridge_return）
                 // 时回退离场桩，由 JumpTables 动态跳转。
                 let word = target
                     .and_then(|target| ExitSlot::encode_branch(execute_va, target))

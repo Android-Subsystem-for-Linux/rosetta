@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Full-screen hardware KMS display controller backed by Jetpack `GameActivity`'s persistent
- * `mSurfaceView` and native Rust `libasl_activity.so` (`DisplayActivityBridge`).
+ * `mSurfaceView` and native Rust `libasl.display.activity.so` (`DisplayActivityBridge`).
  */
 internal class DisplayController(
     private val activity: ComponentActivity,

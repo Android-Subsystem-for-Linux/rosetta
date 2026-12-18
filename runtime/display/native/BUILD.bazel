@@ -116,7 +116,7 @@ cc_import(
 )
 
 # ---------------------------------------------------------------------------
-# 2. libasl_display.so (Android host display service + UniFFI + host test)
+# 2. libasl.display.so (Android host display service + UniFFI + host test)
 # ---------------------------------------------------------------------------
 cc_header_files(
     name = "gfxstream_backend_header_files",
@@ -194,6 +194,7 @@ rust_shared_library(
     link_deps = [
         ":gfxstream_backend_import",
     ],
+    rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.display.so"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
         ":asl_display_build_script",
@@ -210,6 +211,7 @@ rust_shared_library(
 
 android_elf_audit(
     name = "asl_display_so",
+    out = "libasl.display.so",
     elf = ":asl_display",
     extra_providers = [
         ":libgfxstream_backend_so",

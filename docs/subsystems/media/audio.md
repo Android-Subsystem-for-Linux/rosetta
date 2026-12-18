@@ -32,7 +32,7 @@ flowchart TB
 
 ## 进程隔离与零空闲设计
 
-`runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/process/runtime`，不依赖 `//runtime/core/android`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl_audio.so`。
+`runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/process/runtime`，不依赖 `//runtime/core/android`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
 
 - **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<filesDir>/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
 - **跨重启保活**：`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；异常崩溃时由 `EmployeeTree` 按常驻工种退避策略（1 s～60 s）自动拉起。
@@ -40,7 +40,7 @@ flowchart TB
 
 ## 嵌入式 PulseAudio 17.0 与实时输出管线
 
-`framework/pulseaudio` 与 `framework/oboe` 由 Bazel 直接编译并审计嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、独立共享库 `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1）与 `liboboe.so`（`@oboe` 官方 Google Oboe 1.11.2 归档配 `bazel/patches/oboe.patch` 与 `bazel/overlays/oboe.BUILD.bazel`，经 `cxx.rs` 桥接至 Rust），由 `runtime/audio/native` 组合产出 `libasl_audio.so`（共享唯一 `libc++_shared.so`），全部 8 个音频 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
+`framework/pulseaudio` 与 `framework/oboe` 由 Bazel 直接编译并审计嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、独立共享库 `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1）与 `liboboe.so`（`@oboe` 官方 Google Oboe 1.11.2 归档配 `bazel/patches/oboe.patch` 与 `bazel/overlays/oboe.BUILD.bazel`，经 `cxx.rs` 桥接至 Rust），由 `runtime/audio/native` 组合产出 `libasl.audio.so`（共享唯一 `libc++_shared.so`），全部 8 个音频 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
 
 | 组件与参数 | 现行实现 | 设计依据 |
 |---|---|---|

@@ -8,6 +8,13 @@ def _android_elf_audit_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
 
+    out_elf = ctx.file.elf
+    expected_soname = ""
+    if ctx.attr.out:
+        out_elf = ctx.actions.declare_file(ctx.attr.out)
+        ctx.actions.symlink(output = out_elf, target_file = ctx.file.elf)
+        expected_soname = out_elf.basename
+
     ctx.actions.write(
         output = spec,
         content = json.encode({
@@ -18,6 +25,7 @@ def _android_elf_audit_impl(ctx):
                 f.basename: f.path
                 for f in ctx.files.extra_providers
             },
+            "expected_soname": expected_soname,
             "required_exports": list(ctx.attr.required_exports),
             "allow_weak_undefined": ctx.attr.allow_weak_undefined,
         }),
@@ -50,10 +58,10 @@ def _android_elf_audit_impl(ctx):
         ),
         outputs = [stamp],
         mnemonic = "ElfAudit",
-        progress_message = "Auditing Android API %d ELF symbols for %s" % (ANDROID_MIN_SDK, ctx.file.elf.basename),
+        progress_message = "Auditing Android API %d ELF symbols for %s" % (ANDROID_MIN_SDK, out_elf.basename),
     )
     return [
-        DefaultInfo(files = depset([ctx.file.elf])),
+        DefaultInfo(files = depset([out_elf])),
         OutputGroupInfo(_validation = depset([stamp])),
     ]
 
@@ -61,6 +69,7 @@ android_elf_audit = rule(
     implementation = _android_elf_audit_impl,
     attrs = {
         "elf": attr.label(mandatory = True, allow_single_file = True),
+        "out": attr.string(default = ""),
         "extra_providers": attr.label_list(allow_files = True),
         "required_exports": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),

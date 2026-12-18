@@ -22,7 +22,7 @@ _ANDROID_ARM64 = [
 ]
 
 # ---------------------------------------------------------------------------
-# 1. libasl_audio.so (Rust PulseAudio server + Oboe output + UniFFI)
+# 1. libasl.audio.so (Rust PulseAudio server + Oboe output + UniFFI)
 # ---------------------------------------------------------------------------
 _AUDIO_SRCS = glob(["src/**/*.rs"])
 
@@ -33,7 +33,10 @@ rust_shared_library(
     crate_features = ["pulse-server"],
     crate_name = "asl_audio",
     edition = "2024",
-    rustc_flags = ["-Clink-arg=-Wl,-z,defs"],
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.audio.so",
+        "-Clink-arg=-Wl,-z,defs",
+    ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         "//framework/oboe:asl_oboe",
@@ -65,6 +68,7 @@ rust_test(
 
 android_elf_audit(
     name = "libasl_audio_so",
+    out = "libasl.audio.so",
     elf = ":asl_audio",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",

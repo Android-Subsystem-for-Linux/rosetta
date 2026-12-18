@@ -30,6 +30,7 @@ rust_shared_library(
     crate_name = "asl_activity",
     edition = "2024",
     rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.display.activity.so",
         "-Clink-arg=-Wl,-u,JNI_OnLoad",
         "-Clink-arg=-Wl,-u,Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
         "-Clink-arg=-Wl,-u,GameActivity_onCreate",
@@ -49,6 +50,7 @@ rust_shared_library(
 
 android_elf_audit(
     name = "asl_activity_so",
+    out = "libasl.display.activity.so",
     elf = ":asl_activity",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",

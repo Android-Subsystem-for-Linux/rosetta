@@ -62,10 +62,10 @@ kt_jvm_library(
 java_test(
     name = "foundation_native_jvm_test",
     data = [
-        "//framework/foundation/native:asl_foundation",
+        "//framework/foundation/native:asl_foundation_host_so",
     ],
     jvm_flags = [
-        "-Djna.library.path=framework/foundation/native",
+        "-Djna.library.path=framework/foundation/native/host",
     ],
     target_compatible_with = ["@platforms//os:linux"],
     test_class = "com.github.asl.foundation.FoundationNativeJvmTest",

@@ -8,7 +8,7 @@ import com.sun.jna.Pointer
 
 /**
  * 经由 JNA `JNIEnv.CURRENT` 直连系统 `libbinder_ndk.so`，完成 Java [IBinder] 与原生 `AIBinder*` 之间的翻转，
- * 避免在 Go (`libgojni.so`) 或 Rust (`libshim.so`) 两侧导出手工 JNI 桥接符号。
+ * 避免在 Go (`libgojni.so`) 或 Rust (`libasl.core.shim.so`) 两侧导出手工 JNI 桥接符号。
  */
 object LibBinderNdk {
     private val library by lazy {

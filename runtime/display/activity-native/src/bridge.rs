@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
 use crate::types::{ActivityUiEvent, SafeInsets, TouchMode};
 
-/// Control handle for configuring `libasl_activity.so` and collecting low-frequency UI events.
+/// Control handle for configuring `libasl.display.activity.so` and collecting low-frequency UI events.
 #[derive(uniffi::Object)]
 pub struct DisplayActivityBridge {
     queue: Arc<EventQueue>,

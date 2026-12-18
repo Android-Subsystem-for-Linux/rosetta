@@ -1,4 +1,4 @@
-# Keep JNA runtime classes used by UniFFI Kotlin bindings for libasl_foundation.so.
+# Keep JNA runtime classes used by UniFFI Kotlin bindings for libasl.foundation.so.
 -dontwarn java.awt.*
 -keep class com.sun.jna.** { *; }
 -keep class * extends com.sun.jna.* { *; }

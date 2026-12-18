@@ -240,7 +240,7 @@ _NATIVE_LIBS = {
     "//framework/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
     "//framework/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//framework/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
-    "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl_foundation.so",
+    "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl.foundation.so",
     "//framework/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//framework/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
     "//framework/oboe:liboboe_so": "arm64-v8a/liboboe.so",
@@ -251,12 +251,12 @@ _NATIVE_LIBS = {
     "//framework/pulseaudio:libsndfile_so": "arm64-v8a/libsndfile.so",
     "//framework/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
     "//framework/zstd:libzstd_so": "arm64-v8a/libzstd.so",
-    "//runtime/audio/native:libasl_audio_so": "arm64-v8a/libasl_audio.so",
-    "//runtime/display/activity-native:asl_activity_so": "arm64-v8a/libasl_activity.so",
+    "//runtime/audio/native:libasl_audio_so": "arm64-v8a/libasl.audio.so",
+    "//runtime/display/activity-native:asl_activity_so": "arm64-v8a/libasl.display.activity.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
-    "//runtime/display/native:asl_display_so": "arm64-v8a/libasl_display.so",
+    "//runtime/display/native:asl_display_so": "arm64-v8a/libasl.display.so",
     "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
-    "//runtime/core/shim:libshim_so": "arm64-v8a/libshim.so",
+    "//runtime/core/shim:libshim_so": "arm64-v8a/libasl.core.shim.so",
 }
 
 erofs_image(

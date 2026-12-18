@@ -17,7 +17,7 @@ import java.nio.channels.SocketChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Full-duplex `AF_UNIX` stream [Socket] backed by Rust (`libasl_foundation.so`).
+ * Full-duplex `AF_UNIX` stream [Socket] backed by Rust (`libasl.foundation.so`).
  *
  * Supports native connect/read/write timeouts, `eventfd`-driven cancellation on [close],
  * `SO_LINGER`, `TIOCOUTQ`, `FIONREAD`, `SO_PEERCRED`, and `SCM_RIGHTS` FD passing.
