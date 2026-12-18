@@ -37,15 +37,15 @@ flowchart TB
 
 ### 持久缓存的文件
 
-持久缓存位于 `<dataDir>/code_cache/shim/<group>/`，由 Rust 直接读写，同一 App 的 executor 共享，不经 Kotlin。每个 group 一个目录，按代保存翻译包，采用 [Bitcask](https://riak.com/assets/bitcask-intro.pdf) 结构：只追加数据文件与索引文件，两代分段淘汰。
+持久缓存位于 `<dataDir>/code_cache/shim/<group>/`，由 Rust 直接读写，同一 App 的 executor 共享，不经 Kotlin。每个 group 一个目录，采用 `SHC3` 共享 `MAP_SHARED` 开放寻址索引表加追加数据文件结构，以两代分段淘汰（跨进程读者无锁直查，消除每 executor 20–30 MiB 私有键表堆占用）。
 
 ```mermaid
 flowchart TB
-    X["executor A：只读 MAP_SHARED"] -->|"无锁开放寻址查表 · 零拷贝切片"| M & I1 & I2
+    X["executor A：只读 MAP_SHARED"] -->|"跨进程无锁开放寻址查表 · 零拷贝切片"| M & I1 & I2
     Y["executor B：后台缓存线程"] -->|"持目录 flock 追加 .data 并原子写 .table/.meta"| M & I2
     subgraph Dir["code_cache/shim/&lt;group&gt;/（两代共享 mmap SHC3）"]
         L["lock：写者排他 flock"]
-        M["meta：4 KiB 原子代际头（epoch / current / previous）"]
+        M["meta：4 KiB 原子代际头（magic / current_gen）"]
         I1["N-1.table / N-1.data<br/>上一代（命中时前移）"]
         I2["N.table / N.data<br/>当前追加代"]
     end
@@ -53,33 +53,15 @@ flowchart TB
 
 | 环节 | 做法 |
 |---|---|
-| 文件布局 | `meta`（4 KiB）保存原子 `magic`/`epoch`/`current_gen`/`previous_gen`；`<代>.table` 为 64 B `TableHeader`（每代单调递增 `data_tail`/`count`/`slot_mask`）+ 固定容量开放寻址槽数组（每槽 32 B：`key_lo` Release/Acquire 发布锚点、`key_hi`、64 位前缀 `fast_key`、压缩偏移与长度 `loc`）；`<代>.data` 为 24 B 包头（`SHC3` 魔数、负载长度、128 位精确键，8 字节对齐，单包上限 1 MiB）+ `CachedPackage` 信封（`[xxh3_128(16B) \| codec(1B) \| ...]`：`codec = 0` 原样、`codec = 1` 附 4 B `raw_len` + 无魔数 Zstd L3 静态 64 KiB A64+x64 统一字典帧；原始载荷 `< 128 B` 或压缩未严格缩小时自动回退 `codec = 0`）。`CachedPackage` 携带 `isa`、相对段规格 `source_segments`、`deferred_deltas`、位置无关差分恢复表与相对重定位表 |
-| 同步打开与无锁预扫描快路径 | `Cache::start` 同步 `MAP_SHARED` 只读映射 `meta` 与活跃两代 `<代>.table`/`.data`（< 0.1 ms，无进程内私有 `HashMap`，不阻塞 attach；`Native Heap` 仅 ~3 MiB）。冷入口跳过可折叠前缀（A64 `ADRP x16` PLT、x64 `INT3`/`JMP/CALL [m64]`）后，先零分配读取入口 16 B 前缀计算 `fast_key`，在 `Block::scan` 之前无锁探测 `.table` 并按 `TableHeader.data_tail` 边界零拷贝读取 `.data` 切片：解码 `CachedPackage` 后按 `source_segments` 读出实际 guest 代码段并流式核对 128 位精确键 `Cache::key`，命中即跳过整页取码与前端反汇编，执行 5 项结构校验并原地重定位直通 L1；未命中或含 `deferred` 块回退完整 `Block::scan` + 精确查表。≥ 3 条 guest 指令（`MIN_INSTRUCTIONS = 3`）的产物经容量 256 的有界非阻塞队列交付后台线程，每次批量拉取最多 32 条在锁外编码压缩，再单次目录 `flock` 追加 `.data`、Release 发布 `data_tail` 与槽位 `key_lo` |
-| 淘汰、并发与崩溃恢复 | 预算 256 MiB / 524,288 包，每代一半（128 MiB / 262,144 包，哈希表 524,288 槽、装载率 ≤ 50%）；超额或探测满时开新一代并推进 `meta.epoch`，读者按 `epoch` 变化惰性重映射，上一代命中的包按原始磁盘压缩字节零解压透传到当前代。每代独立 `TableHeader.data_tail` 彻底杜绝跨代轮换 ABA 与截断文件 `SIGBUS`（打开时校验 `data_tail <= file_len`）。写者中途死亡时 `flock` 自动释放；获取 `flock` 后核对 `lock` 与 `meta` 的 `(st_dev, st_ino)` 及 `nlink > 0`，平台清空 `code_cache` 后自动重建目录与共享映射 |
-| 兼容身份与重定位 | 编译器指纹（含内置静态字典 `runtime/core/shim/src/runtime/cache/dict.zstd`，由 `//tools/shim-cache-dict` 离线训练）与完整 `Target` 决定 group，字典或格式变动自动切换目录、不做旧版兼容；流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对 `entry` 的偏移与字节以及 `deferred` 相对偏移。跨页重定位（4096 B 对齐平移）平移入口、原子续点、常数出口槽与指令相对数据（MOVZ/MOVK），位置无关恢复表无需重定位；普通绝对数据地址仍要求精确 PC |
-| 动态代码与折叠豁免 | 曾因来源失效撤销产物的页（JIT 运行时改写代码）、执行映像入口以及含 `Source.reads()`（折叠数据段或 bridge 槽）的产物不查询也不写入持久缓存（对应 Box64 DynaCache 只序列化文件映射）；改写页标记在满额回收时保留，整窗 `munmap`（如 `execve`）时清除 |
-| 容错与边界 | 目录不可用时仅记一条警告并继续本地编译。支持无普通绝对数据地址依赖的产物重定位；多块组合缓存未实现 |
+| `meta` 与 `.table` 布局 | `meta`（4 KiB）仅保存两个原子字段：`magic`（`"SHC3META"`）与 `current_gen`（上一代恒为 `current_gen - 1`）。`<代>.table` 由 64 B `TableHeader`（每代单调 `data_tail`/`count`/`slot_mask`）与 524,288 项固定开放寻址槽数组（每槽 32 B：`key_lo` Release/Acquire 锚点、`key_hi`、64 位前缀 `fast_key`、偏移与长度 `loc`）组成 |
+| `.data` 与 `CachedPackage` | `<代>.data` 为 24 B 包头（`SHC3` 魔数、负载长度、128 位精确键，8 字节对齐，单包上限 1 MiB）加 `CachedPackage` 信封（`[xxh3_128(16B) \| codec(1B) \| ...]`：`codec = 0` 原样、`codec = 1` 为 4 B `raw_len` + 无魔数 Zstd L3 静态 64 KiB A64+x64 统一字典帧；`< 128 B` 或未严格缩小时回退 `codec = 0`）。载荷携带 `isa`、相对段规格 `source_segments`、`deferred_deltas`、位置无关差分恢复表与相对重定位表 |
+| 预扫描快路径 | `Cache::start` 同步 `MAP_SHARED` 映射 `meta` 与活跃两代文件（`< 0.1 ms`，不阻塞 `attach`）。冷入口跳过可折叠前缀（A64 `ADRP x16` PLT、x64 `INT3`/`JMP/CALL [m64]`/`CET ENDBR64`）后零分配读 16 B 前缀算 `fast_key`：跨进程无锁探测 `.table`（进程内短持 `reader` `RwLock` 拷出匹配压缩块后即释锁，防与 `AddressSpace` 锁反序），解码 `CachedPackage` 后读 guest 代码段流式核对 128 位精确键 `Cache::key`，命中即跳过整页取码与反汇编，经 5 项结构校验并原地重定位直通 L1；未命中或含 `deferred` 块回退完整 `Block::scan` + 精确查表 |
+| 后台写盘与短块阈值 | ≥ 3 条 guest 指令（`MIN_INSTRUCTIONS = 3`：滤掉 1–2 指令超短块以控制缓存容量，同时避免阈值升高至 4 拖慢冷启稳态）的产物经容量 256 的有界非阻塞队列交付后台线程，每次批量拉取最多 32 条在锁外压缩，再单次目录 `flock` 追加 `.data`、Release 发布 `data_tail` 与槽位 `key_lo` |
+| 淘汰、重映射与恢复 | 预算 256 MiB / 524,288 包，每代一半（128 MiB / 262,144 包，装载率 ≤ 50%）；超额或探测满时开新一代并推进 `meta.current_gen`。读者按 `current_gen != mapped_gen` 惰性重映射，并在连续 64 次冷未命中后 `stat` `meta` inode 感知外部清空；上一代命中的包按原始磁盘压缩字节零解压透传到当前代。每代独立 `TableHeader.data_tail`（打开校验 `data_tail <= file_len`）杜绝轮换 ABA 与 `SIGBUS`；写者死亡自动释 `flock`，拿锁后核对 `lock`/`meta` 的 `(st_dev, st_ino)` 与 `nlink > 0` 以重建被平台清理的目录 |
+| 兼容身份与重定位 | 编译器指纹（含离线训练的 `dict.zstd`，`//tools/shim-cache-dict`）与完整 `Target` 决定 group，字典或格式变动自动切目录。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对 `entry` 的偏移与字节及 `deferred` 相对偏移；4096 B 对齐跨页重定位平移入口、原子续点、常数出口槽与指令相对数据（MOVZ/MOVK），位置无关恢复表无需重定位；普通绝对数据地址仍要求精确 PC |
+| 豁免与容错 | 曾因来源失效撤销产物的页（JIT 改写页，满额回收保留、整窗 `munmap` 清除）、执行映像入口、含 `Source.reads()`（折叠数据段或 bridge 槽）的产物以及非默认 x64 浮点选项（`FASTNAN`/`FASTROUND`）不查也不写入持久缓存。目录不可用时仅记一条警告并继续本地编译；多块组合缓存未实现 |
 
-实测（Redmi 22101317C / Snapdragon 695 / Android 14 / `rosetta-release.apk`，ARM64 8 核，热 `SHC2` `c4289226` 对比热 `SHC3` 预扫描快路径与 `MIN_INSTRUCTIONS = 3`）：
-
-| 进程内冷 L1 子系统（同进程热 L2） | 旧 `SHC2` 冷 L1 | 现 `SHC3` 冷 L1 | 降幅 | 同进程热 L1 |
-|---|---|---|---|---|
-| `fontconfig_init` | 111.8 ms | **62.9 ms** | **-43.7%** | 22.3 ms |
-| `xkb_keymap` | 143.3 ms | **75.3 ms** | **-47.5%** | 18.9 ms |
-| `rsvg_folder_svg` | 197.7 ms | **101.6 ms** | **-48.6%** | 1.9 ms |
-| `dlopen(libgtk-4.so.1)` | 77.4 ms | **55.0 ms** | **-28.9%** | — |
-
-说明：共享 `mmap` 同时消除了每 executor 约 20–30 MiB 的私有键表堆占用（实测 7 个空闲 executor 的 `Native Heap` 均稳定在 **2.8–3.8 MiB**）。端到端桌面应用冷启实测见[图形与桌面实测](../../results/graphics-and-desktop.md)。
-
-`MIN_INSTRUCTIONS` 取值对照（同机 release APK，每个取值单独构建、使用全新缓存 group；Plasma Mobile 开机后依次启动 `dolphin /usr` 与 `kwrite` 各 4 次，计时到 `wl_shm` 首次 `attach`，首次为冷 L2，之后为热 L2）：
-
-| `MIN_INSTRUCTIONS` | `plasmashell` 冷 L2 开机 | `dolphin` 首次 / 第 2 次 / 稳态（第 3–4 次均值） | `kwrite` 首次 / 稳态（第 2–4 次中位数） |
-|---|---:|---:|---:|
-| 2 | 42 s | 11,596 / 8,784 / **5,320 ms** | 3,776 / **3,325 ms** |
-| 3 | 41 s | 11,267 / 9,243 / **5,360 ms** | 3,902 / **3,324 ms** |
-| 4 | 39 s | 12,147 / 8,648 / **5,799 ms** | 3,900 / **3,510 ms** |
-
-取 3：降到 2 的稳态启动与 3 持平（差值在单次波动内），却要多存全部 2 条指令的短块；升到 4 时 `dolphin` 稳态慢 8%、`kwrite` 慢 6%。
+持久缓存对端到端桌面与普通程序冷启的现行实测数据见[图形与桌面性能](../../results/graphics-and-desktop.md)与[执行端实测](../../results/shim.md)。
 
 ---
 
@@ -105,13 +87,13 @@ flowchart TB
 
 | 环节 | 做法与成本 |
 |---|---|
-| 出口查表与出口槽 | 每个可衔接出口内联分派。编译期常数目标在出口原地发射单条 4 字节 `B` 指令（未准入时跳向产物末尾离场桩，同目标/类型共用桩，零末尾数据槽；Arena 预算上限 128 MiB 覆盖 ARM64 `B` ±128 MiB 范围）；准入与撤下按 ARMv8 B2.2.5 以 `AtomicU32(Release)` 原地改写 `B`，并经批量 `DC CVAU(write_va) → DSB ISH → IC IVAU(execute_va) → DSB ISH + ISB` 同步取指；折叠单字节 `INT3` 的跨 ISA A64 原始入口槽保留产物末尾 8 字节数据槽（未准入写 0）。非 DIT 下 `EXECUTION_RETURN` 直接在跳转表准入为 `shim_interwork_bridge_return` 宿主入口，超 ±128 MiB 的跨区分支回退离场桩。动态目标先比对每线程查找缓存（A64 7 条指令、x64 6 条），不中再查两级跳转表并写回；查表与未命中离场放在产物末尾，A64/x64 区域外条件跳转（`far_exits`）统一下沉至冷区 |
-| 每线程查找缓存 | 每线程每 ISA 16384 项直接映射缓存（每项 16 B：取反 guest PC + 入口，256 KiB 对齐，对应 QEMU `tb_jmp_cache` / FEX L1 查找缓存）。x64 用单条 `BFI` 插入 PC 低 14 位取址，A64 先取 bit 2–15 下标。仅所属线程写表项，其他线程只清 PC 为空值；写回后先 `DMB` 再重读表项，防残留已撤销项。[bridge 直接调用](x64-compat.md#bridge-直接调用)返回路径另配每线程 64 B 对齐的 16 项 L1D 返回缓存（256 B，以 `0` 为空哨兵），在 `LookupCache::forget(Isa::X64, pc)`/`invalidate`/`clear` 时同步失效 |
+| 常数出口槽 | 编译期常数目标在出口原地发射单条 4 字节 `B` 指令（未准入时跳向产物末尾共用离场桩，零末尾数据槽；Arena 预算上限 128 MiB 覆盖 ARM64 `B` ±128 MiB 范围）。准入与撤下按 ARMv8 B2.2.5 以 `AtomicU32(Release)` 原地改写 `B` 并合并缓存维护屏障；折叠单字节 `INT3` 的跨 ISA A64 入口保留末尾 8 字节数据槽（未准入写 0）。非 DIT 下 `EXECUTION_RETURN` 直接准入为 `shim_interwork_bridge_return`；A64/x64 区域外条件跳转（`far_exits`）统一下沉至冷区 |
+| 动态查表与每线程缓存 | 动态目标先比对每线程每 ISA 16384 项直接映射查找缓存（每项 16 B：取反 guest PC + 入口，256 KiB 对齐；A64 7 条指令、x64 6 条含单条 `BFI`），不中再查两级跳转表并经 `DMB` 写回（仅所属线程写，其他线程只清 PC）。[bridge 直接调用](x64-compat.md#bridge-直接调用)返回路径另配每线程 64 B 对齐的 16 项 L1D 返回缓存（256 B，以 `0` 为空哨兵），在 `LookupCache::forget(Isa::X64, pc)`/`invalidate`/`clear` 时同步失效 |
 | 准入与重入快路 | `Code` 锁内经代码区写入表项与出口槽；新叶清零后 Release 发布。表项非空时 Rust 入场直接通过代码区登记表复用该产物，不重验字节也不取 AS / Code 锁（syscall 与故障返回大多走此路径）。冷入口区域扫描、L2 查询、编译与恢复表编码均在 `Code` 锁外完成，`Code` 锁内仅重验 `Code.revision` 与写入代码区 |
 | 撤销与回收 | CAS 将表项清 0 并批量将指向它的 `B` 出口槽改回离场桩（数据槽写 0）与合并缓存维护屏障，全屏障后清空各线程查找缓存与 x64 返回缓存对应项，产物移入已撤销列表。已撤销产物只在写许可排空全部执行者时释放；满额回收用 `MADV_DONTNEED` 清叶与查找缓存；整窗 `munmap` 清零根表并解除全部历史叶映射 |
 | 信号恢复与原子续点 | 代码区登记表按起点升序记录产物并附每 4 KiB 逻辑页 16 B 的 rank 目录（前序起点数 + 64 槽位图），按宿主 PC 常数时间定位产物（对应 Box64 `FindDynablockFromNativeAddress`）；x64 原子排他出口据此找回续点产物 |
 
-每次发布机器码对写别名执行 `DC CVAU`、执行别名执行 `IC IVAU` 与 `DSB`；新代码只追加到未执行过的地址，代码区回收复用前排空全部执行者并在 `shim_enter` 执行 `ISB`。
+每次发布机器码（`asm::publish`）执行完整屏障序列 `DC CVAU(write_va) → DSB ISH → IC IVAU(execute_va) → DSB ISH + ISB`，并推进 `Mapping.code_epoch`；代码区回收复用前排空全部执行者并推进 `code_epoch`，执行线程仅在 `shim_enter` 观测到 `code_epoch != seen_code_epoch` 时才执行 `ISB`（稳态复用零流水线冲刷）。
 
 ---
 

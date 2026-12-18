@@ -18,7 +18,7 @@
 | Box64 模拟器轮产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
 | Box64 模拟器轮测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
 | Box64 模拟器轮环境 | API 36 ARM64，8 个 vCPU，4 KiB 页，dexopt 为 `verify` |
-| 各轮的 Mac runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
+| 各轮的宿主机 `runsc`（历史 Mac 二进制） | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5`（历史验收使用的宿主机 CLI，现已迁至 Fat APE `devtools`） |
 | decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
 | 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
 
@@ -114,7 +114,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 | 范围 | 限制 |
 |---|---|
-| 上游基线版本 | `3rdparty/gvisor` 与 `tools/device/upstream_policy.go` 已升级至 `release-20261207.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
+| 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261207.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |

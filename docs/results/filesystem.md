@@ -21,7 +21,7 @@ flowchart TB
 
 ## 当前真机实测：宿主存储层（v1 vs v2）
 
-条件：Redmi 22101317C（`951bc1ce0622`），Android API 34，双 Cortex-A78（`taskset c0`），基点 `ec5adbc7` 与本轮 v2 改动，`--config=android_release` 交叉编译 `decorfs_test`，`-test.benchtime=500ms -test.count=3` 取三轮中位数。
+条件：Redmi 22101317C（`951bc1ce0622`），Android API 34，双 Cortex-A78（`taskset c0`），基点 `ec5adbc7` 与 v2 提交 `b88cfc4e`，`--config=android_release` 交叉编译 `decorfs_test`，`-test.benchtime=500ms -test.count=3` 取三轮中位数。
 
 | 基准项 | v1（强一致事务） | v2（最终一致 + Scrub） | 变化 |
 |---|---:|---:|---:|
@@ -37,7 +37,7 @@ v1 的 `CreateUnlink` 高达 4.90 ms，主因是每次创建都在父桶写入�
 
 ## 当前真机实测：Sentry VFS 层（`Shared` vs `Exclusive`）
 
-条件：同机 `951bc1ce0622`、`taskset c0`、`--config=android_release` 交叉编译 `boot_test`，`BenchmarkDecorFSExclusiveVsShared`（3 级路径 `/a/b/file-00`、50 项目录 `/a/b`），`-test.benchtime=500ms -test.count=3` 取三轮中位数。
+条件：同机 `951bc1ce0622`、`taskset c0`、提交 `b88cfc4e`、`--config=android_release` 交叉编译 `boot_test`，`BenchmarkDecorFSExclusiveVsShared`（3 级路径 `/a/b/file-00`、50 项目录 `/a/b`），`-test.benchtime=500ms -test.count=3` 取三轮中位数。
 
 | VFS 操作 | `Shared`（bind 挂载） | `Exclusive`（rootfs / overlay） | 提速倍数 |
 |---|---:|---:|---:|
@@ -61,5 +61,5 @@ v1 的 `CreateUnlink` 高达 4.90 ms，主因是每次创建都在父桶写入�
 |---|---|
 | 完整端到端程序（含 `platform/asl` + DBT） | 上述 v2 数据覆盖宿主存储层与 Sentry VFS 层微基准；完整 guest 进程（BusyBox / 编译工作负载）还包含 `platform/asl` 切换与执行端开销 |
 | APK 全链路性能 | 以上来自 release 独立 Go 测试二进制，未计入 APK assets、AMS 与 Employee 生命周期成本 |
-| 超过缓存工作集的冷遍历 | `Exclusive` 缓存命中建立在工作集位于 dentry 缓存上限内（rootfs/上层 2048，每只读下层 1024）的前提上 |
+| 超过缓存工作集的冷遍历 | `Exclusive` 缓存命中建立在工作集位于 dentry 缓存上限内（rootfs/上层 2048，每只读下层 1000）的前提上 |
 | 掉电与外部绕过 | 最终一致性边界与 Scrub 修复范围见 [decorfs](../subsystems/storage/overview.md#需要知道的限制) |

@@ -13,23 +13,23 @@ flowchart TB
 
 ## 当前分支基线总览
 
-| 子模块 | 上游基线 | 补丁概览 |
-|---|---|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、进程名与正向降权通知、UDS/tmpfs/eventfd 跨边界零拷贝、sysfs 动态节点与 `NETLINK_KOBJECT_UEVENT` 组播广播等） |
-| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 6 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
-| `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
-| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
-| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 个提交（Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止） |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 个提交（后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘/离线 3 语 i18n 与移动布局、原生 Bazel 构建与可注入 `dist_source`；Chromium 74+ 老 WebView 后处理移至主仓 `framework/compat/webview/`） |
-| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 个提交（`$ORIGIN` 只读配置与 `$XDG_CACHE_HOME` 可写缓存分离、32 MiB 持久化 GLSL 着色器缓存与按 PID 原子落盘、`RTLD_LOCAL` GLX/ARB 符号导出、标准 GLX 1.0–1.4 桩导出、隐藏 EGL `mg_egl_dispatch` 表、移除 perfetto 子模块、单串 `glShaderSource`、`GL_OES_EGL_image` 与传统 GLSL 降级、原生 Bzlmod 模块、EGL 1.5 桌面上下文属性、SPIRV-Cross 保留名还原、默认帧缓冲读写缓冲映射与 `glDepthRange`、`GL_EXT_framebuffer_object` 全套入口/1D·3D FBO/非定长 RBO 格式映射、上下文清理与热路径冗余同步 `GLES.glGet*` 消除、`EGL_KHR_create_context_no_error` 透传降级与 `GL_ARB_buffer_storage` 能力门控） |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 21 个提交（Linux `xcb` 依赖与 Android 线程安全环境变量、Vulkan 驱动注入/1.1 降级/deferred AHB 与 Qualcomm struct I/O 降级、宿主原生 EGL 共享组隔离/无配置与无 stencil 配置/失败上报、Android GL/VK AHB 共享与非 blob `B8G8R8A8` 转 NDK `R8G8B8A8` AHB 直扫、Mesa `glcpp`/Adreno struct varying 改写与 GLES 校验、前端锁与 AHB 引用计数/异步缓冲更新、GLES `virtio-gpu-asg` 路由与 `RingStream` 退出/Dekker 同步修复、客体 EGL Sync 校验与状态修复、`RingStream::type1Read` 批量消费、`GFXSTREAM_CONTEXT_PING` 读写锁与锁外唤醒解耦、`destroyContext` ASG RingBlob 保活与资源解绑、ASG 双端有界纯用户态自旋零 `sched_yield`、GLES `EGL_SYNC_NATIVE_FENCE_ANDROID` 与 Vulkan 真内核 `sync_file` Out-Fence 导出与本地 `poll`、ASG `2 MiB / 256 KiB` 环扩容与 `rcDestroySyncKHRAsync`、硬件 ETC2/ASTC 压缩纹理直通与 `NativeTextureDecompression` 修复、宿→客持久 `eventfd` 对称 ASG 唤醒、RGBA8 AHB 池化与外部 YUV AHB 异步 fence、端到端 GLES 3.2 升级与原生扩展透传、GLES 宿客绘制热路径优化 + 端到端 `EGL_KHR_create_context_no_error`/`GL_KHR_no_error` + 跨进程零拷贝 AHB `GL_EXT_buffer_storage`、客体 ES3+ `GL_EXT_unpack_subimage`/`GL_OES_mapbuffer` 与 `-Wl,-Bsymbolic-functions` 本地绑定） |
-| `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 个提交（保留上游测试环境变量补丁、Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj/DMA-BUF 一致性与设备销毁清理、`ring_buffer` 原子语义与 `AddressSpaceStream` Dekker 同步/退避/Type-1 冲刷、`vulkanCapset::hasAsyncResets` 异步重置协商与外部 SYNC_FD 围栏同步守卫、ASG 客体 500 µs 纯用户态自旋零 `sched_yield`、Vulkan 真内核 `sync_file` 导出经 `GFXSTREAM_ACQUIRE_SYNC` + `kShareableOut`、ASG Type-1 写合批/CAS 通知去重与 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 阻塞唤醒） |
+| 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
+|---|---|---:|---|
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 合并点 `477588b4b`，master `78acc7ac`） | 14 | 宿主兼容、cpuid、binfmt、overlay、bridge FDB、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播及并发加固 |
+| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack、进程/统计与标签转发及锁/路由/单调 CPU 统计修复 |
+| `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 3 | 无宿主 mount 分层访问与导出、Android 平台探测/资源采样、overlay diff 门控与 localmounter/secret 修复 |
+| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
+| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
+| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 | 后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘与 3 语离线 i18n、原生 Bazel 构建与可注入 `dist_source` |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 | `$ORIGIN` 配置与 32 MiB 可写 GLSL 缓存分离、隐藏 EGL + GLX 1.0–1.4 桩、GLSL/SPIRV-Cross 兼容与 `GL_EXT_framebuffer_object`、热路径冗余同步查询消除、`GL_KHR_no_error` 与 `GL_ARB_buffer_storage` 门控、原生 Bzlmod 构建 |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 21 | Android Vulkan 1.1/驱动注入/AHB 共享、隔离原生 EGL 共享组、Mesa `glcpp` 与 Adreno 降级、`virtio-gpu-asg` 2 MiB 合批与对称 `eventfd` 唤醒、真 `sync_file` Out-Fence、压缩纹理直通、RGBA8 AHB 池与异步外部 YUV 围栏、端到端 GLES 3.2 与 `GL_EXT_buffer_storage`/`GL_KHR_no_error` 及客体本地符号绑定 |
+| `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 | Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj、ASG 原子语义/500 µs 纯用户态自旋/写合批与持久 `eventfd` 唤醒、Vulkan 异步重置与真 `sync_file` Out-Fence |
 
 ---
 
 ## gVisor 补丁系列
 
-文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与热路径)，执行平台全部在树外 `runtime/core/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
+文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与-exclusive-缓存)，执行平台全部在树外 `runtime/core/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
@@ -42,10 +42,11 @@ flowchart TB
 | `overlay: support OCI whiteouts and dentry caching` | `OCIWhiteouts`（`.wh.X`）与 `MaxCachedDentries`（4096 项 LRU） | App UID 不能建 0:0 字符设备；多层镜像查路径按层数放大 |
 | `tcpip/bridge: use FDB for outbound unicast` | `BridgeEndpoint` 出站 `WritePackets` 按 FDB 单播转发，不再向所有容器端口泛洪已知目标帧 | 消除空闲容器被无关出站流量唤醒与多倍 `PacketBuffer` 复制 |
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
-| `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 与 `platform.DemotionNice` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报非负降权偏移 | 调度类、niceness 与线程组生命周期状态在树内，树外只负责合批交付宿主 `SetProcessPriority` |
 | `unix: export host file descriptors and promote sealed tmpfs files on demand` | 通过 `HostRightsExporter` 和 `RightsPreparer` 在锁外按需将 tmpfs 文件提升为宿主 memfd，保留 `EWOULDBLOCK` 重试时的 `Control.Rights`，对只读缓存使用 `MAP_PRIVATE` 并执行写封存约束 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、dma-buf 与同步文件，未导出的 tmpfs 文件沿用原有路径 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
 | `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 在 `fsimpl/sys` 为 `CustomDir` 增补 `Dynamic` 只读动态文件回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅、保留 `GetSockName`/`RecvMsg` 多播组掩码并导出 `BroadcastMulticast` | 支撑树外 `virtgpu`/`vinput` 实时暴露 `/sys/class/drm/card0-DSI-1/{modes,edid,enabled}` 并向未修改 `libudev` 投递 DRM 热插拔 uevent |
+| `sentry: harden overlay locking, eventfd host polling, sysfs state, and binfmt exec paths` | 加固 overlay dentry 缓存锁序、导入宿主 eventfd 轮询边界、动态 sysfs 状态一致性与 binfmt exec 边界检查 | 涉及 gVisor 树内已有补丁交互路径 |
+| `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 与 `platform.DemotionNice` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报非负降权偏移 | 调度类、niceness 与线程组生命周期状态在树内，树外只负责合批交付宿主 `SetProcessPriority` |
 
 ### 升级 gVisor
 
@@ -69,10 +70,11 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 | `libnetwork: run container networks through the embedder on android` | 经 `libnetwork.SetDrivers` 与 `osl.SetNetwork` 接入 Sentry netstack；禁用 netlink（避免 SELinux 拒绝 `bind(2)` 后 `vishvananda/netlink` GC finalizer 误关复用 FD） |
 | `daemon: report container processes, stats, and cgroup capabilities on android` | `ContainerTop`、系统 CPU/内存统计与 `pkg/sysinfo` 走运行时数据，不执行宿主 `ps` 或读取被 SELinux 拦截的 `/proc/stat`/`/sys/fs/cgroup` |
 | `daemon: allow android embedders to forward container labels to OCI annotations` | 提供 `daemon.SetAnnotationLabelFilter` 钩子由调用方按前缀将容器标签转为 OCI annotations（显式 `HostConfig.Annotations` 优先） |
+| `android: lock container state reads, fix route deletion, and use monotonic CPU stats` | 加锁保护 Android 容器状态读取、修正删除路由行为并改用单调时钟计算整机 CPU 统计 |
 
 ### `3rdparty/buildkit`、`platforms` 与 `sys`
 
-- **`buildkit`（2 个提交）**：`android: access layered snapshots and export blobs through embedder without host mounts`（经嵌入 `rosetta` differ 与文件/哈希/挂载读接口绕开宿主 `mount`/`chown`）；`android: adapt archutil platform detection and resource sampling for Android`（返回注册平台并改用空资源采样，避开 `chroot` 与 SELinux）。
+- **`buildkit`（3 个提交）**：`android: access layered snapshots and export blobs through embedder without host mounts`（经嵌入 `asl` differ 与文件/哈希/挂载读接口绕开宿主 `mount`/`chown`）；`android: adapt archutil platform detection and resource sampling for Android`（返回注册平台并改用空资源采样，避开 `chroot` 与 SELinux）；`android: gate overlay diff, fix localmounter release leak, and keep secret readable`（Android 门控 overlay diff、修复 `localmounter` 释放泄漏并保持 secret 文件可读）。
 - **`platforms`（1 个提交）**：`Use linux as the default OS on android`。
 - **`sys`（1 个提交）**：`mount: do not call mount(2) or umount2(2) on android`（`Unmount`/`RecursiveUnmount` 返回 nil，`Mount` 返回 `EPERM`）。
 
@@ -95,6 +97,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`egl: accept desktop context attributes as EGL 1.5 specifies`** 请求的桌面 GL 版本低于 3.2（或未给主版本）时按 EGL 1.5 §3.7.1.1 忽略 `EGL_CONTEXT_OPENGL_PROFILE_MASK`，并接受 `EGL_LOSE_CONTEXT_ON_RESET` 复位策略，使 Qt 6 QtQuick 的 `QSurfaceFormat` 不再得到 `EGL_BAD_MATCH`（`3009`）而回退软件渲染。
 - **`glsl: restore user identifiers renamed by SPIRV-Cross`** 转换后的 ESSL 中，凡是原始 GLSL 里出现过的 `_<数字>`、`_<数字>_*`、`_m<数字>` 名字从 `_RESERVED_IDENTIFIER_FIXUP*` 还原（同名 SPIRV-Cross 临时变量先改为 `_mg_spv*`），恢复 Qt 6 `qsb` 着色器的按名 uniform 查询；着色器缓存键随之换代。附 `reserved_identifiers_test`。
 - **`gl: map default-framebuffer buffers to GL_BACK and implement glDepthRange`** 默认帧缓冲上的 `glDrawBuffers`/`glReadBuffer` 把桌面 GL 的 `GL_BACK_LEFT`/`GL_FRONT_LEFT`/`GL_FRONT`/`GL_LEFT`/`GL_FRONT_AND_BACK` 映射为 GLES 唯一合法的 `GL_BACK`（消除每帧 `GL_INVALID_OPERATION`），并把原先的空桩 `glDepthRange` 转发为 `glDepthRangef`。`framebuffer_shuffle_test` 覆盖默认帧缓冲映射。
+- **`gl/egl/glx: fix context cleanup, GLX symbol lookup, and GLSL shader lowering edge cases`**：修复上下文清理竞态、GLX 符号查找与 GLSL 着色器降级边界用例。
 - **`gl: support GL_EXT_framebuffer_object, 1D/3D FBO, unsized renderbuffer formats, and drop Release glGetError in glTexStorage2D`** 实现 `glFramebufferTexture1D{,EXT}`（映射到 1D 模拟的 `GL_TEXTURE_2D`）与 `glFramebufferTexture3D{,EXT}`（转发 `glFramebufferTextureLayer` 并保留附件跟踪）、补齐全部 17 个 `GL_EXT_framebuffer_object` 导出并在 `base_exts[]` 声明、在 `glRenderbufferStorage{,Multisample}` 映射桌面非定长内部格式（`GL_RGBA`/`GL_RGB`/`GL_RED`/`GL_RG`/`GL_DEPTH_COMPONENT{,32}`/`GL_DEPTH_STENCIL`/`GL_STENCIL_INDEX*`）为 GLES 3.0 定长格式，并将 `glTexStorage2D` 的无条件 `GLES.glGetError()` 替换为 `CHECK_GL_ERROR`。`framebuffer_shuffle_test` 覆盖 `*EXT` 别名、1D/3D 校验与 RBO 格式转换。
 - **`config,glsl/cache: enable 32 MiB persistent GLSL cache in writable XDG dir`**：分离只读 `$ORIGIN/config.json` 发现与可写 `$XDG_CACHE_HOME/mobileglues` 运行时目录，默认启用 32 MiB 持久化 GLSL 着色器缓存（仍支持 `config.json` 显式设为 `0` 关闭），并采用 4 条/1 s 按进程 PID 原子 `.new.<pid>` 重命名落盘避免多应用并发写坏缓存。
 - **`gl: eliminate redundant synchronous GLES queries on hot paths`**：在 `glCreateShader`/`glDeleteShader` 缓存着色器类型（`mg_get_shader_type`）免去 `glShaderSource` 与 `glAttachShader` 的 `GLES.glGetShaderiv(GL_SHADER_TYPE)`；在 `glCreateProgram`/`glAttachShader`/`glDetachShader`/`glDeleteProgram` 追踪程序附着着色器，使 `apply_uniform_defaults` 在无剥离 uniform 默认值时跳过 `GLES.glGetProgramiv`/`GLES.glGetAttachedShaders`；在 release 构建中跳过 `glGetError()` 无用后端同步排空；缓存 `GL_MAX_TEXTURE_IMAGE_UNITS`、`GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`、`GL_MAX_DRAW_BUFFERS`、`GL_MAX_TEXTURE_SIZE`；在 `glCopyTexImage2D` 优先复用已追踪纹理 `internal_format`；新增 `mg_pixel_pack_state_t` 镜像并在 `mg_transfer_readback` 与 `DSAWrapper` 复用 `mg_driver_bound_buffer(GL_PIXEL_PACK_BUFFER)` 与 pack 状态镜像（附 `pixel_size_test` 校验）。
@@ -118,13 +121,10 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`asg,egl: tune ASG ring to 2 MiB/256 KiB and use rcDestroySyncKHRAsync`**：将 `kAsgWriteBufferSize` 调至 2 MiB、统一 `VirtioGpuFrontend::fillCaps` 的三处硬编码环/缓冲尺寸常量、将宿主 `RenderThread` `kStreamBufferSize` 提升至 288 KiB（覆盖完整 256 KiB Type-1 步长免溢出），并在客体 `eglDestroySyncKHR` 无条件使用异步 `rcDestroySyncKHRAsync`。
 - **`host/gl: fix compressed texture metadata/extension and enable NativeTextureDecompression`**：在 `glCompressedTexImage2D` 硬件直通前补齐 `s_glInitTexImage2D` 初始化 `TextureData` 尺寸与脏标记、在 `glCompressedTexSubImage2D` 直通分支置脏、为 `s_glInitTexImage{2,3}D` 补齐空指针防护、在 `initCapsLocked` 对 ETC2/ASTC 格式计数去重、在 `InitExtensionString` 暴露 `GL_KHR_texture_compression_astc_ldr`，并启用 `NativeTextureDecompression = true`。
 - **`host/asg: add persistent host-to-guest eventfd wakeup with Dekker SEQ_CST sync`**：复用 `from_host_large_xfer.ring->state` 作为 `asg_guest_state`，新增 `ASG_SET_GUEST_NOTIFY_FD` 与 `stream_renderer_asg_set_guest_notify_fd` 为 ASG 上下文绑定持久宿主 `eventfd`（`pingAtHva` 走只读 `find` + `mActivePings` 防销毁竞态），在 `RingStream` 完成 `from_host` 写入与 `to_host` 消费后以 Dekker `SEQ_CST` 按需唤醒客体（退出/错误无条件唤醒），并在唤醒客体后将 `readRaw` 自旋预算单次延展至 600 µs 消除宿客体双睡乒乓（附 `GuestNotifyWakesOnlyWhenNeededAndOnExit` 单测）。
-<<<<<<< HEAD
+- **`host/gl: pool RGBA8 AHBs and use async native fences for external YUV AHB import`**：在 `NativeGlBlitter` 引入 6 槽 RGBA8 `AHardwareBuffer`/FBO/`EGLImage` 复用池，对外部 YUV 视频 AHB 导入以 `EGL_ANDROID_native_fence_sync` + `glFlush()` 异步完成 blit 并通过 `ExternalAhbReleaseFenceCallback` 回传释放围栏。
 - **`gles: upgrade GLES channel to 3.2 and pass through native extensions`**：将 `gfxstream` GLES 通道从 3.1 端到端升级至 3.2（版本探测、上下文创建、OpenGLESDispatch 33 项 ES 3.2 核心入口与 23 项扩展入口、wire codec 重新生成、宿主转译器/共享组句柄映射与客体校验），按宿主支持透传 17 项原生扩展（含 `GL_EXT_multi_draw_arrays`/`GL_EXT_multi_draw_indirect`/`GL_EXT/OES_draw_elements_base_vertex` 单包 AEMU 编码与宿主回退循环、`GL_EXT_copy_image`、`GL_OES_sample_shading`、`GL_EXT_clip_control`、`GL_EXT_blend_func_extended`、`GL_EXT_disjoint_timer_query`、`GL_NV_polygon_mode`、`GL_EXT_depth_clamp`、`GL_EXT_sRGB_write_control`、`GL_EXT_multisample_compatibility`、`GL_EXT_clip_cull_distance`、`GL_EXT_texture_border_clamp`、`GL_EXT_texture_norm16`、`GL_EXT_texture_query_lod`、`GL_QCOM_texture_lod_bias`），并修复 `GL2Encoder::s_glDeleteShader`/`s_glDeleteProgram` 未按规范忽略句柄 `0` 的 `GL_INVALID_VALUE` 误报。
 - **`gles,egl: optimize draw/state hot paths, support GL_KHR_no_error, and add zero-copy AHB GL_EXT_buffer_storage`**：在客体 `GL2Encoder`/`GLClientState`/`GLSharedGroup` 与宿主 `glestranslator` 引入每 VAO 顶点属性位图（`O(1)` `getVBOUsage`/`vertexAttributesBufferBacked`）、`HybridComponentManager` `ObjectDataMap`（保留 64 位键并在删除时即时清空 `shared_ptr` 槽位，附 `share_group_test` 校验）、单锁 `GLSharedGroup::useProgram` 与共享不可变校验缓存、`lastEncodedTexture` 绑定去重、纯 VBO/IBO `DrawElements*` 快路径以及宿主 `glUseProgram`/`glBindTexture` 单锁与去 driver 查询；端到端透传 `EGL_KHR_create_context_no_error` / `GL_KHR_no_error`（受 `supportsIsolatedShareGroups()` 与宿主扩展双重门控，不支持设备不暴露且返回 `EGL_BAD_ATTRIBUTE`，`GL_CONTEXT_FLAGS` 与 per-context 扩展串精确隔离）；基于独立原生 EGL 启动硬件一致性探针（直接 `mmap(dmabuf_fd)` 验证 CPU→GPU 双帧、`glBufferSubData` 与 Compute SSBO GPU→CPU 一致性，支持 `OFTEN→RARELY` 自动选择、`ASL_DISABLE_EXTERNAL_BUFFER_STORAGE=1` 开关与 64 缓冲 / 256 MiB 配额）和 `ExternalObjectManager` 上下文回收（附 `external_object_manager_test`）落地跨进程零拷贝 AHB `GL_EXT_buffer_storage`。
-=======
-- **`gles: upgrade GLES channel to 3.2 and pass through native extensions`**：将 `gfxstream` GLES 通道从 3.1 端到端升级至 3.2（版本探测、上下文创建、OpenGLESDispatch 33 项 ES 3.2 核心入口与 23 项扩展入口、wire codec 重新生成、宿主转译器/共享组句柄映射与客体校验），按宿主支持透传 17 项原生扩展（含 `GL_EXT_multi_draw_arrays`/`GL_EXT_multi_draw_indirect`/`GL_EXT/OES_draw_elements_base_vertex` 单包 AEMU 编码与宿主回退循环、`GL_EXT_copy_image`、`GL_OES_sample_shading`、`GL_EXT_clip_control`、`GL_EXT_blend_func_extended`、`GL_EXT_disjoint_timer_query`、`GL_NV_polygon_mode`、`GL_EXT_depth_clamp`、`GL_EXT_sRGB_write_control`、`GL_EXT_multisample_compatibility`、`GL_EXT_clip_cull_distance`、`GL_EXT_texture_border_clamp`、`GL_EXT_texture_norm16`、`GL_EXT_texture_query_lod`、`GL_QCOM_texture_lod_bias`；刻意不暴露 `GL_EXT_buffer_storage`），并修复 `GL2Encoder::s_glDeleteShader`/`s_glDeleteProgram` 未按规范忽略句柄 `0` 的 `GL_INVALID_VALUE` 误报。
 - **`guest/egl,GLESv2: advertise GL_EXT_unpack_subimage/GL_OES_mapbuffer and bind GLESv2 locally`**：在 ES 3.0+ 客体上下文中直接通告 `GL_EXT_unpack_subimage` 与 `GL_OES_mapbuffer`（并修正末尾无空格扩展串解析），导出并登记 `glGetBufferPointervOES` 别名，为 `libGLESv2_emulation.so` 启用 `-Wl,-Bsymbolic-functions` 防止外层桌面 GL 代理劫持内部 `glFinish`/`glGetIntegerv`，消除额外代理 `.so` 跳板。
->>>>>>> c79f84d9 (display,graphics: 清理死合成路径、移除 libasl-gles 代理并切 agent 至 Tokio)
 
 ### `3rdparty/mesa`
 
@@ -132,8 +132,8 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`gfxstream/guest,wsi,loader: enable Linux virtgpu Vulkan, DRM syncobj, dmabuf sync, and thread fixes`**：面向 Linux ARM64 客体补齐 `CAPSET_GFXSTREAM_VULKAN` 硬校验、Wayland/X11 WSI 原生 `zwp_linux_dmabuf_v1` 与 `wp_linux_drm_syncobj_v1`（`vk_drm_syncobj`）、`vk{Flush,Invalidate}MappedMemoryRanges` 的 `DMA_BUF_IOCTL_SYNC` 一致性、`gfxstream` 连接管理与线程状态清理，以及 `unregister_VkDeviceMemory` / `on_vkDestroyDevice_pre` 中的 DMA-BUF FD 与导出围栏池资源回收；
 - **`gfxstream/asg: fix ring_buffer atomics and AddressSpaceStream Dekker sync, backoff, and flush`**：修正 `ring_buffer` `read_pos`/`write_pos` 原子语义与 `AddressSpaceStream` Dekker `SEQ_CST` 握手、分级退避与 ARM64 `yield`，并在 `writeFully`/`writeFullyAsync` Type-1 快路径补齐 `flush()`，避免 `vkQueueFlushCommandsGOOGLE` 遗留包滞留在流缓冲中；
 - **`gfxstream/vulkan: support host-advertised async resets via vulkanCapset::hasAsyncResets`**：通过 `vulkanCapset::hasAsyncResets` 协商启用无回包 `vkReset{Fences,CommandPool,DescriptorPool,Event}AsyncGOOGLE`（显式 `stream->flush()` 保持跨线程 seqno 顺序），并在 `ResourceTracker::canAsyncResetFences` 中为外部 `SYNC_FD` 围栏保留同步重置，防止宿主替换 boxed 句柄与跨通道 `GFXSTREAM_CREATE_EXPORT_SYNC_VK` 竞态。
-- **`gfxstream/asg: replace guest sched_yield spin with 500us userspace backoff`**：将 `AddressSpaceStream::backoff()` 与 `ring_buffer.cpp` 的 `sched_yield()` 替换为 500 µs 纯用户态 `yield`/`pause` 自旋加指数 `usleep(50..1000 µs)`，消除 gVisor 内核态 `sched_yield` 风暴。
-- **`gfxstream/vulkan: acquire host sync_file out-fences via GFXSTREAM_ACQUIRE_SYNC`**：在 `on_vkGetFenceFdKHR` 与 `exportSyncVkToSyncobjs` 中经宿主 `vkGetFenceFdKHR` + `GFXSTREAM_ACQUIRE_SYNC(kShareableOut)` 直接获取真实内核 `sync_file`（已触发围栏本地 `DRM_IOCTL_SYNCOBJ_{TIMELINE_,}SIGNAL` 完成，无宿主支持时平滑回退 `createFence`）。
+- **`gfxstream/guest: replace ASG sched_yield backoff with bounded userspace spin`**：将 `AddressSpaceStream::backoff()` 与 `ring_buffer.cpp` 的 `sched_yield()` 替换为 500 µs 纯用户态 `yield`/`pause` 自旋加指数 `usleep(50..1000 µs)`，消除 gVisor 内核态 `sched_yield` 风暴。
+- **`gfxstream/vulkan: export real host sync_file FDs via GFXSTREAM_ACQUIRE_SYNC`**：在 `on_vkGetFenceFdKHR` 与 `exportSyncVkToSyncobjs` 中经宿主 `vkGetFenceFdKHR` + `GFXSTREAM_ACQUIRE_SYNC(kShareableOut)` 直接获取真实内核 `sync_file`（已触发围栏本地 `DRM_IOCTL_SYNCOBJ_{TIMELINE_,}SIGNAL` 完成，无宿主支持时平滑回退 `createFence`）。
 - **`gfxstream/asg: batch Type-1 writes, deduplicate host pings, and wait on host-to-guest eventfd`**：移除 `AddressSpaceStream::writeFully` 小包路径的逐次强制 `flush()`（`writeFullyAsync` 保持及时冲刷）并将 `writeFullyLarge` 分块提至 `m_writeBufferSize / 2`（1 MiB）；在 `maybeNotifyHost` 先做 `SEQ_CST` 只读检查再原子 CAS `NEED_NOTIFY → CAN_CONSUME` 消除重入 `GFXSTREAM_CONTEXT_PING` 风暴；在 `DrmVirtGpuResource` 暴露 `waitAsgEvent()`（`DRM_IOCTL_VIRTGPU_WAIT` `flags = 0x02`）并将 `AddressSpaceStream` 500 µs 纯用户态自旋之后的 `usleep(50)` 替换为 Dekker `SEQ_CST` 持久 `eventfd` 阻塞唤醒。
 
 ### Arcane 构建

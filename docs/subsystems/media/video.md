@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**容器开启 `--label dev.asl.display=true` 且宿主设备存在硬件视频解码器时，Rosetta 通过 V4L2 M2M 状态解码节点 `/dev/video0` 与 VA-API 驱动 `asl_drv_video.so` 提供端到端零拷贝硬件视频解码：客体压缩码流经 UniFFI `&mut [u8]` 零拷贝填入 Android `MediaCodec` 原生 `DirectByteBuffer`，硬件解码出的 `NV12`/`P010` 帧直接落入 NDK `AImageReader` 的 `AHardwareBuffer`，并经 `zwp_linux_dmabuf_v1` 交由 Tier 1 `ASurfaceControl` HWC `DEVICE` Overlay 直接扫描输出。** 整体架构见 [图形与媒体架构](architecture.md)，真机 PSNR 与 CPU 卸载实测见 [图形与桌面渲染实测](../../results/graphics-and-desktop.md)。
+**容器开启 `--label dev.asl.display=true` 且宿主设备存在硬件视频解码器时，ASL 通过 V4L2 M2M 状态解码节点 `/dev/video0` 与 VA-API 驱动 `asl_drv_video.so` 提供端到端零拷贝硬件视频解码：客体压缩码流经 UniFFI `&mut [u8]` 零拷贝填入 Android `MediaCodec` 原生 `DirectByteBuffer`，硬件解码出的 `NV12`/`P010` 帧直接落入 NDK `AImageReader` 的 `AHardwareBuffer`，客体播放器经 `zwp_linux_dmabuf_v1` 交由客体合成器再经 KMS `ADDFB2` 提交给 Tier 1 `ASurfaceControl` HWC `DEVICE` Overlay 直接扫描输出。** 整体架构见 [图形与媒体架构](architecture.md)，真机 PSNR 与 CPU 卸载实测见 [图形与桌面渲染实测](../../results/graphics-and-desktop.md)。
 
 ```mermaid
 flowchart TB
@@ -23,12 +23,12 @@ flowchart TB
         MC["VideoDecoderHost.kt<br/>异步硬件 MediaCodec（优先级/帧率/VP8-VP9 低延迟调优）"]
         AIR["NDK AImageReader<br/>COMPOSER_OVERLAY AHB"]
         Store["VideoFrameStore<br/>NV12/P010 AHB 与 SYNC_IOC_MERGE 释放围栏"]
-        WL["KMS / ASurfaceControl<br/>HWC DEVICE Overlay 直出"]
+        KMS["KMS / ASurfaceControl<br/>HWC DEVICE Overlay 直出"]
         GLES["gfxstream NativeGlBlitter<br/>池化 RGBA8 AHB + 异步原生围栏"]
         VS <-->|"UniFFI suspend + &amp;mut [u8] 零拷贝"| MC
         MC --> AIR --> Store
-        Store -->|"KMS Overlay"| WL
-        WL -->|"previousReleaseFenceFd"| Store
+        Store -->|"KMS Overlay"| KMS
+        KMS -->|"previousReleaseFenceFd"| Store
         Store -->|"ExternalAhbResolver"| GLES
         GLES -->|"ExternalAhbReleaseFenceCallback"| Store
     end
@@ -38,7 +38,7 @@ flowchart TB
 
 ## 支持范围与硬件探测规则
 
-`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/asl/sys/display/VideoDecoderHost.kt`）在 `DisplayTrade` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `OMX.google.*`、`c2.android.*`、`OMX.ffmpeg.*` 等已知软解前缀，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
+`VideoDecoderHost.discoverHardwareCodecs()`（`runtime/display/android/src/main/kotlin/com/github/asl/sys/display/VideoDecoderHost.kt`）在 `DisplayTrade` 启动时遍历 `MediaCodecList(REGULAR_CODECS)`，**仅接受真实硬件解码器**（拒绝 `omx.google.`、`c2.android.` 前缀及包含 `.sw.`、`ffmpeg` 的软件编解码器，并强制要求 `info.isHardwareAccelerated == true && !info.isSoftwareOnly`），不做软件解码回退：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出像素格式 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ flowchart TB
 
 ### 2. 单帧在途输出、零令牌事件与零丢帧（`AImageReader` + `BufferQueue`）
 
-Android `BufferQueue` 在消费者尚未 `acquireNextImage` 时，如果 `MediaCodec.releaseOutputBuffer(index, true)` 连续投递第二帧，队列会静默覆盖（丢弃）未取出的旧帧，导致高帧率或含 B 帧重排的码流出现丢帧与超时。`VideoInstance`（`runtime/display/native/src/video/instance.rs`）强制执行两项不变量：
+Android `BufferQueue` 在消费者尚未 `acquireNextImage` 时，如果 `MediaCodec.releaseOutputBuffer(index, true)` 连续投递第二帧，队列会静默覆盖（丢弃）未取出的旧帧，导致高帧率或含 B 帧重排的码流出现丢帧与超时。`DecoderInstance`（`runtime/display/native/src/video/instance.rs`）强制执行两项不变量：
 
 - **至多 1 帧未取出在途**：`dispatch_ready_outputs()` 仅在 `awaiting_images.is_empty()` 且池内有空闲 `AImage` 槽位（上限 32 帧，兼容 16 帧 H.264 High DPB）时释放下一个 `MediaCodec` 输出缓冲；一旦 `AImageReader_acquireNextImageAsync` 取出第 `N` 帧，立即派发第 `N+1` 帧渲染，实现流水线并行且零静默丢帧；
 - **精简事件与 EOS 严格保序**：`VIDEO_EVT_OUTPUT_READY` 仅经 `SCM_RIGHTS` 附带可选的 `acquire_fence` FD（有围栏时 1 个 FD，无围栏时 0 个 FD，不创建额外令牌 `memfd`）；通过 `sending_outputs` 计数器保证所有已取出帧的 `VIDEO_EVT_OUTPUT_READY` 全部发送完毕后才发出 `VIDEO_EVT_EOS`，消除末帧与 `EOS` 竞态。
@@ -71,14 +71,14 @@ Android `BufferQueue` 在消费者尚未 `acquireNextImage` 时，如果 `MediaC
 ### 3. 硬件扫描 / GLES 池化异步导入与 `VideoFrameStore` 围栏回收
 
 - 每个解码出的 `AImage` 由 `VideoFrameStore`（句柄区间 `0xC000_0000..`）持有其 `AHardwareBuffer`、解码完成 `acquire_fence` 以及按 `MediaFormat`（`COLOR_STANDARD`/`COLOR_TRANSFER`/`COLOR_RANGE`）映射的 Android `ADataSpace`；
-- **KMS / HWC Overlay 直出路径**：客体通过 `VIDIOC_EXPBUF` 或 `vaExportSurfaceHandle(VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)` 导出 `dma-buf` FD 提交给 Wayland `zwp_linux_dmabuf_v1` 时，宿主直接查表定位 `VideoFrameStore` 句柄并交由 `ASurfaceControl` 零拷贝扫描输出；HWC 替换该帧时通过 `previousReleaseFenceFd` 回传释放围栏；
+- **KMS / HWC Overlay 直出路径**：客体播放器通过 `VIDIOC_EXPBUF` 或 `vaExportSurfaceHandle(VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)` 导出 `dma-buf` FD 经 `zwp_linux_dmabuf_v1` 交给客体合成器，合成器再经 `/dev/dri/card0` `DRM_IOCTL_MODE_ADDFB2` 提交给宿主 `KmsServer`；宿主直接查表定位 `VideoFrameStore` 句柄交由 `ASurfaceControl` 零拷贝扫描输出，HWC 替换该帧时通过 `previousReleaseFenceFd` 回传释放围栏；
 - **GLES 合成路径（池化 RGBA8 AHB + 全异步原生围栏）**：当客体 GLES 合成器或播放器（如 `wlroots`、`mpv --vo=gpu`）经 `EGLImage` 采样外部 YUV 视频句柄时，`gfxstream` 通过 `ColorBufferGl::createFromExternalAhb` 跳过占位纹理与阻塞 `glFinish()`，在 `NativeGlBlitter` 6 槽 RGBA8 `AHardwareBuffer`/FBO/`EGLImage` 复用池上以 `EGL_ANDROID_native_fence_sync` + `glFlush()` 异步完成 YUV→RGBA8 blit，将 `blitDoneFd` 导入消费者 `EGLImage`（`eglImportImageFenceFDANDROID`）并经 `ExternalAhbReleaseFenceCallback` 异步回传 `VideoFrameStore`；客体 `EmulatedEglContext` 在每次 `flush`/`swap`/上下文切换时为所有在用视频槽位盖上最新读完围栏，保证 24/30 fps → 60/120 Hz 重复刷新零撕裂；
 - **两阶段释放与 `SYNC_IOC_MERGE` 合并**：`OwnedVideoImage::record_release_fence` 对多方释放围栏（HWC `previousReleaseFenceFd` 与 GLES `blitDoneFd`）执行 `poll(0)` 短路 + `SYNC_IOC_MERGE` 合并；当已导入 GL 的视频帧引用归零时，`VideoFrameStore::release` 先将条目置 `refs = 0`（保持条目可见以便仍在途的 `ExternalAhbReleaseFenceCallback` 写入围栏）并调用 `close_color_buffer`，待 `gfxstream` 在 `FrameBuffer::m_lock` 上完成串行化清理后再移除条目并经 `AImage_deleteAsync` 归还合并后的释放围栏。
 
 ### 4. 密封 `memfd` 零中转 CPU NV12 回读
 
 - Sentry `hostdev.CreateMemfdBacking`（`runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/backing.go`）统一以 `MFD_ALLOW_SEALING` + `F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL` 密封定长捕获与读回 `memfd`，`v4l2` 尺寸计算对奇数宽高 NV12 色度平面使用上取整对齐；
-- 当客体经 `V4L2_MEMORY_MMAP` 或 `vaGetImage`（`VIDEO_CMD_READ_FRAME`）请求 CPU NV12 回读时，宿主 `video/nv12_fd.rs` 校验目标 FD 的 `F_SEAL_SHRINK` 密封与 `fstat` 大小，通过 `MAP_SHARED` 映射并直接以原始指针调用 `libyuv::android420_to_nv12_ptr` 写出紧凑 NV12，消除整帧堆中转缓冲与 `pwrite` 二次拷贝，同时在内核层杜绝截断 `SIGBUS`。
+- 当客体经 `V4L2_MEMORY_MMAP` 或 `vaGetImage`（`VIDEO_CMD_READ_FRAME`）请求 CPU NV12 回读时，宿主 `video/nv12_fd.rs` 校验目标 FD 的 `F_SEAL_SHRINK` 密封与 `fstat` 大小，通过 `MAP_SHARED` 映射并直接以原始指针调用 `asl_libyuv::android420_to_nv12_ptr` 写出紧凑 NV12，消除整帧堆中转缓冲与 `pwrite` 二次拷贝，同时在内核层杜绝截断 `SIGBUS`。
 
 ### 5. VA-API 驱动（`guest/graphics/vaapi/`，`asl_drv_video.so`）
 

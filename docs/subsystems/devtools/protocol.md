@@ -21,24 +21,24 @@ sequenceDiagram
         P->>C: StartBoss
         C->>A: adb shell am start-foreground-service
         A->>S: 启动并交付 onServiceConnected(Boss)
-        C-->>P: BossStartResult{success}
+        C-->>P: BossStartResult{ok}
     end
     P->>C: BossConnected
     C->>P: Start，随后 stdin / EOF
-    P->>S: 原公开 AIDL，内部仍等待 readyGate
+    P->>S: 公开 Binder RPC，内部等待 Boss 就绪门
     P-->>C: stdout / stderr / Exit
 ```
 
-接入 URI 为 `content://com.github.asl.rosetta.devtools/attach/<port>/<token>`（authority `${applicationId}.devtools`，`mode` 必为 `r`，声明 `DUMP` 权限并在同步入口先核对 Binder UID；拒绝非规范路径、尾斜杠、query 与 fragment）。`openFile` 将序列化 `AttachResult` 写入新管道并返回读端，宿主机顺序读到 EOF 后反序列化；`/host/devtools` 与 `/help` 路由见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
+接入 URI 为 `content://com.github.asl.rosetta.devtools/attach/<port>/<token>`（authority `${applicationId}.devtools`，`mode` 必为 `r`，声明 `DUMP` 权限并在同步入口校验 `Binder.getCallingUid() ∈ {App UID, SHELL_UID(2000), root(0)}`；拒绝非规范路径、尾斜杠、query 与 fragment）。`openFile` 将序列化 `AttachResult` 写入新管道并返回读端，宿主机顺序读到 EOF 后反序列化；`/host/devtools` 与 `/help` 路由见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|
 | 路径段 | `port` | 十进制整数（1～65535） | Android 端专用 `adb reverse` 端口 |
 | 路径段 | `token` | 非空随机认证令牌 | 本次 CLI 的 gRPC 认证令牌（错误信息不输出令牌） |
-| 回执 oneof | `accepted` | `AttachAccepted` | Provider 已登记并启动 gRPC 会话 |
+| 回执 oneof | `accepted` | `google.protobuf.Empty` | Provider 已登记并启动 gRPC 会话 |
 | 回执 oneof | `error` | `string` | 完整 Java 异常文本，含消息与堆栈 |
 
-`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为合法 `AttachResult`。仅在业务 `Start` 提交前发生传输层断连时允许重试 `attach`；非法参数、非法回执或 `error` 直接失败。
+`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为合法 `AttachResult`；非法参数、非法回执或 `error` 直接失败（重试与总期限见[期限、背压与故障处理](#期限背压与故障处理)）。
 
 ### `BossConnector` 绑定与重绑
 
@@ -62,7 +62,7 @@ stateDiagram-v2
 
 - **按连接身份防错乱**：迟到的旧 `ServiceConnection` 回调按对象身份校验丢弃，不覆盖新引用。
 - **确定性失败**：`onNullBinding` 与 `SecurityException` 立即释放绑定并经 gRPC `EdgeError` + `Exit(1)` 返回错误，不无限重试；Provider 关闭时取消进程作用域并解绑。
-- **契约遵循**：严格遵循 Android [`ServiceConnection`](https://developer.android.com/reference/android/content/ServiceConnection) 与 [`Context.bindService`](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int)) 契约；`Boss` 各方法内部仍等待 `readyGate`。
+- **契约遵循**：严格遵循 Android [`ServiceConnection`](https://developer.android.com/reference/android/content/ServiceConnection) 与 [`Context.bindService`](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int)) 契约；`Boss` 各方法内部仍等待 `CompletableDeferred<EmployeeTree>` 就绪门。
 
 ---
 
@@ -74,9 +74,9 @@ stateDiagram-v2
 
 | 方向 | 帧（oneof） | 含义 |
 |---|---|---|
-| 宿主机 → Android (`DownFrame`) | `boss_start_result` | 答复 `StartBoss`（`success`、`error`） |
+| 宿主机 → Android (`DownFrame`) | `boss_start_result` | 答复 `StartBoss`（`oneof result { Empty ok; string error; }`） |
 | 宿主机 → Android (`DownFrame`) | `start` | 首个且唯一的业务分派帧，携带完整结构化参数 |
-| 宿主机 → Android (`DownFrame`) | `stdin` / `stdin_eof` | 原始输入分块 / `true` 关闭输入继续收输出 |
+| 宿主机 → Android (`DownFrame`) | `stdin` / `stdin_eof` | 原始输入分块 / `google.protobuf.Empty` 关闭输入继续收输出 |
 | Android → 宿主机 (`UpFrame`) | `start_boss` / `boss_connected` | 请求宿主机执行 `am start-foreground-service` / 确认已持有效 `Boss` |
 | Android → 宿主机 (`UpFrame`) | `stdout` / `stderr` / `stdout_eof` | 原始输出分块 / TCP 转发关闭宿主机连接写端 |
 | Android → 宿主机 (`UpFrame`) | `error` / `exit` | 可读 `EdgeError`（随后必非零退出）/ 有界排空后发送一次 `Exit{code}` |
@@ -90,8 +90,13 @@ stateDiagram-v2
 | 创建与生命周期（`run`/`do`/`sandboxexec`/`create`/`start`/`restore`/`checkpoint`/`state`/`delete`/`pause`/`resume`/`wait`/`kill`） | `do`/`sandboxexec` 由宿主机生成 ID 与 OCI spec，不传 `bundle_path`；`kill` 传 Linux ABI `signal: int32`；`checkpoint`/`restore` 的 `image_path` 均为 Android 目录 |
 | 进程与调试（`exec`/`ps`/`debug`/`profile`/`trace`） | `exec` 复用 `bindings.proto` 的 `ExecRequest`（CLI 填 `overrides` 保留空格与空参数）；`ps` 的 `format`（`TABLE`/`JSON`）未指定或未知报错；`profile --output` 留宿主机写文件；`trace` 复用 `TraceCreateRequest` |
 | 指标与文件（`usage`/`events`/`read-control`/`write-control`/`update`/`read`/`metric-metadata`/`export-metrics`） | `update` 要求正数 `limit`、`read` 要求非负 `offset`/`size`、`events` 要求正数 `interval_seconds` |
-| 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls --filename` 同上严格校验 |
-| 显示控制扩展点（`display`：`open` / `close`） | 同 UID 进程经 `DevToolsExtensions.register` 通过 unstable `ContentProviderClient.call()` 向 `:boss` 的 `DevToolsProvider` 注册强类型 `@BinderService` 扩展（`DisplayExtension`），服务端校验 `CallingUid == myUid` 与 `interfaceDescriptor` 并挂接 `IBinder.linkToDeath`；`DevToolsCommand` 经 `DevToolsExtensionRegistry.invoke` 发起 `framework/binder` 协程 RPC（支持取消传播、冷启动短等待与 `DeadObjectException` 失效摘除），异常/未注册/超时均经 `EdgeError` + 非零退出码回传宿主机 |
+| 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls` 的 `format`（`TABLE`/`CSV`/`JSON`，`--filename` 留宿主机写文件）同上严格校验 |
+| 显示控制（`display`：`open` / `close`） | 经下方 `DevToolsExtensionRegistry` 调用主进程注册的 `DisplayExtension` |
+
+### 跨进程扩展点（`DevToolsExtensionRegistry`）
+
+- **注册与自愈**：同 UID 进程（如主进程 `MainStage`）经 `DevToolsExtensions.register` 通过 unstable `ContentProviderClient.call()` 向 `:boss` 的 `DevToolsProvider` 注册强类型 `@BinderService` 扩展（当前为 `DisplayExtension`），服务端校验 `CallingUid == myUid` 与 `interfaceDescriptor` 并经 `DeathHandle` 挂接 `IBinder.linkToDeath` 自动摘除死进程；客户端同时通过 `ContentObserver` + `pingBinder()` 在 `:boss` 重启后自愈补注册，无需额外导出 Activity、清单组件或有序广播。
+- **调用与容错**：`DevToolsCommand` 经 `DevToolsExtensionRegistry.invoke` 发起 `framework/binder` 协程 RPC（支持取消传播、冷启动短等待 3 s、调用超时 10 s 与 `DeadObjectException` 失效摘除后最多重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机。
 
 ---
 
@@ -113,7 +118,7 @@ flowchart TB
 | 资源 | 所有者与交接 |
 |---|---|
 | stdin 写端、stdout/stderr 读端 | 会话持有；EOF、取消或完成时关闭一次 |
-| 交给 `start`/`restore`/`exec` 的 PFD | AIDL 调用层持有到调用返回，`finally` 关闭本层引用；接收方保留自持引用 |
+| 交给 `start`/`restore`/`exec` 的 PFD | 公开 Binder RPC 调用层持有到调用返回，`finally` 关闭本层引用；接收方保留自持引用 |
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建心跳或额外查询 RPC |
 | 前台 vs 分离容器 | 前台 `run`/`restore` 登记在当前会话，正常结束或断连清理时删除；`create`/`start` 与 `--detach` 成功后由 Boss 保留（分离启动失败则删除），分离 stdio 以三路 `null` 由 Sentry 自建管道 |
 | `exec` / `wait` / `SharedReadableChannel` / `port-forward` | `exec` 取消仅终止 exec 不删容器；`wait` 取消仅解除监听；流式诊断取消关闭 `SharedReadableChannel`；`port-forward` 按 `stdin_eof`/`stdout_eof` 双向半关闭并在结束时关闭 socket FD |

@@ -65,7 +65,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 chmod +x devtools.new && ./devtools.new runsc --version
 ```
 
-`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `devtools`。Windows 保存为 `devtools.exe`，用 `cmd.exe /d /c "adb ... > devtools.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
+`content read` 的退出码不能证明传输完整，非空也不排除中断。先写临时文件，核对长度或 SHA-256 后再替换本机的 `devtools`。Windows 保存为 `devtools.exe`，用 `cmd.exe /d /c "adb ... > devtools.exe"` 重定向：保留 `shell -T`，不把 stderr 合进文件。资产的组织方式见[宿主工具资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 
 Provider 的路由（`/host/devtools`、`/attach/<port>/<token>` 与 `/help`）用法可以直接向设备上的 APK 查询：
 
@@ -81,7 +81,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 打开 Rosetta 后，App 自动连接内置 `engine` Employee，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
 
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
-- 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示」进入全屏 Wayland 显示页，退出后返回同一仪表盘；
+- 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示器」进入全屏虚拟显示页，退出后返回同一仪表盘；
 - 给容器启用 `dev.asl.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
 - 点击底部引擎状态栏的「Rosetta」可查看本机引擎信息、配置 `daemon.json` 镜像源并诊断连通性。
 
@@ -107,7 +107,7 @@ docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ```
 
-`tests/desktop/phosh/Dockerfile` 已内置 `dev.asl.display=true` / `dev.asl.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示」即可进入全屏 Phosh 桌面。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+`tests/desktop/phosh/Dockerfile` 已内置 `dev.asl.display=true` / `dev.asl.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示器」即可进入全屏 Phosh 桌面；也可以在宿主机通过 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `display close` 远程拉起或关闭 App 的全屏显示页。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
 
 ## 3. 进阶：直接使用 `devtools runsc`
 
@@ -133,7 +133,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 ```json
 {
-  "ociVersion": "1.0.2",
+  "ociVersion": "1.3.0",
   "process": {
     "args": ["/bin/sh", "-c", "uname -m; echo hello"],
     "env": ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],

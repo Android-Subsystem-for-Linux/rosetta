@@ -31,14 +31,14 @@ flowchart TB
 | `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
 | `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`stop(child)`、`exited(code)`、`openAssetFd(name)` → `AssetFileResult` |
 | `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
-| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore`/子容器）、查询与 cgroup（`processes`/`memoryUsage`/`stats`/`*CgroupControl`/`updatePidsLimit`）、网络（`connect`/`redirect`/`*NetworkInterface`/`*Route`）、文件与 exec（`statPath`/`archivePath`/`extractToDir`/`exec` → `ExecSessionControl`）。同步：瞬时查询（`state`/`executorUsage`/`cpuFeatures`/`syscallCompatibility`/`listTrace`）、`signal`/`signalForeground`/`setLogLevel`/监听订阅、`createTrace`/`deleteTrace` 与非阻塞 `SharedReadableChannel` 建链 |
+| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：容器与子容器生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore` 等）、进程/统计/cgroup 控制、网络与转发、文件归档与 `exec`；同步：瞬时状态/能力/诊断查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（完整方法见[原生绑定](native-bindings.md#入口与工种方法契约)） |
 | `SentryListener` | `SentryTrade` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
 | `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryTrade` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
 | `EngineControl` | App / 测试 → `EngineTrade` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
-| `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`startThread`、`filesUpdated` 与 `setProcessName`（`oneway`）；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `DisplayControl` / `DisplaySessionListener` | App / Engine ↔ `DisplayTrade` | `suspend`：`attachSurface`、`detachSurface`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、剪贴板与回调事件 |
-| `AudioControl` | App / Engine → `AudioTrade` | 同步 `socketPath()` |
-| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的强类型 DevTools 扩展点，由 `IBinder.linkToDeath` 自动清理并在 `:boss` 重启时借 `ContentObserver` + `pingBinder()` 补注册 |
+| `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`filesUpdated` 以及 `oneway setProcessName` / `setProcessPriority`；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
+| `DisplayControl` / `DisplaySessionListener` | App / 测试 ↔ `DisplayTrade` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
+| `AudioControl` | App / 测试 → `AudioTrade` | `suspend`：`socketPath()` |
+| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的跨进程扩展点，详见[跨进程扩展点](../devtools/protocol.md#跨进程扩展点devtoolsextensionregistry) |
 
 `EmployeeControl` 只承载进程层公共动作，不接受 trade 字符串或通用命令；`EmployeeConnection` 携带业务 `IBinder`，再由 `TradeFactory.asClient` / `asBinder` 在工种边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
@@ -62,7 +62,7 @@ sequenceDiagram
     S->>S: CoroutineStart.LAZY 在 scope 启动协程<br/>按 (callerPid, callId) 登记，按 router 去重挂接 DeathRecipient
     alt 正常完成或业务异常
         S-->>R: FLAG_ONEWAY TX_REPLY(callId, STATUS_OK/ERROR, payload)<br/>（携带 PARCELABLE_WRITE_RETURN_VALUE）
-        R-->>C: 在 onTransact 内同步解包并 resumeWith(Result<T>)
+        R-->>C: 在 onTransact 内同步解包并 resumeWith(Result)
     else 调用方协程取消
         C->>R: invokeOnCancellation
         R-->>S: FLAG_ONEWAY TX_CANCEL(callId)（同目标 FIFO 顺序送达）
@@ -73,7 +73,8 @@ sequenceDiagram
     end
 ```
 
-- **FD 自动移交与异常映射**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`AssetFileResult`、`SharedReadableChannel`/`SharedWritableChannel` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化，保证 FD 句柄有效。`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
+- **FD 自动移交与迟到关闭**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`AssetFileResult`、`SharedReadableChannel`/`SharedWritableChannel` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化保证句柄有效。KSP 编译期强制要求携带 `ParcelFileDescriptor` 的 `suspend` 返回类型实现 `Closeable`，使调用方已取消时 `BinderReplyRouter` 能自动关闭迟到回包中的 FD。
+- **异常映射**：`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
 - **回调注册表（`BinderCallbackRegistry<T>`）**：取代仅面向 `IInterface` 的 `RemoteCallbackList`，按底层 `IBinder` 索引回调并自动在远端死亡时摘除；需配对 `register`/`unregister` 的回调通过 `<Listener>Binder.bind(impl)` 固定单个 `Stub` 实例身份。
 
 ---
@@ -82,7 +83,7 @@ sequenceDiagram
 
 跨 Binder 的 Protobuf 载荷（唯一 schema 在 `contracts/proto/`）在 `SentryControl` 与 `IExecutor` 线协议上统一以原始 `ByteArray` 直传，不定义镜像 Parcelable 或 `.aidl` 消息：
 
-- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 直接透传 `ByteArray`，引擎与 Sentry 间的 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（`SentryArguments.rootfs` 亦经 `RootfsParceler` 直读写 `ByteArray`）。
+- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 在 `SentryControl` RPC 上直接透传原始 `ByteArray`，引擎与 Sentry 间的子容器 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult` 在 Kotlin 层零次编解码（根容器出生参数 `SentryArguments.rootfs` 持有强类型 `Rootfs`，在 Parcel 中经 `RootfsParceler` 读写字节、在 `boss.db` JSON 中以 Base64 持久化）。
 - **查询与事件接口**：`SentryControl.cpuFeatures()`/`syscallCompatibility()` 在容器启动前即可查询；`SentryControl.createTrace()`/`listTrace()`/`traceMetadata()`/`streamTrace()`/`deleteTrace()` 管理 seccheck 会话（关闭流不删除会话），口径见 [DevTools CLI 概览](../devtools/overview.md#流式诊断指标trace-与-events)。
 
 ---
@@ -101,7 +102,7 @@ flowchart TB
     R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
-- **外观与零拷贝**：分别实现标准 `java.nio.channels.ReadableByteChannel` / `WritableByteChannel` 与 `InterruptibleChannel`；传入 `DirectByteBuffer` 时经 UniFFI 0.33 `&mut [u8]`/`&[u8]` 一步零拷贝读写，传入堆 `ByteBuffer` 或经 `Channels.newInputStream`/`newOutputStream` 适配时透明走复用直接缓冲区。
+- **外观与零拷贝**：共同继承密封基类 `SharedByteChannel` 并分别实现标准 `java.nio.channels.ReadableByteChannel` / `WritableByteChannel` 与 `InterruptibleChannel`（写端另提供 `finish(error)` 显式发送 EOF 或生产者错误）；传入 `DirectByteBuffer` 时经 UniFFI 0.33 `&mut [u8]`/`&[u8]` 一步零拷贝读写，传入堆 `ByteBuffer` 或经 `Channels.newInputStream`/`newOutputStream` 适配时透明走复用直接缓冲区（同属 `libasl.foundation.so` 的 `UnixSocket`/`UnixServerSocket` 亦复用这套零 Tokio Rust 底座）。
 - **`Surface` 风格 `Parcelable` 交接**：显式实现 `Parcelable`（`describeContents() = CONTENTS_FILE_DESCRIPTOR`），Parcel 仅序列化最小协议游标状态与 2 个 FD（`memory`、`control`），不序列化原生指针或 Binder 代理。建链与反序列化阶段懒挂载（不触发 `libasl.foundation.so` 加载与 `mmap`）；支持首次 I/O 前与读写中途无损转交——带 `PARCELABLE_WRITE_RETURN_VALUE` 写出时同步解映射并释放本端句柄，带 `flags = 0` 写出时仅复制 FD 且本端关闭绝不 `shutdown` 对端 socket。
 - **控制帧（`contracts/proto/asl/hosted/stream.proto`）**：Go 与 Rust 双端统一走 `AF_UNIX` `SOCK_SEQPACKET` 裸 Protobuf 原子帧（零长度前缀、零用户态预读）：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
 - **取消与隔离**：Rust 侧通过进程本地 `eventfd` 协同 `poll` 阻塞等待；`close()` 或协程 `runInterruptible` 触发 `Thread.interrupt()`（经 `AbstractInterruptibleChannel.implCloseChannel()`）立即唤醒阻塞中的读/写并确定性 `munmap` 与关闭 FD，对端感知控制 socket 关闭即取消生产。文件读取占用 guest VFS 期间不持运行时控制锁，checkpoint 或容器关闭会先中止在途读取。
@@ -121,6 +122,6 @@ flowchart TB
 | `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
 | `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
 | 各工种出生参数 | 集中于 `contracts/parcel/`：`SentryArguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`nativeThreads`）；`EngineTrade` / `AudioTrade` 复用 `EmptyArgument`；`DisplayTrade` 复用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
-| 工种结果类型 | `SentryState`（状态/`exitCode`/`pid`）；`AssetFileResult`（APK 资产 FD 或 errno）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
+| 工种结果与状态类型 | `SentryState`（`contracts/parcel/hosted`：状态/`exitCode`/`pid`）；`AssetFileResult`（`contracts/parcel/process`：APK 资产 FD 或 errno）；`DisplayState`（`contracts/parcel/display`：KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
 `Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

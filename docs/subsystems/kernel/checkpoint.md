@@ -43,6 +43,8 @@ devtools runsc statefile --list ./checkpoint.img
 devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 ```
 
+### 失败语义与暂停成本
+
 内核装载失败时，新建的 sentry 终止并回收部分加载的内核和宿主资源，目标容器进入 stopped；更正镜像后须创建新容器恢复。保存侧容器与已有镜像不受恢复失败影响。
 
 保存会同步暂停全部 guest 任务，压缩、文件同步与原子替换都在暂停窗口内。成本随已提交的内存页和被保存的文件状态增长；已删除但仍打开的宿主普通文件会先完整读入 Go 内存，编码后恢复运行时释放这份临时数据。具名宿主文件的内容不复制进镜像。
@@ -61,7 +63,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 共享属性映射 `filesystem/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
 | init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../devtools/overview.md#分离模式exec-与-wait) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
-| 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前会结束 [宿主 TCP 转发](../devtools/overview.md#port-forward) 并回收外部端点。恢复后可以重新建立转发连接 |
+| 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前 `r.kernelIO.stop()` 会结束由 `Connect` 建立的[宿主 TCP 转发](../devtools/overview.md#port-forward)并回收对应外部端点（`Redirect` 端点随内核关闭回收）。恢复后可以重新建立转发连接 |
 | [NAT 网关](network.md#资源与生命周期) | 不保存；经 eth0 的 TCP 连接在恢复时终止，网关与发布端口按 restore bundle 重建，UDP 映射从空表开始 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
 | `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |

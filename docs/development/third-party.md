@@ -5,10 +5,10 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、`cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、Buf/protoc、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`devtools/cli/uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3.11 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、`cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`devtools/cli/uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3 统一复用已安装的单一 Android NDK。
 3. **组织 fork**：留在 `3rdparty/` 子模块中（工作分支统一为 `rosetta`），构建期只读、绝不向子模块写入任何文件。
 
-Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（`devtools/cli/uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
+Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`contracts/abi/hosted/go.mod`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（`devtools/cli/uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
 ## 单一来源禁令
 
@@ -31,7 +31,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
 | `@mimalloc` | `3.7.2` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libasl.core.shim.so` 作为 `#[global_allocator]` 使用） |
-| `@zstd` | `1.5.7` | Meta `facebook/zstd`（BSD-3-Clause / GPLv2 双许可），仅编译 `lib/{common,compress,decompress}/*.c` 为独立 16 KB 对齐 `libzstd.so`（宿主提供 `.dylib`/`.so` 供单测）并随 APK 打包 `licenses/core/zstd-LICENSE.txt`；经 `//framework/zstd`（`bindgen` + NDK `libclang`，零手写 FFI）供 `libasl.core.shim.so` 压缩/解压 `SHC2` 持久翻译缓存，另提供宿主专用 `zstd_dictbuilder` 目标供 `//tools/shim-cache-dict` 离线训练 64 KiB 静态字典 |
+| `@zstd` | `1.5.7` | Meta `facebook/zstd`（BSD-3-Clause / GPLv2 双许可），仅编译 `lib/{common,compress,decompress}/*.c` 为独立 16 KB 对齐 `libzstd.so`（宿主提供 `.dylib`/`.so` 供单测）并随 APK 打包 `licenses/core/zstd-LICENSE.txt`；经 `//framework/zstd`（`bindgen` + NDK `libclang`，零手写 FFI）供 `libasl.core.shim.so` 压缩/解压 `SHC3` 持久翻译缓存，另提供宿主专用 `zstd_dictbuilder` 目标供 `//tools/shim-cache-dict` 离线训练 64 KiB 静态字典 |
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
 | `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（7.37.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
@@ -40,7 +40,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@libyuv` | `1993`（`8fde69a1`） | Chromium `libyuv`（BSD-3-Clause，不含 `libjpeg_turbo`），Android ARM64 开启 NEON/SVE2 编为独立 16 KB 对齐 `libyuv.so` 并打包入 APK（`licenses/display/libyuv-LICENSE.txt`），宿主提供 `.so`/`.dylib` 供单测；由 `//framework/libyuv` 经 `bindgen` 生成安全 Rust 封装与宿主单测，供 `libasl.display.so` 完成 BGRA↔RGBA 通道交换与 `YUV_420_888 → NV12` 转换 |
 | `@wayland` | `1.26.0` | 仅在构建期编译主机端 `wayland-scanner` 工具，为客体 Vulkan Wayland WSI 生成客户端协议头与源码；宿主 `DisplayTrade` 不链接 C `libwayland` |
 | `@wayland_protocols` | `1.50` | 为客体 Vulkan Wayland WSI 提供标准 Wayland 扩展协议 XML（`linux-dmabuf-v1`、`linux-drm-syncobj-v1`、`presentation-time`、`tearing-control-v1`、`fifo-v1`、`commit-timing-v1`、`color-management-v1`） |
-| `@libdrm` | `2.4.124` | 按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
+| `@libdrm` | `2.4.124` | 经 `bazel/overlays/gfxstream.MODULE.bazel` 引入，按上游可见性编译唯一客体共享库 `libdrm.so.2`（打包至 `lib/private/libdrm.so.2` 并软链至 `lib/xta64/`），供 Mesa Vulkan/Zink、gfxstream 客体库与 `libva-drm.so.2` 动态链接 |
 | `@harmonyos_sans` | 官方发布包 | Huawei HarmonyOS Sans / HarmonyOS Sans SC 原版未修改 TTF 字库（裁剪保留 UI 实际使用的 6 个字重：SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩）与官方 `LICENSE.txt`，打包于 APK `assets/fonts/harmonyos-sans/` 与 `assets/licenses/app/`，仅供 Android Compose UI 与 Arcane WebUI 使用 |
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），由 `//guest/init:payload` 打入 `assets/mnt.erofs` 的 `opt/init/tini`（随镜像只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 只读 bind 到 `/sbin/docker-init`） |
 | `github.com/erofs/go-erofs` | `v0.3.1` | 官方纯 Go EROFS 读写库，供构建期工具 `//tools/erofs-packer` 生成确定性 16 KiB 块无压缩 `mnt.erofs` 镜像以及宿主单测校验使用 |

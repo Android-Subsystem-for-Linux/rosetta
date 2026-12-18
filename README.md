@@ -2,7 +2,7 @@
 
 ![Rosetta · Android Subsystem for Linux](https://raw.githubusercontent.com/Android-Subsystem-for-Linux/.github/main/profile/assets/rosetta.jpg)
 
-**Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程中运行 arm64 和 x86_64 Linux 程序、桌面图形与音频，无需 root 或硬件虚拟化。** 随附的 App 在手机上运行 Docker Engine 和 Arcane 容器管理界面，并提供原生 Wayland/GPU/硬解视频显示窗口与 PulseAudio/Oboe 音频输出。你可以直接在手机上拉取镜像、管理容器、运行 Linux 桌面和查看日志，也可以在 macOS、Linux 或 Windows 主机上用标准 Docker CLI 和 Compose 操作同一台手机上的引擎。
+**Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程中运行 arm64 和 x86_64 Linux 程序、桌面图形与音频，无需 root 或硬件虚拟化。** 随附的 App 在手机上运行 Docker Engine 和 Arcane 容器管理界面，并提供原生虚拟显示（DRM/KMS）/GPU/硬解视频窗口（支持运行完整 Linux Wayland 桌面）与 PulseAudio/Oboe 音频输出。你可以直接在手机上拉取镜像、管理容器、运行 Linux 桌面和查看日志，也可以在 macOS、Linux 或 Windows 主机上用标准 Docker CLI 和 Compose 操作同一台手机上的引擎。
 
 ## 在手机上开始
 
@@ -37,11 +37,11 @@ flowchart TB
     Engine -->|"创建容器 task"| Sentry["Sentry · gVisor 用户态内核"]
     Sentry <-->|"系统调用与执行上下文"| Executor["executor<br/>shim 指令翻译"]
     Sentry --> Files["decorfs<br/>文件与元数据"]
-    Sentry -.->|"virtgpu / Wayland / 视频"| Display["display Employee<br/>呈现与硬解"]
+    Sentry -.->|"KMS / evdev / GPU / 视频"| Display["display Employee<br/>呈现与硬解"]
     Sentry -.->|"PulseAudio UDS"| Audio["audio Employee<br/>PulseAudio + Oboe"]
 ```
 
-Boss 管理 Android Employee 进程树。常驻的 `engine` 与 `audio` 工种分别提供 Docker/containerd 容器引擎与全局 PulseAudio/Oboe 混音服务；每个容器 task 由一个 `sentry` 提供 Linux 内核语义，按需派生 `executor`（Rust DBT 执行端 `shim`）与 `display`（纯 Rust Wayland、Kumquat GPU、`MediaCodec` 硬解与 `ASurfaceControl` 呈现）。`arm64` Linux 程序直接进入 `shim`；`x86_64` 程序先经 `xta64`（基于 Box64 的 ELF 装载与库适配）装载，x64 指令同样由 `shim` 翻译为 A64。[总体架构](docs/architecture/overview.md) · [容器引擎](docs/subsystems/engine/overview.md) · [x64 兼容层](docs/subsystems/execution/x64-compat.md)
+Boss 管理 Android Employee 进程树。常驻的 `engine` 与 `audio` 工种分别提供 Docker/containerd 容器引擎与全局 PulseAudio/Oboe 混音服务；每个容器 task 由一个 `sentry` 提供 Linux 内核语义，按需派生 `executor`（Rust DBT 执行端 `shim`）与 `display`（虚拟 DRM/KMS、`evdev` 输入、Kumquat GPU、`MediaCodec` 硬解与 `ASurfaceControl` 呈现）。`arm64` Linux 程序直接进入 `shim`；`x86_64` 程序先经 `xta64`（基于 Box64 的 ELF 装载与库适配）装载，x64 指令同样由 `shim` 翻译为 A64。[总体架构](docs/architecture/overview.md) · [容器引擎](docs/subsystems/engine/overview.md) · [x64 兼容层](docs/subsystems/execution/x64-compat.md)
 
 Employee 使用同一个 Android 应用 UID，共享应用权限。在决定运行哪些镜像时，应把容器内的原生代码与应用数据放在同一个信任边界内。[安全模型](docs/architecture/security.md)
 

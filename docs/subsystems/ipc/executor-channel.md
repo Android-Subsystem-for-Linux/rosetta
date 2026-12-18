@@ -32,7 +32,7 @@ flowchart TB
 | `deep_sleep_ticks` | `uint64` | 执行端亲和自旋深睡阈值（单核为 0） |
 | `maximum_threads` | `uint32` | 执行线程上限（`1..=128`，线程编号 `0..maximum_threads-1`） |
 | `hwcap1` | `uint64` | 既有宿主指令能力位 |
-| `thread_priority` | `int32` | 原生执行线程的基准宿主 nice（后续仅允许经 `setProcessPriority` 正向降权至 `[thread_priority, 19]`） |
+| `thread_priority` | `int32` | 原生执行线程的初始宿主优先级（校验范围 `-20..=20`，基准 nice 为 `base_nice = min(thread_priority, 19)`；后续仅允许经 `setProcessPriority` 正向降权至 `[base_nice, 19]`） |
 
 | `ExecutorReady` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -40,9 +40,8 @@ flowchart TB
 | `pid` | `int32` | Executor PID |
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
 
-- **连接交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `EmployeeRef` 重要绑定，再通过 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，同时注册 `AIBinder_linkToDeath`（基于进程级单例 `DeathRecipient` 与 64 位整数令牌表避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 传回 Sentry（`BnExecutor::onTransact` 序列化回包后析构自动关闭执行端本地副本）；Sentry 接管两个 procfs FD 后立即执行同步初始采样以初始化映射预算，任何失败路径均确定性关闭全部 FD。
-- **失败收尾**：`attach` 完成前（终止 pipe 尚未确认武装）走 `AbortAsync` 经 `EmployeeHost.stop` 主动终止并等待原 `EmployeeControl` Binder 死亡；`attach` 成功后若就绪消息解析、校验或初始采样失败，直接关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。
-- **同类结构取舍**：`StateSnapshot`/`SentryState`/`EmployeeInfo` 分别是内核运行态、容器 Binder 态与 Boss 记录，需要转换而非同一消息镜像；`FilesUpdate` 与引导消息同属 `executor.proto` 单源定义，共享内存布局单源定义于 `contracts/abi/hosted`；`EmployeeLaunch` 继续 JSON 持久化。
+- **连接与 FD 交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `EmployeeRef` 重要绑定，经 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，并挂接 `AIBinder_linkToDeath`（进程级单例 `DeathRecipient` + 64 位整数令牌表，避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 传回 Sentry（回包析构即释放本地副本）；Sentry 接管后立即执行同步初始采样，任何失败路径均确定性关闭全部 FD。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未武装）走 `AbortAsync` 先调 `EmployeeHost.stop` 再等原 `EmployeeControl` Binder 死亡；`attach` 成功后若解析、校验或初始采样失败，关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。跨语言结构取舍见[原生绑定边界](native-bindings.md)。
 
 | 关键实现文件 | 职责 |
 |---|---|
@@ -62,16 +61,17 @@ flowchart TB
 flowchart TB
     S["Sentry（Go / cgo BpExecutor + procfs pressureScanner）"]
     E["executor（Rust / cxx BnExecutor）"]
-    S -->|"IExecutor.attach（交接 memory / kill）<br/>IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）<br/>oneway IExecutor.setProcessPriority（同步正向降权 nice）"| E
-    E -->|"attach 返回 ExecutorReady + /proc/self/{fd,limits} FD<br/>filesUpdated 返回 applied_revision"| S
+    S -->|"IExecutor.attach（交接 memory / kill）<br/>IExecutor.createThread（创建并启动执行线程）<br/>IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）<br/>oneway IExecutor.setProcessPriority（同步正向降权 nice）"| E
+    E -->|"attach 返回 ExecutorReady + /proc/self/{fd,limits} FD<br/>createThread 返回已武装执行线程 TID<br/>filesUpdated 返回 applied_revision"| S
 ```
 
 | 方向 | AIDL 接口 / 方法 | 传输语义 |
 |---|---|---|
 | Sentry → 执行端 | `IExecutor.attach(byte[] config, ParcelFileDescriptor memoryFile, ParcelFileDescriptor kill)` | 同步返回 `ExecutorAttachResult`（`ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD） |
+| Sentry → 执行端 | `IExecutor.createThread(long threadId, ParcelFileDescriptor interrupt)` | 同步创建并启动 `a64-exec-*` 线程（完成信号 pipe 绑定、优先级与 seccomp 安装后返回内核 TID） |
 | Sentry → 执行端 | `IExecutor.filesUpdated(byte[] update, ParcelFileDescriptor[] fds)` | 同步返回 `applied_revision`（详见[下文参数与顺序](#filesupdated-参数与顺序)） |
 | Sentry → 执行端 | `oneway IExecutor.setProcessName(byte[] name)` | 单向 FIFO 保序，零回复等待 |
-| Sentry → 执行端 | `oneway IExecutor.setProcessPriority(int nice)` | 单向 FIFO 保序，零回复等待；严格只降不升（`[thread_priority, 19]`） |
+| Sentry → 执行端 | `oneway IExecutor.setProcessPriority(int nice)` | 单向 FIFO 保序，零回复等待；严格只降不升（`[base_nice, 19]`） |
 
 ### `SetProcessName`
 
@@ -81,17 +81,16 @@ Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实
 
 ### `SetProcessPriority`
 
-Sentry → executor，`oneway IExecutor.setProcessPriority(int nice)`，用于把客体进程的正向降权（`nice > 0`、`SCHED_BATCH`、`SCHED_IDLE`）同步到该地址空间对应的 `a64-exec-*` 执行线程。`platform/asl` 在多个共享同一地址空间的活跃线程组之间取最小降权偏移，最终下发 `min(19, baseNice + demotionNice)` 并经回收协程合批串行发送（默认 `demotionNice == 0` 时零 RPC）；空闲归池时重置为 `baseNice`。Rust 服务端校验目标值落在 `[thread_priority, 19]` 内（越界拒绝并记日志），更新原子 `current_nice` 供新建执行线程继承，并持 `threads` 锁对存活 `a64-exec-*` TID 调用 `setpriority(PRIO_PROCESS, tid, target_nice)`（忽略 `ESRCH`，`EPERM` 记告警不终止执行端）。
+Sentry → executor，`oneway IExecutor.setProcessPriority(int nice)`，用于把客体进程的正向降权（`nice > 0`、`SCHED_BATCH`、`SCHED_IDLE`）同步到该地址空间对应的 `a64-exec-*` 执行线程。`platform/asl` 在多个共享同一地址空间的活跃线程组之间取最小降权偏移，最终下发 `min(19, baseNice + demotionNice)` 并经回收协程合批串行发送（默认 `demotionNice == 0` 时零 RPC）；空闲归池时重置为 `baseNice`。Rust 服务端校验目标值落在 `[base_nice, 19]` 内（越界拒绝并记日志），在持有 `threads` 锁期间先更新原子 `current_nice`（确保并发新线程直接继承）再对全部存活 `a64-exec-*` TID 调用 `setpriority(PRIO_PROCESS, tid, target_nice)`（忽略 `ESRCH`，`EPERM`/`EACCES` 记告警不终止执行端）。
 
 ### procfs FD 压力采样
 
-执行端在 `IExecutor.attach` 阶段打开 `/proc/self/fd`（`O_RDONLY | O_DIRECTORY | O_CLOEXEC`）与 `/proc/self/limits`（`O_RDONLY | O_CLOEXEC`），通过 `ExecutorAttachResult` 经 NDK Binder 移交给 Sentry 后立即关闭本地副本（零常驻 FD 与零额外监测线程）。两份 FD 在打开时直接绑定执行端的内核 `struct pid`，天然免疫 PID 复用，并在 Android `hidepid=2` 与 non-debuggable release（`PR_GET_DUMPABLE == 0`）下无需跨进程打开 `/proc/<pid>` 或调用 `prlimit64`，与同 UID / 同 MLS 类别的 `untrusted_app` SELinux 策略完全兼容。
-
-Sentry 侧在 `Host.Attach` 完成首次同步采样以初始化预算，之后在既有的每执行端 `reclaimFiles()` 协程中以非阻塞定时器直接扫描这两个只读 FD：先 `lseek(0, SEEK_SET) + getdents64` 清点实际打开 FD 数，再 `lseek(0, SEEK_SET) + read` 刷新 `seq_file` 读取 `Max open files` 软上限（截到 `INT32_MAX`，保留余量 64）。因两个 FD 预先打开且由 Sentry 持有，即使执行端触及 `EMFILE` 或软上限降为 0，Sentry 仍可持续扫描并下发纯退役 `filesUpdated` 促其恢复。
+- **零常驻开销的 FD 交付**：执行端在 `IExecutor.attach` 阶段打开 `/proc/self/fd`（`O_RDONLY | O_DIRECTORY | O_CLOEXEC`）与 `/proc/self/limits`（`O_RDONLY | O_CLOEXEC`），通过 `ExecutorAttachResult` 移交给 Sentry 后立即关闭本地副本（零常驻 FD 与监测线程）。两份 FD 直接绑定内核 `struct pid`，天然免疫 PID 复用，并在 `hidepid=2` 与 non-debuggable release 下无需跨进程打开 `/proc/<pid>` 或调 `prlimit64`。
+- **Sentry 侧本地扫描**：`Host.Attach` 完成首次同步采样初始化预算，此后在每执行端 `reclaimFiles()` 协程内按非阻塞定时器扫描：`lseek(0, SEEK_SET) + getdents64` 清点实际打开 FD 数，`lseek(0, SEEK_SET) + read` 刷新 `seq_file` 读取 `Max open files` 软上限（截到 `INT32_MAX`，保留余量 64），产出 `host.Snapshot{SoftLimit, OpenCount}`。即使执行端触及 `EMFILE` 或软上限降为 0，Sentry 仍可持续扫描并下发纯退役 `filesUpdated` 促其恢复。
 
 #### 压力检测、合并、退出语义与锁顺序
 
-`FilesUpdated` 实际导入或退役描述符后非阻塞唤醒 `reclaimFiles()` 重置压力定时器；ART、Binder、SQLite 等外部 FD 活动由自适应定时器补足。所有 `lseek`/`getdents64`/`read` 扫描严格在 `syscallThreadMu` 锁外执行，且仅在满足显著变化门槛时才加锁应用预算并触发退役。
+`FilesUpdated` 实际导入或退役描述符后非阻塞唤醒 `reclaimFiles()` 重置压力定时器；ART、Binder、SQLite 等外部 FD 活动由自适应定时器补足。所有 `lseek`/`getdents64`/`read` 扫描严格在 `mappingMu` 锁外执行，且仅在满足显著变化门槛时才加锁应用预算并触发退役。
 
 | 压力档位 | 进入条件（空余 FD 数） | 恢复门槛 | 本地采样间隔 |
 |---|---|---|---|
@@ -160,19 +159,19 @@ flowchart TB
 | 输入参数 | 类型 | 含义 |
 |---|---|---|
 | `base_revision` / `revision` | `uint64` | 上次确认序号 / 应用本批后的新序号 |
-| `descriptors` | `DescriptorImport[]` | 首次导入的 FD 引用（`descriptor_id: uint64`、`fd_index: uint32`） |
-| `upsert` | `Binding[]` | 新增或更换关联（`source_fd: uint64` → `descriptor_id: uint64`） |
+| `descriptors` | `DescriptorImport[]` | 首次导入的 FD 引用（`id: uint64`、`fd_index: uint32`、`kind: DescriptorKind`，区分普通文件与 `DESCRIPTOR_KIND_EXECUTION_IMAGE`） |
+| `upsert` | `SourceBinding[]` | 新增或更换关联（`source_fd: uint64` → `descriptor_id: uint64`） |
 | `removed` / `retired` | `uint64[]` | 删除关联的 `source_fd` / 退役的 `descriptor_id`（不撤销已有映射） |
 | `fds` | `ParcelFileDescriptor[]` | 实际交付 FD（发送侧零 `dup` 借用，服务端 `dup_borrowed` 接管）；每批最多 64 个，不限制活跃资源总数 |
 
-返回值 `applied_revision: uint64`。接收端先准备所有 FD 与内容身份再原子提交；重复批次关闭重复 FD，缺口或格式错误保留原状态；关联不得指向缺失或本批退役的资源。仅本批包含退役时才遍历检查现有关联，纯导入跳过。FD 更新与相关 `mmap` 经原 `syscallThreadMu` 串行化，不持目录锁等待 RPC。
+返回值 `applied_revision: uint64`。接收端先准备所有 FD 与内容身份再原子提交；重复批次关闭重复 FD，缺口或格式错误保留原状态；关联不得指向缺失或本批退役的资源。仅本批包含退役时才遍历检查现有关联，纯导入跳过。FD 更新与相关 `mmap` 经原 `mappingMu` 串行化，不持目录锁等待 RPC。
 
 ```mermaid
 sequenceDiagram
     participant S as Sentry hosted
     participant E as executor
     S->>E: 原 attach + 引导关联（序号 0）
-    S->>S: 原 DataFD 就绪等待 + syscallThreadMu 内查 FileKey / 访问能力
+    S->>S: 原 DataFD 就绪等待 + mappingMu 内查 FileKey / 访问能力
     opt 首次或能力不足且获得新引用
         S->>S: dup 当前 FD + 一次 F_GETFL
         S->>E: FilesUpdated
@@ -192,7 +191,7 @@ flowchart TB
     Track --> Used{"仍有映射 / 在途请求？"}
     Used -->|有| Keep["保留引用"]
     Used -->|无| Idle["闲置引用集合<br/>自适应容量与策略（LRU / LIRS）"]
-    Usage["executor FdSnapshot 余量"] --> Budget["资源上限"]
+    Usage["executor host.Snapshot 余量"] --> Budget["资源上限"]
     Budget --> Idle
     Idle --> Pending["超预算 / 已被替代<br/>登记待退役 ID"]
     Pending --> Batch["FilesUpdated 合批确认<br/>数量 / 年龄 / Release / 压力触发"]
@@ -202,12 +201,12 @@ flowchart TB
 ```
 
 - **区间跟踪**：hosted 私有区间索引（`google/btree`，`O(log N + 受影响区间数)`）只记录成功的映射与使用量；`MAP_FIXED`、部分 `unmap`、匿名覆盖按受影响区间更新，失败不变。活跃、在途与引导引用不参与淘汰。Sentry 管理身份与确认状态，实际 FD 只由 executor 的 `OwnedFd`/`Arc` 持有；退役仅从资源表移除引用，底层文件若仍被映射或 DBT 持有则延迟至最后引用释放时关闭。
-- **自适应预算与策略**：初始目标 64 份闲置引用，真实上限取自 [`FdSnapshot`](#fdsnapshot)：
+- **自适应预算与策略**：初始目标 64 份闲置引用，真实上限取自 [procfs FD 压力采样](#procfs-fd-压力采样)（`host.Snapshot`）：
 
 $$\text{limit} = \max(0,\; \text{current\_idle} + \text{fd\_soft\_limit} - \text{open\_fd\_count} - \text{fd\_reserve})$$
 
-  实际闲置顺序由 `simplelru` 维护；模型层在固定 LRU 与 LIRS 之间切换，影子模型以倍数容量展开至资源上限（每候选最多 256 个采样驻留键与同规模非驻留历史，空间采样参考[多候选模型研究](https://www.usenix.org/conference/atc17/technical-sessions/presentation/waldspurger)），配合 8192 长度的有界统计指纹历史（64 位带随机种子，不持有已退役 Go `File` 对象，实际身份仍严格按 `FileKey` 与 `descriptor_id` 区分）。每 64 个影响闲置复用的请求复核一次，收益相近且当前命中覆盖 ≥ 90% 才允许主动缩容；原生硬压力立即下调上限最低至 0，退役索引通过堆按最老优先淘汰。
-- **批量退役触发**：闲置淘汰只登记待退役 ID，由下一次必要导入合并发送，或待退役数达到 `min(64, max(1, 目标容量 / 8))`、最老候选满 100 ms 时由回收协程安排独立批次；资源压力更新上限后立即合批确认；同 `source_fd` 权限升级时不再将其放入 `removed`；批次冻结前若再次借出则取消待退役。`Release` 时只确认已登记的待退役资源，其余闲置引用随空闲 executor 保留以获得与上游共享 FD 表相同的复用效果。
+  实际闲置顺序由 `simplelru` 维护；模型层在固定 LRU 与 LIRS 之间切换，影子模型以倍数容量展开至资源上限（每候选最多 256 个采样驻留键与同规模非驻留历史，参考[多候选模型研究](https://www.usenix.org/conference/atc17/technical-sessions/presentation/waldspurger)），配合 8192 长度的有界 64 位统计指纹历史（不持有已退役 Go `File` 对象）。每 64 个请求复核一次，收益相近且命中覆盖 ≥ 90% 才允许主动缩容；硬压力立即下调上限最低至 0，退役索引按最老优先淘汰。
+- **批量退役触发**：闲置淘汰先登记待退役 ID，随下一次必要导入合并发送，或在待退役数达 `min(64, max(1, 目标容量 / 8))`、最老候选满 100 ms、压力上限下调时由回收协程发独立批次；同 `source_fd` 升级不放入 `removed`，冻结前再次借出则取消待退役。`Release` 时只确认已登记的待退役资源，其余闲置引用随空闲 executor 保留。
 
 映射只有这一条交付路径（无逐 `mmap` 单次 FD 交付或逐映射 `fstat`），实现局限在 `platform/asl` 接入与执行端，不改动 gVisor 公共接口或 decorfs（见 [asl 执行平台](../kernel/asl-platform.md#规则)）。
 

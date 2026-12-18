@@ -21,7 +21,7 @@ Hosted 需要逐产物分析热点时加 `-emission`：工具以 `emission` feat
 | 测试 | 内容 |
 |---|---|
 | `runtime::tests::interrupt::every_reachable_runtime_transition_pc_preserves_supported_state` | 入退场每个 PC 的真实 pipe 通知 |
-| `runtime::tests::native::control::every_reachable_native_dispatch_and_target_prefix_pc_handles_a_real_pipe_notice` | 分派器与衔接前缀每个 PC 的真实 pipe 通知 |
+| `runtime::tests::native::control::every_reachable_exit_lookup_and_target_entry_pc_handles_a_real_pipe_notice` | 分派器与衔接前缀每个 PC 的真实 pipe 通知 |
 | `runtime::tests::dit` | 需要 HWCAP 提供 DIT |
 | `runtime::tests::atomic`、`runtime::tests::rmw` 及各 x64 族的 `lse` 项 | 需要真实 LSE |
 | `runtime::tests::x64_atomic_interop` | 硬件断点控制的原子与普通 MOV 竞争，见下文 |

@@ -16,7 +16,7 @@ flowchart TB
 
 | 术语 | 含义 | 继续阅读 |
 |---|---|---|
-| Rosetta / ASL | 宿主/App 侧称 Rosetta，guest 容器内可见表面统一称 `asl`（Android Subsystem for Linux） | [设计原则](../architecture/overview.md#设计原则) |
+| Rosetta / ASL | `ASL`（Android Subsystem for Linux）是组织、全部内部子系统/框架/原生库（`libasl.*.so`）、契约（`dev.asl.*`、`x-asl-token`）与 guest 表面的统一名称；`Rosetta` 仅作为对外旗舰 App 产品名、UI 文案、分发产物、内置 `rosetta-ui` 与外部 Git 坐标 | [设计原则](../architecture/overview.md#设计原则) |
 | guest / host | guest 是容器里的 Linux 程序及其视图；host 是实际承载它的 Android 系统 | [运行](running.md) |
 | rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录或容器引擎的镜像层 | [运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#写-oci-bundle) |
@@ -40,7 +40,7 @@ flowchart TB
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
-| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（shim 导出同步 `create_executor_binder`，audio 与 display 走 Tokio 异步） |
+| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（`foundation`、`shim` 与 `activity-native` 为同步导出；`audio` 与 `display` 为 Tokio 异步导出） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |
@@ -68,7 +68,7 @@ flowchart TB
 | DAC | 按所有者和权限位决定访问是否允许的机制 |
 | l2s | link2symlink：内部用软链接组织名字，对 guest 呈现硬链接语义 |
 | SH / EX、flock | 共享锁 / 排他锁，以及使用 FD 的文件锁调用；多个读者可共享，写者排他 |
-| 桶 / 名称屏障 / 租约序号 | decorfs 按真实 dev/ino 把 inode 分到 256 个桶，每个桶目录的 `flock` 协调该桶的写者；名称屏障是协调恢复与目录改名的全局锁；租约序号让读者不取锁就能发现写者，见[并发协调](../subsystems/storage/internals.md#并发协调) |
+| 桶 / 租约序号 / `attrEpoch` / Scrub | decorfs 按真实 dev/ino 将 inode 分到 256 个桶，仅跨槽元数据变更取参与桶 `flock`；租约序号（`lease`）让读者免锁识别并发写者，`attrEpoch` 供 `Exclusive` VFS 缓存 O(1) 判新鲜，两级 Scrub 负责最终一致性修复，见[并发协调](../subsystems/storage/internals.md#并发协调) |
 | memfd / tmpfs | 内核管理的匿名内存文件 / 内存文件系统；它们不是普通磁盘文件的副本目录 |
 | COW | 写时复制：共享页面只在需要独立写入时复制 |
 | WAL | SQLite 先写日志再合并数据库的工作方式；`boss.db` 使用它 |

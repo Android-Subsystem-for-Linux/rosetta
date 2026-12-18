@@ -1,6 +1,6 @@
 # hostcompat：Android / Linux 宿主兼容
 
-[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../storage/internals.md#原生-vfs-实现与热路径) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../storage/internals.md#原生-vfs-实现与-exclusive-缓存) · [术语表](../../guide/glossary.md)
 
 **gVisor 树内用 `pkg/hostcompat` 统一处理宿主 syscall 的兼容。调用处只把包前缀换成 hostcompat，参数、结果和错误形式不变；平台许可、内核能力和参数范围的判断留在包内，Android 与 Linux 共用经过确认的回退实现。**
 
@@ -41,7 +41,7 @@ unix.Statx(...) // → hostcompat.Statx(...)
 
 | 功能 | 回退契约 | 保留边界 |
 |---|---|---|
-| statx | FD 属性请求用 descriptor-relative fstatat / AT_EMPTY_PATH，转换真实 BasicStats | 只覆盖现有 FD/空路径参数范围；非法 flags/mask 保留错误，缺少 btime 不标记有效 |
+| statx | 空路径（`AT_EMPTY_PATH`）与 `dirfd` 相对路径均用 `fstatat` 回退，转换真实 BasicStats | 非法 flags/mask 保留错误，缺少 btime 不标记有效 |
 | membarrier | 平台禁止查询时返回 ENOSYS；原 hostmm.Probe 得到真实能力不可用，执行平台按原机制选同步方案 | 保留上游 HostMemBarrier、命令位与注册 |
 | preadv2 / pwritev2 | 零 flags 用 preadv / pwritev；offset=-1 用 readv / writev。Android 直接选旧调用；Linux 原调用 ENOSYS 后回退 | 原 hostfd 单块快路径、iovec、偏移、短读写与 EOF 保留；非零 flags 不忽略、不伪造支持 |
 

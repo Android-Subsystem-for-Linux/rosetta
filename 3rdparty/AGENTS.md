@@ -14,7 +14,7 @@
 - 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `rosetta` 分支上维护补丁。能在树外实现的（binfmt、xattr/元数据等）放在树外。
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
 - 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 decorfs 回退；decorfs 在树外直接实现 VFS。
-- systrap 平台不在分支里修改，它的副本在主仓 `runtime/core/sentry/`，规则见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md#systrap)。
+- 执行平台 `platform/asl` 在主仓 `runtime/core/sentry/pkg/sentry/platform/asl` 树外维护，不在 gVisor 分支里修改，规则见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md#platformasl-执行平台)。
 - 升级流程见 [docs/development/forks.md](../docs/development/forks.md#升级-gvisor)。
 
 ## Docker Engine 系列与 Arcane
@@ -22,3 +22,8 @@
 - moby、buildkit、platforms、sys 的补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。
 - Android 专属代码只进 `_android.go` 文件或 `android` 构建标签；被替换的 Linux 实现加 `!android`，调用点不感知平台。
 - 补丁系列与升级步骤见 [docs/development/forks.md](../docs/development/forks.md#docker-engine-系列与-arcane-补丁)。
+
+## 图形栈（mobileglues、gfxstream、mesa）
+
+- `mobileglues`、`gfxstream` 与 `mesa` 的补丁只保留 Android NDK 交叉编译、客体/宿主 virtio-gpu-asg 渲染通道、硬件压缩纹理直通与桌面合成器必需的最小改动，不在 fork 内混入 App 业务逻辑。
+- 各子模块基线、补丁清单与上游同步规则见 [docs/development/forks.md](../docs/development/forks.md) 与 [runtime/display/AGENTS.md](../runtime/display/AGENTS.md)。

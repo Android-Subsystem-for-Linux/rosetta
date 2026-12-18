@@ -38,16 +38,16 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器列表没有「打开显示」入口 | 创建容器时须带有 `--label dev.asl.display=true`；未带该标签的容器不会派生 `display:<containerId>` Employee 或挂载 `/mnt/asl/run/wayland` |
-| 进入显示页黑屏或窗口未出现 | 先确认容器内已有 Wayland/X11 应用或桌面会话正在运行（`WAYLAND_DISPLAY=wayland-0`）；若怀疑特定设备 HWC Overlay 异常，可设置系统属性 `adb shell setprop debug.asl.presenter egl` 强制回落 Tier 2 单 Pass GLES 合成进行对照（恢复默认用空值清空） |
-| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | Zink 需要宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，并在容器内设置 `ASL_GL_BACKEND=zink`；不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时自动回落 MobileGlues（GL 4.0 over GLES 3.2）。使用 `dev.asl.display.vulkan-driver` 指定自定义驱动时，若文件路径无效或未被实际加载会报错拒绝静默回退，见[客体渲染栈](../subsystems/media/rendering.md) |
+| 容器列表没有「打开显示器」入口 | 创建容器时须带有 `--label dev.asl.display=true`；未带该标签的容器不会派生 `display:<containerId>` Employee，也不会暴露 `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3` 及挂载 `/mnt/asl/run/{display,xdg}` |
+| 进入显示页黑屏或窗口未出现 | 宿主不提供 Wayland 合成器、也不注入 `WAYLAND_DISPLAY`；先确认容器内已启动 DRM/KMS 合成器/桌面会话（如 `asl-desktop-session` + `phoc`/`kwin_wayland`/`gnome-shell`）或直连 `/dev/dri/card0` 的 KMS 程序。若怀疑特定设备 HWC Overlay 异常，可设置 `adb shell setprop debug.asl.presenter egl` 强制回落 Tier 2 单 Pass GLES 合成对照（恢复默认用空值清空） |
+| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | 默认走 MobileGlues（GL 4.0 over GLES 3.2）+ GLES 3.2 直通。在容器内设置 `ASL_GL_BACKEND=zink` 时要求宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时**直接报错拒绝启动**（不会静默回落）。使用 `dev.asl.display.vulkan-driver` 指定自定义驱动时，路径无效或未被实际加载同样报错拒绝静默回退，见[客体渲染栈](../subsystems/media/rendering.md) |
 | 硬件视频解码回落软解 | 宿主启动探测拒绝软件 `MediaCodec`（`c2.android.*` / `OMX.google.*`），仅硬件解码器可用时开启 `/dev/video0` 与 VA-API 硬解，见[硬件视频解码](../subsystems/media/video.md) |
 
 ## 音频与焦点
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 指向 `/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioTrade` 启动错误 |
+| 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioTrade` 启动错误 |
 | 播放被系统静音或切后台后中断 | `AudioTrade` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
 
 ## 文件和程序
@@ -59,7 +59,7 @@ flowchart TD
 | 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期) |
 | App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
 | 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../subsystems/kernel/capabilities.md#真实-pty-fd) |
-| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Employee 的调度组](../subsystems/process/architecture.md#调度组)。App 界面在前台时整棵 Employee 树在 `top-app`；不在前台时退回 `foreground` 或更低，容器线程多数时间只在小核上运行。华为 YAL-AL10（Android 10）上 App 不可见时所有 Rosetta 进程都在 `background` cpuset，只能用 2 个小核。`adb shell cat /proc/<PID>/cpuset` 查看当前分组。性能测量要注明这一点 |
+| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Employee 的调度组](../subsystems/process/architecture.md#调度组)。App 在前台时整棵 Employee 树位于 `top-app`；退后台后降到 `foreground` 或 `background`（部分设备仅分配小核）。可用 `adb shell cat /proc/<PID>/cpuset` 查看当前分组，性能测量须注明前后台条件 |
 | 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，不要根据一次失败直接判断是哪一层的问题 |
 
 ## 提交问题时带上什么

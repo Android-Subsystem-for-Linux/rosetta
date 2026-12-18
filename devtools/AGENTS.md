@@ -4,11 +4,15 @@
 
 ## 定位与交付
 
-- 宿主命令行（`devtools runsc`、`devtools docker` 与 `devtools display`）位于 `devtools/cli/`，由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座、运行时纯 Python 第三方库、Protobuf 生成代码与 `devtools_cli` 源码确定性重打包为单一双架构（`x86_64` + `aarch64`）跨平台（macOS / Linux / Windows）Fat APE；Android 库 `//devtools/android` 提供 CLI 接入 Provider、`DevToolsEdge` 会话与基于 `ContentProvider.call` + `@BinderService` 的跨进程扩展点机制（`DevToolsExtensionPoint` / `DevToolsExtensions`），App 打包时将 `//devtools/cli:devtools` 作为 APK 的 `assets/host/devtools`（Deflate 压缩）。
-- `assets/host/devtools` 不进入 `assets/mnt.erofs`、`go:embed` 或 guest 的 `/mnt/asl/`；`//runtime/core/android` 不感知宿主 CLI。
-- `DevToolsProvider`（包 `com.github.asl.devtools`）运行在 `:boss` 进程（`android:process=":boss"`），复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，同时不依赖 Hilt、不访问 EmployeeTree/Room 或 Boss 私有作用域，仅经 `BossConnector` 与公开 `Boss`/`SentryControl`/`ExecSessionControl` 接口使用管理能力；`//framework/process/runtime` 不感知 `devtools`。只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`，不保留旧的按平台分目录下载路径。
-- `devtools/android/src/main/kotlin/com/github/asl/devtools/` 只放 CLI 接入与跨进程扩展点基础设施：`DevToolsProvider`（运行于 `:boss` 进程的 ContentProvider，不依赖 Hilt，负责资产下载、`/help`、会话接入与同 UID `call()` 扩展注册）、`BossConnector`（共享 Boss `flags=0` 绑定、100 ms 暖探测与冷启动重连）、`DevToolsSession`（一条认证 `DevToolsEdge` gRPC 流）、`DevToolsCommand`（把 gRPC 命令映射为公开 Binder RPC 与已注册扩展点调用）、`DevToolsExtensionPoint`/`DevToolsExtensionRegistry`/`DevToolsExtensions`（基于 unstable `ContentProviderClient.call`、`IBinder.linkToDeath` 与 `ContentObserver` 重启补注册的同 UID 跨进程扩展点机制，零清单新增与零反向依赖）、`DisplayExtension`（首个 `@BinderService` 扩展点）、`RunscFormatter` 与 `RunscStdio`（本次命令的管道）。
-- 只依赖 `//framework/binder/runtime`（KSP 插件 `//framework/binder/ksp`）、`//framework/process/runtime`、`//runtime/core/android` 的公开契约与 `//contracts/proto:proto_jvm`（向消费方导出），不引用 App、Go 绑定或 Boss 内部对象。Provider 的清单条目由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- 宿主命令行（`devtools runsc`、`devtools docker` 与 `devtools display`）位于 `devtools/cli/`，由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座、纯 Python 依赖、Protobuf 生成代码与 `devtools_cli` 源码确定性重打包为单一双架构（`x86_64` + `aarch64`）跨平台（macOS / Linux / Windows）Fat APE；App 打包时将其作为 `assets/host/devtools`（ZIP `STORED`，不二次压缩）打入 APK。
+- `assets/host/devtools` 不进入 `assets/mnt.erofs`、`go:embed` 或 guest 的 `/mnt/asl/`；`//runtime/core/android` 与 `//framework/process/runtime` 均不感知 `devtools`。
+- `//devtools/android`（包 `com.github.asl.devtools`）驻留 `:boss` 进程（复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结），不依赖 Hilt，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅通过公开 `Boss`/`SentryControl`/`ExecSessionControl` 与已注册 `@BinderService` 扩展点协作。只服务 `/host/devtools`、`/attach/<端口>/<令牌>` 与 `/help`。模块内核心类：
+  - `DevToolsProvider`：`:boss` ContentProvider，负责资产下载、`/help`、会话接入与同 UID `call()` 扩展注册；
+  - `BossConnector`：共享 `Boss` `flags=0` 绑定、100 ms 暖探测与冷启动重连；
+  - `DevToolsSession` / `DevToolsCommand`：认证 `DevToolsEdge` gRPC 流与公开 Binder RPC / 扩展点分派；
+  - `DevToolsExtensionPoint` / `DevToolsExtensionRegistry` / `DevToolsExtensions` / `DisplayExtension`：同 UID 跨进程 `@BinderService` 扩展点机制（详见 `docs/subsystems/devtools/protocol.md#跨进程扩展点devtoolsextensionregistry`）；
+  - `RunscFormatter` / `RunscStdio`：输出格式化与命令 stdio 管道。
+- `//devtools/android` 只依赖 `//framework/{foundation,binder/runtime,process/runtime}`（KSP 插件 `//framework/binder/ksp`）、`//contracts/parcel/{hosted,process}`、`//runtime/core/android` 公开契约、`//contracts/proto:proto_jvm`（向消费方导出）与 `@android_maven//:io_grpc_grpc_okhttp`，不引用 App、Go 绑定或 Boss 内部对象。Provider 清单由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 
@@ -24,7 +28,7 @@
 
 - 底座运行库 `@cosmo_python` 在 `MODULE.bazel` 经 `remote_deps.file` 固定版本（摘要持久化在 `MODULE.bazel.lock`）。打包规则 `cosmo_python_binary`（`bazel/rules/cosmo_python.bzl` + `pack_cosmo_ape.py`）原样保留前部 APE ELF 二进制前缀，精简 `pip`/`ensurepip`/`idlelib`/`tkinter`/`test`/`config-3.*`/`terminfo` 等不需要的标准库条目，调用底座自身将 `.py` 预编译为版本匹配的 `.pyc`，写入 `/zip/.args` 并以固定时间戳、字典序和 `ZIP_DEFLATED` 级别 9 写出确定性 ZIP，同时校验 `zipfile.testzip()`。
 - Python 依赖由 `devtools/cli/pyproject.toml` 与 `devtools/cli/uv.lock` 声明，经 Bzlmod 扩展 `//bazel/rules:uv_lock.bzl`（`@devtools_py`）离线封闭解析下载并校验 SHA-256（Action 阶段零网络访问，完全兼容 RBE 与 `--config=local`）。扩展精确筛选纯 Python `*-py3-none-any.whl`（运行时包含 `protobuf>=7.37.0,<8`、`grpclib`、`h2`/`hpack`/`hyperframe`/`multidict`、`click`、`prometheus-client`），`//bazel/lint:no_duplicate_deps` 禁止缺失纯 Python wheel 及 `grpcio`/`grpcio-tools`/`pywin32`/重复 `protoc`/`buf`。
-- Protobuf schema 单源来自 `contracts/proto/`（`asl/devtools/edge.proto`）；`devtools/cli/rules.bzl` 保留 `gvisor_descriptor` 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符，单次调用工作区唯一预编译 `@protobuf//:protoc` 并挂载 `grpclib.plugin.main`（`--plugin=protoc-gen-grpclib_python`），一次在 Bazel 输出树生成全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），零落盘源码树。
+- Protobuf schema 单源来自 `contracts/proto/`（`//contracts/proto:all_protos`，CLI 直接消费 `asl/devtools/edge.proto`、`asl/hosted/bindings.proto` 与 `asl/hosted/trace.proto`）；`devtools/cli/rules.bzl` 保留 `gvisor_descriptor` 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符，单次调用工作区唯一预编译 `@protobuf//:protoc` 并挂载 `grpclib.plugin.main`（`--plugin=protoc-gen-grpclib_python`），一次在 Bazel 输出树生成全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），零落盘源码树。
 - `DevToolsEdge.Attach` 是 h2c 上的 gRPC 双向流：`session.py` 直接在 `grpclib.server.Server` 上完成 `x-asl-token` 鉴权（`UNAUTHENTICATED`/`ABORTED`/`ALREADY_EXISTS`）、90 秒共享引导期限、冷启动 `StartBoss` → `BossStartResult` 握手、提交 `Start` 后对端 TCP FIN 立即非零退出与 16 KiB 异步 stdin 泵；`adb reverse` 与 `adb forward` 均由 `finally` 精确清理自身建立的隧道。
 
 ## 质量与测试

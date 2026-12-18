@@ -2,7 +2,13 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面渲染实测](graphics-and-desktop.md) · [性能测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**在真机 `YAL-AL10`（Kirin 980，Android 10 / API 29，源码 `f647e1b7`，`rosetta-release.apk`，ARM64 8 核前台）上，常驻 `AudioTrade` 空闲仅占 13.6 MiB PSS（Native Heap 2.9 MiB）与 0 条 AudioFlinger 活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通（`AUDIO_OUTPUT_FLAG_DIRECT | MMAP_NOIRQ`，HAL 5.0 ms burst，校准硬件延迟 17.8 ms，`min_water = 10.0 ms`，零欠载）。低延迟 `pacat --latency-msec=10 / 20 / 40` 及 4 路并发下 Sink 实测延迟为 25.9–27.9 ms（`40 ms` 档端到端 ~52.9 ms，`10 ms` 档 ~41.8 ms）；64 ms 长缓冲播放中突插 `10 ms` 短流时，经无锁 SPSC Ring 回退与 PulseAudio `max_rewind` 即时由 `71.7 ms (configured 64 ms)` 压降至 `27.9 ms (configured 10 ms)`。另据真机 `22101317C`（Snapdragon 695，Android 14，源码 `867d03a8`，`rosetta_debug.apk`）受控 A/B，4 路并发低延迟（1.54 MB/s）下 `memfd` SHM + `srbchannel` 将 Sentry CPU 降低 2.31×、整体 CPU（不含 `audioserver`）降低 2.23×，且停止后空闲 CPU 归零、全部客体 memfd 自动释放。**
+**真机实测表明：常驻 `AudioTrade` 空闲仅占 13.6 MiB PSS 与 0 条活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通，多流并发下较纯 socket 降低总 CPU 2.23×。**
+
+核心指标：
+
+- **硬件直通与低延迟**（`YAL-AL10`，API 29，`f647e1b7`，`rosetta-release.apk`，ARM64 8 核前台）：AAudio MMAP Exclusive（HAL 5.0 ms burst，校准 17.8 ms，`min_water = 10.0 ms`，零欠载）；`pacat --latency-msec=10/20/40` 与 4 路并发下 Sink 延迟 **25.9–27.9 ms**（端到端 ~41.8–52.9 ms）。
+- **无锁 Rewind**：64 ms 长缓冲播放中突插 `10 ms` 短流，Sink 延迟即时由 `71.7 ms (configured 64 ms)` 压降至 `27.9 ms (configured 10 ms)`。
+- **零拷贝收益与空闲回收**（`22101317C`，API 34，`867d03a8`，`rosetta-debug.apk` 受控 A/B）：4 路并发低延迟（1.54 MB/s）下 `memfd` SHM + `srbchannel` 将 Sentry CPU 降低 **2.31×**、总 CPU（不含 `audioserver`）降低 **2.23×**；停止播放后空闲 CPU 归零、客体 memfd 全部释放。
 
 ---
 
@@ -35,7 +41,7 @@
 
 ## 2. 空闲 CPU 与 `memfd + srbchannel` 受控 A/B
 
-条件：Redmi `22101317C`（Snapdragon 695，Android 14 / API 34），源码 `867d03a8`，`rosetta_debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`（与 `PULSE_PROP='enable-shm=no'` 纯 `AF_UNIX` 套接字基线同会话 A/B，核实大小核频率一致：`1804.8 MHz` / `2016.0 MHz`，持续采样 6 s；CPU% 以 `100% = 1 物理核` 计）。
+条件：Redmi `22101317C`（Snapdragon 695，Android 14 / API 34），源码 `867d03a8`，`rosetta-debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`（与 `PULSE_PROP='enable-shm=no'` 纯 `AF_UNIX` 套接字基线同会话 A/B，核实大小核频率一致：`1804.8 MHz` / `2016.0 MHz`，持续采样 6 s；CPU% 以 `100% = 1 物理核` 计）。
 
 ### 空闲态 CPU 与 memfd 断连回收
 
@@ -64,7 +70,7 @@
 
 1. **AAudio MMAP Exclusive + 动态延迟与无锁 Rewind**：绕过 AudioFlinger Mixer 直通硬件 MMAP DMA 并取消固定 20 ms sink 下限后，低延迟流由 `burst` 驱动相位锁定（`YAL-AL10` 5 ms burst 下最小水线 10 ms，48 kHz/192 帧设备下 8 ms）；长缓冲流保留 64 ms 批量渲染以减少唤醒，同时通过单 `AtomicU64(written, read_end)` + `read_done` 无锁 SPSC Ring 回退在突发短流、音量/静音、Seek 与 Duck 切换时立即释放未提交给硬件的队列。
 2. **多流高吞吐下 `memfd + srbchannel` 收益显著（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioTrade` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioTrade` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
-3. **单流轻载下 Sentry 成本由 systrap 快路径自旋主导**：同会话 6 秒 `/proc/<pid>/io` 采样证实，单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已减少 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），因为单流低频唤醒场景下多核 systrap stub 空闲自旋（`StubIdleWait`）占主导；进入多流持续并发后真实传输成本超越自旋底噪，零拷贝优势全面显现。
+3. **单流轻载下 Sentry 成本由执行平台轮询自旋主导（`867d03a8` 基线）**：同会话 6 秒 `/proc/<pid>/io` 采样证实，单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已减少 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），因为该 `867d03a8` 历史基线尚处于旧 `systrap` 阶段、低频唤醒时多核空闲自旋占主导（现行 [`platform/asl`](../subsystems/kernel/asl-platform.md) 已改为 `40–160 µs` 自适应轮询）；进入多流持续并发后真实传输成本超越自旋底噪，零拷贝优势全面显现。
 4. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioTrade` 保持在 **15.2%–21.5%**、全程零欠载。
 
 ---

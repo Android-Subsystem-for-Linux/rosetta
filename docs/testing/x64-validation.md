@@ -1,6 +1,6 @@
 # Box64 官方测试
 
-[验收契约](validation.md) · [x86_64 兼容层](../subsystems/execution/x64-compat.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](validation.md) · [x86_64 兼容层](../subsystems/execution/x64-compat.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
 
 **x64 用 Box64 官方测试集验收；gVisor x64 只保留主动诊断能力。**
 

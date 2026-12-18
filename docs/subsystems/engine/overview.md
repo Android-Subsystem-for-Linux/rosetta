@@ -14,7 +14,7 @@ flowchart TB
             D --> CD["embedded containerd"]
             D --> Net["bridge 驱动 · engine 网络"]
             CD --> Snap["overlay snapshotter<br/>（清理经 decorfs）"]
-            CD --> Diff["differ rosetta"]
+            CD --> Diff["differ asl"]
             CD --> RT["task 运行时"]
         end
         RT <-->|"engine.Host"| Trade["EngineTrade（Kotlin）"]
@@ -36,22 +36,22 @@ flowchart TB
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `pkg/logcat` 写 logcat（标签 `dockerd`） |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 
-`engine` 的状态在 `<dataDir>/engine/`（与容器看到的宿主目录 `files/` 同级）。dockerd 接收解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接），避免全新安装时与 local 卷驱动的路径比较不一致导致 `docker volume rm` 失败；删除 local 卷目录也经 `local.SetRemoveAll` 交由 `decorfs.Host.RemoveAll`，防止只读目录触发 `permission denied` 或残留 l2s 对象。
+`engine` 的状态在 `<dataDir>/engine/`（与容器看到的宿主目录 `files/` 同级）。启动 `dockerd` 前会经 `decorfs.OpenHost(dataDir)` 检查 `NeedsScrub(24h)`，若为真则执行全量 [`Host.Scrub`](../storage/internals.md#最终一致性与-scrub-修复)。dockerd 接收解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接），避免全新安装时与 local 卷驱动的路径比较不一致导致 `docker volume rm` 失败；删除 local 卷目录也经 `local.SetRemoveAll` 交由 `decorfs.Host.RemoveAll`，防止只读目录触发 `permission denied` 或残留 l2s 对象。
 
 | `<dataDir>/engine/` 路径 | 内容 |
 |---|---|
-| `daemon.json` | 首次写入 `{}` 后不覆盖；`EngineControl.readConfig`/`updateConfig` 校验、原子写入并发 `SIGHUP` 热重载（`registry-mirrors`、`insecure-registries` 等）；`EngineControl.probeRegistry` 分步探测镜像源（DNS/TCP/TLS/`/v2/`/鉴权/manifest） |
-| `containerd.d/00-asl.toml` | 每次启动重写，强制加载 task 运行时、differ `rosetta` 与 overlayfs snapshotter，先于用户配置合并 |
+| `daemon.json` | 首次写入 `{}` 后不覆盖；`EngineControl.readConfig`/`updateConfig` 校验、原子写入并发 `SIGHUP` 热重载（`registry-mirrors`、`insecure-registries` 等）；`EngineControl.probeRegistry` 分步探测镜像源（DNS/TCP/TLS/`/v2/`/鉴权/manifest）；`EngineControl.socketPath` 返回 `docker.sock` 路径供上层挂载 |
+| `containerd.d/00-asl.toml` | 每次启动重写，强制加载 task 运行时、differ `asl` 与 overlayfs snapshotter，先于用户配置合并 |
 | `docker/` | data-root：containerd content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）与每次启动写入的 [`run/resolv.conf`](#内嵌-dns) |
 
-固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）与 `--userland-proxy=false`（由进程内 bridge 驱动代理端口）；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 App 进程 seccomp 会直接终止 `mount(2)`/`umount2(2)`，挂载均走 [Android 实现](../../development/forks.md#3rdpartybuildkitplatforms-与-sys)（挂载返回 `EPERM`），`libgojni.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
+固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）、`--userland-proxy=false`（由进程内 bridge 驱动代理端口）与 `--init-path <dataDir>/assets/opt/init/tini`；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 App 进程 seccomp 会直接终止 `mount(2)`/`umount2(2)`，挂载均走 [Android 实现](../../development/forks.md#3rdpartybuildkitplatforms-与-sys)（挂载返回 `EPERM`），`libgojni.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
 
 ---
 
 ## Docker API
 
-dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660）。`Create` 默认为每个容器设置 `dev.gvisor.flag.host-uds=open`（spec 已指定时以 spec 为准），使 bind 挂入的 `docker.sock` 可按宿主 UDS 连接（支撑 Arcane 等管理面板），而容器自己 bind 的 socket 仍留在其 Sentry 内。
+dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660），并注册 `SetAnnotationLabelFilter` 将前缀为 `dev.asl.*` 的容器标签自动转发为 OCI annotations（显式 `HostConfig.Annotations` 优先）。`Create` 默认为每个容器设置 `dev.gvisor.flag.host-uds=open`（spec 已指定时以 spec 为准），使 bind 挂入的 `docker.sock` 可按宿主 UDS 连接（支撑 Arcane 等管理面板），而容器自己 bind 的 socket 仍留在其 Sentry 内。
 
 因 `adb forward` 不传递 TCP 半关闭（宿主机关闭写端时 adbd 直接断开整条连接，导致 `docker attach` 输出丢失），宿主机经 HTTP/2 `CONNECT` 流（[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113#section-8.5)）隧道访问 `docker.sock`：
 
@@ -77,10 +77,10 @@ docker context use asl                 # 或者设为当前 context
 | 插件 | 实现位置 | 职责与定制点 |
 |---|---|---|
 | overlayfs snapshotter | `pkg/engine/snapshotter.go` | 包装上游 overlay snapshotter，每层一个目录，宿主不执行 mount；仅替换清理逻辑为 `decorfs.RemoveAll`，避免无 `CAP_DAC_OVERRIDE` 删不空只读目录或残留 l2s 对象 |
-| differ `rosetta` | `pkg/engine/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
+| differ `asl` | `pkg/engine/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
 | task 运行时 `task` | `pkg/engine/{runtime,task}.go` | 替代 runtime v2 shim 管理器，将 containerd task API 映射为子 Sentry 的 `SentryControl` 调用 |
 
-`pkg/engine/internal/layer` 将未压缩层 tar 经 [decorfs 宿主侧 API](../storage/internals.md#原生-vfs-实现与热路径) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
+`pkg/engine/internal/layer` 将未压缩层 tar 经 [decorfs 宿主侧 API](../storage/internals.md#宿主侧调用方) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
 
 | tar 条目 | 写法 |
 |---|---|
@@ -96,14 +96,16 @@ docker context use asl                 # 或者设为当前 context
 
 ## task 运行时
 
-Rosetta 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Boss 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Employee 生命周期](../process/lifecycle.md#错误engine-重启与设备重启)。
+ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Boss 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Employee 生命周期](../process/lifecycle.md#错误engine-重启与设备重启)。
 
 | task API | 映射与关键语义 |
 |---|---|
-| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation。独立容器经 `EmployeeHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry，经 `SentryControl.createSubcontainer` 挂载独立 rootfs/UTS/IPC/cgroup/子 PID 命名空间（同目标 `--pid`/`--ipc` 可共享对应命名空间）。task PID 记为 Sentry PID |
-| `Start` / `ResizePty` / `CloseIO` | 移交三路 stdio FD（`-t` 为 PTY 副端三份复制）调 `SentryControl.start` 或 `startSubcontainer`（带 checkpoint 调 `SentryControl.restore`，子容器不支持恢复）。`-t` 转发主端与 FIFO，并在宿主 termios 开 `ISIG` 时将 `VINTR`/`VQUIT`/`VSUSP` 转为前台进程组信号；`ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 关 stdin FIFO 读端 |
+| `Create` | 打开 stdio FIFO（`-t` 分配宿主 `/dev/ptmx` 副端作控制终端），补写网络、`dev.asl.sandbox.multi-container=true` 与 `host-uds` annotation；并解析 `dev.asl.audio=true`（挂 `<dataDir>/files/audio/pulse` → `/mnt/asl/run/pulse`、`XDG_RUNTIME_DIR` 与 `PULSE_SERVER`）及 `dev.asl.display=true` / `dev.asl.display.vulkan-driver`（建 `<dataDir>/files/d/<sha256[:8]>/s` → `/mnt/asl/run/display`、设 `dev.asl.virtgpu.socket`、`XDG_RUNTIME_DIR` 与图形 `LD_LIBRARY_PATH`，拒绝子容器启用 display）。独立容器经 `EmployeeHost.spawn` + `SentryControl.initialize` 创建新 Sentry；共享网络栈容器按 `/proc/<pid>/ns/net` 找到目标 Sentry 经 `createSubcontainer` 加入。task PID 记为 Sentry PID |
+| `Start` | 移交三路 stdio FD（`-t` 为 PTY 副端三份复制）调 `SentryControl.start` 或 `startSubcontainer`（带 checkpoint 调 `restore`，子容器不支持恢复）；`-t` 转发主端与 FIFO 并在宿主 termios 开 `ISIG` 时将 `VINTR`/`VQUIT`/`VSUSP` 转为前台进程组信号 |
+| `ResizePty` / `CloseIO` | `ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 仅对终端（`-t`）任务关闭 PTY stdin 转发端（非终端任务的 stdin FIFO 句柄已直接移交 Sentry，为 no-op） |
 | `Checkpoint` / `Update` | `Checkpoint` 调 `SentryControl.checkpoint`（存在子容器时拒绝；非 `--leave-running` 须等 init 退出再返回防 restore 竞态）；`Update` 经 `SentryControl.writeCgroupControl` 更新 memory/cpu/cpuset/pids 并刷新 `Stats` 上限 |
-| `Kill` / `Pause` / `Resume` / `Delete` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`）；`Delete` 对子容器调 `destroySubcontainer`，最后成员删除时才 `EmployeeHost.stop` 停 Sentry |
+| `Kill` / `Pause` / `Resume` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`） |
+| `Delete` | 对子容器调 `destroySubcontainer`，最后成员删除时才 `EmployeeHost.stop` 停 Sentry（并清理显示目录 `files/d/<hex16>/`） |
 | `Exec` | 打开 FIFO（`-t` 同样分配 PTY），调 `SentryControl.exec` 在目标容器命名空间按 OCI 设置启动；`ResizePty` 与 `ISIG` 走 `ExecSessionControl.signalForeground`。容器 init 退出时存活 exec 按 `SIGKILL`（137）结束 |
 | `Pids` / `Stats` / 事件 | `Pids` 经 `SentryControl.processes` 返回 `ps -ef` 列（`docker top` 仅支持缺省 `-ef`）；`Stats` 经 `SentryControl.stats` 转 cgroup v2 Metrics（CPU/任务数按容器，内存/网卡按 Sentry）；按 shim 语义发布全部 `Task*` 事件 |
 
@@ -186,5 +188,5 @@ flowchart TB
 | 交互与监控 | `exec`、`top`（仅 `-ef`）、`stats`（整机 CPU 用开机时钟 × 在线 CPU 数替代不可读的 `/proc/stat`）、`-it`、终端调窗与 `Ctrl-C`/`Z`/`\` 均可用；`-u`/镜像 `USER` 经宿主合并视图解析 `/etc/passwd` 与 `/etc/group` |
 | 变更与持久化 | `update`（`pids.max` 内核强拦截）、`checkpoint`/`restore`、`commit`、`export`、`diff`、空卷初始化均可用；`docker cp` 对已停止容器走宿主合并视图，对运行中容器经 `SentryControl.statPath`/`archivePath`/`extractToDir` 实时读写 VFS |
 | 网络 | `host`、`none`、`bridge`、自定义网络、`-p`/`-P`、内嵌 DNS 与同 Sentry 多容器共享网络/PID/IPC 可用；跨独立网络栈共享 PID/IPC 报 `ErrNotImplemented` |
-| `docker build` | 完整 BuildKit 可用：多阶段、`RUN`（FIFO 在 `buildkit/fifo`）、`COPY`/`ADD`（含 `--chmod`/`--chown`/`--from`/heredoc/自动解压/硬链接/whiteout）、内容哈希缓存、`--mount=type=tmpfs\|cache\|bind\|secret` 与 `rosetta` differ 导出；指向多层 overlay 源的 `--mount=type=bind,rw` 报 `ErrNotImplemented` |
+| `docker build` | 完整 BuildKit 可用：多阶段、`RUN`（FIFO 在 `buildkit/fifo`）、`COPY`/`ADD`（含 `--chmod`/`--chown`/`--from`/heredoc/自动解压/硬链接/whiteout）、内容哈希缓存、`--mount=type=tmpfs\|cache\|bind\|secret` 与 `asl` differ 导出；指向多层 overlay 源的 `--mount=type=bind,rw` 报 `ErrNotImplemented` |
 | 宿主 mount 禁区 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath、卷插件报 `EPERM`；只读 bind 不递归，`bind-recursive=readonly` 报错 |

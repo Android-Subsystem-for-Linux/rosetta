@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../../results/shim.md) · [术语表](../../guide/glossary.md)
 
-`runtime/core/shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
+`runtime/core/shim/`（Cargo crate `shim`，Android 产物 `libasl.core.shim.so`）是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
 
 ## 阅读导引
 
@@ -42,7 +42,7 @@ Artifact 是一次编译的产物：机器码、来源字节、逐原生 PC 的�
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE/RFLAGS、Q、TLS，以及 x64 的 x87/MXCSR 状态）与一次原生调用的 `NativeControl` |
 | `execution` | 执行映像在 shim 内的入口身份（`ExecutionEntry` / `ExecutionBinding`），按显式交付映像的偏移绑定 `EXECUTION_ENTER` / `EXECUTION_RETURN` 与 `ExecutionConfig` |
 | `bootstrap` | 由 `contracts/proto/` 生成的引导与就绪消息 |
-| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、`asl` 协议视图（`runtime::protocol`）、Hosted `Executor` 与 `IExecutor` NDK Binder 服务端；共享 `wire` 布局常量由 `tools/hosted-abi` 生成并挂载于 `runtime::abi` |
+| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、`asl` 协议视图（`runtime::protocol`）、Hosted `Executor` 与 `IExecutor` NDK Binder 服务端；共享 `wire` 布局常量由 `tools/hosted-abi` 生成，挂载于 `crate::abi` 并于 `runtime::abi` 复用 |
 
 ## x86_64 前端
 
@@ -72,7 +72,7 @@ flowchart TB
 | A64 控制流 | 区域、调用区域、跨产物跳转表衔接。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
 | x64 前端 | 已支持指令与语义差异见 [x64 前端](x64-frontend.md)；完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
-| 代码缓存 | 进程内 Arena 满额整体回收；`code_cache/shim` 的持久缓存由缓存线程在后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[取码与缓存](cache-and-coherence.md) |
+| 代码缓存 | 进程内 Arena 满额整体回收；`code_cache/shim` 的持久缓存由缓存线程在后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[缓存与代码一致性](cache-and-coherence.md) |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
 | 产品 | Employee 进程使用 shim；[验收结果](../../results/acceptance.md)与[性能结果](../../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
 
@@ -81,8 +81,10 @@ flowchart TB
 | 依赖 | 职责与状态 |
 |---|---|
 | `asl-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接独立 `libmimalloc.so`，宿主与 Android 统一） |
-| `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
-| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorTrade` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor` / `BpExecutorObserver` 与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
+| `asl-zstd` | 经 `//framework/zstd` 动态链接独立 `libzstd.so`，负责 `SHC3` 持久缓存的 Zstd L3 + 静态 64 KiB 字典压缩与解压 |
+| `asl-abi-shim` | `//contracts/abi/shim` 单源 `/dev/shim` 执行接口与 `ExecutionBridgeCache` ABI 契约 |
+| `log`、`android_logger`、`thiserror` | 执行线程冷路径初始化 Android 日志后端与结构化错误类型 |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorTrade` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor`（及 `ExecutorAttachResult`）与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |

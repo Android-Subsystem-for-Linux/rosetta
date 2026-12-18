@@ -53,7 +53,7 @@
 ```mermaid
 flowchart TB
     Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
-    Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
+    Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 Binder RPC；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
     Done --> CLI["其他目标经 devtools runsc / DevToolsProvider<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
@@ -63,7 +63,7 @@ flowchart TB
 
 UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普通 App 的实际宿主组；附加组连接子项沿用上游对非 root 宿主的跳过条件。
 
-宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品工种、Service 或协议。
+宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 Binder RPC 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品工种、Service 或协议。
 
 两阶段之间先打开已安装 App 的主界面：部分真机 ROM 在 instrumentation 结束后拒绝 shell 从后台启动前台服务，打开界面恢复正常启动条件（见[测试](overview.md#设备规则)）。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
 
@@ -72,17 +72,17 @@ UDS 树包含上游要求的 `stream/echo-group`，权限为 0660，组保持普
 ```mermaid
 flowchart TB
     R["宿主机上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
-    A --> T["隔离测试运行器<br/>公开 AIDL / 最多两个活动 Kernel"]
+    A --> T["隔离测试运行器<br/>公开 Binder RPC / 最多两个活动 Kernel"]
     T --> S["Boss"]
     S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
     K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
     R --> C["普通目标：宿主机 CLI 原执行链"]
-    V["独立 CLI 验证"] --> P["content / gRPC / DevToolsProvider / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
+    V["独立 CLI 验证"] --> P["content / gRPC / DevToolsProvider / Binder RPC<br/>冷暖启动、并发、stdio、取消与故障"]
 ```
 
 | 验证对象 | 入口与约束 |
 |---|---|
-| 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新 Kernel，Jobs2 |
+| 上游声明隔离的目标 | 由 `policy.json` 中 `one_sandbox=False` 驱动（`release-20261207.0` 共 5 项非夹具隔离目标：`arch_prctl_test`、`cgroup_test`、`proc_isolated_test`、`ptrace_test`、`socket_inet_loopback_isolated_test`，另加 3 项外部宿主夹具目标）；按原声明每子项新 Kernel，Jobs2 |
 | 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
 | 其余上游目标 | 继续由宿主机 CLI 执行；全部分片数来自固定 release 配置 |
 | 宿主机 CLI | API 29 / API 36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
@@ -97,24 +97,24 @@ flowchart TB
 
 | 文件范围 | 职责 |
 |---|---|
-| App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
+| App 的 Android 测试代码 | `UpstreamTarget` 管理分片许可、截止时间与覆盖；`UpstreamGuest` 统一执行和回收，宿主夹具与隔离运行器复用公开 Binder RPC、退出监听与输出管道 |
 | `tools/device` 的 upstream 命令 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
-运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../subsystems/kernel/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Employee 和构建机制保持原设计。
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 Binder RPC。容器与上游 runner 的 `--network=none` 一样设置 `dev.gvisor.flag.network=none`，初始网络命名空间只有 lo 与按目标预置的虚拟网卡，没有[网关的 eth0](../subsystems/kernel/network.md)。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Employee 和构建机制保持原设计。
 
 CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时 SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL 不能执行 CLI 的 finally，不能保证自动移除 adbd 中的 reverse；回收仅作用于本次拥有的映射，不使用 remove-all。
 
 外部夹具和隔离阶段先完成，再启动 CLI 阶段；运行中的容器之间不插入 instrumentation。原始 ELF、参数、子项、跳过规则和参考输出保持上游。
 
-测试绑定 Boss 前，按 App 正常入口显式启动既定前台服务，再以普通绑定取得公开 AIDL。服务的 started 生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变 Employee 启动方式或系统后台策略。
+测试绑定 Boss 前，按 App 正常入口显式启动既定前台服务，再以普通绑定取得公开 Binder RPC。服务的 started 生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变 Employee 启动方式或系统后台策略。
 
 ## 子项隔离与分片
 
-运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/runner/main.go#L1140)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
+运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/78acc7acc9a0a988c2326cef75bda80f69c59723/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/78acc7acc9a0a988c2326cef75bda80f69c59723/test/runner/main.go)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
 
 | 目标 | Kernel / 夹具生命周期 |
 |---|---|
-| cgroup、proc_isolated、connect_external、bind_external、pipe_external、socket_inet_loopback_isolated | one_sandbox=False：每个活动子项使用新容器、新 Kernel；外部夹具按子项重建 |
+| `arch_prctl`、`cgroup`、`proc_isolated`、`ptrace`、`connect_external`、`bind_external`、`pipe_external`、`socket_inet_loopback_isolated` | `one_sandbox=False`：每个活动子项使用新容器、新 Kernel；外部夹具按子项重建 |
 | socket_stress | 上游 most_shards=8；按原索引算法分成 8 组，每组新 Kernel，组内保持上游同 sandbox 行为 |
 | host_pty、mount、socket_bind_to_device、socket_bind_to_device_sequence、sigstop、socket_bind_to_device_distribution | 保持原 ELF 的整目标运行；不拆 distribution 的 16 项来代替吞吐优化 |
 
@@ -162,7 +162,7 @@ flowchart TB
 |---|---|
 | `tools/device/upstream*.go` | 消费 Bazel 产出的 `policy.json` 与测试件，布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与比较 |
 | `bazel/overlays/gvisor_upstream.bzl`、`tests/upstream/BUILD.bazel` | 声明式拉取固定版本 gVisor 源码树、交叉编译 ARM64/x86_64 原版测试件并导出 `policy.json` |
-| `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO） |
+| `app/src/androidTest/.../{UpstreamHostFixtureTest,UpstreamKernelIsolationTest}.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO）与 `one_sandbox=False` 隔离子项运行器 |
 | [内核装配](../subsystems/kernel/capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
 48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级，这些目标保留真实失败。

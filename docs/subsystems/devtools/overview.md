@@ -33,7 +33,7 @@ flowchart TB
 
 ## 宿主 Fat APE 运行时架构
 
-`devtools/cli/` 由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（Deflate 压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产assetshostdevtools)。
+`devtools/cli/` 由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（ZIP `STORED` 不二次压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 
 | 层 | 源码位置 | 职责 |
 |---|---|---|
@@ -46,7 +46,7 @@ flowchart TB
 
 ## `devtools docker`
 
-`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`），经 `adb forward` 直连设备端 `EngineTrade` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC，冷启动时按需拉起 FGS 并等待 `dockerd` 就绪，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`；本机无 `docker` CLI 且未显式指定 `--context` 时打印 `export DOCKER_HOST=...`），经 `adb forward` 直连设备端 `EngineTrade` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC：启动时直接触发 `am start-foreground-service` 拉起 FGS 并立即建立 `adb forward` 监听，每条客户端连接按需打开 HTTP/2 `CONNECT` 流并在错误时自动重建，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
 
 ---
 
@@ -54,8 +54,8 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
-- `display open` 先由宿主机复用 `adb shell am start -W -n com.github.asl.rosetta/.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将 `Display` 命令交给 `:boss` 内的 `DevToolsCommand`；
-- 主进程 `MainStage` 实现 `@BinderService` 扩展点 `DisplayExtension`，由 `DevToolsExtensions.register` 经 unstable `ContentProviderClient.call()` 注册至 `DevToolsProvider`（通过 `IBinder.linkToDeath` 自动清理死进程、借助 `ContentObserver` + `pingBinder()` 在 `:boss` 重启后自愈补注册）；`DevToolsCommand` 直接通过 `framework/binder` 协程 RPC 调用 `DisplayExtension.open` / `close`，无需额外导出 Activity、清单组件或有序广播。
+- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将命令交给 `:boss` 内的 `DevToolsCommand`；
+- `DevToolsCommand` 经 `DevToolsExtensionRegistry` 协程调用主进程 `MainStage` 注册的 `DisplayExtension`（跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程扩展点](protocol.md#跨进程扩展点devtoolsextensionregistry)）。
 
 ---
 
@@ -80,8 +80,6 @@ flowchart TB
 
 ## `runsc` 命令参考
 
-公开命令是上游 runsc 的子集：`spec`、`do`、`run`、`create`、`start`、`exec`、`port-forward`、`kill`、`state`、`delete`、`pause`、`resume`、`checkpoint`、`restore`、`statefile`、`wait`、`ps`、`usage`、`events`、`read-control`、`write-control`、`update`、`read`、`debug`、`profile`、`trace`、`metric-metadata`、`export-metrics`、`metric-server`、`list`、`features`、`cpu-features`、`flags`、`help platforms`、`help syscalls` 与 `sandboxexec`。
-
 参数分三层，沿用 Go `flag` 兼容的终止与单/双横杠规则：`devtools` 全局选项（仅 `--device`）、`runsc` 全局选项、各子命令选项。`devtools` 解析到第一个非选项参数即停止，其余 argv 原样交给 `runsc`，guest 自己的 `--device` 不受影响。`run`/`create`/`restore` 新建容器 ID 只能含字母、数字与 `_+.-`；带 `:` 的 ID 属于[容器引擎](../engine/overview.md)，查询命令可用它查看引擎容器。
 
 ```sh
@@ -103,31 +101,42 @@ devtools --device emulator-5554 runsc help platforms
 devtools runsc help run
 ```
 
+### 全局选项与退出码
+
 | 参数或命令 | 行为 |
 |---|---|
-| `flags` / `--version` | 本机列出支持的全局选项，或报告 runsc 构建版本与 OCI 规范版本（工作树有改动带 `-dirty`） |
-| `spec --bundle <目录> --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]` | 只在宿主机现有 bundle 目录创建 `config.json`，不连设备、不覆盖已有文件；默认当前目录、cwd `/`、程序 `sh` |
-| `do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数…]` | 用 `spec` 默认配置前台执行，生成临时容器 ID，退出自动清理；rootfs 只读，`/tmp` 可写 |
 | `devtools --device <序列号>` | 置于二级命令前，优先级高于 `ANDROID_SERIAL`；首次 `get-serialno` 后全程固定序列号 |
 | `runsc --network sandbox\|none` | 置于 `runsc` 后、子命令前，写入 OCI `dev.gvisor.flag.network` annotation；冲突或 `--network=host` 报错，见[容器网络](../kernel/network.md#网络模式) |
+| `flags` / `--version` | 本机列出支持的全局选项，或报告 runsc 构建版本与 OCI 规范版本（工作树有改动带 `-dirty`） |
+| 帮助与错误码 | `--help`/`-h`、`help [命令]` 本机退出 0；参数错误退出 2；运行/连接错误退出 1；未支持上游选项明确拒绝 |
+
+### 容器生命周期与文件
+
+| 命令 | 行为 |
+|---|---|
+| `spec --bundle <目录> --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]` | 只在宿主机现有 bundle 目录创建 `config.json`，不连设备、不覆盖已有文件；默认当前目录、cwd `/`、程序 `sh` |
+| `do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数…]` | 用 `spec` 默认配置前台执行，生成临时容器 ID，退出自动清理；rootfs 只读，`/tmp` 可写 |
 | `run [--detach] [--bundle <目录>] <ID>` | 读取宿主机 bundle `config.json` 创建并运行容器；`--detach` 启动成功即返回 0 并保留容器，失败则删除 |
 | `sandboxexec --rootfs <Android 目录> --options <宿主机文件> [--cwd <guest 目录>] -- <程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
-| `create --bundle <目录> <ID>` / `start <ID>` | `create` 创建容器但不执行 init，由 Boss 持为命名顶层 Employee；`start` 启动已创建容器并立即返回 0 |
-| `port-forward [--stream <宿主机 Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
-| `checkpoint` / `restore` / `statefile` | 保存/恢复 checkpoint 镜像（`--image-path` 为 Android 目录）或本机检查镜像头，见 [checkpoint 与 restore](../kernel/checkpoint.md) |
-| `kill [--all] <ID> [信号]` | 向 init 或全部进程发送 Linux ABI 信号（默认 `TERM`） |
+| `create --bundle <目录> <ID>` / `start <ID>` / `delete <ID>` | `create` 创建容器但不执行 init，由 Boss 持为命名顶层 Employee；`start` 启动并立即返回 0；`delete` 清理记录 |
+| `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，覆盖 cwd/env，保留程序自身参数 |
+| `kill [--all] <ID> [信号]` / `pause <ID>` / `resume <ID>` | 向 init 或全部进程发送 Linux ABI 信号（默认 `TERM`），或暂停/恢复容器 |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`（信号退出为 `128 + 信号编号`），CLI 退出码 0 |
+| `checkpoint` / `restore` / `statefile` | 保存/恢复 checkpoint 镜像（`--image-path` 为 Android 目录）或本机检查镜像头，见 [checkpoint 与 restore](../kernel/checkpoint.md) |
+| `port-forward [--stream <宿主机 Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
+| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 经 `SharedReadableChannel` 读取容器内文件原始字节到 stdout（`size=0` 读到 EOF） |
+
+### 诊断、指标与能力查询
+
+| 命令 | 行为 |
+|---|---|
 | `state <ID>` / `list [--quiet] [--format text\|json]` | 查询单个容器 [JSON 状态](#state) 或列出命名顶层 Sentry（`--quiet` 仅输出 ID，JSON 输出 `{id, status, exitCode}` 数组） |
 | `ps [--format table\|json] <ID>` | 查询运行/暂停容器的 guest 进程（按 guest PID 排序）；`json` 输出 PID 数组 |
-| `usage [--full] <ID>` | 输出[容器内存用量](../kernel/capabilities.md#内存文件与用量) JSON |
-| `events [--stats] [--interval <秒>] <ID>` | 立即输出统计 JSON，默认每 5 秒采样；`--stats` 只采一次 |
+| `usage [--full] <ID>` / `events [--stats] [--interval <秒>] <ID>` | 输出[容器内存用量](../kernel/capabilities.md#内存文件与用量)或统计事件 JSON（默认每 5 秒采样，`--stats` 只采一次） |
 | `read-control` / `write-control` / `update --pids-limit <上限>` | 读写或更新 [guest cgroup 控制文件](../kernel/capabilities.md#cgroup-控制) |
-| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 经 `SharedReadableChannel` 读取容器内文件原始字节到 stdout（`size=0` 读到 EOF） |
 | `debug` / `profile` / `trace` | 调 Sentry 日志级别或导出栈/进程表；采集 Go 运行时 profile；管理 [gVisor 事件会话](#流式诊断指标trace-与-events) |
 | `metric-metadata` / `export-metrics` / `metric-server` | 查询指标定义、导出 Prometheus 文本格式指标，或在宿主机回环聚合全设备容器指标 |
 | `features` / `help platforms` / `cpu-features` / `help syscalls` | 查询 OCI 能力常量、支持平台（仅 `asl`）、目标容器宿主 CPU 特征与 `linux/arm64` syscall 兼容表 |
-| `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，覆盖 cwd/env，保留程序自身参数 |
-| 帮助与错误码 | `--help`/`-h`、`help [命令]` 本机退出 0；参数错误退出 2；运行/连接错误退出 1；未支持上游选项明确拒绝 |
 
 bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest 路径仍按原契约解释（宿主路径指向 Android），CLI 不改写成本机路径。信号名和数值采用 **Linux ABI**。
 
@@ -135,7 +144,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### `state`
 
-`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Boss.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（Android Sentry PID）、`annotations` 与 Rosetta 扩展 `exitCode`（`stopped` 时返回）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
+`create`/`run`/`restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Boss.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（仅存活时输出 Android Sentry PID）、`annotations`（非空时输出）与 ASL 扩展 `exitCode`（带 bundle 时始终输出）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id`/`status`/`exitCode`。
 
 #### `spec` 与 `sandboxexec`
 

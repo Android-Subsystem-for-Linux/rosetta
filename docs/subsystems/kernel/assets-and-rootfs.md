@@ -5,7 +5,7 @@
 **容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/mnt.erofs` → `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷与空挂载点由 Bazel 在构建期打包为单一无压缩 16 KiB 块 EROFS 镜像，并由未修改上游 gVisor `fsimpl/erofs` 只读挂入容器。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产镜像（`assets/mnt.erofs` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形与桌面载荷、音频客户端配置模板以及运行期空挂载点目录。另有平级的 `assets/host/devtools` 供宿主机拉取 CLI，以及仅供宿主机 UI 使用的 `assets/fonts/harmonyos-sans/`。
+2. **随 APK 打包的只读运行期资产镜像（`assets/mnt.erofs` → `/mnt/asl/`）**：提供客体初始化程序、私有 glibc、`xta64` 兼容层、图形与桌面载荷、音频客户端配置模板以及运行期空挂载点目录。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
 
 ---
 
@@ -37,7 +37,7 @@ flowchart TB
 | `overlay`（`lowerdir=上层:…:底层`、可选 `upperdir=`、`workdir=`） | `upperdir` 为可写层，`lowerdir` 依次为只读层；无 `upperdir` 时整根只读。`workdir`/`index`/`userxattr` 无作用，其余未知选项报错 |
 | `bind`（`ro`/`rw`/`rbind`） | 单个层目录直接作根 |
 
-- **dentry 缓存**：overlay 保留 4096 个无引用 dentry（[`MaxCachedDentries`](../../development/forks.md#gvisor-补丁系列)），因为下层为不可变镜像快照、上层归本容器独占。真机（YAL-AL10，debug APK，dsh 镜像）对同目录 200 文件轮流 `stat` 由 77 µs 降至 13 µs，目录枚举每项由 9.4 µs 降至 2.0 µs。每个缓存 dentry 在命中该名字的每一层固定一个 decorfs dentry 与宿主 FD（Sentry `RLIMIT_NOFILE = 32768`）。
+- **dentry 缓存**：overlay 保留 4096 个无引用 dentry（[`MaxCachedDentries`](../../development/forks.md#gvisor-补丁系列)），因为下层为不可变镜像快照、上层归本容器独占（配合 `decorfs` `Exclusive` 缓存消除跨层重复回源，详见[文件系统性能](../../results/filesystem.md)）。每个缓存 dentry 在命中该名字的每一层固定一个 decorfs dentry 与宿主 FD（Sentry `RLIMIT_NOFILE = 32768`）。
 - **OCI whiteout**：App UID 无法创建 Linux overlayfs 用的 `0:0` 字符设备，删除 `X` 记为空普通文件 `.wh.X`，由启用 [`OCIWhiteouts`](../../development/forks.md#gvisor-补丁系列) 的 gVisor overlay 解释；不透明目录是 decorfs 属性表中的 `trusted.overlay.opaque`。
 - **init 启动语义**：两种 rootfs 均与上游 runsc 一致：init 工作目录不存在时以 `0755` 创建，再按 `root.readonly` 设为只读；`process.args[0]` 不含 `/` 时按 `process.env` 的 `PATH` 查找。
 
@@ -49,9 +49,11 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Core["guest/{glibc,xta64,init}<br/>erofs_layer + 空 run/*"] --> Packer["//tools/erofs-packer<br/>（go-erofs · 16 KiB 块 · 无压缩）"]
-    Media["guest/graphics + runtime/audio<br/>erofs_layer"] --> Packer
-    Packer --> APK["APK assets/mnt.erofs<br/>（ZIP STORED）"] & Embed["standalone<br/>同源 go:embed"]
+    Core["guest/{glibc,xta64,init}<br/>erofs_layer + 空 run/*"] --> EmbedPack["//runtime/core/sentry/assets:mnt_erofs<br/>（go-erofs · 16 KiB 块 · 无压缩）"]
+    Core --> AppPack["//app:mnt_erofs<br/>（含图形与音频扩展层）"]
+    Media["guest/graphics + runtime/audio<br/>erofs_layer"] --> AppPack
+    AppPack --> APK["APK assets/mnt.erofs<br/>（ZIP STORED）"]
+    EmbedPack --> Embed["standalone<br/>同源 go:embed"]
     APK & Embed --> R["Resources.OpenImageFD()<br/>偏移 0 单一 FD"]
     R --> EROFS["Sentry 未修改上游<br/>fsimpl/erofs 挂载"]
     EROFS -->|"只读挂载"| G["容器 /mnt/asl/<br/>opt/* + 纯空 run/*"]
@@ -61,15 +63,15 @@ flowchart TB
 
 ### 客体载荷清单
 
-全部客体载荷统一由 Bazel 经 `erofs_layer` / `erofs_image` 汇入 `mnt.erofs`（standalone 测试的 `//runtime/core/sentry/assets:mnt_erofs` 与 APK 的 `//app:mnt_erofs` 共用同一套打包规则）：
+全部客体载荷统一由 Bazel 经 `erofs_layer` / `erofs_image` 汇入 `mnt.erofs`：standalone 镜像 `//runtime/core/sentry/assets:mnt_erofs` 只含核心三层与空 `run/` 目录，APK 镜像 `//app:mnt_erofs` 额外纳入图形与音频层：
 
 | 镜像内路径 | 来源模块 | 内容与职责 |
 |---|---|---|
 | `opt/init/` | `//guest/init:payload` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
 | `opt/glibc/` | `//guest/glibc:payload` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
 | `opt/xta64/` | `//guest/xta64:payload` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
-| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl-*`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
-| `opt/audio/` | `//runtime/audio/native:guest_payload` | ALSA 与 PipeWire 客户端只读配置模板 |
+| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl-{egl,gbm,vulkan}.so`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 ARM64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/audio/` | `//runtime/audio/native:guest_payload`（随 `//app:mnt_erofs` 引入） | ALSA 与 PipeWire 客户端只读配置模板 |
 | `run/{display,pulse,xdg}/` | `erofs_image.empty_dirs` | 原生 `0555` 只读纯空挂载点目录 |
 
 ### `Resources` 接口、AppFuse 单 FD 交付与回退
@@ -94,8 +96,8 @@ sequenceDiagram
             Note over U: 保留匿名副本 FD
         end
     end
-    U-->>S: AIDL 返回 dup，接收端 detachFd
-    S->>S: VFS.MountDisconnected(erofs, ifd=<fd>)
+    U-->>S: Binder RPC 返回 dup，接收端 detachFd
+    S->>S: VFS.MountDisconnected(erofs, ifd=fd)
     S->>E: 映射容器内 /mnt/asl/* ELF/SO 时捐出单一 EROFS 镜像 FD
     E->>K: 直接按镜像内偏移 mmap
 ```
@@ -110,8 +112,9 @@ sequenceDiagram
 
 ## 宿主工具资产与 UI 字体
 
-- **`assets/host/devtools`**：与 `mnt.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，Deflate 压缩打入 APK，不进入 `mnt.erofs`、`go:embed` 或容器 `/mnt/asl/`）。
+- **`assets/host/devtools`**：与 `mnt.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入 APK，不进入 `mnt.erofs`、`go:embed` 或容器 `/mnt/asl/`）。
 - **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 `mnt.erofs` 或容器。
+- **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/bridge.js`（WebView 同源桥接脚本）与 `assets/licenses/`（第三方开源许可证归档）。
 
 `DevToolsProvider`（`:boss` 进程）提供三条路由：
 

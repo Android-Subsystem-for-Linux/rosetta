@@ -12,7 +12,7 @@ flowchart TB
     Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
     Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
     Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
-    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · renderD128 · video0"]
+    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · /dev/dri/* · /dev/input/event0..3 · /dev/video0"]
 ```
 
 ## 根挂载
@@ -24,7 +24,7 @@ flowchart TB
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
     Root --> Loader["容器 /mnt/asl"]
-    Src["Sentry 源命名空间<br/>&lt;dataDir&gt;/assets"] -->|整个资源根只读挂载| Loader
+    Src["EROFS 镜像<br/>assets/mnt.erofs · r.resourceMount"] -->|整个资源根只读挂载| Loader
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
@@ -99,14 +99,17 @@ OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多
 
 ## 虚拟设备节点
 
-Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备（位于 `runtime/core/sentry/pkg/sentry/extensions/`）：
+Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备（位于 `runtime/core/sentry/pkg/sentry/extensions/`；`virtgpu`、`vinput`、`v4l2` 复用公共层 `extensions/internal/hostdev/` 承载 `SeqpacketClient`、sysfs 目录构造器与 `sync_file`/FD 导出）：
 
 | 节点 | 用途与开启条件 | 详细文档 |
 |---|---|---|
 | `/dev/shim` | A64 → x64 执行映像设备（始终注册） | [`/dev/shim` 执行接口](../execution/x64-compat.md#devshim-执行接口) |
 | `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
-| `/dev/dri/renderD128` | VirtIO-GPU DRM 渲染节点（字符设备 `226:128` 及只读 `/sys/dev/char/226:128` 拓扑，按 `dev.asl.virtgpu.socket` 注解启用） | [显示与图形架构](../media/architecture.md) |
+| `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（字符设备 `226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 `NETLINK_KOBJECT_UEVENT` 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示与图形架构](../media/architecture.md) |
+| `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（字符设备 `13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接派生 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../media/wayland.md) |
 | `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0`、`/sys/dev/char/81:0` 及 `/sys/class/video4linux/video0`；当 `dev.asl.virtgpu.socket` 非空且 `virtgpu.QueryHostCaps` 探测到宿主具备 `HasVideoDecode` 能力时，自动派生同目录 `video` socket 路径启用） | [硬件视频解码](../media/video.md) |
+
+启用图形显示时，`boot/mounts.go` 还在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput` 自动枚举 DRM 与 `evdev` 节点。
 
 ## NT 同步设备
 
@@ -174,11 +177,11 @@ flowchart TB
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| asl 共享协议区 | Sentry `CreateMemFD`，单一连续 `ProtocolBytes` 布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后回收，可增长，不加内容 seal |
+| asl 共享协议区 | 在 `Platform` 共享 `pgalloc.MemoryFile`（`"asl-memory"`，普通可增长 memfd，不加 seal）中为每个 `AddressSpace` 分配固定 `ProtocolBytes`（`0x80B000`）区间，连同 `ProtocolFileOffset` 经 `IExecutor.attach` 一次交付 executor 作为引导条目 | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后归还区间 |
 | guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
 | sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
-| [共享内存字节流](../ipc/binder.md#共享内存字节流sharedbytestream) | Sentry 创建固定大小的 memfd，随流的控制 FD 一次交付 Android 消费方 | 一次输出一个环，结束或取消后随 FD 和映射释放 |
+| [共享内存字节通道](../ipc/binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) | Sentry 创建固定大小的 memfd，随流的控制 FD 一次交付 Android 消费方 | 一次输出一个环，结束或取消后随 FD 和映射释放 |
 | DBT 持久缓存 | 普通文件，`code_cache/shim/<group>/` 下按代追加的数据与索引，由 executor 的 Rust 缓存线程读写，见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件) | 不是 memfd：进程内只留键表，包内容留在页缓存由各 executor 共享；命中后在本进程 Arena 发布再执行 |
 | decorfs / stdio | 真实普通文件 / 流 FD | 保留真实文件语义，不视为内存降级 |
 

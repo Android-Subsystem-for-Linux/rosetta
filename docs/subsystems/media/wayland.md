@@ -19,7 +19,7 @@ flowchart TB
     end
     subgraph Agent["asl-guest-agent（0% 空闲 CPU）"]
         L1["--session-broker<br/>最小 org.freedesktop.login1 + TakeDevice"]
-        BR["--desktop / --kwin-im / --ibus<br/>IME · 双向剪贴板 · 防休眠 · XIM"]
+        BR["--desktop / --kwin-im / --ibus<br/>IME · 光标/遮挡 · 双向剪贴板 · 输出管理 · XIM"]
     end
     Compositors --> DRM & INP & SYS
     Compositors <--> L1 & BR
@@ -35,7 +35,8 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 | **设备与主控** | `/dev/dri/card0`（`226:0`，`DRM_IOCTL_SET_MASTER`/`DROP_MASTER`、`GETMAGIC`/`AUTH_MAGIC`、`Epollable` 异步事件队列）与 `/dev/dri/renderD128`（`226:128`）同挂于 `/sys/devices/platform/virtio_gpu/drm/`，共享 GEM/PRIME/syncobj 表 |
 | **拓扑与平面** | 1× `Connector`（`DSI-1`，连接状态、双方向标准模式列表 `(w, h)` 首选 + `(h, w)` 次选、128 字节标准 EDID 1.4、`DPMS`、`link-status`、`panel orientation`）、1× `Encoder`、1× `CRTC`（`ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR`、`DRM_EVENT_FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE`）、4× `Plane`（1 `Primary` + 2 `Overlay` + 1 `Cursor`，含 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X`/`Y` 与 `IN_FORMATS` 硬件探测格式表） |
 | **初始模式** | `DisplayTrade` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
-| **动态旋转与缩放热插拔** | 显示尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE` 标志）与 `AgentBridge` `DisplayConfig` 通知客体：对于绑定了标准 Wayland `zwlr_output_manager_v1` 的 wlroots 合成器（如 Phosh/`phoc`、`sway`、`labwc`），`asl-guest-agent` 直接在 `DSI-1` 上原地切换已宣告的横竖屏模式与 1/120 量化缩放，同时 Sentry 保持 `link-status = Good (0)` 避免 wlroots 执行 `disconnect_drm_connector` 拆毁活跃输出；对于未启用 `zwlr_output_manager_v1` 的合成器（如 KWin/Mutter），Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 上按标准 Linux DRM 语义置位 `link-status = Bad (1)`（待下次 `ALLOW_MODESET` 原子提交自动清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 字节二进制头 + `0xfeedcafe` 魔数 + MurmurHash2 哈希 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
+| **动态旋转（wlroots 原地切换）** | 屏幕尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE`）与 `AgentBridge` `DisplayConfig` 通知客体：绑定 `zwlr_output_manager_v1` 的合成器（Phosh/`phoc`、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 上原地切换横竖屏模式与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 避免拆毁活跃输出 |
+| **动态旋转（KWin / Mutter 热插拔）** | 未启用 `zwlr_output_manager_v1` 的合成器由 Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 置位标准 DRM `link-status = Bad (1)`（下次 `ALLOW_MODESET` 提交清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 B 二进制头 + `0xfeedcafe` + MurmurHash2 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
 | **缓冲零拷贝与 2D Dumb** | 3D/视频 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `VideoFrameStore` 零拷贝直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
@@ -53,7 +54,7 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 
 ## 软键盘输入框避让（自动抬升与原生安全区）
 
-当 Android 软键盘及底部辅助键栏（`DisplayExtraKeysBar`）展开时，显示栈根据客体桌面能力自动选择零重排的宿主 GPU 视口垂直抬升（120 Hz 平滑过渡，触控坐标自动反向对齐）或客体合成器原生 `exclusive_zone` 工作区收缩，避免输入框与光标被遮挡：
+当 Android 软键盘及底部辅助键栏（`DisplayExtraKeysBar`）展开时，显示栈根据客体桌面能力自动选择零重排的宿主 GPU 视口垂直抬升（首帧贴合、光标移动 120 ms 平滑过渡，触控坐标自动反向对齐）或客体合成器原生 `exclusive_zone` 工作区收缩，避免输入框与光标被遮挡：
 
 | 客体环境 / 协议 | 光标定位与避让机制 | 宿主视口行为 |
 | --- | --- | --- |
@@ -66,21 +67,21 @@ Android 侧基于 Jetpack `GameActivity` 4.4.2 与纯 Rust 引擎 `runtime/displ
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 
-`guest/graphics/agent/` 编译为单一静态友好纯 Rust 二进制 `/mnt/asl/opt/graphics/bin/asl-guest-agent`，通过 `contracts/proto/asl/display/agent.proto`（4 字节长度前缀帧）直连 `/mnt/asl/run/display/agent`，全部事件循环基于 `eventfd` + `poll()` 实现 **0.00% 空闲 CPU**：
+`guest/graphics/agent/` 编译为单一静态友好纯 Rust 二进制 `/mnt/asl/opt/graphics/bin/asl-guest-agent`，通过 `contracts/proto/asl/display/agent.proto`（4 字节长度前缀帧）直连 `/mnt/asl/run/display/agent`，基于单线程 Tokio（D-Bus / IBus / 宿主 Protobuf I/O）与专用 `eventfd` + `poll()` 线程（Wayland / XIM）实现 **0.00% 空闲 CPU**：
 
 | 子模式 | 协议与职责 | 适用场景 |
 | --- | --- | --- |
 | `--session-broker` | 在容器级 system D-Bus 注册最小 `org.freedesktop.login1`（`Manager`/`Seat`/`Session`、`TakeControl` 与限定白名单 `/dev/dri/card0` + `/dev/input/event0..3` 的 `TakeDevice`），生成 `/run/systemd/{seats,sessions,users}` 与 `/run/systemd/journal/stdout` 流转发（不创建 `/run/systemd/system`） | 所有无 systemd 容器内的 `libseat` / `wlroots` / `KWin` / `Mutter` 会话引导 |
-| `--desktop=phosh` / `generic` | 绑定 `zwp_input_method_manager_v2`（IME 焦点、预编辑、UTF-16→UTF-8 删字、提交，经单在途提交队列、纯提交合并与 `wl_display.sync` 屏障防合成器 `done` serial 竞态丢字，仅在状态变化时上报宿主）+ `zwp_input_popup_surface_v2` 全屏透明光标探测 / `zwlr_layer_surface_v1` 底部独占区回退 + `zwp_virtual_keyboard_manager_v1`（无 text-input-v3 表面回退）+ `zwlr_output_manager_v1`（横竖屏原地模式切换与 1/120 量化缩放，并经 `OutputManagerState` 上报宿主）+ `ext_data_control_v1`/`zwlr_data_control_v1` 双向剪贴板 + `sm.puri.OSK0`（Phosh 软键盘开关）+ 内嵌纯 Rust XIM 服务（`@im=asl` 含根坐标光标追踪） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
+| `--desktop=phosh` / `generic` | **IME**：`zwp_input_method_manager_v2`（单在途提交队列、纯提交合并与 `wl_display.sync` 屏障防 `done` serial 竞态）、`zwp_input_popup_surface_v2` 光标探测 / `zwlr_layer_surface_v1` 独占区回退、`zwp_virtual_keyboard_manager_v1`；<br/>**输出与系统**：`zwlr_output_manager_v1` 原地切模、`ext/zwlr_data_control_v1` 双向剪贴板、`sm.puri.OSK0` 软键盘开关与内嵌纯 Rust XIM（`@im=asl` 含根坐标光标追踪） | Phosh（`phoc`）、Sway、Hyprland、labwc 等 wlroots 合成器 |
 | `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；`asl-ime.desktop`（`X-KDE-Wayland-VirtualKeyboard=true`）由 KWin 按私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，以 `zwp_input_method_v1` + 透明 `zwp_input_panel_v1` + KWin 6 脚本 `asl-cursor-tracker.js` 直连 `AgentBridge` 桥接 Android 输入法与光标坐标 | Plasma Mobile / `kwin_wayland` |
-| `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑、提交与光标位置上报）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成舞台尺寸、剪贴板与防休眠同步 | GNOME Shell / `mutter` |
+| `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `/mnt/asl/opt/graphics/share/ibus/component/asl-ime.xml` 驱动 `--ibus` 引擎（中文/Emoji 预编辑、提交与光标位置上报）；GNOME Shell 扩展 `asl-bridge@asl.local` 通过会话总线 `org.asl.DisplayBridge` 完成舞台尺寸、双向剪贴板与手动软键盘开关同步（抑制 GNOME 内置软键盘并转发至宿主） | GNOME Shell / `mutter` |
 
 ## 桌面启动脚本
 
 使用随包提供的统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动任意原生桌面，脚本自动完成：
 
 1. 启动容器内独立 `dbus-daemon --system`（通过 `/run/asl/system-dbus.conf` 放行非 root 会话调用 `org.freedesktop.login1`）与 `asl-guest-agent --session-broker`（按 `ASL_SESSION_UID` 生成匹配的 `/run/systemd/{seats,sessions,users}`）并等待 `org.freedesktop.login1` 就绪；
-2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env` 物理挖孔/圆角安全区：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
+2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env`（物理挖孔安全区与宿主时区 `ASL_HOST_TZ`，未设 `TZ` 时自动导出）：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
 3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）与 `kscreenlockerrc`（禁用自动锁屏）或 GNOME Shell 扩展/IBus 输入源；若设置 `ASL_SESSION_USER`（如 `user`），调整 `XDG_RUNTIME_DIR` 与配置目录属主并通过 `setpriv --reuid --regid --init-groups` 降权后，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。容器声明 `--label dev.asl.allow-suid=true` 时允许非 root 会话内免密使用 `sudo`。
 
 常用启动方式示例（容器需带 `--label dev.asl.display=true`）：

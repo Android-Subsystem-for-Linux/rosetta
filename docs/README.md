@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 52 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 51 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -85,7 +85,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [decorfs 概览与语义](subsystems/storage/overview.md) | 宿主 VFS 能力边界、虚拟所有权、DAC 临时权限适配与硬链接模拟（l2s） |
-| [decorfs 内部架构与 VFS 实现](subsystems/storage/internals.md) | `filesystem/` 存储布局、并发协调锁层次、崩溃恢复协议与 Sentry 原生 VFS 热路径 |
+| [decorfs 内部架构与 VFS 实现](subsystems/storage/internals.md) | `AFS2`/`AFM2` 存储布局、无全局锁并发协调、两级 Scrub 修复与 Sentry `Exclusive` VFS 缓存 |
 
 ### 3.6 指令翻译与 x64 兼容（`subsystems/execution/`，7 篇）
 
@@ -105,7 +105,7 @@ flowchart TB
 |---|---|
 | [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayTrade`、独占虚拟 DRM/KMS、4 节点 `evdev`、多线程 Kumquat GPU 与 Tier 1/2 原生呈现 |
 | [原生桌面、输入法与剪贴板接入](subsystems/media/wayland.md) | 虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent`（Phosh / Plasma Mobile / GNOME Shell / XIM）与桌面会话 |
-| [客体渲染栈](subsystems/media/rendering.md) | `libasl-{egl,gbm,gles,vulkan}.so`、Mesa Zink、MobileGlues、Box64 x64 隔离与静态 TLS 门禁 |
+| [客体渲染栈](subsystems/media/rendering.md) | `libasl-{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、Box64 x64 隔离与静态 TLS 门禁 |
 | [硬件视频解码](subsystems/media/video.md) | `VideoServer`、Android `MediaCodec` + `AImageReader` 零拷贝管线与客体 V4L2/VA-API 驱动 |
 | [音频系统](subsystems/media/audio.md) | `AudioTrade` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track 与焦点状态机 |
 

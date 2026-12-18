@@ -26,11 +26,11 @@ flowchart TB
 | 持久缓存 | 以普通应用 UID 读写；源码与编译条件只用于正确性匹配，不是容器之间的安全凭证 |
 | guest 访存 | 不做逐访存指针校验，也不增加代理线程、内核通知或新的 syscall 虚拟化协议 |
 
-## 网络
+## 网络与宿主机接入
 
-guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用的防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 访问不到只监听 Android 回环地址的服务，但能访问设备局域网地址上的服务。发布端口缺省监听 Android 的 `127.0.0.1`，设备上的任何 App 都能连接；监听 `0.0.0.0` 会暴露到局域网。机制见[容器网络](../subsystems/kernel/network.md)。
-
-Docker API 的[隧道](../subsystems/engine/overview.md#docker-api)按 SO_PEERCRED 只接受 App UID、root 与 shell UID，能用 adb 连接设备的人就能完全控制 dockerd 与所有容器，与本机 Docker 的 docker 组相同。
+- **容器出网与端口发布**：guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 无法访问仅监听 Android 回环的服务，但能访问设备局域网地址上的服务。`runsc`/网关发布端口缺省监听 `127.0.0.1`（设备上的任意 App 可连入）；Docker Engine 自身缺省监听 `0.0.0.0`（及 `[::]`），仅在 Rosetta App 启动后由 `DashboardStartupTasks` 自动向 `daemon.json` 写入 `"ip": "127.0.0.1"` 收敛至回环（未打开 App 直接用 `devtools docker` 或手动移除该字段时，未指定宿主 IP 的 `-p` 会暴露到局域网）。机制见[容器网络](../subsystems/kernel/network.md)。
+- **内置 Arcane WebUI（`127.0.0.1:3552`）**：仅监听本机回环地址，本机其他 App 虽可发起 TCP 连接，但需要 `files/arcane-secrets.json` 中的随机管理员凭据认证，且 `window.rosettaBridge` 仅对内置 WebView 内的本机同源开放。
+- **宿主机工具与 Docker API**：Docker API [隧道](../subsystems/engine/overview.md#docker-api)按 `SO_PEERCRED`、`:boss` 的导出 `DevToolsProvider` 按 `Binder.getCallingUid()` 均仅放行 App UID、root（0）与 shell UID（2000），且每条 `adb reverse` h2c gRPC 流要求一次性随机令牌 `x-asl-token` 鉴权。能用 adb 连接设备的人即可完全控制 dockerd 与所有容器，信任边界等同本机 Docker 的 `docker` 组。
 
 ## 拒绝表
 
@@ -45,7 +45,7 @@ flowchart TB
 | 拒绝调用 | 理由 |
 |---|---|
 | execve / execveat | executor 不执行宿主程序；guest exec 由 Sentry 实现 |
-| clone / clone3（及相应 ABI 的 fork/vfork） | 执行线程不创建宿主进程或线程；线程由未加新过滤的管理线程创建 |
+| clone / clone3（AArch64 上 fork/vfork 均经由 clone） | 执行线程不创建宿主进程或线程；线程由未加新过滤的管理线程创建 |
 | ptrace / process_vm_writev | DBT 不需要这些宿主操控能力 |
 | process_vm_readv 的其他目标 PID | 只允许同 PID 的冷取码；读取失败或短读交给取指故障处理 |
 | kill / tkill；tgkill 的其他目标进程 | 保留本进程线程间的 tgkill 中断，不控制其他宿主进程 |

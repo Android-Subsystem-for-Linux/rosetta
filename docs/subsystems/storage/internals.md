@@ -32,6 +32,7 @@
 | `40` | `u64[4]` | `dacPending`：标记该桶存在进行中的临时 DAC 补位记录 |
 | `72` | `u32` | `capTotal`：全局携带 `security.capability` 的槽总数（为 0 时写入热路径直接跳过能力清除） |
 | `76` / `80` | `u32` / `u32` | `l2sConverting` / `l2sConvertSeq`：首次 l2s 转换期间的非零标志与单调序号 |
+| `84` | `u32` | `renameEpoch`：每次 `Rename` 前后各递增一次的单调纪元，供 `Scrub` 防止遍历期间并发改名导致误删 |
 | `88` | `u64` | `lastScrub`：最近一次完整 `Scrub` 的 Unix 秒级时间戳 |
 | `96` | `u16[256]` | `bucketCap`：各桶携带 `security.capability` 的槽数（两项打入 32 位字 CAS 更新） |
 | `608` | `u32[256]` | `generation`：`m` 的换代计数 |
@@ -86,7 +87,8 @@ flowchart TB
 |---|---|---|
 | 默认 `0:0` 文件/目录创建（无旧槽） | **零 `flock`** | 直接在目标名执行宿主 `openat`/`mkdirat`/`mknodat`/`symlinkat`，仅 umask 裁切时补 `chmod`，经 1 ns `created` 位图或无锁 `observe` 确认无旧槽即返回 |
 | 非默认 owner 创建或复用旧槽 `ino` | 仅子桶 EX | 不锁父桶、不写临时暂存文件、不做二次 `renameat2` |
-| `Rmdir` / 普通非 l2s `Unlink` / `Rename` | **零 `flock`** | `Rmdir` 与 `RENAME_EXCHANGE` 直调宿主 syscall；普通 `Unlink`/`Rename` 经 `statx` 确认非托管软链接后直接执行，若 `Nlink > 1` 仅原子递增 `attrEpoch`；与罕见首次 l2s 转换通过 `l2sConverting`/`l2sConvertSeq` 无锁协调 |
+| `Rmdir` / 普通单链（`Nlink == 1`）非 l2s `Unlink` / `Rename` | **零 `flock`** | `Rmdir` 与 `RENAME_EXCHANGE` 直调宿主 syscall；非托管软链接且 `Nlink == 1` 时直接执行（`Rename` 前后各递增一次 `renameEpoch`），与罕见首次 l2s 转换通过 `l2sConverting`/`l2sConvertSeq` 无锁协调 |
+| 原生硬链接（`Nlink > 1`）非 l2s `Unlink` / `Rename` | 参与桶按升序 EX | 锁内重做 `statx` 核验后执行删除或覆盖并递增 `attrEpoch`（`Rename` 同步递增 `renameEpoch`） |
 | 目录枚举 `ReadDir` | **零 `flock`、普通项零 `statx`** | 直接消费 `getdents64` 返回的 `d_ino` 与 `d_type`，仅遇到 `DT_LNK` 时栈缓冲 `readlinkat` 判断是否为托管 l2s 别名 |
 | 普通写入 `DropCapability` | **零 `flock`、零观察** | `capTotal == 0 || bucketCap[b] == 0` 时一次原子读直接返回 |
 | `chown` / `setxattr` / `chmod` / 临时 DAC | 仅目标 inode 桶 EX | 变更完成后递增 `attrEpoch[b]`，通知跨挂载缓存 |
@@ -110,9 +112,9 @@ flowchart TB
 | 阶段 | 触发时机 | 修复与维护内容 |
 |---|---|---|
 | **Quick Scrub** | 每次 `OpenHost` 自动执行 | 全部使用非阻塞 `LOCK_EX \| LOCK_NB` 探测，绝不干扰存活写者：清理死转换者遗留的 `l2sConverting`；补偶奇数 `lease` 并删除对应桶残留的 `m.new`；按 `state.dacPending` 位图恢复 `<桶>/dac` 记录的临时权限 |
-| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（上次发生过崩溃恢复或距上次 Scrub 超过 24 小时），或显式调用 | 1. 扫描前记录 256 个桶的 `beforeAttr[b]`；<br/>2. 遍历 `roots`（跳过 `filesystem/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数；<br/>3. 按桶取 EX：若 `attrEpoch[b] == beforeAttr[b]`（遍历期间该桶无并发元数据写入），则安全删除无软链接引用的孤儿 `<桶>/<object_id>`、校准偏高/偏低/缺失的 `links` 计数、剪枝不再存活的元数据死槽；<br/>4. 校验并重算全局 `capTotal` 与每桶 `bucketCap`；<br/>5. 对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 压缩 |
+| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（上次发生过崩溃恢复或距上次 Scrub 超过 24 小时），或显式调用 | 1. 扫描前记录 `beforeRename = state.renameEpoch` 与 256 个桶的 `beforeAttr[b]`；<br/>2. 遍历 `roots`（跳过 `filesystem/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数；<br/>3. 按桶取 EX：仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（遍历期间无并发改名且该桶无元数据写入），才安全删除孤儿 `<桶>/<object_id>`、校准 `links` 计数、剪枝死槽；<br/>4. 校验并重算全局 `capTotal` 与每桶 `bucketCap`（`renameEpoch` 未变时推进 `lastScrub` 并清除崩溃标记）；<br/>5. 对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 压缩 |
 
-在线保护机制：因为每个桶在遍历前记录了 `beforeAttr[b]`，而所有新槽创建、l2s 转换与链接变更都会递增 `attrEpoch[b]`，即使在有并发写入时调用 `Scrub`，发生过写入的桶也会自动跳过当轮破坏性剪枝与孤儿删除，只做安全的租约/能力重算与压缩。
+在线保护机制：遍历前记录全局 `beforeRename` 与每桶 `beforeAttr[b]`；所有改名都会递增 `renameEpoch`，新槽创建、l2s 转换与链接变更都会递增 `attrEpoch[b]`。即使在有并发写入或改名时调用 `Scrub`，受影响的桶也会自动跳过当轮破坏性剪枝与孤儿删除，只做安全的租约/能力重算与压缩。
 
 ---
 
@@ -124,9 +126,9 @@ flowchart TB
 
 | 挂载来源 | 缓存模式 | dentry 缓存上限 | 缓存内容与新鲜度保障 |
 |---|---|---|---|
-| OCI 单目录 rootfs | `Exclusive` | 2048 正 dentry + 每目录 1024 负 dentry | 跳过 `revalidatePath`/`revalidateOne`；缓存正/负 dentry、inode 元数据、`dirents`/`childrenSet` 与完整 xattr（含 `hasXattrs == false` 空态）；每次访问前通过 1 ns `inode.attrEpoch != state.attrEpoch[b]` 检查跨挂载/跨容器修改，失配时自动回源刷新；`AT_STATX_FORCE_SYNC` 强制回源 |
+| OCI 单目录 rootfs | `Exclusive` | 2048 正 dentry（只读 rootfs 为 1000）+ 每目录 1024 负 dentry | 跳过 `revalidatePath`/`revalidateOne`；缓存正/负 dentry、inode 元数据、`dirents`/`childrenSet` 与完整 xattr（含 `hasXattrs == false` 空态）；每次访问前通过 1 ns `inode.attrEpoch != state.attrEpoch[b]` 检查跨挂载/跨容器修改，失配时自动回源刷新；`AT_STATX_FORCE_SYNC` 强制回源 |
 | Overlay 可写上层 | `Exclusive` | 2048 正 dentry + 每目录 1024 负 dentry | 同上，本地 `Create`/`Mkdir`/`Unlink`/`Rename`/`SetXattr`/`Write` 同步维护内存元数据、目录快照与负缓存 |
-| Overlay 只读下层 | `Exclusive` | 1024 正 dentry + 每目录 1024 负 dentry | 与上层 overlay 的 4096 合并缓存配合，避免多层叠加耗尽 `RLIMIT_NOFILE = 32768`；overlay 每次目录查找查询 `trusted.overlay.opaque` 直接命中内存空 xattr 缓存，零宿主调用 |
+| Overlay 只读下层 | `Exclusive` | 1000 正 dentry + 每目录 1024 负 dentry | 与上层 overlay 的 4096 合并缓存配合，避免多层叠加耗尽 `RLIMIT_NOFILE = 32768`；overlay 每次目录查找查询 `trusted.overlay.opaque` 直接命中内存空 xattr 缓存，零宿主调用 |
 | OCI bind 挂载 | `Shared` | 1000 正 dentry（不缓存负 dentry / dirents / xattr） | 保持逐级 `revalidatePath` 与实时宿主属性读取，确保与宿主或其他容器共享目录即时可见；本地写入同时递增 `attrEpoch` 使别名 `Exclusive` 挂载即时感知 |
 
 ### 数据句柄与映射边界
@@ -157,7 +159,7 @@ Sentry 之外准备和清理 guest 文件的组件（容器引擎镜像解层、
 | `dentry.go` / `inode*.go` / `host_inode.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、数据句柄与映射 |
 | `vfs_*.go` / `xattr_vfs.go` / `revalidate.go` | 路径解析、正/负 dentry 缓存、xattr 缓存、Shared 重验证与名字变更 |
 | `regular_*.go` / `handle.go` / `directory.go` / `special_file.go` | 普通数据 I/O、共享数据句柄、目录快照缓存、宿主流 |
-| `host_*.go` / `links.go` | 桶锁、无锁观察、单步创建、快路径删除/改名/枚举、DAC 适配与 l2s |
+| `host_*.go` / `links.go` | 桶锁、无锁观察、单步创建、快路径删除/改名/枚举、命名管道非阻塞打开与 `POLLHUP` 感知（`host_named_pipe.go`）、DAC 适配与 l2s |
 | `store.go` / `metadata_*.go` / `state_page.go` / `scrub.go` | `AFS2` 状态页、`AFM2` 双副本桶表与压缩、Quick Scrub 与全量 `Scrub` |
 | `save_restore.go` / `restore_deleted.go` | checkpoint 的保存（自动剥离负 dentry）与恢复 |
 

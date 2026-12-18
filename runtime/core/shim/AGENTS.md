@@ -16,16 +16,17 @@
 
 ## 运行能力与依赖
 
-- shim 承担完整框架运行能力：mimalloc 分配器、android_logger/log 日志、NDK Binder（`libbinder_ndk` API 29）`IExecutor` 服务端、NDK/Linux 基础 API、Artifact 序列化与持久复用。
-- 全局分配器通过 `//framework/mimalloc` 动态链接独立 `libmimalloc.so`（macOS/Linux 单测同步走 `.dylib`/`.so`），不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。
+- shim（Cargo crate `shim`，Android 产物 `libasl.core.shim.so`）承担完整框架运行能力：mimalloc 分配器、zstd 字典压缩、android_logger/log 日志、NDK Binder（`libbinder_ndk` API 29）`IExecutor` 服务端、NDK/Linux 基础 API、Artifact 序列化与持久复用。
+- 全局分配器通过 `//framework/mimalloc` 动态链接独立 `libmimalloc.so`，持久缓存字典压缩通过 `//framework/zstd` 动态链接独立 `libzstd.so`（macOS/Linux 单测同步走 `.dylib`/`.so`），不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。
 - 原生基础 API 优先复用 libc/rustix，NDK API 优先 ndk/ndk-sys；只有缺失的声明才扩展现有 bindgen 或最小 C ABI 声明，不重复生成已有定义。Rust 与 Kotlin 之间的绑定必须保持使用 UniFFI（任何情况下都不得移除 `shim` 层的 UniFFI）；JNA 仅用于经 `//framework/compat/jna`（`LibAndroid`、`LibBinderNdk`）直接调用 Android 系统 NDK C 库函数（如 `libandroid.so` 的 `ANativeWindow_*` 与 `libbinder_ndk.so` 的 `AIBinder_*`）。`IExecutor` NDK Binder 服务端由单一 `IExecutor.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `BnExecutor`，并通过 `cxx.rs`（`#[cxx::bridge]`）对接 Rust `EndpointState`；对宿主 `ExecutorTrade` 经 UniFFI 导出 `create_executor_binder`（Kotlin 拿到 `+1` `AIBinder*` 地址后再经 `//framework/compat/jna` 的 `LibBinderNdk.toJavaBinder` 调用 `libbinder_ndk.so` 翻转为 `IBinder`，Go 与 Rust 两侧均不导出手工 JNI 函数）。跨进程 Binder 只传代理引用，不传原生堆指针。
 - 源码、操作、解码、发射与恢复层禁止 `unsafe`；原生效果只在 `runtime`。
 
 ## DBT 持久缓存
 
 - DBT 持久缓存是 `code_cache/shim/` 下按代追加的共享 `mmap` 表与数据文件（`SHC3`：`meta` + `<代>.table` + `<代>.data`），由 shim 的 Rust 代码直接读写，不经 Kotlin，供同一 App 的 executor 按源码与编译条件无锁零拷贝复用；冷入口支持 `Block::scan` 前置 16 B 前缀快速探测与精确键校验，后台写入用目录 `flock` 串行化并两代分段淘汰。
-- `build.rs` 的编译器指纹决定磁盘缓存 group：新增或移动发射器相关源码时，确认它们仍被指纹覆盖；只服务测试的代码放在 `tests` 目录，不进入指纹。
+- `build.rs` 的编译器指纹决定磁盘缓存 group：新增或移动发射器相关源码（含 `.rs`、`.S` 与 `dict.zstd`）时，确认它们仍被指纹覆盖；只服务测试的 `tests` 目录或 `tests.rs` 文件不进入指纹。
 
 ## 验证
 
 - 热路径改动必须有能逐条检查翻译结果并实际执行的设备探针。
+- 新增 x64 指令/边界/缺页设备测试统一复用 `src/runtime/tests/x64_fixture` 测试夹具驱动，不重复编写 BRK/保护页脚手架。

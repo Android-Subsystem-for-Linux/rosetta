@@ -1,6 +1,6 @@
 # 故障与中断恢复
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [shim 概览](overview.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [术语表](../../guide/glossary.md)
 
 一条 guest 指令可能展开成多条 A64 指令。发生故障或控制通知时，shim 根据实际原生 PC 重建 guest 寄存器、逻辑 PC 和已提交的副作用。普通指令通常恢复到执行前或完成后；REP、状态保存和掩码写入允许部分进度，规则见下文。
 
@@ -23,7 +23,7 @@ flowchart TB
 | 整数访存读取成功 | 整数二元 ALU 与 CMOV 在读取成功后使用已经捕获的值完成结果，不再次读取 guest 内存 |
 | 纯整数计算中断 | 可从尚未覆盖的输入完成计算；不把这条规则用于会故障的访问或原子操作 |
 | SIMD / 向量指令 | 与 `DIV`、`x87`、`FXRSTOR` 和 256 位 VEX 一致：提交架构状态前（含向量访存读取之后）遇到异步通知均按原指令 PC 重启；涉及多状态提交（向量/高 128 位 + MXCSR、GPR + MXCSR、RFLAGS + MXCSR）时，仅在全部结果已在临时寄存器算完后登记零数学计算的纯提交记录（`FpResult`、`ToInteger`、`FlagsAndStatus`），避免中途留下部分提交状态 |
-| 冷路径 Rust Helper | x87、`PCMP*STR*`、标量 SHA、128÷64 长除法、`PDEP`/`PEXT` 与 `CPUID` 的 guest 访存全部留在 Arena（`FSTP`/`FISTP`/`FISTTP` 先写 guest 内存成功后再提交弹栈与状态字），纯计算经 `ADR x16; LDR x17, [x28, #HELPERS]; BR x17` 进入 `shim_helper_trampoline`（不写 `x18`/`x29`/`x30`，保存全部 GPR、`q0–q16`、`NZCV`、`FPCR`/`FPSR` 并切回宿主 `x18` 与 `FPCR`）。返回前在登记于 `asm::bridge_abort` 的 `shim_helper_window` 检查 `Frame.pending`；异步通知落入 Helper 或该窗口时由 `shim_helper_abort` 写回精确 Arena 续点并按该续点恢复表完成离场 |
+| 冷路径 Rust Helper | x87、`PCMP*STR*`、标量 SHA、128÷64 长除法、`PDEP`/`PEXT` 与 `CPUID` 的 guest 访存全部留在 Arena（`FSTP`/`FISTP`/`FISTTP` 先写 guest 内存成功后再提交弹栈与状态字）。纯计算调用点发射 `ADR x16, =>ret; MOV w26, #id; LDR x17, [x28, #HELPERS]; BR x17`（不写 `x18`/`x29`/`x30`）进入 `shim_helper_trampoline`：跳板保存 `x0–x15`、`x19–x26`、`x29`/`x30`（`x27`/`x28` 依 AAPCS64 callee-save 保持）、`q0–q16`、`NZCV`、`FPCR`/`FPSR`，切回宿主 `x18` 与 `FPCR` 并调纯 Rust Helper。异步通知落入 Helper 内部时仅置粘滞 `slot.pending`，待返回至登记在 `asm::bridge_abort` 的 `shim_helper_window` 检查后跳往 `shim_helper_abort`（落入窗口内则直接重定向）；`shim_helper_abort` 写回精确 Arena 续点并按该续点恢复表离场 |
 | 常数直接写目的 | 立即数 MOV、ADR/ADRP 与区域内 BL 的 LR 用 MOVZ/MOVK 等多条指令直接写目的寄存器。序列开头登记“本条已完成、目的为该常数”（guest PC 常数随产物重定位），中途打断时目的采用常数值、PC 前进到下一条，不会留下只写了一半的寄存器 |
 | A64 SP | 未另行覆盖时，为硬件 SP 减窗口基址 |
 | 真实同步故障 | 保留宿主 siginfo 和 ESR，只换算故障地址；A64 load 的 UNKNOWN 目的按架构规则处理 |
@@ -57,7 +57,7 @@ RFLAGS 是 x64 状态标志。多数算术指令先保存左右输入、结果�
 | 只有出口需要标志的 64 位 `ADD/SUB RSP, imm` | 不提交标志；区域内有真实读取者时照常提交 |
 | 计数可能为零的移位、INC 等保留的位 | 不覆盖前一次写入 |
 
-省略记录时生成码也随之变短：寄存器目的的 ADD/SUB/AND/OR/XOR、INC/DEC/NEG/NOT、移位与普通旋转只发射运算本身，双/三操作数 IMUL 只发射一条求低半积的 MUL（低半积与有无符号无关），不求高半积；内存目的的读改写只发射读取、运算与写回，不写记录，跨页写入的两页探测照常保留。
+省略记录时生成码也随之变短：寄存器目的的 ADD/SUB/AND/OR/XOR、INC/DEC/NEG、移位与普通旋转只发射运算本身（死标志 `CMP`/`TEST` 整条省略；x86 `NOT` 本身不改标志），双/三操作数 IMUL 只发射一条求低半积的 MUL（低半积与有无符号无关），不求高半积；内存目的的读改写只发射读取、运算与写回，不写记录，跨页写入的两页探测照常保留。
 
 这保持续跑所需的寄存器、内存和标志行为，但有明确边界：在被省略的写入与下一次写入之间交付的信号，包括访存故障转成的 SIGSEGV/SIGBUS，信号帧里的 RFLAGS 可能仍是更早的值；从故障点续跑时被省略的标志在读取前必然被覆盖，结果不变。依赖调用者传入标志、又不紧跟标志写入的手写汇编，以及读取 RET 前栈调整所产生标志的代码，与 Box64 默认配置有同样的差异。
 

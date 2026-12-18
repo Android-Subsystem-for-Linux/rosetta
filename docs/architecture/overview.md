@@ -37,7 +37,7 @@ flowchart TB
 | `display` | 可选具名子工种（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
 | `executor` | 一个 guest 地址空间，承接 `platform/asl` 的用户态指令执行；空闲时按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 
-所有 Employee 都是普通应用 UID 的 Service 进程，每个进程固定一个工种。宿主 Linux 显示名分别是 `dockerd`、`runsc-sandbox`、guest leader comm 与 `swapper`；AMS 组件名及 Boss 身份保持不变，见[进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 和带 `@AutoService(TradeFactory::class)` 的 Factory 即可自动接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
+所有 Employee 都是普通应用 UID 的 Service 进程，每个进程固定一个工种。其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader comm（空闲回池时切为 `swapper`），`audio` 与 `display` 保持原 AMS 组件名；所有工种的 AMS 组件名及 Boss 身份保持不变，见[进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 和带 `@AutoService(TradeFactory::class)` 的 Factory 即可自动接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
 
 ## 指令怎样执行
 
@@ -79,8 +79,8 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 宿主机 CLI ↔ Android | `devtools runsc` 走 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块输出走 `SharedReadableChannel`/`SharedWritableChannel`；仅纯内存瞬时热路径同步 | [Binder RPC 协议与共享内存字节通道](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与三语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
-| Kotlin ↔ Rust | `UniFFI`：`shim` 仅同步导出 `create_executor_binder`（返回 `AIBinder*` 再经 JNA `libbinder_ndk.so` 转为 `IBinder`）；`audio` 与 `display` 为 Tokio 异步导出（`suspend` 方法与事件流） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
-| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 侧直接采样 FD 压力）、线程创建、映射 FD 交付与进程名同步（`attach`/`createThread`/`filesUpdated`/`setProcessName`）统一走 `contracts/abi/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 5 个宿主 Rust 库：`foundation`（`libasl.foundation.so`）、`shim`（`libasl.core.shim.so`，导出 `create_executor_binder` 并经 JNA `libbinder_ndk.so` 转为 `IBinder`）与 `activity-native`（`libasl.display.activity.so`）走零 Tokio 同步导出；`audio`（`libasl.audio.so`）与 `display`（`libasl.display.so`）走 Tokio 异步导出 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) · [Executor 通道](../subsystems/ipc/executor-channel.md) |
+| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 供 Sentry 直接采样 FD 压力）、线程创建、映射 FD 交付、进程名与优先级降权同步（`attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority`）统一走 `contracts/abi/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)。
 
@@ -89,13 +89,23 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | 边界 | 当前做法 |
 |---|---|
 | App 与框架 | App 提供界面、默认选择和业务流程；`framework/` 与 `runtime/` 提供通用运行机制，依赖方向单向由 App 指向框架，见[模块职责](modules.md) |
-| 命名边界 | `ASL`（组织与内部子系统/框架）与 `Rosetta`（对外旗舰 App）严格分离：Kotlin 组织前缀 `com.github.asl.*`（App 为 `com.github.asl.rosetta`，含 `applicationId`/authority/Docker 套接字）、guest 全部表面（`/mnt/asl/`、`ASL_*`、`libasl-*`、`asl-guest-agent`、`asl-oboe`/`asl_output`）、宿主内部原生库与 Rust crate（Rust crate `asl_{mimalloc,ndk_compat,zstd}` 等；宿主 `.so` 采用点分风格 `libasl.{foundation,core.shim,audio,display,display.activity}.so`；`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）、C/C++ 符号/线程/运行期标识（`ASL_*`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.{hosted,display,devtools}`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与 DevTools CLI（`~/.asl/docker.sock`、`\\.\pipe\asl-docker`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/UI 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`window.rosettaBridge`/`--rosetta-*`）与外部 Git 坐标（仓库名、`go.mod` 模块路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`，不向普通 App 用户暴露 `asl` |
+| 命名边界 | `ASL`（组织与内部子系统/框架/契约/guest 表面）与 `Rosetta`（对外旗舰 App 产品名与内置控制台）严格分离，见下方[内部与对外命名边界](#内部与对外命名边界) |
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定与回收 |
 | gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 执行端协作，协议单源定义于 `contracts/abi/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象只读挂载至 `/mnt/asl/`，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全 | 所有 Employee 共用应用 UID，只对执行线程安装轻量 seccomp，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |
+
+### 内部与对外命名边界
+
+| 维度 | 内部统一 `asl` / `ASL` | 对外旗舰 App 保留 `Rosetta` / `rosetta` |
+|---|---|---|
+| Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
+| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation,core.shim,audio,display,display.activity}.so`（`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}` |
+| Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl-{egl,gbm,vulkan}.so`、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
+| 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
+| 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标/Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 
 ## 已知限制
 
@@ -107,6 +117,6 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
 | 网络 | 远端 ICMP 错误不转发，traceroute 不可用；DNS 只答 A、AAAA 与 PTR，见[容器网络](../subsystems/kernel/network.md#限制) |
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
-| 文件元数据操作 | `stat`/`open` 逐级重验宿主路径并合成共享属性，名字操作需取跨进程桶锁；创建加删除约原生 3.3 倍，见[宿主文件系统性能](../results/filesystem.md) |
+| 文件元数据操作 | 容器 rootfs/overlay 启用 `Exclusive` 内存缓存（按 `state.attrEpoch` O(1) 校验），常规 `create(0:0)`/`unlink`/`rename(nlink=1)` 零 `flock`；但 `Shared` bind 挂载仍需逐级重验宿主路径，超出工作集的冷遍历及非默认 owner/硬链接操作仍有桶锁与元数据合成成本，见[宿主文件系统性能](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |
 | 图形与桌面 | 宿主硬件 Vulkan 探测要求 Vulkan ≥ 1.1（仅 Vulkan 1.0 或无硬件 Vulkan 的设备自动回落 GLES 3.2 + MobileGlues GL 4.0，均已支持 `Xwayland` glamor 硬件加速）；客体桌面直接独占虚拟 DRM/KMS（`/dev/dri/card0`）运行，GLES 与 Vulkan 统一经 `virtio-gpu-asg` 共享环传输，见[图形与桌面渲染实测](../results/graphics-and-desktop.md) |

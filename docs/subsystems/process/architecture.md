@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [生命周期与复用](lifecycle.md) · [Binder 协议](../ipc/binder.md) · [模块与 KSP](../../architecture/modules.md#ksp-的职责) · [术语表](../../guide/glossary.md)
 
-**Rosetta 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `TradeFactory` 承载一个固定业务工种（`engine`、`sentry`、`executor` 及可选的 `audio`、`display`），父子关系与生命周期由框架统一托管。**
+**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `TradeFactory` 承载一个固定业务工种（`engine`、`sentry`、`executor` 及可选的 `audio`、`display`），父子关系与生命周期由框架统一托管。**
 
 ```mermaid
 flowchart TB
@@ -25,8 +25,8 @@ flowchart TB
 | `BossService` | `framework/process/runtime`；唯一 FGS，公开 `Boss` 与启动恢复后的就绪门；`:boss` 不加载 Go 或 Rust 执行端 |
 | `EmployeeTree` | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Employee 签发绑定到其 `EmployeeId` 的 `EmployeeHost`；父死级联停后代；维护命名顶层 Employee 死亡记录、常驻工种退避重启与组件压力回收 |
 | `EmployeeManager` | 共同生命周期与组件池；持有各 Employee 的原管理连接，上报 Binder 死亡 |
-| `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字与退出码 |
-| `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、工种创建、`retainSelf` 保活与自终止 |
+| `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 并行初始化数据库与资产暂存目录，并经 `BossAssetFiles` 响应 `openAssetFd` |
+| `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、工种创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `TradeFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `TradeKey → TradeFactory` 只读映射 |
 | `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
 
@@ -87,14 +87,15 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 | 工种 | 父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
 |---|---|---|---|---|
 | `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
-| `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出与单协程焦点机，见[音频子系统](../media/audio.md) |
+| `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（优先 AAudio MMAP Exclusive）与单协程焦点机，见[音频子系统](../media/audio.md) |
 | `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` 派生 `executor` 与按需子 Employee `display:<containerId>` |
-| `display`（可选） | `sentry`（具名子 Employee `display:<containerId>`） | `retainSelf=true` | `StringArgument`（`contracts/parcel/process`，JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动原生 Wayland Server、Kumquat GPU、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
+| `display`（可选） | `sentry`（具名子 Employee `display:<containerId>`） | `retainSelf=true` | `StringArgument`（`contracts/parcel/process`，JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
 | `executor` | `sentry` | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `TradeFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
 
-每个活 Employee 只固定绑定一个 `Trade`，同组件的后续绑定返回原 `EmployeeControl`/`Trade` 引用，不同出生参数不能重设活实例。`TradeFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何工种）；在单一 APK 与默认 ClassLoader 下，`ApkServiceLoader` 优先经 `AssetManager.openNonAsset` 流式读取 `META-INF/services/` 并先解析全部构造器再实例化，split APK、自定义 ClassLoader 或读取异常时自动回退系统 `ServiceLoader`。release 混淆规则只保留 `TradeFactory` 提供者及其无参构造器。
+- **1:1 不可变工种绑定**：每个活 Employee 只固定绑定一个 `Trade`，同组件的后续绑定返回原 `EmployeeControl`/`Trade` 引用，不同出生参数不能重设活实例。
+- **SPI 发现与 R8 规则**：`TradeFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何工种）。在单一 APK 与默认 ClassLoader 下，`ApkServiceLoader` 优先经 `AssetManager.openNonAsset` 流式读取 `META-INF/services/` 并先解析全部构造器再实例化，split APK、自定义 ClassLoader 或读取异常时自动回退系统 `ServiceLoader`；release 混淆规则只保留 `TradeFactory` 提供者及其无参构造器。
 
 ---
 
@@ -119,7 +120,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 ### 调度组
 
-Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT` 绑定所有 Employee，App 也以 `BIND_IMPORTANT` 绑定 Boss：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground`。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
+Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT` 绑定所有 Employee，App 主进程由 `@Singleton BossClient` 经引用计数租约统一以 `BIND_AUTO_CREATE | BIND_IMPORTANT` 绑定 Boss（对比 `:boss` 内 `DevToolsProvider` 的 `flags=0` `BossConnector`）：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground`。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
 
 ---
 
@@ -164,7 +165,7 @@ flowchart LR
     end
 ```
 
-- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联的接口统一通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `@BinderService` 的 `suspend fun`，由 KSP 生成的 `BinderRpcStub` 派发至业务 `scope`（零 `runBlocking`，微秒级释放 Binder 线程，客户端单例 `BinderReplyRouter` 维持 O(1) `BinderProxy`）；仅瞬时内存查询、监听订阅与非阻塞流建链使用同步函数（`IExecutor` 的 `attach`/`createThread`/`startThread` 由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin）。Room 采用 `sqlite-framework` 的 `AndroidSQLiteDriver` 与挂起写事务。
+- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联的接口统一通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `@BinderService` 的 `suspend fun`，由 KSP 生成的 `BinderRpcStub` 派发至业务 `scope`（零 `runBlocking`，微秒级释放 Binder 线程，客户端单例 `BinderReplyRouter` 维持 O(1) `BinderProxy`）；仅瞬时内存查询、监听订阅与非阻塞流建链使用同步函数（`IExecutor` 的 `attach`/`createThread`/`filesUpdated` 及 `oneway setProcessName`/`setProcessPriority` 由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin）。Room 采用 `sqlite-framework` 的 `AndroidSQLiteDriver` 与挂起写事务。
 
 ---
 

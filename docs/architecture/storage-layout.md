@@ -7,26 +7,29 @@
 ```text
 <dataDir>/
 ├── databases/boss.db                # Boss（Kotlin / Room）：Employee 进程树与启动快照
-├── code_cache/shim/<group>/         # executor 缓存线程（Rust）：Bitcask 两代追加 DBT 翻译缓存
+├── code_cache/shim/<group>/         # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与两代追加 Zstd 翻译缓存
 ├── filesystem/                      # Sentry / Engine（Go decorfs）：state 页、256 桶属性表与 l2s 承载对象
-├── engine/                          # EngineTrade（Go dockerd）：daemon.json、containerd 镜像层与 docker.sock
+├── engine/                          # EngineTrade（Go dockerd）：daemon.json、docker/（data-root）与 run/（exec-root / docker.sock）
 ├── cache/asset-fd/                  # Boss：AppFuse 不可用时的匿名资产副本暂存（启动即清）
 └── files/
-    ├── datastore/                   # App（Jetpack DataStore）：AppPreferences 与 DisplayPreferences
+    ├── arcane-secrets.json          # App（0600）：内置 rosetta-ui 随机管理员凭据与加密密钥
+    ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录
+    ├── datastore/                   # App（Jetpack DataStore）：rosetta_prefs.preferences_pb
     ├── audio/pulse/native           # AudioTrade：常驻全局 PulseAudio Unix socket（保留父目录同 inode）
-    ├── d/<hex16>/                   # DisplayTrade：按容器派生的 Wayland(s/wayland-0)、Kumquat(gpu) 与 Video(video)
+    ├── d/<hex16>/                   # DisplayTrade：按容器派生的 gpu / kms / input / video 与 s/{agent,safe-insets.env}
     └── <调用方 rootfs / checkpoints>  # 测试夹具或 runsc 用户提供的外部目录
 ```
 
 | 存储区 | 保存内容 | 唯一所有者 | 引擎与并发机制 |
 |---|---|---|---|
 | `databases/boss.db` | `employees`、`boss_state` | `:boss`（Kotlin / Room） | `AndroidSQLiteDriver`（系统 SQLite）、WAL、`synchronous=NORMAL`、busy timeout 5 s |
-| `code_cache/shim/` | 按代追加的翻译包与索引 | executor 缓存线程（Rust shim） | Bitcask 追加写文件 + 目录 `flock`，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
-| `filesystem/` | guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + Scrub 修复，见[decorfs 内部实现](../subsystems/storage/internals.md) |
-| `engine/` | `daemon.json`、containerd content/snapshot、`run/docker.sock` | `EngineTrade`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
-| `files/datastore/` | 通知权限提示标记（`AppPreferences`）、显示缩放与触控偏好（`DisplayPreferences`） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
+| `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust shim） | `SHC3` 跨进程无锁只读 `MAP_SHARED` 哈希表 + 写者目录 `flock` 追加 Zstd 压缩数据，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
+| `filesystem/` | guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见[decorfs 内部实现](../subsystems/storage/internals.md) |
+| `engine/` | `daemon.json`、`docker/`（containerd content/snapshot）、`run/`（`docker.sock`、`docker.pid`、`resolv.conf`、`tmp/`） | `EngineTrade`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
+| `files/arcane-secrets.json` & `files/projects/` | 内置 `rosetta-ui` 凭据（`0600`）与 Compose 项目文件 | App 主进程（`ArcaneCredentials` / `ArcaneBootstrap`） | 主进程原子写入凭据；`projects/` bind 挂载进 `rosetta-ui` |
+| `files/datastore/` | `rosetta_prefs.preferences_pb`（`AppPreferences` 与 `DisplayPreferences`） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 | `files/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioTrade` | 永久保留目录 inode，重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
-| `files/d/<hex16>/` | 单容器 `s/wayland-0`、`gpu`、`video` 套接字 | `EngineTrade` 创建目录、`DisplayTrade` 监听 | `SHA-256(containerId)` 前 16 位避免 108 B `sun_path` 溢出，容器删除时移除 |
+| `files/d/<hex16>/` | 单容器 `gpu`、`kms`、`input`、`video` 套接字及 `s/{agent,safe-insets.env}`（`s/` 只读 bind 至 `/mnt/asl/run/display`） | `EngineTrade` 创建目录、`DisplayTrade` 监听与写安全区 | `SHA-256(containerId)` 前 16 位避免 108 B `sun_path` 溢出，容器删除时移除 |
 
 ---
 
@@ -63,6 +66,6 @@ FD、Binder、地址窗口和原生指针均不进入快照；Parcelable 仅用�
 | 事件 | 处理 |
 |---|---|
 | 删除容器 | 停止其 Sentry、executor 及 `display:<id>` 子进程，删除管理记录与 `files/d/<hex16>/`；不清理共享的 `filesystem/` 属性与 `code_cache/shim/` |
-| 删除文件名字 | 属性仍跟随真实 inode，已有 FD、映射或其他硬链接继续使用；确认新 inode 复用同 ID 时 decorfs 自动重置旧槽，见 [inode 生命周期](../subsystems/storage/overview.md#inode-生命周期) |
+| 删除文件名字 | 属性仍跟随真实 inode，已有 FD、映射或其他硬链接继续使用；确认新 inode 复用同 ID 时 decorfs 自动重置旧槽，见 [inode 生命周期与 Scrub 回收](../subsystems/storage/overview.md#inode-生命周期与-scrub-回收) |
 | executor 退出 | 已追加的完整翻译包保留供其他实例复用，写到一半的包只占空间、不被索引 |
-| 进程崩溃或掉电 | `boss.db` 按 SQLite WAL 恢复；`code_cache/shim/` 不 fsync，丢失尾部按未命中处理；decorfs 进程崩溃由待办决定记录幂等恢复，掉电不保证跨属性表与宿主目录原子落盘，见[操作恢复](../subsystems/storage/internals.md#操作恢复) |
+| 进程崩溃或掉电 | `boss.db` 按 SQLite WAL 恢复；`code_cache/shim/` 不 fsync，丢失尾部按未命中处理；decorfs 在打开时以微秒级 `Quick Scrub` 清理残留 `l2sConverting`/奇数 `lease`/`m.new`/`dac`，并在崩溃恢复后或每 24 小时执行全量 `Host.Scrub`，掉电不保证跨属性表与宿主目录原子落盘，见[最终一致性与 Scrub 修复](../subsystems/storage/internals.md#最终一致性与-scrub-修复) |

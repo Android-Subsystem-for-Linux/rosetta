@@ -85,7 +85,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 |---|---|
 | guest 侧 | 不论 Android 侧监听哪个地址族，都连接 `10.0.2.100:端口`；guest 服务须监听 `0.0.0.0`、不设 `IPV6_V6ONLY` 的 `::` 或 `10.0.2.100`。看到的客户端是 `10.0.2.2` 的临时端口，与 slirp4netns、Docker 的用户态代理相同。guest 没有监听时客户端收到 RST |
 | Android 侧 | 由 App 监听；Android 上低于 1024 的端口需要特权，App 不能监听。监听失败时容器创建失败并返回原错误 |
-| UDP | 每个 Android 客户端对应网关上一个到 guest 服务的端点，老化规则与 UDP 映射相同 |
+| UDP | 每个 Android 客户端对应网关上一个到 guest 服务的端点，老化规则与 UDP 映射相同（单个转发器受 `DefaultMaxUDPClients = 512` LRU 上限保护） |
 | 从宿主机访问 | 再用 `adb forward tcp:8080 tcp:8080`；只访问 guest 回环端口时用 [port-forward](../devtools/overview.md#port-forward) |
 
 `runsc sandboxexec` 把上游 `networking_options` 换成这两个 annotation：`enable_external_networking` 选择 `sandbox` 或 `none`，`port_mappings` 发布在 Android 的 `127.0.0.1` 上，域名规则报错，见 [sandboxexec](../devtools/overview.md#spec-与-sandboxexec)。
@@ -125,7 +125,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 | `connect(network, address)` | Sentry 用 netstack 从初始网络命名空间连接 `address`，连上后交付 Unix socket 的一端：`tcp` 是流 socket，Unix socket 与 guest TCP 各方向的 EOF 独立传递，与网关的发布端口共用同一套双向复制；`udp` 是 `SOCK_SEQPACKET`，每条消息一个报文，调用方关闭 FD 时结束，发不出的报文像网络上一样丢失。TCP 连接被拒或 5 秒内未完成时返回错误；只接受运行或暂停中的容器 |
 | `redirect(network, guestAddress, hostAddress)` | Sentry 在初始网络命名空间监听 `guestAddress`，每条 TCP 连接各自连接 Android 上的 `hostAddress` 后双向复制，Android 侧连不上时 guest 收到 RST；UDP 的每个 guest 来源对应一个 Android socket，应答以 `guestAddress` 为源发回，按 conntrack 的缺省时长老化（见[转发规则](#转发规则)）。相同协议与 guest 地址的转发被替换；容器启动前的设置与加入的网卡一样在内核创建时生效 |
 
-转发与连接的端点在 checkpoint 或内核关闭前回收。Android 上的服务看到的客户端是 Sentry 的 socket，同一设备上的其他 App 也能连接 Android 回环地址上的服务。
+`Connect` 建立的外部端点在 checkpoint 或内核关闭前随 `kernelIO.stop()` 回收；`Redirect` 建立的转发端点随内核关闭回收。Android 上的服务看到的客户端是 Sentry 的 socket，同一设备上的其他 App 也能连接 Android 回环地址上的服务。
 
 ## 资源与生命周期
 
