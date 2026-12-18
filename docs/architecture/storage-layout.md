@@ -10,7 +10,7 @@
 ├── code_cache/shim/<group>/         # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与两代追加 Zstd 翻译缓存
 ├── filesystem/                      # Sentry / Engine（Go decorfs）：state 页、256 桶属性表与 l2s 承载对象
 ├── engine/                          # EngineTrade（Go dockerd）：daemon.json、docker/（data-root）与 run/（exec-root / docker.sock）
-├── cache/asset-fd/                  # Boss：AppFuse 不可用时的匿名资产副本暂存（启动即清）
+├── cache/asset-fd/                  # AssetFileProvider（:boss）：AppFuse 不可用时的 APK 指纹持久化资产缓存（版本变化时原子替换并清旧）
 └── files/
     ├── arcane-secrets.json          # App（0600）：内置 rosetta-ui 随机管理员凭据与加密密钥
     ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录

@@ -25,10 +25,11 @@ flowchart TB
 | `BossService` | `framework/process/runtime`；唯一 FGS，公开 `Boss` 与启动恢复后的就绪门；`:boss` 不加载 Go 或 Rust 执行端 |
 | `EmployeeTree` | 进程树语义：`spawn`、`find`、`list`、`stop`；为每个 Employee 签发绑定到其 `EmployeeId` 的 `EmployeeHost`；父死级联停后代；维护命名顶层 Employee 死亡记录、常驻工种退避重启与组件压力回收 |
 | `EmployeeManager` | 共同生命周期与组件池；持有各 Employee 的原管理连接，上报 Binder 死亡 |
-| `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 并行初始化数据库与资产暂存目录，并经 `BossAssetFiles` 响应 `openAssetFd` |
+| `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 预初始化数据库 |
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、工种创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `TradeFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `TradeKey → TradeFactory` 只读映射 |
 | `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
+| `AssetFileProvider` | `runtime/core/android` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，经 `openFile` 以单 FD AppFuse / APK 指纹持久化 cache 副本向 Sentry 共享只读 `mnt.erofs`，与 `framework/process` 完全解耦 |
 
 ### 前台服务通知
 
@@ -115,7 +116,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 | 接口 | 调用方 → 接收方 | 核心方法（详见 [Binder 协议](../ipc/binder.md)） |
 |---|---|---|
 | `Boss` | App / DevToolsProvider / 测试 → Boss | `spawn`、`find`、`listEmployees`、`stopEmployee` |
-| `EmployeeHost` | Employee → Boss（每 Employee 独立对象） | `spawn`、`stop`、`exited`、`openAssetFd` |
+| `EmployeeHost` | Employee → Boss（每 Employee 独立对象） | `spawn`、`stop`、`exited` |
 | `EmployeeControl` | Boss → `EmployeeService` | `connect`、`attachHost`、`children`、`trim`、`@Oneway stop(expectedId)` |
 
 ### 调度组

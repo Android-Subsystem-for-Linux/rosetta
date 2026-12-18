@@ -28,9 +28,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -56,18 +54,7 @@ class BossService : ComponentService() {
         super.onCreate()
         startJob = scope.launch {
             try {
-                val opened = coroutineScope {
-                    val db = async {
-                        startupEngine.awaitTask<BossDatabase>(
-                            BossStartupTasks.TASK_DATABASE,
-                        )
-                    }
-                    val cleanup = async {
-                        startupEngine.awaitTask<Unit>(BossStartupTasks.TASK_ASSET_CLEANUP)
-                    }
-                    cleanup.await()
-                    db.await()
-                }
+                val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
                 openedDatabase = opened
                 employees = EmployeeManager(
                     this@BossService,
@@ -75,7 +62,6 @@ class BossService : ComponentService() {
                     scope,
                 )
                 val created = EmployeeTree(
-                    applicationContext,
                     employees,
                     opened,
                     scope,
@@ -203,10 +189,7 @@ class BossService : ComponentService() {
                 }
             }
         }.onFailure { error -> Log.e(TAG, "Boss shutdown failed", error) }
-        startupEngine.invalidate(
-            BossStartupTasks.TASK_DATABASE,
-            BossStartupTasks.TASK_ASSET_CLEANUP,
-        )
+        startupEngine.invalidate(BossStartupTasks.TASK_DATABASE)
     }
 
     companion object {

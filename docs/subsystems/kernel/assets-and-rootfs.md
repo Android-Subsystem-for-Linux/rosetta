@@ -81,28 +81,28 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant S as Sentry / boot
-    participant U as Boss
+    participant U as AssetFileProvider（:boss）
     participant K as Android 内核
     participant E as executor
-    S->>U: 启动内核时请求一次 EmployeeHost.openAssetFd("mnt.erofs")
-    opt Boss 首次打开 mnt.erofs
+    S->>U: 启动内核时请求一次 ContentProvider.openFile("mnt.erofs", "r")
+    opt 首次打开 mnt.erofs
         U->>K: 用 AssetFileDescriptor 注册只读 AppFuse 代理
         K-->>U: 原始 proxy FD（偏移 0）
         U->>K: PROT_READ + MAP_SHARED 试映射一页并解除
         alt 映射成功
-            Note over U: 保留代理 FD 至进程退出
+            Note over U: 保留代理 FD 至进程退出并回收 cache/asset-fd/
         else AppFuse 不可用或拒绝映射
-            U->>U: 复制到 cacheDir/asset-fd/，打开后立即 unlink
-            Note over U: 保留匿名副本 FD
+            U->>U: 校验 cacheDir/asset-fd/<apkTag>/ 缓存，不一致则 AtomicFile 原子写入并清旧
+            Note over U: 复用持久化缓存文件只读 FD
         end
     end
-    U-->>S: Binder RPC 返回 dup，接收端 detachFd
+    U-->>S: ContentProvider 返回 dup，接收端 detachFd
     S->>S: VFS.MountDisconnected(erofs, ifd=fd)
     S->>E: 映射容器内 /mnt/asl/* ELF/SO 时捐出单一 EROFS 镜像 FD
     E->>K: 直接按镜像内偏移 mmap
 ```
 
-- **AppFuse 优先与单次判定**：Boss（与 `:employeeN` 同 UID、同 SELinux 域）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则将 `mnt.erofs` 复制到 `<cacheDir>/asset-fd/` 打开后立即 `unlink`（Boss 每次启动先清理该目录）。成功打开的原件 FD 由 Boss 缓存至进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
+- **AppFuse 优先与单次判定**：`AssetFileProvider`（归属 `runtime/core/android`，声明 `android:process=":boss"` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环，与 `framework/process` 完全解耦）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用（可用时顺手回收 `<cacheDir>/asset-fd/`）；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则按安装 APK（含 split APK）的 `stat` 元数据指纹与资产长度校验 `<cacheDir>/asset-fd/<apkTag>/` 下的持久化缓存，命中直接只读复用，不一致或缺失时经 `androidx.core.util.AtomicFile` 原子写入并清理旧版本目录。成功打开的原件 FD 缓存至 `:boss` 进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
 - **零补丁上游 EROFS 挂载**：`boot.New` 以 `ifd=<fd>` 与固定 `checkpoint.ResourceID` 创建只读断开挂载 `r.resourceMount`；容器构建挂载命名空间时将其只读挂入 `/mnt/asl`，并在 OCI `bind` 源落在 `<dataDir>/assets/...` 且声明 `ro` 时（例如 `--init` 绑定 `opt/init/tini` 到 `/sbin/docker-init`）直接从 `r.resourceMount` 派生只读子挂载。当镜像 FD 位于 AppFuse（`FUSE_SUPER_MAGIC`）时，上游 `fsimpl/erofs` 自动对 `read()` 走 `pread`、对 ELF/SO 装载走 `mmap`。
 - **standalone 模式**：从同源 `go:embed mnt.erofs` 写入匿名 memfd。
 - **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,display,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示与图形架构](../media/architecture.md)。

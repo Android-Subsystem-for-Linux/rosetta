@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 /** Declarative startup tasks executed only in the `:boss` process. */
 object BossStartupTasks {
     const val TASK_DATABASE = "boss_database"
-    const val TASK_ASSET_CLEANUP = "boss_asset_cleanup"
 
     @Task(name = TASK_DATABASE, retryOnFailure = true)
     @Trigger(Triggers.STARTUP, processes = [":boss"])
@@ -28,12 +27,5 @@ object BossStartupTasks {
                 database.close()
                 throw error
             }
-        }
-
-    @Task(name = TASK_ASSET_CLEANUP, retryOnFailure = true)
-    @Trigger(Triggers.STARTUP, processes = [":boss"])
-    suspend fun cleanupAssetStaging(@ApplicationContext context: Context) =
-        withContext(Dispatchers.IO) {
-            BossAssetFiles.cleanStaging(context)
         }
 }

@@ -192,6 +192,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     }
 
     private fun adapter(host: EmployeeHost) = SentryHostBinderAdapter(
+        applicationContext,
         host,
         children,
         executorTrade,

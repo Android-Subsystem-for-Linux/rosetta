@@ -260,7 +260,7 @@ class ExecutorPressureTest {
         val database = BossDatabase.open(context)
         private val store = database.employeeStore(trades)
         private val employees = EmployeeManager(context, store, scope)
-        val tree = EmployeeTree(context, employees, database, scope, trades)
+        val tree = EmployeeTree(employees, database, scope, trades)
         private val containers = mutableListOf<GuestContainer>()
         private val reservations = mutableListOf<Pair<EmployeeId, String>>()
 

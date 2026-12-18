@@ -55,7 +55,7 @@ flowchart LR
 
 ## 并发冷启动 DAG（`StartupEngine`）与加载交接
 
-`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`，`:boss` 进程只执行 `BossStartupTasks`（并行打开 `boss.db` 与清理 `<cacheDir>/asset-fd/`），`:employee*` 与测试进程零启动任务。
+`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`，`:boss` 进程只执行 `BossStartupTasks`（打开 `boss.db`），`:employee*` 与测试进程零启动任务。
 
 ```mermaid
 flowchart TB

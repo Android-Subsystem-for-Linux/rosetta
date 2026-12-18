@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// OpenImageFD requests the Boss-managed mappable FD for ImageName.
+// OpenImageFD requests the shared mappable FD for ImageName.
 func (m *ResourceManager) OpenImageFD() (int, error) {
 	if m.apk == nil {
 		return -1, &fs.PathError{Op: "openimagefd", Path: ImageName, Err: unix.EINVAL}

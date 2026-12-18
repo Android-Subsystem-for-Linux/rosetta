@@ -11,7 +11,7 @@
 
 ## 进程与 Boss / Employee
 
-- `BossService` 是唯一 FGS，位于 `:boss`，只管理 Employee 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Employee 的死亡记录、组件压力和常驻工种；不认识容器、Docker 或 runsc。`DevToolsProvider` 属于 `//devtools/android`，运行在 `:boss` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，仅经公开 `@BinderService` 接口使用管理能力，不依赖 Boss 内部对象或私有作用域。
+- `BossService` 是唯一 FGS，位于 `:boss`，只管理 Employee 进程树：创建、停止、父进程死亡时级联停止后代、命名顶层 Employee 的死亡记录、组件压力和常驻工种；不认识容器、Docker、runsc 或 APK 资产。`DevToolsProvider`（`//devtools/android`）与 `AssetFileProvider`（`//runtime/core/android`）均驻留 `:boss` 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，代码与作用域与 Boss 严格隔离。
 - 容器引擎是常驻工种 `engine`，独占一个 Employee 进程，task 的 Sentry 是它的子进程；runsc 的容器是以容器 ID 命名的顶层 Sentry。engine、`DevToolsProvider` 与 App 直接调用 `SentryControl`，Sentry 经自己的 `EmployeeHost` 创建 executor 子进程。
 - content 触发连接：`DevToolsProvider.openFile` 同步登记会话并立即返回 `AttachResult.accepted`，随后建立唯一一条认证 gRPC 流；Provider 用 Application Context 维护唯一共享 `flags=0` 绑定（不使用 BIND_AUTO_CREATE，死绑定先解除后重绑），Boss 未就绪时经 gRPC `StartBoss` 通知宿主机执行 `adb shell am start-foreground-service`。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Boss 内部初始化沿用原管理调用的等待，不新增状态接口。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
@@ -40,7 +40,7 @@
 - Go mobile 产品的 APK 资产读取与挂载：
   - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
   - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
-  - **单 FD 交付与回退**：`mnt.erofs` 由 Boss 缓存唯一原件 FD 至进程退出并经 Binder RPC 交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD，否则复制到 cache 后立即 `unlink` 仅交出匿名 FD；映射能力在 Boss 判定，Go 侧不探测。
+  - **单 FD 交付与回退**：`mnt.erofs` 由 `runtime/core/android` 驻留 `:boss` 进程的 `AssetFileProvider`（非导出 `ContentProvider.openFile`）缓存唯一原件 FD 至进程退出并对外交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD（并回收 `<cacheDir>/asset-fd/`），否则按安装 APK 元数据指纹经 `AtomicFile` 原子落盘至 `<cacheDir>/asset-fd/<apkTag>/` 持久化复用并清理旧版本目录；映射能力在 `AssetFileProvider` 判定，Go 侧不探测。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - 资源来源不随内存文件或工种重构改变；任何冲突立即报告并取得确认。

@@ -1,9 +1,7 @@
 package com.github.asl.process
 
-import android.content.Context
 import android.os.Parcelable
 import android.util.Log
-import com.github.asl.parcel.process.AssetFileResult
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeLaunch
@@ -44,7 +42,6 @@ import kotlinx.coroutines.withTimeout
  * record until it is stopped, and the persistent trades are kept running.
  */
 class EmployeeTree(
-    context: Context,
     private val employees: EmployeeManager,
     private val database: BossDatabase,
     parentScope: CoroutineScope,
@@ -55,7 +52,6 @@ class EmployeeTree(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) +
             Dispatchers.IO,
     )
-    private val assets = BossAssetFiles(context, scope)
     private val mutex = Mutex()
     private val slotGeneration = MutableStateFlow(0L)
 
@@ -314,14 +310,11 @@ class EmployeeTree(
         override suspend fun exited(code: Int) {
             store.reportExit(owner, code)
         }
-
-        override suspend fun openAssetFd(name: String): AssetFileResult = assets.open(name)
     }
 
     override fun close() {
         closed = true
         scope.cancel()
-        assets.close()
         database.close()
     }
 

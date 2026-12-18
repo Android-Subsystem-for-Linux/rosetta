@@ -3,7 +3,9 @@
  * host 死亡即 Boss 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.asl.sys.core
 
+import android.content.Context
 import android.os.IBinder
+import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
 import com.github.asl.compat.jna.LibBinderNdk
@@ -16,12 +18,15 @@ import com.github.asl.sys.core.gobind.proxy.SpawnedExecutor
 import com.github.asl.sys.core.gobind.proxy.SuspendSentryHostProxy
 import com.github.asl.sys.core.gobind.proxy.SuspendSpawnedExecutor
 import com.github.asl.sys.core.gobind.proxy.toGobind
+import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 class SentryHostBinderAdapter(
+    private val context: Context,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
     private val executorTrade: TradeKey,
@@ -34,9 +39,12 @@ class SentryHostBinderAdapter(
             .onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }
     }
 
-    override suspend fun openAssetFD(name: String): Long {
-        val result = host.openAssetFd(name)
-        return (result.file?.use { it.detachFd() } ?: -result.errno).toLong()
+    override suspend fun openAssetFD(name: String): Long = withContext(Dispatchers.IO) {
+        try {
+            AssetFileProvider.open(context, name).use { it.detachFd().toLong() }
+        } catch (_: FileNotFoundException) {
+            -OsConstants.ENOENT.toLong()
+        }
     }
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
