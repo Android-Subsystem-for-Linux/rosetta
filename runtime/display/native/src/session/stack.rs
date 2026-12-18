@@ -362,11 +362,45 @@ fn start_blocking_core(
     let probed_vulkan = probe::probe_hardware_vulkan(vulkan_driver).map_err(DisplayError::msg)?;
 
     let resolver_guard = ExternalAhbResolverGuard::register(&video_frames);
+    let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
+    let (kms_senders, kms_receivers) = KmsServer::prepare_channels();
+    let raw_frame_result = kms_senders.frame_result_sender();
+    let video_frames_for_rel = Arc::clone(&video_frames);
+    let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
+        if let crate::bridge::FrameResult::Presented {
+            ref release_fences, ..
+        } = res
+        {
+            for (&cb_handle, fence) in release_fences {
+                if is_video_frame_handle(cb_handle)
+                    && let Ok(dup_fence) = rustix::io::fcntl_dupfd_cloexec(fence, 0)
+                {
+                    video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
+                }
+            }
+        }
+        raw_frame_result(res);
+    });
+    let presenter = Arc::new(
+        VsyncPresenter::start(
+            Arc::clone(&ahb_2d),
+            wrapped_frame_result,
+            kms_senders.vblank_notifier(),
+            kms_senders.redraw_notifier(),
+        )
+        .map_err(DisplayError::msg)?,
+    );
+    let presenter_for_kumquat = Arc::downgrade(&presenter);
     let kumquat = KumquatServer::start(
         dir.join("gpu"),
         syncobj_registry,
         probed_vulkan.clone(),
         video_decode_supported,
+        Some(Arc::new(move || {
+            if let Some(p) = presenter_for_kumquat.upgrade() {
+                p.refresh_render_threads();
+            }
+        })),
     )
     .map_err(DisplayError::msg)?;
 
@@ -398,34 +432,6 @@ fn start_blocking_core(
         video_decode_supported,
     };
 
-    let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
-    let (kms_senders, kms_receivers) = KmsServer::prepare_channels();
-    let raw_frame_result = kms_senders.frame_result_sender();
-    let video_frames_for_rel = Arc::clone(&video_frames);
-    let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
-        if let crate::bridge::FrameResult::Presented {
-            ref release_fences, ..
-        } = res
-        {
-            for (&cb_handle, fence) in release_fences {
-                if is_video_frame_handle(cb_handle)
-                    && let Ok(dup_fence) = rustix::io::fcntl_dupfd_cloexec(fence, 0)
-                {
-                    video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
-                }
-            }
-        }
-        raw_frame_result(res);
-    });
-    let presenter = Arc::new(
-        VsyncPresenter::start(
-            Arc::clone(&ahb_2d),
-            wrapped_frame_result,
-            kms_senders.vblank_notifier(),
-            kms_senders.redraw_notifier(),
-        )
-        .map_err(DisplayError::msg)?,
-    );
     let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
         ahb_2d,
         video_frames,
@@ -523,6 +529,7 @@ pub(super) async fn start_display_stack(
     );
 
     let agent_for_ime = Arc::clone(&agent);
+    let presenter_for_input = Arc::downgrade(&core.presenter);
     let input = match InputHub::start(
         dir.join("input"),
         Arc::new(
@@ -536,6 +543,11 @@ pub(super) async fn start_display_stack(
                 );
             },
         ),
+        Some(Arc::new(move || {
+            if let Some(p) = presenter_for_input.upgrade() {
+                p.notify_input_activity();
+            }
+        })),
         &rt_handle,
     ) {
         Ok(hub) => hub,

@@ -45,12 +45,15 @@ pub(crate) struct RendererState {
     pub(crate) active_contexts: BTreeSet<u32>,
 }
 
+pub type RenderThreadsChangedFn = Arc<dyn Fn() + Send + Sync>;
+
 pub(crate) struct GpuState {
     renderer_state: Mutex<RendererState>,
     pub(crate) syncobjs: Arc<SyncobjRegistry>,
     pub(crate) host_caps: u32,
     fences: Arc<FenceTable>,
     next_id: AtomicU32,
+    on_render_threads_changed: Option<RenderThreadsChangedFn>,
 }
 
 struct ActiveClients {
@@ -156,6 +159,7 @@ impl KumquatServer {
         syncobjs: Arc<SyncobjRegistry>,
         vulkan: Option<VulkanDeviceInfo>,
         video_decode: bool,
+        on_render_threads_changed: Option<RenderThreadsChangedFn>,
     ) -> Result<Self, String> {
         let (shutdown_event, loop_shutdown) =
             create_event_pair().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
@@ -172,6 +176,7 @@ impl KumquatServer {
                     syncobjs,
                     vulkan.as_ref(),
                     video_decode,
+                    on_render_threads_changed,
                 ) {
                     Ok((mut runner, info)) => {
                         let _ = ready_tx.send(Ok(info));
@@ -230,6 +235,7 @@ fn init_kumquat(
     syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
     video_decode: bool,
+    on_render_threads_changed: Option<RenderThreadsChangedFn>,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
     // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
@@ -252,6 +258,7 @@ fn init_kumquat(
         enable_vulkan,
         zink_capable,
         video_decode,
+        on_render_threads_changed,
     )?);
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
@@ -342,6 +349,8 @@ fn run_client_loop(
     gpu: Arc<GpuState>,
     tracker: &Arc<ClientTracker>,
 ) {
+    gpu.notify_render_threads_changed();
+    let on_exit = gpu.on_render_threads_changed_clone();
     let mut read_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
     let mut cmd_buf = [0u8; crate::kumquat_client::MAX_COMMAND_SIZE];
     loop {
@@ -361,6 +370,11 @@ fn run_client_loop(
     // always runs on the original `asl-kumquat` thread after all workers drain.
     drop(gpu);
     tracker.unregister_and_close(conn_id, client);
+    if !tracker.is_shutting_down()
+        && let Some(cb) = on_exit
+    {
+        cb();
+    }
 }
 
 unsafe extern "C" fn on_gfxstream_fence(user_data: *mut c_void, fence_data: *mut StreamFence) {
@@ -394,6 +408,7 @@ impl GpuState {
         enable_vulkan: bool,
         zink_capable: bool,
         video_decode: bool,
+        on_render_threads_changed: Option<RenderThreadsChangedFn>,
     ) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
@@ -421,7 +436,18 @@ impl GpuState {
             host_caps,
             fences,
             next_id: AtomicU32::new(KUMQUAT_ID_BASE),
+            on_render_threads_changed,
         })
+    }
+
+    pub(crate) fn notify_render_threads_changed(&self) {
+        if let Some(cb) = &self.on_render_threads_changed {
+            cb();
+        }
+    }
+
+    fn on_render_threads_changed_clone(&self) -> Option<RenderThreadsChangedFn> {
+        self.on_render_threads_changed.as_ref().map(Arc::clone)
     }
 
     pub(crate) fn lock_renderer(&self) -> MutexGuard<'_, RendererState> {
@@ -480,8 +506,12 @@ impl GpuState {
                 .into_iter()
                 .collect()
         };
+        let destroyed_any = !to_destroy.is_empty();
         for ctx_id in to_destroy {
             GfxstreamRenderer::destroy_context(ctx_id);
+        }
+        if destroyed_any {
+            self.notify_render_threads_changed();
         }
     }
 
@@ -517,8 +547,12 @@ impl GpuState {
         for (res_id, _mapping) in to_unref {
             GfxstreamRenderer::unref_resource(res_id);
         }
+        let destroyed_any = !to_destroy.is_empty();
         for ctx_id in to_destroy {
             GfxstreamRenderer::destroy_context(ctx_id);
+        }
+        if destroyed_any {
+            self.notify_render_threads_changed();
         }
     }
 }

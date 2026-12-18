@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -514,6 +514,8 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
     let sock_path = dir.0.join("input");
     let ime_log: Arc<Mutex<Vec<RecordedIme>>> = Arc::new(Mutex::new(Vec::new()));
     let ime_log_cb = Arc::clone(&ime_log);
+    let activity_count = Arc::new(AtomicUsize::new(0));
+    let activity_cb = Arc::clone(&activity_count);
     let hub = InputHub::start(
         sock_path.clone(),
         Arc::new(
@@ -527,6 +529,9 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
                 });
             },
         ),
+        Some(Arc::new(move || {
+            activity_cb.fetch_add(1, Ordering::Relaxed);
+        })),
         &tokio::runtime::Handle::current(),
     )
     .expect("start InputHub");
@@ -580,6 +585,8 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
             del_after: 0,
         }]
     );
+    // Geometry updates do not fire input activity; the keyboard and IME packets do (2 events).
+    assert_eq!(activity_count.load(Ordering::Relaxed), 2);
     hub.shutdown().await;
 }
 

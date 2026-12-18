@@ -7,7 +7,6 @@
 #[cfg(target_os = "android")]
 mod dl;
 
-#[cfg(target_os = "android")]
 pub mod adpf;
 pub mod ahb;
 #[cfg(target_os = "android")]

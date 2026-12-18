@@ -33,6 +33,7 @@ const CHANNEL_BUF_BYTES: usize = 16 * 1024;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub type ImeCommitFn = Arc<dyn Fn(String, String, bool, i32, i32) + Send + Sync>;
+pub type InputActivityFn = Arc<dyn Fn() + Send + Sync>;
 
 struct HubInner {
     active_conn: Option<Arc<AsyncFd<OwnedFd>>>,
@@ -53,6 +54,7 @@ impl InputHub {
     pub fn start(
         socket_path: PathBuf,
         on_ime_commit: ImeCommitFn,
+        on_input_activity: Option<InputActivityFn>,
         handle: &tokio::runtime::Handle,
     ) -> Result<Self, String> {
         let listener = bind_listener(&socket_path)?;
@@ -69,6 +71,7 @@ impl InputHub {
             listener,
             inner_task,
             on_ime_commit,
+            on_input_activity,
             rx,
             channel_rx,
             stop_rx,
@@ -195,6 +198,7 @@ async fn run_input_hub(
     listener: OwnedFd,
     inner: Arc<Mutex<HubInner>>,
     on_ime_commit: ImeCommitFn,
+    on_input_activity: Option<InputActivityFn>,
     mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
     mut channel_rx: mpsc::UnboundedReceiver<OwnedFd>,
     mut stop_rx: watch::Receiver<bool>,
@@ -260,6 +264,7 @@ async fn run_input_hub(
                     Arc::clone(&inner),
                     Arc::clone(&send_lock),
                     Arc::clone(&on_ime_commit),
+                    on_input_activity.as_ref().map(Arc::clone),
                     stop_rx.clone(),
                 )));
             }
@@ -289,6 +294,7 @@ async fn run_app_channel(
     inner: Arc<Mutex<HubInner>>,
     send_lock: Arc<AsyncMutex<()>>,
     on_ime_commit: ImeCommitFn,
+    on_input_activity: Option<InputActivityFn>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     // SAFETY: `server_fd` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
@@ -309,11 +315,17 @@ async fn run_app_channel(
             if let Some((preedit, commit, clear_preedit, del_before, del_after)) =
                 decode_ime_commit_packet(pkt)
             {
+                if let Some(cb) = &on_input_activity {
+                    cb();
+                }
                 on_ime_commit(preedit, commit, clear_preedit, del_before, del_after);
             } else {
                 warn!("InputHub ignored malformed IME commit packet ({n} bytes)");
             }
         } else if pkt[0] <= INPUT_DEV_ABS_MOUSE {
+            if let Some(cb) = &on_input_activity {
+                cb();
+            }
             flush_packet(&inner, &send_lock, pkt).await;
         }
     }

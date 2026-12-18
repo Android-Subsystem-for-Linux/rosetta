@@ -1,7 +1,8 @@
-//! Adaptive frame-rate voting and work-duration pacing state machine for the `DisplayTrade`
-//! presenter thread. Android API 33+ ADPF (`APerformanceHintManager`) bindings live in
-//! `asl_ndk_compat::adpf`.
+//! Adaptive frame-rate voting, render-thread ADPF selection, and work-duration pacing state
+//! machine for the `DisplayTrade` presenter thread. Android API 33+ ADPF
+//! (`APerformanceHintManager`) bindings live in `asl_ndk_compat::adpf`.
 
+use std::path::Path;
 use std::time::Duration;
 
 /// Cooldown after the last presented frame before clearing the SurfaceFlinger frame-rate vote
@@ -9,7 +10,72 @@ use std::time::Duration;
 /// periodic wakeups.
 pub const IDLE_TIMEOUT_NS: u64 = 200_000_000;
 
+/// Hard cap on the number of threads attached to a single ADPF session so high-context stress
+/// tests (e.g., 48 contexts) never exceed device PowerHAL session thread limits.
+pub const MAX_ADPF_THREADS: usize = 16;
+
 const MIN_REPORT_WORK_NS: i64 = 1_000_000;
+
+/// Returns whether a Linux thread `comm` name belongs to the in-process rendering critical path
+/// (`asl-vsync`, `gfxstream` `RenderThread*`, or Kumquat worker `asl-kq-*`).
+pub fn is_adpf_render_thread_comm(comm: &str) -> bool {
+    let trimmed = comm.trim();
+    trimmed == "asl-vsync" || trimmed.starts_with("RenderThread") || trimmed.starts_with("asl-kq-")
+}
+
+/// Deduplicates, sorts ascending, and caps candidate render-thread TIDs at `MAX_ADPF_THREADS`,
+/// always preserving `vsync_tid` (when positive) even if higher than other TIDs.
+pub fn select_adpf_tids(vsync_tid: i32, candidates: impl IntoIterator<Item = i32>) -> Vec<i32> {
+    let mut others: Vec<i32> = candidates
+        .into_iter()
+        .filter(|&tid| tid > 0 && tid != vsync_tid)
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+
+    let cap_others = if vsync_tid > 0 {
+        MAX_ADPF_THREADS - 1
+    } else {
+        MAX_ADPF_THREADS
+    };
+    others.truncate(cap_others);
+    if vsync_tid > 0 {
+        others.push(vsync_tid);
+        others.sort_unstable();
+    }
+    others
+}
+
+/// Scans an in-process `/proc/self/task`-shaped directory for live `asl-vsync`, `RenderThread*`,
+/// and `asl-kq-*` TIDs, returning a sorted, deduplicated list capped at `MAX_ADPF_THREADS`.
+pub fn collect_render_tids_from_dir(task_dir: &Path, vsync_tid: i32) -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir(task_dir) else {
+        return select_adpf_tids(vsync_tid, std::iter::empty());
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(tid) = name.parse::<i32>() else {
+            continue;
+        };
+        if tid <= 0 || tid == vsync_tid {
+            continue;
+        }
+        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
+            && is_adpf_render_thread_comm(&comm)
+        {
+            candidates.push(tid);
+        }
+    }
+    select_adpf_tids(vsync_tid, candidates)
+}
+
+/// Scans `/proc/self/task/*/comm` strictly within the current process for render-pipeline TIDs.
+pub fn collect_render_tids(vsync_tid: i32) -> Vec<i32> {
+    collect_render_tids_from_dir(Path::new("/proc/self/task"), vsync_tid)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FramePacingAction {
@@ -41,6 +107,11 @@ impl FramePacingTracker {
         self.refresh_mhz as f32 / 1_000.0
     }
 
+    /// Returns whether frames are currently actively pacing (a non-zero refresh-rate vote is live).
+    pub fn is_active(&self) -> bool {
+        self.voted_rate_hz.is_some_and(|hz| hz > 0.0)
+    }
+
     /// Updates the display refresh rate. Returns `(new_target_ns, updated_active_rate_hz)` when
     /// the refresh rate actually changed.
     pub fn set_refresh_mhz(&mut self, refresh_mhz: u32) -> (Option<i64>, Option<f32>) {
@@ -49,7 +120,7 @@ impl FramePacingTracker {
             return (None, None);
         }
         self.refresh_mhz = clamped;
-        let active_vote = if self.voted_rate_hz.is_some_and(|hz| hz > 0.0) {
+        let active_vote = if self.is_active() {
             let hz = self.refresh_hz();
             self.voted_rate_hz = Some(hz);
             Some(hz)
@@ -94,7 +165,7 @@ impl FramePacingTracker {
     /// Returns the remaining timeout until the active frame-rate vote should be cleared to `0.0`,
     /// or `None` once already idle so the presenter looper sleeps indefinitely with zero wakeups.
     pub fn idle_timeout_remaining(&self, now_ns: u64) -> Option<Duration> {
-        if !self.voted_rate_hz.is_some_and(|hz| hz > 0.0) {
+        if !self.is_active() {
             return None;
         }
         let last = self.last_frame_start_ns?;
@@ -106,7 +177,7 @@ impl FramePacingTracker {
 
     /// Checks whether the idle cooldown has elapsed and returns `Some(0.0)` once to clear the vote.
     pub fn check_idle(&mut self, now_ns: u64) -> Option<f32> {
-        if !self.voted_rate_hz.is_some_and(|hz| hz > 0.0) {
+        if !self.is_active() {
             return None;
         }
         let last = self.last_frame_start_ns?;
@@ -131,15 +202,31 @@ impl FramePacingTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn make_temp_task_dir() -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "asl-adpf-task-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp task dir");
+        dir
+    }
 
     #[test]
     fn frame_pacing_votes_active_rate_clamps_work_and_clears_on_idle() {
         let mut tracker = FramePacingTracker::new(120_000);
         assert_eq!(tracker.target_duration_ns(), 8_333_333);
+        assert!(!tracker.is_active());
         assert!(tracker.idle_timeout_remaining(0).is_none());
 
         // First frame transitions idle -> active and requests 120 Hz.
         let a1 = tracker.on_frame_presented(1_000_000_000, 1_000_200_000);
+        assert!(tracker.is_active());
         assert_eq!(a1.desired_frame_rate_hz, Some(120.0));
         assert_eq!(a1.report_work_ns, Some(MIN_REPORT_WORK_NS));
 
@@ -166,6 +253,7 @@ mod tests {
 
         // At 200 ms idle deadline: clears vote to 0.0 and stops requesting poll timeouts.
         assert_eq!(tracker.check_idle(1_266_000_000), Some(0.0));
+        assert!(!tracker.is_active());
         assert!(tracker.idle_timeout_remaining(1_266_000_000).is_none());
         assert_eq!(tracker.check_idle(1_500_000_000), None);
     }
@@ -175,7 +263,62 @@ mod tests {
         let mut tracker = FramePacingTracker::new(90_000);
         assert_eq!(tracker.on_detach(), None);
         let _ = tracker.on_frame_presented(10_000_000, 10_500_000);
+        assert!(tracker.is_active());
         assert_eq!(tracker.on_detach(), Some(0.0));
+        assert!(!tracker.is_active());
         assert_eq!(tracker.on_detach(), None);
+    }
+
+    #[test]
+    fn select_adpf_tids_dedups_sorts_caps_at_16_and_preserves_vsync_tid() {
+        // 48 candidate TIDs (plus duplicates and invalid <= 0 entries) with vsync_tid higher than all.
+        let mut candidates: Vec<i32> = (100..148).collect();
+        candidates.extend([0, -1, 100, 101, 999]);
+        let selected = select_adpf_tids(999, candidates);
+        assert_eq!(selected.len(), MAX_ADPF_THREADS);
+        assert!(selected.contains(&999));
+        assert_eq!(
+            selected,
+            vec![
+                100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 999
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_render_tids_from_dir_filters_comms_and_caps_total() {
+        let dir = make_temp_task_dir();
+        let entries = [
+            ("500", "asl-vsync\n"),
+            ("501", "RenderThread\n"),
+            ("502", "RenderThread-10\n"),
+            ("503", "asl-kq-2\n"),
+            ("504", "Binder:500_1\n"),
+            ("505", "asl-kumquat\n"),
+            ("506", "tokio-runtime-w\n"),
+            ("not-a-tid", "RenderThread-99\n"),
+        ];
+        for (tid, comm) in entries {
+            let sub = dir.join(tid);
+            fs::create_dir_all(&sub).expect("create tid dir");
+            fs::write(sub.join("comm"), comm).expect("write comm");
+        }
+        // Add 20 more RenderThreads to verify capping at 16.
+        for extra in 600..620 {
+            let sub = dir.join(extra.to_string());
+            fs::create_dir_all(&sub).expect("create extra tid dir");
+            fs::write(sub.join("comm"), format!("RenderThread-{extra}\n")).expect("write comm");
+        }
+
+        let got = collect_render_tids_from_dir(&dir, 500);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(got.len(), MAX_ADPF_THREADS);
+        assert_eq!(
+            got,
+            vec![
+                500, 501, 502, 503, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611
+            ]
+        );
     }
 }

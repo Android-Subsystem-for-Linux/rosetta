@@ -18,7 +18,7 @@ use ndk::looper::{ForeignLooper, ThreadLooper};
 use ndk::native_window::NativeWindow;
 use tokio::sync::oneshot;
 
-use crate::adpf::FramePacingTracker;
+use crate::adpf::{FramePacingTracker, collect_render_tids};
 use crate::bridge::{AslComposeLayer, FrameResult};
 use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{
@@ -49,6 +49,8 @@ enum ControlCmd {
     SetViewport {
         viewport: DisplayViewport,
     },
+    RefreshRenderThreads,
+    InputActivity,
 }
 
 struct SharedState {
@@ -56,6 +58,11 @@ struct SharedState {
     pending: Mutex<Option<PendingScene>>,
     evictions: Mutex<Vec<u32>>,
     attached: AtomicBool,
+    adpf_enabled: AtomicBool,
+    adpf_workload_hint_enabled: AtomicBool,
+    pacing_active: AtomicBool,
+    refresh_threads_pending: AtomicBool,
+    input_activity_pending: AtomicBool,
     choreographer_scheduled: AtomicBool,
     vblank_requested: AtomicBool,
     stop: AtomicBool,
@@ -66,6 +73,7 @@ struct SharedState {
 
 struct ThreadState {
     shared: Arc<SharedState>,
+    vsync_tid: i32,
     presenter: Box<dyn FramePresenter>,
     window: Option<NativeWindow>,
     width: i32,
@@ -93,6 +101,11 @@ impl VsyncPresenter {
             pending: Mutex::new(None),
             evictions: Mutex::new(Vec::new()),
             attached: AtomicBool::new(false),
+            adpf_enabled: AtomicBool::new(false),
+            adpf_workload_hint_enabled: AtomicBool::new(false),
+            pacing_active: AtomicBool::new(false),
+            refresh_threads_pending: AtomicBool::new(false),
+            input_activity_pending: AtomicBool::new(false),
             choreographer_scheduled: AtomicBool::new(false),
             vblank_requested: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -187,6 +200,43 @@ impl VsyncPresenter {
 
     pub fn is_attached(&self) -> bool {
         self.shared.attached.load(Ordering::Acquire)
+    }
+
+    /// Requests an event-driven refresh of the ADPF session's render thread set (`asl-vsync`,
+    /// `RenderThread*`, `asl-kq-*`). Zero overhead when ADPF is unavailable or detached.
+    pub fn refresh_render_threads(&self) {
+        if !self.shared.adpf_enabled.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .shared
+            .refresh_threads_pending
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        self.push_command(ControlCmd::RefreshRenderThreads);
+    }
+
+    /// Hints ADPF (API 36+ only) on touch/key/mouse activity while waking from idle.
+    /// Zero wakeups when API < 36, ADPF is unavailable, or frames are already actively pacing.
+    pub fn notify_input_activity(&self) {
+        if !self
+            .shared
+            .adpf_workload_hint_enabled
+            .load(Ordering::Acquire)
+            || self.shared.pacing_active.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if self
+            .shared
+            .input_activity_pending
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        self.push_command(ControlCmd::InputActivity);
     }
 
     /// Requests a one-shot `AChoreographer` VSYNC timestamp callback for idle `DRM_IOCTL_WAIT_VBLANK`.
@@ -287,6 +337,7 @@ fn vsync_thread_main(
 
     let state_ptr = Box::into_raw(Box::new(ThreadState {
         shared: Arc::clone(shared),
+        vsync_tid: current_thread_tid(),
         presenter,
         window: None,
         width: 0,
@@ -314,6 +365,7 @@ fn vsync_thread_main(
 
             let now_ns = monotonic_time_ns();
             if let Some(clear_hz) = state.pacing.check_idle(now_ns) {
+                state.shared.pacing_active.store(false, Ordering::Release);
                 state.presenter.set_frame_rate(clear_hz);
             }
 
@@ -394,6 +446,26 @@ fn process_control_commands(state: &mut ThreadState) {
                     }
                 }
             }
+            ControlCmd::RefreshRenderThreads => {
+                state
+                    .shared
+                    .refresh_threads_pending
+                    .store(false, Ordering::Release);
+                if let Some(adpf) = state.adpf.as_mut() {
+                    refresh_adpf_threads(adpf, state.vsync_tid);
+                }
+            }
+            ControlCmd::InputActivity => {
+                state
+                    .shared
+                    .input_activity_pending
+                    .store(false, Ordering::Release);
+                if !state.pacing.is_active()
+                    && let Some(adpf) = state.adpf.as_mut()
+                {
+                    adpf.notify_input_burst(monotonic_time_ns());
+                }
+            }
         }
     }
 }
@@ -422,15 +494,54 @@ fn attach_state(
     state.width = width;
     state.height = height;
     let _ = state.pacing.on_detach();
+    state.shared.pacing_active.store(false, Ordering::Release);
     let _ = state.pacing.set_refresh_mhz(refresh_mhz);
     state.adpf = None;
-    state.adpf = AdpfSession::try_open(current_thread_tid(), state.pacing.target_duration_ns());
+    if AdpfSession::is_supported() {
+        let tids = collect_render_tids(state.vsync_tid);
+        state.adpf = AdpfSession::try_open(&tids, state.pacing.target_duration_ns());
+    }
+    let adpf_enabled = state.adpf.is_some();
+    let workload_hint_enabled = state
+        .adpf
+        .as_ref()
+        .is_some_and(AdpfSession::supports_workload_hints);
+    state
+        .shared
+        .adpf_enabled
+        .store(adpf_enabled, Ordering::Release);
+    state
+        .shared
+        .adpf_workload_hint_enabled
+        .store(workload_hint_enabled, Ordering::Release);
+    state
+        .shared
+        .refresh_threads_pending
+        .store(false, Ordering::Release);
+    state
+        .shared
+        .input_activity_pending
+        .store(false, Ordering::Release);
     state.shared.attached.store(true, Ordering::Release);
     Ok(())
 }
 
 fn detach_state(state: &mut ThreadState) {
     state.shared.attached.store(false, Ordering::Release);
+    state.shared.adpf_enabled.store(false, Ordering::Release);
+    state
+        .shared
+        .adpf_workload_hint_enabled
+        .store(false, Ordering::Release);
+    state.shared.pacing_active.store(false, Ordering::Release);
+    state
+        .shared
+        .refresh_threads_pending
+        .store(false, Ordering::Release);
+    state
+        .shared
+        .input_activity_pending
+        .store(false, Ordering::Release);
     if let Some(clear_hz) = state.pacing.on_detach() {
         state.presenter.set_frame_rate(clear_hz);
     }
@@ -439,6 +550,18 @@ fn detach_state(state: &mut ThreadState) {
     drop(state.window.take());
     state.width = 0;
     state.height = 0;
+}
+
+fn refresh_adpf_threads(adpf: &mut AdpfSession, vsync_tid: i32) {
+    let tids = collect_render_tids(vsync_tid);
+    if let Err(rc) = adpf.set_threads(&tids)
+        && matches!(rc, libc::EINVAL | libc::EPERM)
+    {
+        // A worker thread may have exited between scanning `/proc/self/task` and PowerHAL IPC;
+        // rescan once so surviving threads still get registered.
+        let retry_tids = collect_render_tids(vsync_tid);
+        let _ = adpf.set_threads(&retry_tids);
+    }
 }
 
 fn drain_evictions(state: &mut ThreadState) {
@@ -546,6 +669,10 @@ fn record_presented_pacing(state: &mut ThreadState, frame_start_ns: u64, frame_e
     let action = state
         .pacing
         .on_frame_presented(frame_start_ns, frame_end_ns);
+    state
+        .shared
+        .pacing_active
+        .store(state.pacing.is_active(), Ordering::Release);
     if let Some(hz) = action.desired_frame_rate_hz {
         state.presenter.set_frame_rate(hz);
     }

@@ -92,7 +92,7 @@ pub(crate) fn dispatch_extension_opcode(
                 .map_err(|e| format!("kumquat asg_attach_wake: {e}"))?;
             let ctx_id = u32::from_le_bytes(req[4..8].try_into().unwrap());
             let res_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
-            handle_asg_attach_wake(conn, ctx_id, res_id)?;
+            handle_asg_attach_wake(conn, gpu, ctx_id, res_id)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -165,6 +165,7 @@ fn handle_sync_export_point(
 
 fn handle_asg_attach_wake(
     conn: &mut ClientConnection,
+    gpu: &GpuState,
     ctx_id: u32,
     res_id: u32,
 ) -> Result<(), String> {
@@ -174,11 +175,16 @@ fn handle_asg_attach_wake(
     let host_fd =
         fcntl_dupfd_cloexec(&wake_fd, 0).map_err(|e| format!("asg_attach_wake dup: {e}"))?;
     match GfxstreamRenderer::asg_set_guest_notify_fd(ctx_id, res_id, host_fd) {
-        Ok(()) => conn.send_ctrl(
-            KUMQUAT_RESP_ASG_ATTACH_WAKE,
-            0,
-            vec![OwnedDescriptor::from(wake_fd)],
-        ),
+        Ok(()) => {
+            // Runs right after `GFXSTREAM_CONTEXT_CREATE` once the new ASG `RenderThread`
+            // is live and has set its thread name.
+            gpu.notify_render_threads_changed();
+            conn.send_ctrl(
+                KUMQUAT_RESP_ASG_ATTACH_WAKE,
+                0,
+                vec![OwnedDescriptor::from(wake_fd)],
+            )
+        }
         Err(_) => conn.send_ctrl(KUMQUAT_RESP_ASG_ATTACH_WAKE, 1, Vec::new()),
     }
 }
