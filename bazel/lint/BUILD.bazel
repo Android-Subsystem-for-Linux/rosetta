@@ -1,6 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
+load(":mypy.bzl", "mypy_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -146,7 +147,7 @@ golangci_lint_test(
     ],
 )
 
-_PY_LINT_TARGETS = [
+_PY_SCRIPT_TARGETS = [
     ":format.py",
     ":no_duplicate_deps.py",
     ":no_handwritten_c_ffi.py",
@@ -156,12 +157,15 @@ _PY_LINT_TARGETS = [
     "//bazel/toolchains/android_sdk:py_srcs",
     "//bazel/toolchains/ndk:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",
-    "//devtools/cli:py_srcs",
-    "//devtools/common:py_srcs",
     "//framework/compat/webview:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",
     "//tests/bench/gpu:py_srcs",
+]
+
+_PY_LINT_TARGETS = _PY_SCRIPT_TARGETS + [
+    "//devtools/cli:py_srcs",
+    "//devtools/common:py_srcs",
     "//tools/device:py_srcs",
 ]
 
@@ -175,4 +179,10 @@ ruff_format_test(
     name = "ruff_format_test",
     size = "small",
     srcs = _PY_LINT_TARGETS,
+)
+
+mypy_test(
+    name = "py_scripts_typecheck_test",
+    size = "small",
+    srcs = _PY_SCRIPT_TARGETS,
 )

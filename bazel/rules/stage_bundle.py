@@ -8,12 +8,12 @@ import stat
 import sys
 
 
-def copy_file(src, dst):
+def copy_file(src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copy2(src, dst)
 
 
-def sha256_file(path):
+def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -24,8 +24,8 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def write_sha256sums(root):
-    entries = []
+def write_sha256sums(root: str) -> None:
+    entries: list[tuple[str, str]] = []
     for dirpath, _, filenames in os.walk(root):
         for name in sorted(filenames):
             if name == "SHA256SUMS":
@@ -41,7 +41,7 @@ def write_sha256sums(root):
     os.chmod(sums_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
 
-def main():
+def main() -> None:
     spec_path = sys.argv[1]
     out_dir = sys.argv[2]
     with open(spec_path, encoding="utf-8") as f:

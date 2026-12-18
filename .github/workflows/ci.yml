@@ -1,4 +1,4 @@
-# 宿主上能完成的全部质量门与构建：Go/Rust/C++/TS/Kotlin/Android 静态检查、单元测试、APK 产物审计与构建。
+# 宿主上能完成的全部质量门与构建：Go/Rust/Python/C++/TS/Kotlin/Android 静态检查、单元测试、APK 产物审计与构建。
 # 设备测试与上游 baseline 需要 arm64 Android 设备，不在这里运行。
 name: CI
 

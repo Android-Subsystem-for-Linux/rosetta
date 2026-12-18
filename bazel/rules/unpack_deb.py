@@ -10,14 +10,17 @@ Supports two modes:
 - `members`: extracts declared `<deb_name>!<tar_path> -> <dest>` files and writes SHA256SUMS.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import sys
 import tarfile
+from collections.abc import Mapping, Sequence
 
 
-def normalize_usrmerge(raw):
+def normalize_usrmerge(raw: str) -> str | None:
     cleaned = raw.removeprefix("./").lstrip("/").rstrip("/")
     if not cleaned or cleaned == ".":
         return None
@@ -29,7 +32,7 @@ def normalize_usrmerge(raw):
     return cleaned
 
 
-def should_extract_sysroot(rel):
+def should_extract_sysroot(rel: str) -> bool:
     if rel in (
         "usr",
         "usr/include",
@@ -48,14 +51,18 @@ def should_extract_sysroot(rel):
     return False
 
 
-def resolve_within(root, rel, pkg):
+def resolve_within(root: str, rel: str, pkg: str) -> str:
     resolved = os.path.normpath(os.path.join(root, rel))
     if resolved != root and not resolved.startswith(root + os.sep):
         raise RuntimeError(f"{pkg}: path escapes root: {rel}")
     return resolved
 
 
-def extract_sysroot(tars, out_dir, extra_symlinks=None):
+def extract_sysroot(
+    tars: Mapping[str, str],
+    out_dir: str,
+    extra_symlinks: Mapping[str, str] | None = None,
+) -> None:
     root = os.path.realpath(out_dir)
     for d in ("usr/lib", "usr/lib64", "usr/include", "usr/bin", "usr/sbin"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -101,7 +108,10 @@ def extract_sysroot(tars, out_dir, extra_symlinks=None):
                         os.unlink(target)
                     elif os.path.exists(target):
                         os.chmod(target, 0o644)
-                    with tf.extractfile(member) as src_f, open(target, "wb") as dst_f:
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        raise RuntimeError(f"{deb_name}: failed to extract {member.name}")
+                    with extracted as src_f, open(target, "wb") as dst_f:
                         dst_f.write(src_f.read())
                     mode = 0o755 if (member.mode & 0o111) else 0o644
                     os.chmod(target, mode)
@@ -114,10 +124,16 @@ def extract_sysroot(tars, out_dir, extra_symlinks=None):
         os.symlink(target_rel, link_path)
 
 
-def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha256sums):
+def extract_members(
+    tars: Mapping[str, str],
+    members_map: Mapping[str, str],
+    out_dir: str,
+    executable_prefixes: Sequence[str],
+    write_sha256sums: bool,
+) -> None:
     root = os.path.realpath(out_dir)
     os.makedirs(root, exist_ok=True)
-    written = []
+    written: list[tuple[str, str]] = []
     for deb_name, tar_path in sorted(tars.items()):
         prefix = deb_name + "!"
         wanted = {k[len(prefix) :]: v for k, v in members_map.items() if k.startswith(prefix)}
@@ -133,7 +149,10 @@ def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha25
                     raise RuntimeError(f"{deb_name}: {member.name} is not a regular file")
                 target = resolve_within(root, dest_rel, deb_name)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                with tf.extractfile(member) as src_f, open(target, "wb") as dst_f:
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise RuntimeError(f"{deb_name}: failed to extract {member.name}")
+                with extracted as src_f, open(target, "wb") as dst_f:
                     data = src_f.read()
                     dst_f.write(data)
                 is_exec = bool(member.mode & 0o111) or any(
@@ -152,7 +171,7 @@ def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha25
                 f.write(f"{digest}  {rel}\n")
 
 
-def main():
+def main() -> None:
     spec_path = sys.argv[1]
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)

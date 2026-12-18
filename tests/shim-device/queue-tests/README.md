@@ -3,15 +3,15 @@
 测试直接调用当前 `runtime/core/sentry/pkg/sentry/platform/asl` 的 `dispatchQueue`、`ContextSlot` 与 `futexWait`/`waitDetaching` 原语，不复制共享结构、取票协议或门铃等待实现。Bazel 测试目标只在显式构建时向 `asl` 包加入测试驱动源码，不修改 `runtime/core` 文件或产品构建链。
 
 ```sh
-bazel run --config=local //tools/device -- queue -serial SERIAL -reuse released
-bazel run --config=local //tools/device -- queue -serial SERIAL -reuse state
-bazel run --config=local //tools/device -- queue -serial SERIAL -reuse affine -rounds 1024
-bazel run --config=local //tools/device -- queue -serial SERIAL -rounds 64 -event read
-bazel run --config=local //tools/device -- queue -serial SERIAL -rounds 64 -event write
-bazel run --config=local //tools/device -- queue -serial SERIAL -rounds 64 -event interrupt
+bazel run --config=local //tools/device -- queue --serial SERIAL --reuse released
+bazel run --config=local //tools/device -- queue --serial SERIAL --reuse state
+bazel run --config=local //tools/device -- queue --serial SERIAL --reuse affine --rounds 1024
+bazel run --config=local //tools/device -- queue --serial SERIAL --rounds 64 --event read
+bazel run --config=local //tools/device -- queue --serial SERIAL --rounds 64 --event write
+bazel run --config=local //tools/device -- queue --serial SERIAL --rounds 64 --event interrupt
 ```
 
-工具以产品的 CGO=1、`asl_mobile_assets` 构建 Android ARM64 驱动，与 Rust `queue_peer` 一同推到设备运行；报告保存两者的 SHA-256、设备日志与发射物。默认 16390 轮、`released` 与 `syscall`（16390 轮从 `dispatchQueue.init` 的 near-wrap 起点自然跨 `uint32` 票号回绕）。`-reuse=affine` 启用亲和门铃（`FastPathDisabled=0`）并验证 `DONE_*_AFFINE -> RUN_AFFINE_FULL` 与超时脱绑回退 `DispatchQueue`。
+工具以产品的 CGO=1、`asl_mobile_assets` 构建 Android ARM64 驱动，与 Rust `queue_peer` 一同推到设备运行；报告保存两者的 SHA-256、设备日志与发射物。默认 16390 轮、`released` 与 `syscall`（16390 轮从 `dispatchQueue.init` 的 near-wrap 起点自然跨 `uint32` 票号回绕）。`--reuse=affine` 启用亲和门铃（`FastPathDisabled=0`）并验证 `DONE_*_AFFINE -> RUN_AFFINE_FULL` 与超时脱绑回退 `DispatchQueue`。
 
 ## 测试端契约
 

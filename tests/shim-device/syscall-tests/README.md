@@ -3,7 +3,7 @@
 这里的测试驱动直接调用当前 `runtime/core/sentry/pkg/sentry/platform/asl` 中的 `mappingChannel.call` 与 `markDead`，不复制消息布局或 futex 等待实现。Bazel 测试目标只在显式构建时向该包加入测试入口，不修改仓库中的 `runtime/core` 文件，也不改变产品构建链。
 
 ```sh
-bazel run --config=local //tools/device -- syscall -serial SERIAL
+bazel run --config=local //tools/device -- syscall --serial SERIAL
 ```
 
 工具以产品的 CGO=1、`asl_mobile_assets` 构建 Android ARM64 驱动，与 Rust `syscall_peer` 一同推到设备运行；驱动与 peer 的 SHA-256 和设备日志保存到报告目录。

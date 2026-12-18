@@ -5,18 +5,18 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、`cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`devtools/cli/uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、Ruff、`cosmo-python`、根 `uv.lock` 纯 Python wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3 统一复用已安装的单一 Android NDK。
 3. **组织 fork**：留在 `3rdparty/` 子模块中（工作分支统一为 `rosetta`），构建期只读、绝不向子模块写入任何文件。
 
-Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`contracts/abi/hosted/go.mod`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（`devtools/cli/uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
+Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`contracts/abi/hosted/go.mod`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（根 `uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
 
 ## 单一来源禁令
 
-1. **脚本强制门禁（`bazel test //bazel/lint:no_duplicate_deps`）**：静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.lock` 与 `devtools/cli/uv.lock`（实现见 [no_duplicate_deps.py](../../bazel/lint/no_duplicate_deps.py)）：
+1. **脚本强制门禁（`bazel test //bazel/lint:no_duplicate_deps`）**：静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.lock` 与根 `uv.lock`（实现见 [no_duplicate_deps.py](../../bazel/lint/no_duplicate_deps.py)）：
    - 禁止 Bzlmod 模块：`toolchains_llvm`、`llvm-project`、`rules_foreign_cc`、`rules_android_ndk`、`rules_rust_bindgen`、`vulkan_headers`、`aspect_rules_js`、`aspect_rules_esbuild`、`aspect_rules_ts`、`rules_oci`、`meson`、`pkgconf`；
    - 禁止 `rules_python` 独立下载解释器（`python.toolchain(`），宿主构建 Python 统一复用 NDK / RBE 单一解释器；
    - 禁止 `Cargo.lock` 引入 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一 `@protobuf//:protoc`）；
-   - 审计 `devtools/cli/uv.lock`：运行时包及其传递依赖必须全部提供纯 Python `*-py3-none-any.whl`，且禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`。
+   - 审计根 `uv.lock`：工作区成员及其传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`，且禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`。
 2. **仓库架构约定**（依赖评审把关，不重复引入外包构建层）：
    - 不引入 `rules_pkg`、`vcpkg`、`corrosion` 与 Zig；
    - 跨仓库复用唯一 `@crates//:bindgen`（由 `rules_rust` 与 NDK `libclang` 提供），不引入重复版本的 `bindgen`。
@@ -32,8 +32,9 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@speexdsp` | `1.2.1` | PulseAudio 重采样器（按上游可见性编为独立 16 KB 对齐 `libspeexdsp.so`） |
 | `@mimalloc` | `3.7.2` | 微软 `microsoft/mimalloc` 内存分配器（`MI_SHARED_LIB` + `-ftls-model=local-dynamic` 编为独立 16 KB 对齐 `libmimalloc.so` / 宿主测试 `.dylib`，经 `//framework/mimalloc` 供 `libasl.core.shim.so` 作为 `#[global_allocator]` 使用） |
 | `@zstd` | `1.5.7` | Meta `facebook/zstd`（BSD-3-Clause / GPLv2 双许可），仅编译 `lib/{common,compress,decompress}/*.c` 为独立 16 KB 对齐 `libzstd.so`（宿主提供 `.dylib`/`.so` 供单测）并随 APK 打包 `licenses/core/zstd-LICENSE.txt`；经 `//framework/zstd`（`bindgen` + NDK `libclang`，零手写 FFI）供 `libasl.core.shim.so` 压缩/解压 `SHC3` 持久翻译缓存，另提供宿主专用 `zstd_dictbuilder` 目标供 `//tools/shim-cache-dict` 离线训练 64 KiB 静态字典 |
-| `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` 的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python Fat APE 底座，经 `remote_deps.file` 固定并由 `//bazel/rules:cosmo_python.bzl` 裁剪重打包 |
-| `@devtools_py` | 见 `devtools/cli/uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 离线精确筛选的纯 Python `*-py3-none-any.whl` 依赖：运行时为 `protobuf`（7.37.x）、`grpclib`（含 `h2`/`hpack`/`hyperframe`/`multidict`）、`click`、`prometheus-client`，仅测试期含 `mypy` 与 `types-protobuf` |
+| `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | `devtools/cli` Fat APE、`tools/device` 启动器与全仓 `pytest`/`mypy` 测试运行的跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python 底座，经 `remote_deps.file` 固定 |
+| `@py_deps` | 见根 `uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 按 Workspace 成员离线筛选的纯 Python wheel 依赖：`devtools/common`（`h2`）、`devtools/cli`（`protobuf`、`grpclib`、`click`、`prometheus-client`）、`tools/device`（`click`、`httpx`、`tabulate`）及开发测试依赖（`mypy`、`pytest`、`types-protobuf`、`types-tabulate`） |
+| `@ruff_tools` | `0.17.8` | 跨平台 6 架构固定摘要的独立 Ruff 二进制工具链（`bazel/toolchains/ruff/`），负责全仓 Python 代码检查与格式化 |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，由 `//framework/adrenotools` 审计供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |
 | `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，动态链接 `liblinkernsbypass.so` 与 `libc++_shared.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；由 `//framework/adrenotools` 统一审计并经 `bindgen` + 惰性 `dlopen` 封装，仅在容器显式声明 `dev.asl.display.vulkan-driver` 时按需加载 |

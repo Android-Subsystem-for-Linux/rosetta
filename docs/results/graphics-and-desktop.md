@@ -88,7 +88,7 @@
 
 ## 3.1 `graphics` 标准化图形回归门禁（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，提交 `2f5f459f`），`bazel run --config=rbe_run //tools/device -- graphics -serial 951bc1ce0622 -rounds 2`（原生与客体同源运行并逐项比对像素校验和，下表列出第 1 轮冷态与第 2 轮热态值）：
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，提交 `2f5f459f`），`bazel run --config=rbe_run //tools/device -- graphics --serial 951bc1ce0622 --rounds 2`（原生与客体同源运行并逐项比对像素校验和，下表列出第 1 轮冷态与第 2 轮热态值）：
 
 | 用例 | Android 原生（第 2 轮 FPS / p95） | 客体第 1 轮（FPS / p95 / max） | 客体第 2 轮（FPS / p95 / max） | 硬件与正确性审计 |
 | --- | ---: | ---: | ---: | --- |
@@ -106,7 +106,7 @@
 
 ## 3.2 开源基准 `vkmark` / `GFXBench 4.0` / `GFXBench 5.0` 原生对照（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，运行时提交 `2f5f459f`，经 `cmd package compile -m speed -f` 编译），`bazel run --config=rbe_run //tools/device -- gpubench -serial 951bc1ce0622 -mask c0 ...`（原生侧通过 `-mask c0` 固定双大核 A78，容器侧保持 `top-app` 前台）。`vkmark` 使用自研三缓冲离屏 WSI 插件（`tests/bench/gpu/vkmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 原厂驱动缺失的 `VK_EXT_headless_surface`），每场景运行 5 秒、覆盖全部 13 个官方默认场景；Kishonti `GFXBench 4.0` 覆盖全部 5 项官方 1920×1080 离屏 ES 3.0 / 3.1 场景（官方默认完整时长 60–62 秒/场景，硬件 ETC2 纹理）；Kishonti `GFXBench 5.0`（Aztec Ruins）覆盖全部 4 项官方 1080p / 1440p 离屏 ES 3.2（`#version 320 es`）与 Headless Vulkan 场景（官方默认完整时长 64.3 秒/场景，硬件 ASTC 纹理），全部日志零 GL/EGL/Vulkan 报错。
+条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，运行时提交 `2f5f459f`，经 `cmd package compile -m speed -f` 编译），`bazel run --config=rbe_run //tools/device -- gpubench --serial 951bc1ce0622 --mask c0 ...`（原生侧通过 `--mask c0` 固定双大核 A78，容器侧保持 `top-app` 前台）。`vkmark` 使用自研三缓冲离屏 WSI 插件（`tests/bench/gpu/vkmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 原厂驱动缺失的 `VK_EXT_headless_surface`），每场景运行 5 秒、覆盖全部 13 个官方默认场景；Kishonti `GFXBench 4.0` 覆盖全部 5 项官方 1920×1080 离屏 ES 3.0 / 3.1 场景（官方默认完整时长 60–62 秒/场景，硬件 ETC2 纹理）；Kishonti `GFXBench 5.0`（Aztec Ruins）覆盖全部 4 项官方 1080p / 1440p 离屏 ES 3.2（`#version 320 es`）与 Headless Vulkan 场景（官方默认完整时长 64.3 秒/场景，硬件 ASTC 纹理），全部日志零 GL/EGL/Vulkan 报错。
 
 ### 总分对照
 
@@ -138,7 +138,7 @@
 
 ### `GFXBench 4.0` 全部 5 项官方 1920×1080 离屏场景明细（FPS）
 
-条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`，提交 `2f5f459f`，`-mask c0`，官方默认完整时长（60–62 秒/场景），硬件 ETC2 纹理，双端均协商 `OpenGL ES 3.2` 并启用 `EGL_KHR_create_context_no_error`。
+条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`，提交 `2f5f459f`，`--mask c0`，官方默认完整时长（60–62 秒/场景），硬件 ETC2 纹理，双端均协商 `OpenGL ES 3.2` 并启用 `EGL_KHR_create_context_no_error`。
 
 | 场景 | API 口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 帧数与耗时（原生 / 客体） |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -151,7 +151,7 @@
 
 ### `GFXBench 5.0` Aztec Ruins 全部 4 项官方离屏场景明细（FPS）
 
-条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（运行时提交 `2f5f459f`），`-mask c0`，官方默认完整时长（64.3 秒/场景），硬件 ASTC 纹理；GLES 侧双端协商 `OpenGL ES 3.2`（`#version 320 es`）并启用 `EGL_KHR_create_context_no_error`，Vulkan 侧双端运行 Headless 离屏路径，8 份日志零 GL/EGL/Vulkan 报错。
+条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（运行时提交 `2f5f459f`），`--mask c0`，官方默认完整时长（64.3 秒/场景），硬件 ASTC 纹理；GLES 侧双端协商 `OpenGL ES 3.2`（`#version 320 es`）并启用 `EGL_KHR_create_context_no_error`，Vulkan 侧双端运行 Headless 离屏路径，8 份日志零 GL/EGL/Vulkan 报错。
 
 | 场景 | 分辨率与 API 口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 帧数与耗时（原生 / 客体） |
 | --- | --- | ---: | ---: | ---: | --- |

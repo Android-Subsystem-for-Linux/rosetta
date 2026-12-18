@@ -31,14 +31,14 @@
 bazel build --config=rbe //tests/bench/cpu:all
 ```
 
-shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/hosted.go)）：peer 由 `//runtime/core/shim:hosted_peer`（`android_release`）产出，驱动由 `//tests/shim-device/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `asl_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
+shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/src/asl_device/runtime/hosted.py)）：peer 由 `//runtime/core/shim:hosted_peer`（`android_release`）产出，驱动由 `//tests/shim-device/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `asl_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
 
 ```sh
-bazel run --config=rbe_run //tools/device -- cpubench -serial <真机序列号> -mask c0 \
-  -driver <目录>/hosted-probe -peer current=<冻结的 hosted_peer>
+bazel run --config=rbe_run //tools/device -- cpubench --serial <真机序列号> --mask c0 \
+  --driver <目录>/hosted-probe --peer current=<冻结的 hosted_peer>
 ```
 
-`-peer LABEL=PATH` 可以重复，默认路径是 `native`、`box64` 加每个 peer 的 `a64:LABEL` 与 `x64:LABEL`；`-side` 与 `-bench` 可以重复，用于只测其中一部分。默认 3 轮。结果目录缺省为 `tests/build/reports/cpubench-<时间>`，`-report` 可指定新目录。
+`--peer LABEL=PATH` 可以重复，默认路径是 `native`、`box64` 加每个 peer 的 `a64:LABEL` 与 `x64:LABEL`；`--side` 与 `--bench` 可以重复，用于只测其中一部分。默认 3 轮。结果目录缺省为 `tests/build/reports/cpubench-<时间>`，`--report` 可指定新目录。
 
 - 每轮在每个基准内让各路径紧邻运行，偶数轮反转先后，降频和温度对各路径的影响对称。
 - 每次 shim 运行都用空的 dataDir，不复用上一次的持久翻译缓存；Box64 同样不用磁盘缓存。

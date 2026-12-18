@@ -3,6 +3,8 @@
 for EROFS execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges static
 graphics assets into the layer root."""
 
+from __future__ import annotations
+
 import hashlib
 import importlib.util
 import json
@@ -10,25 +12,38 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
 
 
-def load_elf_audit(path):
+class _ElfAuditModule(Protocol):
+    def run_tool(self, args: Sequence[str]) -> str: ...
+    def audit_guest_elf(self, readelf_bin: str, spec: Mapping[str, Any]) -> str: ...
+    def read_exported_symbols(self, readelf_bin: str, elf_path: str) -> set[str]: ...
+
+
+def load_elf_audit(path: str) -> _ElfAuditModule:
     mod_spec = importlib.util.spec_from_file_location("elf_audit", path)
     if mod_spec is None or mod_spec.loader is None:
         raise RuntimeError(f"failed to load elf_audit module from {path}")
-    mod = importlib.util.module_from_spec(mod_spec)
+    mod: Any = importlib.util.module_from_spec(mod_spec)
     mod_spec.loader.exec_module(mod)
-    return mod
+    return mod  # type: ignore[no-any-return]
 
 
-def copy_and_strip(elf_audit, strip_bin, src, dst):
+def copy_and_strip(elf_audit: _ElfAuditModule, strip_bin: str, src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o755)
     elf_audit.run_tool([strip_bin, "--strip-unneeded", dst])
 
 
-def verify_elf_common(elf_audit, readelf_bin, elf_path, expected_rpath_pattern):
+def verify_elf_common(
+    elf_audit: _ElfAuditModule,
+    readelf_bin: str,
+    elf_path: str,
+    expected_rpath_pattern: str,
+) -> str:
     return elf_audit.audit_guest_elf(
         readelf_bin,
         {
@@ -41,7 +56,7 @@ def verify_elf_common(elf_audit, readelf_bin, elf_path, expected_rpath_pattern):
     )
 
 
-def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
+def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, private_dir: str) -> None:
     mg_syms = elf_audit.read_exported_symbols(
         readelf_bin, os.path.join(private_dir, "libmobileglues.so")
     )
@@ -135,7 +150,7 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         raise RuntimeError(f"libasl-vulkan.so leaked non-ICD public symbols: {unexpected_vk[:10]}")
 
 
-def sha256_file(path):
+def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -146,7 +161,7 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def main():
+def main() -> None:
     spec_path, out_dir, manifest_path = sys.argv[1:4]
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)

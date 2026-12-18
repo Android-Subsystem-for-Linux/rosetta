@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def main():
+def main() -> None:
     clang_bin, sysroot_marker, box64_src_marker, box64_gen_marker, wrapper_c, out_rs = sys.argv[1:7]
     sysroot = os.path.dirname(os.path.abspath(sysroot_marker))
     box64_src = os.path.dirname(os.path.abspath(box64_src_marker))

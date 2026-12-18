@@ -25,14 +25,14 @@
 仅需连接已安装 Rosetta APK 的 Android 真机（`netbench` 自动经 Bazel 取预编译产物、推送宿主端、构建并缓存精简 `rosetta-netbench:latest` 镜像）：
 
 ```sh
-bazel run --config=local //tools/device -- netbench -serial <真机序列号>
+bazel run --config=local //tools/device -- netbench --serial <真机序列号>
 ```
 
 常用参数：
 
-- `-paths LIST`：逗号分隔的路径子集，缺省 `all`（按上述 6 条路径依次运行）。
-- `-duration N`：单项持续秒数，缺省 `5`；`-crr-duration N`：`TCP_CRR` 持续秒数，缺省 `3`。
-- `-rounds N`：重复轮数，缺省 `1`；多轮时汇总取中位数。
-- `-cpu-profile=true|false`：是否在 `sandbox_to_host`、`bridge_to_host`、`bridge_c2c` 的 TCP TX 期间采集 `dockerd` / `runsc-sandbox` / `executor` 的分进程 `user%` / `sys%` CPU 占比，缺省 `true`。
+- `--paths LIST`：逗号分隔的路径子集，缺省 `all`（按上述 6 条路径依次运行）。
+- `--duration N`：单项持续秒数，缺省 `5`；`--crr-duration N`：`TCP_CRR` 持续秒数，缺省 `3`。
+- `--rounds N`：重复轮数，缺省 `1`；多轮时汇总取中位数。
+- `--cpu-profile` / `--no-cpu-profile`：是否在 `sandbox_to_host`、`bridge_to_host`、`bridge_c2c` 的 TCP TX 期间采集 `dockerd` / `runsc-sandbox` / `executor` 的分进程 `user%` / `sys%` CPU 占比，缺省启用（`--cpu-profile`）。
 
 报告输出到 `tests/build/reports/netbench-<时间>/`（包含 `identity.json`、每项原始日志、`results.json` 与 `summary.md`）；退出时自动清理所有临时容器与设备临时目录。

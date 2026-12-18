@@ -37,13 +37,13 @@ flowchart TB
 
 ```sh
 # 只求值并查看完整上游清单，不连接设备
-bazel run //tools/device -- box64 -list
+bazel run //tools/device -- box64 --list
 
 # 每项独立容器，顺序执行完整 34 项；不安装 APK
-bazel run //tools/device -- box64 -serial <设备序列号>
+bazel run //tools/device -- box64 --serial <设备序列号>
 ```
 
-结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存上游清单与环境变量，`logs/<测试名>/` 保存实际 OCI 配置及原始 `stdout`/`stderr`，`summary.json` 汇总每项结果：只有退出码为 0、stdout 逐字节匹配参考输出且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
+结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `--report <新目录>` 指定。`manifest.json` 保存上游清单与环境变量，`logs/<测试名>/` 保存实际 OCI 配置及原始 `stdout`/`stderr`，`summary.json` 汇总每项结果：只有退出码为 0、stdout 逐字节匹配参考输出且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
 
 测试入口以每项 600 秒作为防挂起上限；这是项目入口的选择，Box64 上游没有声明该时限，也没有把它作为正确性要求。超时先中止 CLI，再通过已有 kill/delete 回收该项容器；结果仍保留为超时。正常退出由 `runsc run` 自动删除容器，整套完成后再核对容器列表中没有本轮残留。测试环境只继承上游声明的 Box64 参数和 `runTest.cmake` 设置，不继承开发机的 `BOX64_*` 或 `INTERPRETER`。测试 rootfs 放在 App 私有目录，每轮使用新目录。
 

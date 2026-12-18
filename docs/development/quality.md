@@ -12,16 +12,16 @@ flowchart TB
 
 | 门禁 | 覆盖范围 |
 |---|---|
-| Go | `golangci-lint`（含 `gofmt`、`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck` 等）覆盖 `contracts/abi/hosted` 与 `runtime/core/sentry` 全部包（`//runtime/core/sentry:golangci_lint{,_mobile}_test`）、`tests/shim-device/*` 三个设备探测包以及全仓宿主 Go 工具与集成测试（`//bazel/lint:go_tools_lint_test`）；宿主单测覆盖 `tools/device{,/adb}`、`tools/erofs-packer`、`tools/gobind-bazel`、`tests/devtools`、`contracts/abi/hosted` 与 Linux 兼容的 `runtime/core/sentry` 包（`assets`、`hosted/{files,bytestream,goasync}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync,v4l2,vinput,internal/hostdev}`、`engine/internal/layer`；`decorfs` 在非 RBE 的非 root Linux 宿主运行） |
+| Go | `golangci-lint`（含 `gofmt`、`govet`、`staticcheck`、`ineffassign`、`unused`、`errcheck` 等）覆盖 `contracts/abi/hosted` 与 `runtime/core/sentry` 全部包（`//runtime/core/sentry:golangci_lint{,_mobile}_test`）、`tests/shim-device/*` 三个设备探测包以及全仓宿主 Go 工具与集成测试（`//bazel/lint:go_tools_lint_test`）；宿主单测覆盖 `tools/erofs-packer`、`tools/gobind-bazel`、`tests/devtools`、`contracts/abi/hosted` 与 Linux 兼容的 `runtime/core/sentry` 包（`assets`、`hosted/{files,bytestream,goasync}`、`sentry/gateway`、`sentry/extensions/{binfmt,ntsync,v4l2,vinput,internal/hostdev}`、`engine/internal/layer`；`decorfs` 在非 RBE 的非 root Linux 宿主运行） |
 | C / C++ | `//bazel/lint:clang_format_test`（NDK `clang-format --dry-run -Werror` 检查全仓自研 `.c`/`.cc`/`.cpp`/`.h`/`.hpp`）以及宿主无 GPU C++ 单测 `//runtime/display/native:gfxstream_glsl_tests`（7 项）与 `//guest/graphics:mobileglues_tests`（4 项） |
 | Starlark / Bazel | `//bazel/lint:buildifier_test`（基于固定版本跨平台惰性工具链 `//bazel/toolchains/buildifier` 自动扫描全仓 `BUILD.bazel`、`MODULE.bazel` 与 `.bzl`，排除 `3rdparty/`，执行 `buildifier -mode=check -lint=warn` 格式与静态检查） |
 | Rust | `//bazel/lint:rustfmt_test`、`//bazel/lint:no_handwritten_c_ffi`（禁止新增手写 `extern "C"` C/C++ FFI 块，仅自动放行同 crate `global_asm!`、`#[cxx::bridge]` 与单文件豁免 `framework/mimalloc/src/lib.rs`）、全量 Clippy（`-Dwarnings`）与宿主 `rust_test`，覆盖全仓全部 Rust crate（`contracts/abi/{shim,kms,video,input}`、`framework/{adrenotools,compat/ndk,foundation/native,game-activity,libyuv,mimalloc,oboe,pulseaudio,zstd}`、`runtime/core/shim`、`runtime/audio/native`、`runtime/display/{native,activity-native}`、`guest/xta64`、`guest/graphics/{agent,egl,gbm,vaapi}`、`tests/graphics`、`tools/{abi-codegen,shim-cache-dict,uniffi-bindgen,xta64-bindings}` 与 `bazel/toolchains/smoke`） |
-| Python（`devtools/cli` 与构建脚本） | `//devtools/cli:typecheck_test`（`mypy --strict`，含 `*_pb2.pyi` 与 `types-protobuf` 离线校验）、`//devtools/cli:devtools_host_test`（`devtools-tests` Fat APE 宿主测试套件）与 `//bazel/lint:py_lint_test`（覆盖全仓 10 个构建/工具 Python 包：`bazel/{lint,overlays,rules,toolchains/{android_sdk,ndk,smoke}}`、`devtools/cli`、`framework/compat/webview`、`guest/{graphics,xta64}`、`tests/bench/gpu`） |
+| Python（Monorepo 与独立脚本） | `//bazel/lint:ruff_check_test` 与 `//bazel/lint:ruff_format_test`（基于固定版本跨平台 Ruff 工具链检查全仓全部 Python 源码）；`mypy --strict` 覆盖 `//devtools/common:typecheck_test`、`//devtools/cli:typecheck_test`（含 `*_pb2.pyi` 与 `types-protobuf`）、`//tools/device:typecheck_test` 与 `//bazel/lint:py_scripts_typecheck_test`（全部 24 个独立构建/审计脚本）；宿主单测覆盖 `//devtools/common:common_test`（`pytest`）、`//devtools/cli:devtools_host_test`（`devtools-tests` Fat APE 套件）与 `//tools/device:device_test`（`pytest`） |
 | Kotlin 与 Android | 全仓手写 Kotlin 零警告编译（`-Wextra -Werror`）、KSP2/Hilt/Room 编译期检查、ktlint（`ktlint_test`）、带类型解析的 Detekt（`detekt_test`）、Android Lint 警告即错误（`android_lint_test`）与全部 JVM 单元测试（`app`、`framework/foundation`、`framework/startup/*`、`framework/process/*`、`runtime/{audio,display}/android`） |
 | 二进制、APK/AAB 与依赖审计 | 全部 Android 原生库 16 KB 页对齐（`PT_LOAD` `p_align >= 0x4000`）与 API 29 动态符号审计（`android_elf_audit` 验证动作）；`guest/graphics`（含 `asl_drv_video.so`、`asl-guest-agent` 与 Zink `NT_GNU_BUILD_ID`/零 C11 线程符号）与 `xta64` `boot` 的 `guest_elf_audit`（GLIBC ≤ 2.38、无 `DF_STATIC_TLS` / `DT_RUNPATH`、合规 `DT_RPATH`、符号隔离与零 `libc++.so.1`）；Debug/Release APK 与 AAB 产物审计（`//app:rosetta_{debug,release}_audit_test`、`//app:rosetta_{debug,release}_aab_audit_test`：`.so` 16 KB 对齐、`mnt.erofs` 16 KiB、`zipalign`/v3 签名、`bundletool validate`、512 `:employee`、`TradeFactory` SPI 与 `baseline.prof{,m}`）；以及 `//bazel/lint:no_duplicate_deps` 外部依赖单一来源与 `android_versions.bzl` ↔ `MODULE.bazel` 版本一致性检查 |
 
 ```sh
-# 统一自动格式化（Go / Rust / C++ / Kotlin / Starlark）
+# 统一自动格式化（Go / Rust / Python / C++ / Kotlin / Starlark）
 bazel run --config=local //bazel/lint:format
 
 # 完整质量门与 APK 构建
@@ -29,10 +29,10 @@ bazel test --build_tests_only //...
 bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk
 
 # 定点子集
-bazel test //devtools/cli/...                  # devtools CLI 类型检查与 Fat APE 宿主测试
-bazel test //runtime/core/shim/...             # shim 宿主单测与 Clippy
-bazel test //app:all                           # App Lint、Detekt、ktlint、Debug/Release APK 审计
-bazel test //bazel/lint/...                    # buildifier、clang-format、go_tools_lint、rustfmt、手写 C FFI、Python lint 与依赖单一来源门禁
+bazel test //devtools/common/... //devtools/cli/... //tools/device/...  # Python Monorepo 单测与 mypy --strict
+bazel test //runtime/core/shim/...                                      # shim 宿主单测与 Clippy
+bazel test //app:all                                                    # App Lint、Detekt、ktlint、Debug/Release APK 审计
+bazel test //bazel/lint/...                                             # buildifier、clang-format、ruff、py_scripts_typecheck、go_tools_lint、rustfmt、手写 C FFI 与依赖单一来源门禁
 ```
 
 工具版本由 [MODULE.bazel](../../MODULE.bazel)、[MODULE.bazel.lock](../../MODULE.bazel.lock)、[bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl)、[android_maven_install.json](../../android_maven_install.json) 与 [build_tools_maven_install.json](../../build_tools_maven_install.json) 固定。

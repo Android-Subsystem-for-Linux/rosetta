@@ -3,10 +3,10 @@
 本工具把**Go Sentry/decorfs**与新的 Rust `Executor` 接起来，走现有 rootfs、VFS、普通文件、`execve`/ELF 装载和完整 gVisor task 路径。输入是调用者准备好的 rootfs 与命令；更换程序、参数和目录不修改框架，也不给 Rust 传 guest 代码或程序专用参数。
 
 ```bash
-bazel run --config=local //tools/device -- hosted -serial SERIAL -mask 80 -rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true
+bazel run --config=local //tools/device -- hosted --serial SERIAL --mask 80 --rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true
 ```
 
-`-checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/subsystems/kernel/checkpoint.md)。
+`--checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/subsystems/kernel/checkpoint.md)。
 
 ## 前置条件与常用参数
 
@@ -14,11 +14,11 @@ bazel run --config=local //tools/device -- hosted -serial SERIAL -mask 80 -rootf
 
 | 参数 | 作用与约束 |
 |---|---|
-| `-mask <十六进制>` | 设备 CPU 亲和性掩码（如 `80`），可省略 |
-| `-env NAME=VALUE` | 在 `--` 前重复传入以构造 guest 进程环境，不替换程序参数 |
-| `-remote-dir <路径>` | 如 `/data/local/tmp/rosetta-hosted.NAME`，保留设备端 Sentry 数据，由调用者最终回收 |
-| `-timeout <时长>` | 在 `--` 前传入 Go 时长（默认 `60s`，如 `10m`），控制 child 取消与 guest 等待；同步的 Sentry Start/WaitDone/Stop 与外层 adb 无单独硬期限 |
-| `-checkpoint <时长>` | 在 `Start` 后等待指定时长保存内核镜像并重启驱动恢复执行 |
+| `--mask <十六进制>` | 设备 CPU 亲和性掩码（如 `80`），可省略 |
+| `--env NAME=VALUE` | 在 `--` 前重复传入以构造 guest 进程环境，不替换程序参数 |
+| `--remote-dir <路径>` | 如 `/data/local/tmp/rosetta-hosted.NAME`，保留设备端 Sentry 数据，由调用者最终回收 |
+| `--timeout <时长>` | 在 `--` 前传入时长（默认 `60s`，如 `10m`），控制 child 取消与 guest 等待；同步的 Sentry Start/WaitDone/Stop 与外层 adb 无单独硬期限 |
+| `--checkpoint <时长>` | 在 `Start` 后等待指定时长保存内核镜像并重启驱动恢复执行 |
 | `-cpuprofile <路径>` | 直接在设备上调用 `hosted-probe -cpuprofile PATH` 采样 Sentry 自身 Go CPU（供 `go tool pprof` 读取） |
 
 > 诊断边界：独立 peer 仅使用进程内 Artifact 缓存，跨进程持久缓存请走 [APK 验证](../../../docs/testing/overview.md#dbt-缓存)。本工具的超时与配置仅用于**诊断**，不安装 APK，也不替代 APK 接入、gVisor baseline 或性能验收。

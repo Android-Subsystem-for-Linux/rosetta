@@ -60,10 +60,10 @@ bazel run //app:export
 
 # 编译并直接安装 Debug / Release APK 到设备
 bazel run --config=local //tools/device -- install
-bazel run --config=local //tools/device -- install -release -serial <序列号>
+bazel run --config=local //tools/device -- install --release --serial <序列号>
 
 # 在已连接的 arm64 真机上重新生成 Baseline / Startup Profile
-bazel run --config=local //tools/device -- baseline-profile -serial <序列号>
+bazel run --config=local //tools/device -- baseline-profile --serial <序列号>
 
 # 在 Android Studio 打开仓库根目录即可开箱同步与一键运行，也可从终端强制刷新 IDE 同步缓存：
 ./gradlew bazelSync
@@ -75,8 +75,8 @@ bazel run --config=rbe_run //devtools/cli:devtools -- docker
 bazel build //devtools/cli:devtools
 
 # 设备测试、上游 baseline 与 Box64 验收（本地可用 --config=local，开启 RBE 时可用 --config=rbe_run 远端编译）
-bazel run --config=local //tools/device -- upstream -serial <序列号>
-bazel run --config=local //tools/device -- box64 -serial <序列号>
+bazel run --config=local //tools/device -- upstream --serial <序列号>
+bazel run --config=local //tools/device -- box64 --serial <序列号>
 bazel run --config=local //tools/device -- --help
 ```
 
@@ -148,8 +148,8 @@ flowchart TB
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层 |
 | 宿主音频与显示 | `runtime/audio/{native,android}/`、`runtime/display/{native,activity-native,android}/` | 组合 `framework/{pulseaudio,oboe}` 产出 `libasl.audio.so`，以及组合 `framework/{adrenotools,libyuv,game-activity,compat/ndk}` 承载宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（`libasl.display.so`、`libgfxstream_backend.so`、`libasl.display.activity.so`），及对应可选工种 Kotlin 适配层 |
 | 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 ARM64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
-| 开发者工具 | `devtools/{cli,android}/` | 宿主跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + `uv` Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
-| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、资产打包与代码生成/检查驱动（`abi-codegen`、`erofs-packer`、`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`shim-cache-dict`、`stateify`、`uniffi-bindgen`、`xta64-bindings`）、设备总控（`//tools/device`）与宿主/设备测试套件 |
+| 开发者工具 | `devtools/{common,cli,android}/` | 宿主共享传输底座（`devtools/common`）、跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
+| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、资产打包与代码生成/检查驱动（`abi-codegen`、`erofs-packer`、`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`shim-cache-dict`、`stateify`、`uniffi-bindgen`、`xta64-bindings`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
 

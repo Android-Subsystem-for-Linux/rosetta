@@ -8,7 +8,7 @@
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Boss/Employee 框架（`framework/process/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/common/`）、宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/activity-native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
@@ -40,7 +40,7 @@
 - 采用 **全仓库单一 Bazel 构建**（Bzlmod，`MODULE.bazel` + BuildBuddy RBE）：仓库根的 Bazel 统一构建全部语言、跨平台原生/客体产物与 Android APK/AAB（Go、Rust、C/C++、Cosmopolitan Python Fat APE、Arcane OCI 镜像、guest 图形栈/xta64/glibc、Kotlin/KSP2/Room/Hilt/Detekt/Android Lint/ktlint/D8/R8/Baseline Profile 与 APK/AAB 打包与产物审计）。所有源码与公开测试语料拉取、交叉编译与 rootfs 制备均由 Bazel 声明式完成（Bzlmod 惰性拉取，兼容 RBE）；禁止在 `tools/device` 中手写下载、拼编译器参数或调用 `make`/`cmake`/`ar`/`docker` 编译；`tools/device` 只负责触发 Bazel 取产物与设备编排（经 `bazel run --config=local //tools/device -- ...` 或 `--config=rbe_run` 运行）。仓库根仅保留极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`，零子模块 `build.gradle.kts`）：直接用 Android Studio 打开仓库根即可自动发现或按 `.bazelversion` 自包含下载并 SHA-256 校验 Bazel、同步全部模块索引，且点击 Run/Debug（`:app:assemble{Debug,Release,DebugAndroidTest}` 与 `:app:bundle{Debug,Release}`）100% 委托 Bazel 出包并直交 AS 安装调试。构建系统能做的事不另写 sh/py 脚本。
 - **外部依赖单一来源铁律**：同一类工具链或第三方原生库在整个依赖图中只允许一份来源，禁止出现重复的 LLVM/Clang、Python（禁止 `rules_python` `python.toolchain(...)`）、CMake、Ninja、Make、Vulkan-Headers、esbuild、bindgen、protoc（含 `protoc-bin-vendored`）、`aspect_rules_js`、Meson 或 pkgconf，由 `//bazel/lint:no_duplicate_deps` 强制门禁。
 - **原生动态库去重与上游对齐**：禁止将同一第三方原生库重复静态编译进 APK 内的多个 `.so`；凡被 ≥ 2 个 `.so` 共用或上游原生形态为独立共享库（`.so`）的第三方依赖，一律拆分为独立共享库并纳入常规 ELF 审计。
-- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 `MODULE.bazel.lock` 摘要的归档搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链、JVM/Android/Python 依赖与客体运行库（如 `cosmo-python`、`devtools/cli/uv.lock` 纯 Python wheel、Debian sysroot、`tini`、NDK/SDK、`rules_jvm_external` 锁文件）由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 集中固定版本；打过补丁的组织 fork（`rosetta` 分支）留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
+- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 `MODULE.bazel.lock` 摘要的归档搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链、JVM/Android/Python 依赖与客体运行库（如 `cosmo-python`、根 `uv.lock` 纯 Python wheel、`ruff`、Debian sysroot、`tini`、NDK/SDK、`rules_jvm_external` 锁文件）由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 集中固定版本；打过补丁的组织 fork（`rosetta` 分支）留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
 - 生成物全部写在 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不随源码提交、不在源码目录落盘（含全部 Go/Rust/Python/Kotlin/Proto/KSP/Hilt 生成物及 Gradle IDE 输出）。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁；`MODULE.bazel.lock` 禁止含本机绝对路径（如 `/Users/`）。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
@@ -103,7 +103,7 @@
 
 ## 4. 质量
 
-- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（`devtools/cli` 的 `py_lint_test`、`mypy --strict` 静态类型检查与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）以及外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
+- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/common`、`devtools/cli`、`tools/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）以及外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
 - 手写源码的编译与 Lint 警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 
@@ -145,7 +145,7 @@
 |---|---|
 | 目前不能证明延迟来自锁竞争，也没有深挖调度的影响。 | 延迟主要来自锁竞争：去掉这把锁后 p50 从 40 µs 降到 12 µs；同核对照只差 1 µs，调度影响可以忽略。 |
 | 我现在为这个改动补充回归测试，覆盖全部参数组合。 | （只改了一个默认值，不加测试；现有测试与静态门禁通过。） |
-| 本次只在模拟器验证，不能认为真机同样通过。 | 模拟器 34/34 通过。真机还没跑，命令是 `bazel run //tools/device -- box64 -serial …`。 |
+| 本次只在模拟器验证，不能认为真机同样通过。 | 模拟器 34/34 通过。真机还没跑，命令是 `bazel run //tools/device -- box64 --serial …`。 |
 
 ### 代码：用最少的机制解决问题
 

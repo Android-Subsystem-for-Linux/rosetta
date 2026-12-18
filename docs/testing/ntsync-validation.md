@@ -36,14 +36,14 @@ bazel build //tests/ntsync:all_bins
 bazel build //app:rosetta_debug //app:rosetta_android_test
 # 按统一验收说明部署；安装结束后固定 APK，不再改装。
 adb -s <设备> shell cmd package compile -m speed -f com.github.asl.rosetta
-bazel run //tools/device -- ntsync -serial <设备>
+bazel run //tools/device -- ntsync --serial <设备>
 ```
 
 运行器以 upstream 的独立探针模式复用现有 guest rootfs 与 runsc 接入，并核对 TAP 结果是否完整覆盖原源码里的全部测试名。失败、缺失、重复、额外测试项及非零退出均失败；skip 单列。官方时间命名空间测试依赖 `/proc/self/ns/time`，当前 gVisor 不提供它，所以保留原测试的 skip，不改测试源码或增加内核功能。
 
-默认输出独立的 `tests/build/reports/ntsync-<时间>/`；`-report` 可显式指定新目录。输出保留原始日志、逐项结果、实际 OCI 输入、已安装 APK 和测试 ELF 摘要。`ntsync-results.json` 记录原测试覆盖、skip 和性能探针的原始数字。
+默认输出独立的 `tests/build/reports/ntsync-<时间>/`；`--report` 可显式指定新目录。输出保留原始日志、逐项结果、实际 OCI 输入、已安装 APK 和测试 ELF 摘要。`ntsync-results.json` 记录原测试覆盖、skip 和性能探针的原始数字。
 
-Go 测试用 `bazel run //tools/device -- go -serial <设备> -run <过滤>` 在 Android ARM64 上执行。boot/decorfs 集成测试创建目录并调整属主，需要 userdebug 设备的 root 权限（加 `-root`）；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
+Go 测试用 `bazel run //tools/device -- go --serial <设备> --run <过滤>` 在 Android ARM64 上执行。boot/decorfs 集成测试创建目录并调整属主，需要 userdebug 设备的 root 权限（加 `--root`）；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
 
 ## 性能读法
 

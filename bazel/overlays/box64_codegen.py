@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def main():
+def main() -> None:
     (
         python_bin,
         rebuild_script,

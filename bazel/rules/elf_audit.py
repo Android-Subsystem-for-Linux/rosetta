@@ -1,22 +1,26 @@
 """Audits Android and Linux guest ELF binaries using llvm-readelf and llvm-nm."""
 
+from __future__ import annotations
+
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 
-def run_tool(args):
+def run_tool(args: Sequence[str]) -> str:
     res = subprocess.run(args, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"command failed ({res.returncode}): {' '.join(args)}\n{res.stderr}")
     return res.stdout
 
 
-def collect_defined_symbols(nm_bin, elf_path):
+def collect_defined_symbols(nm_bin: str, elf_path: str) -> set[str]:
     out = run_tool([nm_bin, "-D", "--defined-only", "--format=posix", elf_path])
-    syms = set()
+    syms: set[str] = set()
     for line in out.splitlines():
         line = line.strip()
         if not line:
@@ -29,9 +33,9 @@ def collect_defined_symbols(nm_bin, elf_path):
     return syms
 
 
-def read_exported_symbols(readelf_bin, elf_path):
+def read_exported_symbols(readelf_bin: str, elf_path: str) -> set[str]:
     out = run_tool([readelf_bin, "--dyn-syms", "-W", elf_path])
-    syms = set()
+    syms: set[str] = set()
     for line in out.splitlines():
         parts = line.split()
         if len(parts) < 8:
@@ -42,7 +46,7 @@ def read_exported_symbols(readelf_bin, elf_path):
     return syms
 
 
-def verify_16kb_alignment(readelf_bin, elf):
+def verify_16kb_alignment(readelf_bin: str, elf: str) -> None:
     phdrs = run_tool([readelf_bin, "-lW", elf])
     load_count = 0
     for line in phdrs.splitlines():
@@ -67,7 +71,7 @@ def verify_16kb_alignment(readelf_bin, elf):
         raise RuntimeError(f"{elf} has no PT_LOAD segments")
 
 
-def verify_no_static_tls(readelf_bin, elf, dynamic):
+def verify_no_static_tls(readelf_bin: str, elf: str, dynamic: str) -> None:
     # Android API 29+ uses native ELF TLS; Bionic's dlopen rejects initial-exec TLS
     # (DF_STATIC_TLS / R_AARCH64_TLS_TPREL64) in APK shared libraries.
     if re.search(r"\(FLAGS\)\s+.*\bSTATIC_TLS\b", dynamic):
@@ -81,7 +85,7 @@ def verify_no_static_tls(readelf_bin, elf, dynamic):
         )
 
 
-def audit_android_api(readelf_bin, nm_bin, spec):
+def audit_android_api(readelf_bin: str, nm_bin: str, spec: Mapping[str, Any]) -> None:
     elf = spec["elf"]
     stubs_dir = spec["stubs_dir"]
     extra_providers = spec.get("extra_providers", {})
@@ -98,7 +102,7 @@ def audit_android_api(readelf_bin, nm_bin, spec):
             raise RuntimeError(f"{elf} DT_SONAME is {sonames!r}, expected [{expected_soname!r}]")
     needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
 
-    available = set()
+    available: set[str] = set()
     for lib in needed:
         if lib in extra_providers:
             provider = extra_providers[lib]
@@ -132,7 +136,7 @@ def audit_android_api(readelf_bin, nm_bin, spec):
             raise RuntimeError(f"{elf} missing required exports: {', '.join(missing)}")
 
 
-def audit_guest_elf(readelf_bin, spec):
+def audit_guest_elf(readelf_bin: str, spec: Mapping[str, Any]) -> str:
     elf = spec["elf"]
     expected_machine = spec.get("expected_machine", "AArch64")
 
@@ -190,7 +194,7 @@ def audit_guest_elf(readelf_bin, spec):
     return dynamic
 
 
-def main():
+def main() -> None:
     if len(sys.argv) < 2:
         raise RuntimeError("usage: elf_audit.py <android|guest> ...")
     mode = sys.argv[1]

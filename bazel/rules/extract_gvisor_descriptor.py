@@ -4,7 +4,7 @@ import re
 import sys
 
 
-def extract_go_string_const(file_path, const_name):
+def extract_go_string_const(file_path: str, const_name: str) -> bytes:
     with open(file_path, encoding="utf-8") as f:
         text = f.read()
 
@@ -74,7 +74,7 @@ def extract_go_string_const(file_path, const_name):
     return bytes(out)
 
 
-def wrap_file_descriptor_set(descriptor_proto):
+def wrap_file_descriptor_set(descriptor_proto: bytes) -> bytes:
     header = bytearray([0x0A])
     length = len(descriptor_proto)
     while length >= 0x80:
@@ -84,7 +84,7 @@ def wrap_file_descriptor_set(descriptor_proto):
     return bytes(header) + descriptor_proto
 
 
-def main():
+def main() -> None:
     pb_go_path, out_path = sys.argv[1:3]
     const_name = "file_sandboxexec_proto_sandbox_options_proto_rawDesc"
     raw = extract_go_string_const(pb_go_path, const_name)

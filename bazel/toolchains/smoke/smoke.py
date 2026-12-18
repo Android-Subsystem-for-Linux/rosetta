@@ -2,7 +2,7 @@ import os
 import sys
 
 
-def main():
+def main() -> None:
     exe = os.path.realpath(sys.executable)
     expect = os.environ.get("EXPECTED_PYTHON_ENV", "ndk")
     assert sys.version_info >= (3, 11), f"unexpected python version: {sys.version}"

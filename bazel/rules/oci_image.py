@@ -1,5 +1,7 @@
 """Packages a static linux/arm64 binary and pinned CA bundle into a deterministic single-layer OCI layout."""
 
+from __future__ import annotations
+
 import hashlib
 import io
 import json
@@ -7,10 +9,11 @@ import os
 import subprocess
 import sys
 import tarfile
+from typing import IO, Any, cast
 
 
-def parse_status_file(path):
-    values = {}
+def parse_status_file(path: str) -> dict[str, str]:
+    values: dict[str, str] = {}
     if not path or not os.path.isfile(path):
         return values
     with open(path, encoding="utf-8") as f:
@@ -22,7 +25,12 @@ def parse_status_file(path):
     return values
 
 
-def make_info(name, mode, size=0, entry_type=tarfile.REGTYPE):
+def make_info(
+    name: str,
+    mode: int,
+    size: int = 0,
+    entry_type: bytes = tarfile.REGTYPE,
+) -> tarfile.TarInfo:
     info = tarfile.TarInfo(name=name)
     info.type = entry_type
     info.size = size
@@ -35,25 +43,25 @@ def make_info(name, mode, size=0, entry_type=tarfile.REGTYPE):
     return info
 
 
-def add_dir(tf, name, mode):
+def add_dir(tf: tarfile.TarFile, name: str, mode: int) -> None:
     tf.addfile(make_info(name, mode, size=0, entry_type=tarfile.DIRTYPE))
 
 
-def add_bytes(tf, name, data, mode):
+def add_bytes(tf: tarfile.TarFile, name: str, data: bytes, mode: int) -> None:
     tf.addfile(make_info(name, mode, size=len(data)), io.BytesIO(data))
 
 
-def add_file(tf, name, src_path, mode):
+def add_file(tf: tarfile.TarFile, name: str, src_path: str, mode: int) -> None:
     size = os.path.getsize(src_path)
     with open(src_path, "rb") as f:
         tf.addfile(make_info(name, mode, size=size), f)
 
 
-def sha256_bytes(data):
+def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_file(path):
+def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -65,22 +73,22 @@ def sha256_file(path):
 
 
 class HashingWriter:
-    def __init__(self, inner):
+    def __init__(self, inner: IO[bytes]) -> None:
         self._inner = inner
         self.hasher = hashlib.sha256()
 
-    def write(self, data):
+    def write(self, data: bytes) -> int:
         self.hasher.update(data)
         return self._inner.write(data)
 
-    def flush(self):
+    def flush(self) -> None:
         self._inner.flush()
 
-    def close(self):
+    def close(self) -> None:
         self._inner.close()
 
 
-def descriptor(media_suffix, digest_hex, size):
+def descriptor(media_suffix: str, digest_hex: str, size: int) -> dict[str, Any]:
     return {
         "mediaType": f"application/vnd.oci.image.{media_suffix}",
         "digest": f"sha256:{digest_hex}",
@@ -88,7 +96,7 @@ def descriptor(media_suffix, digest_hex, size):
     }
 
 
-def main():
+def main() -> None:
     spec_path, program_src, ca_certs_src, status_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
@@ -104,7 +112,9 @@ def main():
     try:
         assert proc.stdin is not None
         hashing = HashingWriter(proc.stdin)
-        with tarfile.open(fileobj=hashing, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+        with tarfile.open(
+            fileobj=cast(IO[bytes], hashing), mode="w|", format=tarfile.PAX_FORMAT
+        ) as tf:
             for dir_name, mode in spec["directories"]:
                 add_dir(tf, dir_name, mode)
             add_file(tf, spec["program_path"], program_src, 0o755)

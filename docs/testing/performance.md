@@ -32,7 +32,7 @@ flowchart TB
 | 系统调用 | 工作量明确的 `getpid`、`futex`、`pipe`、`socket`、`fork` stress | 桥接、Sentry 处理、等待与唤醒的完整往返成本 |
 | 端到端 | 完整容器与真实程序，保留分配、系统调用与各阶段交互 | 用户实际等待多久、整体是否回退 |
 | x64 对照 | 同一源码编译为 ARM64 与 x64；分别测原生 ARM64、原版 Box64 和 shim x64 前端 | Box64 自身成本，以及 shim 相对同机原版 Box64 的成本；Box64 的结果不能当作 shim 的结果 |
-| 图形、桌面与音频 | 真机 `MainActivity` 中的 `DisplayScreen` 前台（`top-app`）与 `AudioTrade` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，做 Tier 1/2 受控 A/B，并经 `tools/device -- gpubench -suite gfxbench4|gfxbench5|vkmark|all` 执行开源 GFXBench 4.0（5 项 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2/Vulkan，ASTC）与 `vkmark`（13 项离屏 Vulkan）相对原生对照 | 图形/桌面呈现、离屏 GLES3/Vulkan 相对原生比例与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
+| 图形、桌面与音频 | 真机 `MainActivity` 中的 `DisplayScreen` 前台（`top-app`）与 `AudioTrade` 独立进程：分别记录空闲态与负载态的 FPS、帧时间分位、硬件延迟、分进程/分线程 CPU%、PSS/Graphics 内存、FD 与 HWC 图层状态，做 Tier 1/2 受控 A/B，并经 `tools/device -- gpubench --suite gfxbench4|gfxbench5|vkmark|all` 执行开源 GFXBench 4.0（5 项 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2/Vulkan，ASTC）与 `vkmark`（13 项离屏 Vulkan）相对原生对照 | 图形/桌面呈现、离屏 GLES3/Vulkan 相对原生比例与音频服务的端到端延迟、CPU/内存常驻开销与真实瓶颈归因 |
 
 各层输入、布局和计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 的总往返全归给 Sentry。
 

@@ -38,9 +38,9 @@ flowchart TB
 | 层 | 源码位置 | 职责 |
 |---|---|---|
 | `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 与裁剪标准库（内置 `asyncio`、`ssl`/CA、`_ctypes`、`zlib`）；`/zip/.args` 以 `-I -m devtools_cli` 隔离宿主机 Python，入口设纯 Python Protobuf 与 `MULTIDICT_NO_EXTENSIONS=1`、忽略 `SIGPIPE`，显式运行于 `SelectorEventLoop(PollSelector())` |
-| 跨平台与传输层 | `devtools/cli/src/devtools_cli/{platform_util,subprocess_util,net_addr,npipe_win,h2_connect,session}.py` | 按 `os.uname().sysname` 判定 Windows；`subprocess_util` 统一管理子进程；`session` 继承 `DevToolsEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机；`h2_connect` 复用 `H2Connection` 实现 RFC 9113 §8.5 `CONNECT` 池；`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
+| 跨平台与传输层 | `devtools/common/src/devtools_common/{platform,subprocess_util,adb_core,adb_sync,adb_async,h2_connect}.py`、`devtools/cli/src/devtools_cli/{net_addr,npipe_win,session}.py` | 共享模块统一按 `os.uname().sysname` 判定 Windows、管理异步/同步子进程与 ADB 命令，并复用 `H2ConnectPool` 实现 RFC 9113 §8.5 `CONNECT` 池；CLI 侧 `session` 继承 `DevToolsEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机，`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
 | 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,click_go,adb,spec,statefile,prometheus,metrics}.py`、`commands/` | 基于 `click`（`allow_interspersed_args=False` + Go 风格单横杠长选项归一化）组织三层命令树；`text_format.Parse` 解析 `SandboxOptions`；`prometheus-client` 驱动 `MetricServer`；`*_pb2.py`/`*_pb2.pyi`/`*_grpc.py` 在输出树单步生成 |
-| 打包与依赖锁定 | `devtools/cli/{BUILD.bazel,pyproject.toml,uv.lock}`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 离线筛选 `uv.lock` 中的纯 Python `*-py3-none-any.whl`（`protobuf`、`grpclib`、`h2`/`hpack`/`hyperframe`/`multidict`、`click`、`prometheus-client` 及测试期 `mypy`/`types-protobuf`）；`pack_cosmo_ape.py` 预编译 `.pyc` 并输出确定性 ZIP 归档 |
+| 打包与依赖锁定 | 根 `pyproject.toml` / `uv.lock`、`devtools/{common,cli}/BUILD.bazel`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 按成员闭包离线筛选纯 Python wheel（`@py_deps`）；`pack_cosmo_ape.py` 预编译 `.pyc` 并输出确定性 ZIP 归档 |
 
 ---
 
