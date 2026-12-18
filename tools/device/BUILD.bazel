@@ -1,89 +1,138 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/lint:mypy.bzl", "mypy_test")
+load(
+    "//bazel/rules:cosmo_python.bzl",
+    "cosmo_python_launcher",
+    "cosmo_python_test",
+    "py_cosmo_library",
+)
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files([
-    "go.mod",
-    "go.sum",
-])
+filegroup(
+    name = "py_srcs",
+    srcs = glob([
+        "src/**/*.py",
+        "tests/**/*.py",
+    ]),
+)
 
-go_library(
+py_cosmo_library(
+    name = "core_lib",
+    srcs = glob(["src/asl_device/core/*.py"]),
+    site_package_roots = ["@py_deps//:asl_device_runtime_roots"],
+    site_packages = ["@py_deps//:asl_device_runtime"],
+    src_strip_prefix = "src",
+    deps = ["//devtools/common"],
+)
+
+py_cosmo_library(
+    name = "ops_lib",
+    srcs = glob(["src/asl_device/ops/*.py"]),
+    src_strip_prefix = "src",
+    deps = [":core_lib"],
+)
+
+py_cosmo_library(
+    name = "runtime_lib",
+    srcs = glob(["src/asl_device/runtime/*.py"]),
+    src_strip_prefix = "src",
+    deps = [":core_lib"],
+)
+
+py_cosmo_library(
+    name = "x64_lib",
+    srcs = glob(["src/asl_device/x64/*.py"]),
+    src_strip_prefix = "src",
+    deps = [
+        ":core_lib",
+        ":runtime_lib",
+    ],
+)
+
+py_cosmo_library(
+    name = "upstream_lib",
+    srcs = glob(["src/asl_device/upstream/*.py"]),
+    src_strip_prefix = "src",
+    deps = [
+        ":core_lib",
+        ":ops_lib",
+    ],
+)
+
+py_cosmo_library(
+    name = "bench_lib",
+    srcs = glob(["src/asl_device/bench/*.py"]),
+    src_strip_prefix = "src",
+    deps = [
+        ":core_lib",
+        ":x64_lib",
+    ],
+)
+
+py_cosmo_library(
     name = "device_lib",
     srcs = [
-        "adb.go",
-        "audio.go",
-        "box64.go",
-        "build.go",
-        "cpubench_run.go",
-        "docker_client.go",
-        "gotest.go",
-        "gpubench_gfxbench4.go",
-        "gpubench_gfxbench5.go",
-        "gpubench_run.go",
-        "graphics.go",
-        "graphics_compare.go",
-        "helpers.go",
-        "hosted.go",
-        "install.go",
-        "instrument.go",
-        "interop.go",
-        "main.go",
-        "netbench_parse.go",
-        "netbench_run.go",
-        "netbench_suite.go",
-        "ntsync.go",
-        "shim.go",
-        "tar.go",
-        "upstream.go",
-        "upstream_compare.go",
-        "upstream_fixtures.go",
-        "upstream_policy.go",
-        "upstream_rootfs.go",
-        "upstream_shard.go",
-        "xta64.go",
+        "src/asl_device/__init__.py",
+        "src/asl_device/__main__.py",
+        "src/asl_device/cli.py",
+        "src/asl_device/cli_bench.py",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/device",
-    x_defs = select({
-        "//bazel/platforms:config_rbe": {"main.defaultBazelConfig": "rbe"},
-        "//bazel/platforms:config_local": {"main.defaultBazelConfig": "local"},
-        "//conditions:default": {},
-    }),
+    src_strip_prefix = "src",
     deps = [
-        "//tools/device/adb",
-        "@io_bazel_rules_go//go/runfiles",
+        ":bench_lib",
+        ":core_lib",
+        ":ops_lib",
+        ":runtime_lib",
+        ":upstream_lib",
+        ":x64_lib",
     ],
 )
 
-go_binary(
+cosmo_python_launcher(
     name = "device",
     data = [
-        "//devtools/cli:devtools",
-        "@guest_busybox//:busybox-aarch64",
         "@guest_glibc//:files",
-        "@guest_glibc//:lib/libc.so.6",
-        "@ndk_tools//:llvm_objcopy",
-        "@ndk_tools//:llvm_objdump",
         "@ndk_tools//:llvm_runtime_libs",
     ],
-    embed = [":device_lib"],
-    x_defs = {
-        "main.rlocDevtools": "$(rlocationpath //devtools/cli:devtools)",
-        "main.rlocBusybox": "$(rlocationpath @guest_busybox//:busybox-aarch64)",
-        "main.rlocGuestLibc": "$(rlocationpath @guest_glibc//:lib/libc.so.6)",
-        "main.rlocLLVMObjcopy": "$(rlocationpath @ndk_tools//:llvm_objcopy)",
-        "main.rlocLLVMObjdump": "$(rlocationpath @ndk_tools//:llvm_objdump)",
+    data_paths = {
+        "//devtools/cli:devtools": "devtools",
+        "@guest_busybox//:busybox-aarch64": "busybox",
+        "@guest_glibc//:lib/libc.so.6": "guest_libc",
+        "@ndk_tools//:llvm_objcopy": "llvm_objcopy",
+        "@ndk_tools//:llvm_objdump": "llvm_objdump",
     },
+    entry_module = "asl_device",
+    env_config = select({
+        "//bazel/platforms:config_rbe": {"default_bazel_config": "rbe"},
+        "//bazel/platforms:config_local": {"default_bazel_config": "local"},
+        "//conditions:default": {},
+    }),
+    deps = [":device_lib"],
 )
 
-go_test(
+cosmo_python_test(
     name = "device_test",
-    srcs = [
-        "build_test.go",
-        "cpubench_test.go",
-        "gpubench_test.go",
-        "graphics_test.go",
-        "netbench_test.go",
-        "upstream_test.go",
+    size = "small",
+    srcs = glob(["tests/asl_device_tests/*.py"]),
+    site_package_roots = ["@py_deps//:dev_roots"],
+    site_packages = ["@py_deps//:dev"],
+    src_strip_prefix = "tests",
+    deps = [":device_lib"],
+)
+
+mypy_test(
+    name = "typecheck_test",
+    size = "small",
+    srcs = glob(["tests/asl_device_tests/*.py"]),
+    check_deps = [
+        ":bench_lib",
+        ":core_lib",
+        ":device_lib",
+        ":ops_lib",
+        ":runtime_lib",
+        ":upstream_lib",
+        ":x64_lib",
     ],
-    embed = [":device_lib"],
+    src_strip_prefix = "tests",
+    deps = ["//devtools/common"],
 )

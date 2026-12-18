@@ -4,6 +4,5 @@ use (
 	./contracts/abi/hosted
 	./runtime/core/sentry
 	./tests/devtools
-	./tools/device
 	./tools/erofs-packer
 )

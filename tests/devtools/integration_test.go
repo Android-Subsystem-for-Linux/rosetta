@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/tools/device/adb"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -31,7 +30,7 @@ func token() (string, error) {
 // These tests use the installed product APK and an explicitly prepared rootfs.
 // Ordinary host checks do not implicitly claim Android coverage.
 type androidFixture struct {
-	bridge    adb.Client
+	bridge    adbClient
 	devtools  string
 	root      string
 	directory string
@@ -89,7 +88,7 @@ func newAndroidFixture(t *testing.T) *androidFixture {
 		t.Fatal("explicit absolute CLI/rootfs inputs required")
 	}
 	fixture := &androidFixture{
-		bridge:    adb.Client{Serial: serial, Bin: adb.ResolveBin("")},
+		bridge:    adbClient{serial: serial, bin: resolveADBBin()},
 		devtools:  binary,
 		root:      root,
 		directory: t.TempDir(),
@@ -174,7 +173,7 @@ func (f *androidFixture) adb(t *testing.T, args ...string) string {
 
 // runsc builds a devtools command line of the fixture device.
 func (f *androidFixture) runsc(ctx context.Context, args ...string) *exec.Cmd {
-	return adb.RunscCommand(ctx, f.devtools, f.bridge.Serial, args...)
+	return runscCommand(ctx, f.devtools, f.bridge.serial, args...)
 }
 
 type containerBundle struct {

@@ -10,6 +10,7 @@ exports_files([
 go_test(
     name = "devtools_integration_test",
     srcs = [
+        "adb_helper_test.go",
         "audio_integration_test.go",
         "exec_integration_test.go",
         "integration_test.go",
@@ -22,7 +23,6 @@ go_test(
         "wait_integration_test.go",
     ],
     deps = [
-        "//tools/device/adb",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@com_github_prometheus_common//expfmt",
         "@com_github_prometheus_common//model",

@@ -92,7 +92,10 @@ def main() -> int:
                         os.symlink(os.path.join(d, entry), dst)
 
         untyped_overridden = [
-            d for d in runtime_dirs if not any(pkg in os.listdir(d) for pkg in stubbed_pkgs)
+            d
+            for d in runtime_dirs
+            if _dir_pkg_name(d) not in _MYPY_OWN_PKGS
+            and not any(pkg in os.listdir(d) for pkg in stubbed_pkgs)
         ]
         # Exclude stub-only directories (already symlinked into stubs_dir) and mypy's own
         # internal packages (which would shadow mypy's bundled typeshed stubs) from MYPYPATH,

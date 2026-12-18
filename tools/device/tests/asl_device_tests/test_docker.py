@@ -1,0 +1,125 @@
+"""Tests for Docker Engine stream demuxing and HTTP client endpoints."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import struct
+import threading
+from typing import Any, override
+
+import pytest
+
+from asl_device.core.docker import MAX_DOCKER_FRAME_BYTES, DockerClient, demux_docker_stream
+
+
+def _frame(stream_type: int, payload: bytes) -> bytes:
+    return struct.pack(">BBBBI", stream_type, 0, 0, 0, len(payload)) + payload
+
+
+def test_demux_docker_stream_valid_and_stderr_callback() -> None:
+    raw = (
+        _frame(1, b"hello ")
+        + _frame(2, b"warn 1\nKMS_ACTIVE ")
+        + _frame(1, b"world\n")
+        + _frame(2, b"kms_scanout_xrgb8888\ntrail")
+    )
+    # Split into arbitrary tiny chunks to exercise cross-chunk framing.
+    chunks = [raw[i : i + 3] for i in range(0, len(raw), 3)]
+    seen_stderr: list[str] = []
+    stdout, stderr = demux_docker_stream(chunks, on_stderr_line=seen_stderr.append)
+    assert stdout == "hello world\n"
+    assert stderr == "warn 1\nKMS_ACTIVE kms_scanout_xrgb8888\ntrail"
+    assert seen_stderr == ["warn 1", "KMS_ACTIVE kms_scanout_xrgb8888", "trail"]
+
+
+def test_demux_docker_stream_rejects_corrupt_and_oversized_frames() -> None:
+    with pytest.raises(ValueError, match="corrupt docker stream frame header"):
+        demux_docker_stream([b'{"message":"No such container"}'])
+
+    oversized = struct.pack(">BBBBI", 1, 0, 0, 0, MAX_DOCKER_FRAME_BYTES + 1)
+    with pytest.raises(ValueError, match="exceeds limit"):
+        demux_docker_stream([oversized])
+
+    truncated = struct.pack(">BBBBI", 1, 0, 0, 0, 10) + b"abc"
+    with pytest.raises(EOFError, match="truncated"):
+        demux_docker_stream([truncated])
+
+
+def test_docker_client_http_endpoints() -> None:
+    requests_seen: list[tuple[str, str]] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        @override
+        def log_message(self, _fmt: str, *_args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            requests_seen.append(("GET", self.path))
+            if self.path == "/images/test%3Alatest/json":
+                self._send_json(200, {"Config": {"Labels": {"dev.asl.digest": "abc123"}}})
+            elif self.path == "/images/missing%3Alatest/json":
+                self._send_json(404, {"message": "not found"})
+            elif self.path == "/containers/cid1/json":
+                self._send_json(
+                    200, {"NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.2"}}}}
+                )
+            elif self.path == "/exec/ex1/json":
+                self._send_json(200, {"ExitCode": 0})
+            else:
+                self._send_json(404, {})
+
+        def do_POST(self) -> None:
+            requests_seen.append(("POST", self.path))
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
+            if self.path == "/containers/create":
+                self._send_json(201, {"Id": "cid1"})
+            elif self.path == "/containers/cid1/start":
+                self.send_response(204)
+                self.end_headers()
+            elif self.path == "/containers/cid1/exec":
+                self._send_json(201, {"Id": "ex1"})
+            elif self.path == "/exec/ex1/start":
+                body = _frame(1, b"out\n") + _frame(2, b"err\n")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self._send_json(404, {})
+
+        def do_DELETE(self) -> None:
+            requests_seen.append(("DELETE", self.path))
+            self.send_response(204)
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with DockerClient(f"http://127.0.0.1:{port}") as docker:
+            assert docker.image_label("test:latest", "dev.asl.digest") == "abc123"
+            assert docker.image_label("missing:latest", "dev.asl.digest") is None
+            cid = docker.create_container("test:latest", ["/bin/sh"])
+            assert cid == "cid1"
+            docker.start_container(cid)
+            assert docker.container_ip(cid) == "172.17.0.2"
+            out, err = docker.exec_container(cid, ["/bin/echo", "hi"])
+            assert out == "out\n"
+            assert err == "err\n"
+            docker.remove_container(cid)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)

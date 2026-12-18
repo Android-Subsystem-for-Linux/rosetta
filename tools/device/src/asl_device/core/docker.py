@@ -1,0 +1,417 @@
+"""In-process Docker Engine HTTP client backed by LoopbackH2Bridge and httpx."""
+
+from __future__ import annotations
+
+import os
+import struct
+import time
+import urllib.parse
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from types import TracebackType
+from typing import Any
+
+import httpx
+
+from .docker_bridge import LoopbackH2Bridge
+
+MAX_DOCKER_FRAME_BYTES = 16 * 1024 * 1024
+
+
+def demux_docker_stream(
+    chunks: Iterable[bytes],
+    on_stderr_line: Callable[[str], None] | None = None,
+) -> tuple[str, str]:
+    """Decode Docker's 8-byte multiplexed stdout/stderr frames from an iterable of byte chunks."""
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    stderr_pending = ""
+    buf = bytearray()
+    chunk_iter = iter(chunks)
+    eof = False
+
+    def _fill(needed: int) -> bool:
+        nonlocal eof
+        while len(buf) < needed and not eof:
+            try:
+                nxt = next(chunk_iter)
+            except StopIteration:
+                eof = True
+                break
+            if nxt:
+                buf.extend(nxt)
+        return len(buf) >= needed
+
+    while True:
+        if not _fill(8):
+            break
+        stream_type, r1, r2, r3, size = struct.unpack_from(">BBBBI", buf, 0)
+        del buf[:8]
+        if stream_type not in (1, 2) or r1 != 0 or r2 != 0 or r3 != 0:
+            bad = bytes([stream_type, r1, r2, r3]) + struct.pack(">I", size)
+            raise ValueError(f"corrupt docker stream frame header: {bad.hex()}")
+        if size > MAX_DOCKER_FRAME_BYTES:
+            raise ValueError(
+                f"docker stream frame size {size} exceeds limit {MAX_DOCKER_FRAME_BYTES}"
+            )
+        if not _fill(size):
+            raise EOFError(f"truncated docker stream frame: need {size} bytes, got {len(buf)}")
+        payload = bytes(buf[:size])
+        del buf[:size]
+        if stream_type == 1:
+            stdout_buf.extend(payload)
+            continue
+        stderr_buf.extend(payload)
+        if on_stderr_line is not None:
+            stderr_pending += payload.decode("utf-8", errors="replace")
+            if "\n" in stderr_pending:
+                head, stderr_pending = stderr_pending.rsplit("\n", 1)
+                for line in head.split("\n"):
+                    on_stderr_line(line)
+
+    if on_stderr_line is not None and stderr_pending:
+        on_stderr_line(stderr_pending)
+    return (
+        stdout_buf.decode("utf-8", errors="replace"),
+        stderr_buf.decode("utf-8", errors="replace"),
+    )
+
+
+def _iter_file_chunks(path: str, chunk_size: int = 256 * 1024) -> Iterator[bytes]:
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+
+class DockerClient:
+    """Synchronous Docker Engine API client speaking over an in-process H2ConnectPool bridge."""
+
+    def __init__(self, base_url: str, bridge: LoopbackH2Bridge | None = None) -> None:
+        self._bridge = bridge
+        # Disable HTTP/1.1 keep-alive pooling on the loopback hop so hijacked/streamed
+        # endpoints never poison subsequent requests; actual device transport stays
+        # multiplexed over a single persistent H2ConnectPool TCP connection.
+        self._client = httpx.Client(
+            base_url=base_url,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
+
+    @classmethod
+    def connect(cls, serial: str, *, adb_bin: str = "adb") -> DockerClient:
+        bridge = LoopbackH2Bridge(serial, adb_bin)
+        port = bridge.start()
+        docker = cls(f"http://127.0.0.1:{port}", bridge)
+        deadline = time.monotonic() + 20.0
+        last_err = ""
+        while time.monotonic() < deadline:
+            try:
+                resp = docker._client.get("/_ping", timeout=5.0)
+                if resp.status_code == 200:
+                    return docker
+                last_err = f"status={resp.status_code}"
+            except Exception as exc:
+                last_err = str(exc)
+            time.sleep(0.2)
+        docker.close()
+        raise RuntimeError(f"in-process docker bridge did not become ready: {last_err}")
+
+    def __enter__(self) -> DockerClient:
+        return self
+
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._client.close()
+        if self._bridge is not None:
+            self._bridge.stop()
+            self._bridge = None
+
+    def _request_json(
+        self,
+        op: str,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        timeout: float = 30.0,
+        ok_codes: Sequence[int] = (200,),
+        parse_json: bool = True,
+    ) -> Any:
+        resp = self._client.request(method, path, json=body, timeout=timeout)
+        if resp.status_code not in ok_codes:
+            raise RuntimeError(f"{op} status={resp.status_code} body={resp.text}")
+        if not parse_json:
+            return None
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise RuntimeError(f"{op} bad response: {resp.text}") from exc
+
+    def _stream_demux(
+        self,
+        op: str,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        timeout: float = 120.0,
+        on_stderr_line: Callable[[str], None] | None = None,
+    ) -> tuple[str, str]:
+        with self._client.stream(method, path, json=body, timeout=timeout) as resp:
+            if resp.status_code != 200:
+                msg = resp.read()[:4096].decode("utf-8", errors="replace")
+                raise RuntimeError(f"{op} status={resp.status_code} body={msg}")
+            return demux_docker_stream(resp.iter_bytes(), on_stderr_line)
+
+    def image_label(self, ref: str, key: str) -> str | None:
+        resp = self._client.get(f"/images/{urllib.parse.quote(ref, safe='')}/json", timeout=15.0)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise RuntimeError(f"inspect image {ref} status={resp.status_code} body={resp.text}")
+        data: dict[str, Any] = resp.json()
+        labels = data.get("Config", {}).get("Labels") or {}
+        val = labels.get(key)
+        return str(val) if val is not None else None
+
+    def _import_image_content(
+        self,
+        repo: str,
+        tag: str,
+        content: bytes | Iterator[bytes],
+        size: int,
+        labels: Mapping[str, str] | None,
+        timeout: float,
+    ) -> None:
+        params: list[tuple[str, str]] = [("fromSrc", "-"), ("repo", repo), ("tag", tag)]
+        if labels:
+            for k in sorted(labels):
+                params.append(("changes", f"LABEL {k}={labels[k]}"))
+        query = urllib.parse.urlencode(params)
+        resp = self._client.post(
+            f"/images/create?{query}",
+            content=content,
+            headers={
+                "Content-Type": "application/x-tar",
+                "Content-Length": str(size),
+            },
+            timeout=timeout,
+        )
+        if resp.status_code != 200 or '"error"' in resp.text:
+            raise RuntimeError(f"docker image import status={resp.status_code} body={resp.text}")
+
+    def import_image_bytes(
+        self,
+        repo: str,
+        tag: str,
+        tar_bytes: bytes,
+        *,
+        labels: Mapping[str, str] | None = None,
+        timeout: float = 120.0,
+    ) -> None:
+        self._import_image_content(repo, tag, tar_bytes, len(tar_bytes), labels, timeout)
+
+    def import_image_file(
+        self,
+        repo: str,
+        tag: str,
+        tar_path: str,
+        *,
+        labels: Mapping[str, str] | None = None,
+        timeout: float = 600.0,
+    ) -> None:
+        size = os.path.getsize(tar_path)
+        self._import_image_content(repo, tag, _iter_file_chunks(tar_path), size, labels, timeout)
+
+    def put_archive(self, cid: str, dst_dir: str, tar_bytes: bytes) -> None:
+        resp = self._client.put(
+            f"/containers/{cid}/archive?path={dst_dir}",
+            content=tar_bytes,
+            headers={
+                "Content-Type": "application/x-tar",
+                "Content-Length": str(len(tar_bytes)),
+            },
+            timeout=30.0,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"put archive status={resp.status_code} body={resp.text}")
+
+    def create_container(
+        self,
+        image: str,
+        cmd: Sequence[str],
+        labels: Mapping[str, str] | None = None,
+        env: Sequence[str] | None = None,
+    ) -> str:
+        return self.create_container_with_config(
+            {
+                "Image": image,
+                "Cmd": list(cmd),
+                "Env": list(env) if env else None,
+                "Labels": dict(labels) if labels else None,
+                "Tty": False,
+            }
+        )
+
+    def create_container_with_config(self, body: Mapping[str, Any]) -> str:
+        res: dict[str, Any] = self._request_json(
+            "create container",
+            "POST",
+            "/containers/create",
+            body=dict(body),
+            timeout=30.0,
+            ok_codes=(201,),
+        )
+        cid = str(res.get("Id", ""))
+        if not cid:
+            raise RuntimeError("create container returned empty Id")
+        return cid
+
+    def container_ip(self, cid: str) -> str:
+        inspected: dict[str, Any] = self._request_json(
+            "inspect container",
+            "GET",
+            f"/containers/{cid}/json",
+            timeout=15.0,
+        )
+        networks: dict[str, Any] = inspected.get("NetworkSettings", {}).get("Networks", {}) or {}
+        for name in sorted(networks):
+            ip = str(networks[name].get("IPAddress", "")).strip()
+            if ip:
+                return ip
+        raise RuntimeError(f"container {cid} has no IP address assigned")
+
+    def start_container(self, cid: str) -> None:
+        self._request_json(
+            "start container",
+            "POST",
+            f"/containers/{cid}/start",
+            timeout=30.0,
+            ok_codes=(204, 304),
+            parse_json=False,
+        )
+
+    def remove_container(self, cid: str) -> None:
+        try:
+            self._client.delete(f"/containers/{cid}?force=1", timeout=15.0)
+        except Exception:
+            pass
+
+    def run_container(
+        self,
+        image: str,
+        cmd: Sequence[str],
+        labels: Mapping[str, str] | None = None,
+        env: Sequence[str] | None = None,
+        timeout: float = 180.0,
+    ) -> tuple[str, str, int]:
+        cid = self.create_container(image, cmd, labels, env)
+        try:
+            self.start_container(cid)
+            waited: dict[str, Any] = self._request_json(
+                "wait container",
+                "POST",
+                f"/containers/{cid}/wait",
+                timeout=timeout,
+            )
+            stdout, stderr = self._stream_demux(
+                "container logs",
+                "GET",
+                f"/containers/{cid}/logs?stdout=1&stderr=1",
+                timeout=30.0,
+            )
+            return stdout, stderr, int(waited.get("StatusCode", -1))
+        finally:
+            self.remove_container(cid)
+
+    def exec_container_detached(self, cid: str, cmd: Sequence[str]) -> None:
+        created: dict[str, Any] = self._request_json(
+            "exec create",
+            "POST",
+            f"/containers/{cid}/exec",
+            body={
+                "AttachStdout": False,
+                "AttachStderr": False,
+                "Tty": False,
+                "Cmd": list(cmd),
+            },
+            timeout=15.0,
+            ok_codes=(201,),
+        )
+        exec_id = str(created.get("Id", ""))
+        if not exec_id:
+            raise RuntimeError("exec create returned empty Id")
+        self._request_json(
+            "exec start detached",
+            "POST",
+            f"/exec/{exec_id}/start",
+            body={"Detach": True, "Tty": False},
+            timeout=15.0,
+            ok_codes=(200,),
+            parse_json=False,
+        )
+
+    def exec_container_stream(
+        self,
+        cid: str,
+        cmd: Sequence[str],
+        *,
+        timeout: float = 120.0,
+        on_stderr_line: Callable[[str], None] | None = None,
+    ) -> tuple[str, str]:
+        created: dict[str, Any] = self._request_json(
+            "exec create",
+            "POST",
+            f"/containers/{cid}/exec",
+            body={
+                "AttachStdout": True,
+                "AttachStderr": True,
+                "Tty": False,
+                "Cmd": list(cmd),
+            },
+            timeout=15.0,
+            ok_codes=(201,),
+        )
+        exec_id = str(created.get("Id", ""))
+        if not exec_id:
+            raise RuntimeError("exec create returned empty Id")
+        stdout, stderr = self._stream_demux(
+            "exec start",
+            "POST",
+            f"/exec/{exec_id}/start",
+            body={"Detach": False, "Tty": False},
+            timeout=timeout,
+            on_stderr_line=on_stderr_line,
+        )
+        try:
+            st: dict[str, Any] = self._request_json(
+                "exec inspect",
+                "GET",
+                f"/exec/{exec_id}/json",
+                timeout=15.0,
+            )
+            exit_code = int(st.get("ExitCode", 0))
+            if exit_code != 0:
+                raise RuntimeError(f"exec exited with code {exit_code}")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+        return stdout, stderr
+
+    def exec_container(
+        self,
+        cid: str,
+        cmd: Sequence[str],
+        *,
+        timeout: float = 120.0,
+    ) -> tuple[str, str]:
+        return self.exec_container_stream(cid, cmd, timeout=timeout, on_stderr_line=None)

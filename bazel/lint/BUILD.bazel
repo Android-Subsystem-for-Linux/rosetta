@@ -137,8 +137,6 @@ golangci_lint_test(
     host = True,
     targets = [
         "//tests/devtools:devtools_integration_test",
-        "//tools/device:device_lib",
-        "//tools/device/adb:adb",
         "//tools/erofs-packer:erofs-packer",
         "//tools/gobind-bazel:gobind-bazel",
         "//tools/goexport:goexport",
@@ -164,6 +162,7 @@ _PY_LINT_TARGETS = [
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",
     "//tests/bench/gpu:py_srcs",
+    "//tools/device:py_srcs",
 ]
 
 ruff_check_test(
