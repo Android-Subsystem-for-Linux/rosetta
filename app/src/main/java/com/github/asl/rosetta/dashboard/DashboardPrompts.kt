@@ -20,20 +20,27 @@ import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import dagger.hilt.android.scopes.ActivityScoped
 import java.io.IOException
 import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.Proxy
-import java.net.URL
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /** Native pickers for the page: file inputs, and save-as for downloads. */
 @ActivityScoped
-class DashboardPrompts @Inject constructor(private val activity: ComponentActivity) :
-    WebChromeClient(),
+class DashboardPrompts @Inject constructor(
+    private val activity: ComponentActivity,
+    baseHttpClient: OkHttpClient,
+) : WebChromeClient(),
     DownloadListener {
+    private val httpClient = baseHttpClient.newBuilder()
+        .connectTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
     /** A download waiting for the user to pick where it goes. */
     private class Download(val name: String, val write: (OutputStream) -> Unit)
 
@@ -99,21 +106,21 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
         }
         val sameOrigin = ArcaneBootstrap.isSameOrigin(parsed)
         save(fileName(contentDisposition, url)) { output ->
-            val connection = URL(url).openConnection(Proxy.NO_PROXY) as? HttpURLConnection
-                ?: throw IOException("Unsupported download URL: $url")
-            connection.connectTimeout = DOWNLOAD_TIMEOUT_MS
-            connection.readTimeout = DOWNLOAD_TIMEOUT_MS
-            if (userAgent.isNotEmpty()) connection.setRequestProperty("User-Agent", userAgent)
-            if (sameOrigin) {
-                CookieManager.getInstance().getCookie(url)
-                    ?.let { connection.setRequestProperty("Cookie", it) }
-            }
-            try {
-                val status = connection.responseCode
-                if (status !in 200..299) throw IOException("GET $url returned HTTP $status")
-                connection.inputStream.use { FileUtils.copy(it, output) }
-            } finally {
-                connection.disconnect()
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .apply {
+                    if (userAgent.isNotEmpty()) header("User-Agent", userAgent)
+                    if (sameOrigin) {
+                        CookieManager.getInstance().getCookie(url)?.let { header("Cookie", it) }
+                    }
+                }
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("GET $url returned HTTP ${response.code}")
+                }
+                response.body.byteStream().use { FileUtils.copy(it, output) }
             }
         }
     }
@@ -178,7 +185,7 @@ class DashboardPrompts @Inject constructor(private val activity: ComponentActivi
 
     private companion object {
         const val TAG = "DashboardPrompts"
-        const val DOWNLOAD_TIMEOUT_MS = 30_000
+        const val DOWNLOAD_TIMEOUT_MS = 30_000L
         val FILE_NAME = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)""", RegexOption.IGNORE_CASE)
     }
 }

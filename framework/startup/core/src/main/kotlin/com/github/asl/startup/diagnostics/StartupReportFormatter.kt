@@ -3,6 +3,12 @@ package com.github.asl.startup.diagnostics
 import com.github.asl.startup.StartupStats
 import com.github.asl.startup.TaskStatus
 import java.util.Locale
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * Formats [StartupStats] into Logcat summary tables, Mermaid DAG diagrams, and Chrome Trace
@@ -132,58 +138,56 @@ object StartupReportFormatter {
             seenThreads.putIfAbsent(record.threadId, record.threadName)
         }
 
-        return buildString {
-            appendLine("{")
-            appendLine("  \"displayTimeUnit\": \"ms\",")
-            appendLine("  \"traceEvents\": [")
-            var firstEvent = true
-
-            fun beginEvent() {
-                if (!firstEvent) appendLine(",")
-                firstEvent = false
-                append("    ")
-            }
-
-            for ((tid, tName) in seenThreads) {
-                beginEvent()
-                append("""{"name":"thread_name","ph":"M","pid":1,"tid":$tid,"args":{"name":""")
-                append(jsonString(tName))
-                append("}}")
-            }
-            beginEvent()
-            append("""{"name":"process_name","ph":"M","pid":1,"tid":0,"args":{"name":""")
-            append(jsonString(stats.processName))
-            append("}}")
-
-            for (record in stats.tasks) {
-                val isCritical = record.name in criticalNames
-                val cat = if (isCritical) "startup,critical" else "startup"
-                val tsMicros = record.execStartMarkNanos / 1_000L
-                val durMicros = record.selfDuration.inWholeMicroseconds.coerceAtLeast(1L)
-                beginEvent()
-                append("""{"name":${jsonString(record.name)},"cat":${jsonString(cat)},""")
-                append(""""ph":"X","ts":$tsMicros,"dur":$durMicros,"pid":1,""")
-                append(""""tid":${record.threadId},"args":{""")
-                append(""""trigger":${jsonString(stats.trigger)},""")
-                append(""""status":${jsonString(record.status.name)},""")
-                append(""""waitMs":${formatPlainMs(record.waitDuration.inWholeNanoseconds)},""")
-                append(""""selfMs":${formatPlainMs(record.selfDuration.inWholeNanoseconds)},""")
-                append(""""totalMs":${formatPlainMs(record.totalDuration.inWholeNanoseconds)},""")
-                append(""""critical":$isCritical,"dependencies":[""")
-                record.dependencies.forEachIndexed { idx, dep ->
-                    if (idx > 0) append(',')
-                    append(jsonString(dep))
+        return buildJsonObject {
+            put("displayTimeUnit", "ms")
+            putJsonArray("traceEvents") {
+                for ((tid, tName) in seenThreads) {
+                    addJsonObject {
+                        put("name", "thread_name")
+                        put("ph", "M")
+                        put("pid", 1)
+                        put("tid", tid)
+                        putJsonObject("args") { put("name", tName) }
+                    }
                 }
-                append(']')
-                if (record.error != null) {
-                    append(""","error":${jsonString(formatError(record.error))}""")
+                addJsonObject {
+                    put("name", "process_name")
+                    put("ph", "M")
+                    put("pid", 1)
+                    put("tid", 0)
+                    putJsonObject("args") { put("name", stats.processName) }
                 }
-                append("}}")
+                for (record in stats.tasks) {
+                    val isCritical = record.name in criticalNames
+                    val cat = if (isCritical) "startup,critical" else "startup"
+                    val tsMicros = record.execStartMarkNanos / 1_000L
+                    val durMicros = record.selfDuration.inWholeMicroseconds.coerceAtLeast(1L)
+                    addJsonObject {
+                        put("name", record.name)
+                        put("cat", cat)
+                        put("ph", "X")
+                        put("ts", tsMicros)
+                        put("dur", durMicros)
+                        put("pid", 1)
+                        put("tid", record.threadId)
+                        putJsonObject("args") {
+                            put("trigger", stats.trigger)
+                            put("status", record.status.name)
+                            put("waitMs", roundMs(record.waitDuration.inWholeNanoseconds))
+                            put("selfMs", roundMs(record.selfDuration.inWholeNanoseconds))
+                            put("totalMs", roundMs(record.totalDuration.inWholeNanoseconds))
+                            put("critical", isCritical)
+                            putJsonArray("dependencies") {
+                                for (dep in record.dependencies) add(dep)
+                            }
+                            if (record.error != null) {
+                                put("error", formatError(record.error))
+                            }
+                        }
+                    }
+                }
             }
-            appendLine()
-            appendLine("  ]")
-            append("}")
-        }
+        }.toString()
     }
 
     private fun StringBuilder.appendMermaidClass(ids: List<String>, name: String, style: String) {
@@ -198,38 +202,9 @@ object StartupReportFormatter {
     private fun formatMs(nanos: Long): String =
         String.format(Locale.US, "%.2fms", nanos / 1_000_000.0)
 
-    private fun formatPlainMs(nanos: Long): String =
-        String.format(Locale.US, "%.3f", nanos / 1_000_000.0)
+    private fun roundMs(nanos: Long): Double = (nanos / 1_000L) / 1_000.0
 
     private fun escapeMermaid(value: String): String = value.replace("\"", "\\\"")
-
-    private fun jsonString(value: String): String = buildString(value.length + 2) {
-        append('"')
-        for (ch in value) {
-            when (ch) {
-                '"' -> append("\\\"")
-
-                '\\' -> append("\\\\")
-
-                '\b' -> append("\\b")
-
-                '\u000C' -> append("\\f")
-
-                '\n' -> append("\\n")
-
-                '\r' -> append("\\r")
-
-                '\t' -> append("\\t")
-
-                else -> if (ch.code < 0x20) {
-                    append(String.format(Locale.US, "\\u%04x", ch.code))
-                } else {
-                    append(ch)
-                }
-            }
-        }
-        append('"')
-    }
 
     private const val ROW_FORMAT = "%-1s %-24s %-10s %10s %10s %10s  %s"
     private const val DIVIDER =

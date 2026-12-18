@@ -185,34 +185,22 @@ internal object IdeSigningHelper {
             listOf(bazel, "info", "execution_root"),
         ).trim()
         val execRoot = Path.of(execRootStr)
-        val bepFile = Files.createTempFile("bazel-artifact-bep-", ".json")
-        try {
-            val cmd = listOf(
-                bazel,
-                "build",
-                "--remote_download_toplevel",
-                "--build_event_json_file=$bepFile",
-                target,
+        logger.lifecycle("Building artifact via Bazel: $bazel build $target")
+        val files = BazelIdeSync.runBazelBuildWithBep(
+            workspaceDir = workspaceDir,
+            env = env,
+            bazelExe = bazel,
+            bepPrefix = "bazel-artifact-bep-",
+            buildArgs = listOf(target),
+            execRoot = execRoot,
+            suffix = extension,
+            failureLabel = "Bazel build for $target",
+        )
+        val expectedName = target.substringAfter(':') + extension
+        return files.firstOrNull { it.fileName.toString() == expectedName }
+            ?: files.lastOrNull()
+            ?: throw GradleException(
+                "Bazel build succeeded for $target but emitted no $extension",
             )
-            logger.lifecycle("Building artifact via Bazel: ${cmd.joinToString(" ")}")
-            val proc = ProcessBuilder(cmd)
-                .directory(workspaceDir)
-                .apply { environment().putAll(env) }
-                .inheritIO()
-                .start()
-            val rc = proc.waitFor()
-            if (rc != 0) {
-                throw GradleException("Bazel build failed for $target (exit code $rc)")
-            }
-            val expectedName = target.substringAfter(':') + extension
-            val files = BazelIdeSync.parseBepFiles(bepFile, execRoot, extension)
-            return files.firstOrNull { it.fileName.toString() == expectedName }
-                ?: files.lastOrNull()
-                ?: throw GradleException(
-                    "Bazel build succeeded for $target but emitted no $extension",
-                )
-        } finally {
-            Files.deleteIfExists(bepFile)
-        }
     }
 }

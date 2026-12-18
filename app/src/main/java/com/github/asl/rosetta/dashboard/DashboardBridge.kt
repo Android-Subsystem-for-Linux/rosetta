@@ -26,6 +26,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -36,7 +37,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -379,51 +380,101 @@ class DashboardBridge(
         }
     }
 
+    @Serializable
+    private data class DisplayStatePayload(
+        val containerId: String,
+        val ready: Boolean,
+        val kmsActive: Boolean,
+        val surfaceAttached: Boolean,
+        val width: Int,
+        val height: Int,
+        val refreshMhz: Int,
+        val gpuVendor: String,
+        val gpuRenderer: String,
+        val gpuVersion: String,
+        val vulkanSupported: Boolean,
+        val vulkanDevice: String,
+        val vulkanVersion: String,
+        val zinkCapable: Boolean,
+        val videoDecodeSupported: Boolean,
+        val imeActive: Boolean,
+    )
+
+    @Serializable
+    private data class DockerInfo(
+        @SerialName("OperatingSystem") val operatingSystem: String = "Android",
+        @SerialName("Architecture") val architecture: String = "aarch64",
+        @SerialName("ContainersRunning") val containersRunning: Int = 0,
+        @SerialName("ContainersPaused") val containersPaused: Int = 0,
+        @SerialName("ContainersStopped") val containersStopped: Int = 0,
+        @SerialName("Images") val images: Int = 0,
+    )
+
+    @Serializable
+    private data class DockerVersion(
+        @SerialName("Version") val version: String = "",
+        @SerialName("ApiVersion") val apiVersion: String = "",
+    )
+
+    @Serializable
+    private data class BridgeStatus(
+        val running: Boolean,
+        val socketPath: String,
+        val dockerVersion: String,
+        val apiVersion: String,
+        val os: String,
+        val arch: String,
+        val containersRunning: Int,
+        val containersPaused: Int,
+        val containersStopped: Int,
+        val images: Int,
+    )
+
     private fun displayStateJson(containerId: String, state: DisplayState): JsonObject =
-        buildJsonObject {
-            put("containerId", containerId)
-            put("ready", state.ready)
-            put("kmsActive", state.kmsActive)
-            put("surfaceAttached", state.surfaceAttached)
-            put("width", state.width)
-            put("height", state.height)
-            put("refreshMhz", state.refreshMhz)
-            put("gpuVendor", state.gpuVendor)
-            put("gpuRenderer", state.gpuRenderer)
-            put("gpuVersion", state.gpuVersion)
-            put("vulkanSupported", state.vulkanSupported)
-            put("vulkanDevice", state.vulkanDevice)
-            put("vulkanVersion", state.vulkanVersion)
-            put("zinkCapable", state.zinkCapable)
-            put("videoDecodeSupported", state.videoDecodeSupported)
-            put("imeActive", state.imeActive)
-        }
+        JSON.encodeToJsonElement(
+            DisplayStatePayload(
+                containerId = containerId,
+                ready = state.ready,
+                kmsActive = state.kmsActive,
+                surfaceAttached = state.surfaceAttached,
+                width = state.width,
+                height = state.height,
+                refreshMhz = state.refreshMhz,
+                gpuVendor = state.gpuVendor,
+                gpuRenderer = state.gpuRenderer,
+                gpuVersion = state.gpuVersion,
+                vulkanSupported = state.vulkanSupported,
+                vulkanDevice = state.vulkanDevice,
+                vulkanVersion = state.vulkanVersion,
+                zinkCapable = state.zinkCapable,
+                videoDecodeSupported = state.videoDecodeSupported,
+                imeActive = state.imeActive,
+            ),
+        ).jsonObject
 
     private suspend fun buildStatus(): JsonObject {
         val socketPath = engine.socketPath()
-        val info = documentOrNull("/info")
-        val version = documentOrNull("/version")
-        return buildJsonObject {
-            put("running", info != null)
-            put("socketPath", socketPath)
-            put("dockerVersion", version?.get("Version")?.jsonPrimitive?.content ?: "")
-            put("apiVersion", version?.get("ApiVersion")?.jsonPrimitive?.content ?: "")
-            put("os", info?.get("OperatingSystem")?.jsonPrimitive?.content ?: "Android")
-            put("arch", info?.get("Architecture")?.jsonPrimitive?.content ?: "aarch64")
-            for (count in COUNTS) {
-                put(
-                    count.replaceFirstChar { it.lowercase() },
-                    info?.get(count)?.jsonPrimitive?.intOrNull ?: 0,
-                )
-            }
-        }
+        val info = decodeOrNull<DockerInfo>("/info")
+        val version = decodeOrNull<DockerVersion>("/version")
+        return JSON.encodeToJsonElement(
+            BridgeStatus(
+                running = info != null,
+                socketPath = socketPath,
+                dockerVersion = version?.version.orEmpty(),
+                apiVersion = version?.apiVersion.orEmpty(),
+                os = info?.operatingSystem ?: "Android",
+                arch = info?.architecture ?: "aarch64",
+                containersRunning = info?.containersRunning ?: 0,
+                containersPaused = info?.containersPaused ?: 0,
+                containersStopped = info?.containersStopped ?: 0,
+                images = info?.images ?: 0,
+            ),
+        ).jsonObject
     }
 
     /** An unreachable daemon is a status, not an error: the page shows the engine as stopped. */
-    private fun documentOrNull(path: String): JsonObject? = try {
-        docker.get(path).takeIf {
-            it.code == 200
-        }?.let { JSON.parseToJsonElement(it.body).jsonObject }
+    private inline fun <reified T> decodeOrNull(path: String): T? = try {
+        docker.get(path).takeIf { it.code == 200 }?.let { JSON.decodeFromString<T>(it.body) }
     } catch (error: IOException) {
         if (Log.isLoggable(TAG, Log.INFO)) Log.i(TAG, "Docker $path unavailable", error)
         null
@@ -432,8 +483,10 @@ class DashboardBridge(
     private companion object {
         const val TAG = "DashboardBridge"
         const val MAX_LOGGED = 256
-        val JSON = Json { ignoreUnknownKeys = true }
+        val JSON = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
         val FIRST_FRAME_TIMEOUT = 45.seconds
-        val COUNTS = listOf("ContainersRunning", "ContainersPaused", "ContainersStopped", "Images")
     }
 }

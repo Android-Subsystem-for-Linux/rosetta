@@ -17,7 +17,7 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.lifecycle.lifecycleScope
 import com.github.asl.foundation.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
-import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
+import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import dagger.hilt.android.scopes.ActivityScoped
@@ -182,9 +182,9 @@ class DisplayTransitionHost @Inject constructor(
                 return
             }
             var midFired = false
-            DashboardLaunchScreen.animateDuration(EXIT_REVEAL_MS) { ms ->
-                val t = DashboardLaunchScreen.STANDARD.transform(
-                    DashboardLaunchScreen.phase(ms, 0f, EXIT_REVEAL_MS.toFloat()),
+            UiMotion.animateDuration(EXIT_REVEAL_MS) { ms ->
+                val t = UiMotion.STANDARD.transform(
+                    UiMotion.phase(ms, 0f, EXIT_REVEAL_MS.toFloat()),
                 )
                 if (!midFired && ms >= EXIT_MID_BARS_MS) {
                     midFired = true

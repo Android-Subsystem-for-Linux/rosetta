@@ -14,10 +14,12 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
+import java.net.Proxy
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.OkHttpClient
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -40,6 +42,12 @@ object AppModule {
         scope = CoroutineScope(processScope.coroutineContext + Dispatchers.IO),
         produceFile = { context.preferencesDataStoreFile(PREFS_DATASTORE_NAME) },
     )
+
+    @Provides
+    @Singleton
+    fun provideDirectHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .build()
 
     @Provides
     @IntoSet

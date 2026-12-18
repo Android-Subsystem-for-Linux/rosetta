@@ -13,16 +13,9 @@ object DisplaySockets {
     @JvmStatic
     fun socketDirectory(context: Context, containerId: String): File {
         require(containerId.isNotEmpty()) { "containerId must not be empty" }
-        val digest = MessageDigest.getInstance(
-            "SHA-256",
-        ).digest(containerId.toByteArray(Charsets.UTF_8))
-        val shortHash = buildString(16) {
-            for (i in 0 until 8) {
-                val value = digest[i].toInt() and 0xff
-                append(HEX[value ushr 4])
-                append(HEX[value and 0x0f])
-            }
-        }
+        val shortHash = MessageDigest.getInstance("SHA-256")
+            .digest(containerId.toByteArray(Charsets.UTF_8))
+            .toHexString(0, 8)
         return File(context.dataDir, "run/display/$shortHash")
     }
 
@@ -36,6 +29,4 @@ object DisplaySockets {
     @JvmStatic
     fun containerIdFromEmployeeName(name: String): String =
         name.removePrefix("display:moby:").removePrefix("display:")
-
-    private const val HEX = "0123456789abcdef"
 }

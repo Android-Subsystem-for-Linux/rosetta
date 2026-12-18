@@ -150,44 +150,28 @@ internal object DisplayQuickBar {
         bgOverride: Color? = null,
         borderOverride: Color? = null,
     ) {
-        val tokens = RosettaTheme.tokens
-        val haptic = LocalHapticFeedback.current
-        val bg = bgOverride ?: if (active) tokens.primary else tokens.surfaceSubtle
-        val border = borderOverride ?: if (active) tokens.primary else tokens.border
-        val tint = tintOverride ?: if (active) tokens.onPrimary else tokens.ink
-
-        Column(
-            modifier = RosettaTheme.pressableSurface(
-                shape = RosettaTheme.Shapes.lg,
-                backgroundColor = bg,
-                modifier = modifier,
-                borderColor = border,
-                pressedScale = 0.94f,
-                key = label,
-                selected = active,
-                contentDescription = contentDescription,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }.padding(horizontal = 3.dp, vertical = 7.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = label,
-                color = tint,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        DisplayControlPrimitives.IconActionTile(
+            icon = icon,
+            label = label,
+            active = active,
+            onClick = onClick,
+            modifier = modifier,
+            shape = RosettaTheme.Shapes.lg,
+            pressedScale = 0.94f,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = 3.dp,
+                vertical = 7.dp,
+            ),
+            iconSize = 18.dp,
+            iconLabelSpacing = 3.dp,
+            fontSize = 10.sp,
+            inactiveFontWeight = FontWeight.SemiBold,
+            softWrap = false,
+            key = label,
+            contentDescription = contentDescription,
+            tintOverride = tintOverride,
+            bgOverride = bgOverride,
+            borderOverride = borderOverride,
+        )
     }
 }

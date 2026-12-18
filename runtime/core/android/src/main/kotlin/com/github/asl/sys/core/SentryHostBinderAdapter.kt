@@ -8,6 +8,8 @@ import android.os.IBinder
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.compat.jna.LibBinderNdk
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeRef
@@ -33,10 +35,14 @@ class SentryHostBinderAdapter(
     private val onExit: (Int) -> Unit,
     onBossLost: () -> Unit,
     private val scope: CoroutineScope,
-) : SuspendSentryHostProxy {
-    init {
-        runCatching { BinderRpc.binderOf(host).linkToDeath({ onBossLost() }, 0) }
-            .onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }
+) : SuspendSentryHostProxy,
+    AutoCloseable {
+    private val hostDeath: DeathHandle? = runCatching {
+        BinderRpc.binderOf(host).linkDeathHandle(onBossLost)
+    }.onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }.getOrNull()
+
+    override fun close() {
+        hostDeath?.close()
     }
 
     override suspend fun openAssetFD(name: String): Long = withContext(Dispatchers.IO) {

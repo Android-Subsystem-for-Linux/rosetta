@@ -43,70 +43,40 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
 internal object DisplayShortcutsSheet {
     private data class ComboSpec(val labelRes: Int, val keys: String, val codes: IntArray)
 
-    private val COMBO_SPECS = listOf(
-        ComboSpec(
-            R.string.display_shortcut_copy,
-            "Ctrl+C",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_C),
-        ),
-        ComboSpec(
-            R.string.display_action_paste,
-            "Ctrl+V",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_cut,
-            "Ctrl+X",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_X),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_undo,
-            "Ctrl+Z",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_Z),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_select_all,
-            "Ctrl+A",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_A),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_save,
-            "Ctrl+S",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_S),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_close_tab,
-            "Ctrl+W",
-            intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_W),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_switch_win,
-            "Alt+Tab",
-            intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_TAB),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_close_win,
-            "Alt+F4",
-            intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_F4),
-        ),
-        ComboSpec(
-            R.string.display_shortcut_overview,
-            "Super",
-            intArrayOf(EvdevKeys.KEY_LEFTMETA),
-        ),
-    )
+    private val COMBO_SPECS = buildList {
+        val labelsByKeys = mapOf(
+            "Ctrl+C" to R.string.display_shortcut_copy,
+            "Ctrl+V" to R.string.display_action_paste,
+            "Ctrl+X" to R.string.display_shortcut_cut,
+            "Ctrl+Z" to R.string.display_shortcut_undo,
+            "Ctrl+A" to R.string.display_shortcut_select_all,
+            "Ctrl+S" to R.string.display_shortcut_save,
+            "Alt+Tab" to R.string.display_shortcut_switch_win,
+            "Alt+F4" to R.string.display_shortcut_close_win,
+        )
+        for ((keys, codes) in EvdevKeys.QUICK_COMBOS) {
+            add(ComboSpec(labelsByKeys.getValue(keys), keys, codes))
+        }
+        add(
+            ComboSpec(
+                R.string.display_shortcut_close_tab,
+                "Ctrl+W",
+                intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_W),
+            ),
+        )
+        add(
+            ComboSpec(
+                R.string.display_shortcut_overview,
+                "Super",
+                intArrayOf(EvdevKeys.KEY_LEFTMETA),
+            ),
+        )
+    }
 
     private val TAB_LABELS = listOf(
         R.string.display_shortcuts_tab_combos,
         R.string.display_shortcuts_tab_nav,
         R.string.display_shortcuts_tab_fn,
-    )
-
-    private val MODIFIER_KEYS = listOf(
-        "Ctrl" to EvdevKeys.KEY_LEFTCTRL,
-        "Alt" to EvdevKeys.KEY_LEFTALT,
-        "Shift" to EvdevKeys.KEY_LEFTSHIFT,
-        "Win" to EvdevKeys.KEY_LEFTMETA,
     )
 
     @Composable
@@ -154,39 +124,15 @@ internal object DisplayShortcutsSheet {
 
     @Composable
     private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
-        val tokens = RosettaTheme.tokens
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(tokens.surfaceSubtle, RosettaTheme.Shapes.lg)
-                .border(1.dp, tokens.border, RosettaTheme.Shapes.lg)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            TAB_LABELS.forEachIndexed { idx, res ->
-                val active = idx == selected
-                Box(
-                    modifier = RosettaTheme.pressableSurface(
-                        shape = RosettaTheme.Shapes.md,
-                        backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
-                        modifier = Modifier.weight(1f),
-                        key = idx,
-                        selected = active,
-                        onClick = { onSelect(idx) },
-                    ).padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(res),
-                        color = if (active) tokens.onPrimary else tokens.ink,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+        DisplayControlPrimitives.SegmentedRow(
+            options = TAB_LABELS.mapIndexed { idx, res ->
+                DisplayControlPrimitives.SegmentOption(idx, stringResource(res))
+            },
+            selected = selected,
+            onSelect = onSelect,
+            containerColor = RosettaTheme.tokens.surfaceSubtle,
+            itemPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 7.dp),
+        )
     }
 
     @Composable
@@ -243,7 +189,7 @@ internal object DisplayShortcutsSheet {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for ((label, code) in MODIFIER_KEYS) {
+                for ((label, code) in EvdevKeys.MODIFIER_KEYS) {
                     PadKey(
                         label = label,
                         active = code in stickyModifiers,
@@ -373,32 +319,13 @@ internal object DisplayShortcutsSheet {
         fontSize: TextUnit = 12.sp,
         contentDescription: String? = null,
     ) {
-        val tokens = RosettaTheme.tokens
-        val haptic = LocalHapticFeedback.current
-        Box(
-            modifier = RosettaTheme.pressableSurface(
-                shape = RosettaTheme.Shapes.md,
-                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
-                modifier = modifier.defaultMinSize(minHeight = 40.dp),
-                borderColor = if (active) tokens.primary else tokens.border,
-                pressedScale = 0.95f,
-                key = label,
-                selected = active,
-                contentDescription = contentDescription,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }.padding(horizontal = 6.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = if (active) tokens.onPrimary else tokens.ink,
-                fontFamily = RosettaTheme.MonoFontFamily,
-                fontSize = fontSize,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
+        DisplayControlPrimitives.KeyCap(
+            label = label,
+            active = active,
+            onClick = onClick,
+            modifier = modifier,
+            fontSize = fontSize,
+            contentDescription = contentDescription,
+        )
     }
 }

@@ -1,6 +1,5 @@
 package buildbridge
 
-import com.google.gson.GsonBuilder
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -46,16 +45,7 @@ abstract class BazelBuildBundleTask : BazelArtifactTask() {
             Files.copy(builtAab, destAab.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
 
-        val exportDirPath = ideExportDirPath.get()
-        val effectiveAab = if (exportDirPath.isNotBlank()) {
-            val exportDir = File(exportDirPath).apply { mkdirs() }
-            val exportedAab = File(exportDir, destAab.name)
-            Files.copy(destAab.toPath(), exportedAab.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            logger.lifecycle("Exported signed AAB -> ${exportedAab.absolutePath}")
-            exportedAab
-        } else {
-            destAab
-        }
+        val effectiveAab = exportToIdeDirIfConfigured(destAab, "AAB")
 
         val mirroredAab = IdeSigningHelper.mirrorToWorkspaceOutputs(
             workspaceDir = workspaceDir,
@@ -79,28 +69,10 @@ abstract class BazelBuildBundleTask : BazelArtifactTask() {
         logger.lifecycle("Materialized Bazel AAB ($target) -> $mirroredAab")
     }
 
-    private fun writeBundleIdeModel(modelFile: File, bundleFile: File): File {
-        modelFile.parentFile?.mkdirs()
-        val relOutput = runCatching {
-            modelFile.parentFile.toPath().relativize(bundleFile.toPath()).toString()
-        }.getOrElse { bundleFile.canonicalPath }.replace('\\', '/')
-        val metadata = linkedMapOf(
-            "version" to 3,
-            "artifactType" to linkedMapOf("type" to "BUNDLE", "kind" to "File"),
-            "applicationId" to applicationId.get(),
-            "variantName" to variantName.get(),
-            "elements" to listOf(
-                linkedMapOf(
-                    "type" to "SINGLE",
-                    "filters" to emptyList<Any>(),
-                    "attributes" to emptyList<Any>(),
-                    "outputFile" to relOutput,
-                ),
-            ),
-            "elementType" to "File",
-        )
-        val json = GsonBuilder().setPrettyPrinting().create().toJson(metadata) + "\n"
-        modelFile.writeText(json, Charsets.UTF_8)
-        return modelFile
-    }
+    private fun writeBundleIdeModel(modelFile: File, bundleFile: File): File = writeListingMetadata(
+        metadataFile = modelFile,
+        artifactType = "BUNDLE",
+        artifactKind = "File",
+        outputFile = relativeUnixPath(modelFile.parentFile, bundleFile),
+    )
 }

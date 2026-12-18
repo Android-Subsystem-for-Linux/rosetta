@@ -17,13 +17,12 @@ import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Variance
 import com.squareup.kotlinpoet.AnnotationSpec
-import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.STAR
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.WildcardTypeName
-import com.squareup.kotlinpoet.buildCodeBlock
+import com.squareup.kotlinpoet.ksp.toAnnotationSpec
 import com.squareup.kotlinpoet.ksp.toClassName
 import com.squareup.kotlinpoet.ksp.toTypeName
 
@@ -258,7 +257,7 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
                 !ann.isAnnotation(TASK_ANNOTATION) &&
                     !ann.isAnnotation(KOTLIN_SUPPRESS_ANNOTATION)
             }
-            .map(::convertToAnnotationSpec)
+            .map { it.toAnnotationSpec(omitDefaultValues = true) }
             .toList()
 
         return TaskModel.Parameter(
@@ -274,7 +273,7 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
         val resolved = typeRef.resolve()
         val typeUseAnnotations = typeRef.annotations
             .filter { !it.isAnnotation(KOTLIN_SUPPRESS_ANNOTATION) }
-            .map(::convertToAnnotationSpec)
+            .map { it.toAnnotationSpec(omitDefaultValues = true) }
             .toList()
         return resolveKsType(resolved, typeUseAnnotations)
     }
@@ -310,92 +309,6 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
             rebuilt
         }
     }
-
-    private fun convertToAnnotationSpec(annotation: KSAnnotation): AnnotationSpec {
-        val annotationClass = annotation.annotationType.resolve().toClassName()
-        val builder = AnnotationSpec.builder(annotationClass)
-        val defaultByName = annotation.defaultArguments.associate {
-            it.name?.asString() to it.value
-        }
-
-        val explicitArgs = annotation.arguments.filter { arg ->
-            val argName = arg.name?.asString() ?: return@filter false
-            val value = arg.value ?: return@filter false
-            argName !in defaultByName || defaultByName[argName] != value
-        }
-
-        explicitArgs.forEach { arg ->
-            val argName = arg.name?.asString() ?: return@forEach
-            val valueCode = formatAnnotationValue(arg.value) ?: return@forEach
-            if (explicitArgs.size == 1 && argName == "value") {
-                builder.addMember("%L", valueCode)
-            } else {
-                builder.addMember("%N = %L", argName, valueCode)
-            }
-        }
-        return builder.build()
-    }
-
-    private fun formatAnnotationValue(value: Any?): CodeBlock? = when (value) {
-        null -> null
-
-        is String -> CodeBlock.of("%S", value)
-
-        is Char -> CodeBlock.of("'%L'", escapeCharLiteral(value))
-
-        is Boolean, is Byte, is Short, is Int, is Double -> CodeBlock.of("%L", value)
-
-        is Long -> CodeBlock.of("%LL", value)
-
-        is Float -> CodeBlock.of("%LF", value)
-
-        is KSClassDeclaration -> formatClassOrEnum(value)
-
-        is KSType -> {
-            val decl = value.declaration
-            if (decl is KSClassDeclaration && decl.classKind == ClassKind.ENUM_ENTRY) {
-                formatClassOrEnum(decl)
-            } else {
-                CodeBlock.of("%T::class", value.toClassName())
-            }
-        }
-
-        is KSAnnotation -> CodeBlock.of("%L", convertToAnnotationSpec(value))
-
-        is List<*> -> {
-            val items = value.mapNotNull(::formatAnnotationValue)
-            buildCodeBlock {
-                add("[")
-                items.forEachIndexed { idx, item ->
-                    if (idx > 0) add(", ")
-                    add("%L", item)
-                }
-                add("]")
-            }
-        }
-
-        else -> null
-    }
-
-    private fun escapeCharLiteral(value: Char): String = when {
-        value == '\'' -> "\\'"
-        value == '\\' -> "\\\\"
-        value == '\n' -> "\\n"
-        value == '\r' -> "\\r"
-        value == '\t' -> "\\t"
-        value == '\b' -> "\\b"
-        value == '$' -> "\\$"
-        value.code < 0x20 || value.code == 0x7F -> "\\u%04x".format(value.code)
-        else -> value.toString()
-    }
-
-    private fun formatClassOrEnum(decl: KSClassDeclaration): CodeBlock? =
-        if (decl.classKind == ClassKind.ENUM_ENTRY) {
-            val enumClass = (decl.parentDeclaration as? KSClassDeclaration)?.toClassName()
-            enumClass?.let { CodeBlock.of("%T.%L", it, decl.simpleName.asString()) }
-        } else {
-            CodeBlock.of("%T::class", decl.toClassName())
-        }
 
     private fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean =
         annotationType.resolve().declaration.qualifiedName?.asString() == qualifiedName

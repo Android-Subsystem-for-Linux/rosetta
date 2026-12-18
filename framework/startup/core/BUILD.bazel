@@ -23,6 +23,7 @@ kt_android_module(
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 

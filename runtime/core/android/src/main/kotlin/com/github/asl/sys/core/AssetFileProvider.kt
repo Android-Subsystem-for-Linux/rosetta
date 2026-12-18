@@ -239,7 +239,7 @@ class AssetFileProvider : ContentProvider() {
                 "${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}\u0000"
             digest.update(entry.toByteArray(Charsets.UTF_8))
         }
-        return formatDigest(digest.digest())
+        return digest.digest().toHexString(0, FINGERPRINT_HEX_LEN / 2)
     }
 
     private fun reclaimStaging() {
@@ -368,19 +368,9 @@ class AssetFileProvider : ContentProvider() {
             }
         }
 
-        private fun sha256Hex(value: String): String = formatDigest(
-            MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)),
-        )
-
-        private fun formatDigest(bytes: ByteArray): String = buildString(FINGERPRINT_HEX_LEN) {
-            for (index in 0 until FINGERPRINT_HEX_LEN / 2) {
-                val unsigned = bytes[index].toInt() and 0xff
-                append(HEX_DIGITS[unsigned ushr 4])
-                append(HEX_DIGITS[unsigned and 0x0f])
-            }
-        }
-
-        private const val HEX_DIGITS = "0123456789abcdef"
+        private fun sha256Hex(value: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .toHexString(0, FINGERPRINT_HEX_LEN / 2)
 
         // These errnos mean AppFuse lacks the permission or capability, not that
         // the resource is unreadable; anything else stays an error.

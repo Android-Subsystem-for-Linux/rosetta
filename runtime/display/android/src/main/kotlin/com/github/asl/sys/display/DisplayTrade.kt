@@ -9,8 +9,8 @@ import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.compat.jna.LibAndroid
+import com.github.asl.parcel.display.DisplayArguments
 import com.github.asl.parcel.display.DisplayState
-import com.github.asl.parcel.process.StringArgument
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
@@ -21,7 +21,6 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -34,8 +33,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * Per-container host display employee running hardware EGL/Vulkan probing, embedded Kumquat GPU
@@ -43,17 +40,17 @@ import kotlinx.serialization.json.Json
  * bridge (`<dir>/s/agent`), Tokio async hardware video decoding, and AChoreographer VSYNC
  * presentation inside an isolated Employee process.
  */
-class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) :
-    Trade<StringArgument, DisplayControl>(arguments, environment) {
+class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment) :
+    Trade<DisplayArguments, DisplayControl>(arguments, environment) {
 
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<StringArgument, DisplayControl> {
+    class Factory : TradeFactory<DisplayArguments, DisplayControl> {
         override val key = KEY
-        override val argumentsType = StringArgument::class.java
-        override val argumentsSerializer = StringArgument.serializer()
+        override val argumentsType = DisplayArguments::class.java
+        override val argumentsSerializer = DisplayArguments.serializer()
 
-        override fun create(arguments: StringArgument, environment: EmployeeEnvironment) =
+        override fun create(arguments: DisplayArguments, environment: EmployeeEnvironment) =
             DisplayTrade(arguments, environment)
 
         override fun asClient(binder: IBinder): DisplayControl =
@@ -63,11 +60,7 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
             DisplayControlBinder.asBinder(endpoint, scope)
     }
 
-    @Serializable
-    internal data class LaunchConfig(val containerId: String, val vulkanDriverPath: String? = null)
-
-    private val launchConfig: LaunchConfig = parseLaunchConfig(arguments.value)
-    private val containerId: String = launchConfig.containerId
+    private val containerId: String = arguments.containerId
     private val socketDir: File by lazy {
         DisplaySockets.socketDirectory(applicationContext, containerId)
     }
@@ -224,7 +217,7 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
     override suspend fun bound() {
         socketDir.mkdirs()
         val videoCaps = videoHost.discoverHardwareCodecs()
-        val vulkanDriver = launchConfig.vulkanDriverPath?.let { driverPath ->
+        val vulkanDriver = arguments.vulkanDriverPath?.let { driverPath ->
             NativeVulkanDriver(
                 driverPath = driverPath,
                 hookLibDir = resolveVulkanHookLibDir(),
@@ -360,17 +353,9 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
         val mode = display?.mode
         val width = (mode?.physicalWidth ?: dm.widthPixels).coerceAtLeast(1)
         val height = (mode?.physicalHeight ?: dm.heightPixels).coerceAtLeast(1)
-        val refreshMhz = ((mode?.refreshRate ?: 60f) * 1000f).roundToInt().coerceIn(30_000, 240_000)
-        val fallbackDpi = dm.densityDpi.toFloat().coerceAtLeast(120f)
-        val xdpi = if (dm.xdpi >= 30f && dm.xdpi.isFinite()) dm.xdpi else fallbackDpi
-        val ydpi = if (dm.ydpi >= 30f && dm.ydpi.isFinite()) dm.ydpi else fallbackDpi
-        val physWidthMm = (width / xdpi * 25.4f).roundToInt().coerceAtLeast(1)
-        val physHeightMm = (height / ydpi * 25.4f).roundToInt().coerceAtLeast(1)
-        val scale = when {
-            dm.density >= 2.25f -> 2.0f
-            dm.density >= 1.5f -> 1.5f
-            else -> 1.0f
-        }
+        val refreshMhz = DisplayMetrics.refreshRateMilliHz(mode?.refreshRate ?: 60f)
+        val (physWidthMm, physHeightMm) = DisplayMetrics.physicalSizeMm(width, height, dm)
+        val scale = DisplayMetrics.defaultHiDpiScale(dm.density)
         return NativeDisplayConfig(
             width = width,
             height = height,
@@ -422,25 +407,5 @@ class DisplayTrade(arguments: StringArgument, environment: EmployeeEnvironment) 
         private const val HOOK_LIB_ABI = "arm64-v8a"
         private const val HOOK_LIB_NAME = "libmain_hook.so"
         val KEY = TradeKey("display")
-
-        internal fun parseLaunchConfig(raw: String): LaunchConfig {
-            val config = Json.decodeFromString<LaunchConfig>(raw)
-            require(config.containerId.isNotEmpty()) {
-                "DisplayTrade launch argument requires non-empty containerId"
-            }
-            config.vulkanDriverPath?.let { path ->
-                require(
-                    path.isNotEmpty() &&
-                        path.indexOf('\u0000') < 0 &&
-                        path.startsWith('/') &&
-                        !path.endsWith('/') &&
-                        path.split('/').none { it == ".." } &&
-                        path.substringAfterLast('/') != ".",
-                ) {
-                    "Invalid DisplayTrade vulkanDriverPath: '$path'"
-                }
-            }
-            return config
-        }
     }
 }

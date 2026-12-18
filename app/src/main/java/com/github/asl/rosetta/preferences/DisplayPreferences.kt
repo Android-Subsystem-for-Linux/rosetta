@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.github.asl.rosetta.di.ProcessScope
+import com.github.asl.sys.display.DisplayMetrics
 import com.github.asl.sys.display.activity.TouchMode
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -167,10 +168,6 @@ class DisplayPreferences @Inject constructor(
         private const val DEFAULT_MOUSE_POD_X = 0.05f
         private const val DEFAULT_MOUSE_POD_Y = 0.85f
 
-        fun autoScaleForDensity(density: Float): Float = when {
-            density >= 2.25f -> 2.0f
-            density >= 1.5f -> 1.5f
-            else -> 1.0f
-        }
+        fun autoScaleForDensity(density: Float): Float = DisplayMetrics.defaultHiDpiScale(density)
     }
 }

@@ -276,8 +276,7 @@ internal class HiltTaskModuleEmitter(
             .ifEmpty { "Task" }
         val hash = MessageDigest.getInstance("SHA-256")
             .digest(taskName.toByteArray(Charsets.UTF_8))
-            .take(4)
-            .joinToString("") { "%02x".format(it) }
+            .toHexString(0, 4)
         return "StartupTask_${sanitized}_${hash}Module"
     }
 

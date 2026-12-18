@@ -28,6 +28,7 @@ import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.DashboardBridge
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeEffect
@@ -131,12 +132,12 @@ internal class DashboardRestoreScreen(
             if (nav == null) {
                 rootAlpha = 1f - ms / duration
             } else {
-                morphProgress = DashboardLaunchScreen.STANDARD.transform(
-                    DashboardLaunchScreen.phase(ms, 0f, 120f),
+                morphProgress = UiMotion.STANDARD.transform(
+                    UiMotion.phase(ms, 0f, 120f),
                 )
-                capsuleContentAlpha = 1f - DashboardLaunchScreen.phase(ms, 0f, 100f)
+                capsuleContentAlpha = 1f - UiMotion.phase(ms, 0f, 100f)
                 capsuleAvatarAlpha = capsuleContentAlpha
-                rootAlpha = 1f - DashboardLaunchScreen.phase(ms, 60f, 260f)
+                rootAlpha = 1f - UiMotion.phase(ms, 60f, 260f)
             }
         }
     }
@@ -190,8 +191,6 @@ internal class DashboardRestoreScreen(
                 morphTarget = morphTarget,
                 morphTargetRadiusPx = page.navRadius,
                 morphProgress = { morphProgress },
-                onAvatarLayout = { _, _ -> },
-                onRetry = {},
             )
         }
     }
@@ -278,19 +277,19 @@ internal class DashboardRestoreScreen(
         capsuleVisible = true
         phase = Phase.Entering()
         phaseJob = scope.launch(AndroidUiDispatcher.Main) {
-            DashboardLaunchScreen.animateDuration(ENTER_MS.toLong()) { ms ->
-                scrim = SCRIM * DashboardLaunchScreen.phase(ms, 0f, 200f)
-                val settle = DashboardLaunchScreen.STANDARD.transform(
-                    DashboardLaunchScreen.phase(ms, 0f, ENTER_MS),
+            UiMotion.animateDuration(ENTER_MS.toLong()) { ms ->
+                scrim = SCRIM * UiMotion.phase(ms, 0f, 200f)
+                val settle = UiMotion.STANDARD.transform(
+                    UiMotion.phase(ms, 0f, ENTER_MS),
                 )
                 if (nav != null) {
-                    capsuleAlpha = DashboardLaunchScreen.phase(ms, 0f, 80f)
+                    capsuleAlpha = UiMotion.phase(ms, 0f, 80f)
                     morphProgress = 1f - settle
                 } else {
-                    capsuleAlpha = DashboardLaunchScreen.phase(ms, 0f, 120f)
+                    capsuleAlpha = UiMotion.phase(ms, 0f, 120f)
                     if (!page.reduceMotion) capsuleReveal = settle
                 }
-                capsuleContentAlpha = DashboardLaunchScreen.phase(ms, 120f, ENTER_MS)
+                capsuleContentAlpha = UiMotion.phase(ms, 120f, ENTER_MS)
                 capsuleAvatarAlpha = capsuleContentAlpha
             }
             val pending = (phase as? Phase.Entering)?.onComplete
@@ -307,7 +306,7 @@ internal class DashboardRestoreScreen(
             return
         }
         phaseJob = scope.launch(AndroidUiDispatcher.Main) {
-            DashboardLaunchScreen.animateDuration(duration, update)
+            UiMotion.animateDuration(duration, update)
             phaseJob = null
             done()
         }

@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -37,6 +36,10 @@ import androidx.core.splashscreen.SplashScreenViewProvider
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.DashboardBridge
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.UiMotion.EMPHASIZED_DECELERATE
+import com.github.asl.rosetta.ui.UiMotion.STANDARD
+import com.github.asl.rosetta.ui.UiMotion.animateDuration
+import com.github.asl.rosetta.ui.UiMotion.phase
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
@@ -659,33 +662,5 @@ internal class DashboardLaunchScreen(
         const val DOCK_MS = 320L
         const val FADE_MS = 260L
         const val FAILED_DIM = 0.4f
-        val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-        val EMPHASIZED_DECELERATE = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-
-        suspend fun animateDuration(durationMs: Long, onFrame: (ms: Float) -> Unit) {
-            if (durationMs <= 0L) {
-                onFrame(0f)
-                return
-            }
-            val target = durationMs.toFloat()
-            onFrame(0f)
-            var startNanos = Long.MIN_VALUE
-            while (true) {
-                val elapsedMs = withFrameNanos { frameNanos ->
-                    if (startNanos == Long.MIN_VALUE) {
-                        startNanos = frameNanos
-                        0f
-                    } else {
-                        (frameNanos - startNanos) / 1_000_000f
-                    }
-                }
-                val clamped = elapsedMs.coerceAtMost(target)
-                onFrame(clamped)
-                if (clamped >= target) break
-            }
-        }
-
-        fun phase(value: Float, from: Float, to: Float): Float =
-            ((value - from) / (to - from)).coerceIn(0f, 1f)
     }
 }

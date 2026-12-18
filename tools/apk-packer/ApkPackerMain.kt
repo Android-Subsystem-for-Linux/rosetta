@@ -16,11 +16,7 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.KeyStore
-import java.security.PrivateKey
-import java.security.cert.X509Certificate
 import java.util.TreeMap
-import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -119,12 +115,8 @@ object ApkPackerMain {
             for (ze in zf.entries().asIterator()) {
                 if (ze.isDirectory) continue
                 val name = ze.name
-                if (name.startsWith("META-INF/MANIFEST.MF") ||
-                    name == "assets/empty_asset_generated_by_bazel~" ||
-                    name.endsWith(".SF") ||
-                    name.endsWith(".RSA") ||
-                    name.endsWith(".EC") ||
-                    name.endsWith(".DSA")
+                if (BridgeSupport.isApkSignatureEntry(name) ||
+                    name == "assets/empty_asset_generated_by_bazel~"
                 ) {
                     continue
                 }
@@ -260,26 +252,14 @@ object ApkPackerMain {
         ).use { zos ->
             zos.setLevel(Deflater.BEST_COMPRESSION)
             for ((name, ed) in entries) {
-                val ze = ZipEntry(name).apply {
-                    timeLocal = BridgeSupport.FIXED_ZIP_TIME
-                    if (ed.stored) {
-                        method = ZipEntry.STORED
-                        size = ed.bytes.size.toLong()
-                        compressedSize = ed.bytes.size.toLong()
-                        crc = CRC32().apply { update(ed.bytes) }.value
-                    } else {
-                        method = ZipEntry.DEFLATED
-                    }
-                }
-                zos.putNextEntry(ze)
-                zos.write(ed.bytes)
-                zos.closeEntry()
+                BridgeSupport.writeZipEntry(zos, name, ed.bytes, stored = ed.stored)
             }
         }
     }
 
     private fun runZipAlign(zipalignBin: Path, inApk: Path, outApk: Path) {
-        val rc = ProcessBuilder(
+        BridgeSupport.runProcessChecked(
+            "zipalign",
             zipalignBin.toAbsolutePath().toString(),
             "-P",
             "16",
@@ -287,20 +267,22 @@ object ApkPackerMain {
             "4",
             inApk.toString(),
             outApk.toString(),
-        ).inheritIO().start().waitFor()
-        check(rc == 0) { "zipalign failed with exit code $rc" }
+        )
     }
 
     private fun signApk(alignedApk: Path, cfg: CliConfig) {
-        val ks = KeyStore.getInstance(cfg.keystore.toFile(), cfg.storePass.toCharArray())
-        val privKey = ks.getKey(cfg.keyAlias, cfg.keyPass.toCharArray()) as PrivateKey
-        val certs = ks.getCertificateChain(cfg.keyAlias).map { it as X509Certificate }
+        val signing = BridgeSupport.loadSigningKey(
+            cfg.keystore,
+            cfg.storePass,
+            cfg.keyAlias,
+            cfg.keyPass,
+        )
 
         Files.createDirectories(cfg.outApk.toAbsolutePath().parent)
         val signerConfig = ApkSigner.SignerConfig.Builder(
             cfg.keyAlias,
-            KeyConfig.Jca(privKey),
-            certs,
+            KeyConfig.Jca(signing.privateKey),
+            signing.certificates,
         ).build()
         ApkSigner.Builder(listOf(signerConfig))
             .setInputApk(alignedApk.toFile())

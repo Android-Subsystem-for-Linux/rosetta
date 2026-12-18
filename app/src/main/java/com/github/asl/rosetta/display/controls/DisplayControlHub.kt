@@ -156,50 +156,24 @@ internal object DisplayControlHub {
 
     @Composable
     private fun ModeSwitcher(current: TouchMode, onSelect: (TouchMode) -> Unit) {
-        val tokens = RosettaTheme.tokens
-        val haptic = LocalHapticFeedback.current
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(tokens.surfaceSubtle, RosettaTheme.Shapes.xl)
-                .border(1.dp, tokens.border, RosettaTheme.Shapes.xl)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for ((mode, icon, labelRes) in MODES) {
-                val active = mode == current
-                Row(
-                    modifier = RosettaTheme.pressableSurface(
-                        shape = RosettaTheme.Shapes.lg,
-                        backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
-                        modifier = Modifier.weight(1f),
-                        key = mode,
-                        selected = active,
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(mode)
-                    }.padding(vertical = 9.dp, horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (active) tokens.onPrimary else tokens.inkMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = stringResource(labelRes),
-                        color = if (active) tokens.onPrimary else tokens.ink,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+        DisplayControlPrimitives.SegmentedRow(
+            options = MODES.map { (mode, icon, labelRes) ->
+                DisplayControlPrimitives.SegmentOption(mode, stringResource(labelRes), icon)
+            },
+            selected = current,
+            onSelect = onSelect,
+            containerColor = RosettaTheme.tokens.surfaceSubtle,
+            containerShape = RosettaTheme.Shapes.xl,
+            itemShape = RosettaTheme.Shapes.lg,
+            containerPadding = 4.dp,
+            spacing = 4.dp,
+            itemPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = 6.dp,
+                vertical = 9.dp,
+            ),
+            fontSize = 12.5.sp,
+            hapticFeedback = true,
+        )
     }
 
     @Composable
@@ -317,38 +291,12 @@ internal object DisplayControlHub {
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
-        val tokens = RosettaTheme.tokens
-        val haptic = LocalHapticFeedback.current
-        Column(
-            modifier = RosettaTheme.pressableSurface(
-                shape = RosettaTheme.Shapes.xl,
-                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
-                modifier = modifier,
-                borderColor = if (active) tokens.primary else tokens.border,
-                pressedScale = 0.96f,
-                selected = active,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }.padding(vertical = 11.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (active) tokens.onPrimary else tokens.ink,
-                modifier = Modifier.size(21.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = label,
-                color = if (active) tokens.onPrimary else tokens.ink,
-                fontSize = 11.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        DisplayControlPrimitives.IconActionTile(
+            icon = icon,
+            label = label,
+            active = active,
+            onClick = onClick,
+            modifier = modifier,
+        )
     }
 }

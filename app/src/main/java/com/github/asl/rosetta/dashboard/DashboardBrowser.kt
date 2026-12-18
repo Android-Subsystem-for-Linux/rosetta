@@ -54,7 +54,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 
 /**
  * Process-scoped WebView host: prewarms and owns the active [WebView] across `MainActivity`
@@ -67,6 +68,7 @@ import org.json.JSONObject
 class DashboardBrowser(
     context: Context,
     scope: CoroutineScope,
+    httpClient: OkHttpClient,
     private val surfaceState: StateFlow<DashboardHost.BrowserSurfaceState>,
     private val containerProvider: () -> FrameLayout?,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
@@ -137,7 +139,7 @@ class DashboardBrowser(
     private val script by lazy {
         appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
     }
-    private val documentInjector = DashboardDocumentInjector(cookieManager) { script }
+    private val documentInjector = DashboardDocumentInjector(cookieManager, httpClient) { script }
     private val pauseApplier = PauseApplier()
 
     private var host: ActivityHost? = null
@@ -251,20 +253,15 @@ class DashboardBrowser(
         val currentUrl = current.url?.takeIf { it.isNotBlank() } ?: lastUrl
         val saved = Bundle().also(current::saveState)
         state = saved
-        val canReload = !saved.isEmpty || !currentUrl.isNullOrBlank()
-        if (canReload) {
-            onRestoring()
+        if (saved.isEmpty && currentUrl.isNullOrBlank()) {
+            replaceView()
+            return
         }
-        val next = replaceView()
-        if (!canReload) return
-        stage = Stage.Loading
-        if (!saved.isEmpty && next.restoreState(saved) != null) return
-        if (!currentUrl.isNullOrBlank()) {
-            next.loadUrl(currentUrl)
-        } else {
-            stage = Stage.Blank
-            onFailed(IOException("Failed to restore dashboard WebView after density change"))
-        }
+        recreateAndRestore(
+            saved = saved,
+            fallbackUrl = currentUrl,
+            failureMessage = "Failed to restore dashboard WebView after density change",
+        )
     }
 
     /** Detaches `MainActivity` references and resets the wrapper context while keeping the page. */
@@ -680,6 +677,14 @@ class DashboardBrowser(
             onFailed(IOException("The dashboard renderer exited before its page was recorded"))
             return
         }
+        recreateAndRestore(
+            saved = saved,
+            fallbackUrl = fallbackUrl,
+            failureMessage = "Failed to restore dashboard WebView state",
+        )
+    }
+
+    private fun recreateAndRestore(saved: Bundle?, fallbackUrl: String?, failureMessage: String) {
         onRestoring()
         val next = replaceView()
         stage = Stage.Loading
@@ -688,7 +693,7 @@ class DashboardBrowser(
             next.loadUrl(fallbackUrl)
         } else {
             stage = Stage.Blank
-            onFailed(IOException("Failed to restore dashboard WebView state"))
+            onFailed(IOException(failureMessage))
         }
     }
 
@@ -699,7 +704,7 @@ class DashboardBrowser(
     private inner class LegacyChannel(private val owner: WebView) : DashboardBridge.HostChannel {
         override fun postMessage(message: String) {
             if (owner !== view) return
-            val encoded = JSONObject.quote(message)
+            val encoded = Json.encodeToString(message)
                 .replace("\u2028", "\\u2028")
                 .replace("\u2029", "\\u2029")
             owner.evaluateJavascript(

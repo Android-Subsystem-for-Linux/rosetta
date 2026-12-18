@@ -6,12 +6,12 @@ import android.os.Process
 import android.util.Log
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.SharedReadableChannel
+import com.github.asl.parcel.display.DisplayArguments
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.StringArgument
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
@@ -69,6 +69,8 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     @Volatile private var host: EmployeeHost? = null
 
+    @Volatile private var hostAdapter: SentryHostBinderAdapter? = null
+
     @Volatile private var native: NativeSentry? = null
 
     @Volatile private var exitReportJob: Job? = null
@@ -92,12 +94,16 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             runtime?.stop()
         }
         children.close()
+        hostAdapter?.close()
+        hostAdapter = null
         listeners.clear()
     }
 
     override suspend fun attachHost(host: EmployeeHost) {
         this.host = host
-        native?.swapHost(adapter(host).toGobind(scope))
+        if (native != null) {
+            native?.swapHost(installAdapter(host).toGobind(scope))
+        }
     }
 
     override suspend fun children(): List<EmployeeRef> {
@@ -168,7 +174,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 applicationContext.dataDir.absolutePath,
                 arguments.specJson,
                 arguments.rootfs.toByteArray(),
-                adapter(bossHost).toGobind(scope),
+                installAdapter(bossHost).toGobind(scope),
             )
             created = runtime
             check(!closing.get()) { "Sentry stopped during initialization" }
@@ -191,15 +197,20 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         }.getOrThrow()
     }
 
-    private fun adapter(host: EmployeeHost) = SentryHostBinderAdapter(
-        applicationContext,
-        host,
-        children,
-        executorTrade,
-        ::exitedWith,
-        { Log.w(TAG, "Waiting for Boss adoption") },
-        scope,
-    )
+    private fun installAdapter(host: EmployeeHost): SentryHostBinderAdapter {
+        val next = SentryHostBinderAdapter(
+            applicationContext,
+            host,
+            children,
+            executorTrade,
+            ::exitedWith,
+            { Log.w(TAG, "Waiting for Boss adoption") },
+            scope,
+        )
+        hostAdapter?.close()
+        hostAdapter = next
+        return next
+    }
 
     private fun exitedWith(code: Int) {
         synchronized(exitLock) {
@@ -239,12 +250,6 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     @Serializable
     private data class SpecAnnotations(val annotations: Map<String, String>? = null)
 
-    @Serializable
-    private data class DisplayLaunchPayload(
-        val containerId: String,
-        val vulkanDriverPath: String? = null,
-    )
-
     companion object {
         private const val TAG = "AslSentry"
         internal const val DISPLAY_ANNOTATION = "dev.asl.display"
@@ -255,7 +260,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         internal fun resolveDisplayArgument(
             containerId: String,
             specJson: String,
-        ): StringArgument? {
+        ): DisplayArguments? {
             val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
             val annotations = spec.annotations ?: return null
             val driverPath = annotations[DISPLAY_VULKAN_DRIVER_ANNOTATION]
@@ -266,22 +271,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 }
                 return null
             }
-            if (driverPath != null) {
-                require(isValidAbsoluteFilePath(driverPath)) {
-                    "Invalid $DISPLAY_VULKAN_DRIVER_ANNOTATION path: '$driverPath'"
-                }
-            }
-            val payload = Json.encodeToString(DisplayLaunchPayload(containerId, driverPath))
-            return StringArgument(payload)
-        }
-
-        private fun isValidAbsoluteFilePath(path: String): Boolean {
-            if (path.isEmpty() || path.indexOf('\u0000') >= 0) return false
-            if (!path.startsWith('/') || path.endsWith('/')) return false
-            val parts = path.split('/')
-            if (parts.any { it == ".." }) return false
-            val last = parts.last()
-            return last.isNotEmpty() && last != "."
+            return DisplayArguments(containerId, driverPath)
         }
     }
 }

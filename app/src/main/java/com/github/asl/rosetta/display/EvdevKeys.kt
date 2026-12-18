@@ -46,6 +46,24 @@ internal object EvdevKeys {
     const val KEY_DELETE = 111
     const val KEY_LEFTMETA = 125
 
+    val MODIFIER_KEYS = listOf(
+        "Ctrl" to KEY_LEFTCTRL,
+        "Alt" to KEY_LEFTALT,
+        "Shift" to KEY_LEFTSHIFT,
+        "Win" to KEY_LEFTMETA,
+    )
+
+    val QUICK_COMBOS = listOf(
+        "Ctrl+C" to intArrayOf(KEY_LEFTCTRL, KEY_C),
+        "Ctrl+V" to intArrayOf(KEY_LEFTCTRL, KEY_V),
+        "Ctrl+X" to intArrayOf(KEY_LEFTCTRL, KEY_X),
+        "Ctrl+Z" to intArrayOf(KEY_LEFTCTRL, KEY_Z),
+        "Ctrl+A" to intArrayOf(KEY_LEFTCTRL, KEY_A),
+        "Ctrl+S" to intArrayOf(KEY_LEFTCTRL, KEY_S),
+        "Alt+Tab" to intArrayOf(KEY_LEFTALT, KEY_TAB),
+        "Alt+F4" to intArrayOf(KEY_LEFTALT, KEY_F4),
+    )
+
     val FUNCTION_KEYS = listOf(
         "F1" to KEY_F1,
         "F2" to KEY_F2,

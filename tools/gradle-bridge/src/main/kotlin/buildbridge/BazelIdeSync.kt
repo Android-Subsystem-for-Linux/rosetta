@@ -146,20 +146,49 @@ internal object BazelIdeSync {
         execRoot: Path,
         ext: BazelIdeExtension,
     ): List<Path> {
-        val bepFile = Files.createTempFile("bazel-ide-sync-bep-", ".json")
+        val extraArgs = buildList {
+            add("--aspects=${ext.aspect}")
+            add("--output_groups=ide_info,ide_artifacts")
+            addAll(ext.ideTargets)
+        }
+        logger.lifecycle(
+            "Syncing IDE model via Bazel aspect (${ext.ideTargets.size} targets)...",
+        )
+        val found = runBazelBuildWithBep(
+            workspaceDir = workspaceDir,
+            env = env,
+            bazelExe = bazelExe.absolutePath,
+            bepPrefix = "bazel-ide-sync-bep-",
+            buildArgs = extraArgs,
+            execRoot = execRoot,
+            suffix = ".ide-info.json",
+            failureLabel = "Bazel IDE aspect sync",
+        )
+        if (found.isEmpty()) {
+            throw GradleException("Bazel IDE aspect produced zero .ide-info.json descriptors")
+        }
+        return found
+    }
+
+    internal fun runBazelBuildWithBep(
+        workspaceDir: File,
+        env: Map<String, String>,
+        bazelExe: String,
+        bepPrefix: String,
+        buildArgs: List<String>,
+        execRoot: Path,
+        suffix: String,
+        failureLabel: String,
+    ): List<Path> {
+        val bepFile = Files.createTempFile(bepPrefix, ".json")
         try {
             val cmd = buildList {
-                add(bazelExe.absolutePath)
+                add(bazelExe)
                 add("build")
-                add("--aspects=${ext.aspect}")
-                add("--output_groups=ide_info,ide_artifacts")
                 add("--remote_download_toplevel")
                 add("--build_event_json_file=$bepFile")
-                addAll(ext.ideTargets)
+                addAll(buildArgs)
             }
-            logger.lifecycle(
-                "Syncing IDE model via Bazel aspect (${ext.ideTargets.size} targets)...",
-            )
             val proc = ProcessBuilder(cmd)
                 .directory(workspaceDir)
                 .apply { environment().putAll(env) }
@@ -167,13 +196,9 @@ internal object BazelIdeSync {
                 .start()
             val rc = proc.waitFor()
             if (rc != 0) {
-                throw GradleException("Bazel IDE aspect sync failed with exit code $rc")
+                throw GradleException("$failureLabel failed with exit code $rc")
             }
-            val found = parseBepFiles(bepFile, execRoot, ".ide-info.json")
-            if (found.isEmpty()) {
-                throw GradleException("Bazel IDE aspect produced zero .ide-info.json descriptors")
-            }
-            return found
+            return parseBepFiles(bepFile, execRoot, suffix)
         } finally {
             Files.deleteIfExists(bepFile)
         }

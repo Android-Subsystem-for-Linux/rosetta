@@ -1,4 +1,4 @@
-package com.github.asl.process
+package com.github.asl.binder
 
 import android.os.IBinder
 import android.os.RemoteException
@@ -17,11 +17,7 @@ class DeathHandle private constructor(
 ) : AutoCloseable {
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        try {
-            binder.unlinkToDeath(recipient, 0)
-        } catch (_: NoSuchElementException) {
-            // Already unlinked.
-        }
+        BinderDeathTracker.unlinkQuietly(binder, recipient)
     }
 
     companion object {

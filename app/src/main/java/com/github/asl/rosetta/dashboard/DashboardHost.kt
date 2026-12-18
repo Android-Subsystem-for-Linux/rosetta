@@ -33,6 +33,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.OkHttpClient
 
 /**
  * Process-scoped UI coordinator bridging `MainActivity` and the [StartupEngine]-orchestrated
@@ -42,6 +43,7 @@ import kotlinx.serialization.json.putJsonObject
 class DashboardHost @Inject constructor(
     private val startupEngine: StartupEngine,
     @ProcessScope private val processScope: CoroutineScope,
+    private val httpClient: OkHttpClient,
 ) {
     /** Activity-scoped UI callbacks attached while `MainActivity` is alive. */
     class UiHost(
@@ -144,6 +146,7 @@ class DashboardHost @Inject constructor(
         val created = DashboardBrowser(
             context = context,
             scope = mainScope,
+            httpClient = httpClient,
             surfaceState = surfaceState,
             containerProvider = { container },
             onBackStack = { canGoBack = it },

@@ -5,6 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.asl.binder.BinderRpc
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
@@ -13,8 +15,6 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
-import com.github.asl.process.DeathHandle
-import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -23,7 +23,7 @@ import com.github.asl.proto.hosted.ProcessList
 import com.github.asl.proto.hosted.SyscallCompatibility
 import com.github.asl.proto.hosted.TraceSessionList
 import com.github.asl.sys.core.ExecSessionControl
-import com.github.asl.sys.core.ExecSessionListener
+import com.github.asl.sys.core.ExecSessionWatcher
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
@@ -601,18 +601,7 @@ internal class DevToolsCommand(
             }
             running = started
             val exit = CompletableDeferred<Int>()
-            try {
-                death = BinderRpc.binderOf(started).linkDeathHandle {
-                    exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
-                }
-                started.addListener(object : ExecSessionListener {
-                    override fun onExit(code: Int) {
-                        exit.complete(code)
-                    }
-                })
-            } catch (_: DeadObjectException) {
-                exit.complete(EmployeeInfo.KILLED_EXIT_CODE)
-            }
+            death = ExecSessionWatcher.watch(started, exit::complete)
             exit.await().also { completed = true }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {

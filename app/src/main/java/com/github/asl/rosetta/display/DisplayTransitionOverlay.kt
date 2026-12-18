@@ -21,9 +21,9 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
  *
  * Holds a crisp snapshot of the Dashboard while `mSurfaceView` attaches and waits for the first
  * presented guest frame (showing [DashboardStatusCapsule] only if slower than 300 ms), then expands
- * & fades out (`260 ms`, [DashboardLaunchScreen.STANDARD]) while hiding system bars mid-flight.
+ * & fades out (`260 ms`, [UiMotion.STANDARD]) while hiding system bars mid-flight.
  */
 internal class DisplayTransitionOverlay(
     context: Context,
@@ -88,9 +88,9 @@ internal class DisplayTransitionOverlay(
                 return@launch
             }
             var midFired = false
-            DashboardLaunchScreen.animateDuration(ENTER_REVEAL_MS) { ms ->
-                val t = DashboardLaunchScreen.STANDARD.transform(
-                    DashboardLaunchScreen.phase(ms, 0f, ENTER_REVEAL_MS.toFloat()),
+            UiMotion.animateDuration(ENTER_REVEAL_MS) { ms ->
+                val t = UiMotion.STANDARD.transform(
+                    UiMotion.phase(ms, 0f, ENTER_REVEAL_MS.toFloat()),
                 )
                 if (!midFired && ms >= ENTER_MID_BARS_MS) {
                     midFired = true
@@ -98,7 +98,7 @@ internal class DisplayTransitionOverlay(
                 }
                 coverScale = 1f + 0.04f * t
                 coverAlpha = 1f - t
-                capsuleAlpha = (1f - DashboardLaunchScreen.phase(ms, 0f, 110f)).coerceIn(0f, 1f)
+                capsuleAlpha = (1f - UiMotion.phase(ms, 0f, 110f)).coerceIn(0f, 1f)
                 capsuleContentAlpha = capsuleAlpha
             }
             if (!midFired) onMidTransition()
@@ -166,12 +166,6 @@ internal class DisplayTransitionOverlay(
                         capsuleAlpha = { capsuleAlpha },
                         reveal = { capsuleReveal },
                         contentAlpha = { capsuleContentAlpha },
-                        avatarAlpha = { capsuleContentAlpha },
-                        morphTarget = null,
-                        morphTargetRadiusPx = 0f,
-                        morphProgress = { 0f },
-                        onAvatarLayout = { _, _ -> },
-                        onRetry = {},
                     )
                 }
             }
@@ -189,15 +183,15 @@ internal class DisplayTransitionOverlay(
             return
         }
         capsuleEnterJob = scope.launch(AndroidUiDispatcher.Main) {
-            DashboardLaunchScreen.animateDuration(CAPSULE_ENTER_MS) { ms ->
-                val settle = DashboardLaunchScreen.STANDARD.transform(
-                    DashboardLaunchScreen.phase(ms, 0f, CAPSULE_ENTER_MS.toFloat()),
+            UiMotion.animateDuration(CAPSULE_ENTER_MS) { ms ->
+                val settle = UiMotion.STANDARD.transform(
+                    UiMotion.phase(ms, 0f, CAPSULE_ENTER_MS.toFloat()),
                 )
-                scrimAlpha = SLOW_SCRIM * DashboardLaunchScreen.phase(ms, 0f, 180f)
-                capsuleAlpha = DashboardLaunchScreen.phase(ms, 0f, 120f)
+                scrimAlpha = SLOW_SCRIM * UiMotion.phase(ms, 0f, 180f)
+                capsuleAlpha = UiMotion.phase(ms, 0f, 120f)
                 capsuleReveal = settle
                 capsuleContentAlpha =
-                    DashboardLaunchScreen.phase(ms, 100f, CAPSULE_ENTER_MS.toFloat())
+                    UiMotion.phase(ms, 100f, CAPSULE_ENTER_MS.toFloat())
             }
             capsuleEnterJob = null
         }

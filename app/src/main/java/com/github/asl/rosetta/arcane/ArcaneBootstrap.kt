@@ -14,10 +14,8 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.Proxy
-import java.net.URL
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
@@ -26,24 +24,35 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Boots Boss, loads the bundled Arcane OCI image, and starts the container. */
 @Singleton
 class ArcaneBootstrap @Inject constructor(
     @ApplicationContext context: Context,
     private val bossClient: BossClient,
+    baseHttpClient: OkHttpClient,
 ) {
+    private val requestHttpClient = baseHttpClient.newBuilder()
+        .connectTimeout(REQUEST_TIMEOUT.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+        .readTimeout(REQUEST_TIMEOUT.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val healthHttpClient = baseHttpClient.newBuilder()
+        .connectTimeout(HEALTH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(HEALTH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
     @Serializable
     data class BundledImage(val imageRef: String, val digest: String)
 
@@ -51,6 +60,53 @@ class ArcaneBootstrap @Inject constructor(
         val bundled: BundledImage,
         val secrets: ArcaneCredentials.Secrets,
         val projectsDir: String,
+    )
+
+    @Serializable
+    private data class LoginRequest(val username: String, val password: String)
+
+    @Serializable
+    private data class ContainerInspect(
+        @SerialName("Config") val config: ContainerInspectConfig? = null,
+        @SerialName("State") val state: ContainerInspectState? = null,
+    )
+
+    @Serializable
+    private data class ContainerInspectConfig(
+        @SerialName("Image") val image: String? = null,
+        @SerialName("Labels") val labels: Map<String, String> = emptyMap(),
+    )
+
+    @Serializable
+    private data class ContainerInspectState(
+        @SerialName("Running") val running: Boolean = false,
+        @SerialName("Status") val status: String? = null,
+        @SerialName("ExitCode") val exitCode: Int? = null,
+    )
+
+    @Serializable
+    private data class HostPortBinding(
+        @SerialName("HostIp") val hostIp: String,
+        @SerialName("HostPort") val hostPort: String,
+    )
+
+    @Serializable
+    private data class RestartPolicySpec(@SerialName("Name") val name: String)
+
+    @Serializable
+    private data class ContainerHostConfig(
+        @SerialName("Binds") val binds: List<String>,
+        @SerialName("PortBindings") val portBindings: Map<String, List<HostPortBinding>>,
+        @SerialName("RestartPolicy") val restartPolicy: RestartPolicySpec,
+    )
+
+    @Serializable
+    private data class ContainerCreateSpec(
+        @SerialName("Image") val image: String,
+        @SerialName("Labels") val labels: Map<String, String>,
+        @SerialName("ExposedPorts") val exposedPorts: Map<String, JsonObject>,
+        @SerialName("Env") val env: List<String>,
+        @SerialName("HostConfig") val hostConfig: ContainerHostConfig,
     )
 
     /** Live Binder connection to `:boss` and the persistent Docker engine employee. */
@@ -74,6 +130,7 @@ class ArcaneBootstrap @Inject constructor(
     class Session(
         val connection: EngineConnection,
         private val secrets: ArcaneCredentials.Secrets,
+        private val httpClient: OkHttpClient,
     ) : AutoCloseable {
         val boss: Boss get() = connection.boss
         val engine: EngineControl get() = connection.engine
@@ -91,9 +148,7 @@ class ArcaneBootstrap @Inject constructor(
             val issued = withContext(Dispatchers.IO) {
                 authenticate(cookieManager.getCookie(ARCANE_ORIGIN))
             }
-            if (issued.isEmpty()) return
-            for (cookie in issued) cookieManager.setCookie(ARCANE_ORIGIN, cookie)
-            cookieManager.flush()
+            syncResponseCookies(cookieManager, ARCANE_ORIGIN, issued)
         }
 
         override fun close() = connection.close()
@@ -109,10 +164,7 @@ class ArcaneBootstrap @Inject constructor(
                 val refreshed = fetch("POST", "/api/auth/refresh", cookie, "{}")
                 if (refreshed.ok && refreshed.cookies.isNotEmpty()) return refreshed.cookies
             }
-            val payload = buildJsonObject {
-                put("username", secrets.username)
-                put("password", secrets.password)
-            }.toString()
+            val payload = JSON.encodeToString(LoginRequest(secrets.username, secrets.password))
             val login = fetch("POST", "/api/auth/login", null, payload)
             check(login.ok) { "Arcane auto-login failed (${login.status}): ${login.text}" }
             check(login.cookies.isNotEmpty()) { "Arcane login returned no Set-Cookie headers" }
@@ -125,28 +177,18 @@ class ArcaneBootstrap @Inject constructor(
             cookie: String?,
             body: String? = null,
         ): Reply {
-            val connection =
-                URL("$ARCANE_ORIGIN$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
-            connection.requestMethod = method
-            connection.connectTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
-            connection.readTimeout = REQUEST_TIMEOUT.inWholeMilliseconds.toInt()
-            cookie?.let { connection.setRequestProperty("Cookie", it) }
-            try {
-                if (body != null) {
-                    connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json")
-                    connection.outputStream.use { it.write(body.toByteArray()) }
-                }
-                val status = connection.responseCode
-                val ok = status in 200..299
-                val stream = if (ok) connection.inputStream else connection.errorStream
-                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val cookies = connection.headerFields
-                    .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
-                    .values.flatten()
-                return Reply(status, text, cookies)
-            } finally {
-                connection.disconnect()
+            val reqBody = body?.toRequestBody(JSON_MEDIA_TYPE)
+            val request = Request.Builder()
+                .url("$ARCANE_ORIGIN$path")
+                .method(method, reqBody)
+                .apply { cookie?.let { header("Cookie", it) } }
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                return Reply(
+                    status = response.code,
+                    text = response.body.string(),
+                    cookies = response.headers("Set-Cookie"),
+                )
             }
         }
     }
@@ -210,20 +252,25 @@ class ArcaneBootstrap @Inject constructor(
         check(existing.code == 200 || existing.code == 404) {
             "Inspecting Arcane container failed (${existing.code}): ${existing.body}"
         }
-        if (!containerMatchesImage(existing, config.bundled.imageRef)) {
+        val inspected = if (existing.code == 200) {
+            JSON.decodeFromString<ContainerInspect>(existing.body)
+        } else {
+            null
+        }
+        if (inspected?.config?.image != config.bundled.imageRef) {
             ensureImageLoaded(connection.docker, config.bundled, onStatus, onProgress)
         }
         onStatus(R.string.status_starting_dashboard)
         ensureArcaneContainer(
             connection.docker,
-            existing,
+            inspected,
             config.bundled.imageRef,
             connection.socketPath,
             config.projectsDir,
             config.secrets,
         )
         awaitArcaneHealth(connection.docker)
-        return Session(connection, config.secrets)
+        return Session(connection, config.secrets, requestHttpClient)
     }
 
     private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
@@ -253,16 +300,6 @@ class ArcaneBootstrap @Inject constructor(
             if (response == null) delay(POLL_INTERVAL)
         }
         response
-    }
-
-    private fun containerMatchesImage(
-        existing: DockerSocketClient.Response,
-        imageRef: String,
-    ): Boolean {
-        if (existing.code != 200) return false
-        val inspected = JSON.parseToJsonElement(existing.body).jsonObject
-        val currentImage = inspected["Config"]?.jsonObject?.get("Image")?.jsonPrimitive?.content
-        return currentImage == imageRef
     }
 
     private fun ensureImageLoaded(
@@ -299,22 +336,18 @@ class ArcaneBootstrap @Inject constructor(
 
     private fun ensureArcaneContainer(
         docker: DockerSocketClient,
-        existing: DockerSocketClient.Response,
+        inspected: ContainerInspect?,
         imageRef: String,
         socketPath: String,
         projectsDir: String,
         secrets: ArcaneCredentials.Secrets,
     ) {
-        var needsCreate = existing.code == 404
+        var needsCreate = inspected == null
         var alreadyRunning = false
-        if (existing.code == 200) {
-            val inspected = JSON.parseToJsonElement(existing.body).jsonObject
-            val config = inspected["Config"]?.jsonObject
-            val currentImage = config?.get("Image")?.jsonPrimitive?.content
-            val hasSelfLabel = config?.get("Labels")?.jsonObject
-                ?.get(LABEL_ARCANE)?.jsonPrimitive?.content == "true"
-            alreadyRunning = inspected["State"]?.jsonObject?.get("Running")
-                ?.jsonPrimitive?.booleanOrNull == true
+        if (inspected != null) {
+            val currentImage = inspected.config?.image
+            val hasSelfLabel = inspected.config?.labels?.get(LABEL_ARCANE) == "true"
+            alreadyRunning = inspected.state?.running == true
             if (currentImage != imageRef || !hasSelfLabel) {
                 if (alreadyRunning) {
                     runCatching { docker.postJson("/containers/$CONTAINER_NAME/stop?t=5") }
@@ -362,70 +395,53 @@ class ArcaneBootstrap @Inject constructor(
         socketPath: String,
         projectsDir: String,
         secrets: ArcaneCredentials.Secrets,
-    ): String = buildJsonObject {
-        put("Image", imageRef)
-        putJsonObject("Labels") {
-            put(LABEL_ARCANE, "true")
-            put(LABEL_ARCANE_UPDATER, "false")
-        }
-        putJsonObject("ExposedPorts") {
-            putJsonObject("$ARCANE_PORT/tcp") {}
-        }
-        putJsonArray("Env") {
-            add(JsonPrimitive("ARCANE_PORT=$ARCANE_PORT"))
-            add(JsonPrimitive("ARCANE_ENVIRONMENT=production"))
-            add(JsonPrimitive("ARCANE_IN_CONTAINER=true"))
-            add(JsonPrimitive("ARCANE_ENCRYPTION_KEY=${secrets.encryptionKey}"))
-            add(JsonPrimitive("ARCANE_DEFAULT_ADMIN_USERNAME=${secrets.username}"))
-            add(JsonPrimitive("ARCANE_DEFAULT_ADMIN_PASSWORD=${secrets.password}"))
-            add(JsonPrimitive("ARCANE_PROJECTS_DIRECTORY=$projectsDir"))
-            add(JsonPrimitive("ARCANE_UPDATE_CHECK_ENABLED=false"))
-            add(JsonPrimitive("ARCANE_ANALYTICS_ENABLED=false"))
-            add(JsonPrimitive("GOMEMLIMIT=256MiB"))
-            add(JsonPrimitive("PUID=0"))
-            add(JsonPrimitive("PGID=0"))
-            add(JsonPrimitive("DOCKER_HOST=unix:///var/run/docker.sock"))
-            add(JsonPrimitive("TZ=${TimeZone.getDefault().id}"))
-        }
-        putJsonObject("HostConfig") {
-            put(
-                "Binds",
-                buildJsonArray {
-                    add(JsonPrimitive("$socketPath:/var/run/docker.sock"))
-                    add(JsonPrimitive("rosetta-ui-data:/app/data"))
-                    add(JsonPrimitive("$projectsDir:$projectsDir"))
-                },
-            )
-            putJsonObject("PortBindings") {
-                putJsonArray("$ARCANE_PORT/tcp") {
-                    add(
-                        buildJsonObject {
-                            put("HostIp", "127.0.0.1")
-                            put("HostPort", ARCANE_PORT.toString())
-                        },
-                    )
-                }
-            }
-            putJsonObject("RestartPolicy") {
-                put("Name", "unless-stopped")
-            }
-        }
-    }.toString()
+    ): String {
+        val portKey = "$ARCANE_PORT/tcp"
+        val spec = ContainerCreateSpec(
+            image = imageRef,
+            labels = mapOf(
+                LABEL_ARCANE to "true",
+                LABEL_ARCANE_UPDATER to "false",
+            ),
+            exposedPorts = mapOf(portKey to JsonObject(emptyMap())),
+            env = listOf(
+                "ARCANE_PORT=$ARCANE_PORT",
+                "ARCANE_ENVIRONMENT=production",
+                "ARCANE_IN_CONTAINER=true",
+                "ARCANE_ENCRYPTION_KEY=${secrets.encryptionKey}",
+                "ARCANE_DEFAULT_ADMIN_USERNAME=${secrets.username}",
+                "ARCANE_DEFAULT_ADMIN_PASSWORD=${secrets.password}",
+                "ARCANE_PROJECTS_DIRECTORY=$projectsDir",
+                "ARCANE_UPDATE_CHECK_ENABLED=false",
+                "ARCANE_ANALYTICS_ENABLED=false",
+                "GOMEMLIMIT=256MiB",
+                "PUID=0",
+                "PGID=0",
+                "DOCKER_HOST=unix:///var/run/docker.sock",
+                "TZ=${TimeZone.getDefault().id}",
+            ),
+            hostConfig = ContainerHostConfig(
+                binds = listOf(
+                    "$socketPath:/var/run/docker.sock",
+                    "rosetta-ui-data:/app/data",
+                    "$projectsDir:$projectsDir",
+                ),
+                portBindings = mapOf(
+                    portKey to listOf(HostPortBinding("127.0.0.1", ARCANE_PORT.toString())),
+                ),
+                restartPolicy = RestartPolicySpec("unless-stopped"),
+            ),
+        )
+        return JSON.encodeToString(spec)
+    }
 
     private suspend fun awaitArcaneHealth(docker: DockerSocketClient) =
         withTimeout(ARCANE_START_TIMEOUT) {
+            val request = Request.Builder().url("$ARCANE_ORIGIN/api/health").get().build()
             var checks = 0
             while (true) {
                 val healthy = runCatching {
-                    val conn = URL("$ARCANE_ORIGIN/api/health")
-                        .openConnection(Proxy.NO_PROXY) as HttpURLConnection
-                    conn.connectTimeout = 2_000
-                    conn.readTimeout = 2_000
-                    try {
-                        conn.responseCode in 200..299
-                    } finally {
-                        conn.disconnect()
-                    }
+                    healthHttpClient.newCall(request).execute().use { it.isSuccessful }
                 }.getOrDefault(false)
                 if (healthy) return@withTimeout
                 checks++
@@ -437,10 +453,10 @@ class ArcaneBootstrap @Inject constructor(
     private fun checkContainerStillRunning(docker: DockerSocketClient) {
         val resp = docker.get("/containers/$CONTAINER_NAME/json")
         if (resp.code != 200) return
-        val state = JSON.parseToJsonElement(resp.body).jsonObject["State"]?.jsonObject ?: return
-        val status = state["Status"]?.jsonPrimitive?.content ?: return
+        val state = JSON.decodeFromString<ContainerInspect>(resp.body).state ?: return
+        val status = state.status ?: return
         if (status == "exited" || status == "dead") {
-            val exitCode = state["ExitCode"]?.jsonPrimitive?.content ?: "?"
+            val exitCode = state.exitCode?.toString() ?: "?"
             val logs = runCatching {
                 docker.get("/containers/$CONTAINER_NAME/logs?stdout=true&stderr=true&tail=30").body
             }.getOrDefault("")
@@ -482,7 +498,15 @@ class ArcaneBootstrap @Inject constructor(
         fun isSameOrigin(uri: Uri): Boolean =
             uri.scheme == ARCANE_SCHEME && uri.host == ARCANE_HOST && uri.port == ARCANE_PORT
 
+        fun syncResponseCookies(cookieManager: CookieManager, url: String, cookies: List<String>) {
+            if (cookies.isEmpty()) return
+            for (cookie in cookies) cookieManager.setCookie(url, cookie)
+            cookieManager.flush()
+        }
+
         private val JSON = Json { ignoreUnknownKeys = true }
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val HEALTH_TIMEOUT_MS = 2_000L
         private const val ENGINE_TRADE_NAME = "engine"
         private const val CONTAINER_NAME = "rosetta-ui"
         private const val LABEL_ARCANE = "com.getarcaneapp.arcane"

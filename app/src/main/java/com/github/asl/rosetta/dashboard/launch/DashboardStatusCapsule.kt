@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.text.NumberFormat
 import kotlin.math.abs
@@ -109,7 +110,7 @@ internal object DashboardStatusCapsule {
     private const val HINT_IN_MS = 180
     private const val HINT_OUT_MS = 96
     private const val SWEEP_MS = 1_400
-    private val StandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    private val StandardEasing = UiMotion.STANDARD
     private val AccelerateDecelerate = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
     private val ActionShape = RosettaTheme.Shapes.lg
     private val DetailsShape = RosettaTheme.Shapes.lg
@@ -200,12 +201,12 @@ internal object DashboardStatusCapsule {
         capsuleAlpha: () -> Float,
         reveal: () -> Float,
         contentAlpha: () -> Float,
-        avatarAlpha: () -> Float,
-        morphTarget: RectF?,
-        morphTargetRadiusPx: Float,
-        morphProgress: () -> Float,
-        onAvatarLayout: (center: Offset, sizePx: Int) -> Unit,
-        onRetry: () -> Unit,
+        avatarAlpha: () -> Float = contentAlpha,
+        morphTarget: RectF? = null,
+        morphTargetRadiusPx: Float = 0f,
+        morphProgress: () -> Float = { 0f },
+        onAvatarLayout: (center: Offset, sizePx: Int) -> Unit = { _, _ -> },
+        onRetry: () -> Unit = {},
         modifier: Modifier = Modifier,
     ) {
         if (!visible || windowWidthPx <= 0 || windowHeightPx <= 0) return

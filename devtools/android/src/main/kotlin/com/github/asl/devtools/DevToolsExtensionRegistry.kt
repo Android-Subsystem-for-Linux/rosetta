@@ -3,8 +3,8 @@ package com.github.asl.devtools
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.RemoteException
-import com.github.asl.process.DeathHandle
-import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.TimeoutCancellationException

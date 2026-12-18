@@ -449,39 +449,14 @@ internal object DisplaySettingsSheet {
         selected: T,
         onSelect: (T) -> Unit,
     ) {
-        val tokens = RosettaTheme.tokens
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(tokens.card, RosettaTheme.Shapes.lg)
-                .border(1.dp, tokens.border, RosettaTheme.Shapes.lg)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            for ((value, label) in options) {
-                val active = value == selected
-                Box(
-                    modifier = RosettaTheme.pressableSurface(
-                        shape = RosettaTheme.Shapes.md,
-                        backgroundColor = if (active) tokens.primary else tokens.card,
-                        modifier = Modifier.weight(1f),
-                        key = value,
-                        selected = active,
-                        onClick = { onSelect(value) },
-                    ).padding(vertical = 7.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (active) tokens.onPrimary else tokens.ink,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+        DisplayControlPrimitives.SegmentedRow(
+            options = options.map { (value, label) ->
+                DisplayControlPrimitives.SegmentOption(value, label)
+            },
+            selected = selected,
+            onSelect = onSelect,
+            containerColor = RosettaTheme.tokens.card,
+        )
     }
 
     @OptIn(ExperimentalMaterial3Api::class)

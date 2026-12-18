@@ -3,7 +3,9 @@ package com.github.asl.rosetta.arcane
 import android.content.Context
 import android.system.Os
 import android.system.OsConstants
+import androidx.core.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
 import java.security.SecureRandom
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -22,10 +24,14 @@ object ArcaneCredentials {
     private const val ALL_CHARS = UPPER + LOWER + DIGITS + SYMBOLS
 
     fun loadOrCreate(context: Context): Secrets {
-        val dir = context.filesDir
-        val file = File(dir, FILE_NAME)
-        if (file.isFile) {
-            return Json.decodeFromString<Secrets>(file.readText())
+        val atomicFile = AtomicFile(File(context.filesDir, FILE_NAME))
+        val existing = try {
+            atomicFile.readFully().toString(Charsets.UTF_8)
+        } catch (_: FileNotFoundException) {
+            null
+        }
+        if (existing != null) {
+            return Json.decodeFromString<Secrets>(existing)
         }
         val random = SecureRandom()
         val chars = mutableListOf(
@@ -38,16 +44,16 @@ object ArcaneCredentials {
         chars.shuffle(random)
         val password = chars.joinToString("")
         val keyBytes = ByteArray(32).also(random::nextBytes)
-        val encryptionKey = "hex:" + keyBytes.joinToString("") { "%02x".format(it) }
+        val encryptionKey = "hex:${keyBytes.toHexString()}"
         val secrets = Secrets(DEFAULT_USERNAME, password, encryptionKey)
-        val payload = Json.encodeToString(secrets) + "\n"
-        val tmp = File.createTempFile("$FILE_NAME.", ".tmp", dir)
+        val payload = (Json.encodeToString(secrets) + "\n").toByteArray(Charsets.UTF_8)
+        val stream = atomicFile.startWrite()
         try {
-            Os.chmod(tmp.path, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
-            tmp.writeText(payload)
-            check(tmp.renameTo(file)) { "Cannot rename ${tmp.path} to ${file.path}" }
+            Os.fchmod(stream.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+            stream.write(payload)
+            atomicFile.finishWrite(stream)
         } catch (error: Throwable) {
-            tmp.delete()
+            atomicFile.failWrite(stream)
             throw error
         }
         return secrets

@@ -121,7 +121,7 @@ flowchart TB
 | `EmployeeRequest` / `EmployeeLaunch` | `trade`、`arguments`（工种不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
 | `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
 | `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各工种出生参数 | 集中于 `contracts/parcel/`：`SentryArguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`nativeThreads`）；`EngineTrade` / `AudioTrade` 复用 `EmptyArgument`；`DisplayTrade` 复用 `StringArgument`（JSON `LaunchConfig`：`containerId`、可选 `vulkanDriverPath`） |
+| 各工种出生参数 | 集中于 `contracts/parcel/`：`SentryArguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`nativeThreads`）；`EngineTrade` / `AudioTrade` 复用 `EmptyArgument`；`DisplayTrade` 使用 `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） |
 | 工种结果与状态类型 | `SentryState`（`contracts/parcel/hosted`：状态/`exitCode`/`pid`）；`DisplayState`（`contracts/parcel/display`：KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
 `Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

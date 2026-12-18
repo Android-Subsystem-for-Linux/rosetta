@@ -21,9 +21,9 @@
 | 层次 | 模块与包 | 核心职责与类型 |
 |---|---|---|
 | 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`ComponentService`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
-| 跨进程契约 | `contracts/parcel/{process,hosted,display}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayState` |
-| 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub` 与 `BinderCallbackRegistry` |
-| 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`DeathHandle`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
+| 跨进程契约 | `contracts/parcel/{process,hosted,display}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState` |
+| 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
+| 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
 | 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,display}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
 
   - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。

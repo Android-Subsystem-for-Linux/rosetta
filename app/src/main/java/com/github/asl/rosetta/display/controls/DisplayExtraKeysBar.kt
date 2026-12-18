@@ -55,35 +55,23 @@ internal object DisplayExtraKeysBar {
         val cdRes: Int? = null,
     )
 
-    private val PRIMARY_KEYS = listOf(
-        KeySpec("Esc", EvdevKeys.KEY_ESC),
-        KeySpec("Tab", EvdevKeys.KEY_TAB),
-        KeySpec("Ctrl", EvdevKeys.KEY_LEFTCTRL, sticky = true),
-        KeySpec("Alt", EvdevKeys.KEY_LEFTALT, sticky = true),
-        KeySpec("Shift", EvdevKeys.KEY_LEFTSHIFT, sticky = true),
-        KeySpec("Win", EvdevKeys.KEY_LEFTMETA, sticky = true),
-        KeySpec("←", EvdevKeys.KEY_LEFT, cdRes = R.string.display_key_left_cd),
-        KeySpec("↑", EvdevKeys.KEY_UP, cdRes = R.string.display_key_up_cd),
-        KeySpec("↓", EvdevKeys.KEY_DOWN, cdRes = R.string.display_key_down_cd),
-        KeySpec("→", EvdevKeys.KEY_RIGHT, cdRes = R.string.display_key_right_cd),
-        KeySpec("Home", EvdevKeys.KEY_HOME),
-        KeySpec("End", EvdevKeys.KEY_END),
-        KeySpec("PgUp", EvdevKeys.KEY_PAGEUP),
-        KeySpec("PgDn", EvdevKeys.KEY_PAGEDOWN),
-        KeySpec("Del", EvdevKeys.KEY_DELETE),
-        KeySpec("Ins", EvdevKeys.KEY_INSERT),
-    )
-
-    private val QUICK_COMBOS = listOf(
-        "Ctrl+C" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_C),
-        "Ctrl+V" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
-        "Ctrl+X" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_X),
-        "Ctrl+Z" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_Z),
-        "Ctrl+A" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_A),
-        "Ctrl+S" to intArrayOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_S),
-        "Alt+Tab" to intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_TAB),
-        "Alt+F4" to intArrayOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_F4),
-    )
+    private val PRIMARY_KEYS = buildList {
+        add(KeySpec("Esc", EvdevKeys.KEY_ESC))
+        add(KeySpec("Tab", EvdevKeys.KEY_TAB))
+        for ((label, code) in EvdevKeys.MODIFIER_KEYS) {
+            add(KeySpec(label, code, sticky = true))
+        }
+        add(KeySpec("←", EvdevKeys.KEY_LEFT, cdRes = R.string.display_key_left_cd))
+        add(KeySpec("↑", EvdevKeys.KEY_UP, cdRes = R.string.display_key_up_cd))
+        add(KeySpec("↓", EvdevKeys.KEY_DOWN, cdRes = R.string.display_key_down_cd))
+        add(KeySpec("→", EvdevKeys.KEY_RIGHT, cdRes = R.string.display_key_right_cd))
+        add(KeySpec("Home", EvdevKeys.KEY_HOME))
+        add(KeySpec("End", EvdevKeys.KEY_END))
+        add(KeySpec("PgUp", EvdevKeys.KEY_PAGEUP))
+        add(KeySpec("PgDn", EvdevKeys.KEY_PAGEDOWN))
+        add(KeySpec("Del", EvdevKeys.KEY_DELETE))
+        add(KeySpec("Ins", EvdevKeys.KEY_INSERT))
+    }
 
     @Composable
     fun Content(
@@ -129,7 +117,7 @@ internal object DisplayExtraKeysBar {
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    for ((label, codes) in QUICK_COMBOS) {
+                    for ((label, codes) in EvdevKeys.QUICK_COMBOS) {
                         KeyCap(label = label, active = false) { onSendCombo(codes) }
                     }
                     for ((label, code) in EvdevKeys.FUNCTION_KEYS) {
@@ -218,31 +206,19 @@ internal object DisplayExtraKeysBar {
         contentDescription: String? = null,
         onClick: () -> Unit,
     ) {
-        val tokens = RosettaTheme.tokens
-        val haptic = LocalHapticFeedback.current
-        Box(
-            modifier = RosettaTheme.pressableSurface(
-                shape = KeyShape,
-                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
-                modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 36.dp),
-                borderColor = if (active) tokens.primary else tokens.border,
-                pressedScale = 0.94f,
-                key = label,
-                selected = active,
-                contentDescription = contentDescription,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }.padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                color = if (active) tokens.onPrimary else tokens.ink,
-                fontFamily = RosettaTheme.MonoFontFamily,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        DisplayControlPrimitives.KeyCap(
+            label = label,
+            active = active,
+            onClick = onClick,
+            shape = KeyShape,
+            minWidth = 36.dp,
+            minHeight = 36.dp,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = 10.dp,
+                vertical = 6.dp,
+            ),
+            pressedScale = 0.94f,
+            contentDescription = contentDescription,
+        )
     }
 }

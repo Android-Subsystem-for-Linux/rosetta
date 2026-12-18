@@ -1,5 +1,6 @@
 package com.github.asl.sys.display
 
+import com.github.asl.parcel.display.DisplayArguments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail
@@ -7,39 +8,36 @@ import org.junit.Test
 
 class DisplayTradeConfigTest {
     @Test
-    fun parsesContainerIdOnly() {
-        val config = DisplayTrade.parseLaunchConfig("""{"containerId":"moby:abc123"}""")
+    fun acceptsContainerIdOnly() {
+        val config = DisplayArguments("moby:abc123")
         assertEquals("moby:abc123", config.containerId)
         assertNull(config.vulkanDriverPath)
     }
 
     @Test
-    fun parsesCustomVulkanDriverPath() {
+    fun acceptsCustomVulkanDriverPath() {
         val path = "/data/user/0/com.github.asl.rosetta/files/drivers/vulkan.ad07xx.so"
-        val config = DisplayTrade.parseLaunchConfig(
-            """{"containerId":"moby:abc123","vulkanDriverPath":"$path"}""",
-        )
+        val config = DisplayArguments("moby:abc123", path)
         assertEquals("moby:abc123", config.containerId)
         assertEquals(path, config.vulkanDriverPath)
     }
 
     @Test
-    fun rejectsMalformedOrInvalidLaunchConfig() {
+    fun rejectsInvalidDisplayArguments() {
         val invalid = listOf(
-            "moby:legacy-bare-string",
-            """{"containerId":""}""",
-            """{"containerId":"moby:abc","unknown":true}""",
-            """{"containerId":"moby:abc","vulkanDriverPath":""}""",
-            """{"containerId":"moby:abc","vulkanDriverPath":"relative/vulkan.so"}""",
-            """{"containerId":"moby:abc","vulkanDriverPath":"/data/drivers/"}""",
-            """{"containerId":"moby:abc","vulkanDriverPath":"/data/../vulkan.so"}""",
-            """{"containerId":"moby:abc","vulkanDriverPath":"/data/."}""",
+            "" to null,
+            "moby:abc" to "",
+            "moby:abc" to "relative/vulkan.so",
+            "moby:abc" to "/data/drivers/",
+            "moby:abc" to "/data/../vulkan.so",
+            "moby:abc" to "/data/.",
+            "moby:abc" to "/data/vulkan\u0000.so",
         )
-        for (raw in invalid) {
+        for ((containerId, driverPath) in invalid) {
             try {
-                DisplayTrade.parseLaunchConfig(raw)
-                fail("Expected parseLaunchConfig to reject: $raw")
-            } catch (_: Exception) {
+                DisplayArguments(containerId, driverPath)
+                fail("Expected DisplayArguments to reject: ($containerId, $driverPath)")
+            } catch (_: IllegalArgumentException) {
             }
         }
     }

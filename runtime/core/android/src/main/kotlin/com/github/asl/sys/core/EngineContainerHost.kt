@@ -2,15 +2,14 @@ package com.github.asl.sys.core
 
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
-import com.github.asl.binder.BinderRpc
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.TradeKey
-import com.github.asl.process.DeathHandle
-import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.engine.Daemon
@@ -19,7 +18,6 @@ import com.github.asl.sys.core.gobind.engine.ExecSessionListener as GobindExecSe
 import com.github.asl.sys.core.gobind.engine.SuspendHost
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -282,34 +280,7 @@ internal class EngineContainerHost(
         listener: GobindExecSessionListener,
     ): ExecSession = withAdoptedStdio(stdin, stdout, stderr) { stdio ->
         val session = sentry(containerID).exec(containerID, request, stdio)
-        val reported = AtomicBoolean(false)
-        var death: DeathHandle? = null
-        try {
-            val handle = BinderRpc.binderOf(session).linkDeathHandle {
-                if (reported.compareAndSet(false, true)) {
-                    listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
-                }
-            }
-            death = handle
-            session.addListener(
-                object : ExecSessionListener {
-                    override fun onExit(code: Int) {
-                        if (reported.compareAndSet(false, true)) {
-                            handle.close()
-                            listener.onExit(code)
-                        }
-                    }
-                },
-            )
-        } catch (_: DeadObjectException) {
-            death?.close()
-            if (reported.compareAndSet(false, true)) {
-                listener.onExit(EmployeeInfo.KILLED_EXIT_CODE)
-            }
-        } catch (error: Throwable) {
-            death?.close()
-            throw error
-        }
+        ExecSessionWatcher.watch(session, listener::onExit)
         object : ExecSession {
             override fun signal(signal: Int) = session.signal(signal)
 

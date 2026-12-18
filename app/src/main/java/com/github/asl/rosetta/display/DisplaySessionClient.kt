@@ -11,19 +11,19 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderRpc
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
-import com.github.asl.process.DeathHandle
-import com.github.asl.process.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.sys.display.DisplayControl
 import com.github.asl.sys.display.DisplayControlBinder
+import com.github.asl.sys.display.DisplayMetrics
 import com.github.asl.sys.display.DisplaySessionListener
 import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.display.DisplaySockets
 import com.github.asl.sys.display.activity.SafeInsets
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -461,15 +461,8 @@ internal class DisplaySessionClient(
         }
     }
 
-    private fun physicalSizeMm(widthPx: Int, heightPx: Int): Pair<Int, Int> {
-        val dm = context.resources.displayMetrics
-        val fallbackDpi = dm.densityDpi.toFloat().coerceAtLeast(120f)
-        val xdpi = if (dm.xdpi >= 30f && dm.xdpi.isFinite()) dm.xdpi else fallbackDpi
-        val ydpi = if (dm.ydpi >= 30f && dm.ydpi.isFinite()) dm.ydpi else fallbackDpi
-        val wMm = (widthPx / xdpi * 25.4f).roundToInt().coerceAtLeast(1)
-        val hMm = (heightPx / ydpi * 25.4f).roundToInt().coerceAtLeast(1)
-        return wMm to hMm
-    }
+    private fun physicalSizeMm(widthPx: Int, heightPx: Int): Pair<Int, Int> =
+        DisplayMetrics.physicalSizeMm(widthPx, heightPx, context.resources.displayMetrics)
 
     private companion object {
         const val TAG = "DisplaySessionClient"

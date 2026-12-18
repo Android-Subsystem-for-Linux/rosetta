@@ -12,12 +12,8 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.security.KeyStore
-import java.security.PrivateKey
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.TreeSet
-import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -132,14 +128,15 @@ object AabPackerMain {
                 for (name in names) {
                     val ze = zf.getEntry(name)
                     val bytes = zf.getInputStream(ze).use { it.readAllBytes() }
-                    writeStoredEntry(zos, name, bytes)
+                    BridgeSupport.writeZipEntry(zos, name, bytes, stored = true)
                 }
             }
         }
     }
 
     private fun convertResourcesToProto(aapt2Bin: Path, inResApk: Path, outProtoApk: Path) {
-        val rc = ProcessBuilder(
+        BridgeSupport.runProcessChecked(
+            "aapt2 convert --output-format proto",
             aapt2Bin.toAbsolutePath().toString(),
             "convert",
             "--output-format",
@@ -147,8 +144,7 @@ object AabPackerMain {
             "-o",
             outProtoApk.toString(),
             inResApk.toString(),
-        ).inheritIO().start().waitFor()
-        check(rc == 0) { "aapt2 convert --output-format proto failed with exit code $rc" }
+        )
     }
 
     private fun assembleBaseModule(inputApk: Path, protoApk: Path, workDir: Path): StagedInputs {
@@ -217,19 +213,10 @@ object AabPackerMain {
         }
     }
 
-    private fun isIgnoredApkEntry(name: String): Boolean {
-        val isSigFile = name.startsWith("META-INF/") && (
-            name.endsWith(".SF") ||
-                name.endsWith(".RSA") ||
-                name.endsWith(".EC") ||
-                name.endsWith(".DSA")
-            )
-        return name == "AndroidManifest.xml" ||
-            name == "resources.arsc" ||
-            name.startsWith("res/") ||
-            name == "META-INF/MANIFEST.MF" ||
-            isSigFile
-    }
+    private fun isIgnoredApkEntry(name: String): Boolean = name == "AndroidManifest.xml" ||
+        name == "resources.arsc" ||
+        name.startsWith("res/") ||
+        BridgeSupport.isApkSignatureEntry(name)
 
     private fun mapApkEntryToModulePath(name: String): String? = when {
         name.startsWith("classes") && name.endsWith(".dex") -> "dex/$name"
@@ -278,17 +265,20 @@ object AabPackerMain {
 
     private fun signAab(unsignedAab: Path, cfg: CliConfig) {
         val keystorePath = requireNotNull(cfg.keystore)
-        val ks = KeyStore.getInstance(keystorePath.toFile(), cfg.storePass.toCharArray())
-        val privKey = ks.getKey(cfg.keyAlias, cfg.keyPass.toCharArray()) as PrivateKey
-        val certs = ks.getCertificateChain(cfg.keyAlias).map { it as X509Certificate }
+        val signing = BridgeSupport.loadSigningKey(
+            keystorePath,
+            cfg.storePass,
+            cfg.keyAlias,
+            cfg.keyPass,
+        )
 
         Files.createDirectories(cfg.outAab.toAbsolutePath().parent)
         Files.deleteIfExists(cfg.outAab)
         AabFlinger(
             cfg.outAab.toFile(),
             cfg.keyAlias.uppercase(Locale.US),
-            privKey,
-            certs,
+            signing.privateKey,
+            signing.certificates,
             cfg.minSdk,
         ).use { flinger ->
             flinger.writeZip(unsignedAab.toFile(), Deflater.DEFAULT_COMPRESSION)
@@ -306,19 +296,6 @@ object AabPackerMain {
         val outEntry = ZipEntry(destName).apply { timeLocal = BridgeSupport.FIXED_ZIP_TIME }
         zos.putNextEntry(outEntry)
         zf.getInputStream(ze).use { it.copyTo(zos) }
-        zos.closeEntry()
-    }
-
-    private fun writeStoredEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
-        val ze = ZipEntry(name).apply {
-            timeLocal = BridgeSupport.FIXED_ZIP_TIME
-            method = ZipEntry.STORED
-            size = bytes.size.toLong()
-            compressedSize = bytes.size.toLong()
-            crc = CRC32().apply { update(bytes) }.value
-        }
-        zos.putNextEntry(ze)
-        zos.write(bytes)
         zos.closeEntry()
     }
 

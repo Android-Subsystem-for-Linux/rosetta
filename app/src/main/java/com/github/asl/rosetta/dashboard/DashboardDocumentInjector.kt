@@ -4,31 +4,37 @@ import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.Proxy
-import java.net.URL
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 /**
- * Injects the dashboard bridge script into same-origin main-frame HTML on WebViews lacking
- * `DOCUMENT_START_SCRIPT` (Chromium 74–105), preserving document-start execution timing.
+ * Fetches same-origin HTML documents directly and injects the bridge script into `<head>` for
+ * WebViews that lack `WebViewFeature.DOCUMENT_START_SCRIPT` (Android 10 / Chromium 74–105).
  */
 internal class DashboardDocumentInjector(
     private val cookieManager: CookieManager,
+    baseHttpClient: OkHttpClient,
     private val loadScript: () -> String,
 ) {
+    private val httpClient = baseHttpClient.newBuilder()
+        .followRedirects(false)
+        .connectTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
     fun intercept(request: WebResourceRequest): WebResourceResponse? {
         val urlString = request.url.toString()
-        val connection = try {
-            URL(urlString).openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        } catch (error: IOException) {
+        val builder = try {
+            Request.Builder().url(urlString).get()
+        } catch (error: IllegalArgumentException) {
             Log.w(TAG, "Failed opening $urlString for bridge injection", error)
             return null
         }
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = INTERCEPT_TIMEOUT_MS
-        connection.readTimeout = INTERCEPT_TIMEOUT_MS
         var hasCookieHeader = false
         for ((name, value) in request.requestHeaders) {
             if (name.equals("Accept-Encoding", ignoreCase = true) ||
@@ -38,53 +44,46 @@ internal class DashboardDocumentInjector(
                 continue
             }
             if (name.equals("Cookie", ignoreCase = true)) hasCookieHeader = true
-            connection.setRequestProperty(name, value)
+            builder.header(name, value)
         }
-        connection.setRequestProperty("Accept-Encoding", "identity")
+        builder.header("Accept-Encoding", "identity")
         if (!hasCookieHeader) {
-            cookieManager.getCookie(urlString)?.let { connection.setRequestProperty("Cookie", it) }
+            cookieManager.getCookie(urlString)?.let { builder.header("Cookie", it) }
         }
         return try {
-            val status = connection.responseCode
-            val contentType = connection.contentType.orEmpty()
-            if (status != HttpURLConnection.HTTP_OK ||
-                !contentType.startsWith("text/html", ignoreCase = true)
-            ) {
-                return null
+            httpClient.newCall(builder.build()).execute().use { response ->
+                val contentType = response.header("Content-Type").orEmpty()
+                if (response.code != 200 ||
+                    !contentType.startsWith("text/html", ignoreCase = true)
+                ) {
+                    return null
+                }
+                ArcaneBootstrap.syncResponseCookies(
+                    cookieManager,
+                    urlString,
+                    response.headers("Set-Cookie"),
+                )
+                val html = response.body.string()
+                val injected = injectBridgeScript(html, loadScript()).toByteArray(Charsets.UTF_8)
+                WebResourceResponse(
+                    "text/html",
+                    "UTF-8",
+                    response.code,
+                    response.message.ifEmpty { "OK" },
+                    buildResponseHeaders(response),
+                    ByteArrayInputStream(injected),
+                )
             }
-            forwardResponseCookies(urlString, connection)
-            val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val injected = injectBridgeScript(html, loadScript()).toByteArray(Charsets.UTF_8)
-            val headers = buildResponseHeaders(connection)
-            WebResourceResponse(
-                "text/html",
-                "UTF-8",
-                status,
-                connection.responseMessage?.ifEmpty { "OK" } ?: "OK",
-                headers,
-                ByteArrayInputStream(injected),
-            )
         } catch (error: IOException) {
             Log.w(TAG, "Failed reading $urlString for bridge injection", error)
             null
-        } finally {
-            connection.disconnect()
         }
     }
 
-    private fun forwardResponseCookies(url: String, connection: HttpURLConnection) {
-        val cookies = connection.headerFields
-            .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
-            .values.flatten()
-        if (cookies.isEmpty()) return
-        for (cookie in cookies) cookieManager.setCookie(url, cookie)
-        cookieManager.flush()
-    }
-
-    private fun buildResponseHeaders(connection: HttpURLConnection): Map<String, String> {
+    private fun buildResponseHeaders(response: Response): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
-        for ((key, values) in connection.headerFields) {
-            if (key == null || values.isEmpty()) continue
+        for ((key, values) in response.headers.toMultimap()) {
+            if (values.isEmpty()) continue
             if (key.equals("Content-Length", ignoreCase = true) ||
                 key.equals("Content-Encoding", ignoreCase = true) ||
                 key.equals("Transfer-Encoding", ignoreCase = true) ||
@@ -101,7 +100,7 @@ internal class DashboardDocumentInjector(
 
     private companion object {
         const val TAG = "DashboardDocInjector"
-        const val INTERCEPT_TIMEOUT_MS = 10_000
+        const val INTERCEPT_TIMEOUT_MS = 10_000L
         val HEAD_OPEN_TAG = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
 
         fun injectBridgeScript(html: String, bridgeScript: String): String {

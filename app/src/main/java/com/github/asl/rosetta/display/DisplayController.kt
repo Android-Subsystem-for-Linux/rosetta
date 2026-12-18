@@ -22,13 +22,13 @@ import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.sys.display.DisplayClipboardSync
+import com.github.asl.sys.display.DisplayMetrics
 import com.github.asl.sys.display.activity.ActivityUiEvent
 import com.github.asl.sys.display.activity.DisplayActivityBridge
 import com.github.asl.sys.display.activity.GestureFeedback
 import com.github.asl.sys.display.activity.SafeInsets
 import com.github.asl.sys.display.activity.TouchMode
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -383,7 +383,7 @@ internal class DisplayController(
             val d = activity.windowManager.defaultDisplay
             d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
         }
-        return (hz * 1000f).roundToInt().coerceIn(30_000, 240_000)
+        return DisplayMetrics.refreshRateMilliHz(hz)
     }
 
     private fun applyOrientation(mode: DisplayPreferences.OrientationMode) {

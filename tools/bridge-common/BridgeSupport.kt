@@ -5,14 +5,21 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
 import java.time.LocalDateTime
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Shared argument-file expansion and deterministic ZIP helpers for JVM build bridges.
+ * Shared argument-file expansion, deterministic ZIP, keystore, and subprocess helpers for JVM
+ * build bridges.
  */
 object BridgeSupport {
+    data class SigningMaterial(val privateKey: PrivateKey, val certificates: List<X509Certificate>)
+
     val FIXED_ZIP_TIME: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
     private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
@@ -57,6 +64,55 @@ object BridgeSupport {
                 zos.closeEntry()
             }
         }
+    }
+
+    fun writeZipEntry(
+        zos: ZipOutputStream,
+        name: String,
+        bytes: ByteArray,
+        stored: Boolean = true,
+    ) {
+        val ze = ZipEntry(name).apply {
+            timeLocal = FIXED_ZIP_TIME
+            if (stored) {
+                method = ZipEntry.STORED
+                size = bytes.size.toLong()
+                compressedSize = bytes.size.toLong()
+                crc = CRC32().apply { update(bytes) }.value
+            } else {
+                method = ZipEntry.DEFLATED
+            }
+        }
+        zos.putNextEntry(ze)
+        zos.write(bytes)
+        zos.closeEntry()
+    }
+
+    fun isApkSignatureEntry(name: String): Boolean = name == "META-INF/MANIFEST.MF" ||
+        (
+            name.startsWith("META-INF/") && (
+                name.endsWith(".SF") ||
+                    name.endsWith(".RSA") ||
+                    name.endsWith(".EC") ||
+                    name.endsWith(".DSA")
+                )
+            )
+
+    fun loadSigningKey(
+        keystore: Path,
+        storePass: String,
+        keyAlias: String,
+        keyPass: String,
+    ): SigningMaterial {
+        val ks = KeyStore.getInstance(keystore.toFile(), storePass.toCharArray())
+        val privKey = ks.getKey(keyAlias, keyPass.toCharArray()) as PrivateKey
+        val certs = ks.getCertificateChain(keyAlias).map { it as X509Certificate }
+        return SigningMaterial(privKey, certs)
+    }
+
+    fun runProcessChecked(description: String, vararg args: String) {
+        val rc = ProcessBuilder(*args).inheritIO().start().waitFor()
+        check(rc == 0) { "$description failed with exit code $rc" }
     }
 
     private fun hasUtf8Bom(bytes: ByteArray): Boolean = bytes.size >= UTF8_BOM.size &&
