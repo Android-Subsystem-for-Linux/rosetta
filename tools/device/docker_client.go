@@ -219,12 +219,17 @@ func (dt *dockerTunnel) putArchive(cid, dstDir string, tarBytes []byte) error {
 }
 
 func (dt *dockerTunnel) createContainer(image string, cmd []string, labels map[string]string, env []string) (string, error) {
+	return dt.createContainerWithConfig(map[string]any{
+		"Image": image, "Cmd": cmd, "Env": env, "Labels": labels, "Tty": false,
+	})
+}
+
+func (dt *dockerTunnel) createContainerWithConfig(body map[string]any) (string, error) {
 	var res struct {
 		ID string `json:"Id"`
 	}
-	err := dt.doJSONExpect("create container", http.MethodPost, "/containers/create", map[string]any{
-		"Image": image, "Cmd": cmd, "Env": env, "Labels": labels, "Tty": false,
-	}, 30*time.Second, []int{http.StatusCreated}, &res)
+	err := dt.doJSONExpect("create container", http.MethodPost, "/containers/create", body,
+		30*time.Second, []int{http.StatusCreated}, &res)
 	if err != nil {
 		return "", err
 	}
@@ -232,6 +237,42 @@ func (dt *dockerTunnel) createContainer(image string, cmd []string, labels map[s
 		return "", fmt.Errorf("create container returned empty Id")
 	}
 	return res.ID, nil
+}
+
+func (dt *dockerTunnel) containerIP(cid string) (string, error) {
+	var inspected struct {
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if err := dt.doJSONExpect("inspect container", http.MethodGet, "/containers/"+cid+"/json", nil,
+		15*time.Second, []int{http.StatusOK}, &inspected); err != nil {
+		return "", err
+	}
+	for _, name := range sortedMapKeys(inspected.NetworkSettings.Networks) {
+		if ip := strings.TrimSpace(inspected.NetworkSettings.Networks[name].IPAddress); ip != "" {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("container %s has no IP address assigned", cid)
+}
+
+func (dt *dockerTunnel) execContainerDetached(cid string, cmd []string) error {
+	var created struct {
+		ID string `json:"Id"`
+	}
+	if err := dt.doJSONExpect("exec create", http.MethodPost, "/containers/"+cid+"/exec", map[string]any{
+		"AttachStdout": false, "AttachStderr": false, "Tty": false, "Cmd": cmd,
+	}, 15*time.Second, []int{http.StatusCreated}, &created); err != nil {
+		return err
+	}
+	if created.ID == "" {
+		return fmt.Errorf("exec create returned empty Id")
+	}
+	return dt.doJSONExpect("exec start detached", http.MethodPost, "/exec/"+created.ID+"/start",
+		map[string]any{"Detach": true, "Tty": false}, 15*time.Second, []int{http.StatusOK}, nil)
 }
 
 func (dt *dockerTunnel) startContainer(cid string) error {

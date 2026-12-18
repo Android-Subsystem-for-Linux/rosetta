@@ -3930,9 +3930,16 @@
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/g/glibc/libc6-dev_2.44-2_amd64.deb": "efbd32d960483a6ec17bc7636b0d2fff056de49dc1d89288c8efce976c2bed0a",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/g/glibc/libc6_2.44-2_amd64.deb": "dbffc3f1e1343923bf14baa1c8434811644f3b676d2ccf7a97dfa5a04c2a2ec7",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/g/glibc/libc6_2.44-2_arm64.deb": "e00a9157ce5b3dce34f1b907d013245b55849c3d0918db7ec6002d4f06fb4bba",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/i/iperf3/iperf3_3.20-2.1_arm64.deb": "776644a217e94e51cf211d69dd2268c37e36f17db912dd253295233260834253",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/i/iperf3/libiperf0_3.20-2.1_arm64.deb": "6e4d054866f99e71095b79dea199b2ca58db0bfc8dab36280e7502245961b916",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/l/lksctp-tools/libsctp1_1.0.21%2Bdfsg-2_arm64.deb": "00d97532edb88c0aee0a45be3b26d14f1c71bbd69cdae8ef33ce97ae6d49c647",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/libz/libzstd/libzstd1_1.5.7%2Bdfsg-4_arm64.deb": "e99e6e244d6c80f1c8e96cb68bb04bffc6848b12e3dcc5a35f6a775e4332e936",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl-dev_1.2.6-1_arm64.deb": "899296d0ec8fe7ce838ab3d56f63734fee79d9c86e134cb730400d33387f4437",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl_1.2.6-1_arm64.deb": "979b5000df1c8e35a6048eaedbadf1e57b7eb231b9ed395690ec46e19283e1eb",
-      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb": "14682d1f6e35df22df0fe1eb2c09418aff0e29e2ea5a7bc0aa1bcd37192ba5a7"
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb": "14682d1f6e35df22df0fe1eb2c09418aff0e29e2ea5a7bc0aa1bcd37192ba5a7",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/o/openssl/libssl3t64_3.6.4-1_arm64.deb": "0ec6c214a09d3696774c003e1f95045f02869eed87ecf610a4d4a91c73aacf22",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg%2Breally1.3.2-3_arm64.deb": "a77a1a137da4f6e440fa638b00a60dc3d7124e9678402ea5335bc02e75bf267e",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/non-free/n/netperf/netperf_2.7.0-0.1_arm64.deb": "a43bf5db69ca7b33d6986d44905c017381ed906331e23fbf3d4b9814ad394292"
     },
     "//bazel/rules:pnpm.bzl%pnpm": {
       "pnpm:12.25.1": {

@@ -45,6 +45,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@tini` | `v0.19.0` | `krallin/tini` 官方静态 ARM64 发布二进制（经 `remote_deps.file` 直接下载并按官方 `.sha256sum` 校验，零源码编译），由 `//guest/init:payload` 打入 `assets/mnt.erofs` 的 `opt/init/tini`（随镜像只读挂入 `/mnt/asl/opt/init/tini`，并在 `--init` 时由 Sentry 只读 bind 到 `/sbin/docker-init`） |
 | `github.com/erofs/go-erofs` | `v0.3.1` | 官方纯 Go EROFS 读写库，供构建期工具 `//tools/erofs-packer` 生成确定性 16 KiB 块无压缩 `mnt.erofs` 镜像以及宿主单测校验使用 |
 | `@guest_busybox` / `@mozilla_cacerts` | 见 `MODULE.bazel` | 固定版本的 ARM64 静态 BusyBox（仅测试夹具使用，不进入正式 APK）与内置 Arcane 镜像使用的根证书包 |
+| `@bench_net_bins` | Debian `20260929T000000Z` 快照（`iperf3 3.20`、`netperf 2.7.0`） | 预编译 ARM64 网络基准二进制与依赖共享库（复用 `@guest_glibc`，仅 `//tools/device -- netbench` 惰性使用，不进入正式 APK） |
 | `@kishonti_gfxbench` | `89aa956f`（GFXBench 4.0 / 5.0） | 开源 Kishonti GFXBench 4.0 与 5.0（BSD-3-Clause 代码 + CC-BY-4.0 资产，经 `git_repository` 稀疏拉取 + `bazel/patches/kishonti_gfxbench_headless_vk.patch` + `bazel/overlays/kishonti_gfxbench.BUILD.bazel` 静态编为无窗口执行器：4.0 覆盖 5 项 1920×1080 离屏 GLES 3.0/3.1 与 ETC2 资产；5.0 以 C++11 标准库 Poco shim 零外部依赖覆盖 4 项 Aztec Ruins 1080p/1440p 离屏 ES 3.2 与 Headless Vulkan 及 ASTC 资产，仅设备基准测试消费，不进入正式 APK） |
 | `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gpu/vkmark/` 离屏 WSI 插件，不进入正式 APK） |
 | `@glm` | `1.0.1` | 头文件数学库（`bazel/overlays/glm.BUILD.bazel`，供 `@vkmark` 基准编译使用，不进入正式 APK） |

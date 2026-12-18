@@ -44,6 +44,7 @@ var commands = map[string]command{
 	"graphics":         {"the graphics regression gate and microprobe suite natively and in a display container", runGraphics},
 	"graphics-compare": {"compare baseline and candidate graphics JSONL against regression gates; no device", runGraphicsCompare},
 	"gpubench":         {"public GPU benchmarks (GFXBench 4.0, GFXBench 5.0, vkmark) natively and in a display container", runGPUBench},
+	"netbench":         {"public network benchmarks (iperf3, netperf) across native, lo, sandbox, bridge, and published ports", runNetBench},
 }
 
 func main() {

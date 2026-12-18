@@ -1,0 +1,29 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "bins",
+    srcs = [
+        "@bench_net_bins//:bin/iperf3",
+        "@bench_net_bins//:bin/netperf",
+        "@bench_net_bins//:bin/netserver",
+    ],
+)
+
+filegroup(
+    name = "libs",
+    srcs = [
+        "@bench_net_bins//:lib/libcrypto.so.3",
+        "@bench_net_bins//:lib/libiperf.so.0",
+        "@bench_net_bins//:lib/libsctp.so.1",
+        "@bench_net_bins//:lib/libz.so.1",
+        "@bench_net_bins//:lib/libzstd.so.1",
+    ],
+)
+
+filegroup(
+    name = "all_bins",
+    srcs = [
+        ":bins",
+        ":libs",
+    ],
+)
