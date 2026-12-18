@@ -17,7 +17,7 @@ use std::{
     collections::BTreeMap,
     io,
     os::fd::OwnedFd,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     thread::JoinHandle,
 };
 
@@ -50,6 +50,7 @@ pub struct Executor {
 }
 
 struct NativeThread {
+    tid: i32,
     join: JoinHandle<io::Result<()>>,
     // 保留到真正 join；提前关闭会把正常停止变成 receiver EOF。
     _wake: Arc<Wake>,
@@ -91,6 +92,42 @@ impl Executor {
             ));
         }
         title::set(name)
+    }
+
+    pub fn set_process_priority(&self, target_nice: i32) -> io::Result<()> {
+        self.state
+            .config
+            .validate_process_priority(target_nice)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let threads = self.threads.lock().expect("native handles poisoned");
+        self.state
+            .current_nice
+            .store(target_nice, Ordering::Release);
+        for (&id, native) in &*threads {
+            apply_thread_nice(id, native.tid, target_nice);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn apply_thread_nice(id: u32, tid: i32, target_nice: i32) {
+    if tid <= 0 {
+        return;
+    }
+    // SAFETY: `PRIO_PROCESS` 配合同进程存活线程 TID 仅修改该执行线程的 Linux nice 值。
+    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, target_nice) };
+    if rc != 0 {
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => {}
+            Some(libc::EPERM | libc::EACCES) => {
+                // 非 Zygote 独立测试进程在 RLIMIT_NICE=0 下回升 nice 会返回 EPERM，记日志不终止执行端。
+                log::warn!("native thread id={id} tid={tid} nice={target_nice} unchanged: {error}");
+            }
+            _ => {
+                log::warn!("setpriority(id={id}, tid={tid}, nice={target_nice}) failed: {error}");
+            }
+        }
     }
 }
 

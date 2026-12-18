@@ -4,7 +4,7 @@
 
 **Sentry 与 executor 位于不同 Android 进程，两者之间有两条分工明确的专用通道，而 guest syscall 与上下文切换热路径走 `platform/asl` 单一连续共享内存协议区与 futex：**
 
-1. **NDK Binder 引导与单向控制（`IExecutor`）**：一次性交付 `ExecutorBootstrap` 与 `memoryFile` / `kill` FD，返回 `ExecutorAttachResult`（`ExecutorReady` 与绑定执行端内核 `struct pid` 的 `/proc/self/fd`、`/proc/self/limits` 只读 FD），并承载线程创建（`createThread`）、映射 FD 同步与闲置回收（`filesUpdated`）及宿主进程名更新（`oneway setProcessName`），同时通过 `AIBinder_linkToDeath` 感知执行端意外死亡。
+1. **NDK Binder 引导与单向控制（`IExecutor`）**：一次性交付 `ExecutorBootstrap` 与 `memoryFile` / `kill` FD，返回 `ExecutorAttachResult`（`ExecutorReady` 与绑定执行端内核 `struct pid` 的 `/proc/self/fd`、`/proc/self/limits` 只读 FD），并承载线程创建（`createThread`）、映射 FD 同步与闲置回收（`filesUpdated`）、宿主进程名更新（`oneway setProcessName`）及执行线程正向降权同步（`oneway setProcessPriority`），同时通过 `AIBinder_linkToDeath` 感知执行端意外死亡。
 2. **非阻塞内核信号 pipe**：承载执行线程中断（`SIGCHLD`）与整进程强制终止（`SIGKILL`），内核直接绑定原线程/进程 `struct pid`，不经 Binder 往返。
 
 ---
@@ -32,7 +32,7 @@ flowchart TB
 | `deep_sleep_ticks` | `uint64` | 执行端亲和自旋深睡阈值（单核为 0） |
 | `maximum_threads` | `uint32` | 执行线程上限（`1..=128`，线程编号 `0..maximum_threads-1`） |
 | `hwcap1` | `uint64` | 既有宿主指令能力位 |
-| `thread_priority` | `int32` | 原生执行线程的宿主 nice（guest nice 由虚拟内核维护） |
+| `thread_priority` | `int32` | 原生执行线程的基准宿主 nice（后续仅允许经 `setProcessPriority` 正向降权至 `[thread_priority, 19]`） |
 
 | `ExecutorReady` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -49,7 +49,7 @@ flowchart TB
 | `contracts/proto/asl/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
 | `contracts/abi/executor/aidl/com/github/asl/abi/executor/{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
 | `contracts/abi/hosted/wire.go`、`runtime/core/sentry/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
-| `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName` |
+| `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority` |
 | `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
 
 ---
@@ -62,7 +62,7 @@ flowchart TB
 flowchart TB
     S["Sentry（Go / cgo BpExecutor + procfs pressureScanner）"]
     E["executor（Rust / cxx BnExecutor）"]
-    S -->|"IExecutor.attach（交接 memory / kill）<br/>IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）"| E
+    S -->|"IExecutor.attach（交接 memory / kill）<br/>IExecutor.filesUpdated（导入 / 关联 / 退役）<br/>oneway IExecutor.setProcessName（同步进程名）<br/>oneway IExecutor.setProcessPriority（同步正向降权 nice）"| E
     E -->|"attach 返回 ExecutorReady + /proc/self/{fd,limits} FD<br/>filesUpdated 返回 applied_revision"| S
 ```
 
@@ -71,12 +71,17 @@ flowchart TB
 | Sentry → 执行端 | `IExecutor.attach(byte[] config, ParcelFileDescriptor memoryFile, ParcelFileDescriptor kill)` | 同步返回 `ExecutorAttachResult`（`ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD） |
 | Sentry → 执行端 | `IExecutor.filesUpdated(byte[] update, ParcelFileDescriptor[] fds)` | 同步返回 `applied_revision`（详见[下文参数与顺序](#filesupdated-参数与顺序)） |
 | Sentry → 执行端 | `oneway IExecutor.setProcessName(byte[] name)` | 单向 FIFO 保序，零回复等待 |
+| Sentry → 执行端 | `oneway IExecutor.setProcessPriority(int nice)` | 单向 FIFO 保序，零回复等待；严格只降不升（`[thread_priority, 19]`） |
 
 ### `SetProcessName`
 
 Sentry → executor，`oneway IExecutor.setProcessName(byte[] name)`（最多 15 字节 Linux `comm`，不含 NUL，允许非 UTF-8）。Sentry 发送前校验长度与 NUL；Rust 服务端在 Binder 线程池直接写本进程线程组 leader 的 `comm` 与原始 argv 区，不经过 JVM，不改辅助线程名或 FD 表。
 
 Sentry 仅在 task 创建/恢复、exec 成功、代表进程改名/离开及实际归还 idle 时更新名称；每个地址空间只保留最新待发布名称，由回收协程串行发送，不持 task、池或映射锁等待 RPC。调用错误只记日志，不影响控制连接或 guest syscall 结果。
+
+### `SetProcessPriority`
+
+Sentry → executor，`oneway IExecutor.setProcessPriority(int nice)`，用于把客体进程的正向降权（`nice > 0`、`SCHED_BATCH`、`SCHED_IDLE`）同步到该地址空间对应的 `a64-exec-*` 执行线程。`platform/asl` 在多个共享同一地址空间的活跃线程组之间取最小降权偏移，最终下发 `min(19, baseNice + demotionNice)` 并经回收协程合批串行发送（默认 `demotionNice == 0` 时零 RPC）；空闲归池时重置为 `baseNice`。Rust 服务端校验目标值落在 `[thread_priority, 19]` 内（越界拒绝并记日志），更新原子 `current_nice` 供新建执行线程继承，并持 `threads` 锁对存活 `a64-exec-*` TID 调用 `setpriority(PRIO_PROCESS, tid, target_nice)`（忽略 `ESRCH`，`EPERM` 记告警不终止执行端）。
 
 ### procfs FD 压力采样
 

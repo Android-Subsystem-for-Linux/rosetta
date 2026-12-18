@@ -45,8 +45,9 @@ func corruptedSharedMemoryErr(msg string) *platform.ContextError {
 	}
 }
 
-// AddressSpace implements platform.AddressSpace and platform.ProcessNameObserver
-// backed by a single hosted shim executor process.
+// AddressSpace implements platform.AddressSpace, platform.ProcessNameObserver,
+// and platform.ProcessPriorityObserver backed by a single hosted shim executor
+// process.
 type AddressSpace struct {
 	platform.NoAddressSpaceIO
 
@@ -101,6 +102,12 @@ type AddressSpace struct {
 	nameGroups  []processGroupName
 	desiredName string
 	nameWake    chan struct{}
+
+	// Process priority demotion tracking (protected by priorityMu, never held across Binder).
+	priorityMu     sync.Mutex
+	priorityGroups []processGroupPriority
+	desiredNice    int
+	priorityWake   chan struct{}
 }
 
 func (as *AddressSpace) initRefs() {
@@ -132,13 +139,15 @@ func newAddressSpace(p *Platform) (result *AddressSpace, resultErr error) {
 	}
 
 	as := &AddressSpace{
-		platform:    p,
-		memoryFile:  p.memoryFile,
-		done:        make(chan struct{}),
-		reclaimWake: make(chan struct{}, 1),
-		reclaimDone: make(chan struct{}),
-		desiredName: idleProcessName,
-		nameWake:    make(chan struct{}, 1),
+		platform:     p,
+		memoryFile:   p.memoryFile,
+		done:         make(chan struct{}),
+		reclaimWake:  make(chan struct{}, 1),
+		reclaimDone:  make(chan struct{}),
+		desiredName:  idleProcessName,
+		nameWake:     make(chan struct{}, 1),
+		desiredNice:  min(p.threadPriority, maxHostNice),
+		priorityWake: make(chan struct{}, 1),
 	}
 	as.initRefs()
 	// Publish idleProcessName before the first guest process name arrives.
@@ -368,6 +377,8 @@ func (as *AddressSpace) reclaimFiles() {
 	pressureEventPending := false
 	publishedName := ""
 	nameKnown := true
+	publishedNice := as.baseNice()
+	priorityKnown := true
 
 	for {
 		var pendingPressure *hostedhost.Snapshot
@@ -405,6 +416,20 @@ func (as *AddressSpace) reclaimFiles() {
 				} else {
 					publishedName = name
 					nameKnown = true
+				}
+			}
+			continue
+		case <-as.priorityWake:
+			as.priorityMu.Lock()
+			nice := as.desiredNice
+			as.priorityMu.Unlock()
+			if !priorityKnown || nice != publishedNice {
+				if err := as.attachment.SetProcessPriority(nice); err != nil {
+					priorityKnown = false
+					log.Warningf("executor %s process priority %d: %v", as.attachment.ID, nice, err)
+				} else {
+					publishedNice = nice
+					priorityKnown = true
 				}
 			}
 			continue

@@ -9,6 +9,7 @@ _ASL_SRCS = [
     "platform.go",
     "pool.go",
     "process_name.go",
+    "process_priority.go",
     "slot.go",
     "ticks_arm64.s",
     "waiters.go",

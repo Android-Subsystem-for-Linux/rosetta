@@ -40,11 +40,20 @@ impl Executor {
         drop(mask);
         let join = join?;
         match receiver.recv() {
-            Ok(Ok((tid, wake))) => {
-                self.threads
-                    .lock()
-                    .expect("native handles poisoned")
-                    .insert(id, NativeThread { join, _wake: wake });
+            Ok(Ok((tid, wake, applied_nice))) => {
+                let mut threads = self.threads.lock().expect("native handles poisoned");
+                threads.insert(
+                    id,
+                    NativeThread {
+                        tid,
+                        join,
+                        _wake: wake,
+                    },
+                );
+                let latest_nice = self.state.current_nice.load(Ordering::Acquire);
+                if latest_nice != applied_nice {
+                    apply_thread_nice(id, tid, latest_nice);
+                }
                 Ok(tid)
             }
             result => {
@@ -68,22 +77,25 @@ impl State {
         self: &Arc<Self>,
         id: u32,
         interrupt: OwnedFd,
-        ready: &mpsc::SyncSender<io::Result<(i32, Arc<Wake>)>>,
+        ready: &mpsc::SyncSender<io::Result<(i32, Arc<Wake>, i32)>>,
     ) -> io::Result<()> {
         let execution = (|| {
             mask::BirthMask::execution()?;
             let (mut execution, wake) = ExecutionThread::new_with_wake()?;
             execution.bind_interrupt(interrupt)?;
-            // SAFETY: 目标 0 指当前线程，优先级来自已校验的引导配置。
-            if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, self.config.thread_priority) } != 0
-            {
-                log::warn!("native priority unchanged: {}", io::Error::last_os_error());
+            let applied_nice = self.current_nice.load(Ordering::Acquire);
+            // SAFETY: 目标 0 指当前线程，优先级来自已校验的引导配置或同步后的目标 nice。
+            if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, applied_nice) } != 0 {
+                log::warn!(
+                    "native priority unchanged (nice={applied_nice}): {}",
+                    io::Error::last_os_error()
+                );
             }
             filter::install()?;
-            Ok::<_, io::Error>((execution, Arc::new(wake)))
+            Ok::<_, io::Error>((execution, Arc::new(wake), applied_nice))
         })();
-        let (mut execution, wake) = match execution {
-            Ok(pair) => pair,
+        let (mut execution, wake, applied_nice) = match execution {
+            Ok(triple) => triple,
             Err(error) => {
                 let _ = ready.send(Err(error));
                 return Ok(());
@@ -95,7 +107,11 @@ impl State {
             .expect("native wake list poisoned")
             .push(Arc::downgrade(&wake));
         if ready
-            .send(Ok((rustix::thread::gettid().as_raw_pid(), wake)))
+            .send(Ok((
+                rustix::thread::gettid().as_raw_pid(),
+                wake,
+                applied_nice,
+            )))
             .is_err()
         {
             return Ok(());

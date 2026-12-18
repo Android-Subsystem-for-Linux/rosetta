@@ -48,6 +48,11 @@ int asl_binder_set_process_name(
     int32_t name_len,
     char* err_buf,
     size_t err_cap);
+int asl_binder_set_process_priority(
+    uintptr_t client,
+    int32_t nice,
+    char* err_buf,
+    size_t err_cap);
 int asl_binder_is_dead(uintptr_t client);
 void asl_binder_close(uintptr_t client);
 */
@@ -76,6 +81,7 @@ type ExecutorTransport interface {
 	CreateThread(threadID uint32, interruptFD int) (int32, error)
 	FilesUpdated(update []byte, fds []int) (uint64, error)
 	SetProcessName(name []byte) error
+	SetProcessPriority(nice int) error
 	Done() <-chan struct{}
 	Cancel()
 	Close()
@@ -274,6 +280,28 @@ func (c *ndkBinderClient) SetProcessName(name []byte) error {
 		C.uintptr_t(c.client),
 		namePtr,
 		C.int32_t(len(name)),
+		&errBuf[0],
+		C.size_t(len(errBuf)),
+	)
+	if rc != 0 {
+		return fmt.Errorf("host: %s", C.GoString(&errBuf[0]))
+	}
+	return nil
+}
+
+func (c *ndkBinderClient) SetProcessPriority(nice int) error {
+	if nice < -20 || nice > 19 {
+		return fmt.Errorf("host: invalid process nice=%d", nice)
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.client == 0 {
+		return errors.New("host: executor binder is closed")
+	}
+	var errBuf [256]C.char
+	rc := C.asl_binder_set_process_priority(
+		C.uintptr_t(c.client),
+		C.int32_t(nice),
 		&errBuf[0],
 		C.size_t(len(errBuf)),
 	)

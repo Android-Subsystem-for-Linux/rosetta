@@ -27,4 +27,7 @@ interface IExecutor {
 
     /* 异步单向同步宿主进程显示名（原始 Linux comm，<= 15 字节、不含 NUL，同对象 FIFO 保序）。 */
     oneway void setProcessName(in byte[] name);
+
+    /* 异步单向同步原生执行线程宿主 nice（范围 [thread_priority, 19]，严格只降不升，同对象 FIFO 保序）。 */
+    oneway void setProcessPriority(int nice);
 }

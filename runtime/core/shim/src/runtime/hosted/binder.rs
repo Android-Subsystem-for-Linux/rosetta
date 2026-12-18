@@ -79,6 +79,8 @@ mod ffi {
         ) -> FilesUpdatedOutcome;
 
         fn set_process_name(&self, calling_uid: u32, name: &[u8]);
+
+        fn set_process_priority(&self, calling_uid: u32, nice: i32);
     }
 
     unsafe extern "C++" {
@@ -421,6 +423,28 @@ impl EndpointState {
         }));
         if result.is_err() {
             log::error!("executor binder setProcessName panicked");
+        }
+    }
+
+    fn set_process_priority(&self, calling_uid: u32, nice: i32) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Err(status) = self.authorize(calling_uid) {
+                log::warn!("setProcessPriority rejected: {}", status.message);
+                return;
+            }
+            let executor = match self.executor() {
+                Ok(executor) => executor,
+                Err(status) => {
+                    log::warn!("setProcessPriority ignored: {}", status.message);
+                    return;
+                }
+            };
+            if let Err(error) = executor.set_process_priority(nice) {
+                log::warn!("setProcessPriority({nice}) failed: {error}");
+            }
+        }));
+        if result.is_err() {
+            log::error!("executor binder setProcessPriority panicked");
         }
     }
 }

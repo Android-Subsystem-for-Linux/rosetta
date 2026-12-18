@@ -365,6 +365,19 @@ int asl_binder_set_process_name(uintptr_t client, const uint8_t* name, int32_t n
   return 0;
 }
 
+int asl_binder_set_process_priority(uintptr_t client, int32_t nice, char* err_buf, size_t err_cap) {
+  ClientHolder* holder = unwrap_holder(client, err_buf, err_cap);
+  if (holder == nullptr) {
+    return -1;
+  }
+  ::ndk::ScopedAStatus status = holder->proxy->setProcessPriority(nice);
+  if (!status.isOk()) {
+    set_status_error(status, err_buf, err_cap);
+    return -1;
+  }
+  return 0;
+}
+
 int asl_binder_is_dead(uintptr_t client) {
   auto* holder = reinterpret_cast<ClientHolder*>(client);
   if (holder == nullptr || holder->death == nullptr) {

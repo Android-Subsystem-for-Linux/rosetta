@@ -68,6 +68,7 @@ func (t *fakeTransport) FilesUpdated(update []byte, fds []int) (uint64, error) {
 	return 0, errors.New("unused")
 }
 func (t *fakeTransport) SetProcessName([]byte) error { return nil }
+func (t *fakeTransport) SetProcessPriority(int) error { return nil }
 func (t *fakeTransport) Done() <-chan struct{}       { return t.done }
 func (t *fakeTransport) Cancel()                     { t.cancelOnce.Do(func() { close(t.done) }) }
 func (t *fakeTransport) Close() {

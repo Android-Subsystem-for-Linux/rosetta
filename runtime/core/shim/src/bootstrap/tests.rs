@@ -43,3 +43,34 @@ fn invalid_runtime_bootstrap_parameters_are_rejected() {
         assert!(input.validate().is_err(), "{input:?}");
     }
 }
+
+#[test]
+fn process_priority_validation_enforces_demote_only_bounds() {
+    let mut cfg = configuration(2);
+    cfg.thread_priority = -2;
+    assert_eq!(cfg.base_nice(), -2);
+    cfg.validate_process_priority(-2).unwrap();
+    cfg.validate_process_priority(0).unwrap();
+    cfg.validate_process_priority(19).unwrap();
+    assert_eq!(
+        cfg.validate_process_priority(-3),
+        Err(LayoutError::ProcessPriority {
+            nice: -3,
+            min_nice: -2,
+            max_nice: 19,
+        })
+    );
+    assert_eq!(
+        cfg.validate_process_priority(20),
+        Err(LayoutError::ProcessPriority {
+            nice: 20,
+            min_nice: -2,
+            max_nice: 19,
+        })
+    );
+
+    cfg.thread_priority = 20;
+    assert_eq!(cfg.base_nice(), 19);
+    cfg.validate_process_priority(19).unwrap();
+    assert!(cfg.validate_process_priority(18).is_err());
+}

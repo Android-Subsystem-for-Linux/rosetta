@@ -514,6 +514,10 @@ func (a *Attachment) SetProcessName(name string) error {
 	return a.transport.SetProcessName([]byte(name))
 }
 
+func (a *Attachment) SetProcessPriority(nice int) error {
+	return a.transport.SetProcessPriority(nice)
+}
+
 func (a *Attachment) PressureWake() <-chan struct{} { return a.pressureWake }
 
 func (a *Attachment) PressureInitialDelay() time.Duration {

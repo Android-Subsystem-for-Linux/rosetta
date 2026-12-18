@@ -149,6 +149,22 @@ func (t *packetTransport) SetProcessName(name []byte) error {
 	return err
 }
 
+func (t *packetTransport) SetProcessPriority(nice int) error {
+	p := t.currentProcess()
+	if p == nil {
+		return errors.New("hosted peer not attached")
+	}
+	packet := make([]byte, 5)
+	packet[0] = 5
+	binary.LittleEndian.PutUint32(packet[1:], uint32(int32(nice)))
+	reply, received, err := p.rpc.exchange(packet, nil)
+	closeFDs(received)
+	if err == nil && (len(reply) != 0 || len(received) != 0) {
+		return fmt.Errorf("invalid SetProcessPriority reply")
+	}
+	return err
+}
+
 func (t *packetTransport) Done() <-chan struct{} { return t.done }
 
 func (t *packetTransport) Cancel() { t.doneOnce.Do(func() { close(t.done) }) }

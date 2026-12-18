@@ -15,7 +15,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁概览 |
 |---|---|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 12 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、UDS/tmpfs/eventfd 跨边界零拷贝、sysfs 动态节点与 `NETLINK_KOBJECT_UEVENT` 组播广播等） |
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 分支合并点 `477588b4b`，master `78acc7ac`） | 13 个提交（宿主兼容、cpuid、binfmt、overlay、bridge FDB、进程名与正向降权通知、UDS/tmpfs/eventfd 跨边界零拷贝、sysfs 动态节点与 `NETLINK_KOBJECT_UEVENT` 组播广播等） |
 | `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；含 containerd 2.4.2） | 6 个提交（App UID/GID、Linux 容器 OS、嵌入式运行时与 BuildKit/checkpoint、合并 FS、netstack、进程/cgroup 与标签转发） |
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 2 个提交（无宿主 mount 分层访问与导出、Android 平台探测与资源采样适配） |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 个提交（Android 默认容器 OS 为 `linux`） |
@@ -42,6 +42,7 @@ flowchart TB
 | `overlay: support OCI whiteouts and dentry caching` | `OCIWhiteouts`（`.wh.X`）与 `MaxCachedDentries`（4096 项 LRU） | App UID 不能建 0:0 字符设备；多层镜像查路径按层数放大 |
 | `tcpip/bridge: use FDB for outbound unicast` | `BridgeEndpoint` 出站 `WritePackets` 按 FDB 单播转发，不再向所有容器端口泛洪已知目标帧 | 消除空闲容器被无关出站流量唤醒与多倍 `PacketBuffer` 复制 |
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
+| `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 与 `platform.DemotionNice` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报非负降权偏移 | 调度类、niceness 与线程组生命周期状态在树内，树外只负责合批交付宿主 `SetProcessPriority` |
 | `unix: export host file descriptors and promote sealed tmpfs files on demand` | 通过 `HostRightsExporter` 和 `RightsPreparer` 在锁外按需将 tmpfs 文件提升为宿主 memfd，保留 `EWOULDBLOCK` 重试时的 `Control.Rights`，对只读缓存使用 `MAP_PRIVATE` 并执行写封存约束 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、dma-buf 与同步文件，未导出的 tmpfs 文件沿用原有路径 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
 | `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 在 `fsimpl/sys` 为 `CustomDir` 增补 `Dynamic` 只读动态文件回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅、保留 `GetSockName`/`RecvMsg` 多播组掩码并导出 `BroadcastMulticast` | 支撑树外 `virtgpu`/`vinput` 实时暴露 `/sys/class/drm/card0-DSI-1/{modes,edid,enabled}` 并向未修改 `libudev` 投递 DRM 热插拔 uevent |

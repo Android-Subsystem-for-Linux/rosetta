@@ -342,6 +342,121 @@ func TestProcessNameObserverSemantics(t *testing.T) {
 	}
 }
 
+func TestProcessPriorityObserverSemantics(t *testing.T) {
+	// Verify gVisor scheduler + nice -> non-negative demotion mapping.
+	demotionCases := []struct {
+		scheduler uint
+		niceness  int
+		want      int
+	}{
+		{linux.SCHED_IDLE, -20, 19},
+		{linux.SCHED_IDLE, 0, 19},
+		{linux.SCHED_IDLE, 19, 19},
+		{linux.SCHED_BATCH, -10, 5},
+		{linux.SCHED_BATCH, 0, 5},
+		{linux.SCHED_BATCH, 12, 12},
+		{linux.SCHED_BATCH, 25, 19},
+		{linux.SCHED_NORMAL, -20, 0},
+		{linux.SCHED_NORMAL, 0, 0},
+		{linux.SCHED_NORMAL, 7, 7},
+		{linux.SCHED_NORMAL, 19, 19},
+		{linux.SCHED_NORMAL, 25, 19},
+	}
+	for _, tc := range demotionCases {
+		if got := platform.DemotionNice(tc.scheduler, tc.niceness); got != tc.want {
+			t.Errorf("DemotionNice(%d, %d) = %d, want %d", tc.scheduler, tc.niceness, got, tc.want)
+		}
+	}
+
+	const baseNice = -2
+	as := &AddressSpace{
+		platform:     &Platform{threadPriority: baseNice},
+		desiredNice:  baseNice,
+		priorityWake: make(chan struct{}, 1),
+	}
+	drainWake := func() bool {
+		select {
+		case <-as.priorityWake:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Negative nice is clamped to 0 demotion; unchanged desiredNice triggers zero wakeups.
+	as.RegisterProcessPriority(10, -15)
+	if as.desiredNice != baseNice || drainWake() {
+		t.Fatalf("negative nice should clamp to baseNice=%d without wakeup, got %d", baseNice, as.desiredNice)
+	}
+
+	// Duplicate Register for an existing group does not overwrite.
+	as.RegisterProcessPriority(10, 15)
+	if as.desiredNice != baseNice || drainWake() {
+		t.Fatalf("duplicate RegisterProcessPriority overwrote group 10: got %d", as.desiredNice)
+	}
+
+	// Demoting group 10 updates desiredNice = min(19, baseNice + 15) = 13 and wakes once.
+	as.SetProcessPriority(10, 15)
+	if as.desiredNice != 13 || !drainWake() {
+		t.Fatalf("SetProcessPriority(10, 15) = %d, want 13 with wakeup", as.desiredNice)
+	}
+	// Redundant SetProcessPriority with same effective value produces zero wakeups.
+	as.SetProcessPriority(10, 15)
+	if drainWake() {
+		t.Fatal("unchanged SetProcessPriority unexpectedly woke priorityWake")
+	}
+
+	// Coalesce burst updates into a single buffered wakeup.
+	as.SetProcessPriority(10, 10)
+	as.SetProcessPriority(10, 19)
+	as.SetProcessPriority(10, 18)
+	if as.desiredNice != 16 || !drainWake() {
+		t.Fatalf("coalesced desiredNice = %d, want 16 with wakeup", as.desiredNice)
+	}
+	if drainWake() {
+		t.Fatal("burst priority updates were not coalesced")
+	}
+
+	// Multiple groups sharing an AddressSpace use the minimum demotion (highest priority).
+	as.RegisterProcessPriority(20, platform.DemotionNice(linux.SCHED_BATCH, 0)) // 5
+	if as.desiredNice != baseNice+5 || !drainWake() {
+		t.Fatalf("multi-group min desiredNice = %d, want %d", as.desiredNice, baseNice+5)
+	}
+	// A lower-priority child (SCHED_IDLE -> 19) cannot further demote the AddressSpace.
+	as.RegisterProcessPriority(30, platform.DemotionNice(linux.SCHED_IDLE, 0)) // 19
+	if as.desiredNice != baseNice+5 || drainWake() {
+		t.Fatalf("lower-priority group demoted AddressSpace to %d", as.desiredNice)
+	}
+
+	// Removing the highest-priority group falls back to the next minimum (group 10 -> 18).
+	as.RemoveProcessPriority(20)
+	if as.desiredNice != 16 || !drainWake() {
+		t.Fatalf("RemoveProcessPriority(20) fallback = %d, want 16", as.desiredNice)
+	}
+	// Removing group 10 leaves only group 30 (19 -> min(19, -2+19) = 17).
+	as.RemoveProcessPriority(10)
+	if as.desiredNice != 17 || !drainWake() {
+		t.Fatalf("RemoveProcessPriority(10) fallback = %d, want 17", as.desiredNice)
+	}
+
+	// Returning to idle pool resets priorityGroups and restores baseNice.
+	as.resetProcessPriority()
+	if as.desiredNice != baseNice || len(as.priorityGroups) != 0 || !drainWake() {
+		t.Fatalf("resetProcessPriority = (nice=%d, groups=%d), want (%d, 0)", as.desiredNice, len(as.priorityGroups), baseNice)
+	}
+
+	// Positive baseNice + demotionNice clamps at maxHostNice (19).
+	asHigh := &AddressSpace{
+		platform:     &Platform{threadPriority: 10},
+		desiredNice:  10,
+		priorityWake: make(chan struct{}, 1),
+	}
+	asHigh.SetProcessPriority(1, 15)
+	if asHigh.desiredNice != maxHostNice {
+		t.Fatalf("clamped desiredNice = %d, want %d", asHigh.desiredNice, maxHostNice)
+	}
+}
+
 func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 	p := newExecutorPool()
 	defer p.beginShutdown()
@@ -380,6 +495,8 @@ func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 	}
 	var _ platform.Platform = (*Platform)(nil)
 	var _ platform.AddressSpace = (*AddressSpace)(nil)
+	var _ platform.ProcessNameObserver = (*AddressSpace)(nil)
+	var _ platform.ProcessPriorityObserver = (*AddressSpace)(nil)
 	var _ platform.Context = (*Context)(nil)
 }
 

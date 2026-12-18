@@ -16,7 +16,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -50,6 +50,8 @@ pub(super) struct State {
     window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
+    /// 当前目标宿主 nice，初值为 `config.base_nice()`，新建 `a64-exec-*` 线程时直接继承。
+    pub current_nice: AtomicI32,
 }
 
 impl State {
@@ -72,6 +74,7 @@ impl State {
             .into_boxed_slice()
             .try_into()
             .unwrap_or_else(|_| unreachable!("exact slot count"));
+        let initial_nice = config.base_nice();
         Ok(Self {
             config,
             protocol,
@@ -91,6 +94,7 @@ impl State {
             window_base,
             window_size,
             wakes: Mutex::new(Vec::new()),
+            current_nice: AtomicI32::new(initial_nice),
         })
     }
 

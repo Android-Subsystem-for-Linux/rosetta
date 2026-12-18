@@ -150,6 +150,7 @@ func (p *executorPool) put(as *AddressSpace) bool {
 		return false
 	}
 	as.resetProcessName()
+	as.resetProcessPriority()
 	as.idleAt = time.Now()
 	p.available = append(p.available, as)
 	p.scheduleIdleSweepLocked()

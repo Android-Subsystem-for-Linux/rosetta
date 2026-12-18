@@ -112,6 +112,16 @@ fn dispatch(executor: &Executor, bytes: &[u8], fds: &mut Vec<OwnedFd>) -> io::Re
                 .map(|()| Vec::new())
                 .map_err(io::Error::other)
         }
+        5 => {
+            if payload.len() != 4 || !fds.is_empty() {
+                return Err(io::Error::other("invalid SetProcessPriority arguments"));
+            }
+            let nice = i32::from_le_bytes(payload.try_into().expect("i32"));
+            executor
+                .set_process_priority(nice)
+                .map(|()| Vec::new())
+                .map_err(io::Error::other)
+        }
         _ => Err(io::Error::other(format!(
             "unknown hosted test operation {op}"
         ))),

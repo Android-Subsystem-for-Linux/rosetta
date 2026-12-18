@@ -9,6 +9,7 @@ mod fixture;
 mod fragmented;
 mod memory;
 mod native;
+mod priority;
 mod regions;
 mod workloads;
 

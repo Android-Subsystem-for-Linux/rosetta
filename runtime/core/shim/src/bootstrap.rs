@@ -42,6 +42,12 @@ pub enum LayoutError {
     Threads { maximum_threads: u32 },
     #[error("执行线程槽号无效: id={id}, maximum_threads={maximum_threads}")]
     ThreadSlot { id: u32, maximum_threads: u32 },
+    #[error("进程优先级越界: nice={nice}, expected={min_nice}..={max_nice}")]
+    ProcessPriority {
+        nice: i32,
+        min_nice: i32,
+        max_nice: i32,
+    },
     #[error(
         "协议文件或调度配置无效: minimum_capacity={minimum_capacity:#x}, protocol_file_offset={protocol_file_offset:#x}, memory_file_id={memory_file_id}, memory_descriptor_id={memory_descriptor_id}, deep_sleep_ticks={deep_sleep_ticks}, thread_priority={thread_priority}"
     )]
@@ -57,6 +63,7 @@ pub enum LayoutError {
 
 impl Bootstrap {
     pub const STUB_START: u64 = STUB_START;
+    pub const MAX_PROCESS_NICE: i32 = 19;
 
     /// 校验 IPC 边界传入的运行时参数；静态布局不变量已由编译期断言保证。
     /// `deep_sleep_ticks == 0` 合法，表示单核或显式关闭亲和自旋。
@@ -96,6 +103,23 @@ impl Bootstrap {
             return Err(LayoutError::ThreadSlot {
                 id,
                 maximum_threads: self.maximum_threads,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn base_nice(&self) -> i32 {
+        self.thread_priority.min(Self::MAX_PROCESS_NICE)
+    }
+
+    /// 校验 `setProcessPriority` 目标 nice：严格限制在 `[base_nice, 19]`，只降不升。
+    pub fn validate_process_priority(&self, nice: i32) -> Result<(), LayoutError> {
+        let min_nice = self.base_nice();
+        if !(min_nice..=Self::MAX_PROCESS_NICE).contains(&nice) {
+            return Err(LayoutError::ProcessPriority {
+                nice,
+                min_nice,
+                max_nice: Self::MAX_PROCESS_NICE,
             });
         }
         Ok(())

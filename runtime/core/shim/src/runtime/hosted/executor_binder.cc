@@ -115,6 +115,12 @@ class RustBnExecutor final : public ::aidl::com::github::asl::abi::executor::BnE
     return ::ndk::ScopedAStatus::ok();
   }
 
+  ::ndk::ScopedAStatus setProcessPriority(int32_t in_nice) override {
+    const uint32_t calling_uid = static_cast<uint32_t>(AIBinder_getCallingUid());
+    state_->set_process_priority(calling_uid, in_nice);
+    return ::ndk::ScopedAStatus::ok();
+  }
+
  private:
   ::rust::Box<EndpointState> state_;
 };
