@@ -85,6 +85,7 @@ func NewRedirect(s *stack.Stack, network string, guest tcpip.FullAddress, protoc
 					log.Warningf("gateway: 为 guest %v 打开到 %v 的 socket: %v", from, host, err)
 					return nil, err
 				}
+				TuneUDPSocketBuffers(peer)
 				return peer, nil
 			},
 			OnSend: func(err error) {

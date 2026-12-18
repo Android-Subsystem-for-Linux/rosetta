@@ -17,8 +17,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
+	"gvisor.dev/gvisor/pkg/tcpip/link/loopback"
 	"gvisor.dev/gvisor/pkg/tcpip/link/nested"
-	"gvisor.dev/gvisor/pkg/tcpip/link/veth"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
@@ -65,8 +65,8 @@ func familyOf(address netip.Addr) *family {
 
 const (
 	gatewayNIC tcpip.NICID = 1
-	// eth0 的网络层 MTU 与 Linux、gVisor 的 veth 相同。TCP 以 GSO 包穿过
-	// veth，吞吐不受它限制；UDP 应用按它选择报文大小。
+	// eth0 的网络层 MTU 为 1500。TCP 以 64 KiB GSO 超级包穿过 memLinkPair，
+	// 吞吐不受它限制；UDP 应用按它选择报文大小。
 	mtu        = 1500
 	defaultTTL = 64
 )
@@ -74,7 +74,7 @@ const (
 // limitedLog 记录 guest 流量能够反复触发的告警。
 var limitedLog = log.BasicRateLimitedLogger(time.Minute)
 
-// Gateway 是一个容器的 NAT 网关：同进程内的独立 netstack 经 veth 连到
+// Gateway 是一个容器的 NAT 网关：同进程内的独立 netstack 经 memLinkPair 连到
 // guest 的 eth0，混杂模式接收发往任意地址的包，并以对端地址回包。
 type Gateway struct {
 	stack *stack.Stack
@@ -96,11 +96,25 @@ type Gateway struct {
 	ping      datagramNAT
 	dnsSlots  chan struct{}
 	listeners []io.Closer
+	policy    atomic.Pointer[PolicyFunc]
 }
 
-// Attach 在 guest 中创建 eth0，经新建的网关出网并打开发布端口。
-// Close 释放网关，guest 中的 eth0 随之移除。
-func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
+// PolicyFunc 按入口 NIC、源地址与目的地址判定网关对包的处理方式。
+type PolicyFunc func(nic tcpip.NICID, src, dst netip.Addr) Destination
+
+// Stack 返回底层 gVisor 协议栈，供多网桥模式直接注册各网桥逻辑 NIC 与代理拨号。
+func (g *Gateway) Stack() *stack.Stack { return g.stack }
+
+// SetPolicy 替换网关的目的地址分类策略，线程安全。
+func (g *Gateway) SetPolicy(fn PolicyFunc) {
+	if fn == nil {
+		g.policy.Store(nil)
+		return
+	}
+	g.policy.Store(&fn)
+}
+
+func newBaseGateway() (*Gateway, error) {
 	var limit unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
 		return nil, fmt.Errorf("gateway: 读取描述符限制: %w", err)
@@ -108,7 +122,7 @@ func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
 	g := &Gateway{
 		stack: stack.New(stack.Options{
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
-			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
+			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
 			// 网关栈不进入 checkpoint，它关闭的端点不能留在随内核保存的
 			// 全局 dangling 集合里。
 			ExcludeFromSave: true,
@@ -121,14 +135,66 @@ func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
 	g.tcp.init(g)
 	g.udp.init(g, true, g.deliverUDP)
 	g.ping.init(g, false, g.deliverEchoReply)
+	return g, nil
+}
 
-	guestLink, gatewayLink := veth.NewPair(mtu, veth.DefaultBacklogSize)
+// NewBridgeGateway 创建面向 engine 多网桥织网的单一外部网关栈：通过内部
+// loopback NIC 持有 10.0.2.3 / fd00::3 应答 DNS，并由调用方为每个 Docker
+// 网桥注册逻辑 NIC（开启混杂与源地址伪装）及动态隔离策略。
+func NewBridgeGateway() (*Gateway, error) {
+	g, err := newBaseGateway()
+	if err != nil {
+		return nil, err
+	}
+	s := g.stack
+	dnsNIC := s.NextNICID()
+	if err := s.CreateNICWithOptions(dnsNIC, ethernet.NewWithNetworkMTU(loopback.New()), stack.NICOptions{Name: "dns0"}); err != nil {
+		g.Close()
+		return nil, fmt.Errorf("gateway: 创建内部 DNS 网卡: %v", err)
+	}
+	for _, lo := range []tcpip.ProtocolAddress{
+		{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: netip.MustParsePrefix("127.0.0.1/8")},
+		{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: netip.MustParsePrefix("::1/128")},
+	} {
+		if err := s.AddProtocolAddress(dnsNIC, lo, stack.AddressProperties{}); err != nil {
+			g.Close()
+			return nil, fmt.Errorf("gateway: DNS 回环地址 %v: %v", lo.AddressWithPrefix, err)
+		}
+		s.AddRoute(tcpip.Route{Destination: lo.AddressWithPrefix.Masked(), NIC: dnsNIC})
+	}
+	for _, f := range families {
+		dns := tcpip.ProtocolAddress{Protocol: f.protocol, AddressWithPrefix: tcpip.FullPrefix(f.dns)}
+		if err := s.AddProtocolAddress(dnsNIC, dns, stack.AddressProperties{PEB: stack.NeverPrimaryEndpoint}); err != nil {
+			g.Close()
+			return nil, fmt.Errorf("gateway: DNS 地址 %v: %v", dns.AddressWithPrefix, err)
+		}
+		s.AddRoute(tcpip.Route{Destination: dns.AddressWithPrefix.Masked(), NIC: dnsNIC})
+	}
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, g.tcp.handle)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, g.handleUDP)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, g.handleEcho)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber6, g.handleEcho)
+	if err := g.serveDNS(); err != nil {
+		g.Close()
+		return nil, err
+	}
+	return g, nil
+}
+
+// Attach 在 guest 中创建 eth0，经新建的网关出网并打开发布端口。
+// Close 释放网关，guest 中的 eth0 随之移除。
+func Attach(guest *stack.Stack, ports []Port) (*Gateway, error) {
+	g, err := newBaseGateway()
+	if err != nil {
+		return nil, err
+	}
+	guestLink, gatewayLink := newMemLinkPair(mtu)
 	if err := g.stack.CreateNICWithOptions(gatewayNIC, ethernet.NewWithNetworkMTU(gatewayLink), stack.NICOptions{Name: "gateway"}); err != nil {
 		gatewayLink.Close()
 		g.stack.Destroy()
 		return nil, fmt.Errorf("gateway: 创建网关网卡: %v", err)
 	}
-	// 此后 veth 归网关栈所有，Close 一并关闭两端。
+	// 此后内存链路归网关栈所有，Close 一并关闭两端。
 	if err := g.configure(); err != nil {
 		g.Close()
 		return nil, err
@@ -191,7 +257,7 @@ func attachGuest(guest *stack.Stack, link stack.LinkEndpoint) error {
 }
 
 // externalLink 是 eth0 的 guest 端。对端网关不进入 checkpoint，因此去掉
-// veth 的保存能力：经 eth0 的连接在恢复时终止，与上游的 fdbased 网卡一致。
+// memLink 的保存能力：经 eth0 的连接在恢复时终止，与上游的 fdbased 网卡一致。
 type externalLink struct {
 	nested.Endpoint
 }
@@ -265,41 +331,63 @@ func (g *Gateway) now() time.Duration {
 	return time.Since(g.epoch)
 }
 
-// destination 是网关对一个目的地址的处理方式。
-type destination int
+// Destination 是网关对一个目的地址的处理方式。
+type Destination int
 
 const (
-	// external 经 Android socket 转发。
-	external destination = iota
-	// local 是网关自己的地址，由网关栈按普通主机应答。
-	local
-	// unroutable 像路由器丢弃不可转发的地址那样静默丢弃。
-	unroutable
+	// DestExternal 经 Android socket 转发。
+	DestExternal Destination = iota
+	// DestLocal 是网关或宿主自己的地址，由网关栈按普通主机应答。
+	DestLocal
+	// DestUnroutable 像路由器丢弃不可转发的地址那样静默丢弃。
+	DestUnroutable
 )
 
-func classify(address netip.Addr) destination {
+func (g *Gateway) classifyPacket(nic tcpip.NICID, src, dst netip.Addr) Destination {
+	if fn := g.policy.Load(); fn != nil {
+		return (*fn)(nic, src, dst)
+	}
+	return classify(dst)
+}
+
+func (g *Gateway) routerAddr(nic tcpip.NICID, v6 bool) netip.Addr {
+	proto := ipv4.ProtocolNumber
+	fallback := ipv4Family.router
+	if v6 {
+		proto = ipv6.ProtocolNumber
+		fallback = ipv6Family.router
+	}
+	if nic != 0 {
+		if addr, err := g.stack.GetMainNICAddress(nic, proto); err == nil && addr.Addr().IsValid() {
+			return addr.Addr()
+		}
+	}
+	return fallback
+}
+
+// IsMartian 判断 address 是否属于不出本地网络的保留/回环/链路本地/组播地址段。
+func IsMartian(address netip.Addr) bool {
+	if address.Is6() {
+		return address == header.IPv6Any || header.IsV6LoopbackAddress(address) || header.IsV6LinkLocalUnicastAddress(address) ||
+			header.IsV6MulticastAddress(address) || header.IsV4MappedAddress(address)
+	}
+	b := address.As4()
+	return b[0] == 0 || b[0] == 127 || b[0] >= 224 || (b[0] == 169 && b[1] == 254)
+}
+
+func classify(address netip.Addr) Destination {
 	f := familyOf(address)
 	subnet := f.guest.Masked()
 	switch {
 	case address == f.router || address == f.dns:
-		return local
+		return DestLocal
 	case subnet.Contains(address):
-		return unroutable
+		return DestUnroutable
 	}
-	if f == &ipv6Family {
-		// 未指定、回环、链路本地、组播与 IPv4 映射地址不出本地网络。
-		if address == header.IPv6Any || header.IsV6LoopbackAddress(address) || header.IsV6LinkLocalUnicastAddress(address) ||
-			header.IsV6MulticastAddress(address) || header.IsV4MappedAddress(address) {
-			return unroutable
-		}
-		return external
+	if IsMartian(address) {
+		return DestUnroutable
 	}
-	// 0/8、127/8、169.254/16、组播与保留段（含受限广播）不出本地网络。
-	b := address.As4()
-	if b[0] == 0 || b[0] == 127 || b[0] >= 224 || (b[0] == 169 && b[1] == 254) {
-		return unroutable
-	}
-	return external
+	return DestExternal
 }
 
 // unreachable 是路由器为 Android socket 的错误回给 guest 的 ICMP 不可达原因。

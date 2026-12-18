@@ -38,17 +38,28 @@ func (r *Runtime) Connect(caller context.Context, network string, address netip.
 	if err != nil {
 		return -1, err
 	}
-	s := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack).Stack
-	remote := tcpip.FullAddress{Addr: address.Addr(), Port: address.Port()}
 	var fd int
 	var relay func()
-	switch network {
-	case "tcp":
-		fd, relay, err = r.connectTCP(ctx, s, remote)
-	case "udp":
-		fd, relay, err = connectUDP(ctx, s, remote, address.Addr())
-	default:
-		err = fmt.Errorf("不支持 %q 网络", network)
+	if ns, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack); ok {
+		s := ns.Stack
+		remote := tcpip.FullAddress{Addr: address.Addr(), Port: address.Port()}
+		switch network {
+		case "tcp":
+			fd, relay, err = r.connectTCP(ctx, s, remote)
+		case "udp":
+			fd, relay, err = connectUDP(ctx, s, remote, address.Addr())
+		default:
+			err = fmt.Errorf("不支持 %q 网络", network)
+		}
+	} else {
+		switch network {
+		case "tcp":
+			fd, relay, err = connectHostTCP(ctx, address)
+		case "udp":
+			fd, relay, err = connectHostUDP(ctx, address)
+		default:
+			err = fmt.Errorf("不支持 %q 网络", network)
+		}
 	}
 	if err != nil {
 		finish()
@@ -94,9 +105,38 @@ func connectUDP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress, a
 	return fd, func() { relayDatagrams(ctx, host, guest) }, nil
 }
 
+func connectHostTCP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
+	dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	raw, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", address.String())
+	cancel()
+	if err != nil {
+		return -1, nil, err
+	}
+	target := raw.(*net.TCPConn)
+	host, fd, err := socketPair(unix.SOCK_STREAM)
+	if err != nil {
+		_ = target.Close()
+		return -1, nil, err
+	}
+	return fd, func() { gateway.RelayHost(ctx, host, target) }, nil
+}
+
+func connectHostUDP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
+	target, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(address))
+	if err != nil {
+		return -1, nil, err
+	}
+	host, fd, err := socketPair(unix.SOCK_SEQPACKET)
+	if err != nil {
+		_ = target.Close()
+		return -1, nil, err
+	}
+	return fd, func() { relayDatagrams(ctx, host, target) }, nil
+}
+
 // relayDatagrams copies datagrams both ways until the caller closes its end,
 // which reads as an empty message, or ctx ends.
-func relayDatagrams(ctx context.Context, host *net.UnixConn, guest *gonet.UDPConn) {
+func relayDatagrams(ctx context.Context, host *net.UnixConn, guest net.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = host.Close() })
 	defer stop()
 	var replies sync.WaitGroup

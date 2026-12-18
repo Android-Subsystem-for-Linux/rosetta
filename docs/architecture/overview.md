@@ -115,7 +115,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | TTY 降级不做 | 宿主拒绝的 ioctl 原样返回错误 |
 | 地址窗口 336 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口大小受宿主 VA 中最大连续空洞限制；实验性的 `io_uring` 与 `nftables` 保持关闭 |
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
-| 网络 | 远端 ICMP 错误不转发，traceroute 不可用；DNS 只答 A、AAAA 与 PTR，见[容器网络](../subsystems/kernel/network.md#限制) |
+| 网络 | `sandbox` / `bridge` 模式下远端 ICMP 错误不转发（traceroute 不可用），DNS 只答 A、AAAA 与 PTR；`host` 模式直通宿主内核网络栈但不可 checkpoint 且无特权端口，见[容器网络](../subsystems/kernel/network.md#限制)与[网络性能与开销](../results/network.md) |
 | fork 成本 | 无空闲 executor 时要等 Android 创建进程；复用仍有映射与页管理成本。并发 fork 结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | 容器 rootfs/overlay 启用 `Exclusive` 内存缓存（按 `state.attrEpoch` O(1) 校验），常规 `create(0:0)`/`unlink`/`rename(nlink=1)` 零 `flock`；但 `Shared` bind 挂载仍需逐级重验宿主路径，超出工作集的冷遍历及非默认 owner/硬链接操作仍有桶锁与元数据合成成本，见[宿主文件系统性能](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |

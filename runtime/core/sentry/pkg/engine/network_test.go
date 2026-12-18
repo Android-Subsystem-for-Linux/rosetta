@@ -45,12 +45,12 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 		t.Fatalf("multi-container annotation = %q, want true", got)
 	}
 
-	// Host-network container uses sandbox gateway and enables multi-container mode.
+	// Host-network container uses hostinet and enables multi-container mode.
 	hostSpec, shared, err := sentrySpec(marshalSpec(t, specs.LinuxNamespace{Type: specs.PIDNamespace}), "", "moby:host")
 	if err != nil {
 		t.Fatalf("host network spec: %v", err)
 	}
-	if shared != (sharedNamespaces{}) || hostSpec.Annotations[gateway.NetworkAnnotation] != "sandbox" {
+	if shared != (sharedNamespaces{}) || hostSpec.Annotations[gateway.NetworkAnnotation] != "host" {
 		t.Fatalf("host network spec = (%+v, %q)", shared, hostSpec.Annotations[gateway.NetworkAnnotation])
 	}
 

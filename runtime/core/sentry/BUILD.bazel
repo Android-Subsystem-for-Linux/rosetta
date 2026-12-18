@@ -122,6 +122,7 @@ android_elf_audit(
 
 _LINT_TARGETS = [
     "//contracts/abi/hosted",
+    "//contracts/abi/netring",
     "//runtime/core/sentry/assets",
     "//runtime/core/sentry/bind",
     "//runtime/core/sentry/pkg/engine",
@@ -131,6 +132,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/hosted/files",
     "//runtime/core/sentry/pkg/hosted/goasync",
     "//runtime/core/sentry/pkg/hosted/host",
+    "//runtime/core/sentry/pkg/hosted/netring",
     "//runtime/core/sentry/pkg/hosted/proxy",
     "//runtime/core/sentry/pkg/logcat",
     "//runtime/core/sentry/pkg/proctitle",

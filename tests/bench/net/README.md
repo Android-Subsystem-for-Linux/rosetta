@@ -15,10 +15,11 @@
 |---|---|---|
 | `native_lo` | Android 宿主 `127.0.0.1` 对打 | Android Linux 内核 TCP/IP 原生基准 |
 | `guest_lo` | 容器内部 `127.0.0.1` 对打 | ASL syscall + 单层 guest netstack |
-| `sandbox_to_host` | `--network host` 容器 ↔ 宿主非回环本机 IP | 容器内网栈 + `veth`/网关栈 + 宿主内核 |
-| `bridge_to_host` | Docker 缺省 `bridge` 容器 ↔ 宿主非回环本机 IP | 跨进程链路 + `engine` 桥转发/NAT + 网关 + 宿主内核 |
-| `bridge_c2c` | Docker 缺省 `bridge` 容器 B ↔ 容器 A | 跨进程链路 + `engine` 二层交换 |
-| `host_to_bridge_pub` | Android 宿主 ↔ `-p` 发布端口 → `bridge` 容器 | 端口代理入站与跨进程链路 |
+| `host_to_host` | `--network host` 容器（`hostinet`）↔ 宿主非回环本机 IP | ASL syscall + `hostinet` 宿主内核直通 |
+| `sandbox_to_host` | `dev.gvisor.flag.network=sandbox` 容器 ↔ 宿主非回环本机 IP | 容器内网栈 + `memLinkPair`/网关栈 + 宿主内核 |
+| `bridge_to_host` | Docker 缺省 `bridge` 容器 ↔ 宿主非回环本机 IP | `netring` 跨进程共享环 + 扁平化 L2/单一网关栈 + 宿主内核 |
+| `bridge_c2c` | Docker 缺省 `bridge` 容器 B ↔ 容器 A | `netring` 跨进程共享环 + `engine` L2 FDB 直拷 |
+| `host_to_bridge_pub` | Android 宿主 ↔ `-p` 发布端口 → `bridge` 容器 | 单一网关栈端口代理入站与 `netring` 共享环 |
 
 ## 运行方式
 
@@ -30,9 +31,9 @@ bazel run --config=local //tools/device -- netbench --serial <真机序列号>
 
 常用参数：
 
-- `--paths LIST`：逗号分隔的路径子集，缺省 `all`（按上述 6 条路径依次运行）。
+- `--paths LIST`：逗号分隔的路径子集，缺省 `all`（按上述 7 条路径依次运行）。
 - `--duration N`：单项持续秒数，缺省 `5`；`--crr-duration N`：`TCP_CRR` 持续秒数，缺省 `3`。
 - `--rounds N`：重复轮数，缺省 `1`；多轮时汇总取中位数。
-- `--cpu-profile` / `--no-cpu-profile`：是否在 `sandbox_to_host`、`bridge_to_host`、`bridge_c2c` 的 TCP TX 期间采集 `dockerd` / `runsc-sandbox` / `executor` 的分进程 `user%` / `sys%` CPU 占比，缺省启用（`--cpu-profile`）。
+- `--cpu-profile` / `--no-cpu-profile`：是否在 `host_to_host`、`sandbox_to_host`、`bridge_to_host`、`bridge_c2c` 的 TCP TX 期间采集 `dockerd` / `runsc-sandbox` / `executor` 的分进程 `user%` / `sys%` CPU 占比，缺省启用（`--cpu-profile`）。
 
 报告输出到 `tests/build/reports/netbench-<时间>/`（包含 `identity.json`、每项原始日志、`results.json` 与 `summary.md`）；退出时自动清理所有临时容器与设备临时目录。

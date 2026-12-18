@@ -23,7 +23,7 @@ flowchart TB
     Call --> RustAsync["Kotlin ↔ Rust（Tokio 异步 UniFFI 0.33）<br/>libasl.audio.so · libasl.display.so"]
     Call --> NdkB["Go ↔ Rust 直连（AIDL NDK Binder）<br/>BpExecutor ↔ BnExecutor（IExecutor）"]
     Proto["contracts/proto/asl/"] --> Go & RustSync & RustAsync
-    Abi["contracts/abi/{shim,hosted,executor,kms,video,input}/"] --> Go & RustSync & RustAsync & NdkB
+    Abi["contracts/abi/{shim,hosted,netring,executor,kms,video,input}/"] --> Go & RustSync & RustAsync & NdkB
 ```
 
 ---
@@ -60,7 +60,7 @@ flowchart TB
 | 进程与 exec | `ExecAsync`、`ProcessesAsync`、`StatsAsync`、`MemoryUsageAsync`（`suspend`） | 使用 `contracts/proto/asl/hosted/bindings.proto` 编码字节（`ExecRequest`、`ProcessList`、`ContainerStats`、`MemoryUsage`）；`Processes` 复用 gVisor `control.Processes` 不暂停 guest；`ExecSession.WaitExitAsync` 挂起等待退出码 |
 | cgroup 与文件 | `ReadCgroupControl` / `WriteCgroupControl` / `UpdatePidsLimit`（Go 侧同步，`SentryControl` 为 `suspend`）；`StatPathAsync` / `ArchivePathAsync` / `ExtractToDirAsync`（`suspend`） | cgroup 传字符串与 `int64`（见[cgroup 控制](../kernel/capabilities.md#cgroup-控制)）；文件操作传容器路径、管道 FD（Kotlin `detachFd` 移交 Go）与 `ExtractOptions` bytes，返回 `PathStat` / `FileOpResult` bytes |
 | 流式导出与跟踪 | `ReadFile` / `DumpStacks` / `Profile` / `MetricMetadata` / `ExportMetrics` / `TraceMetadata` / `StreamTrace`（同步建链）；`CreateTrace` / `ListTrace` / `DeleteTrace`（同步） | 流式方法返回 `StreamDescriptors` 两个 FD，由 Kotlin `adoptFd` 构造 [`SharedReadableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel)；trace 使用 `trace.proto` 的 `TraceCreateRequest` / `TraceSessionList` |
-| 网络与转发 | `ConnectAsync`（`suspend`）；`Redirect` / `AddNetworkInterface` / `RemoveNetworkInterface` / `AddRoute` / `RemoveRoute`（同步） | `ConnectAsync` 连上后才交付 Unix socket FD（中途取消立即关闭）；网卡与路由传 `NetworkInterface`/`Route` bytes 与 `link` FD（出错时 Go 关闭 `link`），语义见[连接与转发](../kernel/network.md#连接与转发)与[加入的网卡](../kernel/network.md#加入的网卡) |
+| 网络与转发 | `ConnectAsync`（`suspend`）；`Redirect` / `AddNetworkInterface` / `RemoveNetworkInterface` / `AddRoute` / `RemoveRoute`（同步） | `ConnectAsync` 连上后才交付 Unix socket FD（中途取消立即关闭）；网卡传 `NetworkInterface` bytes 与三枚 `netring` FD（`ringMemFD`/`txEventFD`/`rxEventFD`，出错时 Go 关闭全部三枚 FD），路由传 `Route` bytes，语义见[连接与转发](../kernel/network.md#连接与转发)与[加入的网卡](../kernel/network.md#加入的网卡) |
 | 能力与诊断 | `ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`（同步） | 返回 `ExecutorUsageSnapshot`、`CpuFeatures`、`SyscallCompatibility` 编码字节（`ExecutorPhase` 仅接受 `ACTIVE`/`CLEANING`/`IDLE`/`RETIRING`） |
 
 #### `EngineStartAsync`
@@ -99,7 +99,7 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 
 ### 二进制 ABI 契约与代码生成工具
 
-跨组件二进制/线协议 ABI 统一维护在 `contracts/abi/{shim,hosted,executor,kms,video,input}/`，由专用代码生成工具在构建期单向同步：
+跨组件二进制/线协议 ABI 统一维护在 `contracts/abi/{shim,hosted,netring,executor,kms,video,input}/`，由专用代码生成工具或跨进程共享模块在构建期单向同步：
 
 - **Go ↔ Kotlin**：`tools/gobind-bazel` + `tools/goexport` 驱动绑定并生成 `goasync` 协程适配器；
 - **Rust ↔ Kotlin**：`tools/uniffi-bindgen` 驱动 5 个原生 Rust 库生成 Kotlin 绑定；

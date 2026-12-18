@@ -15,6 +15,7 @@ _T = TypeVar("_T")
 NETBENCH_ALL_PATHS: tuple[str, ...] = (
     "native_lo",
     "guest_lo",
+    "host_to_host",
     "sandbox_to_host",
     "bridge_to_host",
     "bridge_c2c",

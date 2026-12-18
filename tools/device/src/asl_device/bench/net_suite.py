@@ -50,7 +50,10 @@ class NetBenchHost(Protocol):
     def native_exec(self) -> NetBenchExecFn: ...
     def container_exec(self, cid: str) -> NetBenchExecFn: ...
     def start_sleep_container(
-        self, network_mode: str, port_bindings: Mapping[str, Any] | None = None
+        self,
+        network_mode: str,
+        port_bindings: Mapping[str, Any] | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> str: ...
 
 
@@ -162,6 +165,9 @@ def _run_published_port_suite(host: NetBenchHost, round_idx: int) -> NetBenchPat
         host.docker.remove_container(cid)
 
 
+_SANDBOX_ANNOTATIONS: Mapping[str, str] = {"dev.gvisor.flag.network": "sandbox"}
+
+
 def run_netbench_path(host: NetBenchHost, path_name: str, round_idx: int) -> NetBenchPathResult:
     print(f"\n=== netbench [{path_name}] round {round_idx} ===", file=sys.stderr)
     if path_name == "native_lo":
@@ -174,7 +180,9 @@ def run_netbench_path(host: NetBenchHost, path_name: str, round_idx: int) -> Net
             host.stop_host_servers()
     assert host.docker is not None
     if path_name == "guest_lo":
-        cid = host.start_sleep_container("host")
+        # Use sandbox netstack so eth0 satisfies glibc AI_ADDRCONFIG in netperf
+        # while all traffic runs over netstack 127.0.0.1.
+        cid = host.start_sleep_container("host", annotations=_SANDBOX_ANNOTATIONS)
         try:
             _start_container_servers(host.docker, cid, "127.0.0.1", 15211, 12871)
             return _SuiteRunner(host, path_name, round_idx, host.container_exec(cid)).run_full(
@@ -182,11 +190,12 @@ def run_netbench_path(host: NetBenchHost, path_name: str, round_idx: int) -> Net
             )
         finally:
             host.docker.remove_container(cid)
-    if path_name in ("sandbox_to_host", "bridge_to_host"):
-        net_mode = "host" if path_name == "sandbox_to_host" else "bridge"
+    if path_name in ("host_to_host", "sandbox_to_host", "bridge_to_host"):
+        net_mode = "bridge" if path_name == "bridge_to_host" else "host"
+        ann = _SANDBOX_ANNOTATIONS if path_name == "sandbox_to_host" else None
         host.start_host_servers(host.host_local_ip, 15202, 12866)
         try:
-            cid = host.start_sleep_container(net_mode)
+            cid = host.start_sleep_container(net_mode, annotations=ann)
             try:
                 return _SuiteRunner(host, path_name, round_idx, host.container_exec(cid)).run_full(
                     host.host_local_ip, 15202, 12866
@@ -228,10 +237,15 @@ def _sample_app_ticks(host: NetBenchHost) -> dict[int, ProcTick]:
 
 
 def _profile_one_tcp(
-    host: NetBenchHost, net_mode: str, server_ip: str, port: int, dur: str
+    host: NetBenchHost,
+    net_mode: str,
+    server_ip: str,
+    port: int,
+    dur: str,
+    annotations: Mapping[str, str] | None = None,
 ) -> NetBenchCPUProfile:
     assert host.docker is not None
-    cid = host.start_sleep_container(net_mode)
+    cid = host.start_sleep_container(net_mode, annotations=annotations)
     try:
         before = _sample_app_ticks(host)
         t0 = time.monotonic()
@@ -255,16 +269,21 @@ def collect_netbench_cpu_profiles(host: NetBenchHost) -> dict[str, NetBenchCPUPr
     assert host.docker is not None
     profiles: dict[str, NetBenchCPUProfile] = {}
     dur = str(max(host.duration, 5))
-    if "sandbox_to_host" in host.paths or "bridge_to_host" in host.paths:
+    if (
+        "host_to_host" in host.paths
+        or "sandbox_to_host" in host.paths
+        or "bridge_to_host" in host.paths
+    ):
         host.start_host_servers(host.host_local_ip, 15202, 12866)
         try:
-            for path_name, net_mode in (
-                ("sandbox_to_host", "host"),
-                ("bridge_to_host", "bridge"),
+            for path_name, net_mode, ann in (
+                ("host_to_host", "host", None),
+                ("sandbox_to_host", "host", _SANDBOX_ANNOTATIONS),
+                ("bridge_to_host", "bridge", None),
             ):
                 if path_name in host.paths:
                     profiles[f"{path_name}_tcp_tx"] = _profile_one_tcp(
-                        host, net_mode, host.host_local_ip, 15202, dur
+                        host, net_mode, host.host_local_ip, 15202, dur, annotations=ann
                     )
         finally:
             host.stop_host_servers()

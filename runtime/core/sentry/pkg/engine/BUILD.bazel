@@ -32,6 +32,7 @@ go_library(
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/engine/internal/network",
         "//runtime/core/sentry/pkg/hosted/goasync",
+        "//runtime/core/sentry/pkg/hosted/netring",
         "//runtime/core/sentry/pkg/logcat",
         "//runtime/core/sentry/pkg/proctitle",
         "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",

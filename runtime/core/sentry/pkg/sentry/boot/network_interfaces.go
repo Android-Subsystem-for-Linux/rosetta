@@ -7,11 +7,11 @@ import (
 	"net/netip"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
-	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -88,29 +88,30 @@ func protocolOf(address netip.Addr) tcpip.NetworkProtocolNumber {
 	return ipv6.ProtocolNumber
 }
 
-// hostLink is an interface that AddNetworkInterface created on a link from
+// hostLink is an interface that AddNetworkInterface created on a netring from
 // the caller.
 type hostLink struct {
 	nic      tcpip.NICID
 	endpoint stack.LinkEndpoint
-	fd       int
 }
 
-func (r *Runtime) rootStack() *stack.Stack {
-	return r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack).Stack
+func (r *Runtime) rootStack() (*stack.Stack, error) {
+	ns, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack)
+	if !ok {
+		return nil, fmt.Errorf("boot: host 网络模式不支持修改容器网络栈: %w", unix.EOPNOTSUPP)
+	}
+	return ns.Stack, nil
 }
 
-// AddNetworkInterface creates iface in the initial network namespace on link,
-// a connected SOCK_DGRAM socket whose datagrams are Ethernet frames, and
-// routes the subnet of each address to it, as Linux does for a new address.
-// The Runtime owns link from the call. A datagram socket stays quiet when its
-// peer closes, where a SOCK_SEQPACKET socket would keep fdbased reading
-// end-of-file.
-func (r *Runtime) AddNetworkInterface(iface NetworkInterface, link int) error {
+// AddNetworkInterface creates iface in the initial network namespace on fds,
+// a sealed memfd netring and bidirectional eventfds, and routes the subnet of
+// each address to it, as Linux does for a new address. The Runtime owns fds
+// from the call.
+func (r *Runtime) AddNetworkInterface(iface NetworkInterface, fds netring.RingFDs) error {
 	owned := false
 	defer func() {
 		if !owned {
-			_ = unix.Close(link)
+			netring.CloseFDs(fds)
 		}
 	}()
 	r.mu.Lock()
@@ -118,31 +119,31 @@ func (r *Runtime) AddNetworkInterface(iface NetworkInterface, link int) error {
 	if r.closed.Load() {
 		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
 	}
-	s := r.rootStack()
+	s, err := r.rootStack()
+	if err != nil {
+		return err
+	}
 	if _, ok := nicByName(s, iface.Name); ok {
 		return fmt.Errorf("boot: 容器 %q 已有网卡 %s: %w", r.ID, iface.Name, unix.EEXIST)
 	}
-	endpoint, err := fdbased.New(&fdbased.Options{
-		FDs:            []int{link},
-		MTU:            iface.MTU,
-		EthernetHeader: true,
-		Address:        iface.MAC,
-		// The peer is a netstack that computed the checksums, as the host
-		// kernel is for the veth links of runsc.
-		RXChecksumOffload:  true,
-		PacketDispatchMode: fdbased.RecvMMsg,
+	endpoint, err := netring.NewEndpoint(netring.Options{
+		FDs:         fds,
+		Role:        netring.RolePeer,
+		MTU:         iface.MTU,
+		LinkAddress: iface.MAC,
+		HostGSO:     true,
 	})
 	if err != nil {
-		return fmt.Errorf("boot: 网卡 %s 的链路 FD %d: %w", iface.Name, link, err)
+		return fmt.Errorf("boot: 网卡 %s 的 netring: %w", iface.Name, err)
 	}
+	owned = true
 	id := s.NextNICID()
 	if err := s.CreateNICWithOptions(id, endpoint, stack.NICOptions{Name: iface.Name, DeliverLinkPackets: true}); err != nil {
 		endpoint.Close()
 		endpoint.Wait()
 		return fmt.Errorf("boot: 创建网卡 %s: %v", iface.Name, err)
 	}
-	owned = true
-	added := hostLink{nic: id, endpoint: endpoint, fd: link}
+	added := hostLink{nic: id, endpoint: endpoint}
 	for _, address := range iface.Addresses {
 		if err := s.AddProtocolAddress(id, address, stack.AddressProperties{}); err != nil {
 			removeLink(s, added)
@@ -169,23 +170,33 @@ func (r *Runtime) RemoveNetworkInterface(name string) error {
 	if !ok {
 		return fmt.Errorf("boot: 容器 %q 没有加入的网卡 %s: %w", r.ID, name, unix.ENODEV)
 	}
+	s, err := r.rootStack()
+	if err != nil {
+		return err
+	}
 	delete(r.links, name)
-	removeLink(r.rootStack(), link)
+	removeLink(s, link)
 	return nil
 }
 
-// removeLink removes the NIC of link and closes its FD once the endpoint no
-// longer reads it.
+// removeLink removes the NIC of link and waits until its netring endpoint
+// finishes unmapping and closing its descriptors.
 func removeLink(s *stack.Stack, link hostLink) {
 	_ = s.RemoveNIC(link.nic) // Only fails for an unknown NIC, which the stack has already dropped.
 	link.endpoint.Wait()
-	_ = unix.Close(link.fd)
 }
 
 // removeLinksLocked removes every added interface when the Runtime closes.
 func (r *Runtime) removeLinksLocked() {
+	if len(r.links) == 0 {
+		return
+	}
+	s, err := r.rootStack()
+	if err != nil {
+		return
+	}
 	for name, link := range r.links {
-		removeLink(r.rootStack(), link)
+		removeLink(s, link)
 		delete(r.links, name)
 	}
 }
@@ -198,7 +209,10 @@ func (r *Runtime) AddRoute(route Route) error {
 	if r.closed.Load() {
 		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
 	}
-	s := r.rootStack()
+	s, err := r.rootStack()
+	if err != nil {
+		return err
+	}
 	entry, err := r.routeEntry(s, route)
 	if err != nil {
 		return err
@@ -219,7 +233,10 @@ func (r *Runtime) RemoveRoute(route Route) error {
 	if r.closed.Load() || r.Kernel == nil {
 		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
 	}
-	s := r.rootStack()
+	s, err := r.rootStack()
+	if err != nil {
+		return err
+	}
 	entry, err := r.routeEntry(s, route)
 	if err != nil {
 		return err

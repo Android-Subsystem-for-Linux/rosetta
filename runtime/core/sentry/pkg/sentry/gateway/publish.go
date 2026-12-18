@@ -45,16 +45,15 @@ func (g *Gateway) publish(ports []Port) error {
 			}
 			g.listeners = append(g.listeners, conn)
 			udpConn := conn.(*net.UDPConn)
+			TuneUDPSocketBuffers(udpConn)
 			published := NewUDPForwarder(UDPForwarderConfig{
 				Epoch: g.epoch,
 				Spawn: g.spawn,
-				Read: func(buf []byte) (int, netip.AddrPort, error) {
-					size, from, err := udpConn.ReadFromUDPAddrPort(buf)
-					if err != nil && !errors.Is(err, net.ErrClosed) {
+				ReadBatch: NewUDPBatchReader(udpConn, func(err error) {
+					if !errors.Is(err, net.ErrClosed) {
 						log.Warningf("gateway: 发布端口 %v 停止: %v", udpConn.LocalAddr(), err)
 					}
-					return size, from, err
-				},
+				}),
 				Write: func(buf []byte, key netip.AddrPort, _ net.Conn) {
 					if _, err := udpConn.WriteToUDPAddrPort(buf, key); err != nil {
 						log.Debugf("gateway: 应答 %v: %v", key, err)
@@ -157,8 +156,10 @@ type UDPForwarderConfig struct {
 	IdleTimeout time.Duration
 	// Spawn 启动应答转发 goroutine；返回 false 表示正在关闭。为空时直接 go fn()。
 	Spawn func(func()) bool
-	// Read 从监听侧读取一个数据报，返回字节数、来源地址与错误。
+	// Read 从监听侧读取一个数据报，返回字节数、来源地址与错误（未提供 ReadBatch 时使用）。
 	Read func([]byte) (int, netip.AddrPort, error)
+	// ReadBatch 批量读取监听侧数据报（如 recvmmsg），优先于 Read。
+	ReadBatch func(deliver func(UDPPacket)) error
 	// Write 将对端应答发回来源地址，同时传入对应的 peer 连接供携带每连接元数据。
 	Write func(buf []byte, key netip.AddrPort, peer net.Conn)
 	// Dial 为新来源建立对端连接；在 Serve 的同一 goroutine 中调用。
@@ -175,6 +176,7 @@ type UDPForwarder struct {
 	idleTimeout time.Duration
 	spawn       func(func()) bool
 	read        func([]byte) (int, netip.AddrPort, error)
+	readBatch   func(func(UDPPacket)) error
 	write       func([]byte, netip.AddrPort, net.Conn)
 	dial        func(netip.AddrPort) (net.Conn, error)
 	onSend      func(error)
@@ -211,6 +213,7 @@ func NewUDPForwarder(cfg UDPForwarderConfig) *UDPForwarder {
 		idleTimeout: cfg.IdleTimeout,
 		spawn:       spawn,
 		read:        cfg.Read,
+		readBatch:   cfg.ReadBatch,
 		write:       cfg.Write,
 		dial:        cfg.Dial,
 		onSend:      cfg.OnSend,
@@ -229,23 +232,34 @@ func (u *UDPForwarder) expiry(client *udpForwardClient) time.Duration {
 	return client.age.expiry(true)
 }
 
-// Serve 持续读取并转发数据报，直到 Read 返回错误；退出时关闭全部活跃客户端映射。
+// Serve 持续读取并转发数据报，直到 Read/ReadBatch 返回错误；退出时关闭全部活跃客户端映射。
 func (u *UDPForwarder) Serve() {
 	defer u.closeAll()
+	if u.readBatch != nil {
+		for {
+			if err := u.readBatch(u.forward); err != nil {
+				return
+			}
+		}
+	}
 	buf := make([]byte, maxDatagram)
 	for {
 		size, from, err := u.read(buf)
 		if err != nil {
 			return
 		}
-		client := u.client(from)
-		if client == nil {
-			continue
-		}
-		client.age.touch(u.now())
-		if _, err := client.peer.Write(buf[:size]); err != nil && u.onSend != nil {
-			u.onSend(err)
-		}
+		u.forward(UDPPacket{Payload: buf[:size], From: from})
+	}
+}
+
+func (u *UDPForwarder) forward(pkt UDPPacket) {
+	client := u.client(pkt.From)
+	if client == nil {
+		return
+	}
+	client.age.touch(u.now())
+	if _, err := client.peer.Write(pkt.Payload); err != nil && u.onSend != nil {
+		u.onSend(err)
 	}
 }
 

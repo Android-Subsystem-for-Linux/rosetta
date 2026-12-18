@@ -65,6 +65,19 @@ func DialTCP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress) (*go
 	return gonet.NewTCPConn(&queue, endpoint), endpoint, nil
 }
 
+const relayBufSize = 128 << 10
+
+var relayBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, relayBufSize)
+		return &buf
+	},
+}
+
+// writerOnly 屏蔽 *net.TCPConn.ReadFrom，避免 io.CopyBuffer 在 splice 不可用时
+// 绕过外部 128 KiB 缓冲并退回标准库 32 KiB 堆分配。
+type writerOnly struct{ io.Writer }
+
 // Relay 双向复制 host 与 guest，直到两侧各自发出 EOF 且 host 挂断。出错、
 // host 在 guest 输出结束前挂断或 ctx 取消时复位两侧：guest 端点发 RST，
 // TCP 的 host 以 SO_LINGER 0 关闭。Relay 拥有并关闭两个连接，返回提前结束
@@ -94,7 +107,9 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 	guestOutputDone := make(chan struct{})
 	var pumps sync.WaitGroup
 	pumps.Go(func() {
-		_, err := io.Copy(host, guest)
+		bp := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bp)
+		_, err := io.CopyBuffer(writerOnly{host}, guest, *bp)
 		close(guestOutputDone)
 		if err == nil {
 			err = host.CloseWrite()
@@ -102,7 +117,9 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 		stopOnError(err)
 	})
 	pumps.Go(func() {
-		_, err := io.Copy(guest, host)
+		bp := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bp)
+		_, err := io.CopyBuffer(guest, host, *bp)
 		if err == nil {
 			err = guest.CloseWrite()
 		}
@@ -128,6 +145,61 @@ func Relay(ctx context.Context, host HostConn, guest *gonet.TCPConn, endpoint tc
 		endpoint.Abort()
 	}
 	return failure
+}
+
+// RelayHost 双向复制调用方 Unix 流 socket 与宿主 TCP 连接，处理半关闭并在调用方
+// 完全挂断或 ctx 取消时主动中断对端，避免静默远端阻塞回收。
+func RelayHost(ctx context.Context, host *net.UnixConn, target *net.TCPConn) {
+	defer func() { _ = host.Close() }()
+	defer func() { _ = target.Close() }()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = target.SetLinger(0)
+		_ = target.Close()
+		_ = host.Close()
+		close(interrupted)
+	})
+	targetOutputDone := make(chan struct{})
+	var pumps sync.WaitGroup
+	pumps.Go(func() {
+		bp := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bp)
+		_, err := io.CopyBuffer(writerOnly{host}, target, *bp)
+		close(targetOutputDone)
+		if err == nil {
+			err = host.CloseWrite()
+		}
+		if err != nil {
+			cancel()
+		}
+	})
+	pumps.Go(func() {
+		bp := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bp)
+		_, err := io.CopyBuffer(writerOnly{target}, host, *bp)
+		if err == nil {
+			err = target.CloseWrite()
+		}
+		if err != nil {
+			cancel()
+			return
+		}
+		if err := waitForHangup(host); err != nil {
+			cancel()
+			return
+		}
+		select {
+		case <-targetOutputDone:
+		default:
+			cancel()
+		}
+	})
+	pumps.Wait()
+	if !stop() {
+		<-interrupted
+	}
 }
 
 // waitForHangup 在 host 读到 EOF 后等待它挂断：不请求事件的 poll 只报告

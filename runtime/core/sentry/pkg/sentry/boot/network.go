@@ -11,6 +11,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/socket/hostinet"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netfilter"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -34,7 +35,7 @@ func (c *networkConfig) newStack(allowPacketWrite bool) (*netstack.Stack, error)
 	stackImpl := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{
-			tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6,
+			tcp.NewProtocolCUBIC, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6,
 		},
 		Clock: tcpip.NewStdClock(), Stats: netstack.Metrics,
 		HandleLocal: true, RawFactory: raw.EndpointFactory{},
@@ -52,11 +53,12 @@ func (c *networkConfig) newStack(allowPacketWrite bool) (*netstack.Stack, error)
 type networkConfig struct {
 	loopbackUp bool
 	extraNICs  int
-	// external 为初始网络命名空间增加经 NAT 网关出网的 eth0。
-	external bool
-	ports    []gateway.Port
-	// gateway 是 configureLinks 为初始命名空间创建的网关，由 Runtime 关闭。
+	mode       gateway.NetworkMode
+	ports      []gateway.Port
+	// gateway 是 sandbox 模式在 configureLinks 中创建的网关，由 Runtime 关闭。
 	gateway *gateway.Gateway
+	// localDNS 是 host 模式在 newRootNamespace 中创建的本地 DNS 代理，由 Runtime 关闭。
+	localDNS *gateway.LocalDNS
 }
 
 // ConfigureNetwork implements inet.NetworkArgs.ConfigureNetwork.
@@ -101,7 +103,7 @@ func (c *networkConfig) configureLinks(stackImpl *stack.Stack) error {
 			return fmt.Errorf("boot: 创建 eth%d: %v", index, err)
 		}
 	}
-	if c.external {
+	if c.mode == gateway.NetworkSandbox {
 		gw, err := gateway.Attach(stackImpl, c.ports)
 		if err != nil {
 			return err
@@ -118,15 +120,31 @@ type networkFactory struct{ allowPacketWrite bool }
 
 // CreateStack implements inet.NetworkStackCreator.CreateStack.
 func (f *networkFactory) CreateStack() (inet.Stack, error) {
-	return (&networkConfig{}).newStack(f.allowPacketWrite)
+	return (&networkConfig{mode: gateway.NetworkNone}).newStack(f.allowPacketWrite)
 }
 
 // gVisor restores non-root network namespaces with the default loopback addresses.
 func (f *networkFactory) CreateStackForRestore() (inet.Stack, error) {
-	return (&networkConfig{loopbackUp: true}).newStack(f.allowPacketWrite)
+	return (&networkConfig{loopbackUp: true, mode: gateway.NetworkNone}).newStack(f.allowPacketWrite)
 }
 
 func (c *networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
+	if c.mode == gateway.NetworkHost {
+		hostStack := hostinet.NewStack()
+		if err := hostStack.Configure(false); err != nil {
+			hostStack.Destroy()
+			return nil, fmt.Errorf("boot: 初始化 hostinet: %w", err)
+		}
+		hostStack.SetInterfaceProvider(newHostInterfaceProvider())
+		localDNS, err := gateway.ServeLocalDNS()
+		if err != nil {
+			hostStack.Destroy()
+			return nil, err
+		}
+		hostStack.SetAddrRewriter(localDNS)
+		c.localDNS = localDNS
+		return inet.NewRootNamespace(hostStack, &networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
+	}
 	net, err := c.newStack(allowPacketWrite)
 	if err != nil {
 		return nil, err

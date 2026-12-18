@@ -83,7 +83,7 @@ func hostNetwork(t *testing.T, f *family) (netip.Addr, netip.Prefix) {
 			ip, _ := netip.AddrFromSlice(network.IP)
 			ip = ip.Unmap()
 			ones, _ := network.Mask.Size()
-			if familyOf(ip) == f && classify(ip) == external {
+			if familyOf(ip) == f && classify(ip) == DestExternal {
 				return ip, netip.PrefixFrom(ip, ones)
 			}
 		}
@@ -472,5 +472,94 @@ func TestCloseReleasesEth0AndSockets(t *testing.T) {
 	g.Close()
 	if sockets := g.sockets.Load(); sockets != 0 || len(guest.NICInfo()) != 0 {
 		t.Fatalf("关闭后 socket=%d 网卡=%v", sockets, guest.NICInfo())
+	}
+}
+
+func TestBridgeGatewayDNSLoopback(t *testing.T) {
+	g, err := NewBridgeGateway()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	for _, f := range testFamilies {
+		t.Run(f.name, func(t *testing.T) {
+			conn, err := gonet.DialUDP(g.Stack(), nil, &tcpip.FullAddress{Addr: f.dns, Port: 53}, f.protocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			msg := dnsmessage.Message{
+				Header:    dnsmessage.Header{ID: 7, RecursionDesired: true},
+				Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("localhost."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+			}
+			packed, err := msg.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write(packed); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(testTimeout))
+			buf := make([]byte, 512)
+			n, err := conn.Read(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reply dnsmessage.Message
+			if err := reply.Unpack(buf[:n]); err != nil || reply.Header.ID != 7 || reply.Header.RCode != dnsmessage.RCodeSuccess {
+				t.Fatalf("DNS 应答 %+v err=%v", reply, err)
+			}
+		})
+	}
+}
+
+func TestMemLinkLargeTCPStream(t *testing.T) {
+	loopback := netip.MustParseAddrPort("127.0.0.1:0")
+	g, guest := newTestGateway(t, Port{Protocol: "tcp", Host: loopback, Guest: 8080})
+	listener, err := gonet.ListenTCP(guest, tcpip.FullAddress{Port: 8080}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	const totalBytes = 4 << 20
+	payload := bytes.Repeat([]byte("0123456789abcdef"), totalBytes/16)
+	errCh := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, err = io.Copy(conn, conn)
+		errCh <- err
+	}()
+
+	conn, err := net.DialTimeout("tcp", g.listeners[0].(net.Listener).Addr().String(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(testTimeout))
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(payload)
+		if err == nil {
+			err = conn.(*net.TCPConn).CloseWrite()
+		}
+		writeErr <- err
+	}()
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writeErr; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("4 MiB echo mismatch: got %d bytes, want %d", len(got), len(payload))
 	}
 }

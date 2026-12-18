@@ -14,23 +14,35 @@ import (
 
 const (
 	// NetworkAnnotation 选择初始网络命名空间：sandbox 增加经网关出网的
-	// eth0，none 只保留 lo。缺省为 sandbox。
+	// eth0，none 只保留 lo，host 直通 Android 宿主内核网络栈。缺省为 sandbox。
 	NetworkAnnotation = "dev.gvisor.flag.network"
 	// PortsAnnotation 是逗号分隔的发布端口列表，格式见 ParsePorts。
 	PortsAnnotation = "dev.asl.network.ports"
 )
 
-// ParseNetwork 解析 NetworkAnnotation 的取值，返回是否启用网关。
-func ParseNetwork(value string) (bool, error) {
+// NetworkMode 表示初始网络命名空间的运行模式。
+type NetworkMode int
+
+const (
+	// NetworkNone 只保留 loopback，不自动接入外部网络（零值安全默认）。
+	NetworkNone NetworkMode = iota
+	// NetworkSandbox 为初始网络命名空间增加经 Sentry 用户态 NAT 网关出网的 eth0。
+	NetworkSandbox
+	// NetworkHost 使用 gVisor hostinet 直通 Android 宿主内核网络栈。
+	NetworkHost
+)
+
+// ParseNetwork 解析 NetworkAnnotation 的取值。
+func ParseNetwork(value string) (NetworkMode, error) {
 	switch value {
 	case "sandbox":
-		return true, nil
+		return NetworkSandbox, nil
 	case "none":
-		return false, nil
+		return NetworkNone, nil
 	case "host":
-		return false, fmt.Errorf("不支持 host 网络：Android 的 App UID 不能接管宿主网卡")
+		return NetworkHost, nil
 	}
-	return false, fmt.Errorf("未知的网络模式 %q，可用 sandbox 或 none", value)
+	return NetworkNone, fmt.Errorf("未知的网络模式 %q，可用 sandbox、none 或 host", value)
 }
 
 // Port 把 guest eth0 上的端口发布到 Android 地址。

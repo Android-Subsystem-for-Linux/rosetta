@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -40,12 +41,26 @@ func ResolvConf() []byte {
 	return []byte(b.String())
 }
 
+// dnsServer 复用同一套 Android 解析与并发限流逻辑，供网关 netstack 端点与
+// hostinet 本地回环 DNS 代理共用。
+type dnsServer struct {
+	ctx   context.Context
+	slots chan struct{}
+	spawn func(func()) bool
+}
+
+func (g *Gateway) dnsServer() dnsServer {
+	return dnsServer{ctx: g.ctx, slots: g.dnsSlots, spawn: g.spawn}
+}
+
 // serveDNS 在 10.0.2.3 与 fd00::3 的 53 端口上以 UDP 与 TCP 应答 guest 的
 // 查询。Android 的 getaddrinfo/getnameinfo 经 netd 解析，系统的私有 DNS 与
 // VPN 设置照常生效；它们只提供地址与反向名称，因此只回答 A、AAAA 与 PTR。
 func (g *Gateway) serveDNS() error {
+	srv := g.dnsServer()
 	for _, f := range families {
-		address := tcpip.FullAddress{NIC: gatewayNIC, Addr: f.dns, Port: 53}
+		// 不绑定固定 NICID，使多网桥模式下经任意网桥 NIC 抵达的 DNS 查询都能命中。
+		address := tcpip.FullAddress{Addr: f.dns, Port: 53}
 		conn, err := gonet.DialUDP(g.stack, &address, nil, f.protocol)
 		if err != nil {
 			return fmt.Errorf("gateway: DNS UDP 端点 %v: %w", f.dns, err)
@@ -55,14 +70,16 @@ func (g *Gateway) serveDNS() error {
 			_ = conn.Close() // 尚未使用的端点。
 			return fmt.Errorf("gateway: DNS TCP 端点 %v: %w", f.dns, err)
 		}
-		if !g.spawn(func() { g.serveDNSUDP(conn) }) || !g.spawn(func() { g.serveDNSTCP(listener) }) {
+		if !g.spawn(func() { srv.serveUDP(conn) }) || !g.spawn(func() { srv.serveTCP(listener) }) {
+			_ = conn.Close()
+			_ = listener.Close()
 			return errClosing
 		}
 	}
 	return nil
 }
 
-func (g *Gateway) serveDNSUDP(conn *gonet.UDPConn) {
+func (d dnsServer) serveUDP(conn net.PacketConn) {
 	defer func() { _ = conn.Close() }()
 	buf := make([]byte, maxDatagram)
 	for {
@@ -71,43 +88,45 @@ func (g *Gateway) serveDNSUDP(conn *gonet.UDPConn) {
 			return // Close 中止了端点。
 		}
 		select {
-		case g.dnsSlots <- struct{}{}:
+		case d.slots <- struct{}{}:
 		default:
 			limitedLog.Warningf("gateway: 在途 DNS 查询已达 %d，丢弃 %v 的查询", dnsConcurrency, from)
 			continue
 		}
 		query := bytes.Clone(buf[:size])
-		if !g.spawn(func() {
-			defer func() { <-g.dnsSlots }()
-			if reply := g.answer(query, true); reply != nil {
+		if !d.spawn(func() {
+			defer func() { <-d.slots }()
+			if reply := d.answer(query, true); reply != nil {
 				if _, err := conn.WriteTo(reply, from); err != nil {
 					log.Debugf("gateway: DNS 应答 %v: %v", from, err)
 				}
 			}
 		}) {
-			<-g.dnsSlots
+			<-d.slots
 			return
 		}
 	}
 }
 
-func (g *Gateway) serveDNSTCP(listener *gonet.TCPListener) {
+func (d dnsServer) serveTCP(listener net.Listener) {
 	defer func() { _ = listener.Close() }()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return // Close 中止了端点。
 		}
-		if !g.spawn(func() { g.serveDNSStream(conn) }) {
+		if !d.spawn(func() { d.serveStream(conn) }) {
 			_ = conn.Close() // 网关关闭，连接未读写。
 			return
 		}
 	}
 }
 
-// serveDNSStream 依次应答一条连接上带 2 字节长度前缀的查询（RFC 1035 4.2.2）。
-func (g *Gateway) serveDNSStream(conn net.Conn) {
+// serveStream 依次应答一条连接上带 2 字节长度前缀的查询（RFC 1035 4.2.2）。
+func (d dnsServer) serveStream(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(d.ctx, func() { _ = conn.Close() })
+	defer stop()
 	var length [2]byte
 	for {
 		if conn.SetReadDeadline(time.Now().Add(dnsIdleTimeout)) != nil {
@@ -121,12 +140,12 @@ func (g *Gateway) serveDNSStream(conn net.Conn) {
 			return
 		}
 		select {
-		case g.dnsSlots <- struct{}{}:
-		case <-g.ctx.Done():
+		case d.slots <- struct{}{}:
+		case <-d.ctx.Done():
 			return
 		}
-		reply := g.answer(query, false)
-		<-g.dnsSlots
+		reply := d.answer(query, false)
+		<-d.slots
 		if reply == nil {
 			return
 		}
@@ -138,7 +157,7 @@ func (g *Gateway) serveDNSStream(conn net.Conn) {
 }
 
 // answer 返回 query 的应答；连首部都无法解析或 query 本身是应答时返回 nil。
-func (g *Gateway) answer(query []byte, udp bool) []byte {
+func (d dnsServer) answer(query []byte, udp bool) []byte {
 	var parser dnsmessage.Parser
 	h, err := parser.Start(query)
 	if err != nil || h.Response {
@@ -167,7 +186,7 @@ func (g *Gateway) answer(query []byte, udp bool) []byte {
 	case h.OpCode != 0 || question.Class != dnsmessage.ClassINET:
 		reply.RCode = dnsmessage.RCodeNotImplemented
 	default:
-		reply.Answers, reply.RCode = g.resolve(question)
+		reply.Answers, reply.RCode = d.resolve(question)
 	}
 	if edns {
 		// OPT 的 Class 是本端的 UDP 负载上限；TTL 中的扩展 RCODE、版本与
@@ -220,7 +239,7 @@ func requestLimit(parser *dnsmessage.Parser) (int, bool, error) {
 	}
 }
 
-func (g *Gateway) resolve(question dnsmessage.Question) ([]dnsmessage.Resource, dnsmessage.RCode) {
+func (d dnsServer) resolve(question dnsmessage.Question) ([]dnsmessage.Resource, dnsmessage.RCode) {
 	name := question.Name.String()
 	answer := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET}
 	switch question.Type {
@@ -228,7 +247,7 @@ func (g *Gateway) resolve(question dnsmessage.Question) ([]dnsmessage.Resource, 
 		// 一次查询两族地址：名字存在但没有所问地址族时回 NOERROR 空答案；
 		// 回 NXDOMAIN 会让 musl 等解析器连另一族的结果也丢弃。去掉结尾的
 		// 点，Android 的 hosts 文件按不带点的名字匹配。
-		addresses, err := net.DefaultResolver.LookupNetIP(g.ctx, "ip", strings.TrimSuffix(name, "."))
+		addresses, err := net.DefaultResolver.LookupNetIP(d.ctx, "ip", strings.TrimSuffix(name, "."))
 		if err != nil {
 			return nil, resolveError(name, err)
 		}
@@ -248,7 +267,7 @@ func (g *Gateway) resolve(question dnsmessage.Question) ([]dnsmessage.Resource, 
 		if !ok {
 			return nil, dnsmessage.RCodeNameError
 		}
-		names, err := net.DefaultResolver.LookupAddr(g.ctx, address.String())
+		names, err := net.DefaultResolver.LookupAddr(d.ctx, address.String())
 		if err != nil {
 			return nil, resolveError(name, err)
 		}

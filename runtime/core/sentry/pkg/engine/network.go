@@ -8,9 +8,9 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -25,14 +25,14 @@ func (c containerNetworks) ContainerByPID(pid int) (string, bool) {
 	return c.runtime.containerByPID(uint32(pid))
 }
 
-func (c containerNetworks) AddNetworkInterface(containerID string, link int, config *hostedpb.NetworkInterface) error {
+func (c containerNetworks) AddNetworkInterface(containerID string, fds netring.RingFDs, config *hostedpb.NetworkInterface) error {
 	encoded, err := proto.Marshal(config)
 	if err != nil {
-		_ = unix.Close(link)
+		netring.CloseFDs(fds)
 		return err
 	}
 	return goasync.AwaitVoid(context.Background(), func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return c.host.AddNetworkInterfaceAsync(containerID, int64(link), encoded, cb)
+		return c.host.AddNetworkInterfaceAsync(containerID, int64(fds.MemFD), int64(fds.TxEventFD), int64(fds.RxEventFD), encoded, cb)
 	})
 }
 
@@ -138,9 +138,8 @@ func parseSharedNamespaces(spec *specs.Spec) (sharedNamespaces, error) {
 // network namespace in its OCI spec, as runsc reads the namespace that it runs
 // in. dockerd asks for a new network namespace when libnetwork configures the
 // container's network: like the namespace that runc creates, the Sentry then
-// starts with only lo. Without a network namespace the container uses the
-// host's network, which for a Sentry is its NAT gateway, as the slirp
-// interface is in rootless Docker.
+// starts with only lo. Without a network namespace (--network host) the
+// container uses hostinet directly on the Android host network stack.
 func sentryNetwork(spec *specs.Spec) string {
 	if spec.Linux != nil {
 		for _, ns := range spec.Linux.Namespaces {
@@ -149,5 +148,5 @@ func sentryNetwork(spec *specs.Spec) string {
 			}
 		}
 	}
-	return "sandbox"
+	return "host"
 }

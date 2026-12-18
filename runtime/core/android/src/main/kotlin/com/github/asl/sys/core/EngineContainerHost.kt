@@ -229,10 +229,23 @@ internal class EngineContainerHost(
         requireHost().stop(sandbox.spawned.id)
     }
 
-    override suspend fun addNetworkInterface(containerID: String, link: Long, config: ByteArray) {
-        val pfd = ParcelFileDescriptor.adoptFd(link.toInt())
-        pfd.use {
-            sentry(containerID).addNetworkInterface(pfd, config)
+    override suspend fun addNetworkInterface(
+        containerID: String,
+        ringMemFD: Long,
+        txEventFD: Long,
+        rxEventFD: Long,
+        config: ByteArray,
+    ) {
+        // Adopt all transferred FDs synchronously before suspending so cancellation always closes them.
+        val mem = ParcelFileDescriptor.adoptFd(ringMemFD.toInt())
+        val tx = ParcelFileDescriptor.adoptFd(txEventFD.toInt())
+        val rx = ParcelFileDescriptor.adoptFd(rxEventFD.toInt())
+        try {
+            sentry(containerID).addNetworkInterface(mem, tx, rx, config)
+        } finally {
+            runCatching { mem.close() }.onFailure {}
+            runCatching { tx.close() }.onFailure {}
+            runCatching { rx.close() }.onFailure {}
         }
     }
 

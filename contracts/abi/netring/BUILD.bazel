@@ -1,0 +1,14 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "netring",
+    srcs = ["wire.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "netring_test",
+    srcs = ["wire_test.go"],
+    embed = [":netring"],
+)

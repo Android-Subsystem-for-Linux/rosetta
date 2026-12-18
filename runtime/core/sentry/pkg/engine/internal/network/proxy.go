@@ -75,6 +75,7 @@ func (h *Host) startProxy(binding types.PortBinding, socket *os.File) (func() er
 		}
 		context.AfterFunc(ctx, func() { _ = conn.Close() })
 		udpConn := conn.(*net.UDPConn)
+		gateway.TuneUDPSocketBuffers(udpConn)
 		forward := h.newUDPProxy(udpConn, target, binding.HostIP.To4() != nil, &proxies)
 		if !h.spawnProxy(&proxies, forward.Serve) {
 			cancel()
@@ -107,26 +108,23 @@ func (h *Host) relayTCP(ctx context.Context, client *net.TCPConn, target tcpip.F
 }
 
 func (h *Host) newUDPProxy(conn *net.UDPConn, target tcpip.FullAddress, v4 bool, proxies *sync.WaitGroup) *gateway.UDPForwarder {
-	oob := xipv6.NewControlMessage(xipv6.FlagDst)
-	if v4 {
-		oob = xipv4.NewControlMessage(xipv4.FlagDst)
-	}
-	// lastOOB is written by Read and consumed by Dial on the single Serve goroutine.
+	// lastOOB is written by ReadBatch and consumed by Dial on the single Serve goroutine.
 	var lastOOB []byte
+	readBatch := gateway.NewUDPBatchReader(conn, func(err error) {
+		// An unconnected UDP socket fails only when it is closed.
+		if !errors.Is(err, net.ErrClosed) {
+			log.L.WithError(err).Warnf("bridge: published port %v stopped", conn.LocalAddr())
+		}
+	})
 	return gateway.NewUDPForwarder(gateway.UDPForwarderConfig{
 		IdleTimeout: udpConnTrackTimeout,
 		Spawn:       func(fn func()) bool { return h.spawnProxy(proxies, fn) },
-		Read: func(buf []byte) (int, netip.AddrPort, error) {
-			n, oobn, _, from, err := conn.ReadMsgUDPAddrPort(buf, oob)
-			if err != nil {
-				// An unconnected UDP socket fails only when it is closed.
-				if !errors.Is(err, net.ErrClosed) {
-					log.L.WithError(err).Warnf("bridge: published port %v stopped", conn.LocalAddr())
-				}
-				return 0, netip.AddrPort{}, err
-			}
-			lastOOB = oob[:oobn]
-			return n, from, nil
+		ReadBatch: func(deliver func(gateway.UDPPacket)) error {
+			return readBatch(func(pkt gateway.UDPPacket) {
+				lastOOB = pkt.OOB
+				deliver(pkt)
+				lastOOB = nil
+			})
 		},
 		Write: func(buf []byte, key netip.AddrPort, peer net.Conn) {
 			if _, _, err := conn.WriteMsgUDPAddrPort(buf, peer.(*sourcedConn).source, key); err != nil {

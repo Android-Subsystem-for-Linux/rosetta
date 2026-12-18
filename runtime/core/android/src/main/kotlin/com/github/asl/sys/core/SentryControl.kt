@@ -110,7 +110,12 @@ interface SentryControl {
     suspend fun redirect(network: String, guestAddress: String, hostAddress: String)
 
     /** config: asl.hosted.NetworkInterface */
-    suspend fun addNetworkInterface(link: ParcelFileDescriptor, config: ByteArray)
+    suspend fun addNetworkInterface(
+        ringMemFd: ParcelFileDescriptor,
+        txEventFd: ParcelFileDescriptor,
+        rxEventFd: ParcelFileDescriptor,
+        config: ByteArray,
+    )
 
     suspend fun removeNetworkInterface(name: String)
 

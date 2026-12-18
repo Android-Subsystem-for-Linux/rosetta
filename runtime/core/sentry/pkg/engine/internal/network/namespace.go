@@ -11,6 +11,7 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"github.com/moby/moby/v2/daemon/libnetwork/osl"
 	"github.com/moby/moby/v2/daemon/libnetwork/types"
@@ -26,8 +27,8 @@ import (
 type Containers interface {
 	// ContainerByPID returns the ASL container whose Sentry has pid.
 	ContainerByPID(pid int) (string, bool)
-	// AddNetworkInterface adds an interface on link, which the callee owns.
-	AddNetworkInterface(containerID string, link int, config *hostedpb.NetworkInterface) error
+	// AddNetworkInterface adds an interface on fds, which the callee owns.
+	AddNetworkInterface(containerID string, fds netring.RingFDs, config *hostedpb.NetworkInterface) error
 	RemoveNetworkInterface(containerID, name string) error
 	AddRoute(containerID string, route *hostedpb.Route) error
 	RemoveRoute(containerID string, route *hostedpb.Route) error
@@ -63,15 +64,27 @@ func (h *Host) Namespace(path string) (osl.NetworkNamespace, error) {
 // bounds one from a container.
 const dialTimeout = 5 * time.Second
 
-// Dial implements osl.Network: it connects from the engine's network, the
-// network namespace of the daemon, which reaches addresses outside the
-// bridges through eth0 and the NAT gateway.
+// Dial implements osl.Network: container bridge addresses and gateway DNS
+// (10.0.2.3 / fd00::3) dial on the engine's gateway stack; external addresses
+// (such as custom --dns servers) dial directly via Android host sockets.
 func (h *Host) Dial(network, address string) (net.Conn, error) {
 	remote, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
 	}
 	ip := remote.Addr().Unmap()
+	if !h.policy.Load().isStackTarget(ip) {
+		if network != "tcp" && network != "udp" {
+			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.EPROTONOSUPPORT)
+		}
+		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)
+		defer cancel()
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, err)
+		}
+		return conn, nil
+	}
 	target := tcpip.FullAddress{Addr: ip, Port: remote.Port()}
 	switch network {
 	case "tcp":
@@ -103,7 +116,7 @@ type namespace struct {
 }
 
 func (n *namespace) AddInterface(srcName, dstName string, mac net.HardwareAddr, addresses []*net.IPNet) error {
-	link, mtu, err := n.host.peerLink(srcName)
+	fds, mtu, err := n.host.peerLink(srcName)
 	if err != nil {
 		return err
 	}
@@ -111,7 +124,7 @@ func (n *namespace) AddInterface(srcName, dstName string, mac net.HardwareAddr, 
 	for _, address := range addresses {
 		config.Addresses = append(config.Addresses, address.String())
 	}
-	return n.host.containers.AddNetworkInterface(n.container, link, config)
+	return n.host.containers.AddNetworkInterface(n.container, fds, config)
 }
 
 func (n *namespace) RemoveInterface(dstName string) error {

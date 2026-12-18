@@ -215,9 +215,32 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         trade.requireNative().redirect(network, guestAddress, hostAddress)
     }
 
-    override suspend fun addNetworkInterface(link: ParcelFileDescriptor, config: ByteArray) {
-        link.use { pfd ->
-            trade.requireNative().addNetworkInterface(config, pfd.detachFd().toLong())
+    override suspend fun addNetworkInterface(
+        ringMemFd: ParcelFileDescriptor,
+        txEventFd: ParcelFileDescriptor,
+        rxEventFd: ParcelFileDescriptor,
+        config: ByteArray,
+    ) {
+        var mem = -1
+        var tx = -1
+        var rx = -1
+        var transferred = false
+        try {
+            val native = trade.requireNative()
+            mem = ringMemFd.detachFd()
+            tx = txEventFd.detachFd()
+            rx = rxEventFd.detachFd()
+            transferred = true
+            native.addNetworkInterface(config, mem.toLong(), tx.toLong(), rx.toLong())
+        } finally {
+            if (!transferred) {
+                if (mem >= 0) runCatching { ParcelFileDescriptor.adoptFd(mem).close() }.onFailure {}
+                if (tx >= 0) runCatching { ParcelFileDescriptor.adoptFd(tx).close() }.onFailure {}
+                if (rx >= 0) runCatching { ParcelFileDescriptor.adoptFd(rx).close() }.onFailure {}
+            }
+            runCatching { ringMemFd.close() }.onFailure {}
+            runCatching { txEventFd.close() }.onFailure {}
+            runCatching { rxEventFd.close() }.onFailure {}
         }
     }
 

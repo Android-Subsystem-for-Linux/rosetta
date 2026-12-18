@@ -22,7 +22,7 @@ flowchart TB
     Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + filesystem/"]
     Trade -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
     S -->|"分层 rootfs"| FS
-    Net <-->|"eth0 · SOCK_DGRAM"| S
+    Net <-->|"eth0 · netring（2 MiB memfd）"| S
 ```
 
 ---
@@ -115,34 +115,34 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 
 ## 容器网络
 
-**`engine` 进程内运行一个 gVisor netstack，充当 RootlessKit 为 rootless Docker 创建的网络命名空间：每个 bridge 网络是其中一个 bridge 设备，每个 endpoint 是一对 `SOCK_DGRAM` 链路（一端接 bridge、一端加入容器 Sentry），`engine eth0` 经 NAT 网关出网。** 代码在 `runtime/core/sentry/pkg/engine/internal/network`。
+**`engine` 进程内采用扁平化双层结构：树外轻量二层虚拟交换机（`virtualBridge` + FDB）直连单个外部 NAT 网关栈（`gateway.NewBridgeGateway`），每个容器接口是一条 2 MiB 密封 `memfd` 共享内存环（`netring`，支持 64 KiB `HostGSOSupported` 超级帧），彻底消除旧版中间层 netstack、`BridgeEndpoint`、veth 与 iptables 转发跳。** 同网桥容器间通信直接从源 `memfd` 拷入目的 `memfd`；出网流量、ARP/NDP、DNS 与端口发布代理全部由该单一网关栈直接承接。代码在 `runtime/core/sentry/pkg/engine/internal/network`。
 
 ```mermaid
 flowchart TB
-    subgraph Containers["容器 Sentry 子进程"]
-        A["容器 A · eth0<br/>172.17.0.2"]
+    subgraph Containers["容器 Sentry 子进程（CUBIC · HostGSO 64 KiB）"]
+        A1["容器 A1 · eth0<br/>172.17.0.2"]
+        A2["容器 A2 · eth0<br/>172.17.0.3"]
         B["容器 B · eth0<br/>172.18.0.2"]
     end
-    subgraph Engine["engine 网络（engine 进程 gVisor netstack）"]
-        D0["docker0<br/>172.17.0.1"]
-        BR["自定义 br-…<br/>172.18.0.1"]
-        E0["engine eth0<br/>10.0.2.100"]
-        GW["NAT 网关 10.0.2.2<br/>内嵌 DNS 10.0.2.3"]
-        D0 -->|"转发 · MASQUERADE"| E0
-        BR -->|"转发 · MASQUERADE"| E0
-        E0 --- GW
+    subgraph Engine["engine 网络（扁平化 L2 fabric + 单一外部 gateway 栈）"]
+        SW0["virtualBridge docker0<br/>（FDB 单播直拷 · 零中间协议栈）"]
+        SW1["virtualBridge br-…<br/>（FDB 单播直拷）"]
+        GW["单一外部 gateway 栈（CUBIC）<br/>各网桥逻辑 NIC + 动态隔离策略 + dns0（10.0.2.3 / fd00::3）"]
+        SW0 <-->|"发往网关 MAC / 过滤后 ARP·NDP"| GW
+        SW1 <-->|"发往网关 MAC / 过滤后 ARP·NDP"| GW
     end
-    A <-->|"SOCK_DGRAM 链路"| D0
-    B <-->|"SOCK_DGRAM 链路"| BR
-    GW --> Net["Android 宿主 socket（App UID）"]
+    A1 <-->|"netring 2 MiB memfd"| SW0
+    A2 <-->|"netring 2 MiB memfd"| SW0
+    B <-->|"netring 2 MiB memfd"| SW1
+    GW -->|"TCP/UDP/ICMP NAT（128 KiB 池化缓冲）"| Net["Android 宿主 socket（App UID）"]
 ```
 
 `Create` 根据 spec 的网络命名空间设置 `dev.gvisor.flag.network`（spec 已带时以 spec 为准）：
 
 | spec 网络命名空间 | Docker 网络模式 | Sentry 网络行为 |
 |---|---|---|
-| 有，路径为空 | `none`、bridge、自定义网络 | `none`（仅 `lo`），bridge 网卡随后由 libnetwork 加入 |
-| 没有 | `host` | `sandbox`：经 Sentry 自己的 [NAT 网关](../kernel/network.md)出网 |
+| 有，路径为空 | `none`、bridge、自定义网络 | `none`（仅 `lo`），bridge `netring` 网卡随后由 libnetwork 加入 |
+| 没有 | `host` | `host`：经 gVisor `hostinet` 直通 Android 宿主内核网络栈（见[宿主直通模式](../kernel/network.md#宿主直通模式host)）；需强制走旧用户态网关时可显式加 annotation `dev.gvisor.flag.network=sandbox` |
 | 有，带路径 | `container:<id>`、compose `service:<svc>` | 加入目标容器 Sentry 共享初始网络命名空间（回环、网卡、路由与已发布端口）；单独跨不同网络栈共享 `--pid`/`--ipc` 报 `ErrNotImplemented` |
 
 ### bridge 驱动
@@ -151,30 +151,30 @@ flowchart TB
 
 | 环节 | 做法 |
 |---|---|
-| bridge 与路由 | 按 `com.docker.network.bridge.name`（缺省 `br-<前12位>`）建 bridge 并配 IPAM 网关，重启按 store 重建；非 internal 网络把 bridge 设为容器缺省网关 |
-| endpoint 链路 | 一对 4 MiB 缓冲 `SOCK_DGRAM` socket（一报文一帧），bridge 端 1024 帧有界发送队列走 netpoller、接收按批最多 8 帧；容器端经[加入的网卡](../kernel/network.md#加入的网卡)命名为 `eth<N>`（缺省 MTU 1500） |
-| 转发与隔离 | 开启 IPv4/IPv6 转发，非 internal 且开启 `enable_ip_masquerade` 时出网做 MASQUERADE；internal 网络不转发；关闭 `iptables`/`ip6tables` 时不设对应规则；支持 `network connect`/`disconnect` 热增删网卡 |
+| 二层交换与逻辑 NIC | 每个 Docker 网络创建一个树外 `virtualBridge`（维护端口表与 MAC FDB）并在单一 `gateway` 栈上注册对应逻辑 NIC（`bridgeGateLink`，开启混杂模式与源地址伪装，配置 IPAM 网关与子网路由）。同网桥已知单播按 FDB 直接拷贝 64 KiB GSO 帧至目标端口 `netring`；发往其他容器 IP 的 ARP Request / IPv6 NDP NS 不送往开启伪装的网关 NIC，避免代理劫持 |
+| endpoint 链路 | 每接口一条 `netring`（1 枚 2 MiB 密封 `memfd` + 2 枚 `EFD_NONBLOCK` `eventfd`，单向 1 MiB 环复用 gVisor `sharedmem/pipe`），支持 64 KiB `HostGSOSupported` 与收发校验和卸载，单播采用 5 ms 有界背压防突发丢包、广播泛洪非阻塞防慢容器拖死同桥；容器端经[加入的网卡](../kernel/network.md#加入的网卡)命名为 `eth<N>`（缺省 MTU 1500） |
+| 隔离与出网策略 | 取代旧版 netstack iptables 规则：在 `gateway.SetPolicy` 注册原子快照策略 `bridgePolicy`，按入口 NIC 与目的地址以 O(1) 表查强制跨网桥隔离（目标落在任意其他桥子网即返回 `DestUnroutable`）、`internal` 网桥阻断外网与外部 DNS、`enable_ip_masquerade=false` 且开启防火墙时阻断出网、以及 Martian 地址过滤；支持 `network connect`/`disconnect` 热增删网卡 |
 
-- **删除 endpoint 邻居清理**：IPAM 复用地址后 MAC 变化，而 gVisor netstack 按 RFC 4861 §7.2.5 不让主动 ARP/NA 覆盖已缓存项，因此删除 endpoint 时主动丢弃该地址缓存，避免长达 ~30 s 的 NUD 不可达窗口。
-- **未实现选项**：`BridgeEndpoint` 二层转发不经防火墙，故 `enable_icc=false` 报未实现；`routed`/`isolated`、`inhibit_ipv4`、`trusted_host_interfaces`、`host_ipv4`/`host_ipv6` 因 NAT 网关无回程路由亦报未实现。
+- **删除 endpoint 邻居清理**：IPAM 复用地址后 MAC 变化，而 gVisor netstack 按 RFC 4861 §7.2.5 不让主动 ARP/NA 覆盖已缓存项，因此删除 endpoint 时同时清理 `virtualBridge` FDB 与网关栈邻居表项，避免长达 ~30 s 的 NUD 不可达窗口。
+- **未实现选项**：`virtualBridge` 同网桥二层直转不经 L3 防火墙，故 `enable_icc=false` 报未实现；`routed`/`isolated`、`inhibit_ipv4`、`trusted_host_interfaces`、`host_ipv4`/`host_ipv6` 因 NAT 网关无回程路由亦报未实现。
 
 ### 端口发布
 
-`-p`/`-P` 在 Android 宿主监听，连接经 `engine` 网络转发至容器（等同 RootlessKit 端口驱动 + docker-proxy，与 `--userland-proxy` 取值无关）：
+`-p`/`-P` 在 Android 宿主监听，连接经单一 `gateway` 栈直连目标容器（等同 RootlessKit 端口驱动 + docker-proxy，与 `--userland-proxy` 取值无关），消除旧版两级 netstack 中转：
 
 - **分配与地址**：复用 libnetwork nat 映射器；`-P` 因读不到 `ip_local_port_range` 使用缺省 49153–65535；未写绑定地址时取 `host_binding_ipv4`（缺省 `0.0.0.0` 同时发布 `[::]`，局域网可访问）。
-- **转发与限制**：TCP accept 后经 `engine` 网络直连容器（容器未监听时返回 RST）；UDP 按客户端地址建端点，90 秒空闲回收。仅经当前 IPv4/IPv6 网关所在 endpoint 发布，网关变更自动重发。Android 禁止 App 监听 `<1024` 端口（报 `permission denied`）及创建 SCTP socket（报未实现）。
+- **转发与限制**：TCP accept 后经 `gateway` 栈直连容器并以 128 KiB 池化缓冲双向转发（容器未监听时返回 RST）；UDP 按客户端地址建端点，90 秒空闲回收。仅经当前 IPv4/IPv6 网关所在 endpoint 发布，网关变更自动重发。Android 禁止 App 监听 `<1024` 端口（报 `permission denied`）及创建 SCTP socket（报未实现）。
 
 ### 内嵌 DNS
 
-`engine` 每次启动生成 `run/resolv.conf`（`10.0.2.3` 与 `fd00::3`）并经 `resolvconf.SetPath` 交给 dockerd；网关 DNS 走 Android 解析器（私有 DNS 与 VPN 生效，见[网关 DNS](../kernel/network.md#dns)）。
+`engine` 每次启动生成 `run/resolv.conf`（`10.0.2.3` 与 `fd00::3`）并经 `resolvconf.SetPath` 交给 dockerd；网关 DNS 在 `gateway` 栈的 `dns0` 内部回环 NIC 应答，走 Android 解析器（私有 DNS 与 VPN 生效，见[网关 DNS](../kernel/network.md#dns)）。
 
 | 网络 | 容器 `resolv.conf` 与解析路径 |
 |---|---|
-| 缺省 bridge | `nameserver 10.0.2.3`，经 `docker0` 与 MASQUERADE 到网关 DNS |
-| 自定义网络 | `nameserver 127.0.0.11`（libnetwork 内嵌解析器，监听在 Android 回环 `127.0.0.11`）；Sentry 经[转发](../kernel/network.md#连接与转发)拦截 guest 到 `127.0.0.11:53` 的 UDP/TCP；容器名本地应答，外部名经 `engine` 网络转出，`--dns` 经容器自身网络连出 |
+| 缺省 bridge | `nameserver 10.0.2.3`，经 `docker0` 逻辑 NIC 直达同一 `gateway` 栈的 DNS 端点 |
+| 自定义网络 | `nameserver 127.0.0.11`（libnetwork 内嵌解析器，监听在 Android 回环 `127.0.0.11`）；Sentry 经[转发](../kernel/network.md#连接与转发)拦截 guest 到 `127.0.0.11:53` 的 UDP/TCP；容器名本地应答，上游 `10.0.2.3`/`fd00::3` 与网桥目标经 `gateway` 栈回环拨号，外部 `--dns` 直接用 Android `net.Dialer` 连出 |
 | `internal` 网络 | 同自定义网络，但外部名返回 `SERVFAIL` |
-| `host` | 同宿主 `resolv.conf`，查询直达 Sentry 自己的网关 DNS |
+| `host` | 同宿主 `resolv.conf`（`10.0.2.3` / `fd00::3`），由 `hostinet` `AddrRewriter` 透明重定向至 Sentry 本地回环 `LocalDNS` |
 
 内嵌解析器监听在 Android 回环地址上，同设备其他 App 也能向其查询容器名（上游独立命名空间无此暴露面）。
 

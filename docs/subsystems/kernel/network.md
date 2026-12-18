@@ -2,33 +2,43 @@
 
 [文档目录](../../README.md) · [内核装配](capabilities.md) · [checkpoint](checkpoint.md) · [术语表](../../guide/glossary.md)
 
-**容器默认有一张 `eth0`，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。在 `none` 模式下，容器引擎还可通过 `SentryControl` 动态加入网卡（接入 Docker bridge）或建立宿主与容器之间的连接与转发。**
+**容器默认有一张 `eth0`，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。需要接近原生的吞吐与延迟时可选 `host` 模式（经 gVisor `hostinet` 直通 Android 宿主内核网络栈）。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。在 `none` 模式下，容器引擎还可通过 `SentryControl` 动态加入基于共享内存环（`netring`）的虚拟网卡（接入 Docker bridge）或建立宿主与容器之间的连接与转发。**
 
 ```mermaid
 flowchart TB
     Client["Android 侧客户端"] -->|"如 127.0.0.1:8080"| Publish["发布端口监听器"]
     subgraph Sentry["Sentry 进程"]
-        App["容器内 guest 程序"] --> Guest["guest netstack<br/>eth0 10.0.2.100/24 · fd00::100/64"]
-        Guest <-->|"虚拟 veth"| GW["网关 netstack（混杂模式）<br/>路由 10.0.2.2 / fd00::2<br/>DNS 10.0.2.3 / fd00::3"]
-        GW --> NAT["TCP 转发 · UDP/ping 映射 · DNS 解析"]
+        App["容器内 guest 程序"] --> Guest["guest netstack（CUBIC）<br/>eth0 10.0.2.100/24 · fd00::100/64"]
+        Guest <-->|"memLinkPair（双协程 · 64 KiB GSO）"| GW["网关 netstack（混杂模式 · CUBIC）<br/>路由 10.0.2.2 / fd00::2<br/>DNS 10.0.2.3 / fd00::3"]
+        GW --> NAT["TCP 转发（128 KiB 池化缓冲）· UDP/ping 映射 · DNS 解析"]
     end
     Publish --> GW
     NAT --> Socket["Android 宿主 socket（App UID）"]
     Socket --> Net["Android 网络（Wi-Fi / 蜂窝 / VPN）"]
 ```
 
-网关是一个独立的 gVisor netstack，与 guest 的 netstack 同在 Sentry 进程，经一对 veth 相连。它在混杂模式下接收发往任意地址的包，在 Android 上为每条流打开一个 socket，再以原目的地址为源把应答写回 guest。这是 slirp4netns 与 gVisor netstack 转发器的做法：guest 看到的是一台普通路由器后的局域网，Android 看到的是 App 自己发起的连接。
+`sandbox` 模式的网关是一个独立的 gVisor netstack，与 guest 的 netstack 同在 Sentry 进程，经一对进程内内存链路 `memLinkPair`（1024 槽独立收发队列、5 ms 有界背压、零 `DeepClone`、`HostGSOSupported` 64 KiB 超级包与收发校验和卸载，双方 TCP 均启用 CUBIC 拥塞控制）相连。它在混杂模式下接收发往任意地址的包，在 Android 上为每条流打开一个 socket，再以原目的地址为源把应答写回 guest。这是 slirp4netns 与 gVisor netstack 转发器的做法：guest 看到的是一台普通路由器后的局域网，Android 看到的是 App 自己发起的连接。
 
 ## 网络模式
 
 | 输入 | 取值 |
 |---|---|
-| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](#加入的网卡)。`host` 报错，App UID 不能接管 Android 网卡 |
-| 宿主 CLI 全局 `--network sandbox\|none` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [DevTools CLI](../devtools/overview.md#runsc-命令参考) |
+| OCI annotation `dev.gvisor.flag.network` | `sandbox`（缺省）：lo 加经网关出网的 eth0；`none`：只有 lo，运行时可以再[加入网卡](#加入的网卡)；`host`：直通 Android 宿主内核网络栈（见[宿主直通模式](#宿主直通模式host)） |
+| 宿主 CLI 全局 `--network sandbox\|none\|host` | 写入新容器的这个 annotation；与配置中的不同值冲突时报错，见 [DevTools CLI](../devtools/overview.md#runsc-命令参考) |
 | `dev.asl.network.extra-nics` | 只能与 `none` 一起使用，`eth0` 的名字归网关，见[额外测试网卡](#额外测试网卡) |
-| `dev.asl.network.ports` | 只能与 `sandbox` 一起使用，见[发布端口](#发布端口) |
+| `dev.asl.network.ports` | 只能与 `sandbox` 一起使用（`host` 模式直接共享宿主端口空间），见[发布端口](#发布端口) |
 
-只有初始网络命名空间有 `eth0`；guest 新建的网络命名空间仍只有 `lo`。[gVisor 上游测试](../../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
+只有初始网络命名空间使用上述配置；guest 新建的网络命名空间仍只有 `lo`。[gVisor 上游测试](../../testing/upstream-tests.md)与上游 runner 一样用 `none` 运行。
+
+### 宿主直通模式（`host`）
+
+`dev.gvisor.flag.network=host`（对应 `docker run --network host` 或 `devtools runsc --network=host`）为初始网络命名空间装载 gVisor `hostinet`：guest 的 `socket`/`connect`/`send`/`recv`/`epoll` 直接映射为 App UID 的 Android 宿主内核 socket，不经用户态 netstack 或转发协程，直接利用宿主内核的 TCP/UDP、GSO/GRO 与硬件校验和卸载，吞吐与延迟实测见[网络性能与开销](../../results/network.md)。
+
+| 适配环节 | 实现方式 |
+|---|---|
+| 网卡与地址查询 | Android SELinux 阻止 App 进程通过 `NETLINK_ROUTE` 查询 `RTM_GETLINK`/`RTM_GETADDR` 与读取 `/proc/net/{dev,if_inet6}`；`boot/hostinet_provider.go` 经 Bionic `getifaddrs(3)`（500 ms 快照缓存）配合无绑定 `RTM_GETROUTE`（受阻时由全局地址自动合成路由）通过 `hostinet.InterfaceProvider` 供给网卡、地址与路由表，并跳过受阻的 `/proc/net/dev` 统计读取；IPv6 可用性在 `/proc/net/if_inet6` 不可读时回落到 `AF_INET6` socket 探测 |
+| 透明本地 DNS | Sentry 在 Android `127.0.0.1` / `[::1]` 临时端口启动 `gateway.ServeLocalDNS`（与网关 DNS 共用同一 Android `netd` 解析实现），并通过 `hostinet.AddrRewriter` 在 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName` 上将客体发往 `10.0.2.3:53`、`127.0.0.53:53` 与 `[fd00::3]:53`（含双栈 IPv4-mapped `::ffff:*`）的 UDP/TCP DNS 流量透明重定向至本地代理并在回包时还原源地址 |
+| 控制面与限制 | 不支持 `dev.asl.network.ports`、`dev.asl.network.extra-nics`、动态 `addNetworkInterface`/`addRoute`/`redirect`（返回 `EOPNOTSUPP`）以及 `Checkpoint`/`Restore`（宿主内核 socket 状态不可序列化）；`Connect` 直接拨号宿主地址；容器与 Android 宿主共享端口空间，监听低于 1024 的特权端口受 Android App UID 限制返回 `EACCES` |
 
 ## 地址
 
@@ -50,7 +60,7 @@ guest 的 IPv6 地址是唯一本地地址（ULA）。glibc、musl 按 RFC 6724 
 | 协议 | 行为 |
 |---|---|
 | TCP | 收到 SYN 后先用 Android socket 连接目的地址，连上才与 guest 完成握手，再双向转发；半关闭各方向独立传递，一侧复位时另一侧也复位。连接失败时 `ECONNREFUSED` 回 RST，超时不回包，由 guest 按自己的重传超时结束；不可达类错误按下表回 ICMP。正在连接的 SYN 最多 1024 个，与 Linux 的 `tcp_max_syn_backlog` 缺省值相同，超出的丢弃由 guest 重传 |
-| UDP | guest 的每个源地址与端口对应一个 Android socket。映射与目的地址无关，只接收 guest 联系过的对端地址与端口发来的报文（RFC 4787），与 Linux MASQUERADE 的外部行为一致。发送不阻塞，Android 的发送队列满时丢包，不可达类错误按下表回 ICMP；应答的 TTL 或跳数限制是收到的值减一 |
+| UDP | guest 的每个源地址与端口对应一个 Android socket（尽力调大 `SO_RCVBUF`/`SO_SNDBUF` 至 4 MiB，由内核按 `rmem_max`/`wmem_max` 钳制）。映射与目的地址无关，只接收 guest 联系过的对端地址与端口发来的报文（RFC 4787），与 Linux MASQUERADE 的外部行为一致。入向采用池化 `recvmmsg`（32 包/批，空闲等待时不占批量缓冲）保留逐包 TTL/跳数限制（回包减一）；出向对单包请求/应答直发以保持低延迟，对 QUIC/流式突发按需启用 `sendmmsg` 批量发送，发送队列满时按路由器丢包，不可达类错误按下表回 ICMP |
 | ping | 经 Android 的 ICMP 与 ICMPv6 数据报 socket 只转发 echo；Android 内核改写的标识符在应答里换回 guest 的值。发往网关与 DNS 地址的 echo 由网关应答 |
 
 Android socket 的不可达错误换成路由器的 ICMP 错误，源地址是同族的网关地址：
@@ -85,7 +95,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 |---|---|
 | guest 侧 | 不论 Android 侧监听哪个地址族，都连接 `10.0.2.100:端口`；guest 服务须监听 `0.0.0.0`、不设 `IPV6_V6ONLY` 的 `::` 或 `10.0.2.100`。看到的客户端是 `10.0.2.2` 的临时端口，与 slirp4netns、Docker 的用户态代理相同。guest 没有监听时客户端收到 RST |
 | Android 侧 | 由 App 监听；Android 上低于 1024 的端口需要特权，App 不能监听。监听失败时容器创建失败并返回原错误 |
-| UDP | 每个 Android 客户端对应网关上一个到 guest 服务的端点，老化规则与 UDP 映射相同（单个转发器受 `DefaultMaxUDPClients = 512` LRU 上限保护） |
+| UDP | 每个 Android 客户端对应网关上一个到 guest 服务的端点，老化规则与 UDP 映射相同（单个转发器受 `DefaultMaxUDPClients = 512` LRU 上限保护）；宿主监听 socket 调大 4 MiB 收发缓冲并采用 `recvmmsg` 批量收包 |
 | 从宿主机访问 | 再用 `adb forward tcp:8080 tcp:8080`；只访问 guest 回环端口时用 [port-forward](../devtools/overview.md#port-forward) |
 
 `runsc sandboxexec` 把上游 `networking_options` 换成这两个 annotation：`enable_external_networking` 选择 `sandbox` 或 `none`，`port_mappings` 发布在 Android 的 `127.0.0.1` 上，域名规则报错，见 [sandboxexec](../devtools/overview.md#spec-与-sandboxexec)。
@@ -108,11 +118,11 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | `SentryControl` 方法 | 行为 |
 |---|---|
-| `addNetworkInterface(link, NetworkInterface)` | `link` 是已连接 `SOCK_DGRAM` socket 的一端，每个数据报是一个以太网帧，调用后归容器所有。Sentry 以 gVisor 的 fdbased 端点创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST` |
-| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭 `link`；不能移除 `lo` 或 annotation 创建的网卡 |
+| `addNetworkInterface(ringMemFd, txEventFd, rxEventFd, NetworkInterface)` | 三枚描述符组成一条跨进程共享内存虚拟网卡环（`contracts/abi/netring` 与 `pkg/hosted/netring`）：1 枚已封存（`F_SEAL_SHRINK\|F_SEAL_GROW\|F_SEAL_SEAL`）的 2 MiB `memfd`（4 KiB 控制页 + 两条 1 MiB gVisor `sharedmem/pipe` 变长帧环）加 2 枚 `EFD_NONBLOCK` `eventfd`，调用后归容器所有。Sentry 以 `netring.Endpoint`（启用 64 KiB `HostGSOSupported` 与收发校验和卸载、50 µs 多核自旋 + Dekker 按需唤醒 + 5 ms 单播有界背压）创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST`；`host` 模式返回 `EOPNOTSUPP` |
+| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭共享环并唤醒/排空收发协程后解除映射并关闭三枚 FD；不能移除 `lo` 或 annotation 创建的网卡 |
 | `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
 
-容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。用数据报 socket 是因为对端关闭时它不会变为可读；`SOCK_SEQPACKET` 在对端关闭后一直读到 EOF，fdbased 会空转且不能停止。
+容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。相比旧版 1500 B `AF_UNIX SOCK_DGRAM` + `fdbased`，`netring` 单槽直接承载 64 KiB GSO 超级帧，将跨进程包率开销降低约 40×，并彻底消除逐帧内核 socket syscall。
 
 初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
 
@@ -139,14 +149,16 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | 限制 | 影响 |
 |---|---|
-| 远端的 ICMP 错误不转发 | traceroute 不可用；发往关闭端口的 UDP 得不到 `ECONNREFUSED` |
+| 远端的 ICMP 错误不转发（`sandbox` / `bridge`） | traceroute 不可用；发往关闭端口的 UDP 得不到 `ECONNREFUSED`（`host` 模式走宿主内核无此限制） |
 | DNS 只答 A、AAAA 与 PTR | 需要 MX、SRV、TXT 等记录的程序拿到 NOTIMP |
-| 不支持 host 网络与域名规则 | `host` 模式和 `sandboxexec` 的域名名单报错 |
+| `host` 模式不可 checkpoint 且无特权端口 | `host` 模式下 `Checkpoint`/`Restore` 报错；App UID 不能绑定 `<1024` 端口，也不支持 `sandboxexec` 的域名名单 |
 
 ## 实现位置
 
 | 位置 | 职责 |
 |---|---|
-| `runtime/core/sentry/pkg/sentry/gateway` | 网关：地址与转发（`gateway.go`、`tcp.go`、`datagram.go`、`packet.go`）、DNS（`dns.go`）、发布端口（`publish.go`）、TCP 双向转发（`relay.go`，port-forward 共用）、guest 到 Android 服务的转发（`redirect.go`，见[连接与转发](#连接与转发)）、annotation 解析（`config.go`） |
-| `runtime/core/sentry/pkg/sentry/boot/{network,network_interfaces,connect,redirect}.go` | 为初始网络命名空间创建 lo、额外网卡、网关、动态加入网卡与连接/转发；restore 时重建 |
-| `devtools/cli/src/devtools_cli/` | `--network` 与 `sandboxexec` 的网络选项解析与 annotation 写入 |
+| `contracts/abi/netring` | 跨进程共享内存虚拟网卡环（`ControlHeader`、`FrameHeader`、64 KiB GSO 标志与布局校验）的唯一线协议定义 |
+| `runtime/core/sentry/pkg/hosted/netring` | 复用 gVisor `tcpip/link/sharedmem/pipe` 的 `memfd` + `eventfd` 跨进程通道（`Channel`、`PairFDs`）与 `stack.LinkEndpoint`（`Endpoint`） |
+| `runtime/core/sentry/pkg/sentry/gateway` | 网关与多网桥共用栈：地址与分类策略（`gateway.go`）、进程内双协程内存链路（`memlink.go`）、UDP 缓冲调优与 `recvmmsg`/`sendmmsg` 批量收发（`mmsg.go`）、TCP/UDP/ping NAT（`tcp.go`、`datagram.go`、`packet.go`）、网关与 `hostinet` 共用 DNS 服务（`dns.go`、`local_dns.go`）、发布端口（`publish.go`）、128 KiB 池化 TCP 双向转发（`relay.go`）、guest 到 Android 服务的转发（`redirect.go`）、annotation 解析（`config.go`） |
+| `runtime/core/sentry/pkg/sentry/boot/{network,network_interfaces,hostinet_provider,hostinet_ifaddrs,connect,redirect}.go` | 为初始网络命名空间装配 `sandbox` / `none` / `host`（`hostinet` + Bionic `getifaddrs` + `LocalDNS`）、动态加入 `netring` 网卡与连接/转发；restore 时重建 |
+| `devtools/cli/src/devtools_cli/` | `--network`（`sandbox`/`none`/`host`）与 `sandboxexec` 的网络选项解析与 annotation 写入 |

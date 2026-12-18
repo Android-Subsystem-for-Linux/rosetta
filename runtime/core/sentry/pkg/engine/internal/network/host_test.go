@@ -5,14 +5,13 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -63,20 +62,30 @@ func join(t *testing.T, h *Host, bridge, peer, cidr, gateway string) *guest {
 	if err := h.addPair(bridge, peer+"-host", peer, defaultMTU); err != nil {
 		t.Fatal(err)
 	}
-	fd, mtu, err := h.peerLink(peer)
+	fds, mtu, err := h.peerLink(peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.NewFile(uintptr(fd), peer).Close() })
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
 	})
-	t.Cleanup(s.Destroy)
-	link, err := fdbased.New(&fdbased.Options{FDs: []int{fd}, MTU: mtu, EthernetHeader: true, Address: tcpip.GetRandMacAddr(), PacketDispatchMode: fdbased.RecvMMsg})
+	link, err := netring.NewEndpoint(netring.Options{
+		FDs:         fds,
+		Role:        netring.RolePeer,
+		MTU:         mtu,
+		LinkAddress: tcpip.GetRandMacAddr(),
+		HostGSO:     true,
+	})
 	if err != nil {
+		netring.CloseFDs(fds)
+		s.Destroy()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		s.Destroy()
+		link.Wait()
+	})
 	if err := s.CreateNIC(1, link); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +163,19 @@ func TestBridgesAreIsolated(t *testing.T) {
 	// The host's addresses on other bridges are local, as on Linux.
 	if !reaches(t, a, h.stack, netip.MustParseAddr("172.21.0.1")) {
 		t.Fatal("a container did not reach the host's address on another bridge")
+	}
+	// An internal bridge container must not bypass bridgePolicy to reach gateway DNS.
+	dnsConn, err := gonet.DialUDP(c.stack, nil, &tcpip.FullAddress{Addr: gatewayDNSv4, Port: 53}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dnsConn.Close() }()
+	// Minimal DNS header (12 bytes) would provoke a reply if not dropped.
+	_, _ = dnsConn.Write([]byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+	_ = dnsConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	buf := make([]byte, 64)
+	if n, err := dnsConn.Read(buf); err == nil {
+		t.Fatalf("internal bridge container reached gateway DNS (%d bytes)", n)
 	}
 }
 
@@ -285,6 +307,16 @@ func transferGatewayTCP(t *testing.T, dst *guest, lanIP string, total int) time.
 	return time.Since(t0)
 }
 
+func (h *Host) portTxPackets(name string) uint64 {
+	h.mu.Lock()
+	p := h.ports[name]
+	h.mu.Unlock()
+	if p == nil {
+		return 0
+	}
+	return p.txPackets.Load()
+}
+
 func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
 	h := newHost(t)
 	addBridge(t, h, "br0", "172.20.0.1/16", false)
@@ -303,15 +335,8 @@ func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
 		t.Logf("gateway 8MiB (%s): %v (%.2f MB/s)", lanIP, dtGW, float64(total)/1048576/dtGW.Seconds())
 	}
 
-	var activeTX, idleTX uint64
-	for _, info := range h.stack.NICInfo() {
-		switch info.Name {
-		case "veth-a-host":
-			activeTX = info.Stats.Tx.Packets.Value()
-		case "veth-b-host":
-			idleTX = info.Stats.Tx.Packets.Value()
-		}
-	}
+	activeTX := h.portTxPackets("veth-a-host")
+	idleTX := h.portTxPackets("veth-b-host")
 	t.Logf("port tx packets: active(veth-a-host)=%d idle(veth-b-host)=%d", activeTX, idleTX)
 	if activeTX == 0 {
 		t.Fatal("expected traffic on active port veth-a-host")
@@ -321,4 +346,53 @@ func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
 	if idleTX > 8 {
 		t.Fatalf("idle port veth-b-host flooded with %d packets (active=%d)", idleTX, activeTX)
 	}
+}
+
+func TestFlattenedFabricC2CHostGSOAndHostDial(t *testing.T) {
+	h := newHost(t)
+	addBridge(t, h, "br0", "172.20.0.1/16", false)
+	a := join(t, h, "br0", "veth-a", "172.20.0.2/16", "172.20.0.1")
+	b := join(t, h, "br0", "veth-b", "172.20.0.3/16", "172.20.0.1")
+
+	// Direct same-bridge container-to-container TCP over 64 KiB HostGSO memfd netrings.
+	ln, err := gonet.ListenTCP(b.stack, tcpip.FullAddress{Addr: b.address, Port: 9002}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	const total = 4 << 20
+	done := make(chan int64, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			done <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		n, _ := io.Copy(io.Discard, conn)
+		done <- n
+	}()
+	c, _, err := gateway.DialTCP(t.Context(), a.stack, tcpip.FullAddress{Addr: b.address, Port: 9002})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64*1024)
+	for rem := total; rem > 0; {
+		n, err := c.Write(buf[:min(len(buf), rem)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rem -= n
+	}
+	_ = c.Close()
+	if got := <-done; got != total {
+		t.Fatalf("c2c 64K GSO transfer got %d bytes, want %d", got, total)
+	}
+
+	// Host.Dial reaches both embedded gateway DNS (10.0.2.3:53) and containers.
+	dnsConn, err := h.Dial("udp", "10.0.2.3:53")
+	if err != nil {
+		t.Fatalf("Host.Dial(udp, 10.0.2.3:53): %v", err)
+	}
+	_ = dnsConn.Close()
 }

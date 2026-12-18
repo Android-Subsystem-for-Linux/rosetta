@@ -80,10 +80,10 @@ type Host interface {
 	WriteCgroupControlAsync(containerID, controller, groupPath, name, value string, cb goasync.VoidCompletion) goasync.CancelHandle
 	// DeleteAsync stops the container if needed and removes it.
 	DeleteAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle
-	// AddNetworkInterfaceAsync adds an Ethernet interface on link to the initial
-	// network namespace of the container, see ISentry. config is an
-	// encoded hosted NetworkInterface.
-	AddNetworkInterfaceAsync(containerID string, link int64, config []byte, cb goasync.VoidCompletion) goasync.CancelHandle
+	// AddNetworkInterfaceAsync adds an Ethernet interface backed by a sealed
+	// netring memfd and bidirectional eventfds to the initial network namespace
+	// of the container, see SentryControl. config is an encoded hosted NetworkInterface.
+	AddNetworkInterfaceAsync(containerID string, ringMemFD, txEventFD, rxEventFD int64, config []byte, cb goasync.VoidCompletion) goasync.CancelHandle
 	RemoveNetworkInterfaceAsync(containerID, name string, cb goasync.VoidCompletion) goasync.CancelHandle
 	// AddRouteAsync and RemoveRouteAsync change a route of the initial network
 	// namespace. route is an encoded hosted Route.

@@ -7,44 +7,46 @@ import (
 	"net/netip"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
-	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
+
+var emptyRingFDs = netring.RingFDs{MemFD: -1, TxEventFD: -1, RxEventFD: -1}
 
 // networkChange is a change to the initial network namespace. A runtime
 // configures the namespace between create and start, before the kernel
 // exists, so the Sentry keeps the changes until launch applies them in order.
 type networkChange struct {
 	apply func(*boot.Runtime) error
-	// link is the FD that apply hands to the runtime, or -1.
-	link int
+	// fds are the netring FDs that apply hands to the runtime, or emptyRingFDs.
+	fds netring.RingFDs
 }
 
-// AddNetworkInterface adds an Ethernet interface on link, one end of a
-// SOCK_DGRAM socket pair. The Sentry owns link from the call.
-func (s *Sentry) AddNetworkInterface(encoded []byte, link int64) error {
-	fd := int(link)
+// AddNetworkInterface adds an Ethernet interface backed by a sealed memfd
+// netring and bidirectional eventfds. The Sentry owns all three FDs from the call.
+func (s *Sentry) AddNetworkInterface(encoded []byte, ringMemFD, txEventFD, rxEventFD int64) error {
+	fds := netring.RingFDs{MemFD: int(ringMemFD), TxEventFD: int(txEventFD), RxEventFD: int(rxEventFD)}
 	var config hostedpb.NetworkInterface
 	if err := proto.Unmarshal(encoded, &config); err != nil {
-		_ = unix.Close(fd)
+		netring.CloseFDs(fds)
 		return fmt.Errorf("sentry: 网卡配置: %w", err)
 	}
 	iface, err := boot.ParseNetworkInterface(&config)
 	if err != nil {
-		_ = unix.Close(fd)
+		netring.CloseFDs(fds)
 		return err
 	}
 	return s.changeNetwork(networkChange{
-		apply: func(r *boot.Runtime) error { return r.AddNetworkInterface(iface, fd) },
-		link:  fd,
+		apply: func(r *boot.Runtime) error { return r.AddNetworkInterface(iface, fds) },
+		fds:   fds,
 	})
 }
 
 func (s *Sentry) RemoveNetworkInterface(name string) error {
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.RemoveNetworkInterface(name) },
-		link:  -1,
+		fds:   emptyRingFDs,
 	})
 }
 
@@ -55,7 +57,7 @@ func (s *Sentry) AddRoute(encoded []byte) error {
 	}
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.AddRoute(route) },
-		link:  -1,
+		fds:   emptyRingFDs,
 	})
 }
 
@@ -66,7 +68,7 @@ func (s *Sentry) RemoveRoute(encoded []byte) error {
 	}
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.RemoveRoute(route) },
-		link:  -1,
+		fds:   emptyRingFDs,
 	})
 }
 
@@ -84,7 +86,7 @@ func (s *Sentry) Redirect(network, guest, host string) error {
 	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.Redirect(network, from, to) },
-		link:  -1,
+		fds:   emptyRingFDs,
 	})
 }
 
@@ -129,9 +131,7 @@ func (s *Sentry) applyNetworkLocked(runtime *boot.Runtime) error {
 }
 
 func (c networkChange) release() {
-	if c.link >= 0 {
-		_ = unix.Close(c.link)
-	}
+	netring.CloseFDs(c.fds)
 }
 
 func releaseNetwork(changes []networkChange) {

@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestParseNetwork(t *testing.T) {
+	cases := map[string]NetworkMode{
+		"sandbox": NetworkSandbox,
+		"none":    NetworkNone,
+		"host":    NetworkHost,
+	}
+	for input, want := range cases {
+		got, err := ParseNetwork(input)
+		if err != nil || got != want {
+			t.Fatalf("ParseNetwork(%q) = (%v, %v), want (%v, nil)", input, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "bridge", "HOST"} {
+		if got, err := ParseNetwork(bad); err == nil {
+			t.Fatalf("ParseNetwork(%q) accepted: %v", bad, got)
+		}
+	}
+}
+
 func TestParsePorts(t *testing.T) {
 	ports, err := ParsePorts("8080:80, 0.0.0.0:5353:53/udp,[::1]:8443:443/tcp")
 	want := []Port{

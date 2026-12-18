@@ -8,8 +8,10 @@ import (
 	"net/netip"
 	"testing"
 
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -20,20 +22,26 @@ import (
 func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, assets.New(nil), t.TempDir())
 	defer runtime.Close()
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	pair, err := netring.NewPair(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := fds[1]
-	defer func() { _ = unix.Close(peer) }()
+	hostCh, err := netring.Open(pair.Host, netring.RoleHost)
+	if err != nil {
+		netring.CloseFDs(pair.Host)
+		netring.CloseFDs(pair.Peer)
+		t.Fatal(err)
+	}
+	defer hostCh.Release()
 	mac := net.HardwareAddr{0x02, 0x42, 0xac, 0x11, 0x00, 0x02}
 	iface, err := ParseNetworkInterface(&hostedpb.NetworkInterface{
 		Name: "eth1", Mac: mac, Mtu: 1500, Addresses: []string{"172.17.0.2/16"},
 	})
 	if err != nil {
+		netring.CloseFDs(pair.Peer)
 		t.Fatal(err)
 	}
-	if err := runtime.AddNetworkInterface(iface, fds[0]); err != nil {
+	if err := runtime.AddNetworkInterface(iface, pair.Peer); err != nil {
 		t.Fatal(err)
 	}
 	route, err := ParseRoute(&hostedpb.Route{Destination: "0.0.0.0/0", Gateway: "172.17.0.1", Interface: "eth1"})
@@ -48,7 +56,10 @@ func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
 	}
 
 	// Sending to the gateway resolves it on the link first.
-	s := runtime.rootStack()
+	s, err := runtime.rootStack()
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn, err := gonet.DialUDP(s, nil, &tcpip.FullAddress{Addr: netip.AddrFrom4([4]byte{172, 17, 0, 1}), Port: 9}, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
@@ -57,12 +68,13 @@ func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
 	if _, err := conn.Write([]byte("probe")); err != nil {
 		t.Fatal(err)
 	}
-	frame := make([]byte, 1514)
-	n, err := unix.Read(peer, frame)
-	if err != nil {
-		t.Fatal(err)
+	var gotFrame []byte
+	if n, ok := hostCh.RecvBatch(1, func(_ abi.FrameHeader, frame []byte) {
+		gotFrame = append([]byte(nil), frame...)
+	}); !ok || n != 1 {
+		t.Fatalf("expected initial ARP frame on netring, got n=%d ok=%v", n, ok)
 	}
-	eth := header.Ethernet(frame[:n])
+	eth := header.Ethernet(gotFrame)
 	if eth.Type() != header.ARPProtocolNumber || eth.SourceAddress() != tcpip.LinkAddress(mac) {
 		t.Fatalf("first frame on the link: type %#x from %s", eth.Type(), eth.SourceAddress())
 	}
@@ -76,7 +88,7 @@ func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
 	if err := runtime.RemoveRoute(route); !errors.Is(err, unix.ENODEV) {
 		t.Fatalf("route through a removed interface: %v", err)
 	}
-	if _, err := unix.Write(peer, frame[:n]); !errors.Is(err, unix.ECONNREFUSED) {
-		t.Fatalf("sending on the link after removal: %v", err)
+	if n, ok := hostCh.RecvBatch(1, func(abi.FrameHeader, []byte) {}); ok || n != 0 {
+		t.Fatalf("receiving on the link after removal: n=%d ok=%v", n, ok)
 	}
 }

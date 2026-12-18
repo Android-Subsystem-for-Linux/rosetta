@@ -106,7 +106,7 @@ devtools runsc help run
 | 参数或命令 | 行为 |
 |---|---|
 | `devtools --device <序列号>` | 置于二级命令前，优先级高于 `ANDROID_SERIAL`；首次 `get-serialno` 后全程固定序列号 |
-| `runsc --network sandbox\|none` | 置于 `runsc` 后、子命令前，写入 OCI `dev.gvisor.flag.network` annotation；冲突或 `--network=host` 报错，见[容器网络](../kernel/network.md#网络模式) |
+| `runsc --network sandbox\|none\|host` | 置于 `runsc` 后、子命令前，写入 OCI `dev.gvisor.flag.network` annotation；冲突时报错，见[容器网络](../kernel/network.md#网络模式) |
 | `flags` / `--version` | 本机列出支持的全局选项，或报告 runsc 构建版本与 OCI 规范版本（工作树有改动带 `-dirty`） |
 | 帮助与错误码 | `--help`/`-h`、`help [命令]` 本机退出 0；参数错误退出 2；运行/连接错误退出 1；未支持上游选项明确拒绝 |
 

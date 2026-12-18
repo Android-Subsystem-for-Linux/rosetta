@@ -109,10 +109,13 @@ class NetBenchRunner:
         except Exception:
             self.app_uid = ""
         if (
-            "sandbox_to_host" in self.paths or "bridge_to_host" in self.paths
+            "host_to_host" in self.paths
+            or "sandbox_to_host" in self.paths
+            or "bridge_to_host" in self.paths
         ) and not self.host_local_ip:
             raise RuntimeError(
-                "no global IPv4 interface on device (required for sandbox_to_host/bridge_to_host)"
+                "no global IPv4 interface on device "
+                "(required for host_to_host/sandbox_to_host/bridge_to_host)"
             )
 
     def _prepare_device(self) -> None:
@@ -219,11 +222,14 @@ class NetBenchRunner:
         self,
         network_mode: str,
         port_bindings: Mapping[str, Any] | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> str:
         assert self.docker is not None
         host_cfg: dict[str, Any] = {}
         if network_mode:
             host_cfg["NetworkMode"] = network_mode
+        if annotations:
+            host_cfg["Annotations"] = dict(annotations)
         body: dict[str, Any] = {
             "Image": NETBENCH_IMAGE_REF,
             "Cmd": ["/bin/sleep", "600"],

@@ -26,7 +26,10 @@ func (r *Runtime) Redirect(network string, guest, host netip.AddrPort) error {
 		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
 	}
 	key := redirectKey{network: network, guest: guest}
-	s := r.rootStack()
+	s, err := r.rootStack()
+	if err != nil {
+		return err
+	}
 	if old := r.redirects[key]; old != nil {
 		// The new listener takes the address.
 		old.Close()

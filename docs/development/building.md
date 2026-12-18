@@ -113,7 +113,7 @@ flowchart TB
     subgraph Contracts["1. 契约层（contracts/）"]
         Proto["contracts/proto<br/>Go · JVM · Python · Rust 同源生成"]
         Parcel["contracts/parcel/{process,hosted,display}<br/>Android 跨进程 Parcel 契约"]
-        Abi["contracts/abi/{shim,hosted,executor,kms,video,input}<br/>abi-codegen / hosted-abi / xta64-bindings / AIDL NDK 派生"]
+        Abi["contracts/abi/{shim,hosted,netring,executor,kms,video,input}<br/>abi-codegen / hosted-abi / xta64-bindings / AIDL NDK 派生"]
     end
     subgraph CoreNative["2. 核心内核、DBT 与媒体原生层"]
         Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind-bazel<br/>libgojni.so"]
@@ -142,7 +142,7 @@ flowchart TB
 
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
-| 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成，见[Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)）、Android 跨进程 Parcel 数据契约（`process`/`hosted`/`display`）与全仓 6 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`executor`/`kms`/`video`/`input`）的唯一定义源 |
+| 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成，见[Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)）、Android 跨进程 Parcel 数据契约（`process`/`hosted`/`display`）与全仓 7 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`netring`/`executor`/`kms`/`video`/`input`）的唯一定义源 |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、Baseline/Startup Profile（`app/profiles/`）、Debug（分布式 D8）与 Release（全程序 R8 + `profgen`）APK 打包及产物审计门禁（`//app:rosetta_*_audit_test`） |
 | 通用框架 | `framework/{adrenotools,binder,compat,foundation,game-activity,libyuv,mimalloc,oboe,process,pulseaudio,startup,zstd}/` | 通用 Android 系统底座（`foundation` 与 `libasl.foundation.so`，含 `ApkServiceLoader`/`ComponentService`/`QueuedWork`/`Utils`、共享内存 NIO 通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket）、协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、通用多进程框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层 |

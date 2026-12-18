@@ -13,6 +13,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -23,6 +24,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
+	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/state"
@@ -79,6 +81,9 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	}
 	if r.virtgpuEnabled || (r.Spec != nil && r.Spec.Annotations["dev.asl.display"] == "true") {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 checkpoint")
+	}
+	if _, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack); !ok {
+		return fmt.Errorf("boot: host 网络模式不支持 checkpoint")
 	}
 	mounts, err := mountFingerprint(r.Spec, r.sources)
 	if err != nil {
@@ -183,6 +188,9 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	opts, err := parseKernelOptions(spec)
 	if err != nil {
 		return nil, err
+	}
+	if opts.network.mode == gateway.NetworkHost {
+		return nil, fmt.Errorf("boot: host 网络模式不支持 restore")
 	}
 	if err := initProcessGlobals(); err != nil {
 		return nil, err

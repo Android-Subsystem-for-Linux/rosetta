@@ -197,7 +197,7 @@ class _AsyncStdinInput:
 @click.option(
     "--network",
     default="",
-    help="新容器的网络：sandbox 经 NAT 网关出网，none 只有回环；缺省按 OCI annotation，没有时为 sandbox",
+    help="新容器的网络：sandbox 经 NAT 网关出网，none 只有回环，host 直通宿主网络栈；缺省按 OCI annotation，没有时为 sandbox",
 )
 @click.pass_context
 def runsc_group(

@@ -118,12 +118,17 @@ class CliTest(unittest.TestCase):
             ["-platform", "systrap", "list"],
             ["--root", "/tmp/root", "list"],
             ["--debug", "list"],
-            ["--network=host", "list"],
-            ["-network=host", "list"],
+            ["--network=bridge", "list"],
+            ["-network=bridge", "list"],
             ["--nope", "list"],
         ):
             with self.assertRaises(UsageError):
                 parse_runsc_args(bad_args, "")
+
+        # --network=host is accepted as a valid network mode.
+        host_list = parse_runsc_args(["--network=host", "list"], "")
+        assert host_list.start is not None
+        self.assertEqual(host_list.start.WhichOneof("command"), "list_containers")
 
         # --version and --help exit cleanly via local callback.
         ver = parse_runsc_args(["-version"], "")

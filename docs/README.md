@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 51 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 52 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -9,7 +9,7 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 | 第一次在手机上跑容器、桌面或音频 | [运行指南](guide/running.md) → [常见问题](guide/troubleshooting.md) |
 | 判断自己的 Linux 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x64 兼容层](subsystems/execution/x64-compat.md) → [验收结果](results/acceptance.md) |
 | 快速看懂全局架构与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
-| 了解图形、桌面渲染与音频的开销和瓶颈 | [图形与桌面真机性能](results/graphics-and-desktop.md) · [音频真机性能](results/audio.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
+| 了解图形、桌面渲染、音频与网络的开销和瓶颈 | [图形与桌面真机性能](results/graphics-and-desktop.md) · [音频真机性能](results/audio.md) · [网络真机性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
 | 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems28-篇)对应专题 |
 
@@ -19,7 +19,7 @@ flowchart TB
     L2 --> L3["3. subsystems（28 篇）<br/>8 大子系统设计与契约"]
     L2 --> L4["4. development（4 篇）<br/>Bazel 构建 · 质量门 · 依赖与 Fork"]
     L4 --> L5["5. testing（6 篇）<br/>测试矩阵 · 验收契约 · 性能方法"]
-    L5 --> L6["6. results（5 篇）<br/>验收成绩 · 指令/文件/图形/音频真机实测"]
+    L5 --> L6["6. results（6 篇）<br/>验收成绩 · 指令/文件/图形/音频/网络真机实测"]
 ```
 
 ## 1. 快速上手（`guide/`，3 篇）
@@ -140,7 +140,7 @@ flowchart TB
 | [Box64 官方测试验证](testing/x64-validation.md) | x86_64 官方测试集的原测试件保留规则、对照运行与判定口径 |
 | [ntsync 设备测试](testing/ntsync-validation.md) | Linux 原版 `ntsync` 测试件构建、TAP 覆盖核对与性能口径 |
 
-## 6. 真机验收与性能结果（`results/`，5 篇）
+## 6. 真机验收与性能结果（`results/`，6 篇）
 
 仅保留注明设备、产物类型、源码提交与测量方法的现行实测数据与覆盖缺口；原始日志留在被忽略的 `tests/build/reports/`。
 
@@ -151,5 +151,6 @@ flowchart TB
 | [文件操作成本](results/filesystem.md) | decorfs 元数据与读写操作相对原生的真机测量结果 |
 | [图形、桌面渲染与硬件解码性能](results/graphics-and-desktop.md) | 资源开销、Tier 1 vs Tier 2 真机 A/B、2D/3D、嵌套合成器与硬件解码数据 |
 | [音频性能与资源开销](results/audio.md) | 空闲待机零唤醒开销、AAudio Fast Track 延迟与多路并发混音实测 |
+| [网络性能与开销](results/network.md) | `hostinet` 直通、`netring` + 扁平化网桥与 `sandbox` 网关 7 路吞吐/延迟及分进程 CPU 归因实测 |
 
 > 仓库协作规则、提交规范与模块约定见根目录 [AGENTS.md](../AGENTS.md)。`docs/todo/` 仅用于临时存放进行中任务的代理上下文，完成后随提交删除。

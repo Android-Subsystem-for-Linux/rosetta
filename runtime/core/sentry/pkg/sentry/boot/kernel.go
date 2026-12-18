@@ -36,6 +36,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/runsc/specutils"
 
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/hostinet"
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/route"
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/uevent"
@@ -118,6 +119,7 @@ type Runtime struct {
 	resourceMount  *vfs.Mount
 	decorfs        *decorfs.FilesystemType
 	gateway        *gateway.Gateway
+	localDNS       *gateway.LocalDNS
 	links          map[string]hostLink               // protected by mu
 	redirects      map[redirectKey]*gateway.Redirect // protected by mu
 }
@@ -188,7 +190,7 @@ type kernelOptions struct {
 }
 
 func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
-	opts := kernelOptions{network: networkConfig{loopbackUp: true, external: true}}
+	opts := kernelOptions{network: networkConfig{loopbackUp: true, mode: gateway.NetworkSandbox}}
 	var err error
 	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
 		if opts.allowPacketWrite, err = strconv.ParseBool(raw); err != nil {
@@ -196,12 +198,12 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 		}
 	}
 	if raw, ok := spec.Annotations[gateway.NetworkAnnotation]; ok {
-		if opts.network.external, err = gateway.ParseNetwork(raw); err != nil {
+		if opts.network.mode, err = gateway.ParseNetwork(raw); err != nil {
 			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.NetworkAnnotation, err)
 		}
 	}
 	if raw, ok := spec.Annotations[gateway.PortsAnnotation]; ok {
-		if !opts.network.external {
+		if opts.network.mode != gateway.NetworkSandbox {
 			return opts, fmt.Errorf("boot: %s 需要 sandbox 网络", gateway.PortsAnnotation)
 		}
 		if opts.network.ports, err = gateway.ParsePorts(raw); err != nil {
@@ -213,8 +215,8 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 		if err != nil || opts.network.extraNICs < 0 {
 			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
 		}
-		// 额外网卡从 eth0 起编号，与网关的 eth0 同名。
-		if opts.network.extraNICs > 0 && opts.network.external {
+		// 额外网卡从 eth0 起编号，与网关的 eth0 同名，也不适用于 host 模式。
+		if opts.network.extraNICs > 0 && opts.network.mode != gateway.NetworkNone {
 			return opts, fmt.Errorf("boot: extra-nics 需要 none 网络")
 		}
 	}
@@ -271,11 +273,16 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
-	// 创建 Runtime 之前失败时在这里关闭网关；之后由 Runtime.Close 关闭。
+	// 创建 Runtime 之前失败时在这里关闭网关或本地 DNS；之后由 Runtime.Close 关闭。
 	var r *Runtime
 	defer func() {
-		if resultErr != nil && r == nil && opts.network.gateway != nil {
-			opts.network.gateway.Close()
+		if resultErr != nil && r == nil {
+			if opts.network.gateway != nil {
+				opts.network.gateway.Close()
+			}
+			if opts.network.localDNS != nil {
+				opts.network.localDNS.Close()
+			}
 		}
 	}()
 	k := &kernel.Kernel{Platform: plat, AllowSUID: opts.allowSUID}
@@ -365,7 +372,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		virtgpuDev:   gpuDev,
 		vinputHub:    inputHub,
 		dataDir:      dataDir,
-		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway,
+		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -419,6 +426,9 @@ func (r *Runtime) Close() {
 		}
 		if r.gateway != nil {
 			r.gateway.Close()
+		}
+		if r.localDNS != nil {
+			r.localDNS.Close()
 		}
 		r.mu.Lock()
 		r.removeRedirectsLocked()
