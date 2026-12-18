@@ -1,12 +1,13 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
-load(":format.bzl", "buildifier_test", "clang_format_test", "workspace_formatter")
+load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "detekt.yml",
     "format.py",
+    "run_mypy.py",
 ])
 
 py_test(
@@ -16,7 +17,7 @@ py_test(
     args = [
         "$(rootpath //:MODULE.bazel)",
         "$(rootpath //:MODULE.bazel.lock)",
-        "$(rootpath //devtools/cli:uv.lock)",
+        "$(rootpath //:uv.lock)",
         "$(rootpath //:Cargo.lock)",
         "$(rootpath //bazel/toolchains:android_versions.bzl)",
     ],
@@ -24,10 +25,10 @@ py_test(
         "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
+        "//:uv.lock",
         "//bazel/overlays:gfxstream.MODULE.bazel",
         "//bazel/toolchains:android_versions.bzl",
         "//bazel/toolchains/rust:rust.MODULE.bazel",
-        "//devtools/cli:uv.lock",
     ],
 )
 
@@ -148,6 +149,10 @@ golangci_lint_test(
 )
 
 _PY_LINT_TARGETS = [
+    ":format.py",
+    ":no_duplicate_deps.py",
+    ":no_handwritten_c_ffi.py",
+    ":run_mypy.py",
     "//bazel/overlays:py_srcs",
     "//bazel/rules:py_srcs",
     "//bazel/toolchains/android_sdk:py_srcs",
@@ -160,24 +165,14 @@ _PY_LINT_TARGETS = [
     "//tests/bench/gpu:py_srcs",
 ]
 
-py_test(
-    name = "py_lint_test",
+ruff_check_test(
+    name = "ruff_check_test",
     size = "small",
-    srcs = ["py_lint.py"],
-    args = [
-        "$(rootpath :format.py)",
-        "$(rootpath :no_duplicate_deps.py)",
-        "$(rootpath :no_handwritten_c_ffi.py)",
-        "$(rootpath :py_lint.py)",
-    ] + [
-        "$(rootpaths %s)" % t
-        for t in _PY_LINT_TARGETS
-    ],
-    data = [
-        ":format.py",
-        ":no_duplicate_deps.py",
-        ":no_handwritten_c_ffi.py",
-        ":py_lint.py",
-    ] + _PY_LINT_TARGETS,
-    main = "py_lint.py",
+    srcs = _PY_LINT_TARGETS,
+)
+
+ruff_format_test(
+    name = "ruff_format_test",
+    size = "small",
+    srcs = _PY_LINT_TARGETS,
 )

@@ -15,8 +15,8 @@ from google.protobuf import empty_pb2
 from grpclib.client import Channel
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError
-from asl.devtools import edge_grpc, edge_pb2
 
+from asl.devtools import edge_grpc, edge_pb2
 from devtools_cli.adb import parse_attach_result
 from devtools_cli.commands.runsc import _AsyncStdinInput
 from devtools_cli.metrics import MetricServer, MetricServerConfig
@@ -85,9 +85,7 @@ async def _http_get(port: int, req_path: str) -> tuple[int, str]:
 class SessionMetricsTest(unittest.TestCase):
     def test_edge_session_auth_conflict_stdio_via_runsc_edge_stub(self) -> None:
         async def _scenario() -> None:
-            encoded_ok = edge_pb2.AttachResult(
-                accepted=empty_pb2.Empty()
-            ).SerializeToString()
+            encoded_ok = edge_pb2.AttachResult(accepted=empty_pb2.Empty()).SerializeToString()
             parse_attach_result(encoded_ok)
 
             stdout_chunks: list[bytes] = []
@@ -135,24 +133,16 @@ class SessionMetricsTest(unittest.TestCase):
                     self.assertEqual(ctx_err.exception.status, Status.UNAUTHENTICATED)
 
                 # 2. Cold-start StartBoss -> BossStartResult, plus concurrent ABORTED.
-                async with stub.Attach.open(
-                    metadata=[("x-asl-token", session.token)]
-                ) as stream:
-                    await stream.send_message(
-                        edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
-                    )
+                async with stub.Attach.open(metadata=[("x-asl-token", session.token)]) as stream:
+                    await stream.send_message(edge_pb2.UpFrame(start_boss=empty_pb2.Empty()))
                     start_reply = await stream.recv_message()
                     assert start_reply is not None
                     self.assertEqual(start_reply.WhichOneof("kind"), "boss_start_result")
-                    self.assertEqual(
-                        start_reply.boss_start_result.WhichOneof("result"), "ok"
-                    )
+                    self.assertEqual(start_reply.boss_start_result.WhichOneof("result"), "ok")
                     self.assertEqual(start_reply.boss_start_result.error, "")
                     self.assertEqual(len(start_calls), 1)
 
-                    await stream.send_message(
-                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
-                    )
+                    await stream.send_message(edge_pb2.UpFrame(boss_connected=empty_pb2.Empty()))
                     await asyncio.sleep(0.05)
 
                     with self.assertRaises(GRPCError) as dup_err:
@@ -266,12 +256,8 @@ class SessionMetricsTest(unittest.TestCase):
             channel = Channel("127.0.0.1", port)
             stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
-                async with stub.Attach.open(
-                    metadata=[("x-asl-token", session.token)]
-                ) as stream:
-                    await stream.send_message(
-                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
-                    )
+                async with stub.Attach.open(metadata=[("x-asl-token", session.token)]) as stream:
+                    await stream.send_message(edge_pb2.UpFrame(boss_connected=empty_pb2.Empty()))
                     start_down = await stream.recv_message()
                     assert start_down is not None
                     self.assertEqual(start_down.WhichOneof("kind"), "start")
@@ -283,7 +269,9 @@ class SessionMetricsTest(unittest.TestCase):
                     return
             except Exception:
                 # Exiting the stream context after channel.close() may raise StreamTerminatedError.
-                self.assertEqual(await asyncio.wait_for(session.wait_finished(cancel), timeout=3.0), 1)
+                self.assertEqual(
+                    await asyncio.wait_for(session.wait_finished(cancel), timeout=3.0), 1
+                )
                 self.assertIn("runsc 接入流中断", b"".join(stderr_chunks).decode("utf-8"))
             finally:
                 channel.close()
@@ -317,9 +305,7 @@ class SessionMetricsTest(unittest.TestCase):
                     async with stub.Attach.open(
                         metadata=[("x-asl-token", session.token)]
                     ) as stream:
-                        await stream.send_message(
-                            edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
-                        )
+                        await stream.send_message(edge_pb2.UpFrame(start_boss=empty_pb2.Empty()))
                         reply = await stream.recv_message()
                         assert reply is not None
                         self.assertEqual(reply.WhichOneof("kind"), "boss_start_result")
@@ -365,9 +351,7 @@ class SessionMetricsTest(unittest.TestCase):
                     async with stub.Attach.open(
                         metadata=[("x-asl-token", session.token)]
                     ) as stream:
-                        await stream.send_message(
-                            edge_pb2.UpFrame(start_boss=empty_pb2.Empty())
-                        )
+                        await stream.send_message(edge_pb2.UpFrame(start_boss=empty_pb2.Empty()))
                         reply = await stream.recv_message()
                         assert reply is not None
                         self.assertEqual(reply.boss_start_result.WhichOneof("result"), "error")
@@ -509,9 +493,9 @@ class SessionMetricsTest(unittest.TestCase):
                     cid = start.export_metrics.container_id
                     flt = start.export_metrics.filter
                     return (
-                        f'# HELP runsc_up Up\n# TYPE runsc_up gauge\n'
+                        f"# HELP runsc_up Up\n# TYPE runsc_up gauge\n"
                         f'runsc_up{{id="{cid}",f="{flt}"}} 1\n'
-                    ).encode("utf-8")
+                    ).encode()
                 raise RuntimeError("unexpected command")
 
             server = MetricServer(MetricServerConfig("127.0.0.1:0", "runsc_"), "dev", _query)
@@ -567,12 +551,8 @@ class SessionMetricsTest(unittest.TestCase):
             channel = Channel("127.0.0.1", port)
             stub = edge_grpc.DevToolsEdgeStub(channel)
             try:
-                async with stub.Attach.open(
-                    metadata=[("x-asl-token", session.token)]
-                ) as stream:
-                    await stream.send_message(
-                        edge_pb2.UpFrame(boss_connected=empty_pb2.Empty())
-                    )
+                async with stub.Attach.open(metadata=[("x-asl-token", session.token)]) as stream:
+                    await stream.send_message(edge_pb2.UpFrame(boss_connected=empty_pb2.Empty()))
                     down = await stream.recv_message()
                     assert down is not None
                     self.assertEqual(down.WhichOneof("kind"), "start")

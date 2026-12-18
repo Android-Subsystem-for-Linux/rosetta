@@ -8,6 +8,7 @@ import secrets
 from collections.abc import Sequence
 
 import click
+
 from asl.devtools import edge_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
@@ -54,7 +55,9 @@ def _build_run_from_spec(name: str, spec: JsonDict, network: str, detach: bool) 
     cls=GoFlagCommand,
     help="在宿主机现有 bundle 目录生成 config.json（不覆盖已有文件）。",
 )
-@click.option("--bundle", default=".", show_default=True, help="宿主机上写入 config.json 的现有目录")
+@click.option(
+    "--bundle", default=".", show_default=True, help="宿主机上写入 config.json 的现有目录"
+)
 @click.option("--rootfs", default="", help="Android 上已准备好的 rootfs 绝对路径（必填）")
 @click.option("--cwd", default="/", show_default=True, help="guest 进程的绝对工作目录")
 @click.argument("command", nargs=-1, type=click.UNPROCESSED)

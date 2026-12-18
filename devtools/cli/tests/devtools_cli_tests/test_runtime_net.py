@@ -101,10 +101,7 @@ class _MiniH2ConnectEchoServer:
                     return
                 for ev in conn.receive_data(data):
                     if isinstance(ev, RequestReceived):
-                        hdrs: HeaderList = [
-                            (str(k), str(v))
-                            for k, v in ev.headers
-                        ]
+                        hdrs: HeaderList = [(str(k), str(v)) for k, v in ev.headers]
                         self.seen_headers.append(hdrs)
                         auth = header_value(hdrs, ":authority")
                         if auth == "deny":
@@ -201,7 +198,7 @@ class RuntimeNetTest(unittest.TestCase):
                 f.write("keep-me")
             with self.assertRaises(OSError):
                 listen_unix_socket(regular)
-            with open(regular, "r", encoding="utf-8") as f:
+            with open(regular, encoding="utf-8") as f:
                 self.assertEqual(f.read(), "keep-me")
 
     def test_async_subprocess_merge_timeout_and_stdin_devnull(self) -> None:

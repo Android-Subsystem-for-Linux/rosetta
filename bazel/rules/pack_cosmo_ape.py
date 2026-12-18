@@ -112,7 +112,7 @@ def main() -> int:
         print("usage: pack_cosmo_ape.py <manifest.json>", file=sys.stderr)
         return 2
 
-    with open(sys.argv[1], "r", encoding="utf-8") as mf:
+    with open(sys.argv[1], encoding="utf-8") as mf:
         spec = json.load(mf)
 
     base_path: str = spec["base"]
@@ -132,7 +132,7 @@ def main() -> int:
         if base_raw[prefix_end : prefix_end + 4] != b"PK\x03\x04":
             raise RuntimeError(
                 f"{base_path}: expected ZIP local header at offset {prefix_end}, "
-                f"got {base_raw[prefix_end:prefix_end + 4]!r}"
+                f"got {base_raw[prefix_end : prefix_end + 4]!r}"
             )
         lib_prefix = _detect_lib_prefix([i.filename for i in infos])
         site_packages_prefix = lib_prefix + "site-packages/"
@@ -174,7 +174,7 @@ def main() -> int:
         if revision_module:
             rev = "dev"
             if revision_file:
-                with open(revision_file, "r", encoding="utf-8") as rf:
+                with open(revision_file, encoding="utf-8") as rf:
                     text = rf.read().strip()
                     if text:
                         rev = text
@@ -200,7 +200,7 @@ def main() -> int:
                 with open(full_path, "rb") as f:
                     entries[arc_name] = f.read()
 
-    entries[".args"] = f"-I\n-m\n{entry_module}\n".encode("utf-8")
+    entries[".args"] = f"-I\n-m\n{entry_module}\n".encode()
 
     # Cosmopolitan zipos requires explicit directory entries for every directory prefix.
     parent_dirs: set[str] = set()

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import click
 from google.protobuf import empty_pb2
+
 from asl.devtools import edge_pb2
 
 from ..adb import Device
@@ -31,7 +32,9 @@ class DisplayCommandSpec:
 @click.pass_context
 def display_group(ctx: click.Context) -> None:
     if ctx.invoked_subcommand is None:
-        raise UsageError("devtools display: 缺子命令（支持 open / close）；使用 devtools display --help 查看用法")
+        raise UsageError(
+            "devtools display: 缺子命令（支持 open / close）；使用 devtools display --help 查看用法"
+        )
 
 
 @click.command(

@@ -1,13 +1,12 @@
-load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/rules:cosmo_python.bzl", "cosmo_python_binary")
+load("//bazel/lint:mypy.bzl", "mypy_test")
+load("//bazel/rules:cosmo_python.bzl", "cosmo_python_binary", "py_cosmo_library")
 load(":rules.bzl", "devtools_py_proto", "devtools_revision", "gvisor_descriptor")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "pyproject.toml",
-    "uv.lock",
 ])
 
 gvisor_descriptor(
@@ -21,8 +20,8 @@ devtools_py_proto(
     binpb = ":sandbox_options_binpb",
     import_root = "contracts/proto",
     out_dir = "build/generated/proto",
-    plugin_packages = ["@devtools_py//:runtime"],
-    plugin_roots = ["@devtools_py//:runtime_roots"],
+    plugin_packages = ["@py_deps//:devtools_cli_runtime"],
+    plugin_roots = ["@py_deps//:devtools_cli_runtime_roots"],
     protos = ["//contracts/proto:all_protos"],
 )
 
@@ -41,37 +40,38 @@ _TEST_SRCS = glob(["tests/devtools_cli_tests/**/*.py"])
 
 filegroup(
     name = "py_srcs",
-    srcs = _PY_SRCS + _TEST_SRCS + glob(["scripts/*.py"]),
+    srcs = _PY_SRCS + _TEST_SRCS,
 )
 
-cosmo_python_binary(
-    name = "devtools",
+py_cosmo_library(
+    name = "devtools_cli_lib",
     srcs = _PY_SRCS,
-    out = "devtools",
-    base = "@cosmo_python//file",
-    entry_module = "devtools_cli",
     generated_dirs = [":py_proto"],
-    revision_file = ":revision",
-    revision_module = "devtools_cli/_version.py",
-    site_package_roots = ["@devtools_py//:runtime_roots"],
-    site_packages = ["@devtools_py//:runtime"],
+    site_package_roots = ["@py_deps//:devtools_cli_runtime_roots"],
+    site_packages = ["@py_deps//:devtools_cli_runtime"],
     src_strip_prefix = "src",
 )
 
 cosmo_python_binary(
+    name = "devtools",
+    out = "devtools",
+    base = "@cosmo_python//file",
+    entry_module = "devtools_cli",
+    revision_file = ":revision",
+    revision_module = "devtools_cli/_version.py",
+    deps = [":devtools_cli_lib"],
+)
+
+cosmo_python_binary(
     name = "devtools-tests",
-    srcs = _PY_SRCS,
     out = "devtools-tests",
     base = "@cosmo_python//file",
     entry_module = "devtools_cli_tests",
     extra_src_strip_prefix = "tests",
     extra_srcs = _TEST_SRCS,
-    generated_dirs = [":py_proto"],
     revision_file = ":revision",
     revision_module = "devtools_cli/_version.py",
-    site_package_roots = ["@devtools_py//:runtime_roots"],
-    site_packages = ["@devtools_py//:runtime"],
-    src_strip_prefix = "src",
+    deps = [":devtools_cli_lib"],
 )
 
 sh_test(
@@ -82,33 +82,10 @@ sh_test(
     data = [":devtools-tests"],
 )
 
-py_test(
+mypy_test(
     name = "typecheck_test",
     size = "small",
-    srcs = ["scripts/run_mypy.py"],
-    args = [
-        "--cosmo-python",
-        "$(rootpath @cosmo_python//file)",
-        "--config",
-        "$(rootpath :pyproject.toml)",
-        "--proto-dir",
-        "$(rootpath :py_proto)",
-        "--src-dir",
-        "devtools/cli/src",
-        "--test-dir",
-        "devtools/cli/tests",
-        "--runtime-roots",
-        "$(rootpaths @devtools_py//:runtime_roots)",
-        "--dev-roots",
-        "$(rootpaths @devtools_py//:dev_roots)",
-    ],
-    data = _PY_SRCS + _TEST_SRCS + [
-        ":py_proto",
-        ":pyproject.toml",
-        "@cosmo_python//file",
-        "@devtools_py//:all",
-        "@devtools_py//:dev_roots",
-        "@devtools_py//:runtime_roots",
-    ],
-    main = "scripts/run_mypy.py",
+    srcs = _TEST_SRCS,
+    check_deps = [":devtools_cli_lib"],
+    src_strip_prefix = "tests",
 )

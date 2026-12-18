@@ -143,7 +143,12 @@ def _tokenize_rust(source: str) -> list[Token]:
                 if end_q != -1 and end_q - q <= 12 and "\n" not in source[q:end_q]:
                     i = end_q + 1
                     continue
-            elif q + 2 < n and source[q + 1] != "'" and source[q + 1] != "\n" and source[q + 2] == "'":
+            elif (
+                q + 2 < n
+                and source[q + 1] != "'"
+                and source[q + 1] != "\n"
+                and source[q + 2] == "'"
+            ):
                 i = q + 3
                 continue
 
@@ -233,7 +238,12 @@ def _extract_extern_block_symbols(block_tokens: list[Token]) -> list[str]:
     while i < n:
         tok = block_tokens[i]
         # Detect `#[link_name = "..."]`.
-        if tok.kind == "PUNCT" and tok.text == "#" and i + 1 < n and block_tokens[i + 1].text == "[":
+        if (
+            tok.kind == "PUNCT"
+            and tok.text == "#"
+            and i + 1 < n
+            and block_tokens[i + 1].text == "["
+        ):
             depth = 1
             j = i + 2
             while j < n and depth > 0:
@@ -254,7 +264,12 @@ def _extract_extern_block_symbols(block_tokens: list[Token]) -> list[str]:
             i = j
             continue
 
-        if tok.kind == "IDENT" and tok.text == "fn" and i + 1 < n and block_tokens[i + 1].kind == "IDENT":
+        if (
+            tok.kind == "IDENT"
+            and tok.text == "fn"
+            and i + 1 < n
+            and block_tokens[i + 1].kind == "IDENT"
+        ):
             symbols.append(pending_link_name or block_tokens[i + 1].text)
             pending_link_name = None
             # Advance past declaration terminator `;`.
@@ -271,7 +286,9 @@ def _extract_extern_block_symbols(block_tokens: list[Token]) -> list[str]:
             if j < n and block_tokens[j].kind == "IDENT":
                 symbols.append(pending_link_name or block_tokens[j].text)
                 pending_link_name = None
-                while j < n and not (block_tokens[j].kind == "PUNCT" and block_tokens[j].text == ";"):
+                while j < n and not (
+                    block_tokens[j].kind == "PUNCT" and block_tokens[j].text == ";"
+                ):
                     j += 1
                 i = j + 1
                 continue
@@ -361,7 +378,7 @@ def main(argv: list[str]) -> int:
                 if len(non_asm) > 8:
                     detail += f", ... (+{len(non_asm) - 8} more)"
                 violations.append(
-                    f"{norm}:{line}: hand-written `extern \"{abi}\" {{ ... }}` for C/external "
+                    f'{norm}:{line}: hand-written `extern "{abi}" {{ ... }}` for C/external '
                     f"symbols ({detail}); generate bindings with `bindgen` or `cxx` instead"
                 )
 

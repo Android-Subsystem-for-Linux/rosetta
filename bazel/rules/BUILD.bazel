@@ -40,6 +40,8 @@ exports_files([
     "apk_pack.bzl",
     "binary_toolchain.bzl",
     "bundle_tree.bzl",
+    "cc_headers.bzl",
+    "cosmo_launcher_bootstrap.py",
     "cosmo_python.bzl",
     "deb_packages.bzl",
     "detekt.bzl",

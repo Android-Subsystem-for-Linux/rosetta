@@ -1,0 +1,86 @@
+[project]
+name = "asl-workspace"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+
+[dependency-groups]
+dev = [
+    # cosmo-python 仅可装载纯 Python py3-none-any wheel；mypy >= 1.19 引入原生 C 扩展 librt/ast-serialize。
+    "mypy>=1.18.2,<1.19",
+    "pytest>=8.3,<10",
+    "types-protobuf>=7.35,<8",
+    "types-tabulate>=0.9,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+    "devtools/common",
+    "devtools/cli",
+    "tools/device",
+]
+
+[tool.uv.sources]
+asl-devtools-common = { workspace = true }
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+# Root config is shared across workspace members and standalone scripts; per-package overrides may be unused in other checks.
+warn_unused_configs = false
+extra_checks = true
+warn_unreachable = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+disallow_any_generics = true
+no_implicit_reexport = true
+enable_error_code = [
+    "explicit-override",
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+    "truthy-iterable",
+    "unused-awaitable",
+]
+
+[[tool.mypy.overrides]]
+module = ["google.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["asl.*"]
+ignore_errors = false
+
+[tool.ruff]
+# Match NDK host Python 3.11.4 so standalone build scripts stay runnable locally alongside cosmo-python 3.12.
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "RET505",
+    "RET506",
+    "RET507",
+    "RET508",
+    "PLW0127",
+]
+ignore = [
+    "E501",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "asl",
+    "asl_device",
+    "devtools_cli",
+    "devtools_common",
+    "sandboxexec",
+]

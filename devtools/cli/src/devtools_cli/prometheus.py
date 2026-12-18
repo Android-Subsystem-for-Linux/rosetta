@@ -62,9 +62,7 @@ def _format_timestamp(ts: float | Timestamp | None) -> str:
 
 def _format_sample(sample: Sample) -> str:
     if sample.labels:
-        pairs = ",".join(
-            f'{k}="{_escape_label_value(v)}"' for k, v in sample.labels.items()
-        )
+        pairs = ",".join(f'{k}="{_escape_label_value(v)}"' for k, v in sample.labels.items())
         prefix = f"{sample.name}{{{pairs}}}"
     else:
         prefix = sample.name

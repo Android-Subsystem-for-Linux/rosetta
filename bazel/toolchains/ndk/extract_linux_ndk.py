@@ -159,9 +159,7 @@ def verify_sha1(path: str, expected: str) -> None:
             h.update(chunk)
     actual = h.hexdigest().lower()
     if actual != expected.lower():
-        raise RuntimeError(
-            f"SHA-1 mismatch for {path}: expected {expected.lower()}, got {actual}"
-        )
+        raise RuntimeError(f"SHA-1 mismatch for {path}: expected {expected.lower()}, got {actual}")
 
 
 def materialize_symlink_fallback(dst: str, target: str) -> None:

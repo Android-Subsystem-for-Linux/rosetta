@@ -9,6 +9,7 @@ def _workspace_formatter_impl(ctx):
     go_sdk = ctx.toolchains["@io_bazel_rules_go//go:toolchain"].sdk
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     buildifier_bin = ctx.toolchains["//bazel/toolchains/buildifier:toolchain_type"].binary
+    ruff_bin = ctx.toolchains["//bazel/toolchains/ruff:toolchain_type"].binary
     rustfmt_rloc = ctx.executable._rustfmt.short_path
     clang_fmt_rloc = ctx.file._clang_format.short_path
     ktlint_rloc = ctx.executable._ktlint.short_path
@@ -33,6 +34,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
     --clang-format "$RUNFILES_DIR/{clang_fmt}" \\
     --ktlint "$RUNFILES_DIR/{ktlint}" \\
     --buildifier "$RUNFILES_DIR/{buildifier}" \\
+    --ruff "$RUNFILES_DIR/{ruff}" \\
     "$@"
 """.format(
             py_exe = py_exe,
@@ -42,6 +44,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
             clang_fmt = _to_rf(clang_fmt_rloc),
             ktlint = _to_rf(ktlint_rloc),
             buildifier = _to_rf(buildifier_bin.short_path),
+            ruff = _to_rf(ruff_bin.short_path),
         ),
     )
 
@@ -50,6 +53,7 @@ exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
             ctx.file._script,
             ctx.file._clang_format,
             buildifier_bin,
+            ruff_bin,
             go_sdk.go,
         ] + go_sdk.tools.to_list() + ctx.files._llvm_runtime_libs,
     ).merge(ctx.attr._rustfmt[DefaultInfo].default_runfiles).merge(
@@ -86,6 +90,7 @@ workspace_formatter = rule(
     executable = True,
     toolchains = [
         "//bazel/toolchains/buildifier:toolchain_type",
+        "//bazel/toolchains/ruff:toolchain_type",
         "@io_bazel_rules_go//go:toolchain",
         "@rules_python//python:toolchain_type",
     ],
@@ -215,4 +220,90 @@ buildifier_test = rule(
         "//bazel/toolchains/buildifier:toolchain_type",
         "@rules_python//python:toolchain_type",
     ],
+)
+
+def _ruff_test_impl(ctx, *, check_flag):
+    ruff_bin = ctx.toolchains["//bazel/toolchains/ruff:toolchain_type"].binary
+    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    src_files = [f for f in ctx.files.srcs if f.extension == "py"]
+    files_manifest = ctx.actions.declare_file(ctx.label.name + ".files.txt")
+    ctx.actions.write(
+        output = files_manifest,
+        content = "\n".join([_to_rf(f.short_path) for f in src_files]) + "\n",
+    )
+
+    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = wrapper,
+        is_executable = True,
+        content = """#!/usr/bin/env bash
+set -euo pipefail
+RUNFILES_DIR="${{TEST_SRCDIR:-${{BASH_SOURCE[0]}}.runfiles}}"
+export RUNFILES_DIR
+exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
+    {check_flag} \\
+    --ruff "$RUNFILES_DIR/{ruff}" \\
+    --ruff-config "$RUNFILES_DIR/{config}" \\
+    --files-list "$RUNFILES_DIR/{files_manifest}"
+""".format(
+            py_exe = py_exe,
+            script = _to_rf(ctx.file._script.short_path),
+            check_flag = check_flag,
+            ruff = _to_rf(ruff_bin.short_path),
+            config = _to_rf(ctx.file.config.short_path),
+            files_manifest = _to_rf(files_manifest.short_path),
+        ),
+    )
+
+    runfiles = ctx.runfiles(
+        files = [
+            ctx.file._script,
+            ctx.file.config,
+            ruff_bin,
+            files_manifest,
+        ] + src_files,
+    )
+    return [DefaultInfo(
+        executable = wrapper,
+        runfiles = runfiles,
+    )]
+
+def _ruff_check_test_impl(ctx):
+    return _ruff_test_impl(ctx, check_flag = "--check-ruff")
+
+def _ruff_format_test_impl(ctx):
+    return _ruff_test_impl(ctx, check_flag = "--check-ruff-format")
+
+_RUFF_TEST_ATTRS = {
+    "srcs": attr.label_list(
+        mandatory = True,
+        allow_files = [".py"],
+    ),
+    "config": attr.label(
+        default = Label("//:pyproject.toml"),
+        allow_single_file = True,
+    ),
+    "_script": attr.label(
+        default = Label("//bazel/lint:format.py"),
+        allow_single_file = True,
+    ),
+}
+
+_RUFF_TEST_TOOLCHAINS = [
+    "//bazel/toolchains/ruff:toolchain_type",
+    "@rules_python//python:toolchain_type",
+]
+
+ruff_check_test = rule(
+    implementation = _ruff_check_test_impl,
+    test = True,
+    attrs = _RUFF_TEST_ATTRS,
+    toolchains = _RUFF_TEST_TOOLCHAINS,
+)
+
+ruff_format_test = rule(
+    implementation = _ruff_format_test_impl,
+    test = True,
+    attrs = _RUFF_TEST_ATTRS,
+    toolchains = _RUFF_TEST_TOOLCHAINS,
 )

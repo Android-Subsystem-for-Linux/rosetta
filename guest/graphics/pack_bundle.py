@@ -42,10 +42,14 @@ def verify_elf_common(elf_audit, readelf_bin, elf_path, expected_rpath_pattern):
 
 
 def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
-    mg_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libmobileglues.so"))
+    mg_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(private_dir, "libmobileglues.so")
+    )
     leaked_egl = sorted(s for s in mg_syms if s.startswith("egl"))
     if leaked_egl:
-        raise RuntimeError(f"libmobileglues.so must not export public EGL symbols: {leaked_egl[:10]}")
+        raise RuntimeError(
+            f"libmobileglues.so must not export public EGL symbols: {leaked_egl[:10]}"
+        )
     for req in (
         "mg_egl_dispatch",
         "glActiveTextureARB",
@@ -57,7 +61,9 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         if req not in mg_syms:
             raise RuntimeError(f"libmobileglues.so missing required {req} symbol")
 
-    egl_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-egl.so"))
+    egl_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(private_dir, "libasl-egl.so")
+    )
     leaked_gl = sorted(s for s in egl_syms if s.startswith("gl"))
     if leaked_gl:
         raise RuntimeError(f"libasl-egl.so must not export public GL symbols: {leaked_gl[:10]}")
@@ -65,12 +71,16 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         if req not in egl_syms:
             raise RuntimeError(f"libasl-egl.so missing required symbol {req}")
 
-    gbm_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-gbm.so"))
+    gbm_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(private_dir, "libasl-gbm.so")
+    )
     for req in ("gbm_create_device", "gbm_bo_create_with_modifiers", "gbm_bo_get_fd"):
         if req not in gbm_syms:
             raise RuntimeError(f"libasl-gbm.so missing required symbol {req}")
 
-    gles_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libGLESv2_emulation.so"))
+    gles_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(private_dir, "libGLESv2_emulation.so")
+    )
     for req in (
         "glGetString",
         "glGetStringi",
@@ -106,7 +116,9 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         if req not in gles_syms:
             raise RuntimeError(f"libGLESv2_emulation.so missing required symbol {req}")
 
-    vk_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(private_dir, "libasl-vulkan.so"))
+    vk_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(private_dir, "libasl-vulkan.so")
+    )
     for req in (
         "vk_icdGetInstanceProcAddr",
         "vk_icdGetPhysicalDeviceProcAddr",
@@ -115,7 +127,8 @@ def verify_symbol_isolation(elf_audit, readelf_bin, private_dir):
         if req not in vk_syms:
             raise RuntimeError(f"libasl-vulkan.so missing required ICD symbol {req}")
     unexpected_vk = sorted(
-        s for s in vk_syms
+        s
+        for s in vk_syms
         if not s.startswith("vk_icd") and s not in ("_edata", "__bss_start", "_end")
     )
     if unexpected_vk:
@@ -135,7 +148,7 @@ def sha256_file(path):
 
 def main():
     spec_path, out_dir, manifest_path = sys.argv[1:4]
-    with open(spec_path, "r", encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
 
     strip_bin = spec["strip"]
@@ -171,7 +184,9 @@ def main():
         os.makedirs(d, exist_ok=True)
 
     # 1. Core guest GL/EGL/Vulkan libraries (all private runtimes isolated inside lib/private/)
-    copy_and_strip(elf_audit, strip_bin, spec["mobileglues"], os.path.join(private_dir, "libmobileglues.so"))
+    copy_and_strip(
+        elf_audit, strip_bin, spec["mobileglues"], os.path.join(private_dir, "libmobileglues.so")
+    )
 
     sysroot_rts = [
         ("libc++.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++.so.1.0")),
@@ -191,7 +206,9 @@ def main():
         ),
     ]
     for rt, rel_src in sysroot_rts:
-        copy_and_strip(elf_audit, strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt))
+        copy_and_strip(
+            elf_audit, strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt)
+        )
 
     # Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
     # and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
@@ -255,13 +272,23 @@ def main():
         copy_and_strip(elf_audit, strip_bin, src, os.path.join(bin_dir, name))
 
     # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
-    verify_elf_common(elf_audit, readelf_bin, os.path.join(private_dir, "libmobileglues.so"), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
+    verify_elf_common(
+        elf_audit,
+        readelf_bin,
+        os.path.join(private_dir, "libmobileglues.so"),
+        r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+    )
     for rt, _ in sysroot_rts:
         verify_elf_common(elf_audit, readelf_bin, os.path.join(private_dir, rt), "")
     for soname in xta64_sysroot_rts:
         verify_elf_common(elf_audit, readelf_bin, os.path.join(xta64_dir, soname), "")
     for name in sorted(private_libs):
-        verify_elf_common(elf_audit, readelf_bin, os.path.join(private_dir, name), r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*")
+        verify_elf_common(
+            elf_audit,
+            readelf_bin,
+            os.path.join(private_dir, name),
+            r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+        )
     for name in sorted(zink_libs):
         verify_elf_common(
             elf_audit,
@@ -283,30 +310,48 @@ def main():
             os.path.join(bin_dir, name),
             r"\$ORIGIN/\.\./lib/private:\$ORIGIN/\.\./lib/xta64",
         )
-    va_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(dri_dir, "asl_drv_video.so"))
+    va_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(dri_dir, "asl_drv_video.so")
+    )
     for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
         if req not in va_syms:
             raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
     verify_symbol_isolation(elf_audit, readelf_bin, private_dir)
 
-    zink_notes = elf_audit.run_tool([readelf_bin, "-n", os.path.join(zink_private_dir, "libgallium_zink.so")])
+    zink_notes = elf_audit.run_tool(
+        [readelf_bin, "-n", os.path.join(zink_private_dir, "libgallium_zink.so")]
+    )
     if "NT_GNU_BUILD_ID" not in zink_notes:
-        raise RuntimeError("libgallium_zink.so missing NT_GNU_BUILD_ID (required by zink disk_cache_init)")
+        raise RuntimeError(
+            "libgallium_zink.so missing NT_GNU_BUILD_ID (required by zink disk_cache_init)"
+        )
 
     # Mesa's emulated C11 threads (thrd_busy == 3) share names with glibc's <threads.h>
     # (thrd_busy == 1); any unversioned dynamic mtx_*/cnd_* reference can bind to glibc.
     c11_thread_sym = re.compile(r"^(mtx|cnd|thrd|tss)_|^call_once$")
     for name in sorted(zink_libs):
-        out = elf_audit.run_tool([readelf_bin, "--dyn-syms", "-W", os.path.join(zink_private_dir, name)])
-        leaked = sorted({p[7] for p in (line.split() for line in out.splitlines()) if len(p) >= 8 and c11_thread_sym.search(p[7])})
+        out = elf_audit.run_tool(
+            [readelf_bin, "--dyn-syms", "-W", os.path.join(zink_private_dir, name)]
+        )
+        leaked = sorted(
+            {
+                p[7]
+                for p in (line.split() for line in out.splitlines())
+                if len(p) >= 8 and c11_thread_sym.search(p[7])
+            }
+        )
         if leaked:
             raise RuntimeError(f"{name} has unversioned dynamic C11 thread symbols: {leaked[:10]}")
 
-    zink_gl_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so"))
+    zink_gl_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(zink_private_dir, "libGL_zink.so")
+    )
     for req in ("glXCreateContext", "glXGetProcAddress", "glGetString"):
         if req not in zink_gl_syms:
             raise RuntimeError(f"libGL_zink.so missing required symbol {req}")
-    zink_egl_syms = elf_audit.read_exported_symbols(readelf_bin, os.path.join(zink_private_dir, "libEGL_zink.so"))
+    zink_egl_syms = elf_audit.read_exported_symbols(
+        readelf_bin, os.path.join(zink_private_dir, "libEGL_zink.so")
+    )
     for req in ("eglGetDisplay", "eglCreateContext", "eglSwapBuffers"):
         if req not in zink_egl_syms:
             raise RuntimeError(f"libEGL_zink.so missing required symbol {req}")
@@ -349,7 +394,12 @@ def main():
 
     # 5. EROFS manifest JSON (explicit execute bits + real symlinks; lives outside the layer tree)
     executables = sorted(
-        [f"lib/private/{name}" for name in ["libmobileglues.so"] + list(private_libs.keys()) + [rt for rt, _ in sysroot_rts]]
+        [
+            f"lib/private/{name}"
+            for name in ["libmobileglues.so"]
+            + list(private_libs.keys())
+            + [rt for rt, _ in sysroot_rts]
+        ]
         + [f"lib/zink/private/{name}" for name in zink_libs.keys()]
         + [f"lib/dri/{name}" for name in dri_libs.keys()]
         + [f"lib/xta64/{soname}" for soname in xta64_sysroot_rts]

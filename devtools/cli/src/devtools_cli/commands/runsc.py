@@ -10,6 +10,7 @@ import threading
 from collections.abc import Sequence
 
 import click
+
 from asl.devtools import edge_pb2
 
 from .._version import REVISION

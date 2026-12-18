@@ -9,8 +9,9 @@ from typing import Literal
 
 import click
 from google.protobuf import empty_pb2
-from asl.hosted import bindings_pb2
+
 from asl.devtools import edge_pb2
+from asl.hosted import bindings_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand
 from ..io_util import UsageError, message_of
@@ -97,7 +98,9 @@ def _parse_linux_signal(value: str) -> int:
 
 
 @click.command(name="run", cls=GoFlagCommand, help="从宿主机 bundle 创建并运行容器。")
-@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
+@click.option(
+    "--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录"
+)
 @click.option(
     "--detach",
     cls=GoBoolFlag,
@@ -106,13 +109,17 @@ def _parse_linux_signal(value: str) -> int:
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
-def run_cmd(ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ...]) -> ParsedCommand:
+def run_cmd(
+    ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ...]
+) -> ParsedCommand:
     container = _read_bundle("run", bundle, pos, ctx_obj.network)
     return ParsedCommand(start=edge_pb2.Start(run=edge_pb2.Run(container=container, detach=detach)))
 
 
 @click.command(name="create", cls=GoFlagCommand, help="创建容器但不执行 init。")
-@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
+@click.option(
+    "--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> ParsedCommand:
@@ -120,7 +127,9 @@ def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> Pars
     return ParsedCommand(start=edge_pb2.Start(create=container))
 
 
-@click.command(name="checkpoint", cls=GoFlagCommand, help="保存容器 checkpoint 镜像到 Android 目录。")
+@click.command(
+    name="checkpoint", cls=GoFlagCommand, help="保存容器 checkpoint 镜像到 Android 目录。"
+)
 @click.option("--image-path", default="", help="Android 上保存 checkpoint 镜像的绝对路径目录")
 @click.option(
     "--leave-running",
@@ -145,7 +154,9 @@ def checkpoint_cmd(image_path: str, leave_running: bool, pos: tuple[str, ...]) -
 
 
 @click.command(name="restore", cls=GoFlagCommand, help="从 checkpoint 镜像恢复容器。")
-@click.option("--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录")
+@click.option(
+    "--bundle", default=".", show_default=True, help="宿主机上包含 config.json 的 bundle 目录"
+)
 @click.option("--image-path", default="", help="Android 上保存 checkpoint 镜像的绝对路径目录")
 @click.option(
     "--detach",
@@ -216,14 +227,14 @@ def kill_cmd(all_procs: bool, pos: tuple[str, ...]) -> ParsedCommand:
         raise UsageError(f"runsc kill: 需要容器 ID 和可选信号，收到 [{' '.join(pos)}]")
     sig_num = _parse_linux_signal(pos[1]) if len(pos) == 2 else 15
     return ParsedCommand(
-        start=edge_pb2.Start(
-            kill=edge_pb2.Kill(container_id=pos[0], all=all_procs, signal=sig_num)
-        )
+        start=edge_pb2.Start(kill=edge_pb2.Kill(container_id=pos[0], all=all_procs, signal=sig_num))
     )
 
 
 @click.command(name="ps", cls=GoFlagCommand, help="列出容器内 guest 进程。")
-@click.option("--format", "fmt_raw", default="table", show_default=True, help="输出格式: table 或 json")
+@click.option(
+    "--format", "fmt_raw", default="table", show_default=True, help="输出格式: table 或 json"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def ps_cmd(fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("ps", pos)
@@ -252,7 +263,9 @@ def usage_cmd(full: bool, pos: tuple[str, ...]) -> ParsedCommand:
 
 @click.command(name="events", cls=GoFlagCommand, help="采样并输出容器统计 JSON。")
 @click.option("--stats", cls=GoBoolFlag, default=False, help="采集一次统计后退出")
-@click.option("--interval", type=int, default=5, show_default=True, help="持续输出时的采集间隔（秒）")
+@click.option(
+    "--interval", type=int, default=5, show_default=True, help="持续输出时的采集间隔（秒）"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("events", pos)
@@ -273,7 +286,9 @@ def features_cmd(pos: tuple[str, ...]) -> ParsedCommand:
     return ParsedCommand(start=edge_pb2.Start(features=empty_pb2.Empty()))
 
 
-@click.command(name="cpu-features", cls=GoFlagCommand, help="查询目标容器 Sentry 看到的宿主 CPU 特征。")
+@click.command(
+    name="cpu-features", cls=GoFlagCommand, help="查询目标容器 Sentry 看到的宿主 CPU 特征。"
+)
 @click.option("--bitmask", cls=GoBoolFlag, default=False, help="输出逗号分隔的十六进制 uint32 位图")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def cpu_features_cmd(bitmask: bool, pos: tuple[str, ...]) -> ParsedCommand:
@@ -288,7 +303,9 @@ def cpu_features_cmd(bitmask: bool, pos: tuple[str, ...]) -> ParsedCommand:
 
 
 @click.command(name="update", cls=GoFlagCommand, help="更新容器 guest cgroup 限制。")
-@click.option("--pids-limit", type=int, default=0, help="guest cgroup v2 子组的进程与线程总数上限（正整数）")
+@click.option(
+    "--pids-limit", type=int, default=0, help="guest cgroup v2 子组的进程与线程总数上限（正整数）"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("update", pos)
@@ -303,7 +320,9 @@ def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
 
 @click.command(name="read", cls=GoFlagCommand, help="读取运行或暂停容器内文件字节流。")
 @click.option("--offset", type=int, default=0, show_default=True, help="从文件的此字节偏移开始")
-@click.option("--size", type=int, default=0, show_default=True, help="最多读取的字节数，0 表示读到 EOF")
+@click.option(
+    "--size", type=int, default=0, show_default=True, help="最多读取的字节数，0 表示读到 EOF"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def read_cmd(offset: int, size: int, pos: tuple[str, ...]) -> ParsedCommand:
     if len(pos) != 2 or pos[0] == "" or not posixpath.isabs(pos[1]):
@@ -359,7 +378,11 @@ def debug_cmd(
 
 def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Command:
     expected = 5 if name == "write-control" else 4
-    help_text = "写入容器 guest cgroup 控制文件。" if name == "write-control" else "读取容器 guest cgroup 控制文件。"
+    help_text = (
+        "写入容器 guest cgroup 控制文件。"
+        if name == "write-control"
+        else "读取容器 guest cgroup 控制文件。"
+    )
 
     @click.command(name=name, cls=GoFlagCommand, help=help_text)
     @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
@@ -375,9 +398,7 @@ def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Co
         if name == "read-control":
             return ParsedCommand(start=edge_pb2.Start(read_control=ref))
         return ParsedCommand(
-            start=edge_pb2.Start(
-                write_control=edge_pb2.CgroupControlWrite(file=ref, value=pos[4])
-            )
+            start=edge_pb2.Start(write_control=edge_pb2.CgroupControlWrite(file=ref, value=pos[4]))
         )
 
     return _cmd
@@ -385,7 +406,9 @@ def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Co
 
 @click.command(name="list", cls=GoFlagCommand, help="列出 Android 设备上的容器。")
 @click.option("--quiet", cls=GoBoolFlag, default=False, help="只输出容器 ID，每行一个")
-@click.option("--format", "fmt_raw", default="text", show_default=True, help="输出格式: text 或 json")
+@click.option(
+    "--format", "fmt_raw", default="text", show_default=True, help="输出格式: text 或 json"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def list_cmd(quiet: bool, fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
@@ -398,14 +421,10 @@ def list_cmd(quiet: bool, fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
         raise UsageError(f'runsc list: 不支持的格式 "{fmt_raw}"')
     if quiet:
         fmt = edge_pb2.ListContainers.IDS
-    return ParsedCommand(
-        start=edge_pb2.Start(list_containers=edge_pb2.ListContainers(format=fmt))
-    )
+    return ParsedCommand(start=edge_pb2.Start(list_containers=edge_pb2.ListContainers(format=fmt)))
 
 
-ControlCommand = Literal[
-    "start", "state", "delete", "pause", "resume", "wait", "metric-metadata"
-]
+ControlCommand = Literal["start", "state", "delete", "pause", "resume", "wait", "metric-metadata"]
 
 
 def _make_control_cmd(name: ControlCommand) -> click.Command:

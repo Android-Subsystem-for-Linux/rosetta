@@ -17,7 +17,13 @@ EXPECTED_TESTS = [
     ("trig", "tests/test07", [], "tests/ref07.txt", []),
     ("pi", "tests/test08", [], "tests/ref08.txt", []),
     ("fork", "tests/test09", [], "tests/ref09.txt", []),
-    ("cppThreads_nocosim", "tests/test10", [], "tests/ref10.txt", ["BOX64_LD_LIBRARY_PATH=/box64/x64lib"]),
+    (
+        "cppThreads_nocosim",
+        "tests/test10",
+        [],
+        "tests/ref10.txt",
+        ["BOX64_LD_LIBRARY_PATH=/box64/x64lib"],
+    ),
     ("tlsData", "tests/test11", [], "tests/ref11.txt", []),
     ("fpu", "tests/test12", [], "tests/ref12.txt", []),
     ("contexts", "tests/test13", [], "tests/ref13.txt", []),
@@ -66,12 +72,12 @@ def main() -> int:
     manifest_path = pathlib.Path(sys.argv[1])
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     tests = data.get("tests", [])
-    actual = [
-        (t["name"], t["program"], t["args"], t["reference"], t["env"])
-        for t in tests
-    ]
+    actual = [(t["name"], t["program"], t["args"], t["reference"], t["env"]) for t in tests]
     if actual != EXPECTED_TESTS:
-        print(f"ERROR: manifest mismatch: got {len(actual)} tests, want {len(EXPECTED_TESTS)}", file=sys.stderr)
+        print(
+            f"ERROR: manifest mismatch: got {len(actual)} tests, want {len(EXPECTED_TESTS)}",
+            file=sys.stderr,
+        )
         for idx in range(max(len(actual), len(EXPECTED_TESTS))):
             a = actual[idx] if idx < len(actual) else None
             e = EXPECTED_TESTS[idx] if idx < len(EXPECTED_TESTS) else None

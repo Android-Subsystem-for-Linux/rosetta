@@ -5,7 +5,7 @@ import sys
 
 
 def extract_go_string_const(file_path, const_name):
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open(file_path, encoding="utf-8") as f:
         text = f.read()
 
     match = re.search(rf"const\s+{re.escape(const_name)}\s*=\s*", text)

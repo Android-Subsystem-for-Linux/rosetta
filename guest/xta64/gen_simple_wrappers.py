@@ -58,7 +58,7 @@ def main():
         line = raw_line.strip()
         if not line.startswith("if (fun == &"):
             continue
-        rest = line[len("if (fun == &"):]
+        rest = line[len("if (fun == &") :]
         if ") return " not in rest:
             raise RuntimeError(f"cannot parse isSimpleWrapper branch: {line}")
         name, val_str = rest.split(") return ", 1)

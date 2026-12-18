@@ -13,7 +13,7 @@ def parse_status_file(path):
     values = {}
     if not path or not os.path.isfile(path):
         return values
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.rstrip("\r\n")
             if " " in line:
@@ -90,7 +90,7 @@ def descriptor(media_suffix, digest_hex, size):
 
 def main():
     spec_path, program_src, ca_certs_src, status_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
-    with open(spec_path, "r", encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
 
     status = parse_status_file(status_path)

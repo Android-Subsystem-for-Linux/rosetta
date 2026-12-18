@@ -1,4 +1,4 @@
-"""Bzlmod extension resolving pure-Python wheels from a uv.lock file offline."""
+"""Bzlmod extension resolving pure-Python wheels from a workspace uv.lock file offline."""
 
 _HEX_CHARS = "0123456789abcdef"
 
@@ -208,7 +208,11 @@ def _parse_uv_lock(content, lock_label):
             elif line.startswith("version =") or line.startswith("version="):
                 current["version"] = _extract_quoted_value(line, "version")
             elif line.startswith("source =") or line.startswith("source="):
-                if _extract_quoted_value(line, "virtual") or _extract_quoted_value(line, "editable"):
+                if (
+                    _extract_quoted_value(line, "virtual") or
+                    _extract_quoted_value(line, "editable") or
+                    _extract_quoted_value(line, "directory")
+                ):
                     current["virtual"] = True
             elif (line.startswith("dependencies =") or line.startswith("dependencies=")) and "[" in line:
                 buf = line[line.find("["):]
@@ -332,9 +336,10 @@ def _uv_wheels_repo_impl(rctx):
 
     rctx.delete("_wheels")
 
-    def _emit_group(name, pkg_names):
+    for group_name in sorted(rctx.attr.groups.keys()):
+        pkg_names = rctx.attr.groups[group_name]
         build_lines.append("filegroup(")
-        build_lines.append('    name = "{}",'.format(name))
+        build_lines.append('    name = "{}",'.format(group_name))
         build_lines.append("    srcs = [")
         for p in pkg_names:
             build_lines.append('        ":{}",'.format(p))
@@ -342,7 +347,7 @@ def _uv_wheels_repo_impl(rctx):
         build_lines.append(")")
         build_lines.append("")
         build_lines.append("filegroup(")
-        build_lines.append('    name = "{}_roots",'.format(name))
+        build_lines.append('    name = "{}_roots",'.format(group_name))
         build_lines.append("    srcs = [")
         for p in pkg_names:
             build_lines.append('        "pkgs/{}/.root",'.format(p))
@@ -350,9 +355,6 @@ def _uv_wheels_repo_impl(rctx):
         build_lines.append(")")
         build_lines.append("")
 
-    _emit_group("runtime", rctx.attr.runtime)
-    _emit_group("dev", rctx.attr.dev)
-    _emit_group("all", sorted(rctx.attr.runtime + rctx.attr.dev))
     rctx.file("BUILD.bazel", "\n".join(build_lines), executable = False)
 
 _uv_wheels_repo = repository_rule(
@@ -361,8 +363,7 @@ _uv_wheels_repo = repository_rule(
         "urls": attr.string_dict(mandatory = True),
         "sha256s": attr.string_dict(mandatory = True),
         "filenames": attr.string_dict(mandatory = True),
-        "runtime": attr.string_list(mandatory = True),
-        "dev": attr.string_list(mandatory = True),
+        "groups": attr.string_list_dict(mandatory = True),
     },
 )
 
@@ -374,29 +375,47 @@ def _uv_lock_impl(mctx):
             content = mctx.read(tag.lock)
             lock_label = str(tag.lock)
             packages, by_name = _parse_uv_lock(content, lock_label)
-            root_key = _normalize_name(tag.root_package)
-            root_id = _resolve_pkg_id(packages, by_name, root_key, "", lock_label)
-            root_pkg = packages[root_id]
-            runtime_ids = _collect_closure(
-                packages,
-                by_name,
-                root_pkg["dependencies"],
-                [root_id],
-                lock_label,
-            )
-            dev_ids = _collect_closure(
-                packages,
-                by_name,
-                root_pkg["dev_dependencies"],
-                [root_id] + runtime_ids,
-                lock_label,
-            )
+
+            groups = {}
+            all_ids = {}
+
+            for member in tag.members:
+                norm_member = _normalize_name(member)
+                member_id = _resolve_pkg_id(packages, by_name, norm_member, "", lock_label)
+                member_pkg = packages[member_id]
+                closure_ids = _collect_closure(
+                    packages,
+                    by_name,
+                    member_pkg["dependencies"],
+                    [member_id],
+                    lock_label,
+                )
+                groups[norm_member + "_runtime"] = sorted([k for k, _ in closure_ids])
+                for pkg_id in closure_ids:
+                    all_ids[pkg_id] = True
+
+            if tag.dev_package:
+                dev_key = _normalize_name(tag.dev_package)
+                dev_id = _resolve_pkg_id(packages, by_name, dev_key, "", lock_label)
+                dev_pkg = packages[dev_id]
+                dev_ids = _collect_closure(
+                    packages,
+                    by_name,
+                    dev_pkg["dev_dependencies"],
+                    [dev_id],
+                    lock_label,
+                )
+                groups["dev"] = sorted([k for k, _ in dev_ids])
+                for pkg_id in dev_ids:
+                    all_ids[pkg_id] = True
+            else:
+                groups["dev"] = []
 
             urls = {}
             sha256s = {}
             filenames = {}
             selected_versions = {}
-            for pkg_id in runtime_ids + dev_ids:
+            for pkg_id in sorted(all_ids.keys()):
                 pkg_key, pkg_ver = pkg_id
                 if pkg_key in selected_versions and selected_versions[pkg_key] != pkg_ver:
                     fail("{}: conflicting versions for '{}' in closure: '{}' and '{}'".format(
@@ -411,16 +430,14 @@ def _uv_lock_impl(mctx):
                 sha256s[pkg_key] = digest
                 filenames[pkg_key] = filename
 
-            runtime_pkgs = sorted([pkg_key for pkg_key, _ in runtime_ids])
-            dev_pkgs = sorted([pkg_key for pkg_key, _ in dev_ids])
+            groups["all"] = sorted(urls.keys())
 
             _uv_wheels_repo(
                 name = tag.name,
                 urls = urls,
                 sha256s = sha256s,
                 filenames = filenames,
-                runtime = runtime_pkgs,
-                dev = dev_pkgs,
+                groups = groups,
             )
     return mctx.extension_metadata(reproducible = True)
 
@@ -430,7 +447,8 @@ uv_lock = module_extension(
         "from_file": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "lock": attr.label(mandatory = True, allow_single_file = True),
-            "root_package": attr.string(mandatory = True),
+            "dev_package": attr.string(default = ""),
+            "members": attr.string_list(mandatory = True),
         }),
     },
 )

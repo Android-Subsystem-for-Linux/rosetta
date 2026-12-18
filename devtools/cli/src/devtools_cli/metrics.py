@@ -95,9 +95,7 @@ class MetricServer:
         self._config = config
         self._serial = serial
         self._host, self._requested_port = validate_metric_server_config(config)
-        self._query_fn: MetricQueryFn = (
-            query_fn if query_fn is not None else self._default_query
-        )
+        self._query_fn: MetricQueryFn = query_fn if query_fn is not None else self._default_query
         self._server: asyncio.Server | None = None
         self._server_cancel: CancelToken | None = None
         self._scraping = False

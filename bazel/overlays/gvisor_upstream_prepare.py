@@ -82,9 +82,7 @@ def _parse_shard_constants(defs_path: Path) -> dict[str, int]:
     return constants
 
 
-def _parse_runner_defaults(
-    defs_path: Path, constants: dict[str, int]
-) -> dict[str, object]:
+def _parse_runner_defaults(defs_path: Path, constants: dict[str, int]) -> dict[str, object]:
     tree = ast.parse(defs_path.read_text(encoding="utf-8"), filename=str(defs_path))
     macros: dict[str, dict[str, object]] = {}
     for stmt in tree.body:
@@ -96,7 +94,7 @@ def _parse_runner_defaults(
         defaults = stmt.args.defaults
         offset = len(args) - len(defaults)
         params: dict[str, object] = {}
-        for arg, default in zip(args[offset:], defaults):
+        for arg, default in zip(args[offset:], defaults, strict=True):
             if arg.arg in (
                 "size",
                 "timeout",
@@ -120,9 +118,7 @@ def _parse_runner_defaults(
     resolved: dict[str, object] = {}
     for out_key, macro_name, param_name in required:
         if macro_name not in macros or param_name not in macros[macro_name]:
-            raise SystemExit(
-                f"{defs_path}: missing default for {macro_name}({param_name}=...)"
-            )
+            raise SystemExit(f"{defs_path}: missing default for {macro_name}({param_name}=...)")
         resolved[out_key] = macros[macro_name][param_name]
 
     raw_shards = macros.get("syscall_test", {}).get(
@@ -144,14 +140,10 @@ def _parse_syscalls_declarations(build_path: Path) -> dict[str, int]:
         if call.func.id in ("load", "package", "test_suite"):
             continue
         if call.func.id != "syscall_test":
-            raise SystemExit(
-                f"{build_path}:{stmt.lineno}: unsupported statement {call.func.id!r}"
-            )
+            raise SystemExit(f"{build_path}:{stmt.lineno}: unsupported statement {call.func.id!r}")
         test_label = _kw_str(call, "test")
         if not test_label or ":" not in test_label:
-            raise SystemExit(
-                f"{build_path}:{stmt.lineno}: syscall_test missing literal test label"
-            )
+            raise SystemExit(f"{build_path}:{stmt.lineno}: syscall_test missing literal test label")
         target = test_label.split(":", 1)[1]
         lines[target] = call.func.lineno
     return lines
@@ -181,9 +173,7 @@ def _parse_linux_binaries(build_path: Path) -> tuple[list[str], list[str]]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 5:
-        raise SystemExit(
-            f"usage: {argv[0]} <repo_dir> <release> <commit> <expected_bazel_version>"
-        )
+        raise SystemExit(f"usage: {argv[0]} <repo_dir> <release> <commit> <expected_bazel_version>")
     repo_dir = Path(argv[1])
     release, commit, expected_bazel = argv[2], argv[3], argv[4]
 
@@ -194,42 +184,38 @@ def main(argv: list[str]) -> int:
             raise SystemExit(f"missing upstream policy source: {path}")
         source_sha256[rel] = _sha256_file(path)
 
-    actual_bazel = (repo_dir / "images/default/bazelversion").read_text(
-        encoding="utf-8"
-    ).strip()
+    actual_bazel = (repo_dir / "images/default/bazelversion").read_text(encoding="utf-8").strip()
     if actual_bazel != expected_bazel:
-        raise SystemExit(
-            f"upstream Bazel version is {actual_bazel!r}, expected {expected_bazel!r}"
-        )
+        raise SystemExit(f"upstream Bazel version is {actual_bazel!r}, expected {expected_bazel!r}")
 
     shard_constants = _parse_shard_constants(repo_dir / "tools/bazeldefs/defs.bzl")
-    runner_defaults = _parse_runner_defaults(
-        repo_dir / "test/runner/defs.bzl", shard_constants
-    )
+    runner_defaults = _parse_runner_defaults(repo_dir / "test/runner/defs.bzl", shard_constants)
     decl_lines = _parse_syscalls_declarations(repo_dir / "test/syscalls/BUILD")
-    binary_targets, aux_targets = _parse_linux_binaries(
-        repo_dir / "test/syscalls/linux/BUILD"
-    )
+    binary_targets, aux_targets = _parse_linux_binaries(repo_dir / "test/syscalls/linux/BUILD")
 
-    meta_lines = [
-        '"""Generated metadata from unmodified upstream gVisor release files."""',
-        "",
-        f"RELEASE = {json.dumps(release)}",
-        f"COMMIT = {json.dumps(commit)}",
-        f"BAZEL_VERSION = {json.dumps(expected_bazel)}",
-        f"MORE_SHARDS = {_starlark_literal(shard_constants['more_shards'])}",
-        f"MOST_SHARDS = {_starlark_literal(shard_constants['most_shards'])}",
-    ] + [
-        f"{key} = {_starlark_literal(runner_defaults[key])}"
-        for key in sorted(runner_defaults.keys())
-    ] + [
-        f"SOURCE_SHA256 = {json.dumps(source_sha256, indent = 4, sort_keys = True)}",
-        f"DECLARATION_LINES = {json.dumps(decl_lines, indent = 4, sort_keys = True)}",
-        f"DECLARED_TARGETS = {json.dumps(sorted(decl_lines.keys()), indent = 4)}",
-        f"BINARY_TARGETS = {json.dumps(binary_targets, indent = 4)}",
-        f"AUX_TARGETS = {json.dumps(aux_targets, indent = 4)}",
-        "",
-    ]
+    meta_lines = (
+        [
+            '"""Generated metadata from unmodified upstream gVisor release files."""',
+            "",
+            f"RELEASE = {json.dumps(release)}",
+            f"COMMIT = {json.dumps(commit)}",
+            f"BAZEL_VERSION = {json.dumps(expected_bazel)}",
+            f"MORE_SHARDS = {_starlark_literal(shard_constants['more_shards'])}",
+            f"MOST_SHARDS = {_starlark_literal(shard_constants['most_shards'])}",
+        ]
+        + [
+            f"{key} = {_starlark_literal(runner_defaults[key])}"
+            for key in sorted(runner_defaults.keys())
+        ]
+        + [
+            f"SOURCE_SHA256 = {json.dumps(source_sha256, indent=4, sort_keys=True)}",
+            f"DECLARATION_LINES = {json.dumps(decl_lines, indent=4, sort_keys=True)}",
+            f"DECLARED_TARGETS = {json.dumps(sorted(decl_lines.keys()), indent=4)}",
+            f"BINARY_TARGETS = {json.dumps(binary_targets, indent=4)}",
+            f"AUX_TARGETS = {json.dumps(aux_targets, indent=4)}",
+            "",
+        ]
+    )
     (repo_dir / "_upstream_meta.bzl").write_text("\n".join(meta_lines), encoding="utf-8")
     return 0
 

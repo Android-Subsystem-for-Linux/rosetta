@@ -15,6 +15,7 @@ from grpclib.config import Configuration
 from grpclib.const import Status
 from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
 from grpclib.server import Server, Stream
+
 from asl.devtools import edge_grpc, edge_pb2
 
 from .adb import Device, ReverseBridge, token_hex
@@ -221,9 +222,7 @@ class EdgeSession:
                         return 1
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        await self._write_stderr_line(
-                            "runsc 回拨未接入: context deadline exceeded"
-                        )
+                        await self._write_stderr_line("runsc 回拨未接入: context deadline exceeded")
                         return 1
                     if self._retry_pending:
                         self._retry_pending = False

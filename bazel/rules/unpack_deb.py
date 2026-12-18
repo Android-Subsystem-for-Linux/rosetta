@@ -30,12 +30,20 @@ def normalize_usrmerge(raw):
 
 
 def should_extract_sysroot(rel):
-    if rel in ("usr", "usr/include", "usr/lib", "usr/lib64", "usr/share", "usr/share/pkgconfig", "usr/share/doc"):
+    if rel in (
+        "usr",
+        "usr/include",
+        "usr/lib",
+        "usr/lib64",
+        "usr/share",
+        "usr/share/pkgconfig",
+        "usr/share/doc",
+    ):
         return True
     if rel.startswith(("usr/include/", "usr/lib/", "usr/lib64/", "usr/share/pkgconfig/")):
         return True
     if rel.startswith("usr/share/doc/"):
-        rest = rel[len("usr/share/doc/"):]
+        rest = rel[len("usr/share/doc/") :]
         return rest.endswith("/copyright") or "/" not in rest
     return False
 
@@ -112,7 +120,7 @@ def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha25
     written = []
     for deb_name, tar_path in sorted(tars.items()):
         prefix = deb_name + "!"
-        wanted = {k[len(prefix):]: v for k, v in members_map.items() if k.startswith(prefix)}
+        wanted = {k[len(prefix) :]: v for k, v in members_map.items() if k.startswith(prefix)}
         if not wanted:
             continue
         with tarfile.open(tar_path, "r:") as tf:
@@ -146,7 +154,7 @@ def extract_members(tars, members_map, out_dir, executable_prefixes, write_sha25
 
 def main():
     spec_path = sys.argv[1]
-    with open(spec_path, "r", encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
     mode = spec["mode"]
     if mode == "sysroot":

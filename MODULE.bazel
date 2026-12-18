@@ -979,7 +979,7 @@ use_repo(
 register_toolchains("//framework/compat/webview:all")
 
 # ---------------------------------------------------------------------------
-# 6. Buildifier, devtools Python wheels (uv.lock), and read-only submodule repos
+# 6. Buildifier, Ruff, Python workspace wheels (uv.lock), and read-only submodule repos
 # ---------------------------------------------------------------------------
 buildifier = use_extension("//bazel/toolchains/buildifier:extensions.bzl", "buildifier")
 buildifier.toolchain(version = "10.3.0")
@@ -995,16 +995,35 @@ use_repo(
 
 register_toolchains("//bazel/toolchains/buildifier:all")
 
+ruff = use_extension("//bazel/toolchains/ruff:extensions.bzl", "ruff")
+ruff.toolchain(version = "0.17.8")
+use_repo(
+    ruff,
+    "ruff_darwin_amd64",
+    "ruff_darwin_arm64",
+    "ruff_linux_amd64",
+    "ruff_linux_arm64",
+    "ruff_windows_amd64",
+    "ruff_windows_arm64",
+)
+
+register_toolchains("//bazel/toolchains/ruff:all")
+
 starlark_sources = use_extension("//bazel/lint:starlark_repo.bzl", "starlark_sources")
 use_repo(starlark_sources, "workspace_starlark")
 
 uv_lock = use_extension("//bazel/rules:uv_lock.bzl", "uv_lock")
 uv_lock.from_file(
-    name = "devtools_py",
-    lock = "//devtools/cli:uv.lock",
-    root_package = "devtools-cli",
+    name = "py_deps",
+    dev_package = "asl-workspace",
+    lock = "//:uv.lock",
+    members = [
+        "asl-devtools-common",
+        "devtools-cli",
+        "asl-device",
+    ],
 )
-use_repo(uv_lock, "devtools_py")
+use_repo(uv_lock, "py_deps")
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 submodules.mesa(

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Workspace formatter & rustfmt checker driven by Bazel toolchains."""
+"""Workspace formatter & format/lint checker driven by Bazel toolchains."""
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -8,9 +10,10 @@ import subprocess
 import sys
 import tempfile
 
-
 STARLARK_SKIP_DIRS = {"3rdparty", "build", "node_modules", "target", "__pycache__"}
 STARLARK_SKIP_REL_DIRS = {"tests/build"}
+PYTHON_SKIP_DIRS = {"3rdparty", "build", "node_modules", "target", "__pycache__", ".venv"}
+PYTHON_SKIP_REL_DIRS = {"tests/build"}
 
 
 def is_starlark_file(name: str) -> bool:
@@ -39,6 +42,26 @@ def collect_starlark_files(root: str) -> list[str]:
     return result
 
 
+def collect_python_files(root: str) -> list[str]:
+    result: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or d.startswith("bazel-") or d in PYTHON_SKIP_DIRS:
+                continue
+            child_rel = f"{rel_dir}/{d}" if rel_dir else d
+            if child_rel in PYTHON_SKIP_REL_DIRS:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            if name.endswith(".py"):
+                result.append(os.path.join(dirpath, name))
+    return result
+
+
 def check_buildifier(buildifier_bin: str, manifest_path: str, repo_dir: str, warnings: str) -> int:
     with open(manifest_path, encoding="utf-8") as f:
         manifest: dict[str, str] = json.load(f)
@@ -61,14 +84,45 @@ def check_buildifier(buildifier_bin: str, manifest_path: str, repo_dir: str, war
         return 1 if res.returncode != 0 else 0
 
 
-def collect_files(root: str, dirs: list[str], exts: tuple[str, ...], exclude_suffixes: tuple[str, ...] = ()) -> list[str]:
-    result = []
+def _load_runfiles_list(list_path: str) -> list[str]:
+    runfiles_dir = os.environ.get("RUNFILES_DIR") or os.environ.get("TEST_SRCDIR") or ""
+    paths: list[str] = []
+    with open(list_path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line:
+                continue
+            paths.append(os.path.join(runfiles_dir, line) if runfiles_dir else line)
+    return paths
+
+
+def check_ruff(ruff_bin: str, config_path: str, files: list[str], *, format_only: bool) -> int:
+    if not files:
+        return 0
+    if format_only:
+        cmd = [ruff_bin, "format", "--check", "--diff", "--no-cache", "--config", config_path]
+    else:
+        cmd = [ruff_bin, "check", "--no-cache", "--config", config_path]
+    cmd.extend(files)
+    res = subprocess.run(cmd, check=False)
+    return 1 if res.returncode != 0 else 0
+
+
+def collect_files(
+    root: str,
+    dirs: list[str],
+    exts: tuple[str, ...],
+    exclude_suffixes: tuple[str, ...] = (),
+) -> list[str]:
+    result: list[str] = []
     for sub in dirs:
         base = os.path.join(root, sub)
         if not os.path.isdir(base):
             continue
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in ("target", "build", "node_modules", ".git"))
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in ("target", "build", "node_modules", ".git")
+            )
             for name in sorted(filenames):
                 if not name.endswith(exts):
                     continue
@@ -94,12 +148,17 @@ def main() -> int:
     parser.add_argument("--check-rustfmt", action="store_true")
     parser.add_argument("--check-clang-format", action="store_true")
     parser.add_argument("--check-buildifier", action="store_true")
+    parser.add_argument("--check-ruff", action="store_true")
+    parser.add_argument("--check-ruff-format", action="store_true")
     parser.add_argument("--rustfmt", default="")
     parser.add_argument("--gofmt", default="")
     parser.add_argument("--clang-format", default="")
     parser.add_argument("--ktlint", default="")
     parser.add_argument("--buildifier", default="")
     parser.add_argument("--buildifier-warnings", default="")
+    parser.add_argument("--ruff", default="")
+    parser.add_argument("--ruff-config", default="")
+    parser.add_argument("--files-list", default="")
     parser.add_argument("--manifest", default="")
     parser.add_argument("--repo-dir", default="")
     parser.add_argument("--edition-2024", nargs="*", default=[])
@@ -127,18 +186,50 @@ def main() -> int:
 
     if args.check_buildifier:
         if not args.buildifier or not args.manifest or not args.repo_dir:
-            print("ERROR: --buildifier, --manifest, and --repo-dir are required with --check-buildifier", file=sys.stderr)
+            print(
+                "ERROR: --buildifier, --manifest, and --repo-dir are required with --check-buildifier",
+                file=sys.stderr,
+            )
             return 2
-        return check_buildifier(args.buildifier, args.manifest, args.repo_dir, args.buildifier_warnings)
+        return check_buildifier(
+            args.buildifier, args.manifest, args.repo_dir, args.buildifier_warnings
+        )
+
+    if args.check_ruff or args.check_ruff_format:
+        if not args.ruff or not args.ruff_config:
+            print(
+                "ERROR: --ruff and --ruff-config are required with --check-ruff / --check-ruff-format",
+                file=sys.stderr,
+            )
+            return 2
+        target_files = _load_runfiles_list(args.files_list) if args.files_list else list(args.files)
+        return check_ruff(
+            args.ruff,
+            args.ruff_config,
+            target_files,
+            format_only=bool(args.check_ruff_format),
+        )
 
     ws = os.environ.get("BUILD_WORKSPACE_DIRECTORY")
     if not ws:
-        print("ERROR: BUILD_WORKSPACE_DIRECTORY is not set; run via `bazel run //bazel/lint:format`.", file=sys.stderr)
+        print(
+            "ERROR: BUILD_WORKSPACE_DIRECTORY is not set; run via `bazel run //bazel/lint:format`.",
+            file=sys.stderr,
+        )
         return 2
 
     rust_2024 = collect_files(
         ws,
-        ["bazel/overlays", "bazel/toolchains/smoke", "contracts", "framework", "guest", "runtime", "tests/graphics", "tools"],
+        [
+            "bazel/overlays",
+            "bazel/toolchains/smoke",
+            "contracts",
+            "framework",
+            "guest",
+            "runtime",
+            "tests/graphics",
+            "tools",
+        ],
         (".rs",),
     )
     go_files = collect_files(
@@ -168,17 +259,35 @@ def main() -> int:
         ["app", "contracts", "framework", "runtime", "devtools", "tools"],
         (".kt",),
     )
+    py_files = collect_python_files(ws)
 
     rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False) if args.rustfmt else 0
     if args.gofmt and go_files:
         rc |= subprocess.run([args.gofmt, "-w"] + go_files, check=False).returncode
     if args.clang_format and cpp_files:
-        rc |= subprocess.run([args.clang_format, "-i", "-style=file"] + cpp_files, cwd=ws, check=False).returncode
+        rc |= subprocess.run(
+            [args.clang_format, "-i", "-style=file"] + cpp_files, cwd=ws, check=False
+        ).returncode
     if args.ktlint and kt_files:
         rc |= subprocess.run([args.ktlint, "--format"] + kt_files, cwd=ws, check=False).returncode
     starlark_files = collect_starlark_files(ws)
     if args.buildifier and starlark_files:
-        rc |= subprocess.run([args.buildifier, "-mode=fix"] + starlark_files, cwd=ws, check=False).returncode
+        rc |= subprocess.run(
+            [args.buildifier, "-mode=fix"] + starlark_files, cwd=ws, check=False
+        ).returncode
+    if args.ruff and py_files:
+        ruff_cfg = os.path.join(ws, "pyproject.toml")
+        rc |= subprocess.run(
+            [args.ruff, "check", "--select", "I", "--fix", "--no-cache", "--config", ruff_cfg]
+            + py_files,
+            cwd=ws,
+            check=False,
+        ).returncode
+        rc |= subprocess.run(
+            [args.ruff, "format", "--no-cache", "--config", ruff_cfg] + py_files,
+            cwd=ws,
+            check=False,
+        ).returncode
     return 1 if rc != 0 else 0
 
 

@@ -44,7 +44,7 @@ def write_sha256sums(root):
 def main():
     spec_path = sys.argv[1]
     out_dir = sys.argv[2]
-    with open(spec_path, "r", encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
 
     os.makedirs(out_dir, exist_ok=True)

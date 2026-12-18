@@ -151,7 +151,9 @@ class CancelToken:
             if fut in done:
                 return fut.result()
             if can_task is not None and can_task in done:
-                raise CancelError((cancel.reason if cancel is not None else "") or "context canceled")
+                raise CancelError(
+                    (cancel.reason if cancel is not None else "") or "context canceled"
+                )
             raise TimeoutError
         finally:
             if can_task is not None and not can_task.done():

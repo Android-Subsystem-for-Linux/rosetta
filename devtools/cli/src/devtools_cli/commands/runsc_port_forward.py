@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import click
+
 from asl.devtools import edge_pb2
 
 from ..adb import Device

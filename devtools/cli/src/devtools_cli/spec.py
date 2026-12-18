@@ -11,6 +11,7 @@ from typing import Any
 
 from google.protobuf import text_format
 from google.protobuf.message import Message
+
 from sandboxexec.proto import sandbox_options_pb2
 
 from .io_util import DevToolsError, message_of
@@ -112,7 +113,7 @@ def build_base_oci_spec(rootfs: str, cwd: str, args: Sequence[str]) -> JsonDict:
 def read_bundle_config(bundle_dir: str) -> tuple[str, str]:
     file_path = os.path.join(absolute_path(bundle_dir), "config.json")
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open(file_path, encoding="utf-8") as f:
             return file_path, f.read()
     except OSError as exc:
         raise DevToolsError(f'读取配置 "{file_path}": {message_of(exc)}') from exc

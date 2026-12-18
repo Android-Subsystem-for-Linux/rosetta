@@ -126,7 +126,10 @@ def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("usage: box64_tests_manifest.py <tests/CMakeLists.txt> <out.json> [data_files...]", file=sys.stderr)
+        print(
+            "usage: box64_tests_manifest.py <tests/CMakeLists.txt> <out.json> [data_files...]",
+            file=sys.stderr,
+        )
         return 2
 
     cmake_path = pathlib.Path(sys.argv[1])

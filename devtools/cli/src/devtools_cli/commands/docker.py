@@ -438,7 +438,9 @@ async def _configure_docker_context(
     explicit: bool = False,
 ) -> bool:
     if not explicit and shutil.which("docker") is None:
-        err_line("devtools docker: 未找到宿主机 docker CLI，跳过 context 配置，仅提供 DOCKER_HOST 隧道")
+        err_line(
+            "devtools docker: 未找到宿主机 docker CLI，跳过 context 配置，仅提供 DOCKER_HOST 隧道"
+        )
         return False
     inspect = await exec_file(
         "docker",

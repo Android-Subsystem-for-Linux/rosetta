@@ -42,11 +42,27 @@ def _norm_py_name(name: str) -> str:
     return name.lower().replace("_", "-").replace(".", "-")
 
 
+def _is_local_source(source: object) -> bool:
+    return isinstance(source, dict) and any(
+        k in source for k in ("virtual", "editable", "directory")
+    )
+
+
+def _extract_dep_names(entries: object) -> list[str]:
+    if not isinstance(entries, list):
+        return []
+    out: list[str] = []
+    for dep in entries:
+        if isinstance(dep, dict) and dep.get("name"):
+            out.append(_norm_py_name(str(dep["name"])))
+    return out
+
+
 def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = data.get("package", [])
     by_name: dict[str, dict[str, object]] = {}
-    root_pkg: dict[str, object] | None = None
+    local_pkgs: list[dict[str, object]] = []
 
     for pkg in packages:
         if not isinstance(pkg, dict):
@@ -56,50 +72,50 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         by_name[norm] = pkg
         if norm in BANNED_PYTHON_PACKAGES:
             errors.append(
-                f"{lock_path}: contains banned duplicate protobuf/buf package '{raw_name}'"
+                f"{lock_path}: contains banned duplicate protobuf/buf/native package '{raw_name}'"
             )
-        source = pkg.get("source")
-        if isinstance(source, dict) and ("virtual" in source or "editable" in source):
-            root_pkg = pkg
+        if _is_local_source(pkg.get("source")):
+            local_pkgs.append(pkg)
 
-    if root_pkg is None:
-        errors.append(f"{lock_path}: missing virtual root package")
+    if not local_pkgs:
+        errors.append(f"{lock_path}: missing virtual/editable workspace packages")
         return
 
-    # Walk runtime dependency closure and forbid any runtime package without a pure-Python wheel.
-    runtime_queue = [
-        _norm_py_name(str(dep.get("name", "")))
-        for dep in root_pkg.get("dependencies", [])
-        if isinstance(dep, dict) and dep.get("name")
-    ]
-    runtime_seen: set[str] = set()
-    while runtime_queue:
-        cur = runtime_queue.pop(0)
-        if cur in runtime_seen:
+    # Walk every workspace member runtime closure and root dev-dependency closure,
+    # forbidding any external package without a pure-Python wheel (all run inside cosmo-python).
+    queue: list[str] = []
+    for local_pkg in local_pkgs:
+        queue.extend(_extract_dep_names(local_pkg.get("dependencies")))
+        dev_deps = local_pkg.get("dev-dependencies")
+        if isinstance(dev_deps, dict):
+            for group_entries in dev_deps.values():
+                queue.extend(_extract_dep_names(group_entries))
+
+    seen: set[str] = set()
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
             continue
-        runtime_seen.add(cur)
+        seen.add(cur)
         pkg = by_name.get(cur)
         if pkg is None:
-            errors.append(f"{lock_path}: runtime dependency '{cur}' missing from lockfile")
+            errors.append(f"{lock_path}: dependency '{cur}' missing from lockfile")
             continue
-        wheels = pkg.get("wheels", [])
-        wheel_urls = [
-            str(w.get("url", ""))
-            for w in (wheels if isinstance(wheels, list) else [])
-            if isinstance(w, dict)
-        ]
-        if not any(
-            u.endswith("-py3-none-any.whl") or u.endswith("-py2.py3-none-any.whl")
-            for u in wheel_urls
-        ):
-            errors.append(
-                f"{lock_path}: runtime package '{cur}' has no pure-Python py3-none-any.whl"
-            )
-        for dep in pkg.get("dependencies", []):
-            if isinstance(dep, dict) and dep.get("name"):
-                nxt = _norm_py_name(str(dep["name"]))
-                if nxt not in runtime_seen:
-                    runtime_queue.append(nxt)
+        if not _is_local_source(pkg.get("source")):
+            wheels = pkg.get("wheels", [])
+            wheel_urls = [
+                str(w.get("url", ""))
+                for w in (wheels if isinstance(wheels, list) else [])
+                if isinstance(w, dict)
+            ]
+            if not any(
+                u.endswith("-py3-none-any.whl") or u.endswith("-py2.py3-none-any.whl")
+                for u in wheel_urls
+            ):
+                errors.append(f"{lock_path}: package '{cur}' has no pure-Python py3-none-any.whl")
+        for nxt in _extract_dep_names(pkg.get("dependencies")):
+            if nxt not in seen:
+                queue.append(nxt)
 
 
 def _str_arg(call: ast.Call, pos: int, kw: str) -> str | None:
@@ -162,7 +178,9 @@ def _check_module_file(
                     continue
                 inc_path = _resolve_include_label(root_dir, label)
                 if inc_path is None or not inc_path.is_file():
-                    errors.append(f"{path}:{node.lineno}: cannot read included module file '{label}'")
+                    errors.append(
+                        f"{path}:{node.lineno}: cannot read included module file '{label}'"
+                    )
                     continue
                 _check_module_file(inc_path, root_dir, visited, errors)
             elif fname == "bazel_dep":
@@ -280,7 +298,9 @@ def _check_android_versions_sync(
             continue
         if isinstance(node.func, ast.Attribute):
             if node.func.attr == "kotlinc_version":
-                require_eq("kt_ext.kotlinc_version", _str_arg(node, -1, "version"), "KOTLIN_VERSION")
+                require_eq(
+                    "kt_ext.kotlinc_version", _str_arg(node, -1, "version"), "KOTLIN_VERSION"
+                )
             elif node.func.attr == "artifact":
                 group = _str_arg(node, -1, "group")
                 artifact = _str_arg(node, -1, "artifact")
@@ -326,8 +346,7 @@ def main() -> None:
                     for url in registry_urls
                 )
                 has_ext = any(
-                    key.startswith(f"@@{mod}+//") or key.startswith(f"@{mod}//")
-                    for key in ext_keys
+                    key.startswith(f"@@{mod}+//") or key.startswith(f"@{mod}//") for key in ext_keys
                 )
                 if has_source or has_ext:
                     errors.append(f"MODULE.bazel.lock materializes banned duplicate module: {mod}")

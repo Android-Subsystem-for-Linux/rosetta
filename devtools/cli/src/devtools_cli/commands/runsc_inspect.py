@@ -8,8 +8,9 @@ from typing import override
 
 import click
 from google.protobuf import empty_pb2, json_format
-from asl.hosted import bindings_pb2, trace_pb2
+
 from asl.devtools import edge_pb2
+from asl.hosted import bindings_pb2, trace_pb2
 
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, emit_help
 from ..io_util import UsageError, message_of
@@ -175,7 +176,7 @@ def trace_create_cmd(config_path: str, force: bool, pos: tuple[str, ...]) -> Par
     if config_path == "":
         raise UsageError("runsc trace create: 需要 --config")
     try:
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, encoding="utf-8") as f:
             text = f.read()
     except OSError as exc:
         raise UsageError(f"runsc trace create: {message_of(exc)}") from exc
@@ -226,8 +227,12 @@ for _trace_op in ("list", "metadata", "stream"):
     trace_group.add_command(_make_trace_simple_cmd(_trace_op))
 
 
-@click.command(name="export-metrics", cls=GoFlagCommand, help="按 Prometheus 文本格式导出容器指标。")
-@click.option("--exporter-prefix", default="runsc_", show_default=True, help="Prometheus 指标名前缀")
+@click.command(
+    name="export-metrics", cls=GoFlagCommand, help="按 Prometheus 文本格式导出容器指标。"
+)
+@click.option(
+    "--exporter-prefix", default="runsc_", show_default=True, help="Prometheus 指标名前缀"
+)
 @click.option("--sandbox-metrics-filter", default="", help="按加前缀前的指标名匹配正则表达式")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def export_metrics_cmd(
@@ -253,7 +258,9 @@ def export_metrics_cmd(
     show_default=True,
     help="宿主机回环监听地址，端口 0 由系统分配",
 )
-@click.option("--exporter-prefix", default="runsc_", show_default=True, help="Prometheus 指标名前缀")
+@click.option(
+    "--exporter-prefix", default="runsc_", show_default=True, help="Prometheus 指标名前缀"
+)
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def metric_server_cmd(
     listen: str,
@@ -278,7 +285,9 @@ def platforms_cmd(pos: tuple[str, ...]) -> ParsedCommand:
 @click.command(name="syscalls", cls=GoFlagCommand, help="查询目标容器 Sentry 的 syscall 兼容表。")
 @click.option("--os", "os_name", default="all", show_default=True, help="筛选操作系统，例如 linux")
 @click.option("--arch", default="all", show_default=True, help="筛选架构，例如 arm64")
-@click.option("--format", "fmt_raw", default="table", show_default=True, help="输出格式：table、csv 或 json")
+@click.option(
+    "--format", "fmt_raw", default="table", show_default=True, help="输出格式：table、csv 或 json"
+)
 @click.option("--filename", default="", help="写入宿主机上的文件，默认写 stdout")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def syscalls_cmd(

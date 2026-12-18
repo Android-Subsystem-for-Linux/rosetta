@@ -3,41 +3,12 @@ name = "devtools-cli"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "asl-devtools-common",
     "protobuf>=7.37.0,<8",
     "grpclib>=0.4.9,<0.5",
     "click>=8.5.1,<9",
     "prometheus-client>=0.26.0,<1",
 ]
 
-[dependency-groups]
-dev = [
-    # cosmo-python 仅可装载纯 Python py3-none-any wheel；mypy >= 1.19 引入原生 C 扩展 librt/ast-serialize。
-    "mypy>=1.18.2,<1.19",
-    "types-protobuf>=7.35,<8",
-]
-
-[tool.mypy]
-python_version = "3.12"
-strict = true
-extra_checks = true
-warn_unreachable = true
-warn_unused_ignores = true
-warn_redundant_casts = true
-disallow_any_generics = true
-no_implicit_reexport = true
-enable_error_code = [
-    "explicit-override",
-    "ignore-without-code",
-    "redundant-expr",
-    "truthy-bool",
-    "truthy-iterable",
-    "unused-awaitable",
-]
-
-[[tool.mypy.overrides]]
-module = ["google.*"]
-ignore_errors = true
-
-[[tool.mypy.overrides]]
-module = ["asl.*"]
-ignore_errors = false
+[tool.uv]
+package = false

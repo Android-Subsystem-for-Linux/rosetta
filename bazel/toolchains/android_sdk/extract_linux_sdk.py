@@ -32,7 +32,11 @@ def extract_zip(archive_path: str, dest_dir: str) -> None:
             name = info.filename
             if not name or name.startswith("__MACOSX/"):
                 continue
-            rel = name[len(strip_prefix):] if (strip_prefix and name.startswith(strip_prefix)) else name
+            rel = (
+                name[len(strip_prefix) :]
+                if (strip_prefix and name.startswith(strip_prefix))
+                else name
+            )
             if not rel or rel.endswith("/"):
                 continue
             target = os.path.join(dest_dir, rel)

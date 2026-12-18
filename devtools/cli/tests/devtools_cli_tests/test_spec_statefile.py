@@ -43,7 +43,7 @@ class SpecStatefileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             spec = build_base_oci_spec("/data/rootfs", "/work", ["/bin/sh"])
             write_spec_file(tmp, spec)
-            with open(os.path.join(tmp, "config.json"), "r", encoding="utf-8") as f:
+            with open(os.path.join(tmp, "config.json"), encoding="utf-8") as f:
                 written = json.load(f)
             self.assertEqual(written["root"]["path"], "/data/rootfs")
             with self.assertRaises(DevToolsError):
@@ -78,9 +78,7 @@ class SpecStatefileTest(unittest.TestCase):
                 parsed = read_sandbox_options_file(text_path)
                 spec = build_base_oci_spec("/data/rootfs", "/", ["/bin/true"])
                 apply_sandbox_options(spec, parsed)
-                self.assertEqual(
-                    spec["process"]["env"], ["A=1", "DEVTOOLS_TEST_FWD=forwarded-val"]
-                )
+                self.assertEqual(spec["process"]["env"], ["A=1", "DEVTOOLS_TEST_FWD=forwarded-val"])
                 self.assertEqual(spec["annotations"][NETWORK_ANNOTATION], "sandbox")
                 self.assertEqual(
                     spec["annotations"][PORTS_ANNOTATION],

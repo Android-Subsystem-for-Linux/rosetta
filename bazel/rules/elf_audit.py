@@ -95,9 +95,7 @@ def audit_android_api(readelf_bin, nm_bin, spec):
     if expected_soname:
         sonames = re.findall(r"\(SONAME\)[^\n]*\[([^\]]+)\]", dynamic)
         if sonames != [expected_soname]:
-            raise RuntimeError(
-                f"{elf} DT_SONAME is {sonames!r}, expected [{expected_soname!r}]"
-            )
+            raise RuntimeError(f"{elf} DT_SONAME is {sonames!r}, expected [{expected_soname!r}]")
     needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
 
     available = set()
@@ -158,7 +156,9 @@ def audit_guest_elf(readelf_bin, spec):
     if spec.get("forbid_runpath", True) and "(RUNPATH)" in dynamic:
         raise RuntimeError(f"{elf} unexpectedly uses DT_RUNPATH instead of DT_RPATH:\n{dynamic}")
     if spec.get("forbid_static_tls", False) and re.search(r"\(FLAGS\)\s+.*\bSTATIC_TLS\b", dynamic):
-        raise RuntimeError(f"{elf} sets DF_STATIC_TLS, which breaks dlopen() under glibc:\n{dynamic}")
+        raise RuntimeError(
+            f"{elf} sets DF_STATIC_TLS, which breaks dlopen() under glibc:\n{dynamic}"
+        )
 
     rpaths = re.findall(r"\(RPATH\)[^\n]*\[([^\]]+)\]", dynamic)
     expected_rpath = spec.get("expected_rpath", "")
@@ -196,12 +196,12 @@ def main():
     mode = sys.argv[1]
     if mode == "android":
         readelf_bin, nm_bin, spec_path, stamp_path = sys.argv[2:6]
-        with open(spec_path, "r", encoding="utf-8") as f:
+        with open(spec_path, encoding="utf-8") as f:
             spec = json.load(f)
         audit_android_api(readelf_bin, nm_bin, spec)
     elif mode == "guest":
         readelf_bin, spec_path, stamp_path = sys.argv[2:5]
-        with open(spec_path, "r", encoding="utf-8") as f:
+        with open(spec_path, encoding="utf-8") as f:
             spec = json.load(f)
         audit_guest_elf(readelf_bin, spec)
     else:

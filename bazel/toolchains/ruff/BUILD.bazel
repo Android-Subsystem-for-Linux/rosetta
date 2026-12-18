@@ -1,0 +1,8 @@
+load("//bazel/toolchains:prebuilt_binary.bzl", "prebuilt_binary_toolchains")
+
+package(default_visibility = ["//visibility:public"])
+
+prebuilt_binary_toolchains(
+    name = "toolchain_type",
+    repo_prefix = "ruff",
+)
