@@ -5,12 +5,47 @@ use crate::wake::WakeEvent;
 use std::{
     ffi::c_void,
     mem::MaybeUninit,
+    ops::Deref,
     ptr::{self, NonNull},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+/// Heap-pinned allocation with a stable raw address for PulseAudio `userdata` callbacks.
+pub(super) struct Pinned<T>(NonNull<T>);
+
+impl<T> Pinned<T> {
+    pub(super) fn new(value: T) -> Self {
+        let raw = Box::into_raw(Box::new(value));
+        // SAFETY: `Box::into_raw` always returns a non-null pointer.
+        Self(unsafe { NonNull::new_unchecked(raw) })
+    }
+
+    pub(super) fn as_ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+}
+
+impl<T> Deref for Pinned<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: `self.0` stays live and immutable-by-contract until `Pinned::drop`.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T> Drop for Pinned<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` came from `Box::into_raw`; callers ensure all PulseAudio callbacks or
+        // threads referencing `as_ptr()` have been detached/joined before dropping `Pinned<T>`.
+        unsafe {
+            drop(Box::from_raw(self.0.as_ptr()));
+        }
+    }
+}
 
 pub(super) struct RtPoll(NonNull<pa_rtpoll>);
 
@@ -140,29 +175,6 @@ struct HookContext {
     wake: Arc<WakeEvent>,
 }
 
-struct PinnedHookContext(NonNull<HookContext>);
-
-impl PinnedHookContext {
-    fn new(context: HookContext) -> Self {
-        let raw = Box::into_raw(Box::new(context));
-        // SAFETY: `Box::into_raw` always returns a non-null pointer.
-        Self(unsafe { NonNull::new_unchecked(raw) })
-    }
-
-    fn as_ptr(&self) -> *mut HookContext {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for PinnedHookContext {
-    fn drop(&mut self) {
-        // SAFETY: Both `HookSlot`s drop before `_context`, so PA can no longer invoke the hook.
-        unsafe {
-            drop(Box::from_raw(self.0.as_ptr()));
-        }
-    }
-}
-
 struct HookSlot(NonNull<pa_hook_slot>);
 
 impl Drop for HookSlot {
@@ -178,7 +190,7 @@ impl Drop for HookSlot {
 pub(super) struct SinkInputHooks {
     // Field drop order: disconnect PA hook slots before releasing `_context`.
     _slots: [HookSlot; 2],
-    _context: PinnedHookContext,
+    _context: Pinned<HookContext>,
 }
 
 impl SinkInputHooks {
@@ -189,7 +201,7 @@ impl SinkInputHooks {
         start_generation: Arc<AtomicU64>,
         wake: Arc<WakeEvent>,
     ) -> Result<Self, i32> {
-        let context = PinnedHookContext::new(HookContext {
+        let context = Pinned::new(HookContext {
             start_generation,
             wake,
         });

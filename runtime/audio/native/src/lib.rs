@@ -17,26 +17,20 @@ mod wake;
 uniffi::setup_scaffolding!();
 
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
-pub use activity::PlaybackActivity;
+pub use activity::{FocusMode, PlaybackActivity};
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
-pub use api::{AudioError, AudioServer, FocusMode};
+pub use api::{AudioError, AudioServer};
 
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod api {
     use crate::{
-        activity::{self, ActivityReceiver, PlaybackActivity},
+        activity::{self, ActivityReceiver, FocusMode, FocusState, PlaybackActivity},
         endpoint::Endpoint,
         pulse::Server,
+        wake::WakeEvent,
     };
     use std::{ffi::CString, fmt, io, sync::Arc};
     use tokio::{sync::Mutex, task};
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-    pub enum FocusMode {
-        Suspend,
-        Duck,
-        Play,
-    }
 
     #[derive(Debug, uniffi::Error)]
     #[uniffi(flat_error)]
@@ -56,17 +50,18 @@ mod api {
 
     struct RunningAudio {
         // Drop the listener and join its callbacks before releasing the directory inode.
-        server: Server,
+        _server: Server,
         _endpoint: Endpoint,
     }
 
-    // SAFETY: `RunningAudio` is held exclusively behind `tokio::sync::Mutex`, so `Server::set_focus`
-    // and `Server::drop` never overlap across threads; PA's mainloop lock further serializes against
-    // the internal PulseAudio thread.
+    // SAFETY: `RunningAudio` is owned exclusively behind `tokio::sync::Mutex` and only moved into
+    // `spawn_blocking` for teardown, so `Server::drop` never overlaps across threads.
     unsafe impl Send for RunningAudio {}
 
     #[derive(uniffi::Object)]
     pub struct AudioServer {
+        focus: Arc<FocusState>,
+        wake: Arc<WakeEvent>,
         running: Arc<Mutex<Option<RunningAudio>>>,
         activity: Mutex<ActivityReceiver>,
     }
@@ -75,30 +70,41 @@ mod api {
     impl AudioServer {
         #[uniffi::constructor]
         pub async fn open(path: String) -> Result<Arc<Self>, AudioError> {
+            let focus = Arc::new(FocusState::new());
+            let focus_for_server = Arc::clone(&focus);
             let (activity_tx, activity_rx) = activity::channel();
-            let running = task::spawn_blocking(move || {
+            let (running, wake) = task::spawn_blocking(move || {
                 let path = CString::new(path).map_err(|error| {
                     AudioError::Os(format!("invalid audio socket path: {error}"))
                 })?;
                 let endpoint = Endpoint::reserve(&path).map_err(|error| {
                     AudioError::Os(format!("{}: {error}", path.to_string_lossy()))
                 })?;
-                let server = Server::start(&path, activity_tx).map_err(|errno| {
-                    AudioError::Os(format!(
-                        "{}: {} (errno {errno})",
-                        path.to_string_lossy(),
-                        io::Error::from_raw_os_error(errno)
-                    ))
-                })?;
-                Ok::<_, AudioError>(RunningAudio {
-                    server,
-                    _endpoint: endpoint,
-                })
+                let wake = Arc::new(WakeEvent::new().map_err(|error| {
+                    AudioError::Os(format!("failed to create audio wakeup eventfd: {error}"))
+                })?);
+                let server = Server::start(&path, activity_tx, focus_for_server, Arc::clone(&wake))
+                    .map_err(|errno| {
+                        AudioError::Os(format!(
+                            "{}: {} (errno {errno})",
+                            path.to_string_lossy(),
+                            io::Error::from_raw_os_error(errno)
+                        ))
+                    })?;
+                Ok::<_, AudioError>((
+                    RunningAudio {
+                        _server: server,
+                        _endpoint: endpoint,
+                    },
+                    wake,
+                ))
             })
             .await
             .map_err(|error| AudioError::Os(format!("audio startup task failed: {error}")))??;
 
             Ok(Arc::new(Self {
+                focus,
+                wake,
                 running: Arc::new(Mutex::new(Some(running))),
                 activity: Mutex::new(activity_rx),
             }))
@@ -110,22 +116,17 @@ mod api {
             self.activity.lock().await.next().await
         }
 
-        /// Applies the Android audio focus mode without blocking caller threads.
+        /// Applies the Android audio focus mode lock-free without blocking caller threads or
+        /// entering PulseAudio's mainloop lock.
         pub async fn set_focus(&self, mode: FocusMode) {
-            let guard = Arc::clone(&self.running).lock_owned().await;
-            if guard.is_none() {
-                return;
+            if self.focus.set(mode) {
+                self.wake.signal();
             }
-            let _ = task::spawn_blocking(move || {
-                if let Some(running) = guard.as_ref() {
-                    running.server.set_focus(mode);
-                }
-            })
-            .await;
         }
 
         /// Idempotently stops PulseAudio, drains queued Oboe audio, and closes `next_activity()`.
         pub async fn shutdown(&self) {
+            self.focus.close();
             let running = self.running.lock().await.take();
             if let Some(running) = running {
                 let _ = task::spawn_blocking(move || drop(running)).await;

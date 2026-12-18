@@ -80,6 +80,31 @@ bool OboeStream::is_performance_hint_enabled() const noexcept {
   return inner_->isPerformanceHintEnabled();
 }
 
+bool OboeStream::is_exclusive() const noexcept {
+  return inner_->getSharingMode() == ::oboe::SharingMode::Exclusive;
+}
+
+bool OboeStream::is_mmap_used() noexcept {
+  return inner_->isMMapUsed();
+}
+
+int32_t OboeStream::get_device_id() const noexcept {
+  return inner_->getDeviceId();
+}
+
+HardwareFormat OboeStream::get_hardware_format() const noexcept {
+  switch (inner_->getHardwareFormat()) {
+    case ::oboe::AudioFormat::Unspecified:
+      return HardwareFormat::Unspecified;
+    case ::oboe::AudioFormat::I16:
+      return HardwareFormat::I16;
+    case ::oboe::AudioFormat::Float:
+      return HardwareFormat::Float;
+    default:
+      return HardwareFormat::Other;
+  }
+}
+
 int32_t OboeStream::get_sample_rate() const noexcept {
   return inner_->getSampleRate();
 }
@@ -132,7 +157,7 @@ int32_t error_disconnected_code() noexcept {
   return static_cast<int32_t>(::oboe::Result::ErrorDisconnected);
 }
 
-OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
+OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format, bool prefer_exclusive,
                                ::rust::Box<OutputCallback> callback) noexcept {
   auto adapter = std::make_shared<CallbackAdapter>(format, std::move(callback));
 
@@ -144,9 +169,9 @@ OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
       ->setSampleRate(sample_rate)
       ->setUsage(::oboe::Usage::Media)
       ->setContentType(::oboe::ContentType::Music)
-      ->setSharingMode(::oboe::SharingMode::Shared)
+      ->setSharingMode(prefer_exclusive ? ::oboe::SharingMode::Exclusive
+                                        : ::oboe::SharingMode::Shared)
       ->setPerformanceMode(::oboe::PerformanceMode::LowLatency)
-      ->setFormatConversionAllowed(true)
       ->setSampleRateConversionQuality(::oboe::SampleRateConversionQuality::Medium)
       ->setDataCallback(adapter)
       ->setErrorCallback(adapter);

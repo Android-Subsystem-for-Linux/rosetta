@@ -15,6 +15,14 @@ mod android {
                 I16 = 1,
             }
 
+            #[repr(u8)]
+            enum HardwareFormat {
+                Unspecified = 0,
+                I16 = 1,
+                Float = 2,
+                Other = 3,
+            }
+
             struct StatusOutcome {
                 ok: bool,
                 error: String,
@@ -53,12 +61,17 @@ mod android {
                 fn open_output_stream(
                     sample_rate: i32,
                     format: SampleFormat,
+                    prefer_exclusive: bool,
                     callback: Box<OutputCallback>,
                 ) -> OpenOutcome;
 
                 fn start(self: Pin<&mut OboeStream>) -> StatusOutcome;
                 fn set_performance_hint_enabled(self: Pin<&mut OboeStream>, enabled: bool);
                 fn is_performance_hint_enabled(self: &OboeStream) -> bool;
+                fn is_exclusive(self: &OboeStream) -> bool;
+                fn is_mmap_used(self: Pin<&mut OboeStream>) -> bool;
+                fn get_device_id(self: &OboeStream) -> i32;
+                fn get_hardware_format(self: &OboeStream) -> HardwareFormat;
                 fn get_sample_rate(self: &OboeStream) -> i32;
                 fn get_device_sample_rate(self: &OboeStream) -> i32;
                 fn get_frames_per_burst(self: Pin<&mut OboeStream>) -> i32;
@@ -121,6 +134,14 @@ mod android {
         const IS_FLOAT: bool = false;
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HardwareFormat {
+        Unspecified,
+        I16,
+        Float,
+        Other,
+    }
+
     pub fn error_disconnected_code() -> i32 {
         ffi::error_disconnected_code()
     }
@@ -137,6 +158,7 @@ mod android {
     impl Stream {
         pub fn open<T: SampleFormat>(
             sample_rate: i32,
+            prefer_exclusive: bool,
             handler: impl CallbackHandler,
         ) -> Result<Self, String> {
             let callback = Box::new(OutputCallback {
@@ -147,7 +169,7 @@ mod android {
             } else {
                 ffi::SampleFormat::I16
             };
-            let outcome = ffi::open_output_stream(sample_rate, format, callback);
+            let outcome = ffi::open_output_stream(sample_rate, format, prefer_exclusive, callback);
             if !outcome.ok || outcome.stream.is_null() {
                 return Err(outcome.error);
             }
@@ -171,6 +193,27 @@ mod android {
 
         pub fn is_performance_hint_enabled(&self) -> bool {
             self.inner.is_performance_hint_enabled()
+        }
+
+        pub fn is_exclusive(&self) -> bool {
+            self.inner.is_exclusive()
+        }
+
+        pub fn is_mmap_used(&mut self) -> bool {
+            self.inner.pin_mut().is_mmap_used()
+        }
+
+        pub fn get_device_id(&self) -> i32 {
+            self.inner.get_device_id()
+        }
+
+        pub fn get_hardware_format(&self) -> HardwareFormat {
+            match self.inner.get_hardware_format() {
+                ffi::HardwareFormat::I16 => HardwareFormat::I16,
+                ffi::HardwareFormat::Float => HardwareFormat::Float,
+                ffi::HardwareFormat::Other => HardwareFormat::Other,
+                _ => HardwareFormat::Unspecified,
+            }
         }
 
         pub fn get_sample_rate(&self) -> i32 {
@@ -218,4 +261,4 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{CallbackHandler, SampleFormat, Stream, error_disconnected_code};
+pub use android::{CallbackHandler, HardwareFormat, SampleFormat, Stream, error_disconnected_code};

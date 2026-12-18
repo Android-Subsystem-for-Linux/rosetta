@@ -1,7 +1,7 @@
 diff --git a/include/oboe/AudioStream.h b/include/oboe/AudioStream.h
 --- a/include/oboe/AudioStream.h
 +++ b/include/oboe/AudioStream.h
-@@ -549,7 +549,11 @@
+@@ -549,7 +549,15 @@
       *
       * @param enabled true if you would like a performance boost, default is false
       */
@@ -10,11 +10,15 @@ diff --git a/include/oboe/AudioStream.h b/include/oboe/AudioStream.h
 +        return getSampleRate();
 +    }
 +
++    virtual bool isMMapUsed() {
++        return false;
++    }
++
 +    virtual void setPerformanceHintEnabled(bool enabled) {
          mPerformanceHintEnabled = enabled;
      }
  
-@@ -559,7 +563,7 @@
+@@ -559,7 +567,7 @@
       *
       * @return true if set using setPerformanceHintEnabled().
       */
@@ -26,13 +30,17 @@ diff --git a/include/oboe/AudioStream.h b/include/oboe/AudioStream.h
 diff --git a/src/common/FilterAudioStream.h b/src/common/FilterAudioStream.h
 --- a/src/common/FilterAudioStream.h
 +++ b/src/common/FilterAudioStream.h
-@@ -232,6 +232,19 @@
+@@ -232,6 +232,23 @@
      oboe::Result getLastErrorCallbackResult() const override {
          return mChildStream->getLastErrorCallbackResult();
      }
 +
 +    int32_t getDeviceSampleRate() const override {
 +        return mChildStream->getDeviceSampleRate();
++    }
++
++    bool isMMapUsed() override {
++        return mChildStream->isMMapUsed();
 +    }
 +
 +    void setPerformanceHintEnabled(bool enabled) override {
@@ -45,6 +53,19 @@ diff --git a/src/common/FilterAudioStream.h b/src/common/FilterAudioStream.h
 +    }
  
  private:
+ 
+diff --git a/src/aaudio/AudioStreamAAudio.h b/src/aaudio/AudioStreamAAudio.h
+--- a/src/aaudio/AudioStreamAAudio.h
++++ b/src/aaudio/AudioStreamAAudio.h
+@@ -132,7 +132,7 @@
+     // Stops the stream unless requestStart() was called after `startGeneration` was read.
+     Result requestStopFromStopThread(uint32_t startGeneration);
+ 
+-    bool isMMapUsed();
++    bool isMMapUsed() override;
+ 
+     void closePerformanceHint() override {
+         mAdpfWrapper.close();
  
 diff --git a/src/common/AdpfWrapper.cpp b/src/common/AdpfWrapper.cpp
 --- a/src/common/AdpfWrapper.cpp

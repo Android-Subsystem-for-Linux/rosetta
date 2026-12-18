@@ -2,7 +2,10 @@ mod limits;
 mod sink;
 mod sink_handles;
 
-use crate::{FocusMode, activity::ActivitySender};
+use crate::{
+    activity::{ActivitySender, FocusState},
+    wake::WakeEvent,
+};
 use asl_pulseaudio::sys as ffi;
 use ffi::*;
 use sink::Sink;
@@ -10,7 +13,7 @@ use std::{
     ffi::{CStr, c_void},
     io,
     ptr::NonNull,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 struct Mainloop(NonNull<pa_threaded_mainloop>);
@@ -240,13 +243,18 @@ pub(crate) struct Server {
     // listener -> protocol -> sink -> core -> mainloop.
     _listener: SocketServer,
     _protocol: PinnedProtocol,
-    sink: Sink,
+    _sink: Sink,
     _core: Core,
     mainloop: Mainloop,
 }
 
 impl Server {
-    pub(crate) fn start(path: &CStr, activity: ActivitySender) -> Result<Self, i32> {
+    pub(crate) fn start(
+        path: &CStr,
+        activity: ActivitySender,
+        focus: Arc<FocusState>,
+        wake: Arc<WakeEvent>,
+    ) -> Result<Self, i32> {
         let mainloop = Mainloop::new()?;
         let api = mainloop.api()?;
         // SAFETY: `mainloop` is stored after `core` in `Server` and outlives all local handles on
@@ -254,7 +262,7 @@ impl Server {
         let core = unsafe { Core::new(api)? };
         // SAFETY: Startup holds exclusive access to `core` before the mainloop starts, and `core`
         // outlives `sink`.
-        let sink = unsafe { Sink::new(core.ptr(), activity)? };
+        let sink = unsafe { Sink::new(core.ptr(), activity, focus, wake)? };
         let protocol = PinnedProtocol::new(&core)?;
         // SAFETY: `api` and `protocol` outlive `listener`.
         let listener = unsafe { SocketServer::new_unix(api, path, &protocol)? };
@@ -268,22 +276,10 @@ impl Server {
         Ok(Self {
             _listener: listener,
             _protocol: protocol,
-            sink,
+            _sink: sink,
             _core: core,
             mainloop,
         })
-    }
-
-    pub(crate) fn set_focus(&self, mode: FocusMode) {
-        // SAFETY: The caller serializes destruction. The mainloop lock protects the sink control queue.
-        unsafe {
-            pa_threaded_mainloop_lock(self.mainloop.as_ptr());
-        }
-        self.sink.set_focus(mode);
-        // SAFETY: Paired on the same thread.
-        unsafe {
-            pa_threaded_mainloop_unlock(self.mainloop.as_ptr());
-        }
     }
 }
 

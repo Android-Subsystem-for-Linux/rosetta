@@ -1,13 +1,18 @@
-//! Pure scheduling, watermark, backoff, and duck-ramp policies shared between Android playback
-//! and host unit tests.
+//! Pure scheduling, watermark, and duck-ramp policies shared between Android playback and host
+//! unit tests.
+
+mod device;
+
+#[cfg(target_os = "android")]
+pub(crate) use device::{
+    ExclusiveFormatHint, ExclusivePolicy, RetryBackoff, filter_hardware_latency,
+};
 
 use std::time::{Duration, Instant};
 
 pub(crate) const MIN_CAPACITY: usize = 4096;
 pub(crate) const MAX_CAPACITY: usize = 32768;
 pub(crate) const MAX_BATCH_FRAMES: usize = 3072; // 64 ms at 48 kHz
-pub(crate) const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(50);
-pub(crate) const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const WATER_DECAY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[cfg(any(test, feature = "pulse-server"))]
@@ -182,40 +187,6 @@ impl WatermarkState {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct RetryBackoff {
-    next_at: Option<Instant>,
-    attempts: u32,
-}
-
-impl RetryBackoff {
-    pub(crate) fn reset(&mut self) {
-        self.next_at = None;
-        self.attempts = 0;
-    }
-
-    pub(crate) fn clear_deadline(&mut self) {
-        self.next_at = None;
-    }
-
-    pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.next_at
-            .and_then(|at| at.checked_duration_since(now))
-            .filter(|delay| !delay.is_zero())
-    }
-
-    pub(crate) fn schedule(&mut self, now: Instant) -> (Duration, bool) {
-        let first_failure = self.attempts == 0;
-        let shift = self.attempts.min(6);
-        let delay = INITIAL_RETRY_DELAY
-            .saturating_mul(1u32 << shift)
-            .min(MAX_RETRY_DELAY);
-        self.attempts = self.attempts.saturating_add(1);
-        self.next_at = Some(now + delay);
-        (delay, first_failure)
-    }
-}
-
 /// Click-free 10 ms linear gain ramp between full volume (`1.0`) and `DUCK_GAIN` (`0.2`).
 ///
 /// Uses an integer step counter so steady unity (`level == ramp_frames`) short-circuits with zero
@@ -226,6 +197,7 @@ pub(crate) struct DuckRamp {
     level: u32,
     target: u32,
     ramp_frames: u32,
+    settled_frames: u32,
 }
 
 #[cfg(any(test, feature = "pulse-server"))]
@@ -243,24 +215,50 @@ impl DuckRamp {
             level: frames,
             target: frames,
             ramp_frames: frames,
+            settled_frames: u32::MAX,
         }
     }
 
     pub(crate) fn set_ducked(&mut self, ducked: bool) {
-        self.target = if ducked { 0 } else { self.ramp_frames };
+        let next_target = if ducked { 0 } else { self.ramp_frames };
+        if next_target != self.target {
+            self.target = next_target;
+            self.settled_frames = 0;
+        }
     }
 
     pub(crate) fn reset(&mut self, ducked: bool) {
         let pos = if ducked { 0 } else { self.ramp_frames };
         self.level = pos;
         self.target = pos;
+        self.settled_frames = u32::MAX;
+    }
+
+    /// Rewinds `frames` rendered under the current ramp target so re-rendered audio resumes
+    /// smoothly without a gain step. Must be called before switching targets with `set_ducked`.
+    pub(crate) fn rewind(&mut self, frames: usize) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        if frames <= self.settled_frames {
+            self.settled_frames -= frames;
+            return;
+        }
+        let ramp_back = frames - self.settled_frames;
+        self.settled_frames = 0;
+        if self.target == 0 {
+            self.level = self.level.saturating_add(ramp_back).min(self.ramp_frames);
+        } else {
+            self.level = self.level.saturating_sub(ramp_back);
+        }
     }
 
     pub(crate) fn apply(&mut self, samples: &mut [f32]) {
+        let frames = u32::try_from(samples.len() / 2).unwrap_or(u32::MAX);
         if self.level == self.ramp_frames && self.target == self.ramp_frames {
+            self.settled_frames = self.settled_frames.saturating_add(frames);
             return;
         }
         if self.level == 0 && self.target == 0 {
+            self.settled_frames = self.settled_frames.saturating_add(frames);
             for sample in samples {
                 *sample *= DUCK_GAIN;
             }
@@ -272,6 +270,8 @@ impl DuckRamp {
                 self.level += 1;
             } else if self.level > self.target {
                 self.level -= 1;
+            } else {
+                self.settled_frames = self.settled_frames.saturating_add(1);
             }
             let gain = DUCK_GAIN + self.level as f32 * inv;
             frame[0] *= gain;
@@ -369,29 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn retry_backoff_grows_exponentially_caps_at_two_seconds_and_resets() {
-        let mut backoff = RetryBackoff::default();
-        let now = Instant::now();
-        let expected_ms = [50, 100, 200, 400, 800, 1600, 2000, 2000, 2000];
-        for (idx, ms) in expected_ms.into_iter().enumerate() {
-            let (delay, first_failure) = backoff.schedule(now);
-            assert_eq!(delay, Duration::from_millis(ms));
-            assert_eq!(first_failure, idx == 0);
-            assert_eq!(backoff.remaining(now), Some(delay));
-            assert_eq!(backoff.remaining(now + delay), None);
-        }
-
-        backoff.clear_deadline();
-        assert_eq!(backoff.remaining(now), None);
-
-        backoff.reset();
-        assert_eq!(backoff.remaining(now), None);
-        let (delay, first_failure) = backoff.schedule(now);
-        assert_eq!(delay, INITIAL_RETRY_DELAY);
-        assert!(first_failure);
-    }
-
-    #[test]
     fn duck_ramp_is_smooth_across_split_segments_and_unity_passthrough() {
         let mut ramp = DuckRamp::new(4);
         let mut unity = [0.5f32; 8];
@@ -429,5 +406,36 @@ mod tests {
         let mut immediate = [1.0f32; 4];
         ramp.apply(&mut immediate);
         assert!((immediate[0] - DUCK_GAIN).abs() < 1e-6);
+    }
+
+    #[test]
+    fn duck_ramp_rewind_restores_mid_ramp_and_settled_tail_without_steps() {
+        let mut ramp = DuckRamp::new(4);
+        ramp.set_ducked(true);
+
+        // Render 6 frames: 4 ramping (0.8, 0.6, 0.4, 0.2) + 2 settled at 0.2.
+        let mut batch = [1.0f32; 12];
+        ramp.apply(&mut batch);
+        assert!((batch[6] - 0.2).abs() < 1e-6);
+        assert!((batch[10] - 0.2).abs() < 1e-6);
+
+        // Rewinding 4 frames drops the 2 settled frames plus 2 ramp frames, returning to level 2.
+        ramp.rewind(4);
+        let mut replay = [1.0f32; 4];
+        ramp.apply(&mut replay);
+        assert!((replay[0] - 0.4).abs() < 1e-6);
+        assert!((replay[2] - 0.2).abs() < 1e-6);
+
+        // Mid-ramp rewind before flipping direction continues smoothly from the un-rewound level.
+        ramp.reset(false);
+        ramp.set_ducked(true);
+        let mut down = [1.0f32; 6]; // 3 frames: level 4 -> 1
+        ramp.apply(&mut down);
+        ramp.rewind(2); // undo 2 frames: level 1 -> 3
+        ramp.set_ducked(false);
+        let mut up = [1.0f32; 4]; // 2 frames: level 3 -> 4, then steady 4
+        ramp.apply(&mut up);
+        assert!((up[0] - 1.0).abs() < 1e-6);
+        assert!((up[2] - 1.0).abs() < 1e-6);
     }
 }

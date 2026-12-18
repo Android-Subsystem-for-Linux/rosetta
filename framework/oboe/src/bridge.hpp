@@ -12,6 +12,7 @@ class AudioStream;
 namespace asl::oboe {
 
 enum class SampleFormat : uint8_t;
+enum class HardwareFormat : uint8_t;
 struct OpenOutcome;
 struct ValueI32Outcome;
 struct ValueF64Outcome;
@@ -29,6 +30,10 @@ class OboeStream final {
   StatusOutcome start() noexcept;
   void set_performance_hint_enabled(bool enabled) noexcept;
   bool is_performance_hint_enabled() const noexcept;
+  bool is_exclusive() const noexcept;
+  bool is_mmap_used() noexcept;
+  int32_t get_device_id() const noexcept;
+  HardwareFormat get_hardware_format() const noexcept;
   int32_t get_sample_rate() const noexcept;
   int32_t get_device_sample_rate() const noexcept;
   int32_t get_frames_per_burst() noexcept;
@@ -44,7 +49,7 @@ class OboeStream final {
 };
 
 int32_t error_disconnected_code() noexcept;
-OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format,
+OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format, bool prefer_exclusive,
                                ::rust::Box<OutputCallback> callback) noexcept;
 
 }  // namespace asl::oboe

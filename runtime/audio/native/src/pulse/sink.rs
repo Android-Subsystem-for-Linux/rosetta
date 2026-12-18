@@ -1,10 +1,9 @@
 use super::{
     ffi::*,
-    sink_handles::{PaSinkHandle, RtPoll, SinkInputHooks, ThreadMq, WakePollItem},
+    sink_handles::{PaSinkHandle, Pinned, RtPoll, SinkInputHooks, ThreadMq, WakePollItem},
 };
 use crate::{
-    FocusMode,
-    activity::{ActivitySender, PlaybackActivity},
+    activity::{ActivitySender, FocusMode, FocusState, PlaybackActivity},
     output::{MAX_TAIL, OpenState, OpenedDevice, Playback, PumpResult},
     policy::{DEFAULT_MAX_WATER, DEFAULT_MIN_WATER, DuckRamp, frames_to_usec, target_high_water},
     ring,
@@ -15,7 +14,6 @@ use std::{
     ffi::c_void,
     io::Write,
     mem::size_of_val,
-    ops::Deref,
     ptr::{self, NonNull},
     sync::{
         Arc,
@@ -29,14 +27,16 @@ const FRAME_BYTES: usize = 2 * size_of::<f32>();
 const INITIAL_MIN_LATENCY_US: u64 = 8_000;
 const INITIAL_MAX_LATENCY_US: u64 = 64_000;
 const OUTPUT_FAILED: i32 = pa_sink_message_PA_SINK_MESSAGE_MAX as i32;
-const SET_FOCUS: i32 = OUTPUT_FAILED + 1;
 
 #[derive(Clone, Copy)]
 struct LatencyControl {
     min_water: usize,
     max_water: usize,
     water_floor: usize,
+    high_water: usize,
     requested_us: u64,
+    device_open: bool,
+    in_device_open: bool,
 }
 
 impl Default for LatencyControl {
@@ -45,7 +45,20 @@ impl Default for LatencyControl {
             min_water: DEFAULT_MIN_WATER,
             max_water: DEFAULT_MAX_WATER,
             water_floor: DEFAULT_MIN_WATER,
+            high_water: DEFAULT_MIN_WATER,
             requested_us: u64::MAX,
+            device_open: false,
+            in_device_open: false,
+        }
+    }
+}
+
+impl LatencyControl {
+    fn max_rewind_bytes(self) -> usize {
+        if self.device_open {
+            self.high_water.saturating_sub(self.water_floor) * FRAME_BYTES
+        } else {
+            0
         }
     }
 }
@@ -77,47 +90,14 @@ struct SinkIo {
     live_latency: RefCell<LiveLatency>,
     latency_control: Cell<LatencyControl>,
     drain_on_shutdown: AtomicBool,
-    focus: Cell<FocusMode>,
+    focus: Arc<FocusState>,
     activity: Cell<Option<ActivitySender>>,
-}
-
-struct PinnedSinkIo(NonNull<SinkIo>);
-
-impl PinnedSinkIo {
-    fn new(io: SinkIo) -> Self {
-        let raw = Box::into_raw(Box::new(io));
-        // SAFETY: `Box::into_raw` always returns a non-null pointer.
-        Self(unsafe { NonNull::new_unchecked(raw) })
-    }
-
-    fn as_ptr(&self) -> *mut SinkIo {
-        self.0.as_ptr()
-    }
-}
-
-impl Deref for PinnedSinkIo {
-    type Target = SinkIo;
-
-    fn deref(&self) -> &Self::Target {
-        // SAFETY: `self.0` stays live and immutable-by-contract until `PinnedSinkIo::drop`.
-        unsafe { self.0.as_ref() }
-    }
-}
-
-impl Drop for PinnedSinkIo {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` came from `Box::into_raw`; `Sink::drop` has already unlinked the sink
-        // and joined the I/O thread before this field drops.
-        unsafe {
-            drop(Box::from_raw(self.0.as_ptr()));
-        }
-    }
 }
 
 pub(super) struct Sink {
     hooks: Option<SinkInputHooks>,
     thread: NonNull<pa_thread>,
-    io: PinnedSinkIo,
+    io: Pinned<SinkIo>,
 }
 
 impl Sink {
@@ -126,9 +106,9 @@ impl Sink {
     pub(super) unsafe fn new(
         core: NonNull<pa_core>,
         activity: ActivitySender,
+        focus: Arc<FocusState>,
+        wake: Arc<WakeEvent>,
     ) -> Result<Self, i32> {
-        let wake =
-            Arc::new(WakeEvent::new().map_err(|err| err.raw_os_error().unwrap_or(libc::EIO))?);
         let start_generation = Arc::new(AtomicU64::new(0));
         let poll = RtPoll::new()?;
         // SAFETY: Caller holds `core`'s mainloop lock; `poll` outlives `mq` both on error and inside
@@ -141,7 +121,7 @@ impl Sink {
         let hooks = unsafe {
             SinkInputHooks::connect(core, Arc::clone(&start_generation), Arc::clone(&wake))?
         };
-        let io = PinnedSinkIo::new(SinkIo {
+        let io = Pinned::new(SinkIo {
             mq,
             sink,
             poll,
@@ -150,7 +130,7 @@ impl Sink {
             live_latency: RefCell::new(LiveLatency::default()),
             latency_control: Cell::new(LatencyControl::default()),
             drain_on_shutdown: AtomicBool::new(false),
-            focus: Cell::new(FocusMode::Suspend),
+            focus,
             activity: Cell::new(Some(activity)),
         });
         let userdata = io.as_ptr().cast::<c_void>();
@@ -180,27 +160,6 @@ impl Sink {
             thread,
             io,
         })
-    }
-
-    pub(super) fn set_focus(&self, mode: FocusMode) {
-        let encoded = match mode {
-            FocusMode::Suspend => 0,
-            FocusMode::Duck => 1,
-            FocusMode::Play => 2,
-        };
-        // SAFETY: post retains the sink until its I/O thread receives the message.
-        // Teardown sends shutdown to the same queue after unlinking the sink.
-        unsafe {
-            pa_asyncmsgq_post(
-                self.io.mq.inq(),
-                self.io.sink.as_ptr().cast(),
-                SET_FOCUS,
-                ptr::null(),
-                encoded,
-                ptr::null(),
-                None,
-            );
-        }
     }
 }
 
@@ -247,7 +206,7 @@ impl SinkIo {
             return;
         };
         let raw_sink = sink.as_ptr();
-        // SAFETY: PA invokes `update_requested_latency` on the sink I/O thread with a live sink
+        // SAFETY: PA invokes `update_requested_latency` on the sink I/O thread with a linked sink
         // whose `userdata` points to our pinned `SinkIo`.
         unsafe {
             let Some(io) = NonNull::new((*raw_sink).userdata.cast::<Self>()) else {
@@ -256,21 +215,25 @@ impl SinkIo {
             let io = io.as_ref();
             let mut ctrl = io.latency_control.get();
             let requested_us = pa_sink_get_requested_latency_within_thread(raw_sink);
-            ctrl.requested_us = requested_us;
-            io.latency_control.set(ctrl);
-            let effective_us = if requested_us == u64::MAX {
-                (*raw_sink).thread_info.max_latency
-            } else {
-                requested_us
-            };
-            let req_frames = target_high_water(
-                effective_us,
+            let old_high_water = ctrl.high_water;
+            let new_high_water = target_high_water(
+                requested_us,
                 RATE,
                 ctrl.min_water,
                 ctrl.max_water,
                 ctrl.water_floor,
             );
-            pa_sink_set_max_request_within_thread(raw_sink, req_frames * FRAME_BYTES);
+            ctrl.requested_us = requested_us;
+            ctrl.high_water = new_high_water;
+            io.latency_control.set(ctrl);
+
+            // Request rewind before lowering `max_rewind` because PA caps the request against the
+            // previous `max_rewind` (matching upstream `alsa-sink.c:update_sw_params`).
+            if ctrl.device_open && !ctrl.in_device_open && new_high_water < old_high_water {
+                pa_sink_request_rewind(raw_sink, usize::MAX);
+            }
+            pa_sink_set_max_rewind_within_thread(raw_sink, ctrl.max_rewind_bytes());
+            pa_sink_set_max_request_within_thread(raw_sink, new_high_water * FRAME_BYTES);
         }
     }
 
@@ -294,18 +257,6 @@ impl SinkIo {
                 };
                 data.cast::<i64>()
                     .write(io.as_ref().live_latency.borrow().total_micros() as i64);
-                return 0;
-            }
-            if code == SET_FOCUS {
-                let Some(io) = NonNull::new((*sink).userdata.cast::<Self>()) else {
-                    return -1;
-                };
-                let mode = match offset {
-                    1 => FocusMode::Duck,
-                    2 => FocusMode::Play,
-                    _ => FocusMode::Suspend,
-                };
-                io.as_ref().focus.set(mode);
                 return 0;
             }
             if code == OUTPUT_FAILED {
@@ -333,7 +284,7 @@ impl SinkIo {
         let result = io.run(&mut playback, &mut demand, activity.as_mut());
         if result.is_ok()
             && io.drain_on_shutdown.load(Ordering::Acquire)
-            && io.focus.get() != FocusMode::Suspend
+            && io.focus.mode() != FocusMode::Suspend
             && let Some(remaining) = playback.stop_or_drain(false)
         {
             std::thread::sleep(remaining.min(MAX_TAIL));
@@ -377,9 +328,16 @@ impl SinkIo {
         // SAFETY: `self.poll` outlives `_wake_item`, which frees the item before `run` returns.
         let _wake_item = unsafe { WakePollItem::attach(&self.poll, Arc::clone(&self.wake))? };
         let mut duck = DuckRamp::default();
+        let mut last_focus = FocusMode::Suspend;
         loop {
             self.wake.clear_signal();
-            let interval = self.step(playback, &mut duck, demand, activity.as_deref_mut());
+            let interval = self.step(
+                playback,
+                &mut duck,
+                &mut last_focus,
+                demand,
+                activity.as_deref_mut(),
+            );
             // SAFETY: The queue, wake item, and timer belong to the same live poll.
             let result = unsafe {
                 if let Some(delay) = interval {
@@ -403,23 +361,30 @@ impl SinkIo {
         &self,
         playback: &mut Playback,
         duck: &mut DuckRamp,
+        last_focus: &mut FocusMode,
         demand: &mut PlaybackActivity,
         activity: Option<&mut ActivitySender>,
     ) -> Option<Duration> {
         let raw_sink = self.sink.as_ptr();
-        // SAFETY: Only this PA I/O thread reads `thread_info` and services rewind requests.
-        let state = unsafe {
-            if (*raw_sink).thread_info.rewind_requested {
-                pa_sink_process_rewind(raw_sink, 0);
-            }
-            (*raw_sink).thread_info.state
-        };
+        // SAFETY: Only this PA I/O thread reads `thread_info`.
+        let state = unsafe { (*raw_sink).thread_info.state };
         let active = state == pa_sink_state_PA_SINK_RUNNING;
-        let focus = self.focus.get();
+        let focus = self.focus.mode();
         let paused = focus == FocusMode::Suspend
             || state == pa_sink_state_PA_SINK_SUSPENDED
             || (state == pa_sink_state_PA_SINK_UNLINKED
                 && !self.drain_on_shutdown.load(Ordering::Acquire));
+
+        let prev_focus = *last_focus;
+        *last_focus = focus;
+        let rewound = self.service_rewind(
+            state,
+            !paused && active && playback.can_rewind(),
+            prev_focus,
+            focus,
+            playback,
+            duck,
+        );
 
         let interval = if paused || !active {
             let wait = playback.stop_or_drain(paused);
@@ -429,7 +394,7 @@ impl SinkIo {
             }
             wait
         } else {
-            Some(self.pump_active(playback, duck, focus == FocusMode::Duck))
+            Some(self.pump_active(playback, duck, focus == FocusMode::Duck, rewound))
         };
 
         let needed = active || (!paused && interval.is_some());
@@ -450,7 +415,53 @@ impl SinkIo {
         interval
     }
 
-    fn pump_active(&self, playback: &mut Playback, duck: &mut DuckRamp, ducked: bool) -> Duration {
+    fn service_rewind(
+        &self,
+        state: pa_sink_state_t,
+        can_rewind: bool,
+        prev_focus: FocusMode,
+        focus: FocusMode,
+        playback: &mut Playback,
+        duck: &mut DuckRamp,
+    ) -> bool {
+        let is_linked = state == pa_sink_state_PA_SINK_RUNNING
+            || state == pa_sink_state_PA_SINK_IDLE
+            || state == pa_sink_state_PA_SINK_SUSPENDED;
+        if !is_linked {
+            return false;
+        }
+        let raw_sink = self.sink.as_ptr();
+        // SAFETY: Only this PA I/O thread requests and processes rewinds on a linked sink.
+        unsafe {
+            if can_rewind
+                && focus != prev_focus
+                && (focus == FocusMode::Duck || prev_focus == FocusMode::Duck)
+                && (*raw_sink).thread_info.max_rewind > 0
+            {
+                pa_sink_request_rewind(raw_sink, usize::MAX);
+            }
+            if !(*raw_sink).thread_info.rewind_requested {
+                return false;
+            }
+            if !can_rewind {
+                pa_sink_process_rewind(raw_sink, 0);
+                return false;
+            }
+            let req_frames = (*raw_sink).thread_info.rewind_nbytes / FRAME_BYTES;
+            let actual = playback.rewind(req_frames);
+            duck.rewind(actual);
+            pa_sink_process_rewind(raw_sink, actual * FRAME_BYTES);
+            actual > 0
+        }
+    }
+
+    fn pump_active(
+        &self,
+        playback: &mut Playback,
+        duck: &mut DuckRamp,
+        ducked: bool,
+        force_refill: bool,
+    ) -> Duration {
         match playback.ensure_open() {
             OpenState::Backoff(wait) => {
                 self.on_device_closed();
@@ -465,7 +476,7 @@ impl SinkIo {
             }
         }
         let requested_us = self.latency_control.get().requested_us;
-        match playback.pump_device(requested_us, |samples| {
+        match playback.pump_device(requested_us, force_refill, |samples| {
             self.render(samples);
             duck.apply(samples);
         }) {
@@ -490,19 +501,23 @@ impl SinkIo {
         ctrl.min_water = opened.geometry.min_water;
         ctrl.max_water = opened.geometry.max_water;
         ctrl.water_floor = opened.water_floor;
+        ctrl.device_open = true;
+        ctrl.in_device_open = true;
         self.latency_control.set(ctrl);
 
         let (min_us, max_us) = opened.geometry.latency_range_usec();
         let raw_sink = self.sink.as_ptr();
         // SAFETY: Runs exclusively on the PA sink I/O thread; `latency_range_usec()` enforces
-        // PulseAudio's `[ABSOLUTE_MIN_LATENCY, ABSOLUTE_MAX_LATENCY]` bounds.
+        // PulseAudio's `[ABSOLUTE_MIN_LATENCY, ABSOLUTE_MAX_LATENCY]` bounds, and `in_device_open`
+        // prevents a re-entrant `update_requested_latency` from requesting a rewind before the
+        // initial render.
         let requested_us = unsafe {
             pa_sink_set_latency_range_within_thread(raw_sink, min_us, max_us);
             pa_sink_get_requested_latency_within_thread(raw_sink)
         };
         ctrl = self.latency_control.get();
+        ctrl.in_device_open = false;
         ctrl.requested_us = requested_us;
-        self.latency_control.set(ctrl);
         let high_water = target_high_water(
             requested_us,
             RATE,
@@ -510,10 +525,9 @@ impl SinkIo {
             ctrl.max_water,
             ctrl.water_floor,
         );
-        // SAFETY: Runs exclusively on the PA sink I/O thread.
-        unsafe {
-            pa_sink_set_max_request_within_thread(raw_sink, high_water * FRAME_BYTES);
-        }
+        ctrl.high_water = high_water;
+        self.latency_control.set(ctrl);
+        self.apply_sink_limits(ctrl);
         *self.live_latency.borrow_mut() = LiveLatency {
             hw_latency_us: opened.hw_latency_us,
             observer: Some(opened.observer),
@@ -522,22 +536,31 @@ impl SinkIo {
 
     fn sync_active_latency(&self, high_water: usize, water_floor: usize, hw_latency_us: u64) {
         let mut ctrl = self.latency_control.get();
+        ctrl.high_water = high_water;
         ctrl.water_floor = water_floor;
         self.latency_control.set(ctrl);
-        // SAFETY: Runs exclusively on the PA sink I/O thread; PA early-returns if unchanged.
-        unsafe {
-            pa_sink_set_max_request_within_thread(self.sink.as_ptr(), high_water * FRAME_BYTES);
-        }
+        self.apply_sink_limits(ctrl);
         self.live_latency.borrow_mut().hw_latency_us = hw_latency_us;
     }
 
     fn on_device_closed(&self) {
-        let mut ctrl = self.latency_control.get();
-        ctrl.min_water = DEFAULT_MIN_WATER;
-        ctrl.max_water = DEFAULT_MAX_WATER;
-        ctrl.water_floor = DEFAULT_MIN_WATER;
+        let ctrl = LatencyControl {
+            requested_us: self.latency_control.get().requested_us,
+            ..LatencyControl::default()
+        };
         self.latency_control.set(ctrl);
+        self.apply_sink_limits(ctrl);
         *self.live_latency.borrow_mut() = LiveLatency::default();
+    }
+
+    fn apply_sink_limits(&self, ctrl: LatencyControl) {
+        let raw_sink = self.sink.as_ptr();
+        // SAFETY: Runs exclusively on the PA sink I/O thread; PA early-returns if unchanged and
+        // guards input/monitor updates on `PA_SINK_IS_LINKED`.
+        unsafe {
+            pa_sink_set_max_rewind_within_thread(raw_sink, ctrl.max_rewind_bytes());
+            pa_sink_set_max_request_within_thread(raw_sink, ctrl.high_water * FRAME_BYTES);
+        }
     }
 
     fn render(&self, samples: &mut [f32]) {
