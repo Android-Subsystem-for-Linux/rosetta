@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +29,9 @@ const (
 
 const (
 	defaultRecvBatch = 32
-	spinBudget       = 50 * time.Microsecond
+	rxFlushBytes     = 48 << 10
+	rxFlushFrames    = 8
+	pushBackoff      = 50 * time.Microsecond
 	pushWaitBudget   = 5 * time.Millisecond
 )
 
@@ -206,7 +207,7 @@ func waitPushRetry(attempts int, wait time.Duration, deadline *time.Time) bool {
 	} else if !time.Now().Before(*deadline) {
 		return false
 	}
-	backoffPush(attempts)
+	time.Sleep(pushBackoff)
 	return true
 }
 
@@ -347,14 +348,6 @@ func (c *Channel) pushPacketSlice(slice []*stack.PacketBuffer, idx *int) (int, b
 	return batchSent, false
 }
 
-func backoffPush(attempt int) {
-	if attempt < 32 {
-		runtime.Gosched()
-		return
-	}
-	time.Sleep(100 * time.Microsecond)
-}
-
 func packetFrameHeader(pkt *stack.PacketBuffer, frameLen uint32) abi.FrameHeader {
 	hdr := abi.FrameHeader{FrameLen: frameLen}
 	switch pkt.GSOOptions.Type {
@@ -369,7 +362,8 @@ func packetFrameHeader(pkt *stack.PacketBuffer, frameLen uint32) abi.FrameHeader
 }
 
 // RecvBatch blocks until at least one frame arrives or the channel closes,
-// invoking handle on up to maxBatch frames before flushing RX slots back.
+// invoking handle on up to maxBatch frames while incrementally flushing
+// consumed RX slots back to the peer.
 // The frame slice passed to handle is only valid for the duration of handle.
 func (c *Channel) RecvBatch(maxBatch int, handle func(hdr abi.FrameHeader, frame []byte)) (int, bool) {
 	if maxBatch <= 0 {
@@ -388,9 +382,6 @@ func (c *Channel) RecvBatch(maxBatch int, handle func(hdr abi.FrameHeader, frame
 				return n, true
 			}
 			return 0, false
-		}
-		if n, ok := c.spinForFrames(maxBatch, handle); n > 0 || !ok {
-			return n, ok
 		}
 		// Dekker handshake: publish sleep intent before final re-check so
 		// producer cannot miss waking us.
@@ -417,12 +408,16 @@ func (c *Channel) RecvBatch(maxBatch int, handle func(hdr abi.FrameHeader, frame
 func (c *Channel) drainBatch(maxBatch int, handle func(hdr abi.FrameHeader, frame []byte)) int {
 	pulled := 0
 	delivered := 0
+	pulledSinceFlush := 0
+	bytesSinceFlush := 0
 	for pulled < maxBatch {
 		slot := c.rx.Pull()
 		if slot == nil {
 			break
 		}
 		pulled++
+		pulledSinceFlush++
+		bytesSinceFlush += len(slot)
 		if len(slot) >= abi.FrameHeaderSize {
 			hdr := abi.DecodeFrameHeader(slot)
 			end := uint64(abi.FrameHeaderSize) + uint64(hdr.FrameLen)
@@ -431,35 +426,16 @@ func (c *Channel) drainBatch(maxBatch int, handle func(hdr abi.FrameHeader, fram
 				delivered++
 			}
 		}
+		if bytesSinceFlush >= rxFlushBytes || pulledSinceFlush >= rxFlushFrames {
+			c.rx.Flush()
+			bytesSinceFlush = 0
+			pulledSinceFlush = 0
+		}
 	}
-	if pulled > 0 {
+	if pulledSinceFlush > 0 {
 		c.rx.Flush()
 	}
 	return delivered
-}
-
-func (c *Channel) spinForFrames(maxBatch int, handle func(hdr abi.FrameHeader, frame []byte)) (int, bool) {
-	if runtime.NumCPU() <= 1 {
-		return 0, true
-	}
-	deadline := time.Now().Add(spinBudget)
-	for i := 0; ; i++ {
-		if n := c.drainBatch(maxBatch, handle); n > 0 {
-			return n, true
-		}
-		if c.localClosed.Load() {
-			return 0, false
-		}
-		if c.rxClosed.Load() != 0 {
-			// Return to RecvBatch's close check so a final drainBatch flushes
-			// any frame committed concurrently with peer shutdown.
-			return 0, true
-		}
-		if i&15 == 15 && !time.Now().Before(deadline) {
-			return 0, true
-		}
-		runtime.Gosched()
-	}
 }
 
 func notifyEventFD(fd int) {

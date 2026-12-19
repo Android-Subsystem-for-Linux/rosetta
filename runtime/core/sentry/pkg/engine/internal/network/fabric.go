@@ -14,6 +14,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
+type macAddr [header.EthernetAddressSize]byte
+
 // virtualBridge 是 engine 进程内的轻量二层虚拟交换机：同网桥容器间直接按
 // FDB 将完整以太网帧（含 64 KiB GSO 超级帧）从源 memfd 拷入目的 memfd，
 // 零中间层协议栈解析；发往网关 MAC 或广播/组播的帧直交唯一外部 gateway 栈。
@@ -21,26 +23,28 @@ type virtualBridge struct {
 	name     string
 	nic      tcpip.NICID
 	gate     *bridgeGateLink
-	gateMAC  tcpip.LinkAddress
+	gateMAC  macAddr
 	rules    bridgeRules // protected by Host.mu
 	internal atomic.Bool
 
 	mu      sync.RWMutex
 	ports   map[string]*fabricPort
-	fdb     map[tcpip.LinkAddress]*fabricPort
+	fdb     map[macAddr]*fabricPort
 	gateIPs map[netip.Addr]struct{}
 }
 
 func newVirtualBridge(name string, mtu uint32) *virtualBridge {
-	gateMAC := tcpip.GetRandMacAddr()
+	gateLinkAddr := tcpip.GetRandMacAddr()
+	var gateMAC macAddr
+	copy(gateMAC[:], gateLinkAddr)
 	vb := &virtualBridge{
 		name:    name,
 		gateMAC: gateMAC,
 		ports:   make(map[string]*fabricPort),
-		fdb:     make(map[tcpip.LinkAddress]*fabricPort),
+		fdb:     make(map[macAddr]*fabricPort),
 		gateIPs: make(map[netip.Addr]struct{}),
 	}
-	vb.gate = &bridgeGateLink{bridge: vb, mtu: mtu, addr: gateMAC}
+	vb.gate = &bridgeGateLink{bridge: vb, mtu: mtu, addr: gateLinkAddr}
 	return vb
 }
 
@@ -84,14 +88,14 @@ func (b *virtualBridge) removePort(p *fabricPort) {
 	b.mu.Unlock()
 }
 
-func (b *virtualBridge) lookupFDB(mac tcpip.LinkAddress) *fabricPort {
+func (b *virtualBridge) lookupFDB(mac macAddr) *fabricPort {
 	b.mu.RLock()
 	p := b.fdb[mac]
 	b.mu.RUnlock()
 	return p
 }
 
-func (b *virtualBridge) learnMAC(mac tcpip.LinkAddress, p *fabricPort) {
+func (b *virtualBridge) learnMAC(mac macAddr, p *fabricPort) {
 	b.mu.RLock()
 	cur := b.fdb[mac]
 	b.mu.RUnlock()
@@ -121,17 +125,16 @@ func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, fr
 	if len(frame) < header.EthernetMinimumSize {
 		return
 	}
-	eth := header.Ethernet(frame)
-	srcMAC := eth.SourceAddress()
-	dstMAC := eth.DestinationAddress()
-	if len(srcMAC) == header.EthernetAddressSize && srcMAC[0]&1 == 0 {
+	dstMAC := macAddr(frame[0:header.EthernetAddressSize])
+	srcMAC := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
+	if srcMAC[0]&1 == 0 {
 		b.learnMAC(srcMAC, src)
 	}
 	if dstMAC == b.gateMAC {
 		b.gate.deliverFrame(hdr, frame)
 		return
 	}
-	if len(dstMAC) == header.EthernetAddressSize && dstMAC[0]&1 == 0 {
+	if dstMAC[0]&1 == 0 {
 		if target := b.lookupFDB(dstMAC); target != nil {
 			if target != src {
 				target.sendFrameWait(hdr, frame)
@@ -277,6 +280,7 @@ func (g *bridgeGateLink) IsAttached() bool {
 func (g *bridgeGateLink) deliverFrame(hdr abi.FrameHeader, frame []byte) {
 	g.mu.RLock()
 	d := g.dispatcher
+	addr := g.addr
 	g.mu.RUnlock()
 	if d == nil || len(frame) < header.EthernetMinimumSize {
 		return
@@ -286,7 +290,7 @@ func (g *bridgeGateLink) deliverFrame(hdr abi.FrameHeader, frame []byte) {
 	if g.bridge.internal.Load() && isGatewayDNSFrame(frame) {
 		return
 	}
-	netring.DeliverEthernetFrame(d, g.LinkAddress(), hdr, frame)
+	netring.DeliverEthernetFrame(d, addr, hdr, frame)
 }
 
 func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
@@ -296,8 +300,8 @@ func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.E
 		if len(linkHdr) < header.EthernetMinimumSize {
 			continue
 		}
-		dstMAC := header.Ethernet(linkHdr).DestinationAddress()
-		if len(dstMAC) == header.EthernetAddressSize && dstMAC[0]&1 == 0 {
+		dstMAC := macAddr(linkHdr[0:header.EthernetAddressSize])
+		if dstMAC[0]&1 == 0 {
 			if target := g.bridge.lookupFDB(dstMAC); target != nil {
 				target.sendPacketWait(pkt)
 				n++
