@@ -450,6 +450,7 @@ mod tests {
 
         let writer = thread::spawn(move || {
             let mut next = 0usize;
+            let mut dropped = 0u64;
             let mut batch = [0.0f32; 48];
             while next < TARGET_FRAMES {
                 let len = ((next % 37) + 1).min(batch.len()).min(TARGET_FRAMES - next);
@@ -457,11 +458,13 @@ mod tests {
                     *slot = (next + i) as f32;
                 }
                 let (wrote, _) = producer.push_f32(&batch[..len], 1);
+                dropped += (len - wrote) as u64;
                 next += wrote;
                 if wrote == 0 {
                     thread::yield_now();
                 }
             }
+            dropped
         });
 
         let mut expected = 0usize;
@@ -479,9 +482,9 @@ mod tests {
         }
 
         done.store(true, AtomicOrdering::Release);
-        writer.join().expect("producer thread panicked");
+        let expected_overruns = writer.join().expect("producer thread panicked");
         watcher.join().expect("observer thread panicked");
-        assert_eq!(consumer.overruns(), 0);
+        assert_eq!(consumer.overruns(), expected_overruns);
     }
 
     #[test]

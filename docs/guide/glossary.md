@@ -35,7 +35,7 @@ flowchart TB
 | Sentry | gVisor 的用户态内核；每个容器（或共享网络栈的多容器沙箱）有自己的 Sentry |
 | executor / Employee | executor 是执行 guest 指令的工种；Employee 是承载某个固定工种的 Android Service 进程 |
 | Boss | 唯一 FGS（`BossService`），管理 Employee 进程树：创建、停止、级联回收、常驻/共享单例与动态 FGS 租约；不认识容器 |
-| `TradeLaunchPolicy` | 工种启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`/`audio`）与 `SharedSingleton`（按需共享顶层单例，可带空闲自动退出：`bluetooth`/`codec`/`camera`） |
+| `TradeLaunchPolicy` | 工种启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`）与 `SharedSingleton`（按需共享顶层单例，支持压力回收与可选空闲自动退出：`audio`/`bluetooth`/`codec`/`camera`） |
 | `ForegroundLease` | 业务工种经 `EmployeeEnvironment.acquireForegroundService` 向 `BossService` 动态租借的 Android `FOREGROUND_SERVICE_TYPE_*` 位掩码（如 `microphone`、`camera`），释放后保留 5 s 降级宽限期并在 Boss 重启认养时自动重放 |
 | `EmployeeHost` | Boss 交给每个 Employee 的专属身份句柄；Employee 凭它派生子进程（`spawn`）、唤醒共享单例（`ensureSingleton`）、停止子进程、报告退出码及租借/归还动态 FGS 类型 |
 | `AssetFileProvider` | `runtime/core/android` 驻留 `:boss` 的非导出 `ContentProvider`，以单 FD AppFuse / APK 指纹持久化缓存向所有 Sentry 共享只读 `mnt.erofs` |

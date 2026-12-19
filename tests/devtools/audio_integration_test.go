@@ -35,6 +35,7 @@ ALSA_CONFIG_PATH=/mnt/asl/opt/audio/alsa/pulse.conf aplay -q -D default /tone.wa
 			"PULSE_SERVER=unix:/mnt/asl/run/pulse/native",
 		},
 	}, func(spec *specs.Spec) {
+		spec.Annotations["dev.asl.audio"] = "true"
 		spec.Annotations["dev.gvisor.flag.host-uds"] = "open"
 		spec.Mounts = append(spec.Mounts, specs.Mount{
 			Destination: "/mnt/asl/run/pulse",

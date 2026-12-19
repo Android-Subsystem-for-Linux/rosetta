@@ -218,6 +218,9 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             spawnedAuxiliaryIds += spawned.id
             children.retainAuxiliary(spawned.employee)
         }
+        if (resolveAudioEnabled(arguments.specJson)) {
+            ensureAudioSingleton(bossHost)
+        }
         if (resolveBluetoothEnabled(arguments.specJson)) {
             val bluetoothFactory = checkNotNull(
                 environment.trades.find(BLUETOOTH_TRADE),
@@ -244,6 +247,19 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             ) { "Camera trade unavailable for dev.asl.camera=true" }
             bossHost.ensureSingleton(cameraFactory.key)
         }
+    }
+
+    internal suspend fun ensureAudioIfEnabled(specJson: String) {
+        if (!resolveAudioEnabled(specJson)) return
+        val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
+        ensureAudioSingleton(bossHost)
+    }
+
+    private suspend fun ensureAudioSingleton(bossHost: EmployeeHost) {
+        val audioFactory = checkNotNull(
+            environment.trades.find(AUDIO_TRADE),
+        ) { "Audio trade unavailable for dev.asl.audio=true" }
+        bossHost.ensureSingleton(audioFactory.key)
     }
 
     private fun installAdapter(host: EmployeeHost): SentryHostBinderAdapter {
@@ -307,11 +323,13 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.asl.display.vulkan-driver"
         internal const val TPM_ANNOTATION = "dev.asl.tpm"
         internal const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
+        internal const val AUDIO_ANNOTATION = "dev.asl.audio"
         internal const val BLUETOOTH_ANNOTATION = "dev.asl.bluetooth"
         internal const val CODEC_ANNOTATION = "dev.asl.codec"
         internal const val CAMERA_ANNOTATION = "dev.asl.camera"
         private val DISPLAY_TRADE = TradeKey("display")
         private val TPM_TRADE = TradeKey("tpm")
+        private val AUDIO_TRADE = TradeKey("audio")
         private val BLUETOOTH_TRADE = TradeKey("bluetooth")
         private val CODEC_TRADE = TradeKey("codec")
         private val CAMERA_TRADE = TradeKey("camera")
@@ -346,6 +364,15 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 return null
             }
             return TpmArguments(containerId, stateName)
+        }
+
+        internal fun resolveAudioEnabled(specJson: String): Boolean {
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            return when (val raw = spec.annotations?.get(AUDIO_ANNOTATION)) {
+                "true" -> true
+                "false", null -> false
+                else -> error("Invalid $AUDIO_ANNOTATION value: $raw")
+            }
         }
 
         internal fun resolveBluetoothEnabled(specJson: String): Boolean {

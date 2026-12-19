@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart TB
-    Boss["Boss：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine · audio"]
-    Boss -->|"SharedSingleton 按需单例"| Single["bluetooth · codec · camera"]
+    Boss["Boss：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine"]
+    Boss -->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera"]
     Boss --> RS["sentry（runsc 容器，命名）"]
     Perm --> S["sentry（docker 容器）"]
     S --> Pool["stub available 列表 / 空闲复用"]

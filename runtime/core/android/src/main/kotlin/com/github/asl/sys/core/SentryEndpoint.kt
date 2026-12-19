@@ -49,6 +49,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         require(SentryTrade.resolveTpmArgument(containerId, specJson) == null) {
             "Subcontainers cannot enable ${SentryTrade.TPM_ANNOTATION}"
         }
+        trade.ensureAudioIfEnabled(specJson)
         trade.requireNative().createSubcontainer(
             containerId,
             specJson,

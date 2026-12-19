@@ -244,8 +244,8 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	if dataDir == "" {
 		return fmt.Errorf("%s requested without host data directory", audioAnnotation)
 	}
-	// Create the permanent audio socket directory before AudioTrade finishes
-	// starting so concurrent persistent-trade startup never races bind mount.
+	// Create the permanent audio socket directory before AudioTrade starts so
+	// bind-mounting the host directory never races on-demand singleton startup.
 	audioDir := filepath.Join(dataDir, "run", "audio")
 	if err := os.MkdirAll(audioDir, 0o700); err != nil {
 		return fmt.Errorf("creating audio parent directory %s: %w", audioDir, err)

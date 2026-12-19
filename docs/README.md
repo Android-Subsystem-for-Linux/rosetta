@@ -125,7 +125,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [音频系统](subsystems/media/audio.md) | `AudioTrade` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input` + `microphone` FGS） |
+| [音频系统](subsystems/media/audio.md) | `AudioTrade` 按需单例、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input` + `microphone` FGS） |
 | [硬件视频编解码](subsystems/media/video.md) | 独立单例 `CodecTrade`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与 `guest/codec/vaapi` |
 | [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraTrade`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
 

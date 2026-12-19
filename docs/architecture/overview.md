@@ -18,8 +18,8 @@ flowchart TB
     Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine（常驻）<br/>dockerd + containerd"]
     UI["App 界面<br/>MainActivity · Compose"] --> Boss["BossService（:boss 唯一 FGS）<br/>Employee 进程树 · 动态 FGS 租约"]
     Edge -->|"Boss"| Boss
-    Boss -.->|"Persistent 常驻"| Eng & Aud["audio<br/>PulseAudio + Oboe"]
-    Boss -.->|"SharedSingleton 按需单例"| Single["bluetooth · codec · camera<br/>按需拉起 · 空闲自动退出"]
+    Boss -.->|"Persistent 常驻"| Eng
+    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera<br/>按需拉起 · 空闲可回收"]
     Edge -->|"SentryControl（顶层）"| S["sentry（按容器）<br/>gVisor 内核 + 同进程 decorfs"]
     Eng -->|"SentryControl（子进程）"| S
     S -->|"EmployeeHost.spawn"| E["executor（按地址空间）<br/>shim（A64 / x64 DBT）"]
@@ -38,7 +38,7 @@ flowchart TB
 | **核心执行** | `sentry` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；派生 `executor` 与可选 `display`/`tpm` |
 | **核心执行** | `executor` | `OnDemand`（`sentry` 子进程，`retainSelf=false`） | 承载一个 guest 地址空间的 `platform/asl` 执行端 `shim`；空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 | **显示与媒体** | `display` | `OnDemand`（`sentry` 具名子进程 `display:<id>`，`retainSelf=true`） | 独占虚拟 DRM/KMS、`evdev` 输入、`AgentBridge`、多线程 Kumquat GPU、`ImportedAhbStore` 与 Tier 1/2 呈现，见[显示架构](../subsystems/display/architecture.md) |
-| **显示与媒体** | `audio` | `Persistent`（顶层可选常驻，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
+| **显示与媒体** | `audio` | `SharedSingleton`（零活跃可回收，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
 | **显示与媒体** | `codec` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 独立硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）+ Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件视频编解码](../subsystems/media/video.md) |
 | **显示与媒体** | `camera` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`（CPU `memfd` + 硬件 AHB 零拷贝与多路扇出），见[摄像头子系统](../subsystems/media/camera.md) |
 | **硬件外设** | `bluetooth` | `SharedSingleton`（零会话可回收，`retainSelf=true`） | 基于公开 Android SDK 的多容器蓝牙桥接（gRPC over UDS），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |

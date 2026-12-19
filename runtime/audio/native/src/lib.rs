@@ -28,7 +28,10 @@ pub use api::{AudioCallbacks, AudioError, AudioServer};
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 mod api {
     use crate::{
-        activity::{self, ActivityReceiver, CaptureAuth, FocusMode, FocusState, PlaybackActivity},
+        activity::{
+            self, ActivityReceiver, CaptureAuth, FocusMode, FocusState, PlaybackActivity,
+            ServerActivity,
+        },
         endpoint::Endpoint,
         pulse::Server,
         wake::WakeEvent,
@@ -65,6 +68,7 @@ mod api {
         playback_wake: Arc<WakeEvent>,
         capture_auth: Arc<CaptureAuth>,
         capture_wake: Arc<WakeEvent>,
+        server_activity: Arc<ServerActivity>,
         running: Arc<Mutex<Option<RunningAudio>>>,
         activity: Mutex<ActivityReceiver>,
     }
@@ -80,7 +84,9 @@ mod api {
             let focus_for_server = Arc::clone(&focus);
             let capture_auth = Arc::new(CaptureAuth::new());
             let capture_auth_for_server = Arc::clone(&capture_auth);
-            let (activity_tx, activity_rx) = activity::channel();
+            let server_activity = Arc::new(ServerActivity::new());
+            let server_activity_for_server = Arc::clone(&server_activity);
+            let (activity_tx, activity_rx) = activity::channel(Arc::clone(&server_activity));
             let (running, playback_wake, capture_wake) = task::spawn_blocking(move || {
                 let path = CString::new(path).map_err(|error| {
                     AudioError::Os(format!("invalid audio socket path: {error}"))
@@ -97,6 +103,7 @@ mod api {
                 let server = Server::start(
                     &path,
                     activity_tx,
+                    server_activity_for_server,
                     focus_for_server,
                     Arc::clone(&playback_wake),
                     capture_auth_for_server,
@@ -127,9 +134,16 @@ mod api {
                 playback_wake,
                 capture_auth,
                 capture_wake,
+                server_activity,
                 running: Arc::new(Mutex::new(Some(running))),
                 activity: Mutex::new(activity_rx),
             }))
+        }
+
+        /// Returns `true` when no PulseAudio clients are connected and neither playback nor
+        /// capture is active, allowing pressure reclamation without interrupting active audio.
+        pub fn is_idle(&self) -> bool {
+            self.server_activity.is_idle()
         }
 
         /// Suspends until playback demand or stream-start generation changes from the last

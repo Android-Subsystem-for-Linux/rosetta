@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,9 +169,46 @@ impl PlaybackActivity {
     };
 }
 
+/// Lock-free server idle state shared across the PulseAudio mainloop (client hooks), sink I/O
+/// thread (playback demand including tail draining), and source I/O thread (capture demand).
+pub(crate) struct ServerActivity {
+    clients: AtomicU32,
+    playback: AtomicBool,
+    capture: AtomicBool,
+}
+
+impl ServerActivity {
+    pub(crate) const fn new() -> Self {
+        Self {
+            clients: AtomicU32::new(0),
+            playback: AtomicBool::new(false),
+            capture: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn set_clients(&self, count: u32) {
+        self.clients.store(count, Ordering::Release);
+    }
+
+    pub(crate) fn set_playback_active(&self, active: bool) {
+        self.playback.store(active, Ordering::Release);
+    }
+
+    pub(crate) fn set_capture_active(&self, active: bool) {
+        self.capture.store(active, Ordering::Release);
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.clients.load(Ordering::Acquire) == 0
+            && !self.playback.load(Ordering::Acquire)
+            && !self.capture.load(Ordering::Acquire)
+    }
+}
+
 /// Latest-state playback demand sender owned by the PA sink thread.
 pub(crate) struct ActivitySender {
     tx: Option<watch::Sender<PlaybackActivity>>,
+    server: Arc<ServerActivity>,
 }
 
 /// Async receiver delivering coalesced playback demand transitions and draining the final edge
@@ -178,10 +218,13 @@ pub(crate) struct ActivityReceiver {
     delivered: PlaybackActivity,
 }
 
-pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
+pub(crate) fn channel(server: Arc<ServerActivity>) -> (ActivitySender, ActivityReceiver) {
     let (tx, rx) = watch::channel(PlaybackActivity::IDLE);
     (
-        ActivitySender { tx: Some(tx) },
+        ActivitySender {
+            tx: Some(tx),
+            server,
+        },
         ActivityReceiver {
             rx,
             delivered: PlaybackActivity::IDLE,
@@ -191,6 +234,7 @@ pub(crate) fn channel() -> (ActivitySender, ActivityReceiver) {
 
 impl ActivitySender {
     pub(crate) fn set(&mut self, next: PlaybackActivity) {
+        self.server.set_playback_active(next.active);
         if let Some(tx) = &self.tx {
             tx.send_if_modified(|current| {
                 if *current == next {
@@ -204,7 +248,14 @@ impl ActivitySender {
     }
 
     pub(crate) fn close(&mut self) {
+        self.server.set_playback_active(false);
         self.tx.take();
+    }
+}
+
+impl Drop for ActivitySender {
+    fn drop(&mut self) {
+        self.server.set_playback_active(false);
     }
 }
 
@@ -231,7 +282,9 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn delivers_transitions_generation_bumps_and_drains_before_close() {
-        let (mut tx, mut rx) = channel();
+        let server = Arc::new(ServerActivity::new());
+        let (mut tx, mut rx) = channel(Arc::clone(&server));
+        assert!(server.is_idle());
 
         // Pending before any state change.
         {
@@ -245,6 +298,7 @@ mod tests {
             generation: 1,
         };
         tx.set(first);
+        assert!(!server.is_idle());
         assert_eq!(rx.next().await, Some(first));
 
         // Same `active = true` with a newer `generation` passes through.
@@ -260,7 +314,9 @@ mod tests {
             active: false,
             generation: 2,
         });
+        assert!(server.is_idle());
         tx.set(second);
+        assert!(!server.is_idle());
         {
             let mut fut = pin!(rx.next());
             let mut cx = Context::from_waker(Waker::noop());
@@ -274,15 +330,39 @@ mod tests {
         };
         tx.set(stopped);
         tx.close();
+        assert!(server.is_idle());
         assert_eq!(rx.next().await, Some(stopped));
         assert_eq!(rx.next().await, None);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn close_without_pending_transition_ends_immediately() {
-        let (mut tx, mut rx) = channel();
+        let server = Arc::new(ServerActivity::new());
+        let (mut tx, mut rx) = channel(Arc::clone(&server));
         tx.close();
+        assert!(server.is_idle());
         assert_eq!(rx.next().await, None);
+    }
+
+    #[test]
+    fn server_activity_requires_zero_clients_and_inactive_streams_for_idle() {
+        let server = ServerActivity::new();
+        assert!(server.is_idle());
+
+        server.set_clients(1);
+        assert!(!server.is_idle());
+        server.set_playback_active(true);
+        assert!(!server.is_idle());
+        // Client disconnects while Oboe tail playback is still draining.
+        server.set_clients(0);
+        assert!(!server.is_idle());
+        server.set_playback_active(false);
+        assert!(server.is_idle());
+
+        server.set_capture_active(true);
+        assert!(!server.is_idle());
+        server.set_capture_active(false);
+        assert!(server.is_idle());
     }
 
     #[test]

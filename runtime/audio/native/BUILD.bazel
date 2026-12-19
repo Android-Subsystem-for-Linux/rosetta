@@ -63,6 +63,7 @@ rust_library(
 rust_test(
     name = "audio_host_test",
     crate = ":asl_audio_host",
+    crate_features = ["pulse-server"],
     deps = [
         "@crates//:tokio",
     ],

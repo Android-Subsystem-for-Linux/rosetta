@@ -303,6 +303,9 @@ internal class AudioSession private constructor(
         }
     }
 
+    val isIdle: Boolean
+        get() = server.isIdle()
+
     suspend fun close() = withContext(NonCancellable) {
         server.shutdown()
         captureEvents.close()

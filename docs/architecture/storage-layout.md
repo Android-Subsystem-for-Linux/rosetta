@@ -13,7 +13,7 @@
 ├── engine/                          # EngineTrade（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
 ├── run/                             # ASL 跨工种运行时 IPC 与临时只读注入端点（不入备份）
 │   ├── arcane-secrets/              # App 启动期临时只读目录（0700），健康检查就绪后立即清除
-│   ├── audio/pulse/native           # AudioTrade：常驻全局 PulseAudio Unix socket（保留父目录同 inode）
+│   ├── audio/pulse/native           # AudioTrade：按需共享单例 PulseAudio Unix socket（保留父目录同 inode）
 │   ├── bluetooth/bt.sock            # BluetoothTrade：按需共享单例 gRPC-over-AF_UNIX 端点
 │   ├── codec/video                  # CodecTrade：按需共享单例 V4L2 M2M 解/编码 SOCK_SEQPACKET 端点
 │   ├── camera/camera                # CameraTrade：按需共享单例 V4L2 Capture SOCK_SEQPACKET 端点
@@ -36,7 +36,7 @@
 | `cache/asset-fd/` | `<apkTag>/mnt.erofs` 降级副本 | `AssetFileProvider`（`:boss`） | 仅在 AppFuse 不可用时按安装 APK 指纹原子写入复用并清旧；AppFuse 可用时自动回收 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 下的 guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见 [decorfs 内部实现](../subsystems/storage/internals.md) |
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/`（containerd content/snapshot）、`run/`（`docker.sock`、`docker.pid`、`resolv.conf`、`tmp/`） | `EngineTrade`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
-| `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioTrade` | 永久保留目录 inode，重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
+| `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioTrade` | 按需共享单例监听，永久保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
 | `run/bluetooth/` | 全局蓝牙 gRPC 端点 `bt.sock` | `BluetoothTrade` | 按需共享单例监听，多容器复用同一 UDS，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | `run/codec/` | 全局视频编解码端点 `video` | `CodecTrade` | 按需 60 s 空闲退出单例，`/dev/video32`（硬解）与 `/dev/video33`（硬编）共用，见[硬件视频编解码](../subsystems/media/video.md) |
 | `run/camera/` | 全局摄像头采集端点 `camera` | `CameraTrade` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头子系统](../subsystems/media/camera.md) |

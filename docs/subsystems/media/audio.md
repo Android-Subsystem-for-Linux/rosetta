@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
 
-**全局只运行一个常驻独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`TradeLaunchPolicy.Persistent(EmptyArgument)`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe 全双工输出（`asl_output`，优先 AAudio MMAP Exclusive / Fast Track）与麦克风采集（`asl_input`，低延迟 `VoiceRecognition`），固定监听 `<dataDir>/run/audio/pulse/native`。** 容器声明 `--label dev.asl.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放与录音由单一 PulseAudio 原生混音/分发；空闲时彻底关闭 Oboe 硬件流、放弃播放焦点并释放麦克风前台服务租约，保持零 CPU 唤醒与无系统麦克风隐私指示灯残留。
+**全局按需运行一个共享独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`TradeLaunchPolicy.SharedSingleton(EmptyArgument)`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe 全双工输出（`asl_output`，优先 AAudio MMAP Exclusive / Fast Track）与麦克风采集（`asl_input`，低延迟 `VoiceRecognition`），固定监听 `<dataDir>/run/audio/pulse/native`。** 仅在首个声明 `--label dev.asl.audio=true`（含共享网络子容器）的容器启动时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起（空载零常驻进程；槽位紧张且零客户端连接、无活跃回放/采集时经 `trim()` 自动退出），容器自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放与录音由单一 PulseAudio 原生混音/分发；空闲时彻底关闭 Oboe 硬件流、放弃播放焦点并释放麦克风前台服务租约，保持零 CPU 唤醒与无系统麦克风隐私指示灯残留。
 
 ```mermaid
 flowchart TB
@@ -14,7 +14,7 @@ flowchart TB
         UDS["decorfs 宿主 UDS（/mnt/asl/run/pulse/native）<br/>同 UID SO_PASSCRED · SCM_RIGHTS（memfd / eventfd）"]
     end
     PAApp --> UDS
-    subgraph AudioEmployee["3. Android AudioTrade（全局常驻 Employee）"]
+    subgraph AudioEmployee["3. Android AudioTrade（按需共享单例 Employee）"]
         PA["asl-pa 线程：嵌入式 PulseAudio 17.0<br/>pa_core（memfd SHM + srbchannel=true）<br/>SINK_INPUT / SOURCE_OUTPUT hook（按 asl_input 过滤）"]
         Sink["asl-sink 线程（nice -16）<br/>asl_output（48 kHz 立体声 f32）<br/>playback_wake + 滞回水线 + 10 ms Duck"]
         Source["asl-source 线程（nice -16）<br/>asl_input（48 kHz 单声道 f32）<br/>capture_wake + 64 KiB memblock 子切片"]
@@ -40,7 +40,7 @@ flowchart TB
 `runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`，不依赖 `//runtime/core/android`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
 
 - **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<dataDir>/run/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
-- **跨重启保活**：`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；异常崩溃时由 `EmployeeTree` 按常驻工种退避策略（1 s～60 s）自动拉起。
+- **按需拉起与跨重启保活**：未启用音频容器时 Boss 不预启动 `AudioTrade`；首个 `dev.asl.audio=true` 容器经 `EmployeeHost.ensureSingleton` 拉起并共享同一实例。`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；组件槽位紧张触发 `trim()` 且 `AudioServer.isIdle()` 为真（零连接客户端、无排空回放与采集流）时自动退出回收。
 - **空闲零开销**：播放侧所有客体流停止后在排空尾帧（≤ 500 ms）后彻底关闭 Oboe 输出流并放弃 `USAGE_MEDIA` 音频焦点；采集侧在 `asl_input` 活跃流归零的瞬间（0 ms，零尾排空）关闭 Oboe 输入流、释放 `PostBuffer` 内存块并退还 `FOREGROUND_SERVICE_TYPE_MICROPHONE` 租约，使 Android 12+ 绿色麦克风隐私指示灯立即熄灭、CPU 占用回落至 0%（实测见[音频真机性能与开销](../../results/audio.md)）。
 - **有序析构**：`Server::drop` 停止主循环后严格按 `_listener -> _protocol -> _source -> _sink -> _core -> mainloop` 逆依赖顺序释放。
 
@@ -82,7 +82,7 @@ flowchart TB
 APK 构建将 `runtime/audio/native/assets/guest/` 经 `//runtime/audio/native:guest_payload` 打包进 `assets/mnt.erofs` 的 `opt/audio/`，随 EROFS 镜像只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
 
 - **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
-- **手动 OCI / runsc 容器**：为允许宿主 UDS 的容器增加 `/mnt/asl/run/pulse` 只读 bind（源目录由 `AudioTrade.socketDirectory(context)` 提供）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
+- **手动 OCI / runsc 容器**：声明 `dev.asl.audio=true` 注解以触发 `SentryTrade` 按需拉起 `AudioTrade`，同时为允许宿主 UDS 的容器增加 `/mnt/asl/run/pulse` 只读 bind（源目录由 `AudioTrade.socketDirectory(context)` 提供）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
 
 | 客体音频框架 | 配置方式 | 验证命令 |
 |---|---|---|

@@ -6,12 +6,13 @@ mod source_handles;
 
 use crate::{
     AudioCallbacks,
-    activity::{ActivitySender, CaptureAuth, FocusState},
+    activity::{ActivitySender, CaptureAuth, FocusState, ServerActivity},
     wake::WakeEvent,
 };
 use asl_pulseaudio::sys as ffi;
 use ffi::*;
 use sink::Sink;
+use sink_handles::{HookSlot, Pinned};
 use source::Source;
 use std::{
     ffi::{CStr, c_void},
@@ -242,10 +243,98 @@ unsafe extern "C" fn accept(
     }
 }
 
+struct ClientHookContext {
+    activity: Arc<ServerActivity>,
+}
+
+struct ClientHooks {
+    // Field drop order: disconnect PA hook slots before releasing `_context`.
+    _slots: [HookSlot; 2],
+    _context: Pinned<ClientHookContext>,
+}
+
+impl ClientHooks {
+    /// # Safety
+    /// Caller holds `core`'s mainloop lock, and `ClientHooks` must drop before `core`.
+    unsafe fn connect(core: NonNull<pa_core>, activity: Arc<ServerActivity>) -> Result<Self, i32> {
+        let context = Pinned::new(ClientHookContext { activity });
+        let userdata = context.as_ptr().cast::<c_void>();
+        let raw_core = core.as_ptr();
+        // SAFETY: `raw_core` is live under the mainloop lock; `context` has a stable heap address
+        // and outlives both slots even if the second `pa_hook_connect` fails.
+        let put = unsafe {
+            NonNull::new(pa_hook_connect(
+                &raw mut (*raw_core).hooks[pa_core_hook_PA_CORE_HOOK_CLIENT_PUT as usize],
+                pa_hook_priority_PA_HOOK_LATE,
+                Some(Self::on_client_put),
+                userdata,
+            ))
+        }
+        .map(HookSlot)
+        .ok_or(libc::ENOMEM)?;
+        // SAFETY: Same preconditions as `put`.
+        let unlink = unsafe {
+            NonNull::new(pa_hook_connect(
+                &raw mut (*raw_core).hooks[pa_core_hook_PA_CORE_HOOK_CLIENT_UNLINK as usize],
+                pa_hook_priority_PA_HOOK_LATE,
+                Some(Self::on_client_unlink),
+                userdata,
+            ))
+        }
+        .map(HookSlot)
+        .ok_or(libc::ENOMEM)?;
+        Ok(Self {
+            _slots: [put, unlink],
+            _context: context,
+        })
+    }
+
+    unsafe extern "C" fn on_client_put(
+        core: *mut c_void,
+        _: *mut c_void,
+        userdata: *mut c_void,
+    ) -> pa_hook_result_t {
+        let Some(core) = NonNull::new(core.cast::<pa_core>()) else {
+            return pa_hook_result_PA_HOOK_OK;
+        };
+        let Some(context) = NonNull::new(userdata.cast::<ClientHookContext>()) else {
+            return pa_hook_result_PA_HOOK_OK;
+        };
+        // SAFETY: PA fires `PA_CORE_HOOK_CLIENT_PUT` on the mainloop immediately after inserting
+        // the client into `core->clients`; `ClientHooks` disconnects slots before dropping context.
+        unsafe {
+            let count = pa_idxset_size((*core.as_ptr()).clients);
+            context.as_ref().activity.set_clients(count);
+        }
+        pa_hook_result_PA_HOOK_OK
+    }
+
+    unsafe extern "C" fn on_client_unlink(
+        core: *mut c_void,
+        _: *mut c_void,
+        userdata: *mut c_void,
+    ) -> pa_hook_result_t {
+        let Some(core) = NonNull::new(core.cast::<pa_core>()) else {
+            return pa_hook_result_PA_HOOK_OK;
+        };
+        let Some(context) = NonNull::new(userdata.cast::<ClientHookContext>()) else {
+            return pa_hook_result_PA_HOOK_OK;
+        };
+        // SAFETY: PA fires `PA_CORE_HOOK_CLIENT_UNLINK` on the mainloop immediately before
+        // removing the disconnecting client from `core->clients` (`src/pulsecore/client.c`).
+        unsafe {
+            let remaining = pa_idxset_size((*core.as_ptr()).clients).saturating_sub(1);
+            context.as_ref().activity.set_clients(remaining);
+        }
+        pa_hook_result_PA_HOOK_OK
+    }
+}
+
 pub(crate) struct Server {
     // Field drop order after `Server::drop` joins the PA mainloop thread:
-    // listener -> protocol -> source -> sink -> core -> mainloop.
+    // listener -> client_hooks -> protocol -> source -> sink -> core -> mainloop.
     _listener: SocketServer,
+    _client_hooks: ClientHooks,
     _protocol: PinnedProtocol,
     _source: Source,
     _sink: Sink,
@@ -254,9 +343,14 @@ pub(crate) struct Server {
 }
 
 impl Server {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "PulseAudio core setup wires independent playback, capture, and server-idle handles"
+    )]
     pub(crate) fn start(
         path: &CStr,
         activity: ActivitySender,
+        server_activity: Arc<ServerActivity>,
         focus: Arc<FocusState>,
         playback_wake: Arc<WakeEvent>,
         capture_auth: Arc<CaptureAuth>,
@@ -274,8 +368,19 @@ impl Server {
         // SAFETY: Startup holds exclusive access to `core` before the mainloop starts; `source` is
         // created after `sink` (so `core->default_sample_spec` stays stereo and `asl_input` wins
         // as configured default source) and drops before `sink` and `core`.
-        let source = unsafe { Source::new(core.ptr(), capture_auth, capture_wake, callbacks)? };
+        let source = unsafe {
+            Source::new(
+                core.ptr(),
+                Arc::clone(&server_activity),
+                capture_auth,
+                capture_wake,
+                callbacks,
+            )?
+        };
         let protocol = PinnedProtocol::new(&core)?;
+        // SAFETY: Startup holds exclusive access to `core` before the mainloop starts;
+        // `client_hooks` drops before `protocol` and `core` so teardown emits no callbacks.
+        let client_hooks = unsafe { ClientHooks::connect(core.ptr(), server_activity)? };
         // SAFETY: `api` and `protocol` outlive `listener`.
         let listener = unsafe { SocketServer::new_unix(api, path, &protocol)? };
         // SAFETY: `core` and `mainloop` are exclusively owned until `pa_threaded_mainloop_start`.
@@ -287,6 +392,7 @@ impl Server {
         }
         Ok(Self {
             _listener: listener,
+            _client_hooks: client_hooks,
             _protocol: protocol,
             _source: source,
             _sink: sink,

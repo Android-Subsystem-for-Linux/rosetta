@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     AudioCallbacks,
-    activity::{CaptureAuth, CaptureAuthMode},
+    activity::{CaptureAuth, CaptureAuthMode, ServerActivity},
     capture_ring,
     input::{Capture, CaptureOpenState, CapturePumpResult, OpenedInput},
     policy::frames_to_usec,
@@ -120,6 +120,7 @@ struct SourceIo {
     source: PaSourceHandle,
     poll: RtPoll,
     wake: Arc<WakeEvent>,
+    server_activity: Arc<ServerActivity>,
     auth: Arc<CaptureAuth>,
     callbacks: Arc<dyn AudioCallbacks>,
     live_latency: RefCell<LiveCaptureLatency>,
@@ -137,6 +138,7 @@ impl Source {
     /// Caller holds `core`'s mainloop lock and `core` outlives `Source`.
     pub(super) unsafe fn new(
         core: NonNull<pa_core>,
+        server_activity: Arc<ServerActivity>,
         auth: Arc<CaptureAuth>,
         wake: Arc<WakeEvent>,
         callbacks: Arc<dyn AudioCallbacks>,
@@ -163,6 +165,7 @@ impl Source {
             source,
             poll,
             wake,
+            server_activity,
             auth,
             callbacks,
             live_latency: RefCell::new(LiveCaptureLatency::default()),
@@ -320,6 +323,7 @@ impl SourceIo {
         post_buf.reset();
         io.on_device_closed();
         if demand {
+            io.server_activity.set_capture_active(false);
             io.callbacks.on_capture_demand(false);
         }
         if let Err(error) = result {
@@ -390,6 +394,7 @@ impl SourceIo {
             self.auth.reset_for_idle();
             if *demand {
                 *demand = false;
+                self.server_activity.set_capture_active(false);
                 self.callbacks.on_capture_demand(false);
             }
             return None;
@@ -397,6 +402,7 @@ impl SourceIo {
 
         if !*demand {
             *demand = true;
+            self.server_activity.set_capture_active(true);
             self.callbacks.on_capture_demand(true);
         }
 

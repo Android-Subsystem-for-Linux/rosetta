@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面渲染实测](graphics-and-desktop.md) · [性能测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**真机实测表明：常驻 `AudioTrade` 空闲仅占 13.6 MiB PSS 与 0 条活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通，多流并发下较纯 socket 降低总 CPU 2.23×。**
+**真机实测表明：按需拉起后的 `AudioTrade` 在空闲态仅占 13.6 MiB PSS 与 0 条活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通，多流并发下较纯 socket 降低总 CPU 2.23×。**
 
 核心指标：
 
@@ -23,7 +23,7 @@
 | 跨沙箱传输协议 | **`Negotiated SHM: yes`（`shared memfd`）** | 64 MiB 客体 `/memfd:pulseaudio`（1024 × 64 KiB）零拷贝共享映射 |
 | Android 输出通路 | **AAudio MMAP Exclusive（`flags 0x4001`）** | 单次 `openStream` 创建独立 `AudioMmapOut` 线程（`AUDIO_OUTPUT_FLAG_DIRECT \| MMAP_NOIRQ`，`Flags 0x100` Exclusive，绕过 AudioFlinger Mixer）；`audio-oboe` 报告 `exclusive=true, mmap=true, device_id=3, device_rate=48000` |
 | 硬件 Burst 与校准延迟 | **HAL 240 帧（5.0 ms） / 校准 17.8 ms** | `min_water = 2×burst = 480` 帧（10.0 ms），AAudio 初始 2×burst 双缓冲；`audio-oboe` 18/18 项通过（0.60 s），全程与尾帧排空零欠载 |
-| 空闲常驻与回落 | **13.6 MiB PSS（Native 2.9 MiB） / 0 活跃音轨** | 停止播放 ≤ 500 ms 尾帧排空后 `asl_output` 回到 `IDLE`（`Latency: 0 usec`），`AudioMmapOut` 线程销毁退出，活跃音轨归零 |
+| 空闲态与回落 | **13.6 MiB PSS（Native 2.9 MiB） / 0 活跃音轨** | 停止播放 ≤ 500 ms 尾帧排空后 `asl_output` 回到 `IDLE`（`Latency: 0 usec`），`AudioMmapOut` 线程销毁退出，活跃音轨归零 |
 
 ### 各延迟档位、多流并发与 64 ms 长缓冲 Rewind
 

@@ -17,9 +17,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 /**
- * Persistent top-level audio server shared across all containers. Keeping one PulseAudio core and
- * one Oboe output stream mixes concurrent container playback natively under a single Android audio
- * focus lease without loading native audio into Sentry processes.
+ * On-demand shared top-level audio server for containers declaring `dev.asl.audio=true`. Keeping
+ * one PulseAudio core and one Oboe output/input pipeline mixes concurrent container playback and
+ * capture natively under a single Android audio focus lease without loading native audio into
+ * Sentry processes.
  */
 class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     Trade<EmptyArgument, AudioControl>(arguments, environment) {
@@ -29,7 +30,7 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override val key = KEY
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val launchPolicy = TradeLaunchPolicy.Persistent(EmptyArgument)
+        override val launchPolicy = TradeLaunchPolicy.SharedSingleton(EmptyArgument)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             AudioTrade(arguments, environment)
@@ -71,9 +72,15 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    override val isIdle: Boolean
+        get() = sessionReady.isCompleted &&
+            sessionReady.getCompletionExceptionOrNull() == null &&
+            sessionReady.getCompleted().isIdle
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {
         sessionReady.cancel()
-        if (sessionReady.isCompleted && !sessionReady.isCancelled) {
+        if (sessionReady.isCompleted && sessionReady.getCompletionExceptionOrNull() == null) {
             sessionReady.getCompleted().close()
         }
     }
@@ -86,7 +93,7 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         @JvmStatic
         fun socketDirectory(context: Context): File = File(context.dataDir, "run/audio/pulse")
 
-        /** The host Unix socket path served by the persistent [AudioTrade]. */
+        /** The host Unix socket path served by the shared [AudioTrade]. */
         @JvmStatic
         fun socketFile(context: Context): File = File(socketDirectory(context), "native")
     }

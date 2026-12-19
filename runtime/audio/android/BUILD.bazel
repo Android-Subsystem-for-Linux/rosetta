@@ -48,6 +48,8 @@ kt_jvm_library(
     deps = [
         ":audio_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/process",
+        "//framework/process/runtime",
         "@android_maven//:junit_junit",
     ],
 )
@@ -55,6 +57,12 @@ kt_jvm_library(
 java_test(
     name = "focus_state_machine_test",
     test_class = "com.github.asl.sys.audio.FocusStateMachineTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "audio_trade_policy_test",
+    test_class = "com.github.asl.sys.audio.AudioTradePolicyTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
