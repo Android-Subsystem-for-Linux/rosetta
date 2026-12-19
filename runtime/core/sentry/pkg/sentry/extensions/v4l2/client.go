@@ -4,11 +4,68 @@ package v4l2
 
 import (
 	stdcontext "context"
-	"errors"
+	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
-	"golang.org/x/sys/unix"
+	"github.com/godbus/dbus/v5"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+)
+
+const (
+	codecObjectPath = dbus.ObjectPath("/dev/asl/Codec")
+
+	codecH264 = 1
+	codecHEVC = 2
+	codecVP8  = 3
+	codecVP9  = 4
+	codecAV1  = 5
+
+	pixfmtNV12   = 1
+	pixfmtNV12M  = 3
+	pixfmtABGR32 = 4
+	pixfmtXBGR32 = 5
+	pixfmtARGB32 = 6
+	pixfmtXRGB32 = 7
+
+	codecFlag10BitP010 = 1 << 0
+
+	encCapFlagCBR = 1 << 0
+	encCapFlagVBR = 1 << 1
+
+	encInputKindMemfd      = 0
+	encInputKindLocalFrame = 1
+	encInputKindAhbPool    = 2
+
+	encBitrateModeVBR = 0
+	encBitrateModeCBR = 1
+
+	encInputFlagForceKeyframe = 1 << 0
+	encInputFlagHasFence      = 1 << 1
+
+	encOutputFlagKeyframe = 1 << 0
+	encOutputFlagEOS      = 1 << 2
+
+	encParamBitrate       = 1 << 0
+	encParamForceKeyframe = 1 << 1
+	encParamFPS           = 1 << 2
+
+	videoCreateFlagCPUReadable = 1 << 0
+	videoCreateFlag10Bit       = 1 << 1
+
+	videoInputFlagKeyframe = 1 << 0
+
+	colorStdBT709     = 1
+	colorStdBT601PAL  = 2
+	colorStdBT601NTSC = 4
+	colorStdBT2020    = 6
+
+	colorXferLinear   = 1
+	colorXferSDRVideo = 3
+	colorXferST2084   = 6
+	colorXferHLG      = 7
+
+	colorRangeFull    = 1
+	colorRangeLimited = 2
 )
 
 // EnsureHostFunc wakes or restarts an on-demand host singleton Trade when
@@ -101,35 +158,14 @@ type encEventSink interface {
 	onFatalError(err error)
 }
 
-func dialWithSelfHeal(
-	ctx stdcontext.Context,
-	socketPath string,
-	ensureHost EnsureHostFunc,
-	onHealed func(),
-	cfg hostdev.SeqpacketConfig,
-) (*hostdev.SeqpacketClient, error) {
-	conn, err := hostdev.DialSeqpacketClient(socketPath, cfg)
-	if err == nil {
-		return conn, nil
-	}
-	if ensureHost == nil || (!errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ECONNREFUSED)) {
-		return nil, err
-	}
-	if healErr := ensureHost(ctx); healErr != nil {
-		return nil, healErr
-	}
-	if onHealed != nil {
-		onHealed()
-	}
-	return hostdev.DialSeqpacketClient(socketPath, cfg)
-}
-
-// codecClient manages one bidirectional AF_UNIX SOCK_SEQPACKET connection to
-// CodecTrade's <dataDir>/run/codec/video server (used by both /dev/video32 and /dev/video33).
+// codecClient manages one P2P D-Bus connection to CodecTrade's
+// <dataDir>/run/codec/video server (used by both /dev/video32 and /dev/video33).
 type codecClient struct {
-	conn    *hostdev.SeqpacketClient
+	conn    *dbus.Conn
+	proxy   *Codec1
 	decSink videoEventSink
 	encSink encEventSink
+	closing atomic.Bool
 }
 
 func dialCodecClient(
@@ -140,31 +176,34 @@ func dialCodecClient(
 	decSink videoEventSink,
 	encSink encEventSink,
 ) (*codecClient, error) {
-	c := &codecClient{decSink: decSink, encSink: encSink}
-	var onHealed func()
-	if broker != nil {
-		onHealed = func() { broker.InvalidateKey(codecProducerKey(socketPath)) }
+	var heal hostdev.EnsureHostFunc
+	if ensureHost != nil {
+		heal = func(hctx stdcontext.Context) error {
+			if err := ensureHost(hctx); err != nil {
+				return err
+			}
+			if broker != nil {
+				broker.InvalidateKey(codecProducerKey(socketPath))
+			}
+			return nil
+		}
 	}
-	conn, err := dialWithSelfHeal(ctx, socketPath, ensureHost, onHealed, hostdev.SeqpacketConfig{
-		MaxRecvSize: 4096,
-		MaxRecvFDs:  4,
-		OnMessage:   c.onMessage,
-		OnDisconnect: func(unexpected bool) {
-			if !unexpected {
-				return
-			}
-			if c.decSink != nil {
-				c.decSink.onFatalError(linuxerr.EPIPE)
-			}
-			if c.encSink != nil {
-				c.encSink.onFatalError(linuxerr.EPIPE)
-			}
-		},
-	})
+	conn, err := hostdev.DialP2pDbus(stdcontext.Background(), socketPath, heal)
 	if err != nil {
-		return nil, err
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	c.conn = conn
+	_ = ctx
+	c := &codecClient{
+		conn:    conn,
+		proxy:   NewCodec1(conn.Object(InterfaceCodec1, codecObjectPath)),
+		decSink: decSink,
+		encSink: encSink,
+	}
+	if decSink != nil || encSink != nil {
+		sigCh := make(chan *dbus.Signal, 64)
+		conn.Signal(sigCh)
+		go c.signalLoop(sigCh)
+	}
 	return c, nil
 }
 
@@ -201,282 +240,222 @@ func filterSupportedEncCaps(raw []encCap) []encCap {
 	return out
 }
 
-func (c *codecClient) close()                                   { c.conn.Close() }
-func (c *codecClient) sendRaw(payload []byte, fds ...int) error { return c.conn.Send(payload, fds...) }
-func (c *codecClient) call(payload []byte, fds ...int) (hostdev.SeqpacketReply, error) {
-	return c.conn.Call(payload, videoOffSeq, fds...)
+func (c *codecClient) close() {
+	c.closing.Store(true)
+	_ = c.conn.Close()
 }
 
-func (c *codecClient) onMessage(sc *hostdev.SeqpacketClient, msg []byte, fds []int) {
-	if len(msg) < videoMsgHdrSize {
-		hostdev.CloseFDs(fds)
-		return
+func (c *codecClient) signalLoop(sigCh <-chan *dbus.Signal) {
+	for sig := range sigCh {
+		parsed, err := LookupSignal(sig)
+		if err != nil {
+			continue
+		}
+		c.dispatchSignal(parsed)
 	}
-	opcode := u32At(msg, videoOffOpcode)
-	switch opcode {
-	case videoRespOK, videoRespCaps, videoRespPeerID, videoRespLeaseFrame, videoRespEncCaps:
-		sc.DeliverReply(u32At(msg, videoOffSeq), msg, fds, nil)
-	case videoEvtInputDone:
-		hostdev.CloseFDs(fds)
-		if c.decSink != nil && len(msg) >= videoEvtInputDoneSize {
-			c.decSink.onInputDone(u32At(msg, videoEvtInDoneOffBufIndex), int32(u32At(msg, videoEvtInDoneOffStatus)))
+	if !c.closing.Load() {
+		c.notifyFatal(linuxerr.EPIPE)
+	}
+}
+
+func (c *codecClient) dispatchSignal(parsed Signal) {
+	switch ev := parsed.(type) {
+	case *Codec1InputDoneSignal:
+		if c.decSink != nil {
+			c.decSink.onInputDone(ev.Body.BufIndex, ev.Body.Status)
 		}
-	case videoEvtOutputReady:
-		c.dispatchOutputReady(msg, fds)
-	case videoEvtSourceChange:
-		hostdev.CloseFDs(fds)
-		if c.decSink != nil && len(msg) >= videoEvtSourceChangeSize {
+	case *Codec1OutputReadySignal:
+		c.dispatchOutputReady(ev.Body)
+	case *Codec1SourceChangeSignal:
+		if c.decSink != nil {
 			c.decSink.onSourceChange(sourceChangeEvent{
-				width:          u32At(msg, videoEvtSrcOffWidth),
-				height:         u32At(msg, videoEvtSrcOffHeight),
-				cropLeft:       u32At(msg, videoEvtSrcOffCropLeft),
-				cropTop:        u32At(msg, videoEvtSrcOffCropTop),
-				cropWidth:      u32At(msg, videoEvtSrcOffCropWidth),
-				cropHeight:     u32At(msg, videoEvtSrcOffCropHeight),
-				fourcc:         u32At(msg, videoEvtSrcOffFourcc),
-				colorStd:       u32At(msg, videoEvtSrcOffColorStd),
-				colorXfer:      u32At(msg, videoEvtSrcOffColorXfer),
-				colorRange:     u32At(msg, videoEvtSrcOffColorRange),
-				minCaptureBufs: u32At(msg, videoEvtSrcOffMinCaptureBufs),
+				width:          ev.Body.Width,
+				height:         ev.Body.Height,
+				cropLeft:       ev.Body.CropLeft,
+				cropTop:        ev.Body.CropTop,
+				cropWidth:      ev.Body.CropWidth,
+				cropHeight:     ev.Body.CropHeight,
+				fourcc:         ev.Body.Fourcc,
+				colorStd:       ev.Body.ColorStandard,
+				colorXfer:      ev.Body.ColorTransfer,
+				colorRange:     ev.Body.ColorRange,
+				minCaptureBufs: ev.Body.MinCaptureBufs,
 			})
 		}
-	case videoEncEvtInputDone:
-		c.dispatchEncInputDone(msg, fds)
-	case videoEncEvtOutputReady:
-		hostdev.CloseFDs(fds)
-		if c.encSink != nil && len(msg) >= videoEncEvtOutputReadySize {
+	case *Codec1EncInputDoneSignal:
+		c.dispatchEncInputDone(ev.Body)
+	case *Codec1EncOutputReadySignal:
+		if c.encSink != nil {
 			c.encSink.onEncOutputReady(encOutputReadyEvent{
-				capIndex:  u32At(msg, videoEncEvtOutOffCapIndex),
-				bytesUsed: u32At(msg, videoEncEvtOutOffBytesUsed),
-				flags:     u32At(msg, videoEncEvtOutOffFlags),
-				ptsUs:     i64At(msg, videoEncEvtOutOffPtsUs),
+				capIndex:  ev.Body.CapIndex,
+				bytesUsed: ev.Body.BytesUsed,
+				flags:     ev.Body.Flags,
+				ptsUs:     ev.Body.PtsUs,
 			})
 		}
-	case videoEvtEOS:
-		hostdev.CloseFDs(fds)
+	case *Codec1EosSignal:
 		if c.decSink != nil {
 			c.decSink.onEOS()
 		}
 		if c.encSink != nil {
 			c.encSink.onEOS()
 		}
-	case videoEvtError:
-		hostdev.CloseFDs(fds)
-		if len(msg) >= videoEvtErrorSize {
-			err := errnoToError(int32(u32At(msg, videoEvtErrOffErrno)))
-			if err == nil {
-				err = linuxerr.EIO
-			}
-			if c.decSink != nil {
-				c.decSink.onFatalError(err)
-			}
-			if c.encSink != nil {
-				c.encSink.onFatalError(err)
-			}
-		}
-	default:
-		hostdev.CloseFDs(fds)
+	case *Codec1ErrorSignal:
+		c.notifyFatal(hostdev.DbusErrToLinux(dbus.Error{Name: ev.Body.ErrorName}, linuxerr.EIO))
 	}
 }
 
-func (c *codecClient) dispatchOutputReady(msg []byte, fds []int) {
-	if c.decSink == nil || len(msg) < videoEvtOutputReadySize {
-		hostdev.CloseFDs(fds)
+func (c *codecClient) notifyFatal(err error) {
+	if c.decSink != nil {
+		c.decSink.onFatalError(err)
+	}
+	if c.encSink != nil {
+		c.encSink.onFatalError(err)
+	}
+}
+
+func (c *codecClient) dispatchOutputReady(body *Codec1OutputReadySignalBody) {
+	fenceFD, err := hostdev.TakeOptUnixFD(body.Fence)
+	if c.decSink == nil || err != nil || len(body.Dims) < 5 || len(body.Crop) < 4 || len(body.Color) < 3 || len(body.Ahb) < 3 {
+		if fenceFD >= 0 {
+			hostdev.CloseFDs([]int{fenceFD})
+		}
 		return
 	}
-	fenceFD := -1
-	if u32At(msg, videoEvtOutOffHasFence) != 0 && len(fds) >= 1 {
-		fenceFD = fds[0]
-		hostdev.CloseFDs(fds[1:])
-	} else {
-		hostdev.CloseFDs(fds)
-	}
 	c.decSink.onOutputReady(outputReadyEvent{
-		capIndex:    u32At(msg, videoEvtOutOffCapIndex),
-		frameHandle: u32At(msg, videoEvtOutOffFrameHandle),
-		width:       u32At(msg, videoEvtOutOffWidth),
-		height:      u32At(msg, videoEvtOutOffHeight),
-		strideY:     u32At(msg, videoEvtOutOffStrideY),
-		strideUV:    u32At(msg, videoEvtOutOffStrideUV),
-		uvOffset:    u32At(msg, videoEvtOutOffUVOffset),
-		fourcc:      u32At(msg, videoEvtOutOffFourcc),
-		ptsUs:       i64At(msg, videoEvtOutOffPtsUs),
-		flags:       u32At(msg, videoEvtOutOffFlags),
-		cropLeft:    u32At(msg, videoEvtOutOffCropLeft),
-		cropTop:     u32At(msg, videoEvtOutOffCropTop),
-		cropWidth:   u32At(msg, videoEvtOutOffCropWidth),
-		cropHeight:  u32At(msg, videoEvtOutOffCropHeight),
-		colorStd:    u32At(msg, videoEvtOutOffColorStd),
-		colorXfer:   u32At(msg, videoEvtOutOffColorXfer),
-		colorRange:  u32At(msg, videoEvtOutOffColorRange),
+		capIndex:    body.CapIndex,
+		frameHandle: body.FrameHandle,
+		width:       body.Dims[0],
+		height:      body.Dims[1],
+		strideY:     body.Dims[2],
+		strideUV:    body.Dims[3],
+		uvOffset:    body.Dims[4],
+		fourcc:      body.Fourcc,
+		ptsUs:       body.PtsUs,
+		flags:       body.Flags,
+		cropLeft:    body.Crop[0],
+		cropTop:     body.Crop[1],
+		cropWidth:   body.Crop[2],
+		cropHeight:  body.Crop[3],
+		colorStd:    body.Color[0],
+		colorXfer:   body.Color[1],
+		colorRange:  body.Color[2],
 		fenceFD:     fenceFD,
-		poolID:      u64At(msg, videoEvtOutOffPoolID),
-		bufID:       u64At(msg, videoEvtOutOffBufID),
-		generation:  u64At(msg, videoEvtOutOffGeneration),
+		poolID:      body.Ahb[0],
+		bufID:       body.Ahb[1],
+		generation:  body.Ahb[2],
 	})
 }
 
-func (c *codecClient) dispatchEncInputDone(msg []byte, fds []int) {
-	if c.encSink == nil || len(msg) < videoEncEvtInputDoneSize {
-		hostdev.CloseFDs(fds)
+func (c *codecClient) dispatchEncInputDone(body *Codec1EncInputDoneSignalBody) {
+	fenceFD, err := hostdev.TakeOptUnixFD(body.ReleaseFence)
+	if c.encSink == nil || err != nil {
+		if fenceFD >= 0 {
+			hostdev.CloseFDs([]int{fenceFD})
+		}
 		return
 	}
-	fenceFD := -1
-	if u32At(msg, videoEncEvtInDoneOffHasFence) != 0 && len(fds) >= 1 {
-		fenceFD = fds[0]
-		hostdev.CloseFDs(fds[1:])
-	} else {
-		hostdev.CloseFDs(fds)
-	}
-	c.encSink.onEncInputDone(
-		u32At(msg, videoEncEvtInDoneOffBufIndex),
-		int32(u32At(msg, videoEncEvtInDoneOffStatus)),
-		fenceFD,
-	)
+	c.encSink.onEncInputDone(body.BufIndex, body.Status, fenceFD)
 }
 
 func (c *codecClient) queryCaps() ([]codecCap, error) {
-	var req [videoMsgHdrSize]byte
-	put32(req[:], videoOffOpcode, videoCmdQueryCaps)
-	rep, err := c.call(req[:])
+	raw, err := c.proxy.QueryCaps(stdcontext.Background())
 	if err != nil {
-		return nil, err
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < videoRespCapsHdrSize || u32At(rep.Data, videoOffOpcode) != videoRespCaps {
-		return nil, linuxerr.EIO
-	}
-	count := int(u32At(rep.Data, videoRespCapsOffCount))
-	if len(rep.Data) < videoRespCapsHdrSize+count*videoCodecCapSize {
-		return nil, linuxerr.EIO
-	}
-	caps := make([]codecCap, 0, count)
-	for i := range count {
-		off := videoRespCapsHdrSize + i*videoCodecCapSize
+	caps := make([]codecCap, 0, len(raw))
+	for _, r := range raw {
 		caps = append(caps, codecCap{
-			codecID:   u32At(rep.Data, off+videoCapOffCodecID),
-			maxWidth:  u32At(rep.Data, off+videoCapOffMaxWidth),
-			maxHeight: u32At(rep.Data, off+videoCapOffMaxHeight),
-			flags:     u32At(rep.Data, off+videoCapOffFlags),
+			codecID:   r.V0,
+			maxWidth:  r.V1,
+			maxHeight: r.V2,
+			flags:     r.V3,
 		})
 	}
 	return caps, nil
 }
 
 func (c *codecClient) createDecoder(codecID, width, height, poolSize, flags uint32) error {
-	var req [videoCreateReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdCreate)
-	put32(req[:], videoCreateOffCodecID, codecID)
-	put32(req[:], videoCreateOffWidth, width)
-	put32(req[:], videoCreateOffHeight, height)
-	put32(req[:], videoCreateOffPoolSize, poolSize)
-	put32(req[:], videoCreateOffFlags, flags)
-	return c.callOK(req[:])
+	if err := c.proxy.Create(stdcontext.Background(), codecID, width, height, poolSize, flags); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *codecClient) queueInput(bufIndex, offset, length, flags uint32, ptsUs int64, memfd int) error {
-	var req [videoQueueInputReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdQueueInput)
-	put32(req[:], videoQueueInOffBufIndex, bufIndex)
-	put32(req[:], videoQueueInOffOffset, offset)
-	put32(req[:], videoQueueInOffLength, length)
-	put32(req[:], videoQueueInOffFlags, flags)
-	putI64(req[:], videoQueueInOffPtsUs, ptsUs)
-	if memfd >= 0 {
-		return c.sendRaw(req[:], memfd)
+	if err := c.proxy.QueueInput(
+		stdcontext.Background(),
+		bufIndex,
+		offset,
+		length,
+		flags,
+		ptsUs,
+		hostdev.OptUnixFD(memfd),
+	); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	return c.sendRaw(req[:])
+	return nil
 }
 
 func (c *codecClient) queueCapture(capIndex uint32, cpuMemfd int) error {
-	var req [videoSlotReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdQueueCapture)
-	put32(req[:], videoSlotOffIndex, capIndex)
-	if cpuMemfd >= 0 {
-		return c.sendRaw(req[:], cpuMemfd)
+	if err := c.proxy.QueueCapture(stdcontext.Background(), capIndex, hostdev.OptUnixFD(cpuMemfd)); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	return c.sendRaw(req[:])
+	return nil
 }
 
 func (c *codecClient) releaseCapture(capIndex uint32) {
-	var req [videoSlotReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdReleaseCapture)
-	put32(req[:], videoSlotOffIndex, capIndex)
-	_ = c.sendRaw(req[:])
+	_ = c.proxy.ReleaseCapture(stdcontext.Background(), capIndex)
 }
 
-func (c *codecClient) flush() error   { return c.callSimpleOK(videoCmdFlush) }
-func (c *codecClient) drain() error   { return c.callSimpleOK(videoCmdDrain) }
-func (c *codecClient) destroy() error { return c.callSimpleOK(videoCmdDestroy) }
+func (c *codecClient) flush() error {
+	if err := c.proxy.Flush(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func (c *codecClient) drain() error {
+	if err := c.proxy.Drain(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func (c *codecClient) destroy() error {
+	if err := c.proxy.Destroy(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
 
 func (c *codecClient) readFrame(frameHandle uint32, dstFD int) error {
-	var req [videoSlotReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdReadFrame)
-	put32(req[:], videoSlotOffIndex, frameHandle)
-	return c.callOK(req[:], dstFD)
+	if err := c.proxy.ReadFrame(stdcontext.Background(), frameHandle, dbus.UnixFD(dstFD)); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *codecClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
-	return c.callPeerID(videoCmdAttachAhbConsumer, ctrlFD, sideFD)
+	peerID, err := c.proxy.AttachAhbConsumer(stdcontext.Background(), dbus.UnixFD(ctrlFD), dbus.UnixFD(sideFD))
+	if err != nil {
+		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return peerID, nil
 }
 
 func (c *codecClient) attachAhbProducer(ctrlFD, sideFD int) (uint64, error) {
-	return c.callPeerID(videoCmdAttachAhbProducer, ctrlFD, sideFD)
-}
-
-func (c *codecClient) callPeerID(opcode uint32, ctrlFD, sideFD int) (uint64, error) {
-	var req [videoMsgHdrSize]byte
-	put32(req[:], videoOffOpcode, opcode)
-	rep, err := c.call(req[:], ctrlFD, sideFD)
+	peerID, err := c.proxy.AttachAhbProducer(stdcontext.Background(), dbus.UnixFD(ctrlFD), dbus.UnixFD(sideFD))
 	if err != nil {
-		return 0, err
+		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < videoRespPeerIDSize || u32At(rep.Data, videoOffOpcode) != videoRespPeerID {
-		return 0, linuxerr.EIO
-	}
-	if err := errnoToError(int32(u32At(rep.Data, videoRespPeerIDOffStatus))); err != nil {
-		return 0, err
-	}
-	return u64At(rep.Data, videoRespPeerIDOffPeerID), nil
+	return peerID, nil
 }
 
 func (c *codecClient) leaseFrame(frameHandle uint32, peerID uint64) (poolID, bufID, generation uint64, err error) {
-	var req [videoLeaseFrameReqSize]byte
-	put32(req[:], videoOffOpcode, videoCmdLeaseFrame)
-	put32(req[:], videoLeaseOffFrameHandle, frameHandle)
-	put64(req[:], videoLeaseOffPeerID, peerID)
-	rep, err := c.call(req[:])
+	poolID, bufID, generation, err = c.proxy.LeaseFrame(stdcontext.Background(), frameHandle, peerID)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < videoRespLeaseFrameSize || u32At(rep.Data, videoOffOpcode) != videoRespLeaseFrame {
-		return 0, 0, 0, linuxerr.EIO
-	}
-	if err := errnoToError(int32(u32At(rep.Data, videoRespLeaseOffStatus))); err != nil {
-		return 0, 0, 0, err
-	}
-	return u64At(rep.Data, videoRespLeaseOffPoolID),
-		u64At(rep.Data, videoRespLeaseOffBufID),
-		u64At(rep.Data, videoRespLeaseOffGeneration),
-		nil
-}
-
-func (c *codecClient) callSimpleOK(opcode uint32) error {
-	var req [videoMsgHdrSize]byte
-	put32(req[:], videoOffOpcode, opcode)
-	return c.callOK(req[:])
-}
-
-func (c *codecClient) callOK(req []byte, fds ...int) error {
-	rep, err := c.call(req, fds...)
-	if err != nil {
-		return err
-	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < videoRespOKOffStatus+4 || u32At(rep.Data, videoOffOpcode) != videoRespOK {
-		return linuxerr.EIO
-	}
-	return errnoToError(int32(u32At(rep.Data, videoRespOKOffStatus)))
+	return poolID, bufID, generation, nil
 }

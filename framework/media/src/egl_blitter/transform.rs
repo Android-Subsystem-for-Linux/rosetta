@@ -240,7 +240,7 @@ fn col_major_3x3(r: [f32; 3], g: [f32; 3], b: [f32; 3]) -> [f32; 16] {
 
 /// 32bpp CPU pixel format for Path B (`GL_RGBA` upload + single-pass channel swizzle).
 ///
-/// Byte order follows Linux V4L2 (`V4L2_PIX_FMT_*`) / `contracts/abi/video` conventions:
+/// Byte order follows Linux V4L2 (`V4L2_PIX_FMT_*`) / `contracts/dbus/src/codec.rs` conventions:
 /// - `Abgr32` (`V4L2_PIX_FMT_ABGR32` / `DRM_FORMAT_ARGB8888`): `[B, G, R, A]`
 /// - `Xbgr32` (`V4L2_PIX_FMT_XBGR32` / `DRM_FORMAT_XRGB8888`): `[B, G, R, X]`
 /// - `Argb32` (`V4L2_PIX_FMT_ARGB32` / `DRM_FORMAT_BGRA8888`): `[A, R, G, B]`

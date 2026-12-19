@@ -68,11 +68,7 @@ func DialP2pDbus(ctx stdctx.Context, socketPath string, ensureHost EnsureHostFun
 
 func dialP2pDbusOnce(ctx stdctx.Context, socketPath string) (*dbus.Conn, error) {
 	addr := "unix:path=" + socketPath
-	conn, err := dbus.Dial(
-		addr,
-		dbus.WithContext(ctx),
-		dbus.WithIncomingInterceptor(normalizeEmptyFDLists),
-	)
+	conn, err := dbus.Dial(addr, dbus.WithContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -85,16 +81,6 @@ func dialP2pDbusOnce(ctx stdctx.Context, socketPath string) (*dbus.Conn, error) 
 		return nil, fmt.Errorf("p2p dbus %s: peer does not support Unix FD passing", socketPath)
 	}
 	return conn, nil
-}
-
-// normalizeEmptyFDLists works around godbus leaving empty `ah` fields as
-// []dbus.UnixFDIndex (instead of []dbus.UnixFD) whenever unixfds == 0.
-func normalizeEmptyFDLists(msg *dbus.Message) {
-	for i, v := range msg.Body {
-		if idx, ok := v.([]dbus.UnixFDIndex); ok && len(idx) == 0 {
-			msg.Body[i] = []dbus.UnixFD(nil)
-		}
-	}
 }
 
 func isHostGoneErr(err error) bool {

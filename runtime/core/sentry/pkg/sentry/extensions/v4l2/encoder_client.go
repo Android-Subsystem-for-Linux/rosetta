@@ -3,39 +3,31 @@
 package v4l2
 
 import (
+	stdcontext "context"
+
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/godbus/dbus/v5"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
 
 func (c *codecClient) queryEncCaps() ([]encCap, error) {
-	var req [videoMsgHdrSize]byte
-	put32(req[:], videoOffOpcode, videoEncCmdQueryCaps)
-	rep, err := c.call(req[:])
+	raw, err := c.proxy.EncQueryCaps(stdcontext.Background())
 	if err != nil {
-		return nil, err
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < videoRespCapsHdrSize || u32At(rep.Data, videoOffOpcode) != videoRespEncCaps {
-		return nil, linuxerr.EIO
-	}
-	count := int(u32At(rep.Data, videoRespCapsOffCount))
-	if len(rep.Data) < videoRespCapsHdrSize+count*videoEncCapSize {
-		return nil, linuxerr.EIO
-	}
-	caps := make([]encCap, 0, count)
-	for i := range count {
-		off := videoRespCapsHdrSize + i*videoEncCapSize
+	caps := make([]encCap, 0, len(raw))
+	for _, r := range raw {
 		caps = append(caps, encCap{
-			codecID:     u32At(rep.Data, off+videoEncCapOffCodecID),
-			maxWidth:    u32At(rep.Data, off+videoEncCapOffMaxWidth),
-			maxHeight:   u32At(rep.Data, off+videoEncCapOffMaxHeight),
-			minWidth:    u32At(rep.Data, off+videoEncCapOffMinWidth),
-			minHeight:   u32At(rep.Data, off+videoEncCapOffMinHeight),
-			widthAlign:  u32At(rep.Data, off+videoEncCapOffWidthAlign),
-			heightAlign: u32At(rep.Data, off+videoEncCapOffHeightAlign),
-			maxBitrate:  u32At(rep.Data, off+videoEncCapOffMaxBitrate),
-			maxFPS:      u32At(rep.Data, off+videoEncCapOffMaxFPS),
-			flags:       u32At(rep.Data, off+videoEncCapOffFlags),
+			codecID:     r.V0,
+			maxWidth:    r.V1,
+			maxHeight:   r.V2,
+			minWidth:    r.V3,
+			minHeight:   r.V4,
+			widthAlign:  r.V5,
+			heightAlign: r.V6,
+			maxBitrate:  r.V7,
+			maxFPS:      r.V8,
+			flags:       r.V9,
 		})
 	}
 	return caps, nil
@@ -63,35 +55,47 @@ type encCreateParams struct {
 }
 
 func (c *codecClient) createEncoder(p encCreateParams) error {
-	var req [videoEncCreateReqSize]byte
-	put32(req[:], videoOffOpcode, videoEncCmdCreate)
-	put32(req[:], videoEncCreateOffCodecID, p.codecID)
-	put32(req[:], videoEncCreateOffPixfmt, p.pixfmt)
-	put32(req[:], videoEncCreateOffWidth, p.width)
-	put32(req[:], videoEncCreateOffHeight, p.height)
-	put32(req[:], videoEncCreateOffStrideY, p.strideY)
-	put32(req[:], videoEncCreateOffStrideUV, p.strideUV)
-	put32(req[:], videoEncCreateOffUVOffset, p.uvOffset)
-	put32(req[:], videoEncCreateOffBitrate, p.bitrate)
-	put32(req[:], videoEncCreateOffBitrateMode, p.bitrateMode)
-	put32(req[:], videoEncCreateOffFPSNum, p.fpsNum)
-	put32(req[:], videoEncCreateOffFPSDen, p.fpsDen)
-	put32(req[:], videoEncCreateOffGOPSize, p.gopSize)
-	put32(req[:], videoEncCreateOffProfile, p.profile)
-	put32(req[:], videoEncCreateOffLevel, p.level)
-	put32(req[:], videoEncCreateOffPrependSPSPPS, p.prependSPSPPS)
-	put32(req[:], videoEncCreateOffColorStd, p.colorStd)
-	put32(req[:], videoEncCreateOffColorXfer, p.colorXfer)
-	put32(req[:], videoEncCreateOffColorRange, p.colorRange)
-	return c.callOK(req[:])
+	geom := struct {
+		V0 uint32
+		V1 uint32
+		V2 uint32
+		V3 uint32
+		V4 uint32
+	}{p.width, p.height, p.strideY, p.strideUV, p.uvOffset}
+	rateCtrl := struct {
+		V0 uint32
+		V1 uint32
+		V2 uint32
+		V3 uint32
+		V4 uint32
+		V5 uint32
+		V6 uint32
+		V7 uint32
+	}{p.bitrate, p.bitrateMode, p.fpsNum, p.fpsDen, p.gopSize, p.profile, p.level, p.prependSPSPPS}
+	color := struct {
+		V0 uint32
+		V1 uint32
+		V2 uint32
+	}{p.colorStd, p.colorXfer, p.colorRange}
+
+	if err := c.proxy.EncCreate(stdcontext.Background(), p.codecID, p.pixfmt, geom, rateCtrl, color); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
-func (c *codecClient) registerEncSlot(opcode, slotIndex, size uint32, memfd int) error {
-	var req [videoEncRegisterSlotReqSize]byte
-	put32(req[:], videoOffOpcode, opcode)
-	put32(req[:], videoEncRegSlotOffIndex, slotIndex)
-	put32(req[:], videoEncRegSlotOffSize, size)
-	return c.callOK(req[:], memfd)
+func (c *codecClient) registerEncOutputSlot(slotIndex, size uint32, memfd int) error {
+	if err := c.proxy.EncRegisterOutputSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func (c *codecClient) registerEncCaptureSlot(slotIndex, size uint32, memfd int) error {
+	if err := c.proxy.EncRegisterCaptureSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 type encQueueInputParams struct {
@@ -112,43 +116,64 @@ type encQueueInputParams struct {
 }
 
 func (c *codecClient) queueEncInput(p encQueueInputParams, fds ...int) error {
-	var req [videoEncQueueInputReqSize]byte
-	put32(req[:], videoOffOpcode, videoEncCmdQueueInput)
-	put32(req[:], videoEncQueueInOffBufIndex, p.bufIndex)
-	put32(req[:], videoEncQueueInOffInputKind, p.inputKind)
-	put32(req[:], videoEncQueueInOffLength, p.length)
-	put32(req[:], videoEncQueueInOffStrideY, p.strideY)
-	put32(req[:], videoEncQueueInOffStrideUV, p.strideUV)
-	put32(req[:], videoEncQueueInOffUVOffset, p.uvOffset)
-	put32(req[:], videoEncQueueInOffPixfmt, p.pixfmt)
-	put32(req[:], videoEncQueueInOffFlags, p.flags)
-	putI64(req[:], videoEncQueueInOffPtsUs, p.ptsUs)
-	put32(req[:], videoEncQueueInOffLocalFrame, p.localFrameHandle)
-	put64(req[:], videoEncQueueInOffPeerChannelID, p.peerChannelID)
-	put64(req[:], videoEncQueueInOffPoolID, p.poolID)
-	put64(req[:], videoEncQueueInOffBufID, p.bufID)
-	put64(req[:], videoEncQueueInOffGeneration, p.generation)
-	return c.sendRaw(req[:], fds...)
+	dbusFDs := make([]dbus.UnixFD, 0, len(fds))
+	for _, fd := range fds {
+		dbusFDs = append(dbusFDs, dbus.UnixFD(fd))
+	}
+	if err := c.proxy.EncQueueInput(
+		stdcontext.Background(),
+		p.bufIndex,
+		p.inputKind,
+		p.length,
+		p.strideY,
+		p.strideUV,
+		p.uvOffset,
+		p.pixfmt,
+		p.flags,
+		p.ptsUs,
+		p.localFrameHandle,
+		p.peerChannelID,
+		p.poolID,
+		p.bufID,
+		p.generation,
+		dbusFDs,
+	); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *codecClient) queueEncCapture(capIndex uint32) error {
-	var req [videoSlotReqSize]byte
-	put32(req[:], videoOffOpcode, videoEncCmdQueueCapture)
-	put32(req[:], videoSlotOffIndex, capIndex)
-	return c.sendRaw(req[:])
+	if err := c.proxy.EncQueueCapture(stdcontext.Background(), capIndex); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *codecClient) setEncParams(mask, bitrate, forceKF, fpsNum, fpsDen uint32) error {
-	var req [videoEncSetParamsReqSize]byte
-	put32(req[:], videoOffOpcode, videoEncCmdSetParams)
-	put32(req[:], videoEncSetParamsOffMask, mask)
-	put32(req[:], videoEncSetParamsOffBitrate, bitrate)
-	put32(req[:], videoEncSetParamsOffForceKF, forceKF)
-	put32(req[:], videoEncSetParamsOffFPSNum, fpsNum)
-	put32(req[:], videoEncSetParamsOffFPSDen, fpsDen)
-	return c.callOK(req[:])
+	if err := c.proxy.EncSetParams(stdcontext.Background(), mask, bitrate, forceKF, fpsNum, fpsDen); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
-func (c *codecClient) drainEnc() error   { return c.callSimpleOK(videoEncCmdDrain) }
-func (c *codecClient) flushEnc() error   { return c.callSimpleOK(videoEncCmdFlush) }
-func (c *codecClient) destroyEnc() error { return c.callSimpleOK(videoEncCmdDestroy) }
+func (c *codecClient) drainEnc() error {
+	if err := c.proxy.EncDrain(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func (c *codecClient) flushEnc() error {
+	if err := c.proxy.EncFlush(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func (c *codecClient) destroyEnc() error {
+	if err := c.proxy.EncDestroy(stdcontext.Background()); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}

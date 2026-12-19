@@ -27,8 +27,8 @@ use crate::encoder::cpu_blit::{
 };
 use crate::encoder::format::compute_monotonic_pts_ns;
 use crate::encoder::ndk_codec::OwnedMediaCodec;
-use crate::protocol::{ENC_INPUT_FLAG_FORCE_KEYFRAME, encode_enc_evt_input_done};
-use crate::server::OutboundPacket;
+use crate::protocol::ENC_INPUT_FLAG_FORCE_KEYFRAME;
+use crate::server::CodecSignal;
 use crate::store::LocalFrameStore;
 
 const AHB_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -103,7 +103,7 @@ pub struct GlWorkerConfig {
     pub frame_store: Arc<LocalFrameStore>,
     pub ahb_receiver: Arc<AhbPoolReceiver<AndroidAhbTransport>>,
     pub ahb_inbox: Arc<AhbFrameInbox<OwnedAhb>>,
-    pub out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    pub signal_tx: mpsc::UnboundedSender<CodecSignal>,
 }
 
 /// Handle to a running per-encoder GL worker thread.
@@ -190,7 +190,7 @@ struct GlWorkerCtx {
     frame_store: Arc<LocalFrameStore>,
     ahb_receiver: Arc<AhbPoolReceiver<AndroidAhbTransport>>,
     ahb_inbox: Arc<AhbFrameInbox<OwnedAhb>>,
-    out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    signal_tx: mpsc::UnboundedSender<CodecSignal>,
     last_pts_ns: Option<i64>,
 }
 
@@ -231,7 +231,7 @@ fn init_gl_worker(
         frame_store: cfg.frame_store,
         ahb_receiver: cfg.ahb_receiver,
         ahb_inbox: cfg.ahb_inbox,
-        out_tx: cfg.out_tx,
+        signal_tx: cfg.signal_tx,
         last_pts_ns: None,
     };
     Some((ctx, window))
@@ -337,10 +337,10 @@ impl GlWorkerCtx {
             }
         };
 
-        let payload = encode_enc_evt_input_done(job.buf_index, status, release_fence.is_some());
-        let _ = self.out_tx.send(OutboundPacket {
-            payload: payload.to_vec(),
-            fds: release_fence.into_iter().collect(),
+        let _ = self.signal_tx.send(CodecSignal::EncInputDone {
+            buf_index: job.buf_index,
+            status,
+            release_fence,
         });
     }
 

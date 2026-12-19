@@ -29,11 +29,11 @@ use crate::encoder::output::{
 };
 use crate::protocol::{
     ENC_INPUT_FLAG_HAS_FENCE, ENC_INPUT_KIND_AHB_POOL, ENC_INPUT_KIND_LOCAL_FRAME,
-    ENC_INPUT_KIND_MEMFD, ENC_PARAM_BITRATE, ENC_PARAM_FORCE_KEYFRAME, NativeVideoCodec,
-    NativeVideoEncoderCap, VideoEncCreateReq, VideoEncQueueInputReq, VideoEncSetParamsReq,
+    ENC_INPUT_KIND_MEMFD, ENC_PARAM_BITRATE, ENC_PARAM_FORCE_KEYFRAME, EncCreateParams,
+    EncQueueInputParams, EncSetParams, NativeVideoCodec, NativeVideoEncoderCap,
 };
 use crate::quota::InstancePermit;
-use crate::server::OutboundPacket;
+use crate::server::CodecSignal;
 use crate::store::LocalFrameStore;
 use crate::util::MutexUnpoisonExt;
 
@@ -42,7 +42,7 @@ pub struct EncoderRuntimeDeps {
     pub frame_store: Arc<LocalFrameStore>,
     pub ahb_receiver: Arc<AhbPoolReceiver<AndroidAhbTransport>>,
     pub ahb_inbox: Arc<AhbFrameInbox<OwnedAhb>>,
-    pub out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    pub signal_tx: mpsc::UnboundedSender<CodecSignal>,
 }
 
 struct ResolvedCreateParams {
@@ -57,7 +57,7 @@ struct ResolvedCreateParams {
 }
 
 fn resolve_create_params(
-    req: &VideoEncCreateReq,
+    req: &EncCreateParams,
     cap: &NativeVideoEncoderCap,
 ) -> Result<ResolvedCreateParams, i32> {
     let Some(codec) = NativeVideoCodec::from_wire_id(req.codec_id) else {
@@ -100,7 +100,7 @@ pub struct EncoderInstance {
 impl EncoderInstance {
     pub fn create(
         id: u64,
-        req: &VideoEncCreateReq,
+        req: &EncCreateParams,
         cap: NativeVideoEncoderCap,
         deps: EncoderRuntimeDeps,
         permit: InstancePermit,
@@ -139,7 +139,7 @@ impl EncoderInstance {
             frame_store: deps.frame_store,
             ahb_receiver: deps.ahb_receiver,
             ahb_inbox: deps.ahb_inbox,
-            out_tx: deps.out_tx.clone(),
+            signal_tx: deps.signal_tx.clone(),
         }) {
             Ok(w) => w,
             Err((err, send_win)) => {
@@ -159,7 +159,7 @@ impl EncoderInstance {
             req.prepend_sps_pps != 0,
             cb_rx,
             output_cmd_rx,
-            deps.out_tx,
+            deps.signal_tx,
         ));
 
         Ok(Arc::new(Self {
@@ -230,7 +230,7 @@ impl EncoderInstance {
         0
     }
 
-    pub fn queue_input(&self, req: &VideoEncQueueInputReq, mut fds: Vec<OwnedFd>) -> i32 {
+    pub fn queue_input(&self, req: &EncQueueInputParams, mut fds: Vec<OwnedFd>) -> i32 {
         let source = match req.input_kind {
             ENC_INPUT_KIND_LOCAL_FRAME => EncInputSource::LocalFrame {
                 frame_handle: req.local_frame_handle,
@@ -300,7 +300,7 @@ impl EncoderInstance {
         0
     }
 
-    pub fn set_params(&self, req: &VideoEncSetParamsReq) -> i32 {
+    pub fn set_params(&self, req: &EncSetParams) -> i32 {
         let Some(codec) = self.codec.lock_unpoison().clone() else {
             return -libc::EINVAL;
         };

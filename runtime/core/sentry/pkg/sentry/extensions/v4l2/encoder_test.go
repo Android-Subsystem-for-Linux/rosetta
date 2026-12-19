@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -39,116 +41,96 @@ type mockEncoderServer struct {
 func startMockEncoderServer(t *testing.T, sockPath string) *mockEncoderServer {
 	t.Helper()
 	s := &mockEncoderServer{}
-	startTestSeqpacketServer(t, sockPath, s.serveConn)
+	dbusmock.Start(t, sockPath, s.handleDbus)
 	return s
 }
 
-func (s *mockEncoderServer) serveConn(fd int) {
-	buf := make([]byte, 4096)
-	for {
-		n, fds, err := recvTestSeqpacket(fd, buf)
-		if err != nil || n < videoMsgHdrSize {
-			hostdev.CloseFDs(fds)
-			return
+func (s *mockEncoderServer) handleDbus(conn *dbusmock.Conn, _, member string, body []any) ([]any, *dbus.Error) {
+	switch member {
+	case "EncQueryCaps":
+		// Emit H264 + AV1 (encoder must expose H264 and filter AV1 out).
+		return []any{[]mockEncCapWire{
+			{
+				CodecID:     codecH264,
+				MaxWidth:    3840,
+				MaxHeight:   2160,
+				MinWidth:    176,
+				MinHeight:   144,
+				WidthAlign:  16,
+				HeightAlign: 16,
+				MaxBitrate:  20_000_000,
+				MaxFPS:      60,
+				Flags:       encCapFlagVBR | encCapFlagCBR,
+			},
+			{CodecID: codecAV1},
+		}}, nil
+	case "AttachAhbProducer":
+		s.mu.Lock()
+		s.attachProdCalls++
+		id := uint64(500 + s.attachProdCalls)
+		s.mu.Unlock()
+		return []any{id}, nil
+	case "EncSetParams":
+		mask, _ := body[0].(uint32)
+		bitrate, _ := body[1].(uint32)
+		fpsNum, _ := body[3].(uint32)
+		fpsDen, _ := body[4].(uint32)
+		s.mu.Lock()
+		s.setParamsCalls = append(s.setParamsCalls, mask)
+		if mask&encParamBitrate != 0 {
+			s.lastBitrate = bitrate
 		}
-		op := u32At(buf, videoOffOpcode)
-		seq := u32At(buf, videoOffSeq)
-		switch op {
-		case videoEncCmdQueryCaps:
-			hostdev.CloseFDs(fds)
-			replyMockEncCaps(fd, seq)
-		case videoCmdAttachAhbProducer:
-			hostdev.CloseFDs(fds)
-			s.mu.Lock()
-			s.attachProdCalls++
-			id := uint64(500 + s.attachProdCalls)
-			s.mu.Unlock()
-			var resp [videoRespPeerIDSize]byte
-			put32(resp[:], videoOffOpcode, videoRespPeerID)
-			put32(resp[:], videoOffSeq, seq)
-			put64(resp[:], videoRespPeerIDOffPeerID, id)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case videoEncCmdSetParams:
-			hostdev.CloseFDs(fds)
-			s.mu.Lock()
-			s.setParamsCalls = append(s.setParamsCalls, u32At(buf, videoEncSetParamsOffMask))
-			if u32At(buf, videoEncSetParamsOffMask)&encParamBitrate != 0 {
-				s.lastBitrate = u32At(buf, videoEncSetParamsOffBitrate)
-			}
-			if u32At(buf, videoEncSetParamsOffMask)&encParamFPS != 0 {
-				s.lastFPSNum = u32At(buf, videoEncSetParamsOffFPSNum)
-				s.lastFPSDen = u32At(buf, videoEncSetParamsOffFPSDen)
-			}
-			s.mu.Unlock()
-			sendEncOK(fd, seq)
-		case videoEncCmdQueueInput:
-			s.mu.Lock()
-			s.lastInputKind = u32At(buf, videoEncQueueInOffInputKind)
-			s.lastLocalHandle = u32At(buf, videoEncQueueInOffLocalFrame)
-			s.lastPeerChan = u64At(buf, videoEncQueueInOffPeerChannelID)
-			s.lastPoolID = u64At(buf, videoEncQueueInOffPoolID)
-			s.lastBufID = u64At(buf, videoEncQueueInOffBufID)
-			s.lastGen = u64At(buf, videoEncQueueInOffGeneration)
-			s.lastInputFDs = len(fds)
-			s.mu.Unlock()
-			hostdev.CloseFDs(fds)
-			var done [videoEncEvtInputDoneSize]byte
-			put32(done[:], videoOffOpcode, videoEncEvtInputDone)
-			put32(done[:], videoEncEvtInDoneOffBufIndex, u32At(buf, videoEncQueueInOffBufIndex))
-			put32(done[:], videoEncEvtInDoneOffHasFence, 1)
+		if mask&encParamFPS != 0 {
+			s.lastFPSNum = fpsNum
+			s.lastFPSDen = fpsDen
+		}
+		s.mu.Unlock()
+		return nil, nil
+	case "EncQueueInput":
+		bufIdx, _ := body[0].(uint32)
+		fds, _ := body[14].([]dbus.UnixFD)
+		s.mu.Lock()
+		s.lastInputKind, _ = body[1].(uint32)
+		s.lastLocalHandle, _ = body[9].(uint32)
+		s.lastPeerChan, _ = body[10].(uint64)
+		s.lastPoolID, _ = body[11].(uint64)
+		s.lastBufID, _ = body[12].(uint64)
+		s.lastGen, _ = body[13].(uint64)
+		s.lastInputFDs = len(fds)
+		s.mu.Unlock()
+		go func() {
 			efd, eErr := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 			if eErr == nil {
-				_ = unix.Sendmsg(fd, done[:], unix.UnixRights(efd), nil, 0)
-				_ = unix.Close(efd)
+				defer func() { _ = unix.Close(efd) }()
+				_ = conn.Emit(codecObjectPath, InterfaceCodec1, "EncInputDone", bufIdx, int32(0), []dbus.UnixFD{dbus.UnixFD(efd)})
 			} else {
-				put32(done[:], videoEncEvtInDoneOffHasFence, 0)
-				_ = unix.Sendmsg(fd, done[:], nil, nil, 0)
+				_ = conn.Emit(codecObjectPath, InterfaceCodec1, "EncInputDone", bufIdx, int32(0), []dbus.UnixFD{})
 			}
-		case videoEncCmdDrain:
-			hostdev.CloseFDs(fds)
-			s.mu.Lock()
-			s.drained = true
-			s.mu.Unlock()
-			sendEncOK(fd, seq)
-			var eos [videoMsgHdrSize]byte
-			put32(eos[:], videoOffOpcode, videoEvtEOS)
-			_ = unix.Sendmsg(fd, eos[:], nil, nil, 0)
-		case videoEncCmdCreate, videoEncCmdRegisterOutputSlot, videoEncCmdRegisterCaptureSlot, videoEncCmdFlush, videoEncCmdDestroy:
-			hostdev.CloseFDs(fds)
-			sendEncOK(fd, seq)
-		default:
-			hostdev.CloseFDs(fds)
-		}
+		}()
+		return nil, nil
+	case "EncDrain":
+		s.mu.Lock()
+		s.drained = true
+		s.mu.Unlock()
+		go func() {
+			_ = conn.Emit(codecObjectPath, InterfaceCodec1, "Eos")
+		}()
+		return nil, nil
+	case "EncCreate", "EncRegisterOutputSlot", "EncRegisterCaptureSlot", "EncFlush", "EncDestroy", "EncQueueCapture":
+		return nil, nil
+	default:
+		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
 	}
 }
 
-func replyMockEncCaps(fd int, seq uint32) {
-	// Emit H264 + AV1 (encoder must expose H264 and filter AV1 out).
-	var resp [videoRespCapsHdrSize + 2*videoEncCapSize]byte
-	put32(resp[:], videoOffOpcode, videoRespEncCaps)
-	put32(resp[:], videoOffSeq, seq)
-	put32(resp[:], videoRespCapsOffCount, 2)
-	off0 := videoRespCapsHdrSize
-	put32(resp[:], off0+videoEncCapOffCodecID, codecH264)
-	put32(resp[:], off0+videoEncCapOffMinWidth, 176)
-	put32(resp[:], off0+videoEncCapOffMinHeight, 144)
-	put32(resp[:], off0+videoEncCapOffMaxWidth, 3840)
-	put32(resp[:], off0+videoEncCapOffMaxHeight, 2160)
-	put32(resp[:], off0+videoEncCapOffWidthAlign, 16)
-	put32(resp[:], off0+videoEncCapOffHeightAlign, 16)
-	put32(resp[:], off0+videoEncCapOffMaxBitrate, 20_000_000)
-	put32(resp[:], off0+videoEncCapOffMaxFPS, 60)
-	put32(resp[:], off0+videoEncCapOffFlags, encCapFlagVBR|encCapFlagCBR)
-	off1 := videoRespCapsHdrSize + videoEncCapSize
-	put32(resp[:], off1+videoEncCapOffCodecID, codecAV1)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-}
-
-func sendEncOK(fd int, seq uint32) {
-	var resp [videoRespOKSize]byte
-	put32(resp[:], videoOffOpcode, videoRespOK)
-	put32(resp[:], videoOffSeq, seq)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+func waitForEncoderEvent(e *encoderFD, mask waiter.EventMask) {
+	waitEntry, ch := waiter.NewChannelEntry(mask)
+	e.EventRegister(&waitEntry)
+	defer e.EventUnregister(&waitEntry)
+	if e.Readiness(mask)&mask != 0 {
+		return
+	}
+	<-ch
 }
 
 func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
@@ -270,10 +252,7 @@ func assertEncoderDynamicParamsAndDrain(t *testing.T, ctx context.Context, srv *
 	if err := e.ioctlEncoderCmd(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("ENCODER_CMD(STOP): %v", err)
 	}
-	waitEntry, waitCh := waiter.NewChannelEntry(waiter.EventPri)
-	e.EventRegister(&waitEntry)
-	<-waitCh
-	e.EventUnregister(&waitEntry)
+	waitForEncoderEvent(e, waiter.EventPri)
 	if !e.eosReached {
 		t.Fatalf("expected eosReached after ENCODER_CMD(STOP)")
 	}
@@ -335,10 +314,7 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 	if err := dispatchEncDmaBufInput(client, broker, e.consumerKey(), localBuf, encQueueInputParams{bufIndex: 0}); err != nil {
 		t.Fatalf("local dispatch: %v", err)
 	}
-	waitEntry, ch := waiter.NewChannelEntry(waiter.WritableEvents)
-	e.EventRegister(&waitEntry)
-	<-ch
-	e.EventUnregister(&waitEntry)
+	waitForEncoderEvent(e, waiter.WritableEvents)
 	srv.mu.Lock()
 	if srv.lastInputKind != encInputKindLocalFrame || srv.lastLocalHandle != 0xC000_0042 {
 		t.Fatalf("local kind=%d handle=%#x", srv.lastInputKind, srv.lastLocalHandle)
@@ -355,10 +331,7 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 	if err := dispatchEncDmaBufInput(client, broker, e.consumerKey(), gpu3D, encQueueInputParams{bufIndex: 0}); err != nil {
 		t.Fatalf("gpu 3D dispatch: %v", err)
 	}
-	waitEntryGPU, chGPU := waiter.NewChannelEntry(waiter.WritableEvents)
-	e.EventRegister(&waitEntryGPU)
-	<-chGPU
-	e.EventUnregister(&waitEntryGPU)
+	waitForEncoderEvent(e, waiter.WritableEvents)
 	if gpu3D.exportedPeerID != 77 || gpu3D.importedFenceFD < 0 {
 		t.Fatalf("gpu3D peer=%d importedFence=%d want 77 / >=0", gpu3D.exportedPeerID, gpu3D.importedFenceFD)
 	}
@@ -382,10 +355,7 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 	if err := dispatchEncDmaBufInput(client, broker, e.consumerKey(), gpuDumb, encQueueInputParams{bufIndex: 0}); err != nil {
 		t.Fatalf("dumb memfd dispatch: %v", err)
 	}
-	waitEntry2, ch2 := waiter.NewChannelEntry(waiter.WritableEvents)
-	e.EventRegister(&waitEntry2)
-	<-ch2
-	e.EventUnregister(&waitEntry2)
+	waitForEncoderEvent(e, waiter.WritableEvents)
 	srv.mu.Lock()
 	if srv.lastInputKind != encInputKindMemfd || srv.lastInputFDs != 1 {
 		t.Fatalf("dumb memfd wire: kind=%d fds=%d, want MEMFD/1", srv.lastInputKind, srv.lastInputFDs)

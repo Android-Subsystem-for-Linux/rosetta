@@ -20,13 +20,18 @@ _ANDROID_ARM64 = [
 ]
 
 _COMMON_DEPS = [
-    "//contracts/abi/video:asl_abi_video",
+    "//contracts/dbus:asl_dbus_contracts",
+    "//framework/dbus:asl_dbus",
     "//framework/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:libc",
     "@crates//:rustix",
     "@crates//:tokio",
-    "@crates//:zerocopy",
+    "@crates//:zbus",
+]
+
+_COMMON_PROC_MACRO_DEPS = [
+    "@crates//:async-trait",
 ]
 
 _SRCS = glob(["src/**/*.rs"])
@@ -37,6 +42,7 @@ rust_shared_library(
     compile_data = ["Cargo.toml"],
     crate_name = "asl_codec",
     edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     rustc_flags = [
         "-Clink-arg=-Wl,-soname,libasl.codec.so",
         "-Clink-arg=-Wl,-z,defs",
@@ -77,12 +83,14 @@ rust_library(
     srcs = _SRCS,
     crate_name = "asl_codec",
     edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     deps = _COMMON_DEPS,
 )
 
 rust_test(
     name = "codec_host_test",
     crate = ":asl_codec_host",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
 )
 
 rust_clippy_test(

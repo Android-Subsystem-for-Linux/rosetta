@@ -10,13 +10,15 @@ name = "asl_codec"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-asl-abi-video = { path = "../../../contracts/abi/video" }
+asl-dbus = { path = "../../../framework/dbus" }
+asl-dbus-contracts = { path = "../../../contracts/dbus" }
 asl-libyuv = { path = "../../../framework/libyuv" }
 asl-media = { path = "../../../framework/media" }
+async-trait = "0.1"
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
-zerocopy = "0.8"
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }

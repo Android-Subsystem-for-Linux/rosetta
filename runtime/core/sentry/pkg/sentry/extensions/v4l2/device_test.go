@@ -7,65 +7,14 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
-
-func startTestSeqpacketServer(t *testing.T, sockPath string, serveConn func(fd int)) {
-	t.Helper()
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("socket: %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("bind(%s): %v", sockPath, err)
-	}
-	if err := unix.Listen(fd, 8); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("listen(%s): %v", sockPath, err)
-	}
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			cfd, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
-			if err != nil {
-				return
-			}
-			wg.Add(1)
-			go func(connFD int) {
-				defer wg.Done()
-				defer func() { _ = unix.Close(connFD) }()
-				serveConn(connFD)
-			}(cfd)
-		}
-	}()
-	t.Cleanup(func() {
-		_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-		_ = unix.Close(fd)
-		wg.Wait()
-	})
-}
-
-func recvTestSeqpacket(fd int, buf []byte) (int, []int, error) {
-	oob := make([]byte, unix.CmsgSpace(4*4))
-	n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
-	if err != nil || n == 0 {
-		return n, nil, err
-	}
-	fds, parseErr := hostdev.ParseUnixRights(oob[:oobn], nil)
-	if parseErr != nil {
-		return 0, nil, parseErr
-	}
-	return n, fds, nil
-}
 
 func TestCalcFrameSizeChecked(t *testing.T) {
 	tests := []struct {
@@ -115,31 +64,36 @@ func TestDispatchOutputReadyExtendedAndFenceFDs(t *testing.T) {
 	sink := &stubVideoSink{}
 	c := &codecClient{decSink: sink}
 
-	// 0-FD event with has_fence == 0 and populated pool/buf/generation fields.
-	var msg [videoEvtOutputReadySize]byte
-	put32(msg[:], videoOffOpcode, videoEvtOutputReady)
-	put32(msg[:], videoEvtOutOffCapIndex, 2)
-	put32(msg[:], videoEvtOutOffFrameHandle, 0xC0000005)
-	put32(msg[:], videoEvtOutOffHasFence, 0)
-	put64(msg[:], videoEvtOutOffPoolID, 11)
-	put64(msg[:], videoEvtOutOffBufID, 22)
-	put64(msg[:], videoEvtOutOffGeneration, 33)
-	c.dispatchOutputReady(msg[:], nil)
+	// 0-FD event with populated pool/buf/generation fields.
+	body := &Codec1OutputReadySignalBody{
+		CapIndex:    2,
+		FrameHandle: 0xC0000005,
+		Dims:        []uint32{1280, 720, 1280, 1280, 1280 * 720},
+		Crop:        []uint32{0, 0, 1280, 720},
+		Color:       []uint32{0, 0, 0},
+		Ahb:         []uint64{11, 22, 33},
+	}
+	c.dispatchOutputReady(body)
 	if len(sink.ready) != 1 || sink.ready[0].fenceFD != -1 || sink.ready[0].frameHandle != 0xC0000005 ||
 		sink.ready[0].poolID != 11 || sink.ready[0].bufID != 22 || sink.ready[0].generation != 33 {
 		t.Fatalf("unexpected 0-FD event: %+v", sink.ready)
 	}
 
-	// 1-FD event with has_fence == 1.
-	efd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	// 1-FD event must return the FD marked FD_CLOEXEC.
+	efd, err := unix.Eventfd(0, unix.EFD_NONBLOCK)
 	if err != nil {
 		t.Fatalf("Eventfd: %v", err)
 	}
-	put32(msg[:], videoEvtOutOffHasFence, 1)
-	c.dispatchOutputReady(msg[:], []int{efd})
+	body.Fence = []dbus.UnixFD{dbus.UnixFD(efd)}
+	c.dispatchOutputReady(body)
 	if len(sink.ready) != 2 || sink.ready[1].fenceFD != efd {
 		_ = unix.Close(efd)
 		t.Fatalf("unexpected 1-FD event: %+v", sink.ready)
+	}
+	flags, fErr := unix.FcntlInt(uintptr(sink.ready[1].fenceFD), unix.F_GETFD, 0)
+	if fErr != nil || flags&unix.FD_CLOEXEC == 0 {
+		_ = unix.Close(sink.ready[1].fenceFD)
+		t.Fatalf("fenceFD missing FD_CLOEXEC: flags=%#x err=%v", flags, fErr)
 	}
 	if err := unix.Close(sink.ready[1].fenceFD); err != nil {
 		t.Fatalf("Close(fenceFD): %v", err)
@@ -192,30 +146,40 @@ func TestPopulateSysfsMergesMultipleNodesAndUdevEntries(t *testing.T) {
 	}
 }
 
+type mockDecCapWire struct {
+	CodecID   uint32
+	MaxWidth  uint32
+	MaxHeight uint32
+	Flags     uint32
+}
+
+type mockEncCapWire struct {
+	CodecID     uint32
+	MaxWidth    uint32
+	MaxHeight   uint32
+	MinWidth    uint32
+	MinHeight   uint32
+	WidthAlign  uint32
+	HeightAlign uint32
+	MaxBitrate  uint32
+	MaxFPS      uint32
+	Flags       uint32
+}
+
 func TestProbeCodecEmptySelfHealAndAV1Filtering(t *testing.T) {
 	// 1. Self-heal on ENOENT starts the server on demand; empty caps return (false, false, nil).
 	sockEmpty := filepath.Join(t.TempDir(), "video-empty")
 	var healCalls atomic.Int32
 	ensureEmpty := func(stdcontext.Context) error {
 		healCalls.Add(1)
-		startTestSeqpacketServer(t, sockEmpty, func(fd int) {
-			buf := make([]byte, 4096)
-			for {
-				n, fds, err := recvTestSeqpacket(fd, buf)
-				hostdev.CloseFDs(fds)
-				if err != nil || n < videoMsgHdrSize {
-					return
-				}
-				op := u32At(buf, videoOffOpcode)
-				seq := u32At(buf, videoOffSeq)
-				var resp [videoRespCapsHdrSize]byte
-				if op == videoCmdQueryCaps {
-					put32(resp[:], videoOffOpcode, videoRespCaps)
-				} else {
-					put32(resp[:], videoOffOpcode, videoRespEncCaps)
-				}
-				put32(resp[:], videoOffSeq, seq)
-				_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		dbusmock.Start(t, sockEmpty, func(_ *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
+			switch member {
+			case "QueryCaps":
+				return []any{[]mockDecCapWire{}}, nil
+			case "EncQueryCaps":
+				return []any{[]mockEncCapWire{}}, nil
+			default:
+				return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
 			}
 		})
 		return nil
@@ -230,31 +194,14 @@ func TestProbeCodecEmptySelfHealAndAV1Filtering(t *testing.T) {
 
 	// 2. Encoder caps containing ONLY AV1 must report HasEncoder == false.
 	sockAV1 := filepath.Join(t.TempDir(), "video-av1")
-	startTestSeqpacketServer(t, sockAV1, func(fd int) {
-		buf := make([]byte, 4096)
-		for {
-			n, fds, err := recvTestSeqpacket(fd, buf)
-			hostdev.CloseFDs(fds)
-			if err != nil || n < videoMsgHdrSize {
-				return
-			}
-			op := u32At(buf, videoOffOpcode)
-			seq := u32At(buf, videoOffSeq)
-			if op == videoCmdQueryCaps {
-				var resp [videoRespCapsHdrSize + videoCodecCapSize]byte
-				put32(resp[:], videoOffOpcode, videoRespCaps)
-				put32(resp[:], videoOffSeq, seq)
-				put32(resp[:], videoRespCapsOffCount, 1)
-				put32(resp[:], videoRespCapsHdrSize+videoCapOffCodecID, codecH264)
-				_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-			} else if op == videoEncCmdQueryCaps {
-				var resp [videoRespCapsHdrSize + videoEncCapSize]byte
-				put32(resp[:], videoOffOpcode, videoRespEncCaps)
-				put32(resp[:], videoOffSeq, seq)
-				put32(resp[:], videoRespCapsOffCount, 1)
-				put32(resp[:], videoRespCapsHdrSize+videoEncCapOffCodecID, codecAV1)
-				_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-			}
+	dbusmock.Start(t, sockAV1, func(_ *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
+		switch member {
+		case "QueryCaps":
+			return []any{[]mockDecCapWire{{CodecID: codecH264}}}, nil
+		case "EncQueryCaps":
+			return []any{[]mockEncCapWire{{CodecID: codecAV1}}}, nil
+		default:
+			return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
 		}
 	})
 	res2, err := ProbeCodec(stdcontext.Background(), sockAV1, nil)

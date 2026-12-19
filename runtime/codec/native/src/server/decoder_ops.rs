@@ -1,109 +1,27 @@
-//! Wire command handlers for `/dev/video32` hardware video decoder operations.
+//! D-Bus operation handlers for `/dev/video32` hardware video decoder operations.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use asl_dbus::{Errno, ErrnoError, errno_to_dbus, errno_with_msg};
 use log::warn;
 use tokio::sync::mpsc;
-use zerocopy::FromBytes;
 
 use crate::decoder::bridge::NativeVideoCommand;
 use crate::decoder::instance::{DecoderInstance, DecoderState, PendingInput, QueuedCapture};
 use crate::decoder::reader::DecoderImageReader;
 use crate::protocol::{
-    ColorMeta, FOURCC_NV12, FOURCC_P010, NativeVideoCodec, VIDEO_CMD_CREATE, VIDEO_CMD_DESTROY,
-    VIDEO_CMD_DRAIN, VIDEO_CMD_FLUSH, VIDEO_CMD_QUERY_CAPS, VIDEO_CMD_QUEUE_CAPTURE,
-    VIDEO_CMD_QUEUE_INPUT, VIDEO_CMD_READ_FRAME, VIDEO_CMD_RELEASE_CAPTURE,
-    VIDEO_CREATE_FLAG_10BIT, VIDEO_CREATE_FLAG_CPU_READABLE, VIDEO_INPUT_FLAG_EOS, VideoCreateReq,
-    VideoQueueInputReq, VideoSlotReq, encode_resp_caps, encode_resp_ok,
+    ColorMeta, FOURCC_NV12, FOURCC_P010, NativeVideoCodec, VIDEO_CREATE_FLAG_10BIT,
+    VIDEO_CREATE_FLAG_CPU_READABLE, VIDEO_INPUT_FLAG_EOS,
 };
 use crate::quota::InstancePermit;
-use crate::server::OutboundPacket;
+use crate::server::CodecSignal;
 use crate::store::LocalFrameStore;
 use crate::util::MutexUnpoisonExt;
 
-use super::conn::{ClientState, ServerShared, send_reply};
-
-pub(super) async fn dispatch_decoder_cmd(
-    opcode: u32,
-    seq: u32,
-    data: &[u8],
-    fds: Vec<OwnedFd>,
-    shared: &Arc<ServerShared>,
-    client: &mut ClientState,
-) {
-    match opcode {
-        VIDEO_CMD_QUERY_CAPS => {
-            send_reply(&client.out_tx, &encode_resp_caps(seq, &shared.decoder_caps));
-        }
-        VIDEO_CMD_CREATE => {
-            if let Some(old) = client.active_decoder.take() {
-                destroy_decoder(&old, shared).await;
-            }
-            let status = handle_decoder_create(data, shared, client).await;
-            send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-        }
-        VIDEO_CMD_QUEUE_INPUT => {
-            let status = client
-                .active_decoder
-                .as_ref()
-                .map_or(-libc::EINVAL, |inst| {
-                    handle_dec_queue_input(inst, data, fds)
-                });
-            if status != 0 {
-                send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-            }
-        }
-        VIDEO_CMD_QUEUE_CAPTURE => {
-            let status = client
-                .active_decoder
-                .as_ref()
-                .map_or(-libc::EINVAL, |inst| {
-                    handle_dec_queue_capture(inst, data, fds)
-                });
-            if status != 0 {
-                send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-            }
-        }
-        VIDEO_CMD_RELEASE_CAPTURE => {
-            if let (Some(inst), Ok((req, _))) = (
-                client.active_decoder.as_ref(),
-                VideoSlotReq::read_from_prefix(data),
-            ) {
-                release_capture_slot(inst, &shared.frame_store, req.index_or_handle);
-            }
-        }
-        VIDEO_CMD_FLUSH => {
-            let status = if let Some(inst) = client.active_decoder.as_ref() {
-                inst.flush().await;
-                0
-            } else {
-                -libc::EINVAL
-            };
-            send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-        }
-        VIDEO_CMD_DRAIN => {
-            let status = client
-                .active_decoder
-                .as_deref()
-                .map_or(-libc::EINVAL, handle_dec_drain);
-            send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-        }
-        VIDEO_CMD_READ_FRAME => {
-            let status = handle_read_frame(&shared.frame_store, data, fds).await;
-            send_reply(&client.out_tx, &encode_resp_ok(seq, status));
-        }
-        VIDEO_CMD_DESTROY => {
-            if let Some(old) = client.active_decoder.take() {
-                destroy_decoder(&old, shared).await;
-            }
-            send_reply(&client.out_tx, &encode_resp_ok(seq, 0));
-        }
-        _ => send_reply(&client.out_tx, &encode_resp_ok(seq, -libc::EINVAL)),
-    }
-}
+use super::conn::ServerShared;
 
 pub(super) async fn destroy_decoder(inst: &DecoderInstance, shared: &ServerShared) {
     shared.decoders.lock_unpoison().remove(&inst.id);
@@ -119,7 +37,7 @@ pub(super) async fn destroy_decoder(inst: &DecoderInstance, shared: &ServerShare
     inst.unregister_pool_buffers(&shared.ahb_broker);
 }
 
-fn handle_dec_drain(inst: &DecoderInstance) -> i32 {
+pub(super) fn drain_decoder(inst: &DecoderInstance) {
     {
         let mut st = inst.state.lock_unpoison();
         st.pending_v4l2_inputs.push_back(PendingInput {
@@ -132,48 +50,50 @@ fn handle_dec_drain(inst: &DecoderInstance) -> i32 {
         });
     }
     inst.dispatch_ready_inputs();
-    0
 }
 
-async fn handle_decoder_create(
-    data: &[u8],
+#[expect(
+    clippy::too_many_arguments,
+    reason = "create_decoder maps directly from dev.asl.Codec1.Create wire parameters"
+)]
+pub(super) async fn create_decoder(
+    codec_id: u32,
+    width: u32,
+    height: u32,
+    pool_size: u32,
+    flags: u32,
+    owner_id: u64,
     shared: &Arc<ServerShared>,
-    client: &mut ClientState,
-) -> i32 {
-    let Ok((req, _)) = VideoCreateReq::read_from_prefix(data) else {
-        return -libc::EINVAL;
-    };
-    let Some(codec) = NativeVideoCodec::from_wire_id(req.codec_id) else {
-        return -libc::ENOTSUP;
+    signal_tx: mpsc::UnboundedSender<CodecSignal>,
+) -> asl_dbus::Result<Arc<DecoderInstance>> {
+    let Some(codec) = NativeVideoCodec::from_wire_id(codec_id) else {
+        return Err(errno_to_dbus(Errno::EOPNOTSUPP));
     };
     let Some(cap) = shared.decoder_caps.iter().find(|c| c.codec == codec) else {
-        return -libc::ENOTSUP;
+        return Err(errno_to_dbus(Errno::EOPNOTSUPP));
     };
-    let permit = match shared.quota.try_acquire_instance(client.owner_id) {
-        Ok(p) => p,
-        Err(errno) => return errno,
-    };
+    let permit = shared
+        .quota
+        .try_acquire_instance(owner_id)
+        .map_err(|errno| ErrnoError::from_raw(errno, "decoder quota exceeded"))?;
 
-    let w = (req.width as i32).clamp(16, cap.max_width.max(16) as i32);
-    let h = (req.height as i32).clamp(16, cap.max_height.max(16) as i32);
-    let cpu_readable = (req.flags & VIDEO_CREATE_FLAG_CPU_READABLE) != 0;
-    let ten_bit = cap.ten_bit_p010 && (req.flags & VIDEO_CREATE_FLAG_10BIT) != 0;
+    let w = (width as i32).clamp(16, cap.max_width.max(16) as i32);
+    let h = (height as i32).clamp(16, cap.max_height.max(16) as i32);
+    let cpu_readable = (flags & VIDEO_CREATE_FLAG_CPU_READABLE) != 0;
+    let ten_bit = cap.ten_bit_p010 && (flags & VIDEO_CREATE_FLAG_10BIT) != 0;
     let decoder_id = shared.next_id.fetch_add(1, Ordering::Relaxed);
 
-    let (inst, surface_window) = match build_decoder_instance(
+    let (inst, surface_window) = build_decoder_instance(
         decoder_id,
         w,
         h,
-        req.pool_size as usize,
+        pool_size as usize,
         cpu_readable,
         ten_bit,
         shared,
-        client.out_tx.clone(),
+        signal_tx,
         permit,
-    ) {
-        Ok(pair) => pair,
-        Err(errno) => return errno,
-    };
+    )?;
 
     shared
         .decoders
@@ -194,14 +114,13 @@ async fn handle_decoder_create(
     {
         warn!("MediaCodec decode create failed for codec={codec:?} {w}x{h}: {err}");
         shared.decoders.lock_unpoison().remove(&decoder_id);
-        return -libc::EIO;
+        return Err(errno_with_msg(Errno::EIO, err));
     }
 
-    client.active_decoder = Some(inst);
-    0
+    Ok(inst)
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "builder assembling decoder reader, state, and quota permit"
 )]
@@ -213,9 +132,9 @@ fn build_decoder_instance(
     cpu_readable: bool,
     ten_bit: bool,
     shared: &Arc<ServerShared>,
-    out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    signal_tx: mpsc::UnboundedSender<CodecSignal>,
     permit: InstancePermit,
-) -> Result<(Arc<DecoderInstance>, u64), i32> {
+) -> asl_dbus::Result<(Arc<DecoderInstance>, u64)> {
     let decoders_cb = Arc::clone(&shared.decoders);
     let reader =
         DecoderImageReader::new(width, height, pool_size, cpu_readable, ten_bit, move || {
@@ -226,19 +145,19 @@ fn build_decoder_instance(
         })
         .map_err(|err| {
             warn!("codec create reader failed: {err}");
-            -libc::ENOMEM
+            errno_with_msg(Errno::ENOMEM, err)
         })?;
 
     let surface_window = reader.native_window_handle().map_err(|err| {
         warn!("codec reader getWindow failed: {err}");
-        -libc::EIO
+        errno_with_msg(Errno::EIO, err)
     })?;
 
     let inst = Arc::new(DecoderInstance {
         id: decoder_id,
         reader,
         in_flight_images: Arc::new(AtomicUsize::new(0)),
-        out_tx,
+        signal_tx,
         state: Mutex::new(DecoderState {
             generation: 1,
             width,
@@ -267,32 +186,34 @@ fn build_decoder_instance(
     Ok((inst, surface_window))
 }
 
-fn handle_dec_queue_input(inst: &DecoderInstance, data: &[u8], fds: Vec<OwnedFd>) -> i32 {
-    let Ok((req, _)) = VideoQueueInputReq::read_from_prefix(data) else {
-        return -libc::EINVAL;
-    };
-    let fd = fds.into_iter().next();
+pub(super) fn queue_decoder_input(
+    inst: &DecoderInstance,
+    buf_index: u32,
+    offset: u32,
+    length: u32,
+    flags: u32,
+    pts_us: i64,
+    fd: Option<OwnedFd>,
+) {
     {
         let mut st = inst.state.lock_unpoison();
         st.pending_v4l2_inputs.push_back(PendingInput {
-            buf_index: Some(req.buf_index),
+            buf_index: Some(buf_index),
             fd,
-            offset: req.offset,
-            len: req.length,
-            pts_us: req.pts_us,
-            flags: req.flags,
+            offset,
+            len: length,
+            pts_us,
+            flags,
         });
     }
     inst.dispatch_ready_inputs();
-    0
 }
 
-fn handle_dec_queue_capture(inst: &DecoderInstance, data: &[u8], fds: Vec<OwnedFd>) -> i32 {
-    let Ok((req, _)) = VideoSlotReq::read_from_prefix(data) else {
-        return -libc::EINVAL;
-    };
-    let cap_index = req.index_or_handle;
-    let cpu_memfd = fds.into_iter().next();
+pub(super) fn queue_decoder_capture(
+    inst: &DecoderInstance,
+    cap_index: u32,
+    cpu_memfd: Option<OwnedFd>,
+) {
     let old_handle = {
         let mut st = inst.state.lock_unpoison();
         let old = st.active_handles.remove(&cap_index);
@@ -306,10 +227,13 @@ fn handle_dec_queue_capture(inst: &DecoderInstance, data: &[u8], fds: Vec<OwnedF
         inst.frame_store.release(h, None);
     }
     inst.dispatch_ready_outputs();
-    0
 }
 
-fn release_capture_slot(inst: &DecoderInstance, frame_store: &LocalFrameStore, cap_index: u32) {
+pub(super) fn release_capture_slot(
+    inst: &DecoderInstance,
+    frame_store: &LocalFrameStore,
+    cap_index: u32,
+) {
     if cap_index == u32::MAX {
         let handles: Vec<u32> = {
             let mut st = inst.state.lock_unpoison();
@@ -327,28 +251,23 @@ fn release_capture_slot(inst: &DecoderInstance, frame_store: &LocalFrameStore, c
     }
 }
 
-async fn handle_read_frame(frame_store: &LocalFrameStore, data: &[u8], fds: Vec<OwnedFd>) -> i32 {
-    let Ok((req, _)) = VideoSlotReq::read_from_prefix(data) else {
-        return -libc::EINVAL;
-    };
-    let Some(dst_fd) = fds.into_iter().next() else {
-        return -libc::EINVAL;
-    };
-    let Some(frame) = frame_store.get(req.index_or_handle) else {
-        return -libc::ENOENT;
+pub(super) async fn read_stored_frame(
+    frame_store: &LocalFrameStore,
+    frame_handle: u32,
+    dst_fd: OwnedFd,
+) -> asl_dbus::Result<()> {
+    let Some(frame) = frame_store.get(frame_handle) else {
+        return Err(errno_to_dbus(Errno::ENOENT));
     };
     match tokio::task::spawn_blocking(move || frame.copy_nv12_to_fd(dst_fd.as_fd())).await {
-        Ok(Ok(_)) => 0,
+        Ok(Ok(_)) => Ok(()),
         Ok(Err(err)) => {
-            warn!("codec read_frame({:#x}) failed: {err}", req.index_or_handle);
-            -libc::EIO
+            warn!("codec read_frame({frame_handle:#x}) failed: {err}");
+            Err(errno_with_msg(Errno::EIO, err))
         }
         Err(err) => {
-            warn!(
-                "codec read_frame({:#x}) task failed: {err}",
-                req.index_or_handle
-            );
-            -libc::EIO
+            warn!("codec read_frame({frame_handle:#x}) task failed: {err}");
+            Err(errno_with_msg(Errno::EIO, err.to_string()))
         }
     }
 }

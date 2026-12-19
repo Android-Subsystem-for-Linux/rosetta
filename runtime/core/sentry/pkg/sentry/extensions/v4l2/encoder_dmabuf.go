@@ -277,7 +277,7 @@ func (e *encoderFD) registerOutputSlotLocked(s *encOutputSlot) error {
 	idx, sz := s.index, uint32(s.length)
 	client := e.client
 	e.mu.Unlock()
-	err := client.registerEncSlot(videoEncCmdRegisterOutputSlot, idx, sz, fd)
+	err := client.registerEncOutputSlot(idx, sz, fd)
 	obj.DecRef(context.Background())
 	e.mu.Lock()
 	if err != nil {
@@ -297,7 +297,7 @@ func (e *encoderFD) registerCaptureSlotLocked(s *encCaptureSlot) error {
 	idx, sz := s.index, uint32(s.length)
 	client := e.client
 	e.mu.Unlock()
-	err := client.registerEncSlot(videoEncCmdRegisterCaptureSlot, idx, sz, fd)
+	err := client.registerEncCaptureSlot(idx, sz, fd)
 	obj.DecRef(context.Background())
 	e.mu.Lock()
 	if err != nil {

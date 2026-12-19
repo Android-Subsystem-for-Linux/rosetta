@@ -10,7 +10,6 @@ dependencies = [
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-shim",
- "asl-abi-video",
 ]
 
 [[package]]
@@ -150,13 +149,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-abi-video"
-version = "0.1.0"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
 name = "asl-adrenotools"
 version = "0.1.0"
 dependencies = [
@@ -238,10 +230,12 @@ name = "asl-codec"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "asl-abi-video",
+ "asl-dbus",
+ "asl-dbus-contracts",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
+ "async-trait",
  "libc",
  "log",
  "ndk",
@@ -250,7 +244,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
- "zerocopy",
+ "zbus",
 ]
 
 [[package]]

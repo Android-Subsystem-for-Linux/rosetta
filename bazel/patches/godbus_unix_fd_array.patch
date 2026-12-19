@@ -1,0 +1,36 @@
+--- a/decoder.go
++++ b/decoder.go
+@@ -244,12 +244,19 @@ func (dec *decoder) decode(s string, depth int) any {
+ 		if int(idx) < len(dec.fds) {
+ 			return UnixFD(dec.fds[idx])
+ 		}
++		if len(dec.fds) > 0 {
++			panic(InvalidMessageError("invalid index for unix fd"))
++		}
+ 		return UnixFDIndex(idx)
+ 	case 'a':
+ 		if len(s) > 1 && s[1] == '{' {
+ 			ksig := s[2:3]
+ 			vsig := s[3 : len(s)-1]
+-			v := reflect.MakeMap(reflect.MapOf(typeFor(ksig), typeFor(vsig)))
++			valType := typeFor(vsig)
++			if vsig == "h" && len(dec.fds) > 0 {
++				valType = unixFDType
++			}
++			v := reflect.MakeMap(reflect.MapOf(typeFor(ksig), valType))
+ 			if depth >= 63 {
+ 				panic(FormatError("input exceeds container depth limit"))
+ 			}
+@@ -290,7 +297,11 @@ func (dec *decoder) decode(s string, depth int) any {
+ 			}
+ 			capacity /= s
+ 		}
+-		v := reflect.MakeSlice(reflect.SliceOf(typeFor(sig)), 0, capacity)
++		elemType := typeFor(sig)
++		if sig == "h" && (len(dec.fds) > 0 || length == 0) {
++			elemType = unixFDType
++		}
++		v := reflect.MakeSlice(reflect.SliceOf(elemType), 0, capacity)
+ 		// Even for empty arrays, the correct padding must be included
+ 		align := alignment(typeFor(s[1:]))
+ 		if len(s) > 1 && s[1] == '(' {

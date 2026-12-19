@@ -1,4 +1,4 @@
-//! Bidirectional `AF_UNIX` + `SOCK_SEQPACKET` host codec server (`<dataDir>/run/codec/video`)
+//! Peer-to-peer D-Bus host codec server (`dev.asl.Codec1` at `<dataDir>/run/codec/video`)
 //! uniting `/dev/video32` hardware decode, `/dev/video33` NDK hardware encode, shared local frame
 //! storage, cross-process persistent AHB pool leasing, per-owner instance quota, and idle tracking.
 
@@ -11,10 +11,34 @@ mod encoder_ops;
 
 use std::os::fd::OwnedFd;
 
-/// Framed outbound packet (plus optional `SCM_RIGHTS` FDs) queued onto a client writer task.
-pub struct OutboundPacket {
-    pub payload: Vec<u8>,
-    pub fds: Vec<OwnedFd>,
+use crate::protocol::{OutputReadyPayload, SourceChangePayload};
+
+/// Typed outbound D-Bus signal queued onto a client's signal pump task.
+pub enum CodecSignal {
+    InputDone {
+        buf_index: u32,
+        status: i32,
+    },
+    OutputReady {
+        payload: OutputReadyPayload,
+        fence: Option<OwnedFd>,
+    },
+    SourceChange(SourceChangePayload),
+    Eos,
+    Error {
+        error_name: String,
+    },
+    EncInputDone {
+        buf_index: u32,
+        status: i32,
+        release_fence: Option<OwnedFd>,
+    },
+    EncOutputReady {
+        cap_index: u32,
+        bytes_used: u32,
+        flags: u32,
+        pts_us: i64,
+    },
 }
 
 #[cfg(target_os = "android")]
@@ -26,12 +50,13 @@ mod android_server {
     use std::sync::{Arc, Mutex, OnceLock, Weak};
     use std::time::Duration;
 
+    use asl_dbus::{AuthMode, Errno, ErrnoError, P2pDbusServer};
+    use asl_dbus_contracts::codec::CODEC_OBJECT_PATH;
     use asl_media::ahb_pool::{AhbPoolReceiver, AndroidAhbTransport};
     use asl_media::egl_blitter::AhbCacheKey;
     use asl_ndk_compat::ahb::OwnedAhb;
     use log::{info, warn};
-    use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
-    use tokio::task::JoinHandle;
+    use tokio::sync::mpsc;
 
     use crate::ahb_inbox::AhbFrameInbox;
     use crate::decoder::bridge::{NativeVideoCommand, VideoCommandBridge};
@@ -40,15 +65,14 @@ mod android_server {
     use crate::protocol::{
         ColorMeta, NativeCodecEvent, NativeVideoCodecCap, NativeVideoEncoderCap,
         NativeVideoInputMeta, SourceChangePayload, VIDEO_INPUT_FLAG_CONFIG, VIDEO_INPUT_FLAG_EOS,
-        VIDEO_INPUT_FLAG_KEYFRAME, encode_evt_eos, encode_evt_error, encode_evt_input_done,
-        encode_evt_source_change,
+        VIDEO_INPUT_FLAG_KEYFRAME,
     };
     use crate::quota::{InstanceQuota, MAX_INSTANCES_PER_OWNER};
     use crate::store::{AhbLeaseBroker, LocalFrameStore};
     use crate::util::{MutexUnpoisonExt, pread_all_or_eof};
-    use asl_media::async_seqpacket::bind_async_listener;
 
-    use super::conn::{ServerShared, accept_loop};
+    use super::CodecSignal;
+    use super::conn::{CodecClientHandler, ServerShared};
 
     // Android MediaCodec.BUFFER_FLAG_* constants.
     const MC_FLAG_KEY_FRAME: i32 = 1;
@@ -56,14 +80,12 @@ mod android_server {
     const MC_FLAG_END_OF_STREAM: i32 = 4;
 
     pub struct CodecServer {
-        socket_path: PathBuf,
-        stop_tx: watch::Sender<bool>,
-        accept_task: AsyncMutex<Option<JoinHandle<()>>>,
+        dbus_server: P2pDbusServer,
         shared: Arc<ServerShared>,
     }
 
     impl CodecServer {
-        /// Starts the async `SOCK_SEQPACKET` codec server on the active Tokio runtime.
+        /// Starts the async P2P D-Bus codec server on the active Tokio runtime.
         pub fn start(
             socket_path: PathBuf,
             decoder_caps: Vec<NativeVideoCodecCap>,
@@ -71,8 +93,6 @@ mod android_server {
             bridge: Arc<VideoCommandBridge>,
             events_tx: mpsc::UnboundedSender<NativeCodecEvent>,
         ) -> Result<Self, String> {
-            let listener = bind_async_listener(&socket_path)?;
-
             let transport = Arc::new(AndroidAhbTransport);
             let frame_store = Arc::new(LocalFrameStore::new());
             let ahb_broker = Arc::new(AhbLeaseBroker::new(Arc::clone(&transport)));
@@ -89,6 +109,7 @@ mod android_server {
                 decoder_caps: Arc::new(decoder_caps),
                 encoder_caps: Arc::new(encoder_caps),
                 next_id: AtomicU64::new(1),
+                conn_seq: AtomicU64::new(1),
                 decoders,
                 encoders,
                 frame_store,
@@ -99,14 +120,22 @@ mod android_server {
                 quota,
             });
 
-            let (stop_tx, stop_rx) = watch::channel(false);
-            let accept_task = tokio::spawn(accept_loop(listener, stop_rx, Arc::clone(&shared)));
-
-            info!("CodecServer listening on {}", socket_path.display());
-            Ok(Self {
+            let display_path = socket_path.display().to_string();
+            let handler = Arc::new(CodecClientHandler {
+                shared: Arc::clone(&shared),
+            });
+            let dbus_server = P2pDbusServer::start(
                 socket_path,
-                stop_tx,
-                accept_task: AsyncMutex::new(Some(accept_task)),
+                AuthMode::External,
+                CODEC_OBJECT_PATH,
+                &tokio::runtime::Handle::current(),
+                handler,
+            )
+            .map_err(|e| format!("start CodecServer P2P D-Bus {display_path}: {e}"))?;
+
+            info!("CodecServer P2P D-Bus listening on {display_path}");
+            Ok(Self {
+                dbus_server,
                 shared,
             })
         }
@@ -150,7 +179,10 @@ mod android_server {
                     dst.len()
                 );
                 if let Some(buf_idx) = input.buf_index {
-                    inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EINVAL), Vec::new());
+                    inst.send_signal(CodecSignal::InputDone {
+                        buf_index: buf_idx,
+                        status: -libc::EINVAL,
+                    });
                 }
                 return None;
             }
@@ -158,7 +190,10 @@ mod android_server {
             let copy_len = input.len as usize;
             let Some(ref fd) = input.fd else {
                 if let Some(buf_idx) = input.buf_index {
-                    inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EINVAL), Vec::new());
+                    inst.send_signal(CodecSignal::InputDone {
+                        buf_index: buf_idx,
+                        status: -libc::EINVAL,
+                    });
                 }
                 return None;
             };
@@ -171,7 +206,10 @@ mod android_server {
                     }
                 };
             if let Some(buf_idx) = input.buf_index {
-                inst.send_msg(&encode_evt_input_done(buf_idx, status), Vec::new());
+                inst.send_signal(CodecSignal::InputDone {
+                    buf_index: buf_idx,
+                    status,
+                });
             }
             if status != 0 {
                 return None;
@@ -236,7 +274,7 @@ mod android_server {
                     st.take_ready_eos()
                 };
                 if emit_now {
-                    inst.send_msg(&encode_evt_eos(), Vec::new());
+                    inst.send_signal(CodecSignal::Eos);
                 }
                 return;
             }
@@ -302,7 +340,7 @@ mod android_server {
                     transfer: color_transfer.max(0) as u32,
                     range: color_range.max(0) as u32,
                 };
-                encode_evt_source_change(&SourceChangePayload {
+                SourceChangePayload {
                     width: st.width as u32,
                     height: st.height as u32,
                     crop_left: st.crop_left as u32,
@@ -312,9 +350,9 @@ mod android_server {
                     fourcc: st.fourcc,
                     color: st.color,
                     min_capture_bufs: 4,
-                })
+                }
             };
-            inst.send_msg(&payload, Vec::new());
+            inst.send_signal(CodecSignal::SourceChange(payload));
         }
 
         pub fn on_error(&self, decoder_id: u64, generation: u64, reason: &str) {
@@ -325,7 +363,9 @@ mod android_server {
                 return;
             }
             warn!("video decoder {decoder_id} MediaCodec error: {reason}");
-            inst.send_msg(&encode_evt_error(-libc::EIO), Vec::new());
+            inst.send_signal(CodecSignal::Error {
+                error_name: ErrnoError::from(Errno::EIO).error_name().to_owned(),
+            });
         }
 
         pub fn on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
@@ -347,7 +387,10 @@ mod android_server {
                 buf_idx
             };
             if let Some(buf_idx) = removed_buf_idx {
-                inst.send_msg(&encode_evt_input_done(buf_idx, -libc::EIO), Vec::new());
+                inst.send_signal(CodecSignal::InputDone {
+                    buf_index: buf_idx,
+                    status: -libc::EIO,
+                });
             }
             inst.dispatch_ready_inputs();
         }
@@ -375,24 +418,20 @@ mod android_server {
                 st.take_ready_eos()
             };
             if emit_eos {
-                inst.send_msg(&encode_evt_eos(), Vec::new());
+                inst.send_signal(CodecSignal::Eos);
             }
             inst.dispatch_ready_outputs();
         }
 
         pub async fn shutdown(&self) {
             const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-            let _ = self.stop_tx.send(true);
             self.shared.ahb_inbox.close();
-
-            if let Some(mut handle) = self.accept_task.lock().await.take()
-                && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
-                    .await
-                    .is_err()
+            if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.dbus_server.shutdown())
+                .await
+                .is_err()
             {
+                warn!("CodecServer P2P D-Bus shutdown timed out");
                 self.shared.bridge.close();
-                handle.abort();
-                let _ = handle.await;
             }
 
             let active_decoders: Vec<Arc<DecoderInstance>> = self
@@ -430,17 +469,14 @@ mod android_server {
 
             self.shared.bridge.close();
             self.shared.quota.close_events();
-            let _ = std::fs::remove_file(&self.socket_path);
         }
     }
 
     impl Drop for CodecServer {
         fn drop(&mut self) {
-            let _ = self.stop_tx.send(true);
             self.shared.ahb_inbox.close();
             self.shared.bridge.close();
             self.shared.quota.close_events();
-            let _ = std::fs::remove_file(&self.socket_path);
         }
     }
 

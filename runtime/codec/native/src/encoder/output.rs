@@ -16,10 +16,10 @@ use crate::encoder::format::compose_encoder_output;
 use crate::encoder::ndk_codec::{EncoderCallbackEvent, OwnedMediaCodec};
 use crate::protocol::{
     ENC_OUTPUT_FLAG_CODEC_CONFIG, ENC_OUTPUT_FLAG_EOS, ENC_OUTPUT_FLAG_KEYFRAME,
-    encode_enc_evt_output_ready, encode_evt_eos, encode_evt_error,
 };
-use crate::server::OutboundPacket;
+use crate::server::CodecSignal;
 use crate::util::MutexUnpoisonExt;
+use asl_dbus::{Errno, ErrnoError};
 
 /// Pre-registered writable `V4L2_MEMORY_MMAP` encoder bitstream capture slot.
 pub struct RegisteredCaptureSlot {
@@ -52,13 +52,13 @@ pub async fn run_output_task(
     prepend_sps_pps: bool,
     mut cb_rx: mpsc::UnboundedReceiver<EncoderCallbackEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<OutputTaskCmd>,
-    out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    signal_tx: mpsc::UnboundedSender<CodecSignal>,
 ) {
     let mut state = OutputLoopState {
         encoder_id,
         codec,
         prepend_sps_pps,
-        out_tx,
+        signal_tx,
         cached_csd: Vec::new(),
         ready_outputs: VecDeque::new(),
         queued_captures: VecDeque::new(),
@@ -108,7 +108,7 @@ struct OutputLoopState {
     encoder_id: u64,
     codec: Arc<OwnedMediaCodec>,
     prepend_sps_pps: bool,
-    out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    signal_tx: mpsc::UnboundedSender<CodecSignal>,
     cached_csd: Vec<u8>,
     ready_outputs: VecDeque<ReadyBitstream>,
     queued_captures: VecDeque<QueuedCapture>,
@@ -121,10 +121,7 @@ impl OutputLoopState {
     fn maybe_emit_eos(&mut self) {
         if self.eos_pending && self.ready_outputs.is_empty() && !self.eos_sent {
             self.eos_sent = true;
-            let _ = self.out_tx.send(OutboundPacket {
-                payload: encode_evt_eos().to_vec(),
-                fds: Vec::new(),
-            });
+            let _ = self.signal_tx.send(CodecSignal::Eos);
         }
     }
 
@@ -184,9 +181,8 @@ impl OutputLoopState {
                     "encoder {} async AMediaCodec error (status={status}, action={action_code}): {detail}",
                     self.encoder_id
                 );
-                let _ = self.out_tx.send(OutboundPacket {
-                    payload: encode_evt_error(-libc::EIO).to_vec(),
-                    fds: Vec::new(),
+                let _ = self.signal_tx.send(CodecSignal::Error {
+                    error_name: ErrnoError::from(Errno::EIO).error_name().to_owned(),
                 });
             }
         }
@@ -239,11 +235,11 @@ impl OutputLoopState {
             };
             self.codec.release_output_buffer(out.index);
 
-            let payload =
-                encode_enc_evt_output_ready(cap.cap_index, written as u32, wire_flags, out.pts_us);
-            let _ = self.out_tx.send(OutboundPacket {
-                payload: payload.to_vec(),
-                fds: Vec::new(),
+            let _ = self.signal_tx.send(CodecSignal::EncOutputReady {
+                cap_index: cap.cap_index,
+                bytes_used: written as u32,
+                flags: wire_flags,
+                pts_us: out.pts_us,
             });
         }
         self.maybe_emit_eos();

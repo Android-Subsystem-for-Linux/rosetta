@@ -1,26 +1,20 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
-abi_go_bindings(
-    name = "video_abi_generated",
-    out = "video_abi_generated.go",
-    args = ["video-go"],
-    generator = "//tools/abi-codegen",
-)
-
 dbus_go_bindings(
-    name = "camera_dbus_generated",
-    out = "camera_dbus_generated.go",
-    interfaces = ["camera"],
+    name = "v4l2_dbus_generated",
+    out = "v4l2_dbus_generated.go",
+    interfaces = [
+        "camera",
+        "codec",
+    ],
     introspector = "//contracts/dbus:dbus_introspect",
     pkg = "v4l2",
     strip_prefix = "dev.asl.",
 )
 
 _V4L2_SRCS = [
-    ":video_abi_generated",
     "camera.go",
     "camera_client.go",
     "camera_ioctl.go",
@@ -52,7 +46,7 @@ go_stateify(
 go_library(
     name = "v4l2",
     srcs = _V4L2_SRCS + [
-        ":camera_dbus_generated",
+        ":v4l2_dbus_generated",
         ":v4l2_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2",

@@ -820,6 +820,11 @@ go_deps.gazelle_override(
     path = "github.com/moby/buildkit",
 )
 go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
+    path = "github.com/godbus/dbus/v5",
+)
+go_deps.module_override(
     patch_cmds = [
         "printf '\\nexports_files([\"seq.go.support\"])\\n' >> bind/BUILD.bazel",
         "printf '\\nexports_files([\"Seq.java\", \"seq_android.c.support\", \"seq_android.go.support\", \"seq_android.h\"])\\n' >> bind/java/BUILD.bazel",
@@ -945,7 +950,6 @@ crate.from_cargo(
         "//contracts/abi/input:Cargo.toml",
         "//contracts/abi/kms:Cargo.toml",
         "//contracts/abi/shim:Cargo.toml",
-        "//contracts/abi/video:Cargo.toml",
         "//contracts/dbus:Cargo.toml",
         "//framework/adrenotools:Cargo.toml",
         "//framework/bluez:Cargo.toml",

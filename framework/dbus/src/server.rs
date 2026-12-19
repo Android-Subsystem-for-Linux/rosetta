@@ -52,6 +52,15 @@ pub trait ClientHandler: Send + Sync + 'static {
     /// Constructs the per-connection D-Bus interface and opaque session guard before handshake.
     fn on_accept(&self, stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard);
 
+    /// Peer-credential-aware variant of [`Self::on_accept`]; defaults to [`Self::on_accept`].
+    fn on_accept_with_peer(
+        &self,
+        stop_rx: watch::Receiver<bool>,
+        _peer_pid: Option<u32>,
+    ) -> (Self::Iface, Self::Guard) {
+        self.on_accept(stop_rx)
+    }
+
     /// Invoked once the P2P D-Bus handshake completes.
     fn on_connected(&self, _guard: &mut Self::Guard, _conn: Connection) {}
 
@@ -184,10 +193,15 @@ async fn serve_client<H: ClientHandler>(
     mut stop_rx: watch::Receiver<bool>,
     handler: Arc<H>,
 ) {
+    let peer_pid = stream
+        .peer_cred()
+        .ok()
+        .and_then(|cred| cred.pid())
+        .and_then(|pid| u32::try_from(pid).ok());
     let Ok(std_stream) = stream.into_std() else {
         return;
     };
-    let (iface, mut guard) = handler.on_accept(stop_rx.clone());
+    let (iface, mut guard) = handler.on_accept_with_peer(stop_rx.clone(), peer_pid);
     let builder = zbus::connection::Builder::unix_stream(std_stream)
         .server(Guid::generate())
         .p2p()

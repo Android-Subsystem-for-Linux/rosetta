@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -256,10 +255,3 @@ func put64(b []byte, off int, v uint64) { binary.LittleEndian.PutUint64(b[off:of
 func putI64(b []byte, off int, v int64) { binary.LittleEndian.PutUint64(b[off:off+8], uint64(v)) }
 
 func pageRoundUp(size uint64) (uint64, bool) { return hostdev.PageRoundUp(size) }
-
-func errnoToError(status int32) error {
-	if status >= 0 {
-		return nil
-	}
-	return unix.Errno(-status)
-}

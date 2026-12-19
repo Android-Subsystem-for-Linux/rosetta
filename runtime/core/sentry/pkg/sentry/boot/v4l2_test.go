@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	"github.com/godbus/dbus/v5"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -44,6 +46,8 @@ type mockVideoServer struct {
 	hasEncoder bool
 
 	mu                 sync.Mutex
+	pendingCap         map[*dbusmock.Conn]uint32
+	pendingEncCap      map[*dbusmock.Conn]uint32
 	encInputs          int
 	lastEncKind        uint32
 	lastEncPeerChannel uint64
@@ -55,195 +59,132 @@ type mockVideoServer struct {
 func startMockVideoServer(t *testing.T, sockPath string, hasDecoder, hasEncoder bool) *mockVideoServer {
 	t.Helper()
 	s := &mockVideoServer{
-		sockPath:   sockPath,
-		hasDecoder: hasDecoder,
-		hasEncoder: hasEncoder,
+		sockPath:      sockPath,
+		hasDecoder:    hasDecoder,
+		hasEncoder:    hasEncoder,
+		pendingCap:    make(map[*dbusmock.Conn]uint32),
+		pendingEncCap: make(map[*dbusmock.Conn]uint32),
 	}
-	startSeqpacketMockServer(t, sockPath, s.serveConn)
+	dbusmock.Start(t, sockPath, s.handleDbus)
 	return s
 }
 
-func (s *mockVideoServer) serveConn(fd int) {
-	buf := make([]byte, 4096)
-	oob := make([]byte, unix.CmsgSpace(4*4))
-	var pendingCap, pendingEncCap uint32
-	hasCap, hasEncCap := false, false
-	for {
-		n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
-		for _, rfd := range rfds {
-			_ = unix.Close(rfd)
+func (s *mockVideoServer) handleDbus(conn *dbusmock.Conn, _, member string, body []any) ([]any, *dbus.Error) {
+	switch member {
+	case "QueryCaps":
+		type decCap struct {
+			CodecID, MaxWidth, MaxHeight, Flags uint32
 		}
-		if err != nil || n < 8 {
-			return
+		if !s.hasDecoder {
+			return []any{[]decCap{}}, nil
 		}
-		op := binary.LittleEndian.Uint32(buf[0:4])
-		seq := binary.LittleEndian.Uint32(buf[4:8])
-		switch op {
-		case 0x0501: // VIDEO_CMD_QUERY_CAPS
-			s.replyDecCaps(fd, seq)
-		case 0x0521: // VIDEO_ENC_CMD_QUERY_CAPS
-			s.replyEncCaps(fd, seq)
-		case 0x0512: // VIDEO_CMD_ATTACH_AHB_PRODUCER
-			var resp [24]byte
-			binary.LittleEndian.PutUint32(resp[0:4], 0x3510)
-			binary.LittleEndian.PutUint32(resp[4:8], seq)
-			binary.LittleEndian.PutUint64(resp[16:24], 77)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case 0x0502, 0x0506, 0x0509, 0x0522, 0x0523, 0x0524, 0x0527, 0x0529, 0x052A:
-			sendMockVideoOK(fd, seq)
-		case 0x0503: // VIDEO_CMD_QUEUE_INPUT
-			s.handleDecQueueInput(fd, buf[:n], pendingCap, &hasCap)
-		case 0x0504: // VIDEO_CMD_QUEUE_CAPTURE
-			pendingCap = binary.LittleEndian.Uint32(buf[8:12])
-			hasCap = true
-		case 0x0507, 0x0528: // VIDEO_CMD_DRAIN, VIDEO_ENC_CMD_DRAIN
-			sendMockVideoOK(fd, seq)
-			var eos [8]byte
-			binary.LittleEndian.PutUint32(eos[0:4], 0x4504)
-			_ = unix.Sendmsg(fd, eos[:], nil, nil, 0)
-		case 0x0525: // VIDEO_ENC_CMD_QUEUE_INPUT
-			s.handleEncQueueInput(fd, buf[:n], pendingEncCap, &hasEncCap)
-		case 0x0526: // VIDEO_ENC_CMD_QUEUE_CAPTURE
-			pendingEncCap = binary.LittleEndian.Uint32(buf[8:12])
-			hasEncCap = true
+		return []any{[]decCap{{CodecID: 1, MaxWidth: 3840, MaxHeight: 2160}}}, nil
+	case "EncQueryCaps":
+		type encCap struct {
+			CodecID, MaxWidth, MaxHeight, MinWidth, MinHeight, WidthAlign, HeightAlign, MaxBitrate, MaxFPS, Flags uint32
 		}
+		if !s.hasEncoder {
+			return []any{[]encCap{}}, nil
+		}
+		return []any{[]encCap{{
+			CodecID: 1, MaxWidth: 3840, MaxHeight: 2160,
+			MinWidth: 128, MinHeight: 128, WidthAlign: 16, HeightAlign: 16,
+			MaxBitrate: 50_000_000, MaxFPS: 60, Flags: 3,
+		}}}, nil
+	case "AttachAhbProducer":
+		return []any{uint64(77)}, nil
+	case "Create", "Flush", "Destroy", "ReleaseCapture",
+		"EncCreate", "EncRegisterOutputSlot", "EncRegisterCaptureSlot",
+		"EncSetParams", "EncFlush", "EncDestroy":
+		return nil, nil
+	case "QueueCapture":
+		capIdx, _ := body[0].(uint32)
+		s.mu.Lock()
+		s.pendingCap[conn] = capIdx
+		s.mu.Unlock()
+		return nil, nil
+	case "QueueInput":
+		bufIdx, _ := body[0].(uint32)
+		ptsUs, _ := body[4].(int64)
+		s.mu.Lock()
+		capIdx, hasCap := s.pendingCap[conn]
+		if hasCap {
+			delete(s.pendingCap, conn)
+		}
+		s.mu.Unlock()
+		go s.emitDecOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
+		return nil, nil
+	case "Drain", "EncDrain":
+		go func() {
+			_ = conn.Emit(dbus.ObjectPath("/dev/asl/Codec"), "dev.asl.Codec1", "Eos")
+		}()
+		return nil, nil
+	case "EncQueueCapture":
+		capIdx, _ := body[0].(uint32)
+		s.mu.Lock()
+		s.pendingEncCap[conn] = capIdx
+		s.mu.Unlock()
+		return nil, nil
+	case "EncQueueInput":
+		bufIdx, _ := body[0].(uint32)
+		ptsUs, _ := body[8].(int64)
+		s.mu.Lock()
+		s.encInputs++
+		s.lastEncKind, _ = body[1].(uint32)
+		s.lastEncPeerChannel, _ = body[10].(uint64)
+		s.lastEncPoolID, _ = body[11].(uint64)
+		s.lastEncBufID, _ = body[12].(uint64)
+		s.lastEncGeneration, _ = body[13].(uint64)
+		capIdx, hasCap := s.pendingEncCap[conn]
+		if hasCap {
+			delete(s.pendingEncCap, conn)
+		}
+		s.mu.Unlock()
+		go s.emitEncOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
+		return nil, nil
+	default:
+		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
 	}
 }
 
-func sendMockVideoOK(fd int, seq uint32) {
-	var resp [16]byte
-	binary.LittleEndian.PutUint32(resp[0:4], 0x3500)
-	binary.LittleEndian.PutUint32(resp[4:8], seq)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-}
-
-func (s *mockVideoServer) replyDecCaps(fd int, seq uint32) {
-	if !s.hasDecoder {
-		var resp [16]byte
-		binary.LittleEndian.PutUint32(resp[0:4], 0x3501)
-		binary.LittleEndian.PutUint32(resp[4:8], seq)
-		_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+func (s *mockVideoServer) emitDecOutput(conn *dbusmock.Conn, bufIdx uint32, ptsUs int64, capIdx uint32, hasCap bool) {
+	const path = dbus.ObjectPath("/dev/asl/Codec")
+	const iface = "dev.asl.Codec1"
+	_ = conn.Emit(path, iface, "InputDone", bufIdx, int32(0))
+	_ = conn.Emit(
+		path, iface, "SourceChange",
+		uint32(1280), uint32(720),
+		uint32(0), uint32(0), uint32(1280), uint32(720),
+		uint32(0x3231564e), uint32(0), uint32(0), uint32(0), uint32(6),
+	)
+	if !hasCap {
 		return
 	}
-	var resp [32]byte
-	binary.LittleEndian.PutUint32(resp[0:4], 0x3501)
-	binary.LittleEndian.PutUint32(resp[4:8], seq)
-	binary.LittleEndian.PutUint32(resp[8:12], 1)
-	binary.LittleEndian.PutUint32(resp[16:20], 1) // H264
-	binary.LittleEndian.PutUint32(resp[20:24], 3840)
-	binary.LittleEndian.PutUint32(resp[24:28], 2160)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-}
-
-func (s *mockVideoServer) replyEncCaps(fd int, seq uint32) {
-	if !s.hasEncoder {
-		var resp [16]byte
-		binary.LittleEndian.PutUint32(resp[0:4], 0x3521)
-		binary.LittleEndian.PutUint32(resp[4:8], seq)
-		_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		return
-	}
-	var resp [56]byte
-	binary.LittleEndian.PutUint32(resp[0:4], 0x3521)
-	binary.LittleEndian.PutUint32(resp[4:8], seq)
-	binary.LittleEndian.PutUint32(resp[8:12], 1)
-	binary.LittleEndian.PutUint32(resp[16:20], 1)          // H264
-	binary.LittleEndian.PutUint32(resp[20:24], 3840)       // max_width
-	binary.LittleEndian.PutUint32(resp[24:28], 2160)       // max_height
-	binary.LittleEndian.PutUint32(resp[28:32], 128)        // min_width
-	binary.LittleEndian.PutUint32(resp[32:36], 128)        // min_height
-	binary.LittleEndian.PutUint32(resp[36:40], 16)         // width_alignment
-	binary.LittleEndian.PutUint32(resp[40:44], 16)         // height_alignment
-	binary.LittleEndian.PutUint32(resp[44:48], 50_000_000) // max_bitrate
-	binary.LittleEndian.PutUint32(resp[48:52], 60)         // max_fps
-	binary.LittleEndian.PutUint32(resp[52:56], 3)          // CBR | VBR
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-}
-
-func (s *mockVideoServer) handleDecQueueInput(fd int, msg []byte, pendingCap uint32, hasCap *bool) {
-	bufIdx := binary.LittleEndian.Uint32(msg[8:12])
-	ptsUs := int64(binary.LittleEndian.Uint64(msg[24:32]))
-	var done [16]byte
-	binary.LittleEndian.PutUint32(done[0:4], 0x4501)
-	binary.LittleEndian.PutUint32(done[8:12], bufIdx)
-	_ = unix.Sendmsg(fd, done[:], nil, nil, 0)
-
-	var sc [52]byte
-	binary.LittleEndian.PutUint32(sc[0:4], 0x4503)
-	binary.LittleEndian.PutUint32(sc[8:12], 1280)
-	binary.LittleEndian.PutUint32(sc[12:16], 720)
-	binary.LittleEndian.PutUint32(sc[24:28], 1280)
-	binary.LittleEndian.PutUint32(sc[28:32], 720)
-	binary.LittleEndian.PutUint32(sc[32:36], 0x3231564e)
-	binary.LittleEndian.PutUint32(sc[48:52], 6)
-	_ = unix.Sendmsg(fd, sc[:], nil, nil, 0)
-
-	if *hasCap {
-		sendMockOutputReady(fd, pendingCap, ptsUs, pendingCap == 1)
-		*hasCap = false
-	}
-}
-
-func (s *mockVideoServer) handleEncQueueInput(fd int, msg []byte, pendingCap uint32, hasCap *bool) {
-	if len(msg) < 88 {
-		return
-	}
-	bufIdx := binary.LittleEndian.Uint32(msg[8:12])
-	ptsUs := int64(binary.LittleEndian.Uint64(msg[40:48]))
-	s.mu.Lock()
-	s.encInputs++
-	s.lastEncKind = binary.LittleEndian.Uint32(msg[12:16])
-	s.lastEncPeerChannel = binary.LittleEndian.Uint64(msg[56:64])
-	s.lastEncPoolID = binary.LittleEndian.Uint64(msg[64:72])
-	s.lastEncBufID = binary.LittleEndian.Uint64(msg[72:80])
-	s.lastEncGeneration = binary.LittleEndian.Uint64(msg[80:88])
-	s.mu.Unlock()
-
-	var done [24]byte
-	binary.LittleEndian.PutUint32(done[0:4], 0x4521)
-	binary.LittleEndian.PutUint32(done[8:12], bufIdx)
-	_ = unix.Sendmsg(fd, done[:], nil, nil, 0)
-
-	if *hasCap {
-		var out [32]byte
-		binary.LittleEndian.PutUint32(out[0:4], 0x4522)
-		binary.LittleEndian.PutUint32(out[8:12], pendingCap)
-		binary.LittleEndian.PutUint32(out[12:16], 64)
-		binary.LittleEndian.PutUint32(out[16:20], 1) // KEYFRAME
-		binary.LittleEndian.PutUint64(out[24:32], uint64(ptsUs))
-		_ = unix.Sendmsg(fd, out[:], nil, nil, 0)
-		*hasCap = false
-	}
-}
-
-func sendMockOutputReady(fd int, capIndex uint32, ptsUs int64, withFence bool) {
-	var out [112]byte
-	binary.LittleEndian.PutUint32(out[0:4], 0x4502)
-	binary.LittleEndian.PutUint32(out[8:12], capIndex)
-	binary.LittleEndian.PutUint32(out[12:16], 0xC0000001+capIndex)
-	binary.LittleEndian.PutUint32(out[16:20], 1280)
-	binary.LittleEndian.PutUint32(out[20:24], 720)
-	binary.LittleEndian.PutUint32(out[24:28], 1280)
-	binary.LittleEndian.PutUint32(out[28:32], 1280)
-	binary.LittleEndian.PutUint32(out[32:36], 1280*720)
-	binary.LittleEndian.PutUint32(out[36:40], 0x3231564e)
-	binary.LittleEndian.PutUint64(out[40:48], uint64(ptsUs))
-	binary.LittleEndian.PutUint32(out[60:64], 1280)
-	binary.LittleEndian.PutUint32(out[64:68], 720)
-	binary.LittleEndian.PutUint64(out[88:96], 1)
-	binary.LittleEndian.PutUint64(out[96:104], uint64(capIndex+1))
-	binary.LittleEndian.PutUint64(out[104:112], 1)
-	if withFence {
-		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
-		if err != nil {
-			return
+	dims := []uint32{1280, 720, 1280, 1280, 1280 * 720}
+	crop := []uint32{0, 0, 1280, 720}
+	color := []uint32{0, 0, 0}
+	ahb := []uint64{1, uint64(capIdx + 1), 1}
+	var fence []dbus.UnixFD
+	if capIdx == 1 {
+		if efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK); err == nil {
+			defer func() { _ = unix.Close(efd) }()
+			fence = []dbus.UnixFD{dbus.UnixFD(efd)}
 		}
-		defer func() { _ = unix.Close(efd) }()
-		binary.LittleEndian.PutUint32(out[80:84], 1)
-		_ = unix.Sendmsg(fd, out[:], unix.UnixRights(efd), nil, 0)
-		return
 	}
-	_ = unix.Sendmsg(fd, out[:], nil, nil, 0)
+	_ = conn.Emit(
+		path, iface, "OutputReady",
+		capIdx, uint32(0xC0000001+capIdx), uint32(0x3231564e), ptsUs, uint32(0),
+		dims, crop, color, ahb, fence,
+	)
+}
+
+func (s *mockVideoServer) emitEncOutput(conn *dbusmock.Conn, bufIdx uint32, ptsUs int64, capIdx uint32, hasCap bool) {
+	const path = dbus.ObjectPath("/dev/asl/Codec")
+	const iface = "dev.asl.Codec1"
+	_ = conn.Emit(path, iface, "EncInputDone", bufIdx, int32(0), []dbus.UnixFD{})
+	if hasCap {
+		_ = conn.Emit(path, iface, "EncOutputReady", capIdx, uint32(64), uint32(1), ptsUs)
+	}
 }
 
 func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {

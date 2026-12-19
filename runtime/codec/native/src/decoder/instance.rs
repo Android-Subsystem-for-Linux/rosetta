@@ -12,11 +12,9 @@ use tokio::sync::mpsc;
 
 use crate::decoder::bridge::{NativeVideoCommand, VideoCommandBridge};
 use crate::decoder::reader::DecoderImageReader;
-use crate::protocol::{
-    ColorMeta, OutputReadyPayload, encode_evt_eos, encode_evt_input_done, encode_evt_output_ready,
-};
+use crate::protocol::{ColorMeta, OutputReadyPayload};
 use crate::quota::InstancePermit;
-use crate::server::OutboundPacket;
+use crate::server::CodecSignal;
 use crate::store::{AhbLeaseBroker, LocalFrameStore, StoredFrame, StoredFrameMeta};
 use crate::util::MutexUnpoisonExt;
 
@@ -102,7 +100,7 @@ pub struct DecoderInstance {
     pub id: u64,
     pub reader: DecoderImageReader,
     pub in_flight_images: Arc<AtomicUsize>,
-    pub out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    pub signal_tx: mpsc::UnboundedSender<CodecSignal>,
     pub state: Mutex<DecoderState>,
     pub bridge: Arc<VideoCommandBridge>,
     pub frame_store: Arc<LocalFrameStore>,
@@ -110,16 +108,9 @@ pub struct DecoderInstance {
 }
 
 impl DecoderInstance {
-    pub fn send_msg(&self, payload: &[u8], fds: Vec<OwnedFd>) {
-        if self
-            .out_tx
-            .send(OutboundPacket {
-                payload: payload.to_vec(),
-                fds,
-            })
-            .is_err()
-        {
-            debug!("video decoder {}: client outbound channel closed", self.id);
+    pub fn send_signal(&self, sig: CodecSignal) {
+        if self.signal_tx.send(sig).is_err() {
+            debug!("video decoder {}: client signal channel closed", self.id);
         }
     }
 
@@ -267,36 +258,37 @@ impl DecoderInstance {
             let [cl, ct, cr, cb] = frame_meta.crop;
             let img_crop_w = (cr - cl).max(1) as u32;
             let img_crop_h = (cb - ct).max(1) as u32;
-            let payload = encode_evt_output_ready(&OutputReadyPayload {
-                cap_index: awaiting.cap_index,
-                frame_handle: slot.frame_handle,
-                width: frame_meta.width,
-                height: frame_meta.height,
-                stride_y: slot.stride_y,
-                stride_uv: slot.stride_uv,
-                uv_offset: slot.uv_offset,
-                fourcc,
-                pts_us: awaiting.pts_us,
-                flags: awaiting.flags,
-                crop_left: crop_meta.0.max(0) as u32,
-                crop_top: crop_meta.1.max(0) as u32,
-                crop_width: if crop_meta.2 > 0 {
-                    crop_meta.2 as u32
-                } else {
-                    img_crop_w
+            self.send_signal(CodecSignal::OutputReady {
+                payload: OutputReadyPayload {
+                    cap_index: awaiting.cap_index,
+                    frame_handle: slot.frame_handle,
+                    width: frame_meta.width,
+                    height: frame_meta.height,
+                    stride_y: slot.stride_y,
+                    stride_uv: slot.stride_uv,
+                    uv_offset: slot.uv_offset,
+                    fourcc,
+                    pts_us: awaiting.pts_us,
+                    flags: awaiting.flags,
+                    crop_left: crop_meta.0.max(0) as u32,
+                    crop_top: crop_meta.1.max(0) as u32,
+                    crop_width: if crop_meta.2 > 0 {
+                        crop_meta.2 as u32
+                    } else {
+                        img_crop_w
+                    },
+                    crop_height: if crop_meta.3 > 0 {
+                        crop_meta.3 as u32
+                    } else {
+                        img_crop_h
+                    },
+                    color,
+                    pool_id: slot.pool_id,
+                    buf_id: slot.buf_id,
+                    generation: slot.generation,
                 },
-                crop_height: if crop_meta.3 > 0 {
-                    crop_meta.3 as u32
-                } else {
-                    img_crop_h
-                },
-                color,
-                has_fence: slot.fence.is_some(),
-                pool_id: slot.pool_id,
-                buf_id: slot.buf_id,
-                generation: slot.generation,
+                fence: slot.fence,
             });
-            self.send_msg(&payload, slot.fence.into_iter().collect());
         }
 
         let emit_eos = {
@@ -305,7 +297,7 @@ impl DecoderInstance {
             st.take_ready_eos()
         };
         if emit_eos {
-            self.send_msg(&encode_evt_eos(), Vec::new());
+            self.send_signal(CodecSignal::Eos);
         }
     }
 
@@ -393,7 +385,10 @@ impl DecoderInstance {
             (st.generation, drained)
         };
         for idx in drained_inputs {
-            self.send_msg(&encode_evt_input_done(idx, 0), Vec::new());
+            self.send_signal(CodecSignal::InputDone {
+                buf_index: idx,
+                status: 0,
+            });
         }
         if let Err(err) = self
             .bridge
