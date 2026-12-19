@@ -27,7 +27,6 @@ import (
 	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/rand"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/loader"
@@ -73,15 +72,14 @@ func initProcessGlobals() error {
 	return initGlobal.err
 }
 
-// configureTotalMemory mirrors runsc's boot memory setup: tmpfs derives its
-// default size limit from physical RAM, while /proc/meminfo and sysinfo report
-// host RAM capped by the container's OCI memory limit when set.
+// configureTotalMemory mirrors runsc's boot memory setup: /proc/meminfo,
+// sysinfo(2), and tmpfs default limits derive total RAM from host RAM capped
+// by the container's OCI memory limit when set.
 func configureTotalMemory(spec *specs.Spec) error {
 	totalHostMem, err := hostos.TotalSystemMemory()
 	if err != nil {
 		return fmt.Errorf("boot: 宿主机总内存: %w", err)
 	}
-	tmpfs.SetTotalHostMem(totalHostMem)
 	totalMem := totalHostMem
 	if spec.Linux != nil && spec.Linux.Resources != nil && spec.Linux.Resources.Memory != nil &&
 		spec.Linux.Resources.Memory.Limit != nil && *spec.Linux.Resources.Memory.Limit > 0 {

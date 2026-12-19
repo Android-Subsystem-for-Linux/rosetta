@@ -20,7 +20,6 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostos"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -331,7 +330,6 @@ func TestTotalMemoryReporting(t *testing.T) {
 	t.Cleanup(func() {
 		usage.MinimumTotalMemoryBytes = origMin
 		usage.MaximumTotalMemoryBytes = origMax
-		tmpfs.SetTotalHostMem(0)
 	})
 	hostMem, err := hostos.TotalSystemMemory()
 	if err != nil {

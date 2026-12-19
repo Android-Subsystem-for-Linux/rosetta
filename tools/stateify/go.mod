@@ -4,4 +4,4 @@ go 1.27.5
 
 tool gvisor.dev/gvisor/tools/go_stateify
 
-require gvisor.dev/gvisor v0.0.0-20261208024649-78acc7acc9a0 // indirect
+require gvisor.dev/gvisor v0.0.0-20261214205152-f1cf95c55505 // indirect

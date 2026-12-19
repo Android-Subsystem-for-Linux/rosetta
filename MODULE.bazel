@@ -726,10 +726,10 @@ gvisor_upstream = use_extension("//bazel/overlays:gvisor_upstream.bzl", "gvisor_
 gvisor_upstream.tests(
     name = "gvisor_upstream_tests",
     bazel_version = "9.3.3",
-    commit = "78acc7acc9a0a988c2326cef75bda80f69c59723",
-    release = "release-20261207.0",
-    strip_prefix = "gvisor-78acc7acc9a0a988c2326cef75bda80f69c59723",
-    url = "https://github.com/google/gvisor/archive/78acc7acc9a0a988c2326cef75bda80f69c59723.tar.gz",
+    commit = "f1cf95c55505de6f1f4b4d6601f49f00c580a153",
+    release = "release-20261214.0",
+    strip_prefix = "gvisor-f1cf95c55505de6f1f4b4d6601f49f00c580a153",
+    url = "https://github.com/google/gvisor/archive/f1cf95c55505de6f1f4b4d6601f49f00c580a153.tar.gz",
 )
 use_repo(gvisor_upstream, "gvisor_upstream_tests")
 
@@ -1072,7 +1072,7 @@ use_repo(
     "mesa",
 )
 
-bazel_dep(name = "arcane", version = "3.2.1")
+bazel_dep(name = "arcane", version = "3.4.0")
 local_path_override(
     module_name = "arcane",
     path = "3rdparty/arcane",

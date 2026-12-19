@@ -55,7 +55,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@vkmark` | `83a128d6`（2025.01） | 开源 Vulkan 图形基准（`bazel/overlays/vkmark.BUILD.bazel`，复用 `@gfxstream` 单源 Vulkan 头文件与 `vk.xml`，搭配 `tests/bench/gpu/vkmark/` 离屏 WSI 插件，不进入正式 APK） |
 | `@glm` | `1.0.3` | 头文件数学库（`bazel/overlays/glm.BUILD.bazel`，供 `@vkmark` 基准编译使用，不进入正式 APK） |
 | `@assimp` | `6.0.6` | 3D 模型导入库（`bazel/overlays/assimp.BUILD.bazel`，仅启用 `3DS` 与 `PLY` 导入器并链接系统 `-lz`，供 `@vkmark` 加载模型资产使用，不进入正式 APK） |
-| `@gvisor_upstream_tests` | `release-20261207.0`（`78acc7ac`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |
+| `@gvisor_upstream_tests` | `release-20261214.0`（`f1cf95c5`） | 经 `bazel/overlays/gvisor_upstream.bzl` 惰性拉取的未修改上游 gVisor 源码树（搭配 `@com_google_absl`、`@com_google_googletest`、`@com_google_benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 直接经 Bazel/RBE 交叉编译原版 266 项 ARM64/x86_64 syscall 测试与冻结策略（不进入正式 APK，零 Docker 依赖） |
 
 Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2) 归档（`@oboe` + `bazel/patches/oboe.patch` + `bazel/overlays/oboe.BUILD.bazel`）编译独立 16 KB 对齐的 `liboboe.so`，由 `framework/oboe/`（`src/{lib.rs,bridge.{hpp,cc}}`）经 `cxx.rs`（`#[cxx::bridge]`）对接 Rust，无需维护第三方 Rust wrapper fork。升级 Oboe 时，更新 `MODULE.bazel` 版本并核对 `bazel/patches/oboe.patch`，再验证回调并发、格式协商与设备关闭。
 

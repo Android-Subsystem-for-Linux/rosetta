@@ -114,7 +114,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 | 范围 | 限制 |
 |---|---|
-| 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261207.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
+| 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |

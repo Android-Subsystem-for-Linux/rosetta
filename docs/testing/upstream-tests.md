@@ -39,7 +39,7 @@
 
 | 项目 | 接入要求 |
 |---|---|
-| 输入 | `//tests/upstream:bundle_x86_64`（由 `upstream --arch x86_64` 自动经 Bazel 构建）使用与 ARM64 相同的 `release-20261207.0` 源码与固定策略；构建与推送全程冻结 ELF/rootfs SHA-256 指纹 |
+| 输入 | `//tests/upstream:bundle_x86_64`（由 `upstream --arch x86_64` 自动经 Bazel 构建）使用与 ARM64 相同的 `release-20261214.0` 源码与固定策略；构建与推送全程冻结 ELF/rootfs SHA-256 指纹 |
 | 完整性 | 冻结该架构的全部原 ELF、Linux 库与 aux；枚举真实活动子项，核对该 release 的架构条件、夹具、隔离和分片声明 |
 | 夹具 | 核对既有 App 域 PTY/UDS/FIFO 与 x64 参数、环境变量和 FD 导入；缺口不能作为无需处理的环境限制 |
 | 调度 | Jobs2，按同一上游目标/分片时限；不因 Box64 慢而擅自放宽时限或减少工作量 |
@@ -82,7 +82,7 @@ flowchart TB
 
 | 验证对象 | 入口与约束 |
 |---|---|
-| 上游声明隔离的目标 | 由 `policy.json` 中 `one_sandbox=False` 驱动（`release-20261207.0` 共 5 项非夹具隔离目标：`arch_prctl_test`、`cgroup_test`、`proc_isolated_test`、`ptrace_test`、`socket_inet_loopback_isolated_test`，另加 3 项外部宿主夹具目标）；按原声明每子项新 Kernel，Jobs2 |
+| 上游声明隔离的目标 | 由 `policy.json` 中 `one_sandbox=False` 驱动（`release-20261214.0` 共 5 项非夹具隔离目标：`arch_prctl_test`、`cgroup_test`、`proc_isolated_test`、`ptrace_test`、`socket_inet_loopback_isolated_test`，另加 3 项外部宿主夹具目标）；按原声明每子项新 Kernel，Jobs2 |
 | 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
 | 其余上游目标 | 继续由宿主机 CLI 执行；全部分片数来自固定 release 配置 |
 | 宿主机 CLI | API 29 / API 36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
@@ -110,7 +110,7 @@ CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再�
 
 ## 子项隔离与分片
 
-运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/78acc7acc9a0a988c2326cef75bda80f69c59723/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/78acc7acc9a0a988c2326cef75bda80f69c59723/test/runner/main.go)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
+运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/f1cf95c55505de6f1f4b4d6601f49f00c580a153/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/f1cf95c55505de6f1f4b4d6601f49f00c580a153/test/runner/main.go)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
 
 | 目标 | Kernel / 夹具生命周期 |
 |---|---|

@@ -59,7 +59,7 @@ flowchart TB
 
 复用上游 `mountCgroupMounts`、`mountCgroupSubmounts` 的装配与引用所有权：登记 controller 的内部 filesystem/mount，在 Stage 创建容器子目录并挂到 guest，Start/Exec 使用该容器的初始成员身份。`proc` 输出、迁移和控制文件由上游实现。CPU/memory 默认值来自已有容器资源配置，不伪造宿主资源。
 
-内核引导与 checkpoint 恢复时，Sentry 沿用上游 `runsc` 的做法：从宿主 `/proc/meminfo` 读取物理总内存并传给 `tmpfs.SetTotalHostMem`（决定未指定 `size=` 的 tmpfs 缺省 50% 上限），并将 `/proc/meminfo` 与 `sysinfo(2)` 汇报的总内存设为宿主机物理内存与 OCI `linux.resources.memory.limit` 的较小值。这只影响 guest 看到的总内存与 tmpfs 缺省上限，不对底层 `MemoryFile` 施加硬性分配配额。
+内核引导与 checkpoint 恢复时，Sentry 沿用上游 `runsc` 的做法：从宿主 `/proc/meminfo` 读取物理总内存，并将 `/proc/meminfo`、`sysinfo(2)` 及未指定 `size=` 的 tmpfs 缺省 50% 上限统一按宿主机物理内存与 OCI `linux.resources.memory.limit` 的较小值计算。这只影响 guest 看到的总内存与 tmpfs 缺省上限，不对底层 `MemoryFile` 施加硬性分配配额。
 
 OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgroup2 保留其原路径。全部状态属于本容器 Kernel，不访问或改写 Android 宿主 cgroup，不写 DB。
 

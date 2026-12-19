@@ -1,6 +1,6 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261207.0`（`78acc7acc9a0a988c2326cef75bda80f69c59723`，固定于 `MODULE.bazel` 的 `gvisor_upstream.tests`，与 `3rdparty/gvisor` 同一 release）的原版 syscall ELF，由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 经 Bazel（支持本地或 BuildBuddy RBE，不依赖 Docker）声明式交叉编译并导出执行策略。验收环境为 API36、4 KiB、Jobs2；超时、分片、隔离目标与单跑复验口径统一见[上游系统调用测试](../../docs/testing/upstream-tests.md)。
+使用 gVisor `release-20261214.0`（`f1cf95c55505de6f1f4b4d6601f49f00c580a153`，固定于 `MODULE.bazel` 的 `gvisor_upstream.tests`，与 `3rdparty/gvisor` 同一 release）的原版 syscall ELF，由 `//tests/upstream:bundle_{arm64,x86_64}` 与 `//tests/upstream:policy_json` 经 Bazel（支持本地或 BuildBuddy RBE，不依赖 Docker）声明式交叉编译并导出执行策略。验收环境为 API36、4 KiB、Jobs2；超时、分片、隔离目标与单跑复验口径统一见[上游系统调用测试](../../docs/testing/upstream-tests.md)。
 
 这套 baseline 用于 **ARM64 验收**。保留 `--arch x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/testing/x64-validation.md)。设备规则（清数据、安装时机、前台条件）见[测试总览](../../docs/testing/overview.md#设备规则)。
 

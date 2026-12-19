@@ -1,2 +1,2 @@
-gvisor.dev/gvisor v0.0.0-20261208024649-78acc7acc9a0 h1:PdLnBmqTEDr+0sUgIU/KOa/6K/z2yQYKBzOqhGcIHUA=
-gvisor.dev/gvisor v0.0.0-20261208024649-78acc7acc9a0/go.mod h1:DF/9DDr2UswU8V6tWGVj1vTc38CRPPBz0iYkjRMY7sc=
+gvisor.dev/gvisor v0.0.0-20261214205152-f1cf95c55505 h1:HltDyb6XsmP3iltJIF1Kw5GePwHvwLx74Oxi893en7U=
+gvisor.dev/gvisor v0.0.0-20261214205152-f1cf95c55505/go.mod h1:2T4XTpGWbAVdUNA38xaMg0wMir9CK7GSMyYXcudHy98=

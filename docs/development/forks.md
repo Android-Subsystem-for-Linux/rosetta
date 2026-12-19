@@ -15,12 +15,12 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 合并点 `477588b4b`，master `78acc7ac`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播、蓝牙 UAPI 常量/地址结构及并发加固 |
-| `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack、进程/统计与标签转发及锁/路由/单调 CPU 统计修复 |
-| `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 3 | 无宿主 mount 分层访问与导出、Android 平台探测/资源采样、overlay diff 门控与 localmounter/secret 修复 |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播、蓝牙 UAPI 常量/地址结构及并发加固 |
+| `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack、进程/统计与标签转发及锁/路由/单调 CPU 统计修复 |
+| `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 3 | 无宿主 mount 分层访问与导出、Android 平台探测/资源采样、overlay diff 门控与 localmounter/secret 修复 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
-| `3rdparty/arcane` | `v3.2.1`（`e48ad82`） | 3 | 后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘与 3 语离线 i18n、原生 Bazel 构建与可注入 `dist_source` |
+| `3rdparty/arcane` | `v3.4.0`（`576a007`） | 3 | 后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘与 3 语离线 i18n、原生 Bazel 构建与可注入 `dist_source` |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 | `$ORIGIN` 配置与 32 MiB 可写 GLSL 缓存分离、隐藏 EGL + GLX 1.0–1.4 桩、GLSL/SPIRV-Cross 兼容与 `GL_EXT_framebuffer_object`、热路径冗余同步查询消除、`GL_KHR_no_error` 与 `GL_ARB_buffer_storage` 门控、原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 21 | Android Vulkan 1.1/驱动注入/AHB 共享、隔离原生 EGL 共享组、Mesa `glcpp` 与 Adreno 降级、`virtio-gpu-asg` 2 MiB 合批与对称 `eventfd` 唤醒、真 `sync_file` Out-Fence、压缩纹理直通、RGBA8 AHB 池与异步外部 YUV 围栏、端到端 GLES 3.2 与 `GL_EXT_buffer_storage`/`GL_KHR_no_error` 及客体本地符号绑定 |
 | `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 | Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj、ASG 原子语义/500 µs 纯用户态自旋/写合批与持久 `eventfd` 唤醒、Vulkan 异步重置与真 `sync_file` Out-Fence |
@@ -82,9 +82,9 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 ### `3rdparty/arcane`
 
-- **`backend: brand as Rosetta, speed up startup, and fix container/image services`**：Rosetta 图标与默认管理员名；确认本地 loopback UDP 未占用后清理过期 SQLite Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听、精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、基于 `selfcontainer.CurrentContainerID()` 保护 `rosetta-ui` 免受自杀操作、识别 Docker Engine API >= 1.53 无 `Identity.Pull` 的本地镜像并跳过远程更新探测、约束备份工具镜像拉取超时及修复容器/镜像补丁服务资源处理。
+- **`backend: brand as Rosetta, speed up startup, and fix container/image services`**：Rosetta 图标与默认管理员名；确认本地 loopback UDP 未占用后清理过期 SQLite Francis 租约（消除被强杀后 150 秒阻塞）；提前 HTTP 监听、精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、基于 `cgroup.CurrentContainerID()` 保护 `rosetta-ui` 免受自杀操作、识别 Docker Engine API >= 1.53 无 `Identity.Pull` 的本地镜像并跳过远程更新探测、约束备份工具镜像拉取超时及修复容器/镜像补丁服务资源处理。
 - **`frontend: integrate the Rosetta dashboard with offline i18n and mobile layouts`**：整合 Rosetta 的 Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）布局、三键导航安全区、`/settings/rosetta` 本地配置与镜像源探活、独占虚拟 KMS 显示状态卡、音频控制、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `project.inlang/settings.json` 与 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`（保留上游 21 份其余语言 JSON 原样不动以消除升级冲突）；保持 `vite.config.ts` 的 `adapter-static` 原样，老版本 WebView（Chromium 74+）后处理完全移至主仓 `framework/compat/webview/`。
-- **`build: add native Bazel targets with injectable frontend dist`**：定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)，在 `frontend_srcs` 中白名单隔离 `en`/`zh-CN`/`zh-TW` 三份翻译 JSON，并将 `backend/frontend` 拆分为 `raw_dist` 与可注入的 `dist_source` `label_flag`（stage 到本包 `dist/` 供 `//go:embed all:dist` 嵌入）。
+- **`build: add native Bazel targets with injectable frontend dist`**：定义服务端、前端与 CLI 的 [Bazel 构建](#arcane-构建)，经 `exec_python_runtime`（`cfg = "exec"`）在跨平台构建中统一调用宿主 CPython，在 `frontend_srcs` 中白名单隔离 `en`/`zh-CN`/`zh-TW` 三份翻译 JSON，并将 `backend/frontend` 拆分为 `raw_dist` 与可注入的 `dist_source` `label_flag`（stage 到本包 `dist/` 供 `//go:embed all:dist` 嵌入）。
 
 ### `3rdparty/mobileglues`
 
