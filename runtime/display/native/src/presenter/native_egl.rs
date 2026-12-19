@@ -10,6 +10,7 @@ use std::sync::Arc;
 use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
+use crate::imported_ahb::ExternalLeasePin;
 use crate::pixel::is_opaque_fourcc;
 
 use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
@@ -198,6 +199,7 @@ impl NativeEglPresenter {
         fb_size: (f32, f32),
         flip_output_y: bool,
         used_cbs: &mut Vec<u32>,
+        used_pins: &mut Vec<ExternalLeasePin>,
     ) {
         if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
             return;
@@ -208,31 +210,18 @@ impl NativeEglPresenter {
         if layer.acquire_fence.is_none() {
             layer.acquire_fence = acquired.default_acquire_fence;
         }
-        if let Some(video_ds) = acquired.default_dataspace
+        if let Some(ext_ds) = acquired.default_dataspace
             && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
         {
             // Align dataspace resolution with Tier 1; GLES `samplerExternalOES`
             // uses the AHB's gralloc dataspace metadata when sampling into sRGB.
-            layer.dataspace = video_ds;
+            layer.dataspace = ext_ds;
         }
         if let Some(fence) = layer.acquire_fence.take() {
             wait_acquire_fence_on_gpu(self.api, self.egl.display(), self.has_native_fence, fence);
         }
 
-        let (fw, fh) = fb_size;
-        let x0 = 2.0 * (layer.dst_left as f32) / fw - 1.0;
-        let x1 = 2.0 * (layer.dst_right as f32) / fw - 1.0;
-        let (y0, y1) = if flip_output_y {
-            (
-                2.0 * (layer.dst_top as f32) / fh - 1.0,
-                2.0 * (layer.dst_bottom as f32) / fh - 1.0,
-            )
-        } else {
-            (
-                1.0 - 2.0 * (layer.dst_top as f32) / fh,
-                1.0 - 2.0 * (layer.dst_bottom as f32) / fh,
-            )
-        };
+        let (x0, y0, x1, y1) = compute_layer_ndc(&layer, fb_size, flip_output_y);
 
         let blend = layer.blend_mode != ASL_BLEND_NONE || layer.alpha < 1.0;
         // SAFETY: Setting GL blend state for this layer.
@@ -275,6 +264,9 @@ impl NativeEglPresenter {
             );
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
+        if let Some(pin) = acquired.lease_pin {
+            used_pins.push(pin);
+        }
     }
 
     fn draw_layers(
@@ -286,6 +278,7 @@ impl NativeEglPresenter {
         flip_output_y: bool,
     ) -> (Option<OwnedFd>, Vec<u32>) {
         let mut used_cbs = Vec::with_capacity(layers.len());
+        let mut used_pins = Vec::new();
         // SAFETY: Context and target framebuffer are bound on the VSYNC thread.
         unsafe {
             glViewport(0, 0, fb_w, fb_h);
@@ -299,7 +292,14 @@ impl NativeEglPresenter {
 
         let fb_size = (fb_w as f32, fb_h as f32);
         for layer in layers {
-            self.draw_layer(seq, layer, fb_size, flip_output_y, &mut used_cbs);
+            self.draw_layer(
+                seq,
+                layer,
+                fb_size,
+                flip_output_y,
+                &mut used_cbs,
+                &mut used_pins,
+            );
         }
 
         // SAFETY: Restoring clean vertex attrib and texture state before creating release fence.
@@ -311,6 +311,19 @@ impl NativeEglPresenter {
         }
 
         let fence = create_draw_done_fence(self.api, self.egl.display(), self.has_native_fence);
+        if !used_pins.is_empty() {
+            if let Some(ref draw_fence) = fence {
+                for pin in used_pins {
+                    if let Ok(dup) = draw_fence.try_clone() {
+                        pin.record_release_fence(dup);
+                    }
+                }
+            } else {
+                // SAFETY: Context is current; wait for GPU reads to complete before releasing leases.
+                unsafe { glFinish() };
+                drop(used_pins);
+            }
+        }
         (fence, used_cbs)
     }
 
@@ -509,4 +522,25 @@ impl Drop for NativeEglPresenter {
             unsafe { glDeleteProgram(self.shader.program) };
         }
     }
+}
+
+fn compute_layer_ndc(
+    layer: &AslComposeLayer,
+    (fw, fh): (f32, f32),
+    flip_output_y: bool,
+) -> (f32, f32, f32, f32) {
+    let x0 = 2.0 * (layer.dst_left as f32) / fw - 1.0;
+    let x1 = 2.0 * (layer.dst_right as f32) / fw - 1.0;
+    let (y0, y1) = if flip_output_y {
+        (
+            2.0 * (layer.dst_top as f32) / fh - 1.0,
+            2.0 * (layer.dst_bottom as f32) / fh - 1.0,
+        )
+    } else {
+        (
+            1.0 - 2.0 * (layer.dst_top as f32) / fh,
+            1.0 - 2.0 * (layer.dst_bottom as f32) / fh,
+        )
+    };
+    (x0, y0, x1, y1)
 }

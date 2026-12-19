@@ -17,9 +17,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::seqpacket::SocketTask;
 use crate::util::MutexUnpoisonExt;
 pub use asl_abi_agent::{FrameReader, FrameWriter, WriteStep, encode_frame, pb};
+use asl_media::async_seqpacket::SocketTask;
 
 use super::KmsEvents;
 

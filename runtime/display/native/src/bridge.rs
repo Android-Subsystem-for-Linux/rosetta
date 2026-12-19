@@ -92,6 +92,18 @@ pub enum ShmUploadError {
     Backend(String),
 }
 
+/// Metadata returned when exporting a 3D `ColorBuffer` over `AhbPoolSender`.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportedColorBufferAhb {
+    pub pool_id: u64,
+    pub buf_id: u64,
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+}
+
 /// Host graphics backend abstraction consumed by `KmsServer`.
 /// Implemented by native `AHardwareBuffer` 2D store + headless `libgfxstream_backend.so` +
 /// `VsyncPresenter` on Android and by a mock in host tests.
@@ -108,6 +120,40 @@ pub trait DisplayBackend: Send + Sync + 'static {
     fn close_color_buffer(&self, cb_handle: u32);
     fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>);
     fn request_vblank(&self);
+
+    fn attach_ahb_producer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> Result<u64, i32> {
+        let _ = (ctrl_fd, side_fd);
+        Err(libc::ENOTSUP)
+    }
+
+    fn import_external_ahb(
+        &self,
+        req: asl_abi_kms::KmsImportExternalAhbReq,
+        acquire_fence: Option<OwnedFd>,
+    ) -> Result<u32, i32> {
+        let _ = (req, acquire_fence);
+        Err(libc::ENOTSUP)
+    }
+
+    fn release_external_ahb(&self, cb_handle: u32) -> Result<(), i32> {
+        let _ = cb_handle;
+        Err(libc::ENOTSUP)
+    }
+
+    fn attach_ahb_consumer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> Result<u64, i32> {
+        let _ = (ctrl_fd, side_fd);
+        Err(libc::ENOTSUP)
+    }
+
+    fn export_color_buffer_ahb(
+        &self,
+        cb_handle: u32,
+        peer_id: u64,
+        acquire_fence: Option<OwnedFd>,
+    ) -> Result<ExportedColorBufferAhb, i32> {
+        let _ = (cb_handle, peer_id, acquire_fence);
+        Err(libc::ENOTSUP)
+    }
 }
 
 #[cfg(all(target_os = "android", feature = "android-display"))]

@@ -17,17 +17,36 @@ use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmFdSource, S
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
 use asl_abi_input::{GeometryPacket, ImeCommitHeader};
 
-use crate::seqpacket::{connect_client, recv_packet_blocking, send_packet_blocking};
+use asl_media::seqpacket::{
+    connect_seqpacket as connect_client, recv_seqpacket_with_fds, send_seqpacket_timeout,
+};
+
+fn send_packet_blocking(
+    sock: std::os::fd::BorrowedFd<'_>,
+    payload: &[u8],
+    fds: &[std::os::fd::BorrowedFd<'_>],
+) -> Result<(), String> {
+    send_seqpacket_timeout(sock, payload, fds, Duration::from_secs(2))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn recv_packet_blocking(
+    sock: std::os::fd::BorrowedFd<'_>,
+    buf: &mut [u8],
+) -> Result<(usize, Vec<OwnedFd>), String> {
+    recv_seqpacket_with_fds(sock, buf, 8).map_err(|e| e.to_string())
+}
 
 use super::agent::{AgentBridge, encode_frame, pb};
 use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
 use super::protocol::*;
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
 
-struct TestDir(PathBuf);
+pub(super) struct TestDir(pub(super) PathBuf);
 
 impl TestDir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         static SEQ: AtomicU32 = AtomicU32::new(1);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -45,7 +64,7 @@ impl Drop for TestDir {
 }
 
 #[derive(Default)]
-struct RecordedEvents {
+pub(super) struct RecordedEvents {
     ready: AtomicBool,
     kms_active: AtomicBool,
     surface_presented: AtomicBool,
@@ -191,7 +210,7 @@ fn make_add_fb(
     }
 }
 
-fn make_single_plane_commit(commit_id: u64, fb_id: u32, w: u32, h: u32) -> Vec<u8> {
+pub(super) fn make_single_plane_commit(commit_id: u64, fb_id: u32, w: u32, h: u32) -> Vec<u8> {
     let hdr = KmsCommitHeader {
         commit_id,
         active: 1,
@@ -223,7 +242,7 @@ fn make_single_plane_commit(commit_id: u64, fb_id: u32, w: u32, h: u32) -> Vec<u
     out
 }
 
-fn send_rpc_and_recv(
+pub(super) fn send_rpc_and_recv(
     sock: &OwnedFd,
     op: u32,
     req_id: u32,

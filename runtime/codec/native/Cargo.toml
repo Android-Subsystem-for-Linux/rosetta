@@ -1,0 +1,28 @@
+[package]
+name = "asl-codec"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_codec"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+asl-abi-video = { path = "../../../contracts/abi/video" }
+asl-libyuv = { path = "../../../framework/libyuv" }
+asl-media = { path = "../../../framework/media" }
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+zerocopy = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+asl-ndk-compat = { path = "../../../framework/compat/ndk" }
+log = "0.4"
+ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"] }
+ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
+thiserror = "2"
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"] }

@@ -2,6 +2,7 @@
 //! and guest agent bridge (`<dir>/s/agent`).
 
 pub mod agent;
+mod ahb;
 mod fb;
 pub mod fence;
 pub mod input;
@@ -9,6 +10,8 @@ pub mod protocol;
 pub mod server;
 mod state;
 
+#[cfg(test)]
+mod ahb_tests;
 #[cfg(test)]
 mod tests;
 

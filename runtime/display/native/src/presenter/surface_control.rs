@@ -10,7 +10,7 @@ use std::sync::Arc;
 use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, AslComposeLayer, FrameResult};
-use crate::video::store::is_video_frame_handle;
+use crate::imported_ahb::{ExternalLeasePin, is_external_ahb_handle};
 
 use super::ahb_2d::{ARect, Native2dStore, OwnedAhb, acquire_layer_ahb, is_native_2d_handle};
 use super::egl_shader::ReleaseFenceSlot;
@@ -18,6 +18,14 @@ use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
 use super::surface_control_slots::{BufferSlot, Cached3dAhb, arect_eq};
 use super::{FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresenterTier};
+
+struct ResolvedLayerAhb {
+    ahb: OwnedAhb,
+    width: i32,
+    height: i32,
+    generation: u64,
+    lease_pin: Option<ExternalLeasePin>,
+}
 
 pub struct SurfaceControlPresenter {
     ahb_2d: Arc<Native2dStore>,
@@ -67,7 +75,7 @@ impl SurfaceControlPresenter {
             // causing color flicker. Routing through `present_via_fallback_egl` samples
             // BGRA accurately in GLES and outputs a standard NDK `R8G8B8A8_UNORM` AHB.
             if !is_native_2d_handle(layer.cb_handle)
-                && !is_video_frame_handle(layer.cb_handle)
+                && !is_external_ahb_handle(layer.cb_handle)
                 && self
                     .resolve_3d_ahb(layer.cb_handle, seq)
                     .is_some_and(|cached| cached.is_non_ndk_bgra)
@@ -82,8 +90,8 @@ impl SurfaceControlPresenter {
         &mut self,
         layer: &mut AslComposeLayer,
         seq: u64,
-    ) -> Option<(OwnedAhb, i32, i32)> {
-        if !is_native_2d_handle(layer.cb_handle) && !is_video_frame_handle(layer.cb_handle) {
+    ) -> Option<ResolvedLayerAhb> {
+        if !is_native_2d_handle(layer.cb_handle) && !is_external_ahb_handle(layer.cb_handle) {
             let Some(cached) = self.resolve_3d_ahb(layer.cb_handle, seq) else {
                 warn!(
                     "SurfaceControlPresenter: missing 3D AHB for cb={} (seq={seq})",
@@ -91,7 +99,13 @@ impl SurfaceControlPresenter {
                 );
                 return None;
             };
-            return Some((cached.ahb.clone_ref(), cached.width, cached.height));
+            return Some(ResolvedLayerAhb {
+                ahb: cached.ahb.clone_ref(),
+                width: cached.width,
+                height: cached.height,
+                generation: 0,
+                lease_pin: None,
+            });
         }
         let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
             warn!(
@@ -103,17 +117,19 @@ impl SurfaceControlPresenter {
         if layer.acquire_fence.is_none() {
             layer.acquire_fence = acquired.default_acquire_fence;
         }
-        if let Some(video_ds) = acquired.default_dataspace
+        if let Some(ext_ds) = acquired.default_dataspace
             && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
         {
-            layer.dataspace = video_ds;
+            layer.dataspace = ext_ds;
         }
         let desc = acquired.ahb.describe();
-        Some((
-            acquired.ahb,
-            (desc.width as i32).max(1),
-            (desc.height as i32).max(1),
-        ))
+        Some(ResolvedLayerAhb {
+            ahb: acquired.ahb,
+            width: (desc.width as i32).max(1),
+            height: (desc.height as i32).max(1),
+            generation: acquired.ahb_generation,
+            lease_pin: acquired.lease_pin,
+        })
     }
 
     fn present_direct(
@@ -133,16 +149,23 @@ impl SurfaceControlPresenter {
         }
 
         let mut held_ahbs: Vec<OwnedAhb> = Vec::with_capacity(layers.len());
-        let mut replaced_by_sc: HashMap<usize, u32> = HashMap::new();
+        let mut replaced_by_sc: HashMap<usize, ReplacedSlot> = HashMap::new();
         let mut used_buf_slots = [false; MAX_HW_OVERLAY_LAYERS];
 
         for (z_order, mut layer) in layers.into_iter().enumerate() {
             if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
                 continue;
             }
-            let Some((ahb, buf_w, buf_h)) = self.resolve_layer_ahb(&mut layer, seq) else {
+            let Some(resolved) = self.resolve_layer_ahb(&mut layer, seq) else {
                 continue;
             };
+            let ResolvedLayerAhb {
+                ahb,
+                width: buf_w,
+                height: buf_h,
+                generation: ahb_gen,
+                lease_pin,
+            } = resolved;
             let Some((src_rect, dst_rect, was_clipped)) =
                 clip_buffer_layer_rects(&layer, buf_w, buf_h, fb_w, fb_h)
             else {
@@ -172,11 +195,13 @@ impl SurfaceControlPresenter {
                 unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
                 slot.in_tree = true;
             }
-            let prev_cb = slot.current_cb.replace(layer.cb_handle);
+            let next_key = (layer.cb_handle, ahb_gen);
+            let prev_cb = slot.current_cb.replace(next_key);
+            let prev_lease = std::mem::replace(&mut slot.current_lease, lease_pin);
             if let Some(prev) = prev_cb
-                && prev != layer.cb_handle
+                && prev != next_key
             {
-                replaced_by_sc.insert(sc as usize, prev);
+                replaced_by_sc.insert(sc as usize, (prev.0, prev_lease));
             }
             let geom = (src_rect, dst_rect);
             let can_partial_damage = was_in_tree

@@ -17,8 +17,8 @@ use tokio::time::Sleep;
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::pixel::DmabufFormatSet;
-use crate::seqpacket::{
-    AsyncSeqpacketListener, SocketTask, bind_listener, recv_packet_async, register_fd,
+use asl_media::async_seqpacket::{
+    AsyncSeqpacketListener, SocketTask, bind_async_listener, recv_packet_async, register_fd,
     send_packet_async,
 };
 
@@ -180,7 +180,7 @@ impl KmsServer {
         receivers: KmsReceivers,
         handle: &tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        let listener = bind_listener(&socket_path)?;
+        let listener = bind_async_listener(&socket_path)?;
         let (control_tx, control_rx) = mpsc::unbounded_channel();
 
         let formats = dmabuf_formats.all_unique_formats();
@@ -479,12 +479,14 @@ async fn handle_rpc_packet(
                 send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         _ => {
-            let _ = send_packet_async(
-                conn,
-                &encode_packet(hdr.op, hdr.req_id, libc::EINVAL as u32, &[]),
-                &[],
-            )
-            .await;
+            if !super::ahb::handle_ahb_rpc(hdr, payload, fds, state, conn).await {
+                let _ = send_packet_async(
+                    conn,
+                    &encode_packet(hdr.op, hdr.req_id, libc::EINVAL as u32, &[]),
+                    &[],
+                )
+                .await;
+            }
         }
     }
 }

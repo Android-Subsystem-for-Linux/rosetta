@@ -1,5 +1,5 @@
-//! ASL Kumquat extension opcodes (`0x400..0x404`): DRM timeline syncobj management
-//! and host graphics/video capability probing, executed completely outside `VirtioGpuFrontend`.
+//! ASL Kumquat extension opcodes (`0x400..0x405`): DRM timeline syncobj management
+//! and host graphics capability probing, executed completely outside `VirtioGpuFrontend`.
 
 use std::collections::VecDeque;
 use std::mem::size_of;
@@ -31,7 +31,6 @@ const KUMQUAT_RESP_ASG_ATTACH_WAKE: u32 = 0x3405;
 pub(crate) const HOST_CAP_GLES: u32 = 1 << 0;
 pub(crate) const HOST_CAP_VULKAN: u32 = 1 << 1;
 pub(crate) const HOST_CAP_ZINK: u32 = 1 << 2;
-pub(crate) const HOST_CAP_VIDEO_DECODE: u32 = 1 << 3;
 
 const SYNC_CREATE_FLAG_SIGNALED: u32 = 1 << 0;
 const SYNC_SIGNAL_FLAG_RESET: u32 = 1 << 0;

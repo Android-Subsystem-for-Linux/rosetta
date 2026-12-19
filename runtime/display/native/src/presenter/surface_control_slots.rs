@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 use crate::bridge;
+use crate::imported_ahb::ExternalLeasePin;
 
 use super::MAX_HW_OVERLAY_LAYERS;
 use super::ahb_2d::{ARect, HAL_PIXEL_FORMAT_BGRA_8888, OwnedAhb};
@@ -19,7 +20,8 @@ const MAX_3D_AHB_CACHE: usize = 32;
 pub(super) struct BufferSlot {
     pub(super) sc: NonNull<ASurfaceControl>,
     pub(super) in_tree: bool,
-    pub(super) current_cb: Option<u32>,
+    pub(super) current_cb: Option<(u32, u64)>,
+    pub(super) current_lease: Option<ExternalLeasePin>,
     pub(super) last_geometry: Option<(ARect, ARect)>,
 }
 
@@ -88,6 +90,7 @@ impl SurfaceControlPresenter {
                 sc,
                 in_tree: true,
                 current_cb: None,
+                current_lease: None,
                 last_geometry: None,
             });
         }
@@ -107,6 +110,7 @@ impl SurfaceControlPresenter {
                 sc,
                 in_tree: true,
                 current_cb: None,
+                current_lease: None,
                 last_geometry: None,
             });
         }
@@ -118,7 +122,7 @@ impl SurfaceControlPresenter {
         tx: *mut ASurfaceTransaction,
         used_buf_slots: &[bool; MAX_HW_OVERLAY_LAYERS],
         keep_fallback: bool,
-        replaced_by_sc: &mut HashMap<usize, u32>,
+        replaced_by_sc: &mut HashMap<usize, ReplacedSlot>,
     ) -> Option<(usize, ReleaseFenceSlot)> {
         for (idx, slot) in self.buffer_slots.iter_mut().enumerate() {
             if !used_buf_slots.get(idx).copied().unwrap_or(false) && slot.in_tree {
@@ -130,8 +134,9 @@ impl SurfaceControlPresenter {
                 }
                 slot.in_tree = false;
                 slot.last_geometry = None;
-                if let Some(prev) = slot.current_cb.take() {
-                    replaced_by_sc.insert(slot.sc.as_ptr() as usize, prev);
+                let prev_lease = slot.current_lease.take();
+                if let Some((prev_cb, _prev_gen)) = slot.current_cb.take() {
+                    replaced_by_sc.insert(slot.sc.as_ptr() as usize, (prev_cb, prev_lease));
                 }
             }
         }
@@ -146,6 +151,7 @@ impl SurfaceControlPresenter {
             }
             fb.in_tree = false;
             fb.current_cb = None;
+            fb.current_lease = None;
             fb.last_geometry = None;
             return self
                 .fallback_release_slot

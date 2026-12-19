@@ -1,6 +1,7 @@
 //! UniFFI-exported `NativeDisplaySession` orchestrating hardware EGL/Vulkan probes, Kumquat GPU
-//! server, Tokio async `VideoServer`, virtual DRM/KMS server (`<dir>/kms`), evdev `InputHub`
-//! (`<dir>/input`), guest `AgentBridge` (`<dir>/s/agent`), and `AChoreographer` VSYNC presenter.
+//! server, virtual DRM/KMS server (`<dir>/kms`), evdev `InputHub` (`<dir>/input`), guest
+//! `AgentBridge` (`<dir>/s/agent`), cross-process AHB import/export, and `AChoreographer` VSYNC
+//! presenter.
 
 mod stack;
 
@@ -15,10 +16,6 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use crate::kms::KmsDisplayConfig;
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
-use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
-use crate::video::protocol::NativeVideoCodecCap;
-use crate::video::server::{NativeVideoInputMeta, VideoServer};
-use crate::video::store::VideoFrameStore;
 
 pub use crate::probe::NativeVulkanDriver;
 
@@ -95,7 +92,6 @@ pub struct NativeGpuInfo {
     pub vulkan_device: String,
     pub vulkan_version: String,
     pub zink_capable: bool,
-    pub video_decode_supported: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Enum)]
@@ -137,26 +133,13 @@ pub enum NativeDisplayEvent {
 #[derive(uniffi::Object)]
 pub struct NativeDisplaySession {
     gpu_info: NativeGpuInfo,
-    // Ordered so an implicit Drop closes video before dropping `RunningSession`.
-    video: RwLock<Option<Arc<VideoServer>>>,
-    video_bridge: Arc<VideoCommandBridge>,
     inner: RwLock<Option<Arc<RunningSession>>>,
     display_events: AsyncMutex<mpsc::UnboundedReceiver<NativeDisplayEvent>>,
-}
-
-impl Drop for NativeDisplaySession {
-    fn drop(&mut self) {
-        self.video_bridge.close();
-    }
 }
 
 impl NativeDisplaySession {
     fn running(&self) -> Option<Arc<RunningSession>> {
         self.inner.read_unpoison().as_ref().cloned()
-    }
-
-    fn video_server(&self) -> Option<Arc<VideoServer>> {
-        self.video.read_unpoison().as_ref().cloned()
     }
 }
 
@@ -166,7 +149,6 @@ impl NativeDisplaySession {
     pub async fn open(
         socket_dir: String,
         initial_config: NativeDisplayConfig,
-        video_caps: Vec<NativeVideoCodecCap>,
         vulkan_driver: Option<NativeVulkanDriver>,
     ) -> Result<Arc<Self>, DisplayError> {
         crate::init_android_logger();
@@ -177,61 +159,21 @@ impl NativeDisplaySession {
         })?;
 
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
-        let video_frames = Arc::new(VideoFrameStore::new());
-        let video_bridge = Arc::new(VideoCommandBridge::new());
-        let video_server = if !video_caps.is_empty() {
-            match VideoServer::start(
-                dir.join("video"),
-                video_caps,
-                Arc::clone(&video_frames),
-                Arc::clone(&video_bridge),
-            ) {
-                Ok(srv) => Some(Arc::new(srv)),
-                Err(err) => {
-                    log::warn!("VideoServer disabled: {err}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let video_decode_supported = video_server.is_some();
-        if !video_decode_supported {
-            video_bridge.close();
-        }
-
         let rt_handle = tokio::runtime::Handle::current();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let initial_kms_config = initial_config.to_kms_config();
-        let stack_result = start_display_stack(DisplayStackConfig {
+        let (resolved_info, running) = start_display_stack(DisplayStackConfig {
             dir,
             initial_config: initial_kms_config,
             syncobj_registry,
-            video_frames,
-            video_decode_supported,
             vulkan_driver,
             events_tx,
             rt_handle,
         })
-        .await;
-
-        let (resolved_info, running) = match stack_result {
-            Ok(pair) => pair,
-            Err(err) => {
-                // Close bridge before shutting down `VideoServer` so any pending client RPCs fail
-                // immediately instead of blocking forever before `VideoDecoderHost` has started.
-                video_bridge.close();
-                if let Some(srv) = video_server {
-                    srv.shutdown().await;
-                }
-                return Err(err);
-            }
-        };
+        .await?;
 
         Ok(Arc::new(Self {
             gpu_info: resolved_info,
-            video: RwLock::new(video_server),
-            video_bridge,
             inner: RwLock::new(Some(Arc::new(running))),
             display_events: AsyncMutex::new(events_rx),
         }))
@@ -245,23 +187,6 @@ impl NativeDisplaySession {
     /// shutdown drains all pending events.
     pub async fn next_display_event(&self) -> Option<NativeDisplayEvent> {
         self.display_events.lock().await.recv().await
-    }
-
-    /// Suspends until `VideoServer` dispatches the next decoder command, or returns `None` when
-    /// video decoding is disabled or the session shuts down.
-    pub async fn next_video_command(&self) -> Option<NativeVideoCommand> {
-        self.video_bridge.next().await
-    }
-
-    /// Completes a synchronous `Create` / `Flush` / `Destroy` command from `next_video_command()`.
-    pub fn video_complete_command(&self, request_id: u64, error: Option<String>) {
-        self.video_bridge.complete(request_id, error);
-    }
-
-    /// Signals that the Kotlin `VideoDecoderHost` coroutine has exited, unblocking any waiting
-    /// Rust video command requests immediately.
-    pub fn video_host_closed(&self) {
-        self.video_bridge.close();
     }
 
     /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`.
@@ -432,95 +357,7 @@ impl NativeDisplaySession {
         agent.set_clipboard(mime_type, data).await;
     }
 
-    /// Zero-copy fill directly into `MediaCodec.getInputBuffer(index)`'s native `DirectByteBuffer`.
-    pub fn video_fill_input_buffer(
-        &self,
-        decoder_id: u64,
-        mc_index: i32,
-        dst: &mut [u8],
-    ) -> Option<NativeVideoInputMeta> {
-        let srv = self.video_server()?;
-        srv.fill_input_buffer(decoder_id, mc_index, dst)
-    }
-
-    pub fn video_on_input_available(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        if let Some(srv) = self.video_server() {
-            srv.on_input_available(decoder_id, generation, mc_index);
-        }
-    }
-
-    pub fn video_on_output_available(
-        &self,
-        decoder_id: u64,
-        generation: u64,
-        mc_index: i32,
-        size: i32,
-        pts_us: i64,
-        flags: i32,
-    ) {
-        if let Some(srv) = self.video_server() {
-            srv.on_output_available(decoder_id, generation, mc_index, size, pts_us, flags);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn video_on_format_changed(
-        &self,
-        decoder_id: u64,
-        generation: u64,
-        width: i32,
-        height: i32,
-        crop_left: i32,
-        crop_top: i32,
-        crop_width: i32,
-        crop_height: i32,
-        color_standard: i32,
-        color_transfer: i32,
-        color_range: i32,
-    ) {
-        if let Some(srv) = self.video_server() {
-            srv.on_format_changed(
-                decoder_id,
-                generation,
-                width,
-                height,
-                crop_left,
-                crop_top,
-                crop_width,
-                crop_height,
-                color_standard,
-                color_transfer,
-                color_range,
-            );
-        }
-    }
-
-    #[allow(clippy::needless_pass_by_value)] // UniFFI exported signature
-    pub fn video_on_error(&self, decoder_id: u64, generation: u64, reason: String) {
-        if let Some(srv) = self.video_server() {
-            srv.on_error(decoder_id, generation, &reason);
-        }
-    }
-
-    pub fn video_on_feed_input_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        if let Some(srv) = self.video_server() {
-            srv.on_feed_input_failed(decoder_id, generation, mc_index);
-        }
-    }
-
-    pub fn video_on_release_output_failed(&self, decoder_id: u64, generation: u64, mc_index: i32) {
-        if let Some(srv) = self.video_server() {
-            srv.on_release_output_failed(decoder_id, generation, mc_index);
-        }
-    }
-
     pub async fn shutdown(&self) {
-        let video_srv = self.video.write_unpoison().take();
-        if let Some(srv) = video_srv {
-            srv.shutdown().await;
-        }
-        self.video_bridge.close();
-
         let running = self.inner.write_unpoison().take();
         if let Some(running) = running {
             running.shutdown().await;

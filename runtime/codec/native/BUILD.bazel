@@ -1,0 +1,100 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_COMMON_DEPS = [
+    "//contracts/abi/video:asl_abi_video",
+    "//framework/libyuv:asl_libyuv",
+    "//framework/media:asl_media",
+    "@crates//:libc",
+    "@crates//:rustix",
+    "@crates//:tokio",
+    "@crates//:zerocopy",
+]
+
+_SRCS = glob(["src/**/*.rs"])
+
+rust_shared_library(
+    name = "asl_codec",
+    srcs = _SRCS,
+    compile_data = ["Cargo.toml"],
+    crate_name = "asl_codec",
+    edition = "2024",
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.codec.so",
+        "-Clink-arg=-Wl,-z,defs",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + [
+        "//framework/compat/ndk:asl_ndk_compat",
+        "@crates//:android_logger",
+        "@crates//:log",
+        "@crates//:ndk",
+        "@crates//:ndk-sys",
+        "@crates//:thiserror",
+        "@crates//:uniffi",
+    ],
+)
+
+android_elf_audit(
+    name = "libasl_codec_so",
+    out = "libasl.codec.so",
+    elf = ":asl_codec",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+        "//framework/libyuv:libyuv_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_codec_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//runtime/codec/android:__pkg__"],
+)
+
+rust_library(
+    name = "asl_codec_host",
+    srcs = _SRCS,
+    crate_name = "asl_codec",
+    edition = "2024",
+    deps = _COMMON_DEPS,
+)
+
+rust_test(
+    name = "codec_host_test",
+    crate = ":asl_codec_host",
+)
+
+rust_clippy_test(
+    name = "codec_clippy_host_test",
+    targets = [
+        ":asl_codec_host",
+        ":codec_host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "codec_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_codec"],
+)

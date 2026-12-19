@@ -48,6 +48,7 @@ pub(crate) struct RendererState {
 }
 
 pub type RenderThreadsChangedFn = Arc<dyn Fn() + Send + Sync>;
+pub type ResourceUnrefFn = Arc<dyn Fn(u32) + Send + Sync>;
 
 pub(crate) struct GpuState {
     renderer_state: Mutex<RendererState>,
@@ -56,6 +57,7 @@ pub(crate) struct GpuState {
     fences: Arc<FenceTable>,
     next_id: AtomicU32,
     on_render_threads_changed: Option<RenderThreadsChangedFn>,
+    on_resource_unref: Option<ResourceUnrefFn>,
 }
 
 struct ActiveClients {
@@ -140,8 +142,8 @@ impl KumquatServer {
         socket_path: PathBuf,
         syncobjs: Arc<SyncobjRegistry>,
         vulkan: Option<VulkanDeviceInfo>,
-        video_decode: bool,
         on_render_threads_changed: Option<RenderThreadsChangedFn>,
+        on_resource_unref: Option<ResourceUnrefFn>,
     ) -> Result<Self, String> {
         let (shutdown_event, loop_shutdown) =
             create_event_pair().map_err(|e| format!("create kumquat shutdown eventfd: {e}"))?;
@@ -157,8 +159,8 @@ impl KumquatServer {
                     loop_shutdown,
                     syncobjs,
                     vulkan.as_ref(),
-                    video_decode,
                     on_render_threads_changed,
+                    on_resource_unref,
                 ) {
                     Ok((mut runner, info)) => {
                         let _ = ready_tx.send(Ok(info));
@@ -216,8 +218,8 @@ fn init_kumquat(
     shutdown_event: EventWaiter,
     syncobjs: Arc<SyncobjRegistry>,
     vulkan: Option<&VulkanDeviceInfo>,
-    video_decode: bool,
     on_render_threads_changed: Option<RenderThreadsChangedFn>,
+    on_resource_unref: Option<ResourceUnrefFn>,
 ) -> Result<(KumquatRunner, GpuDeviceInfo), String> {
     // Select the hardware EGL/GLES driver inside libgfxstream_backend.so (upstream defaults
     // to SwiftShader when ANDROID_EMU_RENDERER is unset) and disable desktop GL Core Profile
@@ -239,8 +241,8 @@ fn init_kumquat(
         syncobjs,
         enable_vulkan,
         zink_capable,
-        video_decode,
         on_render_threads_changed,
+        on_resource_unref,
     )?);
     let info = bridge::device_info().unwrap_or(GpuDeviceInfo {
         vendor: String::new(),
@@ -384,8 +386,8 @@ impl GpuState {
         syncobjs: Arc<SyncobjRegistry>,
         enable_vulkan: bool,
         zink_capable: bool,
-        video_decode: bool,
         on_render_threads_changed: Option<RenderThreadsChangedFn>,
+        on_resource_unref: Option<ResourceUnrefFn>,
     ) -> Result<Self, String> {
         let fences = Arc::new(FenceTable {
             pending: Mutex::new(BTreeMap::new()),
@@ -400,9 +402,6 @@ impl GpuState {
         if zink_capable {
             host_caps |= crate::kumquat_sync::HOST_CAP_ZINK;
         }
-        if video_decode {
-            host_caps |= crate::kumquat_sync::HOST_CAP_VIDEO_DECODE;
-        }
         Ok(Self {
             renderer_state: Mutex::new(RendererState {
                 renderer,
@@ -414,7 +413,14 @@ impl GpuState {
             fences,
             next_id: AtomicU32::new(KUMQUAT_ID_BASE),
             on_render_threads_changed,
+            on_resource_unref,
         })
+    }
+
+    fn notify_resource_unref(&self, res_id: u32) {
+        if let Some(cb) = &self.on_resource_unref {
+            cb(res_id);
+        }
     }
 
     pub(crate) fn notify_render_threads_changed(&self) {
@@ -466,6 +472,7 @@ impl GpuState {
         };
         if let Some((res_id, _mapping)) = to_unref {
             GfxstreamRenderer::unref_resource(res_id);
+            self.notify_resource_unref(res_id);
         }
     }
 
@@ -516,6 +523,7 @@ impl GpuState {
         // alive until after `unref_resource` completes.
         for (res_id, _mapping) in to_unref {
             GfxstreamRenderer::unref_resource(res_id);
+            self.notify_resource_unref(res_id);
         }
         let destroyed_any = !to_destroy.is_empty();
         for ctx_id in to_destroy {

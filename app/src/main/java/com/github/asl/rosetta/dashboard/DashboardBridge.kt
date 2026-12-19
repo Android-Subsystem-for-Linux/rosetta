@@ -396,7 +396,6 @@ class DashboardBridge(
         val vulkanDevice: String,
         val vulkanVersion: String,
         val zinkCapable: Boolean,
-        val videoDecodeSupported: Boolean,
         val imeActive: Boolean,
     )
 
@@ -447,7 +446,6 @@ class DashboardBridge(
                 vulkanDevice = state.vulkanDevice,
                 vulkanVersion = state.vulkanVersion,
                 zinkCapable = state.zinkCapable,
-                videoDecodeSupported = state.videoDecodeSupported,
                 imeActive = state.imeActive,
             ),
         ).jsonObject

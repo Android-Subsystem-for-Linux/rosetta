@@ -49,8 +49,8 @@ typedef int32_t (*AslExternalAhbResolver)(void* opaque, uint32_t cb_handle,
                                           AslExternalAhbInfo* out);
 
 /*
- * Registers a lazy resolver for external AHardwareBuffer handles (such as hardware-decoded video
- * frames in VideoFrameStore) when sampled by guest GLES via EGLImage. Passing NULL clears it.
+ * Registers a lazy resolver for external AHardwareBuffer handles (imported via ImportedAhbStore)
+ * when sampled by guest GLES via EGLImage. Passing NULL clears it.
  */
 void asl_gfxstream_set_external_ahb_resolver(AslExternalAhbResolver resolver, void* opaque);
 

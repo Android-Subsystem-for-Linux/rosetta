@@ -36,7 +36,6 @@ class DisplayHostSmokeTest {
         val session = NativeDisplaySession.open(
             sockDir.absolutePath,
             NativeDisplayConfig(1080, 1920, 60_000, 2.0f, 70, 150),
-            emptyList(),
             null,
         )
         val eventJob = launch(Dispatchers.Default) {

@@ -8,12 +8,15 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
+use crate::imported_ahb::ExternalLeasePin;
 use crate::util::MutexUnpoisonExt;
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
 use super::ahb_2d::{ARect, OwnedAhb};
 use super::egl_shader::ReleaseFenceSlot;
+
+pub(super) type ReplacedSlot = (u32, Option<ExternalLeasePin>);
 
 pub(super) use asl_ndk_compat::surface_control::sys::{
     ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT,
@@ -70,7 +73,7 @@ pub(super) unsafe extern "C" fn on_surface_tx_commit(
 pub(super) struct OnCompleteContext {
     pub(super) seq: u64,
     pub(super) fallback_time_ns: u64,
-    pub(super) replaced_by_sc: HashMap<usize, u32>,
+    pub(super) replaced_by_sc: HashMap<usize, ReplacedSlot>,
     pub(super) extra_release_fences: HashMap<u32, OwnedFd>,
     pub(super) fallback_release: Option<(usize, ReleaseFenceSlot)>,
     pub(super) on_frame_result: FrameResultFn,
@@ -81,7 +84,7 @@ pub(super) fn apply_transaction(
     tx: *mut ASurfaceTransaction,
     seq: u64,
     fallback_time_ns: u64,
-    replaced_by_sc: HashMap<usize, u32>,
+    replaced_by_sc: HashMap<usize, ReplacedSlot>,
     extra_release_fences: HashMap<u32, OwnedFd>,
     fallback_release: Option<(usize, ReleaseFenceSlot)>,
     on_frame_result: &FrameResultFn,
@@ -161,8 +164,12 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
                     // SAFETY: `rel_fd` is a newly owned kernel `sync_file` FD.
                     let owned = unsafe { OwnedFd::from_raw_fd(rel_fd) };
                     let sc_key = sc as usize;
-                    if let Some(old_cb) = ctx.replaced_by_sc.remove(&sc_key) {
-                        release_fences.insert(old_cb, owned);
+                    if let Some((old_cb, old_pin)) = ctx.replaced_by_sc.remove(&sc_key) {
+                        if let Some(pin) = old_pin {
+                            pin.record_release_fence(owned);
+                        } else {
+                            release_fences.insert(old_cb, owned);
+                        }
                     } else if let Some((fb_sc, ref slot)) = ctx.fallback_release
                         && fb_sc == sc_key
                     {
@@ -183,6 +190,10 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
     } else {
         ctx.fallback_time_ns
     };
+
+    // Release any displaced external AHB leases whose previousReleaseFenceFd was -1 before
+    // notifying KmsServer of frame completion.
+    ctx.replaced_by_sc.clear();
 
     (ctx.on_frame_result)(FrameResult::Presented {
         seq: ctx.seq,

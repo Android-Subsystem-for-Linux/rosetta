@@ -15,12 +15,14 @@ use ndk::hardware_buffer::{
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 
 use crate::bridge::{self, ShmFdSource, ShmUploadError};
+use crate::imported_ahb::{
+    AndroidImportedAhbStore, EXTERNAL_AHB_ID_BASE, ExternalLeasePin, is_external_ahb_handle,
+};
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, PixelRect,
     is_opaque_fourcc,
 };
 use crate::util::{MutexUnpoisonExt, PreadError, pread_exact_bytes, pread_exact_uninit};
-use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_handle};
 use asl_libyuv::copy_swizzle_bgra_to_rgba_row;
 
 /// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
@@ -58,6 +60,13 @@ impl OwnedAhb {
         Self(ahb)
     }
 
+    /// Adopts an owned `asl_ndk_compat::ahb::OwnedAhb` without an extra refcount round-trip.
+    pub fn from_compat(ahb: asl_ndk_compat::ahb::OwnedAhb) -> Self {
+        let ptr = NonNull::new(ahb.into_raw().cast::<c_void>()).expect("OwnedAhb is non-null");
+        // SAFETY: `into_raw()` transfers ownership of one `+1` `AHardwareBuffer` reference.
+        unsafe { Self::from_raw(ptr) }
+    }
+
     pub fn allocate(desc: HardwareBufferDesc) -> Option<Self> {
         HardwareBuffer::allocate(desc).ok().map(Self)
     }
@@ -91,7 +100,7 @@ impl OwnedAhb {
 }
 
 pub fn is_native_2d_handle(cb_handle: u32) -> bool {
-    (NATIVE_2D_ID_BASE..VIDEO_FRAME_ID_BASE).contains(&cb_handle)
+    (NATIVE_2D_ID_BASE..EXTERNAL_AHB_ID_BASE).contains(&cb_handle)
 }
 
 struct Native2dEntry {
@@ -109,12 +118,12 @@ struct StoreInner {
 }
 
 /// Thread-safe native `AHardwareBuffer` store for host-managed 2D `wl_shm` and cursor layers,
-/// optionally attached to `VideoFrameStore` for zero-copy hardware-decoded video frames.
+/// optionally attached to `ImportedAhbStore` for zero-copy cross-process external AHB frames.
 pub struct Native2dStore {
     inner: Mutex<StoreInner>,
     scratch: Mutex<Vec<u8>>,
     allow_gpu_swizzle: AtomicBool,
-    video_frames: Option<Arc<VideoFrameStore>>,
+    imported_ahbs: Option<Arc<AndroidImportedAhbStore>>,
 }
 
 impl Default for Native2dStore {
@@ -132,11 +141,11 @@ impl Native2dStore {
             }),
             scratch: Mutex::new(Vec::new()),
             allow_gpu_swizzle: AtomicBool::new(false),
-            video_frames: None,
+            imported_ahbs: None,
         }
     }
 
-    pub fn with_video_frames(video_frames: Arc<VideoFrameStore>) -> Self {
+    pub fn with_imported_ahbs(imported_ahbs: Arc<AndroidImportedAhbStore>) -> Self {
         Self {
             inner: Mutex::new(StoreInner {
                 next_id: NATIVE_2D_ID_BASE,
@@ -144,7 +153,7 @@ impl Native2dStore {
             }),
             scratch: Mutex::new(Vec::new()),
             allow_gpu_swizzle: AtomicBool::new(false),
-            video_frames: Some(video_frames),
+            imported_ahbs: Some(imported_ahbs),
         }
     }
 
@@ -445,7 +454,7 @@ fn alloc_2d_id(inner: &mut StoreInner) -> u32 {
     loop {
         let id = inner.next_id;
         inner.next_id = inner.next_id.checked_add(1).unwrap_or(NATIVE_2D_ID_BASE);
-        if !(NATIVE_2D_ID_BASE..VIDEO_FRAME_ID_BASE).contains(&inner.next_id) {
+        if !(NATIVE_2D_ID_BASE..EXTERNAL_AHB_ID_BASE).contains(&inner.next_id) {
             inner.next_id = NATIVE_2D_ID_BASE;
         }
         if !inner.entries.contains_key(&id) {
@@ -458,21 +467,27 @@ pub struct AcquiredLayerAhb {
     pub ahb: OwnedAhb,
     pub default_acquire_fence: Option<OwnedFd>,
     pub default_dataspace: Option<i32>,
+    pub ahb_generation: u64,
+    pub lease_pin: Option<ExternalLeasePin>,
 }
 
-/// Resolves any scene layer `cb_handle` (native 2D AHB, hardware-decoded video frame, or
-/// headless gfxstream 3D `ColorBuffer`) into an owned `AHardwareBuffer` + optional video metadata.
+/// Resolves any scene layer `cb_handle` (native 2D AHB, cross-process imported external AHB, or
+/// headless gfxstream 3D `ColorBuffer`) into an owned `AHardwareBuffer` + optional metadata.
 pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<AcquiredLayerAhb> {
     if cb_handle == 0 {
         return None;
     }
-    if is_video_frame_handle(cb_handle) {
-        let (ahb, fence, dataspace, _) =
-            store.video_frames.as_ref()?.acquire_ahb_meta(cb_handle)?;
+    if is_external_ahb_handle(cb_handle) {
+        let acq = store
+            .imported_ahbs
+            .as_ref()?
+            .acquire_ahb_meta_pinned(cb_handle)?;
         return Some(AcquiredLayerAhb {
-            ahb,
-            default_acquire_fence: fence,
-            default_dataspace: Some(dataspace),
+            ahb: acq.ahb,
+            default_acquire_fence: acq.acquire_fence,
+            default_dataspace: (acq.dataspace != 0).then_some(acq.dataspace),
+            ahb_generation: acq.generation,
+            lease_pin: Some(acq.pin),
         });
     }
     let ahb = if is_native_2d_handle(cb_handle) {
@@ -486,5 +501,7 @@ pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<Acquir
         ahb,
         default_acquire_fence: None,
         default_dataspace: None,
+        ahb_generation: 0,
+        lease_pin: None,
     })
 }

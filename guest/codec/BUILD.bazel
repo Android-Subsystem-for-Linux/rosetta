@@ -1,0 +1,46 @@
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+load("//bazel/rules:elf_audit.bzl", "guest_elf_audit")
+load("//bazel/rules:erofs_image.bzl", "erofs_layer")
+load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
+
+package(default_visibility = ["//visibility:public"])
+
+linux_guest_opt_artifact(
+    name = "asl_vaapi_so",
+    src = "//guest/codec/vaapi:asl-vaapi",
+    out = "asl_drv_video.so",
+    extra_rustc_flags = ["-Cpanic=abort"],
+)
+
+guest_elf_audit(
+    name = "asl_vaapi_so_audited",
+    elf = ":asl_vaapi_so",
+    expected_rpath_pattern = r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+    forbid_runpath = True,
+    forbid_static_tls = True,
+    forbidden_needed_prefixes = [
+        "libc++.so",
+        "libc++abi.so",
+        "libandroid",
+        "liblog.so",
+    ],
+    max_glibc_minor = 38,
+)
+
+bundle_tree(
+    name = "payload_files",
+    files = {
+        ":asl_vaapi_so_audited": "lib/dri/asl_drv_video.so",
+        "//:LICENSE": "licenses/ASL-GPL-3.0.txt",
+        "@linux_arm64_gnu_sysroot//:libva_license": "licenses/libva-LICENSE.txt",
+    },
+    sha256sums = True,
+)
+
+erofs_layer(
+    name = "payload",
+    executables = ["lib/dri/asl_drv_video.so"],
+    trees = {
+        ":payload_files": "",
+    },
+)

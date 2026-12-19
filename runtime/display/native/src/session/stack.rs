@@ -5,11 +5,16 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
+use asl_abi_kms::KmsImportExternalAhbReq;
 use log::info;
 use tokio::sync::mpsc;
 use tokio::task;
 
-use crate::bridge::{self, AslComposeLayer, DisplayBackend, ShmFdSource, ShmUploadError};
+use crate::bridge::{
+    self, AslComposeLayer, DisplayBackend, ExportedColorBufferAhb, ShmFdSource, ShmUploadError,
+};
+use crate::exported_ahb::AndroidColorBufferAhbExporter;
+use crate::imported_ahb::{AndroidImportedAhbStore, is_external_ahb_handle};
 use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
@@ -18,7 +23,6 @@ use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe::{self, NativeVulkanDriver};
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
-use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
 
 use super::{DisplayError, NativeDisplayEvent, NativeGpuInfo};
@@ -84,21 +88,22 @@ impl KmsEvents for KmsEventChannel {
     }
 }
 
-/// Callback invoked by gfxstream when a guest GLES context imports a hardware-decoded `v4l2`
-/// video dmabuf (`0xC000_xxxx`) as an `EGLImage`.
+/// Callback invoked by gfxstream when a guest GLES context imports an external AHB dmabuf
+/// (`0xC000_xxxx`) as an `EGLImage`.
 ///
 /// # Safety
-/// `opaque` must be a valid `*const VideoFrameStore` kept alive until `set_external_ahb_resolver(None, null)`.
-unsafe extern "C" fn resolve_external_video_ahb(
+/// `opaque` must be a valid `*const AndroidImportedAhbStore` kept alive until
+/// `set_external_ahb_resolver(None, null)`.
+unsafe extern "C" fn resolve_external_ahb(
     opaque: *mut c_void,
     cb_handle: u32,
     out: *mut bridge::AslExternalAhbInfo,
 ) -> i32 {
-    if opaque.is_null() || out.is_null() || !is_video_frame_handle(cb_handle) {
+    if opaque.is_null() || out.is_null() || !is_external_ahb_handle(cb_handle) {
         return 0;
     }
     // SAFETY: `opaque` is owned by `ExternalAhbResolverGuard` and stays valid until unregistered.
-    let store = unsafe { &*opaque.cast::<VideoFrameStore>() };
+    let store = unsafe { &*opaque.cast::<AndroidImportedAhbStore>() };
     let Some((ahb, acquire_fence, width, height, drm_fourcc)) =
         store.resolve_for_gfxstream(cb_handle)
     else {
@@ -106,7 +111,7 @@ unsafe extern "C" fn resolve_external_video_ahb(
     };
     // SAFETY: `out` is a valid non-null output struct pointer provided by gfxstream.
     unsafe {
-        (*out).ahb = ahb.into_raw();
+        (*out).ahb = ahb.into_raw().cast();
         (*out).width = width;
         (*out).height = height;
         (*out).drm_fourcc = drm_fourcc;
@@ -115,15 +120,14 @@ unsafe extern "C" fn resolve_external_video_ahb(
     1
 }
 
-/// Callback invoked by gfxstream when an asynchronous GPU read of an external video
-/// `AHardwareBuffer` (`0xC000_xxxx`) emits a native `sync_file` release fence.
-/// Takes ownership of `fence_fd`.
+/// Callback invoked by gfxstream when an asynchronous GPU read of an external `AHardwareBuffer`
+/// (`0xC000_xxxx`) emits a native `sync_file` release fence. Takes ownership of `fence_fd`.
 ///
 /// # Safety
-/// `opaque` must be a valid `*const VideoFrameStore` kept alive until
+/// `opaque` must be a valid `*const AndroidImportedAhbStore` kept alive until
 /// `set_external_ahb_release_fence_callback(None, null)`. When `fence_fd >= 0`, it must be a valid
 /// open file descriptor whose ownership is transferred to this callback.
-unsafe extern "C" fn record_external_video_release_fence(
+unsafe extern "C" fn record_external_ahb_release_fence(
     opaque: *mut c_void,
     cb_handle: u32,
     fence_fd: i32,
@@ -133,32 +137,32 @@ unsafe extern "C" fn record_external_video_release_fence(
     }
     // SAFETY: gfxstream transfers ownership of `fence_fd`; wrapping immediately prevents leaks.
     let fence = unsafe { OwnedFd::from_raw_fd(fence_fd) };
-    if opaque.is_null() || !is_video_frame_handle(cb_handle) {
+    if opaque.is_null() || !is_external_ahb_handle(cb_handle) {
         return;
     }
     // SAFETY: `opaque` is owned by `ExternalAhbResolverGuard` and stays valid until unregistered.
-    let store = unsafe { &*opaque.cast::<VideoFrameStore>() };
+    let store = unsafe { &*opaque.cast::<AndroidImportedAhbStore>() };
     store.record_release_fence(cb_handle, fence);
 }
 
 /// Zero-cost RAII registration for gfxstream external AHB resolver & release-fence callbacks +
-/// their leaked `Arc<VideoFrameStore>`.
-pub(super) struct ExternalAhbResolverGuard(*const VideoFrameStore);
+/// their leaked `Arc<AndroidImportedAhbStore>`.
+pub(super) struct ExternalAhbResolverGuard(*const AndroidImportedAhbStore);
 
-// SAFETY: Wraps a raw `Arc<VideoFrameStore>` pointer (`VideoFrameStore: Send + Sync`) reclaimed once in Drop.
+// SAFETY: Wraps a raw `Arc<AndroidImportedAhbStore>` pointer (`Send + Sync`) reclaimed once in Drop.
 unsafe impl Send for ExternalAhbResolverGuard {}
 // SAFETY: Exposes no shared dereference to the raw pointer.
 unsafe impl Sync for ExternalAhbResolverGuard {}
 
 impl ExternalAhbResolverGuard {
-    fn register(video_frames: &Arc<VideoFrameStore>) -> Self {
-        let ptr = Arc::into_raw(Arc::clone(video_frames));
+    fn register(imported_ahbs: &Arc<AndroidImportedAhbStore>) -> Self {
+        let ptr = Arc::into_raw(Arc::clone(imported_ahbs));
         let opaque = ptr.cast_mut().cast();
         // SAFETY: `ptr` remains live until `Drop` unregisters both callbacks before `Arc::from_raw`.
         unsafe {
-            bridge::set_external_ahb_resolver(Some(resolve_external_video_ahb), opaque);
+            bridge::set_external_ahb_resolver(Some(resolve_external_ahb), opaque);
             bridge::set_external_ahb_release_fence_callback(
-                Some(record_external_video_release_fence),
+                Some(record_external_ahb_release_fence),
                 opaque,
             );
         }
@@ -180,7 +184,8 @@ impl Drop for ExternalAhbResolverGuard {
 
 struct AndroidDisplayBackend {
     ahb_2d: Arc<Native2dStore>,
-    video_frames: Arc<VideoFrameStore>,
+    imported_ahbs: Arc<AndroidImportedAhbStore>,
+    exported_ahbs: Arc<AndroidColorBufferAhbExporter>,
     presenter: Arc<VsyncPresenter>,
 }
 
@@ -199,8 +204,8 @@ impl DisplayBackend for AndroidDisplayBackend {
     }
 
     fn open_color_buffer(&self, cb_handle: u32) -> bool {
-        if is_video_frame_handle(cb_handle) {
-            self.video_frames.inc_ref(cb_handle)
+        if is_external_ahb_handle(cb_handle) {
+            self.imported_ahbs.inc_ref(cb_handle)
         } else if is_native_2d_handle(cb_handle) {
             true
         } else {
@@ -210,11 +215,12 @@ impl DisplayBackend for AndroidDisplayBackend {
 
     fn close_color_buffer(&self, cb_handle: u32) {
         self.presenter.evict_handle(cb_handle);
-        if is_video_frame_handle(cb_handle) {
-            self.video_frames.release(cb_handle, None);
+        if is_external_ahb_handle(cb_handle) {
+            let _ = self.imported_ahbs.release(cb_handle, None);
         } else if is_native_2d_handle(cb_handle) {
             self.ahb_2d.destroy(cb_handle);
         } else {
+            self.exported_ahbs.unregister_color_buffer(cb_handle);
             bridge::close_color_buffer(cb_handle);
         }
     }
@@ -229,12 +235,48 @@ impl DisplayBackend for AndroidDisplayBackend {
     fn request_vblank(&self) {
         self.presenter.request_vblank();
     }
+
+    fn attach_ahb_producer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> Result<u64, i32> {
+        self.imported_ahbs.attach_producer(ctrl_fd, side_fd)
+    }
+
+    fn import_external_ahb(
+        &self,
+        req: KmsImportExternalAhbReq,
+        acquire_fence: Option<OwnedFd>,
+    ) -> Result<u32, i32> {
+        self.imported_ahbs.import_external_ahb(req, acquire_fence)
+    }
+
+    fn release_external_ahb(&self, cb_handle: u32) -> Result<(), i32> {
+        self.presenter.evict_handle(cb_handle);
+        if self.imported_ahbs.release(cb_handle, None) {
+            Ok(())
+        } else {
+            Err(libc::ENOENT)
+        }
+    }
+
+    fn attach_ahb_consumer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> Result<u64, i32> {
+        self.exported_ahbs.attach_consumer(ctrl_fd, side_fd)
+    }
+
+    fn export_color_buffer_ahb(
+        &self,
+        cb_handle: u32,
+        peer_id: u64,
+        acquire_fence: Option<OwnedFd>,
+    ) -> Result<ExportedColorBufferAhb, i32> {
+        self.exported_ahbs
+            .export_color_buffer(cb_handle, peer_id, acquire_fence)
+    }
 }
 
 /// Blocking OS-thread components whose fields drop strictly in declaration order:
-/// `presenter` -> `kumquat` -> `resolver_guard`.
+/// `presenter` -> `exported_ahbs` -> `kumquat` -> `resolver_guard`.
 struct DisplayCore {
     presenter: Arc<VsyncPresenter>,
+    exported_ahbs: Arc<AndroidColorBufferAhbExporter>,
     kumquat: KumquatServer,
     resolver_guard: ExternalAhbResolverGuard,
 }
@@ -244,7 +286,7 @@ async fn drop_core_blocking(core: DisplayCore) {
 }
 
 /// Live display session; fields are declared in strict teardown drop order:
-/// `input` -> `agent` -> `kms` -> `presenter` -> `kumquat` -> `resolver_guard`.
+/// `input` -> `agent` -> `kms` -> `presenter` -> `exported_ahbs` -> `kumquat` -> `resolver_guard`.
 pub(super) struct RunningSession {
     pub(super) socket_dir: PathBuf,
     pub(super) input: RwLock<Option<InputHub>>,
@@ -252,6 +294,7 @@ pub(super) struct RunningSession {
     pub(super) kms: RwLock<Option<Arc<KmsServer>>>,
     pub(super) last_config: Mutex<KmsDisplayConfig>,
     pub(super) presenter: Arc<VsyncPresenter>,
+    exported_ahbs: Mutex<Option<Arc<AndroidColorBufferAhbExporter>>>,
     kumquat: Mutex<Option<KumquatServer>>,
     resolver_guard: Mutex<Option<ExternalAhbResolverGuard>>,
 }
@@ -276,8 +319,8 @@ impl RunningSession {
     }
 
     /// Gracefully awaits async Tokio servers (`InputHub` -> `AgentBridge` -> `KmsServer`) before
-    /// joining the blocking OS threads (`VsyncPresenter` -> `KumquatServer`) and unregistering
-    /// `ExternalAhbResolverGuard`.
+    /// joining the blocking OS threads (`VsyncPresenter` -> `exported_ahbs` -> `KumquatServer`)
+    /// and unregistering `ExternalAhbResolverGuard`.
     pub(super) async fn shutdown(&self) {
         let input = self.input.write_unpoison().take();
         if let Some(input) = input {
@@ -292,10 +335,12 @@ impl RunningSession {
             kms.shutdown().await;
         }
         let presenter = Arc::clone(&self.presenter);
+        let exported_ahbs = self.exported_ahbs.lock_unpoison().take();
         let kumquat = self.kumquat.lock_unpoison().take();
         let resolver_guard = self.resolver_guard.lock_unpoison().take();
         let _ = task::spawn_blocking(move || {
             presenter.stop();
+            drop(exported_ahbs);
             drop(kumquat);
             drop(resolver_guard);
         })
@@ -307,8 +352,6 @@ pub(super) struct DisplayStackConfig {
     pub(super) dir: PathBuf,
     pub(super) initial_config: KmsDisplayConfig,
     pub(super) syncobj_registry: Arc<SyncobjRegistry>,
-    pub(super) video_frames: Arc<VideoFrameStore>,
-    pub(super) video_decode_supported: bool,
     pub(super) vulkan_driver: Option<NativeVulkanDriver>,
     pub(super) events_tx: mpsc::UnboundedSender<NativeDisplayEvent>,
     pub(super) rt_handle: tokio::runtime::Handle,
@@ -316,8 +359,8 @@ pub(super) struct DisplayStackConfig {
 
 struct BlockingCoreResult {
     resolved_info: NativeGpuInfo,
-    // `backend` holds an `Arc<VsyncPresenter>` and must drop BEFORE `core` so `presenter` stops
-    // before `kumquat` and `resolver_guard` if `BlockingCoreResult` is dropped on cancellation.
+    // `backend` holds `Arc<VsyncPresenter>` and `Arc<AndroidColorBufferAhbExporter>`, so it must
+    // drop BEFORE `core` if `BlockingCoreResult` is dropped on cancellation.
     backend: Arc<dyn DisplayBackend>,
     dmabuf_formats: crate::pixel::DmabufFormatSet,
     kms_receivers: crate::kms::KmsReceivers,
@@ -327,8 +370,6 @@ struct BlockingCoreResult {
 fn start_blocking_core(
     dir: &std::path::Path,
     syncobj_registry: Arc<SyncobjRegistry>,
-    video_frames: Arc<VideoFrameStore>,
-    video_decode_supported: bool,
     vulkan_driver: Option<&NativeVulkanDriver>,
 ) -> Result<BlockingCoreResult, DisplayError> {
     let probed = probe::probe_hardware_gles32().map_err(DisplayError::msg)?;
@@ -338,44 +379,36 @@ fn start_blocking_core(
     );
     let probed_vulkan = probe::probe_hardware_vulkan(vulkan_driver).map_err(DisplayError::msg)?;
 
-    let resolver_guard = ExternalAhbResolverGuard::register(&video_frames);
-    let ahb_2d = Arc::new(Native2dStore::with_video_frames(Arc::clone(&video_frames)));
+    let imported_ahbs = Arc::new(AndroidImportedAhbStore::new_android());
+    let exported_ahbs = Arc::new(AndroidColorBufferAhbExporter::new_android());
+    let resolver_guard = ExternalAhbResolverGuard::register(&imported_ahbs);
+    let ahb_2d = Arc::new(Native2dStore::with_imported_ahbs(Arc::clone(
+        &imported_ahbs,
+    )));
     let (kms_senders, kms_receivers) = KmsServer::prepare_channels();
-    let raw_frame_result = kms_senders.frame_result_sender();
-    let video_frames_for_rel = Arc::clone(&video_frames);
-    let wrapped_frame_result: crate::presenter::FrameResultFn = Arc::new(move |res| {
-        if let crate::bridge::FrameResult::Presented {
-            ref release_fences, ..
-        } = res
-        {
-            for (&cb_handle, fence) in release_fences {
-                if is_video_frame_handle(cb_handle)
-                    && let Ok(dup_fence) = rustix::io::fcntl_dupfd_cloexec(fence, 0)
-                {
-                    video_frames_for_rel.record_release_fence(cb_handle, dup_fence);
-                }
-            }
-        }
-        raw_frame_result(res);
-    });
     let presenter = Arc::new(
         VsyncPresenter::start(
             Arc::clone(&ahb_2d),
-            wrapped_frame_result,
+            kms_senders.frame_result_sender(),
             kms_senders.vblank_notifier(),
             kms_senders.redraw_notifier(),
         )
         .map_err(DisplayError::msg)?,
     );
     let presenter_for_kumquat = Arc::downgrade(&presenter);
+    let exported_for_kumquat = Arc::downgrade(&exported_ahbs);
     let kumquat = KumquatServer::start(
         dir.join("gpu"),
         syncobj_registry,
         probed_vulkan.clone(),
-        video_decode_supported,
         Some(Arc::new(move || {
             if let Some(p) = presenter_for_kumquat.upgrade() {
                 p.refresh_render_threads();
+            }
+        })),
+        Some(Arc::new(move |res_id| {
+            if let Some(exp) = exported_for_kumquat.upgrade() {
+                exp.unregister_color_buffer(res_id);
             }
         })),
     )
@@ -406,12 +439,12 @@ fn start_blocking_core(
             .as_ref()
             .map_or_default(|v| v.api_version_string.clone()),
         zink_capable: probed_vulkan.as_ref().is_some_and(|v| v.zink_capable),
-        video_decode_supported,
     };
 
     let backend: Arc<dyn DisplayBackend> = Arc::new(AndroidDisplayBackend {
         ahb_2d,
-        video_frames,
+        imported_ahbs,
+        exported_ahbs: Arc::clone(&exported_ahbs),
         presenter: Arc::clone(&presenter),
     });
     let dmabuf_formats = probe_dmabuf_formats();
@@ -423,6 +456,7 @@ fn start_blocking_core(
         kms_receivers,
         core: DisplayCore {
             presenter,
+            exported_ahbs,
             kumquat,
             resolver_guard,
         },
@@ -436,8 +470,6 @@ pub(super) async fn start_display_stack(
         dir,
         initial_config,
         syncobj_registry,
-        video_frames,
-        video_decode_supported,
         vulkan_driver,
         events_tx,
         rt_handle,
@@ -451,13 +483,7 @@ pub(super) async fn start_display_stack(
         kms_receivers,
         core,
     } = task::spawn_blocking(move || {
-        start_blocking_core(
-            &dir_for_core,
-            syncobj_registry,
-            video_frames,
-            video_decode_supported,
-            vulkan_driver.as_ref(),
-        )
+        start_blocking_core(&dir_for_core, syncobj_registry, vulkan_driver.as_ref())
     })
     .await
     .map_err(|e| DisplayError::msg(format!("display startup task failed: {e}")))??;
@@ -541,6 +567,7 @@ pub(super) async fn start_display_stack(
 
     let DisplayCore {
         presenter,
+        exported_ahbs,
         kumquat,
         resolver_guard,
     } = core;
@@ -554,6 +581,7 @@ pub(super) async fn start_display_stack(
             kms: RwLock::new(Some(kms)),
             last_config: Mutex::new(initial_config),
             presenter,
+            exported_ahbs: Mutex::new(Some(exported_ahbs)),
             kumquat: Mutex::new(Some(kumquat)),
             resolver_guard: Mutex::new(Some(resolver_guard)),
         },

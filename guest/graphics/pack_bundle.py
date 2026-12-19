@@ -155,7 +155,6 @@ def main() -> None:
     private_dir = os.path.join(lib_dir, "private")
     zink_dir = os.path.join(lib_dir, "zink")
     zink_private_dir = os.path.join(zink_dir, "private")
-    dri_dir = os.path.join(lib_dir, "dri")
     xta64_dir = os.path.join(lib_dir, "xta64")
     mg_share_dir = os.path.join(bundle_dir, "share", "mobileglues")
     icd_dir = os.path.join(bundle_dir, "share", "vulkan", "icd.d")
@@ -166,7 +165,6 @@ def main() -> None:
         private_dir,
         zink_dir,
         zink_private_dir,
-        dri_dir,
         xta64_dir,
         mg_share_dir,
         icd_dir,
@@ -250,15 +248,11 @@ def main() -> None:
     for name, src in sorted(zink_libs.items()):
         copy_and_strip(strip_bin, src, os.path.join(zink_private_dir, name))
 
-    dri_libs = spec["dri_libs"]
-    for name, src in sorted(dri_libs.items()):
-        copy_and_strip(strip_bin, src, os.path.join(dri_dir, name))
-
     bin_exes = spec.get("bin_exes", {})
     for name, src in sorted(bin_exes.items()):
         copy_and_strip(strip_bin, src, os.path.join(bin_dir, name))
 
-    # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
+    # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/xta64 libraries
     verify_elf_common(
         readelf_bin,
         os.path.join(private_dir, "libmobileglues.so"),
@@ -286,25 +280,12 @@ def main() -> None:
             os.path.join(zink_private_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
         )
-    for name in sorted(dri_libs):
-        verify_elf_common(
-            readelf_bin,
-            os.path.join(dri_dir, name),
-            r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
-            expected_soname=name,
-        )
     for name in sorted(bin_exes):
         verify_elf_common(
             readelf_bin,
             os.path.join(bin_dir, name),
             r"\$ORIGIN/\.\./lib/private:\$ORIGIN/\.\./lib/xta64",
         )
-    va_syms = elf_audit.read_exported_symbols(
-        readelf_bin, os.path.join(dri_dir, "asl_drv_video.so")
-    )
-    for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
-        if req not in va_syms:
-            raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
     verify_symbol_isolation(readelf_bin, private_dir)
 
     zink_notes = elf_audit.run_tool(
@@ -381,7 +362,6 @@ def main() -> None:
             + [rt for rt, _ in sysroot_rts]
         ]
         + [f"lib/zink/private/{name}" for name in zink_libs.keys()]
-        + [f"lib/dri/{name}" for name in dri_libs.keys()]
         + [f"lib/xta64/{soname}" for soname in xta64_sysroot_rts]
         + [f"bin/{name}" for name in ["asl-desktop-session"] + sorted(bin_exes.keys())]
     )

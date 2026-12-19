@@ -135,7 +135,7 @@ impl ServerState {
                     next_slot: 0,
                 }
             }
-            KMS_BUF_KIND_VIRTGPU_RES | KMS_BUF_KIND_VIDEO_FRAME => {
+            KMS_BUF_KIND_VIRTGPU_RES | KMS_BUF_KIND_EXTERNAL_AHB => {
                 if req.res_handle == 0 || !self.backend.open_color_buffer(req.res_handle) {
                     return libc::ENOENT as u32;
                 }

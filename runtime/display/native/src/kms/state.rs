@@ -1,6 +1,6 @@
 //! KMS server display configuration, hotplug, and flip lifecycle state machine.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::time::{Instant, Sleep};
 
 use crate::bridge::{DisplayBackend, FrameResult};
-use crate::seqpacket::send_packet_async;
+use asl_media::async_seqpacket::send_packet_async;
 
 use super::fb::{KmsFb, OwnedBackendBuffer, PreparedCommit, SavedPlaneSpec};
 use super::protocol::*;
@@ -47,6 +47,7 @@ pub(super) struct ServerState {
     next_frame_seq: u64,
     vblank_seq: u64,
     pub(super) fbs: HashMap<u32, KmsFb>,
+    pub(super) imported_ext_handles: HashSet<u32>,
     pub(super) current_displayed: Vec<Arc<OwnedBackendBuffer>>,
     /// Displaced buffers whose `OnCommit` (or `DIRTY_FB`) fired before `OnComplete` released HWC references.
     pub(super) pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
@@ -80,6 +81,7 @@ impl ServerState {
             next_frame_seq: 1,
             vblank_seq: 0,
             fbs: HashMap::new(),
+            imported_ext_handles: HashSet::new(),
             current_displayed: Vec::new(),
             pending_release: VecDeque::new(),
             last_active_planes: Vec::new(),
@@ -154,6 +156,9 @@ impl ServerState {
         self.pending_release.clear();
         self.last_active_planes.clear();
         self.in_flight = None;
+        for cb_handle in self.imported_ext_handles.drain() {
+            let _ = self.backend.release_external_ahb(cb_handle);
+        }
         self.vblank_wait_target_seq = None;
         self.paced_completion = None;
         self.redraw_pending_since_attach = false;

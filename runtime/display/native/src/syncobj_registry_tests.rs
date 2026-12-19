@@ -20,7 +20,6 @@ fn shared_page_tracks_materialized_and_signaled_points() {
             carrier_fd.as_fd(),
             SHARED_PAGE_SIZE,
             ProtFlags::READ | ProtFlags::WRITE,
-            "syncobj_peer",
         )
     }
     .expect("mmap carrier_fd");

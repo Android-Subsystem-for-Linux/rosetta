@@ -19,7 +19,8 @@ use rustix::io::fcntl_dupfd_cloexec;
 use rustix::mm::ProtFlags;
 
 pub use crate::kms::fence::poll_fd_ready;
-use crate::util::{MutexUnpoisonExt, RawMmap, RwLockUnpoisonExt};
+use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
+use asl_media::mmap::RawMmap;
 
 const SHARED_PAGE_SIZE: usize = 4096;
 
@@ -92,13 +93,9 @@ impl MappedSyncPage {
     fn map(fd: BorrowedFd<'_>) -> Result<Self, String> {
         // SAFETY: `fd` is a valid 4 KiB shared memory file descriptor.
         let mmap = unsafe {
-            RawMmap::map_shared(
-                fd,
-                SHARED_PAGE_SIZE,
-                ProtFlags::READ | ProtFlags::WRITE,
-                "syncobj page",
-            )
-        }?;
+            RawMmap::map_shared(fd, SHARED_PAGE_SIZE, ProtFlags::READ | ProtFlags::WRITE)
+        }
+        .map_err(|e| format!("mmap syncobj page ({SHARED_PAGE_SIZE} bytes) failed: {e}"))?;
         Ok(Self(mmap))
     }
 

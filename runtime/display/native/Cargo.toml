@@ -28,8 +28,8 @@ android-display = [
 asl-abi-agent = { path = "../../../contracts/abi/agent" }
 asl-abi-input = { path = "../../../contracts/abi/input" }
 asl-abi-kms = { path = "../../../contracts/abi/kms" }
-asl-abi-video = { path = "../../../contracts/abi/video" }
 asl-libyuv = { path = "../../../framework/libyuv" }
+asl-media = { path = "../../../framework/media" }
 log = "0.4"
 prost = "=0.14.6"
 thiserror = "2"

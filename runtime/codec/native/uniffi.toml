@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.codec.bindings"
+cdylib_name = "asl.codec"
+android = true
+android_cleaner = true

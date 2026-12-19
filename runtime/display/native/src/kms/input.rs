@@ -17,11 +17,11 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use zerocopy::{FromBytes, IntoBytes};
 
-use crate::seqpacket::{
-    AsyncSeqpacketListener, SocketTask, bind_listener, create_socketpair, recv_packet_async,
-    register_fd, send_packet_async,
-};
 use crate::util::MutexUnpoisonExt;
+use asl_media::async_seqpacket::{
+    AsyncSeqpacketListener, SocketTask, bind_async_listener, create_async_socketpair,
+    recv_packet_async, register_fd, send_packet_async,
+};
 
 pub use asl_abi_input::{
     DEV_ABS_MOUSE as INPUT_DEV_ABS_MOUSE, DEV_GEOMETRY as INPUT_DEV_GEOMETRY,
@@ -54,7 +54,7 @@ impl InputHub {
         on_input_activity: Option<InputActivityFn>,
         handle: &tokio::runtime::Handle,
     ) -> Result<Self, String> {
-        let listener = bind_listener(&socket_path)?;
+        let listener = bind_async_listener(&socket_path)?;
         let inner = Arc::new(Mutex::new(HubInner {
             active_conn: None,
             geometry_mm: None,
@@ -87,7 +87,7 @@ impl InputHub {
     /// Creates a `SOCK_SEQPACKET` pair, installs the server half in `InputHub` (replacing any
     /// previous `:app` client), and returns the client FD for `:app`'s native `GameActivity`.
     pub fn open_channel(&self) -> Result<OwnedFd, String> {
-        let (server_fd, client_fd) = create_socketpair()?;
+        let (server_fd, client_fd) = create_async_socketpair()?;
         self.channel_tx
             .send(server_fd)
             .map_err(|_| "InputHub is closed".to_string())?;

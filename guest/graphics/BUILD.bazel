@@ -84,13 +84,6 @@ linux_guest_opt_artifact(
 )
 
 linux_guest_opt_artifact(
-    name = "asl_vaapi_so",
-    src = "//guest/graphics/vaapi:asl-vaapi",
-    out = "asl_drv_video.so",
-    extra_rustc_flags = ["-Cpanic=abort"],
-)
-
-linux_guest_opt_artifact(
     name = "asl_guest_agent_bin",
     src = "//guest/graphics/agent:asl-guest-agent",
     out = "asl-guest-agent",
@@ -186,9 +179,6 @@ graphics_assets_bundle(
         ":asl_guest_agent_bin": "asl-guest-agent",
     },
     config_json = ":config.json",
-    dri_libs = {
-        ":asl_vaapi_so": "asl_drv_video.so",
-    },
     license_files = {
         "//:LICENSE": "ASL-GPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",

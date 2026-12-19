@@ -41,7 +41,6 @@ def _graphics_assets_bundle_impl(ctx):
 
     private_map = _collect_single_files(ctx.attr.private_libs, inputs)
     zink_map = _collect_single_files(ctx.attr.zink_libs, inputs)
-    dri_map = _collect_single_files(ctx.attr.dri_libs, inputs)
     bin_map = _collect_single_files(ctx.attr.bin_exes, inputs)
     license_map = _collect_single_files(ctx.attr.license_files, inputs)
 
@@ -53,7 +52,6 @@ def _graphics_assets_bundle_impl(ctx):
         "mobileglues": ctx.file.mobileglues.path,
         "private_libs": private_map,
         "zink_libs": zink_map,
-        "dri_libs": dri_map,
         "bin_exes": bin_map,
         "config_json": ctx.file.config_json.path,
         "licenses": license_map,
@@ -102,7 +100,6 @@ graphics_assets_bundle = rule(
         mobileglues = attr.label(mandatory = True, allow_single_file = True),
         private_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         zink_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        dri_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
         bin_exes = attr.label_keyed_string_dict(default = {}, allow_files = True),
         config_json = attr.label(mandatory = True, allow_single_file = True),
         license_files = attr.label_keyed_string_dict(mandatory = True, allow_files = True),

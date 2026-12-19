@@ -19,7 +19,6 @@ data class DisplayState(
     val vulkanDevice: String = "",
     val vulkanVersion: String = "",
     val zinkCapable: Boolean = false,
-    val videoDecodeSupported: Boolean = false,
     val imeActive: Boolean = false,
     val imeHasCursorRect: Boolean = false,
     val imeCursorX: Float = 0f,

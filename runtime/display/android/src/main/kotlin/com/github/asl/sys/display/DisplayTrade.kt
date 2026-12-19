@@ -37,8 +37,8 @@ import kotlinx.coroutines.withContext
 /**
  * Per-container host display employee running hardware EGL/Vulkan probing, embedded Kumquat GPU
  * hosting, virtual DRM/KMS server (`<dir>/kms`), evdev input hub (`<dir>/input`), guest agent
- * bridge (`<dir>/s/agent`), Tokio async hardware video decoding, and AChoreographer VSYNC
- * presentation inside an isolated Employee process.
+ * bridge (`<dir>/s/agent`), and AChoreographer VSYNC presentation inside an isolated Employee
+ * process.
  */
 class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment) :
     Trade<DisplayArguments, DisplayControl>(arguments, environment) {
@@ -75,7 +75,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
     @Volatile
     private var nativeSession: NativeDisplaySession? = null
 
-    private val videoHost = VideoDecoderHost()
     private var surfaceGeneration: Long = -1L
 
     // Keeps the container's display employee alive across Boss restarts while SentryTrade owns it.
@@ -216,7 +215,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
 
     override suspend fun bound() {
         socketDir.mkdirs()
-        val videoCaps = videoHost.discoverHardwareCodecs()
         val vulkanDriver = arguments.vulkanDriverPath?.let { driverPath ->
             NativeVulkanDriver(
                 driverPath = driverPath,
@@ -227,7 +225,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
         val opened = NativeDisplaySession.open(
             socketDir.absolutePath,
             initialConfig,
-            videoCaps,
             vulkanDriver,
         )
         try {
@@ -254,13 +251,9 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
                     vulkanDevice = info.vulkanDevice,
                     vulkanVersion = info.vulkanVersion,
                     zinkCapable = info.zinkCapable,
-                    videoDecodeSupported = info.videoDecodeSupported,
                 )
             }
             sessionScope.launch { collectDisplayEvents(opened) }
-            if (info.videoDecodeSupported) {
-                sessionScope.launch { videoHost.run(opened) }
-            }
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 nativeSession = null
@@ -276,8 +269,8 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
         val current = surfaceMutex.withLock {
             nativeSession.also { nativeSession = null }
         }
-        // Shutdown native servers while collector coroutines are still active so VideoServer can
-        // cleanly await MediaCodec Destroy commands before closing streams.
+        // Shutdown native servers while collector coroutines are still active so pending display
+        // events drain cleanly before closing handles.
         current?.shutdown()
         sessionScope.coroutineContext.job.cancelAndJoin()
         current?.close()
