@@ -1,6 +1,6 @@
 """Bzlmod extension resolving pure-Python wheels from a workspace uv.lock file offline."""
 
-_HEX_CHARS = "0123456789abcdef"
+load(":repo_facts.bzl", "validate_sha256")
 
 def _normalize_name(name):
     return name.lower().replace("-", "_").replace(".", "_")
@@ -256,9 +256,7 @@ def _pick_pure_python_wheel(pkg, lock_label):
             continue
         if not h.startswith("sha256:"):
             fail("{}: package '{}' wheel {} missing sha256 hash".format(lock_label, pkg["name"], url))
-        digest = h[len("sha256:"):].lower()
-        if len(digest) != 64 or not all([c in _HEX_CHARS for c in digest.elems()]):
-            fail("{}: package '{}' has invalid sha256 '{}'".format(lock_label, pkg["name"], h))
+        digest = validate_sha256(h[len("sha256:"):], "{}: package '{}'".format(lock_label, pkg["name"]))
         filename = url.rsplit("/", 1)[-1]
         return (url, digest, filename)
     fail("{}: package '{}' has no pure-Python py3-none-any.whl wheel".format(lock_label, pkg["name"]))

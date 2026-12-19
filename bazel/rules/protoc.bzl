@@ -42,3 +42,28 @@ resolved_protoc = rule(
     executable = True,
     toolchains = ["@protobuf//bazel/private:proto_toolchain_type"],
 )
+
+PROTOC_COMMON_ATTRS = {
+    "_protoc": attr.label(
+        default = Label("//bazel/rules:protoc"),
+        executable = True,
+        cfg = "exec",
+    ),
+    "_wkt_protos": attr.label(
+        default = Label("@protobuf//:well_known_type_protos"),
+        allow_files = True,
+    ),
+}
+
+def collect_wkt_proto_roots(wkt_proto_files):
+    """Returns deduplicated `-I` include roots containing `google/protobuf/*.proto`."""
+    roots = []
+    seen = {}
+    for f in wkt_proto_files:
+        idx = f.path.find("/google/protobuf/")
+        if idx > 0:
+            root = f.path[:idx]
+            if root not in seen:
+                seen[root] = True
+                roots.append(root)
+    return roots

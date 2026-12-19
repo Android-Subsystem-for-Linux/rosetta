@@ -5,33 +5,17 @@ graphics assets into the layer root."""
 
 from __future__ import annotations
 
-import hashlib
-import importlib.util
 import json
 import os
 import re
 import shutil
 import sys
-from collections.abc import Mapping, Sequence
-from typing import Any, Protocol
+
+from bazel.rules import elf_audit
+from bazel.rules.stage_bundle import write_sha256sums
 
 
-class _ElfAuditModule(Protocol):
-    def run_tool(self, args: Sequence[str]) -> str: ...
-    def audit_guest_elf(self, readelf_bin: str, spec: Mapping[str, Any]) -> str: ...
-    def read_exported_symbols(self, readelf_bin: str, elf_path: str) -> set[str]: ...
-
-
-def load_elf_audit(path: str) -> _ElfAuditModule:
-    mod_spec = importlib.util.spec_from_file_location("elf_audit", path)
-    if mod_spec is None or mod_spec.loader is None:
-        raise RuntimeError(f"failed to load elf_audit module from {path}")
-    mod: Any = importlib.util.module_from_spec(mod_spec)
-    mod_spec.loader.exec_module(mod)
-    return mod  # type: ignore[no-any-return]
-
-
-def copy_and_strip(elf_audit: _ElfAuditModule, strip_bin: str, src: str, dst: str) -> None:
+def copy_and_strip(strip_bin: str, src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o755)
@@ -39,13 +23,12 @@ def copy_and_strip(elf_audit: _ElfAuditModule, strip_bin: str, src: str, dst: st
 
 
 def verify_elf_common(
-    elf_audit: _ElfAuditModule,
     readelf_bin: str,
     elf_path: str,
     expected_rpath_pattern: str,
     expected_soname: str = "",
 ) -> str:
-    spec: dict[str, Any] = {
+    spec: dict[str, object] = {
         "elf": elf_path,
         "expected_rpath_pattern": expected_rpath_pattern,
         "forbid_runpath": True,
@@ -57,7 +40,7 @@ def verify_elf_common(
     return elf_audit.audit_guest_elf(readelf_bin, spec)
 
 
-def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, private_dir: str) -> None:
+def verify_symbol_isolation(readelf_bin: str, private_dir: str) -> None:
     mg_syms = elf_audit.read_exported_symbols(
         readelf_bin, os.path.join(private_dir, "libmobileglues.so")
     )
@@ -155,17 +138,6 @@ def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, privat
         )
 
 
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(1 << 16)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def main() -> None:
     spec_path, out_dir, manifest_path = sys.argv[1:4]
     with open(spec_path, encoding="utf-8") as f:
@@ -173,7 +145,6 @@ def main() -> None:
 
     strip_bin = spec["strip"]
     readelf_bin = spec["readelf"]
-    elf_audit = load_elf_audit(spec["elf_audit"])
     sysroot = spec["sysroot_dir"]
 
     if os.path.exists(out_dir):
@@ -204,9 +175,7 @@ def main() -> None:
         os.makedirs(d, exist_ok=True)
 
     # 1. Core guest GL/EGL/Vulkan libraries (all private runtimes isolated inside lib/private/)
-    copy_and_strip(
-        elf_audit, strip_bin, spec["mobileglues"], os.path.join(private_dir, "libmobileglues.so")
-    )
+    copy_and_strip(strip_bin, spec["mobileglues"], os.path.join(private_dir, "libmobileglues.so"))
 
     sysroot_rts = [
         ("libc++.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++.so.1.0")),
@@ -226,9 +195,7 @@ def main() -> None:
         ),
     ]
     for rt, rel_src in sysroot_rts:
-        copy_and_strip(
-            elf_audit, strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt)
-        )
+        copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), os.path.join(private_dir, rt))
 
     # Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
     # and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
@@ -273,35 +240,34 @@ def main() -> None:
         src_path = os.path.realpath(os.path.join(sysroot_lib_dir, soname))
         if not os.path.isfile(src_path):
             raise RuntimeError(f"missing sysroot library for {soname}: {src_path}")
-        copy_and_strip(elf_audit, strip_bin, src_path, os.path.join(xta64_dir, soname))
+        copy_and_strip(strip_bin, src_path, os.path.join(xta64_dir, soname))
 
     private_libs = spec["private_libs"]
     for name, src in sorted(private_libs.items()):
-        copy_and_strip(elf_audit, strip_bin, src, os.path.join(private_dir, name))
+        copy_and_strip(strip_bin, src, os.path.join(private_dir, name))
 
     zink_libs = spec["zink_libs"]
     for name, src in sorted(zink_libs.items()):
-        copy_and_strip(elf_audit, strip_bin, src, os.path.join(zink_private_dir, name))
+        copy_and_strip(strip_bin, src, os.path.join(zink_private_dir, name))
 
     dri_libs = spec["dri_libs"]
     for name, src in sorted(dri_libs.items()):
-        copy_and_strip(elf_audit, strip_bin, src, os.path.join(dri_dir, name))
+        copy_and_strip(strip_bin, src, os.path.join(dri_dir, name))
 
     bin_exes = spec.get("bin_exes", {})
     for name, src in sorted(bin_exes.items()):
-        copy_and_strip(elf_audit, strip_bin, src, os.path.join(bin_dir, name))
+        copy_and_strip(strip_bin, src, os.path.join(bin_dir, name))
 
     # 2. Complete ELF audits for GL/EGL/Vulkan/Zink/VA-API/xta64 libraries
     verify_elf_common(
-        elf_audit,
         readelf_bin,
         os.path.join(private_dir, "libmobileglues.so"),
         r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
     )
     for rt, _ in sysroot_rts:
-        verify_elf_common(elf_audit, readelf_bin, os.path.join(private_dir, rt), "")
+        verify_elf_common(readelf_bin, os.path.join(private_dir, rt), "")
     for soname in xta64_sysroot_rts:
-        verify_elf_common(elf_audit, readelf_bin, os.path.join(xta64_dir, soname), "")
+        verify_elf_common(readelf_bin, os.path.join(xta64_dir, soname), "")
     expected_private_sonames = {
         "libasl.graphics.egl.so": "libasl.graphics.egl.so",
         "libasl.graphics.gbm.so": "libgbm.so.1",
@@ -309,7 +275,6 @@ def main() -> None:
     }
     for name in sorted(private_libs):
         verify_elf_common(
-            elf_audit,
             readelf_bin,
             os.path.join(private_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
@@ -317,14 +282,12 @@ def main() -> None:
         )
     for name in sorted(zink_libs):
         verify_elf_common(
-            elf_audit,
             readelf_bin,
             os.path.join(zink_private_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
         )
     for name in sorted(dri_libs):
         verify_elf_common(
-            elf_audit,
             readelf_bin,
             os.path.join(dri_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
@@ -332,7 +295,6 @@ def main() -> None:
         )
     for name in sorted(bin_exes):
         verify_elf_common(
-            elf_audit,
             readelf_bin,
             os.path.join(bin_dir, name),
             r"\$ORIGIN/\.\./lib/private:\$ORIGIN/\.\./lib/xta64",
@@ -343,7 +305,7 @@ def main() -> None:
     for req in ("__vaDriverInit_1_14", "__vaDriverInit_1_20", "__vaDriverInit_1_22"):
         if req not in va_syms:
             raise RuntimeError(f"asl_drv_video.so missing required VA-API entry {req}")
-    verify_symbol_isolation(elf_audit, readelf_bin, private_dir)
+    verify_symbol_isolation(readelf_bin, private_dir)
 
     zink_notes = elf_audit.run_tool(
         [readelf_bin, "-n", os.path.join(zink_private_dir, "libgallium_zink.so")]
@@ -400,16 +362,7 @@ def main() -> None:
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 
-    bundle_rel_files = []
-    for root, _, files in os.walk(bundle_dir):
-        for fname in files:
-            full = os.path.join(root, fname)
-            rel = os.path.relpath(full, bundle_dir).replace(os.sep, "/")
-            bundle_rel_files.append((rel, full))
-    bundle_rel_files.sort()
-    with open(os.path.join(bundle_dir, "SHA256SUMS"), "w", encoding="utf-8") as f:
-        for rel, full in bundle_rel_files:
-            f.write(f"{sha256_file(full)}  {rel}\n")
+    write_sha256sums(bundle_dir)
 
     # 4. Merge static display/graphics assets
     for rel, src in sorted(spec["static_assets"].items()):

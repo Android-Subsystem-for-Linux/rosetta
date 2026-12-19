@@ -1,232 +1,90 @@
 """Verifies SHA-1 and extracts only the slim Linux x86_64 LLVM prebuilt tree from an Android NDK zip."""
 
+from __future__ import annotations
+
 import fnmatch
-import hashlib
+import json
 import os
-import shutil
-import stat
 import sys
-import zipfile
+from collections.abc import Mapping, Sequence
+
+from bazel.toolchains.archive_extract import extract_zip_entries, verify_sha1
 
 MARKER = "/toolchains/llvm/prebuilt/linux-x86_64/"
 
-EXCLUDED_PREFIXES = (
-    "musl/",
-    "python3/",
-    "lib/aarch64-unknown-linux-musl/",
-    "lib/arm-unknown-linux-musleabihf/",
-    "lib/i386-unknown-linux-gnu/",
-    "lib/i686-unknown-linux-musl/",
-    "lib/i686-w64-windows-gnu/",
-    "lib/x86_64-unknown-linux-musl/",
-    "lib/x86_64-w64-windows-gnu/",
-    "lib/libear/",
-    "lib/libscanbuild/",
-    "lib/python3/",
-    "lib64/libear/",
-    "lib64/libscanbuild/",
-    "lib64/python3/",
-    "sysroot/usr/lib/arm-linux-androideabi/",
-    "sysroot/usr/lib/i686-linux-android/",
-    "sysroot/usr/lib/x86_64-linux-android/",
-    "sysroot/usr/lib/riscv64-linux-android/",
-)
 
-EXCLUDED_GLOBS = (
-    "bin/clang-check*",
-    "bin/clang-tidy*",
-    "bin/clangd*",
-    "bin/clang-scan-deps*",
-    "bin/clang-cl*",
-    "bin/git-clang-format*",
-    "bin/llvm-bolt*",
-    "bin/perf2bolt*",
-    "bin/merge-fdata*",
-    "bin/dsymutil*",
-    "bin/llvm-dwp*",
-    "bin/llvm-dwarfdump*",
-    "bin/llvm-cfi-verify*",
-    "bin/sancov*",
-    "bin/sanstats*",
-    "bin/llvm-ml*",
-    "bin/llvm-lipo*",
-    "bin/llvm-profdata*",
-    "bin/llvm-cov*",
-    "bin/llvm-cxxfilt*",
-    "bin/llvm-dis*",
-    "bin/llvm-as*",
-    "bin/llvm-ifs*",
-    "bin/llvm-link*",
-    "bin/llvm-mca*",
-    "bin/llvm-modextract*",
-    "bin/llvm-rc*",
-    "bin/llvm-lib*",
-    "bin/llvm-dlltool*",
-    "bin/llvm-size*",
-    "bin/llvm-strings*",
-    "bin/llvm-symbolizer*",
-    "bin/llvm-windres*",
-    "bin/llvm-addr2line*",
-    "bin/llvm-config*",
-    "bin/lldb*",
-    "bin/wasm-ld*",
-    "bin/ld64.lld*",
-    "bin/lld-link*",
-    "bin/yasm*",
-    "bin/scan-build*",
-    "bin/scan-view*",
-    "bin/*-linux-android*-clang*",
-    "bin/*-linux-androideabi*-clang*",
-    "lib/python3.*",
-    "lib/python3.*/*",
-    "lib/liblldb*",
-    "lib/libclang-cpp*",
-    "lib/libClangd*",
-    "lib/libpython*",
-    "lib/LLVMPolly*",
-    "lib/libsimpleperf*",
-    "lib64/python3.*",
-    "lib64/python3.*/*",
-    "lib64/liblldb*",
-    "lib64/libclang-cpp*",
-    "lib64/libClangd*",
-    "lib64/libpython*",
-    "lib64/LLVMPolly*",
-    "lib64/libsimpleperf*",
-    "lib/clang/*/lib/linux/arm/*",
-    "lib/clang/*/lib/linux/i386/*",
-    "lib/clang/*/lib/linux/riscv64/*",
-    "lib/clang/*/lib/linux/*-arm-*",
-    "lib/clang/*/lib/linux/*-i686-*",
-    "lib/clang/*/lib/linux/*-riscv64-*",
-    "lib64/clang/*/lib/linux/arm/*",
-    "lib64/clang/*/lib/linux/i386/*",
-    "lib64/clang/*/lib/linux/riscv64/*",
-    "lib64/clang/*/lib/linux/*-arm-*",
-    "lib64/clang/*/lib/linux/*-i686-*",
-    "lib64/clang/*/lib/linux/*-riscv64-*",
-)
+class _SlimExcludes:
+    def __init__(self, spec: Mapping[str, Sequence[str]], min_sdk: str) -> None:
+        self.min_sdk = min_sdk
+        self.excluded_prefixes = tuple(
+            [f"{d}/" for d in spec["top_level_dirs"]]
+            + [f"lib/{triple}/" for triple in spec["cross_triples"]]
+            + [f"{lib_dir}/{d}/" for lib_dir in ("lib", "lib64") for d in spec["lib_dirs"]]
+            + [f"sysroot/usr/lib/{arch}/" for arch in spec["sysroot_arch_dirs"]]
+        )
+        self.excluded_globs = tuple(
+            [f"bin/{pat}" for pat in spec["bin_globs"]]
+            + [
+                pat
+                for lib_dir in ("lib", "lib64")
+                for g in spec["lib_dir_globs"]
+                for pat in (f"{lib_dir}/{g}", f"{lib_dir}/{g}/*")
+            ]
+            + [f"{lib_dir}/{pat}" for lib_dir in ("lib", "lib64") for pat in spec["lib_globs"]]
+            + [
+                f"{lib_dir}/clang/*/lib/linux/{arch}/*"
+                for lib_dir in ("lib", "lib64")
+                for arch in spec["clang_rt_arch_dirs"]
+            ]
+            + [
+                f"{lib_dir}/clang/*/lib/linux/{pat}"
+                for lib_dir in ("lib", "lib64")
+                for pat in spec["clang_rt_arch_globs"]
+            ]
+        )
+        self.excluded_basename_globs = tuple(spec["clang_rt_basename_globs"])
 
-EXCLUDED_BASENAME_GLOBS = (
-    "libclang_rt.asan*",
-    "libclang_rt.tsan*",
-    "libclang_rt.hwasan*",
-    "libclang_rt.lsan*",
-    "libclang_rt.ubsan*",
-    "libclang_rt.fuzzer*",
-    "libclang_rt.profile*",
-    "libclang_rt.xray*",
-    "libclang_rt.orc*",
-    "libclang_rt.scudo*",
-    "libclang_rt.cfi*",
-    "libclang_rt.stats*",
-    "libclang_rt.safestack*",
-    "libclang_rt.dd*",
-    "libclang_rt.memprof*",
-    "libclang_rt.ctx_profile*",
-    "lldb-server*",
-    "libFuzzer*",
-    "libomp*",
-)
-
-
-def is_excluded(rel: str) -> bool:
-    for prefix in EXCLUDED_PREFIXES:
-        if rel.startswith(prefix):
-            return True
-    if rel.startswith("sysroot/usr/lib/aarch64-linux-android/"):
-        parts = rel.split("/")
-        if len(parts) >= 5 and parts[4].isdigit() and parts[4] != "29":
-            return True
-    for pat in EXCLUDED_GLOBS:
-        if fnmatch.fnmatch(rel, pat):
-            return True
-    base = os.path.basename(rel)
-    if "/clang/" in rel and "/lib/linux/" in rel:
-        for pat in EXCLUDED_BASENAME_GLOBS:
-            if fnmatch.fnmatch(base, pat):
+    def is_excluded(self, rel: str) -> bool:
+        for prefix in self.excluded_prefixes:
+            if rel.startswith(prefix):
                 return True
-    return False
-
-
-def verify_sha1(path: str, expected: str) -> None:
-    h = hashlib.sha1()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(1 << 20)
-            if not chunk:
-                break
-            h.update(chunk)
-    actual = h.hexdigest().lower()
-    if actual != expected.lower():
-        raise RuntimeError(f"SHA-1 mismatch for {path}: expected {expected.lower()}, got {actual}")
-
-
-def materialize_symlink_fallback(dst: str, target: str) -> None:
-    resolved = os.path.normpath(os.path.join(os.path.dirname(dst), target))
-    if not os.path.exists(resolved):
-        raise RuntimeError(f"Broken symlink fallback {dst} -> {target} ({resolved})")
-    if os.path.isdir(resolved):
-        shutil.copytree(resolved, dst)
-    else:
-        shutil.copy2(resolved, dst)
+        if rel.startswith("sysroot/usr/lib/aarch64-linux-android/"):
+            parts = rel.split("/")
+            if len(parts) >= 5 and parts[4].isdigit() and parts[4] != self.min_sdk:
+                return True
+        for pat in self.excluded_globs:
+            if fnmatch.fnmatch(rel, pat):
+                return True
+        if "/clang/" in rel and "/lib/linux/" in rel:
+            base = os.path.basename(rel)
+            for pat in self.excluded_basename_globs:
+                if fnmatch.fnmatch(base, pat):
+                    return True
+        return False
 
 
 def main() -> None:
-    zip_path, expected_sha1, out_dir = sys.argv[1:4]
+    if len(sys.argv) != 6:
+        raise RuntimeError(
+            "Usage: extract_linux_ndk.py <ndk.zip> <sha1> <out_dir> <slim_excludes.json> <min_sdk>"
+        )
+    zip_path, expected_sha1, out_dir, excludes_path, min_sdk = sys.argv[1:6]
     verify_sha1(zip_path, expected_sha1)
 
-    os.makedirs(out_dir, exist_ok=True)
-    deferred_symlinks = []
-    extracted = 0
+    with open(excludes_path, encoding="utf-8") as f:
+        spec: dict[str, list[str]] = json.load(f)
+    excludes = _SlimExcludes(spec, min_sdk)
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            name = info.filename
-            idx = name.find(MARKER)
-            if idx < 0:
-                continue
-            rel = name[idx + len(MARKER) :]
-            if not rel or rel.endswith("/") or is_excluded(rel):
-                continue
+    def map_entry(name: str) -> str | None:
+        idx = name.find(MARKER)
+        if idx < 0:
+            return None
+        rel = name[idx + len(MARKER) :]
+        if not rel or rel.endswith("/") or excludes.is_excluded(rel):
+            return None
+        return rel
 
-            dst = os.path.join(out_dir, *rel.split("/"))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            unix_mode = info.external_attr >> 16
-
-            if stat.S_ISLNK(unix_mode):
-                target = zf.read(info).decode("utf-8")
-                deferred_symlinks.append((dst, target))
-                continue
-
-            with zf.open(info, "r") as src, open(dst, "wb") as out:
-                shutil.copyfileobj(src, out, length=1 << 20)
-            perm = stat.S_IMODE(unix_mode)
-            if perm:
-                os.chmod(dst, perm)
-            extracted += 1
-
-    # Materialize symlinks after regular files exist (with copy fallback for Windows without symlink privilege).
-    pending = deferred_symlinks
-    for _ in range(4):
-        next_pending = []
-        for dst, target in pending:
-            if os.path.lexists(dst):
-                os.unlink(dst)
-            try:
-                os.symlink(target, dst)
-            except OSError:
-                resolved = os.path.normpath(os.path.join(os.path.dirname(dst), target))
-                if os.path.exists(resolved):
-                    materialize_symlink_fallback(dst, target)
-                else:
-                    next_pending.append((dst, target))
-        pending = next_pending
-        if not pending:
-            break
-    if pending:
-        raise RuntimeError(f"Unresolved symlinks during NDK extraction: {pending[:5]}")
-
+    extracted = extract_zip_entries(zip_path, out_dir, entry_mapper=map_entry)
     if extracted == 0:
         raise RuntimeError(f"No linux-x86_64 prebuilt files found in {zip_path}")
 

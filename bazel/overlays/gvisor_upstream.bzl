@@ -1,5 +1,7 @@
 """Bzlmod extension exposing unmodified upstream gVisor syscall tests to the root Bazel graph."""
 
+load("//bazel/rules:repo_facts.bzl", "resolve_url_sha256s")
+
 _COMPAT_SYS_MOUNT_H = """#pragma once
 #include_next <sys/mount.h>
 #if defined(__cplusplus) && defined(MS_BIND) && defined(MS_REC)
@@ -468,12 +470,6 @@ filegroup(
 ]
 '''
 
-def _validate_sha256(digest, url):
-    token = digest.lower()
-    if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
-        return token
-    fail("Invalid SHA-256 digest for {}: '{}'".format(url, digest))
-
 def _gvisor_upstream_repo_impl(rctx):
     python = rctx.which("python3") or rctx.which("python")
     if not python:
@@ -525,17 +521,7 @@ def _gvisor_upstream_ext_impl(mctx):
         if mod.is_root:
             tags.extend(mod.tags.tests)
 
-    facts = {}
-    for idx, tag in enumerate(tags):
-        cached = mctx.facts.get(tag.url)
-        if cached:
-            facts[tag.url] = _validate_sha256(cached, tag.url)
-        else:
-            res = mctx.download(
-                url = tag.url,
-                output = "_probe_{}.tar.gz".format(idx),
-            )
-            facts[tag.url] = _validate_sha256(res.sha256, tag.url)
+    facts = resolve_url_sha256s(mctx, [(tag.url, "") for tag in tags])
 
     for tag in tags:
         _gvisor_upstream_repo(

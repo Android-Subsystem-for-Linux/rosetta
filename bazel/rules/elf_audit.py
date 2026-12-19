@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -46,29 +47,56 @@ def read_exported_symbols(readelf_bin: str, elf_path: str) -> set[str]:
     return syms
 
 
-def verify_16kb_alignment(readelf_bin: str, elf: str) -> None:
-    phdrs = run_tool([readelf_bin, "-lW", elf])
-    load_count = 0
-    for line in phdrs.splitlines():
-        parts = line.split()
-        if not parts or parts[0] != "LOAD":
-            continue
-        load_count += 1
-        # Format: LOAD Offset VirtAddr PhysAddr FileSiz MemSiz Flg... Align
-        offset = int(parts[1], 16)
-        vaddr = int(parts[2], 16)
-        align = int(parts[-1], 16)
-        if align < 0x4000 or (align % 0x4000) != 0:
-            raise RuntimeError(
-                f"{elf} PT_LOAD segment #{load_count} has p_align=0x{align:x} (< 0x4000; not 16 KB page-aligned)"
-            )
-        if (vaddr % 0x4000) != (offset % 0x4000):
-            raise RuntimeError(
-                f"{elf} PT_LOAD segment #{load_count} violates 16 KB congruence: "
-                f"vaddr=0x{vaddr:x}, offset=0x{offset:x}"
-            )
-    if load_count == 0:
-        raise RuntimeError(f"{elf} has no PT_LOAD segments")
+def _check_elf64_phdrs(name: str, phdr_bytes: bytes, e_phentsize: int, e_phnum: int) -> None:
+    if e_phnum == 0:
+        raise ValueError(f"{name}: no PT_LOAD segments")
+    if e_phentsize < 56 or len(phdr_bytes) < e_phentsize * e_phnum:
+        raise ValueError(f"{name}: truncated ELF64 program header table")
+    loads = 0
+    for i in range(e_phnum):
+        p_type, _, p_offset, p_vaddr, _, _, _, p_align = struct.unpack_from(
+            "<IIQQQQQQ", phdr_bytes, i * e_phentsize
+        )
+        if p_type == 1:
+            loads += 1
+            if p_align < 0x4000 or (p_align % 0x4000) != 0:
+                raise ValueError(
+                    f"{name}: PT_LOAD #{loads} has p_align=0x{p_align:x} "
+                    "(< 0x4000 or not 16 KB aligned)"
+                )
+            if (p_offset % 0x4000) != (p_vaddr % 0x4000):
+                raise ValueError(
+                    f"{name}: PT_LOAD #{loads} violates 16 KB congruence: "
+                    f"p_offset=0x{p_offset:x}, p_vaddr=0x{p_vaddr:x}"
+                )
+    if loads == 0:
+        raise ValueError(f"{name}: no PT_LOAD segments")
+
+
+def verify_16kb_alignment_bytes(name: str, data: bytes) -> None:
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+        raise ValueError(f"Not an ELF64 binary: {name}")
+    e_phoff: int = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    ph_end = e_phoff + e_phentsize * e_phnum
+    if ph_end > len(data):
+        raise ValueError(f"{name}: truncated ELF64 program header table")
+    _check_elf64_phdrs(name, data[e_phoff:ph_end], e_phentsize, e_phnum)
+
+
+def verify_16kb_alignment(elf: str) -> None:
+    with open(elf, "rb") as f:
+        hdr = f.read(64)
+        if len(hdr) < 64 or hdr[:4] != b"\x7fELF" or hdr[4] != 2:
+            raise RuntimeError(f"Not an ELF64 binary: {elf}")
+        e_phoff: int = struct.unpack_from("<Q", hdr, 32)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
+        f.seek(e_phoff)
+        phdr_bytes = f.read(e_phentsize * e_phnum)
+    try:
+        _check_elf64_phdrs(elf, phdr_bytes, e_phentsize, e_phnum)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def verify_no_static_tls(readelf_bin: str, elf: str, dynamic: str) -> None:
@@ -91,7 +119,7 @@ def audit_android_api(readelf_bin: str, nm_bin: str, spec: Mapping[str, Any]) ->
     extra_providers = spec.get("extra_providers", {})
     api_level = spec["api_level"]
 
-    verify_16kb_alignment(readelf_bin, elf)
+    verify_16kb_alignment(elf)
 
     dynamic = run_tool([readelf_bin, "-d", elf])
     verify_no_static_tls(readelf_bin, elf, dynamic)

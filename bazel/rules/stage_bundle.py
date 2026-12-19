@@ -1,5 +1,7 @@
 """Stages declared files and directories into a single deterministic Bazel tree artifact."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -14,14 +16,8 @@ def copy_file(src: str, dst: str) -> None:
 
 
 def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        while True:
-            chunk = f.read(1 << 16)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def write_sha256sums(root: str) -> None:

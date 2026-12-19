@@ -2,6 +2,8 @@
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+load(":dex_r8.bzl", "collect_runtime_jars")
+load(":staging.bzl", "expect_single_file")
 load(":transitions.bzl", "android_arm64_build_transition")
 
 ApkPackInfo = provider(
@@ -15,17 +17,10 @@ ApkPackInfo = provider(
     },
 )
 
-def _collect_runtime_jars(deps):
-    jar_sets = []
-    for d in deps:
-        if JavaInfo in d:
-            jar_sets.append(d[JavaInfo].transitive_runtime_jars)
-    return depset(transitive = jar_sets).to_list()
-
 def _pack_apk_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     out_apk = ctx.actions.declare_file(ctx.attr.name + ".apk")
-    resource_jars = _collect_runtime_jars(ctx.attr.deps)
+    resource_jars = collect_runtime_jars(ctx.attr.deps)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
@@ -45,19 +40,13 @@ def _pack_apk_impl(ctx):
     expected_compressed_assets = []
     expected_stored_asset_dirs = []
     for target, rel_path in ctx.attr.stored_asset_files.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("stored_asset_files target %s must produce exactly 1 file" % target.label)
-        f = files[0]
+        f = expect_single_file(target, "stored_asset_files")
         args.add("--stored-asset", "%s=%s" % (rel_path, f.path))
         expected_stored_assets.append("assets/" + rel_path.lstrip("/"))
         extra_inputs.append(f)
 
     for target, rel_path in ctx.attr.compressed_asset_files.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("compressed_asset_files target %s must produce exactly 1 file" % target.label)
-        f = files[0]
+        f = expect_single_file(target, "compressed_asset_files")
         args.add("--compressed-asset", "%s=%s" % (rel_path, f.path))
         expected_compressed_assets.append("assets/" + rel_path.lstrip("/"))
         extra_inputs.append(f)
@@ -76,10 +65,7 @@ def _pack_apk_impl(ctx):
 
     expected_native_libs = []
     for target, rel_lib in ctx.attr.native_libs.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("native_libs target %s must produce exactly 1 .so file" % target.label)
-        f = files[0]
+        f = expect_single_file(target, "native_libs")
         args.add("--native-lib", "%s=%s" % (rel_lib, f.path))
         expected_native_libs.append("lib/" + rel_lib.lstrip("/"))
         extra_inputs.append(f)
@@ -98,7 +84,7 @@ def _pack_apk_impl(ctx):
         executable = ctx.executable._apk_packer,
         tools = [android_sdk.zip_align],
         arguments = [args],
-        inputs = depset(extra_inputs + resource_jars),
+        inputs = depset(extra_inputs, transitive = [resource_jars]),
         outputs = [out_apk],
     )
     return [
@@ -217,9 +203,10 @@ def _apk_audit_test_impl(ctx):
         progress_message = "Auditing APK contract for %{label}",
         executable = py_exe,
         arguments = args,
-        inputs = [ctx.file.apk, ctx.file._audit_script] + extra_inputs,
+        inputs = [ctx.file.apk, ctx.file._audit_script, ctx.file._elf_audit] + extra_inputs,
         tools = [android_sdk.zip_align, android_sdk.apk_signer, android_sdk.aapt2],
         outputs = [report],
+        env = {"PYTHONPATH": "."},
     )
     return _audit_runner_providers(ctx, report)
 
@@ -263,6 +250,10 @@ apk_audit_test = rule(
         "min_process_prefix_counts": attr.string_dict(),
         "_audit_script": attr.label(
             default = Label("//bazel/rules:apk_audit.py"),
+            allow_single_file = True,
+        ),
+        "_elf_audit": attr.label(
+            default = Label("//bazel/rules:elf_audit.py"),
             allow_single_file = True,
         ),
     },
@@ -358,11 +349,12 @@ def _aab_audit_test_impl(ctx):
         executable = py_exe,
         arguments = args,
         inputs = depset(
-            [ctx.file.aab, ctx.file._audit_script] + extra_inputs,
+            [ctx.file.aab, ctx.file._audit_script, ctx.file._elf_audit] + extra_inputs,
             transitive = [java_runtime.files],
         ),
         tools = [ctx.attr._bundletool[DefaultInfo].files_to_run],
         outputs = [report],
+        env = {"PYTHONPATH": "."},
     )
     return _audit_runner_providers(ctx, report)
 
@@ -376,6 +368,10 @@ aab_audit_test = rule(
         "required_nonempty_entries": attr.string_list(),
         "_audit_script": attr.label(
             default = Label("//bazel/rules:apk_audit.py"),
+            allow_single_file = True,
+        ),
+        "_elf_audit": attr.label(
+            default = Label("//bazel/rules:elf_audit.py"),
             allow_single_file = True,
         ),
         "_bundletool": attr.label(

@@ -1,20 +1,7 @@
 """Generic Bazel test rule running mypy --strict inside Cosmopolitan Python."""
 
 load("//bazel/rules:cosmo_python.bzl", "PyCosmoInfo")
-
-def _to_rf(short_path):
-    if short_path.startswith("../"):
-        return short_path[3:]
-    return "_main/" + short_path
-
-def _dedupe(items):
-    seen = {}
-    out = []
-    for item in items:
-        if item not in seen:
-            seen[item] = True
-            out.append(item)
-    return out
+load(":common.bzl", "dedupe", "to_runfiles_path", "write_runfiles_python_wrapper")
 
 def _mypy_test_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
@@ -31,30 +18,30 @@ def _mypy_test_impl(ctx):
     if ctx.files.srcs and ctx.attr.src_strip_prefix:
         direct_import_roots.append("_main/" + src_prefix)
 
-    import_roots = _dedupe(
+    import_roots = dedupe(
         direct_import_roots +
         [r for info in all_infos for r in info.import_roots.to_list()],
     )
-    generated_dirs = _dedupe(
-        [_to_rf(f.short_path) for f in ctx.files.generated_dirs] +
-        [_to_rf(f.short_path) for info in all_infos for f in info.generated_dirs.to_list()],
+    generated_dirs = dedupe(
+        [to_runfiles_path(f.short_path) for f in ctx.files.generated_dirs] +
+        [to_runfiles_path(f.short_path) for info in all_infos for f in info.generated_dirs.to_list()],
     )
-    runtime_root_markers = _dedupe(
-        [_to_rf(f.short_path) for f in ctx.files.runtime_roots] +
-        [_to_rf(f.short_path) for info in all_infos for f in info.site_package_roots.to_list()],
+    runtime_root_markers = dedupe(
+        [to_runfiles_path(f.short_path) for f in ctx.files.runtime_roots] +
+        [to_runfiles_path(f.short_path) for info in all_infos for f in info.site_package_roots.to_list()],
     )
-    dev_root_markers = _dedupe([_to_rf(f.short_path) for f in ctx.files.dev_roots])
+    dev_root_markers = dedupe([to_runfiles_path(f.short_path) for f in ctx.files.dev_roots])
 
     # Only typecheck files owned by `check_deps` (their direct DefaultInfo.files) and `srcs`.
     target_files = []
     for d in ctx.attr.check_deps:
         target_files.extend(d[DefaultInfo].files.to_list())
     target_files.extend(ctx.files.srcs)
-    targets = _dedupe([_to_rf(f.short_path) for f in target_files if f.extension == "py"])
+    targets = dedupe([to_runfiles_path(f.short_path) for f in target_files if f.extension == "py"])
 
     spec = {
-        "cosmo_python": _to_rf(ctx.file.cosmo_python.short_path),
-        "config": _to_rf(ctx.file.config.short_path),
+        "cosmo_python": to_runfiles_path(ctx.file.cosmo_python.short_path),
+        "config": to_runfiles_path(ctx.file.config.short_path),
         "import_roots": import_roots,
         "generated_dirs": generated_dirs,
         "runtime_root_markers": runtime_root_markers,
@@ -64,20 +51,11 @@ def _mypy_test_impl(ctx):
     config_json = ctx.actions.declare_file(ctx.label.name + ".mypy_config.json")
     ctx.actions.write(output = config_json, content = json.encode(spec))
 
-    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = wrapper,
-        is_executable = True,
-        content = """#!/usr/bin/env bash
-set -euo pipefail
-RUNFILES_DIR="${{TEST_SRCDIR:-${{BASH_SOURCE[0]}}.runfiles}}"
-export RUNFILES_DIR
-exec "{py_exe}" "$RUNFILES_DIR/{script}" "$RUNFILES_DIR/{cfg}"
-""".format(
-            py_exe = py_exe,
-            script = _to_rf(ctx.file._script.short_path),
-            cfg = _to_rf(config_json.short_path),
-        ),
+    wrapper = write_runfiles_python_wrapper(
+        ctx,
+        py_exe,
+        ctx.file._script,
+        ['"$RUNFILES_DIR/{}"'.format(to_runfiles_path(config_json.short_path))],
     )
 
     runfiles = ctx.runfiles(

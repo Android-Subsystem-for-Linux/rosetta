@@ -1,56 +1,35 @@
 """Workspace-wide formatter runnable (`bazel run //bazel/lint:format`) and format/lint test rules."""
 
-def _to_rf(sp):
-    if sp.startswith("../"):
-        return sp[3:]
-    return "_main/" + sp
+load(":common.bzl", "to_runfiles_path", "write_runfiles_python_wrapper")
 
 def _workspace_formatter_impl(ctx):
     go_sdk = ctx.toolchains["@io_bazel_rules_go//go:toolchain"].sdk
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     buildifier_bin = ctx.toolchains["//bazel/toolchains/buildifier:toolchain_type"].binary
     ruff_bin = ctx.toolchains["//bazel/toolchains/ruff:toolchain_type"].binary
-    rustfmt_rloc = ctx.executable._rustfmt.short_path
-    clang_fmt_rloc = ctx.file._clang_format.short_path
-    ktlint_rloc = ctx.executable._ktlint.short_path
-    script_rloc = ctx.file._script.short_path
 
-    go_rf = _to_rf(go_sdk.go.short_path)
+    go_rf = to_runfiles_path(go_sdk.go.short_path)
     gofmt_rf = go_rf.rsplit("/", 1)[0] + "/gofmt" + (".exe" if go_sdk.go.basename.endswith(".exe") else "")
 
-    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = wrapper,
-        is_executable = True,
-        content = """#!/usr/bin/env bash
-set -euo pipefail
-RUNFILES_DIR="${{BASH_SOURCE[0]}}.runfiles"
-if [ ! -d "$RUNFILES_DIR" ]; then
-    RUNFILES_DIR="${{RUNFILES_DIR:-$PWD}}"
-fi
-exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
-    --rustfmt "$RUNFILES_DIR/{rustfmt}" \\
-    --gofmt "$RUNFILES_DIR/{gofmt}" \\
-    --clang-format "$RUNFILES_DIR/{clang_fmt}" \\
-    --ktlint "$RUNFILES_DIR/{ktlint}" \\
-    --buildifier "$RUNFILES_DIR/{buildifier}" \\
-    --ruff "$RUNFILES_DIR/{ruff}" \\
-    "$@"
-""".format(
-            py_exe = py_exe,
-            script = _to_rf(script_rloc),
-            rustfmt = _to_rf(rustfmt_rloc),
-            gofmt = gofmt_rf,
-            clang_fmt = _to_rf(clang_fmt_rloc),
-            ktlint = _to_rf(ktlint_rloc),
-            buildifier = _to_rf(buildifier_bin.short_path),
-            ruff = _to_rf(ruff_bin.short_path),
-        ),
+    wrapper = write_runfiles_python_wrapper(
+        ctx,
+        py_exe,
+        ctx.file._script,
+        [
+            '--rustfmt "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ctx.executable._rustfmt.short_path)),
+            '--gofmt "$RUNFILES_DIR/{}"'.format(gofmt_rf),
+            '--clang-format "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ctx.file._clang_format.short_path)),
+            '--ktlint "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ctx.executable._ktlint.short_path)),
+            '--buildifier "$RUNFILES_DIR/{}"'.format(to_runfiles_path(buildifier_bin.short_path)),
+            '--ruff "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ruff_bin.short_path)),
+        ],
+        pass_through = True,
     )
 
     runfiles = ctx.runfiles(
         files = [
             ctx.file._script,
+            ctx.file._walk_config,
             ctx.file._clang_format,
             buildifier_bin,
             ruff_bin,
@@ -69,6 +48,7 @@ workspace_formatter = rule(
     implementation = _workspace_formatter_impl,
     attrs = {
         "_script": attr.label(default = Label("//bazel/lint:format.py"), allow_single_file = True),
+        "_walk_config": attr.label(default = Label("//bazel/lint:starlark_walk.json"), allow_single_file = True),
         "_rustfmt": attr.label(
             default = Label("@rules_rust//tools/upstream_wrapper:rustfmt"),
             executable = True,
@@ -101,25 +81,12 @@ def _clang_format_test_impl(ctx):
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
 
     src_files = ctx.files.srcs
-    args_list = " ".join(['"$RUNFILES_DIR/{}"'.format(_to_rf(f.short_path)) for f in src_files])
-    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = wrapper,
-        is_executable = True,
-        content = """#!/usr/bin/env bash
-set -euo pipefail
-RUNFILES_DIR="${{TEST_SRCDIR:-${{BASH_SOURCE[0]}}.runfiles}}"
-exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
-    --check-clang-format \\
-    --clang-format "$RUNFILES_DIR/{clang_fmt}" \\
-    -- {args_list}
-""".format(
-            py_exe = py_exe,
-            script = _to_rf(ctx.file._script.short_path),
-            clang_fmt = _to_rf(ndk.clang_format.short_path),
-            args_list = args_list,
-        ),
-    )
+    arg_lines = [
+        "--check-clang-format",
+        '--clang-format "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ndk.clang_format.short_path)),
+        "--",
+    ] + ['"$RUNFILES_DIR/{}"'.format(to_runfiles_path(f.short_path)) for f in src_files]
+    wrapper = write_runfiles_python_wrapper(ctx, py_exe, ctx.file._script, arg_lines)
 
     runfiles = ctx.runfiles(
         files = [
@@ -161,30 +128,18 @@ def _buildifier_test_impl(ctx):
     buildifier_bin = ctx.toolchains["//bazel/toolchains/buildifier:toolchain_type"].binary
     py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
     manifest = ctx.file.manifest
-    warnings_arg = ""
-    if ctx.attr.warnings:
-        warnings_arg = '    --buildifier-warnings="{}" \\\n'.format(ctx.attr.warnings)
+    manifest_rf = to_runfiles_path(manifest.short_path)
 
-    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = wrapper,
-        is_executable = True,
-        content = """#!/usr/bin/env bash
-set -euo pipefail
-RUNFILES_DIR="${{TEST_SRCDIR:-${{BASH_SOURCE[0]}}.runfiles}}"
-exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
-    --check-buildifier \\
-    --buildifier "$RUNFILES_DIR/{buildifier}" \\
-    --manifest "$RUNFILES_DIR/{manifest}" \\
-{warnings_arg}    --repo-dir "$(dirname "$RUNFILES_DIR/{manifest}")"
-""".format(
-            py_exe = py_exe,
-            script = _to_rf(ctx.file._script.short_path),
-            buildifier = _to_rf(buildifier_bin.short_path),
-            manifest = _to_rf(manifest.short_path),
-            warnings_arg = warnings_arg,
-        ),
-    )
+    arg_lines = [
+        "--check-buildifier",
+        '--buildifier "$RUNFILES_DIR/{}"'.format(to_runfiles_path(buildifier_bin.short_path)),
+        '--manifest "$RUNFILES_DIR/{}"'.format(manifest_rf),
+    ]
+    if ctx.attr.warnings:
+        arg_lines.append('--buildifier-warnings="{}"'.format(ctx.attr.warnings))
+    arg_lines.append('--repo-dir "$(dirname "$RUNFILES_DIR/{}")"'.format(manifest_rf))
+
+    wrapper = write_runfiles_python_wrapper(ctx, py_exe, ctx.file._script, arg_lines)
 
     runfiles = ctx.runfiles(
         files = [
@@ -229,30 +184,19 @@ def _ruff_test_impl(ctx, *, check_flag):
     files_manifest = ctx.actions.declare_file(ctx.label.name + ".files.txt")
     ctx.actions.write(
         output = files_manifest,
-        content = "\n".join([_to_rf(f.short_path) for f in src_files]) + "\n",
+        content = "\n".join([to_runfiles_path(f.short_path) for f in src_files]) + "\n",
     )
 
-    wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = wrapper,
-        is_executable = True,
-        content = """#!/usr/bin/env bash
-set -euo pipefail
-RUNFILES_DIR="${{TEST_SRCDIR:-${{BASH_SOURCE[0]}}.runfiles}}"
-export RUNFILES_DIR
-exec "{py_exe}" "$RUNFILES_DIR/{script}" \\
-    {check_flag} \\
-    --ruff "$RUNFILES_DIR/{ruff}" \\
-    --ruff-config "$RUNFILES_DIR/{config}" \\
-    --files-list "$RUNFILES_DIR/{files_manifest}"
-""".format(
-            py_exe = py_exe,
-            script = _to_rf(ctx.file._script.short_path),
-            check_flag = check_flag,
-            ruff = _to_rf(ruff_bin.short_path),
-            config = _to_rf(ctx.file.config.short_path),
-            files_manifest = _to_rf(files_manifest.short_path),
-        ),
+    wrapper = write_runfiles_python_wrapper(
+        ctx,
+        py_exe,
+        ctx.file._script,
+        [
+            check_flag,
+            '--ruff "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ruff_bin.short_path)),
+            '--ruff-config "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ctx.file.config.short_path)),
+            '--files-list "$RUNFILES_DIR/{}"'.format(to_runfiles_path(files_manifest.short_path)),
+        ],
     )
 
     runfiles = ctx.runfiles(

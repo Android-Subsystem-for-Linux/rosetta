@@ -6,6 +6,8 @@ build-derived native libs, stored asset trees, required non-empty entries, and o
 baseline profiles from ApkPackInfo).
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import struct
@@ -13,28 +15,14 @@ import subprocess
 import sys
 import zipfile
 
+from bazel.rules.elf_audit import verify_16kb_alignment_bytes
+
 
 def check_elf_16k(name: str, data: bytes) -> None:
-    if data[:4] != b"\x7fELF" or data[4] != 2:
-        sys.exit(f"Not an ELF64 binary: {name}")
-    e_phoff = struct.unpack_from("<Q", data, 32)[0]
-    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
-    loads = 0
-    for i in range(e_phnum):
-        p_type, _, p_offset, p_vaddr, _, _, _, p_align = struct.unpack_from(
-            "<IIQQQQQQ", data, e_phoff + i * e_phentsize
-        )
-        if p_type == 1:
-            loads += 1
-            if p_align < 0x4000 or (p_align % 0x4000) != 0:
-                sys.exit(f"{name}: PT_LOAD p_align 0x{p_align:x} < 0x4000 or not 16 KB aligned")
-            if (p_offset % 0x4000) != (p_vaddr % 0x4000):
-                sys.exit(
-                    f"{name}: PT_LOAD #{loads} violates 16 KB congruence: "
-                    f"p_offset=0x{p_offset:x}, p_vaddr=0x{p_vaddr:x}"
-                )
-    if loads == 0:
-        sys.exit(f"{name}: no PT_LOAD segments")
+    try:
+        verify_16kb_alignment_bytes(name, data)
+    except ValueError as exc:
+        sys.exit(str(exc))
 
 
 def collect_expected_dir_assets(specs: list[str]) -> list[str]:

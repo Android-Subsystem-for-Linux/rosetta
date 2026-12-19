@@ -1,5 +1,7 @@
 """Bzlmod extension to fetch SHA-256 verified Debian `.deb` cross-compilation sysroots and extracted payloads."""
 
+load(":repo_facts.bzl", "resolve_url_sha256s")
+
 _DATA_TAR_FORMATS = (
     ("data.tar.xz", "xz"),
     ("data.tar.zst", "zst"),
@@ -154,35 +156,6 @@ def _members_build(exports):
     ])
     return "\n".join(lines)
 
-def _validate_sha256(digest, url):
-    token = digest.lower()
-    if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
-        return token
-    fail("Invalid SHA-256 digest for {}: '{}'".format(url, digest))
-
-def _resolve_all_deb_sha256s(mctx, url_dicts):
-    facts = {}
-    pending = {}
-    idx = 0
-    for urls in url_dicts:
-        for url in urls.values():
-            if url in facts or url in pending:
-                continue
-            cached = mctx.facts.get(url)
-            if cached:
-                facts[url] = _validate_sha256(cached, url)
-            else:
-                idx += 1
-                pending[url] = mctx.download(
-                    url = url,
-                    output = "_deb_probe_{}.deb".format(idx),
-                    block = False,
-                )
-    for url in sorted(pending.keys()):
-        res = pending[url].wait()
-        facts[url] = _validate_sha256(res.sha256, url)
-    return facts
-
 def _deb_packages_ext_impl(mctx):
     sysroot_tags = []
     members_tags = []
@@ -192,10 +165,12 @@ def _deb_packages_ext_impl(mctx):
         sysroot_tags.extend(mod.tags.sysroot)
         members_tags.extend(mod.tags.members)
 
-    facts = _resolve_all_deb_sha256s(
-        mctx,
-        [tag.urls for tag in sysroot_tags] + [tag.urls for tag in members_tags],
-    )
+    url_entries = [
+        (url, "")
+        for tag in sysroot_tags + members_tags
+        for url in tag.urls.values()
+    ]
+    facts = resolve_url_sha256s(mctx, url_entries)
     for tag in sysroot_tags:
         urls = dict(tag.urls)
         sha256s = {name: facts[url] for name, url in urls.items()}

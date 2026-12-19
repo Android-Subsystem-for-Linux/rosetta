@@ -9,6 +9,7 @@ exports_files([
     "detekt.yml",
     "format.py",
     "run_mypy.py",
+    "starlark_walk.json",
 ])
 
 py_test(
@@ -158,6 +159,7 @@ _PY_SCRIPT_TARGETS = [
     ":run_mypy.py",
     "//bazel/overlays:py_srcs",
     "//bazel/rules:py_srcs",
+    "//bazel/toolchains:py_srcs",
     "//bazel/toolchains/android_sdk:py_srcs",
     "//bazel/toolchains/ndk:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",

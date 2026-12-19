@@ -1,5 +1,7 @@
 """Cosmopolitan Python (cosmo-python) library, Fat APE, launcher, and pytest rules."""
 
+load(":staging.bzl", "expect_single_file")
+
 PyCosmoInfo = provider(
     doc = "Transitive Python sources, import roots, and pure-Python wheel closures.",
     fields = {
@@ -323,15 +325,9 @@ def _build_cosmo_launcher(ctx, *, is_test, mode):
     data_files = list(ctx.files.data)
     data_runfiles = [d[DefaultInfo].default_runfiles for d in ctx.attr.data]
     for target, key in ctx.attr.data_paths.items():
-        files = target[DefaultInfo].files.to_list()
-        if len(files) != 1:
-            fail("data_paths target '{}' for key '{}' must provide exactly 1 file, got {}".format(
-                target.label,
-                key,
-                len(files),
-            ))
-        data_map[key] = _to_rf(files[0].short_path)
-        data_files.append(files[0])
+        f = expect_single_file(target, "data_paths for key '{}'".format(key))
+        data_map[key] = _to_rf(f.short_path)
+        data_files.append(f)
         data_runfiles.append(target[DefaultInfo].default_runfiles)
 
     spec = {

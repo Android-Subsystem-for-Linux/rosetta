@@ -1,5 +1,7 @@
 """Rules for declaring read-only EROFS layers and packing deterministic EROFS images."""
 
+load(":staging.bzl", "collect_staged_entries")
+
 ErofsLayerInfo = provider(
     doc = "Read-only filesystem layer inputs, permissions, symlinks, and empty directories.",
     fields = {
@@ -15,63 +17,27 @@ ErofsLayerInfo = provider(
     },
 )
 
-def _rel_in_package(f):
-    path = f.short_path
-    if path.startswith("../"):
-        rest = path[3:]
-        slash = rest.find("/")
-        path = rest[slash + 1:] if slash >= 0 else rest
-    pkg = f.owner.package
-    if pkg and path.startswith(pkg + "/"):
-        path = path[len(pkg) + 1:]
-    return path
-
 def _erofs_layer_impl(ctx):
-    inputs = []
-    validations = []
-    file_entries = []
-    for target, dest_rel in ctx.attr.files.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("erofs_layer.files entry {} must produce exactly 1 file, got {}".format(target.label, len(files)))
-        f = files[0]
-        inputs.append(f)
-        file_entries.append((f, dest_rel))
-        if OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "_validation"):
-            validations.append(target[OutputGroupInfo]._validation)
-
-    tree_entries = []
-    for target, dest_prefix in ctx.attr.trees.items():
-        if OutputGroupInfo in target and hasattr(target[OutputGroupInfo], "_validation"):
-            validations.append(target[OutputGroupInfo]._validation)
-        for f in target.files.to_list():
-            inputs.append(f)
-            if f.is_directory:
-                tree_entries.append((f, dest_prefix))
-            else:
-                rel = _rel_in_package(f)
-                dest = (dest_prefix.rstrip("/") + "/" + rel) if dest_prefix else rel
-                file_entries.append((f, dest))
-
+    staged = collect_staged_entries(ctx.attr.files, ctx.attr.trees, context = "erofs_layer")
     manifests = list(ctx.files.manifests)
-    inputs.extend(manifests)
+    inputs = staged.inputs + manifests
 
     providers = [
         DefaultInfo(files = depset(inputs)),
         ErofsLayerInfo(
-            files = file_entries,
-            trees = tree_entries,
+            files = staged.files,
+            trees = staged.trees,
             manifests = manifests,
             executables = list(ctx.attr.executables),
             executable_prefixes = list(ctx.attr.executable_prefixes),
             symlinks = dict(ctx.attr.symlinks),
             empty_dirs = list(ctx.attr.empty_dirs),
             inputs = depset(inputs),
-            validations = depset(transitive = validations),
+            validations = depset(transitive = staged.validations),
         ),
     ]
-    if validations:
-        providers.append(OutputGroupInfo(_validation = depset(transitive = validations)))
+    if staged.validations:
+        providers.append(OutputGroupInfo(_validation = depset(transitive = staged.validations)))
     return providers
 
 erofs_layer = rule(

@@ -1,23 +1,20 @@
 """Bzlmod extension exposing all workspace Starlark files for hermetic buildifier lint."""
 
-_SKIP_DIRS = {
-    "3rdparty": True,
-    "build": True,
-    "node_modules": True,
-    "target": True,
-    "__pycache__": True,
-}
-
-_SKIP_REL_DIRS = {
-    "tests/build": True,
-}
-
-def _is_starlark_file(name):
-    if name in ("BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel"):
+def _is_starlark_file(name, exact_names, suffixes):
+    if name in exact_names:
         return True
-    return name.endswith(".bzl") or name.endswith(".BUILD.bazel") or name.endswith(".MODULE.bazel")
+    for sfx in suffixes:
+        if name.endswith(sfx):
+            return True
+    return False
 
 def _starlark_repo_impl(rctx):
+    cfg = json.decode(rctx.read(rctx.attr._walk_config))
+    skip_dirs = {d: True for d in cfg["skip_dirs"]}
+    skip_rel_dirs = {d: True for d in cfg["skip_rel_dirs"]}
+    exact_names = {n: True for n in cfg["starlark_exact_names"]}
+    suffixes = tuple(cfg["starlark_suffixes"])
+
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     stack = [(ws_root, "")]
     collected = []
@@ -35,10 +32,10 @@ def _starlark_repo_impl(rctx):
                 continue
             rel = (rel_prefix + "/" + name) if rel_prefix else name
             if entry.is_dir:
-                if name in _SKIP_DIRS or rel in _SKIP_REL_DIRS:
+                if name in skip_dirs or rel in skip_rel_dirs:
                     continue
                 sub_dirs.append((entry, rel))
-            elif _is_starlark_file(name):
+            elif _is_starlark_file(name, exact_names, suffixes):
                 collected.append((rel, entry))
         for item in reversed(sub_dirs):
             stack.append(item)
@@ -78,6 +75,7 @@ _starlark_repo = repository_rule(
     implementation = _starlark_repo_impl,
     attrs = {
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_walk_config": attr.label(default = Label("//bazel/lint:starlark_walk.json")),
     },
 )
 

@@ -2,15 +2,11 @@
 
 load("@rules_java//java/common:java_common.bzl", "java_common")
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
+load(":dex_r8.bzl", "collect_runtime_jars")
 
 def _hilt_aggregate_impl(ctx):
     out_srcjar = ctx.actions.declare_file(ctx.attr.name + "_aggregated.srcjar")
-
-    jar_sets = []
-    for dep in ctx.attr.deps:
-        if JavaInfo in dep:
-            jar_sets.append(dep[JavaInfo].transitive_runtime_jars)
-    input_jars = depset(transitive = jar_sets)
+    input_jars = collect_runtime_jars(ctx.attr.deps)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
@@ -90,11 +86,7 @@ def _hilt_transform_impl(ctx):
         for jar in dep[JavaInfo].runtime_output_jars:
             direct_jars.append(jar)
 
-    classpath_jars = depset(transitive = [
-        dep[JavaInfo].transitive_runtime_jars
-        for dep in ctx.attr.deps
-        if JavaInfo in dep
-    ])
+    classpath_jars = collect_runtime_jars(ctx.attr.deps)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)

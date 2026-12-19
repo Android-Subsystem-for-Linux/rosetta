@@ -2,6 +2,7 @@
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
+load(":dex_r8.bzl", "collect_runtime_jars")
 
 def _ksp2_generate_impl(ctx):
     kt_srcjar = ctx.actions.declare_file(ctx.attr.name + "_kt.srcjar")
@@ -26,11 +27,7 @@ def _ksp2_generate_impl(ctx):
     cp_sets.append(depset(ctx.files._kotlin_stdlib))
     cp_files = depset(transitive = cp_sets)
 
-    proc_sets = []
-    for p in ctx.attr.plugins:
-        if JavaInfo in p:
-            proc_sets.append(p[JavaInfo].transitive_runtime_jars)
-    proc_files = depset(transitive = proc_sets)
+    proc_files = collect_runtime_jars(ctx.attr.plugins)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)

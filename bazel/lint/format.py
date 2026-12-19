@@ -9,57 +9,68 @@ import os
 import subprocess
 import sys
 import tempfile
-
-STARLARK_SKIP_DIRS = {"3rdparty", "build", "node_modules", "target", "__pycache__"}
-STARLARK_SKIP_REL_DIRS = {"tests/build"}
-PYTHON_SKIP_DIRS = {"3rdparty", "build", "node_modules", "target", "__pycache__", ".venv"}
-PYTHON_SKIP_REL_DIRS = {"tests/build"}
+from collections.abc import Callable
 
 
-def is_starlark_file(name: str) -> bool:
-    if name in ("BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel"):
-        return True
-    return name.endswith((".bzl", ".BUILD.bazel", ".MODULE.bazel"))
+def _load_walk_config() -> dict[str, list[str]]:
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "starlark_walk.json")
+    with open(cfg_path, encoding="utf-8") as f:
+        data: dict[str, list[str]] = json.load(f)
+    return data
+
+
+def _walk_workspace(
+    root: str,
+    skip_dirs: set[str],
+    skip_rel_dirs: set[str],
+    match_name: Callable[[str], bool],
+    *,
+    relative: bool,
+) -> list[str]:
+    result: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d.startswith(".") or d.startswith("bazel-") or d in skip_dirs:
+                continue
+            child_rel = f"{rel_dir}/{d}" if rel_dir else d
+            if child_rel in skip_rel_dirs:
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            if match_name(name):
+                if relative:
+                    result.append(f"{rel_dir}/{name}" if rel_dir else name)
+                else:
+                    result.append(os.path.join(dirpath, name))
+    return result
 
 
 def collect_starlark_files(root: str) -> list[str]:
-    result: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        rel_dir = os.path.relpath(dirpath, root)
-        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
-        kept: list[str] = []
-        for d in sorted(dirnames):
-            if d.startswith(".") or d.startswith("bazel-") or d in STARLARK_SKIP_DIRS:
-                continue
-            child_rel = f"{rel_dir}/{d}" if rel_dir else d
-            if child_rel in STARLARK_SKIP_REL_DIRS:
-                continue
-            kept.append(d)
-        dirnames[:] = kept
-        for name in sorted(filenames):
-            if is_starlark_file(name):
-                result.append(f"{rel_dir}/{name}" if rel_dir else name)
-    return result
+    cfg = _load_walk_config()
+    exact_names = set(cfg["starlark_exact_names"])
+    suffixes = tuple(cfg["starlark_suffixes"])
+    return _walk_workspace(
+        root,
+        set(cfg["skip_dirs"]),
+        set(cfg["skip_rel_dirs"]),
+        lambda name: name in exact_names or name.endswith(suffixes),
+        relative=True,
+    )
 
 
 def collect_python_files(root: str) -> list[str]:
-    result: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        rel_dir = os.path.relpath(dirpath, root)
-        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
-        kept: list[str] = []
-        for d in sorted(dirnames):
-            if d.startswith(".") or d.startswith("bazel-") or d in PYTHON_SKIP_DIRS:
-                continue
-            child_rel = f"{rel_dir}/{d}" if rel_dir else d
-            if child_rel in PYTHON_SKIP_REL_DIRS:
-                continue
-            kept.append(d)
-        dirnames[:] = kept
-        for name in sorted(filenames):
-            if name.endswith(".py"):
-                result.append(os.path.join(dirpath, name))
-    return result
+    cfg = _load_walk_config()
+    return _walk_workspace(
+        root,
+        set(cfg["skip_dirs"]),
+        set(cfg["skip_rel_dirs"]),
+        lambda name: name.endswith(".py"),
+        relative=False,
+    )
 
 
 def check_buildifier(buildifier_bin: str, manifest_path: str, repo_dir: str, warnings: str) -> int:

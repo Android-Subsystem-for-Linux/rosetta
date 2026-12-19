@@ -33,45 +33,75 @@ def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False)
         outputs.append("//command_line_option:linkopt")
     return transition(implementation = _impl, inputs = [], outputs = outputs)
 
-def _single_file_wrapper_impl(ctx):
+def strip_external_repo_prefix(src):
+    """Returns `src.short_path` with any leading `../<repo>/` external-repo prefix removed."""
+    rel = src.short_path
+    if rel.startswith("../"):
+        parts = rel.split("/", 2)
+        return parts[2] if len(parts) == 3 else src.basename
+    return rel
+
+def _single_file_wrapper_impl(ctx, *, rule_executable, default_out_to_name):
     src = ctx.attr.src[0]
     files = src.files.to_list()
     if len(files) != 1:
         fail("transitioned_file {} expected 1 output from {}, got {}".format(ctx.label, src.label, len(files)))
     in_file = files[0]
-    out_name = ctx.attr.out if ctx.attr.out else in_file.basename
+    if ctx.attr.out:
+        out_name = ctx.attr.out
+    elif default_out_to_name:
+        out_name = ctx.label.name
+    else:
+        out_name = in_file.basename
     out = ctx.actions.declare_file(out_name)
+    is_exec = True if rule_executable else ctx.attr.executable
     ctx.actions.symlink(
         output = out,
         target_file = in_file,
-        is_executable = ctx.attr.executable,
+        is_executable = is_exec,
     )
-    providers = [DefaultInfo(files = depset([out]))]
+    if rule_executable:
+        default_info = DefaultInfo(files = depset([out]), executable = out)
+    else:
+        default_info = DefaultInfo(files = depset([out]))
+    providers = [default_info]
     if OutputGroupInfo in src and hasattr(src[OutputGroupInfo], "_validation"):
         providers.append(OutputGroupInfo(_validation = src[OutputGroupInfo]._validation))
     return providers
 
-def _make_single_file_rule(cfg, extra_attrs = {}):
+def _single_file_artifact_impl(ctx):
+    return _single_file_wrapper_impl(ctx, rule_executable = False, default_out_to_name = False)
+
+def _single_file_executable_impl(ctx):
+    return _single_file_wrapper_impl(ctx, rule_executable = True, default_out_to_name = True)
+
+def make_single_file_rule(cfg, extra_attrs = {}, executable = False):
+    """Creates a single-file wrapper rule applying `cfg` transition and forwarding `_validation`."""
     attrs = {
         "src": attr.label(mandatory = True, cfg = cfg),
         "out": attr.string(default = ""),
-        "executable": attr.bool(default = True),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     }
+    if not executable:
+        attrs["executable"] = attr.bool(default = True)
     attrs.update(extra_attrs)
-    return rule(implementation = _single_file_wrapper_impl, attrs = attrs)
+    return rule(
+        implementation = _single_file_executable_impl if executable else _single_file_artifact_impl,
+        attrs = attrs,
+        executable = executable,
+    )
 
-android_gfxstream_so = _make_single_file_rule(
+android_gfxstream_so = make_single_file_rule(
     _make_opt_transition("//bazel/platforms:android_arm64_api29"),
 )
 
-linux_guest_cxx_so = _make_single_file_rule(
+linux_guest_cxx_so = make_single_file_rule(
     _make_opt_transition("//bazel/platforms:linux_arm64_gnu", linkopt = _LINUX_GUEST_CXX_LINKOPT),
 )
 
-linux_guest_opt_artifact = _make_single_file_rule(
+linux_guest_opt_artifact = make_single_file_rule(
     _make_opt_transition("//bazel/platforms:linux_arm64_gnu", use_attr_rustc_flags = True),
     extra_attrs = {"extra_rustc_flags": attr.string_list()},
 )

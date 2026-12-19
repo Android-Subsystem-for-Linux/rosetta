@@ -1,5 +1,7 @@
 """Starlark rule generating Go protobuf & gRPC sources via pinned protoc."""
 
+load(":protoc.bzl", "PROTOC_COMMON_ATTRS", "collect_wkt_proto_roots")
+
 def _go_proto_gen_impl(ctx):
     outs = ctx.outputs.outs
     if not outs:
@@ -13,15 +15,7 @@ def _go_proto_gen_impl(ctx):
     out_root = first_path[:-len("/" + first_rel)]
 
     proto_files = [f for f in ctx.files.protos if f.extension == "proto"]
-    wkt_roots = []
-    seen = {}
-    for f in ctx.files._wkt_protos:
-        idx = f.path.find("/google/protobuf/")
-        if idx > 0:
-            root = f.path[:idx]
-            if root not in seen:
-                seen[root] = True
-                wkt_roots.append(root)
+    wkt_roots = collect_wkt_proto_roots(ctx.files._wkt_protos)
 
     args = ctx.actions.args()
     args.add("-I" + ctx.attr.import_root)
@@ -51,28 +45,20 @@ def _go_proto_gen_impl(ctx):
 
 go_proto_gen = rule(
     implementation = _go_proto_gen_impl,
-    attrs = {
-        "protos": attr.label_list(mandatory = True, allow_files = True),
-        "import_root": attr.string(mandatory = True),
-        "outs": attr.output_list(mandatory = True),
-        "_protoc": attr.label(
-            default = Label("//bazel/rules:protoc"),
-            executable = True,
-            cfg = "exec",
-        ),
-        "_protoc_gen_go": attr.label(
+    attrs = dict(
+        PROTOC_COMMON_ATTRS,
+        protos = attr.label_list(mandatory = True, allow_files = True),
+        import_root = attr.string(mandatory = True),
+        outs = attr.output_list(mandatory = True),
+        _protoc_gen_go = attr.label(
             default = Label("//bazel/rules:protoc_gen_go_tool"),
             executable = True,
             cfg = "exec",
         ),
-        "_protoc_gen_go_grpc": attr.label(
+        _protoc_gen_go_grpc = attr.label(
             default = Label("//bazel/rules:protoc_gen_go_grpc_tool"),
             executable = True,
             cfg = "exec",
         ),
-        "_wkt_protos": attr.label(
-            default = Label("@protobuf//:well_known_type_protos"),
-            allow_files = True,
-        ),
-    },
+    ),
 )

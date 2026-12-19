@@ -20,6 +20,7 @@ load(
 )
 load(
     "//bazel/toolchains:android_versions.bzl",
+    "ANDROID_MIN_SDK",
     "ANDROID_NDK_VERSION",
 )
 
@@ -46,6 +47,85 @@ def _find_linux_libclang(prebuilt):
                 return "prebuilt/{}/{}".format(subdir, n)
     fail("Android NDK missing libclang shared library under {}".format(prebuilt))
 
+def _build_ndk_glob_excludes(slim_excludes, min_sdk):
+    cross_triple_excludes = [
+        "prebuilt/lib/" + triple + "/**"
+        for triple in slim_excludes["cross_triples"]
+    ]
+    common_lib_excludes = (
+        [d + "/**" for d in slim_excludes["lib_dirs"]] +
+        [g + "/**" for g in slim_excludes["lib_dir_globs"]] +
+        slim_excludes["lib_globs"] +
+        slim_excludes["glob_only_lib_globs"]
+    )
+    clang_rt_excludes = (
+        ["clang/*/lib/linux/" + arch + "/**" for arch in slim_excludes["clang_rt_arch_dirs"]] +
+        ["clang/*/lib/linux/" + pat for pat in slim_excludes["clang_rt_arch_globs"]] +
+        ["clang/*/lib/linux/**/" + pat for pat in slim_excludes["clang_rt_basename_globs"]]
+    )
+    llvm_runtime_lib_excludes = cross_triple_excludes + [
+        "prebuilt/" + lib_dir + "/" + pat
+        for lib_dir in ("lib", "lib64")
+        for pat in ["clang/**"] + common_lib_excludes
+    ]
+    unused_sysroot_excludes = [
+        "prebuilt/sysroot/usr/lib/" + arch_dir + "/**"
+        for arch_dir in slim_excludes["sysroot_arch_dirs"]
+    ] + [
+        "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + str(api) + "/**"
+        for api in range(21, 40)
+        if api != min_sdk
+    ]
+    unused_llvm_tool_excludes = (
+        ["prebuilt/" + d + "/**" for d in slim_excludes["top_level_dirs"]] +
+        ["prebuilt/sysroot/**"] +
+        ["prebuilt/bin/" + pat for pat in slim_excludes["bin_globs"]] +
+        cross_triple_excludes +
+        [
+            "prebuilt/" + lib_dir + "/" + pat
+            for lib_dir in ("lib", "lib64")
+            for pat in common_lib_excludes + clang_rt_excludes
+        ]
+    )
+    return struct(
+        llvm_runtime_lib_excludes = llvm_runtime_lib_excludes,
+        unused_sysroot_excludes = unused_sysroot_excludes,
+        unused_llvm_tool_excludes = unused_llvm_tool_excludes,
+    )
+
+def _render_sysroot_cc_toolchain(mode, sysroot, is_windows_bzl, prebuilt_abs):
+    return """filegroup(
+    name = "{mode}_files",
+    srcs = [":llvm_tool_files", "{sysroot}"],
+)
+
+ndk_llvm_cc_toolchain_config(
+    name = "{mode}_config",
+    is_windows = {is_windows_bzl},
+    mode = "{mode}",
+    ndk_prebuilt_abs = "{prebuilt_abs}",
+    sysroot = "{sysroot}",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_{mode}",
+    all_files = ":{mode}_files",
+    ar_files = ":{mode}_files",
+    as_files = ":{mode}_files",
+    compiler_files = ":{mode}_files",
+    dwp_files = ":empty",
+    linker_files = ":{mode}_files",
+    objcopy_files = ":{mode}_files",
+    strip_files = ":{mode}_files",
+    toolchain_config = ":{mode}_config",
+    toolchain_identifier = "ndk-llvm-{mode}",
+)""".format(
+        mode = mode,
+        sysroot = sysroot,
+        is_windows_bzl = is_windows_bzl,
+        prebuilt_abs = prebuilt_abs,
+    )
+
 def _render_common_ndk_build(
         exe,
         libclang_rel,
@@ -53,136 +133,31 @@ def _render_common_ndk_build(
         prebuilt_abs,
         config_bzl,
         tools_bzl,
+        slim_excludes,
+        min_sdk,
         linux_arm64_gnu_sysroot,
         linux_arm64_musl_sysroot,
         linux_x86_64_gnu_sysroot):
+    excludes = _build_ndk_glob_excludes(slim_excludes, min_sdk)
+    linux_toolchains = "\n\n".join([
+        _render_sysroot_cc_toolchain(mode, sysroot, is_windows_bzl, prebuilt_abs)
+        for mode, sysroot in (
+            ("linux_arm64_gnu", linux_arm64_gnu_sysroot),
+            ("linux_arm64_musl", linux_arm64_musl_sysroot),
+            ("linux_x86_64_gnu", linux_x86_64_gnu_sysroot),
+        )
+    ])
     return """load("@rules_cc//cc:defs.bzl", "cc_import", "cc_toolchain")
 load("{config_bzl}", "ndk_llvm_cc_toolchain_config")
 load("{tools_bzl}", "ndk_tools_toolchain")
 
 package(default_visibility = ["//visibility:public"])
 
-_CROSS_TRIPLE_EXCLUDES = [
-    "prebuilt/lib/aarch64-unknown-linux-musl/**",
-    "prebuilt/lib/arm-unknown-linux-musleabihf/**",
-    "prebuilt/lib/i386-unknown-linux-gnu/**",
-    "prebuilt/lib/i686-unknown-linux-musl/**",
-    "prebuilt/lib/i686-w64-windows-gnu/**",
-    "prebuilt/lib/x86_64-unknown-linux-musl/**",
-    "prebuilt/lib/x86_64-w64-windows-gnu/**",
-]
+_LLVM_RUNTIME_LIB_EXCLUDES = {llvm_runtime_lib_excludes}
 
-_COMMON_LIB_EXCLUDES = [
-    "libear/**",
-    "libscanbuild/**",
-    "python3/**",
-    "python3.*/**",
-    "liblldb*",
-    "libclang*",
-    "libClangd*",
-    "libpython*",
-    "LLVMPolly*",
-    "libsimpleperf*",
-]
+_UNUSED_SYSROOT_EXCLUDES = {unused_sysroot_excludes}
 
-_CLANG_RT_EXCLUDES = [
-    "clang/*/lib/linux/arm/**",
-    "clang/*/lib/linux/i386/**",
-    "clang/*/lib/linux/riscv64/**",
-    "clang/*/lib/linux/*-arm-*",
-    "clang/*/lib/linux/*-i686-*",
-    "clang/*/lib/linux/*-riscv64-*",
-    "clang/*/lib/linux/**/libclang_rt.asan*",
-    "clang/*/lib/linux/**/libclang_rt.tsan*",
-    "clang/*/lib/linux/**/libclang_rt.hwasan*",
-    "clang/*/lib/linux/**/libclang_rt.lsan*",
-    "clang/*/lib/linux/**/libclang_rt.ubsan*",
-    "clang/*/lib/linux/**/libclang_rt.fuzzer*",
-    "clang/*/lib/linux/**/libclang_rt.profile*",
-    "clang/*/lib/linux/**/libclang_rt.xray*",
-    "clang/*/lib/linux/**/libclang_rt.orc*",
-    "clang/*/lib/linux/**/libclang_rt.scudo*",
-    "clang/*/lib/linux/**/libclang_rt.cfi*",
-    "clang/*/lib/linux/**/libclang_rt.stats*",
-    "clang/*/lib/linux/**/libclang_rt.safestack*",
-    "clang/*/lib/linux/**/libclang_rt.dd*",
-    "clang/*/lib/linux/**/libclang_rt.memprof*",
-    "clang/*/lib/linux/**/libclang_rt.ctx_profile*",
-    "clang/*/lib/linux/**/lldb-server*",
-    "clang/*/lib/linux/**/libFuzzer*",
-    "clang/*/lib/linux/**/libomp*",
-]
-
-_LLVM_RUNTIME_LIB_EXCLUDES = _CROSS_TRIPLE_EXCLUDES + [
-    "prebuilt/" + d + "/" + p
-    for d in ("lib", "lib64")
-    for p in ["clang/**"] + _COMMON_LIB_EXCLUDES
-]
-
-_UNUSED_SYSROOT_EXCLUDES = [
-    "prebuilt/sysroot/usr/lib/arm-linux-androideabi/**",
-    "prebuilt/sysroot/usr/lib/i686-linux-android/**",
-    "prebuilt/sysroot/usr/lib/x86_64-linux-android/**",
-    "prebuilt/sysroot/usr/lib/riscv64-linux-android/**",
-] + [
-    "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + str(api) + "/**"
-    for api in range(21, 40)
-    if api != 29
-]
-
-_UNUSED_LLVM_TOOL_EXCLUDES = [
-    "prebuilt/musl/**",
-    "prebuilt/python3/**",
-    "prebuilt/sysroot/**",
-    "prebuilt/bin/clang-check*",
-    "prebuilt/bin/clang-tidy*",
-    "prebuilt/bin/clangd*",
-    "prebuilt/bin/clang-scan-deps*",
-    "prebuilt/bin/clang-cl*",
-    "prebuilt/bin/git-clang-format*",
-    "prebuilt/bin/llvm-bolt*",
-    "prebuilt/bin/perf2bolt*",
-    "prebuilt/bin/merge-fdata*",
-    "prebuilt/bin/dsymutil*",
-    "prebuilt/bin/llvm-dwp*",
-    "prebuilt/bin/llvm-dwarfdump*",
-    "prebuilt/bin/llvm-cfi-verify*",
-    "prebuilt/bin/sancov*",
-    "prebuilt/bin/sanstats*",
-    "prebuilt/bin/llvm-ml*",
-    "prebuilt/bin/llvm-lipo*",
-    "prebuilt/bin/llvm-profdata*",
-    "prebuilt/bin/llvm-cov*",
-    "prebuilt/bin/llvm-cxxfilt*",
-    "prebuilt/bin/llvm-dis*",
-    "prebuilt/bin/llvm-as*",
-    "prebuilt/bin/llvm-ifs*",
-    "prebuilt/bin/llvm-link*",
-    "prebuilt/bin/llvm-mca*",
-    "prebuilt/bin/llvm-modextract*",
-    "prebuilt/bin/llvm-rc*",
-    "prebuilt/bin/llvm-lib*",
-    "prebuilt/bin/llvm-dlltool*",
-    "prebuilt/bin/llvm-size*",
-    "prebuilt/bin/llvm-strings*",
-    "prebuilt/bin/llvm-symbolizer*",
-    "prebuilt/bin/llvm-windres*",
-    "prebuilt/bin/llvm-addr2line*",
-    "prebuilt/bin/llvm-config*",
-    "prebuilt/bin/lldb*",
-    "prebuilt/bin/wasm-ld*",
-    "prebuilt/bin/ld64.lld*",
-    "prebuilt/bin/lld-link*",
-    "prebuilt/bin/yasm*",
-    "prebuilt/bin/scan-build*",
-    "prebuilt/bin/scan-view*",
-    "prebuilt/bin/*-linux-android*-clang*",
-    "prebuilt/bin/*-linux-androideabi*-clang*",
-] + _CROSS_TRIPLE_EXCLUDES + [
-    "prebuilt/" + d + "/" + p
-    for d in ("lib", "lib64")
-    for p in _COMMON_LIB_EXCLUDES + _CLANG_RT_EXCLUDES
-]
+_UNUSED_LLVM_TOOL_EXCLUDES = {unused_llvm_tool_excludes}
 
 filegroup(name = "clang", srcs = ["prebuilt/bin/clang{exe}"])
 filegroup(name = "clangxx", srcs = ["prebuilt/bin/clang++{exe}"])
@@ -213,8 +188,8 @@ filegroup(
         allow_empty = True,
     ),
 )
-filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/*.so"]))
-filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/29/libc.so"])
+filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/*.so"]))
+filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/libc.so"])
 filegroup(name = "android_arm64_libcxx_shared", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"])
 filegroup(
     name = "llvm_tool_files",
@@ -258,7 +233,7 @@ ndk_tools_toolchain(
     sysroot_files = ":sysroot_files",
 )
 
-# 1. Android ARM64 API 29 toolchain (prioritizes API 29 dynamic libc.so over static libc.a)
+# Android ARM64 toolchain (prioritizes min-SDK dynamic libc.so over static libc.a)
 ndk_llvm_cc_toolchain_config(
     name = "android_arm64_api29_config",
     is_windows = {is_windows_bzl},
@@ -280,89 +255,7 @@ cc_toolchain(
     toolchain_identifier = "ndk-llvm-android_arm64_api29",
 )
 
-# 2. Linux ARM64 glibc 2.37 + libc++ 18 headers (no implicit -lc++)
-filegroup(
-    name = "linux_arm64_gnu_files",
-    srcs = [":llvm_tool_files", "{linux_arm64_gnu_sysroot}"],
-)
-
-ndk_llvm_cc_toolchain_config(
-    name = "linux_arm64_gnu_config",
-    is_windows = {is_windows_bzl},
-    mode = "linux_arm64_gnu",
-    ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{linux_arm64_gnu_sysroot}",
-)
-
-cc_toolchain(
-    name = "cc_toolchain_linux_arm64_gnu",
-    all_files = ":linux_arm64_gnu_files",
-    ar_files = ":linux_arm64_gnu_files",
-    as_files = ":linux_arm64_gnu_files",
-    compiler_files = ":linux_arm64_gnu_files",
-    dwp_files = ":empty",
-    linker_files = ":linux_arm64_gnu_files",
-    objcopy_files = ":linux_arm64_gnu_files",
-    strip_files = ":linux_arm64_gnu_files",
-    toolchain_config = ":linux_arm64_gnu_config",
-    toolchain_identifier = "ndk-llvm-linux_arm64_gnu",
-)
-
-# 3. Linux ARM64 static musl
-filegroup(
-    name = "linux_arm64_musl_files",
-    srcs = [":llvm_tool_files", "{linux_arm64_musl_sysroot}"],
-)
-
-ndk_llvm_cc_toolchain_config(
-    name = "linux_arm64_musl_config",
-    is_windows = {is_windows_bzl},
-    mode = "linux_arm64_musl",
-    ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{linux_arm64_musl_sysroot}",
-)
-
-cc_toolchain(
-    name = "cc_toolchain_linux_arm64_musl",
-    all_files = ":linux_arm64_musl_files",
-    ar_files = ":linux_arm64_musl_files",
-    as_files = ":linux_arm64_musl_files",
-    compiler_files = ":linux_arm64_musl_files",
-    dwp_files = ":empty",
-    linker_files = ":linux_arm64_musl_files",
-    objcopy_files = ":linux_arm64_musl_files",
-    strip_files = ":linux_arm64_musl_files",
-    toolchain_config = ":linux_arm64_musl_config",
-    toolchain_identifier = "ndk-llvm-linux_arm64_musl",
-)
-
-# 4. Linux x86_64 glibc 2.44
-filegroup(
-    name = "linux_x86_64_gnu_files",
-    srcs = [":llvm_tool_files", "{linux_x86_64_gnu_sysroot}"],
-)
-
-ndk_llvm_cc_toolchain_config(
-    name = "linux_x86_64_gnu_config",
-    is_windows = {is_windows_bzl},
-    mode = "linux_x86_64_gnu",
-    ndk_prebuilt_abs = "{prebuilt_abs}",
-    sysroot = "{linux_x86_64_gnu_sysroot}",
-)
-
-cc_toolchain(
-    name = "cc_toolchain_linux_x86_64_gnu",
-    all_files = ":linux_x86_64_gnu_files",
-    ar_files = ":linux_x86_64_gnu_files",
-    as_files = ":linux_x86_64_gnu_files",
-    compiler_files = ":linux_x86_64_gnu_files",
-    dwp_files = ":empty",
-    linker_files = ":linux_x86_64_gnu_files",
-    objcopy_files = ":linux_x86_64_gnu_files",
-    strip_files = ":linux_x86_64_gnu_files",
-    toolchain_config = ":linux_x86_64_gnu_config",
-    toolchain_identifier = "ndk-llvm-linux_x86_64_gnu",
-)
+{linux_toolchains}
 """.format(
         exe = exe,
         libclang_rel = libclang_rel,
@@ -370,9 +263,11 @@ cc_toolchain(
         prebuilt_abs = prebuilt_abs,
         config_bzl = config_bzl,
         tools_bzl = tools_bzl,
-        linux_arm64_gnu_sysroot = linux_arm64_gnu_sysroot,
-        linux_arm64_musl_sysroot = linux_arm64_musl_sysroot,
-        linux_x86_64_gnu_sysroot = linux_x86_64_gnu_sysroot,
+        min_sdk = min_sdk,
+        llvm_runtime_lib_excludes = json.encode_indent(excludes.llvm_runtime_lib_excludes, indent = "    "),
+        unused_sysroot_excludes = json.encode_indent(excludes.unused_sysroot_excludes, indent = "    "),
+        unused_llvm_tool_excludes = json.encode_indent(excludes.unused_llvm_tool_excludes, indent = "    "),
+        linux_toolchains = linux_toolchains,
     )
 
 def _ndk_tools_repo_impl(rctx):
@@ -418,6 +313,7 @@ def _ndk_tools_repo_impl(rctx):
     py_parts = py_probe.stdout.strip().split(" ")
     py_major, py_minor, py_micro = py_parts[0], py_parts[1], py_parts[2]
 
+    slim_excludes = json.decode(rctx.read(rctx.attr._slim_excludes))
     common_body = _render_common_ndk_build(
         exe = exe,
         libclang_rel = libclang_rel,
@@ -425,6 +321,8 @@ def _ndk_tools_repo_impl(rctx):
         prebuilt_abs = str(prebuilt).replace("\\", "/"),
         config_bzl = str(rctx.attr._config_bzl),
         tools_bzl = str(rctx.attr._tools_bzl),
+        slim_excludes = slim_excludes,
+        min_sdk = ANDROID_MIN_SDK,
         linux_arm64_gnu_sysroot = str(rctx.attr._linux_arm64_gnu_sysroot),
         linux_arm64_musl_sysroot = str(rctx.attr._linux_arm64_musl_sysroot),
         linux_x86_64_gnu_sysroot = str(rctx.attr._linux_x86_64_gnu_sysroot),
@@ -487,6 +385,7 @@ def _ndk_linux_x86_64_repo_impl(rctx):
                 rctx.symlink(cand.realpath, "prebuilt")
                 prebuilt = rctx.path("prebuilt")
 
+    slim_excludes = json.decode(rctx.read(rctx.attr._slim_excludes))
     if not prebuilt:
         rctx.report_progress("Downloading Linux x86_64 Android NDK {} for RBE".format(rctx.attr.ndk_version))
         rctx.download(
@@ -500,10 +399,22 @@ def _ndk_linux_x86_64_repo_impl(rctx):
             "the Linux x86_64 Android NDK archive for RBE",
         )
         script = rctx.path(rctx.attr._extract_script)
+        excludes_file = rctx.path(rctx.attr._slim_excludes)
+        archive_extract = rctx.path(rctx.attr._archive_extract)
         rctx.watch(script)
+        rctx.watch(archive_extract)
         rctx.report_progress("Extracting slim Linux x86_64 NDK LLVM toolchain")
         res = rctx.execute(
-            [python, str(script), str(rctx.path("_ndk_linux.zip")), rctx.attr.sha1, str(rctx.path("prebuilt"))],
+            [
+                python,
+                str(script),
+                str(rctx.path("_ndk_linux.zip")),
+                rctx.attr.sha1,
+                str(rctx.path("prebuilt")),
+                str(excludes_file),
+                str(ANDROID_MIN_SDK),
+            ],
+            environment = {"PYTHONPATH": str(ws_root)},
             timeout = 600,
         )
         if res.return_code != 0:
@@ -521,6 +432,8 @@ def _ndk_linux_x86_64_repo_impl(rctx):
             prebuilt_abs = "",
             config_bzl = str(rctx.attr._config_bzl),
             tools_bzl = str(rctx.attr._tools_bzl),
+            slim_excludes = slim_excludes,
+            min_sdk = ANDROID_MIN_SDK,
             linux_arm64_gnu_sysroot = str(rctx.attr._linux_arm64_gnu_sysroot),
             linux_arm64_musl_sysroot = str(rctx.attr._linux_arm64_musl_sysroot),
             linux_x86_64_gnu_sysroot = str(rctx.attr._linux_x86_64_gnu_sysroot),
@@ -532,6 +445,7 @@ _COMMON_ATTRS = {
     "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
     "_config_bzl": attr.label(default = Label("//bazel/toolchains/ndk:ndk_llvm_cc_toolchain_config.bzl")),
     "_tools_bzl": attr.label(default = Label("//bazel/toolchains/ndk:tools_toolchain.bzl")),
+    "_slim_excludes": attr.label(default = Label("//bazel/toolchains/ndk:slim_excludes.json")),
     "_linux_arm64_gnu_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
     "_linux_arm64_musl_sysroot": attr.label(default = Label("@linux_arm64_musl_sysroot//:sysroot")),
     "_linux_x86_64_gnu_sysroot": attr.label(default = Label("@linux_x86_64_gnu_sysroot//:sysroot")),
@@ -556,6 +470,7 @@ _ndk_linux_x86_64_repo = repository_rule(
         url = attr.string(mandatory = True),
         sha1 = attr.string(mandatory = True),
         _extract_script = attr.label(default = Label("//bazel/toolchains/ndk:extract_linux_ndk.py")),
+        _archive_extract = attr.label(default = Label("//bazel/toolchains:archive_extract.py")),
     ),
     environ = [
         "ANDROID_NDK_HOME",

@@ -4,19 +4,16 @@ load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("@rules_java//java/common:proguard_spec_info.bzl", "ProguardSpecInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
-def _collect_runtime_jars(deps):
-    jar_sets = []
-    for d in deps:
-        if JavaInfo in d:
-            jar_sets.append(d[JavaInfo].transitive_runtime_jars)
-    return depset(transitive = jar_sets).to_list()
+def collect_runtime_jars(deps):
+    """Returns a depset of transitive runtime JARs from `deps` providing `JavaInfo`."""
+    return depset(transitive = [d[JavaInfo].transitive_runtime_jars for d in deps if JavaInfo in d])
 
 def _r8_resource_set(_os, _inputs):
     return {"cpu": 8.0, "memory": 4096.0}
 
 def _r8_release_dex_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
-    program_jars = [ctx.file.deploy_jar] if ctx.file.deploy_jar else _collect_runtime_jars(ctx.attr.deps)
+    program_jars = [ctx.file.deploy_jar] if ctx.file.deploy_jar else collect_runtime_jars(ctx.attr.deps).to_list()
 
     transitive_specs = []
     for d in ctx.attr.deps:

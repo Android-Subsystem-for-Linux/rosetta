@@ -29,44 +29,28 @@ def _aidl_srcjar_impl(ctx):
     out_srcjar = ctx.actions.declare_file(ctx.attr.name + ".srcjar")
     roots, all_aidl_files = _collect_aidl_inputs(ctx)
 
-    script = """
-import os, subprocess, sys, tempfile
-
-pack_zip, aidl_bin, fw_aidl, out_jar = sys.argv[1:5]
-rest = sys.argv[5:]
-sep = rest.index("--")
-includes = rest[:sep]
-srcs = rest[sep + 1:]
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(pack_zip)))
-from pack_zip import pack_directory
-
-with tempfile.TemporaryDirectory() as td:
-    for src in srcs:
-        cmd = [aidl_bin, "-p" + fw_aidl]
-        for inc in includes:
-            cmd.append("-I" + inc)
-        cmd.extend(["-o" + td, src])
-        subprocess.run(cmd, check=True)
-    pack_directory(td, out_jar, (".java",))
-"""
-    args = [
-        "-c",
-        script,
-        ctx.file._pack_zip.path,
-        android_sdk.aidl.executable.path,
-        android_sdk.framework_aidl.path,
-        out_srcjar.path,
-    ] + roots + ["--"] + [f.path for f in ctx.files.srcs]
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add("srcjar")
+    args.add("--aidl", android_sdk.aidl.executable)
+    args.add("--framework-aidl", android_sdk.framework_aidl)
+    args.add("--out-jar", out_srcjar)
+    args.add_all(roots, before_each = "--include")
+    args.add("--")
+    args.add_all(ctx.files.srcs)
 
     ctx.actions.run(
         mnemonic = "AidlSrcjar",
         progress_message = "Compiling AIDL interfaces to srcjar for %{label}",
         executable = py_exe,
-        arguments = args,
-        inputs = depset([ctx.file._pack_zip, android_sdk.framework_aidl], transitive = [all_aidl_files]),
+        arguments = [args],
+        inputs = depset(
+            [ctx.file._script, ctx.file._pack_zip, android_sdk.framework_aidl],
+            transitive = [all_aidl_files],
+        ),
         tools = [android_sdk.aidl],
         outputs = [out_srcjar],
+        env = {"PYTHONPATH": "."},
     )
 
     return [
@@ -81,6 +65,7 @@ aidl_srcjar = rule(
         "parcelables": attr.label_list(allow_files = [".aidl"]),
         "import_root": attr.string(default = "src/main/aidl"),
         "deps": attr.label_list(providers = [AidlInfo]),
+        "_script": attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
         "_pack_zip": attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
     },
     toolchains = [
@@ -97,77 +82,31 @@ def _aidl_ndk_codegen_impl(ctx):
     out_inc = ctx.actions.declare_directory(ctx.attr.name + "_include")
     out_cc = ctx.actions.declare_file(ctx.attr.name + ".cc")
     roots, all_aidl_files = _collect_aidl_inputs(ctx)
-    ndk_cpp_hdrs = sdk_extras.libbinder_ndk_cpp_hdrs.to_list()
 
-    script = """
-import os, shutil, subprocess, sys, tempfile
-
-aidl_bin, min_sdk, out_inc, out_cc = sys.argv[1:5]
-rest = sys.argv[5:]
-sep1 = rest.index("--hdrs--")
-includes = rest[:sep1]
-rest2 = rest[sep1 + 1:]
-sep2 = rest2.index("--srcs--")
-ndk_hdrs = rest2[:sep2]
-srcs = rest2[sep2 + 1:]
-
-android_inc = os.path.join(out_inc, "android")
-os.makedirs(android_inc, exist_ok=True)
-for hdr in ndk_hdrs:
-    shutil.copyfile(hdr, os.path.join(android_inc, os.path.basename(hdr)))
-
-with tempfile.TemporaryDirectory() as td_cpp:
-    for src in srcs:
-        cmd = [
-            aidl_bin,
-            "--lang=ndk",
-            "--min_sdk_version=" + min_sdk,
-        ]
-        for inc in includes:
-            cmd.append("-I" + inc)
-        cmd.extend(["-h", out_inc, "-o", td_cpp, src])
-        subprocess.run(cmd, check=True)
-
-    cpp_files = []
-    for root, _, files in os.walk(td_cpp):
-        for fn in files:
-            if fn.endswith(".cpp"):
-                full = os.path.join(root, fn)
-                rel = os.path.relpath(full, td_cpp).replace(os.sep, "/")
-                cpp_files.append((rel, full))
-    cpp_files.sort()
-
-    with open(out_cc, "wb") as out_f:
-        for idx, (_, full) in enumerate(cpp_files):
-            if idx > 0:
-                out_f.write(b"\\n")
-            with open(full, "rb") as in_f:
-                out_f.write(in_f.read())
-"""
-    args = (
-        [
-            "-c",
-            script,
-            android_sdk.aidl.executable.path,
-            str(ctx.attr.min_sdk_version),
-            out_inc.path,
-            out_cc.path,
-        ] +
-        roots +
-        ["--hdrs--"] +
-        [f.path for f in ndk_cpp_hdrs] +
-        ["--srcs--"] +
-        [f.path for f in ctx.files.srcs]
-    )
+    args = ctx.actions.args()
+    args.add(ctx.file._script)
+    args.add("ndk")
+    args.add("--aidl", android_sdk.aidl.executable)
+    args.add("--min-sdk", str(ctx.attr.min_sdk_version))
+    args.add("--out-include", out_inc.path)
+    args.add("--out-cc", out_cc)
+    args.add_all(roots, before_each = "--include")
+    args.add_all(sdk_extras.libbinder_ndk_cpp_hdrs, before_each = "--ndk-hdr")
+    args.add("--")
+    args.add_all(ctx.files.srcs)
 
     ctx.actions.run(
         mnemonic = "AidlNdkCodegen",
         progress_message = "Generating NDK Binder C++ bindings from AIDL for %{label}",
         executable = py_exe,
-        arguments = args,
-        inputs = depset(transitive = [all_aidl_files, sdk_extras.libbinder_ndk_cpp_hdrs]),
+        arguments = [args],
+        inputs = depset(
+            [ctx.file._script, ctx.file._pack_zip],
+            transitive = [all_aidl_files, sdk_extras.libbinder_ndk_cpp_hdrs],
+        ),
         tools = [android_sdk.aidl],
         outputs = [out_inc, out_cc],
+        env = {"PYTHONPATH": "."},
     )
 
     return [
@@ -187,6 +126,8 @@ _aidl_ndk_codegen = rule(
         "import_root": attr.string(default = "src/main/aidl"),
         "min_sdk_version": attr.int(default = ANDROID_MIN_SDK),
         "deps": attr.label_list(providers = [AidlInfo]),
+        "_script": attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
+        "_pack_zip": attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
     },
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",

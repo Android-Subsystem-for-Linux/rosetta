@@ -1,5 +1,8 @@
 """Generic `bazel run` rule exporting built artifacts into a fixed workspace directory."""
 
+load(":staging.bzl", "expect_single_file")
+load(":transitions.bzl", "strip_external_repo_prefix")
+
 def _shell_quote(value):
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
@@ -27,10 +30,7 @@ def _export_artifacts_impl(ctx):
 
     runfile_inputs = []
     for target, rel_dest in ctx.attr.artifacts.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("export_artifacts target %s must produce exactly 1 file, got %d" % (target.label, len(files)))
-        f = files[0]
+        f = expect_single_file(target, "export_artifacts")
         runfile_inputs.append(f)
         rf_rel = f.short_path[3:] if f.short_path.startswith("../") else "_main/" + f.short_path
         clean_dest = rel_dest.lstrip("/")
@@ -71,10 +71,7 @@ def _exposed_files_impl(ctx):
     prefix = ctx.attr.prefix or ctx.label.name
     outs = []
     for src in ctx.files.srcs:
-        rel = src.short_path
-        if rel.startswith("../"):
-            parts = rel.split("/", 2)
-            rel = parts[2] if len(parts) == 3 else src.basename
+        rel = strip_external_repo_prefix(src)
         out = ctx.actions.declare_file(prefix + "/" + rel)
         ctx.actions.symlink(output = out, target_file = src)
         outs.append(out)

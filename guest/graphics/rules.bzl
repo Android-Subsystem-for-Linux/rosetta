@@ -1,15 +1,14 @@
 """Starlark rule packing the guest graphics runtime bundle as an EROFS layer."""
 
 load("//bazel/rules:erofs_image.bzl", "ErofsLayerInfo")
+load("//bazel/rules:staging.bzl", "expect_single_file")
 
 def _collect_single_files(attr_dict, inputs):
     mapping = {}
     for target, dst_name in attr_dict.items():
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("expected 1 file from {}, got {}".format(target.label, len(files)))
-        mapping[dst_name] = files[0].path
-        inputs.append(files[0])
+        f = expect_single_file(target, "graphics_assets_bundle")
+        mapping[dst_name] = f.path
+        inputs.append(f)
     return mapping
 
 def _graphics_assets_bundle_impl(ctx):
@@ -30,6 +29,7 @@ def _graphics_assets_bundle_impl(ctx):
     inputs = [
         ctx.file._packer,
         ctx.file._elf_audit,
+        ctx.file._stage_bundle,
         spec_file,
         ndk.llvm_strip,
         ndk.llvm_readelf,
@@ -48,7 +48,6 @@ def _graphics_assets_bundle_impl(ctx):
     spec = {
         "strip": ndk.llvm_strip.path,
         "readelf": ndk.llvm_readelf.path,
-        "elf_audit": ctx.file._elf_audit.path,
         "sysroot_dir": ctx.file._sysroot_marker.dirname,
         "mobileglues": ctx.file.mobileglues.path,
         "private_libs": private_map,
@@ -75,6 +74,7 @@ def _graphics_assets_bundle_impl(ctx):
         arguments = [args],
         inputs = depset(direct = inputs, transitive = [ndk.llvm_tool_files]),
         outputs = [out_dir, manifest_file],
+        env = {"PYTHONPATH": "."},
         mnemonic = "PackGraphicsAssets",
         progress_message = "Packing and auditing guest graphics runtime assets",
     )
@@ -106,6 +106,7 @@ graphics_assets_bundle = rule(
         "static_assets": attr.label_list(mandatory = True, allow_files = True),
         "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
         "_elf_audit": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
+        "_stage_bundle": attr.label(default = Label("//bazel/rules:stage_bundle.py"), allow_single_file = True),
         "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
         "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
     },

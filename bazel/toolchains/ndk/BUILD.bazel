@@ -7,6 +7,7 @@ exports_files([
     "extensions.bzl",
     "extract_linux_ndk.py",
     "ndk_llvm_cc_toolchain_config.bzl",
+    "slim_excludes.json",
     "tools_toolchain.bzl",
 ])
 
@@ -85,101 +86,60 @@ toolchain(
     toolchain_type = ":tools_toolchain_type",
 )
 
-toolchain(
-    name = "toolchain_rbe_android_arm64_api29",
-    exec_compatible_with = _RBE_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:bionic",
-    ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_android_arm64_api29",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+_CC_TOOLCHAIN_TARGETS = (
+    (
+        "android_arm64_api29",
+        [
+            "@platforms//os:android",
+            "@platforms//cpu:aarch64",
+            "//bazel/platforms:bionic",
+        ],
+    ),
+    (
+        "linux_arm64_gnu",
+        [
+            "@platforms//os:linux",
+            "@platforms//cpu:aarch64",
+            "//bazel/platforms:gnu",
+        ],
+    ),
+    (
+        "linux_arm64_musl",
+        [
+            "@platforms//os:linux",
+            "@platforms//cpu:aarch64",
+            "//bazel/platforms:musl",
+        ],
+    ),
+    (
+        "linux_x86_64_gnu",
+        [
+            "@platforms//os:linux",
+            "@platforms//cpu:x86_64",
+            "//bazel/platforms:gnu",
+        ],
+    ),
 )
 
-toolchain(
-    name = "toolchain_local_android_arm64_api29",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:bionic",
-    ],
-    toolchain = "@ndk_tools//:cc_toolchain_android_arm64_api29",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_rbe_linux_arm64_gnu",
-    exec_compatible_with = _RBE_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:gnu",
-    ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_arm64_gnu",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_local_linux_arm64_gnu",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:gnu",
-    ],
-    toolchain = "@ndk_tools//:cc_toolchain_linux_arm64_gnu",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_rbe_linux_arm64_musl",
-    exec_compatible_with = _RBE_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:musl",
-    ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_arm64_musl",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_local_linux_arm64_musl",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-        "//bazel/platforms:musl",
-    ],
-    toolchain = "@ndk_tools//:cc_toolchain_linux_arm64_musl",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_rbe_linux_x86_64_gnu",
-    exec_compatible_with = _RBE_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        "//bazel/platforms:gnu",
-    ],
-    toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_linux_x86_64_gnu",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_local_linux_x86_64_gnu",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        "//bazel/platforms:gnu",
-    ],
-    toolchain = "@ndk_tools//:cc_toolchain_linux_x86_64_gnu",
-    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
-)
+[
+    (
+        toolchain(
+            name = "toolchain_rbe_" + mode,
+            exec_compatible_with = _RBE_EXEC_COMPAT,
+            target_compatible_with = target_compat,
+            toolchain = "@ndk_tools_linux_x86_64//:cc_toolchain_" + mode,
+            toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+        ),
+        toolchain(
+            name = "toolchain_local_" + mode,
+            exec_compatible_with = _LOCAL_EXEC_COMPAT,
+            target_compatible_with = target_compat,
+            toolchain = "@ndk_tools//:cc_toolchain_" + mode,
+            toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+        ),
+    )
+    for mode, target_compat in _CC_TOOLCHAIN_TARGETS
+]
 
 toolchain(
     name = "toolchain_local_python",

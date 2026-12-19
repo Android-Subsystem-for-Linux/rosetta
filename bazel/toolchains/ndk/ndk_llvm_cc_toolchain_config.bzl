@@ -17,6 +17,7 @@ load(
 )
 load("@rules_cc//cc:defs.bzl", "CcToolchainConfigInfo")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 ALL_C_COMPILE_ACTIONS = [
     ACTION_NAMES.c_compile,
@@ -37,6 +38,21 @@ ALL_LINK_ACTIONS = [
     ACTION_NAMES.cpp_link_dynamic_library,
     ACTION_NAMES.cpp_link_nodeps_dynamic_library,
 ]
+
+_LINUX_GNU_TARGETS = {
+    "linux_arm64_gnu": struct(
+        target_triple = "aarch64-unknown-linux-gnu",
+        multiarch = "aarch64-linux-gnu",
+        gcc_ver = "13",
+        target_cpu = "aarch64",
+    ),
+    "linux_x86_64_gnu": struct(
+        target_triple = "x86_64-unknown-linux-gnu",
+        multiarch = "x86_64-linux-gnu",
+        gcc_ver = "16",
+        target_cpu = "k8",
+    ),
+}
 
 def _ndk_llvm_cc_toolchain_config_impl(ctx):
     mode = ctx.attr.mode
@@ -67,7 +83,8 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
     supports_pic_enabled = True
 
     if mode == "android_arm64_api29":
-        target_triple = "aarch64-linux-android29"
+        min_sdk = str(ANDROID_MIN_SDK)
+        target_triple = "aarch64-linux-android" + min_sdk
         sysroot_rel = ndk_root + "/sysroot"
         sysroot_abs = ndk_abs + "/sysroot" if ndk_abs else ""
         compile_flags.extend([
@@ -78,9 +95,9 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         link_flags.extend([
             "--target=" + target_triple,
             "--sysroot=" + sysroot_rel,
-            # Prioritize API 29 dynamic libc.so ahead of parent dir static libc.a
+            # Prioritize API min-SDK dynamic libc.so ahead of parent dir static libc.a
             # (NDK r30 libc.a defines rust_eh_personality and collides with Rust libstd).
-            "-L" + sysroot_rel + "/usr/lib/aarch64-linux-android/29",
+            "-L" + sysroot_rel + "/usr/lib/aarch64-linux-android/" + min_sdk,
             # Link shared libc++_shared.so only when C++ symbols are actually referenced,
             # so pure C/Rust libraries do not acquire an unused libc++_shared.so dependency.
             "-Wl,--as-needed",
@@ -107,14 +124,15 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         target_cpu = "arm64-v8a"
         target_libc = "bionic"
 
-    elif mode == "linux_arm64_gnu":
-        target_triple = "aarch64-unknown-linux-gnu"
+    elif mode in _LINUX_GNU_TARGETS:
+        cfg = _LINUX_GNU_TARGETS[mode]
+        target_triple = cfg.target_triple
         sysroot_rel = ctx.attr.sysroot.label.workspace_root + "/sysroot"
         compile_flags.extend([
             "--target=" + target_triple,
             "--sysroot=" + sysroot_rel,
             "-isystem",
-            sysroot_rel + "/usr/include/aarch64-linux-gnu",
+            sysroot_rel + "/usr/include/" + cfg.multiarch,
             "-isystem",
             sysroot_rel + "/usr/include",
         ])
@@ -126,21 +144,21 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         link_flags.extend([
             "--target=" + target_triple,
             "--sysroot=" + sysroot_rel,
-            "-B" + sysroot_rel + "/usr/lib/aarch64-linux-gnu",
-            "-B" + sysroot_rel + "/usr/lib/gcc/aarch64-linux-gnu/13",
-            "-L" + sysroot_rel + "/usr/lib/aarch64-linux-gnu",
-            "-L" + sysroot_rel + "/usr/lib/gcc/aarch64-linux-gnu/13",
+            "-B" + sysroot_rel + "/usr/lib/" + cfg.multiarch,
+            "-B" + sysroot_rel + "/usr/lib/gcc/" + cfg.multiarch + "/" + cfg.gcc_ver,
+            "-L" + sysroot_rel + "/usr/lib/" + cfg.multiarch,
+            "-L" + sysroot_rel + "/usr/lib/gcc/" + cfg.multiarch + "/" + cfg.gcc_ver,
             "-L" + sysroot_rel + "/usr/lib/llvm-18/lib",
             "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/llvm-18/lib",
-            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/aarch64-linux-gnu",
+            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/" + cfg.multiarch,
             "-rtlib=libgcc",
         ])
         builtin_dirs.extend([
             sysroot_rel + "/usr/include",
-            sysroot_rel + "/usr/include/aarch64-linux-gnu",
+            sysroot_rel + "/usr/include/" + cfg.multiarch,
             sysroot_rel + "/usr/lib/llvm-18/include/c++/v1",
         ])
-        target_cpu = "aarch64"
+        target_cpu = cfg.target_cpu
         target_libc = "gnu"
 
     elif mode == "linux_arm64_musl":
@@ -172,42 +190,6 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         ])
         target_cpu = "aarch64"
         target_libc = "musl"
-
-    elif mode == "linux_x86_64_gnu":
-        target_triple = "x86_64-unknown-linux-gnu"
-        sysroot_rel = ctx.attr.sysroot.label.workspace_root + "/sysroot"
-        compile_flags.extend([
-            "--target=" + target_triple,
-            "--sysroot=" + sysroot_rel,
-            "-isystem",
-            sysroot_rel + "/usr/include/x86_64-linux-gnu",
-            "-isystem",
-            sysroot_rel + "/usr/include",
-        ])
-        cxx_flags.extend([
-            "-nostdinc++",
-            "-isystem",
-            sysroot_rel + "/usr/lib/llvm-18/include/c++/v1",
-        ])
-        link_flags.extend([
-            "--target=" + target_triple,
-            "--sysroot=" + sysroot_rel,
-            "-B" + sysroot_rel + "/usr/lib/x86_64-linux-gnu",
-            "-B" + sysroot_rel + "/usr/lib/gcc/x86_64-linux-gnu/16",
-            "-L" + sysroot_rel + "/usr/lib/x86_64-linux-gnu",
-            "-L" + sysroot_rel + "/usr/lib/gcc/x86_64-linux-gnu/16",
-            "-L" + sysroot_rel + "/usr/lib/llvm-18/lib",
-            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/llvm-18/lib",
-            "-Wl,-rpath-link," + sysroot_rel + "/usr/lib/x86_64-linux-gnu",
-            "-rtlib=libgcc",
-        ])
-        builtin_dirs.extend([
-            sysroot_rel + "/usr/include",
-            sysroot_rel + "/usr/include/x86_64-linux-gnu",
-            sysroot_rel + "/usr/lib/llvm-18/include/c++/v1",
-        ])
-        target_cpu = "k8"
-        target_libc = "gnu"
     else:
         fail("unsupported NDK LLVM toolchain mode: " + mode)
 

@@ -1,56 +1,7 @@
 """Bzlmod extension resolving SHA-256 digests into `MODULE.bazel.lock` facts for remote archives/files."""
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive", "http_file")
-
-def _validate_sha256(digest, source_url):
-    token = digest.lower()
-    if len(token) == 64 and all([c in "0123456789abcdef" for c in token.elems()]):
-        return token
-    fail("Invalid SHA-256 digest for {}: '{}'".format(source_url, digest))
-
-def _parse_sha256_text(text, source_url):
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        token = [p for p in line.replace("\t", " ").split(" ") if p][0]
-        return _validate_sha256(token, source_url)
-    fail("Empty SHA-256 file from {}".format(source_url))
-
-def _resolve_all_sha256s(mctx, entries):
-    facts = {}
-    pending = {}
-    idx = 0
-    for url, sha256_url in entries:
-        if url in facts:
-            continue
-        cached = mctx.facts.get(url)
-        if cached:
-            facts[url] = _validate_sha256(cached, url)
-            continue
-        if url in pending:
-            if pending[url][0] != sha256_url:
-                fail("Conflicting sha256_url values for {}".format(url))
-            continue
-        idx += 1
-        if sha256_url:
-            out = "_sha256_{}.txt".format(idx)
-            token = mctx.download(url = sha256_url, output = out, block = False)
-            pending[url] = (sha256_url, out, token)
-        else:
-            out = "_probe_{}".format(idx)
-            token = mctx.download(url = url, output = out, block = False)
-            pending[url] = ("", out, token)
-
-    for url in sorted(pending.keys()):
-        sha256_url, out, token = pending[url]
-        res = token.wait()
-        if sha256_url:
-            digest = _parse_sha256_text(mctx.read(out), sha256_url)
-        else:
-            digest = _validate_sha256(res.sha256, url)
-        facts[url] = digest
-    return facts
+load(":repo_facts.bzl", "resolve_url_sha256s")
 
 def _remote_files_repo_impl(rctx):
     manifest_files = {}
@@ -108,7 +59,7 @@ def _remote_deps_impl(mctx):
         for url in tag.urls.values():
             url_entries.append((url, ""))
 
-    facts = _resolve_all_sha256s(mctx, url_entries)
+    facts = resolve_url_sha256s(mctx, url_entries)
     for tag in archive_tags:
         kwargs = {
             "name": tag.name,

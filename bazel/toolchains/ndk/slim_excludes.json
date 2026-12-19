@@ -1,0 +1,117 @@
+{
+  "cross_triples": [
+    "aarch64-unknown-linux-musl",
+    "arm-unknown-linux-musleabihf",
+    "i386-unknown-linux-gnu",
+    "i686-unknown-linux-musl",
+    "i686-w64-windows-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-w64-windows-gnu"
+  ],
+  "top_level_dirs": [
+    "musl",
+    "python3"
+  ],
+  "sysroot_arch_dirs": [
+    "arm-linux-androideabi",
+    "i686-linux-android",
+    "x86_64-linux-android",
+    "riscv64-linux-android"
+  ],
+  "lib_dirs": [
+    "libear",
+    "libscanbuild",
+    "python3"
+  ],
+  "lib_dir_globs": [
+    "python3.*"
+  ],
+  "lib_globs": [
+    "liblldb*",
+    "libclang-cpp*",
+    "libClangd*",
+    "libpython*",
+    "LLVMPolly*",
+    "libsimpleperf*"
+  ],
+  "glob_only_lib_globs": [
+    "libclang.*"
+  ],
+  "bin_globs": [
+    "clang-check*",
+    "clang-tidy*",
+    "clangd*",
+    "clang-scan-deps*",
+    "clang-cl*",
+    "git-clang-format*",
+    "llvm-bolt*",
+    "perf2bolt*",
+    "merge-fdata*",
+    "dsymutil*",
+    "llvm-dwp*",
+    "llvm-dwarfdump*",
+    "llvm-cfi-verify*",
+    "sancov*",
+    "sanstats*",
+    "llvm-ml*",
+    "llvm-lipo*",
+    "llvm-profdata*",
+    "llvm-cov*",
+    "llvm-cxxfilt*",
+    "llvm-dis*",
+    "llvm-as*",
+    "llvm-ifs*",
+    "llvm-link*",
+    "llvm-mca*",
+    "llvm-modextract*",
+    "llvm-rc*",
+    "llvm-lib*",
+    "llvm-dlltool*",
+    "llvm-size*",
+    "llvm-strings*",
+    "llvm-symbolizer*",
+    "llvm-windres*",
+    "llvm-addr2line*",
+    "llvm-config*",
+    "lldb*",
+    "wasm-ld*",
+    "ld64.lld*",
+    "lld-link*",
+    "yasm*",
+    "scan-build*",
+    "scan-view*",
+    "*-linux-android*-clang*",
+    "*-linux-androideabi*-clang*"
+  ],
+  "clang_rt_arch_dirs": [
+    "arm",
+    "i386",
+    "riscv64"
+  ],
+  "clang_rt_arch_globs": [
+    "*-arm-*",
+    "*-i686-*",
+    "*-riscv64-*"
+  ],
+  "clang_rt_basename_globs": [
+    "libclang_rt.asan*",
+    "libclang_rt.tsan*",
+    "libclang_rt.hwasan*",
+    "libclang_rt.lsan*",
+    "libclang_rt.ubsan*",
+    "libclang_rt.fuzzer*",
+    "libclang_rt.profile*",
+    "libclang_rt.xray*",
+    "libclang_rt.orc*",
+    "libclang_rt.scudo*",
+    "libclang_rt.cfi*",
+    "libclang_rt.stats*",
+    "libclang_rt.safestack*",
+    "libclang_rt.dd*",
+    "libclang_rt.memprof*",
+    "libclang_rt.ctx_profile*",
+    "lldb-server*",
+    "libFuzzer*",
+    "libomp*"
+  ]
+}

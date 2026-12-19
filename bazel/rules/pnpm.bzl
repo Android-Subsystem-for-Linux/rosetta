@@ -42,47 +42,9 @@ def _host_pnpm_key(rctx):
     return os_part + "-" + arch_part
 
 def _pack_tar(rctx, python, src_dir, out_tar, exclude_dirs = ()):
-    # Deterministic PAX archive (sorted relative paths, zeroed uid/gid/mtime/owner, normalized modes)
-    # so macOS, Windows, Linux, and CI produce identical digests and share RBE cache globally.
-    script = """import os, stat, sys, tarfile
-src_dir, out_tar = sys.argv[1], sys.argv[2]
-excludes = set(sys.argv[3:])
-entries = []
-for root, dirs, files in os.walk(src_dir):
-    dirs[:] = sorted(d for d in dirs if d not in excludes)
-    rel_root = os.path.relpath(root, src_dir).replace(os.sep, "/")
-    if rel_root != ".":
-        entries.append((rel_root, root, True))
-    for name in sorted(files):
-        full = os.path.join(root, name)
-        rel = name if rel_root == "." else rel_root + "/" + name
-        entries.append((rel, full, False))
-with tarfile.open(out_tar, "w", format=tarfile.PAX_FORMAT) as tf:
-    for rel, full, is_dir in entries:
-        st = os.lstat(full)
-        ti = tarfile.TarInfo(name=rel)
-        ti.mtime = 0
-        ti.uid = 0
-        ti.gid = 0
-        ti.uname = ""
-        ti.gname = ""
-        if stat.S_ISLNK(st.st_mode):
-            ti.type = tarfile.SYMTYPE
-            ti.linkname = os.readlink(full)
-            ti.mode = 0o777
-            tf.addfile(ti)
-        elif is_dir:
-            ti.type = tarfile.DIRTYPE
-            ti.mode = 0o755
-            tf.addfile(ti)
-        else:
-            ti.type = tarfile.REGTYPE
-            ti.size = st.st_size
-            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
-            with open(full, "rb") as f:
-                tf.addfile(ti, f)
-"""
-    res = rctx.execute([python, "-c", script, str(src_dir), str(out_tar)] + list(exclude_dirs))
+    script = rctx.path(rctx.attr._pack_tar_script)
+    rctx.watch(script)
+    res = rctx.execute([python, str(script), str(src_dir), str(out_tar)] + list(exclude_dirs))
     if res.return_code != 0:
         fail("failed to pack {} into {}: {}".format(src_dir, out_tar, res.stderr))
 
@@ -171,6 +133,7 @@ _pnpm_store_repo = repository_rule(
         "integrities": attr.string_dict(mandatory = True),
         "package_json": attr.label(mandatory = True),
         "lockfile": attr.label(mandatory = True),
+        "_pack_tar_script": attr.label(default = Label("//bazel/rules:pack_tar.py")),
     },
 )
 

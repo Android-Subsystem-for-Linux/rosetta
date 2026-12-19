@@ -212,22 +212,18 @@ exec "${{SDK}}/build-tools/{bt}/{tool}" "$@"
         )
     rctx.file("BUILD.bazel", _render_sdk_build(rctx.name, api_level, build_tools_version), executable = False)
 
-def _local_android_sdk_impl(rctx):
-    ws_root = rctx.path(rctx.attr._root_marker).dirname
-    sdk_dir = resolve_sdk_dir(rctx, ws_root)
-    if not sdk_dir:
-        fail("Unable to locate Android SDK. Set ANDROID_HOME or sdk.dir in local.properties.")
-
+def _symlink_local_sdk(rctx, sdk_dir, api, bt, required):
     sdk_root = rctx.path(sdk_dir)
-    api = rctx.attr.api_level
-    bt = rctx.attr.build_tools_version
-
     plat_src = sdk_root.get_child("platforms").get_child("android-" + api)
     bt_src = sdk_root.get_child("build-tools").get_child(bt)
     if not plat_src.exists:
-        fail("Android SDK platform android-{} not found under {}".format(api, sdk_dir))
+        if required:
+            fail("Android SDK platform android-{} not found under {}".format(api, sdk_dir))
+        return False
     if not bt_src.exists:
-        fail("Android SDK build-tools {} not found under {}".format(bt, sdk_dir))
+        if required:
+            fail("Android SDK build-tools {} not found under {}".format(bt, sdk_dir))
+        return False
 
     rctx.symlink(plat_src, "platforms/android-" + api)
     rctx.symlink(bt_src, "build-tools/" + bt)
@@ -239,6 +235,15 @@ def _local_android_sdk_impl(rctx):
         rctx.file("platform-tools/adb", "#!/usr/bin/env bash\nexit 1\n", executable = True)
 
     _write_sdk_helpers(rctx, api, bt)
+    return True
+
+def _local_android_sdk_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    sdk_dir = resolve_sdk_dir(rctx, ws_root)
+    if not sdk_dir:
+        fail("Unable to locate Android SDK. Set ANDROID_HOME or sdk.dir in local.properties.")
+
+    _symlink_local_sdk(rctx, sdk_dir, rctx.attr.api_level, rctx.attr.build_tools_version, required = True)
 
 def _linux_rbe_android_sdk_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
@@ -248,19 +253,8 @@ def _linux_rbe_android_sdk_impl(rctx):
     # Fast path on Linux x86_64 hosts that already have matching local SDK installed.
     sdk_dir = resolve_sdk_dir(rctx, ws_root)
     on_linux_x64 = rctx.os.name.lower().startswith("linux") and rctx.os.arch in ("amd64", "x86_64")
-    if on_linux_x64 and sdk_dir:
-        plat_src = rctx.path(sdk_dir).get_child("platforms").get_child("android-" + api)
-        bt_src = rctx.path(sdk_dir).get_child("build-tools").get_child(bt)
-        if plat_src.exists and bt_src.exists:
-            rctx.symlink(plat_src, "platforms/android-" + api)
-            rctx.symlink(bt_src, "build-tools/" + bt)
-            pt_src = rctx.path(sdk_dir).get_child("platform-tools")
-            if pt_src.exists:
-                rctx.symlink(pt_src, "platform-tools")
-            else:
-                rctx.file("platform-tools/adb", "#!/usr/bin/env bash\nexit 1\n", executable = True)
-            _write_sdk_helpers(rctx, api, bt)
-            return
+    if on_linux_x64 and sdk_dir and _symlink_local_sdk(rctx, sdk_dir, api, bt, required = False):
+        return
 
     rctx.report_progress("Downloading Android platform {} and Linux build-tools {} for RBE".format(api, bt))
     rctx.download(url = rctx.attr.platform_url, output = "_platform.zip")
@@ -273,7 +267,9 @@ def _linux_rbe_android_sdk_impl(rctx):
         "Linux x86_64 Android SDK for RBE",
     )
     script = rctx.path(rctx.attr._extract_script)
+    archive_extract = rctx.path(rctx.attr._archive_extract)
     rctx.watch(script)
+    rctx.watch(archive_extract)
     res = rctx.execute(
         [
             python,
@@ -285,6 +281,7 @@ def _linux_rbe_android_sdk_impl(rctx):
             rctx.attr.build_tools_sha1,
             str(rctx.path("build-tools/" + bt)),
         ],
+        environment = {"PYTHONPATH": str(ws_root)},
         timeout = 300,
     )
     if res.return_code != 0:
@@ -317,6 +314,7 @@ _linux_rbe_android_sdk = repository_rule(
         "build_tools_url": attr.string(mandatory = True),
         "build_tools_sha1": attr.string(mandatory = True),
         "_extract_script": attr.label(default = Label("//bazel/toolchains/android_sdk:extract_linux_sdk.py")),
+        "_archive_extract": attr.label(default = Label("//bazel/toolchains:archive_extract.py")),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
     },
     environ = ["ANDROID_HOME", "ANDROID_SDK_ROOT"],

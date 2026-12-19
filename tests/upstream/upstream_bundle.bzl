@@ -1,5 +1,7 @@
 """Platform transition helpers for upstream gVisor syscall test bundles."""
 
+load("//bazel/rules:transitions.bzl", "make_single_file_rule", "strip_external_repo_prefix")
+
 def _upstream_transition_impl(_settings, attr):
     return {
         "//command_line_option:platforms": str(attr.platform),
@@ -23,34 +25,10 @@ _upstream_transition = transition(
     ],
 )
 
-def _upstream_target_binary_impl(ctx):
-    src = ctx.attr.src[0]
-    src_files = src.files.to_list()
-    if len(src_files) != 1:
-        fail("upstream_target_binary src {} must produce 1 file, got {}".format(src.label, len(src_files)))
-    out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
-    ctx.actions.symlink(
-        output = out,
-        target_file = src_files[0],
-        is_executable = True,
-    )
-    return [DefaultInfo(
-        files = depset([out]),
-        executable = out,
-    )]
-
-upstream_target_binary = rule(
-    implementation = _upstream_target_binary_impl,
-    attrs = {
-        "src": attr.label(
-            mandatory = True,
-            cfg = _upstream_transition,
-        ),
+upstream_target_binary = make_single_file_rule(
+    _upstream_transition,
+    extra_attrs = {
         "platform": attr.label(mandatory = True),
-        "out": attr.string(default = ""),
-        "_allowlist_function_transition": attr.label(
-            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
-        ),
     },
     executable = True,
 )
@@ -60,10 +38,7 @@ def _upstream_filegroup_impl(ctx):
     seen = {}
     for target in ctx.attr.srcs:
         for src in target.files.to_list():
-            rel = src.short_path
-            if rel.startswith("../"):
-                parts = rel.split("/", 2)
-                rel = parts[2] if len(parts) == 3 else src.basename
+            rel = strip_external_repo_prefix(src)
             if rel in seen:
                 continue
             seen[rel] = True
