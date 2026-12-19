@@ -84,7 +84,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | 模块 | 职责 |
 |---|---|
 | `framework/foundation`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
-| `framework/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `3.6.5.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
+| `framework/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
 | `contracts/abi/tpm`、`tools/abi-codegen` | `SOCK_SEQPACKET` 线协议单一定义源（Rust → Go 绑定生成） |
 | `contracts/parcel/tpm` | `TpmArguments` 与 `TpmContainerCleaner` SPI 契约（`runtime/core/android` 仅依赖契约层，不耦合实现） |
 | `runtime/tpm/native`、`runtime/tpm/android` | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmTrade`、`EncryptedTpmStateStore` 与 `TpmContainerCleanerImpl` |

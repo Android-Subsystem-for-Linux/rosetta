@@ -62,7 +62,7 @@ single_version_override(
 )
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
-bazel_dep(name = "openssl", version = "3.6.5.bcr.2")
+bazel_dep(name = "openssl", version = "4.1.1.bcr.2")
 bazel_dep(name = "rules_bison", version = "0.4.bcr.2")
 bazel_dep(name = "rules_flex", version = "0.4.1")
 
