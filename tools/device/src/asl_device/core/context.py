@@ -1,4 +1,4 @@
-"""DeviceContext, launcher runfiles lookup, duration/env parsing, and device metadata."""
+"""DeviceContext, launcher runfiles lookup, and device metadata."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from devtools_common.adb_sync import AdbClient
 from .stats import file_digest
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
-_DURATION_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
 
 
 class ExitCodeError(Exception):
@@ -55,54 +54,6 @@ class LauncherContext:
 
 def default_bazel_config() -> str:
     return LauncherContext.from_env().config.get("default_bazel_config", "")
-
-
-def parse_env_pairs(values: Sequence[str]) -> list[str]:
-    out: list[str] = []
-    for item in values:
-        if "=" not in item or item.startswith("="):
-            raise ValueError(f"{item!r} is not NAME=VALUE")
-        out.append(item)
-    return out
-
-
-def parse_duration_seconds(raw: str) -> float:
-    """Parse a Go-style duration string (e.g. '60s', '2m', '1m30s', '500ms') or float seconds."""
-    text = raw.strip()
-    if not text:
-        return 0.0
-    try:
-        return float(text)
-    except ValueError:
-        pass
-    units = {
-        "ns": 1e-9,
-        "us": 1e-6,
-        "µs": 1e-6,
-        "ms": 1e-3,
-        "s": 1.0,
-        "m": 60.0,
-        "h": 3600.0,
-    }
-    pos = 0
-    total = 0.0
-    for match in _DURATION_TOKEN_RE.finditer(text):
-        if match.start() != pos:
-            raise ValueError(f"invalid duration {raw!r}")
-        total += float(match.group(1)) * units[match.group(2)]
-        pos = match.end()
-    if pos != len(text):
-        raise ValueError(f"invalid duration {raw!r}")
-    return total
-
-
-def format_go_duration(seconds: float) -> str:
-    if seconds <= 0:
-        return "0s"
-    if seconds == int(seconds):
-        return f"{int(seconds)}s"
-    ms = int(round(seconds * 1000))
-    return f"{ms}ms"
 
 
 def git_head(root: str) -> str:

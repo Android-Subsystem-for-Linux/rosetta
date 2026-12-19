@@ -81,7 +81,7 @@ class DeviceWorkspace:
         return self.adb.run_as(APP_PACKAGE, *argv, timeout=timeout)
 
     def start_main_activity(self) -> None:
-        self.adb.start_activity(APP_PACKAGE, f"{APP_PACKAGE}.MainActivity")
+        self.adb.start_main_activity()
 
     def push_android_libs(self, ctx: DeviceContext, config: str, *targets: str) -> None:
         paths = bazel_build(ctx, config, *targets)

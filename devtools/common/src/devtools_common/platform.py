@@ -37,6 +37,11 @@ def new_poll_event_loop() -> asyncio.SelectorEventLoop:
     return asyncio.SelectorEventLoop(selectors.PollSelector())
 
 
+def run_poll(coro: Coroutine[Any, Any, _T]) -> _T:
+    """Run a coroutine on a fresh PollSelector event loop, cancelling lingering tasks on exit."""
+    return asyncio.run(coro, loop_factory=new_poll_event_loop)
+
+
 class CancelToken:
     """Cooperative asyncio cancellation token with parent-child linking and callbacks."""
 
@@ -55,9 +60,6 @@ class CancelToken:
 
     @property
     def cancelled(self) -> bool:
-        return self._cancelled
-
-    def is_cancelled(self) -> bool:
         return self._cancelled
 
     @property

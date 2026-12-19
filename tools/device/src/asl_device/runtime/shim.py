@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from ..core.bazel import bazel_build_single
-from ..core.context import DeviceContext, parse_env_pairs
+from ..core.context import DeviceContext
 from ..core.native_runner import NativeRunSpec, PushFile, push_and_run_native
 
 
@@ -19,7 +19,7 @@ def run_shim(
     extra_args: Sequence[str],
 ) -> None:
     cfg = "android_release" if release else "android_debug"
-    env_list = parse_env_pairs(env_vars)
+    env_list = list(env_vars)
     tests = (
         ctx.path(binary)
         if binary

@@ -19,7 +19,6 @@ from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
 from ..io_util import DevToolsError, UsageError, err_bytes, message_of, out, out_bytes, out_line
 from ..metrics import start_metric_server
 from ..session import EdgeSession, EdgeSessionOptions
-from ..spec import parse_network_mode
 from .runsc_inspect import INSPECT_COMMANDS, make_help_group
 from .runsc_lifecycle import LIFECYCLE_COMMANDS
 from .runsc_port_forward import port_forward_cmd, run_port_forward
@@ -196,23 +195,19 @@ class _AsyncStdinInput:
 )
 @click.option(
     "--network",
-    default="",
+    type=click.Choice(("sandbox", "none", "host")),
+    default=None,
     help="新容器的网络：sandbox 经 NAT 网关出网，none 只有回环，host 直通宿主网络栈；缺省按 OCI annotation，没有时为 sandbox",
 )
 @click.pass_context
 def runsc_group(
     ctx: click.Context,
     show_version: bool,
-    network: str,
+    network: str | None,
 ) -> ParsedCommand | None:
-    if network != "":
-        try:
-            parse_network_mode(network)
-        except Exception as exc:
-            raise UsageError(f"runsc: {message_of(exc)}") from exc
     if not isinstance(ctx.obj, ParseContext):
         ctx.obj = ParseContext()
-    ctx.obj.network = network
+    ctx.obj.network = network or ""
 
     if show_version:
 

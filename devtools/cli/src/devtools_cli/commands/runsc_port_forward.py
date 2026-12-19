@@ -8,6 +8,7 @@ import click
 
 from asl.devtools import edge_pb2
 from devtools_common.adb_async import AsyncAdbDevice
+from devtools_common.docker_tunnel import ActiveConns, AsyncLocalConn, StreamLocalConn
 from devtools_common.platform import CancelToken
 
 from ..click_go import GoFlagCommand
@@ -60,68 +61,26 @@ def port_forward_cmd(stream: str | None, pos: tuple[str, ...]) -> ParsedCommand:
     )
 
 
-class _StreamReaderInput:
-    def __init__(self, reader: asyncio.StreamReader) -> None:
-        self._reader = reader
-
-    async def read(self, size: int) -> bytes:
-        try:
-            return await self._reader.read(size)
-        except OSError:
-            return b""
-
-    def close(self) -> None:
-        pass
-
-
-async def _relay_stream(
+async def _relay_conn(
     start: edge_pb2.Start,
     serial: str,
-    reader: asyncio.StreamReader,
-    writer: asyncio.StreamWriter,
+    local: AsyncLocalConn,
     parent_cancel: CancelToken,
 ) -> int:
-    combined, unlink = CancelToken.link(parent_cancel)
-
-    def _close_writer() -> None:
-        if not writer.is_closing():
-            writer.close()
-
-    unreg = combined.add_callback(_close_writer)
-
-    async def _write_stdout(data: bytes) -> None:
-        writer.write(data)
-        await writer.drain()
-
-    def _close_stdout() -> None:
-        try:
-            if writer.can_write_eof():
-                writer.write_eof()
-        except OSError:
-            pass
-
     session = EdgeSession(
         EdgeSessionOptions(
             start=start,
             serial=serial,
-            input_source=_StreamReaderInput(reader),
-            write_stdout=_write_stdout,
+            input_source=local,
+            write_stdout=local.write,
             write_stderr=err_bytes,
-            close_stdout=_close_stdout,
+            close_stdout=local.shutdown_write,
         )
     )
     try:
-        return await session.run(combined)
+        return await session.run(parent_cancel)
     finally:
-        combined.cancel("relay done")
-        unreg()
-        unlink()
-        if not writer.is_closing():
-            writer.close()
-        try:
-            await writer.wait_closed()
-        except OSError:
-            pass
+        await local.close()
 
 
 async def run_port_forward(
@@ -145,7 +104,7 @@ async def run_port_forward(
         except Exception as exc:
             err_line(f"runsc port-forward: {message_of(exc)}")
             return 1
-        return await _relay_stream(start, device.serial, reader, writer, cancel)
+        return await _relay_conn(start, device.serial, StreamLocalConn(reader, writer), cancel)
 
     pf = start.port_forward
 
@@ -158,22 +117,17 @@ async def run_port_forward(
         return 1
 
     lifetime, unlink = CancelToken.link(cancel)
-    active_tasks: set[asyncio.Task[None]] = set()
 
-    def _on_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if lifetime.cancelled:
-            writer.close()
-            return
+    async def _relay(conn: AsyncLocalConn) -> None:
+        await _relay_conn(start, device.serial, conn, lifetime)
 
-        async def _worker() -> None:
-            await _relay_stream(start, device.serial, reader, writer, lifetime)
-
-        task = asyncio.create_task(_worker())
-        active_tasks.add(task)
-        task.add_done_callback(active_tasks.discard)
+    active = ActiveConns(lifetime, _relay)
 
     try:
-        server = await asyncio.start_server(_on_client, sock=server_sock)
+        server = await asyncio.start_server(
+            lambda r, w: active.on_conn(StreamLocalConn(r, w)),
+            sock=server_sock,
+        )
     except Exception as exc:
         try:
             server_sock.close()
@@ -205,10 +159,7 @@ async def run_port_forward(
         lifetime.cancel("port-forward finished")
         unlink()
         server.close()
-        for task in list(active_tasks):
-            task.cancel()
-        if active_tasks:
-            await asyncio.gather(*active_tasks, return_exceptions=True)
+        await active.shutdown()
         await close_server(server)
 
     return 0 if cancel.cancelled else wait_code

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from devtools_common.platform import is_windows
+from devtools_common.subprocess_util import run_process_logged
 
 from .context import DeviceContext
 
@@ -307,25 +308,6 @@ def run_bazel_test_logged(
     if ctx.bazel_config:
         args.append(f"--config={ctx.bazel_config}")
     args.extend(extra_args)
-    with open(log_path, "wb") as log_file:
-        proc = subprocess.Popen(
-            [bin_path, *args],
-            cwd=ctx.root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        assert proc.stdout is not None
-        try:
-            while True:
-                chunk = proc.stdout.read(8192)
-                if not chunk:
-                    break
-                log_file.write(chunk)
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
-        finally:
-            proc.stdout.close()
-        rc = proc.wait()
+    rc = run_process_logged([bin_path, *args], log_path, cwd=ctx.root)
     if rc != 0:
         raise RuntimeError(f"{bin_path} {' '.join(args)}: exit status {rc}")

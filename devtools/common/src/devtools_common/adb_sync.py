@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from .adb_core import AdbError, build_adb_args, resolve_adb_bin
+from .adb_core import MAIN_ACTIVITY_COMPONENT, AdbError, build_adb_args, resolve_adb_bin
 from .platform import ape_argv
-from .subprocess_util import shell_quote, trim_space
+from .subprocess_util import run_process_logged, shell_quote, trim_space
 
 
 @dataclass
@@ -108,8 +107,8 @@ class AdbClient:
         args.append(apk)
         self.output(*args)
 
-    def start_activity(self, pkg: str, activity: str) -> None:
-        self.shell("am", "start", "-W", "-n", f"{pkg}/{activity}")
+    def start_main_activity(self) -> None:
+        self.shell("am", "start", "-W", "-n", MAIN_ACTIVITY_COMPONENT)
 
     def ensure_screen_awake(self) -> None:
         try:
@@ -159,25 +158,11 @@ class AdbClient:
         return res.returncode
 
     def run_logged(self, argv: Sequence[str], log_path: str | os.PathLike[str]) -> int:
-        with open(log_path, "wb") as log_file:
-            proc = subprocess.Popen(
-                self.argv("shell", shell_quote(argv)),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-            )
-            assert proc.stdout is not None
-            try:
-                while True:
-                    chunk = proc.stdout.read(8192)
-                    if not chunk:
-                        break
-                    log_file.write(chunk)
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.buffer.flush()
-            finally:
-                proc.stdout.close()
-            return proc.wait()
+        return run_process_logged(self.argv("shell", shell_quote(argv)), log_path)
+
+    def devtools_argv(self, cli: str, *arguments: str) -> list[str]:
+        prefix = ["--device", self.serial] if self.serial else []
+        return ape_argv(cli, *prefix, *arguments)
 
     def runsc_argv(self, cli: str, *arguments: str) -> list[str]:
-        return ape_argv(cli, "--device", self.serial, "runsc", *arguments)
+        return self.devtools_argv(cli, "runsc", *arguments)

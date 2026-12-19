@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -14,12 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from devtools_common.adb_core import APP_PACKAGE, resolve_adb_bin
-from devtools_common.platform import ape_argv
 
 from ..core.bazel import bazel_build_outputs, first_target_output
 from ..core.context import DeviceContext
 from ..core.docker import DockerClient
-from ..core.rootfs import TarArchiveBuilder, build_tar_bytes
+from ..core.rootfs import TarArchiveBuilder, build_tar_bytes, resolve_glibc_and_busybox
 from ..core.stats import file_digest, run_benchmark_rounds, write_json
 from ..core.workspace import DeviceWorkspace
 from .graphics_compare import (
@@ -35,6 +35,7 @@ from .graphics_compare import (
 GRAPHICS_IMAGE_REPO = "rosetta-graphics"
 GRAPHICS_IMAGE_TAG = "latest"
 GRAPHICS_IMAGE_REF = f"{GRAPHICS_IMAGE_REPO}:{GRAPHICS_IMAGE_TAG}"
+GRAPHICS_DIGEST_LABEL = "dev.asl.graphics.digest"
 
 
 @dataclass
@@ -73,15 +74,33 @@ class GraphicsRunner:
         identity["android_sha256"] = file_digest(self.android_elf)
         return identity
 
+    def _image_content_digest(self, libc_path: str, busybox_path: str) -> str:
+        h = hashlib.sha256()
+        for label, p in (
+            ("libc", libc_path),
+            ("busybox", busybox_path),
+            ("gfxbench", self.guest_elf),
+        ):
+            h.update(f"{label}={file_digest(p)}\n".encode())
+        return h.hexdigest()[:24]
+
     def _import_minimal_image(self) -> None:
         assert self.docker is not None
+        libc_path, busybox_path = resolve_glibc_and_busybox(self.ctx)
 
         def _build(b: TarArchiveBuilder) -> None:
             b.add_glibc_and_busybox(self.ctx, applets=("sh", "sleep", "touch", "rm", "cat", "ls"))
             b.add_file("bin/gfxbench", self.guest_elf)
 
-        tar_bytes = build_tar_bytes(0, 0, _build)
-        self.docker.import_image_bytes(GRAPHICS_IMAGE_REPO, GRAPHICS_IMAGE_TAG, tar_bytes)
+        self.docker.ensure_image(
+            repo=GRAPHICS_IMAGE_REPO,
+            tag=GRAPHICS_IMAGE_TAG,
+            digest_label=GRAPHICS_DIGEST_LABEL,
+            digest=self._image_content_digest(libc_path, busybox_path),
+            log_prefix="graphics",
+            build_tar=_build,
+            timeout=120.0,
+        )
 
     def _run_native_core(self) -> list[str]:
         assert self.ws is not None
@@ -114,7 +133,8 @@ class GraphicsRunner:
         return stdout, stderr, err_msg
 
     def _run_display_cmd(self, timeout_sec: float, *args: str) -> None:
-        argv = ape_argv(self.ctx.cli(), "--device", self.ctx.serial, "display", *args)
+        assert self.ws is not None
+        argv = self.ws.adb.devtools_argv(self.ctx.cli(), "display", *args)
         res = subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
@@ -443,10 +463,8 @@ def run_graphics(
     contexts: int,
     image: str,
     container: str,
-    desktop: str,
+    desktop: str | None,
 ) -> None:
-    if rounds < 1:
-        raise ValueError("--rounds must be >= 1")
     runner = GraphicsRunner(
         ctx=ctx,
         image=image,
@@ -455,4 +473,4 @@ def run_graphics(
         frames=frames,
         contexts=contexts,
     )
-    runner.execute(ctx.path(apk) if apk else "", bool(apk), rounds, desktop)
+    runner.execute(ctx.path(apk) if apk else "", bool(apk), rounds, desktop or "")

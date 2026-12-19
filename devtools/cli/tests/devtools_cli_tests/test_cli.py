@@ -14,10 +14,10 @@ from devtools_cli.click_go import GoBoolFlag, GoFlagCommand, invoke_click
 from devtools_cli.commands.display import DisplayCommandSpec
 from devtools_cli.commands.docker import DockerCommandSpec
 from devtools_cli.commands.runsc import parse_runsc_args
-from devtools_cli.commands.runsc_inspect import parse_go_duration_nanos
 from devtools_cli.commands.runsc_types import ParsedCommand
 from devtools_cli.io_util import UsageError
 from devtools_cli.spec import NETWORK_ANNOTATION
+from devtools_common.duration import parse_go_duration_nanos
 
 
 class CliTest(unittest.TestCase):
@@ -213,8 +213,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(parse_go_duration_nanos("1m30s"), 90_000_000_000)
         self.assertEqual(parse_go_duration_nanos("10µs"), 10_000)
         self.assertEqual(parse_go_duration_nanos("0"), 0)
-        with self.assertRaises(UsageError):
+        with self.assertRaises(ValueError):
             parse_go_duration_nanos("30")
+        for bad in (
+            ["profile", "cpu", "--duration", "30", "c1"],
+            ["profile", "cpu", "--duration", "0s", "c1"],
+            ["profile", "heap", "--delay", "-1s", "c1"],
+            ["events", "--interval", "0", "c1"],
+            ["update", "c1"],
+            ["update", "--pids-limit", "0", "c1"],
+            ["read", "--offset", "-1", "c1", "/etc/hosts"],
+            ["ps", "--format", "xml", "c1"],
+            ["list", "--format", "yaml"],
+            ["debug", "--log-level", "verbose", "c1"],
+            ["help", "syscalls", "--format", "xml", "c1"],
+        ):
+            with self.assertRaises(UsageError, msg=f"argv={bad}"):
+                parse_runsc_args(bad, "")
 
     def test_metric_server_loopback_only(self) -> None:
         with self.assertRaises(UsageError):

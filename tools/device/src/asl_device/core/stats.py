@@ -163,31 +163,15 @@ def calc_median(values: Sequence[float]) -> float:
     return float(statistics.median(values)) if values else 0.0
 
 
-def round_to(val: float, places: int) -> float:
-    return round(val, places)
-
-
 def parallel_map(items: Sequence[_I], jobs: int, work: Callable[[_I], _T]) -> list[_T]:
-    """Execute work(item) across up to `jobs` threads, preserving input order."""
-    count = len(items)
-    if count <= 0:
+    """Execute work(item) across up to `jobs` threads, preserving input order and None values."""
+    if not items:
         return []
-    workers = max(1, min(jobs, count))
+    workers = max(1, min(jobs, len(items)))
     if workers == 1:
         return [work(item) for item in items]
-    results: list[_T | None] = [None] * count
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {pool.submit(work, item): i for i, item in enumerate(items)}
-        errors: list[BaseException] = []
-        for fut in concurrent.futures.as_completed(future_map):
-            idx = future_map[fut]
-            try:
-                results[idx] = fut.result()
-            except BaseException as exc:
-                errors.append(exc)
-        if errors:
-            raise errors[0]
-    return [r for r in results if r is not None]
+        return list(pool.map(work, items))
 
 
 def run_benchmark_rounds(

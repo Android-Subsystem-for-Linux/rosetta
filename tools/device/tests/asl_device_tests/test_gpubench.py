@@ -7,8 +7,8 @@ import re
 import pytest
 
 from asl_device.bench.gpu_gfxbench import (
-    parse_gfxbench4_scenes,
-    parse_gfxbench5_scenes,
+    GFXBENCH4_DEFAULT_SCENES,
+    GFXBENCH5_DEFAULT_SCENES,
     parse_gfxbench_output,
     resolve_gfxbench_texture_type,
     validate_gfxbench_options,
@@ -19,6 +19,7 @@ from asl_device.bench.gpu_report import (
     parse_vkmark_output,
     summarize_gpubench,
 )
+from asl_device.cli_types import CsvChoice
 
 
 def _norm_ws(text: str) -> str:
@@ -122,18 +123,20 @@ def test_parse_gfxbench5_and_summary() -> None:
 
 
 def test_gfxbench_options_validation() -> None:
-    assert parse_gfxbench4_scenes("gl_manhattan_off, gl_alu2_off, gl_manhattan_off") == [
+    scenes4 = CsvChoice(GFXBENCH4_DEFAULT_SCENES, label="GFXBench 4.0 scene")
+    scenes5 = CsvChoice(GFXBENCH5_DEFAULT_SCENES, label="GFXBench 5.0 scene")
+    assert scenes4.parse("gl_manhattan_off, gl_alu2_off, gl_manhattan_off") == [
         "gl_manhattan_off",
         "gl_alu2_off",
     ]
     with pytest.raises(ValueError):
-        parse_gfxbench4_scenes("gl_4_off")
-    assert parse_gfxbench5_scenes("gl_5_normal_off, vulkan_5_high_off, gl_5_normal_off") == [
+        scenes4.parse("gl_4_off")
+    assert scenes5.parse("gl_5_normal_off, vulkan_5_high_off, gl_5_normal_off") == [
         "gl_5_normal_off",
         "vulkan_5_high_off",
     ]
     with pytest.raises(ValueError):
-        parse_gfxbench5_scenes("gl_manhattan_off")
+        scenes5.parse("gl_manhattan_off")
 
     assert resolve_gfxbench_texture_type("gfxbench4", "Auto") == "ETC2"
     assert resolve_gfxbench_texture_type("gfxbench5", "Auto") == "ASTC"

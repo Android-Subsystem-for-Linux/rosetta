@@ -6,7 +6,6 @@ import json
 import os
 import re
 import struct
-import subprocess
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
@@ -18,7 +17,7 @@ from devtools_common.subprocess_util import shell_quote
 
 from ..core.bazel import bazel_build_outputs, first_target_output
 from ..core.context import DeviceContext
-from ..core.native_runner import wait_until
+from ..core.native_runner import run_with_deadline
 from ..core.stats import (
     calc_median,
     copy_file,
@@ -169,11 +168,8 @@ class CPUBenchRunner:
         self.benchmarks = (
             list(benchmarks) if benchmarks else ["coremark", "scimark2", "7zz", "speedtest1"]
         )
-        for name in self.benchmarks:
-            if name not in CPUBENCH_RUNS:
-                raise ValueError(f"unknown --bench {name}")
-        if not self.ctx.mask or self.rounds < 1:
-            raise ValueError("give a --mask of at least two CPUs and a positive --rounds")
+        if not self.ctx.mask:
+            raise ValueError("cpubench requires --mask of at least two CPUs")
         if self.peers and not driver:
             raise ValueError("shim sides need --driver")
 
@@ -389,18 +385,10 @@ class CPUBenchRunner:
         directory = Path(self.ctx.report, label)
         directory.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
-        rc = 1
-        timed_out = False
-        try:
-            proc = subprocess.Popen(
-                self.ws.adb.argv("shell", self.build_command(side, benchmark)),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            rc, timed_out = wait_until(proc, time.monotonic() + 40 * 60.0)
-        except OSError:
-            pass
+        rc, timed_out, _ = run_with_deadline(
+            self.ws.adb.argv("shell", self.build_command(side, benchmark)),
+            time.monotonic() + 40 * 60.0,
+        )
         record: dict[str, Any] = {
             "round": round_idx,
             "benchmark": benchmark,

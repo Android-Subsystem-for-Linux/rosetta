@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 import subprocess
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .platform import CancelError, CancelToken
@@ -143,30 +145,27 @@ async def exec_file(
             transport.close()
 
 
-def run_process(
+def run_process_logged(
     argv: Sequence[str],
+    log_path: str | os.PathLike[str],
     *,
     cwd: str | None = None,
-    env: Mapping[str, str] | None = None,
-    timeout: float | None = None,
-    stdin_devnull: bool = True,
-    capture_output: bool = False,
-    merge_stderr: bool = False,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run one synchronous host subprocess returning raw bytes when captured."""
-    stdin_arg = subprocess.DEVNULL if stdin_devnull else None
-    stdout_arg = subprocess.PIPE if capture_output else None
-    if capture_output:
-        stderr_arg = subprocess.STDOUT if merge_stderr else subprocess.PIPE
-    else:
-        stderr_arg = None
-    return subprocess.run(
-        list(argv),
-        cwd=cwd,
-        env=dict(env) if env is not None else None,
-        stdin=stdin_arg,
-        stdout=stdout_arg,
-        stderr=stderr_arg,
-        timeout=timeout,
-        check=False,
-    )
+) -> int:
+    """Run one synchronous subprocess, teeing merged stdout/stderr to `log_path` and stdout."""
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        try:
+            while chunk := proc.stdout.read(8192):
+                log_file.write(chunk)
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+        finally:
+            proc.stdout.close()
+        return proc.wait()

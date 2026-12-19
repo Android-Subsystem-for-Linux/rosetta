@@ -175,39 +175,6 @@ class DockerClient:
         val = labels.get(key)
         return str(val) if val is not None else None
 
-    def _import_image_content(
-        self,
-        repo: str,
-        tag: str,
-        content: bytes | Iterator[bytes],
-        size: int,
-        labels: Mapping[str, str] | None,
-        timeout: float,
-    ) -> None:
-        params: list[tuple[str, str]] = [("fromSrc", "-"), ("repo", repo), ("tag", tag)]
-        if labels:
-            for k in sorted(labels):
-                params.append(("changes", f"LABEL {k}={labels[k]}"))
-        resp = self._client.post(
-            f"/images/create?{urllib.parse.urlencode(params)}",
-            content=content,
-            headers={"Content-Type": "application/x-tar", "Content-Length": str(size)},
-            timeout=timeout,
-        )
-        if resp.status_code != 200 or '"error"' in resp.text:
-            raise RuntimeError(f"docker image import status={resp.status_code} body={resp.text}")
-
-    def import_image_bytes(
-        self,
-        repo: str,
-        tag: str,
-        tar_bytes: bytes,
-        *,
-        labels: Mapping[str, str] | None = None,
-        timeout: float = 120.0,
-    ) -> None:
-        self._import_image_content(repo, tag, tar_bytes, len(tar_bytes), labels, timeout)
-
     def import_image_file(
         self,
         repo: str,
@@ -217,9 +184,19 @@ class DockerClient:
         labels: Mapping[str, str] | None = None,
         timeout: float = 600.0,
     ) -> None:
-        self._import_image_content(
-            repo, tag, _iter_file_chunks(tar_path), os.path.getsize(tar_path), labels, timeout
+        params: list[tuple[str, str]] = [("fromSrc", "-"), ("repo", repo), ("tag", tag)]
+        if labels:
+            for k in sorted(labels):
+                params.append(("changes", f"LABEL {k}={labels[k]}"))
+        size = os.path.getsize(tar_path)
+        resp = self._client.post(
+            f"/images/create?{urllib.parse.urlencode(params)}",
+            content=_iter_file_chunks(tar_path),
+            headers={"Content-Type": "application/x-tar", "Content-Length": str(size)},
+            timeout=timeout,
         )
+        if resp.status_code != 200 or '"error"' in resp.text:
+            raise RuntimeError(f"docker image import status={resp.status_code} body={resp.text}")
 
     def ensure_image(
         self,

@@ -22,7 +22,6 @@ from .net_parse import (
     NetBenchPathResult,
     aggregate_path_rounds,
     format_netbench_summary,
-    parse_netbench_paths,
     truncate_str,
 )
 from .net_suite import (
@@ -296,15 +295,12 @@ class NetBenchRunner:
 def run_netbench(
     ctx: DeviceContext,
     *,
-    paths_raw: str,
+    paths: list[str],
     duration: int,
     crr_duration: int,
     rounds: int,
     cpu_profile: bool,
 ) -> None:
-    paths = parse_netbench_paths(paths_raw)
-    if duration < 1 or crr_duration < 1 or rounds < 1:
-        raise ValueError("--duration, --crr-duration, and --rounds must be >= 1")
     NetBenchRunner(
         ctx=ctx,
         paths=paths,

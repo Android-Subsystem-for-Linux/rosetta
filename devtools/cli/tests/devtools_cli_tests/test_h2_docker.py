@@ -5,17 +5,25 @@ from __future__ import annotations
 import asyncio
 import unittest
 from collections.abc import Coroutine
-from typing import TypeVar
 from unittest import mock
 
+from google.protobuf import empty_pb2
+from grpclib.client import Channel
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.errors import ErrorCodes
 from h2.events import DataReceived, RequestReceived, StreamEnded, StreamReset, WindowUpdated
 
+from asl.devtools import edge_grpc, edge_pb2
 from devtools_cli.net_addr import listen_tcp_socket
+from devtools_cli.session import EdgeSession, EdgeSessionOptions
 from devtools_common.adb_async import AsyncAdbDevice
-from devtools_common.docker_tunnel import ActiveConns, TunnelForward, relay_docker_conn
+from devtools_common.docker_tunnel import (
+    ActiveConns,
+    StreamLocalConn,
+    TunnelForward,
+    relay_docker_conn,
+)
 from devtools_common.h2_connect import (
     H2ConnectPool,
     H2ConnectStream,
@@ -23,23 +31,7 @@ from devtools_common.h2_connect import (
     HeaderList,
     header_value,
 )
-from devtools_common.platform import CancelToken, new_poll_event_loop
-
-_T = TypeVar("_T")
-
-
-def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
-    loop = new_poll_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.close()
+from devtools_common.platform import CancelToken, run_poll
 
 
 class _ProgrammableH2Server:
@@ -278,7 +270,7 @@ class H2DockerTest(unittest.TestCase):
                 pool.close_all()
                 await server.stop()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_h2_stream_read_cancel_preserves_next_frame(self) -> None:
         async def _scenario() -> None:
@@ -318,7 +310,7 @@ class H2DockerTest(unittest.TestCase):
                 pool.close_all()
                 await server.stop()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_h2_pool_acquire_cancel_closes_abandoned_writer(self) -> None:
         async def _scenario() -> None:
@@ -373,7 +365,7 @@ class H2DockerTest(unittest.TestCase):
                 await asyncio.sleep(0)
                 self.assertTrue(w2.closed)
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_docker_active_conns_closes_unstarted_worker_on_shutdown(self) -> None:
         async def _scenario() -> None:
@@ -404,7 +396,7 @@ class H2DockerTest(unittest.TestCase):
             self.assertTrue(conn2.closed)
             self.assertEqual(len(active.conns), 0)
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_docker_relay_error_unblocks_local_and_preserves_half_close(self) -> None:
         async def _scenario() -> None:
@@ -453,4 +445,73 @@ class H2DockerTest(unittest.TestCase):
                 pool.close_all()
                 await server.stop()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
+
+    def test_port_forward_stream_local_conn_half_close(self) -> None:
+        async def _scenario() -> None:
+            accepted: asyncio.Future[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = (
+                asyncio.get_running_loop().create_future()
+            )
+            srv = await asyncio.start_server(
+                lambda r, w: accepted.set_result((r, w)) if not accepted.done() else None,
+                "127.0.0.1",
+                0,
+            )
+            assert srv.sockets
+            tcp_port = int(srv.sockets[0].getsockname()[1])
+            c_reader, c_writer = await asyncio.open_connection("127.0.0.1", tcp_port)
+            s_reader, s_writer = await asyncio.wait_for(accepted, timeout=3.0)
+            local = StreamLocalConn(s_reader, s_writer)
+            session = EdgeSession(
+                EdgeSessionOptions(
+                    start=edge_pb2.Start(
+                        port_forward=edge_pb2.PortForward(container_id="pf", port=80)
+                    ),
+                    serial="test-dev",
+                    token="22334455667788990011aabbccddeeff",
+                    input_source=local,
+                    write_stdout=local.write,
+                    write_stderr=lambda _: None,
+                    close_stdout=local.shutdown_write,
+                )
+            )
+            session.mark_accepted()
+            grpc_port = await session.start_server(0)
+            channel = Channel("127.0.0.1", grpc_port)
+            stub = edge_grpc.DevToolsEdgeStub(channel)
+            cancel = CancelToken()
+            try:
+                async with stub.Attach.open(metadata=[("x-asl-token", session.token)]) as stream:
+                    await stream.send_message(edge_pb2.UpFrame(boss_connected=empty_pb2.Empty()))
+                    down = await stream.recv_message()
+                    assert down is not None and down.WhichOneof("kind") == "start"
+
+                    c_writer.write(b"ping")
+                    await c_writer.drain()
+                    c_writer.write_eof()
+
+                    in_frame = await stream.recv_message()
+                    assert in_frame is not None and in_frame.stdin == b"ping"
+                    eof_frame = await stream.recv_message()
+                    assert eof_frame is not None and eof_frame.WhichOneof("kind") == "stdin_eof"
+
+                    await stream.send_message(edge_pb2.UpFrame(stdout=b"pong"))
+                    await stream.send_message(edge_pb2.UpFrame(stdout_eof=empty_pb2.Empty()))
+                    await stream.send_message(edge_pb2.UpFrame(exit=edge_pb2.Exit(code=0)))
+                    await stream.end()
+
+                self.assertEqual(await asyncio.wait_for(c_reader.read(), timeout=3.0), b"pong")
+                self.assertEqual(await session.wait_finished(cancel), 0)
+            finally:
+                await local.close()
+                c_writer.close()
+                try:
+                    await c_writer.wait_closed()
+                except OSError:
+                    pass
+                channel.close()
+                await session.stop_server()
+                srv.close()
+                await srv.wait_closed()
+
+        run_poll(_scenario())

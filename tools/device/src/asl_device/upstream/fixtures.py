@@ -12,10 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from devtools_common.adb_core import APP_PACKAGE
+from devtools_common.duration import format_go_duration
 from devtools_common.subprocess_util import shell_quote
 
-from ..core.context import DeviceContext, format_go_duration
-from ..core.native_runner import wait_until
+from ..core.context import DeviceContext
+from ..core.native_runner import run_with_deadline
 from ..core.stats import read_json, write_json
 from ..core.workspace import DeviceWorkspace
 from ..ops.instrument import TEST_PACKAGE
@@ -49,18 +50,19 @@ def _run_fixture_instrument(
     log_path = os.path.join(ctx.report, "fixtures-instrumentation.log")
     try:
         with open(log_path, "wb") as log_fh:
-            proc = subprocess.Popen(
+            _, timed_out, spawn_err = run_with_deadline(
                 ws.adb.argv("shell", shell_quote(arguments)),
-                stdin=subprocess.DEVNULL,
+                time.monotonic() + budget_sec,
                 stdout=log_fh,
                 stderr=log_fh,
             )
-            _, timed_out = wait_until(proc, time.monotonic() + budget_sec)
-            if timed_out:
-                return f"instrumentation exceeded {format_go_duration(budget_sec)}"
-            return ""
     except OSError as exc:
         return str(exc)
+    if spawn_err is not None:
+        return spawn_err
+    if timed_out:
+        return f"instrumentation exceeded {format_go_duration(budget_sec)}"
+    return ""
 
 
 def _retrieve_fixtures(

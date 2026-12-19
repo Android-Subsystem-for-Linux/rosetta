@@ -104,28 +104,6 @@ class ProcTick:
     stime: int
 
 
-def parse_netbench_paths(raw: str) -> list[str]:
-    trimmed = raw.strip()
-    if not trimmed or trimmed == "all":
-        return list(NETBENCH_ALL_PATHS)
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in trimmed.split(","):
-        p = item.strip()
-        if not p:
-            continue
-        if p not in NETBENCH_ALL_PATHS:
-            raise ValueError(
-                f"unknown netbench path {p!r} (valid: {', '.join(NETBENCH_ALL_PATHS)})"
-            )
-        if p not in seen:
-            seen.add(p)
-            out.append(p)
-    if not out:
-        raise ValueError("no netbench paths selected")
-    return out
-
-
 def truncate_str(text: str, max_len: int) -> str:
     s = text.strip()
     return s if len(s) <= max_len else s[:max_len] + "..."

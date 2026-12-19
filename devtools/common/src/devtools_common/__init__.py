@@ -6,6 +6,8 @@ __all__ = [
     "adb_async",
     "adb_core",
     "adb_sync",
+    "docker_tunnel",
+    "duration",
     "h2_connect",
     "platform",
     "subprocess_util",

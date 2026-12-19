@@ -70,6 +70,35 @@ def wait_until(proc: subprocess.Popen[Any], deadline_monotonic: float) -> tuple[
         return rc, True
 
 
+def run_with_deadline(
+    argv: Sequence[str],
+    deadline_monotonic: float,
+    *,
+    stdout: int | IO[bytes] | None = subprocess.DEVNULL,
+    stderr: int | IO[bytes] | None = subprocess.DEVNULL,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, bool, str | None]:
+    """Spawn a subprocess with stdin=DEVNULL and wait until deadline_monotonic.
+
+    Returns (exit_code, timed_out, spawn_error). When already past the deadline,
+    returns (124, True, None) without spawning.
+    """
+    if deadline_monotonic <= time.monotonic():
+        return 124, True, None
+    try:
+        proc = subprocess.Popen(
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            env=dict(env) if env is not None else None,
+        )
+    except OSError as exc:
+        return 1, False, str(exc)
+    rc, timed_out = wait_until(proc, deadline_monotonic)
+    return (124 if timed_out else rc), timed_out, None
+
+
 def cleanup_runsc(
     adb: AdbClient,
     cli: str,
@@ -79,19 +108,52 @@ def cleanup_runsc(
     out: IO[bytes] | None = None,
 ) -> None:
     """Best-effort kill and delete a container after a failed runsc invocation."""
+    stream: int | IO[bytes] = out if out is not None else subprocess.DEVNULL
     for op in (["kill", "--all", container_id, "9"], ["delete", container_id]):
-        argv = adb.runsc_argv(cli, *op)
+        run_with_deadline(
+            adb.runsc_argv(cli, *op),
+            time.monotonic() + 20.0,
+            stdout=stream,
+            stderr=stream,
+            env=env,
+        )
+
+
+def run_runsc_bundle(
+    adb: AdbClient,
+    cli: str,
+    bundle_dir: str,
+    container_id: str,
+    *,
+    stdout_path: str,
+    stderr_path: str,
+    deadline_monotonic: float,
+    env: Mapping[str, str] | None = None,
+    cleanup_log_path: str | None = None,
+) -> tuple[list[str], int, bool, str | None]:
+    """Run `devtools runsc run --bundle` with deadline enforcement and failed-run cleanup."""
+    command = adb.runsc_argv(cli, "run", "--bundle", bundle_dir, container_id)
+    if deadline_monotonic <= time.monotonic():
+        rc, timed_out, spawn_err = 124, True, None
+    else:
         try:
-            proc = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=out if out is not None else subprocess.DEVNULL,
-                stderr=out if out is not None else subprocess.DEVNULL,
-                env=dict(env) if env is not None else None,
-            )
-        except OSError:
-            continue
-        wait_until(proc, time.monotonic() + 20.0)
+            with open(stdout_path, "wb") as out_fh, open(stderr_path, "wb") as err_fh:
+                rc, timed_out, spawn_err = run_with_deadline(
+                    command,
+                    deadline_monotonic,
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    env=env,
+                )
+        except OSError as exc:
+            rc, timed_out, spawn_err = 1, False, str(exc)
+    if rc != 0:
+        if cleanup_log_path is not None:
+            with open(cleanup_log_path, "wb") as cleanup_fh:
+                cleanup_runsc(adb, cli, container_id, env=env, out=cleanup_fh)
+        else:
+            cleanup_runsc(adb, cli, container_id, env=env)
+    return command, rc, timed_out, spawn_err
 
 
 def _untar_flat_regular_files(archive: str, out_dir: str) -> None:

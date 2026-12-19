@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import re
-from decimal import Decimal
-from typing import override
+from typing import Any, override
 
 import click
 from google.protobuf import empty_pb2, json_format
 
 from asl.devtools import edge_pb2
 from asl.hosted import bindings_pb2, trace_pb2
+from devtools_common.duration import parse_go_duration_nanos
 
 from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, emit_help
 from ..io_util import UsageError, message_of
@@ -26,35 +25,30 @@ _PROFILE_KINDS: dict[str, int] = {
     "trace": bindings_pb2.ProfileRequest.TRACE,
 }
 
-_GO_DURATION_SYNTAX = re.compile(
-    r"^[+-]?(?:0|(?:(?:\d+(?:\.\d+)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$"
-)
-_GO_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
-_UNIT_NANOS: dict[str, int] = {
-    "ns": 1,
-    "us": 1_000,
-    "µs": 1_000,
-    "μs": 1_000,
-    "ms": 1_000_000,
-    "s": 1_000_000_000,
-    "m": 60_000_000_000,
-    "h": 3_600_000_000_000,
-}
 
+class _GoDurationNanos(click.ParamType[int]):
+    name = "duration"
 
-def parse_go_duration_nanos(raw: str) -> int:
-    """Strictly parse Go time.ParseDuration syntax into integer nanoseconds."""
-    if not _GO_DURATION_SYNTAX.match(raw):
-        raise UsageError(f'invalid duration "{raw}"')
-    if raw in ("0", "+0", "-0"):
-        return 0
-    neg = raw.startswith("-")
-    body = raw[1:] if raw[0] in "+-" else raw
-    total = Decimal(0)
-    for num_str, unit in _GO_DURATION_PART.findall(body):
-        total += Decimal(num_str) * _UNIT_NANOS[unit]
-    nanos = int(round(total))
-    return -nanos if neg else nanos
+    def __init__(self, *, min_nanos: int) -> None:
+        self._min_nanos = min_nanos
+
+    @override
+    def convert(
+        self,
+        value: Any,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> int:
+        if isinstance(value, int) and not isinstance(value, bool):
+            nanos = value
+        else:
+            try:
+                nanos = parse_go_duration_nanos(str(value))
+            except ValueError as exc:
+                self.fail(str(exc), param, ctx)
+        if nanos < self._min_nanos:
+            self.fail(f"非法时长 {value}", param, ctx)
+        return nanos
 
 
 class _CaseInsensitiveProfileGroup(GoFlagGroup):
@@ -67,21 +61,24 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
     if kind_enum == bindings_pb2.ProfileRequest.HEAP:
 
         @click.command(name=kind_name, cls=GoFlagCommand, help="采集 Sentry Go heap profile。")
-        @click.option("--delay", default="0s", show_default=True, help="采集前的等待时长")
+        @click.option(
+            "--delay",
+            type=_GoDurationNanos(min_nanos=0),
+            default="0s",
+            show_default=True,
+            help="采集前的等待时长",
+        )
         @click.option("--output", default="", help="写入宿主机上的文件，默认写 stdout")
         @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
-        def _heap_cmd(delay: str, output: str, pos: tuple[str, ...]) -> ParsedCommand:
+        def _heap_cmd(delay: int, output: str, pos: tuple[str, ...]) -> ParsedCommand:
             cid = require_container_id("profile heap", pos)
-            nanos = parse_go_duration_nanos(delay)
-            if nanos < 0:
-                raise UsageError(f"runsc profile heap: 非法时长 {delay}")
             return ParsedCommand(
                 start=edge_pb2.Start(
                     profile=edge_pb2.Profile(
                         container_id=cid,
                         request=bindings_pb2.ProfileRequest(
                             kind=kind_enum,  # type: ignore[arg-type]
-                            duration_nanos=nanos,
+                            duration_nanos=delay,
                         ),
                     )
                 ),
@@ -113,21 +110,24 @@ def _make_profile_subcommand(kind_name: str, kind_enum: int) -> click.Command:
         return _goroutine_cmd
 
     @click.command(name=kind_name, cls=GoFlagCommand, help=f"采集 Sentry Go {kind_name} profile。")
-    @click.option("--duration", default="30s", show_default=True, help="采集时长，例如 5s")
+    @click.option(
+        "--duration",
+        type=_GoDurationNanos(min_nanos=1),
+        default="30s",
+        show_default=True,
+        help="采集时长，例如 5s",
+    )
     @click.option("--output", default="", help="写入宿主机上的文件，默认写 stdout")
     @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
-    def _timed_cmd(duration: str, output: str, pos: tuple[str, ...]) -> ParsedCommand:
+    def _timed_cmd(duration: int, output: str, pos: tuple[str, ...]) -> ParsedCommand:
         cid = require_container_id(f"profile {kind_name}", pos)
-        nanos = parse_go_duration_nanos(duration)
-        if nanos <= 0:
-            raise UsageError(f"runsc profile {kind_name}: 非法时长 {duration}")
         return ParsedCommand(
             start=edge_pb2.Start(
                 profile=edge_pb2.Profile(
                     container_id=cid,
                     request=bindings_pb2.ProfileRequest(
                         kind=kind_enum,  # type: ignore[arg-type]
-                        duration_nanos=nanos,
+                        duration_nanos=duration,
                     ),
                 )
             ),
@@ -286,7 +286,12 @@ def platforms_cmd(pos: tuple[str, ...]) -> ParsedCommand:
 @click.option("--os", "os_name", default="all", show_default=True, help="筛选操作系统，例如 linux")
 @click.option("--arch", default="all", show_default=True, help="筛选架构，例如 arm64")
 @click.option(
-    "--format", "fmt_raw", default="table", show_default=True, help="输出格式：table、csv 或 json"
+    "--format",
+    "fmt_raw",
+    type=click.Choice(("table", "csv", "json"), case_sensitive=False),
+    default="table",
+    show_default=True,
+    help="输出格式：table、csv 或 json",
 )
 @click.option("--filename", default="", help="写入宿主机上的文件，默认写 stdout")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
@@ -298,15 +303,11 @@ def syscalls_cmd(
     pos: tuple[str, ...],
 ) -> ParsedCommand:
     cid = require_container_id("help syscalls", pos)
-    upper = fmt_raw.upper()
-    if upper == "TABLE":
-        fmt = edge_pb2.SyscallsRequest.TABLE
-    elif upper == "CSV":
-        fmt = edge_pb2.SyscallsRequest.CSV
-    elif upper == "JSON":
-        fmt = edge_pb2.SyscallsRequest.JSON
-    else:
-        raise UsageError(f'runsc help syscalls: 不支持的格式 "{fmt_raw}"')
+    fmt = {
+        "table": edge_pb2.SyscallsRequest.TABLE,
+        "csv": edge_pb2.SyscallsRequest.CSV,
+        "json": edge_pb2.SyscallsRequest.JSON,
+    }[fmt_raw.lower()]
     return ParsedCommand(
         start=edge_pb2.Start(
             syscalls=edge_pb2.SyscallsRequest(

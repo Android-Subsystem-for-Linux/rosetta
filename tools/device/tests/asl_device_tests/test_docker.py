@@ -11,6 +11,7 @@ from typing import Any, override
 import pytest
 
 from asl_device.core.docker import MAX_DOCKER_FRAME_BYTES, DockerClient, demux_docker_stream
+from asl_device.core.rootfs import TarArchiveBuilder
 
 
 def _frame(stream_type: int, payload: bytes) -> bytes:
@@ -82,7 +83,9 @@ def test_docker_client_http_endpoints() -> None:
             length = int(self.headers.get("Content-Length", "0"))
             if length > 0:
                 self.rfile.read(length)
-            if self.path == "/containers/create":
+            if self.path.startswith("/images/create?"):
+                self._send_json(200, {"status": "sha256:new"})
+            elif self.path == "/containers/create":
                 self._send_json(201, {"Id": "cid1"})
             elif self.path == "/containers/cid1/start":
                 self.send_response(204)
@@ -111,6 +114,41 @@ def test_docker_client_http_endpoints() -> None:
         with DockerClient(f"http://127.0.0.1:{port}") as docker:
             assert docker.image_label("test:latest", "dev.asl.digest") == "abc123"
             assert docker.image_label("missing:latest", "dev.asl.digest") is None
+
+            built: list[str] = []
+
+            def _build_hit(b: TarArchiveBuilder) -> None:
+                built.append("hit")
+                b.add_bytes("a.txt", b"1")
+
+            def _build_miss(b: TarArchiveBuilder) -> None:
+                built.append("miss")
+                b.add_bytes("a.txt", b"1")
+
+            docker.ensure_image(
+                repo="test",
+                tag="latest",
+                digest_label="dev.asl.digest",
+                digest="abc123",
+                log_prefix="cache-hit",
+                build_tar=_build_hit,
+            )
+            assert built == []
+
+            docker.ensure_image(
+                repo="missing",
+                tag="latest",
+                digest_label="dev.asl.digest",
+                digest="newdig",
+                log_prefix="cache-miss",
+                build_tar=_build_miss,
+            )
+            assert built == ["miss"]
+            assert any(
+                m == "POST" and p.startswith("/images/create?") and "dev.asl.digest%3Dnewdig" in p
+                for m, p in requests_seen
+            )
+
             cid = docker.create_container("test:latest", ["/bin/sh"])
             assert cid == "cid1"
             docker.start_container(cid)

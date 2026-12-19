@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
 from pathlib import Path
-from typing import TypeVar
 from unittest import mock
 
 import pytest
 
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.adb_core import (
+    MAIN_ACTIVITY_COMPONENT,
     AdbError,
     build_adb_args,
     parse_port,
@@ -19,30 +18,19 @@ from devtools_common.adb_core import (
     resolve_adb_bin,
 )
 from devtools_common.adb_sync import AdbClient
+from devtools_common.duration import (
+    format_go_duration,
+    parse_go_duration_nanos,
+    parse_go_duration_seconds,
+)
 from devtools_common.platform import (
     CancelError,
     CancelToken,
     ape_argv,
     is_windows,
-    new_poll_event_loop,
+    run_poll,
 )
-from devtools_common.subprocess_util import ExecResult, exec_file, run_process, shell_quote
-
-_T = TypeVar("_T")
-
-
-def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
-    loop = new_poll_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.close()
+from devtools_common.subprocess_util import ExecResult, exec_file, run_process_logged, shell_quote
 
 
 @pytest.mark.parametrize(
@@ -118,7 +106,21 @@ def test_build_adb_args_and_ape_argv() -> None:
 def test_adb_client_helpers(tmp_path: Path) -> None:
     client = AdbClient(serial="DEV1", adb_bin="/usr/bin/adb")
     assert client.argv("devices") == ["/usr/bin/adb", "-s", "DEV1", "devices"]
+    assert client.devtools_argv("/bin/devtools", "display", "close")[-4:] == [
+        "--device",
+        "DEV1",
+        "display",
+        "close",
+    ]
     assert client.runsc_argv("/bin/devtools", "list")[-3:] == ["DEV1", "runsc", "list"]
+
+    no_serial = AdbClient(serial="", adb_bin="/usr/bin/adb")
+    assert "--device" not in no_serial.devtools_argv("/bin/devtools", "display", "close")
+    assert no_serial.devtools_argv("/bin/devtools", "display", "close")[-2:] == ["display", "close"]
+
+    with mock.patch.object(client, "shell", return_value="") as shell_mock:
+        client.start_main_activity()
+        shell_mock.assert_called_once_with("am", "start", "-W", "-n", MAIN_ACTIVITY_COMPONENT)
 
     with mock.patch.object(client, "shell", return_value="package:/data/app/base.apk"):
         assert client.apk_path("com.example.app") == "/data/app/base.apk"
@@ -143,15 +145,42 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
 
     if not is_windows():
         log_path = tmp_path / "cmd.log"
-        res = run_process(["/bin/sh", "-c", "printf hello"], capture_output=True)
-        assert res.returncode == 0
-        assert res.stdout == b"hello"
+        direct_log = tmp_path / "direct.log"
+        assert run_process_logged(["/bin/sh", "-c", "printf 'hello\\n'"], direct_log) == 0
+        assert direct_log.read_text(encoding="utf-8") == "hello\n"
         with mock.patch.object(
             client, "argv", return_value=["/bin/sh", "-c", "printf 'logged\\n'"]
         ):
             rc = client.run_logged(["ignored"], log_path)
             assert rc == 0
             assert log_path.read_text(encoding="utf-8") == "logged\n"
+
+
+def test_go_duration_parse_and_format() -> None:
+    assert parse_go_duration_nanos("1m30s") == 90_000_000_000
+    assert parse_go_duration_nanos("10µs") == 10_000
+    assert parse_go_duration_nanos("10μs") == 10_000
+    assert parse_go_duration_nanos(".5s") == 500_000_000
+    assert parse_go_duration_nanos("-2ms") == -2_000_000
+    assert parse_go_duration_nanos("0") == 0
+    with pytest.raises(ValueError, match="invalid duration"):
+        parse_go_duration_nanos("30")
+
+    assert parse_go_duration_seconds("60s") == 60.0
+    assert parse_go_duration_seconds("1m30s") == 90.0
+    assert parse_go_duration_seconds("500ms") == 0.5
+    assert parse_go_duration_seconds("30", allow_bare_seconds=True) == 30.0
+    assert parse_go_duration_seconds("", allow_bare_seconds=True) == 0.0
+    with pytest.raises(ValueError, match="invalid duration"):
+        parse_go_duration_seconds("30")
+    with pytest.raises(ValueError, match="invalid duration"):
+        parse_go_duration_seconds("nan", allow_bare_seconds=True)
+
+    assert format_go_duration(0.0) == "0s"
+    assert format_go_duration(60.0) == "60s"
+    assert format_go_duration(0.5) == "500ms"
+    assert format_go_duration(0.0001) == "100us"
+    assert format_go_duration(0.00000005) == "50ns"
 
 
 def test_cancel_token_link_and_race() -> None:
@@ -167,7 +196,7 @@ def test_cancel_token_link_and_race() -> None:
         finally:
             unlink()
 
-    _run_poll(_scenario())
+    run_poll(_scenario())
 
 
 def test_async_adb_device_resolve_and_forward() -> None:
@@ -191,7 +220,7 @@ def test_async_adb_device_resolve_and_forward() -> None:
         assert dev.serial == "EMU5554"
         assert port == 51234
 
-    _run_poll(_scenario())
+    run_poll(_scenario())
 
 
 def test_exec_file_basic() -> None:
@@ -204,4 +233,4 @@ def test_exec_file_basic() -> None:
         assert res.stdout == b"ok"
         assert res.format_error("sh") is None
 
-    _run_poll(_scenario())
+    run_poll(_scenario())

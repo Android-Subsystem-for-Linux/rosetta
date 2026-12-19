@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import sys
@@ -16,44 +17,36 @@ if hasattr(signal, "SIGPIPE"):
 from devtools_common.platform import (  # noqa: E402
     CancelToken,
     install_cancel_signals,
-    new_poll_event_loop,
+    run_poll,
 )
 
 from .cli import run_cli_main  # noqa: E402
 from .io_util import DevToolsError, UsageError, err_line, message_of  # noqa: E402
 
 
-def main() -> int:
-    loop = new_poll_event_loop()
+async def _run(argv: list[str]) -> int:
+    cancel = CancelToken()
+    restore_signals = install_cancel_signals(asyncio.get_running_loop(), cancel)
     try:
-        import asyncio
-
-        asyncio.set_event_loop(loop)
-        cancel = CancelToken()
-        restore_signals = install_cancel_signals(loop, cancel)
-        try:
-            return loop.run_until_complete(run_cli_main(sys.argv[1:], cancel))
-        except UsageError as exc:
-            err_line(message_of(exc))
-            return 2
-        except DevToolsError as exc:
-            err_line(message_of(exc))
-            return 1
-        except KeyboardInterrupt:
-            return 130
-        except Exception as exc:
-            err_line(message_of(exc))
-            return 1
-        finally:
-            restore_signals()
-            # Cancel any lingering background tasks before closing the event loop.
-            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        return await run_cli_main(argv, cancel)
     finally:
-        loop.close()
+        restore_signals()
+
+
+def main() -> int:
+    try:
+        return run_poll(_run(sys.argv[1:]))
+    except UsageError as exc:
+        err_line(message_of(exc))
+        return 2
+    except DevToolsError as exc:
+        err_line(message_of(exc))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        err_line(message_of(exc))
+        return 1
 
 
 if __name__ == "__main__":

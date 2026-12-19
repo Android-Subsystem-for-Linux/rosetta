@@ -25,8 +25,6 @@ from .gpu_gfxbench import (
     GFXBENCH5_NATIVE_DATA_DIR,
     GPUBENCH_DIGEST_LABEL,
     GPUBENCH_PERSISTENT_DIR,
-    parse_gfxbench4_scenes,
-    parse_gfxbench5_scenes,
     parse_gfxbench_output,
     resolve_gfxbench_texture_type,
     validate_gfxbench_options,
@@ -446,21 +444,15 @@ def run_gpubench(
     ctx: DeviceContext,
     *,
     suite: str,
-    scenes_raw: str,
-    scenes5_raw: str,
+    scenes: list[str],
+    scenes5: list[str],
     play_time_ms: int,
     texture_type: str,
     size: str,
     duration: int,
     rounds: int,
 ) -> None:
-    if suite not in ("all", "gfxbench4", "gfxbench5", "vkmark"):
-        raise ValueError("--suite must be all, gfxbench4, gfxbench5, or vkmark")
-    scenes = parse_gfxbench4_scenes(scenes_raw)
-    scenes5 = parse_gfxbench5_scenes(scenes5_raw)
     validate_gfxbench_options(suite, play_time_ms, texture_type)
-    if duration < 1 or rounds < 1:
-        raise ValueError("--duration and --rounds must be >= 1")
     GPUBenchRunner(
         ctx=ctx,
         suite=suite,

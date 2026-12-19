@@ -43,29 +43,6 @@ class GfxbenchSceneResult:
     error: str = ""
 
 
-def _parse_scenes(raw: str, allowed: tuple[str, ...], label: str, flag: str) -> list[str]:
-    scenes: list[str] = []
-    for part in raw.split(","):
-        name = part.strip()
-        if not name:
-            continue
-        if name not in allowed:
-            raise ValueError(f"unknown {label} scene {name!r} (allowed: {','.join(allowed)})")
-        if name not in scenes:
-            scenes.append(name)
-    if not scenes:
-        raise ValueError(f"{flag} must specify at least one {label} test ID")
-    return scenes
-
-
-def parse_gfxbench4_scenes(raw: str) -> list[str]:
-    return _parse_scenes(raw, GFXBENCH4_DEFAULT_SCENES, "GFXBench 4.0", "--scenes")
-
-
-def parse_gfxbench5_scenes(raw: str) -> list[str]:
-    return _parse_scenes(raw, GFXBENCH5_DEFAULT_SCENES, "GFXBench 5.0", "--scenes5")
-
-
 def resolve_gfxbench_texture_type(suite: str, texture_type: str) -> str:
     if texture_type not in ("Auto", "ETC2", "ASTC"):
         raise ValueError(f"--texture-type must be Auto, ETC2, or ASTC, got {texture_type!r}")

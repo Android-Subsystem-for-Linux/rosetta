@@ -19,8 +19,8 @@ def verify_junit_ok(log_path: str) -> None:
 
 
 def run_instrument(ctx: DeviceContext, target_class: str) -> None:
-    if not ctx.serial or not target_class:
-        raise ValueError("instrument requires --serial and one JUnit class or method")
+    if not target_class:
+        raise ValueError("instrument requires one JUnit class or method")
     adb = ctx.new_adb()
     log_path = os.path.join(ctx.report, "instrumentation.log")
     code = adb.run_logged(

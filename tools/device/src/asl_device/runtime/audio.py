@@ -15,8 +15,6 @@ def run_audio_oboe(
     binary: str,
     extra_args: Sequence[str],
 ) -> None:
-    if not ctx.serial:
-        raise ValueError(f"{ctx.name} requires --serial")
     tests = (
         ctx.path(binary)
         if binary

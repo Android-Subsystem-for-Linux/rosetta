@@ -17,11 +17,11 @@ from asl_device.bench.net_parse import (
     format_netbench_summary,
     parse_iperf_tcp,
     parse_iperf_udp,
-    parse_netbench_paths,
     parse_netperf_crr,
     parse_netperf_rr,
     parse_proc_ticks,
 )
+from asl_device.cli_types import CsvChoice
 
 
 def _norm_ws(text: str) -> str:
@@ -29,13 +29,14 @@ def _norm_ws(text: str) -> str:
 
 
 def test_parse_netbench_paths() -> None:
-    assert parse_netbench_paths("all") == list(NETBENCH_ALL_PATHS)
-    assert parse_netbench_paths("native_lo, bridge_to_host , native_lo") == [
+    paths = CsvChoice(NETBENCH_ALL_PATHS, label="netbench path", allow_all=True)
+    assert paths.parse("all") == list(NETBENCH_ALL_PATHS)
+    assert paths.parse("native_lo, bridge_to_host , native_lo") == [
         "native_lo",
         "bridge_to_host",
     ]
     with pytest.raises(ValueError, match="unknown netbench path"):
-        parse_netbench_paths("bogus")
+        paths.parse("bogus")
 
 
 def test_parse_iperf_tcp_and_udp() -> None:

@@ -292,7 +292,7 @@ class LoopbackDockerBridge:
         self._ready = threading.Event()
         self._error: BaseException | None = None
         self._local_port = 0
-        self._loop: asyncio.SelectorEventLoop | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._cancel = CancelToken()
         self._thread = threading.Thread(
             target=self._run_thread,
@@ -316,22 +316,14 @@ class LoopbackDockerBridge:
         self._thread.join(timeout=10.0)
 
     def _run_thread(self) -> None:
-        loop = new_poll_event_loop()
-        self._loop = loop
-        asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(self._serve())
+            with asyncio.Runner(loop_factory=new_poll_event_loop) as runner:
+                self._loop = runner.get_loop()
+                runner.run(self._serve())
         except BaseException as exc:
             if not self._ready.is_set():
                 self._error = exc
                 self._ready.set()
-        finally:
-            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-            loop.close()
 
     async def _serve(self) -> None:
         device = AsyncAdbDevice(self._serial, self._adb_bin)

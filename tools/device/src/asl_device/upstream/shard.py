@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -13,7 +12,7 @@ from pathlib import Path
 from typing import Any, override
 
 from ..core.context import DeviceContext
-from ..core.native_runner import cleanup_runsc, wait_until
+from ..core.native_runner import run_runsc_bundle
 from ..core.stats import (
     JSON_SKIP,
     OMIT_EMPTY,
@@ -223,30 +222,6 @@ class ShardExecutor:
     def elapsed_since_epoch(self) -> float:
         return time.monotonic() - self._epoch
 
-    def _execute(
-        self,
-        command: Sequence[str],
-        stdout_path: str,
-        stderr_path: str,
-        deadline_rel: float,
-    ) -> tuple[int, str | None]:
-        if deadline_rel <= self.elapsed_since_epoch():
-            return 124, "upstream shard deadline exceeded"
-        try:
-            with open(stdout_path, "wb") as out_fh, open(stderr_path, "wb") as err_fh:
-                proc = subprocess.Popen(
-                    list(command),
-                    stdin=subprocess.DEVNULL,
-                    stdout=out_fh,
-                    stderr=err_fh,
-                )
-                rc, timed_out = wait_until(proc, self._epoch + deadline_rel)
-                if timed_out:
-                    return 124, "upstream shard deadline exceeded"
-                return rc, None
-        except OSError as exc:
-            return 1, str(exc)
-
     def run_cli(
         self,
         target: str,
@@ -262,10 +237,19 @@ class ShardExecutor:
         os.makedirs(directory, exist_ok=True)
         digest = file_digest(config)
         relative = os.path.relpath(config, self._ctx.report)
-        command = self._adb.runsc_argv(self._cli, "run", "--bundle", bundle, cid)
         log_path = os.path.join(directory, "output.log")
         err_path = os.path.join(directory, "stderr.log")
-        rc, message = self._execute(command, log_path, err_path, deadline_rel)
+        command, rc, timed_out, spawn_err = run_runsc_bundle(
+            self._adb,
+            self._cli,
+            bundle,
+            cid,
+            stdout_path=log_path,
+            stderr_path=err_path,
+            deadline_monotonic=self._epoch + deadline_rel,
+            cleanup_log_path=os.path.join(directory, "cleanup.log"),
+        )
+        message = "upstream shard deadline exceeded" if timed_out else spawn_err
         report = RunReport(
             label=label,
             rc=rc,
@@ -276,9 +260,6 @@ class ShardExecutor:
             config=relative,
             config_sha256=digest,
         )
-        if report.rc != 0:
-            with open(os.path.join(directory, "cleanup.log"), "wb") as cleanup_fh:
-                cleanup_runsc(self._adb, self._cli, cid, out=cleanup_fh)
         text = (
             Path(log_path).read_text(encoding="utf-8", errors="replace")
             if os.path.isfile(log_path)

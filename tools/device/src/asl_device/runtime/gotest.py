@@ -12,8 +12,8 @@ from ..core.workspace import DeviceWorkspace
 
 
 def run_runsc_tests(ctx: DeviceContext, *, rootfs: str, run_filter: str) -> None:
-    if not ctx.serial or not rootfs:
-        raise ValueError("runsc requires --serial and --rootfs")
+    if not rootfs:
+        raise ValueError("runsc requires --rootfs")
     log_path = os.path.join(ctx.report, "runsc.log")
     run_bazel_test_logged(
         ctx,

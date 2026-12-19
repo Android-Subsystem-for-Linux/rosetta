@@ -7,8 +7,6 @@ import json
 import os
 import re
 import unittest
-from collections.abc import Coroutine
-from typing import TypeVar
 from unittest import mock
 
 from google.protobuf import empty_pb2
@@ -26,23 +24,7 @@ from devtools_cli.prometheus import (
     parse_prometheus_text,
 )
 from devtools_cli.session import EdgeSession, EdgeSessionOptions
-from devtools_common.platform import CancelToken, new_poll_event_loop
-
-_T = TypeVar("_T")
-
-
-def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
-    loop = new_poll_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.close()
+from devtools_common.platform import CancelToken, run_poll
 
 
 class _AsyncMockInput:
@@ -199,7 +181,7 @@ class SessionMetricsTest(unittest.TestCase):
                 channel.close()
                 await session.stop_server()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_rejects_exit_zero_after_error(self) -> None:
         async def _scenario() -> None:
@@ -235,7 +217,7 @@ class SessionMetricsTest(unittest.TestCase):
                 channel.close()
                 await session.stop_server()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_peer_tcp_fin_after_start_exits_nonzero(self) -> None:
         async def _scenario() -> None:
@@ -277,7 +259,7 @@ class SessionMetricsTest(unittest.TestCase):
                 channel.close()
                 await session.stop_server()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_start_boss_failure_and_rejection_guard(self) -> None:
         async def _scenario() -> None:
@@ -323,7 +305,7 @@ class SessionMetricsTest(unittest.TestCase):
                 channel.close()
                 await session.stop_server()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_start_rejected_eof_is_terminal(self) -> None:
         async def _scenario() -> None:
@@ -368,7 +350,7 @@ class SessionMetricsTest(unittest.TestCase):
                 channel.close()
                 await session.stop_server()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_run_closes_input_source_on_early_failure(self) -> None:
         async def _scenario() -> None:
@@ -387,7 +369,7 @@ class SessionMetricsTest(unittest.TestCase):
                     await session.run(CancelToken())
             self.assertTrue(mock_in.closed)
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_async_stdin_input_lazy_start_and_closed_loop_enqueue(self) -> None:
         async def _scenario() -> _AsyncStdinInput:
@@ -418,7 +400,7 @@ class SessionMetricsTest(unittest.TestCase):
                 os.close(r_fd)
             return inp
 
-        started_inp = _run_poll(_scenario())
+        started_inp = run_poll(_scenario())
         # Event loop is now closed; _enqueue must swallow RuntimeError cleanly.
         started_inp._enqueue(b"late")
 
@@ -531,7 +513,7 @@ class SessionMetricsTest(unittest.TestCase):
                 cancel.cancel("test done")
                 await server.close()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_edge_session_display_open_and_close(self) -> None:
         async def _round_trip(start: edge_pb2.Start) -> edge_pb2.Start:
@@ -587,4 +569,4 @@ class SessionMetricsTest(unittest.TestCase):
             self.assertEqual(close_received.WhichOneof("command"), "display")
             self.assertEqual(close_received.display.WhichOneof("operation"), "close")
 
-        _run_poll(_scenario())
+        run_poll(_scenario())

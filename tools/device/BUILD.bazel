@@ -75,6 +75,7 @@ py_cosmo_library(
         "src/asl_device/__init__.py",
         "src/asl_device/__main__.py",
         "src/asl_device/cli.py",
+        "src/asl_device/cli_types.py",
     ],
     src_strip_prefix = "src",
     deps = [

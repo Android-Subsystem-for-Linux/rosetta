@@ -15,7 +15,7 @@ from typing import Any
 from devtools_common.adb_core import APP_PACKAGE
 
 from ..core.bazel import bazel_build_outputs, first_target_output, target_outputs
-from ..core.context import DeviceContext, check_exit_code, git_head, parse_env_pairs
+from ..core.context import DeviceContext, check_exit_code, git_head
 from ..core.stats import file_digest, parallel_map, write_json
 from ..core.workspace import DeviceWorkspace
 from ..ops.instrument import TEST_PACKAGE
@@ -414,12 +414,6 @@ def run_upstream_with_bins(
     targets: Sequence[str] = (),
     bin_files: Mapping[str, str] | None = None,
 ) -> None:
-    if not ctx.serial:
-        raise ValueError("--serial is required: runsc connects to that device")
-    if arch not in ("arm64", "x86_64"):
-        raise ValueError(f"--arch {arch!r} is not arm64 or x86_64")
-    if jobs not in (1, 2):
-        raise ValueError("--jobs must be 1 or 2")
     private_dir = f"files/upstream-rootfs-{arch}"
     runner = UpstreamRun(
         ctx=ctx,
@@ -428,7 +422,7 @@ def run_upstream_with_bins(
         gtest_filter=gtest_filter,
         probe=probe,
         bin_dir=bin_dir,
-        env=parse_env_pairs(env_vars),
+        env=list(env_vars),
         targets=list(targets),
         bin_files=dict(bin_files) if bin_files else {},
         private_dir=private_dir,

@@ -9,13 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 
+from devtools_common.duration import format_go_duration
+
 from ..core.bazel import bazel_build_single
-from ..core.context import (
-    DeviceContext,
-    check_exit_code,
-    format_go_duration,
-    parse_env_pairs,
-)
+from ..core.context import DeviceContext, check_exit_code
 from ..core.native_runner import retrieve_emission
 from ..core.rootfs import write_tar_file
 from ..core.workspace import DeviceWorkspace
@@ -178,7 +175,7 @@ def run_hosted(
 ) -> None:
     if not rootfs or not argv:
         raise ValueError("hosted requires --rootfs and a guest command after `--`")
-    environment = parse_env_pairs(env_vars)
+    environment = list(env_vars)
     with prepare_hosted(ctx, ctx.path(rootfs), remote_dir=remote_dir, emission=emission) as session:
         if emission:
             environment.append(f"SHIM_EMIT_DIR={session.ws.path('emission')}")

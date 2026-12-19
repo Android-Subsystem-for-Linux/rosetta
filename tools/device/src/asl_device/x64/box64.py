@@ -13,7 +13,7 @@ from devtools_common.adb_core import APP_PACKAGE
 
 from ..core.bazel import bazel_build_outputs, first_target_output, target_outputs
 from ..core.context import DeviceContext, check_exit_code
-from ..core.native_runner import cleanup_runsc, wait_until
+from ..core.native_runner import run_runsc_bundle
 from ..core.rootfs import write_tar_file
 from ..core.stats import OMIT_EMPTY, JsonModel, copy_file, read_json, write_json
 from ..runtime.hosted import HostedRun, prepare_hosted
@@ -194,7 +194,7 @@ def _stage_box64(
     finally:
         if os.path.exists(archive):
             os.remove(archive)
-    adb.start_activity(APP_PACKAGE, f"{APP_PACKAGE}.MainActivity")
+    adb.start_main_activity()
     return root, run_id
 
 
@@ -230,30 +230,23 @@ def _execute_box64_runsc(
         }
         write_json(os.path.join(test_dir, "config.json"), spec)
         cid = box64_container_id(run_id, test.name)
-        argv = adb.runsc_argv(cli, "run", "--bundle", test_dir, cid)
         clean_env = box64_environment()
         stdout_path = os.path.join(test_dir, "stdout")
         stderr_path = os.path.join(test_dir, "stderr")
-        rc = 1
-        timed_out = False
-        try:
-            with open(stdout_path, "wb") as out_fh, open(stderr_path, "wb") as err_fh:
-                proc = subprocess.Popen(
-                    argv,
-                    stdin=subprocess.DEVNULL,
-                    stdout=out_fh,
-                    stderr=err_fh,
-                    env=clean_env,
-                )
-                rc, timed_out = wait_until(proc, time.monotonic() + 600.0)
-                if timed_out:
-                    rc = 124
-        except OSError as exc:
-            Path(stdout_path).write_bytes(b"")
-            Path(stderr_path).write_text(str(exc), encoding="utf-8")
-        if rc != 0:
-            cleanup_runsc(adb, cli, cid, env=clean_env)
-        return rc, timed_out, Path(stdout_path).read_bytes()
+        _, rc, timed_out, spawn_err = run_runsc_bundle(
+            adb,
+            cli,
+            test_dir,
+            cid,
+            stdout_path=stdout_path,
+            stderr_path=stderr_path,
+            deadline_monotonic=time.monotonic() + 600.0,
+            env=clean_env,
+        )
+        if spawn_err is not None:
+            Path(stderr_path).write_text(spawn_err, encoding="utf-8")
+        stdout_bytes = Path(stdout_path).read_bytes() if os.path.isfile(stdout_path) else b""
+        return rc, timed_out, stdout_bytes
 
     def _post_check(results: list[Box64Result]) -> None:
         argv = adb.runsc_argv(cli, "list", "--quiet")

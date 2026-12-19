@@ -10,8 +10,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from collections.abc import Coroutine
-from typing import Any, TypeVar
+from typing import Any
 from unittest import mock
 
 from h2.config import H2Configuration
@@ -32,25 +31,9 @@ from devtools_common.platform import (
     CancelToken,
     install_cancel_signals,
     is_windows,
-    new_poll_event_loop,
+    run_poll,
 )
 from devtools_common.subprocess_util import exec_file
-
-_T = TypeVar("_T")
-
-
-def _run_poll(coro: Coroutine[object, object, _T]) -> _T:
-    loop = new_poll_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.close()
 
 
 async def _read_all_stream(stream: H2ConnectStream, cancel: CancelToken) -> bytes:
@@ -233,7 +216,7 @@ class RuntimeNetTest(unittest.TestCase):
             self.assertEqual(stdin_null.exit_code, 0)
             self.assertEqual(stdin_null.stdout, b"")
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_poll_loop_dispatches_sigint_to_cancel_token(self) -> None:
         if is_windows():
@@ -259,7 +242,7 @@ class RuntimeNetTest(unittest.TestCase):
             finally:
                 restore()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_h2_connect_pool_multiplex_half_close_and_non_200(self) -> None:
         async def _scenario() -> None:
@@ -303,7 +286,7 @@ class RuntimeNetTest(unittest.TestCase):
                 pool.close_all()
                 await server.stop()
 
-        _run_poll(_scenario())
+        run_poll(_scenario())
 
     def test_win32_npipe_abi_structs(self) -> None:
         self.assertEqual(ctypes.sizeof(OVERLAPPED), 32)

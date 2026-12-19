@@ -37,7 +37,7 @@ class AsyncReadableInput(Protocol):
     """Async binary input source pumped into DownFrame.stdin in 16 KiB chunks."""
 
     async def read(self, size: int) -> bytes: ...
-    def close(self) -> None: ...
+    def close(self) -> None | Awaitable[None]: ...
 
 
 @dataclass
@@ -47,7 +47,7 @@ class EdgeSessionOptions:
     input_source: AsyncReadableInput | None
     write_stdout: Callable[[bytes], None | Awaitable[None]]
     write_stderr: Callable[[bytes], None | Awaitable[None]]
-    close_stdout: Callable[[], None] | None = None
+    close_stdout: Callable[[], None | Awaitable[None]] | None = None
     start_boss: Callable[[CancelToken], Awaitable[None]] | None = None
     token: str | None = None
 
@@ -159,10 +159,10 @@ class EdgeSession:
             return 1
         return self._finished_code if self._finished_event.is_set() else 1
 
-    def _close_input_source(self) -> None:
+    async def _close_input_source(self) -> None:
         if self._options.input_source is not None:
             try:
-                self._options.input_source.close()
+                await _maybe_await_none(self._options.input_source.close())
             except Exception:
                 pass
 
@@ -183,7 +183,7 @@ class EdgeSession:
             graceful = self._finished and not cancel.cancelled
             return code
         finally:
-            self._close_input_source()
+            await self._close_input_source()
             await self.stop_server(graceful=graceful)
             try:
                 await self._bridge.close()
@@ -317,7 +317,7 @@ class EdgeSession:
         async def _finish_and_release(status: Status, status_msg: str = "") -> None:
             nonlocal completed
             completed = True
-            self._close_input_source()
+            await self._close_input_source()
             if input_task is not None and not input_task.done():
                 input_task.cancel()
                 try:
@@ -420,7 +420,7 @@ class EdgeSession:
                         return
                     stdout_closed = True
                     try:
-                        self._options.close_stdout()
+                        await _maybe_await_none(self._options.close_stdout())
                     except Exception as exc:
                         release_error = message_of(exc)
                         await _finish_and_release(Status.INTERNAL, release_error)
@@ -477,7 +477,7 @@ class EdgeSession:
                 terminal = failing or start_rejected
         except asyncio.CancelledError:
             if not completed:
-                self._close_input_source()
+                await self._close_input_source()
                 if input_task is not None and not input_task.done():
                     input_task.cancel()
                 await self._release(1, terminal, release_error or "context canceled")

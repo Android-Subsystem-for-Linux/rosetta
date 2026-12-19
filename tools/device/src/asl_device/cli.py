@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any, override
+from typing import Any
 
 import click
 
-from .bench.cpu import run_cpubench
+from .bench.cpu import CPUBENCH_RUNS, run_cpubench
 from .bench.gpu import run_gpubench
 from .bench.gpu_gfxbench import GFXBENCH4_DEFAULT_SCENES, GFXBENCH5_DEFAULT_SCENES
 from .bench.graphics import run_graphics
 from .bench.graphics_compare import GRAPHICS_DEFAULT_CTX, run_graphics_compare
 from .bench.net import run_netbench
 from .bench.net_parse import NETBENCH_ALL_PATHS
-from .core.context import DeviceContext, parse_duration_seconds
+from .cli_types import CsvChoice, DurationSeconds, EnvPair
+from .core.context import DeviceContext
 from .ops.install import run_baseline_profile, run_install
 from .ops.instrument import run_instrument
 from .runtime.audio import run_audio_oboe
@@ -28,31 +29,21 @@ from .upstream.runner import run_upstream_with_bins
 from .x64.box64 import run_box64, run_box64_suite
 from .x64.inputs import run_x64_inputs
 
-
-class _DurationSeconds(click.ParamType[float]):
-    name = "duration"
-
-    @override
-    def convert(
-        self,
-        value: Any,
-        param: click.Parameter | None,
-        ctx: click.Context | None,
-    ) -> float:
-        if isinstance(value, (int, float)):
-            return float(value)
-        try:
-            return parse_duration_seconds(str(value))
-        except ValueError as exc:
-            self.fail(str(exc), param, ctx)
+_DURATION = DurationSeconds()
+_ENV_PAIR = EnvPair()
+_POS_INT = click.IntRange(min=1)
+_NONNEG_INT = click.IntRange(min=0)
 
 
-_DURATION = _DurationSeconds()
-
-
-def _common_params() -> list[click.Parameter]:
+def _common_params(*, require_serial: bool = False) -> list[click.Parameter]:
     return [
-        click.Option(["--serial"], default="", help="ADB device serial (default $ANDROID_SERIAL)."),
+        click.Option(
+            ["--serial"],
+            default=None if require_serial else "",
+            required=require_serial,
+            envvar="ANDROID_SERIAL",
+            help="ADB device serial (default $ANDROID_SERIAL).",
+        ),
         click.Option(
             ["--report"],
             default="",
@@ -91,9 +82,13 @@ def _register(
     common: bool = True,
     bazel_config_only: bool = False,
     create_report_dir: bool = True,
+    require_serial: bool = False,
 ) -> None:
     def _callback(**kwargs: Any) -> None:
-        serial = str(kwargs.pop("serial", ""))
+        raw_serial = kwargs.pop("serial", None)
+        serial = "" if raw_serial is None else str(raw_serial)
+        if require_serial and not serial.strip():
+            raise click.UsageError(f"{name} requires --serial (or $ANDROID_SERIAL)")
         report = str(kwargs.pop("report", ""))
         mask = str(kwargs.pop("mask", ""))
         bazel_config: str | None = kwargs.pop("bazel_config", None)
@@ -109,7 +104,7 @@ def _register(
 
     all_params: list[click.Parameter] = []
     if common:
-        all_params.extend(_common_params())
+        all_params.extend(_common_params(require_serial=require_serial))
     elif bazel_config_only:
         all_params.append(_bazel_config_option())
     all_params.extend(params)
@@ -133,6 +128,7 @@ def _register_runtime_commands() -> None:
             _opt("--binary", default="", help="Use an already built Android audio test binary."),
             _arg("extra_args", nargs=-1, type=click.UNPROCESSED),
         ],
+        require_serial=True,
     )
     _register(
         "shim",
@@ -149,7 +145,11 @@ def _register_runtime_commands() -> None:
                 help="Capture SHIM_EMIT_DIR artifacts and decode them with NDK LLVM.",
             ),
             _opt(
-                "--env", "env_vars", multiple=True, help="NAME=VALUE for test process; repeatable."
+                "--env",
+                "env_vars",
+                type=_ENV_PAIR,
+                multiple=True,
+                help="NAME=VALUE for test process; repeatable.",
             ),
             _arg("extra_args", nargs=-1, type=click.UNPROCESSED),
         ],
@@ -188,7 +188,13 @@ def _register_runtime_commands() -> None:
                 default=False,
                 help="Build the emission feature and keep captured artifacts.",
             ),
-            _opt("--env", "env_vars", multiple=True, help="Guest NAME=VALUE; repeatable."),
+            _opt(
+                "--env",
+                "env_vars",
+                type=_ENV_PAIR,
+                multiple=True,
+                help="Guest NAME=VALUE; repeatable.",
+            ),
             _arg("argv", nargs=-1, required=True, type=click.UNPROCESSED),
         ],
     )
@@ -199,16 +205,22 @@ def _register_runtime_commands() -> None:
         [
             _opt(
                 "--reuse",
+                type=click.Choice(("released", "state", "affine")),
                 default="released",
                 help="released: detached across slots; state: slot 0; affine: affine handover.",
             ),
             _opt(
                 "--rounds",
-                type=int,
+                type=_POS_INT,
                 default=16390,
                 help="Producer/resume count; 16390 crosses the uint32 ticket wrap.",
             ),
-            _opt("--event", default="syscall", help="syscall, read, write, or interrupt."),
+            _opt(
+                "--event",
+                type=click.Choice(("syscall", "read", "write", "interrupt")),
+                default="syscall",
+                help="syscall, read, write, or interrupt.",
+            ),
         ],
     )
     _register("syscall", "Run the Go syscall thread against the Rust syscall peer.", run_syscall)
@@ -298,6 +310,7 @@ def _register_x64_and_ops_commands() -> None:
                 help="go test -run expression for black-box tests in tests/devtools.",
             ),
         ],
+        require_serial=True,
     )
     _register(
         "install",
@@ -329,6 +342,7 @@ def _register_x64_and_ops_commands() -> None:
         "Run a JUnit class or method from the installed Android test APK.",
         run_instrument,
         [_arg("target_class")],
+        require_serial=True,
     )
 
 
@@ -338,12 +352,17 @@ def _register_upstream_commands() -> None:
         "Run fixed-release gVisor syscall tests through APK and runsc.",
         run_upstream_with_bins,
         [
-            _opt("--arch", default="arm64", help="Guest architecture: arm64 or x86_64."),
-            _opt("--jobs", type=int, default=2, help="Concurrent shards: 1 or 2."),
+            _opt(
+                "--arch",
+                type=click.Choice(("arm64", "x86_64")),
+                default="arm64",
+                help="Guest architecture: arm64 or x86_64.",
+            ),
+            _opt("--jobs", type=click.IntRange(1, 2), default=2, help="Concurrent shards: 1 or 2."),
             _opt("--filter", "gtest_filter", default="", help="GTest filter for diagnostic runs."),
             _opt(
                 "--supplemental-timeout",
-                type=int,
+                type=_NONNEG_INT,
                 default=0,
                 help="Seconds for binaries without an upstream syscall_test declaration.",
             ),
@@ -359,10 +378,22 @@ def _register_upstream_commands() -> None:
                 default="",
                 help="Directory of custom guest programs (default: Bazel //tests/upstream targets).",
             ),
-            _opt("--probe-timeout", type=int, default=300, help="Seconds per standalone probe."),
-            _opt("--env", "env_vars", multiple=True, help="NAME=VALUE for guest; repeatable."),
+            _opt(
+                "--probe-timeout",
+                type=_POS_INT,
+                default=300,
+                help="Seconds per standalone probe.",
+            ),
+            _opt(
+                "--env",
+                "env_vars",
+                type=_ENV_PAIR,
+                multiple=True,
+                help="NAME=VALUE for guest; repeatable.",
+            ),
             _arg("targets", nargs=-1),
         ],
+        require_serial=True,
     )
     _register(
         "upstream-compare",
@@ -383,7 +414,10 @@ def _register_upstream_commands() -> None:
         create_report_dir=False,
     )
     _register(
-        "ntsync", "Run Linux ntsync selftests and contract tests through the APK.", run_ntsync
+        "ntsync",
+        "Run Linux ntsync selftests and contract tests through the APK.",
+        run_ntsync,
+        require_serial=True,
     )
 
 
@@ -404,10 +438,11 @@ def _register_bench_commands() -> None:
             _opt(
                 "--bench",
                 "benchmarks",
+                type=click.Choice(tuple(CPUBENCH_RUNS)),
                 multiple=True,
                 help="coremark, scimark2, 7zz, or speedtest1; repeatable.",
             ),
-            _opt("--rounds", type=int, default=3, help="Number of rounds."),
+            _opt("--rounds", type=_POS_INT, default=3, help="Number of rounds."),
         ],
     )
     _register(
@@ -416,18 +451,38 @@ def _register_bench_commands() -> None:
         run_graphics,
         [
             _opt("--apk", default="", help="Install this APK before running (preserves data)."),
-            _opt("--rounds", type=int, default=1, help="Rounds; odd rounds run guest first."),
-            _opt("--frames", type=int, default=60, help="Frames for core/desktop-gl benchmarks."),
-            _opt("--kms-frames", type=int, default=200, help="Frames for kms_scanout_* cases."),
+            _opt(
+                "--rounds",
+                type=_POS_INT,
+                default=1,
+                help="Rounds; odd rounds run guest first.",
+            ),
+            _opt(
+                "--frames",
+                type=_POS_INT,
+                default=60,
+                help="Frames for core/desktop-gl benchmarks.",
+            ),
+            _opt(
+                "--kms-frames",
+                type=_POS_INT,
+                default=200,
+                help="Frames for kms_scanout_* cases.",
+            ),
             _opt(
                 "--contexts",
-                type=int,
+                type=_POS_INT,
                 default=GRAPHICS_DEFAULT_CTX,
                 help="Concurrent independent contexts for context_capacity.",
             ),
             _opt("--image", default="", help="Reuse this existing container image."),
             _opt("--container", default="", help="Reuse this running display container ID."),
-            _opt("--desktop", default="", help="Optional desktop audit: phosh or plasma."),
+            _opt(
+                "--desktop",
+                type=click.Choice(("phosh", "plasma")),
+                default=None,
+                help="Optional desktop audit: phosh or plasma.",
+            ),
         ],
     )
     _register(
@@ -443,40 +498,49 @@ def _register_bench_commands() -> None:
         "Run GPU benchmarks (GFXBench 4.0, GFXBench 5.0, vkmark) natively and in container.",
         run_gpubench,
         [
-            _opt("--suite", default="all", help="Suite: all, gfxbench4, gfxbench5, or vkmark."),
+            _opt(
+                "--suite",
+                type=click.Choice(("all", "gfxbench4", "gfxbench5", "vkmark")),
+                default="all",
+                help="Suite: all, gfxbench4, gfxbench5, or vkmark.",
+            ),
             _opt(
                 "--scenes",
-                "scenes_raw",
+                type=CsvChoice(GFXBENCH4_DEFAULT_SCENES, label="GFXBench 4.0 scene"),
                 default=",".join(GFXBENCH4_DEFAULT_SCENES),
                 help="Comma-separated GFXBench 4.0 test IDs.",
             ),
             _opt(
                 "--scenes5",
-                "scenes5_raw",
+                type=CsvChoice(GFXBENCH5_DEFAULT_SCENES, label="GFXBench 5.0 scene"),
                 default=",".join(GFXBENCH5_DEFAULT_SCENES),
                 help="Comma-separated GFXBench 5.0 test IDs.",
             ),
             _opt(
                 "--play-time",
                 "play_time_ms",
-                type=int,
+                type=_NONNEG_INT,
                 default=0,
                 help="GFXBench 4.0/5.0 play_time override in ms (0 = official 60-64.3s).",
             ),
             _opt(
                 "--texture-type",
+                type=click.Choice(("Auto", "ETC2", "ASTC")),
                 default="Auto",
                 help="GFXBench texture_type: Auto (ETC2 for 4.0, ASTC for 5.0), ETC2, or ASTC.",
             ),
             _opt("--size", default="800x600", help="vkmark offscreen render resolution WxH."),
             _opt(
                 "--duration",
-                type=int,
+                type=_POS_INT,
                 default=5,
                 help="vkmark per-scene duration in seconds (10 = upstream default).",
             ),
             _opt(
-                "--rounds", type=int, default=1, help="Alternating rounds (odd runs guest first)."
+                "--rounds",
+                type=_POS_INT,
+                default=1,
+                help="Alternating rounds (odd runs guest first).",
             ),
         ],
     )
@@ -487,13 +551,28 @@ def _register_bench_commands() -> None:
         [
             _opt(
                 "--paths",
-                "paths_raw",
+                type=CsvChoice(NETBENCH_ALL_PATHS, label="netbench path", allow_all=True),
                 default="all",
                 help=f"Comma-separated paths: all or subset of {','.join(NETBENCH_ALL_PATHS)}.",
             ),
-            _opt("--duration", type=int, default=5, help="Per-test duration in seconds."),
-            _opt("--crr-duration", type=int, default=3, help="TCP_CRR duration in seconds."),
-            _opt("--rounds", type=int, default=1, help="Number of rounds (median reported)."),
+            _opt(
+                "--duration",
+                type=_POS_INT,
+                default=5,
+                help="Per-test duration in seconds.",
+            ),
+            _opt(
+                "--crr-duration",
+                type=_POS_INT,
+                default=3,
+                help="TCP_CRR duration in seconds.",
+            ),
+            _opt(
+                "--rounds",
+                type=_POS_INT,
+                default=1,
+                help="Number of rounds (median reported).",
+            ),
             _opt(
                 "--cpu-profile/--no-cpu-profile",
                 default=True,

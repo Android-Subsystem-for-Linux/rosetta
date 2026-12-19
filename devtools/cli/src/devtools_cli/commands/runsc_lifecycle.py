@@ -231,19 +231,29 @@ def kill_cmd(all_procs: bool, pos: tuple[str, ...]) -> ParsedCommand:
     )
 
 
+_LOG_LEVELS: dict[str, int] = {
+    "warning": 0,
+    "0": 0,
+    "info": 1,
+    "1": 1,
+    "debug": 2,
+    "2": 2,
+}
+
+
 @click.command(name="ps", cls=GoFlagCommand, help="列出容器内 guest 进程。")
 @click.option(
-    "--format", "fmt_raw", default="table", show_default=True, help="输出格式: table 或 json"
+    "--format",
+    "fmt_raw",
+    type=click.Choice(("table", "json")),
+    default="table",
+    show_default=True,
+    help="输出格式: table 或 json",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def ps_cmd(fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("ps", pos)
-    if fmt_raw == "table":
-        fmt = edge_pb2.Ps.TABLE
-    elif fmt_raw == "json":
-        fmt = edge_pb2.Ps.JSON
-    else:
-        raise UsageError(f'runsc ps: 不支持的格式 "{fmt_raw}"')
+    fmt = edge_pb2.Ps.JSON if fmt_raw == "json" else edge_pb2.Ps.TABLE
     return ParsedCommand(start=edge_pb2.Start(ps=edge_pb2.Ps(container_id=cid, format=fmt)))
 
 
@@ -264,13 +274,15 @@ def usage_cmd(full: bool, pos: tuple[str, ...]) -> ParsedCommand:
 @click.command(name="events", cls=GoFlagCommand, help="采样并输出容器统计 JSON。")
 @click.option("--stats", cls=GoBoolFlag, default=False, help="采集一次统计后退出")
 @click.option(
-    "--interval", type=int, default=5, show_default=True, help="持续输出时的采集间隔（秒）"
+    "--interval",
+    type=click.IntRange(1, _INT32_MAX),
+    default=5,
+    show_default=True,
+    help="持续输出时的采集间隔（秒）",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def events_cmd(stats: bool, interval: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("events", pos)
-    if interval <= 0 or interval > _INT32_MAX:
-        raise UsageError(f"runsc events: 非法采集间隔 {interval} 秒")
     return ParsedCommand(
         start=edge_pb2.Start(
             events=edge_pb2.Events(container_id=cid, stats=stats, interval_seconds=interval)
@@ -304,13 +316,14 @@ def cpu_features_cmd(bitmask: bool, pos: tuple[str, ...]) -> ParsedCommand:
 
 @click.command(name="update", cls=GoFlagCommand, help="更新容器 guest cgroup 限制。")
 @click.option(
-    "--pids-limit", type=int, default=0, help="guest cgroup v2 子组的进程与线程总数上限（正整数）"
+    "--pids-limit",
+    type=click.IntRange(min=1),
+    required=True,
+    help="guest cgroup v2 子组的进程与线程总数上限（正整数）",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
     cid = require_container_id("update", pos)
-    if pids_limit <= 0:
-        raise UsageError(f"runsc update: --pids-limit 须为正整数，收到 {pids_limit}")
     return ParsedCommand(
         start=edge_pb2.Start(
             update_pids_limit=edge_pb2.UpdatePidsLimit(container_id=cid, limit=pids_limit)
@@ -319,16 +332,24 @@ def update_cmd(pids_limit: int, pos: tuple[str, ...]) -> ParsedCommand:
 
 
 @click.command(name="read", cls=GoFlagCommand, help="读取运行或暂停容器内文件字节流。")
-@click.option("--offset", type=int, default=0, show_default=True, help="从文件的此字节偏移开始")
 @click.option(
-    "--size", type=int, default=0, show_default=True, help="最多读取的字节数，0 表示读到 EOF"
+    "--offset",
+    type=click.IntRange(min=0),
+    default=0,
+    show_default=True,
+    help="从文件的此字节偏移开始",
+)
+@click.option(
+    "--size",
+    type=click.IntRange(min=0),
+    default=0,
+    show_default=True,
+    help="最多读取的字节数，0 表示读到 EOF",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def read_cmd(offset: int, size: int, pos: tuple[str, ...]) -> ParsedCommand:
     if len(pos) != 2 or pos[0] == "" or not posixpath.isabs(pos[1]):
         raise UsageError(f"runsc read: 需要容器 ID 和 guest 绝对路径，收到 [{' '.join(pos)}]")
-    if offset < 0 or size < 0:
-        raise UsageError(f"runsc read: 偏移和长度须为非负整数，收到 {offset}、{size}")
     return ParsedCommand(
         start=edge_pb2.Start(
             read_file=edge_pb2.ReadFile(
@@ -346,6 +367,7 @@ def read_cmd(offset: int, size: int, pos: tuple[str, ...]) -> ParsedCommand:
 @click.option("--ps", cls=GoBoolFlag, default=False, help="输出 guest 进程表")
 @click.option(
     "--log-level",
+    type=click.Choice(tuple(_LOG_LEVELS), case_sensitive=False),
     default=None,
     help="设置 Sentry 日志级别，warning (0)、info (1) 或 debug (2)",
 )
@@ -356,17 +378,7 @@ def debug_cmd(
     log_level: str | None,
     pos: tuple[str, ...],
 ) -> ParsedCommand:
-    parsed_level: int | None = None
-    if log_level is not None:
-        low = log_level.lower()
-        if low in ("warning", "0"):
-            parsed_level = 0
-        elif low in ("info", "1"):
-            parsed_level = 1
-        elif low in ("debug", "2"):
-            parsed_level = 2
-        else:
-            raise UsageError(f'runsc debug: 不支持的日志级别 "{log_level}"')
+    parsed_level = _LOG_LEVELS[log_level.lower()] if log_level is not None else None
     cid = require_container_id("debug", pos)
     if not stacks and not ps and parsed_level is None:
         raise UsageError("runsc debug: 请指定 --stacks、--ps 或 --log-level")
@@ -407,20 +419,23 @@ def _make_cgroup_cmd(name: Literal["read-control", "write-control"]) -> click.Co
 @click.command(name="list", cls=GoFlagCommand, help="列出 Android 设备上的容器。")
 @click.option("--quiet", cls=GoBoolFlag, default=False, help="只输出容器 ID，每行一个")
 @click.option(
-    "--format", "fmt_raw", default="text", show_default=True, help="输出格式: text 或 json"
+    "--format",
+    "fmt_raw",
+    type=click.Choice(("text", "json")),
+    default="text",
+    show_default=True,
+    help="输出格式: text 或 json",
 )
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 def list_cmd(quiet: bool, fmt_raw: str, pos: tuple[str, ...]) -> ParsedCommand:
     if pos:
         raise UsageError(f"runsc list: 不接受位置参数，收到 [{' '.join(pos)}]")
-    if fmt_raw == "text":
-        fmt = edge_pb2.ListContainers.TEXT
+    if quiet:
+        fmt = edge_pb2.ListContainers.IDS
     elif fmt_raw == "json":
         fmt = edge_pb2.ListContainers.JSON
     else:
-        raise UsageError(f'runsc list: 不支持的格式 "{fmt_raw}"')
-    if quiet:
-        fmt = edge_pb2.ListContainers.IDS
+        fmt = edge_pb2.ListContainers.TEXT
     return ParsedCommand(start=edge_pb2.Start(list_containers=edge_pb2.ListContainers(format=fmt)))
 
 

@@ -36,12 +36,6 @@ def clean_posix_path(target: str) -> str:
     return norm
 
 
-def parse_network_mode(value: str) -> str:
-    if value in ("sandbox", "none", "host"):
-        return value
-    raise DevToolsError(f'未知的网络模式 "{value}"，可用 sandbox、none 或 host')
-
-
 def merge_network_annotation(annotations: dict[str, str], network: str) -> dict[str, str]:
     if network == "":
         return annotations
