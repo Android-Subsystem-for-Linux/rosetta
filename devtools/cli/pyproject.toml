@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "asl-devtools-common",
-    "protobuf>=7.37.0,<8",
+    "protobuf>=7.37.1,<8",
     "grpclib>=0.4.9,<0.5",
     "click>=8.5.1,<9",
     "prometheus-client>=0.26.0,<1",

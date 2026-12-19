@@ -6,26 +6,26 @@ gfxstream_remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_d
 gfxstream_remote_deps.archive(
     name = "libdrm",
     build_file = "//bazel/overlays:libdrm.BUILD.bazel",
-    strip_prefix = "libdrm-2.4.124",
-    url = "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz",
+    strip_prefix = "libdrm-2.4.134",
+    url = "https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz",
 )
 gfxstream_remote_deps.archive(
     name = "mako",
     build_file = "@gfxstream//third_party/mako:BUILD.mako.bazel",
-    strip_prefix = "mako-51505647100b7cf20a79b496bc12dec379ac9cdc",
-    url = "https://github.com/sqlalchemy/mako/archive/51505647100b7cf20a79b496bc12dec379ac9cdc.tar.gz",
+    strip_prefix = "mako-rel_1_4_3",
+    url = "https://github.com/sqlalchemy/mako/archive/refs/tags/rel_1_4_3.tar.gz",
 )
 gfxstream_remote_deps.archive(
     name = "markupsafe",
     build_file = "@gfxstream//third_party/markupsafe:BUILD.markupsafe.bazel",
-    strip_prefix = "markupsafe-63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a",
-    url = "https://github.com/pallets/markupsafe/archive/63efa5521c5c75d40cfed0b6b8f6528ecce9bc6a.tar.gz",
+    strip_prefix = "markupsafe-3.0.4",
+    url = "https://github.com/pallets/markupsafe/archive/refs/tags/3.0.4.tar.gz",
 )
 gfxstream_remote_deps.archive(
     name = "pyyaml",
     build_file = "@gfxstream//third_party/pyyaml:BUILD.pyyaml.bazel",
-    strip_prefix = "pyyaml-41309b0bcb4559edb1d691d47199035ef539d785",
-    url = "https://github.com/yaml/pyyaml/archive/41309b0bcb4559edb1d691d47199035ef539d785.tar.gz",
+    strip_prefix = "pyyaml-6.0.5",
+    url = "https://github.com/yaml/pyyaml/archive/refs/tags/6.0.5.tar.gz",
 )
 use_repo(
     gfxstream_remote_deps,
@@ -42,15 +42,15 @@ mesa_crate_deps = use_extension(
 )
 mesa_crate_deps.spec(
     package = "cfg-if",
-    version = "1.0.0",
+    version = "1.0.5",
 )
 mesa_crate_deps.spec(
     package = "thiserror",
-    version = "2.0.11",
+    version = "2.0.21",
 )
 mesa_crate_deps.spec(
     package = "libc",
-    version = "0.2.116",
+    version = "0.2.191",
 )
 mesa_crate_deps.spec(
     package = "log",
@@ -62,12 +62,12 @@ mesa_crate_deps.spec(
 )
 mesa_crate_deps.spec(
     package = "thiserror",
-    version = "1.0.23",
+    version = "1.0.69",
 )
 mesa_crate_deps.spec(
     features = ["derive"],
     package = "zerocopy",
-    version = "0.8.13",
+    version = "0.8.66",
 )
 mesa_crate_deps.spec(
     features = [
@@ -84,7 +84,7 @@ mesa_crate_deps.spec(
         "shm",
     ],
     package = "rustix",
-    version = "1.0.7",
+    version = "1.1.6",
 )
 mesa_crate_deps.spec(
     package = "mach2",

@@ -281,8 +281,9 @@ internal class HiltTaskModuleEmitter(
     }
 
     private fun TypeName.withSuppressWildcards(): TypeName {
+        if (annotations.any { it.typeName == JVM_SUPPRESS_WILDCARDS }) return this
         val suppress = AnnotationSpec.builder(JVM_SUPPRESS_WILDCARDS).build()
-        return copy(annotations = (annotations + suppress).distinct())
+        return copy(annotations = annotations + suppress)
     }
 
     private companion object {

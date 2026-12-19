@@ -304,7 +304,9 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
         }
 
         return if (extraAnnotations.isNotEmpty()) {
-            rebuilt.copy(annotations = (rebuilt.annotations + extraAnnotations).distinct())
+            val extraTypes = extraAnnotations.mapTo(HashSet()) { it.typeName }
+            val preserved = rebuilt.annotations.filterNot { it.typeName in extraTypes }
+            rebuilt.copy(annotations = preserved + extraAnnotations)
         } else {
             rebuilt
         }

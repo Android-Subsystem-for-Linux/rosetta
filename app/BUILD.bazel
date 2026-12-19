@@ -25,13 +25,31 @@ _STATIC_RES = glob(["src/main/res/**"])
 
 _STATIC_ASSETS = glob(["src/main/assets/**"])
 
-# haze-android is pinned as an @aar artifact so Gradle omits its JetBrains Compose Multiplatform
-# redirect POM deps; declare its AndroidX/Compose deps here for Bazel's per-AAR desugaring.
+# haze-*-android are pinned as @aar artifacts so Gradle omits their JetBrains Compose Multiplatform
+# redirect POM deps; declare their AndroidX/Compose deps here for Bazel's per-AAR desugaring.
+aar_import(
+    name = "haze_utils_android",
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-utils-android/2.3.0/haze-utils-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-utils-android:2.3.0@aar"],
+    deps = [
+        "@android_maven//:androidx_annotation_annotation_jvm",
+        "@android_maven//:androidx_compose_runtime_runtime_android",
+        "@android_maven//:androidx_compose_ui_ui",
+        "@android_maven//:androidx_compose_ui_ui_geometry_android",
+        "@android_maven//:androidx_compose_ui_ui_graphics_android",
+        "@android_maven//:androidx_tracing_tracing_android",
+        "@android_maven//:androidx_tracing_tracing_ktx",
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    ],
+)
+
 aar_import(
     name = "haze_android",
-    aar = "@android_maven//:dev/chrisbanes/haze/haze-android/1.7.3/haze-android-1.7.3.aar",
-    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-android:1.7.3@aar"],
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-android/2.3.0/haze-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-android:2.3.0@aar"],
     deps = [
+        ":haze_utils_android",
         "@android_maven//:androidx_activity_activity",
         "@android_maven//:androidx_annotation_annotation_jvm",
         "@android_maven//:androidx_collection_collection",
@@ -43,9 +61,11 @@ aar_import(
         "@android_maven//:androidx_compose_ui_ui_geometry_android",
         "@android_maven//:androidx_compose_ui_ui_graphics_android",
         "@android_maven//:androidx_compose_ui_ui_unit_android",
+        "@android_maven//:androidx_compose_ui_ui_util_android",
         "@android_maven//:androidx_core_core_ktx",
         "@android_maven//:androidx_lifecycle_lifecycle_common_jvm",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_compose",
         "@android_maven//:androidx_tracing_tracing",
         "@android_maven//:org_jetbrains_annotations",
         "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
@@ -54,8 +74,34 @@ aar_import(
     ],
 )
 
+aar_import(
+    name = "haze_blur_android",
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-blur-android/2.3.0/haze-blur-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-blur-android:2.3.0@aar"],
+    deps = [
+        ":haze_android",
+        ":haze_utils_android",
+        "@android_maven//:androidx_annotation_annotation_jvm",
+        "@android_maven//:androidx_collection_collection",
+        "@android_maven//:androidx_compose_animation_animation_core_android",
+        "@android_maven//:androidx_compose_runtime_runtime_android",
+        "@android_maven//:androidx_compose_runtime_runtime_annotation_android",
+        "@android_maven//:androidx_compose_ui_ui",
+        "@android_maven//:androidx_compose_ui_ui_geometry_android",
+        "@android_maven//:androidx_compose_ui_ui_graphics_android",
+        "@android_maven//:androidx_compose_ui_ui_unit_android",
+        "@android_maven//:androidx_compose_ui_ui_util_android",
+        "@android_maven//:androidx_core_core_ktx",
+        "@android_maven//:androidx_tracing_tracing_android",
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
 _APP_DEPS = [
     ":haze_android",
+    ":haze_blur_android",
     "//contracts/parcel/display",
     "//contracts/parcel/hosted",
     "//contracts/parcel/process",

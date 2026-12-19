@@ -1,22 +1,7 @@
-diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java
---- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java	2026-10-12 16:08:43
-+++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/GradleBuildScriptGenerator.java	2026-12-06 10:46:56
-@@ -236,8 +236,9 @@
-       notation.append(":").append(dep.getClassifier());
-     }
-     if (dep.getExtension() != null
--        && dep.getClassifier() != null
--        && !dep.getClassifier().isEmpty()) {
-+        && !dep.getExtension().isEmpty()
-+        && (!"jar".equals(dep.getExtension())
-+            || (dep.getClassifier() != null && !dep.getClassifier().isEmpty()))) {
-       notation.append("@").append(dep.getExtension());
-     }
-     return "\"" + notation + "\"";
 diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
---- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs	2026-10-12 16:08:43
-+++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs	2026-12-06 10:46:56
-@@ -42,6 +42,63 @@
+--- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
++++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
+@@ -51,6 +51,63 @@
  {{~/each}}
  }
  
@@ -81,8 +66,8 @@ diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver
  {{~#if globalExclusions}}
  {{~#each globalExclusions}}
 diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java
---- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java	2026-10-12 16:08:43
-+++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java	2026-12-06 10:46:56
+--- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java
++++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/plugin/GradleDependencyModelBuilder.java
 @@ -121,6 +121,11 @@
  
      Configuration detachedCfg =
@@ -95,7 +80,6 @@ diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver
      // Detached configurations are not covered by `configurations.all`, so the forced module
      // versions from the generated build script do not apply to them automatically. Without
      // them, pinned modules can resolve at a different version during the retry.
-
 diff -ruN a/private/dependency_tree_parser.bzl b/private/dependency_tree_parser.bzl
 --- a/private/dependency_tree_parser.bzl
 +++ b/private/dependency_tree_parser.bzl

@@ -1,0 +1,810 @@
+diff --git a/cc/private/toolchain/cc_configure.bzl b/cc/private/toolchain/cc_configure.bzl
+--- a/cc/private/toolchain/cc_configure.bzl
++++ b/cc/private/toolchain/cc_configure.bzl
+@@ -22,7 +22,10 @@
+ 
+     # apple_support provides the macOS toolchain.
+     return (
+-        repository_ctx.os.name.startswith("mac os") or
++        (
++            repository_ctx.os.name.startswith("mac os") and
++            repository_ctx.os.environ.get("BAZEL_USE_LEGACY_MACOS_TOOLCHAIN") != "1"
++        ) or
+         repository_ctx.os.environ.get("BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN") == "1"
+     )
+ 
+@@ -56,6 +59,7 @@
+ cc_autoconf_toolchains = repository_rule(
+     environ = [
+         "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN",
++        "BAZEL_USE_LEGACY_MACOS_TOOLCHAIN",
+     ],
+     implementation = cc_autoconf_toolchains_impl,
+     configure = True,
+@@ -130,6 +134,7 @@
+         "BAZEL_TARGET_LIBC",
+         "BAZEL_TARGET_SYSTEM",
+         "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN",
++        "BAZEL_USE_LEGACY_MACOS_TOOLCHAIN",
+         "BAZEL_USE_LLVM_NATIVE_COVERAGE",
+         "BAZEL_WIN32_WINNT",
+         "BAZEL_LLVM",
+@@ -139,6 +144,7 @@
+         "CC_CONFIGURE_DEBUG",
+         "CC_TOOLCHAIN_NAME",
+         "CPLUS_INCLUDE_PATH",
++        "DEVELOPER_DIR",
+         "GCOV",
+         "LIBTOOL",
+         "HOMEBREW_RUBY_PATH",
+diff --git a/cc/private/toolchain/generate_system_module_map.sh b/cc/private/toolchain/generate_system_module_map.sh
+--- a/cc/private/toolchain/generate_system_module_map.sh
++++ b/cc/private/toolchain/generate_system_module_map.sh
+@@ -1,4 +1,4 @@
+-#!/bin/sh
++#!/usr/bin/env bash
+ # Copyright 2020 The Bazel Authors. All rights reserved.
+ #
+ # Licensed under the Apache License, Version 2.0 (the "License");
+@@ -17,10 +17,19 @@
+ 
+ echo 'module "crosstool" [system] {'
+ 
+-for dir; do
+-  find -L "${dir}" -type f 2>/dev/null | LANG=C sort -u | while read -r header; do
+-    echo "  textual header \"${header}\""
++if [[ "$OSTYPE" == darwin* ]]; then
++  for dir in "$@"; do
++    find "$dir" -type f \( -name "*.h" -o -name "*.def" -o -path "*/c++/*" \) \
++      | LANG=C sort -u | while read -r header; do
++        echo "  textual header \"${header}\""
++      done
+   done
+-done
++else
++  for dir; do
++    find -L "${dir}" -type f 2>/dev/null | LANG=C sort -u | while read -r header; do
++      echo "  textual header \"${header}\""
++    done
++  done
++fi
+ 
+ echo "}"
+diff --git a/cc/private/toolchain/validate_static_library.sh.tpl b/cc/private/toolchain/validate_static_library.sh.tpl
+--- a/cc/private/toolchain/validate_static_library.sh.tpl
++++ b/cc/private/toolchain/validate_static_library.sh.tpl
+@@ -30,7 +30,7 @@
+ #    of nm because it is not in POSIX and demangled names may not be unique
+ #    (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=35201).
+ DUPLICATE_SYMBOLS=$(
+-  "%{nm}" -A -g -P "$1" |
++  "%{nm}" -A -g -P %{nm_extra_args} "$1" |
+   sed -E -e 's/.*\[([^][]+)\]: (.+) ([A-TX-Z]) [a-f0-9]+ [a-f0-9]+/\1: \3 \2/g' -e t -e d |
+   LC_ALL=C sort -k 3 |
+   LC_ALL=C uniq -D -f 2 |
+diff --git a/cc/private/toolchain/unix_cc_configure.bzl b/cc/private/toolchain/unix_cc_configure.bzl
+--- a/cc/private/toolchain/unix_cc_configure.bzl
++++ b/cc/private/toolchain/unix_cc_configure.bzl
+@@ -64,7 +64,7 @@
+         return path[len(repo_root):]
+     return path
+ 
+-def _get_target_libc(repository_ctx, cc, compile_opts):
++def _get_target_libc(repository_ctx, cc, darwin, compile_opts):
+     """Detect the C standard library targeted by the compiler.
+ 
+     Returns one of the canonical names used by the config_settings in
+@@ -78,6 +78,8 @@
+         compile_opts: User-configured C compile flags, which may affect the
+             targeted libc (e.g. via --sysroot or --target).
+     """
++    if darwin:
++        return "macosx"
+     libc = get_env_var(repository_ctx, "BAZEL_TARGET_LIBC", "", False)
+     if libc:
+         return escape_string(libc)
+@@ -151,6 +153,16 @@
+ 
+ _INC_DIR_MARKER_BEGIN = "#include <...>"
+ 
++_OSX_FRAMEWORK_SUFFIX = " (framework directory)"
++_OSX_FRAMEWORK_SUFFIX_LEN = len(_OSX_FRAMEWORK_SUFFIX)
++
++def _cxx_inc_convert(path):
++    """Convert path returned by cc -E xc++ in a complete path. Doesn't %-escape the path!"""
++    path = path.strip()
++    if path.endswith(_OSX_FRAMEWORK_SUFFIX):
++        path = path[:-_OSX_FRAMEWORK_SUFFIX_LEN].strip()
++    return path
++
+ def _get_cxx_include_directories(repository_ctx, print_resource_dir_supported, cc, lang_flag, additional_flags = []):
+     """Compute the list of C++ include directories."""
+     result = repository_ctx.execute([cc, "-E", lang_flag, "-", "-v"] + additional_flags)
+@@ -170,7 +182,7 @@
+         inc_dirs = result.stderr[index1 + 1:index2].strip()
+ 
+     inc_directories = [
+-        _prepare_include_path(repository_ctx, p.strip())
++        _prepare_include_path(repository_ctx, _cxx_inc_convert(p))
+         for p in inc_dirs.split("\n")
+     ]
+ 
+@@ -305,14 +317,14 @@
+     else:
+         return ""
+ 
+-def _coverage_flags(repository_ctx):
++def _coverage_flags(repository_ctx, darwin):
+     use_llvm_cov = "1" == get_env_var(
+         repository_ctx,
+         "BAZEL_USE_LLVM_NATIVE_COVERAGE",
+         default = "0",
+         enable_warning = False,
+     )
+-    if use_llvm_cov:
++    if darwin or use_llvm_cov:
+         compile_flags = '"-fprofile-instr-generate",  "-fcoverage-mapping"'
+         link_flags = '"-fprofile-instr-generate"'
+     else:
+@@ -389,6 +401,7 @@
+     )
+ 
+     repository_ctx.file("tools/cpp/empty.cc", "int main() {}")
++    darwin = cpu_value.startswith("darwin")
+     bsd = cpu_value == "freebsd" or cpu_value == "openbsd"
+     if bsd:
+         fail("FreeBSD / OpenBSD should use bsd_cc_toolchain_config.bzl")
+@@ -434,9 +447,17 @@
+         "libtool",
+         "LIBTOOL",
+         overridden_tools,
+-        warn = True,
++        warn = not darwin,
+         silent = True,
+     )
++    if darwin:
++        xcrun = repository_ctx.which("xcrun")
++        if xcrun:
++            for tool_name in ["llvm-cov", "llvm-profdata"]:
++                if overridden_tools.get(tool_name) == None:
++                    xcrun_result = repository_ctx.execute([xcrun, "--find", tool_name])
++                    if xcrun_result.return_code == 0:
++                        overridden_tools[tool_name] = xcrun_result.stdout.strip()
+ 
+     auto_configure_warning_maybe(repository_ctx, "CC used: " + str(cc))
+     tool_paths = _get_tool_paths(repository_ctx, overridden_tools)
+@@ -460,6 +481,7 @@
+             Label("@rules_cc//cc/private/toolchain:validate_static_library.sh.tpl"),
+             {
+                 "%{c++filt}": escape_string(str(repository_ctx.path(tool_paths["c++filt"]))),
++                "%{nm_extra_args}": "--no-weak" if darwin else "",
+                 "%{nm}": escape_string(str(repository_ctx.path(tool_paths["nm"]))),
+             },
+         )
+@@ -538,7 +560,7 @@
+     if linker:
+         force_linker_flags.extend(linker.flags)
+ 
+-    if bin_search_flags:
++    if bin_search_flags and not darwin:
+         force_linker_flags.extend(bin_search_flags)
+     is_as_needed_supported = _is_linker_option_supported(
+         repository_ctx,
+@@ -554,7 +576,7 @@
+         "-Wl,--push-state",
+         "--push-state",
+     )
+-    bazel_default_libs = ["-lstdc++", "-lm"]
++    bazel_default_libs = ["-lc++", "-lm"] if darwin else ["-lstdc++", "-lm"]
+     if is_as_needed_supported and is_push_state_supported:
+         # Do not link against C++ standard libraries unless they are actually
+         # used.
+@@ -581,7 +603,7 @@
+         bazel_linklibs,
+         False,
+     ), ":")
+-    coverage_compile_flags, coverage_link_flags = _coverage_flags(repository_ctx)
++    coverage_compile_flags, coverage_link_flags = _coverage_flags(repository_ctx, darwin)
+     print_resource_dir_supported = _is_compiler_option_supported(
+         repository_ctx,
+         cc,
+@@ -618,7 +640,8 @@
+             cc,
+             "-xc++",
+             cxx_opts + no_canonical_prefixes_opt + ["-stdlib=libc++"],
+-        ),
++        ) +
++        (["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"] if darwin else []),
+     )
+ 
+     generate_modulemap = is_clang
+@@ -723,6 +746,8 @@
+                 "-z",
+             ) + (
+                 [
++                    "-headerpad_max_install_names",
++                ] if darwin else [
+                     # Gold linker only? Can we enable this by default?
+                     # "-Wl,--warn-execstack",
+                     # "-Wl,--detect-odr-violations"
+@@ -763,7 +788,7 @@
+                 ],
+             ),
+             "%{opt_link_flags}": get_starlark_list(
+-                _add_linker_option_if_supported(
++                ["-Wl,-dead_strip"] if darwin else _add_linker_option_if_supported(
+                     repository_ctx,
+                     cc,
+                     force_linker_flags,
+@@ -784,7 +809,7 @@
+                 cpu_value,
+                 False,
+             )),
+-            "%{target_libc}": _get_target_libc(repository_ctx, cc, all_compile_opts + conly_opts),
++            "%{target_libc}": _get_target_libc(repository_ctx, cc, darwin, all_compile_opts + conly_opts),
+             "%{target_system_name}": escape_string(get_env_var(
+                 repository_ctx,
+                 "BAZEL_TARGET_SYSTEM",
+diff --git a/cc/private/toolchain/unix_cc_toolchain_config.bzl b/cc/private/toolchain/unix_cc_toolchain_config.bzl
+--- a/cc/private/toolchain/unix_cc_toolchain_config.bzl
++++ b/cc/private/toolchain/unix_cc_toolchain_config.bzl
+@@ -42,7 +42,7 @@
+         return ".gcm"
+     return ".pcm"
+ 
+-def layering_check_features(compiler, extra_flags_per_feature):
++def layering_check_features(compiler, extra_flags_per_feature, is_macos):
+     if compiler != "clang":
+         return []
+     return [
+@@ -59,8 +59,9 @@
+                     ],
+                     flag_groups = [
+                         flag_group(
+-                            flags = [
++                            flags = (["-Xclang"] if is_macos else []) + [
+                                 "-fmodule-name=%{module_name}",
++                            ] + (["-Xclang"] if is_macos else []) + [
+                                 "-fmodule-map-file=%{module_map_file}",
+                             ] + extra_flags_per_feature.get("use_module_maps", []),
+                         ),
+@@ -92,7 +93,7 @@
+                         ]),
+                         flag_group(
+                             iterate_over = "dependent_module_map_files",
+-                            flags = [
++                            flags = (["-Xclang"] if is_macos else []) + [
+                                 "-fmodule-map-file=%{dependent_module_map_files}",
+                             ],
+                         ),
+@@ -247,6 +248,7 @@
+     )
+ 
+ def _impl(ctx):
++    is_linux = ctx.attr.target_libc != "macosx"
+     profile_correction_flags = get_profile_correction_flags(ctx)
+ 
+     tool_paths = [
+@@ -507,6 +509,17 @@
+                 with_features = [with_feature_set(features = ["opt"])],
+             ),
+         ],
++        env_sets = [
++            env_set(
++                actions = all_link_actions + lto_index_actions + [ACTION_NAMES.cpp_link_static_library],
++                env_entries = [
++                    env_entry(
++                        key = "ZERO_AR_DATE",
++                        value = "1",
++                    ),
++                ],
++            ),
++        ],
+     )
+ 
+     fastbuild_feature = feature(name = "fastbuild")
+@@ -837,92 +850,138 @@
+         provides = ["profile"],
+     )
+ 
+-    runtime_library_search_directories_feature = feature(
+-        name = "runtime_library_search_directories",
+-        flag_sets = [
+-            flag_set(
+-                actions = all_link_actions + lto_index_actions,
+-                flag_groups = [
+-                    flag_group(
+-                        iterate_over = "runtime_library_search_directories",
+-                        flag_groups = [
+-                            flag_group(
+-                                flags = [
+-                                    "-Xlinker",
+-                                    "-rpath",
+-                                    "-Xlinker",
+-                                    "$EXEC_ORIGIN/%{runtime_library_search_directories}",
+-                                ],
+-                                expand_if_true = "is_cc_test",
+-                            ),
+-                            flag_group(
+-                                flags = [
+-                                    "-Xlinker",
+-                                    "-rpath",
+-                                    "-Xlinker",
+-                                    "$ORIGIN/%{runtime_library_search_directories}",
+-                                ],
+-                                expand_if_false = "is_cc_test",
+-                            ),
+-                        ],
+-                        expand_if_available =
+-                            "runtime_library_search_directories",
+-                    ),
+-                ],
+-                with_features = [
+-                    with_feature_set(features = ["static_link_cpp_runtimes"]),
+-                ],
+-            ),
+-            flag_set(
+-                actions = all_link_actions + lto_index_actions,
+-                flag_groups = [
+-                    flag_group(
+-                        iterate_over = "runtime_library_search_directories",
+-                        flag_groups = [
+-                            flag_group(
+-                                flags = [
+-                                    "-Xlinker",
+-                                    "-rpath",
+-                                    "-Xlinker",
+-                                    "$ORIGIN/%{runtime_library_search_directories}",
+-                                ],
+-                            ),
+-                        ],
+-                        expand_if_available =
+-                            "runtime_library_search_directories",
+-                    ),
+-                ],
+-                with_features = [
+-                    with_feature_set(
+-                        not_features = ["static_link_cpp_runtimes"],
+-                    ),
+-                ],
+-            ),
+-        ],
+-    )
+-    set_soname_feature = feature(
+-        name = "set_soname",
+-        enabled = True,
+-        flag_sets = [
+-            flag_set(
+-                actions = [
+-                    ACTION_NAMES.cpp_link_dynamic_library,
+-                    ACTION_NAMES.cpp_link_nodeps_dynamic_library,
+-                ],
+-                flag_groups = [
+-                    flag_group(
+-                        flags = [
+-                            "-Xlinker",
+-                            "-soname",
+-                            "-Xlinker",
+-                            "%{runtime_solib_name}",
+-                        ],
+-                        expand_if_available = "runtime_solib_name",
+-                    ),
+-                ],
+-            ),
+-        ],
+-    )
++    if is_linux:
++        runtime_library_search_directories_feature = feature(
++            name = "runtime_library_search_directories",
++            flag_sets = [
++                flag_set(
++                    actions = all_link_actions + lto_index_actions,
++                    flag_groups = [
++                        flag_group(
++                            iterate_over = "runtime_library_search_directories",
++                            flag_groups = [
++                                flag_group(
++                                    flags = [
++                                        "-Xlinker",
++                                        "-rpath",
++                                        "-Xlinker",
++                                        "$EXEC_ORIGIN/%{runtime_library_search_directories}",
++                                    ],
++                                    expand_if_true = "is_cc_test",
++                                ),
++                                flag_group(
++                                    flags = [
++                                        "-Xlinker",
++                                        "-rpath",
++                                        "-Xlinker",
++                                        "$ORIGIN/%{runtime_library_search_directories}",
++                                    ],
++                                    expand_if_false = "is_cc_test",
++                                ),
++                            ],
++                            expand_if_available =
++                                "runtime_library_search_directories",
++                        ),
++                    ],
++                    with_features = [
++                        with_feature_set(features = ["static_link_cpp_runtimes"]),
++                    ],
++                ),
++                flag_set(
++                    actions = all_link_actions + lto_index_actions,
++                    flag_groups = [
++                        flag_group(
++                            iterate_over = "runtime_library_search_directories",
++                            flag_groups = [
++                                flag_group(
++                                    flags = [
++                                        "-Xlinker",
++                                        "-rpath",
++                                        "-Xlinker",
++                                        "$ORIGIN/%{runtime_library_search_directories}",
++                                    ],
++                                ),
++                            ],
++                            expand_if_available =
++                                "runtime_library_search_directories",
++                        ),
++                    ],
++                    with_features = [
++                        with_feature_set(
++                            not_features = ["static_link_cpp_runtimes"],
++                        ),
++                    ],
++                ),
++            ],
++        )
++        set_soname_feature = feature(
++            name = "set_soname",
++            enabled = True,
++            flag_sets = [
++                flag_set(
++                    actions = [
++                        ACTION_NAMES.cpp_link_dynamic_library,
++                        ACTION_NAMES.cpp_link_nodeps_dynamic_library,
++                    ],
++                    flag_groups = [
++                        flag_group(
++                            flags = [
++                                "-Xlinker",
++                                "-soname",
++                                "-Xlinker",
++                                "%{runtime_solib_name}",
++                            ],
++                            expand_if_available = "runtime_solib_name",
++                        ),
++                    ],
++                ),
++            ],
++        )
++    else:
++        runtime_library_search_directories_feature = feature(
++            name = "runtime_library_search_directories",
++            flag_sets = [
++                flag_set(
++                    actions = all_link_actions + lto_index_actions,
++                    flag_groups = [
++                        flag_group(
++                            iterate_over = "runtime_library_search_directories",
++                            flag_groups = [
++                                flag_group(
++                                    flags = [
++                                        "-Xlinker",
++                                        "-rpath",
++                                        "-Xlinker",
++                                        "@loader_path/%{runtime_library_search_directories}",
++                                    ],
++                                ),
++                            ],
++                            expand_if_available = "runtime_library_search_directories",
++                        ),
++                    ],
++                ),
++            ],
++        )
++        set_soname_feature = feature(
++            name = "set_install_name",
++            enabled = True,
++            flag_sets = [
++                flag_set(
++                    actions = [
++                        ACTION_NAMES.cpp_link_dynamic_library,
++                        ACTION_NAMES.cpp_link_nodeps_dynamic_library,
++                    ],
++                    flag_groups = [
++                        flag_group(
++                            flags = [
++                                "-Wl,-install_name,@rpath/%{runtime_solib_name}",
++                            ],
++                            expand_if_available = "runtime_solib_name",
++                        ),
++                    ],
++                ),
++            ],
++        )
+     fission_support_feature = feature(
+         name = "fission_support",
+         flag_sets = [
+@@ -1348,7 +1407,10 @@
+         ],
+     )
+ 
+-    libtool_feature = feature(name = "libtool")
++    libtool_feature = feature(
++        name = "libtool",
++        enabled = not is_linux and "libtool" in ctx.attr.tool_paths,
++    )
+ 
+     archiver_flags_feature = feature(
+         name = "archiver_flags",
+@@ -1358,7 +1420,7 @@
+                 flag_groups = [
+                     flag_group(
+                         flags = [
+-                            "rcsD",
++                            "rcsD" if is_linux else "rcs",
+                             "%{output_execpath}",
+                         ],
+                         expand_if_available = "output_execpath",
+@@ -1544,7 +1606,7 @@
+                 flag_groups = [
+                     flag_group(
+                         flags = [
+-                            "-Wl,-Map=%{output_execpath}.map",
++                            "-Wl,-Map=%{output_execpath}.map" if is_linux else "-Wl,-map,%{output_execpath}.map",
+                         ],
+                         expand_if_available = "output_execpath",
+                     ),
+@@ -1686,7 +1748,7 @@
+             flag_set(
+                 actions = all_link_actions,
+                 flag_groups = [flag_group(
+-                    flags = ["-Wl,-fatal-warnings"],
++                    flags = ["-Wl,-fatal-warnings"] if is_linux else ["-Wl,-fatal_warnings"],
+                 )],
+             ),
+         ],
+@@ -1695,6 +1757,7 @@
+     archive_param_file_feature = feature(
+         name = "archive_param_file",
+         enabled = True,
++        requires = [] if is_linux else [feature_set(features = ["libtool"])],
+     )
+ 
+     asan_feature = _sanitizer_feature(
+@@ -1823,85 +1886,153 @@
+         enabled = True,
+     )
+ 
+-    artifact_name_patterns = [
+-        artifact_name_pattern(
+-            category_name = "cpp_module",
+-            prefix = "",
+-            extension = _cpp_module_extension(ctx.attr.compiler),
+-        ),
+-    ]
+-    features = [
+-        cpp_modules_feature,
+-        cpp_module_modmap_file_feature,
+-        cpp20_module_compile_flags_feature,
+-        dependency_file_feature,
+-        serialized_diagnostics_file_feature,
+-        random_seed_feature,
+-        pic_feature,
+-        per_object_debug_info_feature,
+-        preprocessor_defines_feature,
+-        includes_feature,
+-        include_paths_feature,
+-        external_include_paths_feature,
+-        fdo_instrument_feature,
+-        cs_fdo_instrument_feature,
+-        cs_fdo_optimize_feature,
+-        no_use_lto_indexing_bitcode_file_feature,
+-        use_lto_native_object_directory_feature,
+-        thinlto_feature,
+-        fdo_prefetch_hints_feature,
+-        autofdo_feature,
+-        build_interface_libraries_feature,
+-        dynamic_library_linker_tool_feature,
+-        generate_linkmap_feature,
+-        shared_flag_feature,
+-        linkstamps_feature,
+-        output_execpath_flags_feature,
+-        runtime_library_search_directories_feature,
+-        library_search_directories_feature,
+-        libtool_feature,
+-        archiver_flags_feature,
+-        force_pic_flags_feature,
+-        fission_support_feature,
+-        strip_debug_symbols_feature,
+-        coverage_feature,
+-        coverage_enabled_feature,
+-        coverage_instrumented_feature,
+-        supports_pic_feature,
+-        prefer_pic_for_opt_binaries_feature,
+-        asan_feature,
+-        lsan_feature,
+-        tsan_feature,
+-        ubsan_feature,
+-        gcc_quoting_for_param_files_feature,
+-        static_link_cpp_runtimes_feature,
+-    ] + (
+-        [
+-            supports_start_end_lib_feature,
+-        ] if ctx.attr.supports_start_end_lib else []
+-    ) + [
+-        default_compile_flags_feature,
+-        default_link_flags_feature,
+-        libraries_to_link_feature,
+-        user_link_flags_feature,
+-        default_link_libs_feature,
+-        static_libgcc_feature,
+-        fdo_optimize_feature,
+-        supports_dynamic_linker_feature,
+-        fastbuild_feature,
+-        dbg_feature,
+-        opt_feature,
+-        user_compile_flags_feature,
+-        sysroot_feature,
+-        compiler_input_flags_feature,
+-        compiler_output_flags_feature,
+-        unfiltered_compile_flags_feature,
+-        treat_warnings_as_errors_feature,
+-        archive_param_file_feature,
+-        set_soname_feature,
+-        no_dotd_file_feature,
+-        skip_virtual_includes_feature,
+-    ] + layering_check_features(ctx.attr.compiler, ctx.attr.extra_flags_per_feature)
++    macos_default_link_flags_feature = feature(
++        name = "macos_default_link_flags",
++        enabled = True,
++        flag_sets = [
++            flag_set(
++                actions = all_link_actions,
++                flag_groups = [flag_group(flags = [
++                    "-no-canonical-prefixes",
++                    "-fobjc-link-runtime",
++                ])],
++            ),
++        ],
++    )
++
++    if is_linux:
++        artifact_name_patterns = [
++            artifact_name_pattern(
++                category_name = "cpp_module",
++                prefix = "",
++                extension = _cpp_module_extension(ctx.attr.compiler),
++            ),
++        ]
++        features = [
++            cpp_modules_feature,
++            cpp_module_modmap_file_feature,
++            cpp20_module_compile_flags_feature,
++            dependency_file_feature,
++            serialized_diagnostics_file_feature,
++            random_seed_feature,
++            pic_feature,
++            per_object_debug_info_feature,
++            preprocessor_defines_feature,
++            includes_feature,
++            include_paths_feature,
++            external_include_paths_feature,
++            fdo_instrument_feature,
++            cs_fdo_instrument_feature,
++            cs_fdo_optimize_feature,
++            no_use_lto_indexing_bitcode_file_feature,
++            use_lto_native_object_directory_feature,
++            thinlto_feature,
++            fdo_prefetch_hints_feature,
++            autofdo_feature,
++            build_interface_libraries_feature,
++            dynamic_library_linker_tool_feature,
++            generate_linkmap_feature,
++            shared_flag_feature,
++            linkstamps_feature,
++            output_execpath_flags_feature,
++            runtime_library_search_directories_feature,
++            library_search_directories_feature,
++            libtool_feature,
++            archiver_flags_feature,
++            force_pic_flags_feature,
++            fission_support_feature,
++            strip_debug_symbols_feature,
++            coverage_feature,
++            coverage_enabled_feature,
++            coverage_instrumented_feature,
++            supports_pic_feature,
++            prefer_pic_for_opt_binaries_feature,
++            asan_feature,
++            lsan_feature,
++            tsan_feature,
++            ubsan_feature,
++            gcc_quoting_for_param_files_feature,
++            static_link_cpp_runtimes_feature,
++        ] + (
++            [
++                supports_start_end_lib_feature,
++            ] if ctx.attr.supports_start_end_lib else []
++        ) + [
++            default_compile_flags_feature,
++            default_link_flags_feature,
++            libraries_to_link_feature,
++            user_link_flags_feature,
++            default_link_libs_feature,
++            static_libgcc_feature,
++            fdo_optimize_feature,
++            supports_dynamic_linker_feature,
++            fastbuild_feature,
++            dbg_feature,
++            opt_feature,
++            user_compile_flags_feature,
++            sysroot_feature,
++            compiler_input_flags_feature,
++            compiler_output_flags_feature,
++            unfiltered_compile_flags_feature,
++            treat_warnings_as_errors_feature,
++            archive_param_file_feature,
++            set_soname_feature,
++            no_dotd_file_feature,
++            skip_virtual_includes_feature,
++        ] + layering_check_features(ctx.attr.compiler, ctx.attr.extra_flags_per_feature, is_macos = False)
++    else:
++        artifact_name_patterns = [
++            artifact_name_pattern(
++                category_name = "dynamic_library",
++                prefix = "lib",
++                extension = ".dylib",
++            ),
++        ]
++        features = [
++            cpp_modules_feature,
++            cpp_module_modmap_file_feature,
++            cpp20_module_compile_flags_feature,
++            macos_default_link_flags_feature,
++            dependency_file_feature,
++            runtime_library_search_directories_feature,
++            set_soname_feature,
++            libtool_feature,
++            archiver_flags_feature,
++            asan_feature,
++            lsan_feature,
++            tsan_feature,
++            ubsan_feature,
++            gcc_quoting_for_param_files_feature,
++            static_link_cpp_runtimes_feature,
++        ] + (
++            [
++                supports_start_end_lib_feature,
++            ] if ctx.attr.supports_start_end_lib else []
++        ) + [
++            coverage_feature,
++            coverage_enabled_feature,
++            coverage_instrumented_feature,
++            default_compile_flags_feature,
++            default_link_flags_feature,
++            user_link_flags_feature,
++            default_link_libs_feature,
++            includes_feature,
++            include_paths_feature,
++            external_include_paths_feature,
++            fdo_optimize_feature,
++            dbg_feature,
++            opt_feature,
++            user_compile_flags_feature,
++            sysroot_feature,
++            compiler_input_flags_feature,
++            compiler_output_flags_feature,
++            unfiltered_compile_flags_feature,
++            treat_warnings_as_errors_feature,
++            archive_param_file_feature,
++            generate_linkmap_feature,
++            no_dotd_file_feature,
++            skip_virtual_includes_feature,
++        ] + layering_check_features(ctx.attr.compiler, ctx.attr.extra_flags_per_feature, is_macos = True)
+     parse_headers_action_configs, parse_headers_features = parse_headers_support(
+         parse_headers_tool_path = ctx.attr.tool_paths.get("parse_headers"),
+     )

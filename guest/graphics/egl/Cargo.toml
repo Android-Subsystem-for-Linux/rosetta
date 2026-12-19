@@ -14,13 +14,13 @@ asl-abi-kms = { path = "../../../contracts/abi/kms" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 asl-drm-uapi = { path = "../drm-uapi", features = ["linux-uapi"] }
-cxx = "=1.0.205"
+cxx = "=1.0.206"
 libc = "0.2"
 libloading = "0.9"
 rustix = { version = "1", features = ["fs"] }
 
 [build-dependencies]
 bindgen = "0.73"
-cxx-build = "=1.0.205"
+cxx-build = "=1.0.206"
 gl_generator = { version = "=0.14.0", features = ["unstable_generator_utils"] }
 rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"] }

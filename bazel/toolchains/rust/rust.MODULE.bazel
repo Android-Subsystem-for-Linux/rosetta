@@ -6,7 +6,7 @@ rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 
 # --- macOS ARM64 ---
 rust.repository_set(
-    name = "rust_macos_aarch64",
+    name = "rust_cross_macos_aarch64",
     edition = "2024",
     exec_triple = "aarch64-apple-darwin",
     target_compatible_with = [
@@ -18,7 +18,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_macos_aarch64",
+    name = "rust_cross_macos_aarch64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -27,7 +27,7 @@ rust.repository_set(
     target_triple = "aarch64-unknown-linux-gnu",
 )
 rust.repository_set(
-    name = "rust_macos_aarch64",
+    name = "rust_cross_macos_aarch64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -38,7 +38,7 @@ rust.repository_set(
 
 # --- macOS x86_64 ---
 rust.repository_set(
-    name = "rust_macos_x86_64",
+    name = "rust_cross_macos_x86_64",
     edition = "2024",
     exec_triple = "x86_64-apple-darwin",
     target_compatible_with = [
@@ -50,7 +50,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_macos_x86_64",
+    name = "rust_cross_macos_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -59,7 +59,7 @@ rust.repository_set(
     target_triple = "aarch64-unknown-linux-gnu",
 )
 rust.repository_set(
-    name = "rust_macos_x86_64",
+    name = "rust_cross_macos_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -70,7 +70,7 @@ rust.repository_set(
 
 # --- Linux x86_64 ---
 rust.repository_set(
-    name = "rust_linux_x86_64",
+    name = "rust_cross_linux_x86_64",
     edition = "2024",
     exec_triple = "x86_64-unknown-linux-gnu",
     target_compatible_with = [
@@ -82,7 +82,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_linux_x86_64",
+    name = "rust_cross_linux_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -91,7 +91,7 @@ rust.repository_set(
     target_triple = "aarch64-unknown-linux-gnu",
 )
 rust.repository_set(
-    name = "rust_linux_x86_64",
+    name = "rust_cross_linux_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -102,7 +102,7 @@ rust.repository_set(
 
 # --- Linux ARM64 ---
 rust.repository_set(
-    name = "rust_linux_aarch64",
+    name = "rust_cross_linux_aarch64",
     edition = "2024",
     exec_triple = "aarch64-unknown-linux-gnu",
     target_compatible_with = [
@@ -114,7 +114,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_linux_aarch64",
+    name = "rust_cross_linux_aarch64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -125,7 +125,7 @@ rust.repository_set(
 
 # --- Windows x86_64 ---
 rust.repository_set(
-    name = "rust_windows_x86_64",
+    name = "rust_cross_windows_x86_64",
     edition = "2024",
     exec_triple = "x86_64-pc-windows-msvc",
     target_compatible_with = [
@@ -137,7 +137,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_windows_x86_64",
+    name = "rust_cross_windows_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -146,7 +146,7 @@ rust.repository_set(
     target_triple = "aarch64-unknown-linux-gnu",
 )
 rust.repository_set(
-    name = "rust_windows_x86_64",
+    name = "rust_cross_windows_x86_64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -157,7 +157,7 @@ rust.repository_set(
 
 # --- Windows ARM64 ---
 rust.repository_set(
-    name = "rust_windows_aarch64",
+    name = "rust_cross_windows_aarch64",
     edition = "2024",
     exec_triple = "aarch64-pc-windows-msvc",
     target_compatible_with = [
@@ -169,7 +169,7 @@ rust.repository_set(
     versions = ["1.100.1"],
 )
 rust.repository_set(
-    name = "rust_windows_aarch64",
+    name = "rust_cross_windows_aarch64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
@@ -178,7 +178,7 @@ rust.repository_set(
     target_triple = "aarch64-unknown-linux-gnu",
 )
 rust.repository_set(
-    name = "rust_windows_aarch64",
+    name = "rust_cross_windows_aarch64",
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",

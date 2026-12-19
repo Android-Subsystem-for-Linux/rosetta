@@ -30,8 +30,9 @@ import com.github.asl.rosetta.dashboard.DashboardBridge
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CoroutineScope
@@ -206,14 +207,16 @@ internal class DashboardRestoreScreen(
             )
             return
         }
-        val hazeState = rememberHazeState(blurEnabled = true)
+        val hazeState = rememberHazeState()
         val blurStyle = remember(pageColor) {
-            HazeStyle(
-                backgroundColor = pageColor,
-                tints = emptyList(),
-                blurRadius = BLUR_RADIUS,
-                noiseFactor = 0f,
-            )
+            HazeBlurStyle {
+                // Explicit true keeps real RenderScript blur active on API 29-30.
+                blurEnabled(true)
+                backgroundColor(pageColor)
+                colorEffects(emptyList())
+                blurRadius(BLUR_RADIUS)
+                noiseFactor(0f)
+            }
         }
         Canvas(
             modifier = Modifier
@@ -229,10 +232,10 @@ internal class DashboardRestoreScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeEffect(state = hazeState, style = blurStyle) {
-                    // Explicit true keeps real RenderScript blur active on API 29-30.
-                    blurEnabled = true
-                },
+                .hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = blurStyle,
+                ),
         )
         Canvas(Modifier.fillMaxSize()) {
             if (scrim > 0f && hasMatchingSnapshot()) {

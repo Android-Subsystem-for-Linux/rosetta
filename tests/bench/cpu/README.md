@@ -1,6 +1,6 @@
 # 公开 CPU 基准
 
-用四个公开的单线程基准比较普通程序的执行成本。CoreMark、SciMark2 与 SQLite speedtest1 由同一份源码分别编成 A64 与 x86_64 glibc ELF，7-Zip 直接使用官方 26.00 预编译的双架构静态 ELF（`7zzs`），在同一台真机、同一组 CPU 上运行四条路径：
+用四个公开的单线程基准比较普通程序的执行成本。CoreMark、SciMark2 与 SQLite speedtest1 由同一份源码分别编成 A64 与 x86_64 glibc ELF，7-Zip 直接使用官方 26.06 预编译的双架构静态 ELF（`7zzs`），在同一台真机、同一组 CPU 上运行四条路径：
 
 | 路径 | 运行方式 |
 |---|---|
@@ -15,12 +15,12 @@
 
 | 名称 | 源码 | 参数 | 成绩 | 正确性 |
 |---|---|---|---|---|
-| CoreMark | eembc/coremark `1f483d5` | `0x0 0x0 0x66 0 7 1 2000`：官方性能运行，迭代数自动定标 | iterations/s，越大越好 | 程序自检 list、matrix、state 的 CRC；运行不足 10 秒判为无效；种子 CRC 各路径一致 |
+| CoreMark | eembc/coremark `96a71e4` | `0x0 0x0 0x66 0 7 1 2000`：官方性能运行，迭代数自动定标 | iterations/s，越大越好 | 程序自检 list、matrix、state 的 CRC；运行不足 10 秒判为无效；种子 CRC 各路径一致 |
 | SciMark2 | NIST 的 ANSI C 版 `scimark2_1c.zip` | 默认，每个核至少 2 秒 | Composite MFlops，越大越好 | 只检查五个核都输出成绩，程序本身不校验计算结果 |
-| 7-Zip | 7-Zip 26.00 官方预编译静态二进制 `7zzs`（`7z2600-linux-{arm64,x64}.tar.xz`） | `b 1 -mmt1 -md22`：单线程、4 MiB 字典的 LZMA 压缩与解压 | 总 MIPS，越大越好 | 程序核对解压数据的 CRC，出错时报告 `ERROR` |
-| SQLite speedtest1 | SQLite 3.54.1 合并源码与同版本 `test/speedtest1.c` | `--memdb --size 100 --verify` | TOTAL 秒，越小越好 | `--verify` 对全部查询结果求哈希，各路径、各轮必须一致 |
+| 7-Zip | 7-Zip 26.06 官方预编译静态二进制 `7zzs`（`7z2606-linux-{arm64,x64}.tar.xz`） | `b 1 -mmt1 -md22`：单线程、4 MiB 字典的 LZMA 压缩与解压 | 总 MIPS，越大越好 | 程序核对解压数据的 CRC，出错时报告 `ERROR` |
+| SQLite speedtest1 | SQLite 3.55.0 合并源码与同版本 `test/speedtest1.c` | `--memdb --size 100 --verify` | TOTAL 秒，越小越好 | `--verify` 对全部查询结果求哈希，各路径、各轮必须一致 |
 
-四个程序都由根 [MODULE.bazel](../../../MODULE.bazel)（`remote_deps` 锁定 SHA-256 至 `MODULE.bazel.lock`）与 [tests/bench/cpu/BUILD.bazel](BUILD.bazel) 声明式拉取：CoreMark、SciMark2 与 SQLite speedtest1 经 Bazel `@ndk_tools` Clang/LLD（`-O2`）配合 `@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot` 交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF，7-Zip 直接提取官方 26.00 预编译双架构静态二进制 `7zzs`（零源码编译、零 `libstdc++.so.6` 运行库依赖；整套基准零 `make`/外部脚本，支持 RBE 并发构建）。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
+四个程序都由根 [MODULE.bazel](../../../MODULE.bazel)（`remote_deps` 锁定 SHA-256 至 `MODULE.bazel.lock`）与 [tests/bench/cpu/BUILD.bazel](BUILD.bazel) 声明式拉取：CoreMark、SciMark2 与 SQLite speedtest1 经 Bazel `@ndk_tools` Clang/LLD（`-O2`）配合 `@linux_arm64_gnu_sysroot` 与 `@linux_x86_64_gnu_sysroot` 交叉编译为 `aarch64-unknown-linux-gnu` 与 `x86_64-unknown-linux-gnu` ELF，7-Zip 直接提取官方 26.06 预编译双架构静态二进制 `7zzs`（零源码编译、零 `libstdc++.so.6` 运行库依赖；整套基准零 `make`/外部脚本，支持 RBE 并发构建）。成绩都是程序自己计时的计算区间，不含进程启动和 Hosted 装配。
 
 ## 构建与运行
 
