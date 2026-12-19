@@ -46,6 +46,9 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         require(SentryTrade.resolveDisplayArgument(containerId, specJson) == null) {
             "Subcontainers cannot enable ${SentryTrade.DISPLAY_ANNOTATION}"
         }
+        require(SentryTrade.resolveTpmArgument(containerId, specJson) == null) {
+            "Subcontainers cannot enable ${SentryTrade.TPM_ANNOTATION}"
+        }
         trade.requireNative().createSubcontainer(
             containerId,
             specJson,

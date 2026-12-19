@@ -80,6 +80,11 @@ type Host interface {
 	WriteCgroupControlAsync(containerID, controller, groupPath, name, value string, cb goasync.VoidCompletion) goasync.CancelHandle
 	// DeleteAsync stops the container if needed and removes it.
 	DeleteAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle
+	// DestroyContainer notifies the host that a Docker container has been
+	// permanently removed (docker rm, not docker stop) so container-scoped
+	// persistent host state such as anonymous vTPM NVRAM and AndroidKeyStore
+	// wrapping keys can be purged.
+	DestroyContainer(containerID string)
 	// AddNetworkInterfaceAsync adds an Ethernet interface backed by a sealed
 	// netring memfd and bidirectional eventfds to the initial network namespace
 	// of the container, see SentryControl. config is an encoded hosted NetworkInterface.
@@ -127,15 +132,16 @@ type ExecSessionListener interface {
 
 // Daemon is a running dockerd.
 type Daemon struct {
-	runtime    *taskRuntime
-	files      *decorfs.Host
-	network    *network.Host
-	tunnel     *apiTunnel
-	configFile string
-	socketPath string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	err        error
+	runtime     *taskRuntime
+	files       *decorfs.Host
+	network     *network.Host
+	tunnel      *apiTunnel
+	configFile  string
+	socketPath  string
+	cancel      context.CancelFunc
+	done        chan struct{}
+	watcherDone chan struct{}
+	err         error
 
 	configMu sync.Mutex
 	stopOnce sync.Once
@@ -285,15 +291,20 @@ func Start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		runtime:    runtime,
-		files:      files,
-		network:    net,
-		tunnel:     tunnel,
-		configFile: configFile,
-		socketPath: socketPath,
-		cancel:     cancel,
-		done:       make(chan struct{}),
+		runtime:     runtime,
+		files:       files,
+		network:     net,
+		tunnel:      tunnel,
+		configFile:  configFile,
+		socketPath:  socketPath,
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		watcherDone: make(chan struct{}),
 	}
+	go func() {
+		defer close(d.watcherDone)
+		watchContainerDestroys(ctx, socketPath, host.DestroyContainer)
+	}()
 	go func() {
 		defer close(d.done)
 		d.err = runner.Run(ctx)
@@ -311,6 +322,7 @@ func (d *Daemon) StopAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
 		d.stopOnce.Do(func() {
 			tunnelErr := d.tunnel.close()
 			d.cancel()
+			<-d.watcherDone
 			<-d.done
 			d.network.Close()
 			d.stopErr = errors.Join(tunnelErr, d.err, d.files.Close())

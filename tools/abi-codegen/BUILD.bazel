@@ -17,6 +17,7 @@ rust_binary(
         "//contracts/abi/input:asl_abi_input",
         "//contracts/abi/kms:asl_abi_kms",
         "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/tpm:asl_abi_tpm",
         "//contracts/abi/video:asl_abi_video",
         "@crates//:anyhow",
     ],

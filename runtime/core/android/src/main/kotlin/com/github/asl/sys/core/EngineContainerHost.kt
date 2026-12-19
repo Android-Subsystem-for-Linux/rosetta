@@ -1,7 +1,9 @@
 package com.github.asl.sys.core
 
+import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.hosted.SentryArguments
@@ -10,6 +12,7 @@ import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.tpm.TpmContainerCleaner
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.gobind.engine.Daemon
@@ -17,6 +20,7 @@ import com.github.asl.sys.core.gobind.engine.ExecSession
 import com.github.asl.sys.core.gobind.engine.ExecSessionListener as GobindExecSessionListener
 import com.github.asl.sys.core.gobind.engine.SuspendHost
 import java.util.Collections
+import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -31,12 +35,16 @@ import kotlinx.coroutines.withContext
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
+    private val applicationContext: Context,
     private val sentryTrade: TradeKey,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
 ) : SuspendHost {
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
+    private val tpmCleaners: List<TpmContainerCleaner> by lazy {
+        ServiceLoader.load(TpmContainerCleaner::class.java).toList()
+    }
 
     fun attachHost(host: EmployeeHost) {
         this.host.set(host)
@@ -221,6 +229,16 @@ internal class EngineContainerHost(
         }
     }
 
+    override fun destroyContainer(containerID: String) {
+        for (cleaner in tpmCleaners) {
+            // Best-effort post-removal cleanup; never abort other cleaners or the event watcher.
+            runCatching { cleaner.deleteContainerState(applicationContext, containerID) }
+                .onFailure { error ->
+                    Log.w(TAG, "Deleting TPM state for $containerID failed", error)
+                }
+        }
+    }
+
     private suspend fun stop(sandbox: Sandbox) {
         // A deleted task has no exit to report. The link is gone if the Sentry already died.
         sandbox.deathHandle?.close()
@@ -367,4 +385,8 @@ internal class EngineContainerHost(
     }
 
     private fun sentry(containerID: String): SentryControl = sandbox(containerID).sentry
+
+    private companion object {
+        const val TAG = "AslEngine"
+    }
 }

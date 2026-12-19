@@ -60,6 +60,12 @@ kt_jvm_library(
 )
 
 java_test(
+    name = "keystore_envelope_test",
+    test_class = "com.github.asl.foundation.KeyStoreEnvelopeTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "foundation_native_jvm_test",
     data = [
         "//framework/foundation/native:asl_foundation_host_so",

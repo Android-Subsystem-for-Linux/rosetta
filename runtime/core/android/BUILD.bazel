@@ -47,6 +47,7 @@ kt_android_module(
         "//contracts/parcel/display",
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
+        "//contracts/parcel/tpm",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
         "//framework/compat/jna",

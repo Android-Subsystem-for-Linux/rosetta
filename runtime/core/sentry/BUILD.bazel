@@ -145,6 +145,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/sentry/extensions/v4l2",
     "//runtime/core/sentry/pkg/sentry/extensions/vinput",
     "//runtime/core/sentry/pkg/sentry/extensions/virtgpu",
+    "//runtime/core/sentry/pkg/sentry/extensions/vtpm",
     "//runtime/core/sentry/pkg/sentry/extensions/xta64",
     "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
     "//runtime/core/sentry/pkg/sentry/gateway",

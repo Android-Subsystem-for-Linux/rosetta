@@ -55,6 +55,7 @@ single_version_override(
 )
 
 # BCR C/C++ libraries replacing vcpkg (vulkan_headers reuses 3rdparty/gfxstream)
+bazel_dep(name = "openssl", version = "3.6.5.bcr.2")
 bazel_dep(name = "rules_bison", version = "0.4.bcr.2")
 bazel_dep(name = "rules_flex", version = "0.4.1")
 
@@ -92,6 +93,12 @@ remote_deps.archive(
     build_file = "//bazel/overlays:adrenotools.BUILD.bazel",
     strip_prefix = "libadrenotools-8fae8ce254dfc1344527e05301e43f37dea2df80",
     url = "https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e05301e43f37dea2df80.tar.gz",
+)
+remote_deps.archive(
+    name = "libtpms",
+    build_file = "//bazel/overlays:libtpms.BUILD.bazel",
+    strip_prefix = "libtpms-0.10.3",
+    url = "https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz",
 )
 remote_deps.archive(
     name = "libyuv",
@@ -327,6 +334,7 @@ use_repo(
     "libadrenotools",
     "liblinkernsbypass",
     "libsndfile",
+    "libtpms",
     "libyuv",
     "linux_ntsync_selftests",
     "mimalloc",
@@ -812,6 +820,7 @@ use_repo(
     "com_github_creack_pty",
     "com_github_erofs_go_erofs",
     "com_github_google_btree",
+    "com_github_google_go_tpm",
     "com_github_google_subcommands",
     "com_github_hashicorp_golang_lru_v2",
     "com_github_moby_buildkit",
@@ -914,11 +923,13 @@ crate.from_cargo(
         "//contracts/abi/input:Cargo.toml",
         "//contracts/abi/kms:Cargo.toml",
         "//contracts/abi/shim:Cargo.toml",
+        "//contracts/abi/tpm:Cargo.toml",
         "//contracts/abi/video:Cargo.toml",
         "//framework/adrenotools:Cargo.toml",
         "//framework/compat/ndk:Cargo.toml",
         "//framework/foundation/native:Cargo.toml",
         "//framework/game-activity:Cargo.toml",
+        "//framework/libtpms:Cargo.toml",
         "//framework/libyuv:Cargo.toml",
         "//framework/mimalloc:Cargo.toml",
         "//framework/oboe:Cargo.toml",
@@ -934,6 +945,7 @@ crate.from_cargo(
         "//runtime/core/shim:Cargo.toml",
         "//runtime/display/activity-native:Cargo.toml",
         "//runtime/display/native:Cargo.toml",
+        "//runtime/tpm/native:Cargo.toml",
         "//tests/graphics:Cargo.toml",
         "//tools/abi-codegen:Cargo.toml",
         "//tools/rust-build-support:Cargo.toml",

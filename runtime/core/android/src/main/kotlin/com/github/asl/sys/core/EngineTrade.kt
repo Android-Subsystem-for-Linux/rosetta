@@ -51,7 +51,8 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     private val sentryTrade = environment.trades.get(SentryTrade.Factory::class.java).key
     private val daemonReady = CompletableDeferred<Daemon>()
-    private val containers = EngineContainerHost(sentryTrade, daemonReady, scope)
+    private val containers =
+        EngineContainerHost(applicationContext, sentryTrade, daemonReady, scope)
     private val started = AtomicBoolean(false)
 
     // Keeps dockerd and its containers running while Boss restarts.

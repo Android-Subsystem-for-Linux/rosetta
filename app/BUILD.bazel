@@ -68,6 +68,7 @@ _APP_DEPS = [
     "//runtime/core/android",
     "//runtime/display/android",
     "//runtime/display/android:activity_uniffi",
+    "//runtime/tpm/android",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_appcompat_appcompat",
@@ -241,6 +242,8 @@ _NATIVE_LIBS = {
     "//framework/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//framework/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
     "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl.foundation.so",
+    "//framework/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
+    "//framework/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
     "//framework/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//framework/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
     "//framework/oboe:liboboe_so": "arm64-v8a/liboboe.so",
@@ -257,6 +260,7 @@ _NATIVE_LIBS = {
     "//runtime/display/native:asl_display_so": "arm64-v8a/libasl.display.so",
     "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
     "//runtime/core/shim:libshim_so": "arm64-v8a/libasl.core.shim.so",
+    "//runtime/tpm/native:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
 }
 
 erofs_image(
@@ -296,8 +300,10 @@ _COMPRESSED_ASSET_FILES = {
     "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
     "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
     "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
+    "@libtpms//:LICENSE": "licenses/tpm/libtpms-LICENSE.txt",
     "@libyuv//:LICENSE": "licenses/display/libyuv-LICENSE.txt",
     "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
+    "@openssl//:LICENSE.txt": "licenses/tpm/openssl-LICENSE.txt",
     "@zstd//:LICENSE": "licenses/core/zstd-LICENSE.txt",
 }
 
@@ -472,6 +478,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
@@ -482,6 +489,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
@@ -491,6 +499,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )
@@ -500,6 +509,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
 )

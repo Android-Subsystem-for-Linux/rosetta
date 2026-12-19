@@ -2,7 +2,10 @@ package com.github.asl.rosetta.arcane
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
 import android.webkit.CookieManager
+import androidx.core.util.AtomicFile
 import com.github.asl.binder.BinderRpc
 import com.github.asl.process.Boss
 import com.github.asl.rosetta.R
@@ -261,15 +264,31 @@ class ArcaneBootstrap @Inject constructor(
             ensureImageLoaded(connection.docker, config.bundled, onStatus, onProgress)
         }
         onStatus(R.string.status_starting_dashboard)
-        ensureArcaneContainer(
-            connection.docker,
-            inspected,
-            config.bundled.imageRef,
-            connection.socketPath,
-            config.projectsDir,
-            config.secrets,
-        )
-        awaitArcaneHealth(connection.docker)
+        val secretsDir = ensureSecretsDir()
+        val alreadyRunning = inspected?.let {
+            it.config?.image == config.bundled.imageRef &&
+                it.config.labels[LABEL_ARCANE] == "true" &&
+                it.state?.running == true
+        } == true
+        if (alreadyRunning) {
+            awaitArcaneHealth(connection.docker)
+            return Session(connection, config.secrets, requestHttpClient)
+        }
+        stageSecretFiles(secretsDir, config.secrets)
+        try {
+            ensureArcaneContainer(
+                connection.docker,
+                inspected,
+                config.bundled.imageRef,
+                connection.socketPath,
+                config.projectsDir,
+                secretsDir.canonicalPath,
+                config.secrets,
+            )
+            awaitArcaneHealth(connection.docker)
+        } finally {
+            wipeSecretFiles(secretsDir)
+        }
         return Session(connection, config.secrets, requestHttpClient)
     }
 
@@ -334,12 +353,43 @@ class ArcaneBootstrap @Inject constructor(
         }
     }
 
+    private fun ensureSecretsDir(): File {
+        val dir = File(appContext.dataDir, "run/arcane-secrets")
+        check(dir.isDirectory || dir.mkdirs()) { "Cannot create secrets dir ${dir.path}" }
+        Os.chmod(dir.path, OsConstants.S_IRWXU)
+        return dir
+    }
+
+    private fun stageSecretFiles(dir: File, secrets: ArcaneCredentials.Secrets) {
+        writeSecretFile(File(dir, SECRET_FILE_ENCRYPTION_KEY), secrets.encryptionKey)
+        writeSecretFile(File(dir, SECRET_FILE_ADMIN_PASSWORD), secrets.password)
+    }
+
+    private fun writeSecretFile(file: File, value: String) {
+        val atomicFile = AtomicFile(file)
+        val stream = atomicFile.startWrite()
+        try {
+            Os.fchmod(stream.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+            stream.write(value.toByteArray(Charsets.UTF_8))
+            atomicFile.finishWrite(stream)
+        } catch (error: Throwable) {
+            atomicFile.failWrite(stream)
+            throw error
+        }
+    }
+
+    private fun wipeSecretFiles(dir: File) {
+        File(dir, SECRET_FILE_ENCRYPTION_KEY).delete()
+        File(dir, SECRET_FILE_ADMIN_PASSWORD).delete()
+    }
+
     private fun ensureArcaneContainer(
         docker: DockerSocketClient,
         inspected: ContainerInspect?,
         imageRef: String,
         socketPath: String,
         projectsDir: String,
+        secretsHostDir: String,
         secrets: ArcaneCredentials.Secrets,
     ) {
         var needsCreate = inspected == null
@@ -366,7 +416,13 @@ class ArcaneBootstrap @Inject constructor(
         }
 
         if (needsCreate) {
-            val spec = buildContainerSpec(imageRef, socketPath, projectsDir, secrets)
+            val spec = buildContainerSpec(
+                imageRef,
+                socketPath,
+                projectsDir,
+                secretsHostDir,
+                secrets,
+            )
             val created = docker.postJson("/containers/create?name=$CONTAINER_NAME", spec)
             check(created.code == 201) {
                 "Creating Arcane container failed (${created.code}): ${created.body}"
@@ -394,6 +450,7 @@ class ArcaneBootstrap @Inject constructor(
         imageRef: String,
         socketPath: String,
         projectsDir: String,
+        secretsHostDir: String,
         secrets: ArcaneCredentials.Secrets,
     ): String {
         val portKey = "$ARCANE_PORT/tcp"
@@ -408,9 +465,10 @@ class ArcaneBootstrap @Inject constructor(
                 "ARCANE_PORT=$ARCANE_PORT",
                 "ARCANE_ENVIRONMENT=production",
                 "ARCANE_IN_CONTAINER=true",
-                "ARCANE_ENCRYPTION_KEY=${secrets.encryptionKey}",
+                "ARCANE_ENCRYPTION_KEY_FILE=$CONTAINER_SECRETS_DIR/$SECRET_FILE_ENCRYPTION_KEY",
                 "ARCANE_DEFAULT_ADMIN_USERNAME=${secrets.username}",
-                "ARCANE_DEFAULT_ADMIN_PASSWORD=${secrets.password}",
+                "ARCANE_DEFAULT_ADMIN_PASSWORD_FILE=" +
+                    "$CONTAINER_SECRETS_DIR/$SECRET_FILE_ADMIN_PASSWORD",
                 "ARCANE_PROJECTS_DIRECTORY=$projectsDir",
                 "ARCANE_UPDATE_CHECK_ENABLED=false",
                 "ARCANE_ANALYTICS_ENABLED=false",
@@ -425,11 +483,12 @@ class ArcaneBootstrap @Inject constructor(
                     "$socketPath:/var/run/docker.sock",
                     "rosetta-ui-data:/app/data",
                     "$projectsDir:$projectsDir",
+                    "$secretsHostDir:$CONTAINER_SECRETS_DIR:ro",
                 ),
                 portBindings = mapOf(
                     portKey to listOf(HostPortBinding("127.0.0.1", ARCANE_PORT.toString())),
                 ),
-                restartPolicy = RestartPolicySpec("unless-stopped"),
+                restartPolicy = RestartPolicySpec("no"),
             ),
         )
         return JSON.encodeToString(spec)
@@ -511,6 +570,9 @@ class ArcaneBootstrap @Inject constructor(
         private const val CONTAINER_NAME = "rosetta-ui"
         private const val LABEL_ARCANE = "com.getarcaneapp.arcane"
         private const val LABEL_ARCANE_UPDATER = "com.getarcaneapp.arcane.updater"
+        private const val CONTAINER_SECRETS_DIR = "/run/secrets"
+        private const val SECRET_FILE_ENCRYPTION_KEY = "encryption_key"
+        private const val SECRET_FILE_ADMIN_PASSWORD = "admin_password"
         private const val IMAGE_META_ASSET = "ui-image.json"
         private const val IMAGE_TAR_ASSET = "ui-image.tar"
         private const val HEALTH_LIVENESS_INTERVAL = 100

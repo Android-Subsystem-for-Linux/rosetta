@@ -8,6 +8,7 @@ go_library(
         "buildkit_spec.go",
         "config.go",
         "containerfs.go",
+        "destroy_watcher.go",
         "differ.go",
         "engine.go",
         "exec.go",
@@ -120,6 +121,7 @@ go_test(
         "network_test.go",
         "pty_test.go",
         "task_test.go",
+        "tpm_test.go",
     ],
     embed = [":engine"],
     target_compatible_with = [

@@ -1,0 +1,23 @@
+[package]
+name = "asl-tpm"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_tpm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+asl-abi-tpm = { path = "../../../contracts/abi/tpm" }
+asl-libtpms = { path = "../../../framework/libtpms" }
+log = "0.4"
+rustix = { version = "1", features = ["event", "fs", "net"] }
+thiserror = "2"
+tpm2-protocol = "1.7"
+zerocopy = { version = "0.8", features = ["derive"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }

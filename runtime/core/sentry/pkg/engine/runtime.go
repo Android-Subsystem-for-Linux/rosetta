@@ -154,6 +154,9 @@ const (
 	displayAnnotation             = "dev.asl.display"
 	displayVulkanDriverAnnotation = "dev.asl.display.vulkan-driver"
 	virtgpuSocketAnnotation       = "dev.asl.virtgpu.socket"
+	tpmAnnotation                 = "dev.asl.tpm"
+	tpmNameAnnotation             = "dev.asl.tpm.name"
+	tpmSocketAnnotation           = "dev.asl.tpm.socket"
 	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + assets.XDGRuntimeMount
 	guestGraphicsLibraryDir       = assets.OptMountPath + "/graphics/lib"
 )
@@ -171,7 +174,10 @@ const (
 //   - dev.asl.display=true: bind-mounts the per-container DisplayTrade agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, and injects default display
-//     environment variables.
+//     environment variables;
+//   - dev.asl.tpm=true: prepares the per-container TpmTrade socket directory
+//     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
+//     dev.asl.tpm.name selects a named persistent TPM state).
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
@@ -199,6 +205,9 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureDisplay(&spec, dataDir, container, shared.netPID != 0); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureTpm(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
@@ -362,6 +371,71 @@ func validateVulkanDriverPath(path string) error {
 	return nil
 }
 
+// tpmSocketDir derives the deterministic short host directory matching
+// sys.tpm.TpmPaths.socketDirectory so `<dir>/tpm` stays well below Linux's
+// 108-byte sun_path limit.
+func tpmSocketDir(dataDir, container string) string {
+	sum := sha256.Sum256([]byte(container))
+	return filepath.Join(dataDir, "run", "tpm", hex.EncodeToString(sum[:8]))
+}
+
+func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
+	stateName, hasName := spec.Annotations[tpmNameAnnotation]
+	value, ok := spec.Annotations[tpmAnnotation]
+	if !ok || value == "false" {
+		if hasName {
+			return fmt.Errorf("%s requires %s=true", tpmNameAnnotation, tpmAnnotation)
+		}
+		return nil
+	}
+	if value != "true" {
+		return fmt.Errorf("invalid %s annotation %q", tpmAnnotation, value)
+	}
+	if hasName {
+		if err := validateTpmName(stateName); err != nil {
+			return fmt.Errorf("invalid %s annotation %q: %w", tpmNameAnnotation, stateName, err)
+		}
+	}
+	if isSubcontainer {
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", tpmAnnotation, errdefs.ErrNotImplemented)
+	}
+	if dataDir == "" || container == "" {
+		return fmt.Errorf("%s requested without host data directory or container ID", tpmAnnotation)
+	}
+	parentDir := filepath.Join(dataDir, "run", "tpm")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return fmt.Errorf("creating tpm parent directory %s: %w", parentDir, err)
+	}
+	dir := tpmSocketDir(dataDir, container)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating tpm directory %s: %w", dir, err)
+	}
+	if _, ok := spec.Annotations[tpmSocketAnnotation]; !ok {
+		spec.Annotations[tpmSocketAnnotation] = filepath.Join(dir, "tpm")
+	}
+	return nil
+}
+
+func validateTpmName(name string) error {
+	if len(name) == 0 || len(name) > 64 {
+		return fmt.Errorf("name length must be 1..64")
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("name must not be '.' or '..'")
+	}
+	for i := range len(name) {
+		c := name[i]
+		isValid := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !isValid {
+			return fmt.Errorf("name contains unsupported character %q", c)
+		}
+	}
+	return nil
+}
+
 func applyDisplayEnv(proc *specs.Process) {
 	if !hasEnvKey(proc.Env, "XDG_RUNTIME_DIR") {
 		proc.Env = append(proc.Env, guestXdgRuntimeDirEnv)
@@ -491,6 +565,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	t.cleanupCheckpoint()
 	if rt.dataDir != "" {
 		_ = os.RemoveAll(displaySocketDir(rt.dataDir, t.container))
+		_ = os.RemoveAll(tpmSocketDir(rt.dataDir, t.container))
 	}
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,

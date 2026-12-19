@@ -12,7 +12,7 @@ flowchart TB
     Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
     Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
     Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
-    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · /dev/dri/* · /dev/input/event0..3 · /dev/video0"]
+    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · /dev/dri/* · /dev/input/event0..3 · /dev/video0 · /dev/tpm*"]
 ```
 
 ## 根挂载

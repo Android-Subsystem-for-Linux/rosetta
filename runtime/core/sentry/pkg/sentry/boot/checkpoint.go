@@ -12,6 +12,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -103,6 +104,12 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	k.Pause()
 	k.ReceiveTaskStates()
 	defer k.Unpause()
+	if r.vtpmDev != nil {
+		if err := r.vtpmDev.PrepareCheckpoint(); err != nil {
+			return fmt.Errorf("boot: 保存 TPM 状态: %w", err)
+		}
+		defer r.vtpmDev.ClearCheckpointSnapshot()
+	}
 	stateFile, err := statefile.NewWriter(w, nil, header)
 	if err != nil {
 		return fmt.Errorf("boot: checkpoint statefile: %w", err)
@@ -208,8 +215,17 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		}
 	}()
 	var decorfsType *decorfs.FilesystemType
-	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, resources, &decorfsType); err != nil {
+	var vtpmDev *vtpm.Device
+	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, opts.tpmSocket, resources, &decorfsType, &vtpmDev); err != nil {
 		return nil, err
+	}
+	defer func() {
+		if resultErr != nil && vtpmDev != nil {
+			vtpmDev.Close()
+		}
+	}()
+	if opts.tpmSocket != "" && vtpmDev == nil {
+		return nil, fmt.Errorf("boot: checkpoint 镜像不含 TPM 设备，无法启用 dev.asl.tpm")
 	}
 	userNS := k.RootUserNamespace()
 	rootCreds, taskCreds, err := containerCredentials(spec, userNS)
@@ -264,6 +280,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
+		vtpmDev: vtpmDev,
 		dataDir: dataDir, resourceMount: resourceMount,
 		decorfs: decorfsType, sources: sources,
 		staged: true, restored: true,
@@ -295,7 +312,7 @@ func findContainerInit(root *kernel.PIDNamespace, id string) *kernel.ThreadGroup
 }
 
 // load reconnects process-local resources before starting restored tasks.
-func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir string, resources assets.Resources, decorfsType **decorfs.FilesystemType) error {
+func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir, tpmSocket string, resources assets.Resources, decorfsType **decorfs.FilesystemType, vtpmDev **vtpm.Device) error {
 	id := i.Metadata[metadataContainer]
 	count := len(stdio)
 	if terminal {
@@ -330,6 +347,7 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 	})
 	ctx = decorfs.WithRestore(ctx, dataDir, decorfsType)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
+	ctx = vtpm.WithRestore(ctx, tpmSocket, vtpmDev)
 	clocks := sentrytime.NewCalibratedClocks(false)
 	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {
 		return fmt.Errorf("boot: 加载内核: %w", stateCause(err))

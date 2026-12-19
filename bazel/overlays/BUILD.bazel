@@ -23,6 +23,8 @@ exports_files([
     "kishonti_gfxbench.BUILD.bazel",
     "libdrm.BUILD.bazel",
     "libsndfile.BUILD.bazel",
+    "libtpms.BUILD.bazel",
+    "libyuv.BUILD.bazel",
     "linkernsbypass.BUILD.bazel",
     "linux_ntsync.BUILD.bazel",
     "mesa_linux_vulkan.BUILD.frag",

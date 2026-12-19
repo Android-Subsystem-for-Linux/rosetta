@@ -30,6 +30,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
 )
 
 // containerMountContext scopes namespace-sensitive mounts (/proc, /dev/mqueue)
@@ -186,14 +187,20 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 }
 
 func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
-	if !r.virtgpuEnabled || r.virtgpuDev == nil {
+	hasGPU := r.virtgpuEnabled && r.virtgpuDev != nil
+	if !hasGPU && r.vtpmDev == nil {
 		return nil
 	}
 	custom := &sys.CustomSysfs{}
-	r.virtgpuDev.PopulateSysfs(custom)
-	vinput.PopulateSysfs(custom)
-	if r.videoEnabled {
-		v4l2.PopulateSysfs(custom)
+	if hasGPU {
+		r.virtgpuDev.PopulateSysfs(custom)
+		vinput.PopulateSysfs(custom)
+		if r.videoEnabled {
+			v4l2.PopulateSysfs(custom)
+		}
+	}
+	if r.vtpmDev != nil {
+		r.vtpmDev.PopulateSysfs(custom)
 	}
 	return custom
 }
@@ -326,7 +333,7 @@ func (r *Runtime) mountRootFor(
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
 	// shadow the pre-populated libudev device database entries.
-	if r.virtgpuEnabled {
+	if r.virtgpuEnabled || r.vtpmDev != nil {
 		if err := r.mountUdevData(ctx, mns); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
@@ -390,7 +397,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 		return fmt.Errorf("boot: 创建 %s: %w", udevDataDir, err)
 	}
 	createdTags := map[string]struct{}{}
-	for name, content := range udevDataEntries(r.videoEnabled) {
+	for name, content := range udevDataEntries(r.virtgpuEnabled, r.videoEnabled, r.vtpmDev) {
 		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content); err != nil {
 			return fmt.Errorf("boot: 写入 udev 条目 %s: %w", name, err)
 		}
@@ -419,39 +426,46 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 	return nil
 }
 
-func udevDataEntries(videoEnabled bool) map[string]string {
-	entries := map[string]string{
-		fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.CardMinor): "I:1000000\n" +
+func udevDataEntries(virtgpuEnabled, videoEnabled bool, tpmDev *vtpm.Device) map[string]string {
+	entries := make(map[string]string)
+	if virtgpuEnabled {
+		entries[fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.CardMinor)] = "I:1000000\n" +
 			"E:ID_SEAT=seat0\n" +
 			"E:ID_FOR_SEAT=drm-platform-virtio_gpu\n" +
 			"E:ID_PATH=platform-virtio_gpu\n" +
 			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
 			"E:DEVTYPE=drm_minor\n" +
 			"G:seat\nG:master-of-seat\nG:uaccess\n" +
-			"Q:seat\nQ:master-of-seat\nQ:uaccess\n",
-		fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.RenderMinor): "I:1000000\n" +
+			"Q:seat\nQ:master-of-seat\nQ:uaccess\n"
+		entries[fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.RenderMinor)] = "I:1000000\n" +
 			"E:ID_SEAT=seat0\n" +
 			"E:ID_PATH=platform-virtio_gpu\n" +
 			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
 			"E:DEVTYPE=drm_minor\n" +
-			"G:uaccess\nQ:uaccess\n",
-		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevTouch): "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
-		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevKeyboard): "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
-		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevRelMouse): "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
-		fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse): "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n",
-	}
-	if videoEnabled {
-		entries[fmt.Sprintf("c%d:%d", v4l2.CharMajor, v4l2.VideoMinor)] = "I:1000000\n" +
-			"E:ID_V4L_VERSION=2\nE:ID_V4L_PRODUCT=ASL Video Decoder\n" +
 			"G:uaccess\nQ:uaccess\n"
+		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevTouch)] = "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevKeyboard)] = "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevRelMouse)] = "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse)] = "I:1000000\n" +
+			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+		if videoEnabled {
+			entries[fmt.Sprintf("c%d:%d", v4l2.CharMajor, v4l2.VideoMinor)] = "I:1000000\n" +
+				"E:ID_V4L_VERSION=2\nE:ID_V4L_PRODUCT=ASL Video Decoder\n" +
+				"G:uaccess\nQ:uaccess\n"
+		}
+	}
+	if tpmDev != nil {
+		entries[fmt.Sprintf("c%d:%d", vtpm.RawMajor, vtpm.RawMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"
+		if rmMajor := tpmDev.RMMajor(); rmMajor != 0 {
+			entries[fmt.Sprintf("c%d:%d", rmMajor, vtpm.RMMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"
+		}
 	}
 	return entries
 }

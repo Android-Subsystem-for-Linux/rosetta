@@ -29,7 +29,8 @@ flowchart TB
 ## 网络与宿主机接入
 
 - **容器出网与端口发布**：guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 无法访问仅监听 Android 回环的服务，但能访问设备局域网地址上的服务。`runsc`/网关发布端口缺省监听 `127.0.0.1`（设备上的任意 App 可连入）；Docker Engine 自身缺省监听 `0.0.0.0`（及 `[::]`），仅在 Rosetta App 启动后由 `DashboardStartupTasks` 自动向 `daemon.json` 写入 `"ip": "127.0.0.1"` 收敛至回环（未打开 App 直接用 `devtools docker` 或手动移除该字段时，未指定宿主 IP 的 `-p` 会暴露到局域网）。机制见[容器网络](../subsystems/kernel/network.md)。
-- **内置 Arcane WebUI（`127.0.0.1:3552`）**：仅监听本机回环地址，本机其他 App 虽可发起 TCP 连接，但需要 `files/arcane-secrets.json` 中的随机管理员凭据认证，且 `window.rosettaBridge` 仅对内置 WebView 内的本机同源开放。
+- **内置 Arcane WebUI（`127.0.0.1:3552`）**：仅监听本机回环地址，本机其他 App 虽可发起 TCP 连接，但需要管理员凭据认证，且 `window.rosettaBridge` 仅对内置 WebView 内的本机同源开放。本地随机管理员密码与加密密钥由 AndroidKeyStore 硬件 TEE 密钥（`asl.rosetta.arcane.secrets.v1`）通过 `KeyStoreEnvelope` AES-256-GCM 静态加密保存在 `files/arcane-secrets.enc`（不入自动备份与设备迁移）；启动 `rosetta-ui` 时改为经临时只读绑定目录 `<dataDir>/run/arcane-secrets/ -> /run/secrets:ro` 配合 `ARCANE_*_FILE` 注入，避免明文落入 Docker 容器配置与 `docker inspect` 环境变量，并在 `/api/health` 就绪（或异常退出）后立即清除临时文件。
+- **容器虚拟 TPM 2.0（`dev.asl.tpm=true`）**：各容器的软件 TPM 2.0 持久状态（`tpm/{c,n}/<hex32>/`）与内嵌在 `checkpoint.img` 中的热快照状态均由 AndroidKeyStore 硬件 TEE 包装密钥以 AES-256-GCM 静态加密保护，且不随 Android 备份导出；但由于所有 Employee 共用同一普通应用 UID，若恶意负载突破 DBT 或宿主原生代码取得同 UID 执行权，仍可直接访问同一应用的 AndroidKeyStore 别名，因此该机制定位为静态密钥保护与标准 TPM 2.0 接口，而非同 UID 提权隔离边界。详见[虚拟 TPM 2.0](../subsystems/kernel/tpm.md)。
 - **宿主机工具与 Docker API**：Docker API [隧道](../subsystems/engine/overview.md#docker-api)按 `SO_PEERCRED`、`:boss` 的导出 `DevToolsProvider` 按 `Binder.getCallingUid()` 均仅放行 App UID、root（0）与 shell UID（2000），且每条 `adb reverse` h2c gRPC 流要求一次性随机令牌 `x-asl-token` 鉴权。能用 adb 连接设备的人即可完全控制 dockerd 与所有容器，信任边界等同本机 Docker 的 `docker` 组。
 
 ## 拒绝表

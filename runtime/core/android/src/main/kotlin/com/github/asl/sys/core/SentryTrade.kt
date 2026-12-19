@@ -13,6 +13,7 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.tpm.TpmArguments
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
 import com.github.asl.process.Trade
@@ -150,6 +151,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
         var created: NativeSentry? = null
         var displayEmployeeId: EmployeeId? = null
+        var tpmEmployeeId: EmployeeId? = null
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
@@ -166,6 +168,21 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                     ),
                 )
                 displayEmployeeId = spawned.id
+                children.retainAuxiliary(spawned.employee)
+            }
+            val tpmArg = resolveTpmArgument(arguments.containerId, arguments.specJson)
+            if (tpmArg != null) {
+                val tpmFactory = checkNotNull(
+                    environment.trades.find(TPM_TRADE),
+                ) { "TPM trade unavailable for dev.asl.tpm=true" }
+                val spawned = bossHost.spawn(
+                    EmployeeRequest(
+                        tpmFactory.key,
+                        tpmArg,
+                        name = "tpm:${arguments.containerId}",
+                    ),
+                )
+                tpmEmployeeId = spawned.id
                 children.retainAuxiliary(spawned.employee)
             }
             Seq.setContext(applicationContext)
@@ -191,6 +208,9 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             withContext(NonCancellable) {
                 runCatching { created?.stop() }.onFailure {}
                 displayEmployeeId?.let { id ->
+                    runCatching { bossHost.stop(id) }.onFailure {}
+                }
+                tpmEmployeeId?.let { id ->
                     runCatching { bossHost.stop(id) }.onFailure {}
                 }
             }
@@ -254,7 +274,10 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         private const val TAG = "AslSentry"
         internal const val DISPLAY_ANNOTATION = "dev.asl.display"
         internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.asl.display.vulkan-driver"
+        internal const val TPM_ANNOTATION = "dev.asl.tpm"
+        internal const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
         private val DISPLAY_TRADE = TradeKey("display")
+        private val TPM_TRADE = TradeKey("tpm")
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         internal fun resolveDisplayArgument(
@@ -272,6 +295,20 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 return null
             }
             return DisplayArguments(containerId, driverPath)
+        }
+
+        internal fun resolveTpmArgument(containerId: String, specJson: String): TpmArguments? {
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            val annotations = spec.annotations ?: return null
+            val stateName = annotations[TPM_NAME_ANNOTATION]
+            val enabled = annotations[TPM_ANNOTATION] == "true"
+            if (!enabled) {
+                require(stateName == null) {
+                    "$TPM_NAME_ANNOTATION requires $TPM_ANNOTATION=true"
+                }
+                return null
+            }
+            return TpmArguments(containerId, stateName)
         }
     }
 }

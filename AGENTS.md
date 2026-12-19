@@ -10,6 +10,7 @@
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Boss/Employee 框架（`framework/process/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/common/`）、宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/activity-native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |
+| [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/native/`、`runtime/tpm/android/`、`framework/libtpms/`）与 Sentry `/dev/tpm*` 桥接 |
 | [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 组织 fork 子模块：gVisor、Docker Engine 系列、Arcane 与图形栈 |
@@ -33,7 +34,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display}/`；跨组件二进制/线协议 ABI 只在 `contracts/abi/{shim,hosted,netring,executor,kms,video,input,agent}/`；`decorfs/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
+- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display,tpm}/`；跨组件二进制/线协议 ABI 只在 `contracts/abi/{shim,hosted,netring,executor,kms,video,input,agent,tpm}/`；`decorfs/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
 
 ### 构建与依赖
 
@@ -59,7 +60,7 @@
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
-- **内部与对外命名边界**：`ASL`（Android-Subsystem-for-Linux）是组织与全部内部子系统、框架、契约及开发工具名称；`Rosetta` 是构建在 ASL 之上的旗舰 App 对外产品名，不向普通 App 用户暴露 `asl`。具体划界：组织包前缀 `com.github.asl.*`（`framework/`、`runtime/`、`devtools/` 为 `com.github.asl.*`，App 为 `com.github.asl.rosetta`）、guest 全部表面、宿客自研原生库与 Rust crate（Rust crate `asl_*`；宿客自研 `.so` 统一采用 `libasl.<domain>[.<component>].so` 点分风格：宿主 `libasl.foundation.so`、`libasl.core.shim.so`、`libasl.audio.so`、`libasl.display.so`、`libasl.display.activity.so`，客体 `libasl.graphics.egl.so`、`libasl.graphics.gbm.so`、`libasl.graphics.vulkan.so`；`libgojni.so` 受 `x/mobile` `Seq.java` 约束、`asl_drv_video.so` 受 `libva` `LIBVA_DRIVER_NAME` 约定约束保持原名）、C/C++ 内部符号与线程名（`ASL_*`、`asl-*`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.*`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与宿主机 DevTools CLI（`~/.asl/docker.sock`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/Compose 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`window.rosettaBridge`、`--rosetta-*`）及外部 Git 坐标（仓库名、`go.mod` 路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
+- **内部与对外命名边界**：`ASL`（Android-Subsystem-for-Linux）是组织与全部内部子系统、框架、契约及开发工具名称；`Rosetta` 是构建在 ASL 之上的旗舰 App 对外产品名，不向普通 App 用户暴露 `asl`。具体划界：组织包前缀 `com.github.asl.*`（`framework/`、`runtime/`、`devtools/` 为 `com.github.asl.*`，App 为 `com.github.asl.rosetta`）、guest 全部表面、宿客自研原生库与 Rust crate（Rust crate `asl_*`；宿客自研 `.so` 统一采用 `libasl.<domain>[.<component>].so` 点分风格：宿主 `libasl.foundation.so`、`libasl.core.shim.so`、`libasl.audio.so`、`libasl.display.so`、`libasl.display.activity.so`、`libasl.tpm.so`，客体 `libasl.graphics.egl.so`、`libasl.graphics.gbm.so`、`libasl.graphics.vulkan.so`；`libgojni.so` 受 `x/mobile` `Seq.java` 约束、`asl_drv_video.so` 受 `libva` `LIBVA_DRIVER_NAME` 约定约束保持原名）、C/C++ 内部符号与线程名（`ASL_*`、`asl-*`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.*`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与宿主机 DevTools CLI（`~/.asl/docker.sock`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/Compose 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`window.rosettaBridge`、`--rosetta-*`）及外部 Git 坐标（仓库名、`go.mod` 路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
 - **构建基础设施通用命名**：构建系统与工具脚本是服务于项目的通用基础设施——包括 `bazel/` 下的平台、工具链、Bzlmod 扩展与仓库名、Starlark 规则及辅助脚本、CI 工作流配置、构建期环境变量与临时目录前缀——统一按职责采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`、`GOLANGCI_DRIVER_*`），不得在通用构建脚本与规则中硬编码 `rosetta` 或 `asl`。项目与产物的专有名称（如根 `MODULE.bazel` 模块名、Android `namespace`/`applicationId`、最终产出的 `.so`/资产/OCI 镜像名或业务 Go build tag）由具体业务目标作为显式参数传入。
 
 ### 安全与性能

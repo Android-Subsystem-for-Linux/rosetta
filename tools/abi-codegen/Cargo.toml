@@ -10,4 +10,5 @@ anyhow = "1.0"
 asl-abi-input = { path = "../../contracts/abi/input" }
 asl-abi-kms = { path = "../../contracts/abi/kms" }
 asl-abi-shim = { path = "../../contracts/abi/shim" }
+asl-abi-tpm = { path = "../../contracts/abi/tpm" }
 asl-abi-video = { path = "../../contracts/abi/video" }

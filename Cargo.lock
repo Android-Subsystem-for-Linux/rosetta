@@ -10,6 +10,7 @@ dependencies = [
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-shim",
+ "asl-abi-tpm",
  "asl-abi-video",
 ]
 
@@ -154,6 +155,13 @@ dependencies = [
 
 [[package]]
 name = "asl-abi-shim"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-abi-tpm"
 version = "0.1.0"
 dependencies = [
  "zerocopy",
@@ -307,6 +315,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-libtpms"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "rust-build-support",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "asl-libyuv"
 version = "0.1.0"
 dependencies = [
@@ -345,6 +362,21 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "rust-build-support",
+]
+
+[[package]]
+name = "asl-tpm"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "asl-abi-tpm",
+ "asl-libtpms",
+ "log",
+ "rustix",
+ "thiserror 2.0.21",
+ "tpm2-protocol",
+ "uniffi",
+ "zerocopy",
 ]
 
 [[package]]
@@ -738,6 +770,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bf3c259d255ca70051b30e2e95b5446cdb8949ac4cd22c0d7fd634d89f568e2"
 dependencies = [
  "log",
+ "regex",
 ]
 
 [[package]]
@@ -1879,6 +1912,12 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "tpm2-protocol"
+version = "1.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d992538c871d4ba89937b528ff95efb9319fa5915cd3b51c4199acbd9852874e"
 
 [[package]]
 name = "uds_windows"

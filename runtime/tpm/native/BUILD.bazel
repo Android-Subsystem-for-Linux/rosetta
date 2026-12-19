@@ -1,0 +1,96 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_COMMON_DEPS = [
+    "//contracts/abi/tpm:asl_abi_tpm",
+    "//framework/libtpms:asl_libtpms",
+    "@crates//:log",
+    "@crates//:rustix",
+    "@crates//:thiserror",
+    "@crates//:tpm2-protocol",
+    "@crates//:zerocopy",
+]
+
+_SRCS = glob(["src/**/*.rs"])
+
+rust_shared_library(
+    name = "asl_tpm",
+    srcs = _SRCS,
+    compile_data = ["Cargo.toml"],
+    crate_name = "asl_tpm",
+    edition = "2024",
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.tpm.so",
+        "-Clink-arg=-Wl,-z,defs",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + [
+        "@crates//:android_logger",
+        "@crates//:uniffi",
+    ],
+)
+
+android_elf_audit(
+    name = "libasl_tpm_so",
+    out = "libasl.tpm.so",
+    elf = ":asl_tpm",
+    extra_providers = [
+        "//framework/libtpms:libcrypto_so",
+        "//framework/libtpms:libtpms_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_tpm_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//runtime/tpm/android:__pkg__"],
+)
+
+rust_library(
+    name = "asl_tpm_host",
+    srcs = _SRCS,
+    crate_name = "asl_tpm",
+    edition = "2024",
+    deps = _COMMON_DEPS,
+)
+
+rust_test(
+    name = "tpm_host_test",
+    crate = ":asl_tpm_host",
+    deps = _COMMON_DEPS,
+)
+
+rust_clippy_test(
+    name = "tpm_clippy_host_test",
+    targets = [
+        ":asl_tpm_host",
+        ":tpm_host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "tpm_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_tpm"],
+)

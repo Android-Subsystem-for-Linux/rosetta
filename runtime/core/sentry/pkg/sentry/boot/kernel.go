@@ -15,6 +15,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -109,6 +110,7 @@ type Runtime struct {
 	paused         bool
 	virtgpuDev     *virtgpu.Device
 	vinputHub      *vinput.Hub
+	vtpmDev        *vtpm.Device
 	subs           map[string]*containerState // protected by mu
 	kernelIO       kernelIO
 	blockProfile   sync.Mutex
@@ -186,6 +188,7 @@ type kernelOptions struct {
 	allowSUID        bool
 	multiContainer   bool
 	virtgpuSocket    string
+	tpmSocket        string
 	network          networkConfig
 }
 
@@ -237,6 +240,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	}
 	if raw, ok := spec.Annotations["dev.asl.virtgpu.socket"]; ok {
 		opts.virtgpuSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.tpm.socket"]; ok {
+		opts.tpmSocket = raw
 	}
 	return opts, nil
 }
@@ -341,7 +347,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 			videoSocket = filepath.Join(dir, "video")
 		}
 	}
-	formats, gpuDev, inputHub, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, kmsSocket, inputSocket, videoSocket)
+	formats, gpuDev, inputHub, tpmDev, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, kmsSocket, inputSocket, videoSocket, opts.tpmSocket)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -371,6 +377,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		graphicsCaps: hostCaps,
 		virtgpuDev:   gpuDev,
 		vinputHub:    inputHub,
+		vtpmDev:      tpmDev,
 		dataDir:      dataDir,
 		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
@@ -450,6 +457,10 @@ func (r *Runtime) Close() {
 		if r.virtgpuDev != nil {
 			r.virtgpuDev.Close()
 			r.virtgpuDev = nil
+		}
+		if r.vtpmDev != nil {
+			r.vtpmDev.Close()
+			r.vtpmDev = nil
 		}
 		if r.resourceMount != nil {
 			r.resourceMount.DecRef(ctx)
