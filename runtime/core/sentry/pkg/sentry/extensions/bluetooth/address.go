@@ -80,6 +80,13 @@ func addrTypeFromProto(t bluetoothpb.AddressType) uint8 {
 	}
 }
 
+func peerBDAddrTypeDefault(t uint8) uint8 {
+	if t == linux.BDADDR_BREDR {
+		return linux.BDADDR_LE_PUBLIC
+	}
+	return t
+}
+
 func normalizeUUID(s string) string {
 	low := strings.ToLower(strings.TrimSpace(s))
 	if len(low) == 4 {

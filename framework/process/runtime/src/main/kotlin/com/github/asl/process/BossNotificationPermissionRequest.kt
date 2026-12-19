@@ -8,7 +8,10 @@ import androidx.annotation.ChecksSdkIntAtLeast
 import com.github.asl.foundation.RuntimePermissionRequest
 import com.google.auto.service.AutoService
 
-/** Declares Android 13+ notification permission for [BossService]'s running-status foreground service. */
+/**
+ * Declares Android 13+ notification permission for [BossService]'s running-status foreground
+ * service.
+ */
 @AutoService(RuntimePermissionRequest::class)
 class BossNotificationPermissionRequest : RuntimePermissionRequest {
     override val id: String = ID
@@ -25,7 +28,7 @@ class BossNotificationPermissionRequest : RuntimePermissionRequest {
             emptyList()
         }
 
-    override fun onResult(context: Context, granted: Map<String, Boolean>) {
+    override suspend fun onResult(context: Context, granted: Map<String, Boolean>) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             granted[Manifest.permission.POST_NOTIFICATIONS] == true
         ) {

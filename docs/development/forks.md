@@ -24,6 +24,7 @@ flowchart TB
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 | `$ORIGIN` 配置与 32 MiB 可写 GLSL 缓存分离、隐藏 EGL + GLX 1.0–1.4 桩、GLSL/SPIRV-Cross 兼容与 `GL_EXT_framebuffer_object`、热路径冗余同步查询消除、`GL_KHR_no_error` 与 `GL_ARB_buffer_storage` 门控、原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d5932aa7`） | 21 | Android Vulkan 1.1/驱动注入/AHB 共享、隔离原生 EGL 共享组、Mesa `glcpp` 与 Adreno 降级、`virtio-gpu-asg` 2 MiB 合批与对称 `eventfd` 唤醒、真 `sync_file` Out-Fence、压缩纹理直通、RGBA8 AHB 池与异步外部 YUV 围栏、端到端 GLES 3.2 与 `GL_EXT_buffer_storage`/`GL_KHR_no_error` 及客体本地符号绑定 |
 | `3rdparty/mesa` | `mesa/mesa`（`6e4a7708`） | 7 | Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj、ASG 原子语义/500 µs 纯用户态自旋/写合批与持久 `eventfd` 唤醒、Vulkan 异步重置与真 `sync_file` Out-Fence |
+| `3rdparty/ble` | `go-ble/ble`（`8c5522f`） | 3 | 核心 `ble`/`linux/att`/`linux/gatt` 零外部依赖剥离、ATT 服务端/客户端协议缺陷修复与保留显式句柄表 `NewHandleDB`、单元测试覆盖 |
 
 ---
 
@@ -136,6 +137,12 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 - **`gfxstream/guest: replace ASG sched_yield backoff with bounded userspace spin`**：将 `AddressSpaceStream::backoff()` 与 `ring_buffer.cpp` 的 `sched_yield()` 替换为 500 µs 纯用户态 `yield`/`pause` 自旋加指数 `usleep(50..1000 µs)`，消除 gVisor 内核态 `sched_yield` 风暴。
 - **`gfxstream/vulkan: export real host sync_file FDs via GFXSTREAM_ACQUIRE_SYNC`**：在 `on_vkGetFenceFdKHR` 与 `exportSyncVkToSyncobjs` 中经宿主 `vkGetFenceFdKHR` + `GFXSTREAM_ACQUIRE_SYNC(kShareableOut)` 直接获取真实内核 `sync_file`（已触发围栏本地 `DRM_IOCTL_SYNCOBJ_{TIMELINE_,}SIGNAL` 完成，无宿主支持时平滑回退 `createFence`）。
 - **`gfxstream/asg: batch Type-1 writes, deduplicate host pings, and wait on host-to-guest eventfd`**：移除 `AddressSpaceStream::writeFully` 小包路径的逐次强制 `flush()`（`writeFullyAsync` 保持及时冲刷）并将 `writeFullyLarge` 分块提至 `m_writeBufferSize / 2`（1 MiB）；在 `maybeNotifyHost` 先做 `SEQ_CST` 只读检查再原子 CAS `NEED_NOTIFY → CAN_CONSUME` 消除重入 `GFXSTREAM_CONTEXT_PING` 风暴；在 `DrmVirtGpuResource` 暴露 `waitAsgEvent()`（`DRM_IOCTL_VIRTGPU_WAIT` `flags = 0x02`）并将 `AddressSpaceStream` 500 µs 纯用户态自旋之后的 `usleep(50)` 替换为 Dekker `SEQ_CST` 持久 `eventfd` 阻塞唤醒。
+
+### `3rdparty/ble`
+
+- **`ble,linux/att: drop logxi and pkg/errors from core ble and att packages`**：移除 `ble`、`linux/att` 与 `linux/gatt` 中未维护的 `logxi` 与 `pkg/errors` 依赖，使核心 ATT/GATT 协议包实现零第三方 Go 依赖；
+- **`linux/att,linux/gatt: fix ATT protocol bugs and add handle-preserving DB`**：将 `MaxMTU` 提升至 517 并修正 `ErrInsuffResources.Error()`；新增 `WriteCommandRequest.WithoutResponse()` 与 0 字节 Write Command 支持；新增 `att.NewHandleDB([]att.AttrSpec)` 与二分查表以保留显式/稀疏句柄与显式 `0x2902` CCCD 处理器；修复 `handleReadByGroupRequest` 未按组类型过滤、`handleReadRequest`/`handleReadBlobRequest` 静态超长属性越界与忽略偏移、`handleFindByTypeValueRequest` 动态读丢值、Prepared/Execute Write 队列越界与空队列 panic、并发写加锁及 `SetExchangeMTUHandler`/`SendNotification`/`SendIndication`；修复 `att.Client` `PrepareWrite` 漏写值、`ExecuteWrite` 切片长度越界、MTU 下限/除零检查与 `Loop()` 退出唤醒；修复 `gatt.Client` 发现句柄 uint16 回绕与重复 `DiscoverProfile(true)` 重复追加，并导出 `ATT()` 与 `SetRawNotificationHandler`；
+- **`linux/att: add unit tests for server, handle DB, and client fixes`**：新增覆盖上述服务端/客户端与句柄表修复的 `-race` 单元测试。
 
 ### Arcane 构建
 

@@ -7,8 +7,6 @@ import android.os.Build
 
 /** Runtime Bluetooth permission helpers spanning Android 10 (API 29) through API 37. */
 object BluetoothPermissions {
-    const val ACTION_PERMISSIONS_UPDATED = "com.github.asl.bluetooth.PERMISSIONS_UPDATED"
-
     fun hasScanPermission(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             granted(context, Manifest.permission.BLUETOOTH_SCAN)

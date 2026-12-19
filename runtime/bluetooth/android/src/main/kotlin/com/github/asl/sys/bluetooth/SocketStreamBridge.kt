@@ -16,17 +16,18 @@ import com.github.asl.proto.bluetooth.StreamTransport
 import com.google.protobuf.ByteString
 import io.grpc.Status
 import io.grpc.StatusException
+import java.io.Closeable
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,117 +41,51 @@ internal class SocketStreamBridge(
 ) {
     private data class PendingSocket(val sessionId: String, val socket: BluetoothSocket)
 
+    private data class OpenedStream(
+        val sessionId: String,
+        val socket: BluetoothSocket,
+        val psm: Int,
+    )
+
     private val pendingAccepted = ConcurrentHashMap<String, PendingSocket>()
     private val activeListeners = ConcurrentHashMap<String, MutableSet<BluetoothServerSocket>>()
     private val activeSockets = ConcurrentHashMap<String, MutableSet<BluetoothSocket>>()
 
-    fun openStream(requests: Flow<StreamChunk>): Flow<StreamChunk> = channelFlow {
-        var openedSocket: BluetoothSocket? = null
-        var ownerSession: String? = null
-        try {
-            coroutineScope {
-                var rxJob: Job? = null
-                rxJob = launch {
-                    try {
-                        requests.collect { chunk ->
-                            when (chunk.kindCase) {
-                                StreamChunk.KindCase.OPEN -> {
-                                    if (openedSocket != null) {
-                                        throw StatusException(
-                                            Status.INVALID_ARGUMENT.withDescription(
-                                                "Duplicate open header",
-                                            ),
-                                        )
-                                    }
-                                    val hdr = chunk.open
-                                    ownerSession = hdr.sessionId
-                                    val sock = withContext(Dispatchers.IO) { connectSocket(hdr) }
-                                    openedSocket = sock
-                                    trackSocket(hdr.sessionId, sock)
-                                    send(buildReadyChunk(sock, hdr.psm))
-                                    launch(Dispatchers.IO) {
-                                        try {
-                                            pumpIncoming(sock, this@channelFlow)
-                                        } finally {
-                                            rxJob?.cancel()
-                                        }
-                                    }
-                                }
-
-                                StreamChunk.KindCase.DATA -> {
-                                    val sock = openedSocket
-                                        ?: throw StatusException(
-                                            Status.FAILED_PRECONDITION.withDescription(
-                                                "Missing open header",
-                                            ),
-                                        )
-                                    val bytes = chunk.data.toByteArray()
-                                    if (bytes.isNotEmpty()) {
-                                        withContext(Dispatchers.IO) {
-                                            sock.outputStream.write(bytes)
-                                            sock.outputStream.flush()
-                                        }
-                                    }
-                                }
-
-                                else -> Unit
-                            }
-                        }
-                    } finally {
-                        runCatching { openedSocket?.close() }.onFailure {}
-                    }
-                }
-            }
-        } finally {
-            openedSocket?.let { sock ->
-                ownerSession?.let { untrackSocket(it, sock) }
-                runCatching { sock.close() }.onFailure {}
-                Unit
-            }
+    fun openStream(requests: Flow<StreamChunk>): Flow<StreamChunk> =
+        bridgeStream(requests, StreamChunk.KindCase.OPEN, "open") { chunk ->
+            val hdr = chunk.open
+            OpenedStream(hdr.sessionId, withContext(Dispatchers.IO) { connectSocket(hdr) }, hdr.psm)
         }
-    }
 
-    @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
+    fun acceptStream(requests: Flow<StreamChunk>): Flow<StreamChunk> =
+        bridgeStream(requests, StreamChunk.KindCase.ACCEPT, "accept") { chunk ->
+            val hdr = chunk.accept
+            val pending = pendingAccepted.remove(hdr.streamId)
+                ?: throw statusError(Status.NOT_FOUND, "Unknown stream ${hdr.streamId}")
+            if (pending.sessionId != hdr.sessionId) {
+                closeQuietly(pending.socket)
+                throw statusError(Status.PERMISSION_DENIED, "Session mismatch")
+            }
+            OpenedStream(hdr.sessionId, pending.socket, 0)
+        }
+
+    @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
     fun listenStream(request: ListenRequest): Flow<IncomingStream> = flow {
         requireConnectPermission()
-        val adapter = requireAdapter()
-        val server = withContext(Dispatchers.IO) {
-            when (request.transport) {
-                StreamTransport.STREAM_TRANSPORT_L2CAP_LE -> {
-                    if (request.secure) {
-                        adapter.listenUsingL2capChannel()
-                    } else {
-                        adapter.listenUsingInsecureL2capChannel()
-                    }
-                }
-
-                StreamTransport.STREAM_TRANSPORT_RFCOMM,
-                StreamTransport.UNRECOGNIZED,
-                null,
-                -> {
-                    val uuid = UUID.fromString(request.uuid.ifBlank { SPP_UUID })
-                    val name = request.serviceName.ifBlank { "ASL Serial" }
-                    if (request.secure) {
-                        adapter.listenUsingRfcommWithServiceRecord(name, uuid)
-                    } else {
-                        adapter.listenUsingInsecureRfcommWithServiceRecord(name, uuid)
-                    }
-                }
-            }
-        }
-        val listenerSet = activeListeners.computeIfAbsent(request.sessionId) {
+        val server = withContext(Dispatchers.IO) { openServerSocket(requireAdapter(), request) }
+        val listeners = activeListeners.computeIfAbsent(request.sessionId) {
             ConcurrentHashMap.newKeySet()
         }
-        listenerSet.add(server)
+        listeners.add(server)
         try {
-            val assignedPsm = if (request.transport == StreamTransport.STREAM_TRANSPORT_L2CAP_LE) {
+            val psm = if (request.transport == StreamTransport.STREAM_TRANSPORT_L2CAP_LE) {
                 server.psm
             } else {
                 0
             }
             emit(
                 IncomingStream.newBuilder()
-                    .setReady(ListenerReady.newBuilder().setPsm(assignedPsm).build())
+                    .setReady(ListenerReady.newBuilder().setPsm(psm))
                     .build(),
             )
             while (true) {
@@ -163,71 +98,79 @@ internal class SocketStreamBridge(
                 pendingAccepted[streamId] = PendingSocket(request.sessionId, accepted)
                 val device = accepted.remoteDevice
                 val mtu = accepted.maxReceivePacketSize.takeIf { it > 0 } ?: DEFAULT_L2CAP_MTU
-                emit(
-                    IncomingStream.newBuilder()
-                        .setConnection(
-                            IncomingConnection.newBuilder()
-                                .setStreamId(streamId)
-                                .setRemoteAddress(device.address.uppercase(Locale.US))
-                                .setRemoteAddressType(AdapterMonitor.resolveAddressType(device))
-                                .setMtu(mtu)
-                                .build(),
-                        )
-                        .build(),
-                )
+                val conn = IncomingConnection.newBuilder()
+                    .setStreamId(streamId)
+                    .setRemoteAddress(device.address.uppercase(Locale.US))
+                    .setRemoteAddressType(AdapterMonitor.resolveAddressType(device))
+                    .setMtu(mtu)
+                emit(IncomingStream.newBuilder().setConnection(conn).build())
             }
         } finally {
-            listenerSet.remove(server)
-            runCatching { server.close() }.onFailure {}
+            listeners.remove(server)
+            closeQuietly(server)
         }
     }
 
-    fun acceptStream(requests: Flow<StreamChunk>): Flow<StreamChunk> = channelFlow {
-        var sock: BluetoothSocket? = null
-        var ownerSession: String? = null
+    fun releaseSession(sessionId: String) {
+        activeListeners.remove(sessionId)?.forEach(::closeQuietly)
+        activeSockets.remove(sessionId)?.forEach(::closeQuietly)
+        val stale =
+            pendingAccepted.entries.filter { it.value.sessionId == sessionId }.map { it.key }
+        stale.forEach { id -> closeQuietly(pendingAccepted.remove(id)?.socket) }
+    }
+
+    fun close() {
+        activeListeners.values.flatten().forEach(::closeQuietly)
+        activeListeners.clear()
+        activeSockets.values.flatten().forEach(::closeQuietly)
+        activeSockets.clear()
+        pendingAccepted.values.forEach { closeQuietly(it.socket) }
+        pendingAccepted.clear()
+    }
+
+    private fun bridgeStream(
+        requests: Flow<StreamChunk>,
+        headerKind: StreamChunk.KindCase,
+        headerName: String,
+        resolveHeader: suspend (StreamChunk) -> OpenedStream,
+    ): Flow<StreamChunk> = channelFlow {
+        var opened: OpenedStream? = null
         try {
             coroutineScope {
-                var rxJob: Job? = null
-                rxJob = launch {
+                launch {
+                    val readerJob = coroutineContext.job
                     try {
                         requests.collect { chunk ->
                             when (chunk.kindCase) {
-                                StreamChunk.KindCase.ACCEPT -> {
-                                    val hdr = chunk.accept
-                                    val pending = pendingAccepted.remove(hdr.streamId)
-                                        ?: throw StatusException(
-                                            Status.NOT_FOUND.withDescription(
-                                                "Unknown stream ${hdr.streamId}",
-                                            ),
-                                        )
-                                    if (pending.sessionId != hdr.sessionId) {
-                                        runCatching { pending.socket.close() }.onFailure {}
-                                        throw StatusException(
-                                            Status.PERMISSION_DENIED.withDescription(
-                                                "Session mismatch",
-                                            ),
+                                headerKind -> {
+                                    if (opened != null) {
+                                        throw statusError(
+                                            Status.INVALID_ARGUMENT,
+                                            "Duplicate $headerName header",
                                         )
                                     }
-                                    ownerSession = hdr.sessionId
-                                    sock = pending.socket
-                                    trackSocket(hdr.sessionId, pending.socket)
-                                    send(buildReadyChunk(pending.socket, 0))
+                                    val stream = resolveHeader(chunk)
+                                    opened = stream
+                                    activeSockets
+                                        .computeIfAbsent(stream.sessionId) {
+                                            ConcurrentHashMap.newKeySet()
+                                        }
+                                        .add(stream.socket)
+                                    send(buildReadyChunk(stream.socket, stream.psm))
                                     launch(Dispatchers.IO) {
                                         try {
-                                            pumpIncoming(pending.socket, this@channelFlow)
+                                            pumpIncoming(stream.socket, this@channelFlow)
                                         } finally {
-                                            rxJob?.cancel()
+                                            readerJob.cancel()
                                         }
                                     }
                                 }
 
                                 StreamChunk.KindCase.DATA -> {
-                                    val active = sock
-                                        ?: throw StatusException(
-                                            Status.FAILED_PRECONDITION.withDescription(
-                                                "Missing accept header",
-                                            ),
-                                        )
+                                    val active = opened?.socket ?: throw statusError(
+                                        Status.FAILED_PRECONDITION,
+                                        "Missing $headerName header",
+                                    )
                                     val bytes = chunk.data.toByteArray()
                                     if (bytes.isNotEmpty()) {
                                         withContext(Dispatchers.IO) {
@@ -241,72 +184,61 @@ internal class SocketStreamBridge(
                             }
                         }
                     } finally {
-                        runCatching { sock?.close() }.onFailure {}
+                        closeQuietly(opened?.socket)
                     }
                 }
             }
         } finally {
-            sock?.let { s ->
-                ownerSession?.let { untrackSocket(it, s) }
-                runCatching { s.close() }.onFailure {}
-                Unit
+            opened?.let { stream ->
+                activeSockets[stream.sessionId]?.remove(stream.socket)
+                closeQuietly(stream.socket)
             }
         }
     }
 
-    fun releaseSession(sessionId: String) {
-        activeListeners.remove(sessionId)?.forEach { runCatching { it.close() }.onFailure {} }
-        activeSockets.remove(sessionId)?.forEach { runCatching { it.close() }.onFailure {} }
-        val stale =
-            pendingAccepted.entries.filter { it.value.sessionId == sessionId }.map { it.key }
-        for (id in stale) {
-            val pending = pendingAccepted.remove(id) ?: continue
-            runCatching { pending.socket.close() }.onFailure {}
+    @SuppressLint("MissingPermission") // Caller verified BLUETOOTH_CONNECT.
+    private fun openServerSocket(
+        adapter: BluetoothAdapter,
+        request: ListenRequest,
+    ): BluetoothServerSocket = if (request.transport == StreamTransport.STREAM_TRANSPORT_L2CAP_LE) {
+        if (request.secure) {
+            adapter.listenUsingL2capChannel()
+        } else {
+            adapter.listenUsingInsecureL2capChannel()
         }
-    }
-
-    fun close() {
-        activeListeners.values.flatten().forEach { runCatching { it.close() }.onFailure {} }
-        activeListeners.clear()
-        activeSockets.values.flatten().forEach { runCatching { it.close() }.onFailure {} }
-        activeSockets.clear()
-        pendingAccepted.values.forEach { runCatching { it.socket.close() }.onFailure {} }
-        pendingAccepted.clear()
+    } else {
+        val uuid = UUID.fromString(request.uuid.ifBlank { SPP_UUID })
+        val name = request.serviceName.ifBlank { "ASL Serial" }
+        if (request.secure) {
+            adapter.listenUsingRfcommWithServiceRecord(name, uuid)
+        } else {
+            adapter.listenUsingInsecureRfcommWithServiceRecord(name, uuid)
+        }
     }
 
     @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
     private fun connectSocket(hdr: StreamOpenHeader): BluetoothSocket {
         requireConnectPermission()
-        val adapter = requireAdapter()
-        val device = adapter.getRemoteDevice(hdr.address.uppercase(Locale.US))
-        val socket = when (hdr.transport) {
-            StreamTransport.STREAM_TRANSPORT_L2CAP_LE -> {
-                if (hdr.secure) {
-                    device.createL2capChannel(hdr.psm)
-                } else {
-                    device.createInsecureL2capChannel(hdr.psm)
-                }
+        val device = requireAdapter().getRemoteDevice(hdr.address.uppercase(Locale.US))
+        val socket = if (hdr.transport == StreamTransport.STREAM_TRANSPORT_L2CAP_LE) {
+            if (hdr.secure) {
+                device.createL2capChannel(hdr.psm)
+            } else {
+                device.createInsecureL2capChannel(hdr.psm)
             }
-
-            StreamTransport.STREAM_TRANSPORT_RFCOMM,
-            StreamTransport.UNRECOGNIZED,
-            null,
-            -> {
-                val uuid = UUID.fromString(hdr.uuid.ifBlank { SPP_UUID })
-                if (hdr.secure) {
-                    device.createRfcommSocketToServiceRecord(uuid)
-                } else {
-                    device.createInsecureRfcommSocketToServiceRecord(uuid)
-                }
+        } else {
+            val uuid = UUID.fromString(hdr.uuid.ifBlank { SPP_UUID })
+            if (hdr.secure) {
+                device.createRfcommSocketToServiceRecord(uuid)
+            } else {
+                device.createInsecureRfcommSocketToServiceRecord(uuid)
             }
         }
         try {
             socket.connect()
         } catch (error: IOException) {
-            runCatching { socket.close() }.onFailure {}
-            throw StatusException(
-                Status.UNAVAILABLE.withDescription("Bluetooth connect failed").withCause(error),
-            )
+            closeQuietly(socket)
+            throw statusError(Status.UNAVAILABLE, "Bluetooth connect failed", error)
         }
         return socket
     }
@@ -318,11 +250,10 @@ internal class SocketStreamBridge(
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
-                out.send(
-                    StreamChunk.newBuilder()
-                        .setData(ByteString.copyFrom(buf, 0, read))
-                        .build(),
-                )
+                val chunk = StreamChunk.newBuilder()
+                    .setData(ByteString.copyFrom(buf, 0, read))
+                    .build()
+                out.send(chunk)
             }
         } catch (_: IOException) {
             // Peer closed or local cancellation closed socket.
@@ -334,38 +265,34 @@ internal class SocketStreamBridge(
     private fun buildReadyChunk(socket: BluetoothSocket, psm: Int): StreamChunk {
         val mtu = socket.maxReceivePacketSize.takeIf { it > 0 } ?: DEFAULT_L2CAP_MTU
         val device = socket.remoteDevice
-        return StreamChunk.newBuilder()
-            .setReady(
-                StreamReady.newBuilder()
-                    .setMtu(mtu)
-                    .setRemoteAddress(device.address.uppercase(Locale.US))
-                    .setRemoteAddressType(AdapterMonitor.resolveAddressType(device))
-                    .setPsm(psm)
-                    .build(),
-            )
-            .build()
-    }
-
-    private fun trackSocket(sessionId: String, socket: BluetoothSocket) {
-        activeSockets.computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }.add(socket)
-    }
-
-    private fun untrackSocket(sessionId: String, socket: BluetoothSocket) {
-        activeSockets[sessionId]?.remove(socket)
+        val ready = StreamReady.newBuilder()
+            .setMtu(mtu)
+            .setRemoteAddress(device.address.uppercase(Locale.US))
+            .setRemoteAddressType(AdapterMonitor.resolveAddressType(device))
+            .setPsm(psm)
+        return StreamChunk.newBuilder().setReady(ready).build()
     }
 
     private fun requireConnectPermission() {
         if (!BluetoothPermissions.hasConnectPermission(context)) {
-            throw StatusException(
-                Status.PERMISSION_DENIED.withDescription("BLUETOOTH_CONNECT not granted"),
-            )
+            throw statusError(Status.PERMISSION_DENIED, "BLUETOOTH_CONNECT not granted")
         }
     }
 
-    private fun requireAdapter(): BluetoothAdapter = adapterProvider()
-        ?: throw StatusException(
-            Status.UNAVAILABLE.withDescription("BluetoothAdapter unavailable"),
-        )
+    private fun requireAdapter(): BluetoothAdapter =
+        adapterProvider() ?: throw statusError(Status.UNAVAILABLE, "BluetoothAdapter unavailable")
+
+    private fun statusError(
+        status: Status,
+        description: String,
+        cause: Throwable? = null,
+    ): StatusException = StatusException(
+        status.withDescription(description).let { if (cause != null) it.withCause(cause) else it },
+    )
+
+    private fun closeQuietly(resource: Closeable?) {
+        runCatching { resource?.close() }.onFailure {}
+    }
 
     companion object {
         private const val SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb"

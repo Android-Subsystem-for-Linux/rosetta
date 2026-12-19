@@ -3,13 +3,11 @@
 package bluetooth
 
 import (
-	stdctx "context"
 	"encoding/binary"
 	"errors"
-	"io"
-	"sync"
 
 	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
+	"github.com/go-ble/ble"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -30,14 +28,6 @@ const (
 	l2capPSMSDP  uint16 = 0x0001
 	l2capDefMTU  uint16 = 672
 	maxL2CAPPDU         = 64 << 10
-	btOptSec            = 4
-	btOptDefer          = 7
-	btOptFlush          = 8
-	btOptPower          = 9
-	btOptSndMTU         = 12
-	btOptRcvMTU         = 13
-	btOptPHY            = 14
-	btOptMode           = 15
 	l2capOptOpts        = 1
 	l2capOptConn        = 2
 	l2capOptLM          = 3
@@ -54,46 +44,20 @@ const (
 	l2capModeStream
 )
 
-type pendingL2CAPConn struct {
-	peer       linux.SockAddrL2
-	mtu        uint16
-	streamID   string // non-empty for host-initiated LE CoC accept
-	localOnPDU func([]byte)
-	localReady chan *l2capSocket
-}
-
 type l2capSocket struct {
-	baseSocket
+	streamSocket
 
-	mu           sync.Mutex
 	mode         l2capMode
 	local        linux.SockAddrL2
 	peer         linux.SockAddrL2
-	bound        bool
-	connected    bool
-	connecting   bool
-	closed       bool
 	listenKey    l2capListenKey
 	hasListenKey bool
-
-	secLevel   uint8
-	secKeySize uint8
-	deferSetup bool
-	imtu       uint16
-	omtu       uint16
+	imtu         uint16
+	omtu         uint16
 
 	attBridge  *attServerBridge
 	localOnPDU func([]byte)
 	sdp        *sdpResponder
-
-	streamCtx    stdctx.Context
-	streamCancel stdctx.CancelFunc
-	streamTx     func([]byte) error
-	streamMu     sync.Mutex
-
-	listenCancel stdctx.CancelFunc
-	acceptQueue  []pendingL2CAPConn
-	stateWaiters waiter.Queue
 }
 
 var _ socket.Socket = (*l2capSocket)(nil)
@@ -136,24 +100,10 @@ func (s *l2capSocket) Release(ctx context.Context) {
 	if hasKey {
 		s.stack.unregisterL2CAPListener(key, s)
 	}
-	if listenCancel != nil {
-		listenCancel()
-	}
-	if streamCancel != nil {
-		streamCancel()
-	}
 	if att != nil {
 		att.close()
 	}
-	for _, p := range pending {
-		if p.localReady != nil {
-			close(p.localReady)
-		}
-	}
-	if t := kernel.TaskFromContext(ctx); t != nil {
-		t.Kernel().DeleteSocket(&s.vfsfd)
-	}
-	s.closeTransport(ctx)
+	s.finishRelease(ctx, listenCancel, streamCancel, pending)
 }
 
 func (s *l2capSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
@@ -180,12 +130,13 @@ func (s *l2capSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 		s.local.BDAddr = s.stack.controllerBDAddr()
 		s.bound = true
 	}
-	if s.mode == l2capModeListen {
+	if s.listening {
 		s.mu.Unlock()
 		return nil
 	}
 	local := s.local
 	secure := s.secLevel >= 2
+	s.listening = true
 	s.mode = l2capModeListen
 	key := l2capListenKey{psm: local.PSM, cid: local.CID, bdaddrType: local.BDAddrType}
 	s.listenKey = key
@@ -199,68 +150,20 @@ func (s *l2capSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 	if !isLECoC {
 		return nil
 	}
-
-	lctx, lcancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.ListenStream(lctx, &bluetoothpb.ListenRequest{
+	assignedPSM, err := s.startHostListener(&bluetoothpb.ListenRequest{
 		SessionId: s.stack.sessionID,
 		Transport: bluetoothpb.StreamTransport_STREAM_TRANSPORT_L2CAP_LE,
 		Secure:    secure,
-	})
+	}, l2capDefMTU)
 	if err != nil {
-		lcancel()
-		return syserr.ErrNotSupported
+		return err
 	}
-	first, err := stream.Recv()
-	if err != nil || first.GetReady() == nil {
-		lcancel()
-		return syserr.ErrNotSupported
-	}
-	assignedPSM := uint16(first.GetReady().GetPsm())
-	s.mu.Lock()
-	s.listenCancel = lcancel
 	if assignedPSM != 0 {
-		s.local.PSM = assignedPSM
-	}
-	s.mu.Unlock()
-
-	go s.runHostListener(stream, assignedPSM)
-	return nil
-}
-
-func (s *l2capSocket) runHostListener(stream bluetoothpb.BluetoothHost_ListenStreamClient, psm uint16) {
-	for {
-		ev, err := stream.Recv()
-		if err != nil {
-			s.stateWaiters.Notify(waiter.EventHUp | waiter.ReadableEvents)
-			return
-		}
-		inc := ev.GetConnection()
-		if inc == nil {
-			continue
-		}
-		bd, _ := parseBDAddr(inc.GetRemoteAddress())
-		mtu := uint16(inc.GetMtu())
-		if mtu == 0 {
-			mtu = l2capDefMTU
-		}
 		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return
-		}
-		s.acceptQueue = append(s.acceptQueue, pendingL2CAPConn{
-			peer: linux.SockAddrL2{
-				Family:     linux.AF_BLUETOOTH,
-				PSM:        psm,
-				BDAddr:     bd,
-				BDAddrType: addrTypeFromProto(inc.GetRemoteAddressType()),
-			},
-			mtu:      mtu,
-			streamID: inc.GetStreamId(),
-		})
+		s.local.PSM = assignedPSM
 		s.mu.Unlock()
-		s.stateWaiters.Notify(waiter.ReadableEvents)
 	}
+	return nil
 }
 
 // injectLocalClient enqueues an in-process ATT client connection (M4 GATT
@@ -268,13 +171,14 @@ func (s *l2capSocket) runHostListener(stream bluetoothpb.BluetoothHost_ListenStr
 func (s *l2capSocket) injectLocalClient(peer linux.SockAddrL2, onPDU func([]byte)) (func([]byte), func(), error) {
 	readyCh := make(chan *l2capSocket, 1)
 	s.mu.Lock()
-	if s.closed || s.mode != l2capModeListen {
+	if s.closed || !s.listening {
 		s.mu.Unlock()
 		return nil, nil, errors.New("bluetooth: ATT listener is not active")
 	}
-	s.acceptQueue = append(s.acceptQueue, pendingL2CAPConn{
-		peer:       peer,
-		mtu:        attMaxMTU,
+	s.acceptQueue = append(s.acceptQueue, pendingConn{
+		bdaddr:     peer.BDAddr,
+		addrType:   peer.BDAddrType,
+		mtu:        ble.MaxMTU,
 		localOnPDU: onPDU,
 		localReady: readyCh,
 	})
@@ -286,13 +190,9 @@ func (s *l2capSocket) injectLocalClient(peer linux.SockAddrL2, onPDU func([]byte
 		return nil, nil, errors.New("bluetooth: ATT listener closed before accept")
 	}
 	ctx := s.stack.kernel.SupervisorContext()
-	sendFn := func(pdu []byte) {
-		accepted.enqueuePacket(ctx, pdu)
-	}
-	closeFn := func() {
-		accepted.closeKernelWrite(ctx)
-	}
-	return sendFn, closeFn, nil
+	return func(pdu []byte) { accepted.enqueuePacket(ctx, pdu) },
+		func() { accepted.closeKernelWrite(ctx) },
+		nil
 }
 
 func (s *l2capSocket) Accept(t *kernel.Task, peerRequested bool, flags int, blocking bool) (int32, linux.SockAddr, uint32, *syserr.Error) {
@@ -300,78 +200,47 @@ func (s *l2capSocket) Accept(t *kernel.Task, peerRequested bool, flags int, bloc
 	if err != nil {
 		return 0, nil, 0, err
 	}
-	child := &l2capSocket{
-		local:      s.local,
-		peer:       item.peer,
-		bound:      true,
-		connected:  true,
-		deferSetup: s.deferSetup,
-		imtu:       item.mtu,
-		omtu:       item.mtu,
+	peer := linux.SockAddrL2{
+		Family:     linux.AF_BLUETOOTH,
+		PSM:        s.local.PSM,
+		CID:        s.local.CID,
+		BDAddr:     item.bdaddr,
+		BDAddrType: item.addrType,
 	}
+	child := &l2capSocket{
+		local: s.local,
+		peer:  peer,
+		imtu:  item.mtu,
+		omtu:  item.mtu,
+	}
+	child.bound = true
+	child.connected = true
+	child.deferSetup = s.deferSetup
 	child.initPaired(t, s.stack, s.stype, linux.BTPROTO_L2CAP)
+
 	if item.localReady != nil {
 		child.mode = l2capModeLocalATT
 		child.localOnPDU = item.localOnPDU
 		item.localReady <- child
 	} else {
-		child.mode = l2capModeStream
-		if err := child.attachAcceptedHostStream(item.streamID); err != nil {
+		mtu, err := child.acceptHostStream(item.streamID, l2capDefMTU)
+		if err != nil {
 			child.closeTransport(t)
 			return 0, nil, 0, err
 		}
+		child.mode = l2capModeStream
+		child.imtu = mtu
+		child.omtu = mtu
 	}
 
-	fdDesc, err := child.initSockFD(t, child)
+	fd, err := installAcceptedFD(t, child, &child.baseSocket, flags)
 	if err != nil {
-		child.Release(t)
 		return 0, nil, 0, err
 	}
-	defer fdDesc.DecRef(t)
-	if flags&linux.SOCK_NONBLOCK != 0 {
-		_ = fdDesc.SetStatusFlags(t, t.Credentials(), linux.SOCK_NONBLOCK)
+	if !peerRequested {
+		return fd, nil, 0, nil
 	}
-	fd, e := t.NewFDFrom(0, fdDesc, kernel.FDFlags{CloseOnExec: flags&linux.SOCK_CLOEXEC != 0})
-	if e != nil {
-		return 0, nil, 0, syserr.FromError(e)
-	}
-	t.Kernel().RecordSocket(fdDesc)
-
-	var peerAddr linux.SockAddr
-	var peerLen uint32
-	if peerRequested {
-		cp := item.peer
-		peerAddr = &cp
-		peerLen = linux.SockAddrL2Size
-	}
-	return fd, peerAddr, peerLen, nil
-}
-
-func (s *l2capSocket) dequeuePending(t *kernel.Task, blocking bool) (pendingL2CAPConn, *syserr.Error) {
-	for {
-		s.mu.Lock()
-		if s.mode != l2capModeListen {
-			s.mu.Unlock()
-			return pendingL2CAPConn{}, syserr.ErrInvalidArgument
-		}
-		if len(s.acceptQueue) > 0 {
-			item := s.acceptQueue[0]
-			s.acceptQueue = s.acceptQueue[1:]
-			s.mu.Unlock()
-			return item, nil
-		}
-		s.mu.Unlock()
-		if !blocking {
-			return pendingL2CAPConn{}, syserr.ErrWouldBlock
-		}
-		e, ch := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.EventHUp)
-		s.stateWaiters.EventRegister(&e)
-		blockErr := t.Block(ch)
-		s.stateWaiters.EventUnregister(&e)
-		if blockErr != nil {
-			return pendingL2CAPConn{}, syserr.FromError(blockErr)
-		}
-	}
+	return fd, &peer, linux.SockAddrL2Size, nil
 }
 
 func (s *l2capSocket) Connect(_ *kernel.Task, sockaddr []byte, blocking bool) *syserr.Error {
@@ -399,40 +268,18 @@ func (s *l2capSocket) Connect(_ *kernel.Task, sockaddr []byte, blocking bool) *s
 	secure := s.secLevel >= 2
 	s.mu.Unlock()
 
-	if blocking {
-		return s.performConnect(sa, secure)
-	}
-	go func() {
-		connErr := s.performConnect(sa, secure)
-		if connErr != nil {
-			s.setLastError(int32(connErr.ToLinux()))
-			s.stateWaiters.Notify(waiter.WritableEvents | waiter.EventErr | waiter.EventHUp)
-			return
+	return s.runConnect(blocking, func() *syserr.Error {
+		switch {
+		case sa.CID == l2capCIDATT:
+			return s.connectATT(sa)
+		case sa.PSM == l2capPSMSDP && sa.CID == 0:
+			return s.connectSDP(sa)
+		case sa.CID == 0 && sa.PSM > 0 && sa.BDAddrType != linux.BDADDR_BREDR:
+			return s.connectLECoC(sa, secure)
+		default:
+			return syserr.ErrNotSupported
 		}
-		s.stateWaiters.Notify(waiter.WritableEvents)
-	}()
-	return syserr.ErrInProgress
-}
-
-func (s *l2capSocket) performConnect(sa linux.SockAddrL2, secure bool) *syserr.Error {
-	var err *syserr.Error
-	switch {
-	case sa.CID == l2capCIDATT:
-		err = s.connectATT(sa)
-	case sa.PSM == l2capPSMSDP && sa.CID == 0:
-		err = s.connectSDP(sa)
-	case sa.CID == 0 && sa.PSM > 0 && sa.BDAddrType != linux.BDADDR_BREDR:
-		err = s.connectLECoC(sa, secure)
-	default:
-		err = syserr.ErrNotSupported
-	}
-	s.mu.Lock()
-	s.connecting = false
-	if err == nil {
-		s.connected = true
-	}
-	s.mu.Unlock()
-	return err
+	})
 }
 
 func (s *l2capSocket) connectATT(sa linux.SockAddrL2) *syserr.Error {
@@ -451,12 +298,7 @@ func (s *l2capSocket) connectATT(sa linux.SockAddrL2) *syserr.Error {
 	}
 	kctx := s.stack.kernel.SupervisorContext()
 	bridge := newATTServerBridge(
-		s.stack,
-		resp.GetConnId(),
-		sa.BDAddr,
-		addrType,
-		int(resp.GetMtu()),
-		resp.GetDatabase(),
+		s.stack, resp.GetConnId(), sa.BDAddr, addrType, int(resp.GetMtu()), resp.GetDatabase(),
 		func(pdu []byte) { s.enqueuePacket(kctx, pdu) },
 		func() { s.closeKernelWrite(kctx) },
 	)
@@ -500,130 +342,28 @@ func (s *l2capSocket) connectSDP(sa linux.SockAddrL2) *syserr.Error {
 }
 
 func (s *l2capSocket) connectLECoC(sa linux.SockAddrL2, secure bool) *syserr.Error {
-	sctx, scancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.OpenStream(sctx)
+	mtu, err := s.dialHostStream(&bluetoothpb.StreamOpenHeader{
+		SessionId: s.stack.sessionID,
+		Transport: bluetoothpb.StreamTransport_STREAM_TRANSPORT_L2CAP_LE,
+		Address:   formatBDAddr(sa.BDAddr),
+		Psm:       uint32(sa.PSM),
+		Secure:    secure,
+	}, l2capDefMTU)
 	if err != nil {
-		scancel()
-		return syserr.ErrConnectionRefused
+		return err
 	}
-	if err := stream.Send(&bluetoothpb.StreamChunk{
-		Kind: &bluetoothpb.StreamChunk_Open{
-			Open: &bluetoothpb.StreamOpenHeader{
-				SessionId: s.stack.sessionID,
-				Transport: bluetoothpb.StreamTransport_STREAM_TRANSPORT_L2CAP_LE,
-				Address:   formatBDAddr(sa.BDAddr),
-				Psm:       uint32(sa.PSM),
-				Secure:    secure,
-			},
-		},
-	}); err != nil {
-		scancel()
-		return syserr.ErrConnectionRefused
-	}
-	first, err := stream.Recv()
-	if err != nil || first.GetReady() == nil {
-		scancel()
-		return syserr.ErrConnectionRefused
-	}
-	mtu := uint16(first.GetReady().GetMtu())
-	if mtu == 0 {
-		mtu = l2capDefMTU
-	}
-	s.attachStream(sctx, scancel, stream, mtu)
-	return nil
-}
-
-func (s *l2capSocket) attachAcceptedHostStream(streamID string) *syserr.Error {
-	sctx, scancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.AcceptStream(sctx)
-	if err != nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	if err := stream.Send(&bluetoothpb.StreamChunk{
-		Kind: &bluetoothpb.StreamChunk_Accept{
-			Accept: &bluetoothpb.StreamAcceptHeader{
-				SessionId: s.stack.sessionID,
-				StreamId:  streamID,
-			},
-		},
-	}); err != nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	first, err := stream.Recv()
-	if err != nil || first.GetReady() == nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	mtu := uint16(first.GetReady().GetMtu())
-	if mtu == 0 {
-		mtu = l2capDefMTU
-	}
-	s.attachStream(sctx, scancel, stream, mtu)
-	return nil
-}
-
-type bidiChunkStream interface {
-	Send(*bluetoothpb.StreamChunk) error
-	Recv() (*bluetoothpb.StreamChunk, error)
-}
-
-func (s *l2capSocket) attachStream(sctx stdctx.Context, scancel stdctx.CancelFunc, stream bidiChunkStream, mtu uint16) {
 	s.mu.Lock()
 	s.mode = l2capModeStream
-	s.streamCtx = sctx
-	s.streamCancel = scancel
 	s.imtu = mtu
 	s.omtu = mtu
-	s.streamTx = func(data []byte) error {
-		s.streamMu.Lock()
-		defer s.streamMu.Unlock()
-		return stream.Send(&bluetoothpb.StreamChunk{
-			Kind: &bluetoothpb.StreamChunk_Data{Data: data},
-		})
-	}
 	s.mu.Unlock()
-
-	kctx := s.stack.kernel.SupervisorContext()
-	go func() {
-		defer s.closeKernelWrite(kctx)
-		for {
-			chunk, err := stream.Recv()
-			if err != nil {
-				if !errors.Is(err, io.EOF) {
-					s.setLastError(int32(linuxerr.ECONNRESET.Errno()))
-				}
-				return
-			}
-			if data := chunk.GetData(); len(data) > 0 {
-				if !s.enqueuePacket(kctx, data) {
-					return
-				}
-			}
-		}
-	}()
-}
-
-func (s *l2capSocket) Shutdown(t *kernel.Task, _ int) *syserr.Error {
-	s.mu.Lock()
-	cancel := s.streamCancel
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	s.closeKernelWrite(t)
 	return nil
 }
 
 func (s *l2capSocket) Read(ctx context.Context, dst usermem.IOSequence, opts vfs.ReadOptions) (int64, error) {
-	s.mu.Lock()
-	if s.deferSetup && dst.NumBytes() == 0 {
-		s.deferSetup = false
-		s.mu.Unlock()
+	if s.consumeDeferZeroRead(dst) {
 		return 0, nil
 	}
-	s.mu.Unlock()
 	return s.baseSocket.Read(ctx, dst, opts)
 }
 
@@ -649,7 +389,6 @@ func (s *l2capSocket) sendData(ctx context.Context, src usermem.IOSequence) (int
 	att := s.attBridge
 	localOnPDU := s.localOnPDU
 	sdp := s.sdp
-	tx := s.streamTx
 	s.mu.Unlock()
 
 	switch mode {
@@ -674,63 +413,20 @@ func (s *l2capSocket) sendData(ctx context.Context, src usermem.IOSequence) (int
 		}
 		return len(payload), nil
 	case l2capModeStream:
-		if tx == nil {
-			return 0, syserr.ErrNotConnected
-		}
-		if sendErr := tx(payload); sendErr != nil {
-			return 0, syserr.ErrBrokenPipe
-		}
-		return len(payload), nil
+		return s.sendStreamPayload(payload)
 	default:
 		return 0, syserr.ErrNotConnected
 	}
 }
 
 func (s *l2capSocket) RecvMsg(t *kernel.Task, dst usermem.IOSequence, flags int, haveDeadline bool, deadline ktime.Time, _ bool, _ uint64) (int, int, linux.SockAddr, uint32, socket.ControlMessages, *syserr.Error) {
-	s.mu.Lock()
-	if s.deferSetup && dst.NumBytes() == 0 {
-		s.deferSetup = false
-		s.mu.Unlock()
+	if s.consumeDeferZeroRead(dst) {
 		return 0, 0, nil, 0, socket.ControlMessages{}, nil
 	}
+	s.mu.Lock()
 	peer := s.peer
 	s.mu.Unlock()
 	return s.recvFromEndpoint(t, dst, flags, haveDeadline, deadline, &peer)
-}
-
-func (s *l2capSocket) Readiness(mask waiter.EventMask) waiter.EventMask {
-	s.mu.Lock()
-	mode := s.mode
-	hasPending := len(s.acceptQueue) > 0
-	connecting := s.connecting
-	connected := s.connected
-	s.mu.Unlock()
-
-	if mode == l2capModeListen {
-		var ready waiter.EventMask
-		if hasPending {
-			ready |= waiter.ReadableEvents
-		}
-		return ready & mask
-	}
-	if connecting {
-		return 0
-	}
-	ready := s.ep.Readiness(mask)
-	if connected && mask&waiter.WritableEvents != 0 {
-		ready |= waiter.WritableEvents
-	}
-	return ready & mask
-}
-
-func (s *l2capSocket) EventRegister(e *waiter.Entry) error {
-	s.stateWaiters.EventRegister(e)
-	return s.ep.EventRegister(e)
-}
-
-func (s *l2capSocket) EventUnregister(e *waiter.Entry) {
-	s.stateWaiters.EventUnregister(e)
-	s.ep.EventUnregister(e)
 }
 
 func (s *l2capSocket) GetSockName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
@@ -759,24 +455,18 @@ func (s *l2capSocket) GetSockOpt(_ *kernel.Task, level, name int, _ hostarch.Add
 	defer s.mu.Unlock()
 	switch level {
 	case linux.SOL_BLUETOOTH:
-		return s.getBluetoothOptLocked(name)
+		if val, err := s.getCommonBTOptLocked(name); err == nil {
+			return val, nil
+		}
+		return s.getL2CAPBTOptLocked(name)
 	case linux.SOL_L2CAP:
 		return s.getL2CAPOptLocked(name)
 	}
 	return nil, syserr.ErrProtocolNotAvailable
 }
 
-func (s *l2capSocket) getBluetoothOptLocked(name int) (marshal.Marshallable, *syserr.Error) {
+func (s *l2capSocket) getL2CAPBTOptLocked(name int) (marshal.Marshallable, *syserr.Error) {
 	switch name {
-	case btOptSec:
-		out := primitive.ByteSlice{s.secLevel, s.secKeySize}
-		return &out, nil
-	case btOptDefer:
-		var v primitive.Int32
-		if s.deferSetup {
-			v = 1
-		}
-		return &v, nil
 	case btOptSndMTU:
 		v := primitive.Uint16(s.omtu)
 		return &v, nil
@@ -805,7 +495,6 @@ func (s *l2capSocket) getL2CAPOptLocked(name int) (marshal.Marshallable, *syserr
 		binary.LittleEndian.PutUint16(out[4:6], 0xFFFF)
 		return &out, nil
 	case l2capOptConn:
-		// struct l2cap_conninfo: hci_handle(u16), dev_class([3]u8) + 1 pad = 6 bytes.
 		out := make(primitive.ByteSlice, 6)
 		binary.LittleEndian.PutUint16(out[0:2], 1)
 		return &out, nil
@@ -825,21 +514,10 @@ func (s *l2capSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *s
 	defer s.mu.Unlock()
 	switch level {
 	case linux.SOL_BLUETOOTH:
+		if err := s.setCommonBTOptLocked(name, opt); err != syserr.ErrProtocolNotAvailable {
+			return err
+		}
 		switch name {
-		case btOptSec:
-			if len(opt) >= 1 {
-				s.secLevel = opt[0]
-			}
-			if len(opt) >= 2 {
-				s.secKeySize = opt[1]
-			}
-			return nil
-		case btOptDefer:
-			if len(opt) < sizeOfInt32 {
-				return syserr.ErrInvalidArgument
-			}
-			s.deferSetup = binary.LittleEndian.Uint32(opt) != 0
-			return nil
 		case btOptRcvMTU:
 			if len(opt) < 2 {
 				return syserr.ErrInvalidArgument

@@ -62,25 +62,21 @@ internal class GattClientManager(
     }
 
     suspend fun disconnect(sessionId: String, connId: String) {
-        val conn = sessions[connId] ?: return
-        if (conn.sessionId != sessionId) return
+        val conn = requireConnection(sessionId, connId) ?: return
         sessions.remove(connId, conn)
         conn.disconnectAndClose()
     }
 
-    suspend fun requestMtu(sessionId: String, connId: String, mtu: Int): GattMtuResponse {
-        val conn = requireConnection(sessionId, connId)
-            ?: return GattMtuResponse.newBuilder().setMtu(DEFAULT_MTU).setAttStatus(
-                ATT_ERR_UNLIKELY,
-            ).build()
-        return conn.exchangeMtu(mtu)
-    }
+    suspend fun requestMtu(sessionId: String, connId: String, mtu: Int): GattMtuResponse =
+        requireConnection(sessionId, connId)?.exchangeMtu(mtu)
+            ?: GattMtuResponse.newBuilder()
+                .setMtu(DEFAULT_MTU)
+                .setAttStatus(ATT_ERR_UNLIKELY)
+                .build()
 
-    suspend fun read(sessionId: String, connId: String, handle: Int): GattReadResponse {
-        val conn = requireConnection(sessionId, connId)
-            ?: return GattReadResponse.newBuilder().setAttStatus(ATT_ERR_INVALID_HANDLE).build()
-        return conn.readHandle(handle)
-    }
+    suspend fun read(sessionId: String, connId: String, handle: Int): GattReadResponse =
+        requireConnection(sessionId, connId)?.readHandle(handle)
+            ?: GattReadResponse.newBuilder().setAttStatus(ATT_ERR_INVALID_HANDLE).build()
 
     suspend fun write(
         sessionId: String,
@@ -88,10 +84,8 @@ internal class GattClientManager(
         handle: Int,
         value: ByteArray,
         withoutResponse: Boolean,
-    ): Int {
-        val conn = requireConnection(sessionId, connId) ?: return ATT_ERR_INVALID_HANDLE
-        return conn.writeHandle(handle, value, withoutResponse)
-    }
+    ): Int = requireConnection(sessionId, connId)?.writeHandle(handle, value, withoutResponse)
+        ?: ATT_ERR_INVALID_HANDLE
 
     suspend fun setNotify(
         sessionId: String,
@@ -99,10 +93,8 @@ internal class GattClientManager(
         valueHandle: Int,
         notify: Boolean,
         indicate: Boolean,
-    ): Int {
-        val conn = requireConnection(sessionId, connId) ?: return ATT_ERR_INVALID_HANDLE
-        return conn.configureNotify(valueHandle, notify, indicate)
-    }
+    ): Int = requireConnection(sessionId, connId)?.configureNotify(valueHandle, notify, indicate)
+        ?: ATT_ERR_INVALID_HANDLE
 
     fun releaseSession(sessionId: String) {
         val owned = sessions.values.filter { it.sessionId == sessionId }

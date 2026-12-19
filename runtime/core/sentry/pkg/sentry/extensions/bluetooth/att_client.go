@@ -4,18 +4,25 @@ package bluetooth
 
 import (
 	stdctx "context"
-	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
+	"github.com/go-ble/ble"
+	"github.com/go-ble/ble/linux/gatt"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 )
 
-// attClientBridge introspects a guest bluetoothd's local GATT server via its
-// listening L2CAP CID 4 socket, syncs the attribute table to Android's
-// BluetoothGattServer, and proxies incoming remote central ATT requests.
+type localNotif struct {
+	handle     uint16
+	value      []byte
+	indication bool
+}
+
+// attClientBridge uses github.com/go-ble/ble/linux/gatt.Client to introspect a
+// guest bluetoothd's local GATT server over L2CAP CID 4, sync its database to
+// Android's BluetoothGattServer, and proxy incoming remote central requests.
 type attClientBridge struct {
 	stack  *Stack
 	ctx    stdctx.Context
@@ -23,10 +30,9 @@ type attClientBridge struct {
 
 	mu     sync.Mutex
 	closed bool
-	sendFn func([]byte)
-	rspCh  chan []byte
-	notCh  chan []byte
-	txMu   sync.Mutex
+	conn   *pduConn
+	gatt   *gatt.Client
+	notCh  chan localNotif
 }
 
 func newATTClientBridge(stack *Stack) *attClientBridge {
@@ -35,9 +41,29 @@ func newATTClientBridge(stack *Stack) *attClientBridge {
 		stack:  stack,
 		ctx:    ctx,
 		cancel: cancel,
-		rspCh:  make(chan []byte, 4),
-		notCh:  make(chan []byte, 32),
+		notCh:  make(chan localNotif, 32),
 	}
+}
+
+func (c *attClientBridge) attachConn(sendFn func([]byte)) error {
+	addr := formatBDAddr(c.stack.controllerBDAddr())
+	conn := newPDUConn(ble.MaxMTU, ble.DefaultMTU, addr, addr, sendFn)
+	gc, err := gatt.NewClient(conn)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	gc.SetRawNotificationHandler(func(handle uint16, value []byte, indication bool) {
+		select {
+		case c.notCh <- localNotif{handle: handle, value: value, indication: indication}:
+		default:
+		}
+	})
+	c.mu.Lock()
+	c.conn = conn
+	c.gatt = gc
+	c.mu.Unlock()
+	return nil
 }
 
 func (c *attClientBridge) close() {
@@ -47,7 +73,12 @@ func (c *attClientBridge) close() {
 		return
 	}
 	c.closed = true
+	conn := c.conn
 	c.mu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close()
+	}
 	c.cancel()
 }
 
@@ -64,7 +95,10 @@ func (c *attClientBridge) start(listener *l2capSocket) error {
 	if err != nil {
 		return err
 	}
-	c.sendFn = sendFn
+	if err := c.attachConn(sendFn); err != nil {
+		closeLocal()
+		return err
+	}
 
 	db, err := c.discoverDatabase()
 	if err != nil {
@@ -101,225 +135,71 @@ func (c *attClientBridge) start(listener *l2capSocket) error {
 }
 
 func (c *attClientBridge) onLocalPDU(pdu []byte) {
-	if len(pdu) == 0 {
-		return
-	}
-	cp := append([]byte(nil), pdu...)
-	if pdu[0] == attOpHandleValueNotif || pdu[0] == attOpHandleValueInd {
-		if pdu[0] == attOpHandleValueInd && c.sendFn != nil {
-			c.sendFn([]byte{attOpHandleValueConf})
-		}
-		select {
-		case c.notCh <- cp:
-		default:
-		}
-		return
-	}
-	select {
-	case c.rspCh <- cp:
-	default:
-	}
-}
-
-func (c *attClientBridge) roundTrip(req []byte) ([]byte, error) {
-	c.txMu.Lock()
-	defer c.txMu.Unlock()
-
-	if c.sendFn == nil {
-		return nil, fmt.Errorf("bluetooth: local ATT channel closed")
-	}
-	// Drain any stale response before issuing the next sequential ATT request.
-	for {
-		select {
-		case <-c.rspCh:
-		default:
-			goto send
-		}
-	}
-send:
-	c.sendFn(req)
-	select {
-	case rsp := <-c.rspCh:
-		return rsp, nil
-	case <-time.After(5 * time.Second):
-		return nil, fmt.Errorf("bluetooth: local ATT request 0x%02x timed out", req[0])
-	case <-c.ctx.Done():
-		return nil, c.ctx.Err()
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn != nil {
+		conn.feed(pdu)
 	}
 }
 
 func (c *attClientBridge) discoverDatabase() (*bluetoothpb.GattDatabase, error) {
-	var mtuReq [3]byte
-	mtuReq[0] = attOpExchangeMTUReq
-	binary.LittleEndian.PutUint16(mtuReq[1:3], attMaxMTU)
-	_, _ = c.roundTrip(mtuReq[:])
-
-	services, err := c.discoverServices()
+	c.mu.Lock()
+	gc := c.gatt
+	c.mu.Unlock()
+	if gc == nil {
+		return nil, fmt.Errorf("bluetooth: local GATT client not attached")
+	}
+	_, _ = gc.ExchangeMTU(ble.MaxMTU)
+	prof, err := gc.DiscoverProfile(true)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bluetooth: discover local GATT database: %w", err)
 	}
-	for _, svc := range services {
-		chars, err := c.discoverCharacteristics(uint16(svc.StartHandle), uint16(svc.EndHandle))
-		if err != nil {
-			return nil, err
+	return profileToProto(prof), nil
+}
+
+func profileToProto(prof *ble.Profile) *bluetoothpb.GattDatabase {
+	db := &bluetoothpb.GattDatabase{}
+	if prof == nil {
+		return db
+	}
+	for _, svc := range prof.Services {
+		svcUUID, ok := uuidFromATTBytes(svc.UUID)
+		if !ok {
+			continue
 		}
-		svc.Characteristics = chars
-		for idx, ch := range chars {
-			endHdl := uint16(svc.EndHandle)
-			if idx+1 < len(chars) {
-				endHdl = uint16(chars[idx+1].DeclarationHandle) - 1
+		pbSvc := &bluetoothpb.GattServiceInfo{
+			StartHandle: uint32(svc.Handle),
+			EndHandle:   uint32(svc.EndHandle),
+			Uuid:        svcUUID,
+			Primary:     true,
+		}
+		for _, ch := range svc.Characteristics {
+			chUUID, ok := uuidFromATTBytes(ch.UUID)
+			if !ok {
+				continue
 			}
-			if uint16(ch.ValueHandle)+1 <= endHdl {
-				descs, err := c.discoverDescriptors(uint16(ch.ValueHandle)+1, endHdl)
-				if err == nil {
-					ch.Descriptors = descs
+			pbCh := &bluetoothpb.GattCharacteristicInfo{
+				DeclarationHandle: uint32(ch.Handle),
+				ValueHandle:       uint32(ch.ValueHandle),
+				Uuid:              chUUID,
+				Properties:        uint32(ch.Property),
+			}
+			for _, desc := range ch.Descriptors {
+				descUUID, ok := uuidFromATTBytes(desc.UUID)
+				if !ok {
+					continue
 				}
-			}
-		}
-	}
-	return &bluetoothpb.GattDatabase{Services: services}, nil
-}
-
-func (c *attClientBridge) discoverServices() ([]*bluetoothpb.GattServiceInfo, error) {
-	var services []*bluetoothpb.GattServiceInfo
-	start := uint16(0x0001)
-	for start != 0 {
-		var req [7]byte
-		req[0] = attOpReadByGroupReq
-		binary.LittleEndian.PutUint16(req[1:3], start)
-		binary.LittleEndian.PutUint16(req[3:5], 0xFFFF)
-		binary.LittleEndian.PutUint16(req[5:7], attPrimaryServiceUUID)
-
-		rsp, err := c.roundTrip(req[:])
-		if err != nil {
-			return nil, err
-		}
-		if len(rsp) >= 5 && rsp[0] == attOpErrorRsp {
-			if rsp[4] == attErrAttrNotFound {
-				break
-			}
-			return nil, fmt.Errorf("bluetooth: service discovery error 0x%02x", rsp[4])
-		}
-		if len(rsp) < 2 || rsp[0] != attOpReadByGroupRsp {
-			break
-		}
-		itemLen := int(rsp[1])
-		if itemLen < 6 {
-			break
-		}
-		var lastEnd uint16
-		for off := 2; off+itemLen <= len(rsp); off += itemLen {
-			sh := binary.LittleEndian.Uint16(rsp[off : off+2])
-			eh := binary.LittleEndian.Uint16(rsp[off+2 : off+4])
-			u, ok := uuidFromATTBytes(rsp[off+4 : off+itemLen])
-			if ok {
-				services = append(services, &bluetoothpb.GattServiceInfo{
-					StartHandle: uint32(sh),
-					EndHandle:   uint32(eh),
-					Uuid:        u,
-					Primary:     true,
+				pbCh.Descriptors = append(pbCh.Descriptors, &bluetoothpb.GattDescriptorInfo{
+					Handle: uint32(desc.Handle),
+					Uuid:   descUUID,
 				})
 			}
-			lastEnd = eh
+			pbSvc.Characteristics = append(pbSvc.Characteristics, pbCh)
 		}
-		if lastEnd == 0 || lastEnd == 0xFFFF {
-			break
-		}
-		start = lastEnd + 1
+		db.Services = append(db.Services, pbSvc)
 	}
-	return services, nil
-}
-
-func (c *attClientBridge) discoverCharacteristics(svcStart, svcEnd uint16) ([]*bluetoothpb.GattCharacteristicInfo, error) {
-	var chars []*bluetoothpb.GattCharacteristicInfo
-	start := svcStart
-	for start != 0 && start <= svcEnd {
-		var req [7]byte
-		req[0] = attOpReadByTypeReq
-		binary.LittleEndian.PutUint16(req[1:3], start)
-		binary.LittleEndian.PutUint16(req[3:5], svcEnd)
-		binary.LittleEndian.PutUint16(req[5:7], attCharacteristicUUID)
-
-		rsp, err := c.roundTrip(req[:])
-		if err != nil {
-			return nil, err
-		}
-		if len(rsp) >= 5 && rsp[0] == attOpErrorRsp {
-			if rsp[4] == attErrAttrNotFound {
-				break
-			}
-			return nil, fmt.Errorf("bluetooth: characteristic discovery error 0x%02x", rsp[4])
-		}
-		if len(rsp) < 2 || rsp[0] != attOpReadByTypeRsp {
-			break
-		}
-		itemLen := int(rsp[1])
-		if itemLen < 7 {
-			break
-		}
-		var lastHdl uint16
-		for off := 2; off+itemLen <= len(rsp); off += itemLen {
-			declHdl := binary.LittleEndian.Uint16(rsp[off : off+2])
-			props := rsp[off+2]
-			valHdl := binary.LittleEndian.Uint16(rsp[off+3 : off+5])
-			u, ok := uuidFromATTBytes(rsp[off+5 : off+itemLen])
-			if ok {
-				chars = append(chars, &bluetoothpb.GattCharacteristicInfo{
-					DeclarationHandle: uint32(declHdl),
-					ValueHandle:       uint32(valHdl),
-					Uuid:              u,
-					Properties:        uint32(props),
-				})
-			}
-			lastHdl = declHdl
-		}
-		if lastHdl == 0 || lastHdl >= svcEnd {
-			break
-		}
-		start = lastHdl + 1
-	}
-	return chars, nil
-}
-
-func (c *attClientBridge) discoverDescriptors(start, end uint16) ([]*bluetoothpb.GattDescriptorInfo, error) {
-	var descs []*bluetoothpb.GattDescriptorInfo
-	cur := start
-	for cur != 0 && cur <= end {
-		var req [5]byte
-		req[0] = attOpFindInfoReq
-		binary.LittleEndian.PutUint16(req[1:3], cur)
-		binary.LittleEndian.PutUint16(req[3:5], end)
-
-		rsp, err := c.roundTrip(req[:])
-		if err != nil {
-			return nil, err
-		}
-		if len(rsp) < 2 || rsp[0] != attOpFindInfoRsp {
-			break
-		}
-		uuidLen := 2
-		if rsp[1] == 0x02 {
-			uuidLen = 16
-		}
-		step := 2 + uuidLen
-		var lastHdl uint16
-		for off := 2; off+step <= len(rsp); off += step {
-			hdl := binary.LittleEndian.Uint16(rsp[off : off+2])
-			u, ok := uuidFromATTBytes(rsp[off+2 : off+step])
-			if ok {
-				descs = append(descs, &bluetoothpb.GattDescriptorInfo{
-					Handle: uint32(hdl),
-					Uuid:   u,
-				})
-			}
-			lastHdl = hdl
-		}
-		if lastHdl == 0 || lastHdl >= end {
-			break
-		}
-		cur = lastHdl + 1
-	}
-	return descs, nil
+	return db
 }
 
 func (c *attClientBridge) runEventBridge(stream bluetoothpb.BluetoothHost_GattServerEventsClient, closeLocal func()) {
@@ -332,20 +212,16 @@ func (c *attClientBridge) runEventBridge(stream bluetoothpb.BluetoothHost_GattSe
 			select {
 			case <-c.ctx.Done():
 				return
-			case pdu := <-c.notCh:
-				if len(pdu) < 3 {
-					continue
-				}
-				valHdl := binary.LittleEndian.Uint16(pdu[1:3])
+			case n := <-c.notCh:
 				sendMu.Lock()
 				peer := lastPeer
 				_ = stream.Send(&bluetoothpb.GattServerResponse{
 					Kind: &bluetoothpb.GattServerResponse_Notify{
 						Notify: &bluetoothpb.GattServerNotify{
 							RemoteAddress: peer,
-							ValueHandle:   uint32(valHdl),
-							Value:         pdu[3:],
-							Indication:    pdu[0] == attOpHandleValueInd,
+							ValueHandle:   uint32(n.handle),
+							Value:         n.value,
+							Indication:    n.indication,
 						},
 					},
 				})
@@ -379,73 +255,69 @@ func (c *attClientBridge) runEventBridge(stream bluetoothpb.BluetoothHost_GattSe
 }
 
 func (c *attClientBridge) proxyServerRequest(req *bluetoothpb.GattServerRequest) *bluetoothpb.GattServerReply {
+	c.mu.Lock()
+	gc := c.gatt
+	c.mu.Unlock()
+	if gc == nil {
+		return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: uint32(ble.ErrUnlikely)}
+	}
+	ac := gc.ATT()
 	hdl := uint16(req.GetHandle())
 	off := uint16(req.GetOffset())
 
 	switch op := req.Op.(type) {
 	case *bluetoothpb.GattServerRequest_IsRead:
-		var pdu []byte
+		var val []byte
+		var err error
 		if off == 0 {
-			pdu = []byte{attOpReadReq, byte(hdl), byte(hdl >> 8)}
+			val, err = ac.Read(hdl)
 		} else {
-			pdu = []byte{attOpReadBlobReq, byte(hdl), byte(hdl >> 8), byte(off), byte(off >> 8)}
+			val, err = ac.ReadBlob(hdl, off)
 		}
-		rsp, err := c.roundTrip(pdu)
-		if err != nil || len(rsp) == 0 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrUnlikely}
+		return &bluetoothpb.GattServerReply{
+			RequestId: req.GetRequestId(),
+			AttStatus: attStatusFromErr(err),
+			Value:     val,
 		}
-		if rsp[0] == attOpErrorRsp && len(rsp) >= 5 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: uint32(rsp[4])}
-		}
-		return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrSuccess, Value: rsp[1:]}
 
 	case *bluetoothpb.GattServerRequest_Write:
 		w := op.Write
 		if !w.GetResponseNeeded() {
-			pdu := make([]byte, 3+len(w.GetValue()))
-			pdu[0] = attOpWriteCmd
-			binary.LittleEndian.PutUint16(pdu[1:3], hdl)
-			copy(pdu[3:], w.GetValue())
-			if c.sendFn != nil {
-				c.sendFn(pdu)
-			}
+			_ = ac.WriteCommand(hdl, w.GetValue())
 			return nil
 		}
-		var pdu []byte
+		var err error
 		if w.GetPreparedWrite() {
-			pdu = make([]byte, 5+len(w.GetValue()))
-			pdu[0] = attOpPrepareWriteReq
-			binary.LittleEndian.PutUint16(pdu[1:3], hdl)
-			binary.LittleEndian.PutUint16(pdu[3:5], off)
-			copy(pdu[5:], w.GetValue())
+			_, _, _, err = ac.PrepareWrite(hdl, off, w.GetValue())
 		} else {
-			pdu = make([]byte, 3+len(w.GetValue()))
-			pdu[0] = attOpWriteReq
-			binary.LittleEndian.PutUint16(pdu[1:3], hdl)
-			copy(pdu[3:], w.GetValue())
+			err = ac.Write(hdl, w.GetValue())
 		}
-		rsp, err := c.roundTrip(pdu)
-		if err != nil || len(rsp) == 0 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrUnlikely}
+		return &bluetoothpb.GattServerReply{
+			RequestId: req.GetRequestId(),
+			AttStatus: attStatusFromErr(err),
 		}
-		if rsp[0] == attOpErrorRsp && len(rsp) >= 5 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: uint32(rsp[4])}
-		}
-		return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrSuccess}
 
 	case *bluetoothpb.GattServerRequest_ExecuteWrite:
-		flag := byte(0x00)
+		flag := uint8(0)
 		if op.ExecuteWrite {
-			flag = 0x01
+			flag = 1
 		}
-		rsp, err := c.roundTrip([]byte{attOpExecuteWriteReq, flag})
-		if err != nil || len(rsp) == 0 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrUnlikely}
+		err := ac.ExecuteWrite(flag)
+		return &bluetoothpb.GattServerReply{
+			RequestId: req.GetRequestId(),
+			AttStatus: attStatusFromErr(err),
 		}
-		if rsp[0] == attOpErrorRsp && len(rsp) >= 5 {
-			return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: uint32(rsp[4])}
-		}
-		return &bluetoothpb.GattServerReply{RequestId: req.GetRequestId(), AttStatus: attErrSuccess}
 	}
 	return nil
+}
+
+func attStatusFromErr(err error) uint32 {
+	if err == nil {
+		return uint32(ble.ErrSuccess)
+	}
+	var ae ble.ATTError
+	if errors.As(err, &ae) {
+		return uint32(ae)
+	}
+	return uint32(ble.ErrUnlikely)
 }

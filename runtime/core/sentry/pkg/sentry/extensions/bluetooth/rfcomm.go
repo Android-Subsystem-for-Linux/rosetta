@@ -3,12 +3,8 @@
 package bluetooth
 
 import (
-	stdctx "context"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
-	"sync"
 
 	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -23,7 +19,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/syserr"
 	"gvisor.dev/gvisor/pkg/usermem"
-	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 const (
@@ -32,31 +27,11 @@ const (
 	maxRFCOMMChunk    = 32 << 10
 )
 
-type pendingRFCOMMConn struct {
-	peer     linux.SockAddrRC
-	streamID string
-}
-
 type rfcommSocket struct {
-	baseSocket
+	streamSocket
 
-	mu           sync.Mutex
-	local        linux.SockAddrRC
-	peer         linux.SockAddrRC
-	bound        bool
-	listening    bool
-	connected    bool
-	connecting   bool
-	closed       bool
-	secLevel     uint8
-	deferSetup   bool
-	streamCancel stdctx.CancelFunc
-	streamTx     func([]byte) error
-	streamMu     sync.Mutex
-
-	listenCancel stdctx.CancelFunc
-	acceptQueue  []pendingRFCOMMConn
-	stateWaiters waiter.Queue
+	local linux.SockAddrRC
+	peer  linux.SockAddrRC
 }
 
 var _ socket.Socket = (*rfcommSocket)(nil)
@@ -88,16 +63,7 @@ func (s *rfcommSocket) Release(ctx context.Context) {
 	s.acceptQueue = nil
 	s.mu.Unlock()
 
-	if listenCancel != nil {
-		listenCancel()
-	}
-	if streamCancel != nil {
-		streamCancel()
-	}
-	if t := kernel.TaskFromContext(ctx); t != nil {
-		t.Kernel().DeleteSocket(&s.vfsfd)
-	}
-	s.closeTransport(ctx)
+	s.finishRelease(ctx, listenCancel, streamCancel, nil)
 }
 
 func (s *rfcommSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
@@ -137,58 +103,14 @@ func (s *rfcommSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 	s.listening = true
 	s.mu.Unlock()
 
-	lctx, lcancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.ListenStream(lctx, &bluetoothpb.ListenRequest{
+	_, err := s.startHostListener(&bluetoothpb.ListenRequest{
 		SessionId:   s.stack.sessionID,
 		Transport:   bluetoothpb.StreamTransport_STREAM_TRANSPORT_RFCOMM,
 		Uuid:        sppUUID,
 		ServiceName: fmt.Sprintf("ASL Serial %d", ch),
 		Secure:      secure,
-	})
-	if err != nil {
-		lcancel()
-		return syserr.ErrNotSupported
-	}
-	if _, err := stream.Recv(); err != nil {
-		lcancel()
-		return syserr.ErrNotSupported
-	}
-	s.mu.Lock()
-	s.listenCancel = lcancel
-	s.mu.Unlock()
-
-	go s.runHostListener(stream, ch)
-	return nil
-}
-
-func (s *rfcommSocket) runHostListener(stream bluetoothpb.BluetoothHost_ListenStreamClient, ch uint8) {
-	for {
-		ev, err := stream.Recv()
-		if err != nil {
-			s.stateWaiters.Notify(waiter.EventHUp | waiter.ReadableEvents)
-			return
-		}
-		inc := ev.GetConnection()
-		if inc == nil {
-			continue
-		}
-		bd, _ := parseBDAddr(inc.GetRemoteAddress())
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return
-		}
-		s.acceptQueue = append(s.acceptQueue, pendingRFCOMMConn{
-			peer: linux.SockAddrRC{
-				Family:  linux.AF_BLUETOOTH,
-				BDAddr:  bd,
-				Channel: ch,
-			},
-			streamID: inc.GetStreamId(),
-		})
-		s.mu.Unlock()
-		s.stateWaiters.Notify(waiter.ReadableEvents)
-	}
+	}, 0)
+	return err
 }
 
 func (s *rfcommSocket) Accept(t *kernel.Task, peerRequested bool, flags int, blocking bool) (int32, linux.SockAddr, uint32, *syserr.Error) {
@@ -196,68 +118,32 @@ func (s *rfcommSocket) Accept(t *kernel.Task, peerRequested bool, flags int, blo
 	if err != nil {
 		return 0, nil, 0, err
 	}
-	child := &rfcommSocket{
-		local:      s.local,
-		peer:       item.peer,
-		bound:      true,
-		connected:  true,
-		deferSetup: s.deferSetup,
+	peer := linux.SockAddrRC{
+		Family:  linux.AF_BLUETOOTH,
+		BDAddr:  item.bdaddr,
+		Channel: s.local.Channel,
 	}
+	child := &rfcommSocket{
+		local: s.local,
+		peer:  peer,
+	}
+	child.bound = true
+	child.connected = true
+	child.deferSetup = s.deferSetup
 	child.initPaired(t, s.stack, s.stype, linux.BTPROTO_RFCOMM)
-	if err := child.attachAcceptedStream(item.streamID); err != nil {
+
+	if _, err := child.acceptHostStream(item.streamID, 0); err != nil {
 		child.closeTransport(t)
 		return 0, nil, 0, err
 	}
-	fdDesc, err := child.initSockFD(t, child)
+	fd, err := installAcceptedFD(t, child, &child.baseSocket, flags)
 	if err != nil {
-		child.Release(t)
 		return 0, nil, 0, err
 	}
-	defer fdDesc.DecRef(t)
-	if flags&linux.SOCK_NONBLOCK != 0 {
-		_ = fdDesc.SetStatusFlags(t, t.Credentials(), linux.SOCK_NONBLOCK)
+	if !peerRequested {
+		return fd, nil, 0, nil
 	}
-	fd, e := t.NewFDFrom(0, fdDesc, kernel.FDFlags{CloseOnExec: flags&linux.SOCK_CLOEXEC != 0})
-	if e != nil {
-		return 0, nil, 0, syserr.FromError(e)
-	}
-	t.Kernel().RecordSocket(fdDesc)
-
-	var peerAddr linux.SockAddr
-	var peerLen uint32
-	if peerRequested {
-		cp := item.peer
-		peerAddr = &cp
-		peerLen = linux.SockAddrRCSize
-	}
-	return fd, peerAddr, peerLen, nil
-}
-
-func (s *rfcommSocket) dequeuePending(t *kernel.Task, blocking bool) (pendingRFCOMMConn, *syserr.Error) {
-	for {
-		s.mu.Lock()
-		if !s.listening {
-			s.mu.Unlock()
-			return pendingRFCOMMConn{}, syserr.ErrInvalidArgument
-		}
-		if len(s.acceptQueue) > 0 {
-			item := s.acceptQueue[0]
-			s.acceptQueue = s.acceptQueue[1:]
-			s.mu.Unlock()
-			return item, nil
-		}
-		s.mu.Unlock()
-		if !blocking {
-			return pendingRFCOMMConn{}, syserr.ErrWouldBlock
-		}
-		e, ch := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.EventHUp)
-		s.stateWaiters.EventRegister(&e)
-		blockErr := t.Block(ch)
-		s.stateWaiters.EventUnregister(&e)
-		if blockErr != nil {
-			return pendingRFCOMMConn{}, syserr.FromError(blockErr)
-		}
-	}
+	return fd, &peer, linux.SockAddrRCSize, nil
 }
 
 func (s *rfcommSocket) Connect(_ *kernel.Task, sockaddr []byte, blocking bool) *syserr.Error {
@@ -283,138 +169,21 @@ func (s *rfcommSocket) Connect(_ *kernel.Task, sockaddr []byte, blocking bool) *
 	secure := s.secLevel >= 2
 	s.mu.Unlock()
 
-	if blocking {
-		return s.performConnect(sa, secure)
-	}
-	go func() {
-		connErr := s.performConnect(sa, secure)
-		if connErr != nil {
-			s.setLastError(int32(connErr.ToLinux()))
-			s.stateWaiters.Notify(waiter.WritableEvents | waiter.EventErr | waiter.EventHUp)
-			return
+	return s.runConnect(blocking, func() *syserr.Error {
+		peerAddr := formatBDAddr(sa.BDAddr)
+		uuid := s.stack.lookupRFCOMMUUID(peerAddr, sa.Channel)
+		if uuid == "" {
+			return syserr.ErrConnectionRefused
 		}
-		s.stateWaiters.Notify(waiter.WritableEvents)
-	}()
-	return syserr.ErrInProgress
-}
-
-func (s *rfcommSocket) performConnect(sa linux.SockAddrRC, secure bool) *syserr.Error {
-	peerAddr := formatBDAddr(sa.BDAddr)
-	uuid := s.stack.lookupRFCOMMUUID(peerAddr, sa.Channel)
-	if uuid == "" {
-		s.finishConnect(false)
-		return syserr.ErrConnectionRefused
-	}
-	sctx, scancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.OpenStream(sctx)
-	if err != nil {
-		scancel()
-		s.finishConnect(false)
-		return syserr.ErrConnectionRefused
-	}
-	if err := stream.Send(&bluetoothpb.StreamChunk{
-		Kind: &bluetoothpb.StreamChunk_Open{
-			Open: &bluetoothpb.StreamOpenHeader{
-				SessionId: s.stack.sessionID,
-				Transport: bluetoothpb.StreamTransport_STREAM_TRANSPORT_RFCOMM,
-				Address:   peerAddr,
-				Uuid:      uuid,
-				Secure:    secure,
-			},
-		},
-	}); err != nil {
-		scancel()
-		s.finishConnect(false)
-		return syserr.ErrConnectionRefused
-	}
-	first, err := stream.Recv()
-	if err != nil || first.GetReady() == nil {
-		scancel()
-		s.finishConnect(false)
-		return syserr.ErrConnectionRefused
-	}
-	s.attachStream(scancel, stream)
-	s.finishConnect(true)
-	return nil
-}
-
-func (s *rfcommSocket) attachAcceptedStream(streamID string) *syserr.Error {
-	sctx, scancel := stdctx.WithCancel(s.stack.ctx)
-	stream, err := s.stack.client.AcceptStream(sctx)
-	if err != nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	if err := stream.Send(&bluetoothpb.StreamChunk{
-		Kind: &bluetoothpb.StreamChunk_Accept{
-			Accept: &bluetoothpb.StreamAcceptHeader{
-				SessionId: s.stack.sessionID,
-				StreamId:  streamID,
-			},
-		},
-	}); err != nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	first, err := stream.Recv()
-	if err != nil || first.GetReady() == nil {
-		scancel()
-		return syserr.ErrConnectionAborted
-	}
-	s.attachStream(scancel, stream)
-	return nil
-}
-
-func (s *rfcommSocket) finishConnect(ok bool) {
-	s.mu.Lock()
-	s.connecting = false
-	if ok {
-		s.connected = true
-	}
-	s.mu.Unlock()
-}
-
-func (s *rfcommSocket) attachStream(scancel stdctx.CancelFunc, stream bidiChunkStream) {
-	s.mu.Lock()
-	s.streamCancel = scancel
-	s.streamTx = func(data []byte) error {
-		s.streamMu.Lock()
-		defer s.streamMu.Unlock()
-		return stream.Send(&bluetoothpb.StreamChunk{
-			Kind: &bluetoothpb.StreamChunk_Data{Data: data},
-		})
-	}
-	s.mu.Unlock()
-
-	kctx := s.stack.kernel.SupervisorContext()
-	go func() {
-		defer s.closeKernelWrite(kctx)
-		for {
-			chunk, err := stream.Recv()
-			if err != nil {
-				if !errors.Is(err, io.EOF) {
-					s.setLastError(int32(linuxerr.ECONNRESET.Errno()))
-				}
-				return
-			}
-			if data := chunk.GetData(); len(data) > 0 {
-				if !s.enqueuePacket(kctx, data) {
-					return
-				}
-			}
-		}
-	}()
-}
-
-func (s *rfcommSocket) Shutdown(t *kernel.Task, _ int) *syserr.Error {
-	s.mu.Lock()
-	cancel := s.streamCancel
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	s.closeKernelWrite(t)
-	return nil
+		_, err := s.dialHostStream(&bluetoothpb.StreamOpenHeader{
+			SessionId: s.stack.sessionID,
+			Transport: bluetoothpb.StreamTransport_STREAM_TRANSPORT_RFCOMM,
+			Address:   peerAddr,
+			Uuid:      uuid,
+			Secure:    secure,
+		}, 0)
+		return err
+	})
 }
 
 func (s *rfcommSocket) Write(ctx context.Context, src usermem.IOSequence, opts vfs.WriteOptions) (int64, error) {
@@ -434,16 +203,7 @@ func (s *rfcommSocket) sendData(ctx context.Context, src usermem.IOSequence) (in
 	if err != nil {
 		return 0, err
 	}
-	s.mu.Lock()
-	tx := s.streamTx
-	s.mu.Unlock()
-	if tx == nil {
-		return 0, syserr.ErrNotConnected
-	}
-	if sendErr := tx(payload); sendErr != nil {
-		return 0, syserr.ErrBrokenPipe
-	}
-	return len(payload), nil
+	return s.sendStreamPayload(payload)
 }
 
 func (s *rfcommSocket) RecvMsg(t *kernel.Task, dst usermem.IOSequence, flags int, haveDeadline bool, deadline ktime.Time, _ bool, _ uint64) (int, int, linux.SockAddr, uint32, socket.ControlMessages, *syserr.Error) {
@@ -451,41 +211,6 @@ func (s *rfcommSocket) RecvMsg(t *kernel.Task, dst usermem.IOSequence, flags int
 	peer := s.peer
 	s.mu.Unlock()
 	return s.recvFromEndpoint(t, dst, flags, haveDeadline, deadline, &peer)
-}
-
-func (s *rfcommSocket) Readiness(mask waiter.EventMask) waiter.EventMask {
-	s.mu.Lock()
-	listening := s.listening
-	hasPending := len(s.acceptQueue) > 0
-	connecting := s.connecting
-	connected := s.connected
-	s.mu.Unlock()
-
-	if listening {
-		var ready waiter.EventMask
-		if hasPending {
-			ready |= waiter.ReadableEvents
-		}
-		return ready & mask
-	}
-	if connecting {
-		return 0
-	}
-	ready := s.ep.Readiness(mask)
-	if connected && mask&waiter.WritableEvents != 0 {
-		ready |= waiter.WritableEvents
-	}
-	return ready & mask
-}
-
-func (s *rfcommSocket) EventRegister(e *waiter.Entry) error {
-	s.stateWaiters.EventRegister(e)
-	return s.ep.EventRegister(e)
-}
-
-func (s *rfcommSocket) EventUnregister(e *waiter.Entry) {
-	s.stateWaiters.EventUnregister(e)
-	s.ep.EventUnregister(e)
 }
 
 func (s *rfcommSocket) GetSockName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
@@ -514,17 +239,7 @@ func (s *rfcommSocket) GetSockOpt(_ *kernel.Task, level, name int, _ hostarch.Ad
 	defer s.mu.Unlock()
 	switch level {
 	case linux.SOL_BLUETOOTH:
-		switch name {
-		case btOptSec:
-			out := primitive.ByteSlice{s.secLevel, 0}
-			return &out, nil
-		case btOptDefer:
-			var v primitive.Int32
-			if s.deferSetup {
-				v = 1
-			}
-			return &v, nil
-		}
+		return s.getCommonBTOptLocked(name)
 	case linux.SOL_RFCOMM:
 		switch name {
 		case rfcommOptConnInfo:
@@ -547,19 +262,7 @@ func (s *rfcommSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *
 	defer s.mu.Unlock()
 	switch level {
 	case linux.SOL_BLUETOOTH:
-		switch name {
-		case btOptSec:
-			if len(opt) >= 1 {
-				s.secLevel = opt[0]
-			}
-			return nil
-		case btOptDefer:
-			if len(opt) < sizeOfInt32 {
-				return syserr.ErrInvalidArgument
-			}
-			s.deferSetup = binary.LittleEndian.Uint32(opt) != 0
-			return nil
-		}
+		return s.setCommonBTOptLocked(name, opt)
 	case linux.SOL_RFCOMM:
 		if name == rfcommOptLM {
 			return nil

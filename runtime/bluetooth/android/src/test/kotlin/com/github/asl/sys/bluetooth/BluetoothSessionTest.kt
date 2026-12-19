@@ -60,6 +60,7 @@ class BluetoothSessionTest {
             fetchUuidsFn = { UuidList.getDefaultInstance() },
             scanArbiter = arbiter,
             gattClient = null,
+            bleAdvertising = null,
             gattPeripheral = null,
             streamBridge = null,
             onSessionClosed = { closedSessions.add(it) },

@@ -31,7 +31,7 @@ interface RuntimePermissionRequest {
      * owning subsystem to react (for example starting a foreground service or refreshing a
      * persistent Employee process).
      */
-    fun onResult(context: Context, granted: Map<String, Boolean>) = Unit
+    suspend fun onResult(context: Context, granted: Map<String, Boolean>) = Unit
 
     companion object {
         const val DEFAULT_ORDER = 1000

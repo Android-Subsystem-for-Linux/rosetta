@@ -794,6 +794,18 @@ go_deps.gazelle_default_attributes(
 go_deps.gazelle_override(
     directives = [
         "gazelle:proto disable_global",
+        "gazelle:exclude darwin",
+        "gazelle:exclude examples",
+        "gazelle:exclude linux/device.go",
+        "gazelle:exclude linux/hci/*.go",
+        "gazelle:exclude linux/hci/socket",
+        "gazelle:exclude linux/tools",
+    ],
+    path = "github.com/go-ble/ble",
+)
+go_deps.gazelle_override(
+    directives = [
+        "gazelle:proto disable_global",
         "gazelle:exclude vendor",
     ],
     path = "github.com/moby/moby/v2",
@@ -826,6 +838,7 @@ use_repo(
     "com_github_containerd_typeurl_v2",
     "com_github_creack_pty",
     "com_github_erofs_go_erofs",
+    "com_github_go_ble_ble",
     "com_github_google_btree",
     "com_github_google_go_tpm",
     "com_github_google_subcommands",

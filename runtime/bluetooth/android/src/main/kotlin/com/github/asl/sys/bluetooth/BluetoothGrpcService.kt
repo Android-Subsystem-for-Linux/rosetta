@@ -28,6 +28,7 @@ import com.google.protobuf.Empty
 import io.grpc.Status
 import io.grpc.StatusException
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -45,17 +46,14 @@ internal class BluetoothGrpcService(
     private val fetchUuidsFn: suspend (String) -> UuidList,
     private val scanArbiter: ScanArbiter,
     private val gattClient: GattClientManager?,
+    private val bleAdvertising: BleAdvertisingManager?,
     private val gattPeripheral: GattPeripheralManager?,
     private val streamBridge: SocketStreamBridge?,
     private val onSessionClosed: (String) -> Unit = {},
 ) : BluetoothHostGrpcKt.BluetoothHostCoroutineImplBase() {
     private val activeSessions = ConcurrentHashMap<String, Channel<HostEvent>>()
 
-    fun broadcastEvent(event: HostEvent) {
-        for (channel in activeSessions.values) {
-            channel.trySend(event)
-        }
-    }
+    fun broadcastEvent(event: HostEvent) = activeSessions.values.forEach { it.trySend(event) }
 
     fun sendToSession(sessionId: String, event: HostEvent) {
         activeSessions[sessionId]?.trySend(event)
@@ -68,19 +66,13 @@ internal class BluetoothGrpcService(
         val events = Channel<HostEvent>(EVENT_BUFFER_CAPACITY)
         try {
             coroutineScope {
-                val sender = launch {
-                    for (ev in events) {
-                        send(ev)
-                    }
-                }
+                val sender = launch { for (ev in events) send(ev) }
                 try {
                     requests.collect { signal ->
                         if (signal.kindCase == ClientSignal.KindCase.HELLO && sessionId == null) {
                             val id = signal.hello.sessionId
                             if (id.isBlank()) {
-                                throw StatusException(
-                                    Status.INVALID_ARGUMENT.withDescription("Empty session_id"),
-                                )
+                                throw statusError(Status.INVALID_ARGUMENT, "Empty session_id")
                             }
                             sessionId = id
                             activeSessions[id] = events
@@ -95,8 +87,7 @@ internal class BluetoothGrpcService(
                 sender.join()
             }
         } finally {
-            val closedId = sessionId
-            if (closedId != null) {
+            sessionId?.let { closedId ->
                 activeSessions.remove(closedId, events)
                 cleanupSession(closedId)
             }
@@ -106,39 +97,26 @@ internal class BluetoothGrpcService(
 
     override suspend fun getAdapterInfo(request: SessionRef): AdapterInfo = adapterSnapshot()
 
-    override suspend fun setDiscovery(request: DiscoveryRequest): Empty {
-        val ok = scanArbiter.setDiscovery(request.sessionId, request.enabled, request.transportMask)
-        if (!ok && request.enabled) {
-            throw StatusException(
-                Status.FAILED_PRECONDITION.withDescription("Bluetooth discovery unavailable"),
-            )
-        }
-        return Empty.getDefaultInstance()
-    }
+    override suspend fun setDiscovery(request: DiscoveryRequest): Empty = requireOk(
+        scanArbiter.setDiscovery(request.sessionId, request.enabled, request.transportMask) ||
+            !request.enabled,
+        "Bluetooth discovery unavailable",
+    )
 
-    override suspend fun createBond(request: PeerRequest): Empty {
-        if (!createBondFn(request.peer.address)) {
-            throw StatusException(Status.FAILED_PRECONDITION.withDescription("createBond failed"))
-        }
-        return Empty.getDefaultInstance()
-    }
+    override suspend fun createBond(request: PeerRequest): Empty =
+        requireOk(createBondFn(request.peer.address), "createBond failed")
 
     override suspend fun fetchUuids(request: PeerRequest): UuidList =
         fetchUuidsFn(request.peer.address)
 
     override suspend fun gattConnect(request: PeerRequest): GattSessionInfo {
-        val client = gattClient
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("GATT client unavailable"),
-            )
+        val client = requireClient()
         return try {
             client.connect(request.sessionId, request.peer.address)
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (error: Throwable) {
-            throw StatusException(
-                Status.UNAVAILABLE
-                    .withDescription("GATT connect failed: ${error.message}")
-                    .withCause(error),
-            )
+            throw statusError(Status.UNAVAILABLE, "GATT connect failed: ${error.message}", error)
         }
     }
 
@@ -147,113 +125,76 @@ internal class BluetoothGrpcService(
         return Empty.getDefaultInstance()
     }
 
-    override suspend fun gattRequestMtu(request: GattMtuRequest): GattMtuResponse {
-        val client = gattClient
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("GATT client unavailable"),
-            )
-        return client.requestMtu(request.sessionId, request.connId, request.mtu)
+    override suspend fun gattRequestMtu(request: GattMtuRequest): GattMtuResponse =
+        requireClient().requestMtu(request.sessionId, request.connId, request.mtu)
+
+    override suspend fun gattRead(request: GattReadRequest): GattReadResponse =
+        requireClient().read(request.sessionId, request.connId, request.handle)
+
+    override suspend fun gattWrite(request: GattWriteRequest): GattStatusResponse = with(request) {
+        val bytes = value.toByteArray()
+        attStatus(requireClient().write(sessionId, connId, handle, bytes, withoutResponse))
     }
 
-    override suspend fun gattRead(request: GattReadRequest): GattReadResponse {
-        val client = gattClient
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("GATT client unavailable"),
-            )
-        return client.read(request.sessionId, request.connId, request.handle)
-    }
-
-    override suspend fun gattWrite(request: GattWriteRequest): GattStatusResponse {
-        val client = gattClient
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("GATT client unavailable"),
-            )
-        val status = client.write(
-            request.sessionId,
-            request.connId,
-            request.handle,
-            request.value.toByteArray(),
-            request.withoutResponse,
-        )
-        return GattStatusResponse.newBuilder().setAttStatus(status).build()
-    }
-
-    override suspend fun gattSetNotify(request: GattNotifyRequest): GattStatusResponse {
-        val client = gattClient
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("GATT client unavailable"),
-            )
-        val status = client.setNotify(
-            request.sessionId,
-            request.connId,
-            request.valueHandle,
-            request.notify,
-            request.indicate,
-        )
-        return GattStatusResponse.newBuilder().setAttStatus(status).build()
-    }
-
-    override fun openStream(requests: Flow<StreamChunk>): Flow<StreamChunk> {
-        val bridge = streamBridge
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("Stream bridge unavailable"),
-            )
-        return bridge.openStream(requests)
-    }
-
-    override fun listenStream(request: ListenRequest): Flow<IncomingStream> {
-        val bridge = streamBridge
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("Stream bridge unavailable"),
-            )
-        return bridge.listenStream(request)
-    }
-
-    override fun acceptStream(requests: Flow<StreamChunk>): Flow<StreamChunk> {
-        val bridge = streamBridge
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("Stream bridge unavailable"),
-            )
-        return bridge.acceptStream(requests)
-    }
-
-    override suspend fun setAdvertising(request: AdvertisingRequest): Empty {
-        val peripheral = gattPeripheral
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("BLE peripheral unavailable"),
-            )
-        if (!peripheral.setAdvertising(request) && request.enabled) {
-            throw StatusException(
-                Status.FAILED_PRECONDITION.withDescription("BLE advertising failed"),
-            )
+    override suspend fun gattSetNotify(request: GattNotifyRequest): GattStatusResponse =
+        with(request) {
+            attStatus(requireClient().setNotify(sessionId, connId, valueHandle, notify, indicate))
         }
+
+    override fun openStream(requests: Flow<StreamChunk>): Flow<StreamChunk> =
+        requireBridge().openStream(requests)
+
+    override fun listenStream(request: ListenRequest): Flow<IncomingStream> =
+        requireBridge().listenStream(request)
+
+    override fun acceptStream(requests: Flow<StreamChunk>): Flow<StreamChunk> =
+        requireBridge().acceptStream(requests)
+
+    override suspend fun setAdvertising(request: AdvertisingRequest): Empty = requireOk(
+        requireAdvertising().setAdvertising(request) || !request.enabled,
+        "BLE advertising failed",
+    )
+
+    override suspend fun syncGattServer(request: SyncGattServerRequest): Empty = requireOk(
+        requirePeripheral().syncGattServer(request.sessionId, request.database),
+        "GATT server sync failed",
+    )
+
+    override fun gattServerEvents(requests: Flow<GattServerResponse>): Flow<GattServerRequest> =
+        requirePeripheral().serverEvents(requests)
+
+    private fun requireClient(): GattClientManager =
+        gattClient ?: throw statusError(Status.UNIMPLEMENTED, "GATT client unavailable")
+
+    private fun requireAdvertising(): BleAdvertisingManager =
+        bleAdvertising ?: throw statusError(Status.UNIMPLEMENTED, "BLE advertising unavailable")
+
+    private fun requirePeripheral(): GattPeripheralManager =
+        gattPeripheral ?: throw statusError(Status.UNIMPLEMENTED, "BLE peripheral unavailable")
+
+    private fun requireBridge(): SocketStreamBridge =
+        streamBridge ?: throw statusError(Status.UNIMPLEMENTED, "Stream bridge unavailable")
+
+    private fun requireOk(ok: Boolean, description: String): Empty {
+        if (!ok) throw statusError(Status.FAILED_PRECONDITION, description)
         return Empty.getDefaultInstance()
     }
 
-    override suspend fun syncGattServer(request: SyncGattServerRequest): Empty {
-        val peripheral = gattPeripheral
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("BLE peripheral unavailable"),
-            )
-        if (!peripheral.syncGattServer(request.sessionId, request.database)) {
-            throw StatusException(
-                Status.FAILED_PRECONDITION.withDescription("GATT server sync failed"),
-            )
-        }
-        return Empty.getDefaultInstance()
-    }
+    private fun attStatus(status: Int): GattStatusResponse =
+        GattStatusResponse.newBuilder().setAttStatus(status).build()
 
-    override fun gattServerEvents(requests: Flow<GattServerResponse>): Flow<GattServerRequest> {
-        val peripheral = gattPeripheral
-            ?: throw StatusException(
-                Status.UNIMPLEMENTED.withDescription("BLE peripheral unavailable"),
-            )
-        return peripheral.serverEvents(requests)
-    }
+    private fun statusError(
+        status: Status,
+        description: String,
+        cause: Throwable? = null,
+    ): StatusException = StatusException(
+        status.withDescription(description).let { if (cause != null) it.withCause(cause) else it },
+    )
 
     private fun cleanupSession(sessionId: String) {
         scanArbiter.releaseSession(sessionId)
         gattClient?.releaseSession(sessionId)
+        bleAdvertising?.releaseSession(sessionId)
         gattPeripheral?.releaseSession(sessionId)
         streamBridge?.releaseSession(sessionId)
         onSessionClosed(sessionId)

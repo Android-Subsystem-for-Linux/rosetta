@@ -1,6 +1,6 @@
 # runtime/bluetooth 模块约定
 
-本文件覆盖宿主虚拟蓝牙服务（`runtime/bluetooth/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/bluetooth/overview.md](../../docs/subsystems/bluetooth/overview.md)。
+本文件覆盖宿主虚拟蓝牙服务（`runtime/bluetooth/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/kernel/bluetooth.md](../../docs/subsystems/kernel/bluetooth.md)。
 
 ## 模块边界
 
@@ -10,6 +10,6 @@
 ## 关键不变量
 
 - 仅使用 Android 公开 SDK API（`minSdk 29`、`targetSdk 37`），禁止 `@hide` 反射或特权签名权限；未授予运行时权限或设备无蓝牙硬件时平稳降级返回未上电/受限状态，绝不崩溃。
-- 每个容器通过 `BluetoothHost.Session` 双向流绑定独立 `session_id`；流断开时立即释放该容器的全部扫描租约（`ScanArbiter`）、GATT 客户端连接（`GattClientManager`）、广播集/GATT 服务端（`GattPeripheralManager`）与 RFCOMM/L2CAP CoC 流（`SocketStreamBridge`）。
+- 每个容器通过 `BluetoothHost.Session` 双向流绑定独立 `session_id`；流断开时立即释放该容器的全部扫描租约（`ScanArbiter`）、GATT 客户端连接（`GattClientManager`）、BLE 广播集（`BleAdvertisingManager`）、GATT 服务端（`GattPeripheralManager`）与 RFCOMM/L2CAP CoC 流（`SocketStreamBridge`）。
 - `ScanArbiter` 合并多容器 BLE 扫描租约并遵守 Android 30 秒内最多 5 次启停扫描的限流保护。
 - 受系统保护的 GATT 服务（如 BLE HID `0x1812`）捕获 `SecurityException` 后稳定映射为标准 `ATT_ECODE_AUTHORIZATION`（`0x08`）。

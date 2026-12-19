@@ -69,16 +69,7 @@ internal class ScanArbiter(
             onSessionEvent(sessionId, HostEvent.newBuilder().setDeviceFound(dev).build())
         }
         val (active, mask) = maskChange
-        onBroadcastEvent(
-            HostEvent.newBuilder()
-                .setDiscoveryChanged(
-                    DiscoveryStateChanged.newBuilder()
-                        .setDiscovering(active)
-                        .setTransportMask(mask)
-                        .build(),
-                )
-                .build(),
-        )
+        emitDiscoveryChanged(active, mask)
         return true
     }
 
@@ -90,12 +81,16 @@ internal class ScanArbiter(
             stateAfter = (leases.isNotEmpty()) to combinedMaskLocked()
         }
         val (active, mask) = stateAfter
+        emitDiscoveryChanged(active, mask)
+    }
+
+    private fun emitDiscoveryChanged(discovering: Boolean, transportMask: Int) {
         onBroadcastEvent(
             HostEvent.newBuilder()
                 .setDiscoveryChanged(
                     DiscoveryStateChanged.newBuilder()
-                        .setDiscovering(active)
-                        .setTransportMask(mask)
+                        .setDiscovering(discovering)
+                        .setTransportMask(transportMask)
                         .build(),
                 )
                 .build(),

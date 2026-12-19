@@ -7,11 +7,13 @@ _BLUETOOTH_SRCS = [
     "hci_socket.go",
     "l2cap.go",
     "mgmt.go",
+    "mgmt_wire.go",
     "provider.go",
     "rfcomm.go",
     "sdp.go",
     "socket_base.go",
     "stack.go",
+    "stream_socket.go",
     "sysfs.go",
 ]
 
@@ -28,6 +30,9 @@ go_library(
     deps = [
         "//runtime/core/sentry/api:bluetooth",
         "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@com_github_go_ble_ble//:ble",
+        "@com_github_go_ble_ble//linux/att",
+        "@com_github_go_ble_ble//linux/gatt",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
@@ -64,6 +69,8 @@ go_test(
     }),
     deps = [
         "//runtime/core/sentry/api:bluetooth",
+        "@com_github_go_ble_ble//:ble",
+        "@com_github_go_ble_ble//linux/att",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
         "@org_golang_google_grpc//:grpc",

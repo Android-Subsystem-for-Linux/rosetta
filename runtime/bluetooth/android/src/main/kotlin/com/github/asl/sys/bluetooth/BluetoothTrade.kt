@@ -52,6 +52,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         val monitor: AdapterMonitor,
         val scanArbiter: ScanArbiter,
         val gattClient: GattClientManager,
+        val bleAdvertising: BleAdvertisingManager,
         val gattPeripheral: GattPeripheralManager,
         val streamBridge: SocketStreamBridge,
     ) {
@@ -60,6 +61,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             runCatching { server.awaitTermination(2, TimeUnit.SECONDS) }.onFailure {}
             runCatching { streamBridge.close() }.onFailure {}
             runCatching { gattPeripheral.close() }.onFailure {}
+            runCatching { bleAdvertising.close() }.onFailure {}
             runCatching { gattClient.close() }.onFailure {}
             runCatching { scanArbiter.close() }.onFailure {}
             runCatching { monitor.close() }.onFailure {}
@@ -75,6 +77,10 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         override suspend fun socketPath(): String {
             ready.await()
             return socketFile(applicationContext).absolutePath
+        }
+
+        override suspend fun refreshAdapter() {
+            ready.await().monitor.emitAdapterSnapshot()
         }
     }
 
@@ -121,10 +127,10 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             adapterProvider = { monitor.adapter },
             onSessionEvent = { sid, ev -> service?.sendToSession(sid, ev) },
         )
+        val bleAdvertising = BleAdvertisingManager(applicationContext) { monitor.adapter }
         val gattPeripheral = GattPeripheralManager(
             context = applicationContext,
             managerProvider = { monitor.manager },
-            adapterProvider = { monitor.adapter },
             onSessionEvent = { sid, ev -> service?.sendToSession(sid, ev) },
         )
         val streamBridge = SocketStreamBridge(applicationContext) { monitor.adapter }
@@ -135,6 +141,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             fetchUuidsFn = monitor::fetchUuids,
             scanArbiter = scanArbiter,
             gattClient = gattClient,
+            bleAdvertising = bleAdvertising,
             gattPeripheral = gattPeripheral,
             streamBridge = streamBridge,
         )
@@ -147,7 +154,15 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             .addService(grpcService)
             .build()
             .start()
-        return RunningServer(server, monitor, scanArbiter, gattClient, gattPeripheral, streamBridge)
+        return RunningServer(
+            server,
+            monitor,
+            scanArbiter,
+            gattClient,
+            bleAdvertising,
+            gattPeripheral,
+            streamBridge,
+        )
     }
 
     companion object {

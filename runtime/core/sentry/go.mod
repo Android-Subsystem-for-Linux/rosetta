@@ -17,6 +17,7 @@ require (
 	github.com/containerd/plugin v1.1.0
 	github.com/containerd/typeurl/v2 v2.3.0
 	github.com/erofs/go-erofs v0.3.2
+	github.com/go-ble/ble v0.0.0
 	github.com/google/btree v1.1.3
 	github.com/google/go-tpm v0.9.8
 	github.com/hashicorp/golang-lru/v2 v2.0.7
@@ -314,6 +315,7 @@ replace (
 	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted => ../../../contracts/abi/hosted
 	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring => ../../../contracts/abi/netring
 	github.com/containerd/platforms => ../../../3rdparty/platforms
+	github.com/go-ble/ble => ../../../3rdparty/ble
 	github.com/moby/buildkit => ../../../3rdparty/buildkit
 	github.com/moby/moby/api => ../../../3rdparty/moby/api
 	github.com/moby/moby/client => ../../../3rdparty/moby/client

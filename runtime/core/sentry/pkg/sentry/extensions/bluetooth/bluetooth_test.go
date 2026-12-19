@@ -13,6 +13,8 @@ import (
 	"time"
 
 	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
+	"github.com/go-ble/ble"
+	"github.com/go-ble/ble/linux/att"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -51,7 +53,7 @@ func newMockBluetoothHost() *mockBluetoothHost {
 			0x0003: []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"),
 		},
 		notifyState:   make(map[uint16]uint16),
-		readErrCode:   map[uint16]uint32{0x0006: attErrAuthorization},
+		readErrCode:   map[uint16]uint32{0x0006: uint32(ble.ErrAuthorization)},
 		uuidsByPeer:   map[string][]string{"AA:BB:CC:DD:EE:FF": {sppUUID}},
 		negotiatedMTU: 247,
 	}
@@ -95,7 +97,7 @@ func (m *mockBluetoothHost) GattRequestMtu(_ stdctx.Context, req *bluetoothpb.Ga
 	m.mu.Lock()
 	mtu := min(req.GetMtu(), m.negotiatedMTU)
 	m.mu.Unlock()
-	return &bluetoothpb.GattMtuResponse{Mtu: mtu, AttStatus: attErrSuccess}, nil
+	return &bluetoothpb.GattMtuResponse{Mtu: mtu, AttStatus: uint32(ble.ErrSuccess)}, nil
 }
 
 func (m *mockBluetoothHost) GattRead(_ stdctx.Context, req *bluetoothpb.GattReadRequest) (*bluetoothpb.GattReadResponse, error) {
@@ -105,14 +107,14 @@ func (m *mockBluetoothHost) GattRead(_ stdctx.Context, req *bluetoothpb.GattRead
 	if code, blocked := m.readErrCode[h]; blocked {
 		return &bluetoothpb.GattReadResponse{AttStatus: code}, nil
 	}
-	return &bluetoothpb.GattReadResponse{Value: m.gattValues[h], AttStatus: attErrSuccess}, nil
+	return &bluetoothpb.GattReadResponse{Value: m.gattValues[h], AttStatus: uint32(ble.ErrSuccess)}, nil
 }
 
 func (m *mockBluetoothHost) GattWrite(_ stdctx.Context, req *bluetoothpb.GattWriteRequest) (*bluetoothpb.GattStatusResponse, error) {
 	m.mu.Lock()
 	m.gattValues[uint16(req.GetHandle())] = append([]byte(nil), req.GetValue()...)
 	m.mu.Unlock()
-	return &bluetoothpb.GattStatusResponse{AttStatus: attErrSuccess}, nil
+	return &bluetoothpb.GattStatusResponse{AttStatus: uint32(ble.ErrSuccess)}, nil
 }
 
 func (m *mockBluetoothHost) GattSetNotify(_ stdctx.Context, req *bluetoothpb.GattNotifyRequest) (*bluetoothpb.GattStatusResponse, error) {
@@ -126,7 +128,7 @@ func (m *mockBluetoothHost) GattSetNotify(_ stdctx.Context, req *bluetoothpb.Gat
 	m.mu.Lock()
 	m.notifyState[uint16(req.GetValueHandle())] = bits
 	m.mu.Unlock()
-	return &bluetoothpb.GattStatusResponse{AttStatus: attErrSuccess}, nil
+	return &bluetoothpb.GattStatusResponse{AttStatus: uint32(ble.ErrSuccess)}, nil
 }
 
 func (m *mockBluetoothHost) SetAdvertising(_ stdctx.Context, req *bluetoothpb.AdvertisingRequest) (*emptypb.Empty, error) {
@@ -321,68 +323,76 @@ func TestATTServerFullLifecycle(t *testing.T) {
 		},
 	}
 
-	var replies [][]byte
+	replyCh := make(chan []byte, 8)
 	peerBD, _ := parseBDAddr("AA:BB:CC:DD:EE:FF")
 	bridge := newATTServerBridge(stack, "conn-1", peerBD, linux.BDADDR_LE_PUBLIC, 23, db, func(p []byte) {
-		replies = append(replies, append([]byte(nil), p...))
+		replyCh <- append([]byte(nil), p...)
 	}, nil)
+	defer bridge.close()
 
-	send := func(req []byte) []byte {
-		replies = replies[:0]
-		bridge.handlePDU(req)
-		if len(replies) == 0 {
+	awaitReply := func() []byte {
+		t.Helper()
+		select {
+		case rsp := <-replyCh:
+			return rsp
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for ATT reply")
 			return nil
 		}
-		return replies[len(replies)-1]
+	}
+	send := func(req []byte) []byte {
+		t.Helper()
+		bridge.handlePDU(req)
+		return awaitReply()
 	}
 
 	// 1. ReadByGroupType(PrimaryService) returns only service 0x0001..0x0006 (not characteristics!).
-	rsp := send([]byte{attOpReadByGroupReq, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x28})
-	if len(rsp) != 8 || rsp[0] != attOpReadByGroupRsp || rsp[1] != 6 ||
+	rsp := send([]byte{att.ReadByGroupTypeRequestCode, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x28})
+	if len(rsp) != 8 || rsp[0] != att.ReadByGroupTypeResponseCode || rsp[1] != 6 ||
 		binary.LittleEndian.Uint16(rsp[2:4]) != 0x0001 ||
 		binary.LittleEndian.Uint16(rsp[4:6]) != 0x0006 ||
 		binary.LittleEndian.Uint16(rsp[6:8]) != 0x180F {
 		t.Fatalf("ReadByGroupType(Primary) = %x", rsp)
 	}
 	// SecondaryService must return AttrNotFound (not primary services!).
-	rsp = send([]byte{attOpReadByGroupReq, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x28})
-	if len(rsp) != 5 || rsp[0] != attOpErrorRsp || rsp[4] != attErrAttrNotFound {
+	rsp = send([]byte{att.ReadByGroupTypeRequestCode, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x28})
+	if len(rsp) != 5 || rsp[0] != att.ErrorResponseCode || rsp[4] != byte(ble.ErrAttrNotFound) {
 		t.Fatalf("ReadByGroupType(Secondary) = %x, want AttrNotFound", rsp)
 	}
 
 	// 2. Read + ReadBlob long value across default 23-byte MTU.
-	r1 := send([]byte{attOpReadReq, 0x03, 0x00})
-	if len(r1) != 23 || r1[0] != attOpReadRsp {
+	r1 := send([]byte{att.ReadRequestCode, 0x03, 0x00})
+	if len(r1) != 23 || r1[0] != att.ReadResponseCode {
 		t.Fatalf("Read(0x0003) len=%d op=%#x", len(r1), r1[0])
 	}
-	r2 := send([]byte{attOpReadBlobReq, 0x03, 0x00, 22, 0x00})
-	if r2[0] != attOpReadBlobRsp || string(r1[1:])+string(r2[1:]) != "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH" {
+	r2 := send([]byte{att.ReadBlobRequestCode, 0x03, 0x00, 22, 0x00})
+	if r2[0] != att.ReadBlobResponseCode || string(r1[1:])+string(r2[1:]) != "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH" {
 		t.Fatalf("ReadBlob combined = %q", string(r1[1:])+string(r2[1:]))
 	}
 
 	// 3. ExchangeMTU forwards to host and updates server MTU.
-	rsp = send([]byte{attOpExchangeMTUReq, 0x00, 0x02}) // 512
-	if len(rsp) != 3 || rsp[0] != attOpExchangeMTURsp || binary.LittleEndian.Uint16(rsp[1:3]) != 247 {
+	rsp = send([]byte{att.ExchangeMTURequestCode, 0x00, 0x02}) // 512
+	if len(rsp) != 3 || rsp[0] != att.ExchangeMTUResponseCode || binary.LittleEndian.Uint16(rsp[1:3]) != 247 {
 		t.Fatalf("ExchangeMTU = %x, want 247", rsp)
 	}
 
 	// 4. Protected HID characteristic propagates ATT_ECODE_AUTHORIZATION.
-	rsp = send([]byte{attOpReadReq, 0x06, 0x00})
-	if len(rsp) != 5 || rsp[0] != attOpErrorRsp || rsp[4] != attErrAuthorization {
+	rsp = send([]byte{att.ReadRequestCode, 0x06, 0x00})
+	if len(rsp) != 5 || rsp[0] != att.ErrorResponseCode || rsp[4] != byte(ble.ErrAuthorization) {
 		t.Fatalf("protected read = %x, want Authorization error", rsp)
 	}
 
 	// 5. PrepareWrite + ExecuteWrite reassembles long write.
-	rsp = send([]byte{attOpPrepareWriteReq, 0x03, 0x00, 0x00, 0x00, 'h', 'e', 'l'})
-	if rsp[0] != attOpPrepareWriteRsp {
+	rsp = send([]byte{att.PrepareWriteRequestCode, 0x03, 0x00, 0x00, 0x00, 'h', 'e', 'l'})
+	if rsp[0] != att.PrepareWriteResponseCode {
 		t.Fatalf("PrepareWrite 1 = %x", rsp)
 	}
-	rsp = send([]byte{attOpPrepareWriteReq, 0x03, 0x00, 0x03, 0x00, 'l', 'o'})
-	if rsp[0] != attOpPrepareWriteRsp {
+	rsp = send([]byte{att.PrepareWriteRequestCode, 0x03, 0x00, 0x03, 0x00, 'l', 'o'})
+	if rsp[0] != att.PrepareWriteResponseCode {
 		t.Fatalf("PrepareWrite 2 = %x", rsp)
 	}
-	rsp = send([]byte{attOpExecuteWriteReq, 0x01})
-	if len(rsp) != 1 || rsp[0] != attOpExecuteWriteRsp {
+	rsp = send([]byte{att.ExecuteWriteRequestCode, 0x01})
+	if len(rsp) != 1 || rsp[0] != att.ExecuteWriteResponseCode {
 		t.Fatalf("ExecuteWrite = %x", rsp)
 	}
 	host.mu.Lock()
@@ -393,8 +403,8 @@ func TestATTServerFullLifecycle(t *testing.T) {
 	}
 
 	// 6. CCCD write invokes GattSetNotify and Notification pushes 0x1B PDU.
-	rsp = send([]byte{attOpWriteReq, 0x04, 0x00, 0x01, 0x00})
-	if len(rsp) != 1 || rsp[0] != attOpWriteRsp {
+	rsp = send([]byte{att.WriteRequestCode, 0x04, 0x00, 0x01, 0x00})
+	if len(rsp) != 1 || rsp[0] != att.WriteResponseCode {
 		t.Fatalf("CCCD write = %x", rsp)
 	}
 	host.mu.Lock()
@@ -404,11 +414,11 @@ func TestATTServerFullLifecycle(t *testing.T) {
 		t.Fatalf("host notify state = %#x, want 0x0001", cccd)
 	}
 
-	replies = replies[:0]
 	bridge.pushNotification(0x0003, []byte{0x64}, false)
-	if len(replies) != 1 || replies[0][0] != attOpHandleValueNotif ||
-		binary.LittleEndian.Uint16(replies[0][1:3]) != 0x0003 || replies[0][3] != 0x64 {
-		t.Fatalf("notification PDU = %x", replies)
+	notif := awaitReply()
+	if len(notif) != 4 || notif[0] != att.HandleValueNotificationCode ||
+		binary.LittleEndian.Uint16(notif[1:3]) != 0x0003 || notif[3] != 0x64 {
+		t.Fatalf("notification PDU = %x", notif)
 	}
 }
 
@@ -471,7 +481,7 @@ func TestSDPResponderAndRFCOMMChannelLookup(t *testing.T) {
 		}
 	}
 	fullCount := int(binary.BigEndian.Uint16(rsp[5:7]))
-	if !bytesEqual(assembled, rsp[7:7+fullCount]) {
+	if !bytes.Equal(assembled, rsp[7:7+fullCount]) {
 		t.Fatalf("paginated SDP mismatch: got %d bytes, want %d bytes", len(assembled), fullCount)
 	}
 }
@@ -514,8 +524,9 @@ func TestATTClientIntrospection(t *testing.T) {
 
 	peerBD, _ := parseBDAddr("11:22:33:44:55:66")
 	localSrv := newATTServerBridge(stack, "local", peerBD, linux.BDADDR_LE_PUBLIC, 23, srcDB, client.onLocalPDU, nil)
-	client.sendFn = func(pdu []byte) {
-		go localSrv.handlePDU(pdu)
+	defer localSrv.close()
+	if err := client.attachConn(localSrv.handlePDU); err != nil {
+		t.Fatalf("attachConn: %v", err)
 	}
 
 	done := make(chan *bluetoothpb.GattDatabase, 1)
