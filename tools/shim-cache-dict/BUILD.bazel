@@ -16,6 +16,8 @@ rust_binary(
     deps = [
         "//framework/zstd:asl_zstd_dict",
         "//runtime/core/shim",
+        "@crates//:clap",
+        "@crates//:goblin",
     ],
 )
 

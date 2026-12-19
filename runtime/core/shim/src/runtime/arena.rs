@@ -1,18 +1,21 @@
 //! 追加发布的双映射代码区；Mapping 随最后一个 Arena/Executable 释放。
 mod owners;
 
-use super::{Executable, JumpTables, asm};
+use super::{Executable, JumpTables, asm, mmap::Mapping as MmapRegion};
 use crate::{
     backend::{Artifact, ExitSlot, MaterializedPackage},
     source::{Isa, Source},
     target::{A64Features, Target},
 };
 use owners::Owners;
+use rustix::{
+    fs::{FallocateFlags, MemfdFlags, fallocate, ftruncate, memfd_create},
+    mm::ProtFlags,
+};
 use std::{
     collections::HashMap,
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    ptr::NonNull,
+    os::fd::OwnedFd,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
@@ -20,8 +23,8 @@ use std::{
 };
 
 pub(super) struct Mapping {
-    pub(super) write: NonNull<libc::c_void>,
-    pub(super) execute: NonNull<libc::c_void>,
+    pub(super) write: MmapRegion,
+    pub(super) execute: MmapRegion,
     pub(super) bytes: usize,
     owners: Owners,
     /// 代码发布与整体回收的原子代际（初值 1）；执行线程读到变化时才在入场执行 ISB。
@@ -120,8 +123,7 @@ impl Arena {
     pub(super) fn host_features() -> A64Features {
         static FEATURES: OnceLock<A64Features> = OnceLock::new();
         *FEATURES.get_or_init(|| {
-            // SAFETY: getauxval(AT_HWCAP) 无内存安全前提。
-            let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
+            let hwcap = rustix::param::linux_hwcap().0 as libc::c_ulong;
             A64Features::new(
                 hwcap & libc::HWCAP_DIT != 0,
                 hwcap & libc::HWCAP_ATOMICS != 0,
@@ -153,48 +155,24 @@ impl Arena {
             "code arena budget {budget} exceeds ARM64 B reach ({})",
             ExitSlot::MAX_BRANCH_SPAN,
         );
-        // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        let page_size =
-            usize::try_from(page_size).map_err(|_| io::Error::other("invalid page size"))?;
+        let page_size = rustix::param::page_size();
         if page_size == 0 || budget < page_size || !budget.is_multiple_of(page_size) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "code budget must be a positive whole number of host pages",
             ));
         }
-        // API 29 的 bionic 未提供 memfd_create 符号（API 30+）；直接使用 Linux 系统调用。
-        // SAFETY: 传入静态以 NUL 结尾的名称与合法 MFD_CLOEXEC 标志。
-        let raw = unsafe {
-            libc::syscall(
-                libc::SYS_memfd_create,
-                c"shim-code".as_ptr(),
-                libc::MFD_CLOEXEC,
-            )
-        };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: memfd_create 刚成功返回独占的新文件描述符。
-        let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
-        let size = libc::off_t::try_from(budget)
+        let fd = memfd_create(c"shim-code", MemfdFlags::CLOEXEC)?;
+        let size = u64::try_from(budget)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "code budget overflow"))?;
-        // SAFETY: `fd` 为刚创建的有效 memfd，`size` 已校验非负。
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), size) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let (write, execute) = Self::map_views(&fd, budget)?;
-        let owners = match Owners::new(budget, page_size) {
-            Ok(owners) => owners,
-            Err(error) => {
-                // SAFETY: `write` 与 `execute` 刚由本次 `mmap` 成功返回且尚未对外暴露。
-                unsafe {
-                    libc::munmap(write.as_ptr(), budget);
-                    libc::munmap(execute.as_ptr(), budget);
-                }
-                return Err(error);
-            }
-        };
+        ftruncate(&fd, size)?;
+        // SAFETY: `fd` 为刚扩展至 `budget` 字节的有效 memfd，分别建立独立的 RW 与 RX 共享视图。
+        let write =
+            unsafe { MmapRegion::shared_file(&fd, budget, ProtFlags::READ | ProtFlags::WRITE, 0)? };
+        // SAFETY: 同上；若建立失败，`write` 在离开作用域时自动解除映射。
+        let execute =
+            unsafe { MmapRegion::shared_file(&fd, budget, ProtFlags::READ | ProtFlags::EXEC, 0)? };
+        let owners = Owners::new(budget, page_size)?;
         Ok(Self {
             mapping: Arc::new(Mapping {
                 write,
@@ -208,40 +186,6 @@ impl Arena {
             used: 0,
             links,
         })
-    }
-
-    fn map_views(
-        fd: &OwnedFd,
-        budget: usize,
-    ) -> io::Result<(NonNull<libc::c_void>, NonNull<libc::c_void>)> {
-        let map = |prot| {
-            // SAFETY: `fd` 为已扩展到 `budget` 的有效 memfd，映射独立虚拟区间。
-            unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    budget,
-                    prot,
-                    libc::MAP_SHARED,
-                    fd.as_raw_fd(),
-                    0,
-                )
-            }
-        };
-        let write = map(libc::PROT_READ | libc::PROT_WRITE);
-        if write == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        let execute = map(libc::PROT_READ | libc::PROT_EXEC);
-        if execute == libc::MAP_FAILED {
-            let error = io::Error::last_os_error();
-            // SAFETY: `write` 刚由本次 `mmap` 成功返回且尚未对外暴露。
-            unsafe { libc::munmap(write, budget) };
-            return Err(error);
-        }
-        Ok((
-            NonNull::new(write).expect("mmap write address"),
-            NonNull::new(execute).expect("mmap execute address"),
-        ))
     }
 
     /// 产物起点按缓存行对齐，产物内的循环头对齐因此与前面发布了多少字节无关；
@@ -339,18 +283,12 @@ impl Arena {
         let page_start = mark.next_multiple_of(self.page_size);
         if page_start < self.mapping.bytes {
             let length = self.mapping.bytes - page_start;
-            // SAFETY: fd 是 memfd（shmem），调用方已排空全部执行者，page_start 之后无活代码。
-            if unsafe {
-                libc::fallocate(
-                    self.fd.as_raw_fd(),
-                    libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
-                    page_start as libc::off_t,
-                    length as libc::off_t,
-                )
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            fallocate(
+                &self.fd,
+                FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+                page_start as u64,
+                length as u64,
+            )?;
         }
         self.used = mark;
         self.mapping.code_epoch.fetch_add(1, Ordering::Release);
@@ -669,15 +607,5 @@ impl Mapping {
         let executable = unsafe { &*owner.executable };
         let inside = offset - owner.start;
         (inside < executable.code_len()).then_some((executable, inside as u32))
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: write 与 execute 由 Arena::create 创建并随 Mapping 释放；owners 自行解除映射。
-        unsafe {
-            libc::munmap(self.write.as_ptr(), self.bytes);
-            libc::munmap(self.execute.as_ptr(), self.bytes);
-        }
     }
 }

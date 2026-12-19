@@ -2,8 +2,8 @@
 
 use super::*;
 use std::{
-    process::{Command, Output, Stdio},
-    time::{Duration, Instant},
+    process::{Command, Output},
+    time::Duration,
 };
 
 pub(super) fn geometry() -> (u64, u64) {
@@ -38,27 +38,15 @@ pub(super) unsafe fn operation(kind: CacheOp, address: u64) {
 }
 
 pub(super) fn child(test: &str, case: &str) -> Output {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", test, "--test-threads=1", "--nocapture"])
-        .env("SHIM_CACHE_CHILD", case)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            let output = child.wait_with_output().unwrap();
-            panic!(
-                "native cache deadline: {} {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let output = child.wait_with_output().unwrap();
+        .env("SHIM_CACHE_CHILD", case);
+    let output = crate::runtime::tests::run_child_with_timeout(
+        command,
+        "native cache",
+        Duration::from_secs(15),
+    );
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     output
 }

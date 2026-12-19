@@ -75,8 +75,8 @@ impl Probe {
         stop: Stop,
         stored: bool,
     ) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let path = std::path::Path::new(&directory).join(format!(
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let path = directory.join(format!(
                 "exclusive-recovery-{}-{scenario:?}-{offset:04}.capture",
                 std::process::id()
             ));
@@ -85,6 +85,6 @@ impl Probe {
                 format!("stop={stop:#?}\nstored={stored}\nstate={state:#?}\n"),
             )
             .unwrap();
-        }
+        });
     }
 }

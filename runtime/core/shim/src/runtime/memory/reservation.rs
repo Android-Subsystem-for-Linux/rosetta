@@ -1,5 +1,7 @@
 //! 唯一拥有地址预留；子区间只用 MAP_FIXED 替换，不主动解除预留形成洞。
 
+use crate::runtime::mmap::Mapping;
+use rustix::mm::{MprotectFlags, ProtFlags, mprotect};
 use std::{
     io,
     os::fd::{AsRawFd, BorrowedFd},
@@ -22,38 +24,19 @@ pub enum FixedError {
 /// 不产生 Rust 内存引用；访问其中的字节仍由原生执行者承担同步及有效性责任。
 /// 所有偏移与长度由调用方保证为预留内的整页区间。
 pub struct Reservation {
-    mapping: *mut libc::c_void,
+    mapping: Mapping,
     capacity: usize,
     page_size: usize,
 }
 
-// 映射归本对象唯一所有，移动不改变地址。所有映射更新要求 &mut self；
-// 共享引用只读取地址与尺寸，既不产生字节引用，也不提供内存读写操作。
-unsafe impl Send for Reservation {}
-unsafe impl Sync for Reservation {}
-
 impl Reservation {
     /// `capacity` 是宿主页的整数倍。
     pub fn new(capacity: usize) -> io::Result<Self> {
-        // SAFETY: sysconf has no memory-safety preconditions.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let page_size = rustix::param::page_size();
         let total = capacity
             .checked_add(2 * page_size)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        // SAFETY: a fresh PROT_NONE anonymous mapping aliases no existing memory.
-        let mapping = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                total,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if mapping == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        let mapping = Mapping::anonymous(total, ProtFlags::empty())?;
         Ok(Self {
             mapping,
             capacity,
@@ -63,7 +46,7 @@ impl Reservation {
 
     pub fn base(&self) -> u64 {
         // 成功的 mmap 保证整个 total 地址区间有效；不使用要求 isize 长度的 ptr.add。
-        (self.mapping.addr() + self.page_size) as u64
+        (self.mapping.as_ptr().addr() + self.page_size) as u64
     }
 
     pub fn capacity(&self) -> usize {
@@ -145,8 +128,12 @@ impl Reservation {
         }
         // SAFETY: the range lies inside this reservation and changing its
         // protection creates no Rust reference.
-        if unsafe { libc::mprotect(self.address(offset), length, protection) } != 0 {
-            return Err(io::Error::last_os_error());
+        unsafe {
+            mprotect(
+                self.address(offset),
+                length,
+                MprotectFlags::from_bits_retain(protection as u32),
+            )?;
         }
         Ok(())
     }
@@ -165,15 +152,6 @@ impl Reservation {
                 None,
                 0,
             )
-        }
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        // 保护带和中间的全部子映射一起释放。
-        unsafe {
-            libc::munmap(self.mapping, self.capacity + self.page_size * 2);
         }
     }
 }

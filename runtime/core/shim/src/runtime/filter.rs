@@ -28,25 +28,12 @@ const _: () = assert!(PROGRAM_LEN <= u16::MAX as usize);
 /// 失败保留真实 errno；NO_NEW_PRIVS 可能已经不可逆地设置，调用者须退役
 /// 此线程，不能发布 TID 或把失败当成无过滤运行。
 pub fn install() -> io::Result<()> {
-    // SAFETY: `getpid` 无内存安全前提，恒返回当前进程 PID。
-    let mut instructions = program(unsafe { libc::getpid() } as u32);
+    let mut instructions = program(rustix::process::getpid().as_raw_pid() as u32);
     let filter = libc::sock_fprog {
         len: instructions.len() as u16,
         filter: instructions.as_mut_ptr(),
     };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` 仅设置当前线程标志位，无指针解引用。
-    if unsafe {
-        libc::prctl(
-            libc::PR_SET_NO_NEW_PRIVS,
-            1 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    rustix::thread::set_no_new_privs(true)?;
     // 返回 0 才证明本次内核接受过滤。Android 可能原本已有 mode2，
     // PR_GET_SECCOMP 不能辨认本策略，更不能据它跳过追加。
     // SAFETY: `filter` 指向栈上活的 `instructions` BPF 程序数组，长度与 `len` 一致。

@@ -1,8 +1,8 @@
 //! 已发布产物登记表及 4 KiB 代码页 rank 目录。
-use super::super::Executable;
+use super::super::{Executable, mmap::Mapping};
+use rustix::mm::ProtFlags;
 use std::{
     io,
-    ptr::NonNull,
     sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -34,12 +34,10 @@ struct PageRank {
 /// O(1) 查回所在产物。只由 Arena 在 `&mut` 下追加，先写项与目录再以 Release
 /// 发布长度；整体回收在排空全部执行者后截断并重建保留前缀。
 pub(super) struct Owners {
-    entries: NonNull<Owner>,
-    entries_bytes: usize,
+    entries: Mapping,
     capacity: usize,
     len: AtomicUsize,
-    directory: NonNull<PageRank>,
-    directory_bytes: usize,
+    directory: Mapping,
     pages: usize,
 }
 
@@ -55,42 +53,24 @@ impl Owners {
         }
         let entries_bytes = (capacity * size_of::<Owner>()).next_multiple_of(page_size);
         let directory_bytes = (pages * size_of::<PageRank>()).next_multiple_of(page_size);
-        let entries = Self::map_anonymous(entries_bytes)?;
-        let directory = match Self::map_anonymous(directory_bytes) {
-            Ok(directory) => directory,
-            Err(error) => {
-                // SAFETY: entries 刚由本函数 mmap 成功，尚未对外暴露。
-                unsafe { libc::munmap(entries.as_ptr(), entries_bytes) };
-                return Err(error);
-            }
-        };
+        let rw = ProtFlags::READ | ProtFlags::WRITE;
+        let entries = Mapping::anonymous(entries_bytes, rw)?;
+        let directory = Mapping::anonymous(directory_bytes, rw)?;
         Ok(Self {
-            entries: entries.cast(),
-            entries_bytes,
+            entries,
             capacity,
             len: AtomicUsize::new(0),
-            directory: directory.cast(),
-            directory_bytes,
+            directory,
             pages,
         })
     }
 
-    fn map_anonymous(bytes: usize) -> io::Result<NonNull<libc::c_void>> {
-        // SAFETY: 申请独立匿名私有映射，长度大于零且已按宿主页对齐。
-        let address = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                bytes,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if address == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(NonNull::new(address).expect("mmap owners address"))
+    fn entries_ptr(&self) -> *mut Owner {
+        self.entries.as_ptr().cast::<Owner>()
+    }
+
+    fn directory_ptr(&self) -> *mut PageRank {
+        self.directory.as_ptr().cast::<PageRank>()
     }
 
     pub(super) fn full(&self) -> bool {
@@ -105,8 +85,7 @@ impl Owners {
         assert!(len < self.capacity, "owner table full");
         // SAFETY: len 之后的项尚未发布，读者看不到这次写入。
         unsafe {
-            self.entries
-                .as_ptr()
+            self.entries_ptr()
                 .add(len)
                 .write(Owner { start, executable });
         }
@@ -125,7 +104,7 @@ impl Owners {
         let last_page = (start + consumed - 1) >> PAGE_SHIFT;
         assert!(last_page < self.pages, "owner span exceeds page directory");
         let slot = (start >> SLOT_SHIFT) & 63;
-        let directory = self.directory.as_ptr();
+        let directory = self.directory_ptr();
         // SAFETY: 唯一写者（或已排空执行者的 truncate），页号均在 directory 映射内。
         unsafe {
             let first = &*directory.add(first_page);
@@ -151,7 +130,7 @@ impl Owners {
     fn published(&self) -> &[Owner] {
         let len = self.len.load(Ordering::Acquire);
         // SAFETY: 前 len 项已完整写入并经 Release 发布。
-        unsafe { std::slice::from_raw_parts(self.entries.as_ptr(), len) }
+        unsafe { std::slice::from_raw_parts(self.entries_ptr(), len) }
     }
 
     pub(super) fn find(&self, offset: usize) -> Option<Owner> {
@@ -162,7 +141,7 @@ impl Owners {
         }
         // SAFETY: page < self.pages，且上面的 Acquire 已与对应发布配对；同页后续追加的
         // 起点位严格大于已发布产物的 slot，被 prefix 掩码隔离。
-        let entry = unsafe { &*self.directory.as_ptr().add(page) };
+        let entry = unsafe { &*self.directory_ptr().add(page) };
         let before_plus_one = entry.before_plus_one.load(Ordering::Relaxed);
         if before_plus_one == 0 {
             return None;
@@ -183,23 +162,32 @@ impl Owners {
     pub(super) unsafe fn truncate(&self, mark: usize, page_size: usize) -> io::Result<()> {
         let keep = self.published().partition_point(|owner| owner.start < mark);
         self.len.store(keep, Ordering::Release);
-        Self::dontneed_tail(
-            self.entries.cast(),
-            (keep * size_of::<Owner>()).next_multiple_of(page_size),
-            self.entries_bytes,
-        )?;
+        let used_entries = (keep * size_of::<Owner>()).next_multiple_of(page_size);
+        if used_entries < self.entries.len() {
+            // SAFETY: 调用方已排空全部读者，尾部按宿主页对齐。
+            unsafe {
+                self.entries
+                    .dontneed(used_entries, self.entries.len() - used_entries)?;
+            }
+        }
         let keep_pages = if keep == 0 {
             0
         } else {
             mark.div_ceil(PAGE_BYTES)
         };
         let used_dir_bytes = (keep_pages * size_of::<PageRank>()).next_multiple_of(page_size);
-        Self::dontneed_tail(self.directory.cast(), used_dir_bytes, self.directory_bytes)?;
+        if used_dir_bytes < self.directory.len() {
+            // SAFETY: 调用方已排空全部读者，尾部按宿主页对齐。
+            unsafe {
+                self.directory
+                    .dontneed(used_dir_bytes, self.directory.len() - used_dir_bytes)?;
+            }
+        }
         // MADV_DONTNEED 只清零 used_dir_bytes 之后的整页，保留页内剩余目录项须显式清零。
         let clear_entries = (used_dir_bytes / size_of::<PageRank>()).min(self.pages);
         // SAFETY: 调用方已排空全部执行者，clear_entries <= self.pages。
         unsafe {
-            std::ptr::write_bytes(self.directory.as_ptr(), 0, clear_entries);
+            std::ptr::write_bytes(self.directory_ptr(), 0, clear_entries);
         }
         let kept = self.published();
         for (index, owner) in kept.iter().enumerate() {
@@ -207,33 +195,5 @@ impl Owners {
             self.record_page_span(index, owner.start, end - owner.start);
         }
         Ok(())
-    }
-
-    fn dontneed_tail(base: NonNull<u8>, used_bytes: usize, total_bytes: usize) -> io::Result<()> {
-        if used_bytes >= total_bytes {
-            return Ok(());
-        }
-        // SAFETY: 范围在本 Owners 匿名私有映射内且按宿主页对齐；调用方已排空全部读者。
-        if unsafe {
-            libc::madvise(
-                base.as_ptr().add(used_bytes).cast(),
-                total_bytes - used_bytes,
-                libc::MADV_DONTNEED,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Owners {
-    fn drop(&mut self) {
-        // SAFETY: 两段映射由 Owners::new 创建并由本对象独占释放。
-        unsafe {
-            libc::munmap(self.entries.as_ptr().cast(), self.entries_bytes);
-            libc::munmap(self.directory.as_ptr().cast(), self.directory_bytes);
-        }
     }
 }

@@ -87,14 +87,13 @@ impl Case {
                 }
             }
         }
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        crate::runtime::tests::with_emit_dir(|directory| {
             std::fs::write(
-                std::path::Path::new(&directory)
-                    .join(format!("pair-simd-native-{index}.comparison")),
+                directory.join(format!("pair-simd-native-{index}.comparison")),
                 unknown,
             )
             .unwrap();
-        }
+        });
         architectural_eq(state, &expected);
     }
 

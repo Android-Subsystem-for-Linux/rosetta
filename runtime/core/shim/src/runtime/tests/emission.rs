@@ -18,6 +18,14 @@ pub(super) fn capture_cached(package: &MaterializedPackage) {
     capture_parts(&package.source, &package.code, table.state_points());
 }
 
+pub(in crate::runtime) fn with_emit_dir(write: impl FnOnce(&std::path::Path)) {
+    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        let path = std::path::Path::new(&directory);
+        std::fs::create_dir_all(path).unwrap();
+        write(path);
+    }
+}
+
 fn capture_parts(source: &Source, code: &[u8], points: &[StatePoint]) {
     assert!(code.len().is_multiple_of(4));
     for point in points {
@@ -27,25 +35,23 @@ fn capture_parts(source: &Source, code: &[u8], points: &[StatePoint]) {
             assert!(pc >= source.start() && pc <= source.end());
         }
     }
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+    with_emit_dir(|path| {
         let index = INDEX.fetch_add(1, Ordering::Relaxed);
-        let path = std::path::Path::new(&directory);
-        std::fs::create_dir_all(path).unwrap();
         // 子进程也继承报告目录，进程内计数不能防止它覆盖父进程发射物。
         let stem = format!("{}-{index:02}-{:?}", std::process::id(), source.isa());
         std::fs::write(path.join(format!("{stem}.code")), code).unwrap();
         capture_source(source, &path.join(&stem));
         std::fs::write(path.join(format!("{stem}.points")), format!("{points:#?}")).unwrap();
-    }
+    });
 }
 
 pub(super) fn capture_published(executable: &Executable) {
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+    with_emit_dir(|path| {
         let index = INDEX.load(Ordering::Relaxed) - 1;
         let stem = format!("{}-{index:02}-{:?}", std::process::id(), executable.isa());
         let address = executable.mapping.execute.as_ptr() as usize + executable.offset;
         std::fs::write(
-            std::path::Path::new(&directory).join(format!("{stem}.address")),
+            path.join(format!("{stem}.address")),
             format!(
                 "entry={:#x}\naddress={address:#x}\ncode_len={}\n",
                 executable.entry(),
@@ -53,7 +59,7 @@ pub(super) fn capture_published(executable: &Executable) {
             ),
         )
         .unwrap();
-    }
+    });
 }
 
 pub(super) fn capture_source(source: &Source, stem: &std::path::Path) {

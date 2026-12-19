@@ -111,16 +111,13 @@ impl Executor {
 }
 
 pub(super) fn apply_thread_nice(id: u32, tid: i32, target_nice: i32) {
-    if tid <= 0 {
+    let Some(pid) = rustix::process::Pid::from_raw(tid) else {
         return;
-    }
-    // SAFETY: `PRIO_PROCESS` 配合同进程存活线程 TID 仅修改该执行线程的 Linux nice 值。
-    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, target_nice) };
-    if rc != 0 {
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ESRCH) => {}
-            Some(libc::EPERM | libc::EACCES) => {
+    };
+    if let Err(error) = rustix::process::setpriority_process(Some(pid), target_nice) {
+        match error {
+            rustix::io::Errno::SRCH => {}
+            rustix::io::Errno::PERM | rustix::io::Errno::ACCESS => {
                 // 非 Zygote 独立测试进程在 RLIMIT_NICE=0 下回升 nice 会返回 EPERM，记日志不终止执行端。
                 log::warn!("native thread id={id} tid={tid} nice={target_nice} unchanged: {error}");
             }

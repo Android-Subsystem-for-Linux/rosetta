@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::Ordering,
 };
+use zerocopy::{
+    FromBytes, Immutable, IntoBytes, KnownLayout,
+    little_endian::{U32, U128},
+};
 
 pub(in crate::runtime::cache) const MAX_PACKAGE: usize = 1 << 20;
 /// 包头：魔数（4B）、负载长度（4B）、精确键（16B）。
@@ -16,6 +20,16 @@ const TABLE_MAGIC: u64 = u64::from_le_bytes(*b"SHC3TABL");
 const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"SHC3");
 const MIN_TABLE_SLOTS: usize = 64;
 const MAX_PROBES: usize = 64;
+
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable)]
+#[repr(C)]
+struct RecordHeader {
+    magic: U32,
+    len: U32,
+    key: U128,
+}
+
+const _: () = assert!(std::mem::size_of::<RecordHeader>() == HEADER_BYTES);
 
 /// 两代合计的上限；每代各占一半。
 #[derive(Clone, Copy, Debug)]
@@ -202,11 +216,9 @@ impl Generation {
         }
         let tail = self.table.header().data_tail.load(Ordering::Acquire);
         let record = self.data.slice(offset, HEADER_BYTES + len, tail)?;
-        let (header, payload) = record.split_at(HEADER_BYTES);
-        let magic = u32::from_le_bytes(header[0..4].try_into().expect("magic field"));
-        let stored_len = u32::from_le_bytes(header[4..8].try_into().expect("length field"));
-        let stored_key = u128::from_le_bytes(header[8..24].try_into().expect("key field"));
-        (magic == RECORD_MAGIC && stored_len as usize == len).then_some((stored_key, payload))
+        let (header, payload) = RecordHeader::ref_from_prefix(record).ok()?;
+        (header.magic.get() == RECORD_MAGIC && header.len.get() as usize == len)
+            .then_some((header.key.get(), payload))
     }
 
     pub(super) fn find_exact(&self, exact_key: u128, fast_key: u64) -> Option<&[u8]> {
@@ -315,10 +327,13 @@ impl Generation {
             .data_file
             .as_ref()
             .ok_or_else(|| io::Error::other("read-only generation cannot append"))?;
+        let header = RecordHeader {
+            magic: U32::new(RECORD_MAGIC),
+            len: U32::new(len),
+            key: U128::new(exact_key),
+        };
         let mut record = Vec::with_capacity(HEADER_BYTES + payload.len());
-        record.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
-        record.extend_from_slice(&len.to_le_bytes());
-        record.extend_from_slice(&exact_key.to_le_bytes());
+        record.extend_from_slice(header.as_bytes());
         record.extend_from_slice(payload);
         file.write_all_at(&record, offset)?;
 

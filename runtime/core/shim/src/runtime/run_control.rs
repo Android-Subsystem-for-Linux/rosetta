@@ -1,6 +1,7 @@
 //! 进程内的执行许可与映射暂停；不复制或修改共享 asl 协议状态。
 mod suspension;
 
+use super::futex::{self, CacheAligned, ReaderSlot, SLOT_COUNT, Scope};
 use std::{
     io,
     marker::PhantomData,
@@ -14,21 +15,8 @@ pub use suspension::Suspension;
 
 const STOP: u32 = 1;
 const PAUSE: u32 = 2;
-const SLOT_COUNT: usize = 256;
 
 static THREAD_SLOTS: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
-
-#[repr(align(64))]
-struct CacheAligned<T>(T);
-
-#[repr(align(64))]
-struct ReaderSlot(AtomicU32);
-
-const _: () = {
-    assert!(size_of::<ReaderSlot>() == 64);
-    assert!(align_of::<ReaderSlot>() == 64);
-    assert!(align_of::<CacheAligned<AtomicU32>>() == 64);
-};
 
 struct ThreadSlot(Option<usize>);
 
@@ -236,12 +224,8 @@ impl RunControl {
             }
             &self.overflow.0
         };
-        if self.command.0.load(Ordering::SeqCst) & PAUSE != 0
-            && let Err(error) =
-                super::futex::wake(word, i32::MAX as u32, super::futex::Scope::Private)
-        {
-            log::error!("failed to wake suspension waiter: {error}");
-            std::process::abort();
+        if self.command.0.load(Ordering::SeqCst) & PAUSE != 0 {
+            futex::wake_all_private_or_abort(word, "suspension waiter");
         }
     }
 
@@ -259,20 +243,16 @@ impl RunControl {
             if active == 0 {
                 return Ok(());
             }
-            super::futex::wait(word, active, super::futex::Scope::Private)?;
+            futex::wait(word, active, Scope::Private)?;
         }
     }
 
     fn wait(&self, expected: u32) -> io::Result<()> {
-        super::futex::wait(&self.command.0, expected, super::futex::Scope::Private)
+        futex::wait(&self.command.0, expected, Scope::Private)
     }
 
     fn wake(&self) -> io::Result<()> {
-        super::futex::wake(
-            &self.command.0,
-            i32::MAX as u32,
-            super::futex::Scope::Private,
-        )?;
+        futex::wake(&self.command.0, i32::MAX as u32, Scope::Private)?;
         Ok(())
     }
 

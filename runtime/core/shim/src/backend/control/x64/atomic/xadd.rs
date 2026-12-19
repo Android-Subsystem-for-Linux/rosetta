@@ -81,125 +81,56 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
-        self.x64_atomic_fence(locked);
-        let unaligned = self.code.new_dynamic_label();
-        let finish = self.code.new_dynamic_label();
-        if width != Width::Byte {
-            let mask = u64::from(width.bits() / 8 - 1);
-            dynasm!(self.code; .arch aarch64; and x17, x23, mask);
-            self.zero_condition(17, true, true, unaligned);
-        }
-        self.x64_xadd_aligned(instruction, source, width, locked, preserve)?;
-        if width != Width::Byte {
-            dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_xadd_unaligned(instruction, source, width, locked, preserve)?;
-            self.code.dynamic_label(finish);
-        }
-        Ok(())
+        let op = AtomicOp {
+            instruction,
+            width,
+            locked,
+            preserve,
+        };
+        let kind = X64AtomicKind::Xadd { source, old: 25 };
+        self.x64_atomic_dispatch(
+            op,
+            |this| this.x64_xadd_aligned(op, source, kind),
+            |this| {
+                this.x64_atomic_unaligned_fallback(
+                    op,
+                    kind,
+                    26,
+                    |this| this.x64_atomic_add_value(width),
+                    |this| {
+                        this.write(source, 25, width)?;
+                        this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                        Ok(())
+                    },
+                )
+            },
+        )
     }
 
     fn x64_xadd_aligned(
         &mut self,
-        instruction: &Instruction,
+        op: AtomicOp<'_>,
         source: Register,
-        width: Width,
-        locked: bool,
-        preserve: u32,
+        kind: X64AtomicKind,
     ) -> Result<(), CompileError> {
         if self.native_lse {
-            self.x64_atomic_read(instruction, width, preserve, 25);
-            dynasm!(self.code; .arch aarch64; mov x17, x25);
-            let attempt = self.code.new_dynamic_label();
-            let retry = self.code.new_dynamic_label();
-            let done = self.code.new_dynamic_label();
-            self.code.dynamic_label(attempt);
-            self.x64_atomic_add_value(width);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_cas(width, 25, 26, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Xadd { source, old: 25 },
-                X64AtomicOutcome::Compare {
-                    actual: 25,
-                    expected: 17,
-                },
-                width,
-            );
-            self.x64_atomic_fence(locked);
-            dynasm!(self.code; .arch aarch64; cmp x25, x17);
-            self.conditional_branch(ConditionalBranch::Flags(1), retry);
-
-            self.write(source, 25, width)?;
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-            dynasm!(self.code; .arch aarch64; b =>done; =>retry);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            dynasm!(self.code; .arch aarch64; mov x17, x25; b =>attempt);
-            self.code.dynamic_label(done);
+            self.x64_atomic_cas_loop(
+                op,
+                kind,
+                |this| this.x64_atomic_add_value(op.width),
+                |this| this.write(source, 25, op.width),
+            )?;
         } else {
-            let attempt = self.code.new_dynamic_label();
-            let success = self.code.new_dynamic_label();
-            self.code.dynamic_label(attempt);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_exclusive_read(instruction, width, preserve, 25);
-            self.x64_atomic_add_value(width);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_exclusive_store(width, 17, 26, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Xadd { source, old: 25 },
-                X64AtomicOutcome::Store { status: 17 },
-                width,
+            self.x64_atomic_llsc_loop(
+                op,
+                kind,
+                26,
+                |_| {},
+                |this| this.x64_atomic_add_value(op.width),
             );
-            self.x64_atomic_fence(locked);
-            self.zero_condition(17, false, false, success);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            dynasm!(self.code; .arch aarch64; b =>attempt; =>success);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Xadd { source, old: 25 },
-                X64AtomicOutcome::Store { status: 17 },
-                width,
-            );
-
-            self.write(source, 25, width)?;
+            self.write(source, 25, op.width)?;
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
-    }
-
-    fn x64_xadd_unaligned(
-        &mut self,
-        instruction: &Instruction,
-        source: Register,
-        width: Width,
-        locked: bool,
-        preserve: u32,
-    ) -> Result<(), CompileError> {
-        let fallback = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        self.x64_wide_rmw(instruction, width, locked, fallback)?;
-        dynasm!(self.code; .arch aarch64; b =>done; =>fallback);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-
-        self.x64_atomic_begin_exclusive(instruction, preserve)?;
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.x64_atomic_read(instruction, width, preserve, 25);
-        self.x64_atomic_add_value(width);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.x64_atomic_store(width, 26, 23);
-        self.x64_atomic_completion(
-            instruction,
-            X64AtomicKind::Xadd { source, old: 25 },
-            X64AtomicOutcome::Always,
-            width,
-        );
-        self.x64_atomic_fence(locked);
-
-        self.write(source, 25, width)?;
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        self.code.dynamic_label(done);
+        self.checkpoint(Pc::Guest(op.instruction.next_pc()), 0, false);
         Ok(())
     }
 

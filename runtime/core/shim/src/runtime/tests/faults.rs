@@ -136,16 +136,14 @@ fn concurrent_faults_keep_thread_identity_across_registration_lifetimes() {
         .unwrap()
         * 4;
     let artifact = Arc::new(artifact.with_trap(position));
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
+    with_emit_dir(|directory| {
         std::fs::write(directory.join("concurrent-signal.code"), artifact.code()).unwrap();
         std::fs::write(
             directory.join("concurrent-signal.points"),
             format!("{:#?}", artifact.state_points()),
         )
         .unwrap();
-    }
+    });
     let code = Arc::new(Arena::new(65536).unwrap().publish(&artifact).unwrap());
     for wave in 0..2 {
         let barrier = Arc::new(std::sync::Barrier::new(130));

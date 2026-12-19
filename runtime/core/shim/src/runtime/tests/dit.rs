@@ -61,9 +61,7 @@ fn compile(words: &[u32]) -> Artifact {
 }
 
 fn record(name: &str, code: &Executable, observation: &str) {
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
+    with_emit_dir(|directory| {
         let stem = format!("dit-{}-{name}", std::process::id());
         let source = code.source_for_test();
         let recovery = code.decode_recovery().unwrap();
@@ -79,7 +77,7 @@ fn record(name: &str, code: &Executable, observation: &str) {
             ),
         )
         .unwrap();
-    }
+    });
 }
 
 fn publish(arena: &mut Arena, name: &str, words: &[u32]) -> Arc<Executable> {

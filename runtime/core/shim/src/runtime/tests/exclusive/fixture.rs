@@ -17,7 +17,7 @@ impl Fixture {
     }
 
     pub fn new() -> Self {
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+        let page = rustix::param::page_size();
         let mut guest = Reservation::new(page).unwrap();
         let mut native = Reservation::new(page).unwrap();
         for window in [&mut guest, &mut native] {

@@ -76,9 +76,17 @@ fn rmw_faults_match_native_without_committing_defined_guest_state() {
                     );
                 }
                 assert!(window.prefix().iter().all(|byte| *byte == 0x87));
-                if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-                    std::fs::write(std::path::Path::new(&directory).join(format!("rmw-fault-{index}-{size}-{source}-{destination}-{base}.comparison")),format!("native={native:?}\ncase={case:?}\nbefore={before:#?}\nafter={state:#?}\n")).unwrap();
-                }
+                crate::runtime::tests::with_emit_dir(|directory| {
+                    std::fs::write(
+                        directory.join(format!(
+                            "rmw-fault-{index}-{size}-{source}-{destination}-{base}.comparison"
+                        )),
+                        format!(
+                            "native={native:?}\ncase={case:?}\nbefore={before:#?}\nafter={state:#?}\n"
+                        ),
+                    )
+                    .unwrap();
+                });
             }
         }
     }

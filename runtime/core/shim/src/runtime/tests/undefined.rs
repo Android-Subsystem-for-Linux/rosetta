@@ -91,8 +91,8 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
     let mut unreachable = 0;
     for offset in (0..original.code().len()).step_by(4) {
         let artifact = original.with_trap(offset);
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let stem = std::path::Path::new(&directory).join(format!("undefined-{offset:04}"));
+        with_emit_dir(|directory| {
+            let stem = directory.join(format!("undefined-{offset:04}"));
             std::fs::write(stem.with_extension("code"), artifact.code()).unwrap();
             capture_source(artifact.source(), &stem);
             std::fs::write(
@@ -100,7 +100,7 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
                 format!("{:#?}\n{:#?}", artifact.state_points(), artifact.layouts()),
             )
             .unwrap();
-        }
+        });
         let instrumented = arena.publish(&artifact).unwrap();
         let mut state = frame(Isa::A64);
         state.flags = 0x9d63_b58a_95c3_6a91;

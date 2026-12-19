@@ -65,105 +65,71 @@ impl Compiler {
         self.x64_bit_test_address(address, offset, width)?;
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
-        self.x64_atomic_fence(locked);
-        let unaligned = self.code.new_dynamic_label();
-        let finish = self.code.new_dynamic_label();
-        let mask = u64::from(width.bits() / 8 - 1);
-        dynasm!(self.code; .arch aarch64; and x17, x23, mask);
-        self.zero_condition(17, true, true, unaligned);
-        self.x64_bit_test_aligned(instruction, kind, width, locked, preserve);
-        dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        let fallback = self.code.new_dynamic_label();
-        self.x64_wide_rmw(instruction, width, locked, fallback)?;
-        dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-
-        self.x64_atomic_begin_exclusive(instruction, preserve)?;
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.x64_atomic_read(instruction, width, preserve, 25);
-        self.x64_bit_test_value(kind, width);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.x64_atomic_store(width, 26, 23);
-        self.x64_atomic_completion(
+        let op = atomic::AtomicOp {
             instruction,
-            X64AtomicKind::BitTest {
-                old: 25,
-                offset: 24,
-            },
-            X64AtomicOutcome::Always,
             width,
-        );
-        self.x64_atomic_fence(locked);
-
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        self.code.dynamic_label(finish);
-        Ok(())
+            locked,
+            preserve,
+        };
+        let atomic_kind = X64AtomicKind::BitTest {
+            old: 25,
+            offset: 24,
+        };
+        self.x64_atomic_dispatch(
+            op,
+            |this| {
+                this.x64_bit_test_aligned(op, kind, atomic_kind);
+                Ok(())
+            },
+            |this| {
+                this.x64_atomic_unaligned_fallback(
+                    op,
+                    atomic_kind,
+                    26,
+                    |this| this.x64_bit_test_value(kind, width),
+                    |this| {
+                        this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                        Ok(())
+                    },
+                )
+            },
+        )
     }
 
     fn x64_bit_test_aligned(
         &mut self,
-        instruction: &Instruction,
+        op: atomic::AtomicOp<'_>,
         kind: BitTestKind,
-        width: Width,
-        locked: bool,
-        preserve: u32,
+        atomic_kind: X64AtomicKind,
     ) {
         if self.native_lse {
             dynasm!(self.code; .arch aarch64; mov x26, 1; lslv x26, x26, x24);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
             let rmw = match kind {
                 BitTestKind::Test => unreachable!("read-only x64 bit test"),
                 BitTestKind::Set => Rmw::Set,
                 BitTestKind::Reset => Rmw::Clear,
                 BitTestKind::Complement => Rmw::Xor,
             };
-            self.x64_locked_rmw(rmw, width, 26, 25, 23);
+            self.x64_locked_rmw(rmw, op.width, 26, 25, 23);
             self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::BitTest {
-                    old: 25,
-                    offset: 24,
-                },
+                op.instruction,
+                atomic_kind,
                 X64AtomicOutcome::Always,
-                width,
+                op.width,
             );
-            self.x64_atomic_fence(locked);
-            self.x64_bit_test_value(kind, width);
+            self.x64_atomic_fence(op.locked);
+            self.x64_bit_test_value(kind, op.width);
         } else {
-            let attempt = self.code.new_dynamic_label();
-            let success = self.code.new_dynamic_label();
-            self.code.dynamic_label(attempt);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_exclusive_read(instruction, width, preserve, 25);
-            self.x64_bit_test_value(kind, width);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_exclusive_store(width, 17, 26, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::BitTest {
-                    old: 25,
-                    offset: 24,
-                },
-                X64AtomicOutcome::Store { status: 17 },
-                width,
-            );
-            self.x64_atomic_fence(locked);
-            self.zero_condition(17, false, false, success);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            dynasm!(self.code; .arch aarch64; b =>attempt; =>success);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::BitTest {
-                    old: 25,
-                    offset: 24,
-                },
-                X64AtomicOutcome::Store { status: 17 },
-                width,
+            self.x64_atomic_llsc_loop(
+                op,
+                atomic_kind,
+                26,
+                |_| {},
+                |this| this.x64_bit_test_value(kind, op.width),
             );
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(op.instruction.next_pc()), 0, false);
     }
 
     fn x64_bit_test_offset(&mut self, offset: Value, width: Width) -> Result<(), CompileError> {

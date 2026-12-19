@@ -91,14 +91,14 @@ impl Case {
     }
 
     pub fn capture(self, suffix: &str, data: impl std::fmt::Display) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let path = std::path::Path::new(&directory).join(format!(
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let path = directory.join(format!(
                 "native-control-{}-{}.{}",
                 std::process::id(),
                 self.key().replace(':', "-"),
                 suffix
             ));
             std::fs::write(path, data.to_string()).unwrap();
-        }
+        });
     }
 }

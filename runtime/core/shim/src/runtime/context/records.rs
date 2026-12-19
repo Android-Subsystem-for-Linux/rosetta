@@ -3,10 +3,39 @@
 
 use super::{ContextError, SignalContext};
 use crate::recovery::NativeState;
+use zerocopy::{
+    FromBytes, Immutable, KnownLayout,
+    native_endian::{U32, U64},
+};
 
 pub(super) const FPSIMD_MAGIC: u32 = 0x4650_8001;
 pub(super) const FPSIMD_BYTES: usize = 528;
 pub(super) const ESR_MAGIC: u32 = 0x4553_5201;
+
+#[derive(FromBytes, KnownLayout, Immutable)]
+#[repr(C)]
+struct RecordHeader {
+    magic: U32,
+    size: U32,
+}
+
+#[derive(FromBytes, KnownLayout, Immutable)]
+#[repr(C)]
+struct FpsimdRecord {
+    header: RecordHeader,
+    fpsr: U32,
+    fpcr: U32,
+    vregs: [[u8; 16]; 32],
+}
+
+#[derive(FromBytes, KnownLayout, Immutable)]
+#[repr(C)]
+struct EsrRecord {
+    header: RecordHeader,
+    esr: U64,
+}
+
+const _: () = assert!(std::mem::size_of::<FpsimdRecord>() == FPSIMD_BYTES);
 
 impl SignalContext<'_> {
     pub(super) fn capture_records(
@@ -16,9 +45,12 @@ impl SignalContext<'_> {
         let mut offset = 0usize;
         let mut fpsimd = false;
         loop {
-            let header = data.get(offset..offset + 8).ok_or(ContextError::Record)?;
-            let magic = u32::from_ne_bytes(header[..4].try_into().expect("record magic"));
-            let size = u32::from_ne_bytes(header[4..].try_into().expect("record size")) as usize;
+            let (header, _) = data
+                .get(offset..)
+                .and_then(|rest| RecordHeader::ref_from_prefix(rest).ok())
+                .ok_or(ContextError::Record)?;
+            let magic = header.magic.get();
+            let size = header.size.get() as usize;
             if magic == 0 {
                 return if fpsimd {
                     Ok(())
@@ -27,24 +59,24 @@ impl SignalContext<'_> {
                 };
             }
             // 尺寸只用于前进到下一条记录；extra、SVE 等记录直接跳过。
-            let record = data
-                .get(offset..offset + size)
+            let record = offset
+                .checked_add(size)
+                .and_then(|end| data.get(offset..end))
                 .filter(|_| size >= 16)
                 .ok_or(ContextError::Record)?;
             match magic {
                 FPSIMD_MAGIC if size == FPSIMD_BYTES => {
+                    let rec =
+                        FpsimdRecord::ref_from_bytes(record).map_err(|_| ContextError::Record)?;
                     fpsimd = true;
-                    result.fpsr =
-                        u64::from(u32::from_ne_bytes(record[8..12].try_into().expect("FPSR")));
-                    result.fpcr =
-                        u64::from(u32::from_ne_bytes(record[12..16].try_into().expect("FPCR")));
-                    for (index, q) in result.q.iter_mut().enumerate() {
-                        q.copy_from_slice(&record[16 + index * 16..32 + index * 16]);
-                    }
+                    result.fpsr = u64::from(rec.fpsr.get());
+                    result.fpcr = u64::from(rec.fpcr.get());
+                    result.q.copy_from_slice(&rec.vregs);
                 }
                 ESR_MAGIC => {
-                    result.syndrome =
-                        Some(u64::from_ne_bytes(record[8..16].try_into().expect("ESR")));
+                    let (rec, _) =
+                        EsrRecord::ref_from_prefix(record).map_err(|_| ContextError::Record)?;
+                    result.syndrome = Some(rec.esr.get());
                 }
                 _ => {}
             }

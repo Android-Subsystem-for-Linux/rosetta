@@ -73,30 +73,22 @@ pub(super) fn run() -> io::Result<()> {
 
 fn dispatch(space: &mut AddressSpace, number: u64, args: [u64; 6]) -> io::Result<i64> {
     let native = number as libc::c_long;
-    let result = match native {
-        libc::SYS_mmap => unsafe { space.map(args) }.map(|address| address as i64),
-        libc::SYS_mprotect => match i32::try_from(args[2]) {
-            Ok(protection) => unsafe { space.protect(args[0], args[1], protection) }.map(|()| 0),
-            Err(_) => return Ok(-i64::from(libc::EINVAL)),
-        },
-        libc::SYS_munmap => unsafe { space.unmap(args[0], args[1]) }.map(|()| 0),
-        libc::SYS_membarrier => {
-            let value = unsafe {
-                libc::syscall(native, args[0], args[1], args[2], args[3], args[4], args[5])
-            };
-            return Ok(if value < 0 {
-                -i64::from(
-                    io::Error::last_os_error()
-                        .raw_os_error()
-                        .unwrap_or(libc::EIO),
-                )
-            } else {
-                value as i64
-            });
-        }
-        _ => return Ok(-i64::from(libc::ENOSYS)),
-    };
-    match result {
+    if native == libc::SYS_membarrier {
+        // SAFETY: 向内核转发 membarrier 参数；不涉及本进程内存别名或生命周期变更。
+        let value =
+            unsafe { libc::syscall(native, args[0], args[1], args[2], args[3], args[4], args[5]) };
+        return Ok(if value < 0 {
+            -i64::from(
+                io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EIO),
+            )
+        } else {
+            value as i64
+        });
+    }
+    // SAFETY: 单线程测试服务串行处理映射请求，且 `Unusable` 直接终止服务。
+    match unsafe { space.apply_mapping_syscall(native, args) } {
         Ok(value) => Ok(value),
         Err(MappingError::System(error)) => {
             Ok(-i64::from(error.raw_os_error().unwrap_or(libc::EIO)))

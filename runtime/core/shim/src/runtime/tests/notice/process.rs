@@ -193,14 +193,10 @@ impl Child {
     }
 
     pub fn capture(&self, module: &str, function: &str, case: &str) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        crate::runtime::tests::with_emit_dir(|directory| {
             let name = format!("{module}-{function}-{case}").replace("::", "-");
-            std::fs::write(
-                std::path::Path::new(&directory).join(format!("{name}.capture")),
-                &self.trace,
-            )
-            .unwrap();
-        }
+            std::fs::write(directory.join(format!("{name}.capture")), &self.trace).unwrap();
+        });
     }
 }
 

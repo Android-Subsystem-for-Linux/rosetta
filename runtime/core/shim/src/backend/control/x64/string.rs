@@ -232,12 +232,20 @@ impl Compiler {
         }
     }
 
-    fn x64_string_advance(&mut self, kind: StringKind, repeat: bool, address32: bool) {
-        let pointers: &[u8] = match kind {
-            StringKind::Move => &[6, 7],
-            StringKind::Store => &[7],
-            StringKind::Load => &[6],
-        };
+    fn x64_string_saved_pairs(kind: StringKind) -> &'static [(u8, u8)] {
+        match kind {
+            StringKind::Move => &[(6, 24), (7, 26)],
+            StringKind::Store => &[(7, 26)],
+            StringKind::Load => &[(6, 24), (0, 26)],
+        }
+    }
+
+    pub(super) fn x64_string_advance_pointers(
+        &mut self,
+        pointers: &[u8],
+        repeat: bool,
+        address32: bool,
+    ) {
         for &pointer in pointers {
             if address32 {
                 dynasm!(self.code; .arch aarch64; add W(pointer), W(pointer), w25);
@@ -254,27 +262,26 @@ impl Compiler {
         }
     }
 
-    fn x64_string_save_old(&mut self, kind: StringKind, repeat: bool) {
-        match kind {
-            StringKind::Move => dynasm!(self.code; .arch aarch64; mov x24, x6; mov x26, x7),
-            StringKind::Store => dynasm!(self.code; .arch aarch64; mov x26, x7),
-            StringKind::Load => dynasm!(self.code; .arch aarch64; mov x24, x6; mov x26, x0),
+    pub(super) fn x64_string_save_registers(&mut self, pairs: &[(u8, u8)], repeat: bool) {
+        for &(source, destination) in pairs {
+            dynasm!(self.code; .arch aarch64; mov X(destination), X(source));
         }
         if repeat {
             dynasm!(self.code; .arch aarch64; mov x17, x1);
         }
     }
 
-    fn x64_string_commit_layout(&mut self, kind: StringKind, repeat: bool) -> u32 {
-        let mut bindings = Vec::new();
-        for (register, location) in match kind {
-            StringKind::Move => &[(6, 24), (7, 26)][..],
-            StringKind::Store => &[(7, 26)][..],
-            StringKind::Load => &[(6, 24), (0, 26)][..],
-        } {
+    pub(super) fn x64_string_commit_bindings(
+        &mut self,
+        pairs: &[(u8, u8)],
+        repeat: bool,
+        preserve_deferred: bool,
+    ) -> u32 {
+        let mut bindings = Vec::with_capacity(pairs.len() + usize::from(repeat));
+        for &(register, location) in pairs {
             bindings.push(Binding {
-                register: Register::Gpr(*register),
-                location: Location::Hardware(*location),
+                register: Register::Gpr(register),
+                location: Location::Hardware(location),
             });
         }
         if repeat {
@@ -285,8 +292,25 @@ impl Compiler {
         }
         self.layout(Layout {
             bindings,
-            preserve_deferred: true,
+            preserve_deferred,
             ..Layout::default()
         })
+    }
+
+    fn x64_string_advance(&mut self, kind: StringKind, repeat: bool, address32: bool) {
+        let pointers: &[u8] = match kind {
+            StringKind::Move => &[6, 7],
+            StringKind::Store => &[7],
+            StringKind::Load => &[6],
+        };
+        self.x64_string_advance_pointers(pointers, repeat, address32);
+    }
+
+    fn x64_string_save_old(&mut self, kind: StringKind, repeat: bool) {
+        self.x64_string_save_registers(Self::x64_string_saved_pairs(kind), repeat);
+    }
+
+    fn x64_string_commit_layout(&mut self, kind: StringKind, repeat: bool) -> u32 {
+        self.x64_string_commit_bindings(Self::x64_string_saved_pairs(kind), repeat, true)
     }
 }

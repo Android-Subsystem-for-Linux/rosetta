@@ -84,12 +84,8 @@ impl State {
             let (mut execution, wake) = ExecutionThread::new_with_wake()?;
             execution.bind_interrupt(interrupt)?;
             let applied_nice = self.current_nice.load(Ordering::Acquire);
-            // SAFETY: 目标 0 指当前线程，优先级来自已校验的引导配置或同步后的目标 nice。
-            if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, applied_nice) } != 0 {
-                log::warn!(
-                    "native priority unchanged (nice={applied_nice}): {}",
-                    io::Error::last_os_error()
-                );
+            if let Err(error) = rustix::process::setpriority_process(None, applied_nice) {
+                log::warn!("native priority unchanged (nice={applied_nice}): {error}");
             }
             filter::install()?;
             Ok::<_, io::Error>((execution, Arc::new(wake), applied_nice))

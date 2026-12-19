@@ -44,9 +44,7 @@ impl Case {
     }
 
     fn emit(self, code: &Executable, label: &str) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let path = std::path::Path::new(&directory);
-            std::fs::create_dir_all(path).unwrap();
+        crate::runtime::tests::with_emit_dir(|path| {
             let stem = format!(
                 "interrupt-{}-{}-{label}",
                 std::process::id(),
@@ -61,21 +59,17 @@ impl Case {
                 format!("target={:?}\n{:#?}", code.target(), recovery.state_points()),
             )
             .unwrap();
-        }
+        });
     }
 
     pub fn capture(self, label: &str, body: std::fmt::Arguments<'_>) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        crate::runtime::tests::with_emit_dir(|directory| {
             let name = format!(
                 "interrupt-{}-{}.{label}",
                 std::process::id(),
                 self.file_tag()
             );
-            std::fs::write(
-                std::path::Path::new(&directory).join(name),
-                body.to_string(),
-            )
-            .unwrap();
-        }
+            std::fs::write(directory.join(name), body.to_string()).unwrap();
+        });
     }
 }

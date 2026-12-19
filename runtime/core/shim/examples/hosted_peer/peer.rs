@@ -81,23 +81,7 @@ fn dispatch(executor: &Executor, bytes: &[u8], fds: &mut Vec<OwnedFd>) -> io::Re
         }
         3 => {
             let decoded = FilesUpdate::decode(payload).map_err(io::Error::other)?;
-            let batch = Update {
-                base_revision: decoded.base_revision,
-                revision: decoded.revision,
-                descriptors: decoded
-                    .descriptors
-                    .into_iter()
-                    .map(|d| (d.id, d.fd_index, d.kind))
-                    .collect(),
-                upsert: decoded
-                    .upsert
-                    .into_iter()
-                    .map(|b| (b.source_fd, b.descriptor_id))
-                    .collect(),
-                removed: decoded.removed,
-                retired: decoded.retired,
-                files: std::mem::take(fds),
-            };
+            let batch = Update::from_proto(decoded, std::mem::take(fds));
             executor
                 .files_updated(batch)
                 .map(|rev| rev.to_le_bytes().to_vec())

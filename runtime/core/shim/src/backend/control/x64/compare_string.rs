@@ -108,8 +108,9 @@ impl Compiler {
         }
         self.x64_compare_string_value(width);
         self.checkpoint(Pc::Guest(instruction.pc), recovery, false);
-        self.x64_compare_string_save_old(kind, repeat);
-        let layout = self.x64_compare_string_commit_layout(kind, repeat, first);
+        let saved = Self::x64_compare_string_saved_pairs(kind);
+        self.x64_string_save_registers(saved, repeat.is_some());
+        let layout = self.x64_string_commit_bindings(saved, repeat.is_some(), first);
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         if let Some(mode) = repeat {
             // 提交前先判定是否终止：提交后的恢复 PC 取决于本次是不是最后一次迭代。
@@ -142,7 +143,11 @@ impl Compiler {
         repeat: Option<CompareRepeat>,
         address32: bool,
     ) {
-        self.x64_compare_string_advance(kind, repeat, address32);
+        let pointers: &[u8] = match kind {
+            CompareStringKind::Compare => &[6, 7],
+            CompareStringKind::Scan => &[7],
+        };
+        self.x64_string_advance_pointers(pointers, repeat.is_some(), address32);
         if repeat.is_none() {
             dynasm!(self.code; .arch aarch64; mov x19, xzr);
         }
@@ -169,100 +174,24 @@ impl Compiler {
             lsr x23, x16, 29;
             eor x23, x23, 1;
             and x23, x23, 1;
-            orr x17, x17, x23;
-            lsr x23, x16, 30;
-            and x23, x23, 1;
-            lsl x23, x23, 6;
-            orr x17, x17, x23;
-            lsr x23, x16, 31;
-            lsl x23, x23, 7;
-            orr x17, x17, x23;
+            orr x17, x17, x23
+        );
+        self.x64_emit_zf_sf_from_nzcv(17, 23);
+        dynasm!(self.code; .arch aarch64;
             lsr x23, x16, 28;
             and x23, x23, 1;
             lsl x23, x23, 11;
             orr x17, x17, x23
         );
-        dynasm!(self.code; .arch aarch64; eor x23, x26, x24; eor x23, x23, x21; and x23, x23, 0x10; orr x17, x17, x23);
-        dynasm!(self.code; .arch aarch64;
-            eor x23, x21, x21, LSR 4;
-            eor x23, x23, x23, LSR 2;
-            eor x23, x23, x23, LSR 1;
-            and x23, x23, 1;
-            eor x23, x23, 1;
-            lsl x23, x23, 2;
-            orr x17, x17, x23;
-            mov x16, x17
-        );
+        self.x64_emit_af_flag(17, 23, 26, 24);
+        self.x64_emit_pf_flag(17, 23);
+        dynasm!(self.code; .arch aarch64; mov x16, x17);
     }
 
-    fn x64_compare_string_save_old(
-        &mut self,
-        kind: CompareStringKind,
-        repeat: Option<CompareRepeat>,
-    ) {
+    fn x64_compare_string_saved_pairs(kind: CompareStringKind) -> &'static [(u8, u8)] {
         match kind {
-            CompareStringKind::Compare => {
-                dynasm!(self.code; .arch aarch64; mov x24, x6; mov x26, x7)
-            }
-            CompareStringKind::Scan => dynasm!(self.code; .arch aarch64; mov x26, x7),
-        }
-        if repeat.is_some() {
-            dynasm!(self.code; .arch aarch64; mov x17, x1);
-        }
-    }
-
-    fn x64_compare_string_commit_layout(
-        &mut self,
-        kind: CompareStringKind,
-        repeat: Option<CompareRepeat>,
-        first: bool,
-    ) -> u32 {
-        let mut bindings = Vec::new();
-        for (register, location) in match kind {
-            CompareStringKind::Compare => &[(6, 24), (7, 26)][..],
-            CompareStringKind::Scan => &[(7, 26)][..],
-        } {
-            bindings.push(Binding {
-                register: Register::Gpr(*register),
-                location: Location::Hardware(*location),
-            });
-        }
-        if repeat.is_some() {
-            bindings.push(Binding {
-                register: Register::Gpr(1),
-                location: Location::Hardware(17),
-            });
-        }
-        self.layout(Layout {
-            bindings,
-            preserve_deferred: first,
-            ..Layout::default()
-        })
-    }
-
-    fn x64_compare_string_advance(
-        &mut self,
-        kind: CompareStringKind,
-        repeat: Option<CompareRepeat>,
-        address32: bool,
-    ) {
-        let pointers: &[u8] = match kind {
-            CompareStringKind::Compare => &[6, 7],
-            CompareStringKind::Scan => &[7],
-        };
-        for &pointer in pointers {
-            if address32 {
-                dynasm!(self.code; .arch aarch64; add W(pointer), W(pointer), w25);
-            } else {
-                dynasm!(self.code; .arch aarch64; add X(pointer), X(pointer), x25);
-            }
-        }
-        if repeat.is_some() {
-            if address32 {
-                dynasm!(self.code; .arch aarch64; sub w1, w1, 1);
-            } else {
-                dynasm!(self.code; .arch aarch64; sub x1, x1, 1);
-            }
+            CompareStringKind::Compare => &[(6, 24), (7, 26)],
+            CompareStringKind::Scan => &[(7, 26)],
         }
     }
 }

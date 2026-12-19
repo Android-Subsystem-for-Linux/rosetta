@@ -114,15 +114,13 @@ fn every_pair_and_simd_native_word_recovers_without_repeating_access() {
             case.word
         );
         eprint!("{detail}");
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let directory = std::path::Path::new(&directory);
-            std::fs::create_dir_all(directory).unwrap();
+        crate::runtime::tests::with_emit_dir(|directory| {
             std::fs::write(
                 directory.join(format!("pair-simd-recovery-{index}.case")),
                 detail,
             )
             .unwrap();
-        }
+        });
         window.reset();
     }
     assert!(captured > 100);

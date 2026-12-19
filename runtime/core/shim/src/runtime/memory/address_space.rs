@@ -96,11 +96,7 @@ impl AddressSpace {
     /// 此地址空间承接既定的 4KiB guest/shared ABI，不能在 16KiB 宿主页上
     /// 静默扩大两个权限不同的 4KiB 共享页。
     pub fn new(capacity: usize, stub: Range<u64>, files: Arc<Table>) -> io::Result<Self> {
-        // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page_size < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let page_size = rustix::param::page_size();
         if page_size as u64 != Self::PAGE_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -129,9 +125,38 @@ impl AddressSpace {
             watched_count: Arc::new(AtomicUsize::new(0)),
             faults: BTreeMap::new(),
             execution: None,
-            // SAFETY: getpid 无前提条件，恒返回当前进程 PID。
-            pid: unsafe { libc::getpid() },
+            pid: rustix::process::getpid().as_raw_pid(),
         })
+    }
+
+    /// 执行 `mmap` / `mprotect` / `munmap` 映射系统调用；非映射调用返回 `ENOSYS`。
+    ///
+    /// # Safety
+    /// 调用方须保证代码相关编辑已在执行者暂停下进行，且返回 `MappingError::Unusable` 后不再继续使用本地址空间。
+    pub unsafe fn apply_mapping_syscall(
+        &mut self,
+        number: libc::c_long,
+        args: [u64; 6],
+    ) -> Result<i64, MappingError> {
+        match number {
+            libc::SYS_mmap => {
+                // SAFETY: 遵循本方法的调用方同步契约。
+                unsafe { self.map(args) }.map(|address| address as i64)
+            }
+            libc::SYS_mprotect => i32::try_from(args[2])
+                .map_err(|_| MappingError::System(io::Error::from_raw_os_error(libc::EINVAL)))
+                .and_then(|protection| {
+                    // SAFETY: 遵循本方法的调用方同步契约。
+                    unsafe { self.protect(args[0], args[1], protection) }.map(|()| 0)
+                }),
+            libc::SYS_munmap => {
+                // SAFETY: 遵循本方法的调用方同步契约。
+                unsafe { self.unmap(args[0], args[1]) }.map(|()| 0)
+            }
+            _ => Err(MappingError::System(io::Error::from_raw_os_error(
+                libc::ENOSYS,
+            ))),
+        }
     }
 
     pub fn window_base(&self) -> io::Result<u64> {

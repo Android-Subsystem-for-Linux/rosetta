@@ -19,7 +19,141 @@ use crate::backend::control::range::ConditionalBranch;
 use crate::recovery::{X64AtomicCompletion, X64AtomicKind, X64AtomicOutcome};
 use crate::state::NativeControl;
 
+#[derive(Clone, Copy)]
+pub(super) struct AtomicOp<'a> {
+    pub(super) instruction: &'a Instruction,
+    pub(super) width: Width,
+    pub(super) locked: bool,
+    pub(super) preserve: u32,
+}
+
 impl Compiler {
+    pub(super) fn x64_atomic_dispatch(
+        &mut self,
+        op: AtomicOp<'_>,
+        mut emit_aligned: impl FnMut(&mut Self) -> Result<(), CompileError>,
+        mut emit_unaligned: impl FnMut(&mut Self) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        self.x64_atomic_fence(op.locked);
+        let unaligned = self.code.new_dynamic_label();
+        let finish = self.code.new_dynamic_label();
+        if op.width != Width::Byte {
+            let mask = u64::from(op.width.bits() / 8 - 1);
+            dynasm!(self.code; .arch aarch64; and x17, x23, mask);
+            self.zero_condition(17, true, true, unaligned);
+        }
+        emit_aligned(self)?;
+        if op.width != Width::Byte {
+            dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
+            self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+            emit_unaligned(self)?;
+            self.code.dynamic_label(finish);
+        }
+        Ok(())
+    }
+
+    pub(super) fn x64_atomic_unaligned_fallback(
+        &mut self,
+        op: AtomicOp<'_>,
+        kind: X64AtomicKind,
+        store_reg: u8,
+        mut compute: impl FnMut(&mut Self),
+        mut post_store: impl FnMut(&mut Self) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        let fallback = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        self.x64_wide_rmw(op.instruction, op.width, op.locked, fallback)?;
+        dynasm!(self.code; .arch aarch64; b =>done; =>fallback);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+
+        self.x64_atomic_begin_exclusive(op.instruction, op.preserve)?;
+        dynasm!(self.code; .arch aarch64; mov x16, x23);
+        self.x64_write_probe(op.instruction, op.width.bits() / 8, true);
+        self.x64_atomic_read(op.instruction, op.width, op.preserve, 25);
+        compute(self);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
+        self.x64_atomic_store(op.width, store_reg, 23);
+        self.x64_atomic_completion(op.instruction, kind, X64AtomicOutcome::Always, op.width);
+        self.x64_atomic_fence(op.locked);
+
+        post_store(self)?;
+        self.code.dynamic_label(done);
+        Ok(())
+    }
+
+    pub(super) fn x64_atomic_llsc_loop(
+        &mut self,
+        op: AtomicOp<'_>,
+        kind: X64AtomicKind,
+        store_reg: u8,
+        mut pre_read: impl FnMut(&mut Self),
+        mut compute: impl FnMut(&mut Self),
+    ) {
+        let attempt = self.code.new_dynamic_label();
+        let success = self.code.new_dynamic_label();
+        self.code.dynamic_label(attempt);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+        pre_read(self);
+        self.x64_exclusive_read(op.instruction, op.width, op.preserve, 25);
+        compute(self);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
+        self.x64_exclusive_store(op.width, 17, store_reg, 23);
+        self.x64_atomic_completion(
+            op.instruction,
+            kind,
+            X64AtomicOutcome::Store { status: 17 },
+            op.width,
+        );
+        self.x64_atomic_fence(op.locked);
+        self.zero_condition(17, false, false, success);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+        dynasm!(self.code; .arch aarch64; b =>attempt; =>success);
+        self.x64_atomic_completion(
+            op.instruction,
+            kind,
+            X64AtomicOutcome::Store { status: 17 },
+            op.width,
+        );
+    }
+
+    pub(super) fn x64_atomic_cas_loop(
+        &mut self,
+        op: AtomicOp<'_>,
+        kind: X64AtomicKind,
+        mut compute: impl FnMut(&mut Self),
+        mut on_success: impl FnMut(&mut Self) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        self.x64_atomic_read(op.instruction, op.width, op.preserve, 25);
+        dynasm!(self.code; .arch aarch64; mov x17, x25);
+        let attempt = self.code.new_dynamic_label();
+        let retry = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        self.code.dynamic_label(attempt);
+        compute(self);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
+        self.x64_cas(op.width, 25, 26, 23);
+        self.x64_atomic_completion(
+            op.instruction,
+            kind,
+            X64AtomicOutcome::Compare {
+                actual: 25,
+                expected: 17,
+            },
+            op.width,
+        );
+        self.x64_atomic_fence(op.locked);
+        dynasm!(self.code; .arch aarch64; cmp x25, x17);
+        self.conditional_branch(ConditionalBranch::Flags(1), retry);
+
+        on_success(self)?;
+        self.checkpoint(Pc::Guest(op.instruction.next_pc()), 0, false);
+        dynasm!(self.code; .arch aarch64; b =>done; =>retry);
+        self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+        dynasm!(self.code; .arch aarch64; mov x17, x25; b =>attempt);
+        self.code.dynamic_label(done);
+        Ok(())
+    }
+
     pub(super) fn x64_atomic_store(&mut self, width: Width, source: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb W(source), [X(base)]),

@@ -194,8 +194,8 @@ impl Guard {
 
     fn capture(fault: &Fault, native: &Observation, details: &str) {
         use std::io::Write;
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let path = std::path::Path::new(&directory).join("x64-page-faults.observations");
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let path = directory.join("x64-page-faults.observations");
             let mut output = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
@@ -207,7 +207,7 @@ impl Guard {
                 fault.info().bytes()
             )
             .unwrap();
-        }
+        });
     }
 }
 

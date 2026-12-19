@@ -54,41 +54,19 @@ impl Pipe {
     }
 }
 
-pub(super) struct Mask(libc::sigset_t);
+pub(super) struct Mask {
+    _guard: crate::runtime::tests::SigMaskGuard,
+}
 
 impl Mask {
     pub fn block() -> Self {
-        let mut set = unsafe { std::mem::zeroed() };
-        let mut previous = unsafe { std::mem::zeroed() };
-        unsafe {
-            assert_eq!(libc::sigemptyset(&mut set), 0);
-            assert_eq!(libc::sigaddset(&mut set, libc::SIGCHLD), 0);
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut previous),
-                0
-            );
+        Self {
+            _guard: crate::runtime::tests::SigMaskGuard::apply(libc::SIG_BLOCK, [libc::SIGCHLD]),
         }
-        Self(previous)
     }
 
     pub fn unblock() {
-        let mut set = unsafe { std::mem::zeroed() };
-        unsafe {
-            assert_eq!(libc::sigemptyset(&mut set), 0);
-            assert_eq!(libc::sigaddset(&mut set, libc::SIGCHLD), 0);
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()),
-                0
-            );
-        }
-    }
-}
-
-impl Drop for Mask {
-    fn drop(&mut self) {
-        assert_eq!(
-            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) },
-            0
-        );
+        let set = crate::runtime::signal::mask::sigset_with([libc::SIGCHLD]);
+        crate::runtime::signal::mask::pthread_sigmask(libc::SIG_UNBLOCK, &set, None).unwrap();
     }
 }

@@ -34,7 +34,7 @@ prost = "=0.14.6"
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "android", target_os = "linux")))'.dependencies]
 libc = "0.2"
 log = "0.4"
-rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
+rustix = { version = "1", features = ["fs", "mm", "net", "param", "pipe", "process", "thread"] }
 # 复用 libc 未覆盖的 Linux UAPI 常量，不重复生成已有定义。
 linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
 

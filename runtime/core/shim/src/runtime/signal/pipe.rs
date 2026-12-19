@@ -144,14 +144,11 @@ impl Recipient {
             );
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let capacity = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        if capacity < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let capacity = rustix::pipe::fcntl_getpipe_size(fd)?;
         if capacity == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        Ok((flags, capacity as usize))
+        Ok((flags, capacity))
     }
 
     fn bind(self, fd: &OwnedFd, flags: OFlags) -> io::Result<()> {

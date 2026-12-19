@@ -119,14 +119,12 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let directory = std::path::Path::new(&directory);
-            std::fs::create_dir_all(directory).unwrap();
+        crate::runtime::tests::with_emit_dir(|directory| {
             let stem = format!("{}-memory-{}", std::process::id(), self.name);
             std::fs::write(directory.join(format!("{stem}.code")), &self.code).unwrap();
             std::fs::write(directory.join(format!("{stem}.source")), &self.source).unwrap();
             std::fs::write(directory.join(format!("{stem}.points")), &self.points).unwrap();
-        }
+        });
         eprintln!(
             "memory {}: {} executed cases, {} emitted bytes",
             self.name,

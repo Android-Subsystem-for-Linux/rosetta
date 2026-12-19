@@ -12,6 +12,10 @@ use super::store::MAX_PACKAGE;
 use crate::backend::CachedPackage;
 use asl_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict};
 use std::sync::OnceLock;
+use zerocopy::{
+    FromBytes,
+    little_endian::{U32, U128},
+};
 
 const ZSTD_LEVEL: i32 = 3;
 const MIN_COMPRESS_BYTES: usize = 128;
@@ -35,37 +39,32 @@ pub(super) fn encode_envelope(package: &CachedPackage) -> Result<Vec<u8>, postca
     Ok(encode_raw_bytes(&raw))
 }
 
+fn seal_envelope(codec: u8, prefix: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut envelope = Vec::with_capacity(17 + prefix.len() + body.len());
+    envelope.resize(16, 0);
+    envelope.push(codec);
+    envelope.extend_from_slice(prefix);
+    envelope.extend_from_slice(body);
+    let checksum = xxhash_rust::xxh3::xxh3_128(&envelope[16..]);
+    envelope[..16].copy_from_slice(&checksum.to_le_bytes());
+    envelope
+}
+
 pub(super) fn encode_raw_bytes(raw: &[u8]) -> Vec<u8> {
     if raw.len() >= MIN_COMPRESS_BYTES
         && let Ok(raw_len) = u32::try_from(raw.len())
         && let Ok(compressed) = compress_with_dict(cdict(), raw)
         && 4 + compressed.len() < raw.len()
     {
-        let mut envelope = Vec::with_capacity(21 + compressed.len());
-        envelope.resize(16, 0);
-        envelope.push(CODEC_ZSTD_DICT);
-        envelope.extend_from_slice(&raw_len.to_le_bytes());
-        envelope.extend_from_slice(&compressed);
-        let checksum = xxhash_rust::xxh3::xxh3_128(&envelope[16..]);
-        envelope[..16].copy_from_slice(&checksum.to_le_bytes());
-        return envelope;
+        return seal_envelope(CODEC_ZSTD_DICT, &raw_len.to_le_bytes(), &compressed);
     }
-    let mut envelope = Vec::with_capacity(17 + raw.len());
-    envelope.resize(16, 0);
-    envelope.push(CODEC_RAW);
-    envelope.extend_from_slice(raw);
-    let checksum = xxhash_rust::xxh3::xxh3_128(&envelope[16..]);
-    envelope[..16].copy_from_slice(&checksum.to_le_bytes());
-    envelope
+    seal_envelope(CODEC_RAW, &[], raw)
 }
 
 pub(super) fn decode_envelope(bytes: &[u8]) -> Result<CachedPackage, &'static str> {
-    let (checksum, content) = bytes
-        .split_at_checked(16)
-        .ok_or("invalid cached package envelope")?;
-    if u128::from_le_bytes(checksum.try_into().expect("sixteen byte checksum"))
-        != xxhash_rust::xxh3::xxh3_128(content)
-    {
+    let (checksum, content) =
+        U128::read_from_prefix(bytes).map_err(|_| "invalid cached package envelope")?;
+    if checksum.get() != xxhash_rust::xxh3::xxh3_128(content) {
         return Err("cached package checksum mismatch");
     }
     let (&codec, body) = content
@@ -74,12 +73,9 @@ pub(super) fn decode_envelope(bytes: &[u8]) -> Result<CachedPackage, &'static st
     match codec {
         CODEC_RAW => CachedPackage::from_bytes(body),
         CODEC_ZSTD_DICT => {
-            let (raw_len_bytes, compressed) = body
-                .split_at_checked(4)
-                .ok_or("invalid compressed cached package header")?;
-            let raw_len =
-                u32::from_le_bytes(raw_len_bytes.try_into().expect("four byte raw length"))
-                    as usize;
+            let (raw_len, compressed) = U32::read_from_prefix(body)
+                .map_err(|_| "invalid compressed cached package header")?;
+            let raw_len = raw_len.get() as usize;
             if raw_len > MAX_PACKAGE {
                 return Err("compressed cached package exceeds max size");
             }

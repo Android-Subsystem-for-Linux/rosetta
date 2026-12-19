@@ -45,12 +45,10 @@ impl Fixture {
     fn call_region_capture(&self, label: &str) {
         let observed = self.executor.observed_code();
         eprintln!("call-region {label}: {observed:#?}");
-        if let Ok(path) = std::env::var("SHIM_EMIT_DIR") {
+        crate::runtime::tests::with_emit_dir(|path| {
             self.executor
-                .export_observed_code(
-                    &std::path::Path::new(&path).join(format!("call-region-{label}")),
-                )
+                .export_observed_code(&path.join(format!("call-region-{label}")))
                 .unwrap();
-        }
+        });
     }
 }

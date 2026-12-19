@@ -21,6 +21,7 @@ mod futex;
 mod gate;
 pub mod hosted;
 pub mod memory;
+mod mmap;
 pub(crate) mod native;
 pub mod protocol;
 mod run_control;

@@ -47,36 +47,26 @@ impl Fixture {
 }
 
 /// 只在不执行guest的制备窗口屏蔽CHLD，强制真实标准信号合并；随后恢复。
-pub(super) struct Blocked(libc::sigset_t);
+pub(super) struct Blocked {
+    _guard: crate::runtime::tests::SigMaskGuard,
+}
 
 impl Blocked {
     pub fn new() -> Self {
-        let mut control: libc::sigset_t = unsafe { std::mem::zeroed() };
-        let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
-        unsafe {
-            assert_eq!(libc::sigemptyset(&mut control), 0);
-            assert_eq!(libc::sigaddset(&mut control, libc::SIGCHLD), 0);
-            assert_eq!(
-                libc::pthread_sigmask(libc::SIG_BLOCK, &control, &mut previous),
-                0
-            );
-            assert_eq!(libc::sigismember(&previous, libc::SIGCHLD), 0);
-        }
-        Self(previous)
+        let guard = crate::runtime::tests::SigMaskGuard::apply(libc::SIG_BLOCK, [libc::SIGCHLD]);
+        // SAFETY: `guard.previous()` 为已初始化的 `sigset_t`。
+        assert_eq!(
+            unsafe { libc::sigismember(guard.previous(), libc::SIGCHLD) },
+            0
+        );
+        Self { _guard: guard }
     }
 
     pub fn pending() -> bool {
-        let mut pending: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let mut pending = crate::runtime::signal::mask::sigset_with([]);
+        // SAFETY: `pending` 为有效的可写局部 `sigset_t`。
         assert_eq!(unsafe { libc::sigpending(&mut pending) }, 0);
+        // SAFETY: `pending` 刚由 `sigpending` 写入。
         unsafe { libc::sigismember(&pending, libc::SIGCHLD) != 0 }
-    }
-}
-
-impl Drop for Blocked {
-    fn drop(&mut self) {
-        assert_eq!(
-            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) },
-            0
-        );
     }
 }

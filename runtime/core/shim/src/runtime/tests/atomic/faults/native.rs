@@ -122,13 +122,12 @@ pub(super) fn reference(kind: u32, size: u32, expected: u64) -> Vec<u64> {
         .copied()
         .map(u64::from_ne_bytes)
         .collect();
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+    crate::runtime::tests::with_emit_dir(|directory| {
         std::fs::write(
-            std::path::Path::new(&directory)
-                .join(format!("cas-native-fault-{kind}-{size}-{expected}.capture")),
+            directory.join(format!("cas-native-fault-{kind}-{size}-{expected}.capture")),
             &bytes,
         )
         .unwrap();
-    }
+    });
     words
 }

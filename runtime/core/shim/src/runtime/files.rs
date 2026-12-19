@@ -45,6 +45,26 @@ struct Prepared {
 }
 
 impl Update {
+    pub fn from_proto(decoded: crate::bootstrap::FilesUpdate, files: Vec<OwnedFd>) -> Self {
+        Self {
+            base_revision: decoded.base_revision,
+            revision: decoded.revision,
+            descriptors: decoded
+                .descriptors
+                .into_iter()
+                .map(|d| (d.id, d.fd_index, d.kind))
+                .collect(),
+            upsert: decoded
+                .upsert
+                .into_iter()
+                .map(|b| (b.source_fd, b.descriptor_id))
+                .collect(),
+            removed: decoded.removed,
+            retired: decoded.retired,
+            files,
+        }
+    }
+
     fn prepare(self) -> Result<Prepared, UpdateError> {
         let Self {
             base_revision,

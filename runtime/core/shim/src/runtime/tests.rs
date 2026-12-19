@@ -1,5 +1,5 @@
 //! 原生执行验证的共同夹具；具体测试按执行职责组织。
-pub(super) use super::emission::{capture, capture_source};
+pub(super) use super::emission::{capture, capture_source, with_emit_dir};
 use super::*;
 use crate::{
     backend::Compiler,
@@ -161,38 +161,52 @@ fn child_test(module: &str, name: &str) -> std::process::Command {
     command
 }
 
-/// 在独立进程里只运行 `test`（相对 crate 根的测试路径），超时则杀掉并报告完整输出。
-/// 当前进程就是那次运行时返回 false；子测试以 [`isolated_complete`] 结束。
-pub(in crate::runtime) fn isolated(test: &str) -> bool {
-    use std::{
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-    const MARKER: &str = "SHIM_ISOLATED_TEST";
-    if std::env::var(MARKER).as_deref() == Ok(test) {
-        return false;
-    }
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--test-threads=1", "--nocapture"])
-        .env(MARKER, test)
+/// 以限时轮询执行子进程；超时则强制终止并连同标准输出/错误一并失败报告。
+pub(in crate::runtime) fn run_child_with_timeout(
+    mut command: std::process::Command,
+    label: &str,
+    timeout: std::time::Duration,
+) -> std::process::Output {
+    use std::{process::Stdio, time::Instant};
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + timeout;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
             let output = child.wait_with_output().unwrap();
             panic!(
-                "{test} deadline: {} {}",
+                "{label} deadline: {} {}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    let output = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// 在独立进程里只运行 `test`（相对 crate 根的测试路径），超时则杀掉并报告完整输出。
+/// 当前进程就是那次运行时返回 false；子测试以 [`isolated_complete`] 结束。
+pub(in crate::runtime) fn isolated(test: &str) -> bool {
+    isolated_with_args(test, &[])
+}
+
+pub(in crate::runtime) fn isolated_with_args(test: &str, extra_args: &[&str]) -> bool {
+    const MARKER: &str = "SHIM_ISOLATED_TEST";
+    if std::env::var(MARKER).as_deref() == Ok(test) {
+        return false;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test])
+        .args(extra_args)
+        .args(["--test-threads=1", "--nocapture"])
+        .env(MARKER, test);
+    let output = run_child_with_timeout(command, test, std::time::Duration::from_secs(30));
     assert_eq!(
         output.status.code(),
         Some(73),
@@ -209,6 +223,28 @@ pub(in crate::runtime) fn isolated(test: &str) -> bool {
 pub(in crate::runtime) fn isolated_complete() -> ! {
     // SAFETY: 调用方已 join 自己的线程并回收子进程，直接退出不丢失需要的析构。
     unsafe { libc::_exit(73) }
+}
+
+/// 临时修改当前线程信号屏蔽字，并在析构时恢复旧屏蔽字。
+pub(in crate::runtime) struct SigMaskGuard(libc::sigset_t);
+
+impl SigMaskGuard {
+    pub(in crate::runtime) fn apply(action: i32, signals: impl IntoIterator<Item = i32>) -> Self {
+        let set = crate::runtime::signal::mask::sigset_with(signals);
+        let mut previous = crate::runtime::signal::mask::sigset_with([]);
+        crate::runtime::signal::mask::pthread_sigmask(action, &set, Some(&mut previous)).unwrap();
+        Self(previous)
+    }
+
+    pub(in crate::runtime) fn previous(&self) -> &libc::sigset_t {
+        &self.0
+    }
+}
+
+impl Drop for SigMaskGuard {
+    fn drop(&mut self) {
+        crate::runtime::signal::mask::pthread_sigmask(libc::SIG_SETMASK, &self.0, None).unwrap();
+    }
 }
 
 pub(in crate::runtime) unsafe fn run(

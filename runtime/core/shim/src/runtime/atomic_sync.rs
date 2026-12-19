@@ -1,25 +1,16 @@
 //! 进程内原生执行会话的排他许可；跨范围原子只在排空全部执行者后执行一次。
-use super::Wake;
+use super::{
+    Wake,
+    futex::{self, CacheAligned, ReaderSlot, SLOT_COUNT, Scope},
+};
 use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
 };
 
-#[repr(align(64))]
-struct CacheAligned<T>(T);
+const _: () = assert!(align_of::<CacheAligned<AtomicBool>>() == 64);
 
-#[repr(align(64))]
-struct ReaderSlot(AtomicU32);
-
-const _: () = {
-    assert!(size_of::<ReaderSlot>() == 64);
-    assert!(align_of::<ReaderSlot>() == 64);
-    assert!(align_of::<CacheAligned<AtomicBool>>() == 64);
-    assert!(align_of::<CacheAligned<AtomicU32>>() == 64);
-};
-
-const SLOT_COUNT: usize = 256;
 static X64_ENABLED: CacheAligned<AtomicBool> = CacheAligned(AtomicBool::new(false));
 static WRITER: CacheAligned<AtomicU32> = CacheAligned(AtomicU32::new(0));
 static READERS: [ReaderSlot; SLOT_COUNT] = [const { ReaderSlot(AtomicU32::new(0)) }; SLOT_COUNT];
@@ -162,15 +153,11 @@ impl AtomicSlot {
     }
 
     fn wait(word: &AtomicU32, expected: u32) -> io::Result<()> {
-        super::futex::wait(word, expected, super::futex::Scope::Private)
+        futex::wait(word, expected, Scope::Private)
     }
 
     fn wake(word: &AtomicU32) {
-        if let Err(error) = super::futex::wake(word, i32::MAX as u32, super::futex::Scope::Private)
-        {
-            log::error!("failed to wake native execution waiters: {error}");
-            std::process::abort();
-        }
+        futex::wake_all_private_or_abort(word, "native execution waiters");
     }
 }
 

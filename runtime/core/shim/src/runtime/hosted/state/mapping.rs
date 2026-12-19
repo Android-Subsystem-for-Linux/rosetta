@@ -39,7 +39,7 @@ impl State {
         };
         // SAFETY: 代码相关编辑在暂停下执行并随后撤下相交产物的原生准入；其余编辑
         // 不触及任何已准入产物的来源页。Unusable 由下方停止本地址空间的执行。
-        let result = unsafe { Self::apply_mapping(&mut space, number, args) };
+        let result = unsafe { space.apply_mapping_syscall(number, args) };
         let flushed_for_idle = self.sync_code_after_edit(
             &mut space,
             range.clone(),
@@ -112,30 +112,6 @@ impl State {
             )
         } else {
             result as i64
-        }
-    }
-
-    unsafe fn apply_mapping(
-        space: &mut AddressSpace,
-        number: libc::c_long,
-        args: [u64; 6],
-    ) -> Result<i64, MappingError> {
-        match number {
-            libc::SYS_mmap => {
-                // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
-                unsafe { space.map(args) }.map(|address| address as i64)
-            }
-            libc::SYS_mprotect => i32::try_from(args[2])
-                .map_err(|_| MappingError::System(io::Error::from_raw_os_error(libc::EINVAL)))
-                .and_then(|protection| {
-                    // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
-                    unsafe { space.protect(args[0], args[1], protection) }.map(|()| 0)
-                }),
-            libc::SYS_munmap => {
-                // SAFETY: 由调用方保证代码相关编辑已在执行者暂停下进行。
-                unsafe { space.unmap(args[0], args[1]) }.map(|()| 0)
-            }
-            _ => unreachable!(),
         }
     }
 

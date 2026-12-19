@@ -11,4 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 asl-zstd = { path = "../../framework/zstd", features = ["dict-builder"] }
+clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
+goblin = { version = "0.8", default-features = false, features = ["elf64", "std"] }
 shim = { path = "../../runtime/core/shim" }

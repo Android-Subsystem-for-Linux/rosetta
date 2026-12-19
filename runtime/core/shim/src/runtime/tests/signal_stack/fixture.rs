@@ -72,10 +72,8 @@ impl Fixture {
             .unwrap()
             * 4;
         let artifact = Arc::new(artifact.with_trap(position));
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            std::fs::create_dir_all(&directory).unwrap();
-            let stem = std::path::Path::new(&directory)
-                .join(format!("signal-stack-duplicate-{}", std::process::id()));
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let stem = directory.join(format!("signal-stack-duplicate-{}", std::process::id()));
             std::fs::write(stem.with_extension("code"), artifact.code()).unwrap();
             std::fs::write(stem.with_extension("source"), bytes).unwrap();
             std::fs::write(
@@ -83,7 +81,7 @@ impl Fixture {
                 format!("{:#?}", artifact.state_points()),
             )
             .unwrap();
-        }
+        });
         Arena::new(65536).unwrap().publish(&artifact).unwrap()
     }
 }

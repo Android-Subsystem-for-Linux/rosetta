@@ -89,12 +89,10 @@ fn protected_register_combinations_match_full_a64_state() {
             }
         }
     }
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
+    with_emit_dir(|directory| {
         std::fs::write(directory.join("register-matrix.code"), emitted).unwrap();
         std::fs::write(directory.join("register-matrix.source"), original).unwrap();
-    }
+    });
     println!(
         "MADD complete state: combinations={tested}; code_bytes={}",
         4 * 1024 * 1024 - arena.remaining()

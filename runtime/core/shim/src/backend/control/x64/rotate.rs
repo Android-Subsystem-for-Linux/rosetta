@@ -277,30 +277,44 @@ impl Compiler {
                 _ => {}
             }
         }
-        dynasm!(self.code; .arch aarch64;
-            lsr x17, x16, 30;
-            and x17, x17, 1;
-            lsl x17, x17, 6;
-            orr x26, x26, x17;
-            lsr x17, x16, 31;
-            lsl x17, x17, 7;
-            orr x26, x26, x17;
-            eor x17, x21, x21, LSR 4;
-            eor x17, x17, x17, LSR 2;
-            eor x17, x17, x17, LSR 1;
-            and x17, x17, 1;
-            eor x17, x17, 1;
-            lsl x17, x17, 2;
-            orr x26, x26, x17
-        );
+        self.x64_emit_zf_sf_from_nzcv(26, 17);
+        self.x64_emit_pf_flag(26, 17);
         if matches!(binary, Binary::Add | Binary::Sub) {
-            dynasm!(self.code; .arch aarch64;
-                eor x17, x19, x20;
-                eor x17, x17, x21;
-                and x17, x17, 0x10;
-                orr x26, x26, x17
-            );
+            self.x64_emit_af_flag(26, 17, 19, 20);
         }
+    }
+
+    pub(super) fn x64_emit_zf_sf_from_nzcv(&mut self, dst: u8, scratch: u8) {
+        dynasm!(self.code; .arch aarch64;
+            lsr X(scratch), x16, 30;
+            and XSP(scratch), X(scratch), 1;
+            lsl X(scratch), X(scratch), 6;
+            orr X(dst), X(dst), X(scratch);
+            lsr X(scratch), x16, 31;
+            lsl X(scratch), X(scratch), 7;
+            orr X(dst), X(dst), X(scratch)
+        );
+    }
+
+    pub(super) fn x64_emit_pf_flag(&mut self, dst: u8, scratch: u8) {
+        dynasm!(self.code; .arch aarch64;
+            eor X(scratch), x21, x21, LSR 4;
+            eor X(scratch), X(scratch), X(scratch), LSR 2;
+            eor X(scratch), X(scratch), X(scratch), LSR 1;
+            and XSP(scratch), X(scratch), 1;
+            eor XSP(scratch), X(scratch), 1;
+            lsl X(scratch), X(scratch), 2;
+            orr X(dst), X(dst), X(scratch)
+        );
+    }
+
+    pub(super) fn x64_emit_af_flag(&mut self, dst: u8, scratch: u8, lhs: u8, rhs: u8) {
+        dynasm!(self.code; .arch aarch64;
+            eor X(scratch), X(lhs), X(rhs);
+            eor X(scratch), X(scratch), x21;
+            and XSP(scratch), X(scratch), 0x10;
+            orr X(dst), X(dst), X(scratch)
+        );
     }
 
     fn x64_rotate_capture_condition(&mut self, condition: u8, bit: u8) -> Result<(), CompileError> {
@@ -329,14 +343,8 @@ impl Compiler {
         self.conditional_branch(ConditionalBranch::Flags(0), clear);
         dynasm!(self.code; .arch aarch64; cmp w16, 3);
         self.conditional_branch(ConditionalBranch::Flags(2), clear);
-        dynasm!(self.code; .arch aarch64;
-            eor x16, x19, x20;
-            eor x16, x16, x21;
-            and x16, x16, 0x10;
-            orr x26, x26, x16;
-            b =>done;
-            =>rotate
-        );
+        self.x64_emit_af_flag(26, 16, 19, 20);
+        dynasm!(self.code; .arch aarch64; b =>done; =>rotate);
         dynasm!(self.code; .arch aarch64; lsr x16, x20, 8; and x16, x16, 0x10; orr x26, x26, x16);
         self.code.dynamic_label(done);
         self.code.dynamic_label(clear);

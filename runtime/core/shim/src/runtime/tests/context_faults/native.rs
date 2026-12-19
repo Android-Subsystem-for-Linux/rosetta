@@ -19,22 +19,19 @@ pub(in crate::runtime::tests) enum Access {
 
 impl Access {
     pub(in crate::runtime::tests) fn capture(self) {
-        let Ok(directory) = std::env::var("SHIM_EMIT_DIR") else {
-            return;
-        };
-        let start = match self {
-            Self::Load => shim_esr_control_load as *const () as usize,
-            Self::Store => shim_esr_control_store as *const () as usize,
-            Self::StoreByte => shim_esr_control_store_byte as *const () as usize,
-            Self::ExclusiveByte => shim_esr_control_exclusive_byte as *const () as usize,
-            Self::ComparePair => shim_esr_control_pair as *const () as usize,
-        };
-        let length = self.resume() as usize + 4 - start;
-        // SAFETY: begin/site/ret 均为同一个存活静态汇编短函数的标签，范围不含外部代码。
-        let code = unsafe { std::slice::from_raw_parts(start as *const u8, length) };
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
-        std::fs::write(directory.join(format!("native-{self:?}.code")), code).unwrap();
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let start = match self {
+                Self::Load => shim_esr_control_load as *const () as usize,
+                Self::Store => shim_esr_control_store as *const () as usize,
+                Self::StoreByte => shim_esr_control_store_byte as *const () as usize,
+                Self::ExclusiveByte => shim_esr_control_exclusive_byte as *const () as usize,
+                Self::ComparePair => shim_esr_control_pair as *const () as usize,
+            };
+            let length = self.resume() as usize + 4 - start;
+            // SAFETY: begin/site/ret 均为同一个存活静态汇编短函数的标签，范围不含外部代码。
+            let code = unsafe { std::slice::from_raw_parts(start as *const u8, length) };
+            std::fs::write(directory.join(format!("native-{self:?}.code")), code).unwrap();
+        });
     }
 
     fn site(self) -> u64 {

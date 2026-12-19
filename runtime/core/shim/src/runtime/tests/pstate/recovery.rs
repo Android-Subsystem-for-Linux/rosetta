@@ -59,9 +59,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
         let mut entry_captured = false;
         for offset in (0..artifact.code().len()).step_by(4) {
             let instrumented = artifact.with_trap(offset);
-            if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-                let directory = std::path::Path::new(&directory);
-                std::fs::create_dir_all(directory).unwrap();
+            crate::runtime::tests::with_emit_dir(|directory| {
                 let stem = format!("pstate-{}-{offset:04}", case.name);
                 std::fs::write(directory.join(format!("{stem}.code")), instrumented.code())
                     .unwrap();
@@ -79,7 +77,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
                     ),
                 )
                 .unwrap();
-            }
+            });
             let instrumented = arena.publish(&instrumented).unwrap();
             let mut state = before.clone();
             match unsafe { thread.run(&instrumented, &mut state, 0) }.unwrap() {

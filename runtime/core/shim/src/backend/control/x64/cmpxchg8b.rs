@@ -26,93 +26,63 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
-        self.x64_atomic_fence(locked);
-        let unaligned = self.code.new_dynamic_label();
-        let finish = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and x17, x23, 7);
-        self.zero_condition(17, true, true, unaligned);
-        self.x64_cmpxchg8b_aligned(instruction, locked, preserve)?;
-        dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        let fallback = self.code.new_dynamic_label();
-        self.x64_wide_rmw(instruction, Width::Double, locked, fallback)?;
-        dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-
-        self.x64_atomic_begin_exclusive(instruction, preserve)?;
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.x64_write_probe(instruction, 8, true);
-        self.x64_atomic_read(instruction, Width::Double, preserve, 25);
-        dynasm!(self.code; .arch aarch64; cmp x26, x25; csel x24, x24, x25, eq);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.x64_atomic_store(Width::Double, 24, 23);
-        self.x64_atomic_completion(
+        let op = atomic::AtomicOp {
             instruction,
-            X64AtomicKind::Cmpxchg8b { old: 25 },
-            X64AtomicOutcome::Always,
-            Width::Double,
-        );
-        self.x64_atomic_fence(locked);
-
-        self.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Always)?;
-        self.code.dynamic_label(finish);
-        Ok(())
+            width: Width::Double,
+            locked,
+            preserve,
+        };
+        let kind = X64AtomicKind::Cmpxchg8b { old: 25 };
+        self.x64_atomic_dispatch(
+            op,
+            |this| this.x64_cmpxchg8b_aligned(op, kind),
+            |this| {
+                this.x64_atomic_unaligned_fallback(
+                    op,
+                    kind,
+                    24,
+                    |this| dynasm!(this.code; .arch aarch64; cmp x26, x25; csel x24, x24, x25, eq),
+                    |this| this.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Always),
+                )
+            },
+        )
     }
 
     fn x64_cmpxchg8b_aligned(
         &mut self,
-        instruction: &Instruction,
-        locked: bool,
-        preserve: u32,
+        op: atomic::AtomicOp<'_>,
+        kind: X64AtomicKind,
     ) -> Result<(), CompileError> {
         if self.native_lse {
             dynasm!(self.code; .arch aarch64; mov x25, x26);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
             self.x64_cas(Width::Double, 26, 24, 23);
             self.x64_atomic_completion(
-                instruction,
+                op.instruction,
                 X64AtomicKind::Cmpxchg8b { old: 26 },
                 X64AtomicOutcome::Always,
                 Width::Double,
             );
-            self.x64_atomic_fence(locked);
+            self.x64_atomic_fence(op.locked);
 
             dynasm!(self.code; .arch aarch64; mov x17, x26);
             self.x64_atomic_completion(
-                instruction,
+                op.instruction,
                 X64AtomicKind::Cmpxchg8b { old: 17 },
                 X64AtomicOutcome::Always,
                 Width::Double,
             );
             dynasm!(self.code; .arch aarch64; mov x26, x25; mov x25, x17);
-            self.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Always)?;
+            self.x64_cmpxchg8b_finish(op.instruction, X64AtomicOutcome::Always)?;
         } else {
-            let attempt = self.code.new_dynamic_label();
-            let stored = self.code.new_dynamic_label();
-            self.code.dynamic_label(attempt);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_exclusive_read(instruction, Width::Double, preserve, 25);
-            dynasm!(self.code; .arch aarch64; cmp x26, x25; csel x16, x24, x25, eq);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_exclusive_store(Width::Double, 17, 16, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Cmpxchg8b { old: 25 },
-                X64AtomicOutcome::Store { status: 17 },
-                Width::Double,
+            self.x64_atomic_llsc_loop(
+                op,
+                kind,
+                16,
+                |_| {},
+                |this| dynasm!(this.code; .arch aarch64; cmp x26, x25; csel x16, x24, x25, eq),
             );
-            self.x64_atomic_fence(locked);
-            self.zero_condition(17, false, false, stored);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            dynasm!(self.code; .arch aarch64; b =>attempt; =>stored);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Cmpxchg8b { old: 25 },
-                X64AtomicOutcome::Store { status: 17 },
-                Width::Double,
-            );
-
-            self.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Store { status: 17 })?;
+            self.x64_cmpxchg8b_finish(op.instruction, X64AtomicOutcome::Store { status: 17 })?;
         }
         Ok(())
     }

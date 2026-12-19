@@ -23,143 +23,84 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
-        self.x64_atomic_fence(true);
-        let unaligned = self.code.new_dynamic_label();
-        let finish = self.code.new_dynamic_label();
-        if width != Width::Byte {
-            let mask = u64::from(width.bits() / 8 - 1);
-            dynasm!(self.code; .arch aarch64; and x17, x23, mask);
-            self.zero_condition(17, true, true, unaligned);
-        }
-        if self.native_lse {
-            self.x64_locked_unary_lse(instruction, kind, width, preserve);
-        } else {
-            self.x64_locked_unary_exclusive(instruction, kind, width, preserve);
-        }
-        if width != Width::Byte {
-            dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            let fallback = self.code.new_dynamic_label();
-            self.x64_wide_rmw(instruction, width, true, fallback)?;
-            dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-
-            self.x64_atomic_begin_exclusive(instruction, preserve)?;
-            dynasm!(self.code; .arch aarch64; mov x16, x23);
-            self.x64_write_probe(instruction, width.bits() / 8, true);
-            self.x64_atomic_read(instruction, width, preserve, 25);
-            self.x64_locked_unary_value(kind, width, 22);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_atomic_store(width, 26, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Unary { kind, old: 25 },
-                X64AtomicOutcome::Always,
-                width,
-            );
-            self.x64_atomic_fence(true);
-
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-            self.code.dynamic_label(finish);
-        }
-        Ok(())
+        let op = AtomicOp {
+            instruction,
+            width,
+            locked: true,
+            preserve,
+        };
+        let atomic_kind = X64AtomicKind::Unary { kind, old: 25 };
+        self.x64_atomic_dispatch(
+            op,
+            |this| {
+                if this.native_lse {
+                    this.x64_locked_unary_lse(op, kind, atomic_kind)?;
+                } else {
+                    if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
+                        dynasm!(this.code; .arch aarch64; mov x16, x22);
+                    }
+                    this.x64_atomic_llsc_loop(
+                        op,
+                        atomic_kind,
+                        26,
+                        |_| {},
+                        |this| this.x64_locked_unary_value(kind, width, 16),
+                    );
+                    this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                }
+                Ok(())
+            },
+            |this| {
+                this.x64_atomic_unaligned_fallback(
+                    op,
+                    atomic_kind,
+                    26,
+                    |this| this.x64_locked_unary_value(kind, width, 22),
+                    |this| {
+                        this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                        Ok(())
+                    },
+                )
+            },
+        )
     }
 
     fn x64_locked_unary_lse(
         &mut self,
-        instruction: &Instruction,
+        op: AtomicOp<'_>,
         kind: UnaryKind,
-        width: Width,
-        preserve: u32,
-    ) {
+        atomic_kind: X64AtomicKind,
+    ) -> Result<(), CompileError> {
         if kind == UnaryKind::Neg {
-            self.x64_atomic_read(instruction, width, preserve, 25);
-            dynasm!(self.code; .arch aarch64; mov x17, x25);
-            let attempt = self.code.new_dynamic_label();
-            let retry = self.code.new_dynamic_label();
-            let done = self.code.new_dynamic_label();
-            self.code.dynamic_label(attempt);
-            self.x64_locked_unary_value(kind, width, 16);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.x64_cas(width, 25, 26, 23);
-            self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Unary { kind, old: 25 },
-                X64AtomicOutcome::Compare {
-                    actual: 25,
-                    expected: 17,
-                },
-                width,
-            );
-            self.x64_atomic_fence(true);
-            dynasm!(self.code; .arch aarch64; cmp x25, x17);
-            self.conditional_branch(ConditionalBranch::Flags(1), retry);
-
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-            dynasm!(self.code; .arch aarch64; b =>done; =>retry);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            dynasm!(self.code; .arch aarch64; mov x17, x25; b =>attempt);
-            self.code.dynamic_label(done);
+            self.x64_atomic_cas_loop(
+                op,
+                atomic_kind,
+                |this| this.x64_locked_unary_value(kind, op.width, 16),
+                |_| Ok(()),
+            )?;
         } else {
             if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
                 dynasm!(self.code; .arch aarch64; mov x16, x22);
             }
-            self.x64_locked_unary_lse_operand(kind, width);
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            self.x64_locked_unary_lse_operand(kind, op.width);
+            self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
             let rmw = if kind == UnaryKind::Not {
                 Rmw::Xor
             } else {
                 Rmw::Add
             };
-            self.x64_locked_rmw(rmw, width, 26, 25, 23);
+            self.x64_locked_rmw(rmw, op.width, 26, 25, 23);
             self.x64_atomic_completion(
-                instruction,
-                X64AtomicKind::Unary { kind, old: 25 },
+                op.instruction,
+                atomic_kind,
                 X64AtomicOutcome::Always,
-                width,
+                op.width,
             );
             self.x64_atomic_fence(true);
-            self.x64_locked_unary_value(kind, width, 16);
+            self.x64_locked_unary_value(kind, op.width, 16);
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-    }
-
-    fn x64_locked_unary_exclusive(
-        &mut self,
-        instruction: &Instruction,
-        kind: UnaryKind,
-        width: Width,
-        preserve: u32,
-    ) {
-        if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
-            dynasm!(self.code; .arch aarch64; mov x16, x22);
-        }
-        let attempt = self.code.new_dynamic_label();
-        let success = self.code.new_dynamic_label();
-        self.code.dynamic_label(attempt);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_exclusive_read(instruction, width, preserve, 25);
-        self.x64_locked_unary_value(kind, width, 16);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.x64_exclusive_store(width, 17, 26, 23);
-        self.x64_atomic_completion(
-            instruction,
-            X64AtomicKind::Unary { kind, old: 25 },
-            X64AtomicOutcome::Store { status: 17 },
-            width,
-        );
-        self.x64_atomic_fence(true);
-        self.zero_condition(17, false, false, success);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        dynasm!(self.code; .arch aarch64; b =>attempt; =>success);
-        self.x64_atomic_completion(
-            instruction,
-            X64AtomicKind::Unary { kind, old: 25 },
-            X64AtomicOutcome::Store { status: 17 },
-            width,
-        );
-
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(op.instruction.next_pc()), 0, false);
+        Ok(())
     }
 
     fn x64_locked_unary_lse_operand(&mut self, kind: UnaryKind, width: Width) {

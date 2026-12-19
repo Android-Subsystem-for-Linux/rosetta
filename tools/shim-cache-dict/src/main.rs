@@ -3,26 +3,24 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use asl_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict, train_dictionary};
+use clap::{Arg, ArgAction, Command, value_parser};
+use goblin::elf::{
+    Elf,
+    header::{EM_AARCH64, EM_X86_64},
+    program_header::{PF_X, PT_LOAD},
+};
 use shim::{
     backend::Compiler,
     frontend::{Block, Scan},
     source::{Isa, Source},
     target::{A64Features, Target, X64AddressWidth},
 };
-
-const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
-const ELF_CLASS_64: u8 = 2;
-const ELF_DATA_LE: u8 = 1;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const PT_LOAD: u32 = 1;
-const PF_X: u32 = 1;
 
 const PIE_BASE: u64 = 0x0000_5510_0000_0000;
 const MIN_INSTRUCTIONS: usize = 3;
@@ -36,113 +34,95 @@ struct Args {
     out: PathBuf,
 }
 
-fn parse_args() -> Result<Args, String> {
-    let mut a64 = Vec::new();
-    let mut x64 = Vec::new();
-    let mut per_isa = 2000usize;
-    let mut dict_bytes = 65536usize;
-    let mut out = None;
+fn parse_args() -> Args {
+    let matches = Command::new("shim-cache-dict")
+        .arg(
+            Arg::new("a64")
+                .long("a64")
+                .required(true)
+                .action(ArgAction::Append)
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("x64")
+                .long("x64")
+                .required(true)
+                .action(ArgAction::Append)
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("per-isa")
+                .long("per-isa")
+                .default_value("2000")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("dict-bytes")
+                .long("dict-bytes")
+                .default_value("65536")
+                .value_parser(value_parser!(usize)),
+        )
+        .arg(
+            Arg::new("out")
+                .long("out")
+                .required(true)
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .get_matches();
 
-    let mut it = env::args().skip(1);
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--a64" => a64.push(PathBuf::from(it.next().ok_or("missing path after --a64")?)),
-            "--x64" => x64.push(PathBuf::from(it.next().ok_or("missing path after --x64")?)),
-            "--per-isa" => {
-                per_isa = it
-                    .next()
-                    .ok_or("missing value after --per-isa")?
-                    .parse()
-                    .map_err(|_| "invalid --per-isa")?;
-            }
-            "--dict-bytes" => {
-                dict_bytes = it
-                    .next()
-                    .ok_or("missing value after --dict-bytes")?
-                    .parse()
-                    .map_err(|_| "invalid --dict-bytes")?;
-            }
-            "--out" => out = Some(PathBuf::from(it.next().ok_or("missing path after --out")?)),
-            other => return Err(format!("unknown argument: {other}")),
-        }
+    Args {
+        a64: matches
+            .get_many::<PathBuf>("a64")
+            .expect("required --a64")
+            .cloned()
+            .collect(),
+        x64: matches
+            .get_many::<PathBuf>("x64")
+            .expect("required --x64")
+            .cloned()
+            .collect(),
+        per_isa: *matches
+            .get_one::<usize>("per-isa")
+            .expect("default per-isa"),
+        dict_bytes: *matches
+            .get_one::<usize>("dict-bytes")
+            .expect("default dict-bytes"),
+        out: matches
+            .get_one::<PathBuf>("out")
+            .expect("required --out")
+            .clone(),
     }
-    if a64.is_empty() || x64.is_empty() {
-        return Err(
-            "usage: shim-cache-dict --a64 <elf>... --x64 <elf>... --out <dict.zstd>".into(),
-        );
-    }
-    let out = out.ok_or("missing --out <dict.zstd>")?;
-    Ok(Args {
-        a64,
-        x64,
-        per_isa,
-        dict_bytes,
-        out,
-    })
-}
-
-fn le_u16(bytes: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        bytes.get(off..off + 2)?.try_into().ok()?,
-    ))
-}
-
-fn le_u32(bytes: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(off..off + 4)?.try_into().ok()?,
-    ))
-}
-
-fn le_u64(bytes: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        bytes.get(off..off + 8)?.try_into().ok()?,
-    ))
 }
 
 /// 提取 ELF64 的全部可执行 `PT_LOAD` 段 `(vaddr, slice)`。
 fn exec_segments(bytes: &[u8], expected_isa: Isa) -> Result<Vec<(u64, &[u8])>, String> {
-    if bytes.len() < 64
-        || bytes[0..4] != ELF_MAGIC
-        || bytes[4] != ELF_CLASS_64
-        || bytes[5] != ELF_DATA_LE
-    {
+    let elf = Elf::parse(bytes).map_err(|err| format!("parse ELF: {err}"))?;
+    if !elf.is_64 || !elf.little_endian {
         return Err("not a 64-bit little-endian ELF".into());
     }
-    let machine = le_u16(bytes, 18).ok_or("truncated ELF header")?;
     let expected_machine = match expected_isa {
         Isa::A64 => EM_AARCH64,
         Isa::X64 => EM_X86_64,
     };
-    if machine != expected_machine {
+    if elf.header.e_machine != expected_machine {
         return Err(format!(
-            "ELF machine mismatch: got {machine}, expected {expected_machine}"
+            "ELF machine mismatch: got {}, expected {expected_machine}",
+            elf.header.e_machine
         ));
     }
-    let phoff = usize::try_from(le_u64(bytes, 32).ok_or("phoff")?).map_err(|_| "phoff")?;
-    let phentsize = usize::from(le_u16(bytes, 54).ok_or("phentsize")?);
-    let phnum = usize::from(le_u16(bytes, 56).ok_or("phnum")?);
-    if phentsize < 56 {
-        return Err("invalid phentsize".into());
-    }
     let mut segments = Vec::new();
-    for index in 0..phnum {
-        let base = phoff + index * phentsize;
-        let p_type = le_u32(bytes, base).ok_or("phdr")?;
-        let p_flags = le_u32(bytes, base + 4).ok_or("phdr flags")?;
-        if p_type != PT_LOAD || p_flags & PF_X == 0 {
+    for ph in &elf.program_headers {
+        if ph.p_type != PT_LOAD || ph.p_flags & PF_X == 0 {
             continue;
         }
-        let p_offset =
-            usize::try_from(le_u64(bytes, base + 8).ok_or("p_offset")?).map_err(|_| "p_offset")?;
-        let p_vaddr = le_u64(bytes, base + 16).ok_or("p_vaddr")?;
-        let p_filesz =
-            usize::try_from(le_u64(bytes, base + 32).ok_or("p_filesz")?).map_err(|_| "p_filesz")?;
-        let end = p_offset
-            .checked_add(p_filesz)
+        let offset = usize::try_from(ph.p_offset).map_err(|_| "p_offset overflow")?;
+        let filesz = usize::try_from(ph.p_filesz).map_err(|_| "p_filesz overflow")?;
+        let end = offset
+            .checked_add(filesz)
             .ok_or("segment overflow")?
             .min(bytes.len());
-        if p_offset < end {
-            segments.push((p_vaddr, &bytes[p_offset..end]));
+        if offset < end {
+            segments.push((ph.p_vaddr, &bytes[offset..end]));
         }
     }
     if segments.is_empty() {
@@ -251,7 +231,7 @@ fn evaluate(label: &str, cdict: &CDict, ddict: &DDict, samples: &[Vec<u8>]) -> R
 }
 
 fn run() -> Result<(), String> {
-    let args = parse_args()?;
+    let args = parse_args();
     let mut a64_samples = Vec::new();
     let per_a64 = (args.per_isa / args.a64.len()).max(1);
     for path in &args.a64 {

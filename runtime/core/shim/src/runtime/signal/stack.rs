@@ -9,13 +9,10 @@ pub(super) struct Stack {
 
 impl Stack {
     pub fn install() -> io::Result<Self> {
-        // SAFETY: sysconf(_SC_PAGESIZE) 无内存安全前提。
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let page = rustix::param::page_size();
         // 较老内核不提供这个 auxv，使用该平台 UAPI 的静态最小值。
         // 为两份内核帧及 handler 工作区留空间，按需提交，热路径不查询。
-        // SAFETY: getauxval(AT_MINSIGSTKSZ) 无内存安全前提。
-        let minimum =
-            (unsafe { libc::getauxval(libc::AT_MINSIGSTKSZ) } as usize).max(libc::MINSIGSTKSZ);
+        let minimum = rustix::param::linux_minsigstksz().max(libc::MINSIGSTKSZ);
         let size = (minimum * 2 + 64 * 1024)
             .max(128 * 1024)
             .next_multiple_of(page);

@@ -74,15 +74,13 @@ fn native_fault_child() {
         .unwrap();
     let (mut state, pointer) = oracle::prepare(&mut window, &case, &before);
     INSTRUCTION.store(pointer as u64, Ordering::Relaxed);
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
+    crate::runtime::tests::with_emit_dir(|directory| {
         std::fs::write(
             directory.join(format!("pair-simd-native-{index}.native-code")),
             unsafe { std::slice::from_raw_parts(pointer, 8) },
         )
         .unwrap();
-    }
+    });
     OUTPUT.store(output.as_raw_fd(), Ordering::Relaxed);
     BASE.store(window.base as u64, Ordering::Relaxed);
     PAGE.store(window.page as u64, Ordering::Relaxed);
@@ -129,9 +127,7 @@ pub(super) fn reference(
     );
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        let directory = std::path::Path::new(&directory);
-        std::fs::create_dir_all(directory).unwrap();
+    crate::runtime::tests::with_emit_dir(|directory| {
         let stem = format!("pair-simd-native-{index}");
         std::fs::write(directory.join(format!("{stem}.capture")), &bytes).unwrap();
         std::fs::write(
@@ -142,7 +138,7 @@ pub(super) fn reference(
             ),
         )
         .unwrap();
-    }
+    });
     assert_eq!(bytes.len(), 128 + page);
     let words: Vec<_> = bytes[..128]
         .as_chunks::<8>()

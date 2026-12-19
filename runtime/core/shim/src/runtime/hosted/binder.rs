@@ -354,23 +354,7 @@ impl EndpointState {
                             .map_err(|error| BinderOutcome::from_io_error(&error))?,
                     );
                 }
-                let batch = Update {
-                    base_revision: decoded.base_revision,
-                    revision: decoded.revision,
-                    descriptors: decoded
-                        .descriptors
-                        .into_iter()
-                        .map(|d| (d.id, d.fd_index, d.kind))
-                        .collect(),
-                    upsert: decoded
-                        .upsert
-                        .into_iter()
-                        .map(|b| (b.source_fd, b.descriptor_id))
-                        .collect(),
-                    removed: decoded.removed,
-                    retired: decoded.retired,
-                    files,
-                };
+                let batch = Update::from_proto(decoded, files);
                 let applied = executor
                     .files_updated(batch)
                     .map_err(|error| BinderOutcome::from_update_error(&error))?;

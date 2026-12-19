@@ -197,15 +197,13 @@ impl Comparison {
             self.far_map
         );
         eprint!("{report}");
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let directory = std::path::Path::new(&directory);
-            std::fs::create_dir_all(directory).unwrap();
+        with_emit_dir(|directory| {
             std::fs::write(
                 directory.join(format!("native-data-abort-{source:08x}.esr")),
                 report,
             )
             .unwrap();
-        }
+        });
     }
 
     fn verify(&self, before: &Frame, base: u64, native_pc: u64, store: bool) {

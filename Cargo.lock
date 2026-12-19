@@ -1590,6 +1590,8 @@ name = "shim-cache-dict"
 version = "0.1.0"
 dependencies = [
  "asl-zstd",
+ "clap",
+ "goblin",
  "shim",
 ]
 

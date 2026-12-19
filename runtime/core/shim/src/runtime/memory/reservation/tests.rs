@@ -8,7 +8,7 @@ struct Fixture;
 
 impl Fixture {
     fn page_size() -> usize {
-        usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap()
+        rustix::param::page_size()
     }
 
     fn reservation(pages: usize) -> Reservation {

@@ -4,7 +4,7 @@ mod dispatch;
 mod forwarding;
 mod info;
 mod install;
-mod mask;
+pub(in crate::runtime) mod mask;
 pub(in crate::runtime) mod pipe;
 mod recovery;
 mod run;

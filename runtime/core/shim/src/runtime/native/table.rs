@@ -1,8 +1,8 @@
 use super::lookup::LookupCache;
-use crate::{source::Isa, state::JumpLayout};
+use crate::{runtime::mmap::Mapping, source::Isa, state::JumpLayout};
+use rustix::mm::ProtFlags;
 use std::{
     io,
-    ptr::NonNull,
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -31,19 +31,14 @@ struct JumpTable {
 
 /// 匿名私有映射上的 u64 数组。只有写入过的页占用内存，未触及的页读出 0。
 pub(super) struct Region {
-    address: NonNull<AtomicU64>,
+    mapping: Mapping,
     entries: usize,
 }
-
-// SAFETY: 元素只经原子操作访问，映射只在 Region 释放时解除。
-unsafe impl Send for Region {}
-// SAFETY: 同上；共享引用只产生 &AtomicU64。
-unsafe impl Sync for Region {}
 
 impl Region {
     pub(super) fn new(entries: usize) -> io::Result<Self> {
         Ok(Self {
-            address: Self::map(entries * 8)?.cast(),
+            mapping: Mapping::anonymous(entries * 8, ProtFlags::READ | ProtFlags::WRITE)?,
             entries,
         })
     }
@@ -51,40 +46,14 @@ impl Region {
     /// 起点按 `align`（2 的幂，不小于页）对齐的 Region：多映射一个 align，再解除
     /// 两端多出的部分。
     pub(super) fn aligned(entries: usize, align: usize) -> io::Result<Self> {
-        let length = entries * 8;
-        let address = Self::map(length + align)?;
-        let start = address.addr().get();
-        let head = start.next_multiple_of(align) - start;
-        // SAFETY: 两段都在刚建立的映射内，之后不再访问。
-        unsafe {
-            if head != 0 {
-                libc::munmap(address.as_ptr().cast(), head);
-            }
-            libc::munmap(address.as_ptr().add(head + length).cast(), align - head);
-        }
         Ok(Self {
-            // SAFETY: head 小于 align，仍在映射内。
-            address: unsafe { address.add(head) }.cast(),
+            mapping: Mapping::anonymous_aligned(
+                entries * 8,
+                align,
+                ProtFlags::READ | ProtFlags::WRITE,
+            )?,
             entries,
         })
-    }
-
-    fn map(length: usize) -> io::Result<NonNull<u8>> {
-        // SAFETY: 新建匿名私有映射，不覆盖任何已有地址。
-        let address = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if address == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(NonNull::new(address.cast()).expect("mmap address"))
     }
 
     pub(super) fn entry(&self, index: usize) -> &AtomicU64 {
@@ -93,11 +62,11 @@ impl Region {
             "jump table index {index:#x} out of range"
         );
         // SAFETY: index 在映射内；映射与 &self 同寿。
-        unsafe { &*self.address.as_ptr().add(index) }
+        unsafe { &*self.mapping.as_ptr().cast::<AtomicU64>().add(index) }
     }
 
     pub(super) fn base(&self) -> u64 {
-        self.address.as_ptr() as u64
+        self.mapping.as_ptr() as u64
     }
 
     /// 匿名私有页丢弃后按需重新清零。
@@ -106,26 +75,7 @@ impl Region {
     /// 调用方须保证无并发读者依赖本区域中原有非零条目，且清零不会破坏调用方维护的不变量。
     pub(super) unsafe fn clear(&self) -> io::Result<()> {
         // SAFETY: 范围正是本 Region 的映射；调用方已满足并发排空前提。
-        if unsafe {
-            libc::madvise(
-                self.address.as_ptr().cast(),
-                self.entries * 8,
-                libc::MADV_DONTNEED,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Region {
-    fn drop(&mut self) {
-        // SAFETY: 映射由本 Region 独占，此后不再访问。
-        unsafe {
-            libc::munmap(self.address.as_ptr().cast(), self.entries * 8);
-        }
+        unsafe { self.mapping.dontneed(0, self.mapping.len()) }
     }
 }
 

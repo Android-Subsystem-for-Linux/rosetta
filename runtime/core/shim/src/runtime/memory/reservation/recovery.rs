@@ -1,4 +1,5 @@
 use super::Reservation;
+use rustix::mm::{MapFlags, ProtFlags, mmap_anonymous, munmap};
 use std::io;
 
 impl Reservation {
@@ -12,30 +13,18 @@ impl Reservation {
     /// 原生错误原样返回；不覆盖现有映射，也不以 MAP_FIXED 降级。
     pub fn reacquire(&mut self, offset: usize, length: usize) -> io::Result<()> {
         let address = self.address(offset);
-        let result = unsafe {
-            libc::mmap(
-                address,
-                length,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE
-                    | libc::MAP_ANONYMOUS
-                    | libc::MAP_NORESERVE
-                    | linux_raw_sys::general::MAP_FIXED_NOREPLACE as i32,
-                -1,
-                0,
-            )
-        };
-        if result == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        let flags = MapFlags::PRIVATE
+            | MapFlags::NORESERVE
+            | MapFlags::from_bits_retain(linux_raw_sys::general::MAP_FIXED_NOREPLACE);
+        // SAFETY: `MAP_FIXED_NOREPLACE` 不覆盖既有映射，且 `PROT_NONE` 匿名映射不构造 Rust 引用。
+        let result = unsafe { mmap_anonymous(address, length, ProtFlags::empty(), flags) }?;
         if result == address {
             return Ok(());
         }
         // 旧内核可能忽略 NOREPLACE 并把 address 当 hint；只释放本次
         // 新返回的映射，绝不因地址不符而覆盖或解除目标范围。
-        if unsafe { libc::munmap(result, length) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // SAFETY: `result` 与 `length` 来自上方刚成功的匿名 `mmap`。
+        unsafe { munmap(result, length) }?;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "MAP_FIXED_NOREPLACE did not preserve the requested address",

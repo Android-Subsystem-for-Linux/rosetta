@@ -53,9 +53,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
                     );
                 }
             }
-            if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-                let directory = std::path::Path::new(&directory);
-                std::fs::create_dir_all(directory).unwrap();
+            crate::runtime::tests::with_emit_dir(|directory| {
                 let stem = format!("recovery-{case}-{offset:04}");
                 std::fs::write(directory.join(format!("{stem}.capture")), &bytes).unwrap();
                 std::fs::write(
@@ -68,7 +66,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
                     format!("{:#?}", artifact.state_points()),
                 )
                 .unwrap();
-            }
+            });
             let expected = frame_words(&expected(case, words[35]));
             for index in 0..104 {
                 if source(case).isa() == Isa::X64 && (16..31).contains(&index) {

@@ -7,9 +7,9 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::process::ExitStatusExt,
     },
-    process::{Command, Stdio},
+    process::Command,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(super) enum Outcome {
@@ -22,30 +22,20 @@ pub(super) fn child(test: &str, case: &str, expected: Outcome) -> bool {
     if let Ok(current) = std::env::var("SHIM_SOURCE_COMPARE_CHILD") {
         return current != marker;
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "--exact",
             &format!("runtime::tests::source_compare::{test}"),
             "--test-threads=1",
             "--nocapture",
         ])
-        .env("SHIM_SOURCE_COMPARE_CHILD", marker)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            panic!(
-                "source comparison child timed out: {test}/{case}: {:?}",
-                child.wait_with_output().unwrap()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let output = child.wait_with_output().unwrap();
+        .env("SHIM_SOURCE_COMPARE_CHILD", &marker);
+    let output = crate::runtime::tests::run_child_with_timeout(
+        command,
+        &format!("source comparison child {test}/{case}"),
+        Duration::from_secs(20),
+    );
     let matched = match expected {
         Outcome::Code(code) => output.status.code() == Some(code),
         Outcome::Signal(signal) => output.status.signal() == Some(signal),
@@ -62,49 +52,32 @@ pub(super) fn child(test: &str, case: &str, expected: Outcome) -> bool {
 }
 
 pub(super) fn complete() -> ! {
-    unsafe { libc::_exit(73) }
+    crate::runtime::tests::isolated_complete()
 }
 
-pub(super) struct SyncMask(libc::sigset_t);
+pub(super) struct SyncMask {
+    _guard: crate::runtime::tests::SigMaskGuard,
+}
 
 impl SyncMask {
     pub(super) fn new(blocked: bool) -> Self {
-        let mut set = unsafe { std::mem::zeroed() };
-        let mut previous = unsafe { std::mem::zeroed() };
-        unsafe {
-            libc::sigemptyset(&mut set);
-            for signal in [
-                libc::SIGSEGV,
-                libc::SIGBUS,
-                libc::SIGILL,
-                libc::SIGFPE,
-                libc::SIGTRAP,
-            ] {
-                libc::sigaddset(&mut set, signal);
-            }
-            assert_eq!(
-                libc::pthread_sigmask(
-                    if blocked {
-                        libc::SIG_BLOCK
-                    } else {
-                        libc::SIG_UNBLOCK
-                    },
-                    &set,
-                    &mut previous
-                ),
-                0
-            );
+        let action = if blocked {
+            libc::SIG_BLOCK
+        } else {
+            libc::SIG_UNBLOCK
+        };
+        Self {
+            _guard: crate::runtime::tests::SigMaskGuard::apply(
+                action,
+                [
+                    libc::SIGSEGV,
+                    libc::SIGBUS,
+                    libc::SIGILL,
+                    libc::SIGFPE,
+                    libc::SIGTRAP,
+                ],
+            ),
         }
-        Self(previous)
-    }
-}
-
-impl Drop for SyncMask {
-    fn drop(&mut self) {
-        assert_eq!(
-            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) },
-            0
-        );
     }
 }
 

@@ -17,13 +17,12 @@ impl Case {
             "x64 page oracle {}: native/shim signal={} code={} mask={mask:#x}",
             self.name, native.signal, native.code
         );
-        if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-            let stem =
-                std::path::Path::new(&directory).join(format!("x64-page-oracle-{}", self.name));
+        crate::runtime::tests::with_emit_dir(|directory| {
+            let stem = directory.join(format!("x64-page-oracle-{}", self.name));
             std::fs::write(stem.with_extension("observation"), details).unwrap();
             std::fs::write(stem.with_extension("native-siginfo"), native.siginfo).unwrap();
             std::fs::write(stem.with_extension("shim-siginfo"), fault.info().bytes()).unwrap();
-        }
+        });
     }
 }
 
