@@ -55,15 +55,17 @@ const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
 
 // Singleton trade keys passed to RuntimeOptions.EnsureSingleton.
 const (
-	SingletonTradeCodec  = "codec"
-	SingletonTradeCamera = "camera"
+	SingletonTradeCodec     = "codec"
+	SingletonTradeCamera    = "camera"
+	SingletonTradeBluetooth = "bluetooth"
 )
 
 // RuntimeOptions configures optional host callbacks for a Sentry Runtime.
 type RuntimeOptions struct {
 	// EnsureSingleton wakes or restarts an on-demand host singleton Trade
-	// (such as SingletonTradeCodec or SingletonTradeCamera) when dialing its
-	// Unix socket fails with ENOENT or ECONNREFUSED.
+	// (such as SingletonTradeCodec, SingletonTradeCamera, or
+	// SingletonTradeBluetooth) when dialing its Unix socket fails with ENOENT
+	// or ECONNREFUSED.
 	EnsureSingleton func(ctx stdcontext.Context, tradeKey string) error
 }
 
@@ -383,6 +385,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
 	}
 	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
+	var ensureBluetooth bluetooth.EnsureHostFunc
 	if runtimeOpts.EnsureSingleton != nil {
 		ensureCodec = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCodec)
@@ -390,11 +393,14 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		ensureCamera = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCamera)
 		}
+		ensureBluetooth = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeBluetooth)
+		}
 	}
 	ahbBroker := hostdev.NewAhbBroker()
 	var btStack *bluetooth.Stack
 	if opts.bluetoothSocket != "" {
-		btStack, err = bluetooth.Install(k, opts.bluetoothSocket)
+		btStack, err = bluetooth.Install(k, opts.bluetoothSocket, ensureBluetooth)
 		if err != nil {
 			decorfsType.Release(k.SupervisorContext())
 			return nil, fmt.Errorf("boot: 初始化虚拟蓝牙控制器: %w", err)

@@ -3,9 +3,14 @@
 package boot
 
 import (
+	stdcontext "context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/socket"
@@ -52,4 +57,48 @@ func TestBluetoothSysfsAndKernelIsolation(t *testing.T) {
 		t.Fatalf("socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI) = %v", serr)
 	}
 	fd.DecRef(taskOn)
+}
+
+func TestBluetoothSingletonSelfHeal(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "missing-bt.sock")
+	rootfs := t.TempDir()
+	spec := &specs.Spec{
+		Version:     "1.0.2",
+		Root:        &specs.Root{Path: rootfs},
+		Process:     &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
+		Annotations: map[string]string{"dev.asl.bluetooth.socket": sockPath},
+		Mounts:      []specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+	}
+	healed := make(chan string, 1)
+	r, err := NewWithOptions(
+		bootProbePlatform{},
+		spec,
+		1,
+		nil,
+		assets.New(nil),
+		t.TempDir(),
+		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
+		RuntimeOptions{
+			EnsureSingleton: func(_ stdcontext.Context, tradeKey string) error {
+				select {
+				case healed <- tradeKey:
+				default:
+				}
+				return errors.New("test host unavailable")
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	defer r.Close()
+
+	select {
+	case got := <-healed:
+		if got != SingletonTradeBluetooth {
+			t.Fatalf("EnsureSingleton tradeKey = %q, want %q", got, SingletonTradeBluetooth)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for bluetooth EnsureSingleton self-heal")
+	}
 }

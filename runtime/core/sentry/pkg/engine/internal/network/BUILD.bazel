@@ -62,6 +62,7 @@ go_test(
         "@platforms//cpu:aarch64",
     ],
     deps = [
+        "//contracts/abi/netring",
         "//runtime/core/sentry/pkg/hosted/netring",
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_moby_moby_v2//daemon/libnetwork/portmapperapi",
@@ -69,6 +70,7 @@ go_test(
         "@com_github_moby_moby_v2//daemon/libnetwork/types",
         "@dev_gvisor_gvisor//pkg/tcpip",
         "@dev_gvisor_gvisor//pkg/tcpip/adapters/gonet",
+        "@dev_gvisor_gvisor//pkg/tcpip/header",
         "@dev_gvisor_gvisor//pkg/tcpip/network/arp",
         "@dev_gvisor_gvisor//pkg/tcpip/network/ipv4",
         "@dev_gvisor_gvisor//pkg/tcpip/stack",

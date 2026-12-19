@@ -42,6 +42,7 @@ class BluetoothSessionTest {
     fun sessionPublishesInitialAdapterAndReleasesLeasesOnDisconnect() = runTest {
         val driver = CountingDriver()
         val closedSessions = mutableListOf<String>()
+        var idleNotifications = 0
         var serviceRef: BluetoothGrpcService? = null
         val arbiter = ScanArbiter(
             driver = driver,
@@ -66,6 +67,7 @@ class BluetoothSessionTest {
             gattPeripheral = null,
             streamBridge = null,
             onSessionClosed = { closedSessions.add(it) },
+            onIdleStateChanged = { idleNotifications++ },
         )
         serviceRef = service
 
@@ -107,6 +109,7 @@ class BluetoothSessionTest {
         assertEquals(0, arbiter.activeLeaseCount())
         assertEquals(0, service.activeSessionCount())
         assertTrue(closedSessions.contains("container-1"))
+        assertEquals(2, idleNotifications)
     }
 
     @Test

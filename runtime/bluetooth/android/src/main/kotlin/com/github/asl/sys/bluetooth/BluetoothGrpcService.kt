@@ -52,6 +52,7 @@ internal class BluetoothGrpcService(
     private val gattPeripheral: GattPeripheralManager?,
     private val streamBridge: SocketStreamBridge?,
     private val onSessionClosed: (String) -> Unit = {},
+    private val onIdleStateChanged: () -> Unit = {},
 ) : BluetoothHostGrpcKt.BluetoothHostCoroutineImplBase() {
     private class SessionChannels {
         val critical = Channel<HostEvent>(CRITICAL_BUFFER_CAPACITY)
@@ -96,6 +97,7 @@ internal class BluetoothGrpcService(
                             }
                             sessionId = id
                             activeSessions[id] = events
+                            onIdleStateChanged()
                             events.offer(
                                 HostEvent.newBuilder().setAdapterChanged(adapterSnapshot()).build(),
                             )
@@ -110,6 +112,7 @@ internal class BluetoothGrpcService(
             sessionId?.let { closedId ->
                 activeSessions.remove(closedId, events)
                 cleanupSession(closedId)
+                onIdleStateChanged()
             }
             events.close()
         }
@@ -206,10 +209,10 @@ internal class BluetoothGrpcService(
         "BLE advertising failed",
     )
 
-    override suspend fun syncGattServer(request: SyncGattServerRequest): Empty = requireOk(
-        requirePeripheral().syncGattServer(request.sessionId, request.database),
-        "GATT server sync failed",
-    )
+    override suspend fun syncGattServer(request: SyncGattServerRequest): Empty {
+        requirePeripheral().syncGattServer(request.sessionId, request.database)
+        return Empty.getDefaultInstance()
+    }
 
     override fun gattServerEvents(requests: Flow<GattServerResponse>): Flow<GattServerRequest> =
         requirePeripheral().serverEvents(requests)

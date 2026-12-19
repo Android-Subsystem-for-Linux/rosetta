@@ -5,13 +5,16 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -25,19 +28,19 @@ type guest struct {
 	address netip.Addr
 }
 
-func newHost(t *testing.T) *Host {
-	t.Helper()
+func newHost(tb testing.TB) *Host {
+	tb.Helper()
 	h, err := New(nil)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	t.Cleanup(h.Close)
+	tb.Cleanup(h.Close)
 	h.setFirewall(true, true)
 	return h
 }
 
-func protocolAddress(t *testing.T, cidr string) tcpip.ProtocolAddress {
-	t.Helper()
+func protocolAddress(tb testing.TB, cidr string) tcpip.ProtocolAddress {
+	tb.Helper()
 	prefix := netip.MustParsePrefix(cidr)
 	return tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
@@ -46,25 +49,25 @@ func protocolAddress(t *testing.T, cidr string) tcpip.ProtocolAddress {
 }
 
 // addBridge creates a bridge network with the firewall rules of the driver.
-func addBridge(t *testing.T, h *Host, name, cidr string, internal bool) {
-	t.Helper()
-	address := protocolAddress(t, cidr)
+func addBridge(tb testing.TB, h *Host, name, cidr string, internal bool) {
+	tb.Helper()
+	address := protocolAddress(tb, cidr)
 	if err := h.addBridge(name, defaultMTU, []tcpip.ProtocolAddress{address}); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	h.setRules(name, bridgeRules{addresses: []netip.Prefix{address.AddressWithPrefix}, masquerade: true, internal: internal})
 }
 
 // join adds a link pair to bridge and moves its peer into a new guest stack
 // with address cidr and a default route through gateway.
-func join(t *testing.T, h *Host, bridge, peer, cidr, gateway string) *guest {
-	t.Helper()
+func join(tb testing.TB, h *Host, bridge, peer, cidr, gateway string) *guest {
+	tb.Helper()
 	if err := h.addPair(bridge, peer+"-host", peer, defaultMTU); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	fds, mtu, err := h.peerLink(peer)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
@@ -80,18 +83,18 @@ func join(t *testing.T, h *Host, bridge, peer, cidr, gateway string) *guest {
 	if err != nil {
 		netring.CloseFDs(fds)
 		s.Destroy()
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		s.Destroy()
 		link.Wait()
 	})
 	if err := s.CreateNIC(1, link); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	address := protocolAddress(t, cidr)
+	address := protocolAddress(tb, cidr)
 	if err := s.AddProtocolAddress(1, address, stack.AddressProperties{}); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	s.SetRouteTable([]tcpip.Route{
 		{Destination: address.AddressWithPrefix.Masked(), NIC: 1},
@@ -396,3 +399,122 @@ func TestFlattenedFabricC2CHostGSOAndHostDial(t *testing.T) {
 	}
 	_ = dnsConn.Close()
 }
+
+type noopDispatcher struct{}
+
+func (noopDispatcher) DeliverNetworkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer) {}
+func (noopDispatcher) DeliverLinkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer)    {}
+
+func BenchmarkVirtualBridgeHandlePortFrameGateway(b *testing.B) {
+	vb := newVirtualBridge("br-bench", defaultMTU)
+	vb.gate.Attach(noopDispatcher{})
+	srcPort := &fabricPort{host: "veth-a-host", peer: "veth-a", bridge: vb, mtu: defaultMTU}
+	vb.addPort(srcPort)
+
+	frame := make([]byte, header.EthernetMinimumSize+header.IPv4MinimumSize)
+	eth := header.Ethernet(frame)
+	eth.Encode(&header.EthernetFields{
+		SrcAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0a"),
+		DstAddr: vb.gate.LinkAddress(),
+		Type:    header.IPv4ProtocolNumber,
+	})
+	hdr := abi.FrameHeader{FrameLen: uint32(len(frame))}
+	vb.handlePortFrame(srcPort, hdr, frame) // warm FDB
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		vb.handlePortFrame(srcPort, hdr, frame)
+	}
+}
+
+func BenchmarkVirtualBridgeFDBLookup(b *testing.B) {
+	vb := newVirtualBridge("br-bench", defaultMTU)
+	srcPort := &fabricPort{host: "veth-a-host", peer: "veth-a", bridge: vb, mtu: defaultMTU}
+	dstPort := &fabricPort{host: "veth-b-host", peer: "veth-b", bridge: vb, mtu: defaultMTU}
+	vb.addPort(srcPort)
+	vb.addPort(dstPort)
+
+	frame := make([]byte, header.EthernetMinimumSize+46)
+	eth := header.Ethernet(frame)
+	eth.Encode(&header.EthernetFields{
+		SrcAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0a"),
+		DstAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0b"),
+		Type:    header.IPv4ProtocolNumber,
+	})
+	srcMAC := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
+	dstMAC := macAddr(frame[0:header.EthernetAddressSize])
+	vb.learnMAC(srcMAC, srcPort)
+	vb.learnMAC(dstMAC, dstPort)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		s := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
+		d := macAddr(frame[0:header.EthernetAddressSize])
+		vb.learnMAC(s, srcPort)
+		if vb.lookupFDB(d) != dstPort {
+			b.Fatal("FDB miss")
+		}
+	}
+}
+
+func benchBridgeC2CHostGSO(b *testing.B, streams int) {
+	const chunkSize = 64 << 10
+	h := newHost(b)
+	addBridge(b, h, "br0", "172.20.0.1/16", false)
+	a := join(b, h, "br0", "veth-a", "172.20.0.2/16", "172.20.0.1")
+	dst := join(b, h, "br0", "veth-b", "172.20.0.3/16", "172.20.0.1")
+
+	ln, err := gonet.ListenTCP(dst.stack, tcpip.FullAddress{Addr: dst.address, Port: 9102}, ipv4.ProtocolNumber)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = ln.Close() })
+
+	var srvWG sync.WaitGroup
+	conns := make([]*gonet.TCPConn, streams)
+	for i := range streams {
+		srvWG.Add(1)
+		go func() {
+			defer srvWG.Done()
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = io.Copy(io.Discard, conn)
+		}()
+		c, _, dialErr := gateway.DialTCP(b.Context(), a.stack, tcpip.FullAddress{Addr: dst.address, Port: 9102})
+		if dialErr != nil {
+			b.Fatal(dialErr)
+		}
+		conns[i] = c
+	}
+
+	payload := make([]byte, chunkSize)
+	b.SetBytes(int64(chunkSize * streams))
+	b.ReportAllocs()
+	b.ResetTimer()
+	var txWG sync.WaitGroup
+	for _, c := range conns {
+		txWG.Add(1)
+		go func(conn *gonet.TCPConn) {
+			defer txWG.Done()
+			for range b.N {
+				if _, werr := conn.Write(payload); werr != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	txWG.Wait()
+	b.StopTimer()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	srvWG.Wait()
+}
+
+func BenchmarkBridgeC2CHostGSO1s(b *testing.B) { benchBridgeC2CHostGSO(b, 1) }
+func BenchmarkBridgeC2CHostGSO4s(b *testing.B) { benchBridgeC2CHostGSO(b, 4) }

@@ -26,8 +26,10 @@ func init() {
 }
 
 // Install attaches a new Bluetooth stack backed by socketPath to kernel k.
-func Install(k *kernel.Kernel, socketPath string) (*Stack, error) {
-	s, err := NewStack(k, socketPath)
+// ensureHost, when non-nil, wakes or restarts the host BluetoothTrade singleton
+// when dialing socketPath fails with ENOENT or ECONNREFUSED.
+func Install(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) (*Stack, error) {
+	s, err := NewStack(k, socketPath, ensureHost)
 	if err != nil {
 		return nil, err
 	}

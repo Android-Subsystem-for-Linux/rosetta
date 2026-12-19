@@ -129,15 +129,101 @@ func TestChannelWrapMPSCAndShutdown(t *testing.T) {
 	peerCh.Release()
 }
 
-func makeTestStack(t *testing.T, ep stack.LinkEndpoint, ip4, ip6 string) *stack.Stack {
-	t.Helper()
+func TestChannelLargeFrameWrapBackpressure(t *testing.T) {
+	// 256 KiB ring fits only 3 full 65,014 B GSO super-frames, forcing frequent
+	// ring wraps and concurrent full-ring backpressure across incremental Flushes.
+	const (
+		ringSize    = 256 << 10
+		frameSize   = 65014
+		producers   = 4
+		perProducer = 80
+	)
+	pair, err := NewPair(ringSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostCh, err := Open(pair.Host, RoleHost)
+	if err != nil {
+		CloseFDs(pair.Host)
+		CloseFDs(pair.Peer)
+		t.Fatal(err)
+	}
+	peerCh, err := Open(pair.Peer, RolePeer)
+	if err != nil {
+		hostCh.Release()
+		CloseFDs(pair.Peer)
+		t.Fatal(err)
+	}
+	var recvWG sync.WaitGroup
+	t.Cleanup(func() {
+		peerCh.Shutdown()
+		hostCh.Shutdown()
+		recvWG.Wait()
+		hostCh.Release()
+		peerCh.Release()
+	})
+
+	wantTotal := producers * perProducer
+	got := make(chan int, 1)
+	recvWG.Add(1)
+	go func() {
+		defer recvWG.Done()
+		count := 0
+		for count < wantTotal {
+			n, ok := hostCh.RecvBatch(defaultRecvBatch, func(hdr abi.FrameHeader, frame []byte) {
+				if int(hdr.FrameLen) != frameSize || len(frame) != frameSize {
+					t.Errorf("bad large frame len %d/%d", hdr.FrameLen, len(frame))
+					return
+				}
+				tag := frame[0]
+				if frame[frameSize/2] != tag || frame[frameSize-1] != tag {
+					t.Errorf("corrupt large frame payload: head=%#x mid=%#x tail=%#x", tag, frame[frameSize/2], frame[frameSize-1])
+					return
+				}
+				count++
+			})
+			if !ok || n == 0 {
+				break
+			}
+		}
+		got <- count
+	}()
+
+	var wg sync.WaitGroup
+	for p := range producers {
+		wg.Add(1)
+		go func(id byte) {
+			defer wg.Done()
+			payload := bytes.Repeat([]byte{id + 0x11}, frameSize)
+			hdr := abi.FrameHeader{FrameLen: frameSize, GSOSize: 1448, Flags: abi.FlagGSOTCPv4}
+			for range perProducer {
+				for !peerCh.SendFrameWait(hdr, payload) {
+					time.Sleep(50 * time.Microsecond)
+				}
+			}
+		}(byte(p))
+	}
+	wg.Wait()
+
+	select {
+	case n := <-got:
+		if n != wantTotal {
+			t.Fatalf("received %d large frames, want %d", n, wantTotal)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %d wrapped 64 KiB frames", wantTotal)
+	}
+}
+
+func makeTestStack(tb testing.TB, ep stack.LinkEndpoint, ip4, ip6 string) *stack.Stack {
+	tb.Helper()
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
 	})
-	t.Cleanup(s.Destroy)
+	tb.Cleanup(s.Destroy)
 	if err := s.CreateNIC(1, ep); err != nil {
-		t.Fatalf("CreateNIC: %v", err)
+		tb.Fatalf("CreateNIC: %v", err)
 	}
 	p4 := netip.MustParsePrefix(ip4)
 	p6 := netip.MustParsePrefix(ip6)
@@ -146,7 +232,7 @@ func makeTestStack(t *testing.T, ep stack.LinkEndpoint, ip4, ip6 string) *stack.
 		{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: p6},
 	} {
 		if err := s.AddProtocolAddress(1, pa, stack.AddressProperties{}); err != nil {
-			t.Fatalf("AddProtocolAddress(%v): %v", pa.AddressWithPrefix, err)
+			tb.Fatalf("AddProtocolAddress(%v): %v", pa.AddressWithPrefix, err)
 		}
 	}
 	s.SetRouteTable([]tcpip.Route{
@@ -268,3 +354,142 @@ func verifyTCPTransfer(t *testing.T, clientStack, serverStack *stack.Stack, prot
 		t.Fatalf("timed out transferring %d bytes to %v", total, dst)
 	}
 }
+
+func BenchmarkChannelFrame64K(b *testing.B) {
+	const frameSize = 65014
+	pair, err := NewPair(abi.DefaultRingSize)
+	if err != nil {
+		b.Fatal(err)
+	}
+	hostCh, err := Open(pair.Host, RoleHost)
+	if err != nil {
+		CloseFDs(pair.Host)
+		CloseFDs(pair.Peer)
+		b.Fatal(err)
+	}
+	peerCh, err := Open(pair.Peer, RolePeer)
+	if err != nil {
+		hostCh.Release()
+		CloseFDs(pair.Peer)
+		b.Fatal(err)
+	}
+
+	var recvWG sync.WaitGroup
+	recvWG.Add(1)
+	go func() {
+		defer recvWG.Done()
+		for {
+			_, ok := hostCh.RecvBatch(defaultRecvBatch, func(abi.FrameHeader, []byte) {})
+			if !ok {
+				return
+			}
+		}
+	}()
+	b.Cleanup(func() {
+		peerCh.Shutdown()
+		hostCh.Shutdown()
+		recvWG.Wait()
+		hostCh.Release()
+		peerCh.Release()
+	})
+
+	payload := bytes.Repeat([]byte{0x5a}, frameSize)
+	hdr := abi.FrameHeader{FrameLen: frameSize, GSOSize: 1448, Flags: abi.FlagGSOTCPv4}
+	b.SetBytes(frameSize)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if !peerCh.SendFrameWait(hdr, payload) {
+			b.Fatal("SendFrameWait failed")
+		}
+	}
+	b.StopTimer()
+}
+
+func benchEndpointHostGSO(b *testing.B, streams int) {
+	const chunkSize = 64 << 10
+	pair, err := NewPair(abi.DefaultRingSize)
+	if err != nil {
+		b.Fatal(err)
+	}
+	hostEP, err := NewEndpoint(Options{
+		FDs:         pair.Host,
+		Role:        RoleHost,
+		MTU:         1500,
+		LinkAddress: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x01"),
+		HostGSO:     true,
+	})
+	if err != nil {
+		CloseFDs(pair.Host)
+		CloseFDs(pair.Peer)
+		b.Fatal(err)
+	}
+	peerEP, err := NewEndpoint(Options{
+		FDs:         pair.Peer,
+		Role:        RolePeer,
+		MTU:         1500,
+		LinkAddress: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x02"),
+		HostGSO:     true,
+	})
+	if err != nil {
+		hostEP.Close()
+		hostEP.Wait()
+		CloseFDs(pair.Peer)
+		b.Fatal(err)
+	}
+	sA := makeTestStack(b, hostEP, "172.30.0.1/24", "fd30::1/64")
+	sB := makeTestStack(b, peerEP, "172.30.0.2/24", "fd30::2/64")
+
+	dst := netip.MustParseAddr("172.30.0.2")
+	ln, err := gonet.ListenTCP(sB, tcpip.FullAddress{Addr: dst, Port: 9190}, ipv4.ProtocolNumber)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = ln.Close() })
+
+	var srvWG sync.WaitGroup
+	conns := make([]*gonet.TCPConn, streams)
+	for i := range streams {
+		srvWG.Add(1)
+		go func() {
+			defer srvWG.Done()
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = io.Copy(io.Discard, conn)
+		}()
+		c, dialErr := gonet.DialTCP(sA, tcpip.FullAddress{Addr: dst, Port: 9190}, ipv4.ProtocolNumber)
+		if dialErr != nil {
+			b.Fatal(dialErr)
+		}
+		conns[i] = c
+	}
+
+	payload := make([]byte, chunkSize)
+	b.SetBytes(int64(chunkSize * streams))
+	b.ReportAllocs()
+	b.ResetTimer()
+	var txWG sync.WaitGroup
+	for _, c := range conns {
+		txWG.Add(1)
+		go func(conn *gonet.TCPConn) {
+			defer txWG.Done()
+			for range b.N {
+				if _, werr := conn.Write(payload); werr != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	txWG.Wait()
+	b.StopTimer()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	srvWG.Wait()
+}
+
+func BenchmarkEndpointHostGSO64K1s(b *testing.B) { benchEndpointHostGSO(b, 1) }
+func BenchmarkEndpointHostGSO64K4s(b *testing.B) { benchEndpointHostGSO(b, 4) }

@@ -54,13 +54,18 @@ go_library(
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//backoff",
         "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_x_sys//unix",
     ],
 )
 
 go_test(
     name = "bluetooth_test",
-    srcs = ["bluetooth_test.go"],
+    srcs = [
+        "bluetooth_test.go",
+        "self_heal_test.go",
+    ],
     embed = [":bluetooth"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
@@ -75,5 +80,6 @@ go_test(
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_protobuf//types/known/emptypb",
+        "@org_golang_x_sys//unix",
     ],
 )
