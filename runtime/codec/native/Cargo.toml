@@ -16,9 +16,8 @@ asl-libyuv = { path = "../../../framework/libyuv" }
 asl-media = { path = "../../../framework/media" }
 async-trait = "0.1"
 libc = "0.2"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process"] }
+rustix = { version = "1", features = ["fs", "mm", "pipe"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
-zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }
@@ -28,3 +27,4 @@ ndk = { version = "0.9", default-features = false, features = ["api-level-29", "
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
 thiserror = "2"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"] }
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }

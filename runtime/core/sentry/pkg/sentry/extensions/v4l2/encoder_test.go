@@ -134,7 +134,7 @@ func waitForEncoderEvent(e *encoderFD, mask waiter.EventMask) {
 }
 
 func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "video-enc")
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "video-enc")
 	srv := startMockEncoderServer(t, sock)
 	broker := hostdev.NewAhbBroker()
 	dev := NewEncoderDevice(sock, nil, broker)
@@ -145,7 +145,7 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 		t.Fatalf("dialCodecClient: %v", err)
 	}
 	defer client.close()
-	rawCaps, err := client.queryEncCaps()
+	rawCaps, err := client.queryEncCaps(stdcontext.Background())
 	if err != nil {
 		t.Fatalf("queryEncCaps: %v", err)
 	}
@@ -294,7 +294,7 @@ func (g *stubGpuExportDmaBuf) ExportToAhbPeer(peerID uint64, _ int) (hostdev.Ahb
 }
 
 func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "video-enc-dmabuf")
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "video-enc-dmabuf")
 	srv := startMockEncoderServer(t, sock)
 	broker := hostdev.NewAhbBroker()
 	dev := NewEncoderDevice(sock, nil, broker)

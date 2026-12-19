@@ -538,8 +538,8 @@ pub(super) async fn start_display_stack(
         Arc::new(
             move |preedit, commit, clear_preedit, del_before, del_after| {
                 agent_for_ime.send_ime_commit(
-                    preedit,
-                    commit,
+                    &preedit,
+                    &commit,
                     clear_preedit,
                     del_before,
                     del_after,

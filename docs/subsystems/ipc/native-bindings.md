@@ -88,7 +88,7 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 | `framework/foundation/native`（`libasl.foundation.so`） | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 供 `framework/foundation` 懒加载；`&[u8]`/`&mut [u8]` 零拷贝、`MmapGuard`、`OwnedFd` 与进程本地 `eventfd` 协同 `poll` 阻塞等待 |
 | `runtime/core/shim`（`libasl.core.shim.so`，`ExecutorTrade`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `filesUpdated` / `oneway setProcessName` / `oneway setProcessPriority` | `ExecutorTrade` 经 `LibBinderNdk.toJavaBinder` 转为 `IBinder`；Sentry 经 `fromJavaBinder` 交 Go `BpExecutor` 独占接管并挂 `AIBinder_linkToDeath`。入参 FD 经 `dup_borrowed` 接管独立 `OwnedFd` |
 | `runtime/display/client/native`（`libasl.display.client.so`，前台显示客户端） | 同步 UniFFI + `DisplayActivity` `android_main`：直接生成 `com.github.asl.sys.display.client.DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport` / `CursorSpan` / `SafeInsets` / `TouchMode` / `TouchVisual` / `GestureFeedback` / `DisplayInputEvent`），由 `runtime/display/client/android` 以 `DisplayActivity` 与 `DisplayClient` 闭环宿主表面、连接、剪贴板与事件流 | 独立 `ALooper` 线程处理原生触控/按键/`GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `DisplayTrade` 的 `InputHub` |
-| `runtime/tpm/native`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`read`/`write`/`encryptSnapshot`/`decryptSnapshot`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus 服务，经同步 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
+| `runtime/tpm/native`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`load`/`store`/`delete`/`sealCheckpoint`/`unsealCheckpoint`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus 服务，经同步 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
 
 ### Tokio 异步导出（5 个库，`async_runtime = "tokio"`）
 
@@ -98,7 +98,7 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 | `runtime/bluetooth/native`（`libasl.bluetooth.so`，`BluetoothTrade`） | `NativeBluetoothSession`（`open`/`push*`/`activeSessionCount`/`shutdown`）、`NativeStreamHandle`（`recv`/`send`/`closeStream`）与异步回调接口 `BluetoothHost` | `bt.sock` P2P D-Bus（`dev.asl.Bluetooth1`，`zbus 6.7.0` + `SCM_RIGHTS` `SOCK_SEQPACKET`）与 MGMT/SDP/BLE AD/流中继运行在 Tokio；全部 BlueZ 5.88 LGPL 对象（`libbluez_shared.so`）严格运行在唯一 `asl-bt-reactor` 线程，原生 Unix FD 不越界至 Kotlin，见[虚拟蓝牙](../devices/bluetooth.md) |
 | `runtime/display/native`（`libasl.display.so`，`DisplayTrade`） | `NativeDisplaySession`：`open`、`gpuInfo`、`openInputChannel`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`updateSafeInsets`、`setViewport`、`setImeOcclusion`、`setClipboard`、`nextDisplayEvent`、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传 Kotlin，见[显示架构](../display/architecture.md) |
 | `runtime/codec/native`（`libasl.codec.so`，`CodecTrade`） | `NativeCodecSession`：`open`、`isIdle`、`nextCodecEvent`、`nextVideoCommand`、`videoFillInputBuffer`、`videoCompleteCommand`、`videoOn{Input,Output,FormatChanged,Error}`、`videoHostClosed`、`shutdown` | 异步解码命令与回调复用 `CodecTrade` 独占进程 `QueuedWork`，`videoFillInputBuffer` 经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 Rust NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/video.md) |
-| `runtime/camera/native`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`activeStreamCount`、`shutdown`；异步回调接口 `CameraHost`（`hasCameraPermission`、`startStream`、`stopStream`） | P2P D-Bus（`dev.asl.Camera1`）与多路扇出运行在 Tokio，经 UniFFI 0.33 异步 foreign trait `CameraHost` 直调 Kotlin 启停流；CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
+| `runtime/camera/native`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`activeStreamCount`、`shutdown`；异步回调接口 `CameraHost`（`onActiveStreamsChanged`、`startStream`、`stopStream`） | P2P D-Bus（`dev.asl.Camera1`）与多路扇出运行在 Tokio，经 UniFFI 0.33 异步 foreign trait `CameraHost` 直调 Kotlin 启停流；CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
 
 除轻量的 `libasl.foundation.so`（不引入 `android_logger`，全部错误经强类型 UniFFI 异常上抛）外，其余业务 Rust 原生库在加载时均初始化 Android logcat 后端，不经回调回传日志。UniFFI 错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 通过 `ndk::ScopedAStatus`（`EX_SECURITY`/`EX_ILLEGAL_ARGUMENT`/`EX_ILLEGAL_STATE`）回传明确状态。
 
@@ -106,16 +106,16 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 
 ## P2P D-Bus 控制面契约（`contracts/dbus/`）
 
-非实时跨进程控制面统一使用无 `dbus-daemon` 的点对点 D-Bus（`AF_UNIX SOCK_STREAM` + SASL `EXTERNAL` 同 UID 鉴权 + 原生 `SCM_RIGHTS` FD 传递），以 `contracts/dbus/`（Rust `zbus 6.7.0` `#[zbus::interface]`）为唯一契约定义源：
+非实时跨进程控制面统一使用无 `dbus-daemon` 的点对点 D-Bus（`AF_UNIX SOCK_STREAM` + SASL `EXTERNAL` 同 UID 鉴权或 `ANONYMOUS` 跨 UID 绑定挂载鉴权 + 原生 `SCM_RIGHTS` FD 传递），以 `contracts/dbus/`（Rust `zbus 6.7.0` `#[zbus::interface]`）为唯一契约定义源：
 
-- **Rust 服务端与客户端**：共用 `//framework/dbus`（`P2pDbusServer`、`PeerCred`、`syscalls::Errno` ↔ `dev.asl.Error.<NAME>` 双向映射）；Rust 客户端直接消费 `#[zbus::interface(proxy(...))]` 自动生成的强类型代理。
-- **Go 客户端（Sentry）**：构建期由 `//contracts/dbus:dbus_introspect` 从 `zbus` trait 直接导出标准 freedesktop Introspection XML（零手写 XML），交通用 Bazel 规则 `//bazel/rules:dbus_go.bzl` 驱动上游 `dbus-codegen-go` 生成强类型 `godbus/dbus/v5` 客户端与信号解码器，由 `hostdev.DialP2pDbus` / `DbusErrToErrno` / `TakeUnixFD*` 统一管理鉴权、单例自愈与 `FD_CLOEXEC`。
+- **Rust 服务端与客户端**：共用 `//framework/dbus`（`P2pDbusServer`、`AuthMode::{External,Anonymous}`、`syscalls::Errno` ↔ `dev.asl.Error.<NAME>` 双向映射）；Rust 客户端直接消费 `#[zbus::interface(proxy(...))]` 自动生成的强类型代理。
+- **Go 客户端（Sentry）**：构建期由 `//contracts/dbus:dbus_introspect` 从 `zbus` trait 直接导出标准 freedesktop Introspection XML（零手写 XML），交通用 Bazel 规则 `//bazel/rules:dbus_go.bzl` 驱动上游 `dbus-codegen-go` 生成强类型 `godbus/dbus/v5` 客户端与信号解码器，由 `hostdev.DialP2pDbus` / `DbusErrToErrno` / `TakeUnixFD` / `TakeOptUnixFD` 统一管理鉴权、单例自愈、FIFO FD 安全信号派发与 `FD_CLOEXEC`。
 
 | 接口与对象路径 | 消费双端 | 说明 |
 |---|---|---|
 | `dev.asl.Bluetooth1`（`/dev/asl/Bluetooth`） | Sentry `extensions/bluetooth` ↔ `BluetoothTrade` | 控制器管理与流建链控制面；实际 MGMT/ATT/RFCOMM/L2CAP 数据通道由 `SCM_RIGHTS` 传递 `SOCK_SEQPACKET` FD |
 | `dev.asl.DisplayAgent1`（`/dev/asl/DisplayAgent`） | 客体 `asl-guest-agent` ↔ `DisplayTrade` `AgentBridge` | 输入法、光标/遮挡、双向剪贴板、输出管理、软键盘开关与防休眠 |
-| `dev.asl.Tpm1`（`/dev/asl/Tpm`） | Sentry `extensions/vtpm` ↔ `TpmTrade` | TPM 2.0 原始帧透传及 `memfd` 热快照/恢复 |
+| `dev.asl.Tpm1`（`/dev/asl/Tpm`） | Sentry `extensions/vtpm` ↔ `TpmTrade` | TPM 2.0 原始帧透传及 D-Bus 字节数组（`ay`）热快照/恢复 |
 | `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `extensions/v4l2` ↔ `CameraTrade` | 虚拟摄像头列表、流启停、帧就绪与错误信号、跨进程 AHB 池注册 |
 | `dev.asl.Codec1`（`/dev/asl/Codec`） | Sentry `extensions/v4l2` ↔ `CodecTrade` | `/dev/video32` 解码与 `/dev/video33` 编码控制、码流/帧队列与 AHB 池化交付 |
 

@@ -43,7 +43,7 @@ impl HwTransformState {
     }
 }
 
-/// Metadata returned in `CAM_RESP_LEASE` after leasing a held HW frame to a consumer peer.
+/// Metadata returned by `dev.asl.Camera1.LeaseSlot` after leasing a held HW frame to a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeasedFrameInfo {
     pub pool_id: u64,
@@ -341,7 +341,7 @@ impl<T: AhbTransport> HwFrameRef<T> {
         }
     }
 
-    /// Duplicates the hardware `acquire_fence` FD for sending in `CAM_EVT_FRAME_READY`.
+    /// Duplicates the hardware `acquire_fence` FD for sending in `dev.asl.Camera1.FrameReady`.
     pub fn dup_acquire_fence(&self) -> Option<OwnedFd> {
         match &self.backing {
             HwFrameBacking::PoolSlot { pool, slot_idx } => {

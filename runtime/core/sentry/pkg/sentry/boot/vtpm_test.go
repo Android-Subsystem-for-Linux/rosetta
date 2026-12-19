@@ -20,7 +20,7 @@ import (
 )
 
 func TestVTPMDevicesSysfsUdevAndTransmit(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "tpm")
+	sockPath := filepath.Join(dbusmock.ShortTempDir(t), "tpm")
 	dbusmock.Start(t, sockPath, func(_ *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
 		if member != "Transmit" {
 			return nil, dbusmock.ErrnoError(unix.ENOSYS, "unexpected "+member)

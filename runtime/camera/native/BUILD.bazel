@@ -24,7 +24,6 @@ _COMMON_DEPS = [
     "//framework/dbus:asl_dbus",
     "//framework/libyuv:asl_libyuv",
     "//framework/media:asl_media",
-    "@crates//:libc",
     "@crates//:log",
     "@crates//:rustix",
     "@crates//:thiserror",
@@ -95,6 +94,7 @@ rust_test(
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     deps = _COMMON_DEPS + [
         "@crates//:futures-core",
+        "@crates//:libc",
     ],
 )
 
@@ -109,7 +109,6 @@ rust_binary(
         ":asl_camera_host",
         "//contracts/dbus:asl_dbus_contracts",
         "//framework/media:asl_media",
-        "@crates//:libc",
         "@crates//:tokio",
     ],
 )

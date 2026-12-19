@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,24 +52,40 @@ func lookupErrnoByName(name string) (unix.Errno, bool) {
 // SASL EXTERNAL and Unix FD passing enabled. When the socket is missing or stale
 // and ensureHost is provided, it invokes ensureHost once and retries.
 //
-// The lifetime of the returned connection is bound to ctx.
+// Both dial/heal cancellation and the returned connection lifetime are bound to ctx.
 func DialP2pDbus(ctx stdctx.Context, socketPath string, ensureHost EnsureHostFunc) (*dbus.Conn, error) {
-	conn, err := dialP2pDbusOnce(ctx, socketPath)
+	return DialP2pDbusWithConnCtx(ctx, ctx, socketPath, ensureHost)
+}
+
+// DialP2pDbusWithConnCtx separates dialCtx (governing ensureHost/dial cancellation)
+// from connCtx (governing the long-lived D-Bus connection lifetime).
+func DialP2pDbusWithConnCtx(dialCtx, connCtx stdctx.Context, socketPath string, ensureHost EnsureHostFunc) (*dbus.Conn, error) {
+	if err := dialCtx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := dialP2pDbusOnce(connCtx, socketPath)
 	if err == nil {
 		return conn, nil
 	}
 	if ensureHost == nil || !isHostGoneErr(err) {
 		return nil, err
 	}
-	if healErr := ensureHost(ctx); healErr != nil {
+	if healErr := ensureHost(dialCtx); healErr != nil {
 		return nil, healErr
 	}
-	return dialP2pDbusOnce(ctx, socketPath)
+	if err := dialCtx.Err(); err != nil {
+		return nil, err
+	}
+	return dialP2pDbusOnce(connCtx, socketPath)
 }
 
 func dialP2pDbusOnce(ctx stdctx.Context, socketPath string) (*dbus.Conn, error) {
 	addr := "unix:path=" + socketPath
-	conn, err := dbus.Dial(addr, dbus.WithContext(ctx))
+	conn, err := dbus.Dial(
+		addr,
+		dbus.WithContext(ctx),
+		dbus.WithSignalHandler(newOrderedFDSignalHandler()),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +107,13 @@ func isHostGoneErr(err error) bool {
 		errors.Is(err, unix.EPIPE) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, io.EOF)
+}
+
+// IsDbusMethodError reports whether err is a structured dev.asl.Error.* D-Bus
+// method error reply from a live peer (as opposed to a transport/socket error).
+func IsDbusMethodError(err error) bool {
+	var derr dbus.Error
+	return errors.As(err, &derr) && strings.HasPrefix(derr.Name, DbusErrorPrefix)
 }
 
 // DbusErrToErrno extracts a Linux errno from a dev.asl.Error.<NAME> D-Bus reply
@@ -151,16 +175,164 @@ func TakeUnixFD(fd dbus.UnixFD) int {
 	return raw
 }
 
-// TakeUnixFDs marks every godbus-received SCM_RIGHTS FD close-on-exec.
-func TakeUnixFDs(fds []dbus.UnixFD) []int {
-	if len(fds) == 0 {
-		return nil
+// CloseSignalFDs recursively closes any Unix FDs carried in sig.Body.
+func CloseSignalFDs(sig *dbus.Signal) {
+	if sig == nil {
+		return
 	}
-	out := make([]int, len(fds))
-	for i, fd := range fds {
-		out[i] = TakeUnixFD(fd)
+	closeDbusValueFDs(sig.Body)
+}
+
+func closeDbusValueFDs(v any) {
+	if v == nil {
+		return
 	}
-	return out
+	switch x := v.(type) {
+	case dbus.UnixFD:
+		if int(x) >= 0 {
+			_ = unix.Close(int(x))
+		}
+	case []dbus.UnixFD:
+		for _, fd := range x {
+			if int(fd) >= 0 {
+				_ = unix.Close(int(fd))
+			}
+		}
+	case dbus.Variant:
+		closeDbusValueFDs(x.Value())
+	case []any:
+		for _, item := range x {
+			closeDbusValueFDs(item)
+		}
+	default:
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Slice, reflect.Array:
+			for i := range rv.Len() {
+				closeDbusValueFDs(rv.Index(i).Interface())
+			}
+		case reflect.Map:
+			iter := rv.MapRange()
+			for iter.Next() {
+				closeDbusValueFDs(iter.Value().Interface())
+			}
+		}
+	}
+}
+
+// orderedFDSignalHandler delivers signals strictly in wire order without spawning
+// racing goroutines, and closes any SCM_RIGHTS FDs in signals dropped on shutdown,
+// listener removal, or when no listener is registered.
+type orderedFDSignalHandler struct {
+	mu      sync.RWMutex
+	closed  bool
+	signals []*orderedFDSignalChannel
+}
+
+func newOrderedFDSignalHandler() dbus.SignalHandler {
+	return &orderedFDSignalHandler{}
+}
+
+func (sh *orderedFDSignalHandler) DeliverSignal(_, _ string, signal *dbus.Signal) {
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	if sh.closed || len(sh.signals) == 0 {
+		CloseSignalFDs(signal)
+		return
+	}
+	for _, sc := range sh.signals {
+		sc.in <- signal
+	}
+}
+
+func (sh *orderedFDSignalHandler) Terminate() {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.closed {
+		return
+	}
+	for _, sc := range sh.signals {
+		sc.stop()
+		close(sc.ch)
+	}
+	sh.closed = true
+	sh.signals = nil
+}
+
+func (sh *orderedFDSignalHandler) AddSignal(ch chan<- *dbus.Signal) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.closed {
+		return
+	}
+	sh.signals = append(sh.signals, newOrderedFDSignalChannel(ch))
+}
+
+func (sh *orderedFDSignalHandler) RemoveSignal(ch chan<- *dbus.Signal) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.closed {
+		return
+	}
+	for i := len(sh.signals) - 1; i >= 0; i-- {
+		if ch == sh.signals[i].ch {
+			sh.signals[i].stop()
+			copy(sh.signals[i:], sh.signals[i+1:])
+			sh.signals[len(sh.signals)-1] = nil
+			sh.signals = sh.signals[:len(sh.signals)-1]
+		}
+	}
+}
+
+type orderedFDSignalChannel struct {
+	ch   chan<- *dbus.Signal
+	in   chan *dbus.Signal
+	done chan struct{}
+}
+
+func newOrderedFDSignalChannel(ch chan<- *dbus.Signal) *orderedFDSignalChannel {
+	sc := &orderedFDSignalChannel{
+		ch:   ch,
+		in:   make(chan *dbus.Signal),
+		done: make(chan struct{}),
+	}
+	go sc.pump()
+	return sc
+}
+
+func (sc *orderedFDSignalChannel) pump() {
+	defer close(sc.done)
+	var queue []*dbus.Signal
+	defer func() {
+		for _, sig := range queue {
+			CloseSignalFDs(sig)
+		}
+	}()
+	for {
+		if len(queue) == 0 {
+			sig, ok := <-sc.in
+			if !ok {
+				return
+			}
+			queue = append(queue, sig)
+		}
+		select {
+		case sc.ch <- queue[0]:
+			copy(queue, queue[1:])
+			queue[len(queue)-1] = nil
+			queue = queue[:len(queue)-1]
+		case sig, ok := <-sc.in:
+			if !ok {
+				return
+			}
+			queue = append(queue, sig)
+		}
+	}
+}
+
+func (sc *orderedFDSignalChannel) stop() {
+	close(sc.in)
+	<-sc.done
 }
 
 // TakeOptUnixFD decodes the workspace 0..1 optional FD convention, marking any

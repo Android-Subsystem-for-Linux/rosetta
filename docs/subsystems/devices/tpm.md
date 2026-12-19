@@ -25,7 +25,7 @@ flowchart LR
     Disk["&lt;dataDir&gt;/tpm/{c,n}/&lt;hex32&gt;/"]
 
     App -->|read / write / poll| Dev
-    Dev <-->|dev.asl.Tpm1 + memfd| Sock
+    Dev <-->|dev.asl.Tpm1| Sock
     Sock <--> Core
     Core <-->|UniFFI 同步回调| Store
     Store <--> KS
@@ -75,9 +75,9 @@ Android 自动备份与设备迁移规则（`backup_rules.xml` / `data_extractio
 
 vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-running` 与同一镜像的多次恢复：
 
-1. **保存（`PrepareCheckpoint`）**：在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有 guest 任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。`TpmTrade` 调用 `libtpms` 的 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT` + `VOLATILE` + `SAVE_STATE`，纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动），打包带版本与 CRC 的内部快照帧后以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，通过 `memfd`（`SCM_RIGHTS`）回传给 Sentry。
+1. **保存（`PrepareCheckpoint`）**：在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有 guest 任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。`TpmTrade` 调用 `libtpms` 的 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT` + `VOLATILE` + `SAVE_STATE`，纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动），打包带版本与 CRC 的内部快照帧后以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，直接作为 D-Bus 字节数组（`ay`）回传给 Sentry。
 2. **单文件原子提交**：密文暂存于 `vtpm.Device.savedSnapshot`（`+stateify savable`），随 `Kernel.SaveTo` 一并写入 `checkpoint.img`（含所有已打开 `/dev/tpm0`、`/dev/tpmrm0` FD 的未读响应尾与 RM 句柄表），提交后立即清空内存副本。
-3. **恢复（`afterLoad`）**：恢复目标容器须声明 `dev.asl.tpm=true`（允许匿名或具名目标槽位）。`Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmTrade` 套接字并通过 `memfd` 调用 `dev.asl.Tpm1.Restore`；`TpmTrade` 先验签解密并校验快照帧，再热替换 `libtpms` 状态（按 `TPMLIB_SetState` 预装后 `TPMLIB_MainInit`，不额外发送 `TPM2_Startup` 以完整保留 PCR、会话与瞬态对象），并立刻将最新 `permall` 用目标容器的 KeyStore 密钥落盘。验签失败时直接报错并保持目标原有磁盘状态不受破坏。
+3. **恢复（`afterLoad`）**：恢复目标容器须声明 `dev.asl.tpm=true`（允许匿名或具名目标槽位）。`Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmTrade` 套接字并经 `dev.asl.Tpm1.Restore` 传入密文字节数组（`ay`）；`TpmTrade` 先验签解密并校验快照帧，再热替换 `libtpms` 状态（按 `TPMLIB_SetState` 预装后 `TPMLIB_MainInit`，不额外发送 `TPM2_Startup` 以完整保留 PCR、会话与瞬态对象），并立刻将最新 `permall` 用目标容器的 KeyStore 密钥落盘。验签失败时直接报错并保持目标原有磁盘状态不受破坏。
 
 ## 契约边界与实现位置
 

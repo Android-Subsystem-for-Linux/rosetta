@@ -88,6 +88,12 @@ pub type EncRateCtrlWire = (u32, u32, u32, u32, u32, u32, u32, u32);
 /// `(color_standard, color_transfer, color_range)`
 pub type ColorWire = (u32, u32, u32);
 
+/// `(left, top, width, height)`
+pub type CropWire = (u32, u32, u32, u32);
+
+/// `(pool_id, buf_id, generation)`
+pub type AhbRefWire = (u64, u64, u64);
+
 #[async_trait::async_trait]
 pub trait CodecService: Send + Sync + 'static {
     // Decoder methods
@@ -422,10 +428,10 @@ impl CodecInterface {
         status: i32,
     ) -> zbus::Result<()>;
 
-    /// `dims = [width, height, stride_y, stride_uv, uv_offset]`,
-    /// `crop = [left, top, width, height]`,
-    /// `color = [standard, transfer, range]`,
-    /// `ahb = [pool_id, buf_id, generation]`.
+    /// `dims = (width, height, stride_y, stride_uv, uv_offset)`,
+    /// `crop = (left, top, width, height)`,
+    /// `color = (standard, transfer, range)`,
+    /// `ahb = (pool_id, buf_id, generation)`.
     #[zbus(signal)]
     pub async fn output_ready(
         emitter: &SignalEmitter<'_>,
@@ -434,10 +440,10 @@ impl CodecInterface {
         fourcc: u32,
         pts_us: i64,
         flags: u32,
-        dims: Vec<u32>,
-        crop: Vec<u32>,
-        color: Vec<u32>,
-        ahb: Vec<u64>,
+        dims: EncGeometryWire,
+        crop: CropWire,
+        color: ColorWire,
+        ahb: AhbRefWire,
         fence: Vec<ZbusOwnedFd>,
     ) -> zbus::Result<()>;
 

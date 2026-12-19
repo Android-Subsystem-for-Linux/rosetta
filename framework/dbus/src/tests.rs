@@ -16,7 +16,7 @@ use zbus::{Connection, OwnedFd as ZbusOwnedFd, connection::AuthMechanism};
 
 use crate::{
     AuthMode, ClientHandler, Errno, P2pDbusServer, Result, dbus_err_to_errno, errno_to_dbus,
-    errno_with_msg, opt_fd_to_vec, resolve_indexed_fd, vec_to_opt_fd,
+    errno_with_msg, io_err_to_dbus, opt_fd_to_vec, vec_to_opt_fd,
 };
 
 const TEST_PATH: &str = "/dev/asl/Test";
@@ -92,29 +92,45 @@ fn make_fd_pair() -> (OwnedFd, OwnedFd) {
     (OwnedFd::from(a), OwnedFd::from(b))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn external_p2p_rpc_errno_opt_fd_and_disconnect() {
-    let sock = temp_sock("external");
+async fn dial_test_server(
+    tag: &str,
+    auth: AuthMode,
+) -> (PathBuf, Arc<TestHandler>, P2pDbusServer, Connection) {
+    let sock = temp_sock(tag);
     let handler = Arc::new(TestHandler::new());
     let srv = P2pDbusServer::start(
         sock.clone(),
-        AuthMode::External,
+        auth,
         TEST_PATH,
         &tokio::runtime::Handle::current(),
         Arc::clone(&handler),
     )
     .expect("start server");
 
+    let expected_mode = match auth {
+        AuthMode::External => 0o600,
+        AuthMode::Anonymous => 0o666,
+    };
     let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    assert_eq!(mode, expected_mode);
 
+    let mech = match auth {
+        AuthMode::External => AuthMechanism::External,
+        AuthMode::Anonymous => AuthMechanism::Anonymous,
+    };
     let stream = std::os::unix::net::UnixStream::connect(&sock).expect("connect");
     let conn = zbus::connection::Builder::unix_stream(stream)
         .p2p()
-        .auth_mechanism(AuthMechanism::External)
+        .auth_mechanism(mech)
         .build()
         .await
         .expect("handshake");
+    (sock, handler, srv, conn)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_p2p_rpc_errno_and_disconnect() {
+    let (sock, handler, srv, conn) = dial_test_server("rpc", AuthMode::External).await;
 
     let val: i32 = conn
         .call_method(
@@ -157,6 +173,20 @@ async fn external_p2p_rpc_errno_opt_fd_and_disconnect() {
         .await
         .unwrap_err();
     assert_eq!(dbus_err_to_errno(&err2), Some(Errno::new(250)));
+
+    drop(conn);
+    tokio::time::timeout(Duration::from_secs(3), handler.disconnect_notify.notified())
+        .await
+        .expect("disconnect notified");
+    assert_eq!(handler.disconnected.load(Ordering::SeqCst), 1);
+
+    srv.shutdown().await;
+    assert!(!sock.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_p2p_opt_fd_passing() {
+    let (_sock, _handler, srv, conn) = dial_test_server("optfd", AuthMode::External).await;
 
     // Optional FD: empty -> empty.
     let empty_fds: Vec<ZbusOwnedFd> = conn
@@ -207,38 +237,12 @@ async fn external_p2p_rpc_errno_opt_fd_and_disconnect() {
     assert_eq!(dbus_err_to_errno(&too_many), Some(Errno::EINVAL));
 
     drop(conn);
-    tokio::time::timeout(Duration::from_secs(3), handler.disconnect_notify.notified())
-        .await
-        .expect("disconnect notified");
-    assert_eq!(handler.disconnected.load(Ordering::SeqCst), 1);
-
     srv.shutdown().await;
-    assert!(!sock.exists());
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn anonymous_p2p_on_current_thread_runtime() {
-    let sock = temp_sock("anon");
-    let handler = Arc::new(TestHandler::new());
-    let srv = P2pDbusServer::start(
-        sock.clone(),
-        AuthMode::Anonymous,
-        TEST_PATH,
-        &tokio::runtime::Handle::current(),
-        Arc::clone(&handler),
-    )
-    .expect("start anonymous server");
-
-    let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o666);
-
-    let stream = std::os::unix::net::UnixStream::connect(&sock).expect("connect");
-    let conn = zbus::connection::Builder::unix_stream(stream)
-        .p2p()
-        .auth_mechanism(AuthMechanism::Anonymous)
-        .build()
-        .await
-        .expect("anon handshake");
+    let (_sock, handler, srv, conn) = dial_test_server("anon", AuthMode::Anonymous).await;
 
     let val: i32 = conn
         .call_method(
@@ -262,19 +266,11 @@ async fn anonymous_p2p_on_current_thread_runtime() {
 }
 
 #[test]
-fn indexed_fd_resolution() {
-    let (r, w) = make_fd_pair();
-    let mut fds = vec![Some(r), Some(w)];
-    assert!(resolve_indexed_fd(&mut fds, -1).unwrap().is_none());
-    assert!(resolve_indexed_fd(&mut fds, 0).unwrap().is_some());
-    assert_eq!(
-        resolve_indexed_fd(&mut fds, 0).unwrap_err().errno(),
-        Errno::EINVAL
-    );
-    assert_eq!(
-        resolve_indexed_fd(&mut fds, 2).unwrap_err().errno(),
-        Errno::EINVAL
-    );
+fn errno_helpers_preserve_raw_os_error_and_aliases() {
+    let os_err = std::io::Error::from_raw_os_error(Errno::EMFILE.into_raw());
+    assert_eq!(io_err_to_dbus(&os_err).errno(), Errno::EMFILE);
+    let kind_err = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists");
+    assert_eq!(io_err_to_dbus(&kind_err).errno(), Errno::EEXIST);
     assert_eq!(
         errno_with_msg(Errno::new(-Errno::EBUSY.into_raw()), "busy").errno(),
         Errno::EBUSY

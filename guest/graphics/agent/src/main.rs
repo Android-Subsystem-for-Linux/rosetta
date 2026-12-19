@@ -13,6 +13,8 @@
 // Linux guest agent entrypoints live under `#[cfg(target_os = "linux")]`, while these protocol
 // and helper modules also run unit tests on non-Linux hosts.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod host_client;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod journal_sink;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod login1;

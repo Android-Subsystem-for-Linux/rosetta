@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
@@ -17,6 +18,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -112,12 +114,10 @@ func (s *mockVideoServer) handleDbus(conn *dbusmock.Conn, _, member string, body
 			delete(s.pendingCap, conn)
 		}
 		s.mu.Unlock()
-		go s.emitDecOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
+		s.emitDecOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
 		return nil, nil
 	case "Drain", "EncDrain":
-		go func() {
-			_ = conn.Emit(dbus.ObjectPath("/dev/asl/Codec"), "dev.asl.Codec1", "Eos")
-		}()
+		_ = conn.Emit(dbus.ObjectPath("/dev/asl/Codec"), "dev.asl.Codec1", "Eos")
 		return nil, nil
 	case "EncQueueCapture":
 		capIdx, _ := body[0].(uint32)
@@ -140,7 +140,7 @@ func (s *mockVideoServer) handleDbus(conn *dbusmock.Conn, _, member string, body
 			delete(s.pendingEncCap, conn)
 		}
 		s.mu.Unlock()
-		go s.emitEncOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
+		s.emitEncOutput(conn, bufIdx, ptsUs, capIdx, hasCap)
 		return nil, nil
 	default:
 		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
@@ -160,10 +160,10 @@ func (s *mockVideoServer) emitDecOutput(conn *dbusmock.Conn, bufIdx uint32, ptsU
 	if !hasCap {
 		return
 	}
-	dims := []uint32{1280, 720, 1280, 1280, 1280 * 720}
-	crop := []uint32{0, 0, 1280, 720}
-	color := []uint32{0, 0, 0}
-	ahb := []uint64{1, uint64(capIdx + 1), 1}
+	dims := struct{ W, H, SY, SUV, UVOff uint32 }{1280, 720, 1280, 1280, 1280 * 720}
+	crop := struct{ L, T, W, H uint32 }{0, 0, 1280, 720}
+	color := struct{ Std, Xfer, Range uint32 }{0, 0, 0}
+	ahb := struct{ Pool, Buf, Gen uint64 }{1, uint64(capIdx + 1), 1}
 	var fence []dbus.UnixFD
 	if capIdx == 1 {
 		if efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK); err == nil {
@@ -189,7 +189,7 @@ func (s *mockVideoServer) emitEncOutput(conn *dbusmock.Conn, bufIdx uint32, ptsU
 
 func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	srv := startMockKumquatServerWithCaps(t, true, false)
-	codecSock := filepath.Join(t.TempDir(), "video")
+	codecSock := filepath.Join(dbusmock.ShortTempDir(t), "video")
 	startMockVideoServer(t, codecSock, true, true)
 
 	r, ctx, root, task := stageTestRuntime(
@@ -220,7 +220,7 @@ func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 
 	vfsObj := r.Kernel.VFS()
 	devPop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/video32")}
-	vfd, err := vfsObj.OpenAt(ctx, r.RootCreds, devPop, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	vfd, err := vfsObj.OpenAt(ctx, r.RootCreds, devPop, &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_NONBLOCK})
 	if err != nil {
 		t.Fatalf("open /dev/video32: %v", err)
 	}
@@ -247,7 +247,12 @@ func assertV4L2DeviceNode(t *testing.T, r *Runtime, root vfs.VirtualDentry, devP
 		t.Fatalf("/sys/class/video4linux/%s/dev = %q, err=%v", name, sysDev, err)
 	}
 	for _, sysPath := range []string{"/sys/class/video4linux/" + name, "/sys/dev/char/" + wantDev} {
-		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(sysPath)})
+		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
+			Root:               root,
+			Start:              root,
+			Path:               fspath.Parse(sysPath),
+			FollowFinalSymlink: true,
+		})
 		if err != nil || sfs.Type != linux.SYSFS_MAGIC {
 			t.Fatalf("StatFSAt(%s) = %#x, %v; want SYSFS_MAGIC", sysPath, sfs.Type, err)
 		}
@@ -376,10 +381,7 @@ func runFencedDecodeAndDrain(t *testing.T, task *kernel.Task, vfd *vfs.FileDescr
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 9)
 	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
 	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
-	var args arch.SyscallArguments
-	args[1].Value = testV4L2DQBuf
-	args[2].Value = uintptr(testAddr(argOff))
-	if _, err := vfd.Ioctl(task, mem, 0, args); !linuxerr.Equals(linuxerr.EPIPE, err) {
+	if err := invokeV4L2DQBufNonBlock(t, task, vfd, mem, testAddr(argOff)); !linuxerr.Equals(linuxerr.EPIPE, err) {
 		t.Fatalf("expected EPIPE after EOS drain, got %v", err)
 	}
 }
@@ -406,7 +408,33 @@ func dequeueMplaneBuf(t *testing.T, task *kernel.Task, fd *vfs.FileDescription, 
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], bufType)
 	binary.LittleEndian.PutUint64(buf[argOff+64:argOff+72], uint64(testAddr(planeOff)))
 	binary.LittleEndian.PutUint32(buf[argOff+72:argOff+76], 1)
-	invokeIoctl(t, task, fd, mem, testV4L2DQBuf, testAddr(argOff))
+	if err := invokeV4L2DQBufNonBlock(t, task, fd, mem, testAddr(argOff)); err != nil {
+		t.Fatalf("DQBUF(%d) failed: %v", bufType, err)
+	}
+}
+
+func invokeV4L2DQBufNonBlock(t *testing.T, task *kernel.Task, fd *vfs.FileDescription, mem *usermem.BytesIO, addr hostarch.Addr) error {
+	t.Helper()
+	var args arch.SyscallArguments
+	args[1].Value = testV4L2DQBuf
+	args[2].Value = uintptr(addr)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := fd.Ioctl(task, mem, 0, args)
+		if !linuxerr.Equals(linuxerr.EAGAIN, err) && !linuxerr.Equals(linuxerr.ErrWouldBlock, err) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		e, ch := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.WritableEvents | waiter.EventErr)
+		fd.EventRegister(&e)
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Millisecond):
+		}
+		fd.EventUnregister(&e)
+	}
 }
 
 func exportV4L2Buf(t *testing.T, task *kernel.Task, fd *vfs.FileDescription, mem *usermem.BytesIO, argOff int, bufType, index uint32) int32 {

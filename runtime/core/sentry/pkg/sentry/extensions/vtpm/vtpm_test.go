@@ -42,7 +42,7 @@ type mockTpmServer struct {
 
 func startMockTpmServer(t *testing.T, name string, snapBlob []byte) *mockTpmServer {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), name+".sock")
+	sockPath := filepath.Join(dbusmock.ShortTempDir(t), name+".sock")
 	s := &mockTpmServer{
 		sockPath:      sockPath,
 		snapshotBlob:  snapBlob,
@@ -57,8 +57,6 @@ func (s *mockTpmServer) handleDbus(_ *dbusmock.Conn, _, member string, body []an
 	case "Transmit":
 		cmd, _ := body[0].([]byte)
 		return []any{s.handleCommand(cmd)}, nil
-	case "Cancel":
-		return nil, nil
 	case "Snapshot":
 		s.mu.Lock()
 		blob := append([]byte(nil), s.snapshotBlob...)
@@ -162,7 +160,7 @@ func startRustTpmInteropServer(t *testing.T, name string) string {
 	if bin == "" {
 		t.Skip("tpm_interop_server runfile not available on this target")
 	}
-	sockPath := filepath.Join(t.TempDir(), name+".sock")
+	sockPath := filepath.Join(dbusmock.ShortTempDir(t), name+".sock")
 	cmd := exec.Command(bin, sockPath)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()

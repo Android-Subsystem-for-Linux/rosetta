@@ -1,36 +1,328 @@
+diff --git a/conn.go b/conn.go
+index 43d0835..e461281 100644
+--- a/conn.go
++++ b/conn.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"os"
++	"reflect"
+ 	"strings"
+ 	"sync"
+ )
+@@ -938,25 +939,52 @@ func (tracker *callTracker) track(sn uint32, call *Call) {
+ 	tracker.lck.Unlock()
+ }
+ 
++var closeUnixFDHook func(UnixFD)
++
++func closeBodyFDs(v any) {
++	if closeUnixFDHook == nil || v == nil {
++		return
++	}
++	switch x := v.(type) {
++	case UnixFD:
++		closeUnixFDHook(x)
++	case []UnixFD:
++		for _, fd := range x {
++			closeUnixFDHook(fd)
++		}
++	case Variant:
++		closeBodyFDs(x.Value())
++	case []any:
++		for _, item := range x {
++			closeBodyFDs(item)
++		}
++	default:
++		rv := reflect.ValueOf(v)
++		switch rv.Kind() {
++		case reflect.Slice, reflect.Array:
++			for i := 0; i < rv.Len(); i++ {
++				closeBodyFDs(rv.Index(i).Interface())
++			}
++		case reflect.Map:
++			iter := rv.MapRange()
++			for iter.Next() {
++				closeBodyFDs(iter.Value().Interface())
++			}
++		}
++	}
++}
++
+ func (tracker *callTracker) handleReply(sequence Sequence, msg *Message) uint32 {
+ 	serial := msg.Headers[FieldReplySerial].value.(uint32)
+-	tracker.lck.RLock()
+-	_, ok := tracker.calls[serial]
+-	tracker.lck.RUnlock()
+-	if ok {
+-		tracker.finalizeWithBody(serial, sequence, msg.Body)
+-	}
++	tracker.finalizeWithBody(serial, sequence, msg.Body)
+ 	return serial
+ }
+ 
+ func (tracker *callTracker) handleDBusError(sequence Sequence, msg *Message) uint32 {
+ 	serial := msg.Headers[FieldReplySerial].value.(uint32)
+-	tracker.lck.RLock()
+-	_, ok := tracker.calls[serial]
+-	tracker.lck.RUnlock()
+-	if ok {
+-		name, _ := msg.Headers[FieldErrorName].value.(string)
+-		tracker.finalizeWithError(serial, sequence, Error{name, msg.Body})
++	name, _ := msg.Headers[FieldErrorName].value.(string)
++	if !tracker.finalizeWithError(serial, sequence, Error{name, msg.Body}) {
++		closeBodyFDs(msg.Body)
+ 	}
+ 	return serial
+ }
+@@ -984,10 +1012,12 @@ func (tracker *callTracker) finalizeWithBody(sn uint32, sequence Sequence, body
+ 		c.Body = body
+ 		c.ResponseSequence = sequence
+ 		c.done()
++	} else {
++		closeBodyFDs(body)
+ 	}
+ }
+ 
+-func (tracker *callTracker) finalizeWithError(sn uint32, sequence Sequence, err error) {
++func (tracker *callTracker) finalizeWithError(sn uint32, sequence Sequence, err error) bool {
+ 	tracker.lck.Lock()
+ 	c, ok := tracker.calls[sn]
+ 	if ok {
+@@ -999,6 +1029,7 @@ func (tracker *callTracker) finalizeWithError(sn uint32, sequence Sequence, err
+ 		c.ResponseSequence = sequence
+ 		c.done()
+ 	}
++	return ok
+ }
+ 
+ func (tracker *callTracker) finalizeAllWithError(sequenceGen *sequenceGenerator, err error) {
+diff --git a/decoder.go b/decoder.go
+index 6feb8b0..61597fe 100644
 --- a/decoder.go
 +++ b/decoder.go
-@@ -244,12 +244,19 @@ func (dec *decoder) decode(s string, depth int) any {
- 		if int(idx) < len(dec.fds) {
- 			return UnixFD(dec.fds[idx])
- 		}
-+		if len(dec.fds) > 0 {
+@@ -241,15 +241,18 @@ func (dec *decoder) decode(s string, depth int) any {
+ 		return variant
+ 	case 'h':
+ 		idx := dec.decodeU()
+-		if int(idx) < len(dec.fds) {
+-			return UnixFD(dec.fds[idx])
++		if dec.fds != nil {
++			if uint64(idx) < uint64(len(dec.fds)) {
++				return UnixFD(dec.fds[idx])
++			}
 +			panic(InvalidMessageError("invalid index for unix fd"))
-+		}
+ 		}
  		return UnixFDIndex(idx)
  	case 'a':
  		if len(s) > 1 && s[1] == '{' {
  			ksig := s[2:3]
  			vsig := s[3 : len(s)-1]
 -			v := reflect.MakeMap(reflect.MapOf(typeFor(ksig), typeFor(vsig)))
-+			valType := typeFor(vsig)
-+			if vsig == "h" && len(dec.fds) > 0 {
-+				valType = unixFDType
-+			}
-+			v := reflect.MakeMap(reflect.MapOf(typeFor(ksig), valType))
++			v := reflect.MakeMap(reflect.MapOf(typeFor(ksig), typeForWithFD(vsig, dec.fds != nil)))
  			if depth >= 63 {
  				panic(FormatError("input exceeds container depth limit"))
  			}
-@@ -290,7 +297,11 @@ func (dec *decoder) decode(s string, depth int) any {
+@@ -290,7 +293,7 @@ func (dec *decoder) decode(s string, depth int) any {
  			}
  			capacity /= s
  		}
 -		v := reflect.MakeSlice(reflect.SliceOf(typeFor(sig)), 0, capacity)
-+		elemType := typeFor(sig)
-+		if sig == "h" && (len(dec.fds) > 0 || length == 0) {
-+			elemType = unixFDType
-+		}
-+		v := reflect.MakeSlice(reflect.SliceOf(elemType), 0, capacity)
++		v := reflect.MakeSlice(reflect.SliceOf(typeForWithFD(sig, dec.fds != nil)), 0, capacity)
  		// Even for empty arrays, the correct padding must be included
  		align := alignment(typeFor(s[1:]))
  		if len(s) > 1 && s[1] == '(' {
+diff --git a/message.go b/message.go
+index 0b6644a..f74ae64 100644
+--- a/message.go
++++ b/message.go
+@@ -213,7 +213,7 @@ func DecodeMessageWithFDs(rd io.Reader, fds []int) (msg *Message, err error) {
+ // The possibly returned error can be an error of the underlying reader, an
+ // InvalidMessageError or a FormatError.
+ func DecodeMessage(rd io.Reader) (msg *Message, err error) {
+-	return DecodeMessageWithFDs(rd, make([]int, 0))
++	return DecodeMessageWithFDs(rd, nil)
+ }
+ 
+ type nullwriter struct{}
+diff --git a/sig.go b/sig.go
+index dccf50c..ffb147a 100644
+--- a/sig.go
++++ b/sig.go
+@@ -274,12 +274,19 @@ func findMatching(s string, left, right rune) int {
+ 
+ // typeFor returns the type of the given signature. It ignores any left over
+ // characters and panics if s doesn't start with a valid type signature.
+-func typeFor(s string) (t reflect.Type) {
++func typeFor(s string) reflect.Type {
++	return typeForWithFD(s, false)
++}
++
++func typeForWithFD(s string, resolvedFD bool) (t reflect.Type) {
+ 	err, _ := validSingle(s, &depthCounter{})
+ 	if err != nil {
+ 		panic(err)
+ 	}
+ 
++	if resolvedFD && s[0] == 'h' {
++		return unixFDType
++	}
+ 	if t, ok := sigToType[s[0]]; ok {
+ 		return t
+ 	}
+@@ -287,9 +294,9 @@ func typeFor(s string) (t reflect.Type) {
+ 	case 'a':
+ 		if s[1] == '{' {
+ 			i := strings.LastIndex(s, "}")
+-			t = reflect.MapOf(sigToType[s[2]], typeFor(s[3:i]))
++			t = reflect.MapOf(sigToType[s[2]], typeForWithFD(s[3:i], resolvedFD))
+ 		} else {
+-			t = reflect.SliceOf(typeFor(s[1:]))
++			t = reflect.SliceOf(typeForWithFD(s[1:], resolvedFD))
+ 		}
+ 	case '(':
+ 		t = interfacesType
+diff --git a/transport_unix.go b/transport_unix.go
+index ae99e17..066e7bb 100644
+--- a/transport_unix.go
++++ b/transport_unix.go
+@@ -11,6 +11,45 @@ import (
+ 	"syscall"
+ )
+ 
++func init() {
++	closeUnixFDHook = func(fd UnixFD) {
++		if fd >= 0 {
++			_ = syscall.Close(int(fd))
++		}
++	}
++}
++
++func closeRawFDs(fds []int) {
++	for _, fd := range fds {
++		if fd >= 0 {
++			_ = syscall.Close(fd)
++		}
++	}
++}
++
++func parseOOBFDs(oob []byte) ([]int, error) {
++	if len(oob) == 0 {
++		return nil, nil
++	}
++	scms, err := syscall.ParseSocketControlMessage(oob)
++	if err != nil {
++		return nil, err
++	}
++	var fds []int
++	for _, scm := range scms {
++		rfds, err := syscall.ParseUnixRights(&scm)
++		if err != nil {
++			closeRawFDs(fds)
++			return nil, err
++		}
++		for _, fd := range rfds {
++			syscall.CloseOnExec(fd)
++		}
++		fds = append(fds, rfds...)
++	}
++	return fds, nil
++}
++
+ // msghead represents the part of the message header
+ // that has a constant size (byte order + 15 bytes).
+ type msghead struct {
+@@ -96,7 +135,7 @@ func (t *unixTransport) EnableUnixFDs() {
+ 	t.hasUnixFDs = true
+ }
+ 
+-func (t *unixTransport) ReadMessage() (*Message, error) {
++func (t *unixTransport) ReadMessage() (retMsg *Message, retErr error) {
+ 	// To be sure that all bytes of out-of-band data are read, we use a special
+ 	// reader that uses ReadUnix on the underlying connection instead of Read
+ 	// and gathers the out-of-band data in a buffer.
+@@ -114,6 +153,14 @@ func (t *unixTransport) ReadMessage() (*Message, error) {
+ 		t.rdr.oob = t.rdr.oob[:0]
+ 		t.rdr.headers = t.rdr.headers[:0]
+ 	}
++	defer func() {
++		if retErr != nil && len(t.rdr.oob) > 0 {
++			if stray, err := parseOOBFDs(t.rdr.oob); err == nil {
++				closeRawFDs(stray)
++			}
++			t.rdr.oob = t.rdr.oob[:0]
++		}
++	}()
+ 	var (
+ 		r   = t.rdr.r
+ 		b   = t.rdr.b
+@@ -191,49 +238,38 @@ func (t *unixTransport) ReadMessage() (*Message, error) {
+ 	r.Reset(body)
+ 
+ 	if unixfds != 0 {
+-		if !t.hasUnixFDs {
+-			return nil, errors.New("dbus: got unix fds on unsupported transport")
+-		}
+-		// read the fds from the OOB data
+-		scms, err := syscall.ParseSocketControlMessage(t.rdr.oob)
++		fds, err := parseOOBFDs(t.rdr.oob)
++		t.rdr.oob = t.rdr.oob[:0]
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if len(scms) != 1 {
+-			return nil, errors.New("dbus: received more than one socket control message")
++		if !t.hasUnixFDs {
++			closeRawFDs(fds)
++			return nil, errors.New("dbus: got unix fds on unsupported transport")
+ 		}
+-		fds, err := syscall.ParseUnixRights(&scms[0])
+-		if err != nil {
+-			return nil, err
++		if uint32(len(fds)) != unixfds {
++			closeRawFDs(fds)
++			return nil, InvalidMessageError("unix fd count mismatch")
+ 		}
+ 		dec.Reset(r, order, fds)
+ 		if err = decodeMessageBody(msg, dec); err != nil {
++			closeRawFDs(fds)
+ 			return nil, err
+ 		}
+-		// substitute the values in the message body (which are indices for the
+-		// array receiver via OOB) with the actual values
+-		for i, v := range msg.Body {
+-			switch index := v.(type) {
+-			case UnixFDIndex:
+-				if uint32(index) >= unixfds {
+-					return nil, InvalidMessageError("invalid index for unix fd")
+-				}
+-				msg.Body[i] = UnixFD(fds[index])
+-			case []UnixFDIndex:
+-				fdArray := make([]UnixFD, len(index))
+-				for k, j := range index {
+-					if uint32(j) >= unixfds {
+-						return nil, InvalidMessageError("invalid index for unix fd")
+-					}
+-					fdArray[k] = UnixFD(fds[j])
+-				}
+-				msg.Body[i] = fdArray
+-			}
+-		}
+ 		return msg, nil
+ 	}
+ 
+-	dec.Reset(r, order, nil)
++	if len(t.rdr.oob) > 0 {
++		if stray, err := parseOOBFDs(t.rdr.oob); err == nil {
++			closeRawFDs(stray)
++		}
++		t.rdr.oob = t.rdr.oob[:0]
++	}
++	if t.hasUnixFDs {
++		dec.Reset(r, order, []int{})
++	} else {
++		dec.Reset(r, order, nil)
++	}
+ 	if err = decodeMessageBody(msg, dec); err != nil {
+ 		return nil, err
+ 	}

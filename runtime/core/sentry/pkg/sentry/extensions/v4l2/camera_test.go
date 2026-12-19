@@ -169,7 +169,7 @@ func newTestCameraFD(dev *CameraDevice) *cameraFD {
 }
 
 func TestCameraLazyMetadataAndDeterministicRouting(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "camera")
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "camera")
 	srv := startMockCameraServer(t, sock)
 
 	infos, err := ProbeCameras(stdcontext.Background(), sock, nil)
@@ -290,7 +290,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 }
 
 func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "camera-eacces")
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "camera-eacces")
 	srv := startMockCameraServer(t, sock)
 	srv.startErr = unix.EACCES
 
@@ -360,7 +360,7 @@ func TestRustCameraInteropEndToEnd(t *testing.T) {
 	if bin == "" {
 		t.Skip("camera_interop_server runfile not available on this target")
 	}
-	sock := filepath.Join(t.TempDir(), "rust-cam.sock")
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "rust-cam.sock")
 	cmd := exec.Command(bin, sock)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()

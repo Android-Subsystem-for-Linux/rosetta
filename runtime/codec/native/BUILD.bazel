@@ -27,7 +27,6 @@ _COMMON_DEPS = [
     "@crates//:libc",
     "@crates//:rustix",
     "@crates//:tokio",
-    "@crates//:zbus",
 ]
 
 _COMMON_PROC_MACRO_DEPS = [
@@ -56,6 +55,7 @@ rust_shared_library(
         "@crates//:ndk-sys",
         "@crates//:thiserror",
         "@crates//:uniffi",
+        "@crates//:zbus",
     ],
 )
 

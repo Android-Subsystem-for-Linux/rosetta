@@ -1,22 +1,20 @@
-//! P2P D-Bus transport (`dev.asl.DisplayAgent1` via auto-generated [`DisplayAgentProxy`])
+//! P2P D-Bus transport (`dev.asl.DisplayAgent1` via `asl_dbus_contracts::agent::DisplayAgentProxy`)
 //! to host `AgentBridge` (`/mnt/asl/run/display/agent`) and UTF-16 <-> UTF-8/UTF-32
 //! surrounding-text deletion converters shared by Wayland, KWin, IBus, and XIM bridges.
 
-use std::future::poll_fn;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use anyhow::{Context, Result};
 pub use asl_dbus_contracts::agent::{
-    ClipboardPayload, DEFAULT_AGENT_SOCKET, DisplayAgentProxy, DisplayConfig, GuestMessage,
-    HostEvent, ImeOcclusion, ImeState, ImeUpdate,
+    ClipboardPayload, DEFAULT_AGENT_SOCKET, DisplayConfig, GuestMessage, HostEvent, ImeState,
+    ImeUpdate,
 };
-use futures_core::Stream;
-use tokio::net::UnixStream;
+#[cfg(target_os = "linux")]
 use tokio::sync::mpsc;
-use zbus::connection::AuthMechanism;
+
+pub(crate) use crate::host_client::run_host_client_loop;
 
 /// Normalized text-input cursor bounding box in display space (`[0.0, 1.0]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -353,155 +351,6 @@ pub fn poll_fd_with_wake<T>(
         }
         Err(rustix::io::Errno::INTR) => Ok(PollReady { primary: false }),
         Err(err) => Err(err),
-    }
-}
-
-pub(crate) async fn run_host_client_loop(
-    path: PathBuf,
-    mut out_rx: mpsc::UnboundedReceiver<GuestMessage>,
-    in_tx: mpsc::UnboundedSender<HostEvent>,
-) {
-    loop {
-        match connect_p2p(&path).await {
-            Ok(conn) => {
-                if !pump_connection(conn, &mut out_rx, &in_tx).await {
-                    return;
-                }
-            }
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        }
-    }
-}
-
-async fn connect_p2p(path: &Path) -> zbus::Result<zbus::Connection> {
-    let stream = UnixStream::connect(path).await?;
-    let std_stream = stream.into_std()?;
-    zbus::connection::Builder::unix_stream(std_stream)
-        .p2p()
-        .auth_mechanism(AuthMechanism::Anonymous)
-        .build()
-        .await
-}
-
-async fn next_stream_item<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
-    poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
-}
-
-async fn pump_connection(
-    conn: zbus::Connection,
-    out_rx: &mut mpsc::UnboundedReceiver<GuestMessage>,
-    in_tx: &mpsc::UnboundedSender<HostEvent>,
-) -> bool {
-    let Ok(proxy) = DisplayAgentProxy::new(&conn).await else {
-        return true;
-    };
-    let (Ok(mut ime_s), Ok(mut clip_s), Ok(mut cfg_s), Ok(mut occ_s)) = (
-        proxy.receive_ime_update().await,
-        proxy.receive_clipboard_set().await,
-        proxy.receive_display_config().await,
-        proxy.receive_ime_occlusion().await,
-    ) else {
-        return true;
-    };
-
-    if let Ok((has_cfg, width, height, refresh_mhz, scale, ime_occ)) =
-        proxy.get_initial_state().await
-    {
-        if has_cfg {
-            let _ = in_tx.send(HostEvent::DisplayConfig(DisplayConfig {
-                width,
-                height,
-                refresh_mhz,
-                scale: scale as f32,
-            }));
-        }
-        if ime_occ > 1e-4 {
-            let _ = in_tx.send(HostEvent::ImeOcclusion(ImeOcclusion {
-                bottom_fraction: ime_occ as f32,
-            }));
-        }
-    } else {
-        return true;
-    }
-
-    loop {
-        tokio::select! {
-            biased;
-            next = out_rx.recv() => match next {
-                Some(msg) => {
-                    if dispatch_guest_msg(&proxy, msg).await.is_err() {
-                        return true;
-                    }
-                }
-                None => return false,
-            },
-            sig = next_stream_item(&mut ime_s) => {
-                let Some(sig) = sig else { return true };
-                if let Ok(a) = sig.args() {
-                    let _ = in_tx.send(HostEvent::ImeUpdate(ImeUpdate {
-                        preedit_text: a.preedit_text,
-                        commit_text: a.commit_text,
-                        clear_preedit: a.clear_preedit,
-                        delete_before_utf16: a.delete_before_utf16,
-                        delete_after_utf16: a.delete_after_utf16,
-                    }));
-                }
-            },
-            sig = next_stream_item(&mut clip_s) => {
-                let Some(sig) = sig else { return true };
-                if let Ok(a) = sig.args() {
-                    let _ = in_tx.send(HostEvent::ClipboardSet(ClipboardPayload {
-                        mime_type: a.mime_type,
-                        data: a.data,
-                    }));
-                }
-            },
-            sig = next_stream_item(&mut cfg_s) => {
-                let Some(sig) = sig else { return true };
-                if let Ok(a) = sig.args() {
-                    let _ = in_tx.send(HostEvent::DisplayConfig(DisplayConfig {
-                        width: a.width,
-                        height: a.height,
-                        refresh_mhz: a.refresh_mhz,
-                        scale: a.scale as f32,
-                    }));
-                }
-            },
-            sig = next_stream_item(&mut occ_s) => {
-                let Some(sig) = sig else { return true };
-                if let Ok(a) = sig.args() {
-                    let _ = in_tx.send(HostEvent::ImeOcclusion(ImeOcclusion {
-                        bottom_fraction: a.bottom_fraction as f32,
-                    }));
-                }
-            },
-        }
-    }
-}
-
-async fn dispatch_guest_msg(proxy: &DisplayAgentProxy<'_>, msg: GuestMessage) -> zbus::Result<()> {
-    match msg {
-        GuestMessage::ImeState(st) => {
-            proxy
-                .report_ime_state(
-                    st.active,
-                    f64::from(st.cursor_x),
-                    f64::from(st.cursor_y),
-                    f64::from(st.cursor_w),
-                    f64::from(st.cursor_h),
-                    st.content_purpose,
-                    st.content_hint,
-                    st.has_cursor_rect,
-                )
-                .await
-        }
-        GuestMessage::ClipboardChanged(cb) => proxy.report_clipboard(cb.mime_type, cb.data).await,
-        GuestMessage::IdleInhibit(v) => proxy.set_idle_inhibit(v).await,
-        GuestMessage::ManualImeToggle(v) => proxy.toggle_manual_ime(v).await,
-        GuestMessage::OutputManagerState(v) => proxy.report_output_manager(v).await,
-        GuestMessage::ImeInsetsState(v) => proxy.report_ime_insets(v).await,
     }
 }
 

@@ -141,7 +141,7 @@ func (d *Device) transmitLocked(cmd []byte) ([]byte, error) {
 	}
 	resp, err := c.Transmit(stdctx.Background(), cmd)
 	if err != nil {
-		if _, isDbusErrno := hostdev.DbusErrToErrno(err); !isDbusErrno {
+		if !hostdev.IsDbusMethodError(err) {
 			d.resetConnLocked()
 		}
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)

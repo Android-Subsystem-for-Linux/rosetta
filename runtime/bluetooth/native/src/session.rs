@@ -227,51 +227,69 @@ pub struct SessionInner {
     pub active_relays: HashMap<u64, Arc<StreamRelay>>,
 }
 
+pub enum BtSignal {
+    AdapterChanged {
+        bdaddr: Vec<u8>,
+        flags: u16,
+        conn_count: u16,
+    },
+    Incoming {
+        listener_id: u64,
+        token: u64,
+        peer_bdaddr: Vec<u8>,
+        peer_addr_type: u8,
+        mtu: u16,
+    },
+}
+
 pub struct SessionState {
     pub id: String,
-    pub conn: Mutex<Option<zbus::Connection>>,
+    signal_tx: mpsc::UnboundedSender<BtSignal>,
     pub inner: Mutex<SessionInner>,
 }
 
 impl SessionState {
-    pub fn new(id: String, adapter: &NativeAdapterInfo) -> Arc<Self> {
+    pub fn new(
+        id: String,
+        adapter: &NativeAdapterInfo,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<BtSignal>) {
         let name = if adapter.name.is_empty() {
             DEFAULT_CONTROLLER_NAME.to_owned()
         } else {
             adapter.name.clone()
         };
         let c = adapter.class_of_device;
-        Arc::new(Self {
-            id,
-            conn: Mutex::new(None),
-            inner: Mutex::new(SessionInner {
-                local_name: name,
-                local_short_name: DEFAULT_SHORT_NAME.to_owned(),
-                appearance: 0,
-                dev_class: [c as u8, (c >> 8) as u8, (c >> 16) as u8],
-                uuids: HashMap::new(),
-                adv_instances: HashSet::new(),
-                discovering: false,
-                discovery_mask: 0,
-                mgmt_senders: HashMap::new(),
-                active_conns: HashMap::new(),
-                sdp_channels: HashMap::new(),
-                gatt_servers: HashMap::new(),
-                gatt_client: None,
-                local_att_listener_id: None,
-                local_att_probing: false,
-                listener_ids: HashSet::new(),
-                active_relays: HashMap::new(),
+        let (signal_tx, signal_rx) = mpsc::unbounded_channel();
+        (
+            Arc::new(Self {
+                id,
+                signal_tx,
+                inner: Mutex::new(SessionInner {
+                    local_name: name,
+                    local_short_name: DEFAULT_SHORT_NAME.to_owned(),
+                    appearance: 0,
+                    dev_class: [c as u8, (c >> 8) as u8, (c >> 16) as u8],
+                    uuids: HashMap::new(),
+                    adv_instances: HashSet::new(),
+                    discovering: false,
+                    discovery_mask: 0,
+                    mgmt_senders: HashMap::new(),
+                    active_conns: HashMap::new(),
+                    sdp_channels: HashMap::new(),
+                    gatt_servers: HashMap::new(),
+                    gatt_client: None,
+                    local_att_listener_id: None,
+                    local_att_probing: false,
+                    listener_ids: HashSet::new(),
+                    active_relays: HashMap::new(),
+                }),
             }),
-        })
+            signal_rx,
+        )
     }
 
-    pub fn set_connection(&self, conn: zbus::Connection) {
-        *lock_unpoison(&self.conn) = Some(conn);
-    }
-
-    pub fn connection(&self) -> Option<zbus::Connection> {
-        lock_unpoison(&self.conn).clone()
+    pub fn send_signal(&self, sig: BtSignal) -> bool {
+        self.signal_tx.send(sig).is_ok()
     }
 
     pub fn supported_settings(adapter: &NativeAdapterInfo) -> u32 {
@@ -403,7 +421,6 @@ impl SessionState {
 
     /// Tears down all session-owned BlueZ bridges, relays, and listeners, returning listener IDs.
     pub fn teardown(&self) -> Vec<u64> {
-        lock_unpoison(&self.conn).take();
         let (gatts, client, listeners, relays) = {
             let mut st = lock_unpoison(&self.inner);
             let gatts: Vec<Arc<GattServerBridge>> =

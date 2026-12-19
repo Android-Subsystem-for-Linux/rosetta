@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/godbus/dbus/v5"
@@ -68,10 +69,29 @@ func TestDispatchOutputReadyExtendedAndFenceFDs(t *testing.T) {
 	body := &Codec1OutputReadySignalBody{
 		CapIndex:    2,
 		FrameHandle: 0xC0000005,
-		Dims:        []uint32{1280, 720, 1280, 1280, 1280 * 720},
-		Crop:        []uint32{0, 0, 1280, 720},
-		Color:       []uint32{0, 0, 0},
-		Ahb:         []uint64{11, 22, 33},
+		Dims: struct {
+			V0 uint32
+			V1 uint32
+			V2 uint32
+			V3 uint32
+			V4 uint32
+		}{1280, 720, 1280, 1280, 1280 * 720},
+		Crop: struct {
+			V0 uint32
+			V1 uint32
+			V2 uint32
+			V3 uint32
+		}{0, 0, 1280, 720},
+		Color: struct {
+			V0 uint32
+			V1 uint32
+			V2 uint32
+		}{0, 0, 0},
+		Ahb: struct {
+			V0 uint64
+			V1 uint64
+			V2 uint64
+		}{11, 22, 33},
 	}
 	c.dispatchOutputReady(body)
 	if len(sink.ready) != 1 || sink.ready[0].fenceFD != -1 || sink.ready[0].frameHandle != 0xC0000005 ||
@@ -168,7 +188,7 @@ type mockEncCapWire struct {
 
 func TestProbeCodecEmptySelfHealAndAV1Filtering(t *testing.T) {
 	// 1. Self-heal on ENOENT starts the server on demand; empty caps return (false, false, nil).
-	sockEmpty := filepath.Join(t.TempDir(), "video-empty")
+	sockEmpty := filepath.Join(dbusmock.ShortTempDir(t), "video-empty")
 	var healCalls atomic.Int32
 	ensureEmpty := func(stdcontext.Context) error {
 		healCalls.Add(1)
@@ -193,7 +213,7 @@ func TestProbeCodecEmptySelfHealAndAV1Filtering(t *testing.T) {
 	}
 
 	// 2. Encoder caps containing ONLY AV1 must report HasEncoder == false.
-	sockAV1 := filepath.Join(t.TempDir(), "video-av1")
+	sockAV1 := filepath.Join(dbusmock.ShortTempDir(t), "video-av1")
 	dbusmock.Start(t, sockAV1, func(_ *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
 		switch member {
 		case "QueryCaps":
@@ -210,5 +230,71 @@ func TestProbeCodecEmptySelfHealAndAV1Filtering(t *testing.T) {
 	}
 	if !res2.HasDecoder || res2.HasEncoder {
 		t.Fatalf("ProbeCodec av1 = %+v, want HasDecoder=true HasEncoder=false", res2)
+	}
+}
+
+type chanVideoSink struct {
+	stubVideoSink
+	readyCh chan outputReadyEvent
+}
+
+func (s *chanVideoSink) onOutputReady(ev outputReadyEvent) {
+	s.readyCh <- ev
+}
+
+func TestCodecOutputReadyAndFenceOverDbusWire(t *testing.T) {
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "codec-wire")
+	dbusmock.Start(t, sock, func(conn *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
+		if member != "Flush" {
+			return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
+		}
+		efd, err := unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return nil, dbusmock.ErrnoError(unix.EIO, err.Error())
+		}
+		defer func() { _ = unix.Close(efd) }()
+		dims := struct{ W, H, SY, SUV, UVOff uint32 }{1920, 1080, 1920, 1920, 1920 * 1080}
+		crop := struct{ L, T, W, H uint32 }{4, 8, 1912, 1072}
+		color := struct{ Std, Xfer, Range uint32 }{1, 3, 2}
+		ahb := struct{ Pool, Buf, Gen uint64 }{7, 8, 9}
+		_ = conn.Emit(
+			codecObjectPath,
+			InterfaceCodec1,
+			"OutputReady",
+			uint32(3), uint32(0xC0000009), uint32(pixFmtNV12), int64(42_000), uint32(0),
+			dims, crop, color, ahb, []dbus.UnixFD{dbus.UnixFD(efd)},
+		)
+		return nil, nil
+	})
+
+	sink := &chanVideoSink{readyCh: make(chan outputReadyEvent, 2)}
+	client, err := dialCodecClient(stdcontext.Background(), sock, nil, nil, sink, nil)
+	if err != nil {
+		t.Fatalf("dialCodecClient: %v", err)
+	}
+	defer client.close()
+
+	if err := client.flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	select {
+	case ev := <-sink.readyCh:
+		defer func() {
+			if ev.fenceFD >= 0 {
+				_ = unix.Close(ev.fenceFD)
+			}
+		}()
+		if ev.capIndex != 3 || ev.frameHandle != 0xC0000009 || ev.width != 1920 || ev.height != 1080 ||
+			ev.cropLeft != 4 || ev.cropTop != 8 || ev.cropWidth != 1912 || ev.cropHeight != 1072 ||
+			ev.colorStd != 1 || ev.colorXfer != 3 || ev.colorRange != 2 ||
+			ev.poolID != 7 || ev.bufID != 8 || ev.generation != 9 || ev.fenceFD < 0 {
+			t.Fatalf("unexpected OutputReady wire payload: %+v", ev)
+		}
+		var counter [8]byte
+		if n, err := unix.Read(ev.fenceFD, counter[:]); err != nil || n != 8 {
+			t.Fatalf("fenceFD read = (%d, %v), want (8, nil)", n, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OutputReady signal over D-Bus wire")
 	}
 }

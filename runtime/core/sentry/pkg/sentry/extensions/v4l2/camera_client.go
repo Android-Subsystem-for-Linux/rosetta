@@ -103,11 +103,10 @@ func dialCameraClient(
 			return nil
 		}
 	}
-	conn, err := hostdev.DialP2pDbus(stdcontext.Background(), socketPath, heal)
+	conn, err := hostdev.DialP2pDbusWithConnCtx(ctx, stdcontext.Background(), socketPath, heal)
 	if err != nil {
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	_ = ctx
 	c := &cameraClient{
 		conn:  conn,
 		proxy: NewCamera1(conn.Object(InterfaceCamera1, cameraObjectPath)),
@@ -128,7 +127,7 @@ func ProbeCameras(ctx stdcontext.Context, socketPath string, ensureHost EnsureHo
 		return nil, err
 	}
 	defer client.close()
-	return client.listCameras()
+	return client.listCameras(ctx)
 }
 
 func (c *cameraClient) close() {
@@ -140,6 +139,7 @@ func (c *cameraClient) signalLoop(sigCh <-chan *dbus.Signal) {
 	for sig := range sigCh {
 		parsed, err := LookupSignal(sig)
 		if err != nil {
+			hostdev.CloseSignalFDs(sig)
 			continue
 		}
 		switch ev := parsed.(type) {
@@ -173,8 +173,8 @@ func (c *cameraClient) signalLoop(sigCh <-chan *dbus.Signal) {
 	}
 }
 
-func (c *cameraClient) listCameras() ([]CameraInfo, error) {
-	raw, err := c.proxy.ListCameras(stdcontext.Background())
+func (c *cameraClient) listCameras(ctx stdcontext.Context) ([]CameraInfo, error) {
+	raw, err := c.proxy.ListCameras(ctx)
 	if err != nil {
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}

@@ -5,26 +5,20 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asl_dbus_contracts::agent::DisplayAgentProxy;
-use futures_core::Stream;
-use std::future::poll_fn;
-use std::pin::Pin;
-use zbus::connection::AuthMechanism;
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmFdSource, ShmUploadError};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
-use asl_abi_input::{GeometryPacket, ImeCommitHeader};
 
 use asl_media::seqpacket::{
     connect_seqpacket as connect_client, recv_seqpacket_with_fds, send_seqpacket_timeout,
 };
 
-fn send_packet_blocking(
+pub(super) fn send_packet_blocking(
     sock: std::os::fd::BorrowedFd<'_>,
     payload: &[u8],
     fds: &[std::os::fd::BorrowedFd<'_>],
@@ -34,15 +28,13 @@ fn send_packet_blocking(
         .map_err(|e| e.to_string())
 }
 
-fn recv_packet_blocking(
+pub(super) fn recv_packet_blocking(
     sock: std::os::fd::BorrowedFd<'_>,
     buf: &mut [u8],
 ) -> Result<(usize, Vec<OwnedFd>), String> {
     recv_seqpacket_with_fds(sock, buf, 8).map_err(|e| e.to_string())
 }
 
-use super::agent::AgentBridge;
-use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
 use super::protocol::*;
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
 
@@ -68,17 +60,17 @@ impl Drop for TestDir {
 
 #[derive(Default)]
 pub(super) struct RecordedEvents {
-    ready: AtomicBool,
-    kms_active: AtomicBool,
-    surface_presented: AtomicBool,
-    ime_active: AtomicBool,
-    ime_has_cursor: AtomicBool,
-    ime_cursor_rect: Mutex<Option<(f32, f32, f32, f32)>>,
-    ime_purpose: AtomicU32,
-    idle_inhibited: AtomicBool,
-    ime_insets_reserved: AtomicBool,
-    manual_toggle: Mutex<Option<bool>>,
-    clipboard: Mutex<Option<(String, Vec<u8>)>>,
+    pub(super) ready: AtomicBool,
+    pub(super) kms_active: AtomicBool,
+    pub(super) surface_presented: AtomicBool,
+    pub(super) ime_active: AtomicBool,
+    pub(super) ime_has_cursor: AtomicBool,
+    pub(super) ime_cursor_rect: Mutex<Option<(f32, f32, f32, f32)>>,
+    pub(super) ime_purpose: AtomicU32,
+    pub(super) idle_inhibited: AtomicBool,
+    pub(super) ime_insets_reserved: AtomicBool,
+    pub(super) manual_toggle: Mutex<Option<bool>>,
+    pub(super) clipboard: Mutex<Option<(String, Vec<u8>)>>,
 }
 
 impl KmsEvents for RecordedEvents {
@@ -131,13 +123,13 @@ impl KmsEvents for RecordedEvents {
     }
 }
 
-struct MockBackend {
-    next_2d: AtomicU32,
-    open_cbs: Mutex<HashMap<u32, usize>>,
-    uploaded_2d: Mutex<Vec<u32>>,
-    submitted_scenes: Mutex<Vec<(u64, Vec<u32>)>>,
-    on_frame_result: Arc<dyn Fn(FrameResult) + Send + Sync>,
-    on_vblank: Arc<dyn Fn(u64) + Send + Sync>,
+pub(super) struct MockBackend {
+    pub(super) next_2d: AtomicU32,
+    pub(super) open_cbs: Mutex<HashMap<u32, usize>>,
+    pub(super) uploaded_2d: Mutex<Vec<u32>>,
+    pub(super) submitted_scenes: Mutex<Vec<(u64, Vec<u32>)>>,
+    pub(super) on_frame_result: Arc<dyn Fn(FrameResult) + Send + Sync>,
+    pub(super) on_vblank: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 impl DisplayBackend for MockBackend {
@@ -191,7 +183,7 @@ impl DisplayBackend for MockBackend {
     }
 }
 
-fn make_add_fb(
+pub(super) fn make_add_fb(
     fb_id: u32,
     buf_kind: u32,
     res_handle: u32,
@@ -455,627 +447,5 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
     assert!(backend.open_cbs.lock().unwrap().is_empty());
     assert!(!events.kms_active.load(Ordering::Acquire));
     assert!(!events.surface_presented.load(Ordering::Acquire));
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
-    let dir = TestDir::new("kms-commit");
-    let kms_sock = dir.0.join("kms");
-    let events = Arc::new(RecordedEvents::default());
-    let (senders, receivers) = KmsServer::prepare_channels();
-    let frame_tx = senders.frame_result_sender();
-
-    struct DeferredBackend {
-        open_cbs: Mutex<HashMap<u32, usize>>,
-        seqs: Mutex<Vec<u64>>,
-    }
-    impl DisplayBackend for DeferredBackend {
-        fn create_2d_buffer(&self, _: i32, _: i32, _: u32) -> Option<u32> {
-            None
-        }
-        fn upload_2d_buffer(
-            &self,
-            _: u32,
-            _: PixelRect,
-            _: ShmFdSource<'_>,
-        ) -> Result<(), ShmUploadError> {
-            Ok(())
-        }
-        fn open_color_buffer(&self, cb_handle: u32) -> bool {
-            *self.open_cbs.lock().unwrap().entry(cb_handle).or_insert(0) += 1;
-            true
-        }
-        fn close_color_buffer(&self, cb_handle: u32) {
-            let mut map = self.open_cbs.lock().unwrap();
-            if let Some(rc) = map.get_mut(&cb_handle) {
-                *rc = rc.saturating_sub(1);
-                if *rc == 0 {
-                    map.remove(&cb_handle);
-                }
-            }
-        }
-        fn submit_scene(&self, seq: u64, _: Vec<AslComposeLayer>) {
-            self.seqs.lock().unwrap().push(seq);
-        }
-        fn request_vblank(&self) {}
-    }
-
-    let backend = Arc::new(DeferredBackend {
-        open_cbs: Mutex::new(HashMap::new()),
-        seqs: Mutex::new(Vec::new()),
-    });
-    let server = KmsServer::start(
-        kms_sock.clone(),
-        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
-        Arc::clone(&events) as Arc<dyn KmsEvents>,
-        KmsDisplayConfig::default(),
-        &DmabufFormatSet::default(),
-        receivers,
-        &tokio::runtime::Handle::current(),
-    )
-    .expect("start KmsServer");
-    server.set_attached(true);
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    let sock = tokio::task::spawn_blocking(move || connect_client(&kms_sock).expect("connect"))
-        .await
-        .unwrap();
-
-    let add_ext = |sock: &OwnedFd, req_id: u32, fb_id: u32, handle: u32| {
-        let body = make_add_fb(
-            fb_id,
-            KMS_BUF_KIND_VIRTGPU_RES,
-            handle,
-            1080,
-            1920,
-            DRM_FORMAT_ABGR8888,
-            0,
-        );
-        let (hdr, _) = send_rpc_and_recv(sock, KMS_OP_ADD_FB, req_id, body.as_bytes(), &[]);
-        assert_eq!(hdr.flags, 0);
-    };
-    let make_commit =
-        |commit_id: u64, fb_id: u32| make_single_plane_commit(commit_id, fb_id, 1080, 1920);
-
-    let sock = tokio::task::spawn_blocking(move || {
-        add_ext(&sock, 1, 10, 0x1001);
-        add_ext(&sock, 2, 11, 0x1002);
-        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &make_commit(1, 10), &[]);
-        assert_eq!(hdr.flags, 0);
-        sock
-    })
-    .await
-    .unwrap();
-
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let seq1 = backend.seqs.lock().unwrap()[0];
-    frame_tx(FrameResult::Committed {
-        seq: seq1,
-        vsync_time_ns: 1000,
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(events.surface_presented.load(Ordering::Acquire));
-
-    // Commit frame 2 (fb 11) and immediately remove fb 10 before frame 2's Presented arrives.
-    let sock = tokio::task::spawn_blocking(move || {
-        let mut ev = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 1");
-        let (h, b) = decode_header(&ev[..n]).unwrap();
-        assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
-        let (flip, _) = KmsFlipCompleteEvent::read_from_prefix(b).unwrap();
-        assert_eq!(flip.commit_id, 1);
-
-        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &make_commit(2, 11), &[]);
-        assert_eq!(hdr.flags, 0);
-        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_RM_FB, 5, &10u32.to_le_bytes(), &[]);
-        assert_eq!(hdr.flags, 0);
-        sock
-    })
-    .await
-    .unwrap();
-
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let seq2 = backend.seqs.lock().unwrap()[1];
-    frame_tx(FrameResult::Committed {
-        seq: seq2,
-        vsync_time_ns: 2000,
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    // Frame 2 committed: flip 2 event is delivered, while displaced buffer 0x1001 stays pinned.
-    let sock = tokio::task::spawn_blocking(move || {
-        let mut ev = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 2");
-        let (h, b) = decode_header(&ev[..n]).unwrap();
-        assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
-        let (flip, _) = KmsFlipCompleteEvent::read_from_prefix(b).unwrap();
-        assert_eq!(flip.commit_id, 2);
-        sock
-    })
-    .await
-    .unwrap();
-    assert!(backend.open_cbs.lock().unwrap().contains_key(&0x1001));
-
-    // Once OnComplete (Presented) arrives for seq2, displaced buffer 0x1001 is released.
-    frame_tx(FrameResult::Presented {
-        seq: seq2,
-        vsync_time_ns: 2500,
-        present_fence: None,
-        release_fences: HashMap::new(),
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(!backend.open_cbs.lock().unwrap().contains_key(&0x1001));
-    assert!(backend.open_cbs.lock().unwrap().contains_key(&0x1002));
-    drop(sock);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct RecordedIme {
-        preedit: String,
-        commit: String,
-        clear_preedit: bool,
-        del_before: i32,
-        del_after: i32,
-    }
-    let dir = TestDir::new("input");
-    let sock_path = dir.0.join("input");
-    let ime_log: Arc<Mutex<Vec<RecordedIme>>> = Arc::new(Mutex::new(Vec::new()));
-    let ime_log_cb = Arc::clone(&ime_log);
-    let activity_count = Arc::new(AtomicUsize::new(0));
-    let activity_cb = Arc::clone(&activity_count);
-    let hub = InputHub::start(
-        sock_path.clone(),
-        Arc::new(
-            move |preedit, commit, clear_preedit, del_before, del_after| {
-                ime_log_cb.lock().unwrap().push(RecordedIme {
-                    preedit,
-                    commit,
-                    clear_preedit,
-                    del_before,
-                    del_after,
-                });
-            },
-        ),
-        Some(Arc::new(move || {
-            activity_cb.fetch_add(1, Ordering::Relaxed);
-        })),
-        &tokio::runtime::Handle::current(),
-    )
-    .expect("start InputHub");
-    hub.update_geometry_mm(69, 154);
-
-    let reader = tokio::task::spawn_blocking(move || {
-        let sock = connect_client(&sock_path).expect("connect input");
-        let mut buf = vec![0u8; 1024];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv geometry");
-        assert_eq!(n, 12);
-        let (geom, _) = GeometryPacket::read_from_prefix(&buf[..n]).expect("geometry packet");
-        assert_eq!(geom.dev_idx, INPUT_DEV_GEOMETRY);
-        assert_eq!((geom.width_mm, geom.height_mm), (69, 154));
-
-        let (n2, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv key pkt");
-        assert_eq!(n2, 28);
-        assert_eq!(buf[0], INPUT_DEV_KEYBOARD);
-        assert_eq!(buf[1], 1);
-    });
-
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let client_fd = hub.open_channel().expect("open_channel");
-    let mut key_pkt = vec![0u8; 28];
-    key_pkt[0] = INPUT_DEV_KEYBOARD;
-    key_pkt[1] = 1;
-    send_packet_blocking(client_fd.as_fd(), &key_pkt, &[]).expect("send key pkt");
-
-    // Send IME commit packet over the same direct SOCK_SEQPACKET channel.
-    let preedit = "ni";
-    let commit = "你";
-    let hdr = ImeCommitHeader {
-        dev_idx: INPUT_DEV_IME_COMMIT,
-        flags: 1,
-        reserved: [0; 2],
-        delete_before: 1,
-        delete_after: 0,
-        preedit_len: preedit.len() as u32,
-        commit_len: commit.len() as u32,
-    };
-    let mut ime_pkt = Vec::new();
-    ime_pkt.extend_from_slice(hdr.as_bytes());
-    ime_pkt.extend_from_slice(preedit.as_bytes());
-    ime_pkt.extend_from_slice(commit.as_bytes());
-    send_packet_blocking(client_fd.as_fd(), &ime_pkt, &[]).expect("send ime pkt");
-
-    reader.await.expect("input reader");
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let got = ime_log.lock().unwrap().clone();
-    assert_eq!(
-        got,
-        vec![RecordedIme {
-            preedit: "ni".to_owned(),
-            commit: "你".to_owned(),
-            clear_preedit: true,
-            del_before: 1,
-            del_after: 0,
-        }]
-    );
-    // Geometry updates do not fire input activity; the keyboard and IME packets do (2 events).
-    assert_eq!(activity_count.load(Ordering::Relaxed), 2);
-    hub.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
-    let dir = TestDir::new("agent");
-    let sock_path = dir.0.join("s").join("agent");
-    let events = Arc::new(RecordedEvents::default());
-    let output_mgr_active = Arc::new(AtomicBool::new(false));
-    let om_flag = Arc::clone(&output_mgr_active);
-    let bridge = AgentBridge::start(
-        sock_path.clone(),
-        Arc::clone(&events) as Arc<dyn KmsEvents>,
-        Arc::new(move |active| om_flag.store(active, Ordering::Release)),
-        &tokio::runtime::Handle::current(),
-    )
-    .expect("start AgentBridge");
-    bridge.set_display_config(1080, 2400, 120_000, 2.0);
-
-    let std_stream = std::os::unix::net::UnixStream::connect(&sock_path).expect("connect agent");
-    let conn = zbus::connection::Builder::unix_stream(std_stream)
-        .p2p()
-        .auth_mechanism(AuthMechanism::Anonymous)
-        .build()
-        .await
-        .expect("p2p anonymous handshake");
-    let proxy = DisplayAgentProxy::new(&conn)
-        .await
-        .expect("DisplayAgentProxy");
-    let mut ime_stream = proxy
-        .receive_ime_update()
-        .await
-        .expect("receive_ime_update");
-
-    // Newly connected client queries cached DisplayConfig deterministically.
-    let (has_cfg, w, h, refresh_mhz, scale, _occ) =
-        proxy.get_initial_state().await.expect("get_initial_state");
-    assert!(has_cfg);
-    assert_eq!((w, h, refresh_mhz), (1080, 2400, 120_000));
-    assert!((scale - 2.0).abs() < 1e-5);
-
-    proxy
-        .report_ime_state(true, 0.2, 0.85, 0.01, 0.03, 7, 0, true)
-        .await
-        .expect("report_ime_state");
-    proxy
-        .report_clipboard("text/plain;charset=utf-8".into(), b"hello".to_vec())
-        .await
-        .expect("report_clipboard");
-    proxy
-        .set_idle_inhibit(true)
-        .await
-        .expect("set_idle_inhibit");
-    proxy
-        .toggle_manual_ime(true)
-        .await
-        .expect("toggle_manual_ime");
-    proxy
-        .report_output_manager(true)
-        .await
-        .expect("report_output_manager");
-
-    assert!(events.ime_active.load(Ordering::Acquire));
-    assert!(events.ime_has_cursor.load(Ordering::Acquire));
-    let (cx, cy, cw, ch) = events.ime_cursor_rect.lock().unwrap().expect("cursor rect");
-    assert!((cx - 0.2).abs() < 1e-5);
-    assert!((cy - 0.85).abs() < 1e-5);
-    assert!((cw - 0.01).abs() < 1e-5);
-    assert!((ch - 0.03).abs() < 1e-5);
-    assert_eq!(events.ime_purpose.load(Ordering::Acquire), 7);
-    assert!(events.idle_inhibited.load(Ordering::Acquire));
-    assert!(output_mgr_active.load(Ordering::Acquire));
-    assert_eq!(*events.manual_toggle.lock().unwrap(), Some(true));
-    assert_eq!(
-        *events.clipboard.lock().unwrap(),
-        Some(("text/plain;charset=utf-8".into(), b"hello".to_vec()))
-    );
-
-    bridge.send_ime_commit(String::new(), "你好".into(), true, 1, 0);
-    let sig = tokio::time::timeout(
-        Duration::from_secs(3),
-        poll_fn(|cx| Pin::new(&mut ime_stream).poll_next(cx)),
-    )
-    .await
-    .expect("ImeUpdate signal timeout")
-    .expect("ImeUpdate stream ended");
-    let args = sig.args().expect("ImeUpdate args");
-    assert_eq!(args.commit_text, "你好");
-    assert!(args.clear_preedit);
-    assert_eq!(args.delete_before_utf16, 1);
-
-    drop((ime_stream, proxy, conn));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while events.ime_active.load(Ordering::Acquire)
-        || events.idle_inhibited.load(Ordering::Acquire)
-        || output_mgr_active.load(Ordering::Acquire)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "disconnect cleanup timed out"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bridge.shutdown().await;
-}
-
-#[tokio::test]
-async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() {
-    let dir = TestDir::new("kms-orient");
-    let kms_sock = dir.0.join("kms");
-    let events = Arc::new(RecordedEvents::default());
-    let (senders, receivers) = KmsServer::prepare_channels();
-    let backend = Arc::new(MockBackend {
-        next_2d: AtomicU32::new(0x8000_0001),
-        open_cbs: Mutex::new(HashMap::new()),
-        uploaded_2d: Mutex::new(Vec::new()),
-        submitted_scenes: Mutex::new(Vec::new()),
-        on_frame_result: senders.frame_result_sender(),
-        on_vblank: senders.vblank_notifier(),
-    });
-    let server = KmsServer::start(
-        kms_sock.clone(),
-        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
-        Arc::clone(&events) as Arc<dyn KmsEvents>,
-        KmsDisplayConfig {
-            width: 1080,
-            height: 2400,
-            refresh_mhz: 120_000,
-            scale: 2.0,
-            phys_width_mm: 70,
-            phys_height_mm: 155,
-        },
-        &DmabufFormatSet::default(),
-        receivers,
-        &tokio::runtime::Handle::current(),
-    )
-    .expect("start KmsServer");
-
-    server.set_attached(true);
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    let sock_path = kms_sock.clone();
-    let sock = tokio::task::spawn_blocking(move || {
-        let sock = connect_client(&sock_path).expect("connect kms");
-        let add_port = make_add_fb(
-            10,
-            KMS_BUF_KIND_VIRTGPU_RES,
-            0x100,
-            1080,
-            2400,
-            DRM_FORMAT_ABGR8888,
-            0,
-        );
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, add_port.as_bytes(), &[])
-                .0
-                .flags,
-            0
-        );
-
-        let add_land = make_add_fb(
-            20,
-            KMS_BUF_KIND_VIRTGPU_RES,
-            0x200,
-            2400,
-            1080,
-            DRM_FORMAT_ABGR8888,
-            0,
-        );
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, add_land.as_bytes(), &[])
-                .0
-                .flags,
-            0
-        );
-
-        let commit = make_single_plane_commit(1, 10, 1080, 2400);
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[])
-                .0
-                .flags,
-            0
-        );
-        let mut ev_buf = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("flip 1");
-        assert_eq!(
-            decode_header(&ev_buf[..n]).unwrap().0.op,
-            KMS_EVENT_FLIP_COMPLETE
-        );
-        sock
-    })
-    .await
-    .unwrap();
-    assert!(events.surface_presented.load(Ordering::Acquire));
-    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
-
-    // Rotate to landscape: stale portrait buffer must NOT be resubmitted or mark presented.
-    server.update_configure(
-        KmsDisplayConfig {
-            width: 2400,
-            height: 1080,
-            refresh_mhz: 120_000,
-            scale: 2.0,
-            phys_width_mm: 155,
-            phys_height_mm: 70,
-        },
-        true,
-    );
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(!events.surface_presented.load(Ordering::Acquire));
-    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
-
-    let sock = tokio::task::spawn_blocking(move || {
-        let mut ev_buf = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("display changed");
-        assert_eq!(
-            decode_header(&ev_buf[..n]).unwrap().0.op,
-            KMS_EVENT_DISPLAY_CHANGED
-        );
-
-        // Stale portrait commit before guest completes modeset must be paced, not presented.
-        let stale = make_single_plane_commit(2, 10, 1080, 2400);
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &stale, &[])
-                .0
-                .flags,
-            0
-        );
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("paced flip 2");
-        assert_eq!(
-            decode_header(&ev_buf[..n]).unwrap().0.op,
-            KMS_EVENT_FLIP_COMPLETE
-        );
-        sock
-    })
-    .await
-    .unwrap();
-    assert!(!events.surface_presented.load(Ordering::Acquire));
-    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 1);
-
-    // Matching landscape commit lifts the mode-match gate and presents immediately.
-    let _sock = tokio::task::spawn_blocking(move || {
-        let land = make_single_plane_commit(3, 20, 2400, 1080);
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 5, &land, &[])
-                .0
-                .flags,
-            0
-        );
-        let mut ev_buf = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("flip 3");
-        assert_eq!(
-            decode_header(&ev_buf[..n]).unwrap().0.op,
-            KMS_EVENT_FLIP_COMPLETE
-        );
-        sock
-    })
-    .await
-    .unwrap();
-    assert!(events.surface_presented.load(Ordering::Acquire));
-    assert_eq!(backend.submitted_scenes.lock().unwrap().len(), 2);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach() {
-    let dir = TestDir::new("kms-detached-pace");
-    let kms_sock = dir.0.join("kms");
-    let events = Arc::new(RecordedEvents::default());
-    let (senders, receivers) = KmsServer::prepare_channels();
-    let backend = Arc::new(MockBackend {
-        next_2d: AtomicU32::new(0x8000_0001),
-        open_cbs: Mutex::new(HashMap::new()),
-        uploaded_2d: Mutex::new(Vec::new()),
-        submitted_scenes: Mutex::new(Vec::new()),
-        on_frame_result: senders.frame_result_sender(),
-        on_vblank: senders.vblank_notifier(),
-    });
-    let server = KmsServer::start(
-        kms_sock.clone(),
-        Arc::clone(&backend) as Arc<dyn DisplayBackend>,
-        Arc::clone(&events) as Arc<dyn KmsEvents>,
-        KmsDisplayConfig {
-            width: 1080,
-            height: 2400,
-            refresh_mhz: 120_000,
-            scale: 2.0,
-            phys_width_mm: 70,
-            phys_height_mm: 155,
-        },
-        &DmabufFormatSet::default(),
-        receivers,
-        &tokio::runtime::Handle::current(),
-    )
-    .expect("start KmsServer");
-
-    // Server starts detached: an atomic commit must pace at DETACHED_PACE_PERIOD (~250ms),
-    // not 120 Hz (8.3ms), and re-attaching must wake the pending paced flip immediately.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let sock_path = kms_sock.clone();
-    let sock = tokio::task::spawn_blocking(move || {
-        let sock = connect_client(&sock_path).expect("connect kms");
-        let add = make_add_fb(
-            10,
-            KMS_BUF_KIND_VIRTGPU_RES,
-            0x300,
-            1080,
-            2400,
-            DRM_FORMAT_ABGR8888,
-            0,
-        );
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, add.as_bytes(), &[])
-                .0
-                .flags,
-            0
-        );
-
-        let commit = make_single_plane_commit(1, 10, 1080, 2400);
-
-        let t0 = std::time::Instant::now();
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 2, &commit, &[])
-                .0
-                .flags,
-            0
-        );
-        let mut ev_buf = vec![0u8; 4096];
-        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("detached flip 1");
-        let dt = t0.elapsed();
-        assert_eq!(
-            decode_header(&ev_buf[..n]).unwrap().0.op,
-            KMS_EVENT_FLIP_COMPLETE
-        );
-        assert!(
-            dt >= Duration::from_millis(180),
-            "detached flip fired too fast ({dt:?}); expected ~250ms pacing"
-        );
-
-        // Second detached commit: caller will re-attach after 30ms and expect immediate wake.
-        let commit2 = make_single_plane_commit(2, 10, 1080, 2400);
-        assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit2, &[])
-                .0
-                .flags,
-            0
-        );
-        sock
-    })
-    .await
-    .unwrap();
-
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let t_attach = std::time::Instant::now();
-    server.set_attached(true);
-
-    let wake_dt = tokio::task::spawn_blocking(move || {
-        let mut ev_buf = vec![0u8; 4096];
-        // Consume DISPLAY_CHANGED and FLIP_COMPLETE in whichever order they arrive.
-        let mut got_flip = false;
-        while !got_flip {
-            let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("post-attach ev");
-            if decode_header(&ev_buf[..n]).unwrap().0.op == KMS_EVENT_FLIP_COMPLETE {
-                got_flip = true;
-            }
-        }
-        t_attach.elapsed()
-    })
-    .await
-    .unwrap();
-    assert!(
-        wake_dt < Duration::from_millis(120),
-        "re-attach did not wake detached paced flip promptly ({wake_dt:?})"
-    );
     server.shutdown().await;
 }

@@ -120,7 +120,7 @@ class DisplayHostSmokeTest {
                     assertEquals(60_000, rsp.int)
                 }
 
-                // Verify AgentBridge protobuf stream delivers ImeState to NativeDisplayEvent.
+                // Verify AgentBridge P2P D-Bus (dev.asl.DisplayAgent1) delivers ReportImeState.
                 LocalSocket(LocalSocket.SOCKET_STREAM).use { agent ->
                     agent.connect(
                         LocalSocketAddress(
@@ -128,13 +128,8 @@ class DisplayHostSmokeTest {
                             LocalSocketAddress.Namespace.FILESYSTEM,
                         ),
                     )
-                    // GuestToHost { ime_state (field 1, len-delimited): ImeState { active=true (0x08 0x01), content_purpose=3 (0x30 0x03) } }
-                    val proto = byteArrayOf(0x0a, 0x04, 0x08, 0x01, 0x30, 0x03)
-                    val frame = ByteBuffer.allocate(4 + proto.size).order(ByteOrder.LITTLE_ENDIAN)
-                    frame.putInt(proto.size)
-                    frame.put(proto)
-                    agent.outputStream.write(frame.array())
-                    agent.outputStream.flush()
+                    agent.soTimeout = 5_000
+                    sendP2pDbusReportImeState(agent, contentPurpose = 3)
                 }
             }
 
@@ -149,6 +144,92 @@ class DisplayHostSmokeTest {
             texture.release()
             sockDir.deleteRecursively()
         }
+    }
+
+    private fun sendP2pDbusReportImeState(socket: LocalSocket, contentPurpose: Int) {
+        val out = socket.outputStream
+        val input = socket.inputStream
+        out.write("\u0000AUTH ANONYMOUS\r\n".toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val line = StringBuilder()
+        while (true) {
+            val ch = input.read()
+            assertTrue("unexpected EOF during D-Bus SASL handshake", ch >= 0)
+            line.append(ch.toChar())
+            if (line.endsWith("\r\n")) break
+        }
+        assertTrue("expected D-Bus SASL OK, got '$line'", line.startsWith("OK "))
+        out.write("BEGIN\r\n".toByteArray(Charsets.US_ASCII))
+        out.flush()
+
+        val body = ByteBuffer.allocate(52).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(1) // active = true
+            putInt(0) // align to 8 bytes for f64
+            putDouble(0.0) // cursor_x
+            putDouble(0.0) // cursor_y
+            putDouble(0.0) // cursor_w
+            putDouble(0.0) // cursor_h
+            putInt(contentPurpose)
+            putInt(0) // content_hint
+            putInt(0) // has_cursor_rect = false
+        }.array()
+
+        val fields = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun alignFields(n: Int) {
+            while (fields.position() % n != 0) fields.put(0)
+        }
+
+        fun putFieldString(code: Int, sigChar: Char, value: String) {
+            alignFields(8)
+            fields.put(code.toByte())
+            fields.put(1)
+            fields.put(sigChar.code.toByte())
+            fields.put(0)
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            if (sigChar == 'g') {
+                fields.put(bytes.size.toByte())
+            } else {
+                alignFields(4)
+                fields.putInt(bytes.size)
+            }
+            fields.put(bytes)
+            fields.put(0)
+        }
+        putFieldString(1, 'o', "/dev/asl/DisplayAgent")
+        putFieldString(2, 's', "dev.asl.DisplayAgent1")
+        putFieldString(3, 's', "ReportImeState")
+        putFieldString(8, 'g', "bdddduub")
+
+        val fieldsLen = fields.position()
+        val headerUnpadded = 16 + fieldsLen
+        val headerPad = (8 - headerUnpadded % 8) % 8
+        val msg = ByteBuffer.allocate(headerUnpadded + headerPad + body.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .apply {
+                put('l'.code.toByte()) // little-endian
+                put(1) // METHOD_CALL
+                put(0) // flags
+                put(1) // protocol version
+                putInt(body.size)
+                putInt(1) // serial
+                putInt(fieldsLen)
+                put(fields.array(), 0, fieldsLen)
+                repeat(headerPad) { put(0) }
+                put(body)
+            }
+            .array()
+        out.write(msg)
+        out.flush()
+        // Wait for the D-Bus METHOD_RETURN header (16 bytes) before closing the socket.
+        val replyHdr = ByteArray(16)
+        var read = 0
+        while (read < replyHdr.size) {
+            val n = input.read(replyHdr, read, replyHdr.size - read)
+            assertTrue("unexpected EOF waiting for ReportImeState reply", n > 0)
+            read += n
+        }
+        assertEquals("expected METHOD_RETURN (2)", 2, replyHdr[1].toInt())
     }
 
     private suspend fun attachNewSurface(

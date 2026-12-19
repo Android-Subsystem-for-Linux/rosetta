@@ -14,7 +14,6 @@ pub const TPM_MAX_PAYLOAD_SIZE: usize = 4096;
 #[async_trait::async_trait]
 pub trait TpmService: Send + Sync + 'static {
     async fn transmit(&self, cmd: Vec<u8>) -> asl_dbus::Result<Vec<u8>>;
-    async fn cancel(&self) -> asl_dbus::Result<()>;
     async fn snapshot(&self) -> asl_dbus::Result<Vec<u8>>;
     async fn restore(&self, blob: Vec<u8>) -> asl_dbus::Result<()>;
 }
@@ -51,10 +50,6 @@ impl TpmInterface {
     #[zbus(out_args("response"))]
     async fn transmit(&self, cmd: Vec<u8>) -> asl_dbus::Result<Vec<u8>> {
         self.svc().transmit(cmd).await
-    }
-
-    async fn cancel(&self) -> asl_dbus::Result<()> {
-        self.svc().cancel().await
     }
 
     #[zbus(out_args("blob"))]

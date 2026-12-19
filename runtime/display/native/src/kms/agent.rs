@@ -15,7 +15,8 @@ use asl_dbus_contracts::agent::{
 };
 use log::info;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use zbus::{Connection, object_server::SignalEmitter};
 
 use crate::util::MutexUnpoisonExt;
@@ -48,9 +49,26 @@ impl PresenceSet {
     }
 }
 
+enum AgentSignal {
+    ImeUpdate {
+        preedit_text: String,
+        commit_text: String,
+        clear_preedit: bool,
+        delete_before: u32,
+        delete_after: u32,
+    },
+    ClipboardSet {
+        mime_type: String,
+        data: Vec<u8>,
+        ack: oneshot::Sender<()>,
+    },
+    DisplayConfig(DisplayConfig),
+    ImeOcclusion(f32),
+}
+
 #[derive(Default)]
 struct AgentState {
-    clients: HashMap<u64, Connection>,
+    clients: HashMap<u64, mpsc::UnboundedSender<AgentSignal>>,
     ime_owner: Option<u64>,
     inhibit_clients: PresenceSet,
     output_mgr_clients: PresenceSet,
@@ -60,7 +78,7 @@ struct AgentState {
 }
 
 impl AgentState {
-    fn snapshot_conns(&self) -> Vec<Connection> {
+    fn snapshot_senders(&self) -> Vec<mpsc::UnboundedSender<AgentSignal>> {
         self.clients.values().cloned().collect()
     }
 }
@@ -72,6 +90,13 @@ struct AgentHandler {
     state: Arc<Mutex<AgentState>>,
     events: Arc<dyn KmsEvents>,
     on_output_manager: OutputManagerCallback,
+    rt: Handle,
+}
+
+struct AgentGuard {
+    client_id: u64,
+    signal_rx: Option<mpsc::UnboundedReceiver<AgentSignal>>,
+    pump_task: Option<JoinHandle<()>>,
 }
 
 struct AgentClient {
@@ -201,36 +226,54 @@ impl DisplayAgentService for AgentClient {
 
 impl ClientHandler for AgentHandler {
     type Iface = DisplayAgentInterface;
-    type Guard = u64;
+    type Guard = AgentGuard;
 
     fn on_accept(&self, _stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
         let client_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (signal_tx, signal_rx) = mpsc::unbounded_channel();
+        self.state
+            .lock_unpoison()
+            .clients
+            .insert(client_id, signal_tx);
         let svc = Arc::new(AgentClient {
             client_id,
             state: Arc::clone(&self.state),
             events: Arc::clone(&self.events),
             on_output_manager: Arc::clone(&self.on_output_manager),
         });
-        (DisplayAgentInterface::new(svc), client_id)
+        (
+            DisplayAgentInterface::new(svc),
+            AgentGuard {
+                client_id,
+                signal_rx: Some(signal_rx),
+                pump_task: None,
+            },
+        )
     }
 
-    fn on_connected(&self, client_id: &mut Self::Guard, conn: Connection) {
-        self.state.lock_unpoison().clients.insert(*client_id, conn);
+    fn on_connected(&self, guard: &mut Self::Guard, conn: Connection) {
+        if let Some(rx) = guard.signal_rx.take() {
+            guard.pump_task = Some(self.rt.spawn(run_agent_signal_pump(conn, rx)));
+        }
     }
 
-    fn on_disconnected(&self, client_id: Self::Guard) {
+    fn on_disconnected(&self, mut guard: Self::Guard) {
+        if let Some(task) = guard.pump_task.take() {
+            task.abort();
+        }
+        let client_id = guard.client_id;
         let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets) = {
-            let mut guard = self.state.lock_unpoison();
-            guard.clients.remove(&client_id);
-            let clear_ime = if guard.ime_owner == Some(client_id) {
-                guard.ime_owner = None;
+            let mut st = self.state.lock_unpoison();
+            st.clients.remove(&client_id);
+            let clear_ime = if st.ime_owner == Some(client_id) {
+                st.ime_owner = None;
                 true
             } else {
                 false
             };
-            let clear_inhibit = guard.inhibit_clients.remove_cleared(client_id);
-            let clear_output_mgr = guard.output_mgr_clients.remove_cleared(client_id);
-            let clear_ime_insets = guard.ime_insets_clients.remove_cleared(client_id);
+            let clear_inhibit = st.inhibit_clients.remove_cleared(client_id);
+            let clear_output_mgr = st.output_mgr_clients.remove_cleared(client_id);
+            let clear_ime_insets = st.ime_insets_clients.remove_cleared(client_id);
             (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets)
         };
         if clear_ime {
@@ -249,9 +292,60 @@ impl ClientHandler for AgentHandler {
     }
 }
 
+async fn run_agent_signal_pump(conn: Connection, mut rx: mpsc::UnboundedReceiver<AgentSignal>) {
+    let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) else {
+        return;
+    };
+    while let Some(sig) = rx.recv().await {
+        let res = match sig {
+            AgentSignal::ImeUpdate {
+                preedit_text,
+                commit_text,
+                clear_preedit,
+                delete_before,
+                delete_after,
+            } => {
+                DisplayAgentInterface::ime_update(
+                    &emitter,
+                    preedit_text,
+                    commit_text,
+                    clear_preedit,
+                    delete_before,
+                    delete_after,
+                )
+                .await
+            }
+            AgentSignal::ClipboardSet {
+                mime_type,
+                data,
+                ack,
+            } => {
+                let r = DisplayAgentInterface::clipboard_set(&emitter, mime_type, data).await;
+                let _ = ack.send(());
+                r
+            }
+            AgentSignal::DisplayConfig(cfg) => {
+                DisplayAgentInterface::display_config(
+                    &emitter,
+                    cfg.width,
+                    cfg.height,
+                    cfg.refresh_mhz,
+                    f64::from(cfg.scale),
+                )
+                .await
+            }
+            AgentSignal::ImeOcclusion(clamped) => {
+                DisplayAgentInterface::ime_occlusion(&emitter, f64::from(clamped)).await
+            }
+        };
+        if res.is_err() {
+            break;
+        }
+    }
+}
+
 pub struct AgentBridge {
     state: Arc<Mutex<AgentState>>,
-    rt: Handle,
     server: Mutex<Option<P2pDbusServer>>,
 }
 
@@ -268,6 +362,7 @@ impl AgentBridge {
             state: Arc::clone(&state),
             events,
             on_output_manager,
+            rt: handle.clone(),
         });
         let display_path = socket_path.display().to_string();
         let server = P2pDbusServer::start(
@@ -281,23 +376,29 @@ impl AgentBridge {
         info!("AgentBridge P2P D-Bus listening on {display_path}");
         Ok(Self {
             state,
-            rt: handle.clone(),
             server: Mutex::new(Some(server)),
         })
     }
 
     pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let conns = self.state.lock_unpoison().snapshot_conns();
+        let senders = self.state.lock_unpoison().snapshot_senders();
+        let mut acks = Vec::with_capacity(senders.len());
+        for tx in senders {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            if tx
+                .send(AgentSignal::ClipboardSet {
+                    mime_type: mime_type.clone(),
+                    data: data.clone(),
+                    ack: ack_tx,
+                })
+                .is_ok()
+            {
+                acks.push(ack_rx);
+            }
+        }
         let _ = tokio::time::timeout(CLIPBOARD_FLUSH_TIMEOUT, async move {
-            for conn in conns {
-                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
-                    let _ = DisplayAgentInterface::clipboard_set(
-                        &emitter,
-                        mime_type.clone(),
-                        data.clone(),
-                    )
-                    .await;
-                }
+            for ack in acks {
+                let _ = ack.await;
             }
         })
         .await;
@@ -305,30 +406,24 @@ impl AgentBridge {
 
     pub fn send_ime_commit(
         &self,
-        preedit_text: String,
-        commit_text: String,
+        preedit_text: &str,
+        commit_text: &str,
         clear_preedit: bool,
         delete_before: i32,
         delete_after: i32,
     ) {
-        let conns = self.state.lock_unpoison().snapshot_conns();
+        let senders = self.state.lock_unpoison().snapshot_senders();
         let del_before = delete_before.max(0) as u32;
         let del_after = delete_after.max(0) as u32;
-        self.rt.spawn(async move {
-            for conn in conns {
-                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
-                    let _ = DisplayAgentInterface::ime_update(
-                        &emitter,
-                        preedit_text.clone(),
-                        commit_text.clone(),
-                        clear_preedit,
-                        del_before,
-                        del_after,
-                    )
-                    .await;
-                }
-            }
-        });
+        for tx in senders {
+            let _ = tx.send(AgentSignal::ImeUpdate {
+                preedit_text: preedit_text.to_string(),
+                commit_text: commit_text.to_string(),
+                clear_preedit,
+                delete_before: del_before,
+                delete_after: del_after,
+            });
+        }
     }
 
     pub fn set_display_config(&self, width: u32, height: u32, refresh_mhz: u32, scale: f32) {
@@ -338,25 +433,14 @@ impl AgentBridge {
             refresh_mhz: refresh_mhz.max(1_000),
             scale: if scale > 0.0 { scale } else { 1.0 },
         };
-        let conns = {
+        let senders = {
             let mut guard = self.state.lock_unpoison();
             guard.last_display_config = Some(cfg);
-            guard.snapshot_conns()
+            guard.snapshot_senders()
         };
-        self.rt.spawn(async move {
-            for conn in conns {
-                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
-                    let _ = DisplayAgentInterface::display_config(
-                        &emitter,
-                        cfg.width,
-                        cfg.height,
-                        cfg.refresh_mhz,
-                        f64::from(cfg.scale),
-                    )
-                    .await;
-                }
-            }
-        });
+        for tx in senders {
+            let _ = tx.send(AgentSignal::DisplayConfig(cfg));
+        }
     }
 
     pub fn set_ime_occlusion(&self, bottom_fraction: f32) {
@@ -365,22 +449,17 @@ impl AgentBridge {
         } else {
             0.0
         };
-        let conns = {
+        let senders = {
             let mut guard = self.state.lock_unpoison();
             if (guard.last_ime_occlusion - clamped).abs() < 1e-4 {
                 return;
             }
             guard.last_ime_occlusion = clamped;
-            guard.snapshot_conns()
+            guard.snapshot_senders()
         };
-        self.rt.spawn(async move {
-            for conn in conns {
-                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
-                    let _ =
-                        DisplayAgentInterface::ime_occlusion(&emitter, f64::from(clamped)).await;
-                }
-            }
-        });
+        for tx in senders {
+            let _ = tx.send(AgentSignal::ImeOcclusion(clamped));
+        }
     }
 
     pub async fn shutdown(&self) {

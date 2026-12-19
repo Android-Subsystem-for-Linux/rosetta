@@ -3,12 +3,13 @@
 
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use tokio::{
@@ -100,10 +101,11 @@ impl P2pDbusServer {
         }
         let _ = fs::remove_file(&socket_path);
         let std_listener = std::os::unix::net::UnixListener::bind(&socket_path)?;
-        let _ = fs::set_permissions(
+        fs::set_permissions(
             &socket_path,
             fs::Permissions::from_mode(auth_mode.socket_mode()),
-        );
+        )?;
+        let expected_uid = fs::metadata(&socket_path)?.uid();
         std_listener.set_nonblocking(true)?;
 
         let _enter = rt.enter();
@@ -112,6 +114,7 @@ impl P2pDbusServer {
         let handle = rt.spawn(accept_loop(
             listener,
             auth_mode,
+            expected_uid,
             object_path,
             stop_rx,
             handler,
@@ -138,7 +141,21 @@ impl P2pDbusServer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(handle) = task {
-            let _ = handle.await;
+            // Abort the accept loop if the caller cancels `shutdown()` (e.g. via timeout)
+            // so `accept_loop` cannot remain detached holding `Arc<H>`.
+            struct AbortOnDrop(Option<JoinHandle<()>>);
+            impl Drop for AbortOnDrop {
+                fn drop(&mut self) {
+                    if let Some(h) = self.0.take() {
+                        h.abort();
+                    }
+                }
+            }
+            let mut guard = AbortOnDrop(Some(handle));
+            if let Some(h) = guard.0.as_mut() {
+                let _ = h.await;
+            }
+            guard.0 = None;
         }
         self.remove_socket_once();
     }
@@ -153,13 +170,32 @@ impl P2pDbusServer {
 impl Drop for P2pDbusServer {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(true);
+        if let Some(handle) = self
+            .accept_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
         self.remove_socket_once();
     }
+}
+
+fn is_transient_accept_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+    ) || matches!(err.raw_os_error(), Some(12 | 23 | 24 | 105))
 }
 
 async fn accept_loop<H: ClientHandler>(
     listener: UnixListener,
     auth_mode: AuthMode,
+    expected_uid: u32,
     object_path: &'static str,
     mut stop_rx: watch::Receiver<bool>,
     handler: Arc<H>,
@@ -174,7 +210,22 @@ async fn accept_loop<H: ClientHandler>(
                 Ok((stream, _)) => {
                     let h = Arc::clone(&handler);
                     let stop = stop_rx.clone();
-                    conns.spawn(serve_client(stream, auth_mode, object_path, stop, h));
+                    conns.spawn(serve_client(
+                        stream,
+                        auth_mode,
+                        expected_uid,
+                        object_path,
+                        stop,
+                        h,
+                    ));
+                }
+                Err(err) if is_transient_accept_error(&err) => {
+                    log::warn!("asl_dbus: transient accept error on {object_path}: {err}");
+                    tokio::select! {
+                        biased;
+                        _ = stop_rx.changed() => break,
+                        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
                 }
                 Err(err) => {
                     log::warn!("asl_dbus: accept on {object_path} failed: {err}");
@@ -189,14 +240,31 @@ async fn accept_loop<H: ClientHandler>(
 async fn serve_client<H: ClientHandler>(
     stream: UnixStream,
     auth_mode: AuthMode,
+    expected_uid: u32,
     object_path: &'static str,
     mut stop_rx: watch::Receiver<bool>,
     handler: Arc<H>,
 ) {
-    let peer_pid = stream
-        .peer_cred()
-        .ok()
-        .and_then(|cred| cred.pid())
+    let cred = match stream.peer_cred() {
+        Ok(c) => Some(c),
+        Err(err) if auth_mode == AuthMode::External => {
+            log::warn!("asl_dbus: peer_cred on {object_path} failed: {err}");
+            return;
+        }
+        Err(_) => None,
+    };
+    if auth_mode == AuthMode::External
+        && let Some(ref c) = cred
+        && c.uid() != expected_uid
+    {
+        log::warn!(
+            "asl_dbus: rejecting peer uid {} on {object_path} (expected {expected_uid})",
+            c.uid()
+        );
+        return;
+    }
+    let peer_pid = cred
+        .and_then(|c| c.pid())
         .and_then(|pid| u32::try_from(pid).ok());
     let Ok(std_stream) = stream.into_std() else {
         return;
@@ -210,11 +278,15 @@ async fn serve_client<H: ClientHandler>(
 
     let conn = tokio::select! {
         biased;
-        _ = stop_rx.changed() => return,
+        _ = stop_rx.changed() => {
+            handler.on_disconnected_async(guard).await;
+            return;
+        }
         res = builder.build() => match res {
             Ok(c) => c,
             Err(err) => {
                 log::warn!("asl_dbus: P2P handshake on {object_path} failed: {err}");
+                handler.on_disconnected_async(guard).await;
                 return;
             }
         },

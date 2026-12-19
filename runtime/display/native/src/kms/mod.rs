@@ -11,7 +11,11 @@ pub mod server;
 mod state;
 
 #[cfg(test)]
+mod agent_input_tests;
+#[cfg(test)]
 mod ahb_tests;
+#[cfg(test)]
+mod orientation_tests;
 #[cfg(test)]
 mod tests;
 

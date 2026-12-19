@@ -3,6 +3,7 @@
 //! + `Preview` HW zero-copy AHB pool).
 
 pub(crate) mod client;
+mod dbus_service;
 pub mod hw_pool;
 #[cfg(target_os = "android")]
 mod hw_worker;

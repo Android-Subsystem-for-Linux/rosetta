@@ -112,6 +112,9 @@ pub fn errno_with_msg(errno: Errno, msg: impl Into<String>) -> ErrnoError {
 
 /// Converts a [`std::io::Error`] into a portable Linux `dev.asl.Error.<ERRNO_NAME>`.
 pub fn io_err_to_dbus(err: &std::io::Error) -> ErrnoError {
+    if let Some(code) = err.raw_os_error().filter(|&c| c > 0) {
+        return ErrnoError::new(Errno::new(code), err.to_string());
+    }
     use std::io::ErrorKind;
     let errno = match err.kind() {
         ErrorKind::NotConnected | ErrorKind::NotFound => Errno::ENOENT,
@@ -119,7 +122,7 @@ pub fn io_err_to_dbus(err: &std::io::Error) -> ErrnoError {
         ErrorKind::PermissionDenied => Errno::EACCES,
         ErrorKind::InvalidInput | ErrorKind::InvalidData => Errno::EINVAL,
         ErrorKind::OutOfMemory => Errno::ENOMEM,
-        ErrorKind::AlreadyExists => Errno::EBUSY,
+        ErrorKind::AlreadyExists => Errno::EEXIST,
         ErrorKind::WouldBlock => Errno::EAGAIN,
         ErrorKind::TimedOut => Errno::ETIMEDOUT,
         ErrorKind::Unsupported => Errno::EOPNOTSUPP,
@@ -147,12 +150,17 @@ pub fn dbus_err_to_errno(err: &zbus::Error) -> Option<Errno> {
 fn name_to_errno_map() -> &'static HashMap<&'static str, Errno> {
     static MAP: OnceLock<HashMap<&'static str, Errno>> = OnceLock::new();
     MAP.get_or_init(|| {
-        (1..=255)
+        let mut map: HashMap<&'static str, Errno> = (1..=255)
             .filter_map(|n| {
                 let e = Errno::new(n);
                 e.name().map(|sym| (sym, e))
             })
-            .collect()
+            .collect();
+        // Standard Linux POSIX aliases sharing numeric errno codes.
+        map.entry("EWOULDBLOCK").or_insert(Errno::EAGAIN);
+        map.entry("EDEADLOCK").or_insert(Errno::EDEADLK);
+        map.entry("ENOTSUP").or_insert(Errno::EOPNOTSUPP);
+        map
     })
 }
 
@@ -170,28 +178,4 @@ pub fn vec_to_opt_fd(mut fds: Vec<ZbusOwnedFd>) -> Result<Option<OwnedFd>> {
         ));
     }
     Ok(fds.pop().map(OwnedFd::from))
-}
-
-/// Extracts an optional FD referenced by `idx` (`-1` = none, `>= 0` = index into `fds`).
-/// Consumes the slot so each FD is owned by at most one consumer.
-pub fn resolve_indexed_fd(fds: &mut [Option<OwnedFd>], idx: i32) -> Result<Option<OwnedFd>> {
-    if idx < 0 {
-        return Ok(None);
-    }
-    let len = fds.len();
-    let slot = usize::try_from(idx)
-        .ok()
-        .and_then(|i| fds.get_mut(i))
-        .ok_or_else(|| {
-            errno_with_msg(
-                Errno::EINVAL,
-                format!("fd index {idx} out of range (len={len})"),
-            )
-        })?;
-    slot.take().map(Some).ok_or_else(|| {
-        errno_with_msg(
-            Errno::EINVAL,
-            format!("fd index {idx} referenced more than once"),
-        )
-    })
 }

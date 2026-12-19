@@ -89,7 +89,7 @@ func (d *EncoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 	if err != nil {
 		return nil, err
 	}
-	rawCaps, err := client.queryEncCaps()
+	rawCaps, err := client.queryEncCaps(ctx)
 	if err != nil {
 		client.close()
 		return nil, err

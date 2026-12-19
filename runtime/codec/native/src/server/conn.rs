@@ -338,10 +338,10 @@ impl CodecService for CodecClientService {
 
     async fn enc_queue_capture(&self, cap_index: u32) -> asl_dbus::Result<()> {
         let enc = self.instances.lock().await.active_encoder.clone();
-        if let Some(enc) = enc {
-            let _ = enc.queue_capture(cap_index);
-        }
-        Ok(())
+        let Some(enc) = enc else {
+            return Err(errno_to_dbus(Errno::EINVAL));
+        };
+        status_to_dbus(enc.queue_capture(cap_index))
     }
 
     async fn enc_set_params(
@@ -508,10 +508,10 @@ async fn emit_signal(emitter: &SignalEmitter<'_>, sig: CodecSignal) -> zbus::Res
                 p.fourcc,
                 p.pts_us,
                 p.flags,
-                vec![p.width, p.height, p.stride_y, p.stride_uv, p.uv_offset],
-                vec![p.crop_left, p.crop_top, p.crop_width, p.crop_height],
-                vec![p.color.standard, p.color.transfer, p.color.range],
-                vec![p.pool_id, p.buf_id, p.generation],
+                (p.width, p.height, p.stride_y, p.stride_uv, p.uv_offset),
+                (p.crop_left, p.crop_top, p.crop_width, p.crop_height),
+                (p.color.standard, p.color.transfer, p.color.range),
+                (p.pool_id, p.buf_id, p.generation),
                 opt_fd_to_vec(fence),
             )
             .await

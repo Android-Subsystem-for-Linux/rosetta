@@ -70,10 +70,8 @@ impl CameraHost for InteropCameraHost {
     async fn stop_stream(&self, _camera_index: u32, _mode: u32) {}
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() {
-    let sock_path = PathBuf::from(std::env::args().nth(1).expect("socket path arg"));
-    let devices = vec![NativeCameraDeviceInfo {
+fn default_interop_devices() -> Vec<NativeCameraDeviceInfo> {
+    vec![NativeCameraDeviceInfo {
         camera_index: 0,
         facing: CAM_FACING_BACK,
         sensor_orientation: 90,
@@ -95,12 +93,56 @@ async fn main() {
                 max_fps: 30,
             },
         ],
-    }];
+    }]
+}
 
+fn run_command_loop(srv: &CameraServer<InteropAhbTransport>) {
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        match line.trim() {
+            "PUSH_CPU_FRAME" => {
+                let y = vec![0x55u8; 640 * 480];
+                let u = vec![0x80u8; 320 * 240];
+                let v = vec![0x90u8; 320 * 240];
+                srv.on_cpu_frame(
+                    NativeCpuFrameMeta {
+                        camera_index: 0,
+                        stride_y: 640,
+                        stride_u: 320,
+                        stride_v: 320,
+                        uv_pixel_stride: 1,
+                        src_width: 640,
+                        src_height: 480,
+                        rotation_deg: 0,
+                        mirror_h: false,
+                        timestamp_ns: 987_654_321,
+                    },
+                    &y,
+                    &u,
+                    &v,
+                );
+            }
+            "PUSH_EACCES" => {
+                srv.report_stream_error(
+                    0,
+                    0,
+                    CameraError::PermissionDenied {
+                        reason: "revoked".to_owned(),
+                    },
+                );
+            }
+            "QUIT" => break,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() {
+    let sock_path = PathBuf::from(std::env::args().nth(1).expect("socket path arg"));
     let srv = Arc::new(
         CameraServer::start(
             sock_path,
-            devices,
+            default_interop_devices(),
             Arc::new(InteropCameraHost),
             Arc::new(InteropAhbTransport),
             Arc::new(InteropHwFactory),
@@ -111,46 +153,6 @@ async fn main() {
     let _ = io::stdout().flush();
 
     let srv_cmd = Arc::clone(&srv);
-    let _ = tokio::task::spawn_blocking(move || {
-        for line in io::stdin().lock().lines().map_while(Result::ok) {
-            match line.trim() {
-                "PUSH_CPU_FRAME" => {
-                    let y = vec![0x55u8; 640 * 480];
-                    let u = vec![0x80u8; 320 * 240];
-                    let v = vec![0x90u8; 320 * 240];
-                    srv_cmd.on_cpu_frame(
-                        NativeCpuFrameMeta {
-                            camera_index: 0,
-                            stride_y: 640,
-                            stride_u: 320,
-                            stride_v: 320,
-                            uv_pixel_stride: 1,
-                            src_width: 640,
-                            src_height: 480,
-                            rotation_deg: 0,
-                            mirror_h: false,
-                            timestamp_ns: 987_654_321,
-                        },
-                        &y,
-                        &u,
-                        &v,
-                    );
-                }
-                "PUSH_EACCES" => {
-                    srv_cmd.report_stream_error(
-                        0,
-                        0,
-                        CameraError::PermissionDenied {
-                            reason: "revoked".to_owned(),
-                        },
-                    );
-                }
-                "QUIT" => break,
-                _ => {}
-            }
-        }
-    })
-    .await;
-
+    let _ = tokio::task::spawn_blocking(move || run_command_loop(&srv_cmd)).await;
     srv.shutdown().await;
 }

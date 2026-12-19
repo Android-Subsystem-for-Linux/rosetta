@@ -11,7 +11,7 @@ name = "asl_dbus"
 [dependencies]
 log = "0.4"
 syscalls = { version = "0.8.1", default-features = false }
-tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
 
 [dev-dependencies]

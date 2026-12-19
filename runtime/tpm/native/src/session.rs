@@ -279,11 +279,6 @@ impl TpmService for TpmDbusService {
             .transmit(&cmd)
     }
 
-    async fn cancel(&self) -> asl_dbus::Result<()> {
-        TpmInstance::cancel_current_command();
-        Ok(())
-    }
-
     async fn snapshot(&self) -> asl_dbus::Result<Vec<u8>> {
         self.state
             .lock()
@@ -478,9 +473,6 @@ mod tests {
             .await
             .expect("leave-running transmit");
         assert_eq!(response_code(&body2), Some(0));
-
-        // Cancel succeeds without disrupting the server.
-        proxy_a.cancel().await.expect("cancel A");
 
         drop(proxy_a);
         server_a.close();

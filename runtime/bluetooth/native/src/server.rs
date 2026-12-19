@@ -21,7 +21,7 @@ use crate::{
         MGMT_DEV_FOUND_NOT_CONNECTABLE, MGMT_EV_DEVICE_FOUND, MGMT_EV_DEVICE_UNPAIRED,
         MGMT_EV_DISCOVERING, MGMT_EV_NEW_SETTINGS, encode_addr, encode_device_found,
     },
-    session::{AdapterState, SessionState},
+    session::{AdapterState, BtSignal, SessionState},
     types::{
         ADDR_TYPE_LE_PUBLIC, BluetoothHost, DEFAULT_CONTROLLER_NAME, NativeAdapterInfo,
         NativeDeviceFound, NativeGattServerRequest, lock_unpoison, parse_bdaddr, read_unpoison,
@@ -209,10 +209,6 @@ impl BluetoothServer {
             st.local_att_probing = true;
             lid
         };
-        let Some(conn) = session.connection() else {
-            lock_unpoison(&session.inner).local_att_probing = false;
-            return;
-        };
         let token = self.alloc_id();
         lock_unpoison(&self.pending_accepts).insert(
             token,
@@ -221,19 +217,16 @@ impl BluetoothServer {
             },
         );
         let bd = self.controller_bdaddr().to_vec();
-        self.rt.spawn(async move {
-            if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                let _ = BluetoothInterface::incoming(
-                    &emitter,
-                    listener_id,
-                    token,
-                    bd,
-                    ADDR_TYPE_LE_PUBLIC,
-                    517,
-                )
-                .await;
-            }
-        });
+        if !session.send_signal(BtSignal::Incoming {
+            listener_id,
+            token,
+            peer_bdaddr: bd,
+            peer_addr_type: ADDR_TYPE_LE_PUBLIC,
+            mtu: 517,
+        }) {
+            lock_unpoison(&self.pending_accepts).remove(&token);
+            lock_unpoison(&session.inner).local_att_probing = false;
+        }
     }
 
     pub fn push_adapter_changed(&self, info: &NativeAdapterInfo) {
@@ -254,14 +247,12 @@ impl BluetoothServer {
                 let new_s = SessionState::current_settings_locked(&st, info);
                 (old_s, new_s, st.active_conns.len() as u16)
             };
-            if let Some(conn) = s.connection() {
-                let (bd, flags, cnt) = self.adapter.snapshot(conn_count);
-                self.rt.spawn(async move {
-                    if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                        let _ = BluetoothInterface::adapter_changed(&emitter, bd, flags, cnt).await;
-                    }
-                });
-            }
+            let (bd, flags, cnt) = self.adapter.snapshot(conn_count);
+            s.send_signal(BtSignal::AdapterChanged {
+                bdaddr: bd,
+                flags,
+                conn_count: cnt,
+            });
             if new_settings != old_settings {
                 s.broadcast_mgmt_critical(MGMT_EV_NEW_SETTINGS, &new_settings.to_le_bytes());
             }
@@ -385,9 +376,6 @@ impl BluetoothServer {
         let Some(session) = self.get_session(&session_id) else {
             return;
         };
-        let Some(conn) = session.connection() else {
-            return;
-        };
         let peer_bdaddr = parse_bdaddr(peer_address).unwrap_or([0; 6]);
         let mtu_u16 = mtu.min(u32::from(u16::MAX)) as u16;
         let token = self.alloc_id();
@@ -401,19 +389,15 @@ impl BluetoothServer {
                 peer_addr_type,
             },
         );
-        self.rt.spawn(async move {
-            if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                let _ = BluetoothInterface::incoming(
-                    &emitter,
-                    listener_id,
-                    token,
-                    peer_bdaddr.to_vec(),
-                    peer_addr_type,
-                    mtu_u16,
-                )
-                .await;
-            }
-        });
+        if !session.send_signal(BtSignal::Incoming {
+            listener_id,
+            token,
+            peer_bdaddr: peer_bdaddr.to_vec(),
+            peer_addr_type,
+            mtu: mtu_u16,
+        }) {
+            lock_unpoison(&self.pending_accepts).remove(&token);
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -432,29 +416,87 @@ impl BluetoothServer {
     }
 }
 
+struct BtClientGuard {
+    session: Arc<SessionState>,
+    signal_rx: Option<tokio::sync::mpsc::UnboundedReceiver<BtSignal>>,
+    pump_task: Option<tokio::task::JoinHandle<()>>,
+}
+
 struct BtClientHandler(Arc<BluetoothServer>);
 
 impl ClientHandler for BtClientHandler {
     type Iface = BluetoothInterface;
-    type Guard = Arc<SessionState>;
+    type Guard = BtClientGuard;
 
     fn on_accept(&self, stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
         let session_id = format!("s-{}", self.0.alloc_id());
-        let session = SessionState::new(session_id, &self.0.adapter_info());
+        let (session, signal_rx) = SessionState::new(session_id, &self.0.adapter_info());
+        // Register before handshake completes so immediate post-handshake RPCs (e.g. Listen)
+        // never race ahead of session visibility.
+        self.0.register_session(Arc::clone(&session));
         let svc = Arc::new(BtSession {
             server: Arc::clone(&self.0),
             session: Arc::clone(&session),
             stop_rx,
         });
-        (BluetoothInterface::new(svc), session)
+        (
+            BluetoothInterface::new(svc),
+            BtClientGuard {
+                session,
+                signal_rx: Some(signal_rx),
+                pump_task: None,
+            },
+        )
     }
 
-    fn on_connected(&self, session: &mut Self::Guard, conn: Connection) {
-        session.set_connection(conn);
-        self.0.register_session(Arc::clone(session));
+    fn on_connected(&self, guard: &mut Self::Guard, conn: Connection) {
+        if let Some(rx) = guard.signal_rx.take() {
+            guard.pump_task = Some(self.0.rt.spawn(run_bt_signal_pump(conn, rx)));
+        }
     }
 
-    fn on_disconnected(&self, session: Self::Guard) {
-        self.0.unregister_session(&session.id);
+    fn on_disconnected(&self, mut guard: Self::Guard) {
+        if let Some(task) = guard.pump_task.take() {
+            task.abort();
+        }
+        self.0.unregister_session(&guard.session.id);
+    }
+}
+
+async fn run_bt_signal_pump(
+    conn: Connection,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<BtSignal>,
+) {
+    let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) else {
+        return;
+    };
+    while let Some(sig) = rx.recv().await {
+        let res = match sig {
+            BtSignal::AdapterChanged {
+                bdaddr,
+                flags,
+                conn_count,
+            } => BluetoothInterface::adapter_changed(&emitter, bdaddr, flags, conn_count).await,
+            BtSignal::Incoming {
+                listener_id,
+                token,
+                peer_bdaddr,
+                peer_addr_type,
+                mtu,
+            } => {
+                BluetoothInterface::incoming(
+                    &emitter,
+                    listener_id,
+                    token,
+                    peer_bdaddr,
+                    peer_addr_type,
+                    mtu,
+                )
+                .await
+            }
+        };
+        if res.is_err() {
+            break;
+        }
     }
 }

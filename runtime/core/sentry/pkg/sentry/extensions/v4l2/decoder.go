@@ -84,7 +84,7 @@ func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 	if err != nil {
 		return nil, err
 	}
-	caps, err := client.queryCaps()
+	caps, err := client.queryCaps(ctx)
 	if err != nil {
 		client.close()
 		return nil, err

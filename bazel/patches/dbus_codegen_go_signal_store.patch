@@ -1,0 +1,28 @@
+--- a/printer/printer.go
++++ b/printer/printer.go
+@@ -103,20 +103,16 @@
+ 		if len(signal.Body) < {{len $signal.Args}} {
+ 			return nil, fmt.Errorf("signal has %v args rather than the expected {{len $signal.Args}}", len(signal.Body))
+ 		}
+-{{- range $i, $argument := $signal.Args}}
+-		v{{$i}}, ok := signal.Body[{{$i}}].({{$argument.Type}})
+-		if !ok {
+-			return nil, fmt.Errorf("prop .{{argName $argument "v" $i true}} is %T, not {{$argument.Type}}", signal.Body[{{$i}}])
++		body := &{{signalBodyType $iface $signal}}{}
++{{- if $signal.Args}}
++		if err := dbus.Store(signal.Body[:{{len $signal.Args}}]{{range $i, $argument := $signal.Args}}, &body.{{argName $argument "v" $i true}}{{end}}); err != nil {
++			return nil, fmt.Errorf("decode %s: %w", signal.Name, err)
+ 		}
+ {{- end}}
+ 		return &{{signalType $iface $signal}}{
+ 			sender: signal.Sender,
+ 			Path:   signal.Path,
+-			Body: &{{signalBodyType $iface $signal}}{
+-{{- range $i, $argument := $signal.Args}}
+-				{{argName $argument "v" $i true}}: v{{$i}},
+-{{- end}}
+-			},
++			Body:   body,
+ 		}, nil
+ {{- end}}
+ {{- end}}

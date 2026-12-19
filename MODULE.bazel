@@ -821,6 +821,11 @@ go_deps.gazelle_override(
 )
 go_deps.module_override(
     patch_strip = 1,
+    patches = ["//bazel/patches:dbus_codegen_go_signal_store.patch"],
+    path = "github.com/amenzhinsky/dbus-codegen-go",
+)
+go_deps.module_override(
+    patch_strip = 1,
     patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
     path = "github.com/godbus/dbus/v5",
 )

@@ -93,6 +93,7 @@ internal class CameraSessionHost private constructor(
     private var cameraProvider: ProcessCameraProvider? = null
     private var fgsLease: ActiveFgsLease? = null
     private var orientationListener: OrientationEventListener? = null
+    private var closed = false
 
     val isIdle: Boolean
         get() = idleFlag.get()
@@ -132,6 +133,9 @@ internal class CameraSessionHost private constructor(
         height: UInt,
         surfaceWindow: ULong,
     ) {
+        if (closed) {
+            throw CameraException.Io("camera host closed")
+        }
         val camera = camerasByIndex[cameraIndex]
             ?: throw CameraException.NoDevice("unknown camera $cameraIndex")
         if (!hasCameraPermission()) {
@@ -317,7 +321,10 @@ internal class CameraSessionHost private constructor(
         val preview = Preview.Builder()
             .setResolutionSelector(selector)
             .build()
-        preview.setSurfaceProvider(CAMERA_EXECUTOR) { request ->
+        // Run SurfaceProvider on Main so nativeWindowToSurface is strictly serialized with
+        // CameraX unbind() and activeFlag clearing, preventing ANativeWindow* use-after-free.
+        val mainExecutor = ContextCompat.getMainExecutor(appContext)
+        preview.setSurfaceProvider(mainExecutor) { request ->
             if (!activeFlag.get() || surfaceWindow == 0uL) {
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
@@ -329,15 +336,15 @@ internal class CameraSessionHost private constructor(
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
             }
-            request.provideSurface(surface, CAMERA_EXECUTOR) { surface.release() }
+            request.provideSurface(surface, mainExecutor) { surface.release() }
         }
         return preview
     }
 
     private suspend fun handleStopStreamLocked(cameraIndex: UInt, mode: UInt) {
         val removed = activeBindings.remove(BindingKey(cameraIndex, mode)) ?: return
-        removed.active.set(false)
-        withContext(Dispatchers.Main.immediate) {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            removed.active.set(false)
             val provider = cameraProvider
             if (activeBindings.isEmpty()) {
                 provider?.unbindAll()
@@ -360,11 +367,12 @@ internal class CameraSessionHost private constructor(
     }
 
     private suspend fun teardownAllBindingsLocked() {
-        for (binding in activeBindings.values) {
-            binding.active.set(false)
-        }
+        val removed = activeBindings.values.toList()
         activeBindings.clear()
-        withContext(Dispatchers.Main.immediate) {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            for (binding in removed) {
+                binding.active.set(false)
+            }
             cameraProvider?.unbindAll()
             stopOrientationTracking()
         }
@@ -409,8 +417,8 @@ internal class CameraSessionHost private constructor(
         return true
     }
 
-    private suspend fun releaseFgsLease() {
-        val active = fgsLease ?: return
+    private suspend fun releaseFgsLease() = withContext(NonCancellable) {
+        val active = fgsLease ?: return@withContext
         fgsLease = null
         active.lease.release()
     }
@@ -487,9 +495,13 @@ internal class CameraSessionHost private constructor(
 
     suspend fun close() = withContext(NonCancellable) {
         val session = sessionRef.getAndSet(null)
+        // Unbind CameraX on Main before NativeCameraSession.shutdown() can drop ANativeWindow*.
+        lifecycleMutex.withLock {
+            closed = true
+            teardownAllBindingsLocked()
+        }
         session?.shutdown()
         scope.coroutineContext.job.cancelAndJoin()
-        lifecycleMutex.withLock { teardownAllBindingsLocked() }
         session?.close()
     }
 

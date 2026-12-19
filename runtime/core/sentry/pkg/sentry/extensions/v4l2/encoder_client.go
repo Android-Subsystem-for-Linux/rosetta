@@ -10,8 +10,8 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
 
-func (c *codecClient) queryEncCaps() ([]encCap, error) {
-	raw, err := c.proxy.EncQueryCaps(stdcontext.Background())
+func (c *codecClient) queryEncCaps(ctx stdcontext.Context) ([]encCap, error) {
+	raw, err := c.proxy.EncQueryCaps(ctx)
 	if err != nil {
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}

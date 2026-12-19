@@ -53,6 +53,18 @@ type Server struct {
 	wg     sync.WaitGroup
 }
 
+// ShortTempDir creates a short temporary directory suitable for AF_UNIX socket
+// paths so Android sandboxes (whose TMPDIR is long) stay below UNIX_PATH_MAX (108).
+func ShortTempDir(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "d")
+	if err != nil {
+		t.Fatalf("ShortTempDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // Start binds sockPath as a P2P D-Bus Unix stream server and registers t.Cleanup.
 func Start(t *testing.T, sockPath string, handler Handler) *Server {
 	t.Helper()
@@ -314,11 +326,14 @@ func readMessage(uconn *net.UnixConn) (*dbus.Message, []int, error) {
 	if err := readUnixExact(uconn, frame[16:], &fds); err != nil {
 		return nil, fds, err
 	}
-	msg, err := dbus.DecodeMessageWithFDs(bytes.NewReader(frame), fds)
+	decodeFDs := fds
+	if decodeFDs == nil {
+		decodeFDs = []int{}
+	}
+	msg, err := dbus.DecodeMessageWithFDs(bytes.NewReader(frame), decodeFDs)
 	if err != nil {
 		return nil, fds, err
 	}
-	resolveMessageFDs(msg, fds)
 	return msg, fds, nil
 }
 
@@ -347,23 +362,4 @@ func readUnixExact(uconn *net.UnixConn, dst []byte, fds *[]int) error {
 		}
 	}
 	return nil
-}
-
-func resolveMessageFDs(msg *dbus.Message, fds []int) {
-	for i, v := range msg.Body {
-		switch idx := v.(type) {
-		case dbus.UnixFDIndex:
-			if int(idx) < len(fds) {
-				msg.Body[i] = dbus.UnixFD(fds[idx])
-			}
-		case []dbus.UnixFDIndex:
-			out := make([]dbus.UnixFD, len(idx))
-			for k, j := range idx {
-				if int(j) < len(fds) {
-					out[k] = dbus.UnixFD(fds[j])
-				}
-			}
-			msg.Body[i] = out
-		}
-	}
 }

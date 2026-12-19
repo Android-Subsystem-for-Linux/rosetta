@@ -88,26 +88,24 @@ func (s *mockCameraServer) handleDbus(conn *dbusmock.Conn, _, member string, bod
 		return nil, nil
 	case "QueueSlot":
 		slotIdx, _ := body[0].(uint32)
-		go func() {
-			_ = conn.Emit(
-				dbus.ObjectPath("/dev/asl/Camera"),
-				"dev.asl.Camera1",
-				"FrameReady",
-				slotIdx,
-				uint32(640*480*3/2),
-				uint32(640),
-				uint32(480),
-				uint32(640),
-				uint32(640),
-				uint32(640*480),
-				uint32(1),
-				int64(1_000_000_000),
-				uint64(100),
-				uint64(200),
-				uint64(1),
-				[]dbus.UnixFD{},
-			)
-		}()
+		_ = conn.Emit(
+			dbus.ObjectPath("/dev/asl/Camera"),
+			"dev.asl.Camera1",
+			"FrameReady",
+			slotIdx,
+			uint32(640*480*3/2),
+			uint32(640),
+			uint32(480),
+			uint32(640),
+			uint32(640),
+			uint32(640*480),
+			uint32(1),
+			int64(1_000_000_000),
+			uint64(100),
+			uint64(200),
+			uint64(1),
+			[]dbus.UnixFD{},
+		)
 		return nil, nil
 	case "LeaseSlot":
 		s.mu.Lock()
@@ -120,8 +118,8 @@ func (s *mockCameraServer) handleDbus(conn *dbusmock.Conn, _, member string, bod
 }
 
 func TestV4L2HeadlessCodecAndCameraNodes(t *testing.T) {
-	codecSock := filepath.Join(t.TempDir(), "video")
-	camSock := filepath.Join(t.TempDir(), "camera")
+	codecSock := filepath.Join(dbusmock.ShortTempDir(t), "video")
+	camSock := filepath.Join(dbusmock.ShortTempDir(t), "camera")
 	vidSrv := startMockVideoServer(t, codecSock, true, true)
 	camSrv := startMockCameraServer(t, camSock)
 
@@ -192,7 +190,7 @@ func openCameraAndExportHWFrame(
 	t.Helper()
 	camFD, err := r.Kernel.VFS().OpenAt(task, r.TaskCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/dev/video0"),
-	}, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	}, &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_NONBLOCK})
 	if err != nil {
 		t.Fatalf("open /dev/video0: %v", err)
 	}
@@ -223,7 +221,9 @@ func openCameraAndExportHWFrame(
 
 	clear(buf[argOff : argOff+88])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], 1)
-	invokeIoctl(t, task, camFD, mem, testV4L2DQBuf, testAddr(argOff))
+	if err := invokeV4L2DQBufNonBlock(t, task, camFD, mem, testAddr(argOff)); err != nil {
+		t.Fatalf("camera DQBUF failed: %v", err)
+	}
 	return camFD, camExpNum, camExpFile
 }
 
@@ -238,7 +238,7 @@ func encodeExportedCameraFrame(
 	t.Helper()
 	encFD, err := r.Kernel.VFS().OpenAt(task, r.TaskCreds, &vfs.PathOperation{
 		Root: root, Start: root, Path: fspath.Parse("/dev/video33"),
-	}, &vfs.OpenOptions{Flags: linux.O_RDWR})
+	}, &vfs.OpenOptions{Flags: linux.O_RDWR | linux.O_NONBLOCK})
 	if err != nil {
 		t.Fatalf("open /dev/video33: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 	// Part A: host exposes 0 decoders & 0 encoders -> boots silently with no
 	// /dev/video32 or /dev/video33 and no LIBVA_* env even with virtgpu.
 	gpuSrv := startMockKumquatServerWithCaps(t, true, false)
-	emptySock := filepath.Join(t.TempDir(), "empty-video")
+	emptySock := filepath.Join(dbusmock.ShortTempDir(t), "empty-video")
 	startMockVideoServer(t, emptySock, false, false)
 
 	r, ctx, root, _ := stageTestRuntime(
@@ -316,7 +316,7 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 	}
 
 	// Part B: EnsureSingleton spawns a missing codec socket on demand during boot.
-	lazySock := filepath.Join(t.TempDir(), "lazy-video")
+	lazySock := filepath.Join(dbusmock.ShortTempDir(t), "lazy-video")
 	var woken atomic.Int32
 	rootfs := t.TempDir()
 	spec := &specs.Spec{

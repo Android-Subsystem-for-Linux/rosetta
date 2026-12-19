@@ -188,11 +188,10 @@ func dialCodecClient(
 			return nil
 		}
 	}
-	conn, err := hostdev.DialP2pDbus(stdcontext.Background(), socketPath, heal)
+	conn, err := hostdev.DialP2pDbusWithConnCtx(ctx, stdcontext.Background(), socketPath, heal)
 	if err != nil {
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	_ = ctx
 	c := &codecClient{
 		conn:    conn,
 		proxy:   NewCodec1(conn.Object(InterfaceCodec1, codecObjectPath)),
@@ -216,11 +215,11 @@ func ProbeCodec(ctx stdcontext.Context, socketPath string, ensureHost EnsureHost
 	}
 	defer client.close()
 
-	decCaps, err := client.queryCaps()
+	decCaps, err := client.queryCaps(ctx)
 	if err != nil {
 		return CodecProbeResult{}, err
 	}
-	encCaps, err := client.queryEncCaps()
+	encCaps, err := client.queryEncCaps(ctx)
 	if err != nil {
 		return CodecProbeResult{}, err
 	}
@@ -249,6 +248,7 @@ func (c *codecClient) signalLoop(sigCh <-chan *dbus.Signal) {
 	for sig := range sigCh {
 		parsed, err := LookupSignal(sig)
 		if err != nil {
+			hostdev.CloseSignalFDs(sig)
 			continue
 		}
 		c.dispatchSignal(parsed)
@@ -316,7 +316,7 @@ func (c *codecClient) notifyFatal(err error) {
 
 func (c *codecClient) dispatchOutputReady(body *Codec1OutputReadySignalBody) {
 	fenceFD, err := hostdev.TakeOptUnixFD(body.Fence)
-	if c.decSink == nil || err != nil || len(body.Dims) < 5 || len(body.Crop) < 4 || len(body.Color) < 3 || len(body.Ahb) < 3 {
+	if c.decSink == nil || err != nil {
 		if fenceFD >= 0 {
 			hostdev.CloseFDs([]int{fenceFD})
 		}
@@ -325,25 +325,25 @@ func (c *codecClient) dispatchOutputReady(body *Codec1OutputReadySignalBody) {
 	c.decSink.onOutputReady(outputReadyEvent{
 		capIndex:    body.CapIndex,
 		frameHandle: body.FrameHandle,
-		width:       body.Dims[0],
-		height:      body.Dims[1],
-		strideY:     body.Dims[2],
-		strideUV:    body.Dims[3],
-		uvOffset:    body.Dims[4],
+		width:       body.Dims.V0,
+		height:      body.Dims.V1,
+		strideY:     body.Dims.V2,
+		strideUV:    body.Dims.V3,
+		uvOffset:    body.Dims.V4,
 		fourcc:      body.Fourcc,
 		ptsUs:       body.PtsUs,
 		flags:       body.Flags,
-		cropLeft:    body.Crop[0],
-		cropTop:     body.Crop[1],
-		cropWidth:   body.Crop[2],
-		cropHeight:  body.Crop[3],
-		colorStd:    body.Color[0],
-		colorXfer:   body.Color[1],
-		colorRange:  body.Color[2],
+		cropLeft:    body.Crop.V0,
+		cropTop:     body.Crop.V1,
+		cropWidth:   body.Crop.V2,
+		cropHeight:  body.Crop.V3,
+		colorStd:    body.Color.V0,
+		colorXfer:   body.Color.V1,
+		colorRange:  body.Color.V2,
 		fenceFD:     fenceFD,
-		poolID:      body.Ahb[0],
-		bufID:       body.Ahb[1],
-		generation:  body.Ahb[2],
+		poolID:      body.Ahb.V0,
+		bufID:       body.Ahb.V1,
+		generation:  body.Ahb.V2,
 	})
 }
 
@@ -358,8 +358,8 @@ func (c *codecClient) dispatchEncInputDone(body *Codec1EncInputDoneSignalBody) {
 	c.encSink.onEncInputDone(body.BufIndex, body.Status, fenceFD)
 }
 
-func (c *codecClient) queryCaps() ([]codecCap, error) {
-	raw, err := c.proxy.QueryCaps(stdcontext.Background())
+func (c *codecClient) queryCaps(ctx stdcontext.Context) ([]codecCap, error) {
+	raw, err := c.proxy.QueryCaps(ctx)
 	if err != nil {
 		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
