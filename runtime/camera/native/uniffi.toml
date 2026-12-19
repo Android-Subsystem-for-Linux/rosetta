@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.camera.bindings"
+cdylib_name = "asl.camera"
+android = true
+android_cleaner = true

@@ -8,6 +8,7 @@ load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:erofs_image.bzl", "erofs_image")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
+load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
@@ -99,7 +100,7 @@ aar_import(
     ],
 )
 
-_APP_DEPS = [
+_APP_FEATURE_DEPS = [
     ":haze_android",
     ":haze_blur_android",
     "//contracts/parcel/display",
@@ -112,6 +113,8 @@ _APP_DEPS = [
     "//framework/startup/hilt",
     "//runtime/audio/android",
     "//runtime/bluetooth/android",
+    "//runtime/camera/android",
+    "//runtime/codec/android",
     "//runtime/core/android",
     "//runtime/display/android",
     "//runtime/display/android:activity_uniffi",
@@ -140,6 +143,16 @@ _APP_DEPS = [
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
+
+merged_fgs_manifest(
+    name = "boss_fgs_manifest",
+    base_types = ["specialUse"],
+    custom_package = "com.github.asl.rosetta.fgs_manifest",
+    service = "com.github.asl.process.BossService",
+    deps = _APP_FEATURE_DEPS,
+)
+
+_APP_DEPS = [":boss_fgs_manifest"] + _APP_FEATURE_DEPS
 
 splash_portraits_res(
     name = "splash_portraits",
@@ -303,6 +316,8 @@ _NATIVE_LIBS = {
     "//framework/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
     "//framework/zstd:libzstd_so": "arm64-v8a/libzstd.so",
     "//runtime/audio/native:libasl_audio_so": "arm64-v8a/libasl.audio.so",
+    "//runtime/camera/native:libasl_camera_so": "arm64-v8a/libasl.camera.so",
+    "//runtime/codec/native:libasl_codec_so": "arm64-v8a/libasl.codec.so",
     "//runtime/display/activity-native:asl_activity_so": "arm64-v8a/libasl.display.activity.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
     "//runtime/display/native:asl_display_so": "arm64-v8a/libasl.display.so",
@@ -321,6 +336,7 @@ erofs_image(
         "run/xdg",
     ],
     layers = {
+        "//guest/codec:payload": "opt/codec",
         "//guest/glibc:payload": "opt/glibc",
         "//guest/graphics:payload": "opt/graphics",
         "//guest/init:payload": "opt/init",
@@ -523,24 +539,30 @@ pack_apk(
 apk_audit_test(
     name = "rosetta_debug_audit_test",
     apk = ":rosetta_debug",
+    fgs_manifests = [":boss_fgs_manifest_info"],
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
         "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
+        "lib/arm64-v8a/libimage_processing_util_jni.so",
+        "lib/arm64-v8a/libsurface_util_jni.so",
     ],
 )
 
 apk_audit_test(
     name = "rosetta_release_audit_test",
     apk = ":rosetta_release",
+    fgs_manifests = [":boss_fgs_manifest_info"],
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
         "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
+        "lib/arm64-v8a/libimage_processing_util_jni.so",
+        "lib/arm64-v8a/libsurface_util_jni.so",
     ],
 )
 
@@ -552,6 +574,8 @@ aab_audit_test(
         "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
+        "base/lib/arm64-v8a/libimage_processing_util_jni.so",
+        "base/lib/arm64-v8a/libsurface_util_jni.so",
     ],
 )
 
@@ -563,6 +587,8 @@ aab_audit_test(
         "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
+        "base/lib/arm64-v8a/libimage_processing_util_jni.so",
+        "base/lib/arm64-v8a/libsurface_util_jni.so",
     ],
 )
 

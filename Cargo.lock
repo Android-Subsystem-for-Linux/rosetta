@@ -7,6 +7,7 @@ name = "abi-codegen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asl-abi-camera",
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-shim",
@@ -140,6 +141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-abi-camera"
+version = "0.1.0"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "asl-abi-input"
 version = "0.1.0"
 dependencies = [
@@ -212,6 +220,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-camera"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "asl-abi-camera",
+ "asl-libyuv",
+ "asl-media",
+ "asl-ndk-compat",
+ "libc",
+ "log",
+ "ndk-sys",
+ "rustix",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-codec"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "asl-abi-video",
+ "asl-libyuv",
+ "asl-media",
+ "asl-ndk-compat",
+ "libc",
+ "log",
+ "ndk",
+ "ndk-sys",
+ "rustix",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "zerocopy",
+]
+
+[[package]]
 name = "asl-display"
 version = "0.1.0"
 dependencies = [
@@ -220,9 +267,9 @@ dependencies = [
  "asl-abi-agent",
  "asl-abi-input",
  "asl-abi-kms",
- "asl-abi-video",
  "asl-adrenotools",
  "asl-libyuv",
+ "asl-media",
  "asl-ndk-compat",
  "bindgen",
  "libc",
@@ -329,6 +376,19 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "rust-build-support",
+]
+
+[[package]]
+name = "asl-media"
+version = "0.1.0"
+dependencies = [
+ "asl-libyuv",
+ "asl-ndk-compat",
+ "libc",
+ "log",
+ "ndk-sys",
+ "rustix",
+ "tokio",
 ]
 
 [[package]]

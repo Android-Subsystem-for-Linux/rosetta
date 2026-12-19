@@ -101,15 +101,16 @@ flowchart TB
 | [x64 兼容层（Box64 + xta64 + `/dev/shim`）](subsystems/execution/x64-compat.md) | `binfmt` 引导、Box64 ELF 装载/库包装、跨 ISA 调用与 `/dev/shim` 执行接口 |
 | [x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流/延迟标志、整数、内存序与原子、SSE/x87 浮点与 SIMD 向量 |
 
-### 3.7 图形、桌面、视频与音频（`subsystems/media/`，5 篇）
+### 3.7 图形、桌面、视频、摄像头与音频（`subsystems/media/`，6 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayTrade`、独占虚拟 DRM/KMS、4 节点 `evdev`、多线程 Kumquat GPU 与 Tier 1/2 原生呈现 |
+| [图形与媒体总体架构](subsystems/media/architecture.md) | `DisplayTrade`、独占虚拟 DRM/KMS、4 节点 `evdev`、多线程 Kumquat GPU、跨进程 AHB 池与 Tier 1/2 原生呈现 |
 | [原生桌面、输入法与剪贴板接入](subsystems/media/wayland.md) | 虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent`（Phosh / Plasma Mobile / GNOME Shell / XIM）与桌面会话 |
 | [客体渲染栈](subsystems/media/rendering.md) | `libasl.graphics.{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、Box64 x64 隔离与静态 TLS 门禁 |
-| [硬件视频解码](subsystems/media/video.md) | `VideoServer`、Android `MediaCodec` + `AImageReader` 零拷贝管线与客体 V4L2/VA-API 驱动 |
-| [音频系统](subsystems/media/audio.md) | `AudioTrade` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track 与焦点状态机 |
+| [硬件视频编解码](subsystems/media/video.md) | 独立 `CodecTrade`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与 `guest/codec/vaapi` |
+| [摄像头子系统](subsystems/media/camera.md) | 独立 `CameraTrade`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
+| [音频系统](subsystems/media/audio.md) | `AudioTrade` 常驻进程、嵌入式 PulseAudio 17.0、Oboe/AAudio Fast Track 输出（`asl_output`）与麦克风采集（`asl_input`） |
 
 ### 3.8 宿主机开发者工具（`subsystems/devtools/`，2 篇）
 
