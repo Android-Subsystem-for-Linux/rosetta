@@ -33,18 +33,6 @@ rust_binary(
     deps = [":asl_dbus_contracts"],
 )
 
-rust_binary(
-    name = "dbus_introspect_smoke",
-    testonly = True,
-    srcs = ["src/bin/dbus_introspect_smoke.rs"],
-    edition = "2024",
-    deps = [
-        ":asl_dbus_contracts",
-        "//framework/dbus:asl_dbus",
-        "@crates//:zbus",
-    ],
-)
-
 rust_test(
     name = "dbus_contracts_test",
     crate = ":asl_dbus_contracts",
@@ -56,7 +44,6 @@ rust_clippy_test(
         ":asl_dbus_contracts",
         ":dbus_contracts_test",
         ":dbus_introspect",
-        ":dbus_introspect_smoke",
     ],
 )
 

@@ -21,7 +21,7 @@ flowchart TB
     DecNode & EncNode --> V4L2
     V4L2 <--> Broker
     subgraph Host["3. Android CodecTrade（runtime/codec，libasl.codec.so）"]
-        Srv["CodecServer（&lt;dataDir&gt;/run/codec/video SEQPACKET）"]
+        Srv["CodecServer（&lt;dataDir&gt;/run/codec/video P2P D-Bus dev.asl.Codec1）"]
         Dec["Java VideoDecoderHost（MediaCodec + MediaImageReader）"]
         Enc["Rust NDK AMediaCodec 编码器（每实例独立 GL 工作线程）"]
         Store["LocalFrameStore（同进程 0 跳转码）"]

@@ -5,7 +5,7 @@
 ## 模块边界
 
 - `runtime/tpm/android`（包 `com.github.asl.sys.tpm`）只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与 `//contracts/parcel/{process,tpm}`，以 `@AutoService(TradeFactory::class)` 注册命名子工种 `TradeKey("tpm")`（`TpmTrade`），并以 `@AutoService(TpmContainerCleaner::class)` 注册容器销毁清理钩子（`TpmContainerCleanerImpl`），**不依赖** `//runtime/core/android` 或 `//app`。移除 `//runtime/tpm/android` 后，未开启 `dev.asl.tpm=true` 的容器与 Boss 保持原行为。
-- `runtime/tpm/native`（Rust，`libasl.tpm.so`）消费 `//contracts/abi/tpm` 与 `//framework/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），使用同步 UniFFI 0.33（零 Tokio）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
+- `runtime/tpm/native`（Rust，`libasl.tpm.so`）消费 `//framework/dbus`、`//contracts/dbus` 与 `//framework/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus 接口 `dev.asl.Tpm1`（`/dev/asl/Tpm`），使用同步 UniFFI 0.33（内部单线程 Tokio 承载 D-Bus 连接）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
 
 ## 关键不变量
 

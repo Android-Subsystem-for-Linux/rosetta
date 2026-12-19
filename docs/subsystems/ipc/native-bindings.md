@@ -88,7 +88,7 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 | `framework/foundation/native`（`libasl.foundation.so`） | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 供 `framework/foundation` 懒加载；`&[u8]`/`&mut [u8]` 零拷贝、`MmapGuard`、`OwnedFd` 与进程本地 `eventfd` 协同 `poll` 阻塞等待 |
 | `runtime/core/shim`（`libasl.core.shim.so`，`ExecutorTrade`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `filesUpdated` / `oneway setProcessName` / `oneway setProcessPriority` | `ExecutorTrade` 经 `LibBinderNdk.toJavaBinder` 转为 `IBinder`；Sentry 经 `fromJavaBinder` 交 Go `BpExecutor` 独占接管并挂 `AIBinder_linkToDeath`。入参 FD 经 `dup_borrowed` 接管独立 `OwnedFd` |
 | `runtime/display/client/native`（`libasl.display.client.so`，前台显示客户端） | 同步 UniFFI + `DisplayActivity` `android_main`：直接生成 `com.github.asl.sys.display.client.DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport` / `CursorSpan` / `SafeInsets` / `TouchMode` / `TouchVisual` / `GestureFeedback` / `DisplayInputEvent`），由 `runtime/display/client/android` 以 `DisplayActivity` 与 `DisplayClient` 闭环宿主表面、连接、剪贴板与事件流 | 独立 `ALooper` 线程处理原生触控/按键/`GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `DisplayTrade` 的 `InputHub` |
-| `runtime/tpm/native`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`read`/`write`/`encryptSnapshot`/`decryptSnapshot`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），Rust 同步会话线程经 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
+| `runtime/tpm/native`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`read`/`write`/`encryptSnapshot`/`decryptSnapshot`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus 服务，经同步 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
 
 ### Tokio 异步导出（5 个库，`async_runtime = "tokio"`）
 
@@ -98,23 +98,42 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 | `runtime/bluetooth/native`（`libasl.bluetooth.so`，`BluetoothTrade`） | `NativeBluetoothSession`（`open`/`push*`/`activeSessionCount`/`shutdown`）、`NativeStreamHandle`（`recv`/`send`/`closeStream`）与异步回调接口 `BluetoothHost` | `bt.sock` P2P D-Bus（`dev.asl.Bluetooth1`，`zbus 6.7.0` + `SCM_RIGHTS` `SOCK_SEQPACKET`）与 MGMT/SDP/BLE AD/流中继运行在 Tokio；全部 BlueZ 5.88 LGPL 对象（`libbluez_shared.so`）严格运行在唯一 `asl-bt-reactor` 线程，原生 Unix FD 不越界至 Kotlin，见[虚拟蓝牙](../devices/bluetooth.md) |
 | `runtime/display/native`（`libasl.display.so`，`DisplayTrade`） | `NativeDisplaySession`：`open`、`gpuInfo`、`openInputChannel`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`updateSafeInsets`、`setViewport`、`setImeOcclusion`、`setClipboard`、`nextDisplayEvent`、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传 Kotlin，见[显示架构](../display/architecture.md) |
 | `runtime/codec/native`（`libasl.codec.so`，`CodecTrade`） | `NativeCodecSession`：`open`、`isIdle`、`nextCodecEvent`、`nextVideoCommand`、`videoFillInputBuffer`、`videoCompleteCommand`、`videoOn{Input,Output,FormatChanged,Error}`、`videoHostClosed`、`shutdown` | 异步解码命令与回调复用 `CodecTrade` 独占进程 `QueuedWork`，`videoFillInputBuffer` 经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 Rust NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/video.md) |
-| `runtime/camera/native`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`nextCommand`、`completeCommand`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`hostClosed`、`activeStreamCount`、`shutdown`；回调 `CameraPermissionCallbacks` | CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
+| `runtime/camera/native`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`activeStreamCount`、`shutdown`；异步回调接口 `CameraHost`（`hasCameraPermission`、`startStream`、`stopStream`） | P2P D-Bus（`dev.asl.Camera1`）与多路扇出运行在 Tokio，经 UniFFI 0.33 异步 foreign trait `CameraHost` 直调 Kotlin 启停流；CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
 
 除轻量的 `libasl.foundation.so`（不引入 `android_logger`，全部错误经强类型 UniFFI 异常上抛）外，其余业务 Rust 原生库在加载时均初始化 Android logcat 后端，不经回调回传日志。UniFFI 错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 通过 `ndk::ScopedAStatus`（`EX_SECURITY`/`EX_ILLEGAL_ARGUMENT`/`EX_ILLEGAL_STATE`）回传明确状态。
 
 ---
 
-## Protobuf 契约与多语言生成
+## P2P D-Bus 控制面契约（`contracts/dbus/`）
+
+非实时跨进程控制面统一使用无 `dbus-daemon` 的点对点 D-Bus（`AF_UNIX SOCK_STREAM` + SASL `EXTERNAL` 同 UID 鉴权 + 原生 `SCM_RIGHTS` FD 传递），以 `contracts/dbus/`（Rust `zbus 6.7.0` `#[zbus::interface]`）为唯一契约定义源：
+
+- **Rust 服务端与客户端**：共用 `//framework/dbus`（`P2pDbusServer`、`PeerCred`、`syscalls::Errno` ↔ `dev.asl.Error.<NAME>` 双向映射）；Rust 客户端直接消费 `#[zbus::interface(proxy(...))]` 自动生成的强类型代理。
+- **Go 客户端（Sentry）**：构建期由 `//contracts/dbus:dbus_introspect` 从 `zbus` trait 直接导出标准 freedesktop Introspection XML（零手写 XML），交通用 Bazel 规则 `//bazel/rules:dbus_go.bzl` 驱动上游 `dbus-codegen-go` 生成强类型 `godbus/dbus/v5` 客户端与信号解码器，由 `hostdev.DialP2pDbus` / `DbusErrToErrno` / `TakeUnixFD*` 统一管理鉴权、单例自愈与 `FD_CLOEXEC`。
+
+| 接口与对象路径 | 消费双端 | 说明 |
+|---|---|---|
+| `dev.asl.Bluetooth1`（`/dev/asl/Bluetooth`） | Sentry `extensions/bluetooth` ↔ `BluetoothTrade` | 控制器管理与流建链控制面；实际 MGMT/ATT/RFCOMM/L2CAP 数据通道由 `SCM_RIGHTS` 传递 `SOCK_SEQPACKET` FD |
+| `dev.asl.DisplayAgent1`（`/dev/asl/DisplayAgent`） | 客体 `asl-guest-agent` ↔ `DisplayTrade` `AgentBridge` | 输入法、光标/遮挡、双向剪贴板、输出管理、软键盘开关与防休眠 |
+| `dev.asl.Tpm1`（`/dev/asl/Tpm`） | Sentry `extensions/vtpm` ↔ `TpmTrade` | TPM 2.0 原始帧透传及 `memfd` 热快照/恢复 |
+| `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `extensions/v4l2` ↔ `CameraTrade` | 虚拟摄像头列表、流启停、帧就绪与错误信号、跨进程 AHB 池注册 |
+| `dev.asl.Codec1`（`/dev/asl/Codec`） | Sentry `extensions/v4l2` ↔ `CodecTrade` | `/dev/video32` 解码与 `/dev/video33` 编码控制、码流/帧队列与 AHB 池化交付 |
+
+60/120 Hz 实时显示与渲染数据面（`KmsServer` 逐帧扫描输出、`InputHub` `evdev` 直投、`Kumquat` 3D 渲染环、`AhbPool` 侧通道）保留二进制 `SOCK_SEQPACKET`：真机 A-B-A 对照实测显示，将 `KmsServer` 迁至 D-Bus 会引入 `+0.35–1.10 ms` 逐帧回退（超过 0.3 ms 性能门禁），因此 `KmsServer` 保持 `contracts/abi/kms`。
+
+---
+
+## Protobuf 与二进制 ABI 契约
 
 所有跨语言 Protobuf schema 统一放在 `contracts/proto/asl/`；Go、JVM、Python（`devtools/cli`）与 Rust 全部由 Bazel 从同一来源在输出树中生成，源码树零落盘，仓库亦无 `.pb.cc` 生成物。
 
 ### 二进制 ABI 契约与代码生成工具
 
-跨组件二进制/线协议 ABI 统一维护在 `contracts/abi/{shim,hosted,netring,executor,kms,video,camera,input,agent,tpm}/`（共 **10 套**），由专用代码生成工具或跨进程共享模块在构建期单向同步：
+跨组件二进制/线协议 ABI 统一维护在 `contracts/abi/{shim,hosted,netring,executor,kms,input}/`（共 **6 套**），由专用代码生成工具在构建期单向同步：
 
 - **Go ↔ Kotlin**：`tools/gobind-bazel` + `tools/goexport` 驱动绑定并生成 `goasync` 协程适配器；
 - **Rust ↔ Kotlin**：`tools/uniffi-bindgen` 驱动 9 个宿主原生 Rust 库生成私有 Kotlin 绑定；
-- **Go ↔ Rust 二进制 ABI**：`tools/hosted-abi` 从 `contracts/abi/hosted`（Go 源）生成 Rust 常量与偏移核对；`tools/abi-codegen` 从 `contracts/abi/{shim,kms,video,camera,input,tpm}`（Rust 源）生成 Go 常量与结构体；`contracts/abi/agent` 统一承载 `agent.proto` 的 Rust 帧编解码供 `display/native` 与 `guest/graphics/agent` 共享。
+- **Go ↔ Rust 二进制 ABI**：`tools/hosted-abi` 从 `contracts/abi/hosted`（Go 源）生成 Rust 常量与偏移核对；`tools/abi-codegen` 从 `contracts/abi/{shim,kms,input}`（Rust 源）生成 Go 常量与结构体。
 
 ```mermaid
 flowchart TB
@@ -126,20 +145,19 @@ flowchart TB
     BazelGo --> Core["runtime/core/sentry<br/>sentry · engine"]
     BazelJvm --> AndroidConsumers["runtime/core/android<br/>devtools/android"]
     BazelPy --> DevTools["devtools/cli<br/>Cosmo Python Fat APE"]
-    Prost --> Rust["foundation/native · core/shim<br/>contracts/abi/agent → display/native · guest/graphics/agent"]
+    Prost --> Rust["foundation/native · core/shim"]
 ```
 
 - **Go（`runtime/core/sentry`）**：Bazel 通过 `//bazel/rules:go_proto.bzl` 直接调用固定版本 `protoc`、`protoc-gen-go` 与 `protoc-gen-go-grpc` 生成 Go 代码喂给 `rules_go`。
 - **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/android` 与 `//devtools/android` 消费。
 - **Python（`devtools/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
-- **Rust**：`framework/foundation/native`、`runtime/core/shim` 与 `contracts/abi/agent`（经 `//tools/rust-build-support` 供 `runtime/display/native` 与 `guest/graphics/agent` 共享）的 `build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
+- **Rust**：`framework/foundation/native` 与 `runtime/core/shim` 的 `build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
 
 工具版本分别由 [MODULE.bazel](../../../MODULE.bazel)、[bazel/toolchains/android_versions.bzl](../../../bazel/toolchains/android_versions.bzl)、[Cargo.lock](../../../Cargo.lock) 与 [uv.lock](../../../uv.lock) 固定。
 
 | schema（位于 `contracts/proto/asl/`） | 消费端与职责 |
 |---|---|
 | `devtools/edge.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`DevToolsEdge` 双向流与 `runsc`/`display` 命令帧，见[启动握手与流协议](../devtools/protocol.md) |
-| `display/agent.proto` | Rust（`contracts/abi/agent`，`runtime/display/native` ↔ `guest/graphics/agent`）；`GuestToHost` / `HostToGuest` 协议（剪贴板、IME 光标与遮挡、手动软键盘开关、输出管理与防休眠），见[原生桌面与输入法接入](../display/desktop.md) |
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |
 | `hosted/stream.proto` | Go / Rust（`framework/foundation/native`）；[`SharedReadableChannel`/`SharedWritableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) 的 `SOCK_SEQPACKET` 控制帧 |
 | `hosted/trace.proto` | Go / JVM / Python；gVisor seccheck 事件会话配置 |

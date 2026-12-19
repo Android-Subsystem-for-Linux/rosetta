@@ -63,7 +63,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Oboe 1.11.2](https://github.com/google/oboe/releases/tag/1.11.2) 归档（`@oboe` + `bazel/patches/oboe.patch` + `bazel/overlays/oboe.BUILD.bazel`）编译独立 16 KB 对齐的 `liboboe.so`，由 `framework/oboe/`（`src/{lib.rs,bridge.{hpp,cc}}`）经 `cxx.rs`（`#[cxx::bridge]`）对接 Rust，无需维护第三方 Rust wrapper fork。升级 Oboe 时，更新 `MODULE.bazel` 版本并核对 `bazel/patches/oboe.patch`，再验证回调并发、格式协商与设备关闭。
 
-客体桌面会话代理 `asl-guest-agent`（`guest/graphics/agent/`）以纯 Rust 消费上游 `wayland-client`、`wayland-protocols{,-wlr,-misc}`、`zbus`、`x11rb`、`xim`、`prost` 与 `tokio`，运行在容器内部对接未修改原生桌面合成器（Phosh / Plasma Mobile / GNOME Shell）与 Xwayland，不引入额外 C 依赖或上游 fork。
+客体桌面会话代理 `asl-guest-agent`（`guest/graphics/agent/`）以纯 Rust 消费上游 `wayland-client`、`wayland-protocols{,-wlr,-misc}`、`zbus`、`x11rb`、`xim` 与 `tokio`，运行在容器内部对接未修改原生桌面合成器（Phosh / Plasma Mobile / GNOME Shell）与 Xwayland，不引入额外 C 依赖或上游 fork。
 
 ## Android 音频发布材料
 

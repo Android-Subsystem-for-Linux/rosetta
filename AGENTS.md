@@ -37,7 +37,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display,tpm}/`；跨组件二进制/线协议 ABI 只在 `contracts/abi/{shim,hosted,netring,executor,kms,video,camera,input,agent,tpm}/`；`decorfs/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
+- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display,tpm}/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{shim,hosted,netring,executor,kms,input}/`；`decorfs/` 的存储布局只归 Go 的 decorfs（`runtime/core/sentry/`）；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
 
 ### 构建与依赖
 

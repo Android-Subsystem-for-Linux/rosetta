@@ -21,9 +21,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * On-demand shared top-level camera bridge (`dev.asl.camera=true`) serving Sentry `/dev/video0..N`
- * clients over `<dataDir>/run/camera/camera` (`SOCK_SEQPACKET`). Startup only caches read-only
- * `CameraManager` metadata and never initializes CameraX or opens Android camera hardware until a
- * client invokes `VIDIOC_STREAMON`.
+ * clients over `<dataDir>/run/camera/camera` (P2P D-Bus `dev.asl.Camera1`). Startup only caches
+ * read-only `CameraManager` metadata and never initializes CameraX or opens Android camera hardware
+ * until a client invokes `VIDIOC_STREAMON`.
  */
 class CameraTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     Trade<EmptyArgument, CameraControl>(arguments, environment) {

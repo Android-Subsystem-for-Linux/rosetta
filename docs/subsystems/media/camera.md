@@ -16,7 +16,7 @@ flowchart TB
     end
     Node --> CamDev
     subgraph Host["3. Android CameraTrade（runtime/camera，libasl.camera.so）"]
-        Srv["CameraServer（&lt;dataDir&gt;/run/camera/camera SEQPACKET）<br/>同镜头多客户端扇出"]
+        Srv["CameraServer（&lt;dataDir&gt;/run/camera/camera P2P D-Bus dev.asl.Camera1）<br/>同镜头多客户端扇出 · UniFFI CameraHost 异步回调"]
         CX["CameraX 1.7.0（绑定 EmployeeEnvironment.lifecycleOwner）<br/>仅 STREAMON 绑定，STREAMOFF 立即 unbindAll()"]
         CPU["CPU 通路：ImageAnalysis → libyuv.so 旋正/裁切缩放 → 预映射密封 memfd"]
         HW["HW 通路：Preview → MediaImageReader → 4 槽正向 AHB 池 → AhbPoolSender"]

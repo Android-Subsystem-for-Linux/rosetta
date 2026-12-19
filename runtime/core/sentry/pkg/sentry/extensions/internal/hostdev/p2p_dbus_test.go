@@ -88,35 +88,27 @@ func TestDialP2pDbusInvokesEnsureHostOnENOENT(t *testing.T) {
 	}
 }
 
-func TestDbusCodegenGoSmokeTypesAndSignals(t *testing.T) {
-	// Compile-time + runtime check that dbus-codegen-go handles h, ah, a(uui), and FD signals.
-	var _ func(stdctx.Context, uint32, []struct {
-		V0 uint32
-		V1 uint32
-		V2 int32
-	}, []dbus.UnixFD) (uint64, []dbus.UnixFD, error) = (*Smoke1)(nil).Commit
-	var _ func(stdctx.Context) (dbus.UnixFD, error) = (*Smoke1)(nil).OpenChannel
-
-	raw := &dbus.Signal{
-		Path: "/dev/asl/Smoke",
-		Name: InterfaceSmoke1 + ".FlipComplete",
-		Body: []any{
-			uint64(99),
-			[]dbus.UnixFD{dbus.UnixFD(7)},
-			[]uint32{1, 2},
-			[]dbus.UnixFD{dbus.UnixFD(8), dbus.UnixFD(9)},
-		},
+func TestTakeUnixFDAndSlice(t *testing.T) {
+	if got := TakeUnixFDs(nil); got != nil {
+		t.Fatalf("TakeUnixFDs(nil) = %v, want nil", got)
 	}
-	ev, err := LookupSignal(raw)
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
-		t.Fatalf("LookupSignal: %v", err)
+		t.Fatalf("socketpair: %v", err)
 	}
-	flip, ok := ev.(*Smoke1FlipCompleteSignal)
-	if !ok {
-		t.Fatalf("expected *Smoke1FlipCompleteSignal, got %T", ev)
+	defer func() {
+		_ = unix.Close(pair[0])
+		_ = unix.Close(pair[1])
+	}()
+
+	got := TakeUnixFDs([]dbus.UnixFD{dbus.UnixFD(pair[0]), dbus.UnixFD(pair[1])})
+	if len(got) != 2 || got[0] != pair[0] || got[1] != pair[1] {
+		t.Fatalf("TakeUnixFDs = %v, want %v", got, pair)
 	}
-	if flip.Body.Seq != 99 || len(flip.Body.PresentFence) != 1 || flip.Body.PresentFence[0] != 7 ||
-		len(flip.Body.ReleaseHandles) != 2 || len(flip.Body.ReleaseFences) != 2 {
-		t.Fatalf("unexpected FlipComplete body: %+v", flip.Body)
+	for _, fd := range got {
+		flags, fErr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+		if fErr != nil || flags&unix.FD_CLOEXEC == 0 {
+			t.Fatalf("expected FD_CLOEXEC set on fd %d, flags=0x%x err=%v", fd, flags, fErr)
+		}
 	}
 }

@@ -1,15 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
-
-dbus_go_bindings(
-    name = "smoke_dbus_generated",
-    testonly = True,
-    out = "smoke_dbus_generated.go",
-    introspector = "//contracts/dbus:dbus_introspect_smoke",
-    pkg = "hostdev",
-    strip_prefix = "dev.asl.",
-)
 
 _HOSTDEV_SRCS = [
     "abi.go",
@@ -76,7 +66,6 @@ go_test(
         "p2p_dbus_test.go",
         "seqpacket_test.go",
         "uevent_test.go",
-        ":smoke_dbus_generated",
     ],
     embed = [":hostdev"],
     target_compatible_with = select({

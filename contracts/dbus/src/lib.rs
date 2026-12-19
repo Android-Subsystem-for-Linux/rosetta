@@ -49,11 +49,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn introspect_bluetooth_emits_valid_node_xml() {
-        let xml = introspect_by_names(&["bluetooth".to_owned()]).expect("introspect bluetooth");
-        assert!(xml.contains("interface name=\"dev.asl.Bluetooth1\""));
+    fn introspect_all_contracts_emit_valid_node_xml() {
+        let names: Vec<String> = ["agent", "bluetooth", "camera", "codec", "tpm"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let xml = introspect_by_names(&names).expect("introspect all contracts");
+        for iface in [
+            "dev.asl.DisplayAgent1",
+            "dev.asl.Bluetooth1",
+            "dev.asl.Camera1",
+            "dev.asl.Codec1",
+            "dev.asl.Tpm1",
+        ] {
+            assert!(
+                xml.contains(&format!("interface name=\"{iface}\"")),
+                "missing interface {iface} in XML:\n{xml}"
+            );
+        }
         assert!(xml.contains("method name=\"GetConnList\""));
         assert!(xml.contains("a(ayyy)"));
         assert!(xml.contains("signal name=\"Incoming\""));
+        assert!(xml.contains("signal name=\"FrameReady\""));
+        assert!(xml.contains("signal name=\"OutputReady\""));
+
+        let err = introspect_by_names(&["unknown".to_owned()]).expect_err("unknown interface");
+        assert!(err.contains("unknown"));
     }
 }

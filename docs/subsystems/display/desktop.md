@@ -23,7 +23,7 @@ flowchart TB
     end
     Compositors --> DRM & INP & SYS
     Compositors <--> L1 & BR
-    BR <-->|"agent.proto（/mnt/asl/run/display/agent）"| HostAB["宿主 AgentBridge → Android IME / ClipboardManager"]
+    BR <-->|"P2P D-Bus dev.asl.DisplayAgent1（/mnt/asl/run/display/agent）"| HostAB["宿主 AgentBridge → Android IME / ClipboardManager"]
 ```
 
 ## 虚拟 DRM/KMS 与动态热插拔（`/dev/dri/card0`）
@@ -67,7 +67,7 @@ Android 侧基于 `runtime/display/client/{android,native}`（`DisplayActivity` 
 
 ## `asl-guest-agent` 与三大桌面原生桥接
 
-`guest/graphics/agent/` 编译为单一静态友好纯 Rust 二进制 `/mnt/asl/opt/graphics/bin/asl-guest-agent`，通过 `contracts/proto/asl/display/agent.proto`（4 字节长度前缀帧）直连 `/mnt/asl/run/display/agent`，基于单线程 Tokio（D-Bus / IBus / 宿主 Protobuf I/O）与专用 `eventfd` + `poll()` 线程（Wayland / XIM）实现 **0.00% 空闲 CPU**：
+`guest/graphics/agent/` 编译为单一静态友好纯 Rust 二进制 `/mnt/asl/opt/graphics/bin/asl-guest-agent`，通过 P2P D-Bus（`dev.asl.DisplayAgent1`，由 `contracts/dbus` 与 `framework/dbus` 单源定义）直连 `/mnt/asl/run/display/agent`，基于单线程 Tokio（D-Bus / IBus / 宿主代理桥）与专用 `eventfd` + `poll()` 线程（Wayland / XIM）实现 **0.00% 空闲 CPU**：
 
 | 子模式 | 协议与职责 | 适用场景 |
 | --- | --- | --- |
