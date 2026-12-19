@@ -180,9 +180,9 @@ class UpstreamRun:
 
     def base_spec(self, target: str, *arguments: str) -> dict[str, Any]:
         support = (
-            "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:TRUE,VSYSCALL:TRUE"
+            "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:TRUE,VSYSCALL:TRUE,POINTER_AUTH:FALSE"
             if self.arch == "x86_64"
-            else "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE"
+            else "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE,POINTER_AUTH:FALSE"
         )
         environment = [
             "TEST_ON_GVISOR=systrap",
