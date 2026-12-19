@@ -83,6 +83,12 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if r.virtgpuEnabled || (r.Spec != nil && r.Spec.Annotations["dev.asl.display"] == "true") {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 checkpoint")
 	}
+	if r.codecRequested || r.codecActive || (r.Spec != nil && (r.Spec.Annotations["dev.asl.codec"] == "true" || r.Spec.Annotations["dev.asl.codec.socket"] != "")) {
+		return fmt.Errorf("boot: 开启硬编解码器的容器不支持 checkpoint")
+	}
+	if r.cameraRequested || (r.Spec != nil && (r.Spec.Annotations["dev.asl.camera"] == "true" || r.Spec.Annotations["dev.asl.camera.socket"] != "")) {
+		return fmt.Errorf("boot: 开启摄像头的容器不支持 checkpoint")
+	}
 	if r.btStack != nil || (r.Spec != nil && r.Spec.Annotations["dev.asl.bluetooth"] == "true") {
 		return fmt.Errorf("boot: 开启蓝牙的容器不支持 checkpoint")
 	}
@@ -201,6 +207,15 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	}
 	if opts.network.mode == gateway.NetworkHost {
 		return nil, fmt.Errorf("boot: host 网络模式不支持 restore")
+	}
+	if opts.virtgpuSocket != "" || spec.Annotations["dev.asl.display"] == "true" {
+		return nil, fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 restore")
+	}
+	if opts.codecSocket != "" || spec.Annotations["dev.asl.codec"] == "true" {
+		return nil, fmt.Errorf("boot: 开启硬编解码器的容器不支持 restore")
+	}
+	if opts.cameraSocket != "" || spec.Annotations["dev.asl.camera"] == "true" {
+		return nil, fmt.Errorf("boot: 开启摄像头的容器不支持 restore")
 	}
 	if opts.bluetoothSocket != "" || spec.Annotations["dev.asl.bluetooth"] == "true" {
 		return nil, fmt.Errorf("boot: 开启蓝牙的容器不支持 restore")

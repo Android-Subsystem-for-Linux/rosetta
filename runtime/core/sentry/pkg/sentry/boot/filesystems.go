@@ -3,6 +3,7 @@
 package boot
 
 import (
+	stdcontext "context"
 	"fmt"
 	"math"
 	"path"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
@@ -21,6 +23,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
 	"gvisor.dev/gvisor/pkg/sentry/control"
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
@@ -46,7 +49,29 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType, virtgpuSocket, kmsSocket, inputSocket, videoSocket, tpmSocket string) (*binfmt.Registry, *virtgpu.Device, *vinput.Hub, *vtpm.Device, error) {
+type registerDeviceConfig struct {
+	virtgpuSocket string
+	kmsSocket     string
+	inputSocket   string
+	codecSocket   string
+	cameraSocket  string
+	tpmSocket     string
+	ensureCodec   v4l2.EnsureHostFunc
+	ensureCamera  v4l2.EnsureHostFunc
+	ahbBroker     *hostdev.AhbBroker
+}
+
+type registeredDevices struct {
+	formats     *binfmt.Registry
+	gpuDev      *virtgpu.Device
+	inputHub    *vinput.Hub
+	tpmDev      *vtpm.Device
+	v4l2Nodes   []v4l2.SysfsNode
+	codecActive bool
+}
+
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType, cfg registerDeviceConfig) (registeredDevices, error) {
+	var out registeredDevices
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -63,73 +88,119 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	vfsObj.MustRegisterFilesystemType(sys.Name, &sys.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(tmpfs.Name, &tmpfs.FilesystemType{}, userMount)
 	if err := memdev.Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册内存设备: %w", err)
+		return out, fmt.Errorf("boot: 注册内存设备: %w", err)
 	}
 	if err := ttydev.Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册终端设备: %w", err)
+		return out, fmt.Errorf("boot: 注册终端设备: %w", err)
 	}
 	if err := tundev.Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟 TUN: %w", err)
+		return out, fmt.Errorf("boot: 注册虚拟 TUN: %w", err)
 	}
 	if err := fuse.Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟 FUSE: %w", err)
+		return out, fmt.Errorf("boot: 注册虚拟 FUSE: %w", err)
 	}
 	if err := (ntsync.Device{}).Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
+		return out, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
 	}
 	if err := (shim.Device{}).Register(vfsObj); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册执行设备: %w", err)
+		return out, fmt.Errorf("boot: 注册执行设备: %w", err)
 	}
-	var gpuDev *virtgpu.Device
-	var inputHub *vinput.Hub
-	var tpmDev *vtpm.Device
 	ok := false
 	defer func() {
 		if !ok {
-			if tpmDev != nil {
-				tpmDev.Close()
+			if out.tpmDev != nil {
+				out.tpmDev.Close()
 			}
-			if inputHub != nil {
-				inputHub.Close()
+			if out.inputHub != nil {
+				out.inputHub.Close()
 			}
-			if gpuDev != nil {
-				gpuDev.Close()
+			if out.gpuDev != nil {
+				out.gpuDev.Close()
 			}
 		}
 	}()
-	if virtgpuSocket != "" {
-		gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), k.MonotonicClock(), virtgpuSocket, kmsSocket)
-		if err := gpuDev.Register(vfsObj); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
+	if cfg.virtgpuSocket != "" {
+		out.gpuDev = virtgpu.NewDevice(k.SupervisorContext(), k.RootNetworkNamespace(), k.MonotonicClock(), cfg.virtgpuSocket, cfg.kmsSocket, cfg.ahbBroker)
+		if err := out.gpuDev.Register(vfsObj); err != nil {
+			return out, fmt.Errorf("boot: 注册虚拟 DRM 设备: %w", err)
 		}
-		inputHub = vinput.NewHub(inputSocket, k.MonotonicClock(), k.RealtimeClock())
-		if err := inputHub.Register(vfsObj); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟输入设备: %w", err)
-		}
-	}
-	if videoSocket != "" {
-		if err := v4l2.NewDevice(videoSocket).Register(vfsObj); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟 V4L2 视频解码节点: %w", err)
+		out.inputHub = vinput.NewHub(cfg.inputSocket, k.MonotonicClock(), k.RealtimeClock())
+		if err := out.inputHub.Register(vfsObj); err != nil {
+			return out, fmt.Errorf("boot: 注册虚拟输入设备: %w", err)
 		}
 	}
-	if tpmSocket != "" {
-		tpmDev = vtpm.NewDevice(tpmSocket)
-		if err := tpmDev.Register(vfsObj); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("boot: 注册虚拟 TPM 2.0 设备: %w", err)
+	v4l2Nodes, codecActive, err := registerV4L2Devices(vfsObj, cfg)
+	if err != nil {
+		return out, err
+	}
+	out.v4l2Nodes = v4l2Nodes
+	out.codecActive = codecActive
+	if cfg.tpmSocket != "" {
+		out.tpmDev = vtpm.NewDevice(cfg.tpmSocket)
+		if err := out.tpmDev.Register(vfsObj); err != nil {
+			return out, fmt.Errorf("boot: 注册虚拟 TPM 2.0 设备: %w", err)
 		}
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
+		return out, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
 	}
+	out.formats = formats
 	hostFS, err := host.NewFilesystem(vfsObj)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
+		return out, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
 	ok = true
-	return formats, gpuDev, inputHub, tpmDev, nil
+	return out, nil
+}
+
+func registerV4L2Devices(vfsObj *vfs.VirtualFilesystem, cfg registerDeviceConfig) ([]v4l2.SysfsNode, bool, error) {
+	var nodes []v4l2.SysfsNode
+	codecActive := false
+	if cfg.codecSocket != "" {
+		probe, err := v4l2.ProbeCodec(stdcontext.Background(), cfg.codecSocket, cfg.ensureCodec)
+		if err != nil {
+			log.Warningf("boot: 探测硬编解码器 %q 失败: %v", cfg.codecSocket, err)
+		} else {
+			if probe.HasDecoder {
+				dec := v4l2.NewDecoderDevice(cfg.codecSocket, cfg.ensureCodec, cfg.ahbBroker)
+				if err := dec.Register(vfsObj); err != nil {
+					return nil, false, fmt.Errorf("boot: 注册虚拟 V4L2 视频解码节点: %w", err)
+				}
+				nodes = append(nodes, dec.SysfsNode())
+				codecActive = true
+			}
+			if probe.HasEncoder {
+				enc := v4l2.NewEncoderDevice(cfg.codecSocket, cfg.ensureCodec, cfg.ahbBroker)
+				if err := enc.Register(vfsObj); err != nil {
+					return nil, false, fmt.Errorf("boot: 注册虚拟 V4L2 视频编码节点: %w", err)
+				}
+				nodes = append(nodes, enc.SysfsNode())
+				codecActive = true
+			}
+		}
+	}
+	if cfg.cameraSocket != "" {
+		cameras, err := v4l2.ProbeCameras(stdcontext.Background(), cfg.cameraSocket, cfg.ensureCamera)
+		if err != nil {
+			log.Warningf("boot: 探测摄像头 %q 失败: %v", cfg.cameraSocket, err)
+		} else {
+			for i, info := range cameras {
+				minor := uint32(v4l2.CameraMinorBase + i)
+				if minor >= v4l2.DecoderMinor {
+					break
+				}
+				cam := v4l2.NewCameraDevice(cfg.cameraSocket, minor, info, cfg.ensureCamera, cfg.ahbBroker)
+				if err := cam.Register(vfsObj); err != nil {
+					return nil, false, fmt.Errorf("boot: 注册虚拟 V4L2 摄像头节点 video%d: %w", minor, err)
+				}
+				nodes = append(nodes, cam.SysfsNode())
+			}
+		}
+	}
+	return nodes, codecActive, nil
 }
 
 var resourceImageCheckpointID = checkpoint.ResourceID{

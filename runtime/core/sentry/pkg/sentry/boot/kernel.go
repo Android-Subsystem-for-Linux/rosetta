@@ -4,6 +4,7 @@
 package boot
 
 import (
+	stdcontext "context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/bluetooth"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
@@ -49,6 +52,20 @@ import (
 // with ReserveInitTID on the root PID namespace, so subcontainers can join this
 // Sentry and survive the root container's exit.
 const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
+
+// Singleton trade keys passed to RuntimeOptions.EnsureSingleton.
+const (
+	SingletonTradeCodec  = "codec"
+	SingletonTradeCamera = "camera"
+)
+
+// RuntimeOptions configures optional host callbacks for a Sentry Runtime.
+type RuntimeOptions struct {
+	// EnsureSingleton wakes or restarts an on-demand host singleton Trade
+	// (such as SingletonTradeCodec or SingletonTradeCamera) when dialing its
+	// Unix socket fails with ENOENT or ECONNREFUSED.
+	EnsureSingleton func(ctx stdcontext.Context, tradeKey string) error
+}
 
 var initGlobal struct {
 	once sync.Once
@@ -94,36 +111,40 @@ func configureTotalMemory(spec *specs.Spec) error {
 
 type Runtime struct {
 	containerState
-	Kernel         *kernel.Kernel
-	RootCreds      *auth.Credentials
-	UserNS         *auth.UserNamespace
-	multiContainer bool
-	virtgpuEnabled bool
-	videoEnabled   bool
-	graphicsCaps   virtgpu.HostCaps
-	closed         atomic.Bool
-	closeMu        sync.Mutex
-	mu             sync.Mutex
-	staged         bool
-	restored       bool
-	paused         bool
-	virtgpuDev     *virtgpu.Device
-	vinputHub      *vinput.Hub
-	vtpmDev        *vtpm.Device
-	btStack        *bluetooth.Stack
-	subs           map[string]*containerState // protected by mu
-	kernelIO       kernelIO
-	blockProfile   sync.Mutex
-	mutexProfile   sync.Mutex
-	fdTable        *kernel.FDTable
-	sources        Sources
-	dataDir        string
-	resourceMount  *vfs.Mount
-	decorfs        *decorfs.FilesystemType
-	gateway        *gateway.Gateway
-	localDNS       *gateway.LocalDNS
-	links          map[string]hostLink               // protected by mu
-	redirects      map[redirectKey]*gateway.Redirect // protected by mu
+	Kernel          *kernel.Kernel
+	RootCreds       *auth.Credentials
+	UserNS          *auth.UserNamespace
+	multiContainer  bool
+	virtgpuEnabled  bool
+	codecActive     bool
+	codecRequested  bool
+	cameraRequested bool
+	graphicsCaps    virtgpu.HostCaps
+	v4l2Nodes       []v4l2.SysfsNode
+	ahbBroker       *hostdev.AhbBroker
+	closed          atomic.Bool
+	closeMu         sync.Mutex
+	mu              sync.Mutex
+	staged          bool
+	restored        bool
+	paused          bool
+	virtgpuDev      *virtgpu.Device
+	vinputHub       *vinput.Hub
+	vtpmDev         *vtpm.Device
+	btStack         *bluetooth.Stack
+	subs            map[string]*containerState // protected by mu
+	kernelIO        kernelIO
+	blockProfile    sync.Mutex
+	mutexProfile    sync.Mutex
+	fdTable         *kernel.FDTable
+	sources         Sources
+	dataDir         string
+	resourceMount   *vfs.Mount
+	decorfs         *decorfs.FilesystemType
+	gateway         *gateway.Gateway
+	localDNS        *gateway.LocalDNS
+	links           map[string]hostLink               // protected by mu
+	redirects       map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -188,6 +209,8 @@ type kernelOptions struct {
 	allowSUID        bool
 	multiContainer   bool
 	virtgpuSocket    string
+	codecSocket      string
+	cameraSocket     string
 	tpmSocket        string
 	bluetoothSocket  string
 	network          networkConfig
@@ -242,6 +265,12 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	if raw, ok := spec.Annotations["dev.asl.virtgpu.socket"]; ok {
 		opts.virtgpuSocket = raw
 	}
+	if raw, ok := spec.Annotations["dev.asl.codec.socket"]; ok {
+		opts.codecSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.camera.socket"]; ok {
+		opts.cameraSocket = raw
+	}
 	if raw, ok := spec.Annotations["dev.asl.tpm.socket"]; ok {
 		opts.tpmSocket = raw
 	}
@@ -252,7 +281,13 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources) (*Runtime, error) {
+	return NewWithOptions(plat, spec, numCPU, memory, resources, dataDir, sources, RuntimeOptions{})
+}
+
+// NewWithOptions is like New with optional host callbacks such as singleton
+// Trade self-healing.
+func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, runtimeOpts RuntimeOptions) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
@@ -341,16 +376,22 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	var hostCaps virtgpu.HostCaps
 	kmsSocket := ""
 	inputSocket := ""
-	videoSocket := ""
 	if opts.virtgpuSocket != "" {
 		dir := filepath.Dir(opts.virtgpuSocket)
 		kmsSocket = filepath.Join(dir, "kms")
 		inputSocket = filepath.Join(dir, "input")
 		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
-		if hostCaps.HasVideoDecode {
-			videoSocket = filepath.Join(dir, "video")
+	}
+	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
+	if runtimeOpts.EnsureSingleton != nil {
+		ensureCodec = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCodec)
+		}
+		ensureCamera = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCamera)
 		}
 	}
+	ahbBroker := hostdev.NewAhbBroker()
 	var btStack *bluetooth.Stack
 	if opts.bluetoothSocket != "" {
 		btStack, err = bluetooth.Install(k, opts.bluetoothSocket)
@@ -359,7 +400,17 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 			return nil, fmt.Errorf("boot: 初始化虚拟蓝牙控制器: %w", err)
 		}
 	}
-	formats, gpuDev, inputHub, tpmDev, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, kmsSocket, inputSocket, videoSocket, opts.tpmSocket)
+	reg, err := registerFilesystems(k, taskCreds, decorfsType, registerDeviceConfig{
+		virtgpuSocket: opts.virtgpuSocket,
+		kmsSocket:     kmsSocket,
+		inputSocket:   inputSocket,
+		codecSocket:   opts.codecSocket,
+		cameraSocket:  opts.cameraSocket,
+		tpmSocket:     opts.tpmSocket,
+		ensureCodec:   ensureCodec,
+		ensureCamera:  ensureCamera,
+		ahbBroker:     ahbBroker,
+	})
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -386,14 +437,19 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		virtgpuEnabled: opts.virtgpuSocket != "", videoEnabled: videoSocket != "",
-		graphicsCaps: hostCaps,
-		virtgpuDev:   gpuDev,
-		vinputHub:    inputHub,
-		vtpmDev:      tpmDev,
-		btStack:      btStack,
-		dataDir:      dataDir,
-		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
+		virtgpuEnabled:  opts.virtgpuSocket != "",
+		codecActive:     reg.codecActive,
+		codecRequested:  opts.codecSocket != "",
+		cameraRequested: opts.cameraSocket != "",
+		graphicsCaps:    hostCaps,
+		v4l2Nodes:       reg.v4l2Nodes,
+		ahbBroker:       ahbBroker,
+		virtgpuDev:      reg.gpuDev,
+		vinputHub:       reg.inputHub,
+		vtpmDev:         reg.tpmDev,
+		btStack:         btStack,
+		dataDir:         dataDir,
+		decorfs:         decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -406,7 +462,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", assets.ImageName, err)
 	}
 	r.resourceMount = resourceMount
-	installSystemFormats(formats)
+	installSystemFormats(reg.formats)
 	if hasCgroupMount(spec) {
 		if err := r.initCgroups(spec); err != nil {
 			return nil, err

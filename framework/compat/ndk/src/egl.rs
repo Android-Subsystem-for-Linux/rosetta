@@ -1,37 +1,50 @@
-//! API 29 `libEGL.so` / `libGLESv2.so` bindings generated from NDK headers via `bindgen`,
-//! plus `eglGetProcAddress`-resolved Khronos/Android extension entry points.
+//! API 29 `libEGL.so` / `libGLESv3.so` bindings generated from NDK headers via `bindgen`,
+//! plus `eglGetProcAddress`-resolved Khronos/Android extension entry points and RAII context wrappers.
+
+mod recordable;
 
 use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::sync::OnceLock;
+
+pub use recordable::EglRecordableContext;
 
 #[allow(
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
     dead_code,
-    reason = "bindgen output from NDK <EGL/egl.h> and <GLES2/gl2.h>"
+    reason = "bindgen output from NDK <EGL/egl.h>, <EGL/eglext.h>, <GLES3/gl3.h>, and <GLES2/gl2ext.h>"
 )]
 mod sys {
     include!(concat!(env!("OUT_DIR"), "/egl_gles_sys.rs"));
 }
 
 pub use sys::{
-    EGL_FALSE, EGL_NATIVE_BUFFER_ANDROID, EGL_SYNC_NATIVE_FENCE_ANDROID, EGL_TRUE, GL_BLEND,
+    EGL_FALSE, EGL_KHR_surfaceless_context, EGL_NATIVE_BUFFER_ANDROID,
+    EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_SYNC_NATIVE_FENCE_ANDROID, EGL_TRUE, GL_BLEND,
     GL_COLOR_ATTACHMENT0, GL_COLOR_BUFFER_BIT, GL_COMPILE_STATUS, GL_FLOAT, GL_FRAGMENT_SHADER,
-    GL_FRAMEBUFFER, GL_FRAMEBUFFER_COMPLETE, GL_LINK_STATUS, GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
-    GL_RENDERER, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER,
-    GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE0, GL_TRIANGLE_STRIP,
-    GL_VENDOR, GL_VERSION, GL_VERTEX_SHADER, eglChooseConfig, eglCreateContext,
-    eglCreatePbufferSurface, eglCreateWindowSurface, eglDestroyContext, eglDestroySurface,
-    eglGetDisplay, eglGetError, eglGetProcAddress, eglInitialize, eglMakeCurrent, eglQueryString,
-    eglSwapBuffers, eglSwapInterval, glActiveTexture, glAttachShader, glBindFramebuffer,
-    glBindTexture, glBlendFunc, glCheckFramebufferStatus, glClear, glClearColor, glCompileShader,
-    glCreateProgram, glCreateShader, glDeleteFramebuffers, glDeleteProgram, glDeleteShader,
-    glDeleteTextures, glDisable, glDisableVertexAttribArray, glDrawArrays, glEnable,
-    glEnableVertexAttribArray, glFlush, glFramebufferTexture2D, glGenFramebuffers, glGenTextures,
-    glGetAttribLocation, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv,
-    glGetString, glGetUniformLocation, glLinkProgram, glShaderSource, glTexParameteri, glUniform1f,
-    glUniform1i, glUseProgram, glVertexAttribPointer, glViewport,
+    GL_FRAMEBUFFER, GL_FRAMEBUFFER_COMPLETE, GL_LINK_STATUS, GL_NO_ERROR, GL_ONE,
+    GL_ONE_MINUS_SRC_ALPHA, GL_R8, GL_RED, GL_RENDERER, GL_RG, GL_RG8, GL_RGBA, GL_TEXTURE_2D,
+    GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S,
+    GL_TEXTURE_WRAP_T, GL_TEXTURE0, GL_TEXTURE1, GL_TRIANGLE_STRIP, GL_UNPACK_ALIGNMENT,
+    GL_UNPACK_ROW_LENGTH, GL_UNSIGNED_BYTE, GL_VENDOR, GL_VERSION, GL_VERTEX_SHADER, GLeglImageOES,
+    PFNEGLCLIENTWAITSYNCKHRPROC, PFNEGLCREATEIMAGEKHRPROC, PFNEGLCREATESYNCKHRPROC,
+    PFNEGLDESTROYIMAGEKHRPROC, PFNEGLDESTROYSYNCKHRPROC, PFNEGLDUPNATIVEFENCEFDANDROIDPROC,
+    PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC, PFNEGLPRESENTATIONTIMEANDROIDPROC,
+    PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC, PFNEGLWAITSYNCKHRPROC, PFNGLEGLIMAGETARGETTEXTURE2DOESPROC,
+    eglChooseConfig, eglCreateContext, eglCreatePbufferSurface, eglCreateWindowSurface,
+    eglDestroyContext, eglDestroySurface, eglGetDisplay, eglGetError, eglGetProcAddress,
+    eglInitialize, eglMakeCurrent, eglQueryString, eglSwapBuffers, eglSwapInterval,
+    glActiveTexture, glAttachShader, glBindFramebuffer, glBindTexture, glBindVertexArray,
+    glBlendFunc, glCheckFramebufferStatus, glClear, glClearColor, glCompileShader, glCreateProgram,
+    glCreateShader, glDeleteFramebuffers, glDeleteProgram, glDeleteShader, glDeleteTextures,
+    glDeleteVertexArrays, glDisable, glDisableVertexAttribArray, glDrawArrays,
+    glEGLImageTargetTexture2DOES, glEnable, glEnableVertexAttribArray, glFinish, glFlush,
+    glFramebufferTexture2D, glGenFramebuffers, glGenTextures, glGenVertexArrays,
+    glGetAttribLocation, glGetError, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog,
+    glGetShaderiv, glGetString, glGetUniformLocation, glLinkProgram, glPixelStorei, glShaderSource,
+    glTexImage2D, glTexParameteri, glTexSubImage2D, glUniform1f, glUniform1i, glUniform4f,
+    glUniformMatrix4fv, glUseProgram, glVertexAttribPointer, glViewport,
 };
 
 pub type EglDisplay = sys::EGLDisplay;
@@ -43,6 +56,8 @@ pub type EglSyncKhr = sys::EGLSyncKHR;
 pub type EglClientBuffer = sys::EGLClientBuffer;
 pub type EglBoolean = sys::EGLBoolean;
 pub type EglInt = sys::EGLint;
+pub type EglNsecsAndroid = sys::EGLnsecsANDROID;
+pub type EglTimeKhr = sys::EGLTimeKHR;
 
 pub const EGL_NO_DISPLAY: EglDisplay = std::ptr::null_mut();
 pub const EGL_NO_CONTEXT: EglContext = std::ptr::null_mut();
@@ -66,15 +81,35 @@ pub const EGL_WIDTH: EglInt = sys::EGL_WIDTH as EglInt;
 pub const EGL_HEIGHT: EglInt = sys::EGL_HEIGHT as EglInt;
 pub const EGL_EXTENSIONS: EglInt = sys::EGL_EXTENSIONS as EglInt;
 pub const EGL_IMAGE_PRESERVED_KHR: EglInt = sys::EGL_IMAGE_PRESERVED_KHR as EglInt;
+pub const EGL_RECORDABLE_ANDROID: EglInt = sys::EGL_RECORDABLE_ANDROID as EglInt;
 pub const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: EglInt =
     sys::EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EglInt;
+pub const EGL_SYNC_FLUSH_COMMANDS_BIT_KHR: EglInt = sys::EGL_SYNC_FLUSH_COMMANDS_BIT_KHR as EglInt;
+pub const EGL_FOREVER_KHR: EglTimeKhr = sys::ASL_EGL_FOREVER_KHR;
+pub const EGL_CONDITION_SATISFIED_KHR: EglInt = sys::EGL_CONDITION_SATISFIED_KHR as EglInt;
 
 pub const GL_LINEAR: c_int = sys::GL_LINEAR as c_int;
+pub const GL_NEAREST: c_int = sys::GL_NEAREST as c_int;
 pub const GL_CLAMP_TO_EDGE: c_int = sys::GL_CLAMP_TO_EDGE as c_int;
 
 pub fn egl_err() -> EglInt {
     // SAFETY: `eglGetError` has no preconditions.
     unsafe { eglGetError() }
+}
+
+/// Returns `true` if `display` advertises EGL extension token `ext`.
+///
+/// # Safety
+/// `display` must be an initialized `EGLDisplay` (or `EGL_NO_DISPLAY` for client extensions).
+pub unsafe fn has_egl_extension(display: EglDisplay, ext: &str) -> bool {
+    // SAFETY: Caller guarantees `display` is valid for `eglQueryString`.
+    let ptr = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: `eglQueryString` returns a static NUL-terminated string.
+    let exts = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
+    exts.split_whitespace().any(|tok| tok == ext)
 }
 
 /// Owned RGBA8 OpenGL ES 3.x EGL context bound to a 1x1 pbuffer on `EGL_DEFAULT_DISPLAY`.
@@ -222,7 +257,9 @@ pub struct EglApi {
         Option<unsafe extern "C" fn(EglDisplay, c_uint, *const EglInt) -> EglSyncKhr>,
     pub egl_destroy_sync_khr: Option<unsafe extern "C" fn(EglDisplay, EglSyncKhr) -> EglBoolean>,
     pub egl_wait_sync_khr: Option<unsafe extern "C" fn(EglDisplay, EglSyncKhr, EglInt) -> EglInt>,
+    pub egl_client_wait_sync_khr: PFNEGLCLIENTWAITSYNCKHRPROC,
     pub egl_dup_native_fence_fd: Option<unsafe extern "C" fn(EglDisplay, EglSyncKhr) -> c_int>,
+    pub egl_presentation_time_android: PFNEGLPRESENTATIONTIMEANDROIDPROC,
     pub egl_swap_buffers_with_damage_khr:
         Option<unsafe extern "C" fn(EglDisplay, EglSurface, *const EglInt, EglInt) -> EglBoolean>,
     pub gl_egl_image_target_texture_2d_oes: unsafe extern "C" fn(c_uint, *mut c_void),
@@ -275,7 +312,9 @@ impl EglApi {
                 egl_create_sync_khr: non_null_fn(opt_ext(c"eglCreateSyncKHR")),
                 egl_destroy_sync_khr: non_null_fn(opt_ext(c"eglDestroySyncKHR")),
                 egl_wait_sync_khr: non_null_fn(opt_ext(c"eglWaitSyncKHR")),
+                egl_client_wait_sync_khr: non_null_fn(opt_ext(c"eglClientWaitSyncKHR")),
                 egl_dup_native_fence_fd: non_null_fn(opt_ext(c"eglDupNativeFenceFDANDROID")),
+                egl_presentation_time_android: non_null_fn(opt_ext(c"eglPresentationTimeANDROID")),
                 egl_swap_buffers_with_damage_khr: swap_dmg,
                 gl_egl_image_target_texture_2d_oes: ptr_to_fn(req_ext(
                     c"glEGLImageTargetTexture2DOES",

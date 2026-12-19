@@ -5,21 +5,14 @@ package virtgpu
 import (
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
-	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
-	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -178,8 +171,58 @@ func newExternalGemObject(ext hostdev.ExternalDmaBuf) (*gemObject, error) {
 	return obj, nil
 }
 
+func (d *Device) newPooledExternalGemObject(
+	key extImportKey,
+	resHandle uint32,
+	size, aligned uint64,
+	releaseBacking func(),
+) *gemObject {
+	obj := &gemObject{
+		MappableBase: hostdev.MappableBase{
+			Aligned: aligned,
+		},
+		kind:      gemKindExternal,
+		resHandle: resHandle,
+		size:      size,
+	}
+	obj.refs.Store(1)
+	obj.externalRelease = func() {
+		d.extMu.Lock()
+		if d.extImports[key] == obj {
+			delete(d.extImports, key)
+		}
+		d.extMu.Unlock()
+		if d.kms != nil {
+			if host := d.kms.hostClient(); host != nil {
+				_ = host.releaseExternalAhb(resHandle)
+			}
+		}
+		if releaseBacking != nil {
+			releaseBacking()
+		}
+	}
+	d.extMu.Lock()
+	if prev := d.extImports[key]; prev == nil || prev.refs.Load() <= 0 {
+		d.extImports[key] = obj
+	}
+	d.extMu.Unlock()
+	return obj
+}
+
 func (o *gemObject) incRef() {
 	o.refs.Add(1)
+}
+
+func (o *gemObject) tryIncRef() bool {
+	for {
+		cur := o.refs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if o.refs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
 }
 
 func (o *gemObject) decRef() {
@@ -459,155 +502,4 @@ func (o *gemObject) dmabufReadiness(mask waiter.EventMask) waiter.EventMask {
 		}
 	}
 	return ready & mask
-}
-
-// dmabufFD implements a Linux PRIME dma-buf guest FD sharing a gemObject across
-// guest processes over Unix socket SCM_RIGHTS.
-//
-// +stateify savable
-type dmabufFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
-
-	obj *gemObject `state:"nosave"`
-}
-
-var _ vfs.FileDescriptionImpl = (*dmabufFD)(nil)
-
-func newDmabufFD(t *kernel.Task, obj *gemObject, openFlags uint32) (*vfs.FileDescription, error) {
-	obj.incRef()
-	d := &dmabufFD{obj: obj}
-	vd := t.Kernel().VFS().NewAnonVirtualDentry("dmabuf")
-	defer vd.DecRef(t)
-	if err := d.file.Init(d, openFlags, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
-		DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
-		obj.decRef()
-		return nil, err
-	}
-	return &d.file, nil
-}
-
-func (d *dmabufFD) Release(context.Context) {
-	if d.obj != nil {
-		d.obj.decRef()
-		d.obj = nil
-	}
-}
-
-func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	return hostdev.StatDmaBuf(ctx, &d.file, d.obj.size, opts)
-}
-
-func (*dmabufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
-
-// Seek implements Linux dma_buf_llseek semantics (SEEK_SET 0 and SEEK_END 0 for size probing).
-func (d *dmabufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
-	return hostdev.SeekDmaBuf(d.obj.size, offset, whence)
-}
-
-func (*dmabufFD) Epollable() bool { return true }
-
-func (d *dmabufFD) Readiness(mask waiter.EventMask) waiter.EventMask {
-	return d.obj.dmabufReadiness(mask)
-}
-
-func (d *dmabufFD) EventRegister(e *waiter.Entry) error {
-	d.obj.wq.EventRegister(e)
-	if ready := d.obj.dmabufReadiness(e.Mask()); ready != 0 {
-		d.obj.wq.Notify(ready)
-	}
-	return nil
-}
-
-func (d *dmabufFD) EventUnregister(e *waiter.Entry) {
-	d.obj.wq.EventUnregister(e)
-}
-
-func (d *dmabufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
-	if d.obj.Backing == nil {
-		return linuxerr.ENODEV
-	}
-	if opts.Length == 0 || opts.Offset >= d.obj.Aligned || opts.Length > d.obj.Aligned-opts.Offset {
-		return linuxerr.EINVAL
-	}
-	d.obj.incRef()
-	opts.MaxPerms = opts.MaxPerms.Intersect(hostarch.ReadWrite)
-	opts.Mappable = d.obj
-	opts.MappingIdentity = d.obj
-	return nil
-}
-
-func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
-	t := kernel.TaskFromContext(ctx)
-	if t == nil {
-		return 0, linuxerr.EINVAL
-	}
-	switch args[1].Uint() {
-	case hostdev.DmaBufIoctlSync:
-		var buf [8]byte
-		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:], 8); err != nil {
-			return 0, err
-		}
-		flags := u64At(buf[:], 0)
-		if flags&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
-			return 0, linuxerr.EINVAL
-		}
-		if d.obj != nil && d.obj.Backing != nil && d.obj.Backing.IsDmaBuf() {
-			fd := d.obj.Backing.FD()
-			if fd < 0 {
-				return 0, linuxerr.EBADF
-			}
-			syncArg := flags
-			for {
-				_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(hostdev.DmaBufIoctlSync), uintptr(unsafe.Pointer(&syncArg)))
-				if errno == unix.EINTR {
-					continue
-				}
-				if errno != 0 {
-					return 0, errno
-				}
-				break
-			}
-		}
-		return 0, nil
-	case hostdev.DmaBufSetNameA, hostdev.DmaBufSetNameB:
-		return 0, nil
-	case hostdev.DmaBufIoctlImportSyncFile:
-		return 0, d.ioctlImportSyncFile(t, io, args[2].Pointer())
-	case hostdev.DmaBufIoctlExportSyncFile:
-		return 0, d.ioctlExportSyncFile(t, io, args[2].Pointer())
-	default:
-		return 0, linuxerr.ENOTTY
-	}
-}
-
-func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
-	var buf [8]byte
-	if err := copyInStruct(t, io, addr, buf[:], 8); err != nil {
-		return err
-	}
-	flags := u32At(buf[:], 0)
-	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
-		return linuxerr.EINVAL
-	}
-	fdNum := int32(u32At(buf[:], 4))
-	file := t.GetFile(fdNum)
-	if file == nil {
-		return linuxerr.EINVAL
-	}
-	defer file.DecRef(t)
-	sf, ok := file.Impl().(*hostdev.SyncFileFD)
-	if !ok {
-		return linuxerr.EINVAL
-	}
-	d.obj.importSyncFile(sf.Fences(), flags&hostdev.DmaBufSyncWrite != 0)
-	return nil
-}
-
-func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
-	return hostdev.InstallExportedSyncFile(t, io, addr, "dmabuf", "virtio_gpu", func(flags uint32) ([]*hostdev.HostFence, error) {
-		return d.obj.snapshotFences(flags&hostdev.DmaBufSyncWrite != 0), nil
-	})
 }

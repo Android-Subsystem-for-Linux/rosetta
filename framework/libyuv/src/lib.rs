@@ -1,8 +1,23 @@
 //! Safe Rust wrappers over bindgen-generated `libyuv` (`libyuv.so`) SIMD routines:
-//! 32bpp `BGRA <-> RGBA` swizzling (`ARGBToABGR`) and Android `YUV_420_888 -> NV12`
-//! plane conversion (`I420ToNV12`, `NV12Copy`, `NV12ToNV21`, `Android420ToI420` + `MergeUVPlane`).
+//! 32bpp `BGRA <-> RGBA` swizzling (`ARGBToABGR`), Android `YUV_420_888 -> NV12`
+//! plane conversion, and reusable zero-per-frame-allocation camera frame conversion
+//! (`Android420ToI420`, `I420Rotate`, `I420Scale`, `I420Mirror`, `I420ToNV12`, `I420ToYUY2`).
+
+mod camera;
+#[cfg(test)]
+mod camera_tests;
+mod i420;
 
 use std::ffi::c_int;
+
+pub use camera::{
+    CameraConvertConfig, CameraConvertScratch, ConvertedFrameLayout, OutputPixelFormat,
+    compute_center_crop, convert_android_yuv420_to_output,
+};
+pub use i420::{
+    I420Planes, I420PlanesMut, RotationMode, ScaleFilter, android420_to_i420, i420_copy,
+    i420_mirror, i420_rotate, i420_scale, i420_to_nv12, i420_to_yuy2,
+};
 
 #[allow(
     non_camel_case_types,
@@ -10,7 +25,7 @@ use std::ffi::c_int;
     non_upper_case_globals,
     dead_code
 )]
-mod sys {
+pub(crate) mod sys {
     include!(concat!(env!("OUT_DIR"), "/libyuv_sys.rs"));
 }
 
@@ -49,7 +64,7 @@ pub fn copy_swizzle_bgra_to_rgba_row(src: &[u8], dst: &mut [u8]) {
     debug_assert_eq!(rc, 0, "libyuv::ARGBToABGR failed (rc={rc})");
 }
 
-fn plane_bounds(
+pub(crate) fn plane_bounds(
     plane: YuvPlane,
     start_x: usize,
     start_y: usize,
@@ -86,7 +101,7 @@ fn plane_bounds(
     Ok(start_off)
 }
 
-fn to_c_int(value: usize, name: &str) -> Result<c_int, String> {
+pub(crate) fn to_c_int(value: usize, name: &str) -> Result<c_int, String> {
     c_int::try_from(value).map_err(|_| format!("libyuv {name}={value} overflows c_int"))
 }
 

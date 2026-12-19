@@ -14,6 +14,15 @@ pub const KMS_WIRE_RECT_SIZE: usize = core::mem::size_of::<KmsRect>();
 pub const KMS_WIRE_DIRTY_FB_HDR: usize = core::mem::size_of::<KmsDirtyFbHeader>();
 pub const KMS_WIRE_FLIP_EVENT_SIZE: usize = core::mem::size_of::<KmsFlipCompleteEvent>();
 pub const KMS_WIRE_VBLANK_EVENT_SIZE: usize = core::mem::size_of::<KmsVBlankEvent>();
+pub const KMS_WIRE_ATTACH_PRODUCER_RESP_SIZE: usize =
+    core::mem::size_of::<KmsAttachAhbProducerResp>();
+pub const KMS_WIRE_IMPORT_AHB_REQ_SIZE: usize = core::mem::size_of::<KmsImportExternalAhbReq>();
+pub const KMS_WIRE_IMPORT_AHB_RESP_SIZE: usize = core::mem::size_of::<KmsImportExternalAhbResp>();
+pub const KMS_WIRE_RELEASE_AHB_REQ_SIZE: usize = core::mem::size_of::<KmsReleaseExternalAhbReq>();
+pub const KMS_WIRE_ATTACH_CONSUMER_RESP_SIZE: usize =
+    core::mem::size_of::<KmsAttachAhbConsumerResp>();
+pub const KMS_WIRE_EXPORT_CB_REQ_SIZE: usize = core::mem::size_of::<KmsExportColorBufferAhbReq>();
+pub const KMS_WIRE_EXPORT_CB_RESP_SIZE: usize = core::mem::size_of::<KmsExportColorBufferAhbResp>();
 pub const KMS_WIRE_MAX_RECV: usize = 16_384;
 pub const KMS_WIRE_MAX_RECTS: usize = 256;
 pub const KMS_WIRE_MAX_FORMATS: usize = 64;
@@ -26,6 +35,11 @@ pub const KMS_OP_RM_FB: u32 = 3;
 pub const KMS_OP_ATOMIC_COMMIT: u32 = 4;
 pub const KMS_OP_WAIT_VBLANK: u32 = 5;
 pub const KMS_OP_DIRTY_FB: u32 = 6;
+pub const KMS_OP_ATTACH_AHB_PRODUCER: u32 = 7;
+pub const KMS_OP_IMPORT_EXTERNAL_AHB: u32 = 8;
+pub const KMS_OP_RELEASE_EXTERNAL_AHB: u32 = 9;
+pub const KMS_OP_ATTACH_AHB_CONSUMER: u32 = 10;
+pub const KMS_OP_EXPORT_COLOR_BUFFER_AHB: u32 = 11;
 
 // Host -> Client async event opcodes (req_id == 0).
 pub const KMS_EVENT_DISPLAY_CHANGED: u32 = 101;
@@ -35,7 +49,7 @@ pub const KMS_EVENT_VBLANK: u32 = 103;
 // Buffer kinds for `KMS_OP_ADD_FB`.
 pub const KMS_BUF_KIND_DUMB: u32 = 0;
 pub const KMS_BUF_KIND_VIRTGPU_RES: u32 = 1;
-pub const KMS_BUF_KIND_VIDEO_FRAME: u32 = 2;
+pub const KMS_BUF_KIND_EXTERNAL_AHB: u32 = 2;
 
 // Commit flags for `KMS_OP_ATOMIC_COMMIT`.
 pub const KMS_COMMIT_FLAG_TEST_ONLY: u32 = 1 << 0;
@@ -257,6 +271,135 @@ pub struct KmsVBlankEvent {
     pub ts_ns: i64,
 }
 
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsAttachAhbProducerResp {
+    pub peer_channel_id: u64,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsImportExternalAhbReq {
+    pub peer_channel_id: u64,
+    pub pool_id: u64,
+    pub buf_id: u64,
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub existing_handle: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsImportExternalAhbResp {
+    pub cb_handle: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsReleaseExternalAhbReq {
+    pub cb_handle: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsAttachAhbConsumerResp {
+    pub peer_id: u64,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsExportColorBufferAhbReq {
+    pub peer_id: u64,
+    pub cb_handle: u32,
+    pub has_acquire_fence: u32,
+}
+
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct KmsExportColorBufferAhbResp {
+    pub pool_id: u64,
+    pub buf_id: u64,
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub reserved: u32,
+}
+
 const _: () = assert!(KMS_WIRE_HEADER_SIZE == 16);
 const _: () = assert!(KMS_WIRE_DISPLAY_INFO_HDR == 32);
 const _: () = assert!(KMS_WIRE_ADD_FB_SIZE == 40);
@@ -266,3 +409,10 @@ const _: () = assert!(KMS_WIRE_RECT_SIZE == 16);
 const _: () = assert!(KMS_WIRE_DIRTY_FB_HDR == 8);
 const _: () = assert!(KMS_WIRE_FLIP_EVENT_SIZE == 24);
 const _: () = assert!(KMS_WIRE_VBLANK_EVENT_SIZE == 16);
+const _: () = assert!(KMS_WIRE_ATTACH_PRODUCER_RESP_SIZE == 8);
+const _: () = assert!(KMS_WIRE_IMPORT_AHB_REQ_SIZE == 48);
+const _: () = assert!(KMS_WIRE_IMPORT_AHB_RESP_SIZE == 8);
+const _: () = assert!(KMS_WIRE_RELEASE_AHB_REQ_SIZE == 8);
+const _: () = assert!(KMS_WIRE_ATTACH_CONSUMER_RESP_SIZE == 8);
+const _: () = assert!(KMS_WIRE_EXPORT_CB_REQ_SIZE == 16);
+const _: () = assert!(KMS_WIRE_EXPORT_CB_RESP_SIZE == 40);

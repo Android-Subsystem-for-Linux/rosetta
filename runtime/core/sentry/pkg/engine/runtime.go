@@ -175,8 +175,14 @@ const (
 //     and sets PULSE_SERVER when not explicitly overridden;
 //   - dev.asl.display=true: bind-mounts the per-container DisplayTrade agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
-//     KMS/Kumquat and /dev/input/event0..3 bridges, and injects default display
-//     environment variables;
+//     KMS/Kumquat and /dev/input/event0..3 bridges, auto-enables dev.asl.codec
+//     unless explicitly set to "false", and injects default display environment
+//     variables;
+//   - dev.asl.codec=true: prepares the shared CodecTrade socket directory and
+//     configures Sentry's virtual /dev/video32 (decoder) and /dev/video33
+//     (encoder) nodes;
+//   - dev.asl.camera=true: prepares the shared CameraTrade socket directory and
+//     configures Sentry's virtual /dev/video0..N capture nodes;
 //   - dev.asl.tpm=true: prepares the per-container TpmTrade socket directory
 //     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
 //     dev.asl.tpm.name selects a named persistent TPM state);
@@ -210,6 +216,12 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureDisplay(&spec, dataDir, container, shared.netPID != 0); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureCodec(&spec, dataDir, shared.netPID != 0); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureCamera(&spec, dataDir, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureTpm(&spec, dataDir, container, shared.netPID != 0); err != nil {
@@ -296,8 +308,8 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 
 // displaySocketDir derives the deterministic short host directory matching
 // sys.display.DisplaySockets.socketDirectory so `<dir>/s/agent`, `<dir>/gpu`,
-// `<dir>/kms`, `<dir>/input`, and `<dir>/video` stay well below Linux's
-// 108-byte sun_path limit.
+// `<dir>/kms`, and `<dir>/input` stay well below Linux's 108-byte sun_path
+// limit.
 func displaySocketDir(dataDir, container string) string {
 	sum := sha256.Sum256([]byte(container))
 	return filepath.Join(dataDir, "run", "display", hex.EncodeToString(sum[:8]))

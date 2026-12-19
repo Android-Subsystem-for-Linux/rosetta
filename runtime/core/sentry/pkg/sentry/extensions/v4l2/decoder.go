@@ -5,14 +5,12 @@ package v4l2
 import (
 	"math"
 	"sync"
-	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -20,38 +18,53 @@ import (
 )
 
 const (
-	driverName = "asl_video"
-	cardName   = "ASL Hardware Video Decoder"
-	busInfo    = "platform:asl-video"
+	codecDriverName = "asl_video"
+	decoderCardName = "ASL Hardware Video Decoder"
+	decoderBusInfo  = "platform:asl-video"
 )
 
-// Device registers /dev/video0 (char 81:0) in one Kernel's VFS and opens a
-// dedicated host video decoder connection per open file description.
+// DecoderDevice registers /dev/video32 (char 81:32) in one Kernel's VFS and
+// opens a dedicated CodecTrade decoder session per open file description.
 //
 // +stateify savable
-type Device struct {
+type DecoderDevice struct {
 	socketPath string
+	ensureHost EnsureHostFunc     `state:"nosave"`
+	broker     *hostdev.AhbBroker `state:"nosave"`
 }
 
-var _ vfs.Device = (*Device)(nil)
+var _ vfs.Device = (*DecoderDevice)(nil)
 
-// NewDevice creates a virtual V4L2 M2M video decoder device bridging socketPath.
-func NewDevice(socketPath string) *Device {
-	return &Device{socketPath: socketPath}
+// NewDecoderDevice creates a virtual V4L2 M2M stateful decoder device (/dev/video32).
+func NewDecoderDevice(socketPath string, ensureHost EnsureHostFunc, broker *hostdev.AhbBroker) *DecoderDevice {
+	return &DecoderDevice{
+		socketPath: socketPath,
+		ensureHost: ensureHost,
+		broker:     broker,
+	}
 }
 
-// Register installs /dev/video0 (char 81:0, 0666) in vfsObj.
-func (d *Device) Register(vfsObj *vfs.VirtualFilesystem) error {
-	return vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, VideoMinor, d, &vfs.RegisterDeviceOptions{
+// SysfsNode describes /dev/video32 for sysfs and udev database generation.
+func (*DecoderDevice) SysfsNode() SysfsNode {
+	return SysfsNode{
+		Minor:   DecoderMinor,
+		Name:    "video32",
+		Product: decoderCardName,
+	}
+}
+
+// Register installs /dev/video32 (char 81:32, 0666) in vfsObj.
+func (d *DecoderDevice) Register(vfsObj *vfs.VirtualFilesystem) error {
+	return vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, DecoderMinor, d, &vfs.RegisterDeviceOptions{
 		GroupName: "video",
-		Pathname:  "video0",
+		Pathname:  "video32",
 		FilePerms: 0o666,
 	})
 }
 
-// Open connects to the host video server, queries hardware codec capabilities,
-// and returns a stateful V4L2 M2M decoder file description.
-func (d *Device) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
+// Open connects to CodecTrade, queries hardware decoder capabilities, and
+// returns a stateful V4L2 M2M decoder file description.
+func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
 	v := &videoFD{
 		dev:            d,
 		outWidth:       1920,
@@ -67,7 +80,7 @@ func (d *Device) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, o
 		minCaptureBufs: 4,
 		color:          colorMetaToV4L2(0, 0, 0, 1920, 1080),
 	}
-	client, err := dialVideoClient(d.socketPath, v)
+	client, err := dialCodecClient(ctx, d.socketPath, d.ensureHost, d.broker, v, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +139,10 @@ type captureSlot struct {
 	flags       uint32
 	sequence    uint32
 	frameHandle uint32
+	poolID      uint64
+	bufID       uint64
+	generation  uint64
+	fourcc      uint32
 	fenceFD     int
 	cpuReady    bool
 	strideY     uint32
@@ -141,17 +158,13 @@ func (s *captureSlot) closeHostFDs() {
 		s.fenceFD = -1
 	}
 	s.frameHandle = 0
+	s.poolID = 0
+	s.bufID = 0
+	s.generation = 0
 	s.cpuReady = false
 }
 
-type queuedV4L2Event struct {
-	evType   uint32
-	changes  uint32
-	sequence uint32
-	ts       time.Time
-}
-
-// videoFD is one open /dev/video0 stateful decoder instance.
+// videoFD is one open /dev/video32 stateful decoder instance.
 //
 // +stateify savable
 type videoFD struct {
@@ -160,11 +173,11 @@ type videoFD struct {
 	vfs.NoLockFD
 	file vfs.FileDescription
 
-	dev *Device
+	dev *DecoderDevice
 
 	mu     sync.Mutex   `state:"nosave"`
 	wq     waiter.Queue `state:"nosave"`
-	client *videoClient `state:"nosave"`
+	client *codecClient `state:"nosave"`
 	caps   []codecCap   `state:"nosave"`
 
 	decoderCreated  bool          `state:"nosave"`
@@ -201,11 +214,7 @@ type videoFD struct {
 	doneCapture []uint32       `state:"nosave"`
 	outSeq      uint32         `state:"nosave"`
 	capSeq      uint32         `state:"nosave"`
-
-	subSourceChange bool              `state:"nosave"`
-	subEOS          bool              `state:"nosave"`
-	eventSeq        uint32            `state:"nosave"`
-	events          []queuedV4L2Event `state:"nosave"`
+	events      v4l2EventQueue `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*videoFD)(nil)
@@ -252,7 +261,7 @@ func (v *videoFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 	if v.streamingCap && (len(v.doneCapture) > 0 || v.eosReached || v.fatalErr != nil) {
 		ready |= waiter.ReadableEvents
 	}
-	if len(v.events) > 0 {
+	if len(v.events.events) > 0 {
 		ready |= waiter.EventPri
 	}
 	if v.fatalErr != nil {
@@ -269,39 +278,27 @@ func (v *videoFD) EventRegister(e *waiter.Entry) error {
 	return nil
 }
 
-func (v *videoFD) EventUnregister(e *waiter.Entry) {
-	v.wq.EventUnregister(e)
-}
+func (v *videoFD) EventUnregister(e *waiter.Entry) { v.wq.EventUnregister(e) }
 
 func (v *videoFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for _, s := range v.outSlots {
 		if opts.Offset == s.mmapOffset {
-			if opts.Length == 0 || opts.Length > s.obj.Aligned {
-				return linuxerr.EINVAL
+			if err := configureSlotMMap(opts, s.obj, 0); err != nil {
+				return err
 			}
 			s.mapped = true
-			s.obj.IncRef()
-			opts.Offset = 0
-			opts.MaxPerms = opts.MaxPerms.Intersect(hostarch.ReadWrite)
-			opts.Mappable = s.obj
-			opts.MappingIdentity = s.obj
 			return nil
 		}
 	}
 	for _, s := range v.capSlots {
 		if opts.Offset == s.mmapOffset {
-			if opts.Length == 0 || opts.Length > s.obj.Aligned {
-				return linuxerr.EINVAL
+			if err := configureSlotMMap(opts, s.obj, 0); err != nil {
+				return err
 			}
 			s.mapped = true
 			v.captureMapped = true
-			s.obj.IncRef()
-			opts.Offset = 0
-			opts.MaxPerms = opts.MaxPerms.Intersect(hostarch.ReadWrite)
-			opts.Mappable = s.obj
-			opts.MappingIdentity = s.obj
 			return nil
 		}
 	}
@@ -346,6 +343,13 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 	s.closeHostFDs()
 	s.fenceFD = ev.fenceFD
 	s.frameHandle = ev.frameHandle
+	s.poolID = ev.poolID
+	s.bufID = ev.bufID
+	s.generation = ev.generation
+	s.fourcc = ev.fourcc
+	if s.fourcc == 0 {
+		s.fourcc = v.capFourCC
+	}
 	s.ptsUs = ev.ptsUs
 	s.flags = ev.flags
 	s.strideY = ev.strideY
@@ -356,21 +360,7 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 	s.cpuReady = s.mapped
 	s.sequence = v.capSeq
 	v.capSeq++
-	if ev.width > 0 && ev.height > 0 {
-		v.capWidth = ev.width
-		v.capHeight = ev.height
-		if ev.strideY > 0 {
-			v.capStrideY = ev.strideY
-		} else {
-			v.capStrideY = ev.width
-		}
-		v.capSizeImage = calcFrameSize(v.capFourCC, v.capStrideY, v.capHeight)
-		if ev.cropWidth > 0 && ev.cropHeight > 0 {
-			v.cropLeft, v.cropTop = ev.cropLeft, ev.cropTop
-			v.cropWidth, v.cropHeight = ev.cropWidth, ev.cropHeight
-		}
-		v.color = colorMetaToV4L2(ev.colorStd, ev.colorXfer, ev.colorRange, ev.width, ev.height)
-	}
+	v.applyOutputGeometryLocked(ev)
 	frameBytes := uint32(min(uint64(ev.uvOffset)+uint64(ev.strideUV)*((uint64(ev.height)+1)/2), math.MaxUint32))
 	if frameBytes == 0 {
 		frameBytes = v.capSizeImage
@@ -385,6 +375,25 @@ func (v *videoFD) onOutputReady(ev outputReadyEvent) {
 	v.doneCapture = append(v.doneCapture, ev.capIndex)
 	v.mu.Unlock()
 	v.wq.Notify(waiter.ReadableEvents)
+}
+
+func (v *videoFD) applyOutputGeometryLocked(ev outputReadyEvent) {
+	if ev.width == 0 || ev.height == 0 {
+		return
+	}
+	v.capWidth = ev.width
+	v.capHeight = ev.height
+	if ev.strideY > 0 {
+		v.capStrideY = ev.strideY
+	} else {
+		v.capStrideY = ev.width
+	}
+	v.capSizeImage = calcFrameSize(v.capFourCC, v.capStrideY, v.capHeight)
+	if ev.cropWidth > 0 && ev.cropHeight > 0 {
+		v.cropLeft, v.cropTop = ev.cropLeft, ev.cropTop
+		v.cropWidth, v.cropHeight = ev.cropWidth, ev.cropHeight
+	}
+	v.color = colorMetaToV4L2(ev.colorStd, ev.colorXfer, ev.colorRange, ev.width, ev.height)
 }
 
 func (v *videoFD) onSourceChange(ev sourceChangeEvent) {
@@ -411,17 +420,7 @@ func (v *videoFD) onSourceChange(ev sourceChangeEvent) {
 	geometryChanged := v.capWidth != prevW || v.capHeight != prevH ||
 		v.cropWidth != prevCropW || v.cropHeight != prevCropH ||
 		len(v.capSlots) < int(v.minCaptureBufs)
-	notify := false
-	if v.subSourceChange && (!v.streamingCap || geometryChanged) {
-		v.events = append(v.events, queuedV4L2Event{
-			evType:   v4l2EventSourceChange,
-			changes:  v4l2EventSrcChResolution,
-			sequence: v.eventSeq,
-			ts:       time.Now(),
-		})
-		v.eventSeq++
-		notify = true
-	}
+	notify := (!v.streamingCap || geometryChanged) && v.events.push(v4l2EventSourceChange, v4l2EventSrcChResolution)
 	v.mu.Unlock()
 	if notify {
 		v.wq.Notify(waiter.EventPri)
@@ -432,13 +431,7 @@ func (v *videoFD) onEOS() {
 	v.mu.Lock()
 	v.eosReached = true
 	mask := waiter.ReadableEvents
-	if v.subEOS {
-		v.events = append(v.events, queuedV4L2Event{
-			evType:   v4l2EventEOS,
-			sequence: v.eventSeq,
-			ts:       time.Now(),
-		})
-		v.eventSeq++
+	if v.events.push(v4l2EventEOS, 0) {
 		mask |= waiter.EventPri
 	}
 	v.mu.Unlock()
@@ -474,43 +467,6 @@ func (v *videoFD) supportsP010() bool {
 		}
 	}
 	return false
-}
-
-func calcFrameSizeChecked(fourcc, stride, height uint32) (uint32, bool) {
-	if stride == 0 {
-		stride = 16
-	}
-	if height == 0 {
-		height = 16
-	}
-	yBytes := uint64(stride) * uint64(height)
-	var bytes uint64
-	if fourcc == pixFmtP010 {
-		if yBytes > math.MaxUint64/3 {
-			return 0, false
-		}
-		bytes = yBytes * 3
-	} else {
-		uvRowBytes := ((uint64(stride) + 1) / 2) * 2
-		uvRows := (uint64(height) + 1) / 2
-		uvBytes := uvRowBytes * uvRows
-		if uvBytes > math.MaxUint64-yBytes {
-			return 0, false
-		}
-		bytes = yBytes + uvBytes
-	}
-	if bytes > math.MaxUint32 {
-		return 0, false
-	}
-	return uint32(bytes), true
-}
-
-func calcFrameSize(fourcc, stride, height uint32) uint32 {
-	sz, ok := calcFrameSizeChecked(fourcc, stride, height)
-	if !ok {
-		return math.MaxUint32
-	}
-	return sz
 }
 
 func (v *videoFD) ensureDecoderLocked() error {
@@ -565,30 +521,23 @@ func (v *videoFD) ensureDecoderLocked() error {
 	return nil
 }
 
-func (v *videoFD) nonBlocking() bool {
-	return v.file.StatusFlags()&linux.O_NONBLOCK != 0
+func (v *videoFD) destroyDecoderLocked() {
+	for v.creatingDecoder {
+		done := v.createDone
+		v.mu.Unlock()
+		<-done
+		v.mu.Lock()
+	}
+	if !v.decoderCreated || v.client == nil {
+		return
+	}
+	client := v.client
+	v.decoderCreated = false
+	v.mu.Unlock()
+	_ = client.destroy()
+	v.mu.Lock()
 }
 
-func (v *videoFD) waitForReady(t *kernel.Task, readyFn func() bool) error {
-	for {
-		if readyFn() {
-			return nil
-		}
-		if v.nonBlocking() {
-			return linuxerr.EAGAIN
-		}
-		e, ch := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.WritableEvents | waiter.EventErr)
-		v.wq.EventRegister(&e)
-		if readyFn() {
-			v.wq.EventUnregister(&e)
-			return nil
-		}
-		v.mu.Unlock()
-		err := t.Block(ch)
-		v.mu.Lock()
-		v.wq.EventUnregister(&e)
-		if err != nil {
-			return linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)
-		}
-	}
+func (v *videoFD) nonBlocking() bool {
+	return v.file.StatusFlags()&linux.O_NONBLOCK != 0
 }

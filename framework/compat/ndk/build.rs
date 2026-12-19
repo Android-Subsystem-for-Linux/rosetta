@@ -7,8 +7,19 @@ fn main() {
 
     println!("cargo:rustc-link-lib=dylib=android");
     println!("cargo:rustc-link-lib=dylib=EGL");
-    println!("cargo:rustc-link-lib=dylib=GLESv2");
+    println!("cargo:rustc-link-lib=dylib=GLESv3");
+    println!("cargo:rustc-link-lib=dylib=nativewindow");
+    println!("cargo:rustc-link-lib=dylib=mediandk");
 
+    generate_surface_control();
+    generate_surface_control_ext();
+    generate_adpf();
+    generate_sync_file();
+    generate_egl_gles();
+    generate_ahb_ext();
+}
+
+fn generate_surface_control() {
     // 1. NDK API 29 ASurfaceControl / ASurfaceTransaction (uncovered by ndk-sys 0.6).
     let sc_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
         .header_contents(
@@ -31,7 +42,9 @@ fn main() {
         "surface_control_sys.rs",
         "Android ASurfaceControl",
     );
+}
 
+fn generate_surface_control_ext() {
     // 2. NDK API 31+ ASurfaceTransaction dynamic-symbol typedefs & constants (zero static imports).
     let sc_ext_builder = rust_build_support::android_ndk_bindgen_api("31")
         .header_contents(
@@ -55,7 +68,9 @@ fn main() {
         "surface_control_ext_sys.rs",
         "Android ASurfaceControl API 31+ typedefs",
     );
+}
 
+fn generate_adpf() {
     // 3. NDK API 36 ADPF dynamic-symbol typedefs (zero static imports).
     let adpf_builder = rust_build_support::android_ndk_bindgen_api("36")
         .header_contents(
@@ -72,7 +87,9 @@ fn main() {
         )
         .allowlist_type("APerformanceHint(Manager|Session)|AslAdpf.*Fn");
     rust_build_support::write_bindings(adpf_builder, "adpf_sys.rs", "Android ADPF API 36 typedefs");
+}
 
+fn generate_sync_file() {
     // 4. Linux kernel <linux/sync_file.h> ioctl structs and command constants.
     let sync_file_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
         .header_contents(
@@ -89,25 +106,52 @@ fn main() {
         "sync_file_sys.rs",
         "Linux sync_file UAPI",
     );
+}
 
-    // 5. NDK API 29 EGL + GLES2 bindings.
+fn generate_egl_gles() {
+    // 5. NDK API 29 EGL + GLES3 (+ GLES2/gl2ext) bindings.
     let egl_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
         .header_contents(
             "egl_gles_wrapper.h",
-            "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n",
+            "#include <EGL/egl.h>\n\
+             #include <EGL/eglext.h>\n\
+             #include <GLES3/gl3.h>\n\
+             #define GL_GLEXT_PROTOTYPES 1\n\
+             #include <GLES2/gl2ext.h>\n\
+             static const EGLTimeKHR ASL_EGL_FOREVER_KHR = EGL_FOREVER_KHR;\n",
         )
-        .raw_line("use ndk_sys::ANativeWindow;")
-        .blocklist_type("ANativeWindow")
+        .raw_line("use ndk_sys::{AHardwareBuffer, ANativeWindow};")
+        .blocklist_type("(AHardwareBuffer|ANativeWindow)")
         .allowlist_function(
             "egl(GetDisplay|Initialize|QueryString|ChooseConfig|CreateContext|DestroyContext|CreateWindowSurface|CreatePbufferSurface|DestroySurface|MakeCurrent|SwapBuffers|SwapInterval|GetError|GetProcAddress)\
-            |gl(GetString|Viewport|ClearColor|Clear|Enable|Disable|BlendFunc|CreateShader|ShaderSource|CompileShader|GetShaderiv|GetShaderInfoLog|DeleteShader|CreateProgram|AttachShader|LinkProgram|GetProgramiv|GetProgramInfoLog|DeleteProgram|UseProgram|GetUniformLocation|GetAttribLocation|Uniform1i|Uniform1f|EnableVertexAttribArray|DisableVertexAttribArray|VertexAttribPointer|ActiveTexture|GenTextures|BindTexture|DeleteTextures|TexParameteri|DrawArrays|Flush|GenFramebuffers|BindFramebuffer|FramebufferTexture2D|CheckFramebufferStatus|DeleteFramebuffers)",
+            |gl(GetString|GetError|Viewport|ClearColor|Clear|Enable|Disable|BlendFunc|CreateShader|ShaderSource|CompileShader|GetShaderiv|GetShaderInfoLog|DeleteShader|CreateProgram|AttachShader|LinkProgram|GetProgramiv|GetProgramInfoLog|DeleteProgram|UseProgram|GetUniformLocation|GetAttribLocation|Uniform1i|Uniform1f|Uniform4f|UniformMatrix4fv|EnableVertexAttribArray|DisableVertexAttribArray|VertexAttribPointer|ActiveTexture|GenTextures|BindTexture|DeleteTextures|TexParameteri|TexImage2D|TexSubImage2D|PixelStorei|DrawArrays|Flush|Finish|GenFramebuffers|BindFramebuffer|FramebufferTexture2D|CheckFramebufferStatus|DeleteFramebuffers|GenVertexArrays|BindVertexArray|DeleteVertexArrays|EGLImageTargetTexture2DOES)",
         )
         .allowlist_type(
-            "EGL(Display|Config|Context|Surface|ImageKHR|SyncKHR|ClientBuffer|Boolean|int|NativeWindowType|NativeDisplayType)",
+            "EGL(Display|Config|Context|Surface|ImageKHR|SyncKHR|ClientBuffer|Boolean|int|NativeWindowType|NativeDisplayType|nsecsANDROID|TimeKHR)\
+            |PFNEGL(CREATEIMAGEKHR|DESTROYIMAGEKHR|GETNATIVECLIENTBUFFERANDROID|CREATESYNCKHR|DESTROYSYNCKHR|DUPNATIVEFENCEFDANDROID|WAITSYNCKHR|CLIENTWAITSYNCKHR|PRESENTATIONTIMEANDROID|SWAPBUFFERSWITHDAMAGEKHR)PROC\
+            |PFNGLEGLIMAGETARGETTEXTURE2DOESPROC|GLeglImageOES",
         )
         .allowlist_var(
-            "EGL_(FALSE|TRUE|NONE|RED_SIZE|GREEN_SIZE|BLUE_SIZE|ALPHA_SIZE|SURFACE_TYPE|RENDERABLE_TYPE|PBUFFER_BIT|WINDOW_BIT|OPENGL_ES3_BIT|CONTEXT_CLIENT_VERSION|WIDTH|HEIGHT|EXTENSIONS|IMAGE_PRESERVED_KHR|NATIVE_BUFFER_ANDROID|SYNC_NATIVE_FENCE_ANDROID|SYNC_NATIVE_FENCE_FD_ANDROID)\
-            |GL_(VENDOR|RENDERER|VERSION|COLOR_BUFFER_BIT|TRIANGLE_STRIP|FLOAT|BLEND|ONE|ONE_MINUS_SRC_ALPHA|TEXTURE0|TEXTURE_2D|TEXTURE_EXTERNAL_OES|TEXTURE_MAG_FILTER|TEXTURE_MIN_FILTER|TEXTURE_WRAP_S|TEXTURE_WRAP_T|LINEAR|CLAMP_TO_EDGE|VERTEX_SHADER|FRAGMENT_SHADER|COMPILE_STATUS|LINK_STATUS|FRAMEBUFFER|COLOR_ATTACHMENT0|FRAMEBUFFER_COMPLETE)",
+            "ASL_EGL_FOREVER_KHR|EGL_(FALSE|TRUE|NONE|RED_SIZE|GREEN_SIZE|BLUE_SIZE|ALPHA_SIZE|SURFACE_TYPE|RENDERABLE_TYPE|PBUFFER_BIT|WINDOW_BIT|OPENGL_ES3_BIT|CONTEXT_CLIENT_VERSION|WIDTH|HEIGHT|EXTENSIONS|IMAGE_PRESERVED_KHR|NATIVE_BUFFER_ANDROID|RECORDABLE_ANDROID|KHR_surfaceless_context|SYNC_NATIVE_FENCE_ANDROID|SYNC_NATIVE_FENCE_FD_ANDROID|NO_NATIVE_FENCE_FD_ANDROID|SYNC_FLUSH_COMMANDS_BIT_KHR|CONDITION_SATISFIED_KHR)\
+            |GL_(NO_ERROR|VENDOR|RENDERER|VERSION|COLOR_BUFFER_BIT|TRIANGLE_STRIP|FLOAT|UNSIGNED_BYTE|BLEND|ONE|ONE_MINUS_SRC_ALPHA|TEXTURE0|TEXTURE1|TEXTURE_2D|TEXTURE_EXTERNAL_OES|TEXTURE_MAG_FILTER|TEXTURE_MIN_FILTER|TEXTURE_WRAP_S|TEXTURE_WRAP_T|LINEAR|NEAREST|CLAMP_TO_EDGE|VERTEX_SHADER|FRAGMENT_SHADER|COMPILE_STATUS|LINK_STATUS|FRAMEBUFFER|COLOR_ATTACHMENT0|FRAMEBUFFER_COMPLETE|R8|RG8|RED|RG|RGBA|UNPACK_ROW_LENGTH|UNPACK_ALIGNMENT)",
         );
-    rust_build_support::write_bindings(egl_builder, "egl_gles_sys.rs", "Android EGL/GLES2");
+    rust_build_support::write_bindings(egl_builder, "egl_gles_sys.rs", "Android EGL/GLES3");
+}
+
+fn generate_ahb_ext() {
+    // 6. NDK API 31+ AHardwareBuffer_getId dynamic-symbol typedef (zero static imports).
+    let ahb_ext_builder = rust_build_support::android_ndk_bindgen_api("31")
+        .header_contents(
+            "ahb_ext_wrapper.h",
+            "#include <android/hardware_buffer.h>\n\
+             typedef typeof(AHardwareBuffer_getId) *AslAhbGetIdFn;\n",
+        )
+        .raw_line("use ndk_sys::AHardwareBuffer;")
+        .blocklist_type("AHardwareBuffer")
+        .allowlist_type("AslAhbGetIdFn");
+    rust_build_support::write_bindings(
+        ahb_ext_builder,
+        "ahb_ext_sys.rs",
+        "Android AHardwareBuffer API 31+ typedefs",
+    );
 }

@@ -4,6 +4,7 @@ package virtgpu
 
 import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -124,7 +125,7 @@ func (c *drmFD) ioctlPrimeHandleToFD(t *kernel.Task, io usermem.IO, addr hostarc
 	if flags&drmRDWR != 0 {
 		openFlags = 0x2 // O_RDWR
 	}
-	desc, err := newDmabufFD(t, entry.obj, openFlags)
+	desc, err := newDmabufFD(t, c.dev, entry.obj, openFlags)
 	if err != nil {
 		return err
 	}
@@ -150,6 +151,8 @@ func (c *drmFD) ioctlPrimeFDToHandle(t *kernel.Task, io usermem.IO, addr hostarc
 			return linuxerr.EINVAL
 		}
 		return c.importGemObject(t, io, addr, usize, buf[:], impl.obj)
+	case hostdev.PooledExternalDmaBuf:
+		return c.importPooledExternalDmaBuf(t, io, addr, usize, buf[:], impl)
 	case hostdev.ExternalDmaBuf:
 		return c.importExternalDmaBuf(t, io, addr, usize, buf[:], impl)
 	default:
@@ -232,5 +235,94 @@ func (c *drmFD) importExternalDmaBuf(t *kernel.Task, io usermem.IO, addr hostarc
 		obj.decRef()
 		return err
 	}
+	return nil
+}
+
+func (c *drmFD) importPooledExternalDmaBuf(
+	t *kernel.Task,
+	io usermem.IO,
+	addr hostarch.Addr,
+	usize int,
+	buf []byte,
+	pbuf hostdev.PooledExternalDmaBuf,
+) error {
+	if c.dev == nil || c.dev.kms == nil {
+		return linuxerr.ENODEV
+	}
+	host := c.dev.kms.hostClient()
+	if host == nil {
+		return linuxerr.ENODEV
+	}
+	lease, err := pbuf.EnsureLeasedToPeer(c.dev.displayPeerKey(), host.attachAhbProducer)
+	if err != nil {
+		return err
+	}
+	acquireFD, err := pbuf.DupAcquireFenceFD()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if acquireFD >= 0 {
+			_ = unix.Close(acquireFD)
+		}
+	}()
+
+	key := extImportKey{
+		producerKey: pbuf.ProducerKey(),
+		slotKey:     pbuf.SlotKey(),
+	}
+	c.dev.extMu.Lock()
+	existing := c.dev.extImports[key]
+	if existing != nil && !existing.tryIncRef() {
+		existing = nil
+	}
+	c.dev.extMu.Unlock()
+
+	if existing != nil {
+		defer existing.decRef()
+		if _, err := host.importExternalAhb(
+			lease.PeerChannelID, lease.PoolID, lease.BufID, lease.Generation,
+			lease.Width, lease.Height, lease.FourCC, existing.resHandle, acquireFD,
+		); err != nil {
+			return err
+		}
+		if err := attachExternalAcquireFence(existing, &acquireFD); err != nil {
+			return err
+		}
+		return c.importGemObject(t, io, addr, usize, buf, existing)
+	}
+
+	size := pbuf.ExternalSize()
+	aligned, ok := pageRoundUp(size)
+	if !ok {
+		return linuxerr.EINVAL
+	}
+	resHandle, err := host.importExternalAhb(
+		lease.PeerChannelID, lease.PoolID, lease.BufID, lease.Generation,
+		lease.Width, lease.Height, lease.FourCC, 0, acquireFD,
+	)
+	if err != nil {
+		return err
+	}
+	obj := c.dev.newPooledExternalGemObject(key, resHandle, size, aligned, pbuf.RetainBacking())
+	defer obj.decRef()
+	if err := attachExternalAcquireFence(obj, &acquireFD); err != nil {
+		return err
+	}
+	return c.importGemObject(t, io, addr, usize, buf, obj)
+}
+
+func attachExternalAcquireFence(obj *gemObject, acquireFD *int) error {
+	if *acquireFD < 0 {
+		return nil
+	}
+	fd := *acquireFD
+	*acquireFD = -1
+	hf, err := hostdev.NewHostFence(fd)
+	if err != nil {
+		return err
+	}
+	obj.importSyncFile([]*hostdev.HostFence{hf}, true)
+	hf.DecRef()
 	return nil
 }

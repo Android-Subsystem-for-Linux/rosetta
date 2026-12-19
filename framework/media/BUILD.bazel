@@ -1,0 +1,49 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+rust_library(
+    name = "asl_media",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_media",
+    edition = "2024",
+    deps = [
+        "@crates//:libc",
+        "@crates//:log",
+        "@crates//:rustix",
+        "@crates//:tokio",
+    ] + select({
+        "@platforms//os:android": [
+            "//framework/compat/ndk:asl_ndk_compat",
+            "//framework/libyuv:asl_libyuv",
+            "@crates//:ndk-sys",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "media_unit_test",
+    crate = ":asl_media",
+)
+
+rust_clippy_test(
+    name = "media_clippy_host_test",
+    targets = [
+        ":asl_media",
+        ":media_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "media_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_media"],
+)

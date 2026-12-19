@@ -43,6 +43,12 @@ func (*session) openTransport(executor proxy.SpawnedExecutor) (hostedhost.Execut
 	return peer.transport, nil
 }
 
+func (*session) EnsureSingletonAsync(tradeKey string, cb goasync.VoidCompletion) goasync.CancelHandle {
+	return goasync.RunVoid(cb, func(context.Context) error {
+		return fmt.Errorf("hosted-tests: singleton trade %q unsupported in standalone probe", tradeKey)
+	})
+}
+
 func (s *session) ContainerExited(code int64) { s.exited <- code }
 
 func (s *session) close() []childResult {

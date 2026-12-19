@@ -32,6 +32,25 @@ pub(crate) fn libandroid() -> &'static Library {
     })
 }
 
+/// Returns a process-lifetime `Library` for `libnativewindow.so`, falling back to `RTLD_DEFAULT`.
+pub(crate) fn libnativewindow() -> &'static Library {
+    static LIB: OnceLock<ManuallyDrop<Library>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        // SAFETY: Opening Android system `libnativewindow.so` for process lifetime.
+        let lib = unsafe {
+            Library::open(
+                Some("libnativewindow.so"),
+                libc::RTLD_NOW | libc::RTLD_LOCAL,
+            )
+        }
+        .unwrap_or_else(|_| {
+            // SAFETY: Non-closing `RTLD_DEFAULT` fallback held in `ManuallyDrop`.
+            unsafe { Library::from_raw(libc::RTLD_DEFAULT) }
+        });
+        ManuallyDrop::new(lib)
+    })
+}
+
 /// Resolves a non-null symbol of exact ABI type `T` from a process-lifetime `Library`.
 ///
 /// # Safety

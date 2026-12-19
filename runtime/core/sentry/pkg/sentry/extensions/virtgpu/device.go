@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -30,6 +31,11 @@ const (
 	mmapBase = uint64(0x1000_0000)
 )
 
+type extImportKey struct {
+	producerKey string
+	slotKey     uint64
+}
+
 // Device registers /dev/dri/card0 (primary KMS node) and /dev/dri/renderD128
 // (render node) in one Kernel's VFS, sharing GEM/PRIME/syncobj/KMS state.
 //
@@ -37,10 +43,13 @@ const (
 type Device struct {
 	socketPath     string
 	kmsSocket      string
-	kms            *kmsState     `state:"nosave"`
-	closeOnce      sync.Once     `state:"nosave"`
-	done           chan struct{} `state:"nosave"`
-	eventfdWaiters atomic.Int32  `state:"nosave"`
+	broker         *hostdev.AhbBroker          `state:"nosave"`
+	kms            *kmsState                   `state:"nosave"`
+	extMu          sync.Mutex                  `state:"nosave"`
+	extImports     map[extImportKey]*gemObject `state:"nosave"`
+	closeOnce      sync.Once                   `state:"nosave"`
+	done           chan struct{}               `state:"nosave"`
+	eventfdWaiters atomic.Int32                `state:"nosave"`
 }
 
 var _ vfs.Device = (*Device)(nil)
@@ -58,19 +67,30 @@ var _ vfs.Device = (*primaryDevice)(nil)
 // NewDevice creates a virtual DRM virtio-gpu device bridging Kumquat
 // (socketPath) and host KMS (kmsSocket). monoClock provides the guest kernel's
 // CLOCK_MONOTONIC domain for DRM vblank and page-flip event timestamps.
-func NewDevice(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, socketPath, kmsSocket string) *Device {
+func NewDevice(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, socketPath, kmsSocket string, broker *hostdev.AhbBroker) *Device {
 	done := make(chan struct{})
-	kms := newKmsState(ctx, netns, monoClock, done)
 	d := &Device{
 		socketPath: socketPath,
 		kmsSocket:  kmsSocket,
-		kms:        kms,
+		broker:     broker,
+		extImports: make(map[extImportKey]*gemObject),
 		done:       done,
 	}
+	d.kms = newKmsState(ctx, netns, monoClock, done, d.invalidateBroker)
 	if kmsSocket != "" {
-		kms.connectHost(kmsSocket)
+		d.kms.connectHost(kmsSocket)
 	}
 	return d
+}
+
+func (d *Device) displayPeerKey() string {
+	return "display:" + d.kmsSocket
+}
+
+func (d *Device) invalidateBroker() {
+	if d != nil && d.broker != nil && d.kmsSocket != "" {
+		d.broker.InvalidateKey(d.displayPeerKey())
+	}
 }
 
 // Close shuts down the persistent host KMS connection if active.
@@ -85,19 +105,19 @@ func (d *Device) Close() {
 		if d.kms != nil {
 			d.kms.closeHost()
 		}
+		d.invalidateBroker()
 	})
 }
 
-// HostCaps summarizes hardware graphics and media capabilities reported by the
-// host DisplayTrade Kumquat server.
+// HostCaps summarizes hardware graphics capabilities reported by the host
+// DisplayTrade Kumquat server.
 type HostCaps struct {
-	HasVulkan      bool
-	HasZink        bool
-	HasVideoDecode bool
+	HasVulkan bool
+	HasZink   bool
 }
 
 // QueryHostCaps queries the host Kumquat server once and reports hardware
-// Vulkan, Mesa Zink, and hardware video decode capability bits.
+// Vulkan and Mesa Zink capability bits.
 func QueryHostCaps(socketPath string) HostCaps {
 	if socketPath == "" {
 		return HostCaps{}
@@ -113,9 +133,8 @@ func QueryHostCaps(socketPath string) HostCaps {
 		return HostCaps{HasVulkan: hasVulkan}
 	}
 	return HostCaps{
-		HasVulkan:      hasVulkan || flags&kumquatHostCapVulkan != 0,
-		HasZink:        flags&kumquatHostCapZink != 0,
-		HasVideoDecode: flags&kumquatHostCapVideoDecode != 0,
+		HasVulkan: hasVulkan || flags&kumquatHostCapVulkan != 0,
+		HasZink:   flags&kumquatHostCapZink != 0,
 	}
 }
 

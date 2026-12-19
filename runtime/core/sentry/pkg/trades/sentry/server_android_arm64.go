@@ -194,7 +194,9 @@ func (s *Sentry) StartAsync(stdinFD, stdoutFD, stderrFD int64, cb goasync.VoidCo
 
 func (s *Sentry) start(stdinFD, stdoutFD, stderrFD int64) error {
 	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
-		runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
+		runtime, err := boot.NewWithOptions(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources, boot.RuntimeOptions{
+			EnsureSingleton: s.host.EnsureSingleton,
+		})
 		if err != nil {
 			return nil, err
 		}

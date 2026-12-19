@@ -16,7 +16,7 @@ const (
 	guestGraphicsZinkLibDir       = guestGraphicsLibDir + "/zink"
 	guestGfxstreamTestdataPathEnv = "GFXSTREAM_TESTDATA_PATH=" + guestGraphicsLibDir + "/private"
 	guestLibvaDriverNameEnv       = "LIBVA_DRIVER_NAME=asl"
-	guestLibvaDriversPathEnv      = "LIBVA_DRIVERS_PATH=" + guestGraphicsLibDir + "/dri"
+	guestLibvaDriversPathEnv      = "LIBVA_DRIVERS_PATH=" + assets.OptMountPath + "/codec/lib/dri"
 )
 
 func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
@@ -55,7 +55,7 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	if caps.HasVulkan && !hasEnvVar(out, "VK_DRIVER_FILES") {
 		out = append(out, guestVulkanDriverFilesEnv)
 	}
-	if caps.HasVideoDecode {
+	if r.codecActive {
 		if !hasEnvVar(out, "LIBVA_DRIVER_NAME") {
 			out = append(out, guestLibvaDriverNameEnv)
 		}

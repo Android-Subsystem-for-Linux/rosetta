@@ -93,6 +93,13 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 
 func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
 
+// EnsureSingleton asks Boss to start or heal a shared singleton Trade by key.
+func (h *Host) EnsureSingleton(ctx context.Context, tradeKey string) error {
+	return goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
+		return h.sessionSnapshot().process.EnsureSingletonAsync(tradeKey, cb)
+	})
+}
+
 func (h *Host) OpenAssetFDAsync(name string, cb goasync.Int64Completion) goasync.CancelHandle {
 	return h.sessionSnapshot().apk.OpenAssetFDAsync(name, cb)
 }

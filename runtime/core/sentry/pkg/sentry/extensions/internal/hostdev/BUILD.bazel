@@ -3,6 +3,7 @@ load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 _HOSTDEV_SRCS = [
     "abi.go",
+    "ahb_broker.go",
     "backing.go",
     "dmabuf.go",
     "hostfence.go",
@@ -57,6 +58,7 @@ go_library(
 go_test(
     name = "hostdev_test",
     srcs = [
+        "ahb_broker_test.go",
         "backing_test.go",
         "seqpacket_test.go",
         "uevent_test.go",

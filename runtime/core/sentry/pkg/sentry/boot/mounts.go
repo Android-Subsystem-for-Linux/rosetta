@@ -4,6 +4,7 @@ package boot
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -188,16 +189,17 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 
 func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
 	hasGPU := r.virtgpuEnabled && r.virtgpuDev != nil
-	if !hasGPU && r.vtpmDev == nil && r.btStack == nil {
+	hasV4L2 := len(r.v4l2Nodes) > 0
+	if !hasGPU && !hasV4L2 && r.vtpmDev == nil && r.btStack == nil {
 		return nil
 	}
 	custom := &sys.CustomSysfs{}
 	if hasGPU {
 		r.virtgpuDev.PopulateSysfs(custom)
 		vinput.PopulateSysfs(custom)
-		if r.videoEnabled {
-			v4l2.PopulateSysfs(custom)
-		}
+	}
+	if hasV4L2 {
+		v4l2.PopulateSysfs(custom, r.v4l2Nodes)
 	}
 	if r.vtpmDev != nil {
 		r.vtpmDev.PopulateSysfs(custom)
@@ -336,7 +338,7 @@ func (r *Runtime) mountRootFor(
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
 	// shadow the pre-populated libudev device database entries.
-	if r.virtgpuEnabled || r.vtpmDev != nil || r.btStack != nil {
+	if r.virtgpuEnabled || len(r.v4l2Nodes) > 0 || r.vtpmDev != nil || r.btStack != nil {
 		if err := r.mountUdevData(ctx, mns); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
@@ -400,7 +402,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 		return fmt.Errorf("boot: 创建 %s: %w", udevDataDir, err)
 	}
 	createdTags := map[string]struct{}{}
-	for name, content := range udevDataEntries(r.virtgpuEnabled, r.videoEnabled, r.vtpmDev) {
+	for name, content := range udevDataEntries(r.virtgpuEnabled, r.v4l2Nodes, r.vtpmDev) {
 		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content); err != nil {
 			return fmt.Errorf("boot: 写入 udev 条目 %s: %w", name, err)
 		}
@@ -429,7 +431,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 	return nil
 }
 
-func udevDataEntries(virtgpuEnabled, videoEnabled bool, tpmDev *vtpm.Device) map[string]string {
+func udevDataEntries(virtgpuEnabled bool, v4l2Nodes []v4l2.SysfsNode, tpmDev *vtpm.Device) map[string]string {
 	entries := make(map[string]string)
 	if virtgpuEnabled {
 		entries[fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.CardMinor)] = "I:1000000\n" +
@@ -458,11 +460,9 @@ func udevDataEntries(virtgpuEnabled, videoEnabled bool, tpmDev *vtpm.Device) map
 		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse)] = "I:1000000\n" +
 			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
 			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		if videoEnabled {
-			entries[fmt.Sprintf("c%d:%d", v4l2.CharMajor, v4l2.VideoMinor)] = "I:1000000\n" +
-				"E:ID_V4L_VERSION=2\nE:ID_V4L_PRODUCT=ASL Video Decoder\n" +
-				"G:uaccess\nQ:uaccess\n"
-		}
+	}
+	if len(v4l2Nodes) > 0 {
+		maps.Copy(entries, v4l2.UdevEntries(v4l2Nodes))
 	}
 	if tpmDev != nil {
 		entries[fmt.Sprintf("c%d:%d", vtpm.RawMajor, vtpm.RawMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"

@@ -9,11 +9,16 @@ fn main() {
             "#include \"libyuv/convert.h\"\n\
              #include \"libyuv/convert_from.h\"\n\
              #include \"libyuv/convert_from_argb.h\"\n\
-             #include \"libyuv/planar_functions.h\"\n",
+             #include \"libyuv/planar_functions.h\"\n\
+             #include \"libyuv/rotate.h\"\n\
+             #include \"libyuv/scale.h\"\n",
         )
         .clang_arg(format!("-I{}", libyuv_include.display()))
+        .default_enum_style(bindgen::EnumVariation::Consts)
+        .prepend_enum_name(false)
         .allowlist_function(
-            "ARGBToABGR|Android420ToI420|I420ToNV12|MergeUVPlane|NV12Copy|NV12ToNV21",
-        );
+            "ARGBToABGR|Android420ToI420|I420Copy|I420Mirror|I420Rotate|I420Scale|I420ToNV12|I420ToYUY2|MergeUVPlane|NV12Copy|NV12ToNV21",
+        )
+        .allowlist_type("RotationMode|FilterMode");
     rust_build_support::write_bindings(builder, "libyuv_sys.rs", "libyuv");
 }

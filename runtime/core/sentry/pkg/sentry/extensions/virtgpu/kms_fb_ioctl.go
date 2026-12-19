@@ -129,7 +129,7 @@ func (c *drmFD) createFB(
 				return 0, linuxerr.EBADF
 			}
 		case gemKindExternal:
-			bufKind = kmsBufKindVideoFrame
+			bufKind = kmsBufKindExternalAhb
 		default:
 			bufKind = kmsBufKindVirtgpuRes
 		}

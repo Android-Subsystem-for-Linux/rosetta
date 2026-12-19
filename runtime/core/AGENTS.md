@@ -20,7 +20,7 @@
 
 | 层次 | 模块与包 | 核心职责与类型 |
 |---|---|---|
-| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`ComponentService`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
+| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermissionRequest`/`RuntimePermissionRegistry`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
 | 跨进程契约 | `contracts/parcel/{process,hosted,display}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState` |
 | 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
 | 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
@@ -65,6 +65,6 @@
 ## Kotlin
 
 - `runtime/core/android` 的 Kotlin 部分负责各 Trade 实现，全部在 `com.github.asl.sys.core` 包；通用进程架构层在 `framework/process/runtime`（`com.github.asl.process`）。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
-- BossService 与 EmployeeService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；EmployeeManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder 桥接不剥离父 Job。
+- BossService 与 EmployeeService 继承 `androidx.lifecycle.LifecycleService`，以 `lifecycleScope` 为生命周期根；EmployeeManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder 桥接不剥离父 Job。`EmployeeService.terminate()` 直接 `Process.killProcess` 不触发 `onDestroy()`，所有 Trade 资源必须在 `Trade.close()` 中显式同步释放。
 - 管理链、DAO、事务、等待、跨进程协程 RPC（`framework/binder` 的 `@BinderService` + `BinderReplyRouter`）与反向 gobind 代理（实现生成的 `Suspend*` 接口并经 `toGobind(scope)` 交给 Go）统一使用挂起函数与协程 Mutex。所有产品 Binder 服务端禁止使用 `runBlocking`：阻塞/挂起/I/O 接口声明为 `@BinderService` 内的 `suspend fun`，由 KSP 生成的 `BinderRpcStub` 派发至 `scope`，纯内存瞬时热路径声明为普通同步函数直接由 `BinderRpcStub.dispatchSync` 统一映射异常；`runBlocking` 只用于不可避开的 Android 框架同步回调（如 `ContentProvider.openFile`、`SurfaceHolder.Callback.surfaceDestroyed`）与测试，不在挂起领域或反向 gobind 回调里使用。Binder 的 UID/PID 在进入协程前同步捕获。
 - Parcelable 只用于 IPC，不把 Parcel 字节持久化；Employee 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。

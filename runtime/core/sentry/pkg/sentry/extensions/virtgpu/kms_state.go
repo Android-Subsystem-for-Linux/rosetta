@@ -90,12 +90,13 @@ type kmsVBlankWaiter struct {
 type kmsState struct {
 	mu sync.Mutex
 
-	client    *kmsClient
-	ctx       context.Context
-	netns     *inet.Namespace
-	monoClock ktime.Clock
-	done      <-chan struct{}
-	seqNum    atomic.Uint64
+	client       *kmsClient
+	ctx          context.Context
+	netns        *inet.Namespace
+	monoClock    ktime.Clock
+	done         <-chan struct{}
+	onDisconnect func()
+	seqNum       atomic.Uint64
 
 	// Display geometry & EDID.
 	display    kmsDisplayInfo
@@ -165,12 +166,13 @@ func (s *kmsState) hostToGuestMonotonic(hostTSNs int64) int64 {
 	return max(int64(0), guestNow+delta)
 }
 
-func newKmsState(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, done <-chan struct{}) *kmsState {
+func newKmsState(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock, done <-chan struct{}, onDisconnect func()) *kmsState {
 	s := &kmsState{
 		ctx:           ctx,
 		netns:         netns,
 		monoClock:     monoClock,
 		done:          done,
+		onDisconnect:  onDisconnect,
 		nextObjID:     100,
 		blobs:         make(map[uint32]*kmsBlob),
 		fbs:           make(map[uint32]*kmsFB),
@@ -515,6 +517,9 @@ func (s *kmsState) onHostDisconnected(c *kmsClient) {
 		}
 	}
 	deliverVBlankWaiters(waiters, seq, tsNs)
+	if s.onDisconnect != nil {
+		s.onDisconnect()
+	}
 }
 
 func (s *kmsState) popReadyVBlankWaitersLocked(seq uint64) []*kmsVBlankWaiter {

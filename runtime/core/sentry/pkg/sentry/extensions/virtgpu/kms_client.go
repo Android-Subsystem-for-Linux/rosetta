@@ -292,3 +292,102 @@ func (c *kmsClient) dirtyFB(fbID uint32, rects []kmsWireRect) error {
 	}
 	return c.callDiscard(kmsOpDirtyFB, body)
 }
+
+func (c *kmsClient) attachAhbProducer(ctrlFD, sideFD int) (uint64, error) {
+	resp, err := c.call(kmsOpAttachAhbProducer, nil, ctrlFD, sideFD)
+	hostdev.CloseFDs(resp.FDs)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp.Data) < kmsWireAttachProducerRespSize {
+		return 0, linuxerr.EIO
+	}
+	return u64At(resp.Data, kmsAttachProdRespOffPeerChannelID), nil
+}
+
+func (c *kmsClient) importExternalAhb(
+	peerChannelID, poolID, bufID, generation uint64,
+	width, height, fourcc, existingHandle uint32,
+	acquireFenceFD int,
+) (uint32, error) {
+	var body [kmsWireImportAhbReqSize]byte
+	put64(body[:], kmsImportAhbOffPeerChannelID, peerChannelID)
+	put64(body[:], kmsImportAhbOffPoolID, poolID)
+	put64(body[:], kmsImportAhbOffBufID, bufID)
+	put64(body[:], kmsImportAhbOffGeneration, generation)
+	put32(body[:], kmsImportAhbOffWidth, width)
+	put32(body[:], kmsImportAhbOffHeight, height)
+	put32(body[:], kmsImportAhbOffFourcc, fourcc)
+	put32(body[:], kmsImportAhbOffExistingHandle, existingHandle)
+
+	var (
+		resp hostdev.SeqpacketReply
+		err  error
+	)
+	if acquireFenceFD >= 0 {
+		resp, err = c.call(kmsOpImportExternalAhb, body[:], acquireFenceFD)
+	} else {
+		resp, err = c.call(kmsOpImportExternalAhb, body[:])
+	}
+	hostdev.CloseFDs(resp.FDs)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp.Data) < kmsWireImportAhbRespSize {
+		return 0, linuxerr.EIO
+	}
+	cbHandle := u32At(resp.Data, kmsImportAhbRespOffCbHandle)
+	if cbHandle == 0 {
+		return 0, linuxerr.EIO
+	}
+	return cbHandle, nil
+}
+
+func (c *kmsClient) releaseExternalAhb(resHandle uint32) error {
+	var body [kmsWireReleaseAhbReqSize]byte
+	put32(body[:], kmsReleaseAhbOffCbHandle, resHandle)
+	return c.callDiscard(kmsOpReleaseExternalAhb, body[:])
+}
+
+func (c *kmsClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
+	resp, err := c.call(kmsOpAttachAhbConsumer, nil, ctrlFD, sideFD)
+	hostdev.CloseFDs(resp.FDs)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp.Data) < kmsWireAttachConsumerRespSize {
+		return 0, linuxerr.EIO
+	}
+	return u64At(resp.Data, kmsAttachConsRespOffPeerID), nil
+}
+
+func (c *kmsClient) exportColorBufferAhb(cbHandle uint32, peerID uint64, acquireFenceFD int) (hostdev.AhbLease, error) {
+	var body [kmsWireExportCbReqSize]byte
+	put64(body[:], kmsExportCbReqOffPeerID, peerID)
+	put32(body[:], kmsExportCbReqOffCbHandle, cbHandle)
+	var (
+		resp hostdev.SeqpacketReply
+		err  error
+	)
+	if acquireFenceFD >= 0 {
+		put32(body[:], kmsExportCbReqOffHasFence, 1)
+		resp, err = c.call(kmsOpExportColorBufferAhb, body[:], acquireFenceFD)
+	} else {
+		resp, err = c.call(kmsOpExportColorBufferAhb, body[:])
+	}
+	hostdev.CloseFDs(resp.FDs)
+	if err != nil {
+		return hostdev.AhbLease{}, err
+	}
+	if len(resp.Data) < kmsWireExportCbRespSize {
+		return hostdev.AhbLease{}, linuxerr.EIO
+	}
+	return hostdev.AhbLease{
+		PoolID:     u64At(resp.Data, kmsExportCbRespOffPoolID),
+		BufID:      u64At(resp.Data, kmsExportCbRespOffBufID),
+		Generation: u64At(resp.Data, kmsExportCbRespOffGeneration),
+		Width:      u32At(resp.Data, kmsExportCbRespOffWidth),
+		Height:     u32At(resp.Data, kmsExportCbRespOffHeight),
+		FourCC:     u32At(resp.Data, kmsExportCbRespOffFourcc),
+	}, nil
+}

@@ -150,47 +150,11 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     internal suspend fun bootSentry(): SentryState {
         check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
         var created: NativeSentry? = null
-        var displayEmployeeId: EmployeeId? = null
-        var tpmEmployeeId: EmployeeId? = null
+        val spawnedAuxiliaryIds = mutableListOf<EmployeeId>()
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
-            val displayArg = resolveDisplayArgument(arguments.containerId, arguments.specJson)
-            if (displayArg != null) {
-                val displayFactory = checkNotNull(
-                    environment.trades.find(DISPLAY_TRADE),
-                ) { "Display trade unavailable for dev.asl.display=true" }
-                val spawned = bossHost.spawn(
-                    EmployeeRequest(
-                        displayFactory.key,
-                        displayArg,
-                        name = "display:${arguments.containerId}",
-                    ),
-                )
-                displayEmployeeId = spawned.id
-                children.retainAuxiliary(spawned.employee)
-            }
-            val tpmArg = resolveTpmArgument(arguments.containerId, arguments.specJson)
-            if (tpmArg != null) {
-                val tpmFactory = checkNotNull(
-                    environment.trades.find(TPM_TRADE),
-                ) { "TPM trade unavailable for dev.asl.tpm=true" }
-                val spawned = bossHost.spawn(
-                    EmployeeRequest(
-                        tpmFactory.key,
-                        tpmArg,
-                        name = "tpm:${arguments.containerId}",
-                    ),
-                )
-                tpmEmployeeId = spawned.id
-                children.retainAuxiliary(spawned.employee)
-            }
-            if (resolveBluetoothEnabled(arguments.specJson)) {
-                val bluetoothFactory = checkNotNull(
-                    environment.trades.find(BLUETOOTH_TRADE),
-                ) { "Bluetooth trade unavailable for dev.asl.bluetooth=true" }
-                bossHost.ensureSingleton(bluetoothFactory.key)
-            }
+            ensureAuxiliaryTrades(bossHost, spawnedAuxiliaryIds)
             Seq.setContext(applicationContext)
             val runtime = sentryBoot(
                 arguments.containerId,
@@ -213,14 +177,73 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
                 runCatching { created?.stop() }.onFailure {}
-                displayEmployeeId?.let { id ->
-                    runCatching { bossHost.stop(id) }.onFailure {}
-                }
-                tpmEmployeeId?.let { id ->
+                for (id in spawnedAuxiliaryIds) {
                     runCatching { bossHost.stop(id) }.onFailure {}
                 }
             }
         }.getOrThrow()
+    }
+
+    private suspend fun ensureAuxiliaryTrades(
+        bossHost: EmployeeHost,
+        spawnedAuxiliaryIds: MutableList<EmployeeId>,
+    ) {
+        val displayArg = resolveDisplayArgument(arguments.containerId, arguments.specJson)
+        if (displayArg != null) {
+            val displayFactory = checkNotNull(
+                environment.trades.find(DISPLAY_TRADE),
+            ) { "Display trade unavailable for dev.asl.display=true" }
+            val spawned = bossHost.spawn(
+                EmployeeRequest(
+                    displayFactory.key,
+                    displayArg,
+                    name = "display:${arguments.containerId}",
+                ),
+            )
+            spawnedAuxiliaryIds += spawned.id
+            children.retainAuxiliary(spawned.employee)
+        }
+        val tpmArg = resolveTpmArgument(arguments.containerId, arguments.specJson)
+        if (tpmArg != null) {
+            val tpmFactory = checkNotNull(
+                environment.trades.find(TPM_TRADE),
+            ) { "TPM trade unavailable for dev.asl.tpm=true" }
+            val spawned = bossHost.spawn(
+                EmployeeRequest(
+                    tpmFactory.key,
+                    tpmArg,
+                    name = "tpm:${arguments.containerId}",
+                ),
+            )
+            spawnedAuxiliaryIds += spawned.id
+            children.retainAuxiliary(spawned.employee)
+        }
+        if (resolveBluetoothEnabled(arguments.specJson)) {
+            val bluetoothFactory = checkNotNull(
+                environment.trades.find(BLUETOOTH_TRADE),
+            ) { "Bluetooth trade unavailable for dev.asl.bluetooth=true" }
+            bossHost.ensureSingleton(bluetoothFactory.key)
+        }
+        when (resolveCodecMode(arguments.specJson, displayEnabled = displayArg != null)) {
+            CodecMode.EXPLICIT -> {
+                val codecFactory = checkNotNull(
+                    environment.trades.find(CODEC_TRADE),
+                ) { "Codec trade unavailable for dev.asl.codec=true" }
+                bossHost.ensureSingleton(codecFactory.key)
+            }
+
+            CodecMode.AUTO -> {
+                environment.trades.find(CODEC_TRADE)?.let { bossHost.ensureSingleton(it.key) }
+            }
+
+            CodecMode.DISABLED -> Unit
+        }
+        if (resolveCameraEnabled(arguments.specJson)) {
+            val cameraFactory = checkNotNull(
+                environment.trades.find(CAMERA_TRADE),
+            ) { "Camera trade unavailable for dev.asl.camera=true" }
+            bossHost.ensureSingleton(cameraFactory.key)
+        }
     }
 
     private fun installAdapter(host: EmployeeHost): SentryHostBinderAdapter {
@@ -276,6 +299,8 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     @Serializable
     private data class SpecAnnotations(val annotations: Map<String, String>? = null)
 
+    internal enum class CodecMode { DISABLED, AUTO, EXPLICIT }
+
     companion object {
         private const val TAG = "AslSentry"
         internal const val DISPLAY_ANNOTATION = "dev.asl.display"
@@ -283,9 +308,13 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         internal const val TPM_ANNOTATION = "dev.asl.tpm"
         internal const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
         internal const val BLUETOOTH_ANNOTATION = "dev.asl.bluetooth"
+        internal const val CODEC_ANNOTATION = "dev.asl.codec"
+        internal const val CAMERA_ANNOTATION = "dev.asl.camera"
         private val DISPLAY_TRADE = TradeKey("display")
         private val TPM_TRADE = TradeKey("tpm")
         private val BLUETOOTH_TRADE = TradeKey("bluetooth")
+        private val CODEC_TRADE = TradeKey("codec")
+        private val CAMERA_TRADE = TradeKey("camera")
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         internal fun resolveDisplayArgument(
@@ -322,6 +351,22 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         internal fun resolveBluetoothEnabled(specJson: String): Boolean {
             val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
             return spec.annotations?.get(BLUETOOTH_ANNOTATION) == "true"
+        }
+
+        internal fun resolveCodecMode(specJson: String, displayEnabled: Boolean): CodecMode {
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            val raw = spec.annotations?.get(CODEC_ANNOTATION)
+            return when (raw) {
+                "true" -> CodecMode.EXPLICIT
+                "false" -> CodecMode.DISABLED
+                null -> if (displayEnabled) CodecMode.AUTO else CodecMode.DISABLED
+                else -> error("Invalid $CODEC_ANNOTATION value: $raw")
+            }
+        }
+
+        internal fun resolveCameraEnabled(specJson: String): Boolean {
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            return spec.annotations?.get(CAMERA_ANNOTATION) == "true"
         }
     }
 }

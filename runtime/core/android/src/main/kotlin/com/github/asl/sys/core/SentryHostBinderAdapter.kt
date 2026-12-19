@@ -72,6 +72,10 @@ class SentryHostBinderAdapter(
         }
     }
 
+    override suspend fun ensureSingleton(tradeKey: String) {
+        host.ensureSingleton(TradeKey(tradeKey))
+    }
+
     override fun containerExited(code: Long) = onExit(code.toInt())
 
     private class SpawnedExecutorImpl(

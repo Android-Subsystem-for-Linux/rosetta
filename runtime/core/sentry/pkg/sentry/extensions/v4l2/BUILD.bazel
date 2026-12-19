@@ -9,16 +9,35 @@ abi_go_bindings(
     generator = "//tools/abi-codegen",
 )
 
+abi_go_bindings(
+    name = "camera_abi_generated",
+    out = "camera_abi_generated.go",
+    args = ["camera-go"],
+    generator = "//tools/abi-codegen",
+)
+
 _V4L2_SRCS = [
-    "abi.go",
+    ":camera_abi_generated",
     ":video_abi_generated",
+    "camera.go",
+    "camera_client.go",
+    "camera_ioctl.go",
+    "camera_stream.go",
     "client.go",
-    "device.go",
+    "decoder.go",
+    "decoder_ioctl.go",
+    "decoder_queue.go",
     "dmabuf.go",
-    "ioctl.go",
-    "ioctl_bufs.go",
-    "ioctl_stream.go",
+    "encoder.go",
+    "encoder_client.go",
+    "encoder_ctrl.go",
+    "encoder_dmabuf.go",
+    "encoder_ioctl.go",
+    "encoder_queue.go",
+    "mmap.go",
     "sysfs.go",
+    "uapi.go",
+    "uapi_io.go",
 ]
 
 go_stateify(
@@ -45,7 +64,6 @@ go_library(
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
-        "@dev_gvisor_gvisor//pkg/fdnotifier",
         "@dev_gvisor_gvisor//pkg/hostarch",
         "@dev_gvisor_gvisor//pkg/sentry/arch",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
@@ -62,7 +80,11 @@ go_library(
 
 go_test(
     name = "v4l2_test",
-    srcs = ["device_test.go"],
+    srcs = [
+        "camera_test.go",
+        "device_test.go",
+        "encoder_test.go",
+    ],
     embed = [":v4l2"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
@@ -70,6 +92,15 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
     ],
 )

@@ -12,6 +12,7 @@ abi_go_bindings(
 _VIRTGPU_SRCS = [
     "abi.go",
     "device.go",
+    "dmabuf.go",
     "drm_ioctl.go",
     "execbuf.go",
     "gem.go",

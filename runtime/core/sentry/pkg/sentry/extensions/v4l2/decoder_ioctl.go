@@ -21,7 +21,7 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 	addr := args[2].Pointer()
 	switch cmd {
 	case vidiocQueryCap:
-		return 0, ioctlQueryCap(ctx, io, addr)
+		return 0, encodeQueryCap(ctx, io, addr, codecDriverName, decoderCardName, decoderBusInfo, v4l2M2MDeviceCaps)
 	case vidiocEnumFmt:
 		return 0, v.ioctlEnumFmt(ctx, io, addr)
 	case vidiocEnumFrameSizes:
@@ -32,10 +32,8 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 		return 0, v.ioctlSetOrTryFmt(ctx, io, addr, true)
 	case vidiocTryFmt:
 		return 0, v.ioctlSetOrTryFmt(ctx, io, addr, false)
-	case vidiocGSelection:
+	case vidiocGSelection, vidiocSSelection:
 		return 0, v.ioctlGSelection(ctx, io, addr)
-	case vidiocSSelection:
-		return 0, v.ioctlSSelection(ctx, io, addr)
 	case vidiocReqBufs:
 		return 0, v.ioctlReqBufs(ctx, io, addr)
 	case vidiocQueryBuf:
@@ -55,7 +53,7 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 	case vidiocUnsubscribeEvent:
 		return 0, v.ioctlSubscribeEvent(ctx, io, addr, false)
 	case vidiocDQEvent:
-		return 0, v.ioctlDQEvent(ctx, io, addr)
+		return 0, v.events.dqEvent(ctx, io, addr, &v.mu)
 	case vidiocDecoderCmd:
 		return 0, v.ioctlDecoderCmd(ctx, io, addr, true)
 	case vidiocTryDecoderCmd:
@@ -67,21 +65,10 @@ func (v *videoFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 	case vidiocGExtCtrls:
 		return 0, v.ioctlGExtCtrls(ctx, io, addr)
 	case vidiocGParm, vidiocSParm:
-		return 0, ioctlStreamParm(ctx, io, addr)
+		return 0, ioctlDecoderStreamParm(ctx, io, addr)
 	default:
 		return 0, linuxerr.ENOTTY
 	}
-}
-
-func ioctlQueryCap(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [sizeCapability]byte
-	copy(buf[0:16], driverName)
-	copy(buf[16:48], cardName)
-	copy(buf[48:80], busInfo)
-	put32(buf[:], 80, (6<<16)|(6<<8))
-	put32(buf[:], 84, v4l2DeviceCaps|v4l2CapDeviceCaps)
-	put32(buf[:], 88, v4l2DeviceCaps)
-	return copyOutStruct(ctx, io, addr, buf[:])
 }
 
 func (v *videoFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -176,8 +163,13 @@ func (v *videoFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.Ad
 	bufType := u32At(buf[:], 0)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if err := v.encodeFormatLocked(buf[:], bufType); err != nil {
-		return err
+	switch {
+	case isOutputType(bufType):
+		encodePixFmt(buf[:], bufType, v.outWidth, v.outHeight, v.outFourCC, 0, v.outSizeImage, v.color)
+	case isCaptureType(bufType):
+		encodePixFmt(buf[:], bufType, v.capWidth, v.capHeight, v.capFourCC, v.capStrideY, v.capSizeImage, v.color)
+	default:
+		return linuxerr.EINVAL
 	}
 	return copyOutStruct(ctx, io, addr, buf[:])
 }
@@ -201,146 +193,92 @@ func (v *videoFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr host
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if isOutputType(bufType) {
-		if commit && v.streamingOutput {
-			return linuxerr.EBUSY
-		}
-		codec, ok := v.findCodecCap(reqFourCC)
-		if !ok {
-			codec = v.caps[0]
-			if fourcc, _, fOK := codecIDToFourCC(codec.codecID); fOK {
-				reqFourCC = fourcc
-			}
-		}
-		w, h := clampDims(reqW, reqH, codec.maxWidth, codec.maxHeight)
-		sz := min(max(reqSize, defaultOutBufSz), maxOutBufSz)
-		if commit {
-			if v.decoderCreated && !v.streamingOutput && !v.streamingCap {
-				v.destroyDecoderLocked()
-			}
-			v.outFourCC = reqFourCC
-			v.outWidth, v.outHeight, v.outSizeImage = w, h, sz
-			if !v.streamingCap {
-				v.capWidth, v.capHeight = w, h
-				v.capStrideY = w
-				v.capSizeImage = calcFrameSize(v.capFourCC, w, h)
-				v.cropLeft, v.cropTop, v.cropWidth, v.cropHeight = 0, 0, w, h
-			}
-		}
-		encodePixFmt(buf[:], bufType, w, h, reqFourCC, 0, sz, v.color)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		return v.setOrTryOutputFmtLocked(ctx, io, addr, buf[:], bufType, reqW, reqH, reqFourCC, reqSize, commit)
 	}
 	if isCaptureType(bufType) {
-		if commit && v.streamingCap {
-			return linuxerr.EBUSY
-		}
-		fourcc := uint32(pixFmtNV12)
-		if reqFourCC == pixFmtP010 && v.supportsP010() {
-			fourcc = pixFmtP010
-		}
-		var maxW, maxH uint32
-		for _, c := range v.caps {
-			maxW = max(maxW, c.maxWidth)
-			maxH = max(maxH, c.maxHeight)
-		}
-		w, h := v.capWidth, v.capHeight
-		if reqW >= 16 && reqH >= 16 {
-			w, h = clampDims(reqW, reqH, maxW, maxH)
-		} else {
-			w, h = clampDims(w, h, maxW, maxH)
-		}
-		stride := w
-		sz, ok := calcFrameSizeChecked(fourcc, stride, h)
-		if !ok {
-			return linuxerr.EINVAL
-		}
-		if commit {
-			v.capFourCC = fourcc
-			v.capWidth, v.capHeight, v.capStrideY, v.capSizeImage = w, h, stride, sz
-			v.cropLeft, v.cropTop, v.cropWidth, v.cropHeight = 0, 0, w, h
-		}
-		encodePixFmt(buf[:], bufType, w, h, fourcc, stride, sz, v.color)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		return v.setOrTryCaptureFmtLocked(ctx, io, addr, buf[:], bufType, reqW, reqH, reqFourCC, commit)
 	}
 	return linuxerr.EINVAL
 }
 
-func (v *videoFD) encodeFormatLocked(buf []byte, bufType uint32) error {
-	switch {
-	case isOutputType(bufType):
-		encodePixFmt(buf, bufType, v.outWidth, v.outHeight, v.outFourCC, 0, v.outSizeImage, v.color)
-		return nil
-	case isCaptureType(bufType):
-		encodePixFmt(buf, bufType, v.capWidth, v.capHeight, v.capFourCC, v.capStrideY, v.capSizeImage, v.color)
-		return nil
-	default:
+func (v *videoFD) setOrTryOutputFmtLocked(
+	ctx context.Context, io usermem.IO, addr hostarch.Addr,
+	buf []byte, bufType, reqW, reqH, reqFourCC, reqSize uint32, commit bool,
+) error {
+	if commit && v.streamingOutput {
+		return linuxerr.EBUSY
+	}
+	codec, ok := v.findCodecCap(reqFourCC)
+	if !ok {
+		codec = v.caps[0]
+		if fourcc, _, fOK := codecIDToFourCC(codec.codecID); fOK {
+			reqFourCC = fourcc
+		}
+	}
+	w, h := clampDims(reqW, reqH, codec.maxWidth, codec.maxHeight)
+	sz := min(max(reqSize, defaultOutBufSz), maxOutBufSz)
+	if commit {
+		if v.decoderCreated && !v.streamingOutput && !v.streamingCap {
+			v.destroyDecoderLocked()
+		}
+		v.outFourCC = reqFourCC
+		v.outWidth, v.outHeight, v.outSizeImage = w, h, sz
+		if !v.streamingCap {
+			v.capWidth, v.capHeight = w, h
+			v.capStrideY = w
+			v.capSizeImage = calcFrameSize(v.capFourCC, w, h)
+			v.cropLeft, v.cropTop, v.cropWidth, v.cropHeight = 0, 0, w, h
+		}
+	}
+	encodePixFmt(buf, bufType, w, h, reqFourCC, 0, sz, v.color)
+	return copyOutStruct(ctx, io, addr, buf)
+}
+
+func (v *videoFD) setOrTryCaptureFmtLocked(
+	ctx context.Context, io usermem.IO, addr hostarch.Addr,
+	buf []byte, bufType, reqW, reqH, reqFourCC uint32, commit bool,
+) error {
+	if commit && v.streamingCap {
+		return linuxerr.EBUSY
+	}
+	fourcc := uint32(pixFmtNV12)
+	if reqFourCC == pixFmtP010 && v.supportsP010() {
+		fourcc = pixFmtP010
+	}
+	var maxW, maxH uint32
+	for _, c := range v.caps {
+		maxW = max(maxW, c.maxWidth)
+		maxH = max(maxH, c.maxHeight)
+	}
+	w, h := v.capWidth, v.capHeight
+	if reqW >= 16 && reqH >= 16 {
+		w, h = clampDims(reqW, reqH, maxW, maxH)
+	} else {
+		w, h = clampDims(w, h, maxW, maxH)
+	}
+	stride := w
+	sz, ok := calcFrameSizeChecked(fourcc, stride, h)
+	if !ok {
 		return linuxerr.EINVAL
 	}
+	if commit {
+		v.capFourCC = fourcc
+		v.capWidth, v.capHeight, v.capStrideY, v.capSizeImage = w, h, stride, sz
+		v.cropLeft, v.cropTop, v.cropWidth, v.cropHeight = 0, 0, w, h
+	}
+	encodePixFmt(buf, bufType, w, h, fourcc, stride, sz, v.color)
+	return copyOutStruct(ctx, io, addr, buf)
 }
-
-func encodePixFmt(buf []byte, bufType, w, h, fourcc, bpl, sizeImage uint32, c v4l2Color) {
-	clear(buf[offFormatFmt:])
-	put32(buf, 0, bufType)
-	if isMplaneType(bufType) {
-		put32(buf, offFormatFmt+0, w)
-		put32(buf, offFormatFmt+4, h)
-		put32(buf, offFormatFmt+8, fourcc)
-		put32(buf, offFormatFmt+12, v4l2FieldNone)
-		put32(buf, offFormatFmt+16, c.colorspace)
-		put32(buf, offFormatFmt+offMplanePlaneFmt+0, sizeImage)
-		put32(buf, offFormatFmt+offMplanePlaneFmt+4, bpl)
-		buf[offFormatFmt+offMplaneNumPlanes] = 1
-		buf[offFormatFmt+offMplaneYcbcrEnc] = c.ycbcrEnc
-		buf[offFormatFmt+offMplaneQuantization] = c.quantization
-		buf[offFormatFmt+offMplaneXferFunc] = c.xferFunc
-		return
-	}
-	put32(buf, offFormatFmt+0, w)
-	put32(buf, offFormatFmt+4, h)
-	put32(buf, offFormatFmt+8, fourcc)
-	put32(buf, offFormatFmt+12, v4l2FieldNone)
-	put32(buf, offFormatFmt+16, bpl)
-	put32(buf, offFormatFmt+20, sizeImage)
-	put32(buf, offFormatFmt+24, c.colorspace)
-	put32(buf, offFormatFmt+36, uint32(c.ycbcrEnc))
-	put32(buf, offFormatFmt+40, uint32(c.quantization))
-	put32(buf, offFormatFmt+44, uint32(c.xferFunc))
-}
-
-const (
-	maxVideoWidth  = 8192
-	maxVideoHeight = 8192
-)
-
-func clampDims(w, h, maxW, maxH uint32) (uint32, uint32) {
-	if maxW < 16 {
-		maxW = 3840
-	}
-	if maxH < 16 {
-		maxH = 2160
-	}
-	maxW = min(maxW, maxVideoWidth)
-	maxH = min(maxH, maxVideoHeight)
-	if w == 0 {
-		w = 1920
-	}
-	if h == 0 {
-		h = 1080
-	}
-	return alignEven(min(max(w, 16), maxW)), alignEven(min(max(h, 16), maxH))
-}
-
-func alignEven(v uint32) uint32 { return (v + 1) &^ 1 }
 
 func (v *videoFD) ioctlGSelection(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeSelection]byte
 	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
-	target := u32At(buf[:], 4)
-	if !isCaptureType(bufType) {
+	if !isCaptureType(u32At(buf[:], 0)) {
 		return linuxerr.EINVAL
 	}
+	target := u32At(buf[:], 4)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	switch target {
@@ -360,57 +298,14 @@ func (v *videoFD) ioctlGSelection(ctx context.Context, io usermem.IO, addr hosta
 	return copyOutStruct(ctx, io, addr, buf[:])
 }
 
-func (v *videoFD) ioctlSSelection(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	return v.ioctlGSelection(ctx, io, addr)
-}
-
 func (v *videoFD) ioctlSubscribeEvent(ctx context.Context, io usermem.IO, addr hostarch.Addr, sub bool) error {
 	var buf [sizeEventSubscription]byte
 	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
 		return err
 	}
-	evType := u32At(buf[:], 0)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	switch evType {
-	case v4l2EventSourceChange:
-		v.subSourceChange = sub
-	case v4l2EventEOS:
-		v.subEOS = sub
-	case v4l2EventAll:
-		if sub {
-			return linuxerr.EINVAL
-		}
-		v.subSourceChange = false
-		v.subEOS = false
-		v.events = nil
-	default:
-		return linuxerr.EINVAL
-	}
-	return nil
-}
-
-func (v *videoFD) ioctlDQEvent(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	v.mu.Lock()
-	if len(v.events) == 0 {
-		v.mu.Unlock()
-		return linuxerr.ENOENT
-	}
-	ev := v.events[0]
-	v.events = v.events[1:]
-	pending := uint32(len(v.events))
-	v.mu.Unlock()
-
-	var buf [sizeEvent]byte
-	put32(buf[:], 0, ev.evType)
-	if ev.evType == v4l2EventSourceChange {
-		put32(buf[:], offEventU, ev.changes)
-	}
-	put32(buf[:], offEventPending, pending)
-	put32(buf[:], offEventSequence, ev.sequence)
-	putI64(buf[:], offEventTime, ev.ts.Unix())
-	putI64(buf[:], offEventTime+8, int64(ev.ts.Nanosecond()))
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return v.events.subscribe(u32At(buf[:], 0), sub, true)
 }
 
 func (v *videoFD) ioctlDecoderCmd(ctx context.Context, io usermem.IO, addr hostarch.Addr, exec bool) error {
@@ -418,8 +313,7 @@ func (v *videoFD) ioctlDecoderCmd(ctx context.Context, io usermem.IO, addr hosta
 	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
 		return err
 	}
-	cmd := u32At(buf[:], 0)
-	switch cmd {
+	switch u32At(buf[:], 0) {
 	case v4l2DecCmdStop:
 		if !exec {
 			return copyOutStruct(ctx, io, addr, buf[:])
@@ -450,7 +344,9 @@ func (v *videoFD) ioctlDecoderCmd(ctx context.Context, io usermem.IO, addr hosta
 			v.lastBufSent = false
 			v.mu.Unlock()
 			if needFlush {
-				_ = client.flush()
+				if err := client.flush(); err != nil {
+					return err
+				}
 			}
 		}
 		return copyOutStruct(ctx, io, addr, buf[:])
@@ -529,7 +425,7 @@ func (v *videoFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr hostar
 	return nil
 }
 
-func ioctlStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
+func ioctlDecoderStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
 	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
 		return err
@@ -538,25 +434,6 @@ func ioctlStreamParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) err
 	if !isOutputType(bufType) && !isCaptureType(bufType) {
 		return linuxerr.EINVAL
 	}
-	// timeperframe numerator=1, denominator=60 at parm.output/capture offset 12..20.
-	put32(buf[:], 12, 1)
-	put32(buf[:], 16, 60)
+	encodeStreamParm(buf[:], bufType, 1, 60)
 	return copyOutStruct(ctx, io, addr, buf[:])
-}
-
-func (v *videoFD) destroyDecoderLocked() {
-	for v.creatingDecoder {
-		done := v.createDone
-		v.mu.Unlock()
-		<-done
-		v.mu.Lock()
-	}
-	if !v.decoderCreated || v.client == nil {
-		return
-	}
-	client := v.client
-	v.decoderCreated = false
-	v.mu.Unlock()
-	_ = client.destroy()
-	v.mu.Lock()
 }

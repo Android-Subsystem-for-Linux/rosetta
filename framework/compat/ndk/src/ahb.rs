@@ -60,13 +60,202 @@ pub unsafe fn native_handle_fds<'a>(nh: *const NativeHandle) -> Result<&'a [c_in
 #[cfg(target_os = "android")]
 mod android_ahb {
     use std::ffi::{c_int, c_void};
+    use std::fmt;
+    use std::io;
+    use std::mem::MaybeUninit;
+    use std::os::fd::RawFd;
+    use std::ptr::NonNull;
     use std::sync::OnceLock;
 
-    use crate::dl::load_sym_from;
+    use crate::dl::{libnativewindow, load_bindgen_fn, load_sym_from};
 
     use super::{NativeHandle, native_handle_fds};
 
+    #[allow(
+        non_camel_case_types,
+        non_snake_case,
+        non_upper_case_globals,
+        dead_code,
+        reason = "bindgen API 31+ typedef output from NDK <android/hardware_buffer.h>"
+    )]
+    mod ext {
+        include!(concat!(env!("OUT_DIR"), "/ahb_ext_sys.rs"));
+    }
+
     type AhbGetNativeHandleFn = unsafe extern "C" fn(buffer: *const c_void) -> *const NativeHandle;
+
+    fn status_to_io_error(rc: c_int, op: &str) -> io::Error {
+        if let Some(errno) = rc.checked_neg().filter(|&e| e > 0) {
+            io::Error::from_raw_os_error(errno)
+        } else {
+            io::Error::other(format!("{op} failed (rc={rc})"))
+        }
+    }
+
+    fn api31_ahb_get_id() -> ext::AslAhbGetIdFn {
+        static GET_ID: OnceLock<ext::AslAhbGetIdFn> = OnceLock::new();
+        *GET_ID.get_or_init(|| {
+            // SAFETY: Typedef matches NDK `AHardwareBuffer_getId` (API 31+).
+            unsafe { load_bindgen_fn(libnativewindow(), c"AHardwareBuffer_getId") }
+        })
+    }
+
+    /// Thread-safe RAII wrapper owning one strong reference (`+1`) to an Android `AHardwareBuffer`.
+    pub struct OwnedAhb {
+        ptr: NonNull<ndk_sys::AHardwareBuffer>,
+    }
+
+    // SAFETY: Android `AHardwareBuffer` refcounting and immutable descriptor metadata are thread-safe.
+    unsafe impl Send for OwnedAhb {}
+    // SAFETY: Shared references only query metadata or pass the raw pointer to thread-safe NDK APIs.
+    unsafe impl Sync for OwnedAhb {}
+
+    impl fmt::Debug for OwnedAhb {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("OwnedAhb").field("ptr", &self.ptr).finish()
+        }
+    }
+
+    impl OwnedAhb {
+        /// Takes ownership of an already-acquired non-null `AHardwareBuffer*` (`+1` refcount).
+        ///
+        /// # Safety
+        /// Caller transfers ownership of one strong `AHardwareBuffer` reference to `OwnedAhb`.
+        pub unsafe fn from_raw(ptr: NonNull<ndk_sys::AHardwareBuffer>) -> Self {
+            Self { ptr }
+        }
+
+        /// Acquires a new strong reference (`AHardwareBuffer_acquire`) from a borrowed live pointer.
+        ///
+        /// # Safety
+        /// `ptr` must point to a live `AHardwareBuffer` with a non-zero reference count during this call.
+        pub unsafe fn acquire_from_borrowed(ptr: NonNull<ndk_sys::AHardwareBuffer>) -> Self {
+            // SAFETY: Caller guarantees `ptr` is a live `AHardwareBuffer`.
+            unsafe { ndk_sys::AHardwareBuffer_acquire(ptr.as_ptr()) };
+            Self { ptr }
+        }
+
+        /// Allocates a single-layer `AHardwareBuffer` matching `(width, height, format, usage)`.
+        pub fn allocate(width: u32, height: u32, format: u32, usage: u64) -> io::Result<Self> {
+            let desc = ndk_sys::AHardwareBuffer_Desc {
+                width,
+                height,
+                layers: 1,
+                format,
+                usage,
+                stride: 0,
+                rfu0: 0,
+                rfu1: 0,
+            };
+            let mut out: *mut ndk_sys::AHardwareBuffer = std::ptr::null_mut();
+            // SAFETY: `desc` is initialized and `out` is valid stack output storage.
+            let rc = unsafe { ndk_sys::AHardwareBuffer_allocate(&desc, &mut out) };
+            if rc != 0 {
+                return Err(status_to_io_error(rc, "AHardwareBuffer_allocate"));
+            }
+            let ptr = NonNull::new(out).ok_or_else(|| {
+                io::Error::other("AHardwareBuffer_allocate returned null on success")
+            })?;
+            Ok(Self { ptr })
+        }
+
+        pub fn as_ptr(&self) -> *mut ndk_sys::AHardwareBuffer {
+            self.ptr.as_ptr()
+        }
+
+        pub fn as_non_null(&self) -> NonNull<ndk_sys::AHardwareBuffer> {
+            self.ptr
+        }
+
+        /// Consumes this wrapper and transfers ownership of its `+1` reference to the caller.
+        pub fn into_raw(self) -> *mut ndk_sys::AHardwareBuffer {
+            let ptr = self.ptr.as_ptr();
+            std::mem::forget(self);
+            ptr
+        }
+
+        /// Returns the immutable `AHardwareBuffer_Desc` metadata for this buffer.
+        pub fn describe(&self) -> ndk_sys::AHardwareBuffer_Desc {
+            let mut desc = MaybeUninit::<ndk_sys::AHardwareBuffer_Desc>::uninit();
+            // SAFETY: `self.ptr` is a live owned `AHardwareBuffer*` and `desc` is valid out storage.
+            unsafe {
+                ndk_sys::AHardwareBuffer_describe(self.ptr.as_ptr(), desc.as_mut_ptr());
+                desc.assume_init()
+            }
+        }
+
+        /// Returns the system-wide unique AHB ID on Android API 31+ (`AHardwareBuffer_getId`),
+        /// or `None` on API 29-30 or if the NDK query fails.
+        pub fn id(&self) -> Option<u64> {
+            let get_id = api31_ahb_get_id()?;
+            let mut out_id: u64 = 0;
+            // SAFETY: `self.ptr` is a live owned `AHardwareBuffer*` and `out_id` is valid stack storage.
+            let rc = unsafe { get_id(self.ptr.as_ptr(), &mut out_id) };
+            (rc == 0).then_some(out_id)
+        }
+    }
+
+    impl Clone for OwnedAhb {
+        fn clone(&self) -> Self {
+            // SAFETY: `self.ptr` is live and `AHardwareBuffer_acquire` increments its refcount.
+            unsafe { ndk_sys::AHardwareBuffer_acquire(self.ptr.as_ptr()) };
+            Self { ptr: self.ptr }
+        }
+    }
+
+    impl Drop for OwnedAhb {
+        fn drop(&mut self) {
+            // SAFETY: Dropping our owned `+1` strong reference.
+            unsafe { ndk_sys::AHardwareBuffer_release(self.ptr.as_ptr()) };
+        }
+    }
+
+    /// Sends an `AHardwareBuffer` handle over a connected `AF_UNIX` `SOCK_STREAM` socket.
+    pub fn send_handle_to_unix_socket(ahb: &OwnedAhb, raw_fd: RawFd) -> io::Result<()> {
+        if raw_fd < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid unix socket fd {raw_fd}"),
+            ));
+        }
+        // SAFETY: `ahb.as_ptr()` is a live owned `AHardwareBuffer*` and `raw_fd` is non-negative.
+        let rc = unsafe { ndk_sys::AHardwareBuffer_sendHandleToUnixSocket(ahb.as_ptr(), raw_fd) };
+        if rc != 0 {
+            return Err(status_to_io_error(
+                rc,
+                "AHardwareBuffer_sendHandleToUnixSocket",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Receives an `AHardwareBuffer` handle from a connected `AF_UNIX` `SOCK_STREAM` socket,
+    /// returning an RAII [`OwnedAhb`] that releases the received `+1` reference on `Drop`.
+    pub fn recv_handle_from_unix_socket(raw_fd: RawFd) -> io::Result<OwnedAhb> {
+        if raw_fd < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid unix socket fd {raw_fd}"),
+            ));
+        }
+        let mut out: *mut ndk_sys::AHardwareBuffer = std::ptr::null_mut();
+        // SAFETY: `raw_fd` is non-negative and `out` is valid stack output storage.
+        let rc = unsafe { ndk_sys::AHardwareBuffer_recvHandleFromUnixSocket(raw_fd, &mut out) };
+        if rc != 0 {
+            return Err(status_to_io_error(
+                rc,
+                "AHardwareBuffer_recvHandleFromUnixSocket",
+            ));
+        }
+        let ptr = NonNull::new(out).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "AHardwareBuffer_recvHandleFromUnixSocket returned null",
+            )
+        })?;
+        // SAFETY: `AHardwareBuffer_recvHandleFromUnixSocket` returns a freshly owned `+1` reference.
+        Ok(unsafe { OwnedAhb::from_raw(ptr) })
+    }
 
     fn ahb_get_native_handle_fn() -> Result<AhbGetNativeHandleFn, String> {
         static GET_NATIVE_HANDLE: OnceLock<Option<AhbGetNativeHandleFn>> = OnceLock::new();
@@ -103,7 +292,9 @@ mod android_ahb {
 }
 
 #[cfg(target_os = "android")]
-pub use android_ahb::hardware_buffer_fds;
+pub use android_ahb::{
+    OwnedAhb, hardware_buffer_fds, recv_handle_from_unix_socket, send_handle_to_unix_socket,
+};
 
 #[cfg(test)]
 mod tests {
