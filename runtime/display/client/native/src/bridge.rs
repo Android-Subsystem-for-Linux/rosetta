@@ -167,13 +167,6 @@ impl DisplayInputClient {
             .with_engine(|engine, pkts, ui| engine.toggle_sticky_modifier(code, now, pkts, ui))
     }
 
-    pub fn send_ascii_text(&self, text: &str) {
-        let now = monotonic_ms();
-        RuntimeState::global().with_engine(|engine, pkts, ui| {
-            engine.send_ascii_text(text, now, pkts, ui);
-        });
-    }
-
     pub fn set_guest_ime_state(&self, active: bool, content_purpose: i32) {
         let updated_cfg = RuntimeState::global()
             .with_engine(|engine, _, _| engine.set_guest_ime_state(active, content_purpose));
@@ -208,10 +201,6 @@ impl DisplayInputClient {
 
     pub fn wait_next_event(&self) -> Option<DisplayInputEvent> {
         self.queue.wait_next()
-    }
-
-    pub fn close_event_stream(&self) {
-        self.queue.close();
     }
 
     pub fn shutdown(&self) {

@@ -106,8 +106,4 @@ open class DisplayActivity : GameActivity() {
             _displaySurface.value = DisplaySurface(surface, width, height)
         }
     }
-
-    companion object {
-        const val NATIVE_LIB_NAME = "asl.display.client"
-    }
 }

@@ -112,7 +112,6 @@ class DisplayClient(
     val touchVisuals: SharedFlow<DisplayInputEvent.TouchVisual> = _touchVisuals.asSharedFlow()
 
     var autoShowKeyboard: Boolean = true
-    var hapticsEnabled: Boolean = true
 
     private val connection = DisplayConnection(
         activity = activity,
@@ -279,7 +278,7 @@ class DisplayClient(
             }
 
             DisplayInputEvent.ThreeFingerTap -> {
-                performHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+                activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 setSoftKeyboardOpen(!_state.value.keyboardOpen)
             }
 
@@ -292,7 +291,7 @@ class DisplayClient(
                     GestureFeedback.THREE_FINGER_ACTION,
                     -> HapticFeedbackConstants.VIRTUAL_KEY
                 }
-                performHaptic(constant)
+                activity.window.decorView.performHapticFeedback(constant)
             }
 
             is DisplayInputEvent.TouchVisual -> {
@@ -336,12 +335,6 @@ class DisplayClient(
     private fun pauseInput() {
         clipboardSync.stop()
         input.releaseAll()
-    }
-
-    private fun performHaptic(feedbackConstant: Int) {
-        if (hapticsEnabled) {
-            activity.window.decorView.performHapticFeedback(feedbackConstant)
-        }
     }
 
     private fun hasHardwareKeyboard(): Boolean =
