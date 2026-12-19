@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 53 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形与音频，无需 root 或硬件虚拟化。文档按**六层结构**组织（共 54 篇正式文档），从零基础运行到子系统契约与真机性能数据逐层展开；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -11,12 +11,12 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 | 快速看懂全局架构与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面渲染、音频与网络的开销和瓶颈 | [图形与桌面真机性能](results/graphics-and-desktop.md) · [音频真机性能](results/audio.md) · [网络真机性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
-| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems29-篇)对应专题 |
+| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems30-篇)对应专题 |
 
 ```mermaid
 flowchart TB
     L1["1. guide（3 篇）<br/>上手运行 · 排错 · 术语"] --> L2["2. architecture（5 篇）<br/>全局架构 · 模块 · UI · 存储 · 安全"]
-    L2 --> L3["3. subsystems（29 篇）<br/>8 大子系统设计与契约"]
+    L2 --> L3["3. subsystems（30 篇）<br/>8 大子系统设计与契约"]
     L2 --> L4["4. development（4 篇）<br/>Bazel 构建 · 质量门 · 依赖与 Fork"]
     L4 --> L5["5. testing（6 篇）<br/>测试矩阵 · 验收契约 · 性能方法"]
     L5 --> L6["6. results（6 篇）<br/>验收成绩 · 指令/文件/图形/音频/网络真机实测"]
@@ -44,7 +44,7 @@ flowchart TB
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`boss.db` 契约、翻译缓存与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、网络与端口暴露边界 |
 
-## 3. 核心子系统（`subsystems/`，29 篇）
+## 3. 核心子系统（`subsystems/`，30 篇）
 
 按 8 个独立工程域组织，记录现行设计、协议契约与不变量。
 
@@ -63,12 +63,13 @@ flowchart TB
 | [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（`gobind` + `goasync`）、Kotlin ↔ Rust（UniFFI + NDK Binder）与 `contracts/proto/` 多语言生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | `IExecutor` NDK Binder 控制面、信号 pipe、Sentry procfs FD 压力采样与映射 FD 交付/闲置缓存 |
 
-### 3.3 用户态内核与运行时（`subsystems/kernel/`，7 篇）
+### 3.3 用户态内核与运行时（`subsystems/kernel/`，8 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
 | [内核能力与虚拟设备](subsystems/kernel/capabilities.md) | 命名空间、cgroup、TTY、virtgpu、`/dev/shim`、`/dev/video0`、`/dev/tpm*`、内存文件（`memfd`）与 `/dev/ntsync` |
 | [虚拟 TPM 2.0（vTPM）](subsystems/kernel/tpm.md) | `TpmTrade`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
+| [虚拟蓝牙（Bluetooth）](subsystems/kernel/bluetooth.md) | `BluetoothTrade`、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT 1.19 / L2CAP / ATT / SDP / RFCOMM） |
 | [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | APK `assets/mnt.erofs` 16 KiB EROFS 镜像、上游 gVisor `fsimpl/erofs` 只读挂载至 `/mnt/asl/`、AppFuse 与 rootfs 约定 |
 | [容器网络](subsystems/kernel/network.md) | netstack、bridge、NAT 网关、端口发布、内嵌 DNS 与 Android 宿主网络适配 |
 | [Checkpoint 与 Restore](subsystems/kernel/checkpoint.md) | 容器状态保存、镜像导出与在新 Sentry 中的恢复链路 |

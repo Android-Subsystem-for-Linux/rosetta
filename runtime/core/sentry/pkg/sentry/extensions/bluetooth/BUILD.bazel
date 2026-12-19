@@ -1,0 +1,72 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+_BLUETOOTH_SRCS = [
+    "address.go",
+    "att_client.go",
+    "att_server.go",
+    "hci_socket.go",
+    "l2cap.go",
+    "mgmt.go",
+    "provider.go",
+    "rfcomm.go",
+    "sdp.go",
+    "socket_base.go",
+    "stack.go",
+    "sysfs.go",
+]
+
+go_library(
+    name = "bluetooth",
+    srcs = _BLUETOOTH_SRCS,
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/bluetooth",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/core/sentry/api:bluetooth",
+        "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/log",
+        "@dev_gvisor_gvisor//pkg/marshal",
+        "@dev_gvisor_gvisor//pkg/marshal/primitive",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sockfs",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/inet",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/ktime",
+        "@dev_gvisor_gvisor//pkg/sentry/socket",
+        "@dev_gvisor_gvisor//pkg/sentry/socket/unix",
+        "@dev_gvisor_gvisor//pkg/sentry/socket/unix/transport",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/syserr",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials/insecure",
+    ],
+)
+
+go_test(
+    name = "bluetooth_test",
+    srcs = ["bluetooth_test.go"],
+    embed = [":bluetooth"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//runtime/core/sentry/api:bluetooth",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_protobuf//types/known/emptypb",
+    ],
+)

@@ -1,9 +1,14 @@
 <resources>
     <string name="app_name">Rosetta</string>
-    <string name="notification_permission_title">开启运行通知</string>
-    <string name="notification_permission_message">Rosetta 在后台支持管理界面和 Linux 容器运行。开启通知后，可查看后台运行状态，并快速返回应用。</string>
-    <string name="notification_permission_allow">开启通知</string>
-    <string name="notification_permission_skip">暂时不用</string>
+    <string name="permissions_dialog_title">开启权限</string>
+    <string name="permissions_dialog_message">Rosetta 可使用以下 Android 权限支持容器后台运行与硬件能力，可按需勾选后一并授予。</string>
+    <string name="permissions_dialog_allow">允许</string>
+    <string name="permissions_dialog_allow_count">允许（%1$d）</string>
+    <string name="permissions_dialog_skip">暂时不用</string>
+    <string name="permission_notifications_title">运行状态通知</string>
+    <string name="permission_notifications_message">在后台支持管理界面与 Linux 容器运行，查看后台状态并快速返回应用。</string>
+    <string name="permission_bluetooth_title">附近蓝牙设备</string>
+    <string name="permission_bluetooth_message">为启用蓝牙的容器提供低功耗蓝牙（BLE）扫描、连接与经典蓝牙串口外设支持。</string>
     <string name="containers">容器</string>
     <string name="status_starting_engine">正在连接本机引擎</string>
     <string name="status_loading_image">正在导入内置管理界面</string>

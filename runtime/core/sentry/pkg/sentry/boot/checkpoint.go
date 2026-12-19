@@ -83,6 +83,9 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if r.virtgpuEnabled || (r.Spec != nil && r.Spec.Annotations["dev.asl.display"] == "true") {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 checkpoint")
 	}
+	if r.btStack != nil || (r.Spec != nil && r.Spec.Annotations["dev.asl.bluetooth"] == "true") {
+		return fmt.Errorf("boot: 开启蓝牙的容器不支持 checkpoint")
+	}
 	if _, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack); !ok {
 		return fmt.Errorf("boot: host 网络模式不支持 checkpoint")
 	}
@@ -198,6 +201,9 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	}
 	if opts.network.mode == gateway.NetworkHost {
 		return nil, fmt.Errorf("boot: host 网络模式不支持 restore")
+	}
+	if opts.bluetoothSocket != "" || spec.Annotations["dev.asl.bluetooth"] == "true" {
+		return nil, fmt.Errorf("boot: 开启蓝牙的容器不支持 restore")
 	}
 	if err := initProcessGlobals(); err != nil {
 		return nil, err

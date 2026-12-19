@@ -111,12 +111,14 @@ _APP_DEPS = [
     "//framework/process/runtime",
     "//framework/startup/hilt",
     "//runtime/audio/android",
+    "//runtime/bluetooth/android",
     "//runtime/core/android",
     "//runtime/display/android",
     "//runtime/display/android:activity_uniffi",
     "//runtime/tpm/android",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
+    "@android_maven//:androidx_annotation_annotation",
     "@android_maven//:androidx_appcompat_appcompat",
     "@android_maven//:androidx_compose_foundation_foundation",
     "@android_maven//:androidx_compose_material3_material3",
@@ -524,6 +526,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
@@ -535,6 +538,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
@@ -545,6 +549,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],
@@ -555,6 +560,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
+        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
     ],

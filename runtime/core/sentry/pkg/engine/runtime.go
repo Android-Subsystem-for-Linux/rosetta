@@ -157,6 +157,8 @@ const (
 	tpmAnnotation                 = "dev.asl.tpm"
 	tpmNameAnnotation             = "dev.asl.tpm.name"
 	tpmSocketAnnotation           = "dev.asl.tpm.socket"
+	bluetoothAnnotation           = "dev.asl.bluetooth"
+	bluetoothSocketAnnotation     = "dev.asl.bluetooth.socket"
 	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + assets.XDGRuntimeMount
 	guestGraphicsLibraryDir       = assets.OptMountPath + "/graphics/lib"
 )
@@ -177,7 +179,10 @@ const (
 //     environment variables;
 //   - dev.asl.tpm=true: prepares the per-container TpmTrade socket directory
 //     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
-//     dev.asl.tpm.name selects a named persistent TPM state).
+//     dev.asl.tpm.name selects a named persistent TPM state);
+//   - dev.asl.bluetooth=true: ensures the persistent BluetoothTrade socket
+//     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
+//     /sys/class/bluetooth/hci0 controller.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
@@ -208,6 +213,9 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureTpm(&spec, dataDir, container, shared.netPID != 0); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureBluetooth(&spec, dataDir, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
@@ -412,6 +420,30 @@ func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bo
 	}
 	if _, ok := spec.Annotations[tpmSocketAnnotation]; !ok {
 		spec.Annotations[tpmSocketAnnotation] = filepath.Join(dir, "tpm")
+	}
+	return nil
+}
+
+func configureBluetooth(spec *specs.Spec, dataDir string, isSubcontainer bool) error {
+	value, ok := spec.Annotations[bluetoothAnnotation]
+	if !ok || value == "false" {
+		return nil
+	}
+	if value != "true" {
+		return fmt.Errorf("invalid %s annotation %q", bluetoothAnnotation, value)
+	}
+	if isSubcontainer {
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", bluetoothAnnotation, errdefs.ErrNotImplemented)
+	}
+	if dataDir == "" {
+		return fmt.Errorf("%s requested without host data directory", bluetoothAnnotation)
+	}
+	btDir := filepath.Join(dataDir, "run", "bluetooth")
+	if err := os.MkdirAll(btDir, 0o700); err != nil {
+		return fmt.Errorf("creating bluetooth directory %s: %w", btDir, err)
+	}
+	if _, ok := spec.Annotations[bluetoothSocketAnnotation]; !ok {
+		spec.Annotations[bluetoothSocketAnnotation] = filepath.Join(btDir, "bt.sock")
 	}
 	return nil
 }

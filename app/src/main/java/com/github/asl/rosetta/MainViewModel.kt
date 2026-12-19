@@ -1,9 +1,12 @@
 package com.github.asl.rosetta
 
+import android.content.Context
 import android.os.Parcelable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.asl.foundation.RuntimePermissionRegistry
+import com.github.asl.foundation.RuntimePermissionRequest
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchState
 import com.github.asl.rosetta.preferences.AppPreferences
 import com.github.asl.rosetta.preferences.DisplayPreferences
@@ -19,6 +22,7 @@ class MainViewModel @Inject constructor(
     val launchState: DashboardLaunchState,
     val displayPreferences: DisplayPreferences,
     private val appPreferences: AppPreferences,
+    private val permissionRegistry: RuntimePermissionRegistry,
 ) : ViewModel() {
     @Parcelize
     data class DisplayTarget(
@@ -40,9 +44,13 @@ class MainViewModel @Inject constructor(
         destination.value = null
     }
 
-    suspend fun shouldOfferNotifications(): Boolean = !appPreferences.isNotificationPromptShown()
+    suspend fun pendingPermissions(context: Context): List<RuntimePermissionRequest> =
+        permissionRegistry.pending(context, appPreferences.promptedPermissionIds())
 
-    fun notificationPromptShown() {
-        viewModelScope.launch { appPreferences.markNotificationPromptShown() }
+    fun permissionRequests(ids: Collection<String>): List<RuntimePermissionRequest> =
+        permissionRegistry.findAll(ids)
+
+    fun markPermissionsPrompted(ids: Collection<String>) {
+        viewModelScope.launch { appPreferences.markPermissionsPrompted(ids) }
     }
 }

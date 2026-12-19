@@ -17,6 +17,7 @@ flowchart TB
     Edge -->|"Boss"| Boss
     Boss -.->|"常驻工种"| Eng
     Boss -.->|"可选常驻"| Aud["audio Employee<br/>PulseAudio + Oboe"]
+    Boss -.->|"可选常驻"| Bt["bluetooth Employee<br/>Android SDK Bluetooth"]
     Edge -->|"SentryControl（顶层）"| S["Sentry Employee<br/>Linux 内核语义"]
     Eng -->|"SentryControl（子进程）"| S
     S -->|"EmployeeHost.spawn"| E["executor Employee<br/>指令执行"]
@@ -33,6 +34,7 @@ flowchart TB
 | `DevToolsProvider` | `devtools/android` 的 CLI 接入层：运行在 `:boss` 进程复用唯一 FGS 生命周期免受 Cached App Freezer 冻结（资产下载、`/help` 与认证 gRPC 会话），不依赖 Hilt，仅经公开 Binder RPC 管理 runsc 容器 |
 | `engine` | 常驻工种（`retainSelf=true`），运行 dockerd 与内嵌 containerd；每个 task 是它的一个 Sentry 子进程，见[容器引擎](../subsystems/engine/overview.md) |
 | `audio` | 可选常驻工种（`retainSelf=true`），运行全局嵌入式 PulseAudio 17.0 与 Oboe AAudio 输出，见[音频子系统](../subsystems/media/audio.md) |
+| `bluetooth` | 可选常驻工种（`retainSelf=true`），基于公开 Android SDK 提供多容器蓝牙桥接（gRPC over UDS），见[虚拟蓝牙](../subsystems/kernel/bluetooth.md) |
 | `sentry` | 一个容器（或共享网络栈的多容器沙箱）的 gVisor Kernel（`retainSelf=true`）；同进程运行 decorfs 原生 VFS，派生 `executor` 与可选 `display` 子进程 |
 | `display` | 可选具名子工种（`display:<containerId>`，`retainSelf=true`），运行独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、多线程 Kumquat GPU、`VideoServer` 硬解与 `ASurfaceControl` VSYNC 呈现，见[图形与媒体架构](../subsystems/media/architecture.md) |
 | `executor` | 一个 guest 地址空间，承接 `platform/asl` 的用户态指令执行；空闲时按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
@@ -104,7 +106,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
 | 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation,core.shim,audio,display,display.activity}.so`（`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}` |
 | Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl.graphics.{egl,gbm,vulkan}.so`（`asl_drv_video.so` 受 `libva` 约定约束保持原名）、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
-| 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
+| 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools,bluetooth}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标/Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 
 ## 已知限制

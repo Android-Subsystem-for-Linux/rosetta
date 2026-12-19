@@ -3,24 +3,13 @@
 package virtgpu
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
-	"gvisor.dev/gvisor/pkg/sentry/socket/netlink"
-)
-
-const (
-	udevMonitorMagic      = uint32(0xfeedcafe)
-	udevMonitorHeaderSize = 40
-	ueventGroupKernel     = uint32(1)
-	ueventGroupUdev       = uint32(2)
 )
 
 func unixClose(fd int) error {
@@ -115,111 +104,19 @@ func (d *Device) PopulateSysfs(custom *sys.CustomSysfs) {
 // NETLINK_KOBJECT_UEVENT group 1 (kernel ASCII format) and group 2 (libudev
 // 40-byte binary header + MurmurHash2 subsystem/devtype/tag bloom hashes).
 func broadcastHotplugUevent(ctx context.Context, netns *inet.Namespace, seqnum uint64) {
-	kernelMsg := buildKernelHotplugPayload(seqnum)
-	netlink.BroadcastMulticast(ctx, netns, linux.NETLINK_KOBJECT_UEVENT, ueventGroupKernel, kernelMsg)
-
-	udevMsg := buildUdevHotplugPayload(seqnum)
-	netlink.BroadcastMulticast(ctx, netns, linux.NETLINK_KOBJECT_UEVENT, ueventGroupUdev, udevMsg)
-}
-
-func buildKernelHotplugPayload(seqnum uint64) []byte {
-	var b bytes.Buffer
-	writeZ := func(s string) {
-		b.WriteString(s)
-		b.WriteByte(0)
-	}
-	writeZ("change@/devices/platform/virtio_gpu/drm/card0")
-	writeZ("ACTION=change")
-	writeZ("DEVPATH=/devices/platform/virtio_gpu/drm/card0")
-	writeZ("SUBSYSTEM=drm")
-	writeZ("DEVTYPE=drm_minor")
-	writeZ("DEVNAME=dri/card0")
-	writeZ(fmt.Sprintf("MAJOR=%d", CharMajor))
-	writeZ(fmt.Sprintf("MINOR=%d", CardMinor))
-	writeZ("HOTPLUG=1")
-	writeZ(fmt.Sprintf("SEQNUM=%d", seqnum))
-	return b.Bytes()
-}
-
-func buildUdevHotplugPayload(seqnum uint64) []byte {
-	var props bytes.Buffer
-	writeZ := func(s string) {
-		props.WriteString(s)
-		props.WriteByte(0)
-	}
-	writeZ("ACTION=change")
-	writeZ("DEVPATH=/devices/platform/virtio_gpu/drm/card0")
-	writeZ("SUBSYSTEM=drm")
-	writeZ("DEVTYPE=drm_minor")
-	writeZ("DEVNAME=/dev/dri/card0")
-	writeZ(fmt.Sprintf("MAJOR=%d", CharMajor))
-	writeZ(fmt.Sprintf("MINOR=%d", CardMinor))
-	writeZ("HOTPLUG=1")
-	writeZ(fmt.Sprintf("SEQNUM=%d", seqnum))
-	writeZ("USEC_INITIALIZED=1000000")
-	writeZ("ID_SEAT=seat0")
-	writeZ("TAGS=:seat:master-of-seat:uaccess:")
-	writeZ("CURRENT_TAGS=:seat:master-of-seat:uaccess:")
-
-	propBytes := props.Bytes()
-	out := make([]byte, udevMonitorHeaderSize+len(propBytes))
-	copy(out[0:8], "libudev\x00")
-	binary.BigEndian.PutUint32(out[8:12], udevMonitorMagic)
-	binary.LittleEndian.PutUint32(out[12:16], udevMonitorHeaderSize)
-	binary.LittleEndian.PutUint32(out[16:20], udevMonitorHeaderSize)
-	binary.LittleEndian.PutUint32(out[20:24], uint32(len(propBytes)))
-	binary.BigEndian.PutUint32(out[24:28], murmurHash2("drm"))
-	binary.BigEndian.PutUint32(out[28:32], murmurHash2("drm_minor"))
-	bloom := udevTagBloom("seat", "master-of-seat", "uaccess")
-	binary.BigEndian.PutUint32(out[32:36], uint32(bloom>>32))
-	binary.BigEndian.PutUint32(out[36:40], uint32(bloom))
-	copy(out[udevMonitorHeaderSize:], propBytes)
-	return out
-}
-
-// murmurHash2 implements systemd's string_hash32 / MurmurHash2 (seed = 0,
-// m = 0x5bd1e995, r = 24) used by libudev BPF socket filters.
-func murmurHash2(s string) uint32 {
-	const (
-		m = uint32(0x5bd1e995)
-		r = 24
-	)
-	data := []byte(s)
-	h := uint32(len(data))
-	for len(data) >= 4 {
-		k := binary.LittleEndian.Uint32(data[:4])
-		k *= m
-		k ^= k >> r
-		k *= m
-		h *= m
-		h ^= k
-		data = data[4:]
-	}
-	switch len(data) {
-	case 3:
-		h ^= uint32(data[2]) << 16
-		fallthrough
-	case 2:
-		h ^= uint32(data[1]) << 8
-		fallthrough
-	case 1:
-		h ^= uint32(data[0])
-		h *= m
-	}
-	h ^= h >> 13
-	h *= m
-	h ^= h >> 15
-	return h
-}
-
-func udevTagBloom(tags ...string) uint64 {
-	var bits uint64
-	for _, tag := range tags {
-		h := murmurHash2(tag)
-		bits |= 1 << (h & 63)
-		bits |= 1 << ((h >> 6) & 63)
-		bits |= 1 << ((h >> 12) & 63)
-		bits |= 1 << ((h >> 18) & 63)
-	}
-	return bits
+	hostdev.BroadcastUevent(ctx, netns, hostdev.UeventSpec{
+		Action:        "change",
+		DevPath:       "/devices/platform/virtio_gpu/drm/card0",
+		Subsystem:     "drm",
+		DevType:       "drm_minor",
+		KernelDevName: "dri/card0",
+		UdevDevName:   "/dev/dri/card0",
+		Major:         CharMajor,
+		Minor:         CardMinor,
+		HasDevNumbers: true,
+		Seqnum:        seqnum,
+		Extra:         [][2]string{{"HOTPLUG", "1"}},
+		UdevExtra:     [][2]string{{"ID_SEAT", "seat0"}},
+		Tags:          []string{"seat", "master-of-seat", "uaccess"},
+	})
 }

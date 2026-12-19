@@ -51,7 +51,7 @@ devtools=bazel-bin/devtools/cli/devtools
 
 App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的运行支持。点击通知返回已有管理页面；界面已销毁时重新打开。通知默认静音、不振动、不显示桌面角标，展开可查看用途说明。后台服务存在不代表某个容器已经启动成功。
 
-Android 13 及以上在管理界面首次打开并在前台稳定停留 3 秒后介绍通知权限。点击「开启通知」再显示系统授权框；「暂时不用」或关闭说明后不再主动提示。拒绝通知权限不阻止启动前台服务，之后可从系统的应用通知设置开启。
+管理界面首次打开并在前台稳定停留 3 秒后，会通过统一权限弹窗汇总介绍当前设备适用且尚未授予的运行期权限（如 Android 13+ 运行状态通知与蓝牙权限，支持按需勾选）。点击「允许」拉起系统授权框；「暂时不用」或关闭说明后不再重复主动提示（后续新增扩展权限仅增量提示新项）。拒绝通知或蓝牙权限不阻止前台服务与普通容器运行，之后可随时从系统的应用权限设置开启。
 
 `devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，`devtools runsc` 操作设备上的底层 OCI 容器。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
 
@@ -83,6 +83,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
 - 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示器」进入全屏虚拟显示页，退出后返回同一仪表盘；
 - 给容器启用 `dev.asl.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
+- 给容器启用 `dev.asl.bluetooth=true` 并授予蓝牙权限后，容器内暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（支持 BLE 扫描/GATT、RFCOMM 与 L2CAP CoC），见[虚拟蓝牙](../subsystems/kernel/bluetooth.md)；
 - 点击底部引擎状态栏的「Rosetta」可查看本机引擎信息、配置 `daemon.json` 镜像源并诊断连通性。
 
 ### 使用 Docker CLI（含显示与音频）

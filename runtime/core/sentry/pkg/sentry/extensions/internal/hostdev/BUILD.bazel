@@ -9,6 +9,7 @@ _HOSTDEV_SRCS = [
     "seqpacket.go",
     "syncfile.go",
     "sysfs.go",
+    "uevent.go",
 ]
 
 go_stateify(
@@ -40,9 +41,11 @@ go_library(
         "@dev_gvisor_gvisor//pkg/sentry/arch",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
         "@dev_gvisor_gvisor//pkg/sentry/fsutil",
+        "@dev_gvisor_gvisor//pkg/sentry/inet",
         "@dev_gvisor_gvisor//pkg/sentry/kernel",
         "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/socket/netlink",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
         "@dev_gvisor_gvisor//pkg/usermem",
@@ -56,6 +59,7 @@ go_test(
     srcs = [
         "backing_test.go",
         "seqpacket_test.go",
+        "uevent_test.go",
     ],
     embed = [":hostdev"],
     target_compatible_with = select({

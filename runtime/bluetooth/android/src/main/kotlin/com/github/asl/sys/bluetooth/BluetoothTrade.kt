@@ -1,0 +1,163 @@
+package com.github.asl.sys.bluetooth
+
+import android.content.Context
+import android.os.IBinder
+import android.util.Log
+import com.github.asl.foundation.UnixAddress
+import com.github.asl.foundation.UnixServerSocketFactory
+import com.github.asl.parcel.process.EmptyArgument
+import com.github.asl.parcel.process.TradeKey
+import com.github.asl.process.EmployeeEnvironment
+import com.github.asl.process.Trade
+import com.github.asl.process.TradeFactory
+import com.google.auto.service.AutoService
+import io.grpc.InsecureServerCredentials
+import io.grpc.Server
+import io.grpc.okhttp.OkHttpServerBuilder
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
+
+/**
+ * Persistent top-level Bluetooth bridge shared across containers. Exposes a single gRPC-over-UDS
+ * endpoint at `<dataDir>/run/bluetooth/bt.sock` backed exclusively by public Android Bluetooth SDK
+ * APIs so Sentry processes never touch Android Bluetooth binders directly.
+ */
+class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    Trade<EmptyArgument, BluetoothControl>(arguments, environment) {
+    @AutoService(TradeFactory::class)
+    @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
+    class Factory : TradeFactory<EmptyArgument, BluetoothControl> {
+        override val key = KEY
+        override val argumentsType = EmptyArgument::class.java
+        override val argumentsSerializer = EmptyArgument.serializer()
+        override val persistentArguments = EmptyArgument
+
+        override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
+            BluetoothTrade(arguments, environment)
+
+        override fun asClient(binder: IBinder): BluetoothControl =
+            BluetoothControlBinder.asClient(binder)
+
+        override fun asBinder(endpoint: BluetoothControl, scope: CoroutineScope): IBinder =
+            BluetoothControlBinder.asBinder(endpoint, scope)
+    }
+
+    private class RunningServer(
+        val server: Server,
+        val monitor: AdapterMonitor,
+        val scanArbiter: ScanArbiter,
+        val gattClient: GattClientManager,
+        val gattPeripheral: GattPeripheralManager,
+        val streamBridge: SocketStreamBridge,
+    ) {
+        fun close() {
+            runCatching { server.shutdownNow() }.onFailure {}
+            runCatching { server.awaitTermination(2, TimeUnit.SECONDS) }.onFailure {}
+            runCatching { streamBridge.close() }.onFailure {}
+            runCatching { gattPeripheral.close() }.onFailure {}
+            runCatching { gattClient.close() }.onFailure {}
+            runCatching { scanArbiter.close() }.onFailure {}
+            runCatching { monitor.close() }.onFailure {}
+        }
+    }
+
+    private val ready = CompletableDeferred<RunningServer>()
+
+    // Keeps the shared Bluetooth bridge alive across Boss restarts.
+    override val retainSelf: Boolean = true
+
+    override val endpoint: BluetoothControl = object : BluetoothControl {
+        override suspend fun socketPath(): String {
+            ready.await()
+            return socketFile(applicationContext).absolutePath
+        }
+    }
+
+    override suspend fun bound() {
+        val started = try {
+            withContext(Dispatchers.IO) { startServer() }
+        } catch (error: Throwable) {
+            Log.e(TAG, "Failed to start BluetoothTrade gRPC server", error)
+            ready.completeExceptionally(error)
+            throw error
+        }
+        if (!ready.complete(started)) {
+            started.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override suspend fun close() {
+        ready.cancel()
+        if (ready.isCompleted && !ready.isCancelled) {
+            withContext(Dispatchers.IO) { ready.getCompleted().close() }
+        }
+    }
+
+    private fun startServer(): RunningServer {
+        val dir = socketDirectory(applicationContext)
+        check(dir.isDirectory || dir.mkdirs()) {
+            "Failed to create Bluetooth socket directory ${dir.absolutePath}"
+        }
+        val sock = socketFile(applicationContext)
+        if (sock.exists()) {
+            check(sock.delete()) { "Failed to remove stale Bluetooth socket ${sock.absolutePath}" }
+        }
+
+        var service: BluetoothGrpcService? = null
+        val monitor = AdapterMonitor(applicationContext) { ev -> service?.broadcastEvent(ev) }
+        val scanArbiter = ScanArbiter(
+            driver = ScanArbiter.AndroidDriver(applicationContext) { monitor.adapter },
+            onBroadcastEvent = { ev -> service?.broadcastEvent(ev) },
+            onSessionEvent = { sid, ev -> service?.sendToSession(sid, ev) },
+        )
+        val gattClient = GattClientManager(
+            context = applicationContext,
+            adapterProvider = { monitor.adapter },
+            onSessionEvent = { sid, ev -> service?.sendToSession(sid, ev) },
+        )
+        val gattPeripheral = GattPeripheralManager(
+            context = applicationContext,
+            managerProvider = { monitor.manager },
+            adapterProvider = { monitor.adapter },
+            onSessionEvent = { sid, ev -> service?.sendToSession(sid, ev) },
+        )
+        val streamBridge = SocketStreamBridge(applicationContext) { monitor.adapter }
+
+        val grpcService = BluetoothGrpcService(
+            adapterSnapshot = monitor::snapshot,
+            createBondFn = monitor::createBond,
+            fetchUuidsFn = monitor::fetchUuids,
+            scanArbiter = scanArbiter,
+            gattClient = gattClient,
+            gattPeripheral = gattPeripheral,
+            streamBridge = streamBridge,
+        )
+        service = grpcService
+        monitor.start()
+
+        val server = OkHttpServerBuilder
+            .forPort(UnixAddress.ofFile(sock), InsecureServerCredentials.create())
+            .socketFactory(UnixServerSocketFactory())
+            .addService(grpcService)
+            .build()
+            .start()
+        return RunningServer(server, monitor, scanArbiter, gattClient, gattPeripheral, streamBridge)
+    }
+
+    companion object {
+        internal const val TAG = "AslBluetooth"
+        val KEY = TradeKey("bluetooth")
+
+        @JvmStatic
+        fun socketDirectory(context: Context): File = File(context.dataDir, "run/bluetooth")
+
+        @JvmStatic
+        fun socketFile(context: Context): File = File(socketDirectory(context), "bt.sock")
+    }
+}

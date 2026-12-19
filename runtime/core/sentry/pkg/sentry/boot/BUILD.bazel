@@ -53,6 +53,7 @@ go_library(
         "@io_bazel_rules_go//go/platform:android": [
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/hosted/netring",
+            "//runtime/core/sentry/pkg/sentry/extensions/bluetooth",
             "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
             "//runtime/core/sentry/pkg/sentry/extensions/shim",
             "//runtime/core/sentry/pkg/sentry/extensions/v4l2",
@@ -136,6 +137,7 @@ go_library(
         "@io_bazel_rules_go//go/platform:linux": [
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/hosted/netring",
+            "//runtime/core/sentry/pkg/sentry/extensions/bluetooth",
             "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
             "//runtime/core/sentry/pkg/sentry/extensions/shim",
             "//runtime/core/sentry/pkg/sentry/extensions/v4l2",
@@ -275,6 +277,7 @@ go_library(
 go_test(
     name = "boot_test",
     srcs = [
+        "bluetooth_test.go",
         "connect_test.go",
         "decorfs_android_test.go",
         "decorfs_exclusive_test.go",

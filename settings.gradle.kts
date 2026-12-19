@@ -35,6 +35,7 @@ bazelIde.configure {
         "//framework/process/ksp:ksp",
         "//framework/process/ksp:process_manifest_test_lib",
         "//framework/startup/core:unit_tests_lib",
+        "//runtime/bluetooth/android:unit_tests_lib",
         "//runtime/display/android:unit_tests_lib",
         "//runtime/display/android:android_test_lib",
         "//runtime/tpm/android:unit_tests_lib",

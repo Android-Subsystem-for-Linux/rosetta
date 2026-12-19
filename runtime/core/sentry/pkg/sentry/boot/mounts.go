@@ -188,7 +188,7 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 
 func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
 	hasGPU := r.virtgpuEnabled && r.virtgpuDev != nil
-	if !hasGPU && r.vtpmDev == nil {
+	if !hasGPU && r.vtpmDev == nil && r.btStack == nil {
 		return nil
 	}
 	custom := &sys.CustomSysfs{}
@@ -201,6 +201,9 @@ func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
 	}
 	if r.vtpmDev != nil {
 		r.vtpmDev.PopulateSysfs(custom)
+	}
+	if r.btStack != nil {
+		r.btStack.PopulateSysfs(custom)
 	}
 	return custom
 }
@@ -333,7 +336,7 @@ func (r *Runtime) mountRootFor(
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
 	// shadow the pre-populated libudev device database entries.
-	if r.virtgpuEnabled || r.vtpmDev != nil {
+	if r.virtgpuEnabled || r.vtpmDev != nil || r.btStack != nil {
 		if err := r.mountUdevData(ctx, mns); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)

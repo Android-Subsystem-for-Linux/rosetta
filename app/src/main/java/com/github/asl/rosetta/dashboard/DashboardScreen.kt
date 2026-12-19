@@ -124,7 +124,7 @@ class DashboardScreen @Inject constructor(
             }
         }
         if (interactive) {
-            DashboardNotificationDialog.Offer(
+            DashboardPermissionsDialog.Offer(
                 activity,
                 model,
                 surface.dark,

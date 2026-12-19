@@ -67,7 +67,6 @@ go_library(
         "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
         "@dev_gvisor_gvisor//pkg/sentry/ktime",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
-        "@dev_gvisor_gvisor//pkg/sentry/socket/netlink",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
         "@dev_gvisor_gvisor//pkg/usermem",

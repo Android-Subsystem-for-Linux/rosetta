@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
@@ -111,6 +112,7 @@ type Runtime struct {
 	virtgpuDev     *virtgpu.Device
 	vinputHub      *vinput.Hub
 	vtpmDev        *vtpm.Device
+	btStack        *bluetooth.Stack
 	subs           map[string]*containerState // protected by mu
 	kernelIO       kernelIO
 	blockProfile   sync.Mutex
@@ -189,6 +191,7 @@ type kernelOptions struct {
 	multiContainer   bool
 	virtgpuSocket    string
 	tpmSocket        string
+	bluetoothSocket  string
 	network          networkConfig
 }
 
@@ -243,6 +246,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	}
 	if raw, ok := spec.Annotations["dev.asl.tpm.socket"]; ok {
 		opts.tpmSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.bluetooth.socket"]; ok {
+		opts.bluetoothSocket = raw
 	}
 	return opts, nil
 }
@@ -347,10 +353,19 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 			videoSocket = filepath.Join(dir, "video")
 		}
 	}
+	var btStack *bluetooth.Stack
+	if opts.bluetoothSocket != "" {
+		btStack, err = bluetooth.Install(k, opts.bluetoothSocket)
+		if err != nil {
+			decorfsType.Release(k.SupervisorContext())
+			return nil, fmt.Errorf("boot: 初始化虚拟蓝牙控制器: %w", err)
+		}
+	}
 	formats, gpuDev, inputHub, tpmDev, err := registerFilesystems(k, taskCreds, decorfsType, opts.virtgpuSocket, kmsSocket, inputSocket, videoSocket, opts.tpmSocket)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
+		bluetooth.Remove(k, btStack)
 		decorfsType.Release(k.SupervisorContext())
 		return nil, err
 	}
@@ -378,6 +393,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		virtgpuDev:   gpuDev,
 		vinputHub:    inputHub,
 		vtpmDev:      tpmDev,
+		btStack:      btStack,
 		dataDir:      dataDir,
 		decorfs:      decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
@@ -461,6 +477,10 @@ func (r *Runtime) Close() {
 		if r.vtpmDev != nil {
 			r.vtpmDev.Close()
 			r.vtpmDev = nil
+		}
+		if r.btStack != nil {
+			bluetooth.Remove(r.Kernel, r.btStack)
+			r.btStack = nil
 		}
 		if r.resourceMount != nil {
 			r.resourceMount.DecRef(ctx)

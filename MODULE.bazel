@@ -1146,6 +1146,8 @@ maven.install(
         "io.grpc:grpc-stub:1.86.0",
         "javax.inject:javax.inject:1",
         "junit:junit:4.13.2",
+        "no.nordicsemi.android:ble:2.11.0",
+        "no.nordicsemi.android:ble-ktx:2.11.0",
         "org.jetbrains.kotlin:kotlin-parcelize-runtime:2.5.0",
         "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
         "org.jetbrains.kotlin:kotlin-test-junit:2.5.0",

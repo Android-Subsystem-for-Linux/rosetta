@@ -9,6 +9,7 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta/core
 # gazelle:build_file_name BUILD.bazel
 # gazelle:proto disable_global
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth //runtime/core/sentry/api:bluetooth
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted //runtime/core/sentry/api:hosted
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools //runtime/core/sentry/api:devtools
 
@@ -139,6 +140,7 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/trades/sentry",
     "//runtime/core/sentry/pkg/sentry/boot",
     "//runtime/core/sentry/pkg/sentry/extensions/binfmt",
+    "//runtime/core/sentry/pkg/sentry/extensions/bluetooth",
     "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
     "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
     "//runtime/core/sentry/pkg/sentry/extensions/shim",

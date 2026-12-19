@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.github.asl.foundation.RuntimePermissionRegistry
 import com.github.asl.startup.StartupListener
 import dagger.Module
 import dagger.Provides
@@ -48,6 +49,12 @@ object AppModule {
     fun provideDirectHttpClient(): OkHttpClient = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .build()
+
+    @Provides
+    @Singleton
+    fun provideRuntimePermissionRegistry(
+        @ApplicationContext context: Context,
+    ): RuntimePermissionRegistry = RuntimePermissionRegistry.discover(context)
 
     @Provides
     @IntoSet

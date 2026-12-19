@@ -48,7 +48,7 @@ flowchart LR
   - **视口、手势与软键盘自动抬升**：Rust 输入引擎（`libasl.display.activity.so`）支持 `1.0×–4.0×` 视口缩放/双指平移与完整三指手势（轻点开关软键盘、上滑 `Super` 概览、下滑 `Super+V` 快捷设置、左右滑 `Alt+Tab`/`Alt+Shift+Tab` 切窗）。软键盘展开时，`DisplayScreen` 合并 `WindowInsets.ime` 与顶部辅助键栏高度为 `occludedBottomPx`：一方面经 `DisplayControl.setImeOcclusion` 通知支持独占区的客体合成器（如 Phosh），另一方面在客体未自留独占区时将 120 ms `Animatable` 平滑插值的光标矩形经 `DisplayActivityBridge.updateImeViewport` 交给 Rust 引擎，即使在 `1.0×` 缩放下也自动垂直抬升视口（无光标时回退最近 5 s 触控点，旋转/重置缩放时保持抬升，退出会话彻底复位）。
   - **输入与同步**：多点直触（默认，长按右键默认关闭，日常右键由快捷条触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生中文/Emoji 输入法、Android ↔ 客体双向剪贴板同步，以及防休眠抑制（`KEEP_SCREEN_ON`）。
   - **悬浮 HUD 分层**：包括可自由拖动、吸附贴边、无操作 2.5 s 自动半透明收折的悬浮球（`DisplayFloatingHandle`）；展开后的单行等宽悬浮快捷条（`DisplayQuickBar`：概览、Esc、键盘、单次右键、退出显示、更多）及底部控制面板（`DisplayControlHub` / `DisplayShortcutsSheet` / `DisplaySettingsSheet`）；软键盘上方的扩展按键条与粘滞修饰键（`DisplayExtraKeysBar`）；以及悬浮虚拟鼠标（`DisplayVirtualMousePod`）。
-- **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。通知权限提示只在仪表盘可交互且处于前台时计时，由 Compose 的 Activity Result 接口请求。
+- **窗口与权限**：`DashboardViewport` 把系统栏、安全区和折叠铰链统一传给原生覆盖层与网页。运行期权限（通知、蓝牙及后续扩展硬件能力）统一经 `framework/foundation` 的 `RuntimePermissionRequest` SPI（`@AutoService` + `RuntimePermissionRegistry`）声明并按优先级排序；仪表盘可交互且处于前台稳定 3 秒后，由单一 `DashboardPermissionsDialog` 将所有尚未提示且未授权的能力汇总呈现在一个弹窗内（单项紧凑展示、多项支持按需勾选），通过 `RequestMultiplePermissions` 一次性拉起系统授权并在恢复前台后回调各子系统的 `onResult`，已提示 ID 集合统一持久化在 `AppPreferences`。
 - **配置持久化**：全部界面与显示偏好经 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 
 ---

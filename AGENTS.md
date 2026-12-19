@@ -7,6 +7,7 @@
 | 文件 | 范围 |
 |---|---|
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
+| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/android/`，`BluetoothTrade`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Boss/Employee 框架（`framework/process/`）、资源、文件元数据、内存、Go（`runtime/core/sentry/`）与 Kotlin（`runtime/core/android/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/common/`）、宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/activity-native/`、`runtime/display/android/`）与客体图形栈（`guest/graphics/`） |

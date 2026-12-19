@@ -15,7 +15,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261207.0`（`go` 合并点 `477588b4b`，master `78acc7ac`） | 14 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播及并发加固 |
+| `3rdparty/gvisor` | `release-20261207.0`（`go` 合并点 `477588b4b`，master `78acc7ac`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播、蓝牙 UAPI 常量/地址结构及并发加固 |
 | `3rdparty/moby` | `docker-v29.10.1`（`54cd494`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack、进程/统计与标签转发及锁/路由/单调 CPU 统计修复 |
 | `3rdparty/buildkit` | `v0.35.1`（`412cc86`） | 3 | 无宿主 mount 分层访问与导出、Android 平台探测/资源采样、overlay diff 门控与 localmounter/secret 修复 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
@@ -47,6 +47,7 @@ flowchart TB
 | `sentry: harden overlay locking, eventfd host polling, sysfs state, and binfmt exec paths` | 加固 overlay dentry 缓存锁序、导入宿主 eventfd 轮询边界、动态 sysfs 状态一致性与 binfmt exec 边界检查 | 涉及 gVisor 树内已有补丁交互路径 |
 | `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 与 `platform.DemotionNice` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报非负降权偏移 | 调度类、niceness 与线程组生命周期状态在树内，树外只负责合批交付宿主 `SetProcessPriority` |
 | `hostinet: support pluggable interface queries, address rewriting, and restricted /proc/net` | 为 `hostinet.Stack` 新增可选 `InterfaceProvider`（并导出 `ExtractRoutes`、跳过受阻 `/proc/net/dev` 统计读取）与 `AddrRewriter`（覆盖 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName`），以及 `/proc/net/if_inet6` 不可读时的 `AF_INET6` socket 探测回退 | Android App UID 被 SELinux 禁止 `NETLINK_ROUTE` `RTM_GETLINK`/`RTM_GETADDR` 与 `/proc/net/{dev,if_inet6}`，树外无法直接替换 `hostinet` 内部查询与 socket 地址改写点 |
+| `abi/linux: add Bluetooth socket address and protocol constants` | 新增 `pkg/abi/linux/bluetooth.go`：定义 `BTPROTO_*`、`SOL_*`、`BDADDR_*`、`HCI_*` 常量与 `SockAddrHCI`/`SockAddrL2`/`SockAddrRC`（实现 `linux.SockAddr` 与 `marshal.Marshallable`） | `linux.SockAddr` 包含未导出标记方法 `implementsSockAddr()`，树外 `AF_BLUETOOTH` 协议族无法在包外实现 `socket.Address` 序列化契约 |
 
 ### 升级 gVisor
 

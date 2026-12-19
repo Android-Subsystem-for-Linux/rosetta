@@ -403,6 +403,10 @@
 
     ["net.java.dev.jna:jna:5.19.1@aar","b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed",463370816,{"requests":[{"packaging":"aar"}]}],
 
+    ["no.nordicsemi.android:ble-ktx:2.11.0@aar","3842a8290de2382fb5aa4a92bbf419accf141281d4c66ef6040511e6394c1cac",-1368044424,{"requests":[{}]}],
+
+    ["no.nordicsemi.android:ble:2.11.0@aar","ea61ef4f64b97bb80d34b4eb2a8923370570d506a301a3411be5af017e477220",-1879602791,{"requests":[{}]}],
+
     ["org.codehaus.mojo:animal-sniffer-annotations:1.28","9f13635596a6f8bd12f5557c3c88e0bb4ab15c314ed1c816f9172dae5897f917",1404784661],
 
     ["org.hamcrest:hamcrest-core:1.3","66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9",-49979184],
@@ -1582,6 +1586,15 @@
     "junit:junit": [
       "org.hamcrest:hamcrest-core"
     ],
+    "no.nordicsemi.android:ble-ktx:aar": [
+      "no.nordicsemi.android:ble:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-android"
+    ],
+    "no.nordicsemi.android:ble:aar": [
+      "androidx.annotation:annotation",
+      "androidx.core:core:aar"
+    ],
     "org.jetbrains.kotlin:kotlin-compiler-embeddable": [
       "org.jetbrains.kotlin:kotlin-build-tools-api",
       "org.jetbrains.kotlin:kotlin-daemon-embeddable",
@@ -1701,6 +1714,8 @@
       "javax.inject:javax.inject",
       "junit:junit",
       "net.java.dev.jna:jna:aar",
+      "no.nordicsemi.android:ble-ktx:aar",
+      "no.nordicsemi.android:ble:aar",
       "org.codehaus.mojo:animal-sniffer-annotations",
       "org.hamcrest:hamcrest-core",
       "org.jetbrains.kotlin:kotlin-annotation-processing-embeddable",

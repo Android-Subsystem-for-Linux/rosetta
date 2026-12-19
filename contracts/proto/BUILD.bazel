@@ -4,6 +4,7 @@ load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "asl/bluetooth/bluetooth.proto",
     "asl/devtools/edge.proto",
     "asl/display/agent.proto",
     "asl/hosted/bindings.proto",
@@ -15,6 +16,15 @@ exports_files([
 filegroup(
     name = "all_protos",
     srcs = glob(["asl/**/*.proto"]),
+)
+
+proto_library(
+    name = "bluetooth_proto",
+    srcs = ["asl/bluetooth/bluetooth.proto"],
+    strip_import_prefix = "",
+    deps = [
+        "@protobuf//:empty_proto",
+    ],
 )
 
 proto_library(
@@ -44,6 +54,13 @@ proto_library(
     deps = [
         ":hosted_proto",
         "@protobuf//:empty_proto",
+    ],
+)
+
+jvm_grpc_kotlin_proto_library(
+    name = "bluetooth_proto_jvm",
+    srcs = [
+        "asl/bluetooth/bluetooth.proto",
     ],
 )
 

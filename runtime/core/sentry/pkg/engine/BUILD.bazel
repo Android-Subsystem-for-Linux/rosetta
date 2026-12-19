@@ -114,6 +114,7 @@ go_library(
 go_test(
     name = "engine_test",
     srcs = [
+        "bluetooth_test.go",
         "buildkit_fileop_test.go",
         "config_probe_test.go",
         "containerfs_test.go",
