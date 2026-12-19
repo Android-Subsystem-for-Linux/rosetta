@@ -33,6 +33,18 @@
 
     ["androidx.benchmark:benchmark-traceprocessor:1.5.0",null,555077470],
 
+    ["androidx.camera.featurecombinationquery:featurecombinationquery:1.7.0@aar","0414dcf4d92a4a5fbb57ea7557e8edc90c25527a083f84ee49d7b0a6558b347e",-1517997994],
+
+    ["androidx.camera:camera-camera2-pipe:1.7.0@aar","804466f35c15cd1e649981b2af51cee23125608bd8d08cdfbde0e65ba18beaee",-977779042],
+
+    ["androidx.camera:camera-camera2:1.7.0@aar","c5d6196f5b62165bae422871f640499947d3ee80b85e91a6f258c1aa8a06b184",-1344505876,{"requests":[{}]}],
+
+    ["androidx.camera:camera-common:1.7.0@aar","8e6eb6127087e778d50b2c5295a0944bae98db5aea544d5284307d40e18863c5",1935936389],
+
+    ["androidx.camera:camera-core:1.7.0@aar","049523079931c0e65438f8ce91fa29de0c2736ef80e76f624afbcba50738b159",1049782244,{"requests":[{}]}],
+
+    ["androidx.camera:camera-lifecycle:1.7.0@aar","129ae5d3384fd63d67a85bbda971a1dc0e1a83f123404d855ab515d762eeed59",1869524633,{"requests":[{}]}],
+
     ["androidx.collection:collection-jvm:1.7.0","3f53cacff8421a11cd659a0ca5e914ae605cafe6ad72970633b986a152476649",1605322865],
 
     ["androidx.collection:collection-ktx:1.7.0","335a9cd93dcb4afab7c4daa34d5d4e24b38443ccef4ae5fffdfd6cf4f718b01e",1895258184],
@@ -111,6 +123,8 @@
 
     ["androidx.concurrent:concurrent-futures:1.2.0","4810315a798690b5d3bb40c92bcd41c045fd2c36bbfc50b27cbac3d6a0eda190",-1321647298],
 
+    ["androidx.core:core-backported-fixes:1.0.0@aar","874722634db5f60745ab2f64d734dd81d3ee4eb71f175263e6565dabea54713d",-858294724],
+
     ["androidx.core:core-ktx:1.20.0@aar","9b37dab1d25a6bf1e300740bde8772ecfda2d45fdfbc72382b1e0317b4b57b8d",-1833692930,{"requests":[{}]}],
 
     ["androidx.core:core-splashscreen:1.2.0@aar","5ace865c4eb7e0f24369790d2c76eddafd0dbb1ebea3288f55c18d9605ea0ee0",-678604135,{"requests":[{}]}],
@@ -155,6 +169,8 @@
 
     ["androidx.emoji2:emoji2:1.7.0@aar","121738bd60060c7bb3742f10c034edc93f2a38b6de8ca8648bc799eda65b1bbf",467351470],
 
+    ["androidx.exifinterface:exifinterface:1.4.2@aar","6bb2b68682a2023c55f35f941444ffea0157947b061e4fd7606ba935e2e77425",1032933007],
+
     ["androidx.fragment:fragment:1.5.4@aar","bc3c2431dda42e94bb9511c587eae890d276e4aafe393a8da7b00169186dafde",-363616383],
 
     ["androidx.games:games-activity:4.4.2@aar","16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e",-1903112106,{"requests":[{}]}],
@@ -192,6 +208,8 @@
     ["androidx.lifecycle:lifecycle-runtime-ktx:2.11.1@aar",null,1294913823,{"requests":[{}]}],
 
     ["androidx.lifecycle:lifecycle-runtime:2.11.1@aar",null,1223341787,{"requests":[{}]}],
+
+    ["androidx.lifecycle:lifecycle-service:2.11.1@aar","741bb5eb9df9076cf737f391f66701a7c05546fd8929f338f968ef192f234df3",1079851290,{"requests":[{}]}],
 
     ["androidx.lifecycle:lifecycle-viewmodel-android:2.11.1@aar","5305020bb0eb1944014407ec16b1c056eba196baa5a4693c05b2267d32e96331",-798599950],
 
@@ -298,6 +316,8 @@
     ["com.google.api.grpc:proto-google-common-protos:2.64.1","beb8107f340dc0bb04bf40d1a61631a21e450c58aad93c160959f0292136d99f",-1996853528],
 
     ["com.google.auto.service:auto-service-annotations:1.1.1","16a76dd00a2650568447f5d6e3a9e2c809d9a42367d56b45215cfb89731f4d24",2051281695,{"requests":[{}]}],
+
+    ["com.google.auto.value:auto-value-annotations:1.6.3","0e951fee8c31f60270bc46553a8586001b7b93dbb12aec06373aa99a150392c0",-214946389],
 
     ["com.google.code.findbugs:jsr305:3.0.2","766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",456195924],
 
@@ -474,6 +494,7 @@
   "conflict_resolution": {
     "androidx.annotation:annotation-experimental:aar:1.3.0": "androidx.annotation:annotation-experimental:aar:1.5.0",
     "androidx.appcompat:appcompat-resources:aar:1.7.0": "androidx.appcompat:appcompat-resources:aar:1.8.0",
+    "androidx.arch.core:core-common:2.1.0": "androidx.arch.core:core-common:2.2.0",
     "androidx.collection:collection-ktx:1.4.2": "androidx.collection:collection-ktx:1.7.0",
     "androidx.collection:collection:1.5.0": "androidx.collection:collection:1.7.0",
     "androidx.compose.animation:animation-core:aar:1.2.1": "androidx.compose.animation:animation-core:aar:1.13.1",
@@ -491,6 +512,7 @@
     "androidx.compose.ui:ui-unit:aar:1.10.0": "androidx.compose.ui:ui-unit:aar:1.13.1",
     "androidx.compose.ui:ui-util:aar:1.10.0": "androidx.compose.ui:ui-util:aar:1.13.1",
     "androidx.compose.ui:ui:aar": "androidx.compose.ui:ui:aar:1.13.1",
+    "androidx.concurrent:concurrent-futures-ktx:1.1.0": "androidx.concurrent:concurrent-futures-ktx:1.2.0",
     "androidx.concurrent:concurrent-futures:1.0.0": "androidx.concurrent:concurrent-futures:1.2.0",
     "androidx.emoji2:emoji2-views-helper:aar:1.2.0": "androidx.emoji2:emoji2-views-helper:aar:1.7.0",
     "androidx.emoji2:emoji2:aar:1.3.0": "androidx.emoji2:emoji2:aar:1.7.0",
@@ -507,7 +529,8 @@
     "androidx.test:monitor:aar:1.6.1": "androidx.test:monitor:aar:1.8.0",
     "androidx.tracing:tracing-ktx:aar:1.0.0": "androidx.tracing:tracing-ktx:aar:2.0.5",
     "androidx.tracing:tracing-perfetto-handshake:1.0.0": "androidx.tracing:tracing-perfetto-handshake:1.0.1",
-    "androidx.tracing:tracing:aar:2.0.1": "androidx.tracing:tracing:aar:2.0.5",
+    "androidx.tracing:tracing:aar:1.3.0": "androidx.tracing:tracing:aar:2.0.5",
+    "com.google.dagger:dagger:2.59": "com.google.dagger:dagger:2.61",
     "com.google.errorprone:error_prone_annotations:2.50.0": "com.google.errorprone:error_prone_annotations:2.51.0",
     "com.google.guava:listenablefuture:1.0": "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava",
     "com.squareup.okio:okio:3.18.1": "com.squareup.okio:okio:3.18.2",
@@ -651,6 +674,80 @@
       "androidx.annotation:annotation",
       "com.squareup.wire:wire-runtime",
       "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
+    "androidx.camera.featurecombinationquery:featurecombinationquery:aar": [
+      "androidx.annotation:annotation",
+      "com.google.auto.value:auto-value-annotations",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jspecify:jspecify"
+    ],
+    "androidx.camera:camera-camera2-pipe:aar": [
+      "androidx.annotation:annotation",
+      "androidx.camera.featurecombinationquery:featurecombinationquery:aar",
+      "androidx.camera:camera-common:aar",
+      "com.google.dagger:dagger",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:atomicfu",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-android"
+    ],
+    "androidx.camera:camera-camera2:aar": [
+      "androidx.annotation:annotation",
+      "androidx.annotation:annotation-experimental:aar",
+      "androidx.arch.core:core-common",
+      "androidx.camera:camera-camera2-pipe:aar",
+      "androidx.camera:camera-core:aar",
+      "androidx.concurrent:concurrent-futures-ktx",
+      "androidx.core:core-backported-fixes:aar",
+      "androidx.core:core:aar",
+      "androidx.lifecycle:lifecycle-livedata-core:aar",
+      "com.google.dagger:dagger",
+      "com.google.guava:listenablefuture",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:atomicfu",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-android",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+      "org.jspecify:jspecify"
+    ],
+    "androidx.camera:camera-common:aar": [
+      "androidx.annotation:annotation",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:atomicfu"
+    ],
+    "androidx.camera:camera-core:aar": [
+      "androidx.annotation:annotation",
+      "androidx.annotation:annotation-experimental:aar",
+      "androidx.arch.core:core-common",
+      "androidx.camera:camera-common:aar",
+      "androidx.concurrent:concurrent-futures",
+      "androidx.concurrent:concurrent-futures-ktx",
+      "androidx.core:core-backported-fixes:aar",
+      "androidx.core:core:aar",
+      "androidx.exifinterface:exifinterface:aar",
+      "androidx.lifecycle:lifecycle-common",
+      "androidx.lifecycle:lifecycle-livedata-core:aar",
+      "androidx.lifecycle:lifecycle-livedata:aar",
+      "androidx.tracing:tracing:aar",
+      "com.google.auto.value:auto-value-annotations",
+      "com.google.guava:listenablefuture",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-android",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+      "org.jspecify:jspecify"
+    ],
+    "androidx.camera:camera-lifecycle:aar": [
+      "androidx.annotation:annotation",
+      "androidx.annotation:annotation-experimental:aar",
+      "androidx.arch.core:core-common",
+      "androidx.camera:camera-core:aar",
+      "androidx.concurrent:concurrent-futures-ktx",
+      "androidx.core:core:aar",
+      "androidx.lifecycle:lifecycle-common",
+      "androidx.tracing:tracing-ktx:aar",
+      "com.google.auto.value:auto-value-annotations",
+      "com.google.guava:listenablefuture",
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jetbrains.kotlinx:kotlinx-coroutines-android",
+      "org.jspecify:jspecify"
     ],
     "androidx.collection:collection": [
       "androidx.collection:collection-jvm"
@@ -913,6 +1010,10 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlinx:kotlinx-coroutines-core"
     ],
+    "androidx.core:core-backported-fixes:aar": [
+      "androidx.annotation:annotation",
+      "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
     "androidx.core:core-ktx:aar": [
       "androidx.core:core:aar",
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -1026,6 +1127,10 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jspecify:jspecify"
     ],
+    "androidx.exifinterface:exifinterface:aar": [
+      "androidx.annotation:annotation",
+      "org.jspecify:jspecify"
+    ],
     "androidx.fragment:fragment:aar": [
       "androidx.activity:activity:aar",
       "androidx.annotation:annotation",
@@ -1128,6 +1233,10 @@
     ],
     "androidx.lifecycle:lifecycle-runtime:aar": [
       "androidx.lifecycle:lifecycle-runtime-android:aar"
+    ],
+    "androidx.lifecycle:lifecycle-service:aar": [
+      "androidx.lifecycle:lifecycle-runtime:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib"
     ],
     "androidx.lifecycle:lifecycle-viewmodel-android:aar": [
       "androidx.annotation:annotation",
@@ -1669,6 +1778,7 @@
       "com.google.android:annotations",
       "com.google.api.grpc:proto-google-common-protos",
       "com.google.auto.service:auto-service-annotations",
+      "com.google.auto.value:auto-value-annotations",
       "com.google.code.findbugs:jsr305",
       "com.google.code.gson:gson",
       "com.google.dagger:dagger",
@@ -1753,6 +1863,12 @@
       "androidx.benchmark:benchmark-macro-junit4:aar",
       "androidx.benchmark:benchmark-macro:aar",
       "androidx.benchmark:benchmark-traceprocessor-android:aar",
+      "androidx.camera.featurecombinationquery:featurecombinationquery:aar",
+      "androidx.camera:camera-camera2-pipe:aar",
+      "androidx.camera:camera-camera2:aar",
+      "androidx.camera:camera-common:aar",
+      "androidx.camera:camera-core:aar",
+      "androidx.camera:camera-lifecycle:aar",
       "androidx.collection:collection-jvm",
       "androidx.collection:collection-ktx",
       "androidx.compose.animation:animation-android:aar",
@@ -1774,6 +1890,7 @@
       "androidx.compose.ui:ui-util-android:aar",
       "androidx.concurrent:concurrent-futures",
       "androidx.concurrent:concurrent-futures-ktx",
+      "androidx.core:core-backported-fixes:aar",
       "androidx.core:core-ktx:aar",
       "androidx.core:core-splashscreen:aar",
       "androidx.core:core-viewtree:aar",
@@ -1791,6 +1908,7 @@
       "androidx.drawerlayout:drawerlayout:aar",
       "androidx.emoji2:emoji2-views-helper:aar",
       "androidx.emoji2:emoji2:aar",
+      "androidx.exifinterface:exifinterface:aar",
       "androidx.fragment:fragment:aar",
       "androidx.games:games-activity:aar",
       "androidx.graphics:graphics-path:aar",
@@ -1805,6 +1923,7 @@
       "androidx.lifecycle:lifecycle-runtime-android:aar",
       "androidx.lifecycle:lifecycle-runtime-compose-android:aar",
       "androidx.lifecycle:lifecycle-runtime-ktx-android:aar",
+      "androidx.lifecycle:lifecycle-service:aar",
       "androidx.lifecycle:lifecycle-viewmodel-android:aar",
       "androidx.lifecycle:lifecycle-viewmodel-ktx:aar",
       "androidx.lifecycle:lifecycle-viewmodel-savedstate-android:aar",

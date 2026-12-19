@@ -25,7 +25,8 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Shared `:main` binding to [BossService] (`ArcaneBootstrap` + `DisplaySessionClient`).
- * Holds one `BIND_AUTO_CREATE | BIND_IMPORTANT` connection while any [Lease] is active.
+ * Holds one `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` connection while any
+ * [Lease] is active.
  */
 @Singleton
 class BossClient @Inject constructor(@ApplicationContext context: Context) {
@@ -159,7 +160,8 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
 
     companion object {
         private const val TAG = "BossClient"
-        private const val BIND_FLAGS = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
+        private const val BIND_FLAGS =
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES
 
         fun from(context: Context): BossClient = EntryPointAccessors.fromApplication(
             context.applicationContext,

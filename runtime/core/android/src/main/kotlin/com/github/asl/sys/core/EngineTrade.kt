@@ -8,6 +8,7 @@ import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
+import com.github.asl.process.TradeLaunchPolicy
 import com.github.asl.sys.core.gobind.bind.engineStart
 import com.github.asl.sys.core.gobind.engine.Daemon
 import com.github.asl.sys.core.gobind.engine.probeRegistry
@@ -38,7 +39,7 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override val key = TradeKey("engine")
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val persistentArguments = EmptyArgument
+        override val launchPolicy = TradeLaunchPolicy.Persistent(EmptyArgument)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             EngineTrade(arguments, environment)

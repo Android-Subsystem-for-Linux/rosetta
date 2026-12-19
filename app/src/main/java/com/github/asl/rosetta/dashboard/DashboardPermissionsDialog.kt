@@ -73,6 +73,7 @@ internal object DashboardPermissionsDialog {
         val icon: ImageVector,
         @param:StringRes val titleRes: Int,
         @param:StringRes val descriptionRes: Int,
+        val defaultSelected: Boolean = true,
     )
 
     private data class DialogEntry(val request: RuntimePermissionRequest, val ui: Presentation)
@@ -125,6 +126,45 @@ internal object DashboardPermissionsDialog {
             lineTo(17.5f, 6.5f)
             lineTo(6.5f, 17.5f)
         }
+        val microphone = strokeIcon("MicrophoneSymbol") {
+            moveTo(12f, 3f)
+            curveTo(10.3f, 3f, 9f, 4.3f, 9f, 6f)
+            verticalLineTo(11f)
+            curveTo(9f, 12.7f, 10.3f, 14f, 12f, 14f)
+            curveTo(13.7f, 14f, 15f, 12.7f, 15f, 11f)
+            verticalLineTo(6f)
+            curveTo(15f, 4.3f, 13.7f, 3f, 12f, 3f)
+            close()
+            moveTo(6f, 11f)
+            curveTo(6f, 14.3f, 8.7f, 17f, 12f, 17f)
+            curveTo(15.3f, 17f, 18f, 14.3f, 18f, 11f)
+            moveTo(12f, 17f)
+            verticalLineTo(21f)
+            moveTo(8.5f, 21f)
+            horizontalLineTo(15.5f)
+        }
+        val camera = strokeIcon("CameraSymbol") {
+            moveTo(4f, 7.5f)
+            horizontalLineTo(7.2f)
+            lineTo(8.8f, 5f)
+            horizontalLineTo(15.2f)
+            lineTo(16.8f, 7.5f)
+            horizontalLineTo(20f)
+            curveTo(20.6f, 7.5f, 21f, 7.9f, 21f, 8.5f)
+            verticalLineTo(18f)
+            curveTo(21f, 18.6f, 20.6f, 19f, 20f, 19f)
+            horizontalLineTo(4f)
+            curveTo(3.4f, 19f, 3f, 18.6f, 3f, 18f)
+            verticalLineTo(8.5f)
+            curveTo(3f, 7.9f, 3.4f, 7.5f, 4f, 7.5f)
+            close()
+            moveTo(12f, 9.8f)
+            curveTo(10.1f, 9.8f, 8.5f, 11.4f, 8.5f, 13.3f)
+            curveTo(8.5f, 15.2f, 10.1f, 16.8f, 12f, 16.8f)
+            curveTo(13.9f, 16.8f, 15.5f, 15.2f, 15.5f, 13.3f)
+            curveTo(15.5f, 11.4f, 13.9f, 9.8f, 12f, 9.8f)
+            close()
+        }
         mapOf(
             "notifications" to Presentation(
                 bell,
@@ -135,6 +175,18 @@ internal object DashboardPermissionsDialog {
                 bluetooth,
                 R.string.permission_bluetooth_title,
                 R.string.permission_bluetooth_message,
+            ),
+            "microphone" to Presentation(
+                microphone,
+                R.string.permission_microphone_title,
+                R.string.permission_microphone_message,
+                defaultSelected = false,
+            ),
+            "camera" to Presentation(
+                camera,
+                R.string.permission_camera_title,
+                R.string.permission_camera_message,
+                defaultSelected = false,
             ),
         )
     }
@@ -172,7 +224,11 @@ internal object DashboardPermissionsDialog {
                 if (ready.isNotEmpty()) {
                     val ids = ready.map { it.request.id }
                     visibleIds = ids
-                    selectedIds = ids
+                    selectedIds = if (ready.size == 1) {
+                        ids
+                    } else {
+                        ready.filter { it.ui.defaultSelected }.map { it.request.id }
+                    }
                 }
             }
         }

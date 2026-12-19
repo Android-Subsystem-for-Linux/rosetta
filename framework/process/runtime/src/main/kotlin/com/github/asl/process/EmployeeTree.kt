@@ -1,5 +1,6 @@
 package com.github.asl.process
 
+import android.os.IBinder
 import android.os.Parcelable
 import android.util.Log
 import com.github.asl.parcel.process.EmployeeId
@@ -46,6 +47,7 @@ class EmployeeTree(
     private val database: BossDatabase,
     parentScope: CoroutineScope,
     private val factories: TradeFactoryRegistry,
+    private val fgs: BossFgsController = BossFgsController(parentScope, 0, { true }),
 ) : AutoCloseable {
     private val store = employees.store
     private val scope = CoroutineScope(
@@ -123,8 +125,9 @@ class EmployeeTree(
     /** Starts the persistent trades that recovery did not adopt. */
     fun startPersistent() {
         for (key in factories.keys()) {
-            val arguments = factories.get(key).persistentArguments ?: continue
-            scope.launch { keep(key, arguments) }
+            val policy = factories.get(key).launchPolicy as? TradeLaunchPolicy.Persistent<*>
+                ?: continue
+            scope.launch { keep(key, policy.arguments) }
         }
     }
 
@@ -194,8 +197,9 @@ class EmployeeTree(
     }
 
     suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee {
-        val arguments = checkNotNull(factories.get(trade).singletonArguments) {
-            "Trade ${trade.value} does not declare singletonArguments"
+        val policy = factories.get(trade).launchPolicy as? TradeLaunchPolicy.SharedSingleton<*>
+        val arguments = checkNotNull(policy?.arguments) {
+            "Trade ${trade.value} does not declare TradeLaunchPolicy.SharedSingleton"
         }
         val lock = mutex.withLock { singletonLocks.getOrPut(trade) { Mutex() } }
         return lock.withLock {
@@ -275,7 +279,8 @@ class EmployeeTree(
         }
         val requested = mutex.withLock { reaping.remove(id) }
         val persistentArgs = if (record.parent == null) {
-            factories.get(record.launch.trade).persistentArguments
+            (factories.get(record.launch.trade).launchPolicy as? TradeLaunchPolicy.Persistent<*>)
+                ?.arguments
         } else {
             null
         }
@@ -340,6 +345,13 @@ class EmployeeTree(
 
         override suspend fun exited(code: Int) {
             store.reportExit(owner, code)
+        }
+
+        override suspend fun acquireForegroundService(token: IBinder, typeMask: Int): Boolean =
+            fgs.acquire(token, typeMask)
+
+        override suspend fun releaseForegroundService(token: IBinder) {
+            fgs.release(token)
         }
     }
 

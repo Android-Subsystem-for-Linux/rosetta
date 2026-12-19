@@ -10,8 +10,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.process.EmployeeConnection
 import com.github.asl.parcel.process.EmployeeDescription
 import com.github.asl.parcel.process.EmployeeId
@@ -22,20 +22,23 @@ import com.github.asl.process.di.EmployeeEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 @EmployeeProcess(count = 512, name = "employee")
-open class EmployeeService : ComponentService() {
+open class EmployeeService : LifecycleService() {
     // Base of 512 KSP-generated subclasses; use Hilt @EntryPoint instead of @AndroidEntryPoint.
     private val entryPoint by lazy {
         EntryPointAccessors.fromApplication(applicationContext, EmployeeEntryPoint::class.java)
@@ -44,9 +47,17 @@ open class EmployeeService : ComponentService() {
         CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO)
     }
 
-    private data class BoundTrade(val trade: Trade<*, *>, val endpointBinder: IBinder)
+    private data class BoundTrade(
+        val trade: Trade<*, *>,
+        val endpointBinder: IBinder,
+        val launchPolicy: TradeLaunchPolicy<*>,
+    )
 
     private val ending = AtomicBoolean(false)
+    private val hostBridge = EmployeeHostBridge()
+    private val idleLock = Any()
+    private var idleTimerJob: Job? = null
+    private var idleTimeout: Duration? = null
     private lateinit var launch: EmployeeLaunch
     private lateinit var tradeResult: Deferred<BoundTrade>
 
@@ -64,14 +75,13 @@ open class EmployeeService : ComponentService() {
         super.onCreate()
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        val requested = intent?.let {
-            IntentCompat.getParcelableExtra(
-                it,
-                EmployeeManager.EXTRA_LAUNCH,
-                EmployeeLaunch::class.java,
-            )
-        } ?: return null
+    override fun onBind(intent: Intent): IBinder? {
+        super.onBind(intent)
+        val requested = IntentCompat.getParcelableExtra(
+            intent,
+            EmployeeManager.EXTRA_LAUNCH,
+            EmployeeLaunch::class.java,
+        ) ?: return null
         if (frozenLaunch != null && frozenLaunch != requested) return null
         if (!::launch.isInitialized) initialize(requested)
         return management
@@ -83,12 +93,19 @@ open class EmployeeService : ComponentService() {
         tradeResult = scope.async(start = CoroutineStart.LAZY) {
             val trades = entryPoint.tradeFactoryRegistry()
             val factory = trades.get(requested.trade)
+            val policy = factory.launchPolicy
+            synchronized(idleLock) {
+                idleTimeout = (policy as? TradeLaunchPolicy.SharedSingleton<*>)?.idleTimeout
+            }
             val environment = EmployeeEnvironment(
                 context = this@EmployeeService,
+                lifecycleOwner = this@EmployeeService,
                 launch = requested,
                 scope = scope,
                 trades = trades,
                 terminate = ::terminate,
+                hostBridge = hostBridge,
+                onIdleStateChanged = ::refreshIdleTimer,
             )
             val (selected, endpointBinder) = factory.instantiateBound(
                 requested.arguments,
@@ -101,7 +118,28 @@ open class EmployeeService : ComponentService() {
             }
             selected.bound()
             check(!ending.get()) { "Employee is stopping" }
-            BoundTrade(selected, endpointBinder)
+            refreshIdleTimer()
+            BoundTrade(selected, endpointBinder, policy)
+        }
+    }
+
+    private fun refreshIdleTimer() {
+        val currentTrade = trade ?: return
+        synchronized(idleLock) {
+            val timeout = idleTimeout ?: return
+            if (ending.get() || !currentTrade.isIdle) {
+                idleTimerJob?.cancel()
+                idleTimerJob = null
+                return
+            }
+            if (idleTimerJob?.isActive == true) return
+            idleTimerJob = scope.launch {
+                delay(timeout)
+                if (!ending.get() && currentTrade.isIdle) {
+                    Log.i(TAG, "Idle singleton ${launch.trade.value} timed out after $timeout")
+                    terminate()
+                }
+            }
         }
     }
 
@@ -143,13 +181,21 @@ open class EmployeeService : ComponentService() {
                 }
 
                 override suspend fun attachHost(host: EmployeeHost) {
-                    activeTrade().trade.attachHost(host)
+                    val active = activeTrade()
+                    hostBridge.onHostAttached(host)
+                    active.trade.attachHost(host)
                 }
 
                 override suspend fun children(): List<EmployeeRef> = activeTrade().trade.children()
 
                 override suspend fun trim() {
-                    activeTrade().trade.trim()
+                    val active = activeTrade()
+                    active.trade.trim()
+                    if (active.launchPolicy is TradeLaunchPolicy.SharedSingleton<*> &&
+                        active.trade.isIdle
+                    ) {
+                        terminate()
+                    }
                 }
 
                 override fun stop(expectedId: EmployeeId) {
@@ -169,6 +215,10 @@ open class EmployeeService : ComponentService() {
 
     private fun terminate() {
         if (!ending.compareAndSet(false, true)) return
+        synchronized(idleLock) {
+            idleTimerJob?.cancel()
+            idleTimerJob = null
+        }
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable + Dispatchers.IO) { closeTrade() }
         }
@@ -182,6 +232,7 @@ open class EmployeeService : ComponentService() {
                     try {
                         trade?.close()
                     } finally {
+                        hostBridge.releaseAll()
                         selfHold?.close()
                         selfHold = null
                     }

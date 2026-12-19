@@ -1,16 +1,18 @@
 package com.github.asl.process
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
@@ -35,12 +37,15 @@ import kotlinx.coroutines.withTimeout
 
 /** The sole product FGS: it owns the Employee process tree and nothing else. */
 @AndroidEntryPoint
-class BossService : ComponentService() {
+class BossService : LifecycleService() {
     @Inject lateinit var startupEngine: StartupEngine
 
     @Inject lateinit var trades: TradeFactoryRegistry
 
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
+    private val fgsController by lazy {
+        BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
+    }
     private val tree = CompletableDeferred<EmployeeTree>()
     private val cleanedUp = AtomicBoolean(false)
     private lateinit var employees: EmployeeManager
@@ -66,6 +71,7 @@ class BossService : ComponentService() {
                     opened,
                     scope,
                     trades,
+                    fgsController,
                 )
                 created.recover()
                 tree.complete(created)
@@ -86,7 +92,22 @@ class BossService : ComponentService() {
         }
     }
 
-    private fun startFgs() {
+    @Suppress("DEPRECATION") // Flags-based getServiceInfo overload requires API 33+.
+    private fun introspectLeasableFgsMask(): Int {
+        val declared = runCatching {
+            packageManager.getServiceInfo(ComponentName(this, javaClass), 0).foregroundServiceType
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to introspect BossService foregroundServiceType", error)
+        }.getOrDefault(0)
+        val baseMask = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            FGS_TYPE_SPECIAL_USE_BIT
+        }
+        return declared and baseMask.inv()
+    }
+
+    private fun buildNotification(): Notification {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
             NotificationChannel(
@@ -110,7 +131,7 @@ class BossService : ComponentService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
-        val notification = Notification.Builder(this, CHANNEL)
+        return Notification.Builder(this, CHANNEL)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
             .setStyle(
@@ -125,14 +146,46 @@ class BossService : ComponentService() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(ID, notification)
+    }
+
+    private fun applyForegroundTypeMask(leasedMask: Int): Boolean {
+        val notification = buildNotification()
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or leasedMask,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && leasedMask != 0) {
+                startForeground(ID, notification, leasedMask)
+            } else {
+                startForeground(ID, notification)
+            }
+            true
+        } catch (error: SecurityException) {
+            Log.w(TAG, "FGS typeMask 0x${leasedMask.toString(16)} rejected", error)
+            false
+        } catch (error: IllegalStateException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                error is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.w(
+                    TAG,
+                    "FGS typeMask 0x${leasedMask.toString(16)} disallowed in background",
+                    error,
+                )
+                false
+            } else {
+                throw error
+            }
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = rootBinder
+    override fun onBind(intent: Intent): IBinder {
+        super.onBind(intent)
+        return rootBinder
+    }
 
     private val rootBinder: IBinder by lazy {
         BossBinder.asBinder(
@@ -153,12 +206,14 @@ class BossService : ComponentService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         // A bound instance may receive another foreground start without onCreate.
-        startFgs()
+        fgsController.ensureForeground()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        fgsController.close()
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable + Dispatchers.IO) { closeManagers(awaitStartup = true) }
         }
@@ -197,5 +252,6 @@ class BossService : ComponentService() {
         private const val TAG = "BossService"
         private const val ID = 0x7201
         private const val CHANNEL = "asl.session"
+        private const val FGS_TYPE_SPECIAL_USE_BIT = 1 shl 30
     }
 }

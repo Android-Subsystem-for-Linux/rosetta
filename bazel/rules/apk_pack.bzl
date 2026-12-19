@@ -3,6 +3,7 @@
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 load(":dex_r8.bzl", "collect_runtime_jars")
+load(":fgs_manifest.bzl", "FgsManifestInfo")
 load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 load(":staging.bzl", "expect_single_file")
 load(":transitions.bzl", "android_arm64_build_transition")
@@ -198,6 +199,9 @@ def _apk_audit_test_impl(ctx):
     )
     for prefix, min_count in ctx.attr.min_process_prefix_counts.items():
         args.extend(["--min-process-prefix", "%s=%s" % (prefix, min_count)])
+    for target in ctx.attr.fgs_manifests:
+        info = target[FgsManifestInfo]
+        args.extend(["--expected-service-fgs-types", "%s=%s" % (info.service, "|".join(info.types))])
 
     ctx.actions.run(
         mnemonic = "ApkAudit",
@@ -247,6 +251,7 @@ apk_audit_test = rule(
     attrs = dict(
         EXEC_PYTHON_ATTR,
         apk = attr.label(allow_single_file = [".apk"], mandatory = True),
+        fgs_manifests = attr.label_list(providers = [FgsManifestInfo]),
         forbidden_asset_prefixes = attr.string_list(),
         required_nonempty_entries = attr.string_list(),
         min_process_prefix_counts = attr.string_dict(),

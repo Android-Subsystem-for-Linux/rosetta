@@ -2,18 +2,18 @@
 
 [文档目录](../../README.md) · [生命周期与复用](lifecycle.md) · [Binder 协议](../ipc/binder.md) · [模块与 KSP](../../architecture/modules.md#ksp-的职责) · [术语表](../../guide/glossary.md)
 
-**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `TradeFactory` 承载一个固定业务工种（`engine`、`sentry`、`executor` 及可选的 `audio`、`display`），父子关系与生命周期由框架统一托管。**
+**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `TradeFactory` 承载一个固定业务工种（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`codec`、`camera`、`display`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。**
 
 ```mermaid
 flowchart TB
-    Entry["App / DevToolsProvider / 测试"] -->|"Boss"| Service["BossService（唯一 FGS）<br/>同步入口 / 就绪门"]
-    Service --> Tree["EmployeeTree<br/>父子关系 · 级联 · 命名 · 常驻工种"]
+    Entry["App / DevToolsProvider / 测试"] -->|"Boss (BIND_INCLUDE_CAPABILITIES)"| Service["BossService（唯一 FGS）<br/>运行期自省 Manifest 掩码 · BossFgsController"]
+    Service --> Tree["EmployeeTree<br/>父子关系 · 级联 · 命名 · 常驻与共享单例"]
     Tree --> EM["EmployeeManager<br/>出生 · 绑定 · 认养 · 死亡"]
     EM --> DB[("Room / boss.db")]
-    EM --> ES["EmployeeService（512 个 KSP 槽位）"]
-    ES -->|"EmployeeHost（每 Employee 独立身份）"| Tree
+    EM -->|"BIND_INCLUDE_CAPABILITIES"| ES["EmployeeService（LifecycleService · 512 槽位）"]
+    ES -->|"EmployeeHost（每 Employee 独立身份 + FGS 租约）"| Tree
     ES --> Reg["TradeFactoryRegistry<br/>SPI 只读映射"]
-    Reg --> Trade["固定 Trade 实例<br/>engine · audio · sentry · display · executor"]
+    Reg --> Trade["固定 Trade 实例<br/>engine · audio · bluetooth · codec · camera · sentry · display · tpm · executor"]
 ```
 
 ---
@@ -31,12 +31,18 @@ flowchart TB
 | `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
 | `AssetFileProvider` | `runtime/core/android` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，经 `openFile` 以单 FD AppFuse / APK 指纹持久化 cache 副本向 Sentry 共享只读 `mnt.erofs`，与 `framework/process` 完全解耦 |
 
-### 前台服务通知
+### 前台服务通知与插件化动态 FGS 租约
 
 `BossService` 发布唯一运行通知，资源直接随 `framework/process/runtime/src/main/res/` 提供（App 可按需经资源合并覆写），`app/src/main/AndroidManifest.xml` 不再声明 `BossService` 或 `meta-data`：
 
 - 渠道与文案：`notification_channel_name`、`notification_channel_description`、`notification_title`、`notification_text`、`notification_expanded_text`
 - 图标与强调色：`ic_notification_key`、`notification_color`
+
+`framework/process/runtime` 自身清单保持纯净，仅声明 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE` 与 `foregroundServiceType="specialUse"`，不含任何硬件业务权限或常量：
+
+- **构建期聚合**：各硬件模块通过 `kt_android_module` 的 `service_fgs_types` 属性与自身 `AndroidManifest.xml` 声明所需 FGS 类型与权限（如 `runtime/audio` 声明 `microphone` + `RECORD_AUDIO`，`runtime/camera` 声明 `camera` + `CAMERA`）；`app/BUILD.bazel` 经通用规则 `bazel/rules/fgs_manifest.bzl`（`merged_fgs_manifest`）沿依赖图自动合成 `BossService` 的最终 `foregroundServiceType`，移除任意硬件模块后权限与类型自动剥离，并由 `apk_audit_test` 校验闭环。
+- **运行期自省与仲裁**：`BossService` 启动时通过 `PackageManager.getServiceInfo(...).foregroundServiceType` 读取最终合并掩码交由 `BossFgsController` 仲裁。业务 Trade 通过 `EmployeeEnvironment.acquireForegroundService(typeMask, onRevoked): ForegroundLease?` 租借 Android 原生 `ServiceInfo.FOREGROUND_SERVICE_TYPE_*` 位掩码；`BossFgsController` 原子合并多路并发租约、监听调用方 Binder 死亡自动回收、释放后保持 5 秒降级宽限期，并在捕获 `SecurityException` / API 31+ `ForegroundServiceStartNotAllowedException` 时回滚租约并返回拒绝。Boss 重启认养触发 `attachHost` 时，框架内部 `EmployeeHostBridge` 自动重放活跃租约，若系统拒绝则回调 `onRevoked`。
+- **双跳能力继承**：`:main → :boss`（`BossClient`）与 `:boss → :employeeN`（`EmployeeManager`）均携带 `Context.BIND_INCLUDE_CAPABILITIES`，确保前台 App 与 `:boss` FGS 持有的麦克风/摄像头后台访问能力向业务 Employee 透传。
 
 CLI 启动与系统重建共用同一配置；点击通知经宿主 launcher 入口以 `NEW_TASK | SINGLE_TOP` 回到现有任务。通知权限获准后复用前台服务入口重发同一通知 ID，不重建 Employee。用户侧说明见[运行容器](../../guide/running.md#1-环境与安装)。
 
@@ -47,11 +53,20 @@ CLI 启动与系统重建共用同一配置；点击通知经宿主 launcher 入
 每个工种在同类内部提供公开无参的 `Factory`，标注 `@AutoService(TradeFactory::class)`（带 `@SuppressWarnings("rawtypes")` 明确 SPI 泛型擦除边界，由 `auto-service-ksp` 生成 `META-INF/services/`）。框架不维护中央工种枚举、创建 `when` 分支或 `Class.forName` 字符串反射。
 
 ```kotlin
+sealed interface TradeLaunchPolicy<out Arguments : Parcelable> {
+    data object OnDemand : TradeLaunchPolicy<Nothing>
+    data class Persistent<Arguments : Parcelable>(val arguments: Arguments) : TradeLaunchPolicy<Arguments>
+    data class SharedSingleton<Arguments : Parcelable>(
+        val arguments: Arguments,
+        val idleTimeout: Duration? = null,
+    ) : TradeLaunchPolicy<Arguments>
+}
+
 interface TradeFactory<Arguments : Parcelable, Endpoint : Any> {
     val key: TradeKey
     val argumentsType: Class<Arguments>
     val argumentsSerializer: KSerializer<Arguments>
-    val persistentArguments: Arguments? get() = null
+    val launchPolicy: TradeLaunchPolicy<Arguments> get() = TradeLaunchPolicy.OnDemand
     fun create(arguments: Arguments, environment: EmployeeEnvironment): Trade<Arguments, Endpoint>
     fun asClient(binder: IBinder): Endpoint
     fun asBinder(endpoint: Endpoint, scope: CoroutineScope): IBinder
@@ -67,6 +82,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
     abstract val endpoint: Endpoint
     open val retainSelf: Boolean get() = false
+    open val isIdle: Boolean get() = false
     open suspend fun bound() {}
     open suspend fun attachHost(host: EmployeeHost) {}
     open suspend fun children(): List<EmployeeRef> = emptyList()
@@ -77,21 +93,26 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 | 成员 | 调用时机与语义 | 默认 |
 |---|---|---|
-| `persistentArguments` | 非空时由 Boss 保持一个以 `TradeKey` 命名的顶层实例并按退避重启 | `null` |
+| `launchPolicy` | `OnDemand`（按需多实例）、`Persistent`（Boss 常驻并退避重启）或 `SharedSingleton`（按需单实例，支持空闲超时退出与组件压力回收） | `OnDemand` |
 | `retainSelf` | 创建后、`bound()` 前由 `EmployeeService` 建立自身保活绑定，持续至 `Trade.close()` 完成 | `false` |
-| `attachHost` | 创建后 READY 前，以及 Boss 重启认养时再次调用，交付新 `EmployeeHost` | 不保存 |
+| `isIdle` | 供 `EmployeeService` 驱动 `SharedSingleton` 的 `idleTimeout` 自动退出及 `trim()` 回收（变更时调用 `environment.notifyIdleStateChanged()`） | `false` |
+| `attachHost` | 创建后 READY 前，以及 Boss 重启认养时再次调用，交付新 `EmployeeHost`（FGS 租约重放由 `EmployeeService` 自动托管） | 不保存 |
 | `children` | Boss 认养时返回本 Employee 自行绑定的子进程 `EmployeeRef` | 空列表 |
-| `trim` | 512 个组件槽位耗尽时释放可重建子进程（Sentry 据此退役空闲 executor） | 空实现 |
+| `trim` | 512 个组件槽位耗尽时释放可重建子进程（Sentry 据此退役空闲 executor；空闲 `SharedSingleton` 自动退出） | 空实现 |
 
 ### 工种清单与参数边界
 
-| 工种 | 父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
+| 工种 | 策略与父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
 |---|---|---|---|---|
-| `engine` | 无（常驻，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
-| `audio`（可选） | 无（常驻，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（优先 AAudio MMAP Exclusive）与单协程焦点机，见[音频子系统](../media/audio.md) |
-| `sentry` | `engine`，或无（runsc 容器，名容器 ID） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` 派生 `executor` 与按需子 Employee `display:<containerId>` |
-| `display`（可选） | `sentry`（具名子 Employee `display:<containerId>`） | `retainSelf=true` | `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`evdev` 输入集线器、`AgentBridge`、`VideoServer` 硬解与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
-| `executor` | `sentry` | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
+| `engine` | `Persistent`（无父进程，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
+| `audio`（可选） | `Persistent`（无父进程，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（`asl_output`）与按需采集（`asl_input`，租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
+| `bluetooth`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（gRPC-over-UDS `<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../kernel/bluetooth.md) |
+| `codec`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 独立硬件视频编解码服务（`<dataDir>/run/codec/video`，Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + 持久 AHB 池），见[视频编解码](../media/video.md) |
+| `camera`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | CameraX 1.7.0 摄像头采集服务（`<dataDir>/run/camera/camera`，CPU `memfd` + 硬件 AHB 零拷贝，租借 `camera` FGS），见[摄像头子系统](../media/camera.md) |
+| `sentry` | `OnDemand`（`engine` 或无） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` / `ensureSingleton` 管理 `executor`、`display`、`tpm` 与共享单例 |
+| `display`（可选） | `OnDemand`（`sentry` 子进程 `display:<containerId>`） | `retainSelf=true` | `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`ImportedAhbStore`、`evdev` 输入集线器、`AgentBridge` 与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
+| `tpm`（可选） | `OnDemand`（`sentry` 子进程 `tpm:<containerId>`） | `retainSelf=true` | `TpmArguments`（`contracts/parcel/tpm`） | 每容器虚拟 TPM 2.0 服务（`libtpms`），见[虚拟 TPM](../kernel/tpm.md) |
+| `executor` | `OnDemand`（`sentry` 子进程） | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `TradeFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
 
@@ -108,20 +129,20 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 | 级联回收 | 停止任意 Employee 前先递归停止其全部后代；父进程意外死亡时 Boss 停止其后代。`executor` 与 `display` 不超过所属 `sentry`，`engine` 的 `sentry` 不超过 `engine` |
 | 全局唯一名 | 顶层 Employee 与子 Employee（如 `display:<containerId>`）均可命名，名字全局唯一；同名记录存在时 `spawn` 报错 |
 | 死亡记录 | 命名的非常驻顶层 Employee 意外死亡后，记录保留为 `DEAD` 与退出码（未经 `exited` 报告时记 `137`），直至 `stopEmployee` 删除；主动停止或未命名 Employee 死亡直接删记录 |
-| 常驻工种 | 声明 `persistentArguments` 的工种（当前为 `engine` 与可选 `audio`）意外死亡后从 `1 s` 起翻倍退避重启，上限 `60 s`；连续存活满 `60 s` 后退避重置 |
+| 常驻与共享单例工种 | `Persistent` 工种（`engine`、`audio`）意外死亡后从 `1 s` 起翻倍退避重启，上限 `60 s`；连续存活满 `60 s` 后退避重置。`SharedSingleton` 工种（`bluetooth`、`codec`、`camera`）经 `ensureSingleton` 按需拉起或自愈，支持 `idleTimeout` 自动退出 |
 | 组件压力 | 512 个槽位耗尽时并发调用所有 `READY` Employee 的 `EmployeeControl.trim()`，等待槽位释放（上限 `20 s`）后重试一次申请；不终止活跃 guest |
 
 ### 管理接口速览
 
 | 接口 | 调用方 → 接收方 | 核心方法（详见 [Binder 协议](../ipc/binder.md)） |
 |---|---|---|
-| `Boss` | App / DevToolsProvider / 测试 → Boss | `spawn`、`find`、`listEmployees`、`stopEmployee` |
-| `EmployeeHost` | Employee → Boss（每 Employee 独立对象） | `spawn`、`stop`、`exited` |
+| `Boss` | App / DevToolsProvider / 测试 → Boss | `spawn`、`ensureSingleton`、`find`、`listEmployees`、`stopEmployee` |
+| `EmployeeHost` | Employee → Boss（每 Employee 独立对象） | `spawn`、`ensureSingleton`、`stop`、`exited`、`acquireForegroundService`、`releaseForegroundService` |
 | `EmployeeControl` | Boss → `EmployeeService` | `connect`、`attachHost`、`children`、`trim`、`@Oneway stop(expectedId)` |
 
 ### 调度组
 
-Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT` 绑定所有 Employee，App 主进程由 `@Singleton BossClient` 经引用计数租约统一以 `BIND_AUTO_CREATE | BIND_IMPORTANT` 绑定 Boss（对比 `:boss` 内 `DevToolsProvider` 的 `flags=0` `BossConnector`）：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground`。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
+Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定所有 Employee，App 主进程由 `@Singleton BossClient` 经引用计数租约统一以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定 Boss（对比 `:boss` 内 `DevToolsProvider` 的 `flags=0` `BossConnector`）：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground` 并保持双跳能力继承。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
 
 ---
 
@@ -148,7 +169,7 @@ flowchart TB
 ```
 
 - **短锁原则**：管理器协程 `Mutex` 只保护短时内存状态与进行中任务，绝不包住 Binder、I/O、死亡等待或工种初始化；数据库挂起事务不获取管理器锁。
-- **结构化并发**：`BossService` 与 `EmployeeService` 继承 `ComponentService`，以各自 `lifecycleScope` 为根（后台工作切换到 `Dispatchers.IO` 并沿用同一父 `Job`）。`EmployeeManager` 直接复用父 Scope 与 `Job`；需要独立关闭的 `EmployeeTree`、子绑定组与单条 `ServiceBinding` 持显式挂在父 `Job` 下的子 `Job`，不建游离根。
+- **结构化并发**：`BossService` 与 `EmployeeService` 继承官方 `androidx.lifecycle.LifecycleService`，以各自 `lifecycleScope` 为根（后台工作切换到 `Dispatchers.IO` 并沿用同一父 `Job`），并通过 `EmployeeEnvironment.lifecycleOwner` 向需要 `LifecycleOwner` 的工种（如 `CameraTrade` 的 CameraX）直接暴露宿主生命周期。`EmployeeManager` 直接复用父 Scope 与 `Job`；需要独立关闭的 `EmployeeTree`、子绑定组与单条 `ServiceBinding` 持显式挂在父 `Job` 下的子 `Job`，不建游离根。
 - **销毁清理**：`ON_DESTROY` 取消 `lifecycleScope` 前，Service 以 `CoroutineStart.UNDISPATCHED` 进入有界清理段，并在 `withContext(NonCancellable + Dispatchers.IO)` 内完成解绑、工种关闭与终结，不阻塞主线程。
 
 ```mermaid

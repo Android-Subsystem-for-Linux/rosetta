@@ -9,6 +9,10 @@
     <string name="permission_notifications_message">在后台支持管理界面与 Linux 容器运行，查看后台状态并快速返回应用。</string>
     <string name="permission_bluetooth_title">附近蓝牙设备</string>
     <string name="permission_bluetooth_message">为启用蓝牙的容器提供低功耗蓝牙（BLE）扫描、连接与经典蓝牙串口外设支持。</string>
+    <string name="permission_microphone_title">麦克风录音</string>
+    <string name="permission_microphone_message">为启用音频的容器提供设备麦克风采集能力，按需开启，停止录音后立即释放。</string>
+    <string name="permission_camera_title">相机访问</string>
+    <string name="permission_camera_message">为启用摄像头的容器提供设备前后摄像头画面采集能力，按需开启，停止后立即释放。</string>
     <string name="containers">容器</string>
     <string name="status_starting_engine">正在连接本机引擎</string>
     <string name="status_loading_image">正在导入内置管理界面</string>

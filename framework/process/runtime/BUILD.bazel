@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -15,6 +19,7 @@ kt_android_module(
         "@build_tools_maven//:androidx_room_room_compiler",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
     resource_files = glob(["src/main/res/**"]),
@@ -23,6 +28,7 @@ kt_android_module(
         "//framework/binder/runtime",
         "//framework/process/annotations",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_service",
         "@android_maven//:androidx_room_room_runtime",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
@@ -36,6 +42,7 @@ kt_android_module(
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_service",
         "@android_maven//:androidx_room_room_runtime",
         "@android_maven//:androidx_sqlite_sqlite_framework",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
@@ -44,4 +51,40 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":runtime_impl"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/process",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.asl.process." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("boss_fgs_controller_test", "BossFgsControllerTest"),
+        ("employee_host_bridge_test", "EmployeeHostBridgeTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )

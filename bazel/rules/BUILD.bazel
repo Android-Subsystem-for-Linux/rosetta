@@ -59,6 +59,7 @@ exports_files([
     "extract_aar_prefab.py",
     "extract_gvisor_descriptor.py",
     "extract_status_key.py",
+    "fgs_manifest.bzl",
     "go_proto.bzl",
     "go_stateify.bzl",
     "gobind.bzl",

@@ -10,6 +10,7 @@ import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
+import com.github.asl.process.TradeLaunchPolicy
 import com.google.auto.service.AutoService
 import io.grpc.InsecureServerCredentials
 import io.grpc.Server
@@ -35,7 +36,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         override val key = KEY
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val singletonArguments = EmptyArgument
+        override val launchPolicy = TradeLaunchPolicy.SharedSingleton(EmptyArgument)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             BluetoothTrade(arguments, environment)
@@ -99,13 +100,9 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    override suspend fun trim() {
-        if (ready.isCompleted && !ready.isCancelled &&
+    override val isIdle: Boolean
+        get() = ready.isCompleted && !ready.isCancelled &&
             ready.getCompleted().service.activeSessionCount() == 0
-        ) {
-            environment.terminate()
-        }
-    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {

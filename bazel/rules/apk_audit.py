@@ -10,12 +10,120 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
 import zipfile
 
 from bazel.rules.elf_audit import verify_16kb_alignment_bytes
+
+# Android ServiceInfo.FOREGROUND_SERVICE_TYPE_* bitmask values and required permissions.
+_FGS_TYPE_BITS: dict[str, int] = {
+    "dataSync": 1 << 0,
+    "mediaPlayback": 1 << 1,
+    "phoneCall": 1 << 2,
+    "location": 1 << 3,
+    "connectedDevice": 1 << 4,
+    "mediaProjection": 1 << 5,
+    "camera": 1 << 6,
+    "microphone": 1 << 7,
+    "health": 1 << 8,
+    "remoteMessaging": 1 << 9,
+    "systemExempted": 1 << 10,
+    "shortService": 1 << 11,
+    "mediaProcessing": 1 << 13,
+    "specialUse": 1 << 30,
+}
+
+_FGS_REQUIRED_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "camera": ("android.permission.FOREGROUND_SERVICE_CAMERA", "android.permission.CAMERA"),
+    "connectedDevice": ("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",),
+    "dataSync": ("android.permission.FOREGROUND_SERVICE_DATA_SYNC",),
+    "health": ("android.permission.FOREGROUND_SERVICE_HEALTH",),
+    "location": ("android.permission.FOREGROUND_SERVICE_LOCATION",),
+    "mediaPlayback": ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",),
+    "mediaProcessing": ("android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING",),
+    "mediaProjection": ("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",),
+    "microphone": (
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.RECORD_AUDIO",
+    ),
+    "phoneCall": ("android.permission.FOREGROUND_SERVICE_PHONE_CALL",),
+    "remoteMessaging": ("android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",),
+    "specialUse": ("android.permission.FOREGROUND_SERVICE_SPECIAL_USE",),
+    "systemExempted": ("android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED",),
+}
+
+
+def check_service_fgs_types(xml: str, specs: list[str]) -> None:
+    """Verifies merged APK manifest foregroundServiceType bitmasks and matching permissions."""
+    if not specs:
+        return
+    services: dict[str, int] = {}
+    in_service = False
+    cur_name: str | None = None
+    cur_fgs_type: int = 0
+    attr_name_re = re.compile(
+        r"^A:\s+(?:http://schemas\.android\.com/apk/res/)?android:name\([^)]*\)=\"([^\"]+)\""
+    )
+    attr_fgs_re = re.compile(
+        r"^A:\s+(?:http://schemas\.android\.com/apk/res/)?android:foregroundServiceType\([^)]*\)"
+        r"=(?:\([^)]*\))?(0x[0-9a-fA-F]+|\d+)"
+    )
+
+    def flush() -> None:
+        if cur_name is not None:
+            services[cur_name] = cur_fgs_type
+
+    for raw_line in xml.splitlines():
+        stripped = raw_line.lstrip(" ")
+        if stripped.startswith("E: "):
+            if in_service:
+                flush()
+                in_service = False
+                cur_name = None
+                cur_fgs_type = 0
+            if stripped.startswith("E: service "):
+                in_service = True
+                cur_name = None
+                cur_fgs_type = 0
+        elif in_service:
+            name_m = attr_name_re.match(stripped)
+            if name_m:
+                cur_name = name_m.group(1)
+                continue
+            fgs_m = attr_fgs_re.match(stripped)
+            if fgs_m:
+                cur_fgs_type = int(fgs_m.group(1), 0)
+    if in_service:
+        flush()
+
+    for spec in specs:
+        service, types_str = spec.split("=", 1)
+        expected_types = [t for t in types_str.split("|") if t]
+        expected_mask = 0
+        for fgs_type in expected_types:
+            if fgs_type not in _FGS_TYPE_BITS:
+                sys.exit(f"Unknown foregroundServiceType token in audit spec: {fgs_type!r}")
+            expected_mask |= _FGS_TYPE_BITS[fgs_type]
+            for perm in _FGS_REQUIRED_PERMISSIONS.get(fgs_type, ()):
+                if f'"{perm}"' not in xml:
+                    sys.exit(
+                        f"Service {service} declares foregroundServiceType={fgs_type} "
+                        f"without required permission {perm}"
+                    )
+        if service not in services:
+            sys.exit(
+                f"Expected foreground service not found in AndroidManifest.xml: {service} "
+                f"(found {len(services)} services, e.g. {sorted(services)[:5]})"
+            )
+        actual_mask = services[service]
+        if actual_mask != expected_mask:
+            sys.exit(
+                f"Service {service} foregroundServiceType mismatch: "
+                f"got 0x{actual_mask:x}, expected 0x{expected_mask:x} ({types_str})"
+            )
 
 
 def check_elf_16k(name: str, data: bytes) -> None:
@@ -120,6 +228,7 @@ def audit_apk(
         count = sum(1 for ln in xml.splitlines() if token in ln and "android:process" in ln)
         if count < min_count:
             sys.exit(f"Expected >= {min_count} services with process prefix {prefix}, got {count}")
+    check_service_fgs_types(xml, args.expected_service_fgs_types)
 
     with zipfile.ZipFile(args.apk, "r") as zf:
         infos = {i.filename: i for i in zf.infolist()}
@@ -260,6 +369,7 @@ def main() -> int:
     p_apk.add_argument("--apksigner", required=True)
     p_apk.add_argument("--aapt2", required=True)
     p_apk.add_argument("--min-process-prefix", action="append", default=[])
+    p_apk.add_argument("--expected-service-fgs-types", action="append", default=[])
 
     p_aab = sub.add_parser("aab", parents=[common])
     p_aab.add_argument("--aab", required=True)

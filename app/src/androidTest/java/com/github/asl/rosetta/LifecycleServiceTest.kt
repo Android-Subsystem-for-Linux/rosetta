@@ -6,9 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.foundation.ComponentService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase
@@ -37,7 +37,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ComponentServiceTest {
+class LifecycleServiceTest {
     @Test
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -87,10 +87,10 @@ class ComponentServiceTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "lifecycle-trade")
         val context = PendingBindingContext(app, directory)
         val database = BossDatabase.open(context)
-        val service = ComponentService()
-        val root = withContext(Dispatchers.Main) {
-            service.onCreate()
-            CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
+        val (service, root) = withContext(Dispatchers.Main) {
+            val created = LifecycleService()
+            created.onCreate()
+            created to CoroutineScope(created.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
         val trades = TradeFactoryRegistry.discover(app)
         val manager = EmployeeManager(context, database.employeeStore(trades), root)
@@ -101,6 +101,8 @@ class ComponentServiceTest {
             withTimeout(5.seconds) {
                 context.bound.await()
                 withContext(Dispatchers.Main) { service.onDestroy() }
+                // ServiceLifecycleDispatcher posts ON_DESTROY asynchronously onto the main looper.
+                withContext(Dispatchers.Main) {}
                 assertTrue(
                     runCatching {
                         pending.await()

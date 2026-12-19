@@ -1,0 +1,102 @@
+package com.github.asl.process
+
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import android.os.IInterface
+import android.os.Parcel
+import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.SpawnedEmployee
+import com.github.asl.parcel.process.TradeKey
+import java.io.FileDescriptor
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class EmployeeHostBridgeTest {
+    private class StubBinder : IBinder {
+        override fun getInterfaceDescriptor(): String = "stub"
+
+        override fun pingBinder(): Boolean = true
+
+        override fun isBinderAlive(): Boolean = true
+
+        override fun queryLocalInterface(descriptor: String): IInterface? = null
+
+        override fun dump(fd: FileDescriptor, args: Array<out String>?) = Unit
+
+        override fun dumpAsync(fd: FileDescriptor, args: Array<out String>?) = Unit
+
+        override fun transact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = false
+
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) = Unit
+
+        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean = true
+    }
+
+    private class RecordingHost(private val grantMask: Int = Int.MAX_VALUE) : EmployeeHost {
+        val acquired = mutableListOf<Pair<IBinder, Int>>()
+        val released = mutableListOf<IBinder>()
+
+        override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee = error("unused")
+
+        override suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee = error("unused")
+
+        override suspend fun stop(child: EmployeeId) = Unit
+
+        override suspend fun exited(code: Int) = Unit
+
+        override suspend fun acquireForegroundService(token: IBinder, typeMask: Int): Boolean {
+            if ((typeMask and grantMask.inv()) != 0) return false
+            acquired += token to typeMask
+            return true
+        }
+
+        override suspend fun releaseForegroundService(token: IBinder) {
+            released += token
+        }
+    }
+
+    @Test
+    fun earlyAcquireAwaitsInitialHostAndReplaysAcrossBossRestart() = runTest {
+        val bridge = EmployeeHostBridge(tokenFactory = { StubBinder() })
+        val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        val cam = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+
+        var micRevoked = false
+        var camRevoked = false
+
+        // Acquire before first attachHost suspends until initial host arrives.
+        val deferred = async {
+            bridge.acquireForegroundService(mic) { micRevoked = true }
+        }
+        runCurrent()
+        assertFalse(deferred.isCompleted)
+
+        val host1 = RecordingHost()
+        bridge.onHostAttached(host1)
+        val micLease = deferred.await()
+        assertNotNull(micLease)
+        assertEquals(listOf(mic), host1.acquired.map { it.second })
+
+        val camLease = bridge.acquireForegroundService(cam) { camRevoked = true }
+        assertNotNull(camLease)
+
+        // Boss restarts: new host accepts mic but rejects camera.
+        val host2 = RecordingHost(grantMask = mic)
+        bridge.onHostAttached(host2)
+        assertEquals(listOf(mic), host2.acquired.map { it.second })
+        assertFalse(micRevoked)
+        assertTrue(camRevoked)
+
+        // Shutdown releases all remaining active leases on latest host.
+        bridge.releaseAll()
+        assertEquals(1, host2.released.size)
+    }
+}

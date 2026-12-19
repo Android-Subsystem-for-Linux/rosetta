@@ -85,7 +85,8 @@ class EmployeeManager(
         val binding = ServiceBinding(
             context,
             Intent().setClassName(context, name).putExtra(EXTRA_LAUNCH, launch),
-            Context.BIND_IMPORTANT or if (recovering) 0 else Context.BIND_AUTO_CREATE,
+            Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES or
+                if (recovering) 0 else Context.BIND_AUTO_CREATE,
             launch.id,
             { departed(launch.id, name) },
             scope,

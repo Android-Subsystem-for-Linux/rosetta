@@ -6,6 +6,7 @@ load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":aidl.bzl", "aidl_srcjar")
 load(":android_lint.bzl", "android_lint_test", "ktlint_test")
 load(":detekt.bzl", "detekt_test")
+load(":fgs_manifest.bzl", "encode_service_fgs_tags")
 load(":hilt.bzl", "hilt_transform")
 load(":ksp2.bzl", "ksp2_generate")
 
@@ -36,6 +37,7 @@ def kt_android_module(
         lint_test_srcs = [],
         lint_config = None,
         lint_disabled_issues = [],
+        service_fgs_types = {},
         visibility = None):
     """Defines an Android Kotlin module with full KSP2, Hilt, AIDL, manifest export, Lint, and ktlint support."""
     compile_deps = list(deps)
@@ -138,6 +140,7 @@ def kt_android_module(
     if enable_serialization:
         plugins.append("//bazel/toolchains/kotlin:serialization_plugin")
 
+    fgs_tags = encode_service_fgs_tags(service_fgs_types)
     detekt_target = name
     if enable_hilt:
         impl_name = name + "_impl"
@@ -158,6 +161,7 @@ def kt_android_module(
         android_library(
             name = name,
             custom_package = custom_package + ".api",
+            tags = fgs_tags,
             visibility = visibility,
             exports = [":" + transformed_name, ":" + res_name] + manifest_deps + exported_deps,
         )
@@ -170,6 +174,7 @@ def kt_android_module(
             plugins = plugins,
             proguard_specs = proguard_specs,
             resource_files = resource_files,
+            tags = fgs_tags,
             visibility = visibility,
             deps = compile_deps + manifest_deps,
             **manifest_kwargs,

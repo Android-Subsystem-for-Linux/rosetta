@@ -12325,10 +12325,6 @@ Lcom/github/asl/worker/ApkServiceLoader$load$constructors$1$3;
 HSPLcom/github/asl/worker/ApkServiceLoader$load$constructors$1$3;-><init>(Ljava/lang/ClassLoader;Ljava/lang/Class;)V
 HSPLcom/github/asl/worker/ApkServiceLoader$load$constructors$1$3;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
 HSPLcom/github/asl/worker/ApkServiceLoader$load$constructors$1$3;->invoke(Ljava/lang/String;)Ljava/lang/reflect/Constructor;
-Lcom/github/asl/worker/ComponentService;
-HSPLcom/github/asl/worker/ComponentService;-><init>()V
-HSPLcom/github/asl/worker/ComponentService;->getLifecycle()Landroidx/lifecycle/Lifecycle;
-HSPLcom/github/asl/worker/ComponentService;->onCreate()V
 Lcom/github/asl/worker/Hilt_SupervisorService;
 HSPLcom/github/asl/worker/Hilt_SupervisorService;-><init>()V
 HSPLcom/github/asl/worker/Hilt_SupervisorService;->componentManager()Ldagger/hilt/android/internal/managers/ServiceComponentManager;

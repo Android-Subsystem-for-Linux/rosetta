@@ -1,5 +1,6 @@
 package com.github.asl.process
 
+import android.os.IBinder
 import com.github.asl.binder.annotations.BinderService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
@@ -17,4 +18,13 @@ interface EmployeeHost {
     suspend fun stop(child: EmployeeId)
 
     suspend fun exited(code: Int)
+
+    /**
+     * Leases Android [android.content.pm.ServiceInfo] `FOREGROUND_SERVICE_TYPE_*` flags on
+     * [BossService] tied to [token]'s Binder liveness. Returns false if Android rejects promotion.
+     */
+    suspend fun acquireForegroundService(token: IBinder, typeMask: Int): Boolean
+
+    /** Releases any dynamic foreground-service lease associated with [token]. */
+    suspend fun releaseForegroundService(token: IBinder)
 }

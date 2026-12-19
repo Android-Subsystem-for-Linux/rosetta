@@ -12,18 +12,8 @@ interface TradeFactory<Arguments : Parcelable, Endpoint : Any> {
     val argumentsType: Class<Arguments>
     val argumentsSerializer: KSerializer<Arguments>
 
-    /**
-     * Non-null for a persistent trade: Boss keeps one top-level Employee of it, named after
-     * the trade key, with these arguments, and restarts it with a growing delay when it dies.
-     */
-    val persistentArguments: Arguments? get() = null
-
-    /**
-     * Non-null for an on-demand shared top-level trade: Boss does not start it at boot, and
-     * instead spawns a single top-level Employee named after [key] when an Employee requests it
-     * via [EmployeeHost.ensureSingleton].
-     */
-    val singletonArguments: Arguments? get() = null
+    /** Lifecycle launch and reclamation policy for Employees of this trade. */
+    val launchPolicy: TradeLaunchPolicy<Arguments> get() = TradeLaunchPolicy.OnDemand
 
     fun create(arguments: Arguments, environment: EmployeeEnvironment): Trade<Arguments, Endpoint>
 

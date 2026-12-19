@@ -16,6 +16,12 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
     /** Whether the Employee retains its own Service binding so it can outlive a Boss restart. */
     open val retainSelf: Boolean get() = false
 
+    /**
+     * Whether this Trade currently has no active client sessions and is eligible for automatic
+     * idle reclamation or pressure [trim] under [TradeLaunchPolicy.SharedSingleton].
+     */
+    open val isIdle: Boolean get() = false
+
     abstract val endpoint: Endpoint
 
     open suspend fun bound() {}
