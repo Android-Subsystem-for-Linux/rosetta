@@ -1,9 +1,14 @@
-//! P2P D-Bus interface `dev.asl.Bluetooth1` served per container session at `/dev/asl/Bluetooth`.
+//! Per-session implementation of `asl_dbus_contracts::bluetooth::BluetoothService`.
 
 use std::sync::Arc;
 
+use asl_dbus::{Errno, errno_to_dbus};
+pub use asl_dbus_contracts::bluetooth::{
+    BLUETOOTH_INTERFACE_NAME as DBUS_INTERFACE_NAME, BLUETOOTH_OBJECT_PATH as DBUS_OBJECT_PATH,
+    BluetoothInterface, BluetoothProxy, BluetoothService,
+};
 use tokio::sync::watch;
-use zbus::{OwnedFd as ZbusOwnedFd, fdo, object_server::SignalEmitter};
+use zbus::OwnedFd as ZbusOwnedFd;
 
 use crate::{
     gatt_client::GattClientBridge,
@@ -18,28 +23,20 @@ use crate::{
     },
 };
 
-pub const DBUS_OBJECT_PATH: &str = "/dev/asl/Bluetooth";
-pub const DBUS_INTERFACE_NAME: &str = "dev.asl.Bluetooth1";
-
 const BTPROTO_L2CAP: u16 = 0;
 const BTPROTO_RFCOMM: u16 = 3;
 const L2CAP_PSM_SDP: u16 = 1;
 const L2CAP_CID_ATT: u16 = 4;
 const HCI_CTL_UP: u8 = 1;
-const LINUX_ERFKILL: i32 = 132;
 
-pub(crate) fn dbus_errno(errno: i32) -> fdo::Error {
-    fdo::Error::Failed(format!("errno:{errno}"))
-}
-
-pub(crate) struct BtSessionIface {
+pub(crate) struct BtSession {
     pub server: Arc<BluetoothServer>,
     pub session: Arc<SessionState>,
     pub stop_rx: watch::Receiver<bool>,
 }
 
-#[zbus::interface(name = "dev.asl.Bluetooth1")]
-impl BtSessionIface {
+#[async_trait::async_trait]
+impl BluetoothService for BtSession {
     async fn get_adapter_info(&self) -> (Vec<u8>, u16, u16) {
         let count = self.session.active_conns_snapshot().len() as u16;
         self.server.adapter_state().snapshot(count)
@@ -53,31 +50,27 @@ impl BtSessionIface {
             .collect()
     }
 
-    async fn hci_dev_ctl(&self, ctl: u8) -> fdo::Result<()> {
+    async fn hci_dev_ctl(&self, ctl: u8) -> asl_dbus::Result<()> {
         let adapter = self.server.adapter_info();
         if ctl == HCI_CTL_UP && adapter.powered && adapter.permission_granted {
             Ok(())
         } else {
-            Err(dbus_errno(LINUX_ERFKILL))
+            Err(errno_to_dbus(Errno::ERFKILL))
         }
     }
 
-    async fn open_mgmt(&self) -> fdo::Result<ZbusOwnedFd> {
-        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| dbus_errno(libc::EMFILE))?;
+    async fn open_mgmt(&self) -> asl_dbus::Result<ZbusOwnedFd> {
+        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
         spawn_mgmt_pump(
             host_fd,
             self.stop_rx.clone(),
             Arc::clone(&self.server),
             Arc::clone(&self.session),
         )
-        .map_err(|_| dbus_errno(libc::EIO))?;
+        .map_err(|_| errno_to_dbus(Errno::EIO))?;
         Ok(ZbusOwnedFd::from(guest_fd))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "D-Bus dev.asl.Bluetooth1.Connect wire signature"
-    )]
     async fn connect(
         &self,
         proto: u16,
@@ -87,11 +80,11 @@ impl BtSessionIface {
         cid: u16,
         channel: u8,
         sec_level: u8,
-    ) -> fdo::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         let peer_bdaddr: [u8; 6] = bdaddr
             .as_slice()
             .try_into()
-            .map_err(|_| dbus_errno(libc::EINVAL))?;
+            .map_err(|_| errno_to_dbus(Errno::EINVAL))?;
 
         if proto == BTPROTO_L2CAP && cid == L2CAP_CID_ATT {
             self.connect_gatt(peer_bdaddr, bdaddr_type).await
@@ -101,7 +94,7 @@ impl BtSessionIface {
             self.connect_stream(proto, peer_bdaddr, psm, channel, sec_level)
                 .await
         } else {
-            Err(dbus_errno(libc::EOPNOTSUPP))
+            Err(errno_to_dbus(Errno::EOPNOTSUPP))
         }
     }
 
@@ -112,7 +105,7 @@ impl BtSessionIface {
         cid: u16,
         _channel: u8,
         sec_level: u8,
-    ) -> fdo::Result<(u64, u16)> {
+    ) -> asl_dbus::Result<(u64, u16)> {
         let listener_id = self.server.alloc_id();
         let is_local_att = proto == BTPROTO_L2CAP && cid == L2CAP_CID_ATT;
 
@@ -137,10 +130,10 @@ impl BtSessionIface {
                     sec_level >= 2,
                 )
                 .await
-                .map_err(|_| dbus_errno(libc::EADDRINUSE))?;
+                .map_err(|_| errno_to_dbus(Errno::EADDRINUSE))?;
             psm as u16
         } else {
-            return Err(dbus_errno(libc::EOPNOTSUPP));
+            return Err(errno_to_dbus(Errno::EOPNOTSUPP));
         };
 
         lock_unpoison(&self.server.listeners).insert(
@@ -156,19 +149,20 @@ impl BtSessionIface {
         Ok((listener_id, assigned_psm))
     }
 
-    async fn close_listener(&self, listener_id: u64) -> fdo::Result<()> {
+    async fn close_listener(&self, listener_id: u64) -> asl_dbus::Result<()> {
         self.server.remove_listener(&self.session, listener_id);
         Ok(())
     }
 
-    async fn accept(&self, token: u64) -> fdo::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    async fn accept(&self, token: u64) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         let pending = lock_unpoison(&self.server.pending_accepts)
             .remove(&token)
-            .ok_or_else(|| dbus_errno(libc::ENOENT))?;
+            .ok_or_else(|| errno_to_dbus(Errno::ENOENT))?;
 
         match pending {
             PendingAccept::LocalAttProbe { session_id } if session_id == self.session.id => {
-                let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| dbus_errno(libc::EMFILE))?;
+                let (host_fd, guest_fd) =
+                    seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
                 let session_cb = Arc::clone(&self.session);
                 let client = GattClientBridge::start(
                     self.server.poster(),
@@ -185,7 +179,7 @@ impl BtSessionIface {
                 .map_err(|err| {
                     log::warn!("bluetooth: start GattClientBridge failed: {err}");
                     lock_unpoison(&self.session.inner).local_att_probing = false;
-                    dbus_errno(libc::EIO)
+                    errno_to_dbus(Errno::EIO)
                 })?;
                 {
                     let mut st = lock_unpoison(&self.session.inner);
@@ -206,7 +200,8 @@ impl BtSessionIface {
                 peer_bdaddr,
                 peer_addr_type,
             } if session_id == self.session.id => {
-                let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| dbus_errno(libc::EMFILE))?;
+                let (host_fd, guest_fd) =
+                    seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
                 let relay = StreamRelay::new();
                 let handle = NativeStreamHandle::new(Arc::clone(&relay));
                 if self
@@ -217,7 +212,7 @@ impl BtSessionIface {
                     .is_err()
                 {
                     relay.close();
-                    return Err(dbus_errno(libc::ECONNRESET));
+                    return Err(errno_to_dbus(Errno::ECONNRESET));
                 }
                 spawn_stream_pump(
                     host_fd,
@@ -228,7 +223,7 @@ impl BtSessionIface {
                     peer_bdaddr,
                     peer_addr_type,
                 )
-                .map_err(|_| dbus_errno(libc::EIO))?;
+                .map_err(|_| errno_to_dbus(Errno::EIO))?;
                 Ok((
                     ZbusOwnedFd::from(guest_fd),
                     mtu.max(23),
@@ -236,35 +231,17 @@ impl BtSessionIface {
                     peer_addr_type,
                 ))
             }
-            _ => Err(dbus_errno(libc::ENOENT)),
+            _ => Err(errno_to_dbus(Errno::ENOENT)),
         }
     }
-
-    #[zbus(signal)]
-    pub async fn adapter_changed(
-        emitter: &SignalEmitter<'_>,
-        bdaddr: Vec<u8>,
-        flags: u16,
-        conn_count: u16,
-    ) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    pub async fn incoming(
-        emitter: &SignalEmitter<'_>,
-        listener_id: u64,
-        token: u64,
-        peer_bdaddr: Vec<u8>,
-        peer_addr_type: u8,
-        mtu: u16,
-    ) -> zbus::Result<()>;
 }
 
-impl BtSessionIface {
+impl BtSession {
     async fn connect_gatt(
         &self,
         peer_bdaddr: [u8; 6],
         bdaddr_type: u8,
-    ) -> fdo::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         let info = self
             .server
             .host()
@@ -274,13 +251,13 @@ impl BtSessionIface {
                 bdaddr_type,
             )
             .await
-            .map_err(|_| dbus_errno(libc::ECONNREFUSED))?;
+            .map_err(|_| errno_to_dbus(Errno::ECONNREFUSED))?;
 
         let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| {
             self.server
                 .host()
                 .gatt_disconnect(self.session.id.clone(), info.conn_id.clone());
-            dbus_errno(libc::EMFILE)
+            errno_to_dbus(Errno::EMFILE)
         })?;
         let mtu = (info.mtu as u16).clamp(23, 517);
         let conn_id = info.conn_id.clone();
@@ -311,7 +288,7 @@ impl BtSessionIface {
             self.server
                 .host()
                 .gatt_disconnect(self.session.id.clone(), conn_id.clone());
-            dbus_errno(libc::EIO)
+            errno_to_dbus(Errno::EIO)
         })?;
 
         lock_unpoison(&self.session.inner)
@@ -331,7 +308,7 @@ impl BtSessionIface {
         &self,
         peer_bdaddr: [u8; 6],
         bdaddr_type: u8,
-    ) -> fdo::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         let addr = format_bdaddr(peer_bdaddr);
         let uuids = self
             .server
@@ -340,9 +317,9 @@ impl BtSessionIface {
             .await
             .unwrap_or_default();
         let responder = SdpResponder::new(&self.session.register_sdp_channels(&addr, &uuids));
-        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| dbus_errno(libc::EMFILE))?;
+        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
         spawn_sdp_pump(host_fd, self.stop_rx.clone(), &self.server, responder)
-            .map_err(|_| dbus_errno(libc::EIO))?;
+            .map_err(|_| errno_to_dbus(Errno::EIO))?;
         Ok((
             ZbusOwnedFd::from(guest_fd),
             672,
@@ -358,19 +335,19 @@ impl BtSessionIface {
         psm: u16,
         channel: u8,
         sec_level: u8,
-    ) -> fdo::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         let addr = format_bdaddr(peer_bdaddr);
         let (transport, uuid) = if proto == BTPROTO_RFCOMM {
             let uuid = self
                 .resolve_rfcomm_uuid(&addr, channel)
                 .await
-                .ok_or_else(|| dbus_errno(libc::ECONNREFUSED))?;
+                .ok_or_else(|| errno_to_dbus(Errno::ECONNREFUSED))?;
             (TRANSPORT_RFCOMM, uuid)
         } else {
             (TRANSPORT_L2CAP_LE, String::new())
         };
 
-        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| dbus_errno(libc::EMFILE))?;
+        let (host_fd, guest_fd) = seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
         let relay = StreamRelay::new();
         let handle = NativeStreamHandle::new(Arc::clone(&relay));
         let ready = self
@@ -388,7 +365,7 @@ impl BtSessionIface {
             .await
             .map_err(|_| {
                 relay.close();
-                dbus_errno(libc::ECONNREFUSED)
+                errno_to_dbus(Errno::ECONNREFUSED)
             })?;
 
         let actual_peer = parse_bdaddr(&ready.peer_address).unwrap_or(peer_bdaddr);
@@ -402,7 +379,7 @@ impl BtSessionIface {
             actual_peer,
             ready.peer_address_type,
         )
-        .map_err(|_| dbus_errno(libc::EIO))?;
+        .map_err(|_| errno_to_dbus(Errno::EIO))?;
         Ok((
             ZbusOwnedFd::from(guest_fd),
             mtu,

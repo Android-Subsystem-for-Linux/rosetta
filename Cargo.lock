@@ -211,6 +211,8 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "asl-bluez",
+ "asl-dbus",
+ "asl-dbus-contracts",
  "async-trait",
  "bytes",
  "futures-core",
@@ -272,6 +274,25 @@ dependencies = [
  "tokio",
  "uniffi",
  "zerocopy",
+]
+
+[[package]]
+name = "asl-dbus"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "syscalls",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "asl-dbus-contracts"
+version = "0.1.0"
+dependencies = [
+ "asl-dbus",
+ "async-trait",
+ "zbus",
 ]
 
 [[package]]
@@ -1807,6 +1828,12 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "syscalls"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81c645a4de0d803ced6ef0388a2646aa1ef8467173b5d59a2c33c88de4ab76e7"
 
 [[package]]
 name = "tap"

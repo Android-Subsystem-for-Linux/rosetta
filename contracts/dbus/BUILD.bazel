@@ -1,0 +1,67 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/bin/**"],
+)
+
+rust_library(
+    name = "asl_dbus_contracts",
+    srcs = _LIB_SRCS,
+    crate_name = "asl_dbus_contracts",
+    edition = "2024",
+    proc_macro_deps = ["@crates//:async-trait"],
+    deps = [
+        "//framework/dbus:asl_dbus",
+        "@crates//:zbus",
+    ],
+)
+
+rust_binary(
+    name = "dbus_introspect",
+    srcs = ["src/bin/dbus_introspect.rs"],
+    edition = "2024",
+    deps = [":asl_dbus_contracts"],
+)
+
+rust_binary(
+    name = "dbus_introspect_smoke",
+    testonly = True,
+    srcs = ["src/bin/dbus_introspect_smoke.rs"],
+    edition = "2024",
+    deps = [
+        ":asl_dbus_contracts",
+        "//framework/dbus:asl_dbus",
+        "@crates//:zbus",
+    ],
+)
+
+rust_test(
+    name = "dbus_contracts_test",
+    crate = ":asl_dbus_contracts",
+)
+
+rust_clippy_test(
+    name = "dbus_contracts_clippy_host_test",
+    targets = [
+        ":asl_dbus_contracts",
+        ":dbus_contracts_test",
+        ":dbus_introspect",
+        ":dbus_introspect_smoke",
+    ],
+)
+
+rust_clippy_test(
+    name = "dbus_contracts_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_dbus_contracts"],
+)

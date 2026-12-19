@@ -2,14 +2,14 @@
 
 // Package bluetooth exposes a thin AF_BLUETOOTH socket family and
 // /sys/class/bluetooth/hci0 sysfs controller inside gVisor Sentry, forwarding
-// HCI MGMT, L2CAP, and RFCOMM sockets over AF_UNIX SOCK_SEQPACKET to the host
-// BluetoothTrade native daemon.
+// HCI MGMT, L2CAP, and RFCOMM sockets over P2P D-Bus (dev.asl.Bluetooth1) +
+// SCM_RIGHTS SOCK_SEQPACKET channels to host BluetoothTrade.
 package bluetooth
 
 import (
-	stdctx "context"
 	"sync"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/socket"
@@ -19,7 +19,7 @@ import (
 
 // EnsureHostFunc wakes or restarts the on-demand host BluetoothTrade singleton
 // when the host UNIX socket is missing (ENOENT) or stale (ECONNREFUSED).
-type EnsureHostFunc func(stdctx.Context) error
+type EnsureHostFunc = hostdev.EnsureHostFunc
 
 var (
 	stacksMu sync.RWMutex

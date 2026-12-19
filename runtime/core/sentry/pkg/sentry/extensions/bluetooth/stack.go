@@ -6,13 +6,11 @@ import (
 	stdctx "context"
 	"errors"
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
@@ -24,8 +22,7 @@ import (
 )
 
 const (
-	dbusObjectPath = dbus.ObjectPath("/dev/asl/Bluetooth")
-	dbusInterface  = "dev.asl.Bluetooth1"
+	bluetoothObjectPath dbus.ObjectPath = "/dev/asl/Bluetooth"
 
 	btAdapterAvailable         uint16 = 1 << 0
 	btAdapterPowered           uint16 = 1 << 1
@@ -63,12 +60,6 @@ type connEntry struct {
 	bdaddr   [6]byte
 	addrType uint8
 	linkType uint8
-}
-
-type dbusConnEntry struct {
-	BDAddr   []byte
-	AddrType uint8
-	LinkType uint8
 }
 
 type connectParams struct {
@@ -189,36 +180,6 @@ func (s *Stack) unregisterListener(id uint64) {
 	s.mu.Unlock()
 }
 
-func (s *Stack) dialDBus(ctx stdctx.Context) (*dbus.Conn, error) {
-	addr := "unix:path=" + s.socketPath
-	conn, err := dbus.Dial(addr, dbus.WithContext(s.ctx))
-	if err != nil {
-		if s.ensureHost == nil || !isHostGoneErr(err) {
-			return nil, err
-		}
-		if healErr := s.ensureHost(ctx); healErr != nil {
-			return nil, healErr
-		}
-		conn, err = dbus.Dial(addr, dbus.WithContext(s.ctx))
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))}); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("dbus auth: %w", err)
-	}
-	if !conn.SupportsUnixFDs() {
-		_ = conn.Close()
-		return nil, errors.New("dbus peer does not support Unix FD passing")
-	}
-	return conn, nil
-}
-
-func isHostGoneErr(err error) bool {
-	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
-}
-
 func (s *Stack) runSessionLoop() {
 	defer s.wg.Done()
 	backoff := minBackoff
@@ -246,7 +207,7 @@ func (s *Stack) runSessionLoop() {
 }
 
 func (s *Stack) runSingleSession() (bool, error) {
-	conn, err := s.dialDBus(s.ctx)
+	conn, err := hostdev.DialP2pDbus(s.ctx, s.socketPath, s.ensureHost)
 	if err != nil {
 		return false, err
 	}
@@ -258,16 +219,9 @@ func (s *Stack) runSingleSession() (bool, error) {
 	}()
 
 	initCtx, initCancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
-	call := conn.Object(dbusInterface, dbusObjectPath).CallWithContext(
-		initCtx, dbusInterface+".GetAdapterInfo", 0,
-	)
+	bdaddr, flags, connCount, err := NewBluetooth1(conn.Object(InterfaceBluetooth1, bluetoothObjectPath)).GetAdapterInfo(initCtx)
 	initCancel()
-	if call.Err != nil {
-		return false, call.Err
-	}
-	var bdaddr []byte
-	var flags, connCount uint16
-	if err := call.Store(&bdaddr, &flags, &connCount); err != nil {
+	if err != nil {
 		return false, err
 	}
 	s.applySnapshot(bdaddr, flags, connCount)
@@ -310,43 +264,29 @@ func (s *Stack) runSingleSession() (bool, error) {
 }
 
 func (s *Stack) handleSignal(sig *dbus.Signal) {
-	switch sig.Name {
-	case dbusInterface + ".AdapterChanged":
-		if len(sig.Body) < 3 {
-			return
-		}
-		bdaddr, ok1 := sig.Body[0].([]byte)
-		flags, ok2 := sig.Body[1].(uint16)
-		connCount, ok3 := sig.Body[2].(uint16)
-		if ok1 && ok2 && ok3 {
-			s.applySnapshot(bdaddr, flags, connCount)
-		}
-	case dbusInterface + ".Incoming":
-		if len(sig.Body) < 5 {
-			return
-		}
-		listenerID, ok1 := sig.Body[0].(uint64)
-		token, ok2 := sig.Body[1].(uint64)
-		peerBytes, ok3 := sig.Body[2].([]byte)
-		peerType, ok4 := sig.Body[3].(uint8)
-		mtu, ok5 := sig.Body[4].(uint16)
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-			return
-		}
-		peer := bytesToBDAddr(peerBytes)
+	ev, err := LookupSignal(sig)
+	if err != nil {
+		return
+	}
+	switch typed := ev.(type) {
+	case *Bluetooth1AdapterChangedSignal:
+		s.applySnapshot(typed.Body.Bdaddr, typed.Body.Flags, typed.Body.ConnCount)
+	case *Bluetooth1IncomingSignal:
+		b := typed.Body
+		peer := bytesToBDAddr(b.PeerBdaddr)
 		s.mu.Lock()
-		sock := s.listeners[listenerID]
+		sock := s.listeners[b.ListenerId]
 		if sock == nil {
-			s.earlyIncoming[listenerID] = append(s.earlyIncoming[listenerID], pendingBTConn{
+			s.earlyIncoming[b.ListenerId] = append(s.earlyIncoming[b.ListenerId], pendingBTConn{
 				bdaddr:   peer,
-				addrType: peerType,
-				mtu:      mtu,
-				token:    token,
+				addrType: b.PeerAddrType,
+				mtu:      b.Mtu,
+				token:    b.Token,
 			})
 		}
 		s.mu.Unlock()
 		if sock != nil {
-			sock.enqueueIncoming(peer, peerType, mtu, token)
+			sock.enqueueIncoming(peer, b.PeerAddrType, b.Mtu, b.Token)
 		}
 	}
 }
@@ -389,27 +329,19 @@ func (s *Stack) waitConn(ctx stdctx.Context) *dbus.Conn {
 	return s.conn
 }
 
-func (s *Stack) callMethod(ctx stdctx.Context, method string, args ...any) (*dbus.Call, error) {
+func (s *Stack) client(ctx stdctx.Context) (*Bluetooth1, error) {
 	conn := s.waitConn(ctx)
 	if conn == nil {
 		return nil, unix.ECONNREFUSED
 	}
-	call := conn.Object(dbusInterface, dbusObjectPath).CallWithContext(
-		ctx, dbusInterface+"."+method, 0, args...,
-	)
-	if call.Err != nil {
-		return nil, call.Err
-	}
-	return call, nil
+	return NewBluetooth1(conn.Object(InterfaceBluetooth1, bluetoothObjectPath)), nil
 }
 
 func (s *Stack) refreshAdapter() adapterSnapshot {
 	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
 	defer cancel()
-	if call, err := s.callMethod(ctx, "GetAdapterInfo"); err == nil {
-		var bdaddr []byte
-		var flags, connCount uint16
-		if call.Store(&bdaddr, &flags, &connCount) == nil {
+	if cli, err := s.client(ctx); err == nil {
+		if bdaddr, flags, connCount, err := cli.GetAdapterInfo(ctx); err == nil {
 			s.applySnapshot(bdaddr, flags, connCount)
 		}
 	}
@@ -421,20 +353,20 @@ func (s *Stack) refreshAdapter() adapterSnapshot {
 func (s *Stack) getConnList() []connEntry {
 	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
 	defer cancel()
-	call, err := s.callMethod(ctx, "GetConnList")
+	cli, err := s.client(ctx)
 	if err != nil {
 		return nil
 	}
-	var raw []dbusConnEntry
-	if err := call.Store(&raw); err != nil {
+	raw, err := cli.GetConnList(ctx)
+	if err != nil {
 		return nil
 	}
 	out := make([]connEntry, 0, len(raw))
 	for _, r := range raw {
 		out = append(out, connEntry{
-			bdaddr:   bytesToBDAddr(r.BDAddr),
-			addrType: r.AddrType,
-			linkType: r.LinkType,
+			bdaddr:   bytesToBDAddr(r.V0),
+			addrType: r.V1,
+			linkType: r.V2,
 		})
 	}
 	return out
@@ -443,49 +375,54 @@ func (s *Stack) getConnList() []connEntry {
 func (s *Stack) hciDevCtl(ctl uint8) error {
 	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
 	defer cancel()
-	_, err := s.callMethod(ctx, "HciDevCtl", ctl)
-	if err == nil {
-		return nil
+	cli, err := s.client(ctx)
+	if err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.ERFKILL)
 	}
-	if errno, ok := parseDBusErrno(err); ok {
-		return linuxerr.ErrorFromUnix(errno)
+	if err := cli.HciDevCtl(ctx, ctl); err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.ERFKILL)
 	}
-	return linuxerr.ERFKILL
+	return nil
 }
 
 func (s *Stack) openMgmt(ctx stdctx.Context) (int, *syserr.Error) {
-	call, err := s.callMethod(ctx, "OpenMgmt")
+	cli, err := s.client(ctx)
 	if err != nil {
-		return -1, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
+		return -1, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
-	var fd dbus.UnixFD
-	if err := call.Store(&fd); err != nil {
-		return -1, syserr.ErrIO
+	fd, err := cli.OpenMgmt(ctx)
+	if err != nil {
+		return -1, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
-	unix.CloseOnExec(int(fd))
-	return int(fd), nil
+	return hostdev.TakeUnixFD(fd), nil
 }
 
 func (s *Stack) connect(ctx stdctx.Context, p connectParams) (int, openRespData, *syserr.Error) {
-	call, err := s.callMethod(
-		ctx, "Connect",
-		p.proto, p.bdaddr[:], p.bdaddrType, p.psm, p.cid, p.channel, p.secLevel,
+	cli, err := s.client(ctx)
+	if err != nil {
+		return -1, openRespData{}, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
+	}
+	fd, mtu, peer, peerType, err := cli.Connect(
+		ctx, p.proto, p.bdaddr[:], p.bdaddrType, p.psm, p.cid, p.channel, p.secLevel,
 	)
 	if err != nil {
-		return -1, openRespData{}, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
+		return -1, openRespData{}, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
-	return unpackFDResp(call)
+	return hostdev.TakeUnixFD(fd), openRespData{
+		mtu:          mtu,
+		peerBDAddr:   bytesToBDAddr(peer),
+		peerAddrType: peerType,
+	}, nil
 }
 
 func (s *Stack) listen(ctx stdctx.Context, p listenParams) (uint64, uint16, *syserr.Error) {
-	call, err := s.callMethod(ctx, "Listen", p.proto, p.psm, p.cid, p.channel, p.secLevel)
+	cli, err := s.client(ctx)
 	if err != nil {
-		return 0, 0, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
+		return 0, 0, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
-	var listenerID uint64
-	var assignedPSM uint16
-	if err := call.Store(&listenerID, &assignedPSM); err != nil {
-		return 0, 0, syserr.ErrIO
+	listenerID, assignedPSM, err := cli.Listen(ctx, p.proto, p.psm, p.cid, p.channel, p.secLevel)
+	if err != nil {
+		return 0, 0, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
 	return listenerID, assignedPSM, nil
 }
@@ -493,27 +430,21 @@ func (s *Stack) listen(ctx stdctx.Context, p listenParams) (uint64, uint16, *sys
 func (s *Stack) closeListener(listenerID uint64) {
 	ctx, cancel := stdctx.WithTimeout(s.ctx, closeRPCBudget)
 	defer cancel()
-	_, _ = s.callMethod(ctx, "CloseListener", listenerID)
+	if cli, err := s.client(ctx); err == nil {
+		_ = cli.CloseListener(ctx, listenerID)
+	}
 }
 
 func (s *Stack) accept(ctx stdctx.Context, token uint64) (int, openRespData, *syserr.Error) {
-	call, err := s.callMethod(ctx, "Accept", token)
+	cli, err := s.client(ctx)
 	if err != nil {
-		return -1, openRespData{}, dbusErrToSyserr(err, syserr.ErrConnectionAborted)
+		return -1, openRespData{}, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionAborted)
 	}
-	return unpackFDResp(call)
-}
-
-func unpackFDResp(call *dbus.Call) (int, openRespData, *syserr.Error) {
-	var fd dbus.UnixFD
-	var mtu uint16
-	var peer []byte
-	var peerType uint8
-	if err := call.Store(&fd, &mtu, &peer, &peerType); err != nil {
-		return -1, openRespData{}, syserr.ErrIO
+	fd, mtu, peer, peerType, err := cli.Accept(ctx, token)
+	if err != nil {
+		return -1, openRespData{}, hostdev.DbusErrToSyserr(err, syserr.ErrConnectionAborted)
 	}
-	unix.CloseOnExec(int(fd))
-	return int(fd), openRespData{
+	return hostdev.TakeUnixFD(fd), openRespData{
 		mtu:          mtu,
 		peerBDAddr:   bytesToBDAddr(peer),
 		peerAddrType: peerType,
@@ -526,33 +457,4 @@ func bytesToBDAddr(b []byte) [6]byte {
 		copy(out[:], b[:6])
 	}
 	return out
-}
-
-func parseDBusErrno(err error) (unix.Errno, bool) {
-	var derr dbus.Error
-	if errors.As(err, &derr) && len(derr.Body) > 0 {
-		if msg, ok := derr.Body[0].(string); ok && strings.HasPrefix(msg, "errno:") {
-			if n, convErr := strconv.Atoi(strings.TrimPrefix(msg, "errno:")); convErr == nil && n > 0 {
-				return unix.Errno(n), true
-			}
-		}
-	}
-	var errno unix.Errno
-	if errors.As(err, &errno) {
-		return errno, true
-	}
-	return 0, false
-}
-
-func dbusErrToSyserr(err error, fallback *syserr.Error) *syserr.Error {
-	if errno, ok := parseDBusErrno(err); ok {
-		return syserr.FromError(linuxerr.ErrorFromUnix(errno))
-	}
-	if errors.Is(err, stdctx.DeadlineExceeded) {
-		return syserr.ErrTimedOut
-	}
-	if errors.Is(err, stdctx.Canceled) {
-		return syserr.ErrInterrupted
-	}
-	return fallback
 }

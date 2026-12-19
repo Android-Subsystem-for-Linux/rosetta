@@ -1,0 +1,18 @@
+[package]
+name = "asl-dbus-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_dbus_contracts"
+
+[[bin]]
+name = "dbus-introspect"
+path = "src/bin/dbus_introspect.rs"
+
+[dependencies]
+asl-dbus = { path = "../../framework/dbus" }
+async-trait = "0.1"
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }

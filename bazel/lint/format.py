@@ -247,7 +247,7 @@ def main() -> int:
         ws,
         ["bazel/toolchains/smoke", "contracts", "runtime/core/sentry", "tests", "tools"],
         (".go",),
-        exclude_suffixes=("_state_autogen.go", "abi_generated.go", ".pb.go"),
+        exclude_suffixes=("_state_autogen.go", "abi_generated.go", "dbus_generated.go", ".pb.go"),
     )
     cpp_files = collect_files(
         ws,

@@ -1,4 +1,14 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
+
+dbus_go_bindings(
+    name = "bluetooth_dbus_generated",
+    out = "bluetooth_dbus_generated.go",
+    interfaces = ["bluetooth"],
+    introspector = "//contracts/dbus:dbus_introspect",
+    pkg = "bluetooth",
+    strip_prefix = "dev.asl.",
+)
 
 _BLUETOOTH_SRCS = [
     "address.go",
@@ -14,7 +24,7 @@ _BLUETOOTH_SRCS = [
 
 go_library(
     name = "bluetooth",
-    srcs = _BLUETOOTH_SRCS,
+    srcs = _BLUETOOTH_SRCS + [":bluetooth_dbus_generated"],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/bluetooth",
     target_compatible_with = select({
         "@platforms//os:linux": [],

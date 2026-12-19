@@ -13,6 +13,11 @@ resolved_protoc(
 )
 
 go_reset_target(
+    name = "dbus_codegen_go_tool",
+    dep = "@com_github_amenzhinsky_dbus_codegen_go//:dbus-codegen-go",
+)
+
+go_reset_target(
     name = "protoc_gen_go_tool",
     dep = "@org_golang_google_protobuf//cmd/protoc-gen-go",
 )
@@ -49,6 +54,7 @@ exports_files([
     "cc_headers.bzl",
     "cosmo_launcher_bootstrap.py",
     "cosmo_python.bzl",
+    "dbus_go.bzl",
     "deb_packages.bzl",
     "detekt.bzl",
     "dex_r8.bzl",

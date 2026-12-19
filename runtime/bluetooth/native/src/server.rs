@@ -3,8 +3,6 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
@@ -13,16 +11,12 @@ use std::{
 };
 
 use asl_bluez::{BluezReactor, ReactorPoster};
-use tokio::{
-    net::UnixListener,
-    runtime::Handle,
-    sync::watch,
-    task::{JoinHandle, JoinSet},
-};
-use zbus::{Guid, connection::AuthMechanism, object_server::SignalEmitter};
+use asl_dbus::{AuthMode, ClientHandler, P2pDbusServer};
+use tokio::{runtime::Handle, sync::watch};
+use zbus::{Connection, object_server::SignalEmitter};
 
 use crate::{
-    dbus_iface::{BtSessionIface, DBUS_OBJECT_PATH},
+    dbus_iface::{BluetoothInterface, BtSession, DBUS_OBJECT_PATH},
     mgmt::{
         MGMT_DEV_FOUND_NOT_CONNECTABLE, MGMT_EV_DEVICE_FOUND, MGMT_EV_DEVICE_UNPAIRED,
         MGMT_EV_DISCOVERING, MGMT_EV_NEW_SETTINGS, encode_addr, encode_device_found,
@@ -54,14 +48,12 @@ pub(crate) enum PendingAccept {
 }
 
 pub struct BluetoothServer {
-    socket_path: PathBuf,
     host: Arc<dyn BluetoothHost>,
     adapter: Arc<AdapterState>,
     poster: ReactorPoster,
     reactor: Mutex<Option<BluezReactor>>,
     rt: Handle,
-    stop_tx: watch::Sender<bool>,
-    accept_task: Mutex<Option<JoinHandle<()>>>,
+    dbus_server: Mutex<Option<P2pDbusServer>>,
 
     next_id: AtomicU64,
     sessions: RwLock<HashMap<String, Arc<SessionState>>>,
@@ -79,39 +71,29 @@ impl BluetoothServer {
         let (reactor, poster) =
             BluezReactor::start().map_err(|e| format!("start bluez reactor: {e}"))?;
 
-        if let Some(parent) = socket_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
-        let _ = fs::remove_file(&socket_path);
-        let std_listener = std::os::unix::net::UnixListener::bind(&socket_path)
-            .map_err(|e| format!("bind {}: {e}", socket_path.display()))?;
-        let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
-        std_listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("set_nonblocking: {e}"))?;
-        let _enter = rt.enter();
-        let listener =
-            UnixListener::from_std(std_listener).map_err(|e| format!("tokio UnixListener: {e}"))?;
-        let (stop_tx, stop_rx) = watch::channel(false);
-
         let srv = Arc::new(Self {
-            socket_path,
             host,
             adapter: Arc::new(AdapterState::new(initial_adapter)),
             poster,
             reactor: Mutex::new(Some(reactor)),
             rt: rt.clone(),
-            stop_tx,
-            accept_task: Mutex::new(None),
+            dbus_server: Mutex::new(None),
             next_id: AtomicU64::new(1),
             sessions: RwLock::new(HashMap::new()),
             listeners: Mutex::new(HashMap::new()),
             pending_accepts: Mutex::new(HashMap::new()),
         });
 
-        let srv_loop = Arc::clone(&srv);
-        let handle = rt.spawn(async move { accept_loop(listener, stop_rx, srv_loop).await });
-        *lock_unpoison(&srv.accept_task) = Some(handle);
+        let display_path = socket_path.display().to_string();
+        let dbus_srv = P2pDbusServer::start(
+            socket_path,
+            AuthMode::External,
+            DBUS_OBJECT_PATH,
+            rt,
+            Arc::new(BtClientHandler(Arc::clone(&srv))),
+        )
+        .map_err(|e| format!("start p2p dbus {display_path}: {e}"))?;
+        *lock_unpoison(&srv.dbus_server) = Some(dbus_srv);
         Ok(srv)
     }
 
@@ -241,7 +223,7 @@ impl BluetoothServer {
         let bd = self.controller_bdaddr().to_vec();
         self.rt.spawn(async move {
             if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                let _ = BtSessionIface::incoming(
+                let _ = BluetoothInterface::incoming(
                     &emitter,
                     listener_id,
                     token,
@@ -276,7 +258,7 @@ impl BluetoothServer {
                 let (bd, flags, cnt) = self.adapter.snapshot(conn_count);
                 self.rt.spawn(async move {
                     if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                        let _ = BtSessionIface::adapter_changed(&emitter, bd, flags, cnt).await;
+                        let _ = BluetoothInterface::adapter_changed(&emitter, bd, flags, cnt).await;
                     }
                 });
             }
@@ -421,7 +403,7 @@ impl BluetoothServer {
         );
         self.rt.spawn(async move {
             if let Ok(emitter) = SignalEmitter::new(&conn, DBUS_OBJECT_PATH) {
-                let _ = BtSessionIface::incoming(
+                let _ = BluetoothInterface::incoming(
                     &emitter,
                     listener_id,
                     token,
@@ -435,10 +417,9 @@ impl BluetoothServer {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.stop_tx.send(true);
-        let accept_task = lock_unpoison(&self.accept_task).take();
-        if let Some(h) = accept_task {
-            let _ = h.await;
+        let dbus_srv = lock_unpoison(&self.dbus_server).take();
+        if let Some(s) = dbus_srv {
+            s.shutdown().await;
         }
         let ids: Vec<String> = read_unpoison(&self.sessions).keys().cloned().collect();
         for id in ids {
@@ -448,76 +429,32 @@ impl BluetoothServer {
         if let Some(mut r) = reactor {
             let _ = tokio::task::spawn_blocking(move || r.stop()).await;
         }
-        let _ = fs::remove_file(&self.socket_path);
     }
 }
 
-async fn accept_loop(
-    listener: UnixListener,
-    mut stop_rx: watch::Receiver<bool>,
-    server: Arc<BluetoothServer>,
-) {
-    let mut conns = JoinSet::new();
-    while !*stop_rx.borrow() {
-        tokio::select! {
-            biased;
-            _ = stop_rx.changed() => break,
-            Some(_) = conns.join_next(), if !conns.is_empty() => {}
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    let srv = Arc::clone(&server);
-                    let stop = stop_rx.clone();
-                    conns.spawn(async move { serve_p2p_session(stream, stop, srv).await });
-                }
-                Err(e) => {
-                    log::warn!("bluetooth: accept failed: {e}");
-                    break;
-                }
-            },
-        }
+struct BtClientHandler(Arc<BluetoothServer>);
+
+impl ClientHandler for BtClientHandler {
+    type Iface = BluetoothInterface;
+    type Guard = Arc<SessionState>;
+
+    fn on_accept(&self, stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
+        let session_id = format!("s-{}", self.0.alloc_id());
+        let session = SessionState::new(session_id, &self.0.adapter_info());
+        let svc = Arc::new(BtSession {
+            server: Arc::clone(&self.0),
+            session: Arc::clone(&session),
+            stop_rx,
+        });
+        (BluetoothInterface::new(svc), session)
     }
-    conns.abort_all();
-    while conns.join_next().await.is_some() {}
-}
 
-async fn serve_p2p_session(
-    stream: tokio::net::UnixStream,
-    mut stop_rx: watch::Receiver<bool>,
-    server: Arc<BluetoothServer>,
-) {
-    let Ok(std_stream) = stream.into_std() else {
-        return;
-    };
-    let session_id = format!("s-{}", server.alloc_id());
-    let session = SessionState::new(session_id.clone(), &server.adapter_info());
-    let iface = BtSessionIface {
-        server: Arc::clone(&server),
-        session: Arc::clone(&session),
-        stop_rx: stop_rx.clone(),
-    };
-    let conn = match zbus::connection::Builder::unix_stream(std_stream)
-        .server(Guid::generate())
-        .p2p()
-        .auth_mechanism(AuthMechanism::External)
-        .serve_at(DBUS_OBJECT_PATH, iface)
-        .build()
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("bluetooth: P2P D-Bus handshake failed: {e}");
-            return;
-        }
-    };
-
-    session.set_connection(conn.clone());
-    server.register_session(Arc::clone(&session));
-
-    tokio::select! {
-        biased;
-        _ = stop_rx.changed() => {}
-        () = conn.closed() => {}
+    fn on_connected(&self, session: &mut Self::Guard, conn: Connection) {
+        session.set_connection(conn);
+        self.0.register_session(Arc::clone(session));
     }
-    drop(conn);
-    server.unregister_session(&session_id);
+
+    fn on_disconnected(&self, session: Self::Guard) {
+        self.0.unregister_session(&session.id);
+    }
 }

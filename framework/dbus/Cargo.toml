@@ -1,0 +1,18 @@
+[package]
+name = "asl-dbus"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_dbus"
+
+[dependencies]
+log = "0.4"
+syscalls = { version = "0.8.1", default-features = false }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync"] }
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }

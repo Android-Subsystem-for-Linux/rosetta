@@ -12,10 +12,10 @@ use std::{
 
 use futures_core::Stream;
 use tokio::sync::mpsc;
-use zbus::{MessageStream, OwnedFd as ZbusOwnedFd, connection::AuthMechanism};
+use zbus::{MessageStream, connection::AuthMechanism};
 
 use crate::{
-    dbus_iface::{DBUS_INTERFACE_NAME, DBUS_OBJECT_PATH},
+    dbus_iface::BluetoothProxy,
     mgmt::{
         HCI_DEV_NONE, MGMT_ADV_FLAG_CONNECTABLE, MGMT_EV_CMD_COMPLETE, MGMT_EV_DEVICE_FOUND,
         MGMT_OP_ADD_ADVERTISING, MGMT_OP_READ_INDEX_LIST, MGMT_OP_READ_INFO, MGMT_OP_READ_VERSION,
@@ -75,21 +75,10 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
         .await
         .expect("p2p client build");
     let mut signals = MessageStream::from(&conn);
+    let proxy = BluetoothProxy::new(&conn).await.expect("BluetoothProxy");
 
-    // GetAdapterInfo & HciDevCtl.
-    let (bd, flags, conn_cnt): (Vec<u8>, u16, u16) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "GetAdapterInfo",
-            &(),
-        )
-        .await
-        .expect("GetAdapterInfo")
-        .body()
-        .deserialize()
-        .unwrap();
+    // GetAdapterInfo & HciDevCtl via auto-generated zbus proxy.
+    let (bd, flags, conn_cnt) = proxy.get_adapter_info().await.expect("GetAdapterInfo");
     assert_eq!(bd.len(), 6);
     assert_eq!(
         flags,
@@ -101,44 +90,16 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     assert_eq!(conn_cnt, 0);
     assert_eq!(host.active_sessions.load(Ordering::SeqCst), 1);
 
-    conn.call_method(
-        Some(DBUS_INTERFACE_NAME),
-        DBUS_OBJECT_PATH,
-        Some(DBUS_INTERFACE_NAME),
-        "HciDevCtl",
-        &(1u8,),
-    )
-    .await
-    .expect("HciDevCtl UP");
-    let err = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "HciDevCtl",
-            &(2u8,),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("errno:132"),
+    proxy.hci_dev_ctl(1).await.expect("HciDevCtl UP");
+    let err = proxy.hci_dev_ctl(2).await.unwrap_err();
+    assert_eq!(
+        err.errno(),
+        asl_dbus::Errno::ERFKILL,
         "unexpected err: {err}"
     );
 
     // 2. OpenMgmt -> SCM_RIGHTS SOCK_SEQPACKET FD + MGMT + scan storm isolation.
-    let mgmt_zfd: ZbusOwnedFd = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "OpenMgmt",
-            &(),
-        )
-        .await
-        .expect("OpenMgmt")
-        .body()
-        .deserialize()
-        .unwrap();
+    let mgmt_zfd = proxy.open_mgmt().await.expect("OpenMgmt");
     let mgmt = Arc::new(OwnedFd::from(mgmt_zfd));
 
     send_pkt(&mgmt, &mgmt_cmd(MGMT_OP_READ_VERSION, HCI_DEV_NONE, &[]));
@@ -185,27 +146,10 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     assert!(saw_critical, "critical MGMT reply lost under scan storm");
 
     // 3. SDP over Connect(L2CAP, psm=1).
-    let (sdp_zfd, _, _, _): (ZbusOwnedFd, u16, Vec<u8>, u8) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "Connect",
-            &(
-                0u16,
-                vec![0x10u8, 0x20, 0x30, 0x40, 0x50, 0x60],
-                0u8,
-                1u16,
-                0u16,
-                0u8,
-                1u8,
-            ),
-        )
+    let (sdp_zfd, _, _, _) = proxy
+        .connect(0, vec![0x10, 0x20, 0x30, 0x40, 0x50, 0x60], 0, 1, 0, 0, 1)
         .await
-        .expect("SDP Connect")
-        .body()
-        .deserialize()
-        .unwrap();
+        .expect("SDP Connect");
     let sdp_fd = Arc::new(OwnedFd::from(sdp_zfd));
     send_pkt(
         &sdp_fd,
@@ -220,43 +164,22 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     drop(sdp_fd);
 
     // 4. GATT Client (BlueZ bt_gatt_server) over Connect(L2CAP, cid=4) + WriteCmd barrier + Notify.
-    let (gatt_zfd, mtu, _, _): (ZbusOwnedFd, u16, Vec<u8>, u8) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "Connect",
-            &(
-                0u16,
-                vec![0xAAu8, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
-                ADDR_TYPE_LE_PUBLIC,
-                0u16,
-                4u16,
-                0u8,
-                1u8,
-            ),
+    let (gatt_zfd, mtu, _, _) = proxy
+        .connect(
+            0,
+            vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            ADDR_TYPE_LE_PUBLIC,
+            0,
+            4,
+            0,
+            1,
         )
         .await
-        .expect("GATT Connect")
-        .body()
-        .deserialize()
-        .unwrap();
+        .expect("GATT Connect");
     assert_eq!(mtu, 247);
     let gatt_fd = Arc::new(OwnedFd::from(gatt_zfd));
 
-    let conns: Vec<(Vec<u8>, u8, u8)> = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "GetConnList",
-            &(),
-        )
-        .await
-        .expect("GetConnList")
-        .body()
-        .deserialize()
-        .unwrap();
+    let conns = proxy.get_conn_list().await.expect("GetConnList");
     assert_eq!(conns.len(), 1);
 
     send_pkt(&gatt_fd, &[0x02, 0x00, 0x02]);
@@ -287,19 +210,7 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     drop(gatt_fd);
 
     // 5. Local GATT Server introspection via Listen(cid=4) -> Incoming signal -> Accept(token).
-    let (lid, _): (u64, u16) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "Listen",
-            &(0u16, 0u16, 4u16, 0u8, 1u8),
-        )
-        .await
-        .expect("Listen CID=4")
-        .body()
-        .deserialize()
-        .unwrap();
+    let (lid, _) = proxy.listen(0, 0, 4, 0, 1).await.expect("Listen CID=4");
 
     let mut adv_params = vec![1];
     adv_params.extend_from_slice(&MGMT_ADV_FLAG_CONNECTABLE.to_le_bytes());
@@ -319,19 +230,7 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
         inc_msg.body().deserialize().unwrap();
     assert_eq!((sig_lid, sig_mtu), (lid, 517));
 
-    let (acc_zfd, _, _, _): (ZbusOwnedFd, u16, Vec<u8>, u8) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "Accept",
-            &(token,),
-        )
-        .await
-        .expect("Accept local ATT")
-        .body()
-        .deserialize()
-        .unwrap();
+    let (acc_zfd, _, _, _) = proxy.accept(token).await.expect("Accept local ATT");
     let acc_fd = Arc::new(OwnedFd::from(acc_zfd));
     let guest_att = Arc::clone(&acc_fd);
     let guest_att_task = tokio::task::spawn_blocking(move || {
@@ -407,27 +306,10 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     );
 
     // 6. RFCOMM stream relay via NativeStreamHandle.
-    let (rf_zfd, _, _, _): (ZbusOwnedFd, u16, Vec<u8>, u8) = conn
-        .call_method(
-            Some(DBUS_INTERFACE_NAME),
-            DBUS_OBJECT_PATH,
-            Some(DBUS_INTERFACE_NAME),
-            "Connect",
-            &(
-                3u16,
-                vec![0x10u8, 0x20, 0x30, 0x40, 0x50, 0x60],
-                0u8,
-                0u16,
-                0u16,
-                1u8,
-                1u8,
-            ),
-        )
+    let (rf_zfd, _, _, _) = proxy
+        .connect(3, vec![0x10, 0x20, 0x30, 0x40, 0x50, 0x60], 0, 0, 0, 1, 1)
         .await
-        .expect("RFCOMM Connect")
-        .body()
-        .deserialize()
-        .unwrap();
+        .expect("RFCOMM Connect");
     let rf_fd = Arc::new(OwnedFd::from(rf_zfd));
     send_pkt(&rf_fd, b"hello-rfcomm");
     assert_eq!(
@@ -437,7 +319,7 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
     drop(rf_fd);
 
     // 7. Closing P2P D-Bus connection tears down session & decrements active count 1 -> 0.
-    drop((signals, mgmt, acc_fd));
+    drop((signals, proxy, mgmt, acc_fd));
     drop(conn);
     let released = tokio::time::timeout(Duration::from_secs(5), release_rx.recv())
         .await

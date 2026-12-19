@@ -1,5 +1,15 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+dbus_go_bindings(
+    name = "smoke_dbus_generated",
+    testonly = True,
+    out = "smoke_dbus_generated.go",
+    introspector = "//contracts/dbus:dbus_introspect_smoke",
+    pkg = "hostdev",
+    strip_prefix = "dev.asl.",
+)
 
 _HOSTDEV_SRCS = [
     "abi.go",
@@ -7,6 +17,7 @@ _HOSTDEV_SRCS = [
     "backing.go",
     "dmabuf.go",
     "hostfence.go",
+    "p2p_dbus.go",
     "seqpacket.go",
     "syncfile.go",
     "sysfs.go",
@@ -33,6 +44,7 @@ go_library(
     }),
     visibility = ["//runtime/core/sentry:__subpackages__"],
     deps = [
+        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
@@ -49,6 +61,7 @@ go_library(
         "@dev_gvisor_gvisor//pkg/sentry/socket/netlink",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
+        "@dev_gvisor_gvisor//pkg/syserr",
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
@@ -60,8 +73,10 @@ go_test(
     srcs = [
         "ahb_broker_test.go",
         "backing_test.go",
+        "p2p_dbus_test.go",
         "seqpacket_test.go",
         "uevent_test.go",
+        ":smoke_dbus_generated",
     ],
     embed = [":hostdev"],
     target_compatible_with = select({
@@ -70,6 +85,7 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
         "@org_golang_x_sys//unix",

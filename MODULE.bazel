@@ -781,6 +781,11 @@ use_repo(go_sdk, "go_sdk")
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 go_deps.module(
+    path = "github.com/amenzhinsky/dbus-codegen-go",
+    sum = "h1:6ZhU8J3D9T6x8wB1h8qCj75FOXoQJH6UXKqNg/MmhqU=",
+    version = "v0.2.1-0.20221021082228-7126b8ffdde8",
+)
+go_deps.module(
     path = "github.com/cenkalti/backoff",
     sum = "h1:tNowT99t7UNflLxfYYSlKYsBpXdEet03Pg2g16Swow4=",
     version = "v2.2.1+incompatible",
@@ -823,6 +828,7 @@ go_deps.module_override(
 )
 use_repo(
     go_deps,
+    "com_github_amenzhinsky_dbus_codegen_go",
     "com_github_cenkalti_backoff",
     "com_github_containerd_cgroups_v3",
     "com_github_containerd_containerd_api",
@@ -943,9 +949,11 @@ crate.from_cargo(
         "//contracts/abi/shim:Cargo.toml",
         "//contracts/abi/tpm:Cargo.toml",
         "//contracts/abi/video:Cargo.toml",
+        "//contracts/dbus:Cargo.toml",
         "//framework/adrenotools:Cargo.toml",
         "//framework/bluez:Cargo.toml",
         "//framework/compat/ndk:Cargo.toml",
+        "//framework/dbus:Cargo.toml",
         "//framework/foundation/native:Cargo.toml",
         "//framework/game-activity:Cargo.toml",
         "//framework/libtpms:Cargo.toml",
