@@ -78,7 +78,10 @@ cargo_build_script(
     data = [":zstd_header_files"] + _BINDGEN_COMMON_DATA,
     edition = "2024",
     rundir = ".",
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 cargo_build_script(
@@ -90,7 +93,10 @@ cargo_build_script(
     data = [":zstd_dict_header_files"] + _BINDGEN_COMMON_DATA,
     edition = "2024",
     rundir = ".",
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 rust_library(
@@ -99,7 +105,10 @@ rust_library(
     crate_name = "asl_zstd",
     edition = "2024",
     link_deps = ["@zstd//:zstd"],
-    deps = [":zstd_build_script"],
+    deps = [
+        ":zstd_build_script",
+        "@crates//:thiserror",
+    ],
 )
 
 rust_library(
@@ -109,7 +118,10 @@ rust_library(
     crate_name = "asl_zstd",
     edition = "2024",
     link_deps = ["@zstd//:zstd_dictbuilder"],
-    deps = [":zstd_dict_build_script"],
+    deps = [
+        ":zstd_dict_build_script",
+        "@crates//:thiserror",
+    ],
 )
 
 rust_test(

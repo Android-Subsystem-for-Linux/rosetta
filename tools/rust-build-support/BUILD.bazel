@@ -1,0 +1,36 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+rust_library(
+    name = "rust_build_support_bindgen",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["bindgen"],
+    crate_name = "rust_build_support",
+    edition = "2024",
+    deps = ["@crates//:bindgen"],
+)
+
+rust_library(
+    name = "rust_build_support_prost",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["prost"],
+    crate_name = "rust_build_support",
+    edition = "2024",
+    deps = ["@crates//:prost-build"],
+)
+
+rust_clippy_test(
+    name = "rust_build_support_clippy_test",
+    targets = [
+        ":rust_build_support_bindgen",
+        ":rust_build_support_prost",
+    ],
+)

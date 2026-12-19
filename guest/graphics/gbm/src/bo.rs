@@ -4,25 +4,15 @@ use std::ffi::{c_int, c_uint, c_void};
 use std::ptr;
 
 use crate::{DestroyUserDataFn, drm, gbm_bo, gbm_bo_handle, gbm_device};
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 use crate::{
     GBM_BO_IMPORT_FD, GBM_BO_IMPORT_FD_MODIFIER, GBM_BO_USE_PROTECTED, gbm_import_fd_data,
     gbm_import_fd_modifier_data,
 };
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
+use std::os::fd::BorrowedFd;
 
-#[cfg(target_os = "linux")]
-fn fd_inode_id(fd: c_int) -> Option<(libc::dev_t, libc::ino_t)> {
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fstat` writes one `libc::stat` on success.
-    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: `fstat` returned 0, so `st` is initialized.
-    let st = unsafe { st.assume_init() };
-    Some((st.st_dev, st.st_ino))
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 fn set_errno(err: c_int) {
     // SAFETY: `__errno_location` returns the thread-local errno pointer on Linux.
     unsafe {
@@ -30,7 +20,7 @@ fn set_errno(err: c_int) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub(crate) unsafe fn create_bo_inner(
     gbm: *mut gbm_device,
     width: u32,
@@ -111,7 +101,7 @@ pub(crate) unsafe fn create_bo_inner(
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 pub(crate) unsafe fn create_bo_inner(
     _gbm: *mut gbm_device,
     _width: u32,
@@ -176,7 +166,7 @@ pub unsafe extern "C" fn gbm_bo_create_with_modifiers(
     unsafe { gbm_bo_create_with_modifiers2(gbm, width, height, format, modifiers, count, 0) }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_import(
     gbm: *mut gbm_device,
@@ -233,11 +223,17 @@ pub unsafe extern "C" fn gbm_bo_import(
                 offsets[i] = data.offsets[i] as u32;
             }
             if data.num_fds > 1 {
-                let Some(base_id) = fd_inode_id(data.fds[0]) else {
+                // SAFETY: `data.fds[0]` was validated non-negative above.
+                let Some(base_id) =
+                    asl_drm_uapi::fd_inode_id(unsafe { BorrowedFd::borrow_raw(data.fds[0]) })
+                else {
                     return ptr::null_mut();
                 };
                 for &plane_fd in &data.fds[1..data.num_fds as usize] {
-                    let Some(plane_id) = fd_inode_id(plane_fd) else {
+                    // SAFETY: `plane_fd` was validated non-negative above.
+                    let Some(plane_id) =
+                        asl_drm_uapi::fd_inode_id(unsafe { BorrowedFd::borrow_raw(plane_fd) })
+                    else {
                         return ptr::null_mut();
                     };
                     if plane_id != base_id {
@@ -313,7 +309,7 @@ pub unsafe extern "C" fn gbm_bo_import(
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_import(
     _gbm: *mut gbm_device,
@@ -442,7 +438,7 @@ pub unsafe extern "C" fn gbm_bo_get_handle_for_plane(
     unsafe { gbm_bo_get_handle(bo) }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_fd(bo: *mut gbm_bo) -> c_int {
     if bo.is_null() {
@@ -462,7 +458,7 @@ pub unsafe extern "C" fn gbm_bo_get_fd(bo: *mut gbm_bo) -> c_int {
     prime.fd
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_get_fd(_bo: *mut gbm_bo) -> c_int {
     -1
@@ -540,7 +536,7 @@ pub unsafe extern "C" fn gbm_bo_destroy(bo: *mut gbm_bo) {
     }
     // SAFETY: `bo` was allocated by `gbm_bo_create*` or `gbm_bo_import`.
     let bo_box = unsafe { Box::from_raw(bo) };
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "linux-uapi"))]
     {
         let mut close = drm::DrmGemClose {
             handle: bo_box.bo_handle,
@@ -549,6 +545,6 @@ pub unsafe extern "C" fn gbm_bo_destroy(bo: *mut gbm_bo) {
         // SAFETY: closes the GEM handle owned by this BO.
         let _ = unsafe { drm::ioctl_retry(bo_box.fd, drm::DRM_IOCTL_GEM_CLOSE, &mut close) };
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
     let _ = bo_box;
 }

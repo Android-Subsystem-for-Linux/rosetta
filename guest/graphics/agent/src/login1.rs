@@ -8,6 +8,8 @@
 use std::fs;
 use std::path::Path;
 
+use anyhow::{Context, Result};
+
 pub const DRM_MAJOR: u32 = 226;
 pub const INPUT_MAJOR: u32 = 13;
 
@@ -40,35 +42,29 @@ pub fn format_sd_user(uid: u32, runtime_dir: &str) -> String {
     )
 }
 
-pub fn write_sd_login_state(
-    root: &Path,
-    uid: u32,
-    user: &str,
-    runtime_dir: &str,
-) -> Result<(), String> {
+pub fn write_sd_login_state(root: &Path, uid: u32, user: &str, runtime_dir: &str) -> Result<()> {
     let seats = root.join("seats");
     let sessions = root.join("sessions");
     let users = root.join("users");
     for dir in [&seats, &sessions, &users] {
-        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    fs::write(seats.join("seat0"), format_sd_seat(uid))
-        .map_err(|e| format!("write seat0 state: {e}"))?;
+    fs::write(seats.join("seat0"), format_sd_seat(uid)).context("write seat0 state")?;
     fs::write(
         sessions.join("1"),
         format_sd_session(uid, user, runtime_dir),
     )
-    .map_err(|e| format!("write session 1 state: {e}"))?;
+    .context("write session 1 state")?;
     fs::write(
         users.join(uid.to_string()),
         format_sd_user(uid, runtime_dir),
     )
-    .map_err(|e| format!("write user {uid} state: {e}"))?;
+    .with_context(|| format!("write user {uid} state"))?;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub async fn run_session_broker() -> Result<(), String> {
+pub async fn run_session_broker() -> Result<()> {
     use std::env;
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
@@ -420,10 +416,10 @@ pub async fn run_session_broker() -> Result<(), String> {
         .serve_at(user_path, login_user)
         .build()
         .await
-        .map_err(|e| format!("connect system bus for login1: {e}"))?;
+        .context("connect system bus for login1")?;
 
     let _ = fs::create_dir_all("/run/asl");
-    fs::write(READY_PATH, "ready\n").map_err(|e| format!("write {READY_PATH}: {e}"))?;
+    fs::write(READY_PATH, "ready\n").with_context(|| format!("write {READY_PATH}"))?;
 
     std::future::pending::<()>().await;
     Ok(())

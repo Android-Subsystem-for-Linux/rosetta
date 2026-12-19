@@ -13,7 +13,10 @@ libc = "0.2"
 log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
+libloading = "0.9"
 ndk-sys = { version = "0.6", features = ["nativewindow"] }
+rustix = { version = "1", features = ["thread"] }
 
 [build-dependencies]
 bindgen = "0.73"
+rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"] }

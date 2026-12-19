@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use anyhow::{Context, Result, bail};
 use tokio::sync::mpsc;
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
@@ -20,10 +21,14 @@ use crate::proto::{
     spawn_host_client, utf16_delete_to_chars,
 };
 
+fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub async fn run_gnome_display_bridge(
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     mut host_rx: mpsc::UnboundedReceiver<pb::host_to_guest::Payload>,
-) -> Result<(), String> {
+) -> Result<()> {
     struct DisplayBridgeIface {
         host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
         stage_size: Arc<Mutex<(i32, i32)>>,
@@ -49,10 +54,7 @@ pub async fn run_gnome_display_bridge(
                 return;
             }
             let changed = {
-                let mut guard = self
-                    .stage_size
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = lock_unpoison(&self.stage_size);
                 if *guard == (width, height) {
                     false
                 } else {
@@ -74,10 +76,7 @@ pub async fn run_gnome_display_bridge(
         }
 
         fn get_stage_size(&self) -> (i32, i32) {
-            *self
-                .stage_size
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            *lock_unpoison(&self.stage_size)
         }
 
         #[zbus(signal)]
@@ -99,13 +98,13 @@ pub async fn run_gnome_display_bridge(
         )
         .build()
         .await
-        .map_err(|e| format!("connect session bus for org.asl.DisplayBridge: {e}"))?;
+        .context("connect session bus for org.asl.DisplayBridge")?;
 
     let iface_ref = conn
         .object_server()
         .interface::<_, DisplayBridgeIface>("/org/asl/DisplayBridge")
         .await
-        .map_err(|e| format!("lookup org.asl.DisplayBridge iface: {e}"))?;
+        .context("lookup org.asl.DisplayBridge iface")?;
 
     while let Some(msg) = host_rx.recv().await {
         if let pb::host_to_guest::Payload::ClipboardSet(cb) = msg {
@@ -155,7 +154,7 @@ impl IbusEngineState {
     }
 }
 
-fn discover_ibus_address() -> Result<String, String> {
+fn discover_ibus_address() -> Result<String> {
     if let Ok(addr) = env::var("IBUS_ADDRESS")
         && !addr.is_empty()
     {
@@ -177,7 +176,7 @@ fn discover_ibus_address() -> Result<String, String> {
             }
         }
     }
-    Err("unable to discover IBus D-Bus address".into())
+    bail!("unable to discover IBus D-Bus address")
 }
 
 fn ibus_text_variant(text: &str) -> OwnedVariant {
@@ -200,7 +199,7 @@ fn ibus_text_variant(text: &str) -> OwnedVariant {
     OwnedVariant::try_from(ibus_text).expect("valid IBusText variant")
 }
 
-pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
+pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
     const ENGINE_PATH: &str = "/org/freedesktop/IBus/Engine/1";
     const FACTORY_PATH: &str = "/org/freedesktop/IBus/Factory";
 
@@ -252,10 +251,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         }
 
         fn focus_in(&self) {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = lock_unpoison(&self.state);
             st.focused = true;
             self.emit_state(&mut st);
         }
@@ -265,10 +261,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         }
 
         fn focus_out(&self) {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = lock_unpoison(&self.state);
             st.focused = false;
             st.has_raw_cursor = false;
             self.emit_state(&mut st);
@@ -287,10 +280,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         fn reset(&self) {}
 
         fn set_cursor_location(&self, x: i32, y: i32, w: i32, h: i32) {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = lock_unpoison(&self.state);
             st.has_raw_cursor = w > 0 || h > 0 || x > 0 || y > 0;
             st.cursor_x = x;
             st.cursor_y = y;
@@ -308,10 +298,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         }
 
         fn set_content_type(&self, purpose: u32, hints: u32) {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = lock_unpoison(&self.state);
             st.purpose = purpose;
             st.hint = hints;
             if st.focused {
@@ -323,10 +310,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
             if let Ok((_, _, s, _)) =
                 <(String, HashMap<String, OwnedVariant>, String, OwnedVariant)>::try_from(text)
             {
-                let mut st = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut st = lock_unpoison(&self.state);
                 let byte_pos = s
                     .char_indices()
                     .nth(cursor_pos as usize)
@@ -381,13 +365,13 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
         )
         .build()
         .await
-        .map_err(|e| format!("connect ibus daemon at {addr}: {e}"))?;
+        .with_context(|| format!("connect ibus daemon at {addr}"))?;
 
     let engine_ref = conn
         .object_server()
         .interface::<_, IbusEngine>(ENGINE_PATH)
         .await
-        .map_err(|e| format!("lookup ibus engine iface: {e}"))?;
+        .context("lookup ibus engine iface")?;
 
     while let Some(msg) = host.rx.recv().await {
         match msg {
@@ -401,10 +385,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
                     let lw = (cfg.width as f32 / scale).round() as i32;
                     let lh = (cfg.height as f32 / scale).round() as i32;
                     if lw > 0 && lh > 0 {
-                        let mut st = state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        st.fallback_display_size = Some((lw, lh));
+                        lock_unpoison(&state).fallback_display_size = Some((lw, lh));
                     }
                 }
             }
@@ -412,9 +393,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<(), String> {
             | pb::host_to_guest::Payload::ImeOcclusion(_) => {}
             pb::host_to_guest::Payload::ImeUpdate(upd) => {
                 let (focused, surrounding, cursor_byte) = {
-                    let st = state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let st = lock_unpoison(&state);
                     (st.focused, st.surrounding.clone(), st.cursor_byte)
                 };
                 if !focused {
@@ -469,9 +448,7 @@ async fn watch_gnome_stage_size(
         if w <= 0 || h <= 0 {
             return;
         }
-        let mut st = state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = lock_unpoison(state);
         st.stage_size = Some((w, h));
         if st.focused {
             let cursor = st.normalized_cursor();

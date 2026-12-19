@@ -1,17 +1,5 @@
 use gl_generator::{Api, Fallbacks, Profile, Registry, StructGenerator};
-use std::{
-    env,
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-};
-
-fn env_dir(marker_env: &str) -> Option<PathBuf> {
-    println!("cargo:rerun-if-env-changed={marker_env}");
-    env::var_os(marker_env)
-        .map(PathBuf::from)
-        .and_then(|p| p.parent().map(PathBuf::from))
-}
+use std::{fs::File, io, path::Path};
 
 fn generate_gl_apis(out: &Path) -> io::Result<()> {
     let mut egl_file = File::create(out.join("egl_sys.rs"))?;
@@ -62,59 +50,49 @@ fn generate_gl_apis(out: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn generate_linux_drm_and_gbm(out: &Path, sysroot: &Path, mesa: &Path) -> io::Result<()> {
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+fn generate_linux_drm_and_gbm(sysroot: &Path, mesa: &Path) {
+    let manifest = rust_build_support::env_path("CARGO_MANIFEST_DIR");
     let drm_wrapper = manifest.join("include/drm_wrapper.h");
     let gbm_hdr = mesa.join("src/gbm/main/gbm.h");
-    let clang_args = [
-        "--target=aarch64-unknown-linux-gnu".to_owned(),
-        format!("--sysroot={}", sysroot.display()),
-        format!("-I{}", mesa.join("include").display()),
-        format!(
-            "-isystem{}",
-            sysroot.join("usr/include/aarch64-linux-gnu").display()
-        ),
-        format!("-isystem{}", sysroot.join("usr/include").display()),
-    ];
+    let mesa_inc = format!("-I{}", mesa.join("include").display());
 
-    bindgen::Builder::default()
-        .header(drm_wrapper.to_str().expect("UTF-8 drm_wrapper.h"))
-        .clang_args(&clang_args)
-        .allowlist_type("drm_mode_modeinfo|drm_mode_card_res|drm_mode_get_connector|drm_mode_fb_cmd2|drm_mode_crtc|drm_mode_crtc_page_flip|drm_event_vblank")
-        .allowlist_var("GFXBENCH_DRM_.*|DRM_MODE_PAGE_FLIP_EVENT|DRM_EVENT_FLIP_COMPLETE")
-        .derive_default(true)
-        .layout_tests(false)
-        .generate_comments(false)
-        .generate()
-        .map_err(io::Error::other)?
-        .write_to_file(out.join("drm_sys.rs"))?;
+    let drm_builder = rust_build_support::linux_sysroot_bindgen(
+        sysroot,
+        "aarch64-unknown-linux-gnu",
+        "aarch64-linux-gnu",
+    )
+    .header(drm_wrapper.to_str().expect("UTF-8 drm_wrapper.h"))
+    .clang_arg(&mesa_inc)
+    .allowlist_type("drm_mode_modeinfo|drm_mode_card_res|drm_mode_get_connector|drm_mode_fb_cmd2|drm_mode_crtc|drm_mode_crtc_page_flip|drm_event_vblank")
+    .allowlist_var("GFXBENCH_DRM_.*|DRM_MODE_PAGE_FLIP_EVENT|DRM_EVENT_FLIP_COMPLETE")
+    .derive_default(true);
+    rust_build_support::write_bindings(drm_builder, "drm_sys.rs", "gfxbench DRM");
 
-    bindgen::Builder::default()
-        .header(gbm_hdr.to_str().expect("UTF-8 gbm.h"))
-        .clang_args(&clang_args)
-        .dynamic_library_name("GbmLib")
-        .dynamic_link_require_all(true)
-        .allowlist_function("gbm_create_device|gbm_device_destroy|gbm_bo_create|gbm_bo_destroy|gbm_bo_get_fd|gbm_bo_get_stride|gbm_bo_get_handle|gbm_bo_map|gbm_bo_unmap|gbm_surface_create|gbm_surface_destroy|gbm_surface_lock_front_buffer|gbm_surface_release_buffer")
-        .allowlist_type("gbm_device|gbm_bo|gbm_surface|gbm_bo_handle|gbm_bo_flags|gbm_bo_transfer_flags")
-        .layout_tests(false)
-        .generate_comments(false)
-        .generate()
-        .map_err(io::Error::other)?
-        .write_to_file(out.join("gbm_sys.rs"))?;
+    let gbm_builder = rust_build_support::linux_sysroot_bindgen(
+        sysroot,
+        "aarch64-unknown-linux-gnu",
+        "aarch64-linux-gnu",
+    )
+    .header(gbm_hdr.to_str().expect("UTF-8 gbm.h"))
+    .clang_arg(&mesa_inc)
+    .dynamic_library_name("GbmLib")
+    .dynamic_link_require_all(true)
+    .allowlist_function("gbm_create_device|gbm_device_destroy|gbm_bo_create|gbm_bo_destroy|gbm_bo_get_fd|gbm_bo_get_stride|gbm_bo_get_handle|gbm_bo_map|gbm_bo_unmap|gbm_surface_create|gbm_surface_destroy|gbm_surface_lock_front_buffer|gbm_surface_release_buffer")
+    .allowlist_type("gbm_device|gbm_bo|gbm_surface|gbm_bo_handle|gbm_bo_flags|gbm_bo_transfer_flags");
+    rust_build_support::write_bindings(gbm_builder, "gbm_sys.rs", "gfxbench GBM");
 
     println!("cargo:rerun-if-changed={}", drm_wrapper.display());
     println!("cargo:rerun-if-changed={}", gbm_hdr.display());
-    Ok(())
 }
 
 fn main() -> io::Result<()> {
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let out = rust_build_support::out_dir();
     generate_gl_apis(&out)?;
     if let (Some(sysroot), Some(mesa)) = (
-        env_dir("GFXBENCH_SYSROOT_MARKER"),
-        env_dir("GFXBENCH_MESA_MARKER"),
+        rust_build_support::opt_marker_dir("GFXBENCH_SYSROOT_MARKER"),
+        rust_build_support::opt_marker_dir("GFXBENCH_MESA_MARKER"),
     ) {
-        generate_linux_drm_and_gbm(&out, &sysroot, &mesa)?;
+        generate_linux_drm_and_gbm(&sysroot, &mesa);
     }
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())

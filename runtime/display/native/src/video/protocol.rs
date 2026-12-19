@@ -4,6 +4,8 @@
 //! All opcodes, codec IDs, flags, color constants, and wire layouts are single-sourced from
 //! `//contracts/abi/video`.
 
+use zerocopy::IntoBytes;
+
 pub use asl_abi_video::{
     CODEC_AV1, CODEC_FLAG_10BIT_P010, CODEC_FLAG_LOW_LATENCY, CODEC_H264, CODEC_HEVC, CODEC_VP8,
     CODEC_VP9, COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC,
@@ -14,9 +16,9 @@ pub use asl_abi_video::{
     VIDEO_CMD_RELEASE_CAPTURE, VIDEO_CREATE_FLAG_10BIT, VIDEO_CREATE_FLAG_CPU_READABLE,
     VIDEO_EVT_EOS, VIDEO_EVT_ERROR, VIDEO_EVT_INPUT_DONE, VIDEO_EVT_OUTPUT_READY,
     VIDEO_EVT_SOURCE_CHANGE, VIDEO_INPUT_FLAG_CONFIG, VIDEO_INPUT_FLAG_EOS,
-    VIDEO_INPUT_FLAG_KEYFRAME, VIDEO_RESP_CAPS, VIDEO_RESP_OK, VideoCodecCapWire, VideoEvtError,
-    VideoEvtInputDone, VideoEvtOutputReady, VideoEvtSourceChange, VideoMsgHeader,
-    VideoRespCapsHeader, VideoRespOk,
+    VIDEO_INPUT_FLAG_KEYFRAME, VIDEO_RESP_CAPS, VIDEO_RESP_OK, VideoCodecCapWire, VideoCreateReq,
+    VideoEvtError, VideoEvtInputDone, VideoEvtOutputReady, VideoEvtSourceChange, VideoMsgHeader,
+    VideoQueueInputReq, VideoRespCapsHeader, VideoRespOk, VideoSlotReq,
 };
 
 // Android NDK `ADataSpace` bitfields (data_space.h, API 29+).
@@ -128,37 +130,41 @@ impl ColorMeta {
     }
 }
 
-pub fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-pub fn read_i64(buf: &[u8], off: usize) -> Option<i64> {
-    let bytes: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
-    Some(i64::from_le_bytes(bytes))
+fn to_byte_array<const N: usize, T: IntoBytes + zerocopy::Immutable>(v: &T) -> [u8; N] {
+    v.as_bytes()
+        .try_into()
+        .expect("wire struct size matches array length")
 }
 
 pub fn encode_resp_ok(seq: u32, status: i32) -> [u8; core::mem::size_of::<VideoRespOk>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoRespOk>()];
-    out[0..4].copy_from_slice(&VIDEO_RESP_OK.to_le_bytes());
-    out[4..8].copy_from_slice(&seq.to_le_bytes());
-    out[8..12].copy_from_slice(&status.to_le_bytes());
-    out
+    to_byte_array(&VideoRespOk {
+        opcode: VIDEO_RESP_OK,
+        seq,
+        status,
+        reserved: 0,
+    })
 }
 
 pub fn encode_resp_caps(seq: u32, caps: &[NativeVideoCodecCap]) -> Vec<u8> {
-    let hdr_size = core::mem::size_of::<VideoRespCapsHeader>();
-    let cap_size = core::mem::size_of::<VideoCodecCapWire>();
-    let mut out = Vec::with_capacity(hdr_size + caps.len() * cap_size);
-    out.extend_from_slice(&VIDEO_RESP_CAPS.to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&(caps.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
+    let hdr = VideoRespCapsHeader {
+        opcode: VIDEO_RESP_CAPS,
+        seq,
+        count: caps.len() as u32,
+        reserved: 0,
+    };
+    let mut out = Vec::with_capacity(
+        core::mem::size_of::<VideoRespCapsHeader>()
+            + caps.len() * core::mem::size_of::<VideoCodecCapWire>(),
+    );
+    out.extend_from_slice(hdr.as_bytes());
     for cap in caps {
-        out.extend_from_slice(&cap.codec.wire_id().to_le_bytes());
-        out.extend_from_slice(&cap.max_width.to_le_bytes());
-        out.extend_from_slice(&cap.max_height.to_le_bytes());
-        out.extend_from_slice(&cap.wire_flags().to_le_bytes());
+        let wire = VideoCodecCapWire {
+            codec_id: cap.codec.wire_id(),
+            max_width: cap.max_width,
+            max_height: cap.max_height,
+            flags: cap.wire_flags(),
+        };
+        out.extend_from_slice(wire.as_bytes());
     }
     out
 }
@@ -167,11 +173,12 @@ pub fn encode_evt_input_done(
     buf_index: u32,
     status: i32,
 ) -> [u8; core::mem::size_of::<VideoEvtInputDone>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoEvtInputDone>()];
-    out[0..4].copy_from_slice(&VIDEO_EVT_INPUT_DONE.to_le_bytes());
-    out[8..12].copy_from_slice(&buf_index.to_le_bytes());
-    out[12..16].copy_from_slice(&status.to_le_bytes());
-    out
+    to_byte_array(&VideoEvtInputDone {
+        opcode: VIDEO_EVT_INPUT_DONE,
+        reserved: 0,
+        buf_index,
+        status,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -197,27 +204,29 @@ pub struct OutputReadyPayload {
 pub fn encode_evt_output_ready(
     p: &OutputReadyPayload,
 ) -> [u8; core::mem::size_of::<VideoEvtOutputReady>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoEvtOutputReady>()];
-    out[0..4].copy_from_slice(&VIDEO_EVT_OUTPUT_READY.to_le_bytes());
-    out[8..12].copy_from_slice(&p.cap_index.to_le_bytes());
-    out[12..16].copy_from_slice(&p.frame_handle.to_le_bytes());
-    out[16..20].copy_from_slice(&p.width.to_le_bytes());
-    out[20..24].copy_from_slice(&p.height.to_le_bytes());
-    out[24..28].copy_from_slice(&p.stride_y.to_le_bytes());
-    out[28..32].copy_from_slice(&p.stride_uv.to_le_bytes());
-    out[32..36].copy_from_slice(&p.uv_offset.to_le_bytes());
-    out[36..40].copy_from_slice(&p.fourcc.to_le_bytes());
-    out[40..48].copy_from_slice(&p.pts_us.to_le_bytes());
-    out[48..52].copy_from_slice(&p.flags.to_le_bytes());
-    out[52..56].copy_from_slice(&p.crop_left.to_le_bytes());
-    out[56..60].copy_from_slice(&p.crop_top.to_le_bytes());
-    out[60..64].copy_from_slice(&p.crop_width.to_le_bytes());
-    out[64..68].copy_from_slice(&p.crop_height.to_le_bytes());
-    out[68..72].copy_from_slice(&p.color.standard.to_le_bytes());
-    out[72..76].copy_from_slice(&p.color.transfer.to_le_bytes());
-    out[76..80].copy_from_slice(&p.color.range.to_le_bytes());
-    out[80..84].copy_from_slice(&(u32::from(p.has_fence)).to_le_bytes());
-    out
+    to_byte_array(&VideoEvtOutputReady {
+        opcode: VIDEO_EVT_OUTPUT_READY,
+        reserved: 0,
+        cap_index: p.cap_index,
+        frame_handle: p.frame_handle,
+        width: p.width,
+        height: p.height,
+        stride_y: p.stride_y,
+        stride_uv: p.stride_uv,
+        uv_offset: p.uv_offset,
+        fourcc: p.fourcc,
+        pts_us: p.pts_us,
+        flags: p.flags,
+        crop_left: p.crop_left,
+        crop_top: p.crop_top,
+        crop_width: p.crop_width,
+        crop_height: p.crop_height,
+        color_standard: p.color.standard,
+        color_transfer: p.color.transfer,
+        color_range: p.color.range,
+        has_fence: u32::from(p.has_fence),
+        pad: 0,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,37 +245,42 @@ pub struct SourceChangePayload {
 pub fn encode_evt_source_change(
     p: &SourceChangePayload,
 ) -> [u8; core::mem::size_of::<VideoEvtSourceChange>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoEvtSourceChange>()];
-    out[0..4].copy_from_slice(&VIDEO_EVT_SOURCE_CHANGE.to_le_bytes());
-    out[8..12].copy_from_slice(&p.width.to_le_bytes());
-    out[12..16].copy_from_slice(&p.height.to_le_bytes());
-    out[16..20].copy_from_slice(&p.crop_left.to_le_bytes());
-    out[20..24].copy_from_slice(&p.crop_top.to_le_bytes());
-    out[24..28].copy_from_slice(&p.crop_width.to_le_bytes());
-    out[28..32].copy_from_slice(&p.crop_height.to_le_bytes());
-    out[32..36].copy_from_slice(&p.fourcc.to_le_bytes());
-    out[36..40].copy_from_slice(&p.color.standard.to_le_bytes());
-    out[40..44].copy_from_slice(&p.color.transfer.to_le_bytes());
-    out[44..48].copy_from_slice(&p.color.range.to_le_bytes());
-    out[48..52].copy_from_slice(&p.min_capture_bufs.to_le_bytes());
-    out
+    to_byte_array(&VideoEvtSourceChange {
+        opcode: VIDEO_EVT_SOURCE_CHANGE,
+        reserved: 0,
+        width: p.width,
+        height: p.height,
+        crop_left: p.crop_left,
+        crop_top: p.crop_top,
+        crop_width: p.crop_width,
+        crop_height: p.crop_height,
+        fourcc: p.fourcc,
+        color_standard: p.color.standard,
+        color_transfer: p.color.transfer,
+        color_range: p.color.range,
+        min_capture_bufs: p.min_capture_bufs,
+    })
 }
 
 pub fn encode_evt_eos() -> [u8; core::mem::size_of::<VideoMsgHeader>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoMsgHeader>()];
-    out[0..4].copy_from_slice(&VIDEO_EVT_EOS.to_le_bytes());
-    out
+    to_byte_array(&VideoMsgHeader {
+        opcode: VIDEO_EVT_EOS,
+        seq: 0,
+    })
 }
 
 pub fn encode_evt_error(errno: i32) -> [u8; core::mem::size_of::<VideoEvtError>()] {
-    let mut out = [0u8; core::mem::size_of::<VideoEvtError>()];
-    out[0..4].copy_from_slice(&VIDEO_EVT_ERROR.to_le_bytes());
-    out[8..12].copy_from_slice(&errno.to_le_bytes());
-    out
+    to_byte_array(&VideoEvtError {
+        opcode: VIDEO_EVT_ERROR,
+        reserved: 0,
+        errno,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use zerocopy::FromBytes;
+
     use super::*;
 
     #[test]
@@ -320,13 +334,18 @@ mod tests {
         ];
         let encoded = encode_resp_caps(7, &caps);
         assert_eq!(encoded.len(), 16 + 32);
-        assert_eq!(read_u32(&encoded, 0), Some(VIDEO_RESP_CAPS));
-        assert_eq!(read_u32(&encoded, 4), Some(7));
-        assert_eq!(read_u32(&encoded, 8), Some(2));
-        assert_eq!(read_u32(&encoded, 16), Some(CODEC_H264));
-        assert_eq!(read_u32(&encoded, 28), Some(CODEC_FLAG_LOW_LATENCY));
-        assert_eq!(read_u32(&encoded, 32), Some(CODEC_HEVC));
-        assert_eq!(read_u32(&encoded, 44), Some(CODEC_FLAG_10BIT_P010));
+        let (hdr, rest) = VideoRespCapsHeader::read_from_prefix(&encoded).unwrap();
+        assert_eq!((hdr.opcode, hdr.seq, hdr.count), (VIDEO_RESP_CAPS, 7, 2));
+        let (cap0, rest) = VideoCodecCapWire::read_from_prefix(rest).unwrap();
+        let (cap1, _) = VideoCodecCapWire::read_from_prefix(rest).unwrap();
+        assert_eq!(
+            (cap0.codec_id, cap0.flags),
+            (CODEC_H264, CODEC_FLAG_LOW_LATENCY)
+        );
+        assert_eq!(
+            (cap1.codec_id, cap1.flags),
+            (CODEC_HEVC, CODEC_FLAG_10BIT_P010)
+        );
 
         let out = encode_evt_output_ready(&OutputReadyPayload {
             cap_index: 3,
@@ -351,9 +370,10 @@ mod tests {
             has_fence: true,
         });
         assert_eq!(out.len(), 88);
-        assert_eq!(read_u32(&out, 0), Some(VIDEO_EVT_OUTPUT_READY));
-        assert_eq!(read_u32(&out, 12), Some(0xC000_0001));
-        assert_eq!(read_i64(&out, 40), Some(33_333));
-        assert_eq!(read_u32(&out, 80), Some(1));
+        let (wire, _) = VideoEvtOutputReady::read_from_prefix(&out).unwrap();
+        assert_eq!(wire.opcode, VIDEO_EVT_OUTPUT_READY);
+        assert_eq!(wire.frame_handle, 0xC000_0001);
+        assert_eq!(wire.pts_us, 33_333);
+        assert_eq!(wire.has_fence, 1);
     }
 }

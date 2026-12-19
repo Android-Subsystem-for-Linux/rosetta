@@ -39,6 +39,10 @@ mod wl_shm_buf;
 use std::env;
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+use anyhow::Context;
+use anyhow::{Result, bail};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     SessionBroker,
@@ -55,7 +59,7 @@ enum DesktopKind {
     Generic,
 }
 
-fn parse_mode(args: &[String]) -> Result<Mode, String> {
+fn parse_mode(args: &[String]) -> Result<Mode> {
     let mut mode = Mode::Desktop(DesktopKind::Generic);
     for arg in args {
         match arg.as_str() {
@@ -66,7 +70,7 @@ fn parse_mode(args: &[String]) -> Result<Mode, String> {
             "--desktop=plasma" => mode = Mode::Desktop(DesktopKind::Plasma),
             "--desktop=gnome" => mode = Mode::Desktop(DesktopKind::Gnome),
             "--desktop=generic" => mode = Mode::Desktop(DesktopKind::Generic),
-            other => return Err(format!("unknown argument: {other}")),
+            other => bail!("unknown argument: {other}"),
         }
     }
     Ok(mode)
@@ -77,7 +81,7 @@ fn main() -> ExitCode {
     let mode = match parse_mode(&args) {
         Ok(m) => m,
         Err(err) => {
-            eprintln!("asl-guest-agent: {err}");
+            eprintln!("asl-guest-agent: {err:#}");
             return ExitCode::from(2);
         }
     };
@@ -87,7 +91,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     {
         if let Err(err) = run_linux(mode, &socket_path) {
-            eprintln!("asl-guest-agent: {err}");
+            eprintln!("asl-guest-agent: {err:#}");
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS
@@ -102,19 +106,19 @@ fn main() -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-fn run_tokio<F>(fut: F) -> Result<(), String>
+fn run_tokio<F>(fut: F) -> Result<()>
 where
-    F: std::future::Future<Output = Result<(), String>>,
+    F: std::future::Future<Output = Result<()>>,
 {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("create tokio runtime: {e}"))?
+        .context("create tokio runtime")?
         .block_on(fut)
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(mode: Mode, socket_path: &str) -> Result<(), String> {
+fn run_linux(mode: Mode, socket_path: &str) -> Result<()> {
     match mode {
         Mode::SessionBroker => run_tokio(login1::run_session_broker()),
         Mode::KwinIm => kwin_im::run_kwin_im(socket_path),
@@ -124,7 +128,7 @@ fn run_linux(mode: Mode, socket_path: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-async fn run_desktop(kind: DesktopKind, socket_path: &str) -> Result<(), String> {
+async fn run_desktop(kind: DesktopKind, socket_path: &str) -> Result<()> {
     let host = proto::spawn_host_client(socket_path);
     if kind == DesktopKind::Gnome {
         return ibus::run_gnome_display_bridge(host.tx, host.rx).await;
@@ -149,17 +153,17 @@ async fn run_desktop(kind: DesktopKind, socket_path: &str) -> Result<(), String>
         .name("asl-wayland-bridge".into())
         .spawn(move || {
             if let Err(err) = wl_ime::run_wayland_bridge(tx_wl, wl_rx, xim_focused_wl) {
-                eprintln!("asl-guest-agent: wayland bridge exited: {err}");
+                eprintln!("asl-guest-agent: wayland bridge exited: {err:#}");
             }
         })
-        .map_err(|e| format!("spawn wayland bridge thread: {e}"))?;
+        .context("spawn wayland bridge thread")?;
 
     std::thread::Builder::new()
         .name("asl-xim-server".into())
         .spawn(move || {
             xim_server::run_xim_loop(&host_tx, xim_rx, &xim_focused);
         })
-        .map_err(|e| format!("spawn xim thread: {e}"))?;
+        .context("spawn xim thread")?;
 
     while let Some(payload) = host_rx.recv().await {
         let _ = wl_tx.send(payload.clone());

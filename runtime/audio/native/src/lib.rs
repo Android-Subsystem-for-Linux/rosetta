@@ -29,24 +29,15 @@ mod api {
         pulse::Server,
         wake::WakeEvent,
     };
-    use std::{ffi::CString, fmt, io, sync::Arc};
+    use std::{ffi::CString, io, sync::Arc};
     use tokio::{sync::Mutex, task};
 
-    #[derive(Debug, uniffi::Error)]
+    #[derive(Debug, thiserror::Error, uniffi::Error)]
     #[uniffi(flat_error)]
     pub enum AudioError {
+        #[error("{0}")]
         Os(String),
     }
-
-    impl fmt::Display for AudioError {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Os(message) => f.write_str(message),
-            }
-        }
-    }
-
-    impl std::error::Error for AudioError {}
 
     struct RunningAudio {
         // Drop the listener and join its callbacks before releasing the directory inode.

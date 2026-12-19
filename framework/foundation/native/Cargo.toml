@@ -17,4 +17,4 @@ thiserror = "2"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 [build-dependencies]
-prost-build = "=0.14.6"
+rust-build-support = { path = "../../../tools/rust-build-support", features = ["prost"] }

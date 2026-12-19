@@ -1,40 +1,21 @@
 //! 使用 NDK libclang 与 Debian ARM64 sysroot 为 Box64 生成 Rust 绑定，
 //! 并接入预生成的 `simple_wrappers.rs`（零 CMake / 零 Zig）。
 
-use anyhow::{Context, Result};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
-
-fn marker_dir(marker_var: &str) -> Result<PathBuf> {
-    println!("cargo:rerun-if-env-changed={marker_var}");
-    let marker = env::var_os(marker_var).with_context(|| format!("missing {marker_var}"))?;
-    PathBuf::from(marker)
-        .parent()
-        .map(PathBuf::from)
-        .with_context(|| format!("invalid marker path in {marker_var}"))
-}
+use std::path::Path;
+use std::{env, fs};
 
 fn base_builder(
     target: &str,
     sysroot: &Path,
+    multiarch: &str,
     box64_src: &Path,
     box64_gen: &Path,
 ) -> bindgen::Builder {
-    let usr_include = sysroot.join("usr/include");
-    bindgen::Builder::default()
-        .clang_arg(format!("--target={target}"))
-        .clang_arg(format!("--sysroot={}", sysroot.display()))
+    rust_build_support::linux_sysroot_bindgen(sysroot, target, multiarch)
         .clang_arg("-std=gnu11")
         .clang_arg("-DCONFIG_64BIT")
         .clang_arg("-DNOGIT")
         .clang_arg("-D__GLIBC_MINOR__=37")
-        .clang_arg(format!(
-            "-isystem{}",
-            usr_include.join("aarch64-linux-gnu").display()
-        ))
-        .clang_arg(format!("-isystem{}", usr_include.display()))
         .clang_arg(format!("-I{}", box64_src.join("src/include").display()))
         .clang_arg(format!("-I{}", box64_src.join("src").display()))
         .clang_arg(format!("-I{}", box64_src.join("src/emu").display()))
@@ -44,25 +25,18 @@ fn base_builder(
             "-I{}",
             box64_gen.join("src/wrapped/generated").display()
         ))
-        .layout_tests(false)
 }
 
-fn write(builder: bindgen::Builder, output: PathBuf, what: &str) -> Result<()> {
-    let bindings = builder
-        .generate()
-        .with_context(|| format!("bindgen {what}"))?;
-    fs::write(&output, bindings.to_string()).with_context(|| format!("写入 {}", output.display()))
-}
+fn main() {
+    let manifest = rust_build_support::env_path("CARGO_MANIFEST_DIR");
+    let out = rust_build_support::out_dir();
+    let target = env::var("TARGET").expect("TARGET");
+    let multiarch = rust_build_support::linux_multiarch();
+    let sysroot = rust_build_support::marker_dir("XTA64_SYSROOT_MARKER");
+    let box64_src = rust_build_support::marker_dir("BOX64_SRC_MARKER");
+    let box64_gen = rust_build_support::marker_dir("BOX64_GEN_MARKER");
 
-fn main() -> Result<()> {
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").context("CARGO_MANIFEST_DIR")?);
-    let out = PathBuf::from(env::var_os("OUT_DIR").context("OUT_DIR")?);
-    let target = env::var("TARGET").context("TARGET")?;
-    let sysroot = marker_dir("XTA64_SYSROOT_MARKER")?;
-    let box64_src = marker_dir("BOX64_SRC_MARKER")?;
-    let box64_gen = marker_dir("BOX64_GEN_MARKER")?;
-
-    let api_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
+    let api_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
         .header_contents(
             "xta64_box64.h",
             r#"
@@ -112,66 +86,59 @@ fn main() -> Result<()> {
         .allowlist_var("X64_SIGFPE")
         .allowlist_var("X64_SIGILL")
         .allowlist_var("FPE_INTDIV");
-    write(api_builder, out.join("box64_bindings.rs"), "Box64")?;
+    rust_build_support::write_bindings(api_builder, "box64_bindings.rs", "Box64");
 
     let signals_interop = manifest.join("interop/signals.h");
     let signals_tu = box64_src.join("src/libtools/signals.c");
-    let signals_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
+    let signals_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
         .clang_arg("-include")
-        .clang_arg(signals_interop.to_str().context("signals.h UTF-8")?)
+        .clang_arg(signals_interop.to_str().expect("signals.h UTF-8"))
         .header_contents(
             "xta64_renamed_signals.h",
             &format!("#include \"{}\"", signals_tu.display()),
         )
         .allowlist_function("xta64_box64_signal_handler")
         .allowlist_function("xta64_x64_signal_handler");
-    write(
-        signals_builder,
-        out.join("signals_bindings.rs"),
-        "signals.c",
-    )?;
+    rust_build_support::write_bindings(signals_builder, "signals_bindings.rs", "signals.c");
 
     let bridge_interop = manifest.join("interop/bridge.h");
     let bridge_tu = box64_src.join("src/tools/bridge.c");
-    let bridge_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
+    let bridge_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
         .clang_arg("-include")
-        .clang_arg(bridge_interop.to_str().context("bridge.h UTF-8")?)
+        .clang_arg(bridge_interop.to_str().expect("bridge.h UTF-8"))
         .header_contents(
             "xta64_renamed_bridge.h",
             &format!("#include \"{}\"", bridge_tu.display()),
         )
         .allowlist_type("bridge_t")
         .allowlist_function("xta64_free_bridge");
-    write(bridge_builder, out.join("bridge_bindings.rs"), "bridge.c")?;
+    rust_build_support::write_bindings(bridge_builder, "bridge_bindings.rs", "bridge.c");
 
     let dynarec_interop = manifest.join("interop/dynarec.h");
     let dynarec_tu = box64_src.join("src/dynarec/dynarec.c");
-    let dynarec_builder = base_builder(&target, &sysroot, &box64_src, &box64_gen)
+    let dynarec_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
         .clang_arg("-include")
-        .clang_arg(dynarec_interop.to_str().context("dynarec.h UTF-8")?)
+        .clang_arg(dynarec_interop.to_str().expect("dynarec.h UTF-8"))
         .header_contents(
             "xta64_renamed_dynarec.h",
             &format!("#include \"{}\"", dynarec_tu.display()),
         )
         .allowlist_function("xta64_dyna_call");
-    write(
-        dynarec_builder,
-        out.join("dynarec_bindings.rs"),
-        "dynarec.c",
-    )?;
+    rust_build_support::write_bindings(dynarec_builder, "dynarec_bindings.rs", "dynarec.c");
 
     if env::var_os("CARGO_FEATURE_LOADER").is_some() {
-        println!("cargo:rerun-if-env-changed=XTA64_SIMPLE_WRAPPERS_RS");
-        let wrappers_src = PathBuf::from(
-            env::var_os("XTA64_SIMPLE_WRAPPERS_RS")
-                .context("XTA64_SIMPLE_WRAPPERS_RS must point to generated simple_wrappers.rs")?,
-        );
-        fs::copy(&wrappers_src, out.join("simple_wrappers.rs"))
-            .with_context(|| format!("复制 {}", wrappers_src.display()))?;
+        let wrappers_src = rust_build_support::env_path("XTA64_SIMPLE_WRAPPERS_RS");
+        let dst = out.join("simple_wrappers.rs");
+        fs::copy(&wrappers_src, &dst).unwrap_or_else(|err| {
+            panic!(
+                "复制 {} 到 {}: {err}",
+                wrappers_src.display(),
+                dst.display()
+            )
+        });
     }
 
     println!("cargo:rerun-if-changed={}", signals_interop.display());
     println!("cargo:rerun-if-changed={}", bridge_interop.display());
     println!("cargo:rerun-if-changed={}", dynarec_interop.display());
-    Ok(())
 }

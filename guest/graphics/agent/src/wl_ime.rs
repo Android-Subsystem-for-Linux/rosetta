@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anyhow::{Context, Result, bail};
 use tokio::sync::mpsc;
-use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_callback, wl_compositor, wl_output, wl_registry, wl_seat, wl_shm,
 };
@@ -46,12 +46,13 @@ use crate::proto::{
 };
 use crate::vkb::VirtualKeyboard;
 use crate::wl_output::OutputManager;
+use crate::wl_shm_buf::pump_wayland_queue;
 
 pub fn run_wayland_bridge(
     host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
     mut host_rx: WakeReceiver<pb::host_to_guest::Payload>,
     xim_focused: Arc<AtomicBool>,
-) -> Result<(), String> {
+) -> Result<()> {
     let conn = connect_wayland_with_retry()?;
     let display = conn.display();
     let mut queue: EventQueue<WlState> = conn.new_event_queue();
@@ -61,7 +62,7 @@ pub fn run_wayland_bridge(
     let mut state = WlState::new(host_tx, xim_focused);
     queue
         .roundtrip(&mut state)
-        .map_err(|e| format!("wayland initial roundtrip: {e}"))?;
+        .context("wayland initial roundtrip")?;
     state.bind_seat_protocols(&qh);
     let _ = conn.flush();
 
@@ -76,29 +77,15 @@ pub fn run_wayland_bridge(
         state.dispatch_next_ime(&display, &qh);
         let _ = conn.flush();
 
-        if let Some(guard) = queue.prepare_read() {
-            let wl_ready = state
-                .clipboard
-                .poll_with_clipboard(guard.connection_fd(), &host_rx, &state.host_tx)
-                .map_err(|err| format!("wayland poll failed: {err}"))?;
-            if wl_ready {
-                match guard.read() {
-                    Ok(_) => {}
-                    Err(WaylandError::Io(ref err))
-                        if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(err) => return Err(format!("wayland read failed: {err}")),
-                }
-            } else {
-                drop(guard);
-            }
-        }
-        queue
-            .dispatch_pending(&mut state)
-            .map_err(|e| format!("wayland dispatch failed: {e}"))?;
+        pump_wayland_queue(&mut queue, &mut state, "wl_ime", |wl_fd, st| {
+            st.clipboard
+                .poll_with_clipboard(wl_fd, &host_rx, &st.host_tx)
+                .context("wayland poll failed")
+        })?;
     }
 }
 
-fn connect_wayland_with_retry() -> Result<Connection, String> {
+fn connect_wayland_with_retry() -> Result<Connection> {
     for _ in 0..120 {
         if let Ok(conn) = Connection::connect_to_env() {
             return Ok(conn);
@@ -117,7 +104,7 @@ fn connect_wayland_with_retry() -> Result<Connection, String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err("timed out waiting for compositor Wayland socket".into())
+    bail!("timed out waiting for compositor Wayland socket")
 }
 
 const MAX_IME_COMMIT_RETRIES: u8 = 16;

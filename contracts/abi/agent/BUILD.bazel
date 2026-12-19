@@ -1,0 +1,59 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "sources",
+    srcs = glob(["**/*.rs"]),
+)
+
+cargo_build_script(
+    name = "agent_proto_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
+        "ASL_PROTO_ROOT": "contracts/proto",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//contracts/proto:asl/display/agent.proto",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tools = [
+        "//bazel/rules:protoc",
+    ],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_prost",
+    ],
+)
+
+rust_library(
+    name = "asl_abi_agent",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_abi_agent",
+    edition = "2024",
+    deps = [
+        ":agent_proto_build_script",
+        "@crates//:log",
+        "@crates//:prost",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "asl_abi_agent_test",
+    crate = ":asl_abi_agent",
+)
+
+rust_clippy_test(
+    name = "asl_abi_agent_clippy_test",
+    targets = [
+        ":asl_abi_agent",
+        ":asl_abi_agent_test",
+    ],
+)

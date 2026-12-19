@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use prost::Message;
 use tokio::net::UnixStream;
+use zerocopy::{FromBytes, IntoBytes};
 
 use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmFdSource, ShmUploadError};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DmabufFormatSet, PixelRect};
+use asl_abi_input::{GeometryPacket, ImeCommitHeader};
 
 use crate::seqpacket::{connect_client, recv_packet_blocking, send_packet_blocking};
 
@@ -167,6 +169,60 @@ impl DisplayBackend for MockBackend {
     }
 }
 
+fn make_add_fb(
+    fb_id: u32,
+    buf_kind: u32,
+    res_handle: u32,
+    width: u32,
+    height: u32,
+    fourcc: u32,
+    pitch: u32,
+) -> AddFbRequest {
+    AddFbRequest {
+        fb_id,
+        buf_kind,
+        res_handle,
+        width,
+        height,
+        fourcc,
+        pitch,
+        offset: 0,
+        modifier: 0,
+    }
+}
+
+fn make_single_plane_commit(commit_id: u64, fb_id: u32, w: u32, h: u32) -> Vec<u8> {
+    let hdr = KmsCommitHeader {
+        commit_id,
+        active: 1,
+        flags: KMS_COMMIT_FLAG_WANT_FLIP_EVENT,
+        num_planes: 1,
+        total_rects: 0,
+    };
+    let plane = KmsPlane {
+        plane_idx: 0,
+        fb_id,
+        src_x: 0,
+        src_y: 0,
+        src_w: w << 16,
+        src_h: h << 16,
+        crtc_x: 0,
+        crtc_y: 0,
+        crtc_w: w,
+        crtc_h: h,
+        hotspot_x: 0,
+        hotspot_y: 0,
+        alpha: 0xffff,
+        blend_mode: KMS_BLEND_NONE,
+        fence_idx: -1,
+        damage_count: 0,
+    };
+    let mut out = Vec::with_capacity(KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE);
+    out.extend_from_slice(hdr.as_bytes());
+    out.extend_from_slice(plane.as_bytes());
+    out
+}
+
 fn send_rpc_and_recv(
     sock: &OwnedFd,
     op: u32,
@@ -225,20 +281,23 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
         // 1. GET_DISPLAY_INFO
         let (hdr, body) = send_rpc_and_recv(&sock, KMS_OP_GET_DISPLAY_INFO, 1, &[], &[]);
         assert_eq!(hdr.flags, 0);
-        assert_eq!(read_u32(&body, 0), Some(1080));
-        assert_eq!(read_u32(&body, 4), Some(2400));
-        assert_eq!(read_u32(&body, 8), Some(120_000));
-        assert_eq!(read_u32(&body, 24), Some(1));
+        let (info, _) = KmsDisplayInfoHeader::read_from_prefix(&body).expect("display info");
+        assert_eq!(
+            (info.width, info.height, info.refresh_mhz, info.flags),
+            (1080, 2400, 120_000, 1)
+        );
 
         // 2. ADD_FB (external virtgpu resource)
-        let mut add_body = [0u8; 40];
-        add_body[0..4].copy_from_slice(&10u32.to_le_bytes()); // fb_id=10
-        add_body[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
-        add_body[8..12].copy_from_slice(&0x4000_0007u32.to_le_bytes()); // res_handle
-        add_body[12..16].copy_from_slice(&1080u32.to_le_bytes());
-        add_body[16..20].copy_from_slice(&2400u32.to_le_bytes());
-        add_body[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
-        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, &add_body, &[]);
+        let add_body = make_add_fb(
+            10,
+            KMS_BUF_KIND_VIRTGPU_RES,
+            0x4000_0007,
+            1080,
+            2400,
+            DRM_FORMAT_ABGR8888,
+            0,
+        );
+        let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, add_body.as_bytes(), &[]);
         assert_eq!(hdr.flags, 0);
 
         // 3. ADD_FB (dumb memfd cursor)
@@ -251,46 +310,72 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
             .open(&cursor_path)
             .expect("create cursor file");
         cursor_file.write_all(&vec![0xffu8; 64 * 64 * 4]).unwrap();
-        let mut add_dumb = [0u8; 40];
-        add_dumb[0..4].copy_from_slice(&11u32.to_le_bytes());
-        add_dumb[4..8].copy_from_slice(&KMS_BUF_KIND_DUMB.to_le_bytes());
-        add_dumb[12..16].copy_from_slice(&64u32.to_le_bytes());
-        add_dumb[16..20].copy_from_slice(&64u32.to_le_bytes());
-        add_dumb[20..24].copy_from_slice(&DRM_FORMAT_XRGB8888.to_le_bytes());
-        add_dumb[24..28].copy_from_slice(&(64u32 * 4).to_le_bytes());
-        let (hdr, _) =
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 3, &add_dumb, &[cursor_file.as_fd()]);
+        let add_dumb = make_add_fb(
+            11,
+            KMS_BUF_KIND_DUMB,
+            0,
+            64,
+            64,
+            DRM_FORMAT_XRGB8888,
+            64 * 4,
+        );
+        let (hdr, _) = send_rpc_and_recv(
+            &sock,
+            KMS_OP_ADD_FB,
+            3,
+            add_dumb.as_bytes(),
+            &[cursor_file.as_fd()],
+        );
         assert_eq!(hdr.flags, 0);
 
         // 4. ATOMIC_COMMIT with primary + cursor
-        let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + 2 * KMS_WIRE_PLANE_SIZE];
-        commit[0..8].copy_from_slice(&42u64.to_le_bytes()); // commit_id=42
-        commit[8..12].copy_from_slice(&1u32.to_le_bytes()); // active=1
-        commit[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
-        commit[16..20].copy_from_slice(&2u32.to_le_bytes()); // num_planes=2
-        // Plane 0 (primary)
-        let p0 = KMS_WIRE_COMMIT_HDR;
-        commit[p0..p0 + 4].copy_from_slice(&0u32.to_le_bytes());
-        commit[p0 + 4..p0 + 8].copy_from_slice(&10u32.to_le_bytes());
-        commit[p0 + 16..p0 + 20].copy_from_slice(&(1080u32 << 16).to_le_bytes());
-        commit[p0 + 20..p0 + 24].copy_from_slice(&(2400u32 << 16).to_le_bytes());
-        commit[p0 + 32..p0 + 36].copy_from_slice(&1080u32.to_le_bytes());
-        commit[p0 + 36..p0 + 40].copy_from_slice(&2400u32.to_le_bytes());
-        commit[p0 + 48..p0 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
-        commit[p0 + 56..p0 + 60].copy_from_slice(&(-1i32).to_le_bytes());
-        // Plane 3 (cursor)
-        let p1 = p0 + KMS_WIRE_PLANE_SIZE;
-        commit[p1..p1 + 4].copy_from_slice(&3u32.to_le_bytes());
-        commit[p1 + 4..p1 + 8].copy_from_slice(&11u32.to_le_bytes());
-        commit[p1 + 16..p1 + 20].copy_from_slice(&(64u32 << 16).to_le_bytes());
-        commit[p1 + 20..p1 + 24].copy_from_slice(&(64u32 << 16).to_le_bytes());
-        commit[p1 + 24..p1 + 28].copy_from_slice(&100i32.to_le_bytes());
-        commit[p1 + 28..p1 + 32].copy_from_slice(&200i32.to_le_bytes());
-        commit[p1 + 32..p1 + 36].copy_from_slice(&64u32.to_le_bytes());
-        commit[p1 + 36..p1 + 40].copy_from_slice(&64u32.to_le_bytes());
-        commit[p1 + 48..p1 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
-        commit[p1 + 52..p1 + 56].copy_from_slice(&KMS_BLEND_PREMULTIPLIED.to_le_bytes());
-        commit[p1 + 56..p1 + 60].copy_from_slice(&(-1i32).to_le_bytes());
+        let commit_hdr = KmsCommitHeader {
+            commit_id: 42,
+            active: 1,
+            flags: KMS_COMMIT_FLAG_WANT_FLIP_EVENT,
+            num_planes: 2,
+            total_rects: 0,
+        };
+        let primary = KmsPlane {
+            plane_idx: 0,
+            fb_id: 10,
+            src_x: 0,
+            src_y: 0,
+            src_w: 1080 << 16,
+            src_h: 2400 << 16,
+            crtc_x: 0,
+            crtc_y: 0,
+            crtc_w: 1080,
+            crtc_h: 2400,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            alpha: 0xffff,
+            blend_mode: KMS_BLEND_NONE,
+            fence_idx: -1,
+            damage_count: 0,
+        };
+        let cursor = KmsPlane {
+            plane_idx: 3,
+            fb_id: 11,
+            src_x: 0,
+            src_y: 0,
+            src_w: 64 << 16,
+            src_h: 64 << 16,
+            crtc_x: 100,
+            crtc_y: 200,
+            crtc_w: 64,
+            crtc_h: 64,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            alpha: 0xffff,
+            blend_mode: KMS_BLEND_PREMULTIPLIED,
+            fence_idx: -1,
+            damage_count: 0,
+        };
+        let mut commit = Vec::with_capacity(KMS_WIRE_COMMIT_HDR + 2 * KMS_WIRE_PLANE_SIZE);
+        commit.extend_from_slice(commit_hdr.as_bytes());
+        commit.extend_from_slice(primary.as_bytes());
+        commit.extend_from_slice(cursor.as_bytes());
 
         let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &commit, &[]);
         assert_eq!(hdr.flags, 0);
@@ -301,8 +386,9 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
         let (ev_hdr, ev_body) = decode_header(&ev_buf[..n]).expect("valid flip event");
         assert_eq!(ev_hdr.op, KMS_EVENT_FLIP_COMPLETE);
         assert_eq!(ev_hdr.req_id, 0);
-        assert_eq!(read_u64(ev_body, 0), Some(42));
-        assert_eq!(read_u64(ev_body, 16), Some(123_456_789));
+        let (flip, _) = KmsFlipCompleteEvent::read_from_prefix(ev_body).expect("flip event");
+        assert_eq!(flip.commit_id, 42);
+        assert_eq!(flip.ts_ns, 123_456_789);
 
         // 5. WAIT_VBLANK
         let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_WAIT_VBLANK, 5, &1u64.to_le_bytes(), &[]);
@@ -310,7 +396,8 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
         let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("recv vblank");
         let (vb_hdr, vb_body) = decode_header(&ev_buf[..n]).expect("valid vblank");
         assert_eq!(vb_hdr.op, KMS_EVENT_VBLANK);
-        assert_eq!(read_u64(vb_body, 8), Some(987_654_321));
+        let (vblank, _) = KmsVBlankEvent::read_from_prefix(vb_body).expect("vblank event");
+        assert_eq!(vblank.ts_ns, 987_654_321);
 
         // 6. RM_FB both buffers
         let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_RM_FB, 6, &10u32.to_le_bytes(), &[]);
@@ -333,10 +420,10 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
         let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev_buf).expect("recv hotplug");
         let (hdr, body) = decode_header(&ev_buf[..n]).expect("valid hotplug");
         assert_eq!(hdr.op, KMS_EVENT_DISPLAY_CHANGED);
-        assert_eq!(read_u32(body, 0), Some(1080));
-        assert_eq!(read_u32(body, 4), Some(2400));
+        let (info, _) = KmsDisplayInfoHeader::read_from_prefix(body).expect("hotplug info");
+        assert_eq!((info.width, info.height), (1080, 2400));
         // 1080px at 1.5x (144 DPI) -> ~191 mm (vs 143 mm at 2.0x).
-        assert!(read_u32(body, 12).unwrap() > 180);
+        assert!(info.mm_width > 180);
         drop(sock);
     });
     hotplug_task.await.expect("hotplug task");
@@ -414,32 +501,20 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
         .unwrap();
 
     let add_ext = |sock: &OwnedFd, req_id: u32, fb_id: u32, handle: u32| {
-        let mut body = [0u8; 40];
-        body[0..4].copy_from_slice(&fb_id.to_le_bytes());
-        body[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
-        body[8..12].copy_from_slice(&handle.to_le_bytes());
-        body[12..16].copy_from_slice(&1080u32.to_le_bytes());
-        body[16..20].copy_from_slice(&1920u32.to_le_bytes());
-        body[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
-        let (hdr, _) = send_rpc_and_recv(sock, KMS_OP_ADD_FB, req_id, &body, &[]);
+        let body = make_add_fb(
+            fb_id,
+            KMS_BUF_KIND_VIRTGPU_RES,
+            handle,
+            1080,
+            1920,
+            DRM_FORMAT_ABGR8888,
+            0,
+        );
+        let (hdr, _) = send_rpc_and_recv(sock, KMS_OP_ADD_FB, req_id, body.as_bytes(), &[]);
         assert_eq!(hdr.flags, 0);
     };
-    let make_commit = |commit_id: u64, fb_id: u32| {
-        let mut c = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
-        c[0..8].copy_from_slice(&commit_id.to_le_bytes());
-        c[8..12].copy_from_slice(&1u32.to_le_bytes());
-        c[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
-        c[16..20].copy_from_slice(&1u32.to_le_bytes());
-        let p = KMS_WIRE_COMMIT_HDR;
-        c[p + 4..p + 8].copy_from_slice(&fb_id.to_le_bytes());
-        c[p + 16..p + 20].copy_from_slice(&(1080u32 << 16).to_le_bytes());
-        c[p + 20..p + 24].copy_from_slice(&(1920u32 << 16).to_le_bytes());
-        c[p + 32..p + 36].copy_from_slice(&1080u32.to_le_bytes());
-        c[p + 36..p + 40].copy_from_slice(&1920u32.to_le_bytes());
-        c[p + 48..p + 52].copy_from_slice(&0xffffu32.to_le_bytes());
-        c[p + 56..p + 60].copy_from_slice(&(-1i32).to_le_bytes());
-        c
-    };
+    let make_commit =
+        |commit_id: u64, fb_id: u32| make_single_plane_commit(commit_id, fb_id, 1080, 1920);
 
     let sock = tokio::task::spawn_blocking(move || {
         add_ext(&sock, 1, 10, 0x1001);
@@ -466,7 +541,8 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
         let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 1");
         let (h, b) = decode_header(&ev[..n]).unwrap();
         assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
-        assert_eq!(read_u64(b, 0), Some(1));
+        let (flip, _) = KmsFlipCompleteEvent::read_from_prefix(b).unwrap();
+        assert_eq!(flip.commit_id, 1);
 
         let (hdr, _) = send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &make_commit(2, 11), &[]);
         assert_eq!(hdr.flags, 0);
@@ -491,7 +567,8 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
         let (n, _) = recv_packet_blocking(sock.as_fd(), &mut ev).expect("flip 2");
         let (h, b) = decode_header(&ev[..n]).unwrap();
         assert_eq!(h.op, KMS_EVENT_FLIP_COMPLETE);
-        assert_eq!(read_u64(b, 0), Some(2));
+        let (flip, _) = KmsFlipCompleteEvent::read_from_prefix(b).unwrap();
+        assert_eq!(flip.commit_id, 2);
         sock
     })
     .await
@@ -554,9 +631,9 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
         let mut buf = vec![0u8; 1024];
         let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv geometry");
         assert_eq!(n, 12);
-        assert_eq!(buf[0], INPUT_DEV_GEOMETRY);
-        assert_eq!(read_u32(&buf, 4), Some(69));
-        assert_eq!(read_u32(&buf, 8), Some(154));
+        let (geom, _) = GeometryPacket::read_from_prefix(&buf[..n]).expect("geometry packet");
+        assert_eq!(geom.dev_idx, INPUT_DEV_GEOMETRY);
+        assert_eq!((geom.width_mm, geom.height_mm), (69, 154));
 
         let (n2, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv key pkt");
         assert_eq!(n2, 28);
@@ -574,12 +651,17 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
     // Send IME commit packet over the same direct SOCK_SEQPACKET channel.
     let preedit = "ni";
     let commit = "你";
+    let hdr = ImeCommitHeader {
+        dev_idx: INPUT_DEV_IME_COMMIT,
+        flags: 1,
+        reserved: [0; 2],
+        delete_before: 1,
+        delete_after: 0,
+        preedit_len: preedit.len() as u32,
+        commit_len: commit.len() as u32,
+    };
     let mut ime_pkt = Vec::new();
-    ime_pkt.extend_from_slice(&[INPUT_DEV_IME_COMMIT, 1, 0, 0]);
-    ime_pkt.extend_from_slice(&1i32.to_le_bytes());
-    ime_pkt.extend_from_slice(&0i32.to_le_bytes());
-    ime_pkt.extend_from_slice(&(preedit.len() as u32).to_le_bytes());
-    ime_pkt.extend_from_slice(&(commit.len() as u32).to_le_bytes());
+    ime_pkt.extend_from_slice(hdr.as_bytes());
     ime_pkt.extend_from_slice(preedit.as_bytes());
     ime_pkt.extend_from_slice(commit.as_bytes());
     send_packet_blocking(client_fd.as_fd(), &ime_pkt, &[]).expect("send ime pkt");
@@ -783,56 +865,42 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
     server.set_attached(true);
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    let build_commit = |commit_id: u64, fb_id: u32, w: u32, h: u32| {
-        let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
-        commit[0..8].copy_from_slice(&commit_id.to_le_bytes());
-        commit[8..12].copy_from_slice(&1u32.to_le_bytes());
-        commit[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
-        commit[16..20].copy_from_slice(&1u32.to_le_bytes());
-        let p0 = KMS_WIRE_COMMIT_HDR;
-        commit[p0..p0 + 4].copy_from_slice(&0u32.to_le_bytes());
-        commit[p0 + 4..p0 + 8].copy_from_slice(&fb_id.to_le_bytes());
-        commit[p0 + 16..p0 + 20].copy_from_slice(&(w << 16).to_le_bytes());
-        commit[p0 + 20..p0 + 24].copy_from_slice(&(h << 16).to_le_bytes());
-        commit[p0 + 32..p0 + 36].copy_from_slice(&w.to_le_bytes());
-        commit[p0 + 36..p0 + 40].copy_from_slice(&h.to_le_bytes());
-        commit[p0 + 48..p0 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
-        commit[p0 + 56..p0 + 60].copy_from_slice(&(-1i32).to_le_bytes());
-        commit
-    };
-
     let sock_path = kms_sock.clone();
     let sock = tokio::task::spawn_blocking(move || {
         let sock = connect_client(&sock_path).expect("connect kms");
-        let mut add_port = [0u8; 40];
-        add_port[0..4].copy_from_slice(&10u32.to_le_bytes());
-        add_port[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
-        add_port[8..12].copy_from_slice(&0x100u32.to_le_bytes());
-        add_port[12..16].copy_from_slice(&1080u32.to_le_bytes());
-        add_port[16..20].copy_from_slice(&2400u32.to_le_bytes());
-        add_port[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        let add_port = make_add_fb(
+            10,
+            KMS_BUF_KIND_VIRTGPU_RES,
+            0x100,
+            1080,
+            2400,
+            DRM_FORMAT_ABGR8888,
+            0,
+        );
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add_port, &[])
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, add_port.as_bytes(), &[])
                 .0
                 .flags,
             0
         );
 
-        let mut add_land = [0u8; 40];
-        add_land[0..4].copy_from_slice(&20u32.to_le_bytes());
-        add_land[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
-        add_land[8..12].copy_from_slice(&0x200u32.to_le_bytes());
-        add_land[12..16].copy_from_slice(&2400u32.to_le_bytes());
-        add_land[16..20].copy_from_slice(&1080u32.to_le_bytes());
-        add_land[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        let add_land = make_add_fb(
+            20,
+            KMS_BUF_KIND_VIRTGPU_RES,
+            0x200,
+            2400,
+            1080,
+            DRM_FORMAT_ABGR8888,
+            0,
+        );
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, &add_land, &[])
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 2, add_land.as_bytes(), &[])
                 .0
                 .flags,
             0
         );
 
-        let commit = build_commit(1, 10, 1080, 2400);
+        let commit = make_single_plane_commit(1, 10, 1080, 2400);
         assert_eq!(
             send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[])
                 .0
@@ -877,7 +945,7 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
         );
 
         // Stale portrait commit before guest completes modeset must be paced, not presented.
-        let stale = build_commit(2, 10, 1080, 2400);
+        let stale = make_single_plane_commit(2, 10, 1080, 2400);
         assert_eq!(
             send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 4, &stale, &[])
                 .0
@@ -898,7 +966,7 @@ async fn kms_server_suppresses_stale_orientation_frames_until_hotplug_modeset() 
 
     // Matching landscape commit lifts the mode-match gate and presents immediately.
     let _sock = tokio::task::spawn_blocking(move || {
-        let land = build_commit(3, 20, 2400, 1080);
+        let land = make_single_plane_commit(3, 20, 2400, 1080);
         assert_eq!(
             send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 5, &land, &[])
                 .0
@@ -958,33 +1026,23 @@ async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach()
     let sock_path = kms_sock.clone();
     let sock = tokio::task::spawn_blocking(move || {
         let sock = connect_client(&sock_path).expect("connect kms");
-        let mut add = [0u8; 40];
-        add[0..4].copy_from_slice(&10u32.to_le_bytes());
-        add[4..8].copy_from_slice(&KMS_BUF_KIND_VIRTGPU_RES.to_le_bytes());
-        add[8..12].copy_from_slice(&0x300u32.to_le_bytes());
-        add[12..16].copy_from_slice(&1080u32.to_le_bytes());
-        add[16..20].copy_from_slice(&2400u32.to_le_bytes());
-        add[20..24].copy_from_slice(&DRM_FORMAT_ABGR8888.to_le_bytes());
+        let add = make_add_fb(
+            10,
+            KMS_BUF_KIND_VIRTGPU_RES,
+            0x300,
+            1080,
+            2400,
+            DRM_FORMAT_ABGR8888,
+            0,
+        );
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, &add, &[])
+            send_rpc_and_recv(&sock, KMS_OP_ADD_FB, 1, add.as_bytes(), &[])
                 .0
                 .flags,
             0
         );
 
-        let mut commit = vec![0u8; KMS_WIRE_COMMIT_HDR + KMS_WIRE_PLANE_SIZE];
-        commit[0..8].copy_from_slice(&1u64.to_le_bytes());
-        commit[8..12].copy_from_slice(&1u32.to_le_bytes());
-        commit[12..16].copy_from_slice(&KMS_COMMIT_FLAG_WANT_FLIP_EVENT.to_le_bytes());
-        commit[16..20].copy_from_slice(&1u32.to_le_bytes());
-        let p0 = KMS_WIRE_COMMIT_HDR;
-        commit[p0 + 4..p0 + 8].copy_from_slice(&10u32.to_le_bytes());
-        commit[p0 + 16..p0 + 20].copy_from_slice(&(1080u32 << 16).to_le_bytes());
-        commit[p0 + 20..p0 + 24].copy_from_slice(&(2400u32 << 16).to_le_bytes());
-        commit[p0 + 32..p0 + 36].copy_from_slice(&1080u32.to_le_bytes());
-        commit[p0 + 36..p0 + 40].copy_from_slice(&2400u32.to_le_bytes());
-        commit[p0 + 48..p0 + 52].copy_from_slice(&0xffffu32.to_le_bytes());
-        commit[p0 + 56..p0 + 60].copy_from_slice(&(-1i32).to_le_bytes());
+        let commit = make_single_plane_commit(1, 10, 1080, 2400);
 
         let t0 = std::time::Instant::now();
         assert_eq!(
@@ -1006,9 +1064,9 @@ async fn kms_server_detached_paces_at_low_rate_and_wakes_immediately_on_attach()
         );
 
         // Second detached commit: caller will re-attach after 30ms and expect immediate wake.
-        commit[0..8].copy_from_slice(&2u64.to_le_bytes());
+        let commit2 = make_single_plane_commit(2, 10, 1080, 2400);
         assert_eq!(
-            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit, &[])
+            send_rpc_and_recv(&sock, KMS_OP_ATOMIC_COMMIT, 3, &commit2, &[])
                 .0
                 .flags,
             0

@@ -35,7 +35,10 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     tags = ["manual"],
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 rust_shared_library(
@@ -50,6 +53,7 @@ rust_shared_library(
     tags = ["manual"],
     deps = [
         ":build_script",
+        "//guest/graphics/drm-uapi:asl_drm_uapi_host",
         "@crates//:libc",
         "@crates//:rustix",
     ],

@@ -1,12 +1,7 @@
 use super::*;
-use std::os::fd::FromRawFd;
 
 fn make_pipe_pair() -> (OwnedFd, OwnedFd) {
-    let mut fds = [-1 as libc::c_int; 2];
-    // SAFETY: Valid 2-element array for `pipe`.
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    // SAFETY: Newly created pipe descriptors.
-    unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    rustix::pipe::pipe().expect("pipe")
 }
 
 #[test]
@@ -20,19 +15,17 @@ fn shared_page_tracks_materialized_and_signaled_points() {
 
     // Map carrier_fd independently just like Sentry does and verify zero-IPC visibility.
     // SAFETY: Valid 4 KiB shared mapping of `carrier_fd`.
-    let peer_ptr = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
+    let peer_map = unsafe {
+        RawMmap::map_shared(
+            carrier_fd.as_fd(),
             SHARED_PAGE_SIZE,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            carrier_fd.as_raw_fd(),
-            0,
+            ProtFlags::READ | ProtFlags::WRITE,
+            "syncobj_peer",
         )
-    };
-    assert_ne!(peer_ptr, libc::MAP_FAILED);
+    }
+    .expect("mmap carrier_fd");
     // SAFETY: First 16 bytes match `SharedSyncPage`.
-    let peer_page = unsafe { &*(peer_ptr.cast::<SharedSyncPage>()) };
+    let peer_page = unsafe { &*(peer_map.as_ptr().cast::<SharedSyncPage>()) };
 
     let (fence_r, fence_w) = make_pipe_pair();
     timeline.signal_point(3, Some(fence_r));
@@ -41,19 +34,11 @@ fn shared_page_tracks_materialized_and_signaled_points() {
     assert!(timeline.export_point_fd(3).expect("export").is_some());
 
     // Signal the host fence pipe; export observes POLLIN and advances signaled_point.
-    let one: u8 = 1;
-    // SAFETY: Valid pipe write end.
-    assert_eq!(
-        unsafe { libc::write(fence_w.as_raw_fd(), (&one as *const u8).cast(), 1) },
-        1
-    );
+    assert_eq!(rustix::io::write(&fence_w, &[1u8]).expect("write fence"), 1);
     assert!(timeline.export_point_fd(3).expect("export ready").is_none());
     assert_eq!(peer_page.signaled_point.load(Ordering::Acquire), 3);
 
-    // SAFETY: Unmapping `peer_ptr` mapped above.
-    unsafe {
-        assert_eq!(libc::munmap(peer_ptr, SHARED_PAGE_SIZE), 0);
-    }
+    drop(peer_map);
     reg.remove(id);
     assert!(reg.lookup_id(id).is_none());
 }
@@ -80,12 +65,7 @@ fn out_of_order_timeline_points_preserve_monotonic_signaled_point() {
     assert_eq!(timeline.signaled_point(), 0);
 
     // Once point 2's fence signals, signaled_point advances through 5.
-    let one: u8 = 1;
-    // SAFETY: Valid pipe write end.
-    assert_eq!(
-        unsafe { libc::write(fence_w.as_raw_fd(), (&one as *const u8).cast(), 1) },
-        1
-    );
+    assert_eq!(rustix::io::write(&fence_w, &[1u8]).expect("write fence"), 1);
     assert!(
         timeline
             .export_point_fd(2)

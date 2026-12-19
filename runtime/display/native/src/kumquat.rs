@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -13,12 +13,14 @@ use magma_gpu::util::{
     AsBorrowedDescriptor, EventSignaler, EventWaiter, Listener, MemoryMapping, WaitContext,
     WaitTimeout, create_event_pair,
 };
+use rustix::net::{Shutdown, shutdown};
 
 use crate::bridge::{self, GpuDeviceInfo};
 use crate::kumquat_client::ClientConnection;
 use crate::probe::VulkanDeviceInfo;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
 use crate::syncobj_registry::SyncobjRegistry;
+use crate::util::{CondvarUnpoisonExt, MutexUnpoisonExt};
 
 const CONN_ID_SHUTDOWN: u64 = 0;
 const CONN_ID_LISTENER: u64 = 1;
@@ -78,10 +80,7 @@ impl ClientTracker {
     }
 
     fn register(&self, conn_id: u64, raw_fd: i32) -> bool {
-        let mut st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = self.state.lock_unpoison();
         if st.shutting_down {
             return false;
         }
@@ -90,10 +89,7 @@ impl ClientTracker {
     }
 
     fn remove_unspawned(&self, conn_id: u64) {
-        let mut st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = self.state.lock_unpoison();
         st.fds.remove(&conn_id);
         if st.fds.is_empty() {
             self.drained.notify_all();
@@ -101,10 +97,7 @@ impl ClientTracker {
     }
 
     fn unregister_and_close(&self, conn_id: u64, client: ClientConnection) {
-        let mut st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = self.state.lock_unpoison();
         st.fds.remove(&conn_id);
         drop(client);
         if st.fds.is_empty() {
@@ -113,35 +106,24 @@ impl ClientTracker {
     }
 
     fn is_shutting_down(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .shutting_down
+        self.state.lock_unpoison().shutting_down
     }
 
     fn shutdown_and_wait(&self, on_shutdown: impl FnOnce()) {
         {
-            let mut st = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = self.state.lock_unpoison();
             st.shutting_down = true;
             for &fd in st.fds.values() {
                 // SAFETY: `fd` belongs to a live `ClientConnection` that cannot drop its socket
                 // until it acquires `self.state` and removes itself from `st.fds`.
-                unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+                let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+                let _ = shutdown(borrowed, Shutdown::Both);
             }
         }
         on_shutdown();
-        let mut st = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = self.state.lock_unpoison();
         while !st.fds.is_empty() {
-            st = self
-                .drained
-                .wait(st)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st = self.drained.wait_unpoison(st);
         }
     }
 }
@@ -385,12 +367,7 @@ unsafe extern "C" fn on_gfxstream_fence(user_data: *mut c_void, fence_data: *mut
     let table = unsafe { &*(user_data as *const FenceTable) };
     // SAFETY: `fence_data` is a valid pointer provided by gfxstream's fence callback.
     let fence_id = unsafe { (*fence_data).fence_id };
-    if let Some(signaler) = table
-        .pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&fence_id)
-    {
+    if let Some(signaler) = table.pending.lock_unpoison().remove(&fence_id) {
         let _ = signaler.signal();
     }
 }
@@ -451,9 +428,7 @@ impl GpuState {
     }
 
     pub(crate) fn lock_renderer(&self) -> MutexGuard<'_, RendererState> {
-        self.renderer_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.renderer_state.lock_unpoison()
     }
 
     pub(crate) fn allocate_id(&self) -> u32 {
@@ -476,17 +451,12 @@ impl GpuState {
     pub(crate) fn insert_pending_fence(&self, fence_id: u64, signaler: EventSignaler) {
         self.fences
             .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoison()
             .insert(fence_id, signaler);
     }
 
     pub(crate) fn remove_pending_fence(&self, fence_id: u64) {
-        self.fences
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&fence_id);
+        self.fences.pending.lock_unpoison().remove(&fence_id);
     }
 
     pub(crate) fn detach_and_maybe_unref(&self, ctx_id: u32, resource_id: u32) {

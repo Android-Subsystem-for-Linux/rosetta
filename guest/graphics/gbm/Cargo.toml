@@ -7,5 +7,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+linux-uapi = ["asl-drm-uapi/linux-uapi"]
+
 [dependencies]
+asl-drm-uapi = { path = "../drm-uapi" }
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["mm"] }

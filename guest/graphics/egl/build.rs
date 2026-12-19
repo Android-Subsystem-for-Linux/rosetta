@@ -3,26 +3,8 @@ use std::{
     env,
     fs::File,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
-
-fn env_dir(name: &str, marker_env: &str) -> io::Result<PathBuf> {
-    println!("cargo:rerun-if-env-changed={name}");
-    println!("cargo:rerun-if-env-changed={marker_env}");
-    if let Some(p) = env::var_os(name) {
-        return Ok(PathBuf::from(p));
-    }
-    if let Some(m) = env::var_os(marker_env) {
-        let p = PathBuf::from(m);
-        return p
-            .parent()
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other(format!("invalid marker path in {marker_env}")));
-    }
-    Err(io::Error::other(format!(
-        "{name} or {marker_env} is required"
-    )))
-}
 
 fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
     let registry = Registry::new(
@@ -201,10 +183,10 @@ fn generate_egl_dispatch(out: &Path) -> io::Result<()> {
 }
 
 fn generate_cxx_bridge(out: &Path) -> io::Result<()> {
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let upstream = env_dir("ASL_GFXSTREAM_SOURCE", "ASL_GFXSTREAM_MARKER")?;
-    let mesa = env_dir("ASL_MESA_SOURCE", "ASL_MESA_MARKER")?;
-    let sysroot = env_dir("ASL_GUEST_SYSROOT", "ASL_SYSROOT_MARKER")?;
+    let manifest = rust_build_support::env_path("CARGO_MANIFEST_DIR");
+    let upstream = rust_build_support::env_dir("ASL_GFXSTREAM_SOURCE", "ASL_GFXSTREAM_MARKER");
+    let mesa = rust_build_support::env_dir("ASL_MESA_SOURCE", "ASL_MESA_MARKER");
+    let sysroot = rust_build_support::env_dir("ASL_GUEST_SYSROOT", "ASL_SYSROOT_MARKER");
     let includes = [
         manifest.join("include"),
         upstream.join("third_party/android/include"),
@@ -216,46 +198,37 @@ fn generate_cxx_bridge(out: &Path) -> io::Result<()> {
         mesa.join("src/gfxstream/guest/android/include"),
     ];
     let target = env::var("TARGET").expect("TARGET");
-    let multiarch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "aarch64-linux-gnu",
-        Ok("x86_64") => "x86_64-linux-gnu",
-        other => {
-            return Err(io::Error::other(format!(
-                "unsupported asl-egl target arch: {other:?}"
-            )));
-        }
-    };
-    let clang_args = [
-        "-xc++".to_owned(),
-        "-std=c++17".to_owned(),
-        "-DANDROID".to_owned(),
-        format!("--target={target}"),
-        format!("--sysroot={}", sysroot.display()),
-        "-nostdinc++".to_owned(),
-        format!(
-            "-isystem{}",
-            sysroot.join("usr/lib/llvm-18/include/c++/v1").display()
-        ),
-        format!(
-            "-isystem{}",
-            sysroot.join("usr/include").join(multiarch).display()
-        ),
-        format!("-isystem{}", sysroot.join("usr/include").display()),
-    ];
+    let multiarch = rust_build_support::linux_multiarch();
     let header = manifest.join("include/window.hpp");
     let bridge = manifest.join("src/bridge.rs");
-    bindgen::Builder::default()
+    // libc++ headers MUST precede C sysroot `-isystem` paths so `<cstdlib>` resolves libc++'s
+    // `<stdlib.h>` wrapper before glibc's `<stdlib.h>`.
+    let builder = bindgen::Builder::default()
         .header(header.to_str().expect("UTF-8 header path"))
-        .clang_args(&clang_args)
+        .clang_args([
+            "-xc++".to_owned(),
+            "-std=c++17".to_owned(),
+            "-DANDROID".to_owned(),
+            format!("--target={target}"),
+            format!("--sysroot={}", sysroot.display()),
+            "-nostdinc++".to_owned(),
+            format!(
+                "-isystem{}",
+                sysroot.join("usr/lib/llvm-18/include/c++/v1").display()
+            ),
+            format!(
+                "-isystem{}",
+                sysroot.join("usr/include").join(multiarch).display()
+            ),
+            format!("-isystem{}", sysroot.join("usr/include").display()),
+        ])
         .clang_args(includes.iter().map(|d| format!("-I{}", d.display())))
         .allowlist_type("VirtGpuCapset")
         .newtype_enum("VirtGpuCapset")
         .allowlist_var("PIPE_TEXTURE_2D|VIRGL_BIND_(RENDER_TARGET|LINEAR|SHARED)|ASL_.*")
         .layout_tests(false)
-        .generate_comments(false)
-        .generate()
-        .map_err(io::Error::other)?
-        .write_to_file(out.join("formats.rs"))?;
+        .generate_comments(false);
+    rust_build_support::write_bindings(builder, "formats.rs", "asl-egl formats");
 
     let mut cxx = cxx_build::bridge(&bridge);
     cxx.includes(includes)
@@ -277,7 +250,7 @@ fn main() -> io::Result<()> {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return Ok(());
     }
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let out = rust_build_support::out_dir();
     generate_egl_dispatch(&out)?;
     generate_cxx_bridge(&out)?;
 

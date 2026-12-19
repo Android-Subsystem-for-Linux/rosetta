@@ -64,7 +64,10 @@ cargo_build_script(
     ],
     edition = "2024",
     rundir = ".",
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 rust_library(

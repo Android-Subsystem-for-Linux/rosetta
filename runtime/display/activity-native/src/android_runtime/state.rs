@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use log::{debug, warn};
 use rustix::net::{SendFlags, send};
@@ -17,6 +17,26 @@ use crate::ime::{ImeEditorConfig, TextInputSnapshot};
 use crate::types::{ActivityUiEvent, PacketSink, SafeInsets, UiEventSink};
 
 const MAX_UI_QUEUE: usize = 256;
+
+pub(crate) trait MutexUnpoisonExt<T> {
+    fn lock_unpoison(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> MutexUnpoisonExt<T> for Mutex<T> {
+    fn lock_unpoison(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+trait CondvarUnpoisonExt {
+    fn wait_unpoison<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T>;
+}
+
+impl CondvarUnpoisonExt for Condvar {
+    fn wait_unpoison<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+        self.wait(guard).unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 pub(crate) static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +70,7 @@ impl EventQueue {
     }
 
     pub(crate) fn push(&self, ev: ActivityUiEvent) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.state.lock_unpoison();
         if guard.closed {
             return;
         }
@@ -62,7 +82,7 @@ impl EventQueue {
     }
 
     pub(crate) fn wait_next(&self) -> Option<ActivityUiEvent> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.state.lock_unpoison();
         loop {
             if let Some(ev) = guard.items.pop_front() {
                 return Some(ev);
@@ -70,12 +90,12 @@ impl EventQueue {
             if guard.closed {
                 return None;
             }
-            guard = self.cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = self.cv.wait_unpoison(guard);
         }
     }
 
     pub(crate) fn close(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.state.lock_unpoison();
         guard.closed = true;
         self.cv.notify_all();
     }
@@ -177,7 +197,7 @@ impl InputChannel {
         if self.watched_fd == Some(raw_fd) {
             return;
         }
-        let guard = looper.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
             && !handle.0.is_null()
         {
@@ -194,7 +214,7 @@ impl InputChannel {
         let Some(raw_fd) = self.watched_fd.take() else {
             return;
         };
-        let guard = looper.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
             && !handle.0.is_null()
         {
@@ -287,8 +307,8 @@ impl RuntimeState {
     }
 
     pub(super) fn set_looper(&self, looper: Option<*mut sys::ALooper>) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut looper_guard = self.looper.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = self.inner.lock_unpoison();
+        let mut looper_guard = self.looper.lock_unpoison();
         if let Some(prev) = looper_guard.as_ref()
             && !prev.0.is_null()
         {
@@ -303,7 +323,7 @@ impl RuntimeState {
     }
 
     fn wake_looper(&self) {
-        let guard = self.looper.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
             && !handle.0.is_null()
         {
@@ -316,12 +336,12 @@ impl RuntimeState {
     }
 
     pub(crate) fn attach_input_channel(&self, fd: OwnedFd) {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         guard.channel.attach(fd, &self.looper);
     }
 
     pub(crate) fn detach_input_channel(&self, now_ms: i64) {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         let RuntimeInner {
             engine,
             channel,
@@ -341,47 +361,33 @@ impl RuntimeState {
     }
 
     pub(super) fn flush_pending_packets(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         guard.channel.flush_pending(&self.looper);
     }
 
     pub(crate) fn post_cmd(&self, cmd: ActivityCmd) {
-        self.pending_cmds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(cmd);
+        self.pending_cmds.lock_unpoison().push_back(cmd);
         self.wake_looper();
     }
 
     pub(super) fn push_ime_snapshot(&self, snap: TextInputSnapshot) {
-        self.pending_ime
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(snap);
+        self.pending_ime.lock_unpoison().push_back(snap);
         self.wake_looper();
     }
 
     pub(super) fn drain_ime_snapshots(&self) -> Vec<TextInputSnapshot> {
-        self.pending_ime
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect()
+        self.pending_ime.lock_unpoison().drain(..).collect()
     }
 
     pub(super) fn drain_cmds(&self) -> Vec<ActivityCmd> {
-        self.pending_cmds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect()
+        self.pending_cmds.lock_unpoison().drain(..).collect()
     }
 
     pub(crate) fn with_engine<R>(
         &self,
         f: impl FnOnce(&mut InputEngine, &mut dyn PacketSink, &mut dyn UiEventSink) -> R,
     ) -> R {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         let RuntimeInner {
             engine,
             channel,
@@ -398,7 +404,7 @@ impl RuntimeState {
     }
 
     pub(super) fn update_safe_insets(&self, insets: SafeInsets) {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         if guard.last_safe_insets == insets {
             return;
         }

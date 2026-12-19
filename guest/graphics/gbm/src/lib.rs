@@ -24,11 +24,11 @@ use std::ptr;
 const BACKEND_NAME: &std::ffi::CStr = c"asl-virtgpu";
 
 pub(crate) const GBM_BO_USE_PROTECTED: u32 = 1 << 5;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub(crate) const GBM_BO_IMPORT_FD: u32 = 0x5503;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub(crate) const GBM_BO_IMPORT_FD_MODIFIER: u32 = 0x5504;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub(crate) const GBM_BO_TRANSFER_READ: u32 = 1 << 0;
 pub(crate) const GBM_BO_TRANSFER_WRITE: u32 = 1 << 1;
 const GBM_MAX_PLANES: usize = 4;
@@ -76,7 +76,10 @@ pub(crate) type DestroyUserDataFn = unsafe extern "C" fn(*mut gbm_bo, *mut c_voi
 
 pub struct gbm_bo {
     pub(crate) device: *mut gbm_device,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "linux-uapi")),
+        allow(dead_code)
+    )]
     pub(crate) fd: c_int,
     pub(crate) bo_handle: u32,
     pub(crate) width: u32,
@@ -96,7 +99,7 @@ pub struct gbm_bo {
 // Device lifecycle & queries
 // ---------------------------------------------------------------------------
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_create_device(fd: c_int) -> *mut gbm_device {
     if fd < 0 {
@@ -104,8 +107,8 @@ pub unsafe extern "C" fn gbm_create_device(fd: c_int) -> *mut gbm_device {
     }
     let mut name_buf = [0u8; 32];
     let mut ver = drm::DrmVersion {
-        name_len: name_buf.len(),
-        name: name_buf.as_mut_ptr(),
+        name_len: name_buf.len() as u64,
+        name: name_buf.as_mut_ptr().cast::<c_char>(),
         ..Default::default()
     };
     // SAFETY: `fd` is non-negative and `ver` matches `drm_version` UAPI layout.
@@ -115,7 +118,7 @@ pub unsafe extern "C" fn gbm_create_device(fd: c_int) -> *mut gbm_device {
     Box::into_raw(Box::new(gbm_device { fd }))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_create_device(_fd: c_int) -> *mut gbm_device {
     ptr::null_mut()

@@ -10,6 +10,8 @@ name = "asl_adrenotools"
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
+libloading = "0.9"
 
 [build-dependencies]
 bindgen = "0.73"
+rust-build-support = { path = "../../tools/rust-build-support", features = ["bindgen"] }

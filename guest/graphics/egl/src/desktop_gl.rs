@@ -2,10 +2,10 @@ use crate::{
     backend,
     egl::types::{EGLBoolean, EGLConfig, EGLContext, EGLDisplay, EGLSurface, EGLenum, EGLint},
 };
+use libloading::os::unix::Library;
 use std::{
     cell::Cell,
-    ffi::{CString, c_char, c_void},
-    os::unix::ffi::OsStrExt,
+    ffi::{c_char, c_void},
     ptr,
     sync::{
         Mutex, OnceLock,
@@ -85,17 +85,9 @@ pub(crate) fn enter<R>(
     f(d)
 }
 
-unsafe fn query_handle(handle: *mut c_void) -> Option<&'static MgEglDispatch> {
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: `handle` is a live dlopen handle for `libmobileglues.so`.
-    let sym = unsafe { libc::dlsym(handle, c"mg_egl_dispatch".as_ptr()) };
-    if sym.is_null() {
-        return None;
-    }
+fn query_library(lib: &Library) -> Option<&'static MgEglDispatch> {
     // SAFETY: `mg_egl_dispatch` in `libmobileglues.so` matches `DispatchQueryFn`.
-    let query: DispatchQueryFn = unsafe { std::mem::transmute(sym) };
+    let query = unsafe { lib.get::<DispatchQueryFn>(c"mg_egl_dispatch") }.ok()?;
     // Run `mg_egl_dispatch()` (which triggers lazy `mg_ensure_init()` -> `init_target_egl()`)
     // with `IN_MG` and `IN_MG_INIT` active so internal bootstrap EGL calls go straight to the
     // native provider on an isolated probe display handle without terminating the app's display.
@@ -153,12 +145,9 @@ pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
         return Some(d);
     }
     let path = backend::library_path("libmobileglues.so").ok()?;
-    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: loads the packaged `libmobileglues.so` into a local namespace and keeps it resident.
-    let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: `handle` remains resident for the lifetime of the process.
-    unsafe { query_handle(handle) }
+    let lib = unsafe { Library::open(Some(&path), libc::RTLD_NOW | libc::RTLD_LOCAL) }.ok()?;
+    let table = query_library(&lib);
+    std::mem::forget(lib);
+    table
 }

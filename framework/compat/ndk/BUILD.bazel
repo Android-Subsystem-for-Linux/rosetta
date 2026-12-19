@@ -34,7 +34,10 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 rust_library(
@@ -48,7 +51,9 @@ rust_library(
     ] + select({
         "@platforms//os:android": [
             ":ndk_compat_build_script",
+            "@crates//:libloading",
             "@crates//:ndk-sys",
+            "@crates//:rustix",
         ],
         "//conditions:default": [],
     }),

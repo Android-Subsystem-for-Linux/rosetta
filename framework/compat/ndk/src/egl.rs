@@ -72,6 +72,142 @@ pub const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: EglInt =
 pub const GL_LINEAR: c_int = sys::GL_LINEAR as c_int;
 pub const GL_CLAMP_TO_EDGE: c_int = sys::GL_CLAMP_TO_EDGE as c_int;
 
+pub fn egl_err() -> EglInt {
+    // SAFETY: `eglGetError` has no preconditions.
+    unsafe { eglGetError() }
+}
+
+/// Owned RGBA8 OpenGL ES 3.x EGL context bound to a 1x1 pbuffer on `EGL_DEFAULT_DISPLAY`.
+///
+/// Destroying this guard unbinds and destroys only its private pbuffer and context — it
+/// intentionally never calls `eglTerminate(EGL_DEFAULT_DISPLAY)` so shared process display
+/// users such as `libgfxstream_backend.so` stay intact.
+pub struct EglPbufferContext {
+    display: EglDisplay,
+    config: EglConfig,
+    context: EglContext,
+    pbuffer: EglSurface,
+}
+
+impl EglPbufferContext {
+    pub fn new(surface_type: EglInt) -> Result<Self, String> {
+        // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
+        let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
+        if display == EGL_NO_DISPLAY {
+            return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) returned EGL_NO_DISPLAY".into());
+        }
+        let mut major: EglInt = 0;
+        let mut minor: EglInt = 0;
+        // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
+        if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
+            return Err(format!("eglInitialize failed (eglError=0x{:x})", egl_err()));
+        }
+
+        let config_attribs: [EglInt; 13] = [
+            EGL_SURFACE_TYPE,
+            surface_type,
+            EGL_RENDERABLE_TYPE,
+            EGL_OPENGL_ES3_BIT,
+            EGL_RED_SIZE,
+            8,
+            EGL_GREEN_SIZE,
+            8,
+            EGL_BLUE_SIZE,
+            8,
+            EGL_ALPHA_SIZE,
+            8,
+            EGL_NONE,
+        ];
+        let mut config: EglConfig = std::ptr::null_mut();
+        let mut num_configs: c_int = 0;
+        // SAFETY: `config_attribs` is `EGL_NONE`-terminated and `config` has capacity 1.
+        let chose = unsafe {
+            eglChooseConfig(
+                display,
+                config_attribs.as_ptr(),
+                &mut config,
+                1,
+                &mut num_configs,
+            )
+        };
+        if chose == EGL_FALSE || num_configs < 1 || config.is_null() {
+            return Err(format!(
+                "host GPU does not expose an RGBA8 OpenGL ES 3.x EGLConfig (eglError=0x{:x})",
+                egl_err()
+            ));
+        }
+
+        let pbuffer_attribs: [EglInt; 5] = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
+        // SAFETY: `display` and `config` are valid; `pbuffer_attribs` is `EGL_NONE`-terminated.
+        let pbuffer = unsafe { eglCreatePbufferSurface(display, config, pbuffer_attribs.as_ptr()) };
+        if pbuffer == EGL_NO_SURFACE {
+            return Err(format!(
+                "eglCreatePbufferSurface failed (eglError=0x{:x})",
+                egl_err()
+            ));
+        }
+
+        let ctx_attribs: [EglInt; 3] = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+        // SAFETY: `display` and `config` are valid; `ctx_attribs` is `EGL_NONE`-terminated.
+        let context =
+            unsafe { eglCreateContext(display, config, EGL_NO_CONTEXT, ctx_attribs.as_ptr()) };
+        if context == EGL_NO_CONTEXT {
+            let err = egl_err();
+            // SAFETY: Cleaning up freshly created `pbuffer` on context creation failure.
+            unsafe { eglDestroySurface(display, pbuffer) };
+            return Err(format!("eglCreateContext(ES3) failed (eglError=0x{err:x})"));
+        }
+
+        let guard = Self {
+            display,
+            config,
+            context,
+            pbuffer,
+        };
+        guard.make_current(pbuffer)?;
+        Ok(guard)
+    }
+
+    pub fn display(&self) -> EglDisplay {
+        self.display
+    }
+
+    pub fn config(&self) -> EglConfig {
+        self.config
+    }
+
+    pub fn pbuffer(&self) -> EglSurface {
+        self.pbuffer
+    }
+
+    pub fn make_current(&self, surface: EglSurface) -> Result<(), String> {
+        let target = if surface != EGL_NO_SURFACE {
+            surface
+        } else {
+            self.pbuffer
+        };
+        // SAFETY: `self.context` and `target` belong to `self.display`.
+        if unsafe { eglMakeCurrent(self.display, target, target, self.context) } == EGL_FALSE {
+            return Err(format!(
+                "eglMakeCurrent failed (eglError=0x{:x})",
+                egl_err()
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for EglPbufferContext {
+    fn drop(&mut self) {
+        // SAFETY: Unbind and destroy our private pbuffer and context; never terminate `self.display`.
+        unsafe {
+            eglMakeCurrent(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(self.display, self.pbuffer);
+            eglDestroyContext(self.display, self.context);
+        }
+    }
+}
+
 pub struct EglApi {
     pub egl_create_image_khr: unsafe extern "C" fn(
         EglDisplay,

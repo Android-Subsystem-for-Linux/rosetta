@@ -1,40 +1,9 @@
-use std::{env, path::PathBuf};
-
-fn env_path(key: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={key}");
-    PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("missing {key} from the Bazel build")))
-}
-
-fn ndk_target_and_sysroot() -> (String, String) {
-    let clang = env_path("CLANG_PATH");
-    let android_api = env::var("ZSTD_ANDROID_API").expect("missing ZSTD_ANDROID_API");
-    println!("cargo:rerun-if-env-changed=ZSTD_ANDROID_API");
-    let sysroot = clang
-        .parent()
-        .and_then(|bin| bin.parent())
-        .map(|prebuilt| prebuilt.join("sysroot"))
-        .unwrap_or_else(|| panic!("invalid CLANG_PATH: {}", clang.display()));
-    (
-        format!("--target=aarch64-linux-android{android_api}"),
-        format!("--sysroot={}", sysroot.display()),
-    )
-}
+use std::env;
 
 fn main() {
-    let (target_arg, sysroot_arg) = ndk_target_and_sysroot();
-    let out_dir = env_path("OUT_DIR");
-    let zstd_marker = env_path("ZSTD_MARKER");
-    let zstd_include = zstd_marker
-        .parent()
-        .expect("ZSTD_MARKER parent")
-        .join("lib");
-
-    bindgen::Builder::default()
-        .clang_arg(&target_arg)
-        .clang_arg(&sysroot_arg)
+    let zstd_include = rust_build_support::marker_dir("ZSTD_MARKER").join("lib");
+    let builder = rust_build_support::android_ndk_bindgen("ZSTD_ANDROID_API")
         .clang_arg(format!("-I{}", zstd_include.display()))
-        .layout_tests(false)
-        .generate_comments(false)
         .default_enum_style(bindgen::EnumVariation::Consts)
         .prepend_enum_name(false)
         .header_contents(
@@ -55,24 +24,14 @@ fn main() {
         .allowlist_var(
             "ZSTD_(c_contentSizeFlag|c_checksumFlag|c_dictIDFlag|f_zstd1_magicless\
             |reset_session_only|PARAM_C_FORMAT|PARAM_D_FORMAT)",
-        )
-        .generate()
-        .expect("generate zstd bindings")
-        .write_to_file(out_dir.join("zstd_sys.rs"))
-        .expect("write OUT_DIR/zstd_sys.rs");
+        );
+    rust_build_support::write_bindings(builder, "zstd_sys.rs", "zstd");
 
     if env::var_os("CARGO_FEATURE_DICT_BUILDER").is_some() {
-        bindgen::Builder::default()
-            .clang_arg(&target_arg)
-            .clang_arg(&sysroot_arg)
+        let dict_builder = rust_build_support::android_ndk_bindgen("ZSTD_ANDROID_API")
             .clang_arg(format!("-I{}", zstd_include.display()))
-            .layout_tests(false)
-            .generate_comments(false)
             .header_contents("zdict_wrapper.h", "#include \"zdict.h\"\n")
-            .allowlist_function("ZDICT_(trainFromBuffer|isError|getErrorName)")
-            .generate()
-            .expect("generate zdict bindings")
-            .write_to_file(out_dir.join("zdict_sys.rs"))
-            .expect("write OUT_DIR/zdict_sys.rs");
+            .allowlist_function("ZDICT_(trainFromBuffer|isError|getErrorName)");
+        rust_build_support::write_bindings(dict_builder, "zdict_sys.rs", "zdict");
     }
 }

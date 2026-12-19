@@ -1,7 +1,9 @@
 //! Wire protocol shared between Sentry's virtual DRM/KMS driver (`/dev/dri/card0`)
 //! and host `DisplayTrade`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
-//! All opcodes, flags, limits, and struct sizes are single-sourced from `//contracts/abi/kms`.
+//! All opcodes, flags, limits, and struct layouts are single-sourced from `//contracts/abi/kms`.
+
+use zerocopy::{FromBytes, IntoBytes};
 
 pub use asl_abi_kms::{
     KMS_BLEND_COVERAGE, KMS_BLEND_NONE, KMS_BLEND_PREMULTIPLIED, KMS_BUF_KIND_DUMB,
@@ -12,16 +14,10 @@ pub use asl_abi_kms::{
     KMS_OP_GET_DISPLAY_INFO, KMS_OP_RM_FB, KMS_OP_WAIT_VBLANK, KMS_WIRE_ADD_FB_SIZE,
     KMS_WIRE_COMMIT_HDR, KMS_WIRE_DIRTY_FB_HDR, KMS_WIRE_DISPLAY_INFO_HDR,
     KMS_WIRE_FLIP_EVENT_SIZE, KMS_WIRE_HEADER_SIZE, KMS_WIRE_MAX_RECTS, KMS_WIRE_MAX_RECV,
-    KMS_WIRE_PLANE_SIZE, KMS_WIRE_RECT_SIZE, KMS_WIRE_VBLANK_EVENT_SIZE,
+    KMS_WIRE_PLANE_SIZE, KMS_WIRE_RECT_SIZE, KMS_WIRE_VBLANK_EVENT_SIZE, KmsAddFb as AddFbRequest,
+    KmsCommitHeader, KmsDirtyFbHeader, KmsDisplayInfoHeader, KmsFlipCompleteEvent, KmsPlane,
+    KmsRect as KmsWireRect, KmsVBlankEvent, KmsWireHeader as KmsHeader,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KmsHeader {
-    pub op: u32,
-    pub req_id: u32,
-    pub flags: u32,
-    pub payload_len: u32,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KmsDisplayInfo {
@@ -34,27 +30,6 @@ pub struct KmsDisplayInfo {
     pub attached: bool,
     pub output_manager_active: bool,
     pub formats: Vec<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AddFbRequest {
-    pub fb_id: u32,
-    pub buf_kind: u32,
-    pub res_handle: u32,
-    pub width: u32,
-    pub height: u32,
-    pub fourcc: u32,
-    pub pitch: u32,
-    pub offset: u32,
-    pub modifier: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KmsWireRect {
-    pub x1: i32,
-    pub y1: i32,
-    pub x2: i32,
-    pub y2: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,53 +66,26 @@ pub struct DirtyFbRequest {
     pub rects: Vec<KmsWireRect>,
 }
 
-pub fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-pub fn read_i32(buf: &[u8], off: usize) -> Option<i32> {
-    read_u32(buf, off).map(|v| v as i32)
-}
-
-pub fn read_u64(buf: &[u8], off: usize) -> Option<u64> {
-    let bytes: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
-    Some(u64::from_le_bytes(bytes))
-}
-
 pub fn decode_header(pkt: &[u8]) -> Option<(KmsHeader, &[u8])> {
-    if pkt.len() < KMS_WIRE_HEADER_SIZE {
-        return None;
-    }
-    let hdr = KmsHeader {
-        op: read_u32(pkt, 0)?,
-        req_id: read_u32(pkt, 4)?,
-        flags: read_u32(pkt, 8)?,
-        payload_len: read_u32(pkt, 12)?,
-    };
-    let end = KMS_WIRE_HEADER_SIZE.checked_add(hdr.payload_len as usize)?;
-    let payload = pkt.get(KMS_WIRE_HEADER_SIZE..end)?;
+    let (hdr, rest) = KmsHeader::read_from_prefix(pkt).ok()?;
+    let payload = rest.get(..hdr.payload_len as usize)?;
     Some((hdr, payload))
 }
 
 pub fn encode_packet(op: u32, req_id: u32, flags: u32, payload: &[u8]) -> Vec<u8> {
+    let hdr = KmsHeader {
+        op,
+        req_id,
+        flags,
+        payload_len: payload.len() as u32,
+    };
     let mut out = Vec::with_capacity(KMS_WIRE_HEADER_SIZE + payload.len());
-    out.extend_from_slice(&op.to_le_bytes());
-    out.extend_from_slice(&req_id.to_le_bytes());
-    out.extend_from_slice(&flags.to_le_bytes());
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(hdr.as_bytes());
     out.extend_from_slice(payload);
     out
 }
 
 pub fn encode_display_info_payload(info: &KmsDisplayInfo) -> Vec<u8> {
-    let mut out = Vec::with_capacity(KMS_WIRE_DISPLAY_INFO_HDR + info.formats.len() * 4);
-    out.extend_from_slice(&info.width.to_le_bytes());
-    out.extend_from_slice(&info.height.to_le_bytes());
-    out.extend_from_slice(&info.refresh_mhz.to_le_bytes());
-    out.extend_from_slice(&info.mm_width.to_le_bytes());
-    out.extend_from_slice(&info.mm_height.to_le_bytes());
-    out.extend_from_slice(&info.generation.to_le_bytes());
     let mut flags = 0u32;
     if info.attached {
         flags |= KMS_DISPLAY_FLAG_ATTACHED;
@@ -145,11 +93,19 @@ pub fn encode_display_info_payload(info: &KmsDisplayInfo) -> Vec<u8> {
     if info.output_manager_active {
         flags |= KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE;
     }
-    out.extend_from_slice(&flags.to_le_bytes());
-    out.extend_from_slice(&(info.formats.len() as u32).to_le_bytes());
-    for &fourcc in &info.formats {
-        out.extend_from_slice(&fourcc.to_le_bytes());
-    }
+    let hdr = KmsDisplayInfoHeader {
+        width: info.width,
+        height: info.height,
+        refresh_mhz: info.refresh_mhz,
+        mm_width: info.mm_width,
+        mm_height: info.mm_height,
+        generation: info.generation,
+        flags,
+        num_formats: info.formats.len() as u32,
+    };
+    let mut out = Vec::with_capacity(KMS_WIRE_DISPLAY_INFO_HDR + info.formats.len() * 4);
+    out.extend_from_slice(hdr.as_bytes());
+    out.extend_from_slice(info.formats.as_bytes());
     out
 }
 
@@ -159,133 +115,98 @@ pub fn encode_event_display_changed(info: &KmsDisplayInfo) -> Vec<u8> {
 }
 
 pub fn encode_event_flip_complete(commit_id: u64, seq: u64, ts_ns: i64) -> Vec<u8> {
-    let mut payload = [0u8; KMS_WIRE_FLIP_EVENT_SIZE];
-    payload[0..8].copy_from_slice(&commit_id.to_le_bytes());
-    payload[8..16].copy_from_slice(&seq.to_le_bytes());
-    payload[16..24].copy_from_slice(&ts_ns.to_le_bytes());
-    encode_packet(KMS_EVENT_FLIP_COMPLETE, 0, 0, &payload)
+    let ev = KmsFlipCompleteEvent {
+        commit_id,
+        seq,
+        ts_ns,
+    };
+    encode_packet(KMS_EVENT_FLIP_COMPLETE, 0, 0, ev.as_bytes())
 }
 
 pub fn encode_event_vblank(seq: u64, ts_ns: i64) -> Vec<u8> {
-    let mut payload = [0u8; KMS_WIRE_VBLANK_EVENT_SIZE];
-    payload[0..8].copy_from_slice(&seq.to_le_bytes());
-    payload[8..16].copy_from_slice(&ts_ns.to_le_bytes());
-    encode_packet(KMS_EVENT_VBLANK, 0, 0, &payload)
+    let ev = KmsVBlankEvent { seq, ts_ns };
+    encode_packet(KMS_EVENT_VBLANK, 0, 0, ev.as_bytes())
 }
 
 pub fn decode_add_fb(payload: &[u8]) -> Option<AddFbRequest> {
-    if payload.len() < KMS_WIRE_ADD_FB_SIZE {
-        return None;
-    }
-    Some(AddFbRequest {
-        fb_id: read_u32(payload, 0)?,
-        buf_kind: read_u32(payload, 4)?,
-        res_handle: read_u32(payload, 8)?,
-        width: read_u32(payload, 12)?,
-        height: read_u32(payload, 16)?,
-        fourcc: read_u32(payload, 20)?,
-        pitch: read_u32(payload, 24)?,
-        offset: read_u32(payload, 28)?,
-        modifier: read_u64(payload, 32)?,
-    })
+    let (req, _) = AddFbRequest::read_from_prefix(payload).ok()?;
+    Some(req)
 }
 
 pub fn decode_rm_fb(payload: &[u8]) -> Option<u32> {
-    read_u32(payload, 0)
+    let (fb_id, _) = u32::read_from_prefix(payload).ok()?;
+    Some(fb_id)
 }
 
 pub fn decode_wait_vblank(payload: &[u8]) -> Option<u64> {
-    read_u64(payload, 0)
+    let (target_seq, _) = u64::read_from_prefix(payload).ok()?;
+    Some(target_seq)
 }
 
 pub fn decode_atomic_commit(payload: &[u8]) -> Option<AtomicCommitRequest> {
-    if payload.len() < KMS_WIRE_COMMIT_HDR {
-        return None;
-    }
-    let commit_id = read_u64(payload, 0)?;
-    let active = read_u32(payload, 8)? != 0;
-    let flags = read_u32(payload, 12)?;
-    let num_planes = read_u32(payload, 16)? as usize;
-    let total_rects = read_u32(payload, 20)? as usize;
+    let (hdr, rest) = KmsCommitHeader::read_from_prefix(payload).ok()?;
+    let num_planes = hdr.num_planes as usize;
+    let total_rects = hdr.total_rects as usize;
     if num_planes > KMS_NUM_PLANES || total_rects > KMS_WIRE_MAX_RECTS {
         return None;
     }
-    let rects_base =
-        KMS_WIRE_COMMIT_HDR.checked_add(num_planes.checked_mul(KMS_WIRE_PLANE_SIZE)?)?;
-    let total_len = rects_base.checked_add(total_rects.checked_mul(KMS_WIRE_RECT_SIZE)?)?;
-    if payload.len() < total_len {
-        return None;
-    }
+    let planes_bytes = num_planes.checked_mul(KMS_WIRE_PLANE_SIZE)?;
+    let rects_bytes = total_rects.checked_mul(KMS_WIRE_RECT_SIZE)?;
+    let (mut plane_buf, after_planes) = rest.split_at_checked(planes_bytes)?;
+    let mut rect_buf = after_planes.get(..rects_bytes)?;
 
     let mut planes = Vec::with_capacity(num_planes);
-    let mut rect_cursor = rects_base;
-    let mut rect_count_sum = 0usize;
-    for i in 0..num_planes {
-        let off = KMS_WIRE_COMMIT_HDR + i * KMS_WIRE_PLANE_SIZE;
-        let damage_count = read_u32(payload, off + 60)? as usize;
-        rect_count_sum = rect_count_sum.checked_add(damage_count)?;
-        if rect_count_sum > total_rects {
-            return None;
-        }
+    for _ in 0..num_planes {
+        let (p, next_planes) = KmsPlane::read_from_prefix(plane_buf).ok()?;
+        plane_buf = next_planes;
+        let damage_count = p.damage_count as usize;
         let mut damage = Vec::with_capacity(damage_count);
         for _ in 0..damage_count {
-            damage.push(KmsWireRect {
-                x1: read_i32(payload, rect_cursor)?,
-                y1: read_i32(payload, rect_cursor + 4)?,
-                x2: read_i32(payload, rect_cursor + 8)?,
-                y2: read_i32(payload, rect_cursor + 12)?,
-            });
-            rect_cursor += KMS_WIRE_RECT_SIZE;
+            let (rect, next_rects) = KmsWireRect::read_from_prefix(rect_buf).ok()?;
+            rect_buf = next_rects;
+            damage.push(rect);
         }
         planes.push(KmsWirePlane {
-            plane_idx: read_u32(payload, off)?,
-            fb_id: read_u32(payload, off + 4)?,
-            src_x: read_u32(payload, off + 8)?,
-            src_y: read_u32(payload, off + 12)?,
-            src_w: read_u32(payload, off + 16)?,
-            src_h: read_u32(payload, off + 20)?,
-            crtc_x: read_i32(payload, off + 24)?,
-            crtc_y: read_i32(payload, off + 28)?,
-            crtc_w: read_u32(payload, off + 32)?,
-            crtc_h: read_u32(payload, off + 36)?,
-            hotspot_x: read_i32(payload, off + 40)?,
-            hotspot_y: read_i32(payload, off + 44)?,
-            alpha: read_u32(payload, off + 48)?,
-            blend_mode: read_u32(payload, off + 52)?,
-            fence_idx: read_i32(payload, off + 56)?,
+            plane_idx: p.plane_idx,
+            fb_id: p.fb_id,
+            src_x: p.src_x,
+            src_y: p.src_y,
+            src_w: p.src_w,
+            src_h: p.src_h,
+            crtc_x: p.crtc_x,
+            crtc_y: p.crtc_y,
+            crtc_w: p.crtc_w,
+            crtc_h: p.crtc_h,
+            hotspot_x: p.hotspot_x,
+            hotspot_y: p.hotspot_y,
+            alpha: p.alpha,
+            blend_mode: p.blend_mode,
+            fence_idx: p.fence_idx,
             damage,
         });
     }
     Some(AtomicCommitRequest {
-        commit_id,
-        active,
-        flags,
+        commit_id: hdr.commit_id,
+        active: hdr.active != 0,
+        flags: hdr.flags,
         planes,
     })
 }
 
 pub fn decode_dirty_fb(payload: &[u8]) -> Option<DirtyFbRequest> {
-    if payload.len() < KMS_WIRE_DIRTY_FB_HDR {
-        return None;
-    }
-    let fb_id = read_u32(payload, 0)?;
-    let num_rects = read_u32(payload, 4)? as usize;
+    let (hdr, mut rest) = KmsDirtyFbHeader::read_from_prefix(payload).ok()?;
+    let num_rects = hdr.num_rects as usize;
     if num_rects > KMS_WIRE_MAX_RECTS {
         return None;
     }
-    let needed = KMS_WIRE_DIRTY_FB_HDR.checked_add(num_rects.checked_mul(KMS_WIRE_RECT_SIZE)?)?;
-    if payload.len() < needed {
-        return None;
-    }
     let mut rects = Vec::with_capacity(num_rects);
-    for i in 0..num_rects {
-        let off = KMS_WIRE_DIRTY_FB_HDR + i * KMS_WIRE_RECT_SIZE;
-        rects.push(KmsWireRect {
-            x1: read_i32(payload, off)?,
-            y1: read_i32(payload, off + 4)?,
-            x2: read_i32(payload, off + 8)?,
-            y2: read_i32(payload, off + 12)?,
-        });
+    for _ in 0..num_rects {
+        let (rect, next) = KmsWireRect::read_from_prefix(rest).ok()?;
+        rest = next;
+        rects.push(rect);
     }
-    Some(DirtyFbRequest { fb_id, rects })
+    Some(DirtyFbRequest {
+        fb_id: hdr.fb_id,
+        rects,
+    })
 }

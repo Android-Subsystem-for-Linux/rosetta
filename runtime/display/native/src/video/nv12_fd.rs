@@ -1,27 +1,13 @@
 //! Zero-staging `MAP_SHARED` NV12 frame writer targeting kernel-sealed capture `memfd` descriptors.
 
-use std::ffi::c_void;
 use std::os::fd::BorrowedFd;
-use std::ptr::{NonNull, null_mut};
 
 use rustix::fs::fstat;
-use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+use rustix::mm::ProtFlags;
 
 use crate::pixel::PixelRect;
+use crate::util::RawMmap;
 use asl_libyuv::{CropRect, YuvPlane, android420_to_nv12_ptr};
-
-struct MunmapGuard {
-    ptr: NonNull<c_void>,
-    len: usize,
-}
-
-impl Drop for MunmapGuard {
-    fn drop(&mut self) {
-        // SAFETY: `self.ptr` and `self.len` come from a matching successful `rustix::mm::mmap`
-        // call in `write_nv12_to_sealed_fd` and are unmapped exactly once here.
-        let _ = unsafe { munmap(self.ptr.as_ptr(), self.len) };
-    }
-}
 
 /// Validates that `dst_fd` is large enough (and kernel-sealed against shrinking on Linux/Android),
 /// maps `dst_fd` via `MAP_SHARED`, and writes contiguous NV12 bytes directly through a raw pointer
@@ -82,20 +68,15 @@ pub unsafe fn write_nv12_to_sealed_fd(
 
     // SAFETY: `dst_fd` is verified to have at least `total` bytes (and `F_SEAL_SHRINK` on
     // Linux/Android prevents concurrent truncation / `SIGBUS`); the returned pointer is unmapped
-    // by `MunmapGuard` before this function exits.
-    let raw = unsafe {
-        mmap(
-            null_mut(),
+    // by `RawMmap` before this function exits.
+    let guard = unsafe {
+        RawMmap::map_shared(
+            dst_fd,
             total,
             ProtFlags::READ | ProtFlags::WRITE,
-            MapFlags::SHARED,
-            dst_fd,
-            0,
+            "capture fd",
         )
-    }
-    .map_err(|e| format!("mmap capture fd ({total} bytes) failed: {e}"))?;
-    let ptr = NonNull::new(raw).ok_or_else(|| "mmap capture fd returned null".to_string())?;
-    let guard = MunmapGuard { ptr, len: total };
+    }?;
 
     let yuv_crop = CropRect {
         x: crop.x,
@@ -103,10 +84,10 @@ pub unsafe fn write_nv12_to_sealed_fd(
         width: crop.width,
         height: crop.height,
     };
-    // SAFETY: `guard.ptr` points to `total` valid writable `MAP_SHARED` bytes backed by the
+    // SAFETY: `guard.as_ptr()` points to `total` valid writable `MAP_SHARED` bytes backed by the
     // shrink-sealed `dst_fd`; caller upholds source-plane preconditions and non-aliasing.
     unsafe {
-        android420_to_nv12_ptr(y, u, v, yuv_crop, guard.ptr.as_ptr().cast::<u8>(), total)?;
+        android420_to_nv12_ptr(y, u, v, yuv_crop, guard.as_ptr().cast::<u8>(), total)?;
     }
 
     let stride_y = u32::try_from(crop.width)

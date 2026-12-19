@@ -35,6 +35,7 @@ py_test(
 
 _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
+    "//contracts/abi/agent:sources",
     "//contracts/abi/input:sources",
     "//contracts/abi/kms:sources",
     "//contracts/abi/shim:sources",
@@ -49,6 +50,7 @@ _RUST_2024_TARGETS = [
     "//framework/pulseaudio:rust_srcs",
     "//framework/zstd:rust_srcs",
     "//guest/graphics/agent:rust_srcs",
+    "//guest/graphics/drm-uapi:rust_srcs",
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",
     "//guest/graphics/vaapi:rust_srcs",
@@ -59,6 +61,7 @@ _RUST_2024_TARGETS = [
     "//runtime/core/shim:rust_srcs",
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
+    "//tools/rust-build-support:rust_srcs",
     "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
@@ -107,6 +110,7 @@ _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
     "//framework/oboe:cpp_srcs",
     "//framework/pulseaudio:cpp_srcs",
+    "//guest/graphics/drm-uapi:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
     "//guest/graphics/vaapi:cpp_srcs",
     "//guest/xta64:cpp_srcs",

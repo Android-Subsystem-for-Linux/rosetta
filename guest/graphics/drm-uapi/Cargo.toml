@@ -1,0 +1,24 @@
+[package]
+name = "asl-drm-uapi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_drm_uapi"
+
+[features]
+default = []
+linux-uapi = ["dep:bindgen", "dep:rust-build-support"]
+
+[dependencies]
+asl-abi-kms = { path = "../../../contracts/abi/kms" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "mm"] }
+
+[build-dependencies]
+bindgen = { version = "0.73", optional = true }
+rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"], optional = true }

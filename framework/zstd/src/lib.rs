@@ -4,7 +4,6 @@
 use std::{
     cell::RefCell,
     ffi::{CStr, c_int},
-    fmt,
     ptr::NonNull,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -36,7 +35,8 @@ mod dict_sys {
 
 static NEXT_DICT_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct ZstdError {
     message: &'static str,
 }
@@ -71,14 +71,6 @@ impl ZstdError {
         Self { message }
     }
 }
-
-impl fmt::Display for ZstdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
-    }
-}
-
-impl std::error::Error for ZstdError {}
 
 fn check(code: usize) -> Result<usize, ZstdError> {
     // SAFETY: `ZSTD_isError` 是无副作用纯函数，接受任意 `size_t`。

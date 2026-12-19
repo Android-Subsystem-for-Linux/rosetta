@@ -2,7 +2,7 @@
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
 use std::ffi::{c_char, c_int, c_void};
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 
 use log::warn;
 use magma_gpu::util::{
@@ -11,6 +11,8 @@ use magma_gpu::util::{
 };
 use ndk::hardware_buffer::HardwareBufferDesc;
 use ndk::hardware_buffer_format::HardwareBufferFormat;
+use rustix::fs::{SeekFrom, seek};
+use rustix::io::fcntl_dupfd_cloexec;
 
 #[allow(
     non_camel_case_types,
@@ -448,15 +450,9 @@ fn ahb_to_dmabuf_fd(ahb: *mut c_void, expected_size: u64) -> Result<OwnedFd, Str
 
     // SAFETY: `primary_fd` is a valid borrowed FD from `nh->data[0..numFds]`; duplicate it without
     // closing the borrowed descriptor so `ahb_guard` can release cleanly on return.
-    let dup_fd = unsafe { libc::fcntl(primary_fd, libc::F_DUPFD_CLOEXEC, 0) };
-    if dup_fd < 0 {
-        return Err(format!(
-            "fcntl(F_DUPFD_CLOEXEC) failed for AHB DMA-BUF fd {primary_fd}: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: `dup_fd` is a newly duplicated file descriptor owned by the caller.
-    Ok(unsafe { OwnedFd::from_raw_fd(dup_fd) })
+    let borrowed = unsafe { BorrowedFd::borrow_raw(primary_fd) };
+    fcntl_dupfd_cloexec(borrowed, 0)
+        .map_err(|e| format!("fcntl(F_DUPFD_CLOEXEC) failed for AHB DMA-BUF fd {primary_fd}: {e}"))
 }
 
 fn probe_dmabuf_size(fd: c_int) -> Option<u64> {
@@ -464,19 +460,12 @@ fn probe_dmabuf_size(fd: c_int) -> Option<u64> {
     if !target.to_string_lossy().contains("dmabuf") {
         return None;
     }
-    // SAFETY: `fd` is a valid DMA-BUF descriptor; `SEEK_END` queries its byte length without
-    // triggering `DMA_BUF_IOCTL_SYNC` CPU cache maintenance.
-    let size = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
-    if size <= 0 {
-        if size == 0 {
-            // SAFETY: Restores the file offset to 0 on the same valid descriptor.
-            let _ = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
-        }
-        return None;
-    }
-    // SAFETY: Restores the file offset to 0 on the same valid descriptor.
-    let _ = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
-    Some(size as u64)
+    // SAFETY: `fd` is a valid DMA-BUF descriptor; `SeekFrom::End(0)` queries its byte length
+    // without triggering `DMA_BUF_IOCTL_SYNC` CPU cache maintenance.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let size = seek(borrowed, SeekFrom::End(0)).ok()?;
+    let _ = seek(borrowed, SeekFrom::Start(0));
+    (size > 0).then_some(size)
 }
 
 impl Drop for GfxstreamRenderer {

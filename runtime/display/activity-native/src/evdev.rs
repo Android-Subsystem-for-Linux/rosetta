@@ -6,9 +6,10 @@ use std::collections::VecDeque;
 
 pub use asl_abi_input::{
     ABS_MAX, DEV_ABS_MOUSE, DEV_IME_COMMIT, DEV_KEYBOARD, DEV_REL_MOUSE, DEV_TOUCH,
-    EVENT_SIZE_BYTES, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, MAX_EVENTS_PER_PACKET,
-    MAX_TOUCH_SLOTS, PACKET_HEADER_BYTES,
+    EVENT_SIZE_BYTES, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, ImeCommitHeader, InputEventWire,
+    InputPacketHeader, MAX_EVENTS_PER_PACKET, MAX_TOUCH_SLOTS, PACKET_HEADER_BYTES,
 };
+use zerocopy::{FromBytes, IntoBytes};
 
 pub const MAX_PENDING_PACKETS: usize = 256;
 pub const WHEEL_HI_RES_STEP: i32 = 120;
@@ -106,11 +107,14 @@ impl EvdevBatch {
         } else {
             (0i64, 0i64)
         };
-        self.buf.extend_from_slice(&sec.to_le_bytes());
-        self.buf.extend_from_slice(&usec.to_le_bytes());
-        self.buf.extend_from_slice(&ev_type.to_le_bytes());
-        self.buf.extend_from_slice(&code.to_le_bytes());
-        self.buf.extend_from_slice(&value.to_le_bytes());
+        let ev = InputEventWire {
+            sec,
+            usec,
+            ev_type,
+            code,
+            value,
+        };
+        self.buf.extend_from_slice(ev.as_bytes());
         self.count += 1;
         self
     }
@@ -147,31 +151,31 @@ impl EvdevBatch {
 /// scroll updates (no key, mouse button, touch tracking-id, or IME state transitions) that can be
 /// safely dropped under `EAGAIN` backpressure without leaving stuck input state.
 pub fn is_droppable_motion_packet(bytes: &[u8]) -> bool {
-    if bytes.len() < PACKET_HEADER_BYTES {
+    let Ok((hdr, mut rest)) = InputPacketHeader::read_from_prefix(bytes) else {
+        return false;
+    };
+    if !matches!(hdr.dev_idx, DEV_TOUCH | DEV_REL_MOUSE | DEV_ABS_MOUSE) {
         return false;
     }
-    let dev_idx = bytes[0];
-    if !matches!(dev_idx, DEV_TOUCH | DEV_REL_MOUSE | DEV_ABS_MOUSE) {
-        return false;
-    }
-    let count = usize::from(bytes[1]);
-    if count == 0 || bytes.len() != PACKET_HEADER_BYTES + count * EVENT_SIZE_BYTES {
+    let count = usize::from(hdr.count);
+    if count == 0 || rest.len() != count * EVENT_SIZE_BYTES {
         return false;
     }
     let mut has_motion = false;
-    for i in 0..count {
-        let off = PACKET_HEADER_BYTES + i * EVENT_SIZE_BYTES;
-        let ev_type = u16::from_le_bytes([bytes[off + 16], bytes[off + 17]]);
-        let code = u16::from_le_bytes([bytes[off + 18], bytes[off + 19]]);
-        match ev_type {
+    for _ in 0..count {
+        let Ok((ev, next)) = InputEventWire::read_from_prefix(rest) else {
+            return false;
+        };
+        rest = next;
+        match ev.ev_type {
             EV_SYN => {}
-            EV_REL => match code {
+            EV_REL => match ev.code {
                 REL_X | REL_Y | REL_WHEEL | REL_HWHEEL | REL_WHEEL_HI_RES | REL_HWHEEL_HI_RES => {
                     has_motion = true;
                 }
                 _ => return false,
             },
-            EV_ABS => match code {
+            EV_ABS => match ev.code {
                 ABS_X | ABS_Y | ABS_MT_SLOT | ABS_MT_POSITION_X | ABS_MT_POSITION_Y => {
                     has_motion = true;
                 }
@@ -302,17 +306,21 @@ pub fn encode_ime_commit_packet(
     delete_before: i32,
     delete_after: i32,
 ) -> Vec<u8> {
-    let flags = if clear_preedit {
-        IME_FLAG_CLEAR_PREEDIT
-    } else {
-        0
+    let hdr = ImeCommitHeader {
+        dev_idx: DEV_IME_COMMIT,
+        flags: if clear_preedit {
+            IME_FLAG_CLEAR_PREEDIT
+        } else {
+            0
+        },
+        reserved: [0; 2],
+        delete_before: delete_before.max(0),
+        delete_after: delete_after.max(0),
+        preedit_len: preedit.len() as u32,
+        commit_len: commit.len() as u32,
     };
     let mut pkt = Vec::with_capacity(IME_HEADER_BYTES + preedit.len() + commit.len());
-    pkt.extend_from_slice(&[DEV_IME_COMMIT, flags, 0, 0]);
-    pkt.extend_from_slice(&delete_before.max(0).to_le_bytes());
-    pkt.extend_from_slice(&delete_after.max(0).to_le_bytes());
-    pkt.extend_from_slice(&(preedit.len() as u32).to_le_bytes());
-    pkt.extend_from_slice(&(commit.len() as u32).to_le_bytes());
+    pkt.extend_from_slice(hdr.as_bytes());
     pkt.extend_from_slice(preedit.as_bytes());
     pkt.extend_from_slice(commit.as_bytes());
     pkt

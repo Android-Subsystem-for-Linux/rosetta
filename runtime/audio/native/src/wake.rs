@@ -1,16 +1,23 @@
 //! MPSC `eventfd` wakeup primitive using a Dekker `SeqCst` protocol to eliminate both lost
 //! wakeups and spin loops across `asl-sink`, Oboe callbacks, and PA core hooks.
 
+#![forbid(unsafe_code)]
+
 use std::{
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::OwnedFd,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(feature = "pulse-server")]
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 #[cfg(test)]
 use std::time::{Duration, Instant};
+
+use rustix::event::{EventfdFlags, eventfd};
+#[cfg(any(test, feature = "pulse-server"))]
+use rustix::io::read;
+use rustix::io::write;
 
 pub(crate) struct WakeEvent {
     fd: OwnedFd,
@@ -20,13 +27,8 @@ pub(crate) struct WakeEvent {
 
 impl WakeEvent {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: `eventfd` accepts plain integer flags and returns a new owned fd or -1.
-        let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `raw` is a newly opened valid file descriptor exclusively owned by `Self`.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let fd =
+            eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).map_err(io::Error::from)?;
         Ok(Self {
             fd,
             waiting: AtomicBool::new(false),
@@ -48,16 +50,7 @@ impl WakeEvent {
     /// Wakes the sleeping sink poll if it is currently blocked (MPSC, lock-free, real-time safe).
     pub(crate) fn signal(&self) {
         if !self.signaled.swap(true, Ordering::SeqCst) && self.waiting.load(Ordering::SeqCst) {
-            let one: u64 = 1;
-            // SAFETY: `self.fd` stays open for the lifetime of `WakeEvent`, and `one` matches the
-            // 8-byte `eventfd(2)` write contract.
-            let _ = unsafe {
-                libc::write(
-                    self.fd.as_raw_fd(),
-                    (&raw const one).cast::<libc::c_void>(),
-                    size_of::<u64>(),
-                )
-            };
+            let _ = write(&self.fd, &1u64.to_ne_bytes());
         }
     }
 
@@ -84,19 +77,14 @@ impl WakeEvent {
 
     #[cfg(any(test, feature = "pulse-server"))]
     fn drain(&self) {
-        let mut count: u64 = 0;
-        // SAFETY: `self.fd` is a live non-blocking `eventfd`; `count` is an 8-byte output buffer.
-        let _ = unsafe {
-            libc::read(
-                self.fd.as_raw_fd(),
-                (&raw mut count).cast::<libc::c_void>(),
-                size_of::<u64>(),
-            )
-        };
+        let mut count = [0u8; size_of::<u64>()];
+        let _ = read(&self.fd, &mut count);
     }
 
     #[cfg(test)]
     pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
         if self.before_poll() {
             self.drain();
             return true;
@@ -111,22 +99,23 @@ impl WakeEvent {
                 self.after_poll(false);
                 return false;
             }
-            let ms = i32::try_from(remaining.as_millis())
-                .unwrap_or(i32::MAX)
-                .max(1);
-            let mut pfd = libc::pollfd {
-                fd: self.fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
+            let ts = Timespec {
+                tv_sec: remaining.as_secs() as _,
+                tv_nsec: remaining.subsec_nanos() as _,
             };
-            // SAFETY: `pfd` points to one valid `pollfd` struct with a live fd.
-            let rc = unsafe { libc::poll(&raw mut pfd, 1, ms) };
-            if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
+            let mut pfds = [PollFd::new(&self.fd, PollFlags::IN)];
+            match poll(&mut pfds, Some(&ts)) {
+                Err(rustix::io::Errno::INTR) => {}
+                Ok(n) => {
+                    let readable = n > 0 && pfds[0].revents().contains(PollFlags::IN);
+                    self.after_poll(readable);
+                    return readable;
+                }
+                Err(_) => {
+                    self.after_poll(false);
+                    return false;
+                }
             }
-            let readable = rc > 0 && (pfd.revents & libc::POLLIN) != 0;
-            self.after_poll(readable);
-            return readable;
         }
     }
 }

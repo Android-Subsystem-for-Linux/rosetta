@@ -3,11 +3,15 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_uint};
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
+
+use crate::kms::fence::wait_fd_bounded;
+use crate::util::MutexUnpoisonExt;
 
 use super::ahb_2d::OwnedAhb;
 use asl_ndk_compat::egl::*;
@@ -121,17 +125,7 @@ fn create_offscreen_target(
     })
 }
 
-fn poll_sync_fd_cpu(fd: BorrowedFd<'_>) {
-    let mut pfds = [rustix::event::PollFd::new(
-        &fd,
-        rustix::event::PollFlags::IN,
-    )];
-    let timeout = rustix::event::Timespec {
-        tv_sec: 0,
-        tv_nsec: 500_000_000,
-    };
-    let _ = rustix::event::poll(&mut pfds, Some(&timeout));
-}
+const FENCE_CPU_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn wait_release_fence(api: &EglApi, display: EglDisplay, has_native_fence: bool, fence: OwnedFd) {
     wait_acquire_fence_on_gpu(api, display, has_native_fence, fence);
@@ -186,11 +180,7 @@ impl OffscreenRing {
         let idx = self.next_idx;
         self.next_idx = (self.next_idx + 1) % self.targets.len();
         let target = &self.targets[idx];
-        let prev_fence = target
-            .release_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let prev_fence = target.release_fence.lock_unpoison().take();
         if let Some(fence) = prev_fence {
             wait_release_fence(api, display, has_native_fence, fence);
         }
@@ -242,11 +232,6 @@ pub struct ShaderProgram {
     pub u_alpha: c_int,
 }
 
-pub fn egl_err() -> EglInt {
-    // SAFETY: `eglGetError` has no preconditions.
-    unsafe { eglGetError() }
-}
-
 pub fn has_egl_extension(display: EglDisplay, ext: &str) -> bool {
     // SAFETY: `display` is initialized.
     let ptr = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
@@ -256,47 +241,6 @@ pub fn has_egl_extension(display: EglDisplay, ext: &str) -> bool {
     // SAFETY: `eglQueryString` returns a static NUL-terminated string.
     let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy();
     s.split_whitespace().any(|tok| tok == ext)
-}
-
-pub fn choose_egl_config(display: EglDisplay) -> Result<EglConfig, String> {
-    let attrs = [
-        EGL_RED_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_ALPHA_SIZE,
-        8,
-        EGL_SURFACE_TYPE,
-        EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES3_BIT,
-        EGL_NONE,
-    ];
-    let mut cfg: EglConfig = std::ptr::null_mut();
-    let mut count: EglInt = 0;
-    // SAFETY: Querying 1 matching EGL config.
-    if unsafe { eglChooseConfig(display, attrs.as_ptr(), &mut cfg, 1, &mut count) } != EGL_FALSE
-        && count > 0
-    {
-        return Ok(cfg);
-    }
-    Err(format!("eglChooseConfig failed (err=0x{:x})", egl_err()))
-}
-
-pub fn create_egl_context(display: EglDisplay, config: EglConfig) -> Result<EglContext, String> {
-    let attrs = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
-    // SAFETY: Creating standalone GLES 3 context on initialized `display`.
-    let ctx = unsafe { eglCreateContext(display, config, EGL_NO_CONTEXT, attrs.as_ptr()) };
-    if ctx != EGL_NO_CONTEXT {
-        Ok(ctx)
-    } else {
-        Err(format!(
-            "eglCreateContext(ES3) failed (err=0x{:x})",
-            egl_err()
-        ))
-    }
 }
 
 pub fn create_egl_image_for_ahb(
@@ -336,7 +280,7 @@ pub fn wait_acquire_fence_on_gpu(
     fence: OwnedFd,
 ) {
     if !has_native_fence {
-        poll_sync_fd_cpu(fence.as_fd());
+        wait_fd_bounded(fence.as_fd(), FENCE_CPU_WAIT_TIMEOUT);
         return;
     }
     let (Some(create_sync), Some(wait_sync), Some(destroy_sync)) = (
@@ -344,7 +288,7 @@ pub fn wait_acquire_fence_on_gpu(
         api.egl_wait_sync_khr,
         api.egl_destroy_sync_khr,
     ) else {
-        poll_sync_fd_cpu(fence.as_fd());
+        wait_fd_bounded(fence.as_fd(), FENCE_CPU_WAIT_TIMEOUT);
         return;
     };
     let raw_fd = fence.into_raw_fd();
@@ -354,7 +298,7 @@ pub fn wait_acquire_fence_on_gpu(
     if sync == EGL_NO_SYNC_KHR {
         // SAFETY: EGL did not adopt `raw_fd` on error; fall back to CPU wait and close it.
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-        poll_sync_fd_cpu(owned.as_fd());
+        wait_fd_bounded(owned.as_fd(), FENCE_CPU_WAIT_TIMEOUT);
         return;
     }
     // SAFETY: Enqueueing GPU-side wait and immediately deleting client handle.

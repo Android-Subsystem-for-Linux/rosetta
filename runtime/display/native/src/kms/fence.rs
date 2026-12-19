@@ -12,9 +12,8 @@ use std::time::{Duration, Instant};
 use log::warn;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 
-use crate::syncobj_registry::poll_fd_ready;
+use crate::seqpacket::register_fd;
 
 pub enum AcquireFence {
     SyncFile(OwnedFd),
@@ -32,35 +31,35 @@ pub fn classify_acquire_fence(fd: OwnedFd) -> AcquireFence {
 /// Returns `true` iff `fd` is a real Linux kernel `sync_file` FD (`SYNC_IOC_FILE_INFO`),
 /// safe to hand directly to Android SurfaceFlinger or EGL native fence sync.
 pub fn is_sync_file_fd(fd: BorrowedFd<'_>) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(target_os = "android", feature = "android-display"))]
     {
-        use std::os::fd::AsRawFd;
-        // _IOWR('>', 4, struct sync_file_info) — struct sync_file_info is 56 bytes on 64-bit Linux.
-        const SYNC_IOC_FILE_INFO: libc::Ioctl = 0xC038_3E04u32 as libc::Ioctl;
-        #[repr(C)]
-        struct SyncFileInfo {
-            name: [u8; 32],
-            status: i32,
-            flags: u32,
-            num_fences: u32,
-            pad: u32,
-            sync_fence_info: u64,
-        }
-        let mut info = SyncFileInfo {
-            name: [0; 32],
-            status: 0,
-            flags: 0,
-            num_fences: 0,
-            pad: 0,
-            sync_fence_info: 0,
-        };
-        // SAFETY: `fd` is a valid open descriptor and `info` matches Linux `struct sync_file_info`.
-        unsafe { libc::ioctl(fd.as_raw_fd(), SYNC_IOC_FILE_INFO, &mut info) == 0 }
+        asl_ndk_compat::sync_file::is_sync_file_fd(fd)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(all(target_os = "android", feature = "android-display")))]
     {
         let _ = fd;
         false
+    }
+}
+
+/// Non-blocking `poll(0)` check for whether a fence/eventfd is already signaled.
+pub fn poll_fd_ready(fd: BorrowedFd<'_>) -> bool {
+    let mut pfds = [PollFd::new(&fd, PollFlags::IN)];
+    let zero = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    loop {
+        match poll(&mut pfds, Some(&zero)) {
+            Ok(n) => {
+                return n > 0
+                    && pfds[0]
+                        .revents()
+                        .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -70,9 +69,7 @@ pub async fn wait_eventfds_async(fds: Vec<OwnedFd>) {
         if poll_fd_ready(fd.as_fd()) {
             continue;
         }
-        // SAFETY: `fd` is a valid `OwnedFd` exclusively held by `AsyncFd` until dropped at the end
-        // of this loop iteration; we only wait for readiness and never read/mutate its state.
-        let async_fd = match unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) } {
+        let async_fd = match register_fd(fd, Interest::READABLE) {
             Ok(afd) => afd,
             Err(err) => {
                 warn!("kms fence AsyncFd registration failed: {err}");
@@ -100,43 +97,18 @@ pub fn merge_sync_fds(first: OwnedFd, second: OwnedFd) -> OwnedFd {
     if poll_fd_ready(second.as_fd()) {
         return first;
     }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(target_os = "android", feature = "android-display"))]
+    if let Some(merged) =
+        asl_ndk_compat::sync_file::merge_sync_file_fds(first.as_fd(), second.as_fd(), b"asl-video")
     {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        // _IOWR('>', 3, struct sync_merge_data) — struct sync_merge_data is 48 bytes on Linux.
-        const SYNC_IOC_MERGE: libc::Ioctl = 0xC030_3E03u32 as libc::Ioctl;
-        #[repr(C)]
-        struct SyncMergeData {
-            name: [u8; 32],
-            fd2: i32,
-            fence: i32,
-            flags: u32,
-            pad: u32,
-        }
-        const _: () = assert!(std::mem::size_of::<SyncMergeData>() == 48);
-
-        let mut name = [0u8; 32];
-        name[..9].copy_from_slice(b"asl-video");
-        let mut data = SyncMergeData {
-            name,
-            fd2: second.as_raw_fd(),
-            fence: -1,
-            flags: 0,
-            pad: 0,
-        };
-        // SAFETY: `first` and `second` are valid open FDs and `data` matches Linux UAPI
-        // `struct sync_merge_data`.
-        let rc = unsafe { libc::ioctl(first.as_raw_fd(), SYNC_IOC_MERGE, &mut data) };
-        if rc == 0 && data.fence >= 0 {
-            // SAFETY: `SYNC_IOC_MERGE` created a new owned file descriptor in `data.fence`.
-            return unsafe { OwnedFd::from_raw_fd(data.fence) };
-        }
+        return merged;
     }
     wait_fd_bounded(first.as_fd(), Duration::from_millis(2_000));
     second
 }
 
-fn wait_fd_bounded(fd: BorrowedFd<'_>, timeout: Duration) {
+/// Waits up to `timeout` for `fd` to become readable (`POLLIN`), retrying across `EINTR`.
+pub fn wait_fd_bounded(fd: BorrowedFd<'_>, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -155,22 +127,19 @@ fn wait_fd_bounded(fd: BorrowedFd<'_>, timeout: Duration) {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::pipe::pipe;
 
-    use super::merge_sync_fds;
+    use super::{merge_sync_fds, poll_fd_ready};
 
     fn make_pipe() -> (OwnedFd, OwnedFd) {
-        let mut fds = [-1 as libc::c_int; 2];
-        // SAFETY: `fds` is a valid 2-element array for `pipe`.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        // SAFETY: Both descriptors are newly created by `pipe`.
-        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+        pipe().expect("pipe")
     }
 
     fn write_end_sees_reader_closed(write_fd: &OwnedFd) -> bool {
@@ -232,6 +201,6 @@ mod tests {
         assert_eq!(merged.as_raw_fd(), r2_raw);
         let w1 = handle.join().expect("signal thread");
         assert!(write_end_sees_reader_closed(&w1));
-        assert!(!crate::syncobj_registry::poll_fd_ready(merged.as_fd()));
+        assert!(!poll_fd_ready(merged.as_fd()));
     }
 }

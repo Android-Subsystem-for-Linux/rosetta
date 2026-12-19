@@ -51,6 +51,7 @@ cargo_build_script(
     rundir = ".",
     tags = ["manual"],
     deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
         "@crates//:bindgen",
         "@crates//:cxx-build",
         "@crates//:gl_generator",
@@ -67,9 +68,12 @@ rust_shared_library(
     tags = ["manual"],
     deps = [
         ":build_script",
+        "//contracts/abi/kms:asl_abi_kms",
+        "//guest/graphics/drm-uapi:asl_drm_uapi",
         "@crates//:cxx",
         "@crates//:libc",
         "@crates//:libloading",
+        "@crates//:rustix",
     ],
 )
 
@@ -78,6 +82,7 @@ rust_test(
     srcs = ["src/logic.rs"],
     crate_name = "asl_egl_logic",
     edition = "2024",
+    deps = ["//contracts/abi/kms:asl_abi_kms"],
 )
 
 rust_clippy_test(

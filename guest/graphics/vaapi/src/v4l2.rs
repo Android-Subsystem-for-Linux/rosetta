@@ -1,17 +1,16 @@
 //! V4L2 M2M stateful decoder client over `/dev/video0`.
 
 use crate::sys;
+use asl_drm_uapi::{RawMmap, ioctl_retry};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    fd::{AsRawFd, FromRawFd, OwnedFd},
+    fd::{AsFd, FromRawFd, OwnedFd},
     fs::{Mode, OFlags, open},
     io::Errno,
-    mm::{MapFlags, ProtFlags, mmap, munmap},
+    mm::ProtFlags,
 };
 use std::{
-    ffi::c_void,
     mem::MaybeUninit,
-    ptr::NonNull,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -66,20 +65,8 @@ pub(crate) enum DequeueResult {
 }
 
 struct OutBuf {
-    ptr: NonNull<u8>,
-    length: usize,
+    mapping: RawMmap,
     in_use: bool,
-}
-
-// SAFETY: OutBuf wraps a MAP_SHARED V4L2 output buffer exclusively owned by V4l2Decoder
-// and accessed under the driver Mutex.
-unsafe impl Send for OutBuf {}
-
-impl Drop for OutBuf {
-    fn drop(&mut self) {
-        // SAFETY: `self.ptr` was returned by `mmap` with `self.length` bytes and has not been unmapped.
-        let _ = unsafe { munmap(self.ptr.as_ptr().cast::<c_void>(), self.length) };
-    }
 }
 
 pub(crate) struct V4l2Decoder {
@@ -133,23 +120,13 @@ impl V4l2DecoderHandle {
     }
 }
 
+fn io_err_to_errno(err: &std::io::Error) -> Errno {
+    Errno::from_raw_os_error(err.raw_os_error().unwrap_or(libc::EIO))
+}
+
 fn xioctl<T>(fd: &OwnedFd, req: libc::c_ulong, arg: &mut T) -> Result<(), Errno> {
-    loop {
-        // SAFETY: `fd` is a valid open V4L2 device descriptor and `arg` points to the
-        // kernel-expected struct for `req`.
-        let rc = unsafe { libc::ioctl(fd.as_raw_fd(), req, (arg as *mut T).cast::<c_void>()) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = Errno::from_raw_os_error(
-            std::io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO),
-        );
-        if err != Errno::INTR {
-            return Err(err);
-        }
-    }
+    // SAFETY: `fd` is a valid open V4L2/dma-buf descriptor and `arg` matches the kernel ABI for `req`.
+    unsafe { ioctl_retry(fd.as_fd(), req, arg, false) }.map_err(|err| io_err_to_errno(&err))
 }
 
 pub(crate) fn dmabuf_sync(fd: &OwnedFd, flags: u64) -> Result<(), Errno> {
@@ -330,22 +307,20 @@ impl V4l2Decoder {
             q.m.planes = &mut pl;
             xioctl(fd, sys::ASL_VIDIOC_QUERYBUF, &mut q)?;
             // SAFETY: `pl` was populated by `VIDIOC_QUERYBUF` for `V4L2_MEMORY_MMAP`,
-            // so `pl.m.mem_offset` and `pl.length` describe a valid mmap region on `self.fd`.
+            // so `pl.m.mem_offset` and `pl.length` describe a valid mmap region on `fd`.
             let offset = unsafe { pl.m.mem_offset };
-            let ptr = unsafe {
-                mmap(
-                    std::ptr::null_mut(),
+            // SAFETY: maps the V4L2 driver-allocated output buffer described by `VIDIOC_QUERYBUF`.
+            let mapping = unsafe {
+                RawMmap::map_shared(
+                    fd.as_fd(),
                     pl.length as usize,
                     ProtFlags::READ | ProtFlags::WRITE,
-                    MapFlags::SHARED,
-                    fd,
                     u64::from(offset),
-                )?
-            };
-            let ptr = NonNull::new(ptr.cast::<u8>()).ok_or(Errno::NOMEM)?;
+                )
+            }
+            .map_err(|err| io_err_to_errno(&err))?;
             out_bufs.push(OutBuf {
-                ptr,
-                length: pl.length as usize,
+                mapping,
                 in_use: false,
             });
         }
@@ -461,18 +436,18 @@ impl V4l2Decoder {
         }
         let idx = slot_idx.ok_or(Errno::AGAIN)?;
         let slot = &mut self.out_bufs[idx];
-        if data.len() > slot.length {
+        if data.len() > slot.mapping.len() {
             return Err(Errno::MSGSIZE);
         }
-        // SAFETY: `slot.ptr` is valid for `slot.length >= data.len()` bytes and `slot.in_use` is false.
+        // SAFETY: `slot.mapping` is valid for `slot.mapping.len() >= data.len()` bytes and `slot.in_use` is false.
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), slot.ptr.as_ptr(), data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), slot.mapping.as_u8_ptr(), data.len());
         }
 
         let mut pl: sys::v4l2_plane = zeroed();
         let mut buf: sys::v4l2_buffer = zeroed();
         pl.bytesused = data.len() as u32;
-        pl.length = slot.length as u32;
+        pl.length = slot.mapping.len() as u32;
         buf.index = idx as u32;
         buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
         buf.memory = sys::V4L2_MEMORY_MMAP;

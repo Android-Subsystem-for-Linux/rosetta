@@ -51,6 +51,24 @@ pub const KMS_BLEND_NONE: u32 = 0;
 pub const KMS_BLEND_PREMULTIPLIED: u32 = 1;
 pub const KMS_BLEND_COVERAGE: u32 = 2;
 
+// Shared DRM FourCC pixel format codes and modifiers used across host display and guest graphics.
+pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
+}
+
+pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
+pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
+pub const DRM_FORMAT_XBGR8888: u32 = fourcc(b'X', b'B', b'2', b'4');
+pub const DRM_FORMAT_ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
+pub const DRM_FORMAT_ABGR2101010: u32 = fourcc(b'A', b'B', b'3', b'0');
+pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
+pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
+pub const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
+pub const DRM_FORMAT_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
+
 #[repr(C)]
 #[derive(
     Clone,

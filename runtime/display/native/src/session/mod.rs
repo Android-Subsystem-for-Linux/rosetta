@@ -14,6 +14,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::kms::KmsDisplayConfig;
 use crate::syncobj_registry::SyncobjRegistry;
+use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
 use crate::video::bridge::{NativeVideoCommand, VideoCommandBridge};
 use crate::video::protocol::NativeVideoCodecCap;
 use crate::video::server::{NativeVideoInputMeta, VideoServer};
@@ -151,19 +152,11 @@ impl Drop for NativeDisplaySession {
 
 impl NativeDisplaySession {
     fn running(&self) -> Option<Arc<RunningSession>> {
-        self.inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .cloned()
+        self.inner.read_unpoison().as_ref().cloned()
     }
 
     fn video_server(&self) -> Option<Arc<VideoServer>> {
-        self.video
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .cloned()
+        self.video.read_unpoison().as_ref().cloned()
     }
 }
 
@@ -307,10 +300,7 @@ impl NativeDisplaySession {
         };
         let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
         {
-            let mut last = running
-                .last_config
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = running.last_config.lock_unpoison();
             *last = cfg.clone();
         }
         running.with_kms(|kms| kms.update_configure(cfg.clone(), true));
@@ -325,10 +315,7 @@ impl NativeDisplaySession {
         if let Some(running) = self.running() {
             let resolved = if scale > 0.0 { scale } else { 1.0 };
             let cfg = {
-                let mut last = running
-                    .last_config
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut last = running.last_config.lock_unpoison();
                 last.scale = resolved;
                 last.clone()
             };
@@ -352,10 +339,7 @@ impl NativeDisplaySession {
             let w_mm = phys_width_mm.max(0) as u32;
             let h_mm = phys_height_mm.max(0) as u32;
             let updated_cfg = {
-                let mut last = running
-                    .last_config
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut last = running.last_config.lock_unpoison();
                 let refresh_changed = rmhz >= 1_000 && last.refresh_mhz != rmhz;
                 if refresh_changed {
                     last.refresh_mhz = rmhz;
@@ -405,10 +389,7 @@ impl NativeDisplaySession {
         let Some(running) = self.running() else {
             return Err(DisplayError::msg("display session is closed"));
         };
-        let guard = running
-            .input
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = running.input.read_unpoison();
         let Some(input) = guard.as_ref() else {
             return Err(DisplayError::msg("display input hub is stopped"));
         };
@@ -445,12 +426,7 @@ impl NativeDisplaySession {
     }
 
     pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let Some(agent) = self.running().and_then(|r| {
-            r.agent
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        }) else {
+        let Some(agent) = self.running().and_then(|r| r.agent.read_unpoison().clone()) else {
             return;
         };
         agent.set_clipboard(mime_type, data).await;
@@ -539,21 +515,13 @@ impl NativeDisplaySession {
     }
 
     pub async fn shutdown(&self) {
-        let video_srv = self
-            .video
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let video_srv = self.video.write_unpoison().take();
         if let Some(srv) = video_srv {
             srv.shutdown().await;
         }
         self.video_bridge.close();
 
-        let running = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let running = self.inner.write_unpoison().take();
         if let Some(running) = running {
             running.shutdown().await;
         }

@@ -1,26 +1,31 @@
 //! Minimal Linux DRM + virtio-gpu UAPI bindings for `libasl.graphics.gbm.so`.
 
-use std::mem::size_of;
+pub use asl_drm_uapi::{
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_NV12, DRM_FORMAT_P010,
+    DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010, DRM_FORMAT_XRGB8888,
+};
 
-pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-
-pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
-    (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
-}
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
+pub use asl_drm_uapi::sys::{
+    ASL_DRM_IOCTL_GEM_CLOSE as DRM_IOCTL_GEM_CLOSE,
+    ASL_DRM_IOCTL_PRIME_FD_TO_HANDLE as DRM_IOCTL_PRIME_FD_TO_HANDLE,
+    ASL_DRM_IOCTL_PRIME_HANDLE_TO_FD as DRM_IOCTL_PRIME_HANDLE_TO_FD,
+    ASL_DRM_IOCTL_VERSION as DRM_IOCTL_VERSION, ASL_DRM_IOCTL_VIRTGPU_MAP as DRM_IOCTL_VIRTGPU_MAP,
+    ASL_DRM_IOCTL_VIRTGPU_RESOURCE_CREATE as DRM_IOCTL_VIRTGPU_RESOURCE_CREATE,
+    ASL_DRM_IOCTL_VIRTGPU_RESOURCE_INFO as DRM_IOCTL_VIRTGPU_RESOURCE_INFO,
+    ASL_DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST as DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST,
+    ASL_DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST as DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST,
+    ASL_DRM_IOCTL_VIRTGPU_WAIT as DRM_IOCTL_VIRTGPU_WAIT, DRM_CLOEXEC, DRM_RDWR,
+    drm_gem_close as DrmGemClose, drm_prime_handle as DrmPrimeHandle, drm_version as DrmVersion,
+    drm_virtgpu_3d_box as DrmVirtgpu3dBox, drm_virtgpu_3d_transfer_to_host as DrmVirtgpuTransfer,
+    drm_virtgpu_3d_wait as DrmVirtgpuWait, drm_virtgpu_map as DrmVirtgpuMap,
+    drm_virtgpu_resource_create as DrmVirtgpuResourceCreate,
+    drm_virtgpu_resource_info as DrmVirtgpuResourceInfo,
+};
 
 pub const GBM_BO_FORMAT_XRGB8888: u32 = 0;
 pub const GBM_BO_FORMAT_ARGB8888: u32 = 1;
-
-pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
-pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
-pub const DRM_FORMAT_XBGR8888: u32 = fourcc(b'X', b'B', b'2', b'4');
-pub const DRM_FORMAT_ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
-pub const DRM_FORMAT_ABGR2101010: u32 = fourcc(b'A', b'B', b'3', b'0');
-pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
-pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
-pub const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
-pub const DRM_FORMAT_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
 
 pub const VIRGL_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 pub const VIRGL_FORMAT_B8G8R8X8_UNORM: u32 = 2;
@@ -31,149 +36,16 @@ pub const VIRGL_FORMAT_R8G8B8X8_UNORM: u32 = 134;
 pub const VIRGL_FORMAT_NV12: u32 = 166;
 pub const VIRGL_FORMAT_P010: u32 = 314;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub const PIPE_TEXTURE_2D: u32 = 2;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub const VIRGL_BIND_RENDER_TARGET: u32 = 1 << 1;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub const VIRGL_BIND_SHARED: u32 = 1 << 20;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub const VIRGL_BIND_LINEAR: u32 = 1 << 22;
 
 pub const GBM_BO_USE_LINEAR: u32 = 1 << 4;
-
-#[cfg(target_os = "linux")]
-pub const DRM_CLOEXEC: u32 = libc::O_CLOEXEC as u32;
-#[cfg(target_os = "linux")]
-pub const DRM_RDWR: u32 = libc::O_RDWR as u32;
-
-// Linux 64-bit DRM & virtio-gpu ioctl command numbers (matching `runtime/sentry/.../virtgpu/abi.go`).
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VERSION: libc::c_ulong = 0xc040_6400;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_GEM_CLOSE: libc::c_ulong = 0x4008_6409;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: libc::c_ulong = 0xc00c_642d;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_PRIME_FD_TO_HANDLE: libc::c_ulong = 0xc00c_642e;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_MAP: libc::c_ulong = 0xc010_6441;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_RESOURCE_CREATE: libc::c_ulong = 0xc038_6444;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_RESOURCE_INFO: libc::c_ulong = 0xc010_6445;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST: libc::c_ulong = 0x402c_6446;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST: libc::c_ulong = 0x402c_6447;
-#[cfg(target_os = "linux")]
-pub const DRM_IOCTL_VIRTGPU_WAIT: libc::c_ulong = 0xc008_6448;
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVersion {
-    pub version_major: i32,
-    pub version_minor: i32,
-    pub version_patchlevel: i32,
-    pub _pad: u32,
-    pub name_len: usize,
-    pub name: *mut u8,
-    pub date_len: usize,
-    pub date: *mut u8,
-    pub desc_len: usize,
-    pub desc: *mut u8,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmGemClose {
-    pub handle: u32,
-    pub pad: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmPrimeHandle {
-    pub handle: u32,
-    pub flags: u32,
-    pub fd: i32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpuResourceCreate {
-    pub target: u32,
-    pub format: u32,
-    pub bind: u32,
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub array_size: u32,
-    pub last_level: u32,
-    pub nr_samples: u32,
-    pub flags: u32,
-    pub bo_handle: u32,
-    pub res_handle: u32,
-    pub size: u32,
-    pub stride: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpuResourceInfo {
-    pub bo_handle: u32,
-    pub res_handle: u32,
-    pub size: u32,
-    pub blob_mem: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpuMap {
-    pub offset: u64,
-    pub handle: u32,
-    pub pad: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpu3dBox {
-    pub x: u32,
-    pub y: u32,
-    pub z: u32,
-    pub w: u32,
-    pub h: u32,
-    pub d: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpuTransfer {
-    pub bo_handle: u32,
-    pub box_: DrmVirtgpu3dBox,
-    pub level: u32,
-    pub offset: u32,
-    pub stride: u32,
-    pub layer_stride: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct DrmVirtgpuWait {
-    pub handle: u32,
-    pub flags: u32,
-}
-
-const _: () = {
-    assert!(size_of::<DrmVersion>() == 64);
-    assert!(size_of::<DrmGemClose>() == 8);
-    assert!(size_of::<DrmPrimeHandle>() == 12);
-    assert!(size_of::<DrmVirtgpuResourceCreate>() == 56);
-    assert!(size_of::<DrmVirtgpuResourceInfo>() == 16);
-    assert!(size_of::<DrmVirtgpuMap>() == 16);
-    assert!(size_of::<DrmVirtgpuTransfer>() == 44);
-    assert!(size_of::<DrmVirtgpuWait>() == 8);
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormatInfo {
@@ -343,19 +215,14 @@ pub fn select_linear_layout(flags: u32, modifiers: Option<&[u64]>) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 pub unsafe fn ioctl_retry<T>(fd: libc::c_int, req: libc::c_ulong, arg: &mut T) -> libc::c_int {
-    loop {
-        // SAFETY: caller ensures `fd` is a valid DRM FD and `arg` matches `req`'s UAPI layout.
-        let rc = unsafe { libc::ioctl(fd, req as _, arg as *mut T) };
-        if rc == 0 {
-            return 0;
-        }
-        // SAFETY: `__errno_location` returns thread-local errno pointer on Linux.
-        let err = unsafe { *libc::__errno_location() };
-        if err != libc::EINTR && err != libc::EAGAIN {
-            return -1;
-        }
+    // SAFETY: caller ensures `fd` is a valid DRM FD and `arg` matches `req`'s UAPI layout.
+    let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    // SAFETY: forwards validated DRM FD and UAPI struct to `asl_drm_uapi::ioctl_retry`.
+    match unsafe { asl_drm_uapi::ioctl_retry(borrowed, req, arg, true) } {
+        Ok(()) => 0,
+        Err(_) => -1,
     }
 }
 

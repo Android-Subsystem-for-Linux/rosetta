@@ -1,0 +1,17 @@
+[package]
+name = "asl-abi-agent"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_abi_agent"
+
+[dependencies]
+log = "0.4"
+prost = "=0.14.6"
+tokio = { version = "1", default-features = false, features = ["net"] }
+
+[build-dependencies]
+rust-build-support = { path = "../../../tools/rust-build-support", features = ["prost"] }

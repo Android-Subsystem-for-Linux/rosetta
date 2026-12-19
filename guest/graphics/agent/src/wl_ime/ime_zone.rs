@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -257,9 +258,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WlState {
     }
 }
 
-pub async fn run_phosh_osk0_dbus(
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
-) -> Result<(), String> {
+pub async fn run_phosh_osk0_dbus(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Result<()> {
     struct PhoshOsk {
         host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
         visible: Arc<AtomicBool>,
@@ -289,7 +288,7 @@ pub async fn run_phosh_osk0_dbus(
         )
         .build()
         .await
-        .map_err(|e| format!("connect session bus for sm.puri.OSK0: {e}"))?;
+        .context("connect session bus for sm.puri.OSK0")?;
     std::future::pending::<()>().await;
     Ok(())
 }

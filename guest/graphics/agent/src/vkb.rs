@@ -144,19 +144,13 @@ impl VirtualKeyboard {
     }
 
     fn upload_keymap(&mut self) {
-        use std::io::{Seek, SeekFrom, Write};
         use std::os::fd::AsFd;
         use wayland_client::protocol::wl_keyboard::KeymapFormat;
 
         let bytes = build_xkb_keymap(&self.slots);
-        let Ok(fd) = rustix::fs::memfd_create(c"asl-vkb-keymap", rustix::fs::MemfdFlags::CLOEXEC)
-        else {
+        let Some(file) = crate::wl_shm_buf::write_memfd(c"asl-vkb-keymap", &bytes) else {
             return;
         };
-        let mut file = std::fs::File::from(fd);
-        if file.write_all(&bytes).is_err() || file.seek(SeekFrom::Start(0)).is_err() {
-            return;
-        }
         self.vk
             .keymap(KeymapFormat::XkbV1 as u32, file.as_fd(), bytes.len() as u32);
         self.vk.modifiers(0, 0, 0, 0);

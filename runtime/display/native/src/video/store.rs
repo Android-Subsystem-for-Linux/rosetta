@@ -11,6 +11,7 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use crate::bridge;
 use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
+use crate::util::MutexUnpoisonExt;
 
 use super::image_reader::OwnedVideoImage;
 
@@ -55,10 +56,7 @@ impl VideoFrameStore {
     /// Registers a freshly acquired video frame with initial refcount 1 (owned by the V4L2 capture
     /// slot until released or re-queued).
     pub fn insert(&self, image: Arc<OwnedVideoImage>) -> u32 {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         let id = alloc_video_id(&mut guard);
         guard.entries.insert(
             id,
@@ -72,10 +70,7 @@ impl VideoFrameStore {
     }
 
     pub fn inc_ref(&self, handle: u32) -> bool {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         let Some(entry) = guard.entries.get_mut(&handle) else {
             return false;
         };
@@ -94,10 +89,7 @@ impl VideoFrameStore {
         }
 
         let action = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.inner.lock_unpoison();
             let Some(entry) = guard.entries.get_mut(&handle) else {
                 return;
             };
@@ -143,10 +135,7 @@ impl VideoFrameStore {
                 }
                 bridge::close_color_buffer(handle);
                 let img = {
-                    let mut guard = self
-                        .inner
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = self.inner.lock_unpoison();
                     guard.entries.remove(&handle).map(|e| e.image)
                 };
                 drop(img);
@@ -160,10 +149,7 @@ impl VideoFrameStore {
         handle: u32,
     ) -> Option<(OwnedAhb, Option<OwnedFd>, u32, u32, u32)> {
         let img = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.inner.lock_unpoison();
             let entry = guard.entries.get_mut(&handle).filter(|e| e.refs > 0)?;
             entry.imported_to_gl = true;
             Arc::clone(&entry.image)
@@ -188,10 +174,7 @@ impl VideoFrameStore {
     /// (`refs == 0`) so late blit fences from gfxstream are never dropped before `AImage_deleteAsync`.
     pub fn record_release_fence(&self, handle: u32, fence: OwnedFd) {
         let img = {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.inner.lock_unpoison();
             guard.entries.get(&handle).map(|e| Arc::clone(&e.image))
         };
         if let Some(img) = img {
@@ -200,10 +183,7 @@ impl VideoFrameStore {
     }
 
     pub fn get_image(&self, handle: u32) -> Option<Arc<OwnedVideoImage>> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock_unpoison();
         guard
             .entries
             .get(&handle)

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,13 +13,13 @@ use ndk::hardware_buffer::{
     HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage, Rect,
 };
 use ndk::hardware_buffer_format::HardwareBufferFormat;
-use rustix::io::pread;
 
 use crate::bridge::{self, ShmFdSource, ShmUploadError};
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, PixelRect,
     is_opaque_fourcc,
 };
+use crate::util::{MutexUnpoisonExt, PreadError, pread_exact_bytes, pread_exact_uninit};
 use crate::video::store::{VIDEO_FRAME_ID_BASE, VideoFrameStore, is_video_frame_handle};
 use asl_libyuv::copy_swizzle_bgra_to_rgba_row;
 
@@ -159,8 +159,7 @@ impl Native2dStore {
             return false;
         }
         self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoison()
             .entries
             .get(&handle)
             .is_some_and(|e| e.gpu_swizzle_rb)
@@ -200,10 +199,7 @@ impl Native2dStore {
         let actual = ahb.describe();
         let stride_px = (actual.stride as usize).max(width as usize);
 
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         let id = alloc_2d_id(&mut guard);
         guard.entries.insert(
             id,
@@ -235,10 +231,7 @@ impl Native2dStore {
             )));
         }
         let (ahb, stride_px, cpu_swizzle_rb) = {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.inner.lock_unpoison();
             let Some(entry) = guard.entries.get(&handle) else {
                 return Err(ShmUploadError::Backend(format!(
                     "unknown 2D AHB handle {handle}"
@@ -319,18 +312,12 @@ impl Native2dStore {
     }
 
     pub fn acquire_ahb(&self, handle: u32) -> Option<OwnedAhb> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.inner.lock_unpoison();
         guard.entries.get(&handle).map(|e| e.ahb.clone_ref())
     }
 
     pub fn destroy(&self, handle: u32) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         guard.entries.remove(&handle);
     }
 }
@@ -377,15 +364,13 @@ unsafe fn upload_fd_into_locked(
                 total,
             )
         };
-        pread_exact(fd, dst, first_row_off as u64)?;
+        pread_exact_uninit(fd, dst, first_row_off as u64).map_err(map_shm_pread_err)?;
         return Ok(());
     }
 
     // Stream through a reusable heap strip buffer so we never allocate 64 KiB on the stack or
     // read back from write-combining gralloc memory when swizzling or repacking strided damage.
-    let mut scratch_guard = scratch
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut scratch_guard = scratch.lock_unpoison();
     if src_stride > UNSEALED_STRIP_BYTES {
         if scratch_guard.len() < row_bytes {
             scratch_guard.resize(row_bytes, 0);
@@ -397,7 +382,7 @@ unsafe fn upload_fd_into_locked(
                 .and_then(|v| first_row_off.checked_add(v))
                 .and_then(|v| v.checked_add(x_bytes))
                 .ok_or(ShmUploadError::InvalidSource("shm offset overflow"))?;
-            pread_exact_bytes(fd, row_buf, row_off as u64)?;
+            pread_exact_bytes(fd, row_buf, row_off as u64).map_err(map_shm_pread_err)?;
             let y = rect.y + r;
             // SAFETY: Destination row lies strictly within locked AHB bounds.
             let dst_row = unsafe {
@@ -427,7 +412,8 @@ unsafe fn upload_fd_into_locked(
             .checked_mul(src_stride)
             .and_then(|v| first_row_off.checked_add(v))
             .ok_or(ShmUploadError::InvalidSource("shm offset overflow"))?;
-        pread_exact_bytes(fd, &mut strip[..chunk_bytes], file_off as u64)?;
+        pread_exact_bytes(fd, &mut strip[..chunk_bytes], file_off as u64)
+            .map_err(map_shm_pread_err)?;
         for r in 0..chunk_rows {
             let y = rect.y + row_start + r;
             let src_row = &strip[r * src_stride + x_bytes..r * src_stride + x_bytes + row_bytes];
@@ -446,51 +432,13 @@ unsafe fn upload_fd_into_locked(
     Ok(())
 }
 
-fn pread_exact_bytes(
-    fd: BorrowedFd<'_>,
-    dst: &mut [u8],
-    offset: u64,
-) -> Result<(), ShmUploadError> {
-    let mut off = 0usize;
-    while off < dst.len() {
-        match pread(fd, &mut dst[off..], offset + off as u64) {
-            Ok(0) => {
-                return Err(ShmUploadError::InvalidSource(
-                    "shm fd truncated below declared pool size",
-                ));
-            }
-            Ok(n) => off += n,
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return Err(ShmUploadError::InvalidSource("shm pread failed")),
+fn map_shm_pread_err(err: PreadError) -> ShmUploadError {
+    match err {
+        PreadError::Truncated => {
+            ShmUploadError::InvalidSource("shm fd truncated below declared pool size")
         }
+        PreadError::Io => ShmUploadError::InvalidSource("shm pread failed"),
     }
-    Ok(())
-}
-
-fn pread_exact<'a>(
-    fd: BorrowedFd<'_>,
-    dst: &'a mut [MaybeUninit<u8>],
-    mut offset: u64,
-) -> Result<&'a [u8], ShmUploadError> {
-    let mut pos = 0usize;
-    while pos < dst.len() {
-        let (init, _) = match pread(fd, &mut dst[pos..], offset) {
-            Ok(pair) => pair,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(_) => return Err(ShmUploadError::InvalidSource("shm pread failed")),
-        };
-        if init.is_empty() {
-            return Err(ShmUploadError::InvalidSource(
-                "shm fd truncated below declared pool size",
-            ));
-        }
-        let n = init.len();
-        pos += n;
-        offset += n as u64;
-    }
-    // SAFETY: The loop exited only when `pos == dst.len()`, so every byte in `dst` was written by
-    // `rustix::io::pread`.
-    Ok(unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), dst.len()) })
 }
 
 fn alloc_2d_id(inner: &mut StoreInner) -> u32 {

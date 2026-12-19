@@ -129,6 +129,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-abi-agent"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "prost",
+ "rust-build-support",
+ "tokio",
+]
+
+[[package]]
 name = "asl-abi-input"
 version = "0.1.0"
 dependencies = [
@@ -167,6 +177,7 @@ dependencies = [
  "log",
  "rustix",
  "uniffi",
+ "zerocopy",
 ]
 
 [[package]]
@@ -175,6 +186,8 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
+ "libloading 0.9.1",
+ "rust-build-support",
 ]
 
 [[package]]
@@ -184,6 +197,8 @@ dependencies = [
  "asl-oboe",
  "asl-pulseaudio",
  "libc",
+ "rustix",
+ "thiserror 2.0.21",
  "tokio",
  "uniffi",
 ]
@@ -194,6 +209,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "ash",
+ "asl-abi-agent",
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-video",
@@ -207,23 +223,39 @@ dependencies = [
  "ndk",
  "ndk-sys",
  "prost",
- "prost-build",
+ "rust-build-support",
  "rustix",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-drm-uapi"
+version = "0.1.0"
+dependencies = [
+ "asl-abi-kms",
+ "bindgen",
+ "libc",
+ "rust-build-support",
+ "rustix",
 ]
 
 [[package]]
 name = "asl-egl"
 version = "0.1.0"
 dependencies = [
+ "asl-abi-kms",
+ "asl-drm-uapi",
  "bindgen",
  "cxx",
  "cxx-build",
  "gl_generator",
  "libc",
  "libloading 0.9.1",
+ "rust-build-support",
+ "rustix",
 ]
 
 [[package]]
@@ -232,7 +264,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "prost",
- "prost-build",
+ "rust-build-support",
  "rustix",
  "thiserror 2.0.21",
  "uniffi",
@@ -243,23 +275,26 @@ name = "asl-game-activity"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "rust-build-support",
 ]
 
 [[package]]
 name = "asl-gbm"
 version = "0.1.0"
 dependencies = [
+ "asl-drm-uapi",
  "libc",
+ "rustix",
 ]
 
 [[package]]
 name = "asl-guest-agent"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "asl-abi-agent",
  "libc",
- "log",
  "prost",
- "prost-build",
  "rustix",
  "tokio",
  "wayland-client",
@@ -276,6 +311,7 @@ name = "asl-libyuv"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "rust-build-support",
 ]
 
 [[package]]
@@ -288,8 +324,11 @@ version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
+ "libloading 0.9.1",
  "log",
  "ndk-sys",
+ "rust-build-support",
+ "rustix",
 ]
 
 [[package]]
@@ -305,14 +344,17 @@ name = "asl-pulseaudio"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "rust-build-support",
 ]
 
 [[package]]
 name = "asl-vaapi"
 version = "0.1.0"
 dependencies = [
+ "asl-drm-uapi",
  "bindgen",
  "libc",
+ "rust-build-support",
  "rustix",
 ]
 
@@ -321,6 +363,8 @@ name = "asl-zstd"
 version = "0.1.0"
 dependencies = [
  "bindgen",
+ "rust-build-support",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -820,10 +864,13 @@ dependencies = [
 name = "gfxbench"
 version = "0.1.0"
 dependencies = [
+ "asl-drm-uapi",
  "bindgen",
  "gl_generator",
  "libc",
  "libloading 0.9.1",
+ "rust-build-support",
+ "rustix",
 ]
 
 [[package]]
@@ -1377,6 +1424,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "rust-build-support"
+version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "prost-build",
 ]
 
 [[package]]
@@ -2259,10 +2314,10 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xta64"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "asl-abi-shim",
  "bindgen",
  "libc",
+ "rust-build-support",
 ]
 
 [[package]]

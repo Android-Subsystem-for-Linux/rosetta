@@ -33,6 +33,7 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
+    "//contracts/abi/agent:asl_abi_agent",
     "//contracts/abi/input:asl_abi_input",
     "//contracts/abi/kms:asl_abi_kms",
     "//contracts/abi/video:asl_abi_video",
@@ -43,6 +44,7 @@ _KMS_DEPS = [
     "@crates//:rustix",
     "@crates//:thiserror",
     "@crates//:tokio",
+    "@crates//:zerocopy",
 ]
 
 # ---------------------------------------------------------------------------
@@ -132,9 +134,6 @@ cargo_build_script(
         "DISPLAY_ANDROID_API": str(ANDROID_MIN_SDK),
         "GFXSTREAM_MARKER": "$(execpath @gfxstream//:LICENSE)",
         "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-        "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
-        "ASL_PROTO_ROOT": "contracts/proto",
     },
     crate_features = ["android-display"],
     crate_name = "build_script_build",
@@ -145,40 +144,14 @@ cargo_build_script(
         "//bazel/toolchains/ndk:libclang_files",
         "//bazel/toolchains/ndk:libclang_runtime_files",
         "//bazel/toolchains/ndk:sysroot_files",
-        "//contracts/proto:asl/display/agent.proto",
         "@gfxstream//:LICENSE",
     ],
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
-    tools = [
-        "//bazel/rules:protoc",
-    ],
     deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
         "@crates//:bindgen",
-        "@crates//:prost-build",
-    ],
-)
-
-cargo_build_script(
-    name = "asl_display_host_build_script",
-    srcs = ["build.rs"],
-    build_script_env = {
-        "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ASL_AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
-        "ASL_PROTO_ROOT": "contracts/proto",
-    },
-    crate_name = "build_script_build",
-    data = [
-        "//contracts/proto:asl/display/agent.proto",
-    ],
-    edition = "2024",
-    rundir = ".",
-    tools = [
-        "//bazel/rules:protoc",
-    ],
-    deps = [
-        "@crates//:prost-build",
     ],
 )
 
@@ -233,9 +206,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_display",
     edition = "2024",
-    deps = _KMS_DEPS + [
-        ":asl_display_host_build_script",
-    ],
+    deps = _KMS_DEPS,
 )
 
 rust_test(

@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
+use anyhow::{Context, Result};
 use tokio::sync::mpsc;
-use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
@@ -23,7 +23,9 @@ use crate::proto::{
     CursorRect, ReportedImeKey, WakeReceiver, make_ime_state, pb, poll_fd_with_wake,
     run_host_client_loop, utf16_delete_to_utf8_bytes, wake_channel,
 };
-use crate::wl_shm_buf::{create_transparent_1x1_buffer, set_empty_input_region};
+use crate::wl_shm_buf::{
+    create_transparent_1x1_buffer, pump_wayland_queue, set_empty_input_region,
+};
 
 enum KwinEvent {
     Host(pb::host_to_guest::Payload),
@@ -32,13 +34,10 @@ enum KwinEvent {
 
 fn spawn_kwin_bridge_thread(
     socket_path: &str,
-) -> Result<
-    (
-        mpsc::UnboundedSender<pb::GuestToHost>,
-        WakeReceiver<KwinEvent>,
-    ),
-    String,
-> {
+) -> Result<(
+    mpsc::UnboundedSender<pb::GuestToHost>,
+    WakeReceiver<KwinEvent>,
+)> {
     let path = PathBuf::from(socket_path);
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (wake_tx, wake_rx) = wake_channel()?;
@@ -75,13 +74,12 @@ fn spawn_kwin_bridge_thread(
                 }
             });
         })
-        .map_err(|e| format!("spawn kwin bridge thread: {e}"))?;
+        .context("spawn kwin bridge thread")?;
     Ok((out_tx, wake_rx))
 }
 
-pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
-    let conn =
-        Connection::connect_to_env().map_err(|e| format!("connect KWin WAYLAND_SOCKET: {e}"))?;
+pub fn run_kwin_im(socket_path: &str) -> Result<()> {
+    let conn = Connection::connect_to_env().context("connect KWin WAYLAND_SOCKET")?;
     let mut queue: EventQueue<KwinState> = conn.new_event_queue();
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
@@ -89,9 +87,7 @@ pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
     let (host_tx, mut events_rx) = spawn_kwin_bridge_thread(socket_path)?;
     let mut state = KwinState::new(host_tx);
 
-    queue
-        .roundtrip(&mut state)
-        .map_err(|e| format!("kwin_im roundtrip: {e}"))?;
+    queue.roundtrip(&mut state).context("kwin_im roundtrip")?;
 
     loop {
         loop {
@@ -111,23 +107,11 @@ pub fn run_kwin_im(socket_path: &str) -> Result<(), String> {
         }
         let _ = conn.flush();
 
-        if let Some(read_guard) = queue.prepare_read() {
-            let ready = poll_fd_with_wake(read_guard.connection_fd(), &events_rx)
-                .map_err(|err| format!("kwin_im poll: {err}"))?;
-            if ready.primary {
-                match read_guard.read() {
-                    Ok(_) => {}
-                    Err(WaylandError::Io(ref err))
-                        if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(err) => return Err(format!("kwin_im wayland read: {err}")),
-                }
-            } else {
-                drop(read_guard);
-            }
-        }
-        queue
-            .dispatch_pending(&mut state)
-            .map_err(|e| format!("kwin_im dispatch: {e}"))?;
+        pump_wayland_queue(&mut queue, &mut state, "kwin_im", |wl_fd, _| {
+            Ok(poll_fd_with_wake(wl_fd, &events_rx)
+                .context("kwin_im poll")?
+                .primary)
+        })?;
     }
 }
 

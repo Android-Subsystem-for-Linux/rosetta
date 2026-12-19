@@ -22,5 +22,5 @@ asl-abi-shim = { path = "../../contracts/abi/shim" }
 libc = "0.2"
 
 [build-dependencies]
-anyhow = "1"
 bindgen = "0.73"
+rust-build-support = { path = "../../tools/rust-build-support", features = ["bindgen"] }

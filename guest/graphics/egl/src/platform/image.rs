@@ -3,11 +3,11 @@ use crate::{
     bridge::{ffi, sys},
     display::ImportedImage,
 };
+use asl_drm_uapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, fd_inode_id};
 use cxx::UniquePtr;
+use rustix::io::fcntl_dupfd_cloexec;
+use std::os::fd::{BorrowedFd, IntoRawFd};
 use std::sync::{LazyLock, Mutex};
-
-const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 const SUPPORTED_DMABUF_FORMATS: [u32; 9] = [
     sys::ASL_DRM_RGBA,
@@ -78,17 +78,6 @@ fn attr_to_u32(v: i64) -> Result<u32, u32> {
     } else {
         Err(e::BAD_PARAMETER)
     }
-}
-
-fn fd_inode_id(fd: i32) -> Option<(libc::dev_t, libc::ino_t)> {
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fstat` writes one `libc::stat` on success.
-    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: `fstat` returned 0, so `st` is initialized.
-    let st = unsafe { st.assume_init() };
-    Some((st.st_dev, st.st_ino))
 }
 
 fn parse_modifier(lo: Option<u32>, hi: Option<u32>) -> Result<Option<u64>, u32> {
@@ -205,7 +194,14 @@ fn parse_dmabuf_attrs(pairs: &[(u32, i64)]) -> Result<DmabufAttrs, u32> {
         return Err(e::BAD_MATCH);
     }
     if let Some(p1_fd) = plane1_fd {
-        let (Some(id0), Some(id1)) = (fd_inode_id(fd), fd_inode_id(p1_fd)) else {
+        // SAFETY: `fd` and `p1_fd` were validated non-negative caller-owned descriptors.
+        let (id0, id1) = unsafe {
+            (
+                fd_inode_id(BorrowedFd::borrow_raw(fd)),
+                fd_inode_id(BorrowedFd::borrow_raw(p1_fd)),
+            )
+        };
+        let (Some(id0), Some(id1)) = (id0, id1) else {
             return Err(e::BAD_ACCESS);
         };
         if id0 != id1 {
@@ -242,11 +238,10 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
     // EGL_EXT_image_dma_buf_import leaves FD ownership with the caller, whereas
     // DrmVirtGpuDevice::importBlob closes handle.osHandle. Duplicate first.
     // SAFETY: `attrs.fd` is a caller-supplied non-negative file descriptor.
-    let dup_fd = unsafe { libc::fcntl(attrs.fd, libc::F_DUPFD_CLOEXEC, 0) };
-    if dup_fd < 0 {
+    let Ok(dup_fd) = fcntl_dupfd_cloexec(unsafe { BorrowedFd::borrow_raw(attrs.fd) }, 0) else {
         backend::error(e::BAD_ACCESS);
         return ptr::null();
-    }
+    };
     let resource = {
         let mut guard = backend::lock_unpoisoned(&IMPORT_DEVICE);
         let dev = if let Some(d) = guard.as_mut() {
@@ -254,15 +249,13 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
         } else {
             let raw_dev = ffi::create_device(sys::VirtGpuCapset::kCapsetNone, -1);
             if raw_dev.is_null() {
-                // SAFETY: `dup_fd` is owned here and unused on error.
-                unsafe { libc::close(dup_fd) };
                 backend::error(e::BAD_ALLOC);
                 return ptr::null();
             }
             // SAFETY: `createPlatformVirtGpuDevice` returns a newly allocated device.
             guard.insert(ImportDevice(unsafe { UniquePtr::from_raw(raw_dev) }))
         };
-        ffi::import_dmabuf(dev.0.pin_mut(), dup_fd)
+        ffi::import_dmabuf(dev.0.pin_mut(), dup_fd.into_raw_fd())
     };
     if resource.is_null() {
         backend::error(e::BAD_ALLOC);

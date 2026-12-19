@@ -17,6 +17,7 @@ use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
 use crate::presenter::formats::probe_dmabuf_formats;
 use crate::probe::{self, NativeVulkanDriver};
 use crate::syncobj_registry::SyncobjRegistry;
+use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
 use crate::video::store::{VideoFrameStore, is_video_frame_handle};
 use crate::vsync::{PendingScene, VsyncPresenter};
 
@@ -257,31 +258,19 @@ pub(super) struct RunningSession {
 
 impl RunningSession {
     pub(super) fn with_kms(&self, f: impl FnOnce(&KmsServer)) {
-        let guard = self
-            .kms
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kms) = guard.as_ref() {
+        if let Some(kms) = self.kms.read_unpoison().as_ref() {
             f(kms);
         }
     }
 
     pub(super) fn with_input(&self, f: impl FnOnce(&InputHub)) {
-        let guard = self
-            .input
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(input) = guard.as_ref() {
+        if let Some(input) = self.input.read_unpoison().as_ref() {
             f(input);
         }
     }
 
     pub(super) fn with_agent(&self, f: impl FnOnce(&AgentBridge)) {
-        let guard = self
-            .agent
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(agent) = guard.as_ref() {
+        if let Some(agent) = self.agent.read_unpoison().as_ref() {
             f(agent);
         }
     }
@@ -290,41 +279,21 @@ impl RunningSession {
     /// joining the blocking OS threads (`VsyncPresenter` -> `KumquatServer`) and unregistering
     /// `ExternalAhbResolverGuard`.
     pub(super) async fn shutdown(&self) {
-        let input = self
-            .input
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let input = self.input.write_unpoison().take();
         if let Some(input) = input {
             input.shutdown().await;
         }
-        let agent = self
-            .agent
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let agent = self.agent.write_unpoison().take();
         if let Some(agent) = agent {
             agent.shutdown().await;
         }
-        let kms = self
-            .kms
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let kms = self.kms.write_unpoison().take();
         if let Some(kms) = kms {
             kms.shutdown().await;
         }
         let presenter = Arc::clone(&self.presenter);
-        let kumquat = self
-            .kumquat
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let resolver_guard = self
-            .resolver_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let kumquat = self.kumquat.lock_unpoison().take();
+        let resolver_guard = self.resolver_guard.lock_unpoison().take();
         let _ = task::spawn_blocking(move || {
             presenter.stop();
             drop(kumquat);

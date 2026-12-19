@@ -3,16 +3,17 @@
 //! controller and NDK `AImageReader` zero-copy output frames.
 
 use std::collections::HashMap;
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use log::{info, warn};
-use rustix::io::pread;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 
 use crate::seqpacket::bind_listener;
+use crate::util::{MutexUnpoisonExt, pread_all_or_eof};
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::conn::accept_loop;
@@ -77,11 +78,7 @@ impl VideoServer {
     }
 
     fn get_decoder(&self, decoder_id: u64) -> Option<Arc<DecoderInstance>> {
-        self.decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&decoder_id)
-            .cloned()
+        self.decoders.lock_unpoison().get(&decoder_id).cloned()
     }
 
     pub fn fill_input_buffer(
@@ -91,13 +88,11 @@ impl VideoServer {
         dst: &mut [u8],
     ) -> Option<NativeVideoInputMeta> {
         let inst = self.get_decoder(decoder_id)?;
-        let input = {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.in_flight_fills.remove(&mc_index)?
-        };
+        let input = inst
+            .state
+            .lock_unpoison()
+            .in_flight_fills
+            .remove(&mc_index)?;
         if (input.flags & VIDEO_INPUT_FLAG_EOS) != 0 && input.len == 0 {
             return Some(NativeVideoInputMeta {
                 size: 0,
@@ -118,25 +113,15 @@ impl VideoServer {
             return None;
         }
         let copy_len = input.len as usize;
-        let mut status = 0i32;
         if let Some(ref fd) = input.fd {
-            let mut filled = 0usize;
-            while filled < copy_len {
-                match pread(
-                    fd,
-                    &mut dst[filled..copy_len],
-                    u64::from(input.offset) + filled as u64,
-                ) {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(rustix::io::Errno::INTR) => {}
+            let (filled, status) =
+                match pread_all_or_eof(fd.as_fd(), &mut dst[..copy_len], u64::from(input.offset)) {
+                    Ok(n) => (n, 0),
                     Err(err) => {
                         warn!("video decoder {decoder_id}: pread input failed: {err}");
-                        status = -libc::EIO;
-                        break;
+                        (0, -libc::EIO)
                     }
-                }
-            }
+                };
             if let Some(buf_idx) = input.buf_index {
                 inst.send_msg(&encode_evt_input_done(buf_idx, status), Vec::new());
             }
@@ -170,10 +155,7 @@ impl VideoServer {
             return;
         };
         {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             if st.generation != generation {
                 return;
             }
@@ -203,10 +185,7 @@ impl VideoServer {
                 render: false,
             });
             let emit_now = {
-                let mut st = inst
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut st = inst.state.lock_unpoison();
                 if st.generation != generation {
                     return;
                 }
@@ -219,10 +198,7 @@ impl VideoServer {
             return;
         }
         {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             if st.generation != generation {
                 return;
             }
@@ -261,10 +237,7 @@ impl VideoServer {
             return;
         };
         let payload = {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             if st.generation != generation {
                 return;
             }
@@ -302,13 +275,7 @@ impl VideoServer {
         let Some(inst) = self.get_decoder(decoder_id) else {
             return;
         };
-        let stale = inst
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .generation
-            != generation;
-        if stale {
+        if inst.state.lock_unpoison().generation != generation {
             return;
         }
         warn!("video decoder {decoder_id} MediaCodec error: {reason}");
@@ -320,10 +287,7 @@ impl VideoServer {
             return;
         };
         let removed_buf_idx = {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             if st.generation != generation {
                 return;
             }
@@ -347,10 +311,7 @@ impl VideoServer {
             return;
         };
         let emit_eos = {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             if st.generation != generation {
                 return;
             }
@@ -386,10 +347,7 @@ impl VideoServer {
             let _ = handle.await;
         }
         let active: Vec<Arc<DecoderInstance>> = {
-            let mut map = self
-                .decoders
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut map = self.decoders.lock_unpoison();
             map.drain().map(|(_, v)| v).collect()
         };
         for inst in active {

@@ -15,22 +15,22 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
+use zerocopy::{FromBytes, IntoBytes};
 
 use crate::seqpacket::{
-    accept_nonblocking, bind_listener, create_socketpair, recv_packet_async, send_packet_async,
+    AsyncSeqpacketListener, SocketTask, bind_listener, create_socketpair, recv_packet_async,
+    register_fd, send_packet_async,
 };
+use crate::util::MutexUnpoisonExt;
 
 pub use asl_abi_input::{
     DEV_ABS_MOUSE as INPUT_DEV_ABS_MOUSE, DEV_GEOMETRY as INPUT_DEV_GEOMETRY,
     DEV_IME_COMMIT as INPUT_DEV_IME_COMMIT, DEV_KEYBOARD as INPUT_DEV_KEYBOARD,
     DEV_REL_MOUSE as INPUT_DEV_REL_MOUSE, DEV_TOUCH as INPUT_DEV_TOUCH,
 };
-use asl_abi_input::{
-    GEOMETRY_PACKET_BYTES, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, PACKET_HEADER_BYTES,
-};
+use asl_abi_input::{GeometryPacket, IME_FLAG_CLEAR_PREEDIT, ImeCommitHeader, PACKET_HEADER_BYTES};
 
 const CHANNEL_BUF_BYTES: usize = 16 * 1024;
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub type ImeCommitFn = Arc<dyn Fn(String, String, bool, i32, i32) + Send + Sync>;
 pub type InputActivityFn = Arc<dyn Fn() + Send + Sync>;
@@ -41,13 +41,10 @@ struct HubInner {
 }
 
 pub struct InputHub {
-    socket_path: PathBuf,
     inner: Arc<Mutex<HubInner>>,
     tx: mpsc::UnboundedSender<Vec<u8>>,
     channel_tx: mpsc::UnboundedSender<OwnedFd>,
-    stop_tx: watch::Sender<bool>,
-    rt_handle: tokio::runtime::Handle,
-    task: Mutex<Option<JoinHandle<()>>>,
+    task: SocketTask,
 }
 
 impl InputHub {
@@ -64,28 +61,26 @@ impl InputHub {
         }));
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (channel_tx, channel_rx) = mpsc::unbounded_channel::<OwnedFd>();
-        let (stop_tx, stop_rx) = watch::channel(false);
 
         let inner_task = Arc::clone(&inner);
-        let task = handle.spawn(run_input_hub(
-            listener,
-            inner_task,
-            on_ime_commit,
-            on_input_activity,
-            rx,
-            channel_rx,
-            stop_rx,
-        ));
         info!("InputHub listening on {}", socket_path.display());
+        let task = SocketTask::spawn("InputHub", socket_path, handle, |stop_rx| {
+            run_input_hub(
+                listener,
+                inner_task,
+                on_ime_commit,
+                on_input_activity,
+                rx,
+                channel_rx,
+                stop_rx,
+            )
+        });
 
         Ok(Self {
-            socket_path,
             inner,
             tx,
             channel_tx,
-            stop_tx,
-            rt_handle: handle.clone(),
-            task: Mutex::new(Some(task)),
+            task,
         })
     }
 
@@ -105,10 +100,7 @@ impl InputHub {
             return;
         }
         {
-            let mut st = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = self.inner.lock_unpoison();
             if st.geometry_mm == Some((width_mm, height_mm)) {
                 return;
             }
@@ -118,80 +110,42 @@ impl InputHub {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.stop_tx.send(true);
-        let handle = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut handle) = handle
-            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
-                .await
-                .is_err()
-        {
-            warn!("InputHub shutdown timed out; aborting task");
-            handle.abort();
-            let _ = handle.await;
-        }
-        let _ = std::fs::remove_file(&self.socket_path);
+        self.task.shutdown().await;
     }
 
     pub fn stop(&self) {
-        if tokio::runtime::Handle::try_current().is_err() {
-            self.rt_handle.block_on(self.shutdown());
-            return;
-        }
-        let _ = self.stop_tx.send(true);
-        if let Some(handle) = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            handle.abort();
-        }
-        let _ = std::fs::remove_file(&self.socket_path);
-    }
-}
-
-impl Drop for InputHub {
-    fn drop(&mut self) {
-        self.stop();
+        self.task.stop();
     }
 }
 
 pub fn encode_geometry_packet(width_mm: u32, height_mm: u32) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(GEOMETRY_PACKET_BYTES);
-    pkt.extend_from_slice(&[INPUT_DEV_GEOMETRY, 0, 0, 0]);
-    pkt.extend_from_slice(&width_mm.to_le_bytes());
-    pkt.extend_from_slice(&height_mm.to_le_bytes());
-    pkt
+    GeometryPacket {
+        dev_idx: INPUT_DEV_GEOMETRY,
+        reserved: [0; 3],
+        width_mm,
+        height_mm,
+    }
+    .as_bytes()
+    .to_vec()
 }
 
 /// Decodes a `dev_idx == 0xFE` IME commit packet sent over the direct `SOCK_SEQPACKET` channel.
 pub fn decode_ime_commit_packet(pkt: &[u8]) -> Option<(String, String, bool, i32, i32)> {
-    if pkt.len() < IME_HEADER_BYTES || pkt[0] != INPUT_DEV_IME_COMMIT {
+    let (hdr, rest) = ImeCommitHeader::read_from_prefix(pkt).ok()?;
+    if hdr.dev_idx != INPUT_DEV_IME_COMMIT {
         return None;
     }
-    let clear_preedit = (pkt[1] & IME_FLAG_CLEAR_PREEDIT) != 0;
-    let delete_before = i32::from_le_bytes(pkt[4..8].try_into().ok()?);
-    let delete_after = i32::from_le_bytes(pkt[8..12].try_into().ok()?);
-    let preedit_len = u32::from_le_bytes(pkt[12..16].try_into().ok()?) as usize;
-    let commit_len = u32::from_le_bytes(pkt[16..20].try_into().ok()?) as usize;
-    let payload_end = IME_HEADER_BYTES
-        .checked_add(preedit_len)?
-        .checked_add(commit_len)?;
-    if payload_end > pkt.len() {
-        return None;
-    }
-    let preedit_end = IME_HEADER_BYTES + preedit_len;
-    let preedit = std::str::from_utf8(&pkt[IME_HEADER_BYTES..preedit_end])
-        .ok()?
-        .to_owned();
-    let commit = std::str::from_utf8(&pkt[preedit_end..payload_end])
-        .ok()?
-        .to_owned();
-    Some((preedit, commit, clear_preedit, delete_before, delete_after))
+    let (preedit_bytes, after_preedit) = rest.split_at_checked(hdr.preedit_len as usize)?;
+    let commit_bytes = after_preedit.get(..hdr.commit_len as usize)?;
+    let preedit = std::str::from_utf8(preedit_bytes).ok()?.to_owned();
+    let commit = std::str::from_utf8(commit_bytes).ok()?.to_owned();
+    Some((
+        preedit,
+        commit,
+        (hdr.flags & IME_FLAG_CLEAR_PREEDIT) != 0,
+        hdr.delete_before,
+        hdr.delete_after,
+    ))
 }
 
 async fn run_input_hub(
@@ -203,15 +157,13 @@ async fn run_input_hub(
     mut channel_rx: mpsc::UnboundedReceiver<OwnedFd>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
-    // SAFETY: `listener` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-    let async_listener =
-        match unsafe { AsyncFd::register_with_interest(listener, Interest::READABLE) } {
-            Ok(fd) => fd,
-            Err(err) => {
-                warn!("InputHub AsyncFd(listener) failed: {err}");
-                return;
-            }
-        };
+    let async_listener = match AsyncSeqpacketListener::new(listener) {
+        Ok(fd) => fd,
+        Err(err) => {
+            warn!("InputHub AsyncFd(listener) failed: {err}");
+            return;
+        }
+    };
 
     let send_lock = Arc::new(AsyncMutex::new(()));
     let mut channel_task: Option<JoinHandle<()>> = None;
@@ -220,14 +172,10 @@ async fn run_input_hub(
         tokio::select! {
             biased;
             _ = stop_rx.changed() => break,
-            ready = async_listener.readable() => {
-                let Ok(mut guard) = ready else { break };
-                match guard.try_io(|inner_fd| accept_nonblocking(inner_fd.get_ref())) {
-                    Ok(Ok(conn)) => {
-                        // SAFETY: `conn` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-                        let async_conn = match unsafe {
-                            AsyncFd::register_with_interest(conn, Interest::WRITABLE)
-                        } {
+            accepted = async_listener.accept_next() => {
+                match accepted {
+                    Ok(conn) => {
+                        let async_conn = match register_fd(conn, Interest::WRITABLE) {
                             Ok(fd) => Arc::new(fd),
                             Err(err) => {
                                 warn!("InputHub AsyncFd(client) failed: {err}");
@@ -235,9 +183,7 @@ async fn run_input_hub(
                             }
                         };
                         let geom = {
-                            let mut st = inner
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut st = inner.lock_unpoison();
                             st.active_conn = Some(async_conn);
                             st.geometry_mm
                         };
@@ -246,11 +192,10 @@ async fn run_input_hub(
                             flush_packet(&inner, &send_lock, &pkt).await;
                         }
                     }
-                    Ok(Err(err)) => {
+                    Err(err) => {
                         warn!("InputHub accept failed: {err}");
                         break;
                     }
-                    Err(_would_block) => {}
                 }
             }
             maybe_channel = channel_rx.recv() => {
@@ -283,10 +228,7 @@ async fn run_input_hub(
         prev.abort();
         let _ = prev.await;
     }
-    inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .active_conn = None;
+    inner.lock_unpoison().active_conn = None;
 }
 
 async fn run_app_channel(
@@ -297,8 +239,7 @@ async fn run_app_channel(
     on_input_activity: Option<InputActivityFn>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
-    // SAFETY: `server_fd` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-    let async_fd = match unsafe { AsyncFd::register_with_interest(server_fd, Interest::READABLE) } {
+    let async_fd = match register_fd(server_fd, Interest::READABLE) {
         Ok(fd) => fd,
         Err(err) => {
             warn!("InputHub AsyncFd(app_channel) failed: {err}");
@@ -332,20 +273,14 @@ async fn run_app_channel(
 }
 
 async fn flush_packet(inner: &Mutex<HubInner>, send_lock: &AsyncMutex<()>, pkt: &[u8]) {
-    let conn = inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .active_conn
-        .clone();
+    let conn = inner.lock_unpoison().active_conn.clone();
     let Some(conn) = conn else {
         return;
     };
     let _send_guard = send_lock.lock().await;
     if let Err(err) = send_packet_async(&conn, pkt, &[]).await {
         warn!("InputHub send failed, dropping stale client: {err}");
-        let mut st = inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = inner.lock_unpoison();
         if st
             .active_conn
             .as_ref()

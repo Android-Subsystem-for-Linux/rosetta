@@ -9,6 +9,7 @@ use magma_gpu::protocols::kumquat_gpu_protocol::kumquat_gpu_protocol_ctrl_hdr;
 use magma_gpu::util::{IntoRawDescriptor, OwnedDescriptor, Reader};
 use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::fcntl_dupfd_cloexec;
+use zerocopy::FromBytes;
 
 use crate::kumquat::GpuState;
 use crate::kumquat_client::ClientConnection;
@@ -38,6 +39,43 @@ const SYNC_SIGNAL_FLAG_RESET: u32 = 1 << 0;
 const SYNC_EXPORT_STATUS_SIGNALED: u32 = 0;
 const SYNC_EXPORT_STATUS_HAS_FD: u32 = 1;
 const SYNC_EXPORT_STATUS_UNAVAILABLE: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+struct SyncSignalPointReq {
+    cmd_type: u32,
+    flags: u32,
+    syncobj_id: u32,
+    has_fence: u32,
+    point: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+struct SyncExportPointReq {
+    cmd_type: u32,
+    reserved: u32,
+    syncobj_id: u32,
+    pad: u32,
+    point: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, zerocopy::FromBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+struct AsgAttachWakeReq {
+    cmd_type: u32,
+    ctx_id: u32,
+    res_id: u32,
+    pad: u32,
+}
+
+fn read_wire<T: FromBytes>(reader: &mut Reader<'_>, op: &str) -> Result<T, String> {
+    let mut buf = vec![0u8; size_of::<T>()];
+    reader
+        .read_exact(&mut buf)
+        .map_err(|e| format!("kumquat {op}: {e}"))?;
+    T::read_from_bytes(&buf).map_err(|_| format!("kumquat {op}: short wire struct"))
+}
 
 pub(crate) fn dispatch_extension_opcode(
     conn: &mut ClientConnection,
@@ -71,13 +109,8 @@ pub(crate) fn dispatch_extension_opcode(
             Ok(true)
         }
         KUMQUAT_CMD_SYNC_EXPORT_POINT => {
-            let mut req = [0u8; 24];
-            reader
-                .read_exact(&mut req)
-                .map_err(|e| format!("kumquat sync_export_point: {e}"))?;
-            let syncobj_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
-            let point = u64::from_le_bytes(req[16..24].try_into().unwrap());
-            handle_sync_export_point(conn, gpu, syncobj_id, point)?;
+            let req: SyncExportPointReq = read_wire(reader, "sync_export_point")?;
+            handle_sync_export_point(conn, gpu, req.syncobj_id, req.point)?;
             Ok(true)
         }
         KUMQUAT_CMD_QUERY_HOST_CAPS => {
@@ -86,13 +119,8 @@ pub(crate) fn dispatch_extension_opcode(
             Ok(true)
         }
         KUMQUAT_CMD_ASG_ATTACH_WAKE => {
-            let mut req = [0u8; 16];
-            reader
-                .read_exact(&mut req)
-                .map_err(|e| format!("kumquat asg_attach_wake: {e}"))?;
-            let ctx_id = u32::from_le_bytes(req[4..8].try_into().unwrap());
-            let res_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
-            handle_asg_attach_wake(conn, gpu, ctx_id, res_id)?;
+            let req: AsgAttachWakeReq = read_wire(reader, "asg_attach_wake")?;
+            handle_asg_attach_wake(conn, gpu, req.ctx_id, req.res_id)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -104,15 +132,8 @@ fn handle_sync_signal_point(
     reader: &mut Reader<'_>,
     descriptors: &mut VecDeque<OwnedDescriptor>,
 ) -> Result<(), String> {
-    let mut req = [0u8; 24];
-    reader
-        .read_exact(&mut req)
-        .map_err(|e| format!("kumquat sync_signal_point: {e}"))?;
-    let flags = u32::from_le_bytes(req[4..8].try_into().unwrap());
-    let syncobj_id = u32::from_le_bytes(req[8..12].try_into().unwrap());
-    let has_fence = u32::from_le_bytes(req[12..16].try_into().unwrap());
-    let point = u64::from_le_bytes(req[16..24].try_into().unwrap());
-    let fence_fd = if has_fence != 0 {
+    let req: SyncSignalPointReq = read_wire(reader, "sync_signal_point")?;
+    let fence_fd = if req.has_fence != 0 {
         let desc = descriptors
             .pop_front()
             .ok_or_else(|| "sync_signal_point missing fence fd".to_string())?;
@@ -121,11 +142,11 @@ fn handle_sync_signal_point(
     } else {
         None
     };
-    if let Some(syncobj) = gpu.syncobjs.lookup_id(syncobj_id) {
-        if flags & SYNC_SIGNAL_FLAG_RESET != 0 {
+    if let Some(syncobj) = gpu.syncobjs.lookup_id(req.syncobj_id) {
+        if req.flags & SYNC_SIGNAL_FLAG_RESET != 0 {
             syncobj.reset();
         } else {
-            syncobj.signal_point(point, fence_fd);
+            syncobj.signal_point(req.point, fence_fd);
         }
     }
     Ok(())

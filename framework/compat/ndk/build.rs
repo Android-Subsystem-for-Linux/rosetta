@@ -1,17 +1,4 @@
-use std::{env, path::PathBuf};
-
-fn env_path(key: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={key}");
-    PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("missing {key} from the Bazel build")))
-}
-
-fn android_bindgen(target_arg: &str, sysroot_arg: &str) -> bindgen::Builder {
-    bindgen::Builder::default()
-        .clang_arg(target_arg)
-        .clang_arg(sysroot_arg)
-        .layout_tests(false)
-        .generate_comments(false)
-}
+use std::env;
 
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
@@ -22,20 +9,8 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=EGL");
     println!("cargo:rustc-link-lib=dylib=GLESv2");
 
-    let clang = env_path("CLANG_PATH");
-    let android_api = env::var("NDK_COMPAT_ANDROID_API").expect("missing NDK_COMPAT_ANDROID_API");
-    println!("cargo:rerun-if-env-changed=NDK_COMPAT_ANDROID_API");
-    let sysroot = clang
-        .parent()
-        .and_then(|bin| bin.parent())
-        .map(|prebuilt| prebuilt.join("sysroot"))
-        .unwrap_or_else(|| panic!("invalid CLANG_PATH: {}", clang.display()));
-    let target_arg = format!("--target=aarch64-linux-android{android_api}");
-    let sysroot_arg = format!("--sysroot={}", sysroot.display());
-    let out_dir = env_path("OUT_DIR");
-
     // 1. NDK API 29 ASurfaceControl / ASurfaceTransaction (uncovered by ndk-sys 0.6).
-    android_bindgen(&target_arg, &sysroot_arg)
+    let sc_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
         .header_contents(
             "surface_control_wrapper.h",
             "#include <android/surface_control.h>\n",
@@ -50,14 +25,73 @@ fn main() {
             |ASurfaceTransactionStats_(getLatchTime|getPresentFenceFd|getASurfaceControls|releaseASurfaceControls|getPreviousReleaseFenceFd)",
         )
         .allowlist_type("ASurface.*")
-        .allowlist_var("ASURFACE_TRANSACTION_.*")
-        .generate()
-        .expect("generate Android ASurfaceControl bindings")
-        .write_to_file(out_dir.join("surface_control_sys.rs"))
-        .expect("write OUT_DIR/surface_control_sys.rs");
+        .allowlist_var("ASURFACE_TRANSACTION_.*");
+    rust_build_support::write_bindings(
+        sc_builder,
+        "surface_control_sys.rs",
+        "Android ASurfaceControl",
+    );
 
-    // 2. NDK API 29 EGL + GLES2 bindings.
-    android_bindgen(&target_arg, &sysroot_arg)
+    // 2. NDK API 31+ ASurfaceTransaction dynamic-symbol typedefs & constants (zero static imports).
+    let sc_ext_builder = rust_build_support::android_ndk_bindgen_api("31")
+        .header_contents(
+            "surface_control_ext_wrapper.h",
+            "#include <android/native_window.h>\n\
+             #include <android/surface_control.h>\n\
+             typedef typeof(ASurfaceTransaction_setCrop) *AslSetCropFn;\n\
+             typedef typeof(ASurfaceTransaction_setOnCommit) *AslSetOnCommitFn;\n\
+             typedef typeof(ASurfaceTransaction_setFrameRate) *AslSetFrameRateFn;\n\
+             typedef typeof(ASurfaceTransaction_setFrameRateWithChangeStrategy) *AslSetFrameRateWithStrategyFn;\n\
+             static const int8_t ASL_FRAME_RATE_COMPATIBILITY_DEFAULT = ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT;\n\
+             static const int8_t ASL_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS;\n",
+        )
+        .raw_line("use ndk_sys::ARect;")
+        .raw_line("use super::sys::{ASurfaceControl, ASurfaceTransaction, ASurfaceTransactionStats};")
+        .blocklist_type("(ARect|ASurfaceControl|ASurfaceTransaction|ASurfaceTransactionStats)")
+        .allowlist_type("AslSet(Crop|OnCommit|FrameRate|FrameRateWithStrategy)Fn|ASurfaceTransaction_OnCommit")
+        .allowlist_var("ASL_(FRAME_RATE_COMPATIBILITY_DEFAULT|CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)");
+    rust_build_support::write_bindings(
+        sc_ext_builder,
+        "surface_control_ext_sys.rs",
+        "Android ASurfaceControl API 31+ typedefs",
+    );
+
+    // 3. NDK API 36 ADPF dynamic-symbol typedefs (zero static imports).
+    let adpf_builder = rust_build_support::android_ndk_bindgen_api("36")
+        .header_contents(
+            "adpf_wrapper.h",
+            "#include <android/performance_hint.h>\n\
+             typedef typeof(APerformanceHint_getManager) *AslAdpfGetManagerFn;\n\
+             typedef typeof(APerformanceHint_createSession) *AslAdpfCreateSessionFn;\n\
+             typedef typeof(APerformanceHint_getPreferredUpdateRateNanos) *AslAdpfGetPreferredRateFn;\n\
+             typedef typeof(APerformanceHint_updateTargetWorkDuration) *AslAdpfUpdateTargetFn;\n\
+             typedef typeof(APerformanceHint_reportActualWorkDuration) *AslAdpfReportActualFn;\n\
+             typedef typeof(APerformanceHint_closeSession) *AslAdpfCloseSessionFn;\n\
+             typedef typeof(APerformanceHint_setThreads) *AslAdpfSetThreadsFn;\n\
+             typedef typeof(APerformanceHint_notifyWorkloadIncrease) *AslAdpfNotifyWorkloadIncreaseFn;\n",
+        )
+        .allowlist_type("APerformanceHint(Manager|Session)|AslAdpf.*Fn");
+    rust_build_support::write_bindings(adpf_builder, "adpf_sys.rs", "Android ADPF API 36 typedefs");
+
+    // 4. Linux kernel <linux/sync_file.h> ioctl structs and command constants.
+    let sync_file_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
+        .header_contents(
+            "sync_file_wrapper.h",
+            "#include <linux/sync_file.h>\n\
+             static const unsigned long ASL_SYNC_IOC_MERGE = SYNC_IOC_MERGE;\n\
+             static const unsigned long ASL_SYNC_IOC_FILE_INFO = SYNC_IOC_FILE_INFO;\n",
+        )
+        .derive_default(true)
+        .allowlist_type("sync_file_info|sync_merge_data")
+        .allowlist_var("ASL_SYNC_IOC_(MERGE|FILE_INFO)");
+    rust_build_support::write_bindings(
+        sync_file_builder,
+        "sync_file_sys.rs",
+        "Linux sync_file UAPI",
+    );
+
+    // 5. NDK API 29 EGL + GLES2 bindings.
+    let egl_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
         .header_contents(
             "egl_gles_wrapper.h",
             "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n",
@@ -74,9 +108,6 @@ fn main() {
         .allowlist_var(
             "EGL_(FALSE|TRUE|NONE|RED_SIZE|GREEN_SIZE|BLUE_SIZE|ALPHA_SIZE|SURFACE_TYPE|RENDERABLE_TYPE|PBUFFER_BIT|WINDOW_BIT|OPENGL_ES3_BIT|CONTEXT_CLIENT_VERSION|WIDTH|HEIGHT|EXTENSIONS|IMAGE_PRESERVED_KHR|NATIVE_BUFFER_ANDROID|SYNC_NATIVE_FENCE_ANDROID|SYNC_NATIVE_FENCE_FD_ANDROID)\
             |GL_(VENDOR|RENDERER|VERSION|COLOR_BUFFER_BIT|TRIANGLE_STRIP|FLOAT|BLEND|ONE|ONE_MINUS_SRC_ALPHA|TEXTURE0|TEXTURE_2D|TEXTURE_EXTERNAL_OES|TEXTURE_MAG_FILTER|TEXTURE_MIN_FILTER|TEXTURE_WRAP_S|TEXTURE_WRAP_T|LINEAR|CLAMP_TO_EDGE|VERTEX_SHADER|FRAGMENT_SHADER|COMPILE_STATUS|LINK_STATUS|FRAMEBUFFER|COLOR_ATTACHMENT0|FRAMEBUFFER_COMPLETE)",
-        )
-        .generate()
-        .expect("generate Android EGL/GLES2 bindings")
-        .write_to_file(out_dir.join("egl_gles_sys.rs"))
-        .expect("write OUT_DIR/egl_gles_sys.rs");
+        );
+    rust_build_support::write_bindings(egl_builder, "egl_gles_sys.rs", "Android EGL/GLES2");
 }

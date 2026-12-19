@@ -19,7 +19,9 @@ use crate::evdev::KEY_ENTER;
 use crate::ime::{ImeEditorConfig, TextInputSnapshot, decode_modified_utf8};
 use crate::types::{ActivityUiEvent, SafeInsets};
 
-pub(crate) use state::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
+pub(crate) use state::{
+    ActivityCmd, DISPLAY_ACTIVE, EventQueue, MutexUnpoisonExt, RuntimeState, monotonic_ms,
+};
 
 const AKEYCODE_BACK: i32 = 4;
 const AKEYCODE_VOLUME_UP: i32 = 24;

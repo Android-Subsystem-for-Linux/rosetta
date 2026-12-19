@@ -74,7 +74,7 @@ mod android_ahb {
             // SAFETY: Matches AOSP `const native_handle_t* AHardwareBuffer_getNativeHandle(const AHardwareBuffer*)`.
             unsafe {
                 load_sym_from::<AhbGetNativeHandleFn>(
-                    c"libnativewindow.so",
+                    "libnativewindow.so",
                     c"AHardwareBuffer_getNativeHandle",
                 )
             }

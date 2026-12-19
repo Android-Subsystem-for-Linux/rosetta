@@ -53,34 +53,24 @@ pub fn probe_hardware_vulkan(
 ) -> Result<Option<VulkanDeviceInfo>, String> {
     if let Some(cfg) = custom {
         let (loader, dev_id, ino) = open_custom_vulkan_loader(cfg)?;
-        let static_fn = match StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr()) {
-            Ok(f) => f,
-            Err(e) => {
-                // SAFETY: `loader.handle` was opened by `open_adrenotools_vulkan` and never published.
-                unsafe { libc::dlclose(loader.handle.as_ptr()) };
-                return Err(format!(
-                    "custom Vulkan driver missing vkGetInstanceProcAddr: {e}"
-                ));
-            }
-        };
-        // SAFETY: `loader.handle` stays loaded for the DisplayTrade process lifetime and exports
-        // Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
+        let static_fn = StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr())
+            .map_err(|e| format!("custom Vulkan driver missing vkGetInstanceProcAddr: {e}"))?;
+        // SAFETY: `loader` stays alive across `probe_with_entry` (and is transferred for process
+        // lifetime on success) and exports Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
         let entry = unsafe { Entry::from_static_fn(static_fn) };
         let selected = match probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))) {
             Ok(selected) => selected,
             Err(reason) => {
                 set_vulkan_loader(None);
-                // SAFETY: `entry` has no live VkInstance and `loader.handle` was never published.
-                unsafe { libc::dlclose(loader.handle.as_ptr()) };
                 return Err(format!(
                     "custom Vulkan driver '{}' failed probe: {reason}",
                     cfg.driver_path
                 ));
             }
         };
-        // Keep `loader.handle` alive for gfxstream's process lifetime so it reuses the exact
-        // isolated libvulkan.so instance without creating a second linker namespace.
-        set_vulkan_loader(Some(loader.handle));
+        // Keep the isolated `libvulkan.so` handle alive for gfxstream's process lifetime so it
+        // reuses the exact linker namespace without opening a second instance.
+        set_vulkan_loader(Some(loader.into_raw()));
         return Ok(Some(selected));
     }
 

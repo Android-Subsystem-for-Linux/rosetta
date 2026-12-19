@@ -7,6 +7,8 @@ mod android {
     use std::ptr::NonNull;
     use std::sync::OnceLock;
 
+    use libloading::os::unix::Library;
+
     #[allow(
         non_camel_case_types,
         non_snake_case,
@@ -18,45 +20,53 @@ mod android {
         include!(concat!(env!("OUT_DIR"), "/adrenotools_sys.rs"));
     }
 
+    type OpenLibvulkanFn = unsafe extern "C" fn(
+        dlopen_flags: c_int,
+        feature_flags: c_int,
+        tmp_lib_dir: *const libc::c_char,
+        hook_lib_dir: *const libc::c_char,
+        custom_driver_dir: *const libc::c_char,
+        custom_driver_name: *const libc::c_char,
+        file_redirect_dir: *const libc::c_char,
+        user_mapping_handle: *mut *mut c_void,
+    ) -> *mut c_void;
+
+    // Verify our non-null fn pointer matches bindgen's exact `<adrenotools/driver.h>` signature.
+    const _: fn(OpenLibvulkanFn) -> sys::asl_adrenotools_open_libvulkan_fn = |f| Some(f);
+
     /// Loaded isolated `libvulkan.so` handle redirected to a custom Android Vulkan driver.
+    /// Closes the handle on drop unless transferred for process lifetime via [`Self::into_raw`].
     pub struct AdrenotoolsVulkanLoader {
-        pub handle: NonNull<c_void>,
+        library: Library,
         pub get_instance_proc_addr: NonNull<c_void>,
     }
 
-    fn resolve_open_libvulkan() -> sys::asl_adrenotools_open_libvulkan_fn {
-        static OPEN_FN: OnceLock<sys::asl_adrenotools_open_libvulkan_fn> = OnceLock::new();
+    impl AdrenotoolsVulkanLoader {
+        /// Transfers ownership of the underlying `dlopen` handle without closing it.
+        pub fn into_raw(self) -> NonNull<c_void> {
+            NonNull::new(self.library.into_raw())
+                .expect("live adrenotools dlopen handle is non-null")
+        }
+    }
+
+    fn resolve_open_libvulkan() -> Option<OpenLibvulkanFn> {
+        static OPEN_FN: OnceLock<Option<OpenLibvulkanFn>> = OnceLock::new();
         *OPEN_FN.get_or_init(|| {
-            const {
-                assert!(
-                    std::mem::size_of::<sys::asl_adrenotools_open_libvulkan_fn>()
-                        == std::mem::size_of::<*mut c_void>()
-                );
-            }
             // SAFETY: Lazily loads `libadrenotools.so` for process lifetime only when a custom
             // Vulkan driver is explicitly requested so `liblinkernsbypass`'s constructor never
             // runs during standard system-Vulkan sessions.
             let lib = unsafe {
-                libc::dlopen(
-                    c"libadrenotools.so".as_ptr(),
-                    libc::RTLD_NOW | libc::RTLD_LOCAL,
-                )
-            };
-            if lib.is_null() {
-                return None;
+                Library::open(Some("libadrenotools.so"), libc::RTLD_NOW | libc::RTLD_LOCAL)
             }
-            // SAFETY: `lib` is a valid `dlopen` handle for `libadrenotools.so`.
-            let sym = unsafe { libc::dlsym(lib, c"adrenotools_open_libvulkan".as_ptr()) };
-            if sym.is_null() {
-                return None;
+            .ok()?;
+            // SAFETY: `OpenLibvulkanFn` is statically checked against `adrenotools_open_libvulkan`.
+            let func = unsafe { lib.get::<OpenLibvulkanFn>(c"adrenotools_open_libvulkan") }
+                .ok()
+                .map(|sym| *sym);
+            if func.is_some() {
+                std::mem::forget(lib);
             }
-            // SAFETY: `sys::asl_adrenotools_open_libvulkan_fn` is generated directly from
-            // `adrenotools_open_libvulkan` in `<adrenotools/driver.h>`, and `sym` is non-null.
-            unsafe {
-                std::mem::transmute_copy::<*mut c_void, sys::asl_adrenotools_open_libvulkan_fn>(
-                    &sym,
-                )
-            }
+            func
         })
     }
 
@@ -82,17 +92,19 @@ mod android {
                 std::ptr::null_mut(),
             )
         };
-        let handle = NonNull::new(raw_handle)?;
-        // SAFETY: `handle` is a valid `dlopen` handle returned by `adrenotools_open_libvulkan`.
-        let gipa = unsafe { libc::dlsym(handle.as_ptr(), c"vkGetInstanceProcAddr".as_ptr()) };
-        let Some(get_instance_proc_addr) = NonNull::new(gipa) else {
-            // SAFETY: `handle` was opened above and is not returned to the caller.
-            unsafe { libc::dlclose(handle.as_ptr()) };
+        if raw_handle.is_null() {
             return None;
-        };
+        }
+        // SAFETY: `raw_handle` is a newly opened `dlopen` handle owned by `library`; `Library::drop`
+        // closes it automatically if `vkGetInstanceProcAddr` lookup fails.
+        let library = unsafe { Library::from_raw(raw_handle) };
+        // SAFETY: `vkGetInstanceProcAddr` is an exported function symbol on Android `libvulkan.so`.
+        let gipa = unsafe { library.get::<*mut c_void>(c"vkGetInstanceProcAddr") }
+            .ok()
+            .and_then(|sym| NonNull::new(*sym))?;
         Some(AdrenotoolsVulkanLoader {
-            handle,
-            get_instance_proc_addr,
+            library,
+            get_instance_proc_addr: gipa,
         })
     }
 }

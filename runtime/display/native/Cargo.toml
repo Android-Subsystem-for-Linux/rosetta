@@ -20,10 +20,12 @@ android-display = [
     "dep:magma-gpu",
     "dep:ndk",
     "dep:ndk-sys",
+    "dep:rust-build-support",
     "dep:uniffi",
 ]
 
 [dependencies]
+asl-abi-agent = { path = "../../../contracts/abi/agent" }
 asl-abi-input = { path = "../../../contracts/abi/input" }
 asl-abi-kms = { path = "../../../contracts/abi/kms" }
 asl-abi-video = { path = "../../../contracts/abi/video" }
@@ -31,10 +33,11 @@ asl-libyuv = { path = "../../../framework/libyuv" }
 log = "0.4"
 prost = "=0.14.6"
 thiserror = "2"
+zerocopy = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "time"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -49,4 +52,4 @@ uniffi = { version = "=0.33.0", default-features = false, features = ["macro-sca
 
 [build-dependencies]
 bindgen = { version = "0.73", optional = true }
-prost-build = "=0.14.6"
+rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"], optional = true }

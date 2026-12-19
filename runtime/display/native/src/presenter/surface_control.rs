@@ -351,7 +351,7 @@ impl FramePresenter for SurfaceControlPresenter {
                     right: width.max(1),
                     bottom: height.max(1),
                 };
-                asl_ndk_compat::surface_control::set_crop(tx.cast(), root.as_ptr().cast(), &bounds);
+                asl_ndk_compat::surface_control::set_crop(tx, root.as_ptr(), &bounds);
                 ASurfaceTransaction_apply(tx);
                 ASurfaceTransaction_delete(tx);
             }
@@ -435,11 +435,7 @@ impl FramePresenter for SurfaceControlPresenter {
         unsafe {
             let tx = ASurfaceTransaction_create();
             if !tx.is_null() {
-                asl_ndk_compat::surface_control::set_frame_rate(
-                    tx.cast(),
-                    root.as_ptr().cast(),
-                    frame_rate_hz,
-                );
+                asl_ndk_compat::surface_control::set_frame_rate(tx, root.as_ptr(), frame_rate_hz);
                 ASurfaceTransaction_apply(tx);
                 ASurfaceTransaction_delete(tx);
             }

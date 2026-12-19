@@ -57,7 +57,7 @@ cargo_build_script(
         "//bazel/rules:protoc",
     ],
     deps = [
-        "@crates//:prost-build",
+        "//tools/rust-build-support:rust_build_support_prost",
     ],
 )
 

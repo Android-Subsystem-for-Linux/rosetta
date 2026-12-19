@@ -6,10 +6,11 @@ use crate::{
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
 };
+use asl_drm_uapi::RawMmap;
 use rustix::{
-    fd::OwnedFd,
+    fd::{AsFd, OwnedFd},
     io::Errno,
-    mm::{MapFlags, ProtFlags, mmap, munmap},
+    mm::ProtFlags,
 };
 use std::{
     ffi::{c_int, c_short, c_uchar, c_uint, c_ushort, c_void},
@@ -454,16 +455,9 @@ pub(crate) unsafe extern "C" fn va_get_image(
         return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
     }
     // SAFETY: `dmabuf_fd` is a valid exported dma-buf FD of at least `map_len` bytes.
-    let Ok(mapped) = (unsafe {
-        mmap(
-            std::ptr::null_mut(),
-            map_len,
-            ProtFlags::READ,
-            MapFlags::SHARED,
-            &target.dmabuf_fd,
-            0,
-        )
-    }) else {
+    let Ok(mapped) =
+        (unsafe { RawMmap::map_shared(target.dmabuf_fd.as_fd(), map_len, ProtFlags::READ, 0) })
+    else {
         return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
     };
 
@@ -473,18 +467,14 @@ pub(crate) unsafe extern "C" fn va_get_image(
     ) {
         Ok(()) => true,
         Err(Errno::NOTTY | Errno::INVAL) => false,
-        Err(_) => {
-            // SAFETY: `mapped` was returned by `mmap` with `map_len` bytes.
-            let _ = unsafe { munmap(mapped, map_len) };
-            return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus;
-        }
+        Err(_) => return sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus,
     };
 
     let status = {
         let mut st = d.lock_state();
         if let Some(dst_buf) = st.buffers.get_mut(&target.dst_buf_id) {
             // SAFETY: `mapped` is readable for `map_len` bytes while synced for CPU read.
-            let src = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), map_len) };
+            let src = unsafe { std::slice::from_raw_parts(mapped.as_u8_ptr(), mapped.len()) };
             copy_readback_planes(
                 src,
                 &mut dst_buf.data,
@@ -504,8 +494,6 @@ pub(crate) unsafe extern "C" fn va_get_image(
             u64::from(sys::DMA_BUF_SYNC_END | sys::DMA_BUF_SYNC_READ),
         );
     }
-    // SAFETY: `mapped` was returned by `mmap` with `map_len` bytes.
-    let _ = unsafe { munmap(mapped, map_len) };
     status
 }
 

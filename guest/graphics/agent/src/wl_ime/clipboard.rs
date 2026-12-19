@@ -399,160 +399,119 @@ fn pick_preferred_mime(mimes: &[String]) -> Option<String> {
     mimes.iter().find(|m| m.starts_with("text/")).cloned()
 }
 
-wayland_client::delegate_noop!(WlState: ignore ExtDataControlManagerV1);
+macro_rules! impl_data_control_dispatch {
+    (
+        manager: $mgr:ty,
+        device: $dev:ty,
+        device_mod: $dev_mod:ident,
+        offer: $offer:ty,
+        offer_mod: $offer_mod:ident,
+        source: $src:ty,
+        source_mod: $src_mod:ident,
+        variant: $variant:ident,
+    ) => {
+        wayland_client::delegate_noop!(WlState: ignore $mgr);
 
-impl Dispatch<ExtDataControlDeviceV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        _: &ExtDataControlDeviceV1,
-        event: ext_data_control_device_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            ext_data_control_device_v1::Event::DataOffer { id } => {
-                state.clipboard.on_data_offer(id.id().protocol_id());
-            }
-            ext_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                state
-                    .clipboard
-                    .on_selection(offer.id().protocol_id(), |mime, fd| offer.receive(mime, fd));
-                offer.destroy();
-            }
-            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                state
-                    .clipboard
-                    .on_primary_selection(offer.id().protocol_id());
-                offer.destroy();
-            }
-            _ => {}
-        }
-    }
-
-    wayland_client::event_created_child!(WlState, ExtDataControlDeviceV1, [
-        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, ()),
-    ]);
-}
-
-impl Dispatch<ExtDataControlOfferV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        offer: &ExtDataControlOfferV1,
-        event: ext_data_control_offer_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            state
-                .clipboard
-                .on_offer_mime(offer.id().protocol_id(), mime_type);
-        }
-    }
-}
-
-impl Dispatch<ExtDataControlSourceV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        src: &ExtDataControlSourceV1,
-        event: ext_data_control_source_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            ext_data_control_source_v1::Event::Send { fd, .. } => {
-                state.clipboard.on_source_send(fd);
-            }
-            ext_data_control_source_v1::Event::Cancelled => {
-                src.destroy();
-                if let ActiveControl::Ext { src: active, .. } = &mut state.clipboard.active
-                    && active.as_ref().is_some_and(|s| s == src)
-                {
-                    *active = None;
+        impl Dispatch<$dev, ()> for WlState {
+            fn event(
+                state: &mut Self,
+                _: &$dev,
+                event: $dev_mod::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    $dev_mod::Event::DataOffer { id } => {
+                        state.clipboard.on_data_offer(id.id().protocol_id());
+                    }
+                    $dev_mod::Event::Selection { id: Some(offer) } => {
+                        state
+                            .clipboard
+                            .on_selection(offer.id().protocol_id(), |mime, fd| {
+                                offer.receive(mime, fd);
+                            });
+                        offer.destroy();
+                    }
+                    $dev_mod::Event::PrimarySelection { id: Some(offer) } => {
+                        state
+                            .clipboard
+                            .on_primary_selection(offer.id().protocol_id());
+                        offer.destroy();
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
+
+            wayland_client::event_created_child!(WlState, $dev, [
+                $dev_mod::EVT_DATA_OFFER_OPCODE => ($offer, ()),
+            ]);
         }
-    }
-}
 
-wayland_client::delegate_noop!(WlState: ignore ZwlrDataControlManagerV1);
-
-impl Dispatch<ZwlrDataControlDeviceV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrDataControlDeviceV1,
-        event: zwlr_data_control_device_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.clipboard.on_data_offer(id.id().protocol_id());
-            }
-            zwlr_data_control_device_v1::Event::Selection { id: Some(offer) } => {
-                state
-                    .clipboard
-                    .on_selection(offer.id().protocol_id(), |mime, fd| offer.receive(mime, fd));
-                offer.destroy();
-            }
-            zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                state
-                    .clipboard
-                    .on_primary_selection(offer.id().protocol_id());
-                offer.destroy();
-            }
-            _ => {}
-        }
-    }
-
-    wayland_client::event_created_child!(WlState, ZwlrDataControlDeviceV1, [
-        zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ZwlrDataControlOfferV1, ()),
-    ]);
-}
-
-impl Dispatch<ZwlrDataControlOfferV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        offer: &ZwlrDataControlOfferV1,
-        event: zwlr_data_control_offer_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            state
-                .clipboard
-                .on_offer_mime(offer.id().protocol_id(), mime_type);
-        }
-    }
-}
-
-impl Dispatch<ZwlrDataControlSourceV1, ()> for WlState {
-    fn event(
-        state: &mut Self,
-        src: &ZwlrDataControlSourceV1,
-        event: zwlr_data_control_source_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_data_control_source_v1::Event::Send { fd, .. } => {
-                state.clipboard.on_source_send(fd);
-            }
-            zwlr_data_control_source_v1::Event::Cancelled => {
-                src.destroy();
-                if let ActiveControl::Wlr { src: active, .. } = &mut state.clipboard.active
-                    && active.as_ref().is_some_and(|s| s == src)
-                {
-                    *active = None;
+        impl Dispatch<$offer, ()> for WlState {
+            fn event(
+                state: &mut Self,
+                offer: &$offer,
+                event: $offer_mod::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let $offer_mod::Event::Offer { mime_type } = event {
+                    state
+                        .clipboard
+                        .on_offer_mime(offer.id().protocol_id(), mime_type);
                 }
             }
-            _ => {}
         }
-    }
+
+        impl Dispatch<$src, ()> for WlState {
+            fn event(
+                state: &mut Self,
+                src: &$src,
+                event: $src_mod::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                match event {
+                    $src_mod::Event::Send { fd, .. } => {
+                        state.clipboard.on_source_send(fd);
+                    }
+                    $src_mod::Event::Cancelled => {
+                        src.destroy();
+                        if let ActiveControl::$variant { src: active, .. } =
+                            &mut state.clipboard.active
+                            && active.as_ref().is_some_and(|s| s == src)
+                        {
+                            *active = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
 }
+
+impl_data_control_dispatch!(
+    manager: ExtDataControlManagerV1,
+    device: ExtDataControlDeviceV1,
+    device_mod: ext_data_control_device_v1,
+    offer: ExtDataControlOfferV1,
+    offer_mod: ext_data_control_offer_v1,
+    source: ExtDataControlSourceV1,
+    source_mod: ext_data_control_source_v1,
+    variant: Ext,
+);
+
+impl_data_control_dispatch!(
+    manager: ZwlrDataControlManagerV1,
+    device: ZwlrDataControlDeviceV1,
+    device_mod: zwlr_data_control_device_v1,
+    offer: ZwlrDataControlOfferV1,
+    offer_mod: zwlr_data_control_offer_v1,
+    source: ZwlrDataControlSourceV1,
+    source_mod: zwlr_data_control_source_v1,
+    variant: Wlr,
+);

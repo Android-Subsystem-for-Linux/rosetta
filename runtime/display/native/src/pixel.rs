@@ -1,15 +1,11 @@
 //! DRM pixel format constants, rectangles, and OpenGL ES / Vulkan capability helpers shared
 //! across host tests and Android runtime.
 
-pub const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
-pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
-pub const DRM_FORMAT_XBGR8888: u32 = fourcc(b'X', b'B', b'2', b'4');
-pub const DRM_FORMAT_ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
-pub const DRM_FORMAT_ABGR2101010: u32 = fourcc(b'A', b'B', b'3', b'0');
-pub const DRM_FORMAT_XBGR2101010: u32 = fourcc(b'X', b'B', b'3', b'0');
-pub const DRM_FORMAT_ABGR16161616F: u32 = fourcc(b'A', b'B', b'4', b'H');
-pub const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
-pub const DRM_FORMAT_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
+pub use asl_abi_kms::{
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
+    DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_XBGR8888, DRM_FORMAT_XBGR2101010,
+    DRM_FORMAT_XRGB8888, fourcc,
+};
 
 pub const CORE_8BIT_DMABUF_FORMATS: [u32; 4] = [
     DRM_FORMAT_ABGR8888,
@@ -57,10 +53,6 @@ impl DmabufFormatSet {
         }
         out
     }
-}
-
-pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
-    (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
 }
 
 pub fn is_opaque_fourcc(drm_fourcc: u32) -> bool {

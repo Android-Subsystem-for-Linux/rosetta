@@ -24,6 +24,7 @@ use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{
     FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, create_presenter,
 };
+use crate::util::MutexUnpoisonExt;
 use crate::viewport::{DisplayViewport, apply_viewport_layers};
 
 pub struct PendingScene {
@@ -162,13 +163,7 @@ impl VsyncPresenter {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.push_command(ControlCmd::Detach { reply: reply_tx });
         let _ = reply_rx.await;
-        if let Some(pending) = self
-            .shared
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(pending) = self.shared.pending.lock_unpoison().take() {
             (self.shared.on_frame_result)(FrameResult::Discarded {
                 seq: pending.frame_seq,
             });
@@ -190,11 +185,7 @@ impl VsyncPresenter {
         if cb_handle == 0 {
             return;
         }
-        self.shared
-            .evictions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(cb_handle);
+        self.shared.evictions.lock_unpoison().push(cb_handle);
         self.wake_looper();
     }
 
@@ -256,11 +247,7 @@ impl VsyncPresenter {
             return;
         }
         let superseded = {
-            let mut guard = self
-                .shared
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.shared.pending.lock_unpoison();
             if guard.is_some() {
                 // Coalesced frames drop earlier partial damage; present full layers so HWC stays exact.
                 for layer in &mut scene.layers {
@@ -276,11 +263,7 @@ impl VsyncPresenter {
     }
 
     pub fn stop(&self) {
-        let handle = self
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let handle = self.thread.lock_unpoison().take();
         if let Some(handle) = handle {
             self.shared.stop.store(true, Ordering::Release);
             self.wake_looper();
@@ -289,11 +272,7 @@ impl VsyncPresenter {
     }
 
     fn push_command(&self, cmd: ControlCmd) {
-        self.shared
-            .commands
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(cmd);
+        self.shared.commands.lock_unpoison().push_back(cmd);
         self.wake_looper();
     }
 
@@ -371,11 +350,7 @@ fn vsync_thread_main(
 
             let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
                 || (state.presenter.tier() != PresenterTier::SurfaceControl
-                    && shared
-                        .pending
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_some());
+                    && shared.pending.lock_unpoison().is_some());
             if need_choreographer && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
                 // SAFETY: `choreographer` belongs to this thread's ALooper and `state_ptr` stays
                 // valid until after this loop exits and no further `poll_once` runs.
@@ -403,12 +378,7 @@ fn vsync_thread_main(
 
 fn process_control_commands(state: &mut ThreadState) {
     loop {
-        let cmd = state
-            .shared
-            .commands
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop_front();
+        let cmd = state.shared.commands.lock_unpoison().pop_front();
         let Some(cmd) = cmd else {
             break;
         };
@@ -566,11 +536,7 @@ fn refresh_adpf_threads(adpf: &mut AdpfSession, vsync_tid: i32) {
 
 fn drain_evictions(state: &mut ThreadState) {
     let handles = {
-        let mut guard = state
-            .shared
-            .evictions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = state.shared.evictions.lock_unpoison();
         if guard.is_empty() {
             return;
         }
@@ -616,11 +582,7 @@ unsafe extern "C" fn choreographer_frame_callback(
 }
 
 fn take_pending_scene(shared: &SharedState) -> Option<PendingScene> {
-    shared
-        .pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+    shared.pending.lock_unpoison().take()
 }
 
 fn present_scene(state: &mut ThreadState, scene: PendingScene, vsync_ts: u64) {

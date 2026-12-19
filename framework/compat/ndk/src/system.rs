@@ -3,7 +3,7 @@
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
-use crate::dl::load_sym;
+use crate::dl::{load_sym, rtld_default};
 
 /// Reads an Android system property via Bionic `libc::__system_property_get`.
 pub fn read_system_property(name: &CStr) -> Option<String> {
@@ -28,9 +28,9 @@ pub fn device_api_level() -> i32 {
     *API_LEVEL.get_or_init(|| {
         type GetApiLevelFn = unsafe extern "C" fn() -> libc::c_int;
         // SAFETY: `android_get_device_api_level` is a Bionic API 29+ `int(void)` libc function.
-        if let Some(f) = unsafe {
-            load_sym::<GetApiLevelFn>(libc::RTLD_DEFAULT, c"android_get_device_api_level")
-        } {
+        if let Some(f) =
+            unsafe { load_sym::<GetApiLevelFn>(rtld_default(), c"android_get_device_api_level") }
+        {
             // SAFETY: Thread-safe Bionic function taking no arguments.
             let level = unsafe { f() };
             if level > 0 {
@@ -45,6 +45,5 @@ pub fn device_api_level() -> i32 {
 
 /// Returns the calling thread's Linux kernel TID (`SYS_gettid`).
 pub fn current_thread_tid() -> i32 {
-    // SAFETY: `SYS_gettid` takes no arguments and always returns the calling thread's kernel TID.
-    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+    rustix::thread::gettid().as_raw_nonzero().get()
 }

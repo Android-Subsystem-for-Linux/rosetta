@@ -3,14 +3,19 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 use crate::{GBM_BO_TRANSFER_READ, drm};
 use crate::{GBM_BO_TRANSFER_WRITE, gbm_bo};
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
+use asl_drm_uapi::RawMmap;
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
+use rustix::mm::ProtFlags;
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
+use std::os::fd::BorrowedFd;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 struct MappedRegion {
-    base: *mut c_void,
-    len: usize,
+    _mapping: RawMmap,
     x: u32,
     y: u32,
     width: u32,
@@ -18,7 +23,7 @@ struct MappedRegion {
     flags: u32,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_map(
     bo: *mut gbm_bo,
@@ -88,27 +93,19 @@ pub unsafe extern "C" fn gbm_bo_map(
     }
     let len = bo_ref.size as usize;
     let prot = if (flags & GBM_BO_TRANSFER_WRITE) != 0 {
-        libc::PROT_READ | libc::PROT_WRITE
+        ProtFlags::READ | ProtFlags::WRITE
     } else {
-        libc::PROT_READ
+        ProtFlags::READ
     };
     // SAFETY: maps the GEM backing object at the fake mmap offset returned by `DRM_IOCTL_VIRTGPU_MAP`.
-    let base = unsafe {
-        libc::mmap(
-            ptr::null_mut(),
-            len,
-            prot,
-            libc::MAP_SHARED,
-            bo_ref.fd,
-            map_req.offset as libc::off_t,
-        )
-    };
-    if base == libc::MAP_FAILED {
+    let Ok(mapping) = (unsafe {
+        RawMmap::map_shared(BorrowedFd::borrow_raw(bo_ref.fd), len, prot, map_req.offset)
+    }) else {
         return ptr::null_mut();
-    }
+    };
+    let base = mapping.as_u8_ptr();
     let region = Box::into_raw(Box::new(MappedRegion {
-        base,
-        len,
+        _mapping: mapping,
         x,
         y,
         width,
@@ -121,10 +118,10 @@ pub unsafe extern "C" fn gbm_bo_map(
         *map_data = region.cast();
     }
     // SAFETY: `map_byte_offset` validated `byte_off < end_off <= len`.
-    unsafe { base.cast::<u8>().add(byte_off).cast() }
+    unsafe { base.add(byte_off).cast() }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_map(
     _bo: *mut gbm_bo,
@@ -139,7 +136,7 @@ pub unsafe extern "C" fn gbm_bo_map(
     ptr::null_mut()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "linux-uapi"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_unmap(bo: *mut gbm_bo, map_data: *mut c_void) {
     if bo.is_null() || map_data.is_null() {
@@ -179,13 +176,10 @@ pub unsafe extern "C" fn gbm_bo_unmap(bo: *mut gbm_bo, map_data: *mut c_void) {
             let _ = drm::ioctl_retry(bo_ref.fd, drm::DRM_IOCTL_VIRTGPU_WAIT, &mut wait);
         }
     }
-    // SAFETY: `region.base` and `region.len` came from `libc::mmap` in `gbm_bo_map`.
-    unsafe {
-        libc::munmap(region.base, region.len);
-    }
+    // `region` drops here after `TRANSFER_TO_HOST` completes, unmapping `_mapping`.
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", feature = "linux-uapi")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gbm_bo_unmap(_bo: *mut gbm_bo, _map_data: *mut c_void) {}
 

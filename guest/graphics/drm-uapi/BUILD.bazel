@@ -1,0 +1,96 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["wrapper.h"],
+)
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "ASL_MESA_MARKER": "$(execpath @mesa//:meson.build)",
+        "ASL_SYSROOT_MARKER": "$(execpath @linux_arm64_gnu_sysroot//:sysroot_marker)",
+    },
+    crate_features = ["linux-uapi"],
+    crate_name = "build_script_build",
+    data = [
+        "wrapper.h",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "@linux_arm64_gnu_sysroot//:sysroot",
+        "@linux_arm64_gnu_sysroot//:sysroot_marker",
+        "@mesa//:meson.build",
+        "@mesa//:winsys_window_hdrs",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_library(
+    name = "asl_drm_uapi",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["linux-uapi"],
+    crate_name = "asl_drm_uapi",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":build_script",
+        "//contracts/abi/kms:asl_abi_kms",
+        "@crates//:libc",
+        "@crates//:rustix",
+    ],
+)
+
+rust_library(
+    name = "asl_drm_uapi_host",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_drm_uapi",
+    edition = "2024",
+    deps = [
+        "//contracts/abi/kms:asl_abi_kms",
+    ] + select({
+        "@platforms//os:linux": [
+            "@crates//:libc",
+            "@crates//:rustix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "drm_uapi_host_test",
+    crate = ":asl_drm_uapi_host",
+)
+
+rust_clippy_test(
+    name = "drm_uapi_clippy_host_test",
+    targets = [
+        ":asl_drm_uapi_host",
+        ":drm_uapi_host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "drm_uapi_clippy_linux_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":asl_drm_uapi"],
+)

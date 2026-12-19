@@ -15,9 +15,8 @@ use crate::pixel::is_opaque_fourcc;
 use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
 pub use super::egl_shader::ComposedAhbFrame;
 use super::egl_shader::{
-    OffscreenRing, ShaderProgram, choose_egl_config, compile_program, create_draw_done_fence,
-    create_egl_context, create_egl_image_for_ahb, egl_err, has_egl_extension,
-    wait_acquire_fence_on_gpu,
+    OffscreenRing, ShaderProgram, compile_program, create_draw_done_fence,
+    create_egl_image_for_ahb, has_egl_extension, wait_acquire_fence_on_gpu,
 };
 use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier};
 use asl_ndk_compat::egl::*;
@@ -36,10 +35,7 @@ struct CachedImage {
 pub struct NativeEglPresenter {
     api: &'static EglApi,
     ahb_2d: Arc<Native2dStore>,
-    display: EglDisplay,
-    config: EglConfig,
-    context: EglContext,
-    pbuffer: EglSurface,
+    egl: EglPbufferContext,
     window_surface: EglSurface,
     shader: ShaderProgram,
     has_native_fence: bool,
@@ -52,60 +48,10 @@ pub struct NativeEglPresenter {
 impl NativeEglPresenter {
     pub fn new(ahb_2d: Arc<Native2dStore>) -> Result<Self, String> {
         let api = EglApi::load()?;
-        // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
-        let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
-        if display == EGL_NO_DISPLAY {
-            return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) failed".into());
-        }
-        let mut major: EglInt = 0;
-        let mut minor: EglInt = 0;
-        // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
-        if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
-            return Err(format!("eglInitialize failed (err=0x{:x})", egl_err()));
-        }
+        let egl = EglPbufferContext::new(EGL_WINDOW_BIT | EGL_PBUFFER_BIT)?;
+        let shader = compile_program()?;
 
-        let config = choose_egl_config(display)?;
-        let context = create_egl_context(display, config)?;
-
-        let pbuf_attrs = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
-        // SAFETY: Creating a 1x1 pbuffer so GL resources can be created and destroyed off-window.
-        let pbuffer = unsafe { eglCreatePbufferSurface(display, config, pbuf_attrs.as_ptr()) };
-        if pbuffer == EGL_NO_SURFACE {
-            // SAFETY: Cleaning up freshly created context on failure.
-            unsafe { eglDestroyContext(display, context) };
-            return Err(format!(
-                "eglCreatePbufferSurface failed (err=0x{:x})",
-                egl_err()
-            ));
-        }
-
-        // SAFETY: Making our thread-private context current on `pbuffer` for shader compilation.
-        if unsafe { eglMakeCurrent(display, pbuffer, pbuffer, context) } == EGL_FALSE {
-            // SAFETY: Cleaning up on init failure.
-            unsafe {
-                eglDestroySurface(display, pbuffer);
-                eglDestroyContext(display, context);
-            }
-            return Err(format!(
-                "eglMakeCurrent(pbuffer) failed (err=0x{:x})",
-                egl_err()
-            ));
-        }
-
-        let shader = match compile_program() {
-            Ok(s) => s,
-            Err(err) => {
-                // SAFETY: Releasing context and pbuffer on shader compile error.
-                unsafe {
-                    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                    eglDestroySurface(display, pbuffer);
-                    eglDestroyContext(display, context);
-                }
-                return Err(err);
-            }
-        };
-
-        let has_native_fence = has_egl_extension(display, "EGL_ANDROID_native_fence_sync")
+        let has_native_fence = has_egl_extension(egl.display(), "EGL_ANDROID_native_fence_sync")
             && api.egl_create_sync_khr.is_some()
             && api.egl_destroy_sync_khr.is_some()
             && api.egl_wait_sync_khr.is_some()
@@ -114,10 +60,7 @@ impl NativeEglPresenter {
         Ok(Self {
             api,
             ahb_2d,
-            display,
-            config,
-            context,
-            pbuffer,
+            egl,
             window_surface: EGL_NO_SURFACE,
             shader,
             has_native_fence,
@@ -129,16 +72,7 @@ impl NativeEglPresenter {
     }
 
     fn make_current(&self, surface: EglSurface) -> Result<(), String> {
-        let target = if surface != EGL_NO_SURFACE {
-            surface
-        } else {
-            self.pbuffer
-        };
-        // SAFETY: `self.context` and `target` belong to `self.display` on the VSYNC thread.
-        if unsafe { eglMakeCurrent(self.display, target, target, self.context) } == EGL_FALSE {
-            return Err(format!("eglMakeCurrent failed (err=0x{:x})", egl_err()));
-        }
-        Ok(())
+        self.egl.make_current(surface)
     }
 
     fn destroy_cached_image(&self, img: &CachedImage, context_current: bool) {
@@ -147,12 +81,12 @@ impl NativeEglPresenter {
             if context_current {
                 glDeleteTextures(1, &img.gl_tex);
             }
-            (self.api.egl_destroy_image_khr)(self.display, img.egl_image);
+            (self.api.egl_destroy_image_khr)(self.egl.display(), img.egl_image);
         }
     }
 
     fn clear_image_cache(&mut self) {
-        let current = self.make_current(self.pbuffer).is_ok();
+        let current = self.make_current(self.egl.pbuffer()).is_ok();
         let entries: Vec<CachedImage> = self.image_cache.drain().map(|(_, v)| v).collect();
         for img in entries {
             self.destroy_cached_image(&img, current);
@@ -160,8 +94,8 @@ impl NativeEglPresenter {
     }
 
     fn clear_offscreen_ring(&mut self) {
-        let current = self.make_current(self.pbuffer).is_ok();
-        self.offscreen.clear(self.api, self.display, current);
+        let current = self.make_current(self.egl.pbuffer()).is_ok();
+        self.offscreen.clear(self.api, self.egl.display(), current);
     }
 
     fn get_or_import_texture(
@@ -194,7 +128,7 @@ impl NativeEglPresenter {
         }
 
         let desc = ahb.describe();
-        let egl_image = match create_egl_image_for_ahb(self.api, self.display, ahb) {
+        let egl_image = match create_egl_image_for_ahb(self.api, self.egl.display(), ahb) {
             Ok(img) => img,
             Err(err) => {
                 warn!("EGLImage import failed for cb={cb_handle}: {err}");
@@ -282,7 +216,7 @@ impl NativeEglPresenter {
             layer.dataspace = video_ds;
         }
         if let Some(fence) = layer.acquire_fence.take() {
-            wait_acquire_fence_on_gpu(self.api, self.display, self.has_native_fence, fence);
+            wait_acquire_fence_on_gpu(self.api, self.egl.display(), self.has_native_fence, fence);
         }
 
         let (fw, fh) = fb_size;
@@ -376,7 +310,7 @@ impl NativeEglPresenter {
             glUseProgram(0);
         }
 
-        let fence = create_draw_done_fence(self.api, self.display, self.has_native_fence);
+        let fence = create_draw_done_fence(self.api, self.egl.display(), self.has_native_fence);
         (fence, used_cbs)
     }
 
@@ -423,10 +357,10 @@ impl NativeEglPresenter {
         width: i32,
         height: i32,
     ) -> Result<ComposedAhbFrame, String> {
-        self.make_current(self.pbuffer)?;
+        self.make_current(self.egl.pbuffer())?;
         let (fbo, out_ahb, target_release_slot) = self.offscreen.acquire_next(
             self.api,
-            self.display,
+            self.egl.display(),
             self.has_native_fence,
             width,
             height,
@@ -460,8 +394,8 @@ impl FramePresenter for NativeEglPresenter {
         // SAFETY: `window` is a live `ANativeWindow*` kept alive by `VsyncPresenter` until `detach()`.
         let surf = unsafe {
             eglCreateWindowSurface(
-                self.display,
-                self.config,
+                self.egl.display(),
+                self.egl.config(),
                 window.as_ptr().cast(),
                 attrs.as_ptr(),
             )
@@ -474,21 +408,21 @@ impl FramePresenter for NativeEglPresenter {
         }
         if let Err(err) = self.make_current(surf) {
             // SAFETY: Destroying freshly created surface on failure.
-            unsafe { eglDestroySurface(self.display, surf) };
+            unsafe { eglDestroySurface(self.egl.display(), surf) };
             return Err(err);
         }
         // AChoreographer already paces frames to VSYNC; avoid redundant swap blocking.
-        // SAFETY: `surf` is current on `self.display`.
-        unsafe { eglSwapInterval(self.display, 0) };
+        // SAFETY: `surf` is current on `self.egl.display()`.
+        unsafe { eglSwapInterval(self.egl.display(), 0) };
         self.window_surface = surf;
         Ok(())
     }
 
     fn detach(&mut self) {
         if self.window_surface != EGL_NO_SURFACE {
-            let _ = self.make_current(self.pbuffer);
+            let _ = self.make_current(self.egl.pbuffer());
             // SAFETY: Window surface is no longer current; destroying before ANativeWindow release.
-            unsafe { eglDestroySurface(self.display, self.window_surface) };
+            unsafe { eglDestroySurface(self.egl.display(), self.window_surface) };
             self.window_surface = EGL_NO_SURFACE;
         }
         self.displayed_cbs.clear();
@@ -520,11 +454,12 @@ impl FramePresenter for NativeEglPresenter {
         let swap_ok = if let Some(swap_dmg) = self.api.egl_swap_buffers_with_damage_khr {
             let full = [0, 0, width, height];
             // SAFETY: `self.window_surface` is current and `full` is a 4-int damage rect.
-            let res = unsafe { swap_dmg(self.display, self.window_surface, full.as_ptr(), 1) };
+            let res =
+                unsafe { swap_dmg(self.egl.display(), self.window_surface, full.as_ptr(), 1) };
             res != EGL_FALSE
         } else {
             // SAFETY: `self.window_surface` is current.
-            let res = unsafe { eglSwapBuffers(self.display, self.window_surface) };
+            let res = unsafe { eglSwapBuffers(self.egl.display(), self.window_surface) };
             res != EGL_FALSE
         };
         if !swap_ok {
@@ -557,7 +492,7 @@ impl FramePresenter for NativeEglPresenter {
             }
         }
         if !to_destroy.is_empty() {
-            let current = self.make_current(self.pbuffer).is_ok();
+            let current = self.make_current(self.egl.pbuffer()).is_ok();
             for img in to_destroy {
                 self.destroy_cached_image(&img, current);
             }
@@ -568,15 +503,10 @@ impl FramePresenter for NativeEglPresenter {
 impl Drop for NativeEglPresenter {
     fn drop(&mut self) {
         self.detach();
-        if self.make_current(self.pbuffer).is_ok() {
-            // SAFETY: Deleting shader program while context is current.
+        if self.make_current(self.egl.pbuffer()).is_ok() {
+            // SAFETY: Deleting shader program while context is current; `self.egl`'s Drop then
+            // unbinds and destroys our private pbuffer and context without calling `eglTerminate`.
             unsafe { glDeleteProgram(self.shader.program) };
-        }
-        // SAFETY: Unbinding and destroying our private context and pbuffer (never eglTerminate!).
-        unsafe {
-            eglMakeCurrent(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            eglDestroySurface(self.display, self.pbuffer);
-            eglDestroyContext(self.display, self.context);
         }
     }
 }

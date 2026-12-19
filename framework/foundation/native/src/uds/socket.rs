@@ -103,8 +103,11 @@ impl NativeUnixSocket {
         if self.input_shutdown.load(Ordering::Acquire) {
             return Ok(0);
         }
-        self.slot
-            .with_fd(|fd| ioctl_int_query(fd, libc::FIONREAD as libc::c_ulong, "FIONREAD"))
+        self.slot.with_fd(|fd| {
+            rustix::io::ioctl_fionread(fd)
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                .map_err(|e| UnixSocketError::from_errno("ioctl(FIONREAD)", e))
+        })
     }
 
     pub fn pending_output_bytes(&self) -> Result<u32, UnixSocketError> {

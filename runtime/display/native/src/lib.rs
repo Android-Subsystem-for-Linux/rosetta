@@ -13,6 +13,8 @@ pub(crate) mod seqpacket;
 #[cfg(unix)]
 pub mod syncobj_registry;
 #[cfg(unix)]
+pub(crate) mod util;
+#[cfg(unix)]
 pub mod video;
 pub mod viewport;
 

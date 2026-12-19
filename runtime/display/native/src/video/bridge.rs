@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
+use crate::util::MutexUnpoisonExt;
+
 use super::protocol::NativeVideoCodec;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,10 +68,7 @@ struct PendingGuard {
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&self.request_id);
+            self.pending.lock_unpoison().remove(&self.request_id);
         }
     }
 }
@@ -92,11 +91,7 @@ impl VideoCommandBridge {
     }
 
     pub fn send(&self, cmd: NativeVideoCommand) {
-        let guard = self
-            .tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(tx) = guard.as_ref() {
+        if let Some(tx) = self.tx.lock_unpoison().as_ref() {
             let _ = tx.send(cmd);
         }
     }
@@ -108,22 +103,13 @@ impl VideoCommandBridge {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
         {
-            let tx_guard = self
-                .tx
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tx_guard = self.tx.lock_unpoison();
             let Some(tx) = tx_guard.as_ref() else {
                 return Err("video command bridge closed".into());
             };
-            self.pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(request_id, reply_tx);
+            self.pending.lock_unpoison().insert(request_id, reply_tx);
             if tx.send(make_cmd(request_id)).is_err() {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request_id);
+                self.pending.lock_unpoison().remove(&request_id);
                 return Err("video command receiver dropped".into());
             }
         }
@@ -138,11 +124,7 @@ impl VideoCommandBridge {
     }
 
     pub fn complete(&self, request_id: u64, error: Option<String>) {
-        let waiter = self
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&request_id);
+        let waiter = self.pending.lock_unpoison().remove(&request_id);
         if let Some(tx) = waiter {
             let _ = tx.send(match error {
                 None => Ok(()),
@@ -156,14 +138,8 @@ impl VideoCommandBridge {
     }
 
     pub fn close(&self) {
-        self.tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.tx.lock_unpoison().take();
+        self.pending.lock_unpoison().clear();
     }
 }
 

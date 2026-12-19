@@ -1,10 +1,12 @@
 //! UniFFI control bridge (`DisplayActivityBridge`) exposed to `:app` Compose UI.
 
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 
-use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
+use crate::android_runtime::{
+    ActivityCmd, DISPLAY_ACTIVE, EventQueue, MutexUnpoisonExt, RuntimeState, monotonic_ms,
+};
 use crate::engine::ImeViewportInput;
 use crate::types::{ActivityUiEvent, SafeInsets, TouchMode};
 
@@ -27,7 +29,7 @@ impl DisplayActivityBridge {
         let queue = Arc::new(EventQueue::new());
         let state = RuntimeState::global();
         {
-            let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = state.inner.lock_unpoison();
             if let Some(prev) = guard.ui_queue.replace(Arc::clone(&queue)) {
                 prev.close();
             }
@@ -217,8 +219,7 @@ impl DisplayActivityBridge {
     pub fn current_safe_insets(&self) -> SafeInsets {
         RuntimeState::global()
             .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoison()
             .last_safe_insets
     }
 

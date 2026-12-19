@@ -8,6 +8,7 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
+use crate::util::MutexUnpoisonExt;
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
@@ -40,13 +41,15 @@ pub(super) struct OnCommitContext {
 ///
 /// # Safety
 /// `context` must be a non-null pointer allocated via `Box::into_raw(Box<OnCommitContext>)`.
-pub(super) unsafe extern "C" fn on_surface_tx_commit(context: *mut c_void, stats: *mut c_void) {
+pub(super) unsafe extern "C" fn on_surface_tx_commit(
+    context: *mut c_void,
+    stats: *mut ASurfaceTransactionStats,
+) {
     if context.is_null() {
         return;
     }
     // SAFETY: `context` was allocated by `Box::into_raw` and is invoked once by SurfaceFlinger.
     let ctx = unsafe { Box::from_raw(context.cast::<OnCommitContext>()) };
-    let stats = stats.cast::<ASurfaceTransactionStats>();
     let vsync_time_ns = if !stats.is_null() {
         // SAFETY: `ASurfaceTransactionStats_getLatchTime` is valid during `OnCommit`.
         let latch = unsafe { ASurfaceTransactionStats_getLatchTime(stats) };
@@ -97,7 +100,7 @@ pub(super) fn apply_transaction(
     // each registered callback exactly once per applied transaction.
     unsafe {
         asl_ndk_compat::surface_control::set_on_commit_with(
-            tx.cast(),
+            tx,
             || {
                 let commit_ctx = Box::new(OnCommitContext {
                     seq,
@@ -163,9 +166,7 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
                     } else if let Some((fb_sc, ref slot)) = ctx.fallback_release
                         && fb_sc == sc_key
                     {
-                        *slot
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(owned);
+                        *slot.lock_unpoison() = Some(owned);
                     }
                 }
             }

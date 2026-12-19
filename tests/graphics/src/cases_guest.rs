@@ -11,7 +11,8 @@ use crate::gl_helpers::{
 };
 use crate::gl_sys::{LoadedDesktopGl, LoadedEgl, LoadedGles, egl, gl, gles};
 use crate::stats::{BenchRecord, TimingStats, fnv1a64};
-use std::ffi::CString;
+use rustix::fs::{Mode, OFlags, open};
+use std::os::fd::AsRawFd;
 use std::ptr;
 use std::time::Instant;
 
@@ -21,28 +22,22 @@ pub fn run_gbm_xrgb_cross_group(
     env: &EglEnv,
 ) -> Result<(u64, u32), String> {
     let gbm_lib = load_gbm()?;
-    let drm_path = CString::new("/dev/dri/card0").map_err(|e| e.to_string())?;
-    // SAFETY: `drm_path` is NUL-terminated.
-    let drm_fd = unsafe { libc::open(drm_path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
-    if drm_fd < 0 {
-        return Err(format!(
-            "open /dev/dri/card0 failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    let drm_fd = open(
+        c"/dev/dri/card0",
+        OFlags::RDWR | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| format!("open /dev/dri/card0 failed: {err}"))?;
     // SAFETY: `drm_fd` is a live `/dev/dri/card0` descriptor.
-    let gbm_dev = unsafe { gbm_lib.gbm_create_device(drm_fd) };
+    let gbm_dev = unsafe { gbm_lib.gbm_create_device(drm_fd.as_raw_fd()) };
     if gbm_dev.is_null() {
-        // SAFETY: closes owned DRM FD on failure.
-        unsafe { libc::close(drm_fd) };
         return Err("gbm_create_device failed".to_string());
     }
 
     let res = run_gbm_xrgb_inner(loaded_egl, loaded_gles, env, &gbm_lib, gbm_dev);
-    // SAFETY: tears down GBM device and closes DRM FD.
+    // SAFETY: tears down GBM device before `drm_fd` drops.
     unsafe {
         gbm_lib.gbm_device_destroy(gbm_dev);
-        libc::close(drm_fd);
     }
     res
 }

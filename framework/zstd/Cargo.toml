@@ -12,5 +12,9 @@ name = "asl_zstd"
 default = []
 dict-builder = []
 
+[dependencies]
+thiserror = "2"
+
 [build-dependencies]
 bindgen = "0.73"
+rust-build-support = { path = "../../tools/rust-build-support", features = ["bindgen"] }

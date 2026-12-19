@@ -11,15 +11,15 @@
 //! - Per-point host fence FDs (`eventfd` or native Android `sync_file`).
 
 use std::collections::{BTreeMap, HashMap};
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-use std::os::fd::FromRawFd;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use std::ptr::NonNull;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::fcntl_dupfd_cloexec;
+use rustix::mm::ProtFlags;
+
+pub use crate::kms::fence::poll_fd_ready;
+use crate::util::{MutexUnpoisonExt, RawMmap, RwLockUnpoisonExt};
 
 const SHARED_PAGE_SIZE: usize = 4096;
 
@@ -51,25 +51,17 @@ impl NotifyChannel {
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            let mut fds = [-1 as libc::c_int; 2];
-            // SAFETY: `fds` is a valid 2-element array for `pipe`.
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                return Err(format!("pipe failed: {}", std::io::Error::last_os_error()));
-            }
-            for fd in fds {
-                // SAFETY: Both descriptors are newly created by `pipe`.
-                unsafe {
-                    let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                    let flags = libc::fcntl(fd, libc::F_GETFL);
-                    if flags >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-                    }
+            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+            use rustix::io::ioctl_fioclex;
+            use rustix::pipe::pipe;
+
+            let (read_fd, write_fd) = pipe().map_err(|e| format!("pipe failed: {e}"))?;
+            for fd in [&read_fd, &write_fd] {
+                let _ = ioctl_fioclex(fd);
+                if let Ok(flags) = fcntl_getfl(fd) {
+                    let _ = fcntl_setfl(fd, flags | OFlags::NONBLOCK);
                 }
             }
-            // SAFETY: Both descriptors are newly created by `pipe`.
-            let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-            // SAFETY: Both descriptors are newly created by `pipe`.
-            let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
             let peer_fd = dup_cloexec(read_fd.as_fd())?;
             Ok((
                 Self {
@@ -94,48 +86,26 @@ impl NotifyChannel {
     }
 }
 
-struct MappedSyncPage(NonNull<SharedSyncPage>);
-
-// SAFETY: Points to a fixed 4 KiB `MAP_SHARED` mapping accessed exclusively through `AtomicU64`
-// fields and unmapped only in `Drop` when no references remain.
-unsafe impl Send for MappedSyncPage {}
-// SAFETY: All interior accesses through `as_ref` use `AtomicU64`.
-unsafe impl Sync for MappedSyncPage {}
+struct MappedSyncPage(RawMmap);
 
 impl MappedSyncPage {
     fn map(fd: BorrowedFd<'_>) -> Result<Self, String> {
         // SAFETY: `fd` is a valid 4 KiB shared memory file descriptor.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
+        let mmap = unsafe {
+            RawMmap::map_shared(
+                fd,
                 SHARED_PAGE_SIZE,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                fd.as_raw_fd(),
-                0,
+                ProtFlags::READ | ProtFlags::WRITE,
+                "syncobj page",
             )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(format!(
-                "mmap syncobj page failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let page = NonNull::new(ptr.cast::<SharedSyncPage>())
-            .ok_or_else(|| "mmap syncobj page returned null".to_string())?;
-        Ok(Self(page))
+        }?;
+        Ok(Self(mmap))
     }
 
     fn as_ref(&self) -> &SharedSyncPage {
-        // SAFETY: `self.0` remains mapped for the entire lifetime of `self`.
-        unsafe { self.0.as_ref() }
-    }
-}
-
-impl Drop for MappedSyncPage {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` was returned by `mmap(NULL, SHARED_PAGE_SIZE, ...)` in `map`.
-        let _ = unsafe { libc::munmap(self.0.as_ptr().cast(), SHARED_PAGE_SIZE) };
+        // SAFETY: `self.0` remains mapped for 4 KiB (`>= size_of::<SharedSyncPage>()`) for the
+        // entire lifetime of `self`, page-aligned and accessed exclusively through `AtomicU64`.
+        unsafe { &*self.0.as_ptr().cast::<SharedSyncPage>() }
     }
 }
 
@@ -191,10 +161,7 @@ impl TimelineSyncobj {
 
     /// Resets a binary syncobj back to unsignaled (`DRM_IOCTL_SYNCOBJ_RESET`).
     pub fn reset(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         guard.points.clear();
         self.page().materialized_point.store(0, Ordering::Release);
         self.page().signaled_point.store(0, Ordering::Release);
@@ -214,10 +181,7 @@ impl TimelineSyncobj {
         };
 
         {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.inner.lock_unpoison();
             if point == 0 {
                 guard.points.clear();
                 let is_signaled = fence_fd.is_none();
@@ -244,10 +208,7 @@ impl TimelineSyncobj {
         if point > 0 && self.signaled_point() >= point {
             return Ok(None);
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.inner.lock_unpoison();
         if point == 0 {
             let Some(entry) = guard.points.get_mut(&0) else {
                 return Err("binary syncobj has no fence".into());
@@ -359,46 +320,16 @@ impl SyncobjRegistry {
             }
         };
         let (syncobj, carrier_peer, notify_peer) = TimelineSyncobj::new(id, initial_signaled)?;
-        self.by_id
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, Arc::new(syncobj));
+        self.by_id.write_unpoison().insert(id, Arc::new(syncobj));
         Ok((id, carrier_peer, notify_peer))
     }
 
     pub fn lookup_id(&self, id: u32) -> Option<Arc<TimelineSyncobj>> {
-        self.by_id
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&id)
-            .map(Arc::clone)
+        self.by_id.read_unpoison().get(&id).map(Arc::clone)
     }
 
     pub fn remove(&self, id: u32) {
-        self.by_id
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
-    }
-}
-
-pub fn poll_fd_ready(fd: BorrowedFd<'_>) -> bool {
-    let mut pfds = [PollFd::new(&fd, PollFlags::IN)];
-    let zero = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    loop {
-        match poll(&mut pfds, Some(&zero)) {
-            Ok(n) => {
-                return n > 0
-                    && pfds[0]
-                        .revents()
-                        .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
-            }
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return false,
-        }
+        self.by_id.write_unpoison().remove(&id);
     }
 }
 

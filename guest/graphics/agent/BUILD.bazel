@@ -1,4 +1,3 @@
-load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -18,9 +17,9 @@ _LINUX_ARM64 = [
 ]
 
 _COMMON_DEPS = [
-    ":agent_build_script",
+    "//contracts/abi/agent:asl_abi_agent",
+    "@crates//:anyhow",
     "@crates//:libc",
-    "@crates//:log",
     "@crates//:prost",
     "@crates//:rustix",
     "@crates//:tokio",
@@ -35,28 +34,6 @@ _LINUX_DEPS = [
     "@crates//:xim",
     "@crates//:zbus",
 ]
-
-cargo_build_script(
-    name = "agent_build_script",
-    srcs = ["build.rs"],
-    build_script_env = {
-        "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "AGENT_PROTO": "$(execpath //contracts/proto:asl/display/agent.proto)",
-        "PROTO_ROOT": "contracts/proto",
-    },
-    crate_name = "build_script_build",
-    data = [
-        "//contracts/proto:asl/display/agent.proto",
-    ],
-    edition = "2024",
-    rundir = ".",
-    tools = [
-        "//bazel/rules:protoc",
-    ],
-    deps = [
-        "@crates//:prost-build",
-    ],
-)
 
 rust_binary(
     name = "asl-guest-agent",

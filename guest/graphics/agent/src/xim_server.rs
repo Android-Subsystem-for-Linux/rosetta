@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
+use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
 use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
@@ -200,7 +202,7 @@ pub fn run_xim_loop(
         match res {
             Ok(()) => return,
             Err(err) => {
-                eprintln!("asl-guest-agent: XIM server on {display} exited: {err}");
+                eprintln!("asl-guest-agent: XIM server on {display} exited: {err:#}");
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
@@ -439,7 +441,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
 }
 
 #[cfg(target_os = "linux")]
-fn connect_x11(display: &str) -> Result<(RustConnection, usize), String> {
+fn connect_x11(display: &str) -> Result<(RustConnection, usize)> {
     if let Some((disp_num, screen)) = parse_local_display(display) {
         let xauth_env = std::env::var_os("XAUTHORITY").map(PathBuf::from);
         let runtime_env = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
@@ -460,7 +462,7 @@ fn connect_x11(display: &str) -> Result<(RustConnection, usize), String> {
             }
         }
     }
-    RustConnection::connect(Some(display)).map_err(|e| format!("X11 connect: {e}"))
+    RustConnection::connect(Some(display)).context("X11 connect")
 }
 
 #[cfg(target_os = "linux")]
@@ -469,11 +471,11 @@ fn serve_x11_display(
     host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
     host_rx: &mut WakeReceiver<pb::host_to_guest::Payload>,
     xim_focused: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<()> {
     let (conn, screen_num) = connect_x11(display)?;
     let root_win = conn.setup().roots[screen_num].root;
     let mut server = X11rbServer::init(&conn, screen_num, "asl", xim::ALL_LOCALES)
-        .map_err(|e| format!("X11rbServer::init: {e}"))?;
+        .context("X11rbServer::init")?;
     let mut connections = XimConnections::new();
     let mut handler = XimHandler::new(&conn, root_win, host_tx.clone(), xim_focused);
 
@@ -493,17 +495,13 @@ fn serve_x11_display(
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        while let Some(ev) = conn
-            .poll_for_event()
-            .map_err(|e| format!("X11 poll_for_event: {e}"))?
-        {
+        while let Some(ev) = conn.poll_for_event().context("X11 poll_for_event")? {
             server
                 .filter_event(&ev, &mut connections, &mut handler)
-                .map_err(|e| format!("XIM filter_event: {e}"))?;
+                .context("XIM filter_event")?;
         }
         let _ = conn.flush();
-        poll_fd_with_wake(conn.stream().as_fd(), host_rx)
-            .map_err(|err| format!("X11 poll: {err}"))?;
+        poll_fd_with_wake(conn.stream().as_fd(), host_rx).context("X11 poll")?;
     }
 }
 

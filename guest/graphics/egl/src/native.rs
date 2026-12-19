@@ -1,21 +1,12 @@
 use crate::bridge::{ffi, sys};
+use asl_drm_uapi::{ioctl_retry, sys as drm_sys};
 use cxx::{SharedPtr, UniquePtr};
+use rustix::io::fcntl_dupfd_cloexec;
 use std::{
-    io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     pin::Pin,
     ptr::{self, NonNull},
 };
-
-const DMA_BUF_SYNC_WRITE: u32 = 2;
-// _IOW('b', 3, struct dma_buf_import_sync_file) on Linux aarch64/x86_64.
-const DMA_BUF_IOCTL_IMPORT_SYNC_FILE: libc::c_ulong = 0x4008_6203;
-
-#[repr(C)]
-struct DmaBufImportSyncFile {
-    flags: u32,
-    fd: i32,
-}
 
 pub(super) struct Window {
     device: UniquePtr<ffi::VirtGpuDevice>,
@@ -112,12 +103,9 @@ impl Window {
             }
         };
         // DrmVirtGpuDevice::importBlob closes handle.osHandle; duplicate first so Buffer retains its FD.
-        // SAFETY: `fd` is a valid owned PRIME dma-buf descriptor.
-        let dup_fd = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-        if dup_fd < 0 {
-            return Err("fcntl(F_DUPFD_CLOEXEC) failed for GBM buffer".into());
-        }
-        let resource = ffi::import_dmabuf(self.device.pin_mut(), dup_fd);
+        let dup_fd = fcntl_dupfd_cloexec(&fd, 0)
+            .map_err(|_| "fcntl(F_DUPFD_CLOEXEC) failed for GBM buffer".to_string())?;
+        let resource = ffi::import_dmabuf(self.device.pin_mut(), dup_fd.into_raw_fd());
         if resource.is_null() {
             return Err(format!(
                 "importing GBM PRIME dma-buf {width}x{height} failed"
@@ -184,25 +172,20 @@ impl Buffer {
     }
 
     pub fn import_write_sync_file(&self, fence: BorrowedFd<'_>) -> Result<(), String> {
-        let mut import = DmaBufImportSyncFile {
-            flags: DMA_BUF_SYNC_WRITE,
+        let mut import = drm_sys::dma_buf_import_sync_file {
+            flags: drm_sys::DMA_BUF_SYNC_WRITE,
             fd: fence.as_raw_fd(),
         };
         // SAFETY: `self.dmabuf_fd` is a live PRIME dma-buf FD and `import` matches Linux's
         // `dma_buf_import_sync_file` ABI for `DMA_BUF_IOCTL_IMPORT_SYNC_FILE`.
-        let ret = unsafe {
-            libc::ioctl(
-                self.dmabuf_fd.as_raw_fd(),
-                DMA_BUF_IOCTL_IMPORT_SYNC_FILE as _,
-                &raw mut import,
+        unsafe {
+            ioctl_retry(
+                self.dmabuf_fd.as_fd(),
+                drm_sys::ASL_DMA_BUF_IOCTL_IMPORT_SYNC_FILE,
+                &mut import,
+                false,
             )
-        };
-        if ret < 0 {
-            return Err(format!(
-                "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {}",
-                io::Error::last_os_error()
-            ));
         }
-        Ok(())
+        .map_err(|err| format!("DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: {err}"))
     }
 }

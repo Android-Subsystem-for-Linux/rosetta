@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_uint};
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{GBM_BO_USE_PROTECTED, bo, drm, gbm_bo, gbm_bo_destroy, gbm_bo_get_fd, gbm_device};
 
@@ -45,6 +45,12 @@ pub struct gbm_surface {
 unsafe impl Send for gbm_surface {}
 // SAFETY: Shared access is synchronized via `inner`.
 unsafe impl Sync for gbm_surface {}
+
+impl gbm_surface {
+    fn lock_inner(&self) -> MutexGuard<'_, SurfaceInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 fn create_surface_inner(
     gbm: *mut gbm_device,
@@ -133,11 +139,7 @@ pub unsafe extern "C" fn gbm_surface_has_free_buffers(surface: *mut gbm_surface)
         return 0;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let inner = unsafe { &*surface }.lock_inner();
     let has_free = inner.slots.len() < SURFACE_RING_CAPACITY
         || inner.slots.iter().any(|s| s.state == SlotState::Free);
     i32::from(has_free)
@@ -158,11 +160,7 @@ pub unsafe extern "C" fn gbm_surface_lock_front_buffer(surface: *mut gbm_surface
         return ptr::null_mut();
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let mut inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = unsafe { &*surface }.lock_inner();
     let Some(idx) = inner.front_queue.pop_front() else {
         return ptr::null_mut();
     };
@@ -180,11 +178,7 @@ pub unsafe extern "C" fn gbm_surface_release_buffer(surface: *mut gbm_surface, b
         return;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let mut inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = unsafe { &*surface }.lock_inner();
     if let Some(slot) = inner.slots.iter_mut().find(|s| s.bo == bo)
         && slot.state == SlotState::LockedFront
     {
@@ -202,7 +196,7 @@ pub unsafe extern "C" fn gbm_surface_destroy(surface: *mut gbm_surface) {
     let mut inner = boxed
         .inner
         .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     for slot in inner.slots.drain(..) {
         // SAFETY: each slot BO is exclusively owned by this `gbm_surface`.
         unsafe { gbm_bo_destroy(slot.bo) };
@@ -253,10 +247,7 @@ pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
     let surf = unsafe { &*surface };
-    let mut inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = surf.lock_inner();
 
     let (idx, from_front_queue) =
         if let Some(free_idx) = inner.slots.iter().position(|s| s.state == SlotState::Free) {
@@ -314,11 +305,7 @@ pub unsafe extern "C" fn asl_gbm_surface_present_slot(
         return -1;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let mut inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = unsafe { &*surface }.lock_inner();
     let idx = slot_idx as usize;
     let Some(slot) = inner.slots.get_mut(idx) else {
         return -1;
@@ -338,11 +325,7 @@ pub unsafe extern "C" fn asl_gbm_surface_cancel_slot(
         return -1;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
-    let surf = unsafe { &*surface };
-    let mut inner = surf
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = unsafe { &*surface }.lock_inner();
     let Some(slot) = inner.slots.get_mut(slot_idx as usize) else {
         return -1;
     };

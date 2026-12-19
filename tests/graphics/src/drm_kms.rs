@@ -2,8 +2,9 @@
 
 #![cfg(target_os = "linux")]
 
+use rustix::fs::{Mode, OFlags, open};
 use std::mem::size_of;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 #[allow(
@@ -51,19 +52,10 @@ pub struct KmsDisplay {
     pub mode: sys::drm_mode_modeinfo,
 }
 
-fn ioctl_retry<T>(fd: i32, req: libc::c_ulong, arg: &mut T) -> Result<(), String> {
-    loop {
-        // SAFETY: `fd` is an open `/dev/dri/card0` descriptor and `arg` matches bindgen Linux UAPI.
-        let rc = unsafe { libc::ioctl(fd, req as _, arg as *mut T) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        let code = err.raw_os_error().unwrap_or(0);
-        if code != libc::EINTR && code != libc::EAGAIN {
-            return Err(format!("drm ioctl 0x{req:x} failed: {err}"));
-        }
-    }
+fn ioctl_retry<T>(fd: BorrowedFd<'_>, req: libc::c_ulong, arg: &mut T) -> Result<(), String> {
+    // SAFETY: `fd` is an open `/dev/dri/card0` descriptor and `arg` matches bindgen Linux UAPI.
+    unsafe { asl_drm_uapi::ioctl_retry(fd, req, arg, true) }
+        .map_err(|err| format!("drm ioctl 0x{req:x} failed: {err}"))
 }
 
 impl KmsDisplay {
@@ -72,20 +64,15 @@ impl KmsDisplay {
     }
 
     pub fn open_card0() -> Result<Self, String> {
-        let path = std::ffi::CString::new("/dev/dri/card0").map_err(|e| e.to_string())?;
-        // SAFETY: `path` is NUL-terminated.
-        let raw_fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
-        if raw_fd < 0 {
-            return Err(format!(
-                "open /dev/dri/card0 failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        // SAFETY: `raw_fd` is a newly opened descriptor exclusively owned by `fd`.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let fd = open(
+            c"/dev/dri/card0",
+            OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| format!("open /dev/dri/card0 failed: {err}"))?;
         let mut res = sys::drm_mode_card_res::default();
         ioctl_retry(
-            fd.as_raw_fd(),
+            fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES,
             &mut res,
         )?;
@@ -98,7 +85,7 @@ impl KmsDisplay {
         res.fb_id_ptr = fbs.as_mut_ptr() as u64;
         res.encoder_id_ptr = encs.as_mut_ptr() as u64;
         ioctl_retry(
-            fd.as_raw_fd(),
+            fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_GETRESOURCES,
             &mut res,
         )?;
@@ -114,7 +101,7 @@ impl KmsDisplay {
             ..Default::default()
         };
         ioctl_retry(
-            fd.as_raw_fd(),
+            fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR,
             &mut conn,
         )?;
@@ -127,7 +114,7 @@ impl KmsDisplay {
         conn.prop_values_ptr = prop_vals.as_mut_ptr() as u64;
         conn.encoders_ptr = conn_encs.as_mut_ptr() as u64;
         ioctl_retry(
-            fd.as_raw_fd(),
+            fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_GETCONNECTOR,
             &mut conn,
         )?;
@@ -158,12 +145,20 @@ impl KmsDisplay {
             pitches: [pitch, 0, 0, 0],
             ..Default::default()
         };
-        ioctl_retry(self.raw_fd(), sys::GFXBENCH_DRM_IOCTL_MODE_ADDFB2, &mut cmd)?;
+        ioctl_retry(
+            self.fd.as_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_ADDFB2,
+            &mut cmd,
+        )?;
         Ok(cmd.fb_id)
     }
 
     pub fn rm_fb(&self, mut fb_id: u32) {
-        let _ = ioctl_retry(self.raw_fd(), sys::GFXBENCH_DRM_IOCTL_MODE_RMFB, &mut fb_id);
+        let _ = ioctl_retry(
+            self.fd.as_fd(),
+            sys::GFXBENCH_DRM_IOCTL_MODE_RMFB,
+            &mut fb_id,
+        );
     }
 
     pub fn set_crtc(&self, fb_id: u32) -> Result<(), String> {
@@ -178,7 +173,7 @@ impl KmsDisplay {
             ..Default::default()
         };
         ioctl_retry(
-            self.raw_fd(),
+            self.fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_SETCRTC,
             &mut crtc,
         )
@@ -193,7 +188,7 @@ impl KmsDisplay {
             user_data: seq,
         };
         ioctl_retry(
-            self.raw_fd(),
+            self.fd.as_fd(),
             sys::GFXBENCH_DRM_IOCTL_MODE_PAGE_FLIP,
             &mut flip,
         )?;

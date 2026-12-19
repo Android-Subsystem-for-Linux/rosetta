@@ -1,6 +1,8 @@
 //! Linux DRM timeline syncobj helpers and per-slot `wp_linux_drm_syncobj_v1` state for
 //! `libasl.graphics.egl.so`'s Wayland presentation path.
 use super::wayland_client::{WaylandClient, WlArgument};
+use asl_drm_uapi::{ioctl_retry, sys};
+use rustix::fs::{Mode, OFlags, open};
 use std::{
     error::Error,
     ffi::c_void,
@@ -11,88 +13,10 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const DRM_IOCTL_SYNCOBJ_CREATE: libc::c_ulong = 0xc008_64bf;
-const DRM_IOCTL_SYNCOBJ_DESTROY: libc::c_ulong = 0xc008_64c0;
-const DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: libc::c_ulong = 0xc010_64c1;
-const DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE: libc::c_ulong = 0xc010_64c2;
-const DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT: libc::c_ulong = 0xc030_64ca;
-const DRM_IOCTL_SYNCOBJ_TRANSFER: libc::c_ulong = 0xc020_64cc;
-const DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: libc::c_ulong = 0xc018_64cd;
-
-const DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE: u32 = 1 << 0;
-const DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT: u32 = 1 << 1;
-
-#[repr(C)]
-struct DrmSyncobjCreate {
-    handle: u32,
-    flags: u32,
-}
-
-#[repr(C)]
-struct DrmSyncobjDestroy {
-    handle: u32,
-    pad: u32,
-}
-
-#[repr(C)]
-struct DrmSyncobjHandle {
-    handle: u32,
-    flags: u32,
-    fd: i32,
-    pad: u32,
-}
-
-#[repr(C)]
-struct DrmSyncobjTransfer {
-    src_handle: u32,
-    dst_handle: u32,
-    src_point: u64,
-    dst_point: u64,
-    flags: u32,
-    pad: u32,
-}
-
-#[repr(C)]
-struct DrmSyncobjTimelineArray {
-    handles: u64,
-    points: u64,
-    count_handles: u32,
-    flags: u32,
-}
-
-#[repr(C)]
-struct DrmSyncobjTimelineWait {
-    handles: u64,
-    points: u64,
-    timeout_nsec: i64,
-    count_handles: u32,
-    flags: u32,
-    first_signaled: u32,
-    pad: u32,
-    deadline_nsec: u64,
-}
-
-fn drm_ioctl_retry<T>(drm_fd: BorrowedFd<'_>, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
-    loop {
-        // SAFETY: `drm_fd` is a valid DRM render node fd and `arg` matches the Linux DRM UAPI struct.
-        let rc = unsafe { libc::ioctl(drm_fd.as_raw_fd(), req as _, ptr::from_mut(arg)) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(err);
-    }
-}
-
 fn create_handle(drm_fd: BorrowedFd<'_>) -> io::Result<u32> {
-    let mut arg = DrmSyncobjCreate {
-        handle: 0,
-        flags: 0,
-    };
-    drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &mut arg)?;
+    let mut arg = sys::drm_syncobj_create::default();
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    unsafe { ioctl_retry(drm_fd, sys::ASL_DRM_IOCTL_SYNCOBJ_CREATE, &mut arg, false) }?;
     Ok(arg.handle)
 }
 
@@ -100,18 +24,27 @@ fn destroy_handle(drm_fd: BorrowedFd<'_>, handle: u32) {
     if handle == 0 {
         return;
     }
-    let mut arg = DrmSyncobjDestroy { handle, pad: 0 };
-    let _ = drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &mut arg);
+    let mut arg = sys::drm_syncobj_destroy { handle, pad: 0 };
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    let _ = unsafe { ioctl_retry(drm_fd, sys::ASL_DRM_IOCTL_SYNCOBJ_DESTROY, &mut arg, false) };
 }
 
 fn handle_to_fd(drm_fd: BorrowedFd<'_>, handle: u32) -> io::Result<OwnedFd> {
-    let mut arg = DrmSyncobjHandle {
+    let mut arg = sys::drm_syncobj_handle {
         handle,
         flags: 0,
         fd: -1,
         pad: 0,
     };
-    drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &mut arg)?;
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    unsafe {
+        ioctl_retry(
+            drm_fd,
+            sys::ASL_DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD,
+            &mut arg,
+            false,
+        )
+    }?;
     // SAFETY: `DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD` returns a new owned guest FD.
     Ok(unsafe { OwnedFd::from_raw_fd(arg.fd) })
 }
@@ -121,13 +54,21 @@ fn import_sync_file(
     handle: u32,
     sync_fd: BorrowedFd<'_>,
 ) -> io::Result<()> {
-    let mut arg = DrmSyncobjHandle {
+    let mut arg = sys::drm_syncobj_handle {
         handle,
-        flags: DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
+        flags: sys::DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
         fd: sync_fd.as_raw_fd(),
         pad: 0,
     };
-    drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &mut arg)
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    unsafe {
+        ioctl_retry(
+            drm_fd,
+            sys::ASL_DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE,
+            &mut arg,
+            false,
+        )
+    }
 }
 
 fn transfer(
@@ -137,7 +78,7 @@ fn transfer(
     dst_handle: u32,
     dst_point: u64,
 ) -> io::Result<()> {
-    let mut arg = DrmSyncobjTransfer {
+    let mut arg = sys::drm_syncobj_transfer {
         src_handle,
         dst_handle,
         src_point,
@@ -145,19 +86,28 @@ fn transfer(
         flags: 0,
         pad: 0,
     };
-    drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &mut arg)
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    unsafe { ioctl_retry(drm_fd, sys::ASL_DRM_IOCTL_SYNCOBJ_TRANSFER, &mut arg, false) }
 }
 
 fn timeline_signal(drm_fd: BorrowedFd<'_>, handle: u32, point: u64) -> io::Result<()> {
     let handles = [handle];
     let points = [point];
-    let mut arg = DrmSyncobjTimelineArray {
+    let mut arg = sys::drm_syncobj_timeline_array {
         handles: handles.as_ptr() as u64,
         points: points.as_ptr() as u64,
         count_handles: 1,
         flags: 0,
     };
-    drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &mut arg)
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    unsafe {
+        ioctl_retry(
+            drm_fd,
+            sys::ASL_DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL,
+            &mut arg,
+            false,
+        )
+    }
 }
 
 pub(super) fn timeline_wait(
@@ -166,17 +116,25 @@ pub(super) fn timeline_wait(
     points: &[u64],
     timeout_nsec: i64,
 ) -> io::Result<Option<usize>> {
-    let mut arg = DrmSyncobjTimelineWait {
+    let mut arg = sys::drm_syncobj_timeline_wait {
         handles: handles.as_ptr() as u64,
         points: points.as_ptr() as u64,
         timeout_nsec,
         count_handles: handles.len() as u32,
-        flags: DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT,
+        flags: sys::DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT,
         first_signaled: 0,
         pad: 0,
         deadline_nsec: 0,
     };
-    match drm_ioctl_retry(drm_fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &mut arg) {
+    // SAFETY: `drm_fd` is a live DRM render node descriptor and `arg` matches Linux DRM UAPI.
+    match unsafe {
+        ioctl_retry(
+            drm_fd,
+            sys::ASL_DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT,
+            &mut arg,
+            false,
+        )
+    } {
         Ok(()) => Ok(Some(arg.first_signaled as usize)),
         Err(err) if err.raw_os_error() == Some(libc::ETIME) => Ok(None),
         Err(err) => Err(err),
@@ -210,18 +168,12 @@ impl SurfaceSync {
         if manager.is_null() {
             return None;
         }
-        // SAFETY: Opening `/dev/dri/renderD128` for DRM syncobj ioctls with O_CLOEXEC.
-        let raw_fd = unsafe {
-            libc::open(
-                c"/dev/dri/renderD128".as_ptr(),
-                libc::O_RDWR | libc::O_CLOEXEC,
-            )
-        };
-        if raw_fd < 0 {
-            return None;
-        }
-        // SAFETY: `raw_fd` is newly opened and owned by this `SurfaceSync`.
-        let drm_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let drm_fd = open(
+            c"/dev/dri/renderD128",
+            OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
         let tmp_bin_handle = create_handle(drm_fd.as_fd()).ok()?;
         let mut args = [
             WlArgument { o: ptr::null_mut() },

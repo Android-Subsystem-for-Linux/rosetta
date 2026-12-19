@@ -1,29 +1,18 @@
 //! Protobuf transport to host `AgentBridge` (`/mnt/asl/run/display/agent`) and UTF-16 ↔ UTF-8/UTF-32
 //! surrounding-text deletion converters shared by Wayland, KWin, IBus, and XIM bridges.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use log::warn;
+#[cfg(target_os = "linux")]
+use anyhow::{Context, Result};
 use prost::Message;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
-pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/asl.display.rs"));
-}
-
-pub const DEFAULT_AGENT_SOCKET: &str = "/mnt/asl/run/display/agent";
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-
-pub fn encode_frame<M: Message>(msg: &M) -> Vec<u8> {
-    let body_len = msg.encoded_len();
-    let mut buf = Vec::with_capacity(4 + body_len);
-    buf.extend_from_slice(&(body_len as u32).to_le_bytes());
-    msg.encode(&mut buf).expect("encoding to Vec cannot fail");
-    buf
-}
+pub use asl_abi_agent::{
+    DEFAULT_AGENT_SOCKET, FrameReader, FrameWriter, WriteStep, encode_frame, pb,
+};
 
 pub fn decode_host_frame(bytes: &[u8]) -> Option<pb::host_to_guest::Payload> {
     pb::HostToGuest::decode(bytes).ok()?.payload
@@ -338,12 +327,12 @@ impl<T> WakeReceiver<T> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn wake_channel<T>() -> Result<(WakeSender<T>, WakeReceiver<T>), String> {
+pub fn wake_channel<T>() -> Result<(WakeSender<T>, WakeReceiver<T>)> {
     let fd = rustix::event::eventfd(
         0,
         rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
     )
-    .map_err(|e| format!("create wake eventfd: {e}"))?;
+    .context("create wake eventfd")?;
     let wake_fd = std::sync::Arc::new(fd);
     let (tx, rx) = mpsc::unbounded_channel();
     Ok((
@@ -410,94 +399,36 @@ async fn pump_connection(
     out_rx: &mut mpsc::UnboundedReceiver<pb::GuestToHost>,
     in_tx: &mpsc::UnboundedSender<pb::host_to_guest::Payload>,
 ) -> bool {
-    let mut pending_write: Option<(Vec<u8>, usize)> = None;
-    let mut read_len = [0u8; 4];
-    let mut read_len_off = 0usize;
-    let mut read_body: Option<(Vec<u8>, usize)> = None;
+    let mut writer: FrameWriter<()> = FrameWriter::new();
+    let mut reader = FrameReader::new();
 
     loop {
-        let want_write = pending_write.is_some();
+        let want_write = writer.is_busy();
         tokio::select! {
             biased;
             next = out_rx.recv(), if !want_write => {
                 match next {
-                    Some(msg) => pending_write = Some((encode_frame(&msg), 0)),
+                    Some(msg) => writer.enqueue(encode_frame(&msg), ()),
                     None => return false,
                 }
             }
             w = stream.writable(), if want_write => {
-                if w.is_err() {
+                if w.is_err() || matches!(writer.try_write(&stream), WriteStep::Closed) {
                     return true;
-                }
-                if let Some((buf, off)) = pending_write.as_mut() {
-                    match stream.try_write(&buf[*off..]) {
-                        Ok(0) => return true,
-                        Ok(n) => {
-                            *off += n;
-                            if *off >= buf.len() {
-                                pending_write = None;
-                            }
-                        }
-                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                        Err(_) => return true,
-                    }
                 }
             }
             r = stream.readable() => {
                 if r.is_err() {
                     return true;
                 }
-                if !drain_reads(&stream, &mut read_len, &mut read_len_off, &mut read_body, in_tx) {
+                let ok = reader.pump_reads(&stream, "agent host link", |frame| {
+                    if let Some(payload) = decode_host_frame(frame) {
+                        let _ = in_tx.send(payload);
+                    }
+                });
+                if !ok {
                     return true;
                 }
-            }
-        }
-    }
-}
-
-fn drain_reads(
-    stream: &UnixStream,
-    read_len: &mut [u8; 4],
-    read_len_off: &mut usize,
-    read_body: &mut Option<(Vec<u8>, usize)>,
-    in_tx: &mpsc::UnboundedSender<pb::host_to_guest::Payload>,
-) -> bool {
-    loop {
-        if let Some((buf, off)) = read_body.as_mut() {
-            match stream.try_read(&mut buf[*off..]) {
-                Ok(0) => return false,
-                Ok(n) => {
-                    *off += n;
-                    if *off >= buf.len() {
-                        let (frame, _) = read_body.take().expect("checked Some");
-                        if let Some(payload) = decode_host_frame(&frame) {
-                            let _ = in_tx.send(payload);
-                        }
-                    }
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => return true,
-                Err(_) => return false,
-            }
-        } else {
-            match stream.try_read(&mut read_len[*read_len_off..]) {
-                Ok(0) => return false,
-                Ok(n) => {
-                    *read_len_off += n;
-                    if *read_len_off >= 4 {
-                        *read_len_off = 0;
-                        let body_len = u32::from_le_bytes(*read_len) as usize;
-                        if body_len > MAX_FRAME_BYTES {
-                            warn!("agent host link rejecting oversized frame ({body_len} bytes)");
-                            return false;
-                        }
-                        if body_len == 0 {
-                            continue;
-                        }
-                        *read_body = Some((vec![0u8; body_len], 0));
-                    }
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => return true,
-                Err(_) => return false,
             }
         }
     }

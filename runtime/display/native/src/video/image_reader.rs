@@ -8,6 +8,7 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use ndk::hardware_buffer::{HardwareBuffer, HardwareBufferUsage};
 use ndk::media::image_reader::ImageFormat;
@@ -20,8 +21,10 @@ use ndk_sys::{
 };
 use rustix::io::fcntl_dupfd_cloexec;
 
+use crate::kms::fence::wait_fd_bounded;
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{ARect, OwnedAhb};
+use crate::util::MutexUnpoisonExt;
 use asl_libyuv::YuvPlane;
 
 type ListenerCallback = Arc<dyn Fn() + Send + Sync>;
@@ -52,11 +55,7 @@ unsafe extern "C" fn image_available_trampoline(context: *mut c_void, _reader: *
     if key == 0 {
         return;
     }
-    let cb = listener_registry()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .cloned();
+    let cb = listener_registry().lock_unpoison().get(&key).cloned();
     if let Some(cb) = cb {
         cb();
     }
@@ -189,8 +188,7 @@ impl VideoImageReader {
 
         let listener_id = next_listener_id();
         listener_registry()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoison()
             .insert(listener_id, Arc::new(on_available));
         let mut listener = AImageReader_ImageListener {
             context: listener_id as *mut c_void,
@@ -200,10 +198,7 @@ impl VideoImageReader {
         let set_rc =
             unsafe { AImageReader_setImageListener(handle.reader.as_ptr(), &mut listener) };
         if set_rc != media_status_t::AMEDIA_OK {
-            listener_registry()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&listener_id);
+            listener_registry().lock_unpoison().remove(&listener_id);
             return Err(format!(
                 "AImageReader_setImageListener failed (rc={})",
                 set_rc.0
@@ -376,8 +371,7 @@ impl Drop for VideoImageReader {
             let _ = AImageReader_setImageListener(self.handle.reader.as_ptr(), &mut null_listener);
         }
         listener_registry()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_unpoison()
             .remove(&self.listener_id);
     }
 }
@@ -418,10 +412,7 @@ impl OwnedVideoImage {
     }
 
     pub fn record_release_fence(&self, fence: OwnedFd) {
-        let mut guard = self
-            .release_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.release_fence.lock_unpoison();
         let merged = match guard.take() {
             Some(existing) => crate::kms::fence::merge_sync_fds(existing, fence),
             None => fence,
@@ -439,7 +430,7 @@ impl OwnedVideoImage {
             );
         }
         if let Some(fence) = self.dup_acquire_fence() {
-            wait_sync_fd(fence.as_fd(), 2_000);
+            wait_fd_bounded(fence.as_fd(), Duration::from_millis(2_000));
         }
 
         let mut num_planes = 0i32;
@@ -504,11 +495,7 @@ impl OwnedVideoImage {
 
 impl Drop for OwnedVideoImage {
     fn drop(&mut self) {
-        let rel = self
-            .release_fence
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let rel = self.release_fence.lock_unpoison().take();
         // SAFETY: Releasing the sole owned `AImage*`, optionally passing an owned release fence FD.
         unsafe {
             match rel {
@@ -519,16 +506,4 @@ impl Drop for OwnedVideoImage {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
         (self.on_freed)();
     }
-}
-
-fn wait_sync_fd(fd: BorrowedFd<'_>, timeout_ms: u64) {
-    let mut pfds = [rustix::event::PollFd::new(
-        &fd,
-        rustix::event::PollFlags::IN,
-    )];
-    let timeout = rustix::event::Timespec {
-        tv_sec: (timeout_ms / 1_000) as _,
-        tv_nsec: ((timeout_ms % 1_000) * 1_000_000) as _,
-    };
-    let _ = rustix::event::poll(&mut pfds, Some(&timeout));
 }

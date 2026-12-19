@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use log::warn;
 use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use zerocopy::FromBytes;
 
 use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
-use crate::seqpacket::{accept_nonblocking, recv_packet_async, send_packet_async};
+use crate::seqpacket::{AsyncSeqpacketListener, recv_packet_async, register_fd, send_packet_async};
+use crate::util::MutexUnpoisonExt;
 
 use super::bridge::{NativeVideoCommand, VideoCommandBridge};
 use super::image_reader::VideoImageReader;
@@ -36,16 +37,13 @@ pub(super) async fn accept_loop(
     frame_store: Arc<VideoFrameStore>,
     bridge: Arc<VideoCommandBridge>,
 ) {
-    // SAFETY: `listener` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd` until
-    // drop; its descriptor is never closed or replaced externally.
-    let async_listener =
-        match unsafe { AsyncFd::register_with_interest(listener, Interest::READABLE) } {
-            Ok(fd) => fd,
-            Err(err) => {
-                warn!("video AsyncFd(listener) failed: {err}");
-                return;
-            }
-        };
+    let async_listener = match AsyncSeqpacketListener::new(listener) {
+        Ok(fd) => fd,
+        Err(err) => {
+            warn!("video AsyncFd(listener) failed: {err}");
+            return;
+        }
+    };
     let mut clients = JoinSet::new();
 
     while !*stop_rx.borrow() {
@@ -53,10 +51,9 @@ pub(super) async fn accept_loop(
             biased;
             _ = stop_rx.changed() => break,
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
-            ready = async_listener.readable() => {
-                let Ok(mut guard) = ready else { break };
-                match guard.try_io(|inner| accept_nonblocking(inner.get_ref())) {
-                    Ok(Ok(client_fd)) => {
+            accepted = async_listener.accept_next() => {
+                match accepted {
+                    Ok(client_fd) => {
                         let stop_c = stop_rx.clone();
                         let caps_c = Arc::clone(&caps);
                         let next_c = Arc::clone(&next_id);
@@ -76,11 +73,10 @@ pub(super) async fn accept_loop(
                             .await;
                         });
                     }
-                    Ok(Err(err)) => {
+                    Err(err) => {
                         warn!("video accept failed: {err}");
                         break;
                     }
-                    Err(_would_block) => {}
                 }
             }
         }
@@ -99,11 +95,7 @@ async fn serve_client(
     frame_store: Arc<VideoFrameStore>,
     bridge: Arc<VideoCommandBridge>,
 ) {
-    // SAFETY: `conn` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd` until drop;
-    // its descriptor is never closed or replaced externally.
-    let async_conn = match unsafe {
-        AsyncFd::register_with_interest(conn, Interest::READABLE | Interest::WRITABLE)
-    } {
+    let async_conn = match register_fd(conn, Interest::READABLE | Interest::WRITABLE) {
         Ok(fd) => Arc::new(fd),
         Err(err) => {
             warn!("video AsyncFd(client) failed: {err}");
@@ -134,12 +126,12 @@ async fn serve_client(
 
     while let Some((nbytes, fds)) = recv_packet_async(&async_conn, &mut stop_rx, &mut buf).await {
         let data = &buf[..nbytes];
-        let (Some(opcode), Some(seq)) = (read_u32(data, 0), read_u32(data, 4)) else {
+        let Ok((hdr, _)) = VideoMsgHeader::read_from_prefix(data) else {
             break;
         };
         dispatch_command(
-            opcode,
-            seq,
+            hdr.opcode,
+            hdr.seq,
             data,
             fds,
             &out_tx,
@@ -228,8 +220,11 @@ async fn dispatch_command(
             }
         }
         VIDEO_CMD_RELEASE_CAPTURE => {
-            if let (Some(inst), Some(cap_index)) = (active_decoder.as_ref(), read_u32(data, 8)) {
-                release_capture_slot(inst, frame_store, cap_index);
+            if let (Some(inst), Ok((req, _))) = (
+                active_decoder.as_ref(),
+                VideoSlotReq::read_from_prefix(data),
+            ) {
+                release_capture_slot(inst, frame_store, req.index_or_handle);
             }
         }
         VIDEO_CMD_FLUSH => {
@@ -244,10 +239,7 @@ async fn dispatch_command(
         VIDEO_CMD_DRAIN => {
             let status = if let Some(inst) = active_decoder.as_ref() {
                 {
-                    let mut st = inst
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut st = inst.state.lock_unpoison();
                     st.pending_v4l2_inputs.push_back(PendingInput {
                         buf_index: None,
                         fd: None,
@@ -283,10 +275,7 @@ async fn dispatch_command(
 fn release_capture_slot(inst: &DecoderInstance, frame_store: &VideoFrameStore, cap_index: u32) {
     if cap_index == u32::MAX {
         let handles: Vec<u32> = {
-            let mut st = inst
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = inst.state.lock_unpoison();
             st.queued_captures.clear();
             st.active_handles.drain().map(|(_, h)| h).collect()
         };
@@ -294,12 +283,7 @@ fn release_capture_slot(inst: &DecoderInstance, frame_store: &VideoFrameStore, c
             frame_store.release(h, None);
         }
     } else {
-        let handle = inst
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active_handles
-            .remove(&cap_index);
+        let handle = inst.state.lock_unpoison().active_handles.remove(&cap_index);
         if let Some(h) = handle {
             frame_store.release(h, None);
         }
@@ -317,45 +301,41 @@ async fn handle_create_cmd(
     bridge: &Arc<VideoCommandBridge>,
     slot: &mut Option<Arc<DecoderInstance>>,
 ) -> i32 {
-    let (Some(codec_id), Some(width), Some(height), Some(pool_size), Some(flags)) = (
-        read_u32(data, 8),
-        read_u32(data, 12),
-        read_u32(data, 16),
-        read_u32(data, 20),
-        read_u32(data, 24),
-    ) else {
+    let Ok((req, _)) = VideoCreateReq::read_from_prefix(data) else {
         return -libc::EINVAL;
     };
-    let Some(codec) = NativeVideoCodec::from_wire_id(codec_id) else {
+    let Some(codec) = NativeVideoCodec::from_wire_id(req.codec_id) else {
         return -libc::ENOTSUP;
     };
     let Some(cap) = caps.iter().find(|c| c.codec == codec) else {
         return -libc::ENOTSUP;
     };
-    let w = (width as i32).clamp(16, cap.max_width.max(16) as i32);
-    let h = (height as i32).clamp(16, cap.max_height.max(16) as i32);
-    let cpu_readable = (flags & VIDEO_CREATE_FLAG_CPU_READABLE) != 0;
-    let ten_bit = cap.ten_bit_p010 && (flags & VIDEO_CREATE_FLAG_10BIT) != 0;
+    let w = (req.width as i32).clamp(16, cap.max_width.max(16) as i32);
+    let h = (req.height as i32).clamp(16, cap.max_height.max(16) as i32);
+    let cpu_readable = (req.flags & VIDEO_CREATE_FLAG_CPU_READABLE) != 0;
+    let ten_bit = cap.ten_bit_p010 && (req.flags & VIDEO_CREATE_FLAG_10BIT) != 0;
     let decoder_id = next_id.fetch_add(1, Ordering::Relaxed);
 
     let decoders_cb = Arc::clone(decoders);
-    let reader =
-        match VideoImageReader::new(w, h, pool_size as usize, cpu_readable, ten_bit, move || {
-            let inst = decoders_cb
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&decoder_id)
-                .cloned();
+    let reader = match VideoImageReader::new(
+        w,
+        h,
+        req.pool_size as usize,
+        cpu_readable,
+        ten_bit,
+        move || {
+            let inst = decoders_cb.lock_unpoison().get(&decoder_id).cloned();
             if let Some(inst) = inst {
                 inst.handle_image_available();
             }
-        }) {
-            Ok(r) => r,
-            Err(err) => {
-                warn!("video create reader failed: {err}");
-                return -libc::ENOMEM;
-            }
-        };
+        },
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            warn!("video create reader failed: {err}");
+            return -libc::ENOMEM;
+        }
+    };
 
     let surface_window = match reader.native_window_handle() {
         Ok(win) => win,
@@ -401,8 +381,7 @@ async fn handle_create_cmd(
     });
 
     decoders
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .lock_unpoison()
         .insert(decoder_id, Arc::clone(&inst));
 
     let create_res = bridge
@@ -417,10 +396,7 @@ async fn handle_create_cmd(
         .await;
     if let Err(err) = create_res {
         warn!("MediaCodec create failed for codec={codec:?} {w}x{h}: {err}");
-        decoders
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&decoder_id);
+        decoders.lock_unpoison().remove(&decoder_id);
         return -libc::EIO;
     }
 
@@ -429,13 +405,7 @@ async fn handle_create_cmd(
 }
 
 fn handle_queue_input(inst: &DecoderInstance, data: &[u8], mut fds: Vec<OwnedFd>) -> i32 {
-    let (Some(buf_index), Some(offset), Some(len), Some(flags), Some(pts_us)) = (
-        read_u32(data, 8),
-        read_u32(data, 12),
-        read_u32(data, 16),
-        read_u32(data, 20),
-        read_i64(data, 24),
-    ) else {
+    let Ok((req, _)) = VideoQueueInputReq::read_from_prefix(data) else {
         return -libc::EINVAL;
     };
     let fd = if fds.is_empty() {
@@ -444,17 +414,14 @@ fn handle_queue_input(inst: &DecoderInstance, data: &[u8], mut fds: Vec<OwnedFd>
         Some(fds.remove(0))
     };
     {
-        let mut st = inst
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = inst.state.lock_unpoison();
         st.pending_v4l2_inputs.push_back(PendingInput {
-            buf_index: Some(buf_index),
+            buf_index: Some(req.buf_index),
             fd,
-            offset,
-            len,
-            pts_us,
-            flags,
+            offset: req.offset,
+            len: req.length,
+            pts_us: req.pts_us,
+            flags: req.flags,
         });
     }
     inst.dispatch_ready_inputs();
@@ -462,19 +429,17 @@ fn handle_queue_input(inst: &DecoderInstance, data: &[u8], mut fds: Vec<OwnedFd>
 }
 
 fn handle_queue_capture(inst: &DecoderInstance, data: &[u8], mut fds: Vec<OwnedFd>) -> i32 {
-    let Some(cap_index) = read_u32(data, 8) else {
+    let Ok((req, _)) = VideoSlotReq::read_from_prefix(data) else {
         return -libc::EINVAL;
     };
+    let cap_index = req.index_or_handle;
     let cpu_memfd = if fds.is_empty() {
         None
     } else {
         Some(fds.remove(0))
     };
     let old_handle = {
-        let mut st = inst
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = inst.state.lock_unpoison();
         let old = st.active_handles.remove(&cap_index);
         st.queued_captures.push_back(QueuedCapture {
             cap_index,
@@ -494,9 +459,10 @@ async fn handle_read_frame(
     data: &[u8],
     mut fds: Vec<OwnedFd>,
 ) -> i32 {
-    let Some(frame_handle) = read_u32(data, 8) else {
+    let Ok((req, _)) = VideoSlotReq::read_from_prefix(data) else {
         return -libc::EINVAL;
     };
+    let frame_handle = req.index_or_handle;
     if fds.is_empty() {
         return -libc::EINVAL;
     }
@@ -524,10 +490,7 @@ async fn destroy_instance(
     bridge: &VideoCommandBridge,
 ) {
     {
-        let st = inst
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let st = inst.state.lock_unpoison();
         if !st.awaiting_images.is_empty()
             || !st.ready_mc_outputs.is_empty()
             || (st.eos_pending && !st.eos_sent)
@@ -544,10 +507,7 @@ async fn destroy_instance(
             );
         }
     }
-    decoders
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&inst.id);
+    decoders.lock_unpoison().remove(&inst.id);
     // Destroy Kotlin MediaCodec + Surface BEFORE releasing frames / dropping AImageReader.
     let _ = bridge
         .request(|request_id| NativeVideoCommand::Destroy {

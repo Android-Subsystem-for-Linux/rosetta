@@ -910,6 +910,7 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
+        "//contracts/abi/agent:Cargo.toml",
         "//contracts/abi/input:Cargo.toml",
         "//contracts/abi/kms:Cargo.toml",
         "//contracts/abi/shim:Cargo.toml",
@@ -924,6 +925,7 @@ crate.from_cargo(
         "//framework/pulseaudio:Cargo.toml",
         "//framework/zstd:Cargo.toml",
         "//guest/graphics/agent:Cargo.toml",
+        "//guest/graphics/drm-uapi:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/graphics/vaapi:Cargo.toml",
@@ -934,6 +936,7 @@ crate.from_cargo(
         "//runtime/display/native:Cargo.toml",
         "//tests/graphics:Cargo.toml",
         "//tools/abi-codegen:Cargo.toml",
+        "//tools/rust-build-support:Cargo.toml",
         "//tools/shim-cache-dict:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",

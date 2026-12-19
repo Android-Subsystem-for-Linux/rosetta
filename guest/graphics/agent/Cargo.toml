@@ -10,8 +10,9 @@ name = "asl-guest-agent"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+asl-abi-agent = { path = "../../../contracts/abi/agent" }
 libc = "0.2"
-log = "0.4"
 prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "thread"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
@@ -24,6 +25,3 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", default-features = false }
 xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }
 zbus = { version = "=6.6.0", default-features = false, features = ["tokio", "service"] }
-
-[build-dependencies]
-prost-build = "=0.14.6"

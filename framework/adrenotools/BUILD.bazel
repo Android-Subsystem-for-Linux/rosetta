@@ -87,7 +87,10 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
-    deps = ["@crates//:bindgen"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
 )
 
 rust_library(
@@ -99,6 +102,7 @@ rust_library(
         "@platforms//os:android": [
             ":adrenotools_build_script",
             "@crates//:libc",
+            "@crates//:libloading",
         ],
         "//conditions:default": [],
     }),

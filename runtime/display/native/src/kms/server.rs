@@ -5,7 +5,7 @@
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use log::{info, warn};
@@ -17,14 +17,15 @@ use tokio::time::Sleep;
 
 use crate::bridge::{DisplayBackend, FrameResult};
 use crate::pixel::DmabufFormatSet;
-use crate::seqpacket::{accept_nonblocking, bind_listener, recv_packet_async, send_packet_async};
+use crate::seqpacket::{
+    AsyncSeqpacketListener, SocketTask, bind_listener, recv_packet_async, register_fd,
+    send_packet_async,
+};
 
 use super::fb::PreparedCommit;
 use super::fence::wait_eventfds_async;
 use super::protocol::*;
 use super::state::ServerState;
-
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct KmsDisplayConfig {
@@ -147,11 +148,8 @@ pub(super) enum ControlMsg {
 }
 
 pub struct KmsServer {
-    socket_path: PathBuf,
     control_tx: mpsc::UnboundedSender<ControlMsg>,
-    stop_tx: watch::Sender<bool>,
-    rt_handle: tokio::runtime::Handle,
-    task: Mutex<Option<JoinHandle<()>>>,
+    task: SocketTask,
 }
 
 impl KmsServer {
@@ -184,22 +182,15 @@ impl KmsServer {
     ) -> Result<Self, String> {
         let listener = bind_listener(&socket_path)?;
         let (control_tx, control_rx) = mpsc::unbounded_channel();
-        let (stop_tx, stop_rx) = watch::channel(false);
 
         let formats = dmabuf_formats.all_unique_formats();
         let state = ServerState::new(backend, events, initial_config, formats);
-        let task = handle.spawn(run_kms_server(
-            listener, state, control_rx, receivers, stop_rx,
-        ));
         info!("KmsServer listening on {}", socket_path.display());
+        let task = SocketTask::spawn("KmsServer", socket_path, handle, |stop_rx| {
+            run_kms_server(listener, state, control_rx, receivers, stop_rx)
+        });
 
-        Ok(Self {
-            socket_path,
-            control_tx,
-            stop_tx,
-            rt_handle: handle.clone(),
-            task: Mutex::new(Some(task)),
-        })
+        Ok(Self { control_tx, task })
     }
 
     pub fn update_configure(&self, config: KmsDisplayConfig, attached: bool) {
@@ -236,45 +227,11 @@ impl KmsServer {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.stop_tx.send(true);
-        let handle = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut handle) = handle
-            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
-                .await
-                .is_err()
-        {
-            warn!("KmsServer shutdown timed out; aborting task");
-            handle.abort();
-            let _ = handle.await;
-        }
-        let _ = std::fs::remove_file(&self.socket_path);
+        self.task.shutdown().await;
     }
 
     pub fn stop(&self) {
-        if tokio::runtime::Handle::try_current().is_err() {
-            self.rt_handle.block_on(self.shutdown());
-            return;
-        }
-        let _ = self.stop_tx.send(true);
-        if let Some(handle) = self
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            handle.abort();
-        }
-        let _ = std::fs::remove_file(&self.socket_path);
-    }
-}
-
-impl Drop for KmsServer {
-    fn drop(&mut self) {
-        self.stop();
+        self.task.stop();
     }
 }
 
@@ -326,15 +283,13 @@ async fn run_kms_server(
     mut receivers: KmsReceivers,
     mut stop_rx: watch::Receiver<bool>,
 ) {
-    // SAFETY: `listener` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-    let async_listener =
-        match unsafe { AsyncFd::register_with_interest(listener, Interest::READABLE) } {
-            Ok(fd) => fd,
-            Err(err) => {
-                warn!("KmsServer AsyncFd(listener) failed: {err}");
-                return;
-            }
-        };
+    let async_listener = match AsyncSeqpacketListener::new(listener) {
+        Ok(fd) => fd,
+        Err(err) => {
+            warn!("KmsServer AsyncFd(listener) failed: {err}");
+            return;
+        }
+    };
 
     state.events.on_ready(true);
     state.ready_emitted = true;
@@ -386,20 +341,13 @@ async fn run_kms_server(
             () = &mut mode_match_sleep, if has_mode_match => {
                 state.on_mode_match_timeout();
             }
-            ready = async_listener.readable() => {
-                let Ok(mut guard) = ready else { break };
-                match guard.try_io(|inner| accept_nonblocking(inner.get_ref())) {
-                    Ok(Ok(conn_fd)) => {
+            accepted = async_listener.accept_next() => {
+                match accepted {
+                    Ok(conn_fd) => {
                         pending_fence.cancel_and_join().await;
                         while ready_commit_rx.try_recv().is_ok() {}
                         state.reset_client_state();
-                        // SAFETY: `conn_fd` is a valid non-blocking `OwnedFd` exclusively owned by `AsyncFd`.
-                        match unsafe {
-                            AsyncFd::register_with_interest(
-                                conn_fd,
-                                Interest::READABLE | Interest::WRITABLE,
-                            )
-                        } {
+                        match register_fd(conn_fd, Interest::READABLE | Interest::WRITABLE) {
                             Ok(afd) => active_conn = Some(afd),
                             Err(err) => {
                                 warn!("KmsServer AsyncFd(client) failed: {err}");
@@ -407,11 +355,10 @@ async fn run_kms_server(
                             }
                         }
                     }
-                    Ok(Err(err)) => {
+                    Err(err) => {
                         warn!("KmsServer accept failed: {err}");
                         break;
                     }
-                    Err(_would_block) => {}
                 }
             }
             pkt = async {
