@@ -51,7 +51,7 @@ flowchart TB
 
 ## 解码路径（`/dev/video32`）
 
-保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/android/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），使用独立 `HandlerThread` 隔离回调：
+保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/android/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecTrade` 独占进程内的 `QueuedWork` 串行化命令与回调：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出格式 |
 | --- | --- | --- | --- |

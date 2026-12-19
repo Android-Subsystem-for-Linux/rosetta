@@ -44,7 +44,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class ArcaneBootstrap @Inject constructor(
     @ApplicationContext context: Context,
     private val bossClient: BossClient,
-    baseHttpClient: OkHttpClient,
+    private val baseHttpClient: OkHttpClient,
 ) {
     private val requestHttpClient = baseHttpClient.newBuilder()
         .connectTimeout(REQUEST_TIMEOUT.inWholeMilliseconds, TimeUnit.MILLISECONDS)
@@ -225,7 +225,7 @@ class ArcaneBootstrap @Inject constructor(
                 boss = boss,
                 engine = engine,
                 socketPath = socketPath,
-                docker = DockerSocketClient(socketPath),
+                docker = DockerSocketClient(socketPath, baseHttpClient),
                 bossLease = lease,
             )
         } catch (error: Throwable) {

@@ -38,6 +38,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -82,8 +83,14 @@ internal class DevToolsSession(
         owner = coroutineContext.job
         endpoint = CompletableDeferred(owner)
         startReceived = CompletableDeferred(owner)
+        val ioExecutor = Dispatchers.IO.asExecutor()
         val channel = OkHttpChannelBuilder.forAddress("127.0.0.1", port)
-            .usePlaintext().intercept(disconnectInterceptor()).build()
+            .executor(ioExecutor)
+            .transportExecutor(ioExecutor)
+            .offloadExecutor(ioExecutor)
+            .usePlaintext()
+            .intercept(disconnectInterceptor())
+            .build()
         try {
             val headers = Metadata().apply { put(TOKEN_METADATA, token) }
             val stub = DevToolsEdgeGrpcKt.DevToolsEdgeCoroutineStub(channel)

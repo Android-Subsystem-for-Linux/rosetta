@@ -54,7 +54,7 @@ GitHub Actions（`.github/workflows/ci.yml`）在主分支推送、拉取请求�
 | 检查 | 输入与范围 |
 |---|---|
 | Kotlin 编译器 | 共享工具链用 `-Wextra -Werror` 编译手写源码。纯 UniFFI 和 gRPC 绑定独立编译，仅启用常规 `-Werror`，不参与源码检查。KSP 必须与引用它的 Kotlin 源码一起编译，KotlinPoet 的显式可见性与 Room 的 SQL 参数索引例外只写入生成文件。 |
-| Detekt | [规则集](../../bazel/lint/detekt.yml)按编译目标检查 Bazel 构建的手写 Kotlin，使用完整类型解析、目标的传递编译类路径和生成类型，警告即失败。IDE 桥接插件（`tools/gradle-bridge`）由 Gradle 自身编译并启用 `extraWarnings` / `allWarningsAsErrors` 与 `ktlint_test`，不在 Bazel 中重复拉取 Gradle 发行包。覆盖私有成员、参数和变量的使用、不可达代码、空值、类型转换及协程等检查。跨模块 `internal`、`public` 符号的可达性不在检查范围内。 |
+| Detekt | [规则集](../../bazel/lint/detekt.yml)按编译目标检查 Bazel 构建的手写 Kotlin，使用完整类型解析、目标的传递编译类路径和生成类型，警告即失败。IDE 桥接插件（`tools/gradle-bridge`）由 Gradle 自身编译并启用 `extraWarnings` / `allWarningsAsErrors` 与 `ktlint_test`，不在 Bazel 中重复拉取 Gradle 发行包。覆盖私有成员、参数和变量的使用、不可达代码、空值、类型转换、协程以及禁止生产代码私建 `HandlerThread`/线程池（`ForbiddenImport`）等检查。跨模块 `internal`、`public` 符号的可达性不在检查范围内。 |
 | Android Lint | 由 [Bazel 规则](../../bazel/rules/android_lint.bzl) 和 [Lint 桥接](../../tools/lint-bridge/LintBridgeMain.kt) 统一传入 `-Wall -Werror --exitcode`。规则通过 `android_sdk_extras_toolchain` 的 `lint_platform_data` 将 Android SDK `data/api-versions.xml` 与 `source.properties` 纳入沙箱 runfiles，`LintBridgeMain` 生成 `project.xml` 前强校验 `api-versions.xml` 存在，确保 `NewApi` 检查不会在 `minSdk=29` 下静默跳过。排除与 Bazel 无关的 Gradle 版本、ChromeOS 等提示和要求放宽私有成员可见性的 `SyntheticAccessor`。 |
 
 Detekt 通过 `KtJvmInfo.module_jars` 还原测试目标的 `internal` 访问权限。Bazel 从实际 Kotlin 目标读取编译器插件及其选项。针对[上游独立分析器未加载编译器插件的问题](https://github.com/detekt/detekt/issues/7531)，[Detekt 补丁](../../bazel/patches/detekt_analysis.patch)在 Kotlin 分析会话中注册这些插件，使 Parcelize 方法和序列化器参与类型解析。解析错误直接报告源码位置并使门禁失败。

@@ -5,29 +5,26 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import com.github.asl.compat.jna.LibAndroid
+import com.github.asl.foundation.QueuedWork
 import com.github.asl.sys.codec.bindings.NativeCodecSession
 import com.github.asl.sys.codec.bindings.NativeVideoCodec
 import com.github.asl.sys.codec.bindings.NativeVideoCodecCap
 import com.github.asl.sys.codec.bindings.NativeVideoCommand
 import com.github.asl.sys.codec.bindings.NativeVideoEncoderCap
-import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 /**
  * Hardware-only Android [MediaCodec] discovery and asynchronous decoder host for [CodecTrade].
  *
- * Decoder commands and [MediaCodec.Callback] events serialize on a dedicated per-host
- * [HandlerThread] (`asl-video-dec`) rather than a process-global work queue. Bitstream input is
- * filled zero-copy into [MediaCodec]'s direct `ByteBuffer` via UniFFI `&mut [u8]`; decoded frames
- * render directly into Rust's `asl_media::MediaImageReader` via [LibAndroid.nativeWindowToSurface].
+ * Decoder commands and [MediaCodec.Callback] events serialize on [QueuedWork] (dedicated to this
+ * `CodecTrade` Employee process). Bitstream input is filled zero-copy into [MediaCodec]'s direct
+ * `ByteBuffer` via UniFFI `&mut [u8]`; decoded frames render directly into Rust's
+ * `asl_media::MediaImageReader` via [LibAndroid.nativeWindowToSurface].
  */
-internal class VideoDecoderHost : AutoCloseable {
+internal class VideoDecoderHost {
     private data class CodecBinding(
         val codec: NativeVideoCodec,
         val mimeType: String,
@@ -44,9 +41,8 @@ internal class VideoDecoderHost : AutoCloseable {
 
     private val codecsById = HashMap<NativeVideoCodec, CodecBinding>()
 
-    // Accessed exclusively on the dedicated `asl-video-dec` Looper thread.
+    // Accessed exclusively on the process's QueuedWork Looper thread.
     private val decoders = HashMap<ULong, DecoderEntry>()
-    private val activeThread = AtomicReference<HandlerThread?>(null)
 
     fun discoverHardwareCodecs(): List<NativeVideoCodecCap> {
         codecsById.clear()
@@ -137,41 +133,24 @@ internal class VideoDecoderHost : AutoCloseable {
     }
 
     /**
-     * Runs the decoder command loop serially on a dedicated `asl-video-dec` [HandlerThread] until
-     * [session] closes its command stream or the enclosing coroutine is cancelled.
+     * Runs the decoder command loop serially on [QueuedWork.dispatcher] until [session] closes its
+     * command stream or the enclosing coroutine is cancelled.
      */
     suspend fun run(session: NativeCodecSession) {
-        val thread = HandlerThread(DECODE_THREAD_NAME).apply { start() }
-        activeThread.getAndSet(thread)?.quitSafely()
-        val handler = Handler(thread.looper)
-        val dispatcher = handler.asCoroutineDispatcher(DECODE_THREAD_NAME)
-        try {
-            withContext(dispatcher) {
-                try {
-                    while (true) {
-                        val cmd = session.nextVideoCommand() ?: break
-                        handleCommand(session, handler, cmd)
-                    }
-                } finally {
-                    session.videoHostClosed()
-                    releaseAllDecoders()
+        withContext(QueuedWork.dispatcher) {
+            try {
+                while (true) {
+                    val cmd = session.nextVideoCommand() ?: break
+                    handleCommand(session, cmd)
                 }
+            } finally {
+                session.videoHostClosed()
+                releaseAllDecoders()
             }
-        } finally {
-            activeThread.compareAndSet(thread, null)
-            thread.quitSafely()
         }
     }
 
-    override fun close() {
-        activeThread.getAndSet(null)?.quitSafely()
-    }
-
-    private fun handleCommand(
-        session: NativeCodecSession,
-        handler: Handler,
-        cmd: NativeVideoCommand,
-    ) {
+    private fun handleCommand(session: NativeCodecSession, cmd: NativeVideoCommand) {
         when (cmd) {
             is NativeVideoCommand.Create -> {
                 val error = try {
@@ -179,7 +158,6 @@ internal class VideoDecoderHost : AutoCloseable {
                         ?: error("No hardware decoder for codec=${cmd.codec}")
                     createDecoder(
                         session = session,
-                        handler = handler,
                         decoderId = cmd.decoderId,
                         binding = binding,
                         width = cmd.width,
@@ -296,7 +274,6 @@ internal class VideoDecoderHost : AutoCloseable {
 
     private fun createDecoder(
         session: NativeCodecSession,
-        handler: Handler,
         decoderId: ULong,
         binding: CodecBinding,
         width: Int,
@@ -307,7 +284,7 @@ internal class VideoDecoderHost : AutoCloseable {
         var codec: MediaCodec? = null
         try {
             val callback = createCallback(session, decoderId)
-            codec = configureWithFallback(binding, width, height, surface, callback, handler)
+            codec = configureWithFallback(binding, width, height, surface, callback)
             decoders[decoderId] = DecoderEntry(codec = codec, surface = surface, generation = 1uL)
             codec.start()
         } catch (t: Throwable) {
@@ -351,12 +328,11 @@ internal class VideoDecoderHost : AutoCloseable {
         height: Int,
         surface: Surface,
         callback: MediaCodec.Callback,
-        handler: Handler,
     ): MediaCodec {
         val tunedFormat = buildTunedFormat(binding, width, height)
         val codec = MediaCodec.createByCodecName(binding.codecName)
         try {
-            codec.setCallback(callback, handler)
+            codec.setCallback(callback, QueuedWork.handler)
             codec.configure(tunedFormat, surface, null, 0)
             return codec
         } catch (e: IllegalArgumentException) {
@@ -378,7 +354,7 @@ internal class VideoDecoderHost : AutoCloseable {
         runCatching { codec.release() }.onFailure {}
         val fallbackCodec = MediaCodec.createByCodecName(binding.codecName)
         try {
-            fallbackCodec.setCallback(callback, handler)
+            fallbackCodec.setCallback(callback, QueuedWork.handler)
             val plainFormat = MediaFormat.createVideoFormat(binding.mimeType, width, height)
             fallbackCodec.configure(plainFormat, surface, null, 0)
             return fallbackCodec
@@ -458,7 +434,6 @@ internal class VideoDecoderHost : AutoCloseable {
 
     companion object {
         private const val TAG = "AslCodec"
-        private const val DECODE_THREAD_NAME = "asl-video-dec"
 
         private const val MIN_DIMENSION = 16
         private const val MIN_ALIGNMENT = 2

@@ -26,6 +26,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.core.content.ContextCompat
 import com.github.asl.compat.jna.LibAndroid
+import com.github.asl.foundation.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
 import com.github.asl.sys.camera.bindings.CameraCallbacks
@@ -35,15 +36,16 @@ import com.github.asl.sys.camera.bindings.NativeCpuFrameMeta
 import java.io.File
 import java.nio.Buffer
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -85,12 +87,9 @@ internal class CameraSessionHost private constructor(
         environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
     )
     private val events = Channel<HostEvent>(Channel.UNLIMITED)
-    private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "asl-camera-exec").apply { isDaemon = true }
-    }
-    private val analyzerExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "asl-camera-analyzer").apply { isDaemon = true }
-    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val analyzerExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
     private val activeBindings = ConcurrentHashMap<BindingKey, ActiveBinding>()
     private val lastDeviceOrientation = AtomicInteger(0)
     private val currentSurfaceRotation = AtomicInteger(0)
@@ -324,7 +323,7 @@ internal class CameraSessionHost private constructor(
         val preview = Preview.Builder()
             .setResolutionSelector(selector)
             .build()
-        preview.setSurfaceProvider(cameraExecutor) { request ->
+        preview.setSurfaceProvider(CAMERA_EXECUTOR) { request ->
             if (!activeFlag.get() || surfaceWindow == 0uL) {
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
@@ -336,7 +335,7 @@ internal class CameraSessionHost private constructor(
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
             }
-            request.provideSurface(surface, cameraExecutor) { surface.release() }
+            request.provideSurface(surface, CAMERA_EXECUTOR) { surface.release() }
         }
         return preview
     }
@@ -475,7 +474,8 @@ internal class CameraSessionHost private constructor(
     private fun ensureCameraXConfigured() {
         if (!cameraXConfigured.compareAndSet(false, true)) return
         val config = CameraXConfig.Builder.fromConfig(Camera2Config.defaultConfig())
-            .setCameraExecutor(cameraExecutor)
+            .setCameraExecutor(CAMERA_EXECUTOR)
+            .setSchedulerHandler(QueuedWork.handler)
             .build()
         try {
             ProcessCameraProvider.configureInstance(config)
@@ -490,11 +490,10 @@ internal class CameraSessionHost private constructor(
         scope.coroutineContext.job.cancelAndJoin()
         session.hostClosed()
         session.close()
-        analyzerExecutor.shutdown()
-        cameraExecutor.shutdown()
     }
 
     companion object {
+        private val CAMERA_EXECUTOR: Executor = Dispatchers.IO.asExecutor()
         private const val MODE_CPU_MEMFD: UInt = 0u
         private const val MODE_HW_AHB: UInt = 1u
         private const val ERRNO_EIO: Int = 5

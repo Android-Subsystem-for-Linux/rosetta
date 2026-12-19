@@ -5,6 +5,7 @@ import com.github.asl.foundation.UnixSocketFactory
 import java.io.InputStream
 import java.net.Proxy
 import kotlin.time.Duration.Companion.seconds
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,11 +15,13 @@ import okio.BufferedSink
 import okio.source
 
 /** Docker Engine API client speaking HTTP over dockerd's filesystem Unix domain socket. */
-class DockerSocketClient(socketPath: String) : AutoCloseable {
+class DockerSocketClient(socketPath: String, baseHttpClient: OkHttpClient) : AutoCloseable {
     data class Response(val code: Int, val body: String)
 
-    private val client = OkHttpClient.Builder()
+    // Keep an isolated ConnectionPool so close() evicts UDS sockets without disrupting HTTP peers.
+    private val client = baseHttpClient.newBuilder()
         .proxy(Proxy.NO_PROXY)
+        .connectionPool(ConnectionPool())
         .socketFactory(UnixSocketFactory(UnixAddress.ofFilesystem(socketPath)))
         .readTimeout(DEFAULT_TIMEOUT)
         .writeTimeout(DEFAULT_TIMEOUT)

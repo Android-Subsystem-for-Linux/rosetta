@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
 /**
@@ -155,9 +156,12 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         service = grpcService
         monitor.start()
 
+        val ioExecutor = Dispatchers.IO.asExecutor()
         val server = OkHttpServerBuilder
             .forPort(UnixAddress.ofFile(sock), InsecureServerCredentials.create())
             .socketFactory(UnixServerSocketFactory())
+            .executor(ioExecutor)
+            .transportExecutor(ioExecutor)
             .addService(grpcService)
             .build()
             .start()

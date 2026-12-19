@@ -11,6 +11,6 @@
 ## 关键不变量
 
 - **API 29 ELF 符号纪律**：仅静态链接 NDK API <= 29 符号（`libmediandk.so`、`libnativewindow.so`、`libEGL.so`、`libGLESv3.so`、`libandroid.so`）与独立共享库 `libyuv.so` / `libc++_shared.so`；所有 `AMediaFormat` 键名一律使用 C 字符串字面量（如 `c"mime"`、`c"video-bitrate"`、`c"request-sync"`），禁止引用 `AMEDIAFORMAT_KEY_*` 全局符号，禁止手写 `extern "C"` 块。
-- **独立解码回调线程**：`VideoDecoderHost` 使用独立 `HandlerThread("asl-video-dec")` 串行化解码命令与 `MediaCodec.Callback`，不共享全局 `QueuedWork`，退出时安全 `quitSafely()`。
+- **解码回调线程**：`VideoDecoderHost` 复用当前 `CodecTrade` 独占 `:employee*` 进程的 `QueuedWork`（`QueuedWork.dispatcher` 与 `QueuedWork.handler`）串行化解码命令与 `MediaCodec.Callback`，不额外创建 `HandlerThread`。
 - **纯 Rust NDK 编码与严格析构顺序**：每个 `/dev/video33` 编码实例独占一条 GL + 输入工作线程（`asl-enc-gl-<id>`，空闲零 EGL 显存占用），异步 `AMediaCodec_setAsyncNotifyCallback` 经注册表防 Drop-UAF；销毁时严格按「暂停 GL 线程并释放编码器引用 -> 停止输出任务 -> `AMediaCodec_stop` + `AMediaCodec_delete` -> GL 线程销毁 `EGLSurface` 与 `EglBlitter` -> `ANativeWindow_release`」顺序执行。
 - **CSD 缓存与配额保护**：编码输出自动缓存 `CODEC_CONFIG`（SPS/PPS/VPS）并在开启 `prepend_sps_pps` 时为缺失头部字节的每个关键帧前置拼接；单对端（`SO_PEERCRED.pid`）并发编解码实例上限为 4，超出返回 `-EMFILE`。

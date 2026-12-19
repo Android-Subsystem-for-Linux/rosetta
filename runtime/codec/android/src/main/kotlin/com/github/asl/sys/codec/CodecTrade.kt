@@ -53,11 +53,7 @@ class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
             CodecControlBinder.asBinder(endpoint, scope)
     }
 
-    private class RunningCodec(
-        val session: NativeCodecSession,
-        val decoderHost: VideoDecoderHost,
-        val sessionScope: CoroutineScope,
-    )
+    private class RunningCodec(val session: NativeCodecSession, val sessionScope: CoroutineScope)
 
     private val ready = CompletableDeferred<RunningCodec>()
 
@@ -118,7 +114,7 @@ class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         sessionScope.launch { decoderHost.run(session) }
         sessionScope.launch { collectCodecEvents(session) }
-        return RunningCodec(session, decoderHost, sessionScope)
+        return RunningCodec(session, sessionScope)
     }
 
     private suspend fun collectCodecEvents(session: NativeCodecSession) {
@@ -135,7 +131,6 @@ class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         // finish MediaCodec destroy commands cleanly before cancelling coroutines.
         running.session.shutdown()
         running.sessionScope.coroutineContext.job.cancelAndJoin()
-        running.decoderHost.close()
         running.session.close()
     }
 

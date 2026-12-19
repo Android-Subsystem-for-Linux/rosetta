@@ -21,6 +21,28 @@ style:
     active: true
   EqualsNullCall:
     active: true
+  ForbiddenImport:
+    active: true
+    excludes:
+      - '**/src/test/**'
+      - '**/src/androidTest/**'
+    forbiddenImports:
+      - value: 'android.os.HandlerThread'
+        reason: 'Use framework QueuedWork instead of spawning an ad-hoc HandlerThread.'
+      - value: 'java.util.concurrent.Executors'
+        reason: 'Use Kotlin Dispatchers (e.g. Dispatchers.IO.asExecutor() or limitedParallelism) or QueuedWork instead of creating thread pools.'
+      - value: 'java.util.concurrent.ThreadPoolExecutor'
+        reason: 'Use Kotlin Dispatchers or QueuedWork instead of creating an ad-hoc ThreadPoolExecutor.'
+      - value: 'java.util.concurrent.ScheduledThreadPoolExecutor'
+        reason: 'Use Kotlin coroutines delay or QueuedWork instead of creating an ad-hoc ScheduledThreadPoolExecutor.'
+      - value: 'java.util.concurrent.ForkJoinPool'
+        reason: 'Use Kotlin Dispatchers instead of ForkJoinPool.'
+      - value: 'kotlin.concurrent.thread'
+        reason: 'Use Kotlin coroutines or QueuedWork instead of spawning raw threads.'
+      - value: 'kotlinx.coroutines.newSingleThreadContext'
+        reason: 'Use Dispatchers.IO.limitedParallelism(1) or QueuedWork.dispatcher instead of spawning a dedicated thread.'
+      - value: 'kotlinx.coroutines.newFixedThreadPoolContext'
+        reason: 'Use Dispatchers.IO.limitedParallelism(n) or Dispatchers.Default.limitedParallelism(n) instead of spawning a dedicated thread pool.'
   UnnecessaryInnerClass:
     active: true
 
