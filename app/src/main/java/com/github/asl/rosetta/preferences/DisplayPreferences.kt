@@ -10,7 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.sys.display.DisplayMetrics
-import com.github.asl.sys.display.activity.TouchMode
+import com.github.asl.sys.display.client.TouchMode
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope

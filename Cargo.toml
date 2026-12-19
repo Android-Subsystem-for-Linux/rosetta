@@ -3,7 +3,7 @@ members = [
     "runtime/audio/native",
     "runtime/camera/native",
     "runtime/codec/native",
-    "runtime/display/activity-native",
+    "runtime/display/client/native",
     "runtime/display/native",
     "runtime/core/shim",
     "runtime/tpm/native",

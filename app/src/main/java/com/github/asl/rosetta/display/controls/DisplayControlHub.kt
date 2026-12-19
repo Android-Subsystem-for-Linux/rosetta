@@ -35,7 +35,7 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.sys.display.activity.TouchMode
+import com.github.asl.sys.display.client.TouchMode
 
 /**
  * Thumb-reachable remote-desktop control hub anchored to the bottom safe area:

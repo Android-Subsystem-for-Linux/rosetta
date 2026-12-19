@@ -3,14 +3,19 @@
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":srcjar.bzl", "dir_to_srcjar")
 
-def uniffi_android_library(name, src_dir, custom_package):
+def uniffi_android_library(name, src_dir, custom_package, visibility = ["//visibility:private"]):
     """Compile generated bindings separately from the consumer's handwritten sources."""
-    dir_to_srcjar(name = name + "_srcjar", src_dir = src_dir)
+    dir_to_srcjar(
+        name = name + "_srcjar",
+        src_dir = src_dir,
+        visibility = ["//visibility:private"],
+    )
     kt_android_library(
         name = name,
         srcs = [":" + name + "_srcjar"],
         custom_package = custom_package,
         kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
+        visibility = visibility,
         deps = [
             "@android_maven//:androidx_annotation_annotation",
             "@android_maven//:net_java_dev_jna_jna",

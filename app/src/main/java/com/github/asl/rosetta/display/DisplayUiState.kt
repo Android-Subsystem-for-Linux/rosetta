@@ -7,8 +7,9 @@ import androidx.compose.ui.res.stringResource
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
-import com.github.asl.sys.display.activity.TouchMode
-import com.github.asl.sys.display.activity.TouchVisual
+import com.github.asl.sys.display.client.DisplaySessionClient
+import com.github.asl.sys.display.client.TouchMode
+import com.github.asl.sys.display.client.TouchVisual
 import java.util.Locale
 import kotlin.math.roundToInt
 

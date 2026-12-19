@@ -23,7 +23,7 @@
             android:windowSoftInputMode="adjustResize">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="asl.display.activity" />
+                android:value="asl.display.client" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

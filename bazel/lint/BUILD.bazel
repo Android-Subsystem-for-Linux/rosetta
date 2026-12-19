@@ -63,7 +63,7 @@ _RUST_2024_TARGETS = [
     "//runtime/audio/native:rust_srcs",
     "//runtime/camera/native:rust_srcs",
     "//runtime/codec/native:rust_srcs",
-    "//runtime/display/activity-native:rust_srcs",
+    "//runtime/display/client/native:rust_srcs",
     "//runtime/display/native:rust_srcs",
     "//runtime/core/shim:rust_srcs",
     "//runtime/tpm/native:rust_srcs",

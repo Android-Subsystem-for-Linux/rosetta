@@ -40,7 +40,7 @@ flowchart TB
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
-| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（`foundation`、`shim` 与 `activity-native` 为同步导出；`audio` 与 `display` 为 Tokio 异步导出） |
+| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（`foundation`、`shim`、`display/client` 与 `tpm` 为同步导出；`audio`、`camera`、`codec` 与 `display` 为 Tokio 异步导出） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |

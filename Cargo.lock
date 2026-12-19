@@ -183,20 +183,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-activity"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "asl-abi-input",
- "asl-game-activity",
- "libc",
- "log",
- "rustix",
- "uniffi",
- "zerocopy",
-]
-
-[[package]]
 name = "asl-adrenotools"
 version = "0.1.0"
 dependencies = [
@@ -282,6 +268,20 @@ dependencies = [
  "rustix",
  "thiserror 2.0.21",
  "tokio",
+ "uniffi",
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-display-client"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "asl-abi-input",
+ "asl-game-activity",
+ "libc",
+ "log",
+ "rustix",
  "uniffi",
  "zerocopy",
 ]

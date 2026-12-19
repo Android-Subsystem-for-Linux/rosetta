@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! `:app` GameActivity 输入引擎、`DisplayTrade` `InputHub` 与 Sentry `/dev/input/event0..3`
+//! `runtime/display/client` GameActivity 输入引擎、`DisplayTrade` `InputHub` 与 Sentry `/dev/input/event0..3`
 //! （`<socketDir>/input`，`AF_UNIX` + `SOCK_SEQPACKET`）之间的唯一线协议契约。
 //! Go 侧常量与偏移由 `//tools/abi-codegen input-go` 在编译期生成。
 

@@ -966,7 +966,7 @@ crate.from_cargo(
         "//runtime/camera/native:Cargo.toml",
         "//runtime/codec/native:Cargo.toml",
         "//runtime/core/shim:Cargo.toml",
-        "//runtime/display/activity-native:Cargo.toml",
+        "//runtime/display/client/native:Cargo.toml",
         "//runtime/display/native:Cargo.toml",
         "//runtime/tpm/native:Cargo.toml",
         "//tests/graphics:Cargo.toml",

@@ -309,7 +309,7 @@ impl NativeDisplaySession {
         running.presenter.detach_window_async().await;
     }
 
-    /// Opens a direct `SOCK_SEQPACKET` channel FD for `:app`'s native `GameActivity` input engine.
+    /// Opens a direct `SOCK_SEQPACKET` channel FD for the display client's native `GameActivity` input engine.
     pub fn open_input_channel(&self) -> Result<i32, DisplayError> {
         let Some(running) = self.running() else {
             return Err(DisplayError::msg("display session is closed"));

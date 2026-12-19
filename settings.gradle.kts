@@ -41,6 +41,7 @@ bazelIde.configure {
         "//runtime/codec/android:unit_tests_lib",
         "//runtime/display/android:unit_tests_lib",
         "//runtime/display/android:android_test_lib",
+        "//runtime/display/client/android:unit_tests_lib",
         "//runtime/tpm/android:unit_tests_lib",
     )
     apkTargets = mapOf(

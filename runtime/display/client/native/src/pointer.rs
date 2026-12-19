@@ -1,0 +1,515 @@
+//! Relative trackpad (`TouchMode::Touchpad`) and touch-as-mouse (`TouchMode::TouchPointer`)
+//! gesture recognizer ported from `DisplayPointerGestureRecognizer`, with deadline-based
+//! long-press timing, one-shot right-click, and 3-finger tap/swipe shortcuts.
+
+mod multi_finger;
+
+use crate::evdev::{
+    ABS_X, ABS_Y, BTN_LEFT, BTN_RIGHT, DEV_ABS_MOUSE, DEV_REL_MOUSE, EV_ABS, EV_KEY, EV_REL,
+    EvdevBatch, REL_X, REL_Y,
+};
+use crate::gesture::{
+    LongPressTimer, ThreeFingerSwipe, ThreeFingerTracker, Viewport, emit_right_click_ui,
+};
+use crate::types::{
+    DisplayInputEvent, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE,
+    MOTION_ACTION_POINTER_DOWN, MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP, MotionSample,
+    PacketSink, TouchMode, TouchPoint, TouchVisual, UiEventSink,
+};
+
+const TAP_TIMEOUT_MS: i64 = 260;
+const TWO_FINGER_TAP_TIMEOUT_MS: i64 = 280;
+const DOUBLE_TAP_WINDOW_MS: i64 = 300;
+const LONG_PRESS_MS: i64 = 420;
+
+const TAP_SLOP_DP: f32 = 10.0;
+const DOUBLE_TAP_SLOP_DP: f32 = 32.0;
+const BASE_POINTER_GAIN: f32 = 1.6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    OnePending,
+    OneMoving,
+    OneDoubleDrag,
+    LongPressed,
+    TwoPending,
+    TwoScrolling,
+    TwoZooming,
+    ThreePending,
+    WaitAllUp,
+}
+
+/// Action returned from `PointerEngine::process` for `InputEngine` to dispatch on wheel/keyboard.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PointerOutcome {
+    pub scroll_delta: Option<(i32, i32)>,
+    pub three_finger_swipe: Option<ThreeFingerSwipe>,
+}
+
+pub struct PointerEngine {
+    pub sensitivity: f32,
+    pub natural_scroll: bool,
+    pub virtual_drag_locked: bool,
+
+    phase: Phase,
+    long_press: LongPressTimer<TouchMode>,
+    three_finger: ThreeFingerTracker,
+    gesture_left_down: bool,
+    gesture_left_device: u8,
+
+    down_time: i64,
+    start_x: f32,
+    start_y: f32,
+    last_x: f32,
+    last_y: f32,
+    last_move_time: i64,
+    rel_rem_x: f32,
+    rel_rem_y: f32,
+
+    last_left_tap_time: i64,
+    last_left_tap_x: f32,
+    last_left_tap_y: f32,
+
+    multi_down_time: i64,
+    two_start_cx: f32,
+    two_start_cy: f32,
+    two_last_cx: f32,
+    two_last_cy: f32,
+    two_start_span: f32,
+    two_last_span: f32,
+    scroll_accum_x: f32,
+    scroll_accum_y: f32,
+}
+
+impl Default for PointerEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PointerEngine {
+    pub fn new() -> Self {
+        Self {
+            sensitivity: 1.0,
+            natural_scroll: true,
+            virtual_drag_locked: false,
+            phase: Phase::Idle,
+            long_press: LongPressTimer::new(),
+            three_finger: ThreeFingerTracker::new(),
+            gesture_left_down: false,
+            gesture_left_device: DEV_REL_MOUSE,
+            down_time: 0,
+            start_x: 0.0,
+            start_y: 0.0,
+            last_x: 0.0,
+            last_y: 0.0,
+            last_move_time: 0,
+            rel_rem_x: 0.0,
+            rel_rem_y: 0.0,
+            last_left_tap_time: 0,
+            last_left_tap_x: 0.0,
+            last_left_tap_y: 0.0,
+            multi_down_time: 0,
+            two_start_cx: 0.0,
+            two_start_cy: 0.0,
+            two_last_cx: 0.0,
+            two_last_cy: 0.0,
+            two_start_span: 0.0,
+            two_last_span: 0.0,
+            scroll_accum_x: 0.0,
+            scroll_accum_y: 0.0,
+        }
+    }
+
+    pub fn next_deadline_ms(&self) -> Option<i64> {
+        self.long_press.next_deadline_ms()
+    }
+
+    pub fn on_timer(
+        &mut self,
+        now_ms: i64,
+        viewport: &Viewport,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let Some(lp) = self.long_press.take_if_expired(now_ms) else {
+            return;
+        };
+        if self.phase != Phase::OnePending {
+            return;
+        }
+        self.phase = Phase::LongPressed;
+        let mut batch = EvdevBatch::new(pointer_device_for(lp.payload), 8);
+        if lp.payload == TouchMode::TouchPointer {
+            emit_absolute_move(&mut batch, viewport, lp.x, lp.y, now_ms);
+        }
+        emit_click(&mut batch, BTN_RIGHT, now_ms);
+        batch.flush(packets);
+        emit_right_click_ui(lp.x, lp.y, ui);
+    }
+
+    pub fn process(
+        &mut self,
+        mode: TouchMode,
+        sample: MotionSample<'_>,
+        viewport: &mut Viewport,
+        one_shot_right_click: &mut bool,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) -> PointerOutcome {
+        let mut outcome = PointerOutcome::default();
+        let mut batch = EvdevBatch::new(pointer_device_for(mode), 10);
+        match sample.action {
+            MOTION_ACTION_DOWN => {
+                if let Some(&p) = sample.points.first() {
+                    self.handle_primary_down(
+                        mode,
+                        p,
+                        sample.time_ms,
+                        viewport,
+                        one_shot_right_click,
+                        &mut batch,
+                        ui,
+                    );
+                }
+            }
+            MOTION_ACTION_POINTER_DOWN => {
+                self.handle_secondary_down(sample.points, sample.time_ms, packets, ui);
+            }
+            MOTION_ACTION_MOVE => {
+                outcome = self.handle_move(
+                    mode,
+                    sample.points,
+                    sample.time_ms,
+                    viewport,
+                    &mut batch,
+                    ui,
+                );
+            }
+            MOTION_ACTION_POINTER_UP => {
+                self.handle_secondary_up(sample.points, sample.action_index);
+            }
+            MOTION_ACTION_UP => {
+                if let Some(&p) = sample.points.first() {
+                    self.handle_primary_up(
+                        mode,
+                        p,
+                        sample.time_ms,
+                        viewport,
+                        &mut batch,
+                        packets,
+                        ui,
+                    );
+                } else {
+                    self.release_active(sample.time_ms, packets, ui);
+                }
+            }
+            MOTION_ACTION_CANCEL => {
+                self.release_active(sample.time_ms, packets, ui);
+            }
+            _ => {}
+        }
+        batch.flush(packets);
+        outcome
+    }
+
+    pub fn release_active(
+        &mut self,
+        ts: i64,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) {
+        self.long_press.cancel(ui);
+        self.release_gesture_left_if_held(ts, packets);
+        self.reset_state();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Primary touch-down needs mode, viewport, one-shot flag, and sinks"
+    )]
+    fn handle_primary_down(
+        &mut self,
+        mode: TouchMode,
+        p: TouchPoint,
+        ts: i64,
+        viewport: &Viewport,
+        one_shot_right_click: &mut bool,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) {
+        self.long_press.cancel(ui);
+        self.three_finger.reset();
+        self.down_time = ts;
+        self.start_x = p.x;
+        self.start_y = p.y;
+        self.last_x = p.x;
+        self.last_y = p.y;
+        self.last_move_time = ts;
+        self.rel_rem_x = 0.0;
+        self.rel_rem_y = 0.0;
+        self.scroll_accum_x = 0.0;
+        self.scroll_accum_y = 0.0;
+
+        if *one_shot_right_click {
+            *one_shot_right_click = false;
+            self.phase = Phase::WaitAllUp;
+            if mode == TouchMode::TouchPointer {
+                emit_absolute_move(batch, viewport, p.x, p.y, ts);
+            }
+            emit_click(batch, BTN_RIGHT, ts);
+            emit_right_click_ui(p.x, p.y, ui);
+            ui.emit_ui(DisplayInputEvent::OneShotRightClickChanged { armed: false });
+            return;
+        }
+
+        let within_double_tap = mode == TouchMode::Touchpad
+            && !self.virtual_drag_locked
+            && (ts - self.last_left_tap_time) <= DOUBLE_TAP_WINDOW_MS
+            && (p.x - self.last_left_tap_x).hypot(p.y - self.last_left_tap_y)
+                <= DOUBLE_TAP_SLOP_DP * viewport.px_per_dp();
+        if within_double_tap {
+            self.phase = Phase::OneDoubleDrag;
+            self.press_gesture_left(batch, ts);
+            return;
+        }
+
+        self.phase = Phase::OnePending;
+        if !self.virtual_drag_locked {
+            self.long_press.arm(ts + LONG_PRESS_MS, p.x, p.y, mode, ui);
+        }
+    }
+
+    fn handle_move(
+        &mut self,
+        mode: TouchMode,
+        points: &[TouchPoint],
+        ts: i64,
+        viewport: &mut Viewport,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) -> PointerOutcome {
+        let mut outcome = PointerOutcome::default();
+        match self.phase {
+            Phase::OnePending => {
+                if let Some(&p) = points.first() {
+                    self.handle_one_pending_move(mode, p, ts, viewport, batch, ui);
+                }
+            }
+            Phase::OneMoving | Phase::OneDoubleDrag => {
+                if let Some(&p) = points.first() {
+                    self.handle_one_active_move(mode, p, ts, viewport, batch);
+                }
+            }
+            Phase::TwoPending => self.handle_two_pending_move(points, viewport),
+            Phase::TwoScrolling if points.len() >= 2 => {
+                outcome.scroll_delta = self.handle_two_scroll(points, viewport);
+            }
+            Phase::TwoZooming if points.len() >= 2 => {
+                self.handle_two_zoom(points, viewport, ui);
+            }
+            Phase::ThreePending => {
+                if let Some(swipe) = self.three_finger.on_move(points, viewport) {
+                    self.phase = Phase::WaitAllUp;
+                    outcome.three_finger_swipe = Some(swipe);
+                }
+            }
+            Phase::Idle
+            | Phase::LongPressed
+            | Phase::WaitAllUp
+            | Phase::TwoScrolling
+            | Phase::TwoZooming => {}
+        }
+        outcome
+    }
+
+    fn handle_one_pending_move(
+        &mut self,
+        mode: TouchMode,
+        p: TouchPoint,
+        ts: i64,
+        viewport: &Viewport,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) {
+        if (p.x - self.start_x).hypot(p.y - self.start_y) <= TAP_SLOP_DP * viewport.px_per_dp() {
+            return;
+        }
+        self.long_press.cancel(ui);
+        self.phase = Phase::OneMoving;
+        self.last_x = p.x;
+        self.last_y = p.y;
+        self.last_move_time = ts;
+        if mode == TouchMode::TouchPointer {
+            emit_absolute_move(batch, viewport, self.start_x, self.start_y, ts);
+            if !self.virtual_drag_locked {
+                self.press_gesture_left(batch, ts);
+            }
+            emit_absolute_move(batch, viewport, p.x, p.y, ts);
+        }
+    }
+
+    fn handle_one_active_move(
+        &mut self,
+        mode: TouchMode,
+        p: TouchPoint,
+        ts: i64,
+        viewport: &Viewport,
+        batch: &mut EvdevBatch,
+    ) {
+        if mode == TouchMode::TouchPointer {
+            emit_absolute_move(batch, viewport, p.x, p.y, ts);
+            self.last_x = p.x;
+            self.last_y = p.y;
+            self.last_move_time = ts;
+            return;
+        }
+        let dx = p.x - self.last_x;
+        let dy = p.y - self.last_y;
+        let dt_ms = (ts - self.last_move_time).clamp(4, 50) as f32;
+        self.last_x = p.x;
+        self.last_y = p.y;
+        self.last_move_time = ts;
+
+        let d = viewport.px_per_dp();
+        let speed_dp_per_sec = (dx.hypot(dy) / d) * (1000.0 / dt_ms);
+        let gain = BASE_POINTER_GAIN * self.sensitivity * pointer_acceleration(speed_dp_per_sec)
+            / viewport.zoom.sqrt();
+        self.rel_rem_x += (dx / d) * gain;
+        self.rel_rem_y += (dy / d) * gain;
+        let rx = self.rel_rem_x as i32;
+        let ry = self.rel_rem_y as i32;
+        self.rel_rem_x -= rx as f32;
+        self.rel_rem_y -= ry as f32;
+        if rx != 0 {
+            batch.add(EV_REL, REL_X, rx, ts);
+        }
+        if ry != 0 {
+            batch.add(EV_REL, REL_Y, ry, ts);
+        }
+        if !batch.is_empty() {
+            batch.syn(ts);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Primary touch-up finalizes taps and releases held gesture buttons"
+    )]
+    fn handle_primary_up(
+        &mut self,
+        mode: TouchMode,
+        p: TouchPoint,
+        ts: i64,
+        viewport: &Viewport,
+        batch: &mut EvdevBatch,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) {
+        self.long_press.cancel(ui);
+        match self.phase {
+            Phase::OnePending => {
+                if (ts - self.down_time) <= TAP_TIMEOUT_MS && !self.virtual_drag_locked {
+                    if mode == TouchMode::TouchPointer {
+                        emit_absolute_move(batch, viewport, p.x, p.y, ts);
+                    }
+                    emit_click(batch, BTN_LEFT, ts);
+                    ui.emit_ui(DisplayInputEvent::TouchVisual {
+                        kind: TouchVisual::Tap,
+                        x: p.x,
+                        y: p.y,
+                    });
+                    self.last_left_tap_time = ts;
+                    self.last_left_tap_x = p.x;
+                    self.last_left_tap_y = p.y;
+                }
+            }
+            Phase::OneDoubleDrag => {
+                self.release_gesture_left_if_held(ts, packets);
+                self.last_left_tap_time = 0;
+            }
+            Phase::OneMoving => self.release_gesture_left_if_held(ts, packets),
+            Phase::TwoPending => {
+                if (ts - self.multi_down_time) <= TWO_FINGER_TAP_TIMEOUT_MS {
+                    if mode == TouchMode::TouchPointer {
+                        emit_absolute_move(
+                            batch,
+                            viewport,
+                            self.two_start_cx,
+                            self.two_start_cy,
+                            ts,
+                        );
+                    }
+                    emit_click(batch, BTN_RIGHT, ts);
+                    emit_right_click_ui(self.two_start_cx, self.two_start_cy, ui);
+                }
+            }
+            Phase::ThreePending => {
+                self.three_finger.finish_up(ts, ui);
+            }
+            Phase::Idle
+            | Phase::LongPressed
+            | Phase::TwoScrolling
+            | Phase::TwoZooming
+            | Phase::WaitAllUp => {}
+        }
+        self.reset_state();
+    }
+
+    fn press_gesture_left(&mut self, batch: &mut EvdevBatch, ts: i64) {
+        if !self.gesture_left_down {
+            self.gesture_left_down = true;
+            self.gesture_left_device = batch.device_idx();
+            batch.add(EV_KEY, BTN_LEFT, 1, ts).syn(ts);
+        }
+    }
+
+    fn release_gesture_left_if_held(&mut self, ts: i64, packets: &mut dyn PacketSink) {
+        if self.gesture_left_down {
+            self.gesture_left_down = false;
+            let mut rel = EvdevBatch::new(self.gesture_left_device, 2);
+            rel.add(EV_KEY, BTN_LEFT, 0, ts).syn(ts);
+            rel.flush(packets);
+        }
+    }
+
+    fn reset_state(&mut self) {
+        self.phase = Phase::Idle;
+        self.three_finger.reset();
+        self.rel_rem_x = 0.0;
+        self.rel_rem_y = 0.0;
+        self.scroll_accum_x = 0.0;
+        self.scroll_accum_y = 0.0;
+    }
+}
+
+fn pointer_device_for(mode: TouchMode) -> u8 {
+    match mode {
+        TouchMode::TouchPointer => DEV_ABS_MOUSE,
+        TouchMode::Touchpad | TouchMode::Multitouch => DEV_REL_MOUSE,
+    }
+}
+
+fn emit_absolute_move(batch: &mut EvdevBatch, viewport: &Viewport, x: f32, y: f32, ts: i64) {
+    batch.add(EV_ABS, ABS_X, viewport.norm_x(x), ts);
+    batch.add(EV_ABS, ABS_Y, viewport.norm_y(y), ts);
+    batch.syn(ts);
+}
+
+fn emit_click(batch: &mut EvdevBatch, button: u16, ts: i64) {
+    batch.add(EV_KEY, button, 1, ts).syn(ts);
+    batch.add(EV_KEY, button, 0, ts).syn(ts);
+}
+
+fn pointer_acceleration(speed_dp_per_sec: f32) -> f32 {
+    if speed_dp_per_sec <= 120.0 {
+        0.70
+    } else if speed_dp_per_sec <= 500.0 {
+        0.70 + ((speed_dp_per_sec - 120.0) / 380.0) * 0.65
+    } else if speed_dp_per_sec <= 1600.0 {
+        1.35 + ((speed_dp_per_sec - 500.0) / 1100.0) * 1.25
+    } else {
+        2.60
+    }
+}

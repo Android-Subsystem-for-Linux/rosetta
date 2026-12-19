@@ -30,9 +30,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
-import com.github.asl.rosetta.display.DisplaySessionClient
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
+import com.github.asl.sys.display.client.DisplaySessionClient
 
 /**
  * Connecting and session-unavailable overlay for `DisplayController`. Always renders as a dark glass

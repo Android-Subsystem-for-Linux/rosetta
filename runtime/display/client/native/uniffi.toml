@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.display.client.bindings"
+cdylib_name = "asl.display.client"
+android = true
+android_cleaner = true

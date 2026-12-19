@@ -13,12 +13,6 @@ uniffi_android_library(
     src_dir = "//runtime/display/native:uniffi_kotlin",
 )
 
-uniffi_android_library(
-    name = "activity_uniffi",
-    custom_package = "com.github.asl.sys.display.activity.bindings",
-    src_dir = "//runtime/display/activity-native:uniffi_kotlin",
-)
-
 kt_android_module(
     name = "display",
     srcs = glob(["src/main/kotlin/**/*.kt"]),

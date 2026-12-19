@@ -47,7 +47,7 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
-import com.github.asl.sys.display.activity.TouchVisual
+import com.github.asl.sys.display.client.TouchVisual
 import java.util.Locale
 import kotlinx.coroutines.delay
 

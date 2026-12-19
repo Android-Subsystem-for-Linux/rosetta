@@ -1,7 +1,7 @@
 //! Host evdev input hub (`<socketDir>/input`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
 //! Accepts Sentry's `/dev/input/event0..3` client on `<socketDir>/input` and receives direct
-//! `SOCK_SEQPACKET` packets from `:app`'s native `GameActivity` input engine via
+//! `SOCK_SEQPACKET` packets from the display client's native `GameActivity` input engine via
 //! `open_channel()` — forwarding evdev batches (`dev_idx 0..=3`) straight to Sentry with zero
 //! re-encoding and routing IME commits (`dev_idx == 0xFE`) directly to `AgentBridge`.
 
@@ -85,7 +85,7 @@ impl InputHub {
     }
 
     /// Creates a `SOCK_SEQPACKET` pair, installs the server half in `InputHub` (replacing any
-    /// previous `:app` client), and returns the client FD for `:app`'s native `GameActivity`.
+    /// previous client), and returns the client FD for `runtime/display/client`'s `GameActivity`.
     pub fn open_channel(&self) -> Result<OwnedFd, String> {
         let (server_fd, client_fd) = create_async_socketpair()?;
         self.channel_tx

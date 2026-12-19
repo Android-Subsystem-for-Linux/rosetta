@@ -3,6 +3,7 @@ package com.github.asl.rosetta.display
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.WindowManager
@@ -21,31 +22,28 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
-import com.github.asl.sys.display.DisplayClipboardSync
 import com.github.asl.sys.display.DisplayMetrics
-import com.github.asl.sys.display.activity.ActivityUiEvent
-import com.github.asl.sys.display.activity.DisplayActivityBridge
-import com.github.asl.sys.display.activity.GestureFeedback
-import com.github.asl.sys.display.activity.SafeInsets
-import com.github.asl.sys.display.activity.TouchMode
+import com.github.asl.sys.display.client.DisplayClipboardSync
+import com.github.asl.sys.display.client.DisplayInputClient
+import com.github.asl.sys.display.client.DisplayInputEvent
+import com.github.asl.sys.display.client.DisplaySessionClient
+import com.github.asl.sys.display.client.GestureFeedback
+import com.github.asl.sys.display.client.SafeInsets
+import com.github.asl.sys.display.client.TouchMode
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Full-screen hardware KMS display controller backed by Jetpack `GameActivity`'s persistent
- * `mSurfaceView` and native Rust `libasl.display.activity.so` (`DisplayActivityBridge`).
+ * `mSurfaceView` and `runtime/display/client` ([DisplayInputClient] + [DisplaySessionClient]).
  */
 internal class DisplayController(
     private val activity: ComponentActivity,
@@ -62,7 +60,7 @@ internal class DisplayController(
     private val scope = activity.lifecycleScope.coroutineContext.let {
         CoroutineScope(it + SupervisorJob(it.job))
     }
-    private val activityBridge = DisplayActivityBridge()
+    private val inputClient = DisplayInputClient()
     private var uiState by mutableStateOf(
         DisplayUiState(
             containerName = target.name,
@@ -72,7 +70,7 @@ internal class DisplayController(
     )
     private val sessionClient = DisplaySessionClient(
         context = activity,
-        bossClient = bossClient,
+        bossConnector = bossConnector(bossClient),
         scope = scope,
         cleanupScope = activity.lifecycleScope,
         containerId = target.containerId,
@@ -95,13 +93,13 @@ internal class DisplayController(
 
     fun start() {
         activity.lifecycle.addObserver(this)
-        activityBridge.setDisplayActive(true)
-        startNativeEventLoop()
+        inputClient.setDisplayActive(true)
+        startInputEventLoop()
         startSurfaceObserver()
         scope.launch {
             val loaded = prefs.snapshot.value ?: prefs.load()
             applyPreferences(loaded)
-            sessionClient.updateSafeInsets(activityBridge.currentSafeInsets())
+            sessionClient.updateSafeInsets(inputClient.currentSafeInsets())
             sessionClient.start(uiState.resolvedScale)
             prefs.snapshot.filterNotNull().collect(::applyPreferences)
         }
@@ -140,7 +138,7 @@ internal class DisplayController(
         if (hasFocus) {
             if (revealed) bars.enterImmersive()
         } else {
-            activityBridge.releaseAll()
+            inputClient.releaseAll()
         }
     }
 
@@ -148,16 +146,14 @@ internal class DisplayController(
 
     fun prepareExit() {
         sessionClient.setImeOcclusion(0f)
-        activityBridge.setDisplayActive(false)
-        activityBridge.hideSoftKeyboard()
+        inputClient.setDisplayActive(false)
+        inputClient.hideSoftKeyboard()
     }
 
     fun close() {
         activity.lifecycle.removeObserver(this)
         pauseInput()
-        activityBridge.setDisplayActive(false)
-        activityBridge.detachInputChannel()
-        activityBridge.closeEventStream()
+        inputClient.close()
         sessionClient.close()
         scope.coroutineContext.job.cancel()
         applyKeepScreenOn(false)
@@ -179,17 +175,17 @@ internal class DisplayController(
         }
         val keyLabelRes = when (uiState.prefs.backKeyAction) {
             DisplayPreferences.BackKeyAction.ESC -> {
-                activityBridge.sendKeyTap(EvdevKeys.KEY_ESC)
+                inputClient.sendKeyTap(EvdevKeys.KEY_ESC)
                 R.string.display_back_action_esc
             }
 
             DisplayPreferences.BackKeyAction.ALT_LEFT -> {
-                activityBridge.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_LEFT))
+                inputClient.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_LEFT))
                 R.string.display_back_action_alt_left
             }
 
             DisplayPreferences.BackKeyAction.SUPER -> {
-                activityBridge.sendKeyTap(EvdevKeys.KEY_LEFTMETA)
+                inputClient.sendKeyTap(EvdevKeys.KEY_LEFTMETA)
                 R.string.display_shortcut_overview
             }
         }
@@ -207,9 +203,9 @@ internal class DisplayController(
                     sessionClient.onSurfaceDestroyed()
                 } else {
                     val density = activity.resources.displayMetrics.density
-                    activityBridge.setViewMetrics(slot.width, slot.height, density)
+                    inputClient.setViewMetrics(slot.width, slot.height, density)
                     if (sessionClient.onSurfaceAvailable(slot.surface, slot.width, slot.height)) {
-                        activityBridge.resetViewport()
+                        inputClient.resetViewport()
                         zoomState.floatValue = 1.0f
                     }
                 }
@@ -217,38 +213,25 @@ internal class DisplayController(
         }
     }
 
-    private fun startNativeEventLoop() {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                withContext(Dispatchers.IO) {
-                    while (isActive) {
-                        val event = activityBridge.waitNextEvent() ?: break
-                        withContext(Dispatchers.Main.immediate) {
-                            handleNativeUiEvent(event)
-                        }
-                    }
-                }
-            } finally {
-                withContext(NonCancellable) {
-                    activityBridge.close()
-                }
-            }
+    private fun startInputEventLoop() {
+        scope.launch {
+            inputClient.events().collect(::handleInputEvent)
         }
     }
 
-    private fun handleNativeUiEvent(event: ActivityUiEvent) {
+    private fun handleInputEvent(event: DisplayInputEvent) {
         when (event) {
-            is ActivityUiEvent.ViewportChanged -> {
+            is DisplayInputEvent.ViewportChanged -> {
                 sessionClient.setViewport(event.zoom, event.panX, event.panY)
                 zoomState.floatValue = event.zoom
             }
 
-            ActivityUiEvent.ThreeFingerTap -> {
+            DisplayInputEvent.ThreeFingerTap -> {
                 activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 setSoftKeyboardOpen(!uiState.keyboardOpen)
             }
 
-            is ActivityUiEvent.GestureFeedback -> {
+            is DisplayInputEvent.Gesture -> {
                 val constant = when (event.feedback) {
                     GestureFeedback.RIGHT_CLICK -> HapticFeedbackConstants.LONG_PRESS
 
@@ -260,29 +243,29 @@ internal class DisplayController(
                 activity.window.decorView.performHapticFeedback(constant)
             }
 
-            is ActivityUiEvent.TouchVisual -> {
+            is DisplayInputEvent.Visual -> {
                 val id = visualSeq.incrementAndGet()
                 touchVisualState.value =
                     DisplayUiState.TouchVisualEvent(id, event.kind, event.x, event.y)
             }
 
-            is ActivityUiEvent.DragLockChanged -> {
+            is DisplayInputEvent.DragLockChanged -> {
                 uiState = uiState.copy(dragLocked = event.locked)
             }
 
-            is ActivityUiEvent.StickyModifiersChanged -> {
-                uiState = uiState.copy(stickyModifiers = event.codes.toSet())
+            is DisplayInputEvent.StickyModifiersChanged -> {
+                uiState = uiState.copy(stickyModifiers = event.codes)
             }
 
-            is ActivityUiEvent.OneShotRightClickChanged -> {
+            is DisplayInputEvent.OneShotRightClickChanged -> {
                 uiState = uiState.copy(oneShotRightClick = event.armed)
             }
 
-            is ActivityUiEvent.SafeInsetsChanged -> {
+            is DisplayInputEvent.SafeInsetsChanged -> {
                 sessionClient.updateSafeInsets(event.insets)
             }
 
-            is ActivityUiEvent.SoftKeyboardVisibilityChanged -> {
+            is DisplayInputEvent.SoftKeyboardVisibilityChanged -> {
                 val visible = event.visible
                 val nextKeyboard = when {
                     uiState.imeVisible && !visible && uiState.keyboardOpen -> false
@@ -307,7 +290,7 @@ internal class DisplayController(
         cursorTopNorm: Float,
         cursorBottomNorm: Float,
     ) {
-        activityBridge.updateImeViewport(
+        inputClient.updateImeViewport(
             occludedBottomPx,
             cutoutTopPx,
             hasCursorRect,
@@ -324,15 +307,15 @@ internal class DisplayController(
     private fun setSoftKeyboardOpen(open: Boolean) {
         uiState = uiState.copy(keyboardOpen = open)
         if (open) {
-            activityBridge.showSoftKeyboard()
+            inputClient.showSoftKeyboard()
         } else {
-            activityBridge.hideSoftKeyboard()
+            inputClient.hideSoftKeyboard()
         }
     }
 
     private fun pauseInput() {
         clipboardSync.stop()
-        activityBridge.releaseAll()
+        inputClient.releaseAll()
     }
 
     private fun applyPreferences(next: DisplayPreferences.Snapshot) {
@@ -344,16 +327,16 @@ internal class DisplayController(
             applyOrientation(next.orientation)
         }
         if (prev == null || prev.touchMode != next.touchMode) {
-            activityBridge.setTouchMode(next.touchMode)
+            inputClient.setTouchMode(next.touchMode)
         }
         if (prev == null || prev.sensitivity != next.sensitivity) {
-            activityBridge.setSensitivity(next.sensitivity)
+            inputClient.setSensitivity(next.sensitivity)
         }
         if (prev == null || prev.naturalScroll != next.naturalScroll) {
-            activityBridge.setNaturalScroll(next.naturalScroll)
+            inputClient.setNaturalScroll(next.naturalScroll)
         }
         if (prev == null || prev.multitouchLongPress != next.multitouchLongPress) {
-            activityBridge.setMultitouchLongPress(next.multitouchLongPress)
+            inputClient.setMultitouchLongPress(next.multitouchLongPress)
         }
         if (prev != null && prev.scaleChoice != next.scaleChoice) {
             sessionClient.updateScale(uiState.resolvedScale)
@@ -415,21 +398,21 @@ internal class DisplayController(
 
     private fun createSessionCallbacks(): DisplaySessionClient.Callbacks =
         object : DisplaySessionClient.Callbacks {
-            override fun onEndpointConnected(inputChannelFd: Int?) {
-                if (inputChannelFd != null && inputChannelFd >= 0) {
-                    activityBridge.attachInputChannel(inputChannelFd)
+            override fun onEndpointConnected(inputChannel: ParcelFileDescriptor?) {
+                if (inputChannel != null) {
+                    inputClient.attachInputChannel(inputChannel)
                 }
                 clipboardSync.pushAndroidClipboardToGuest(force = true)
             }
 
             override fun onEndpointDisconnected() {
-                activityBridge.detachInputChannel()
+                inputClient.detachInputChannel()
             }
 
             override fun onStateChanged(state: DisplayState) {
                 val becameImeActive = state.imeActive && !uiState.displayState.imeActive
                 val becameImeInactive = !state.imeActive && uiState.displayState.imeActive
-                activityBridge.setGuestImeState(state.imeActive, state.imeContentPurpose)
+                inputClient.setGuestImeState(state.imeActive, state.imeContentPurpose)
                 val autoShow =
                     becameImeActive && uiState.prefs.autoShowKeyboard && !hasHardwareKeyboard()
                 val autoHide = becameImeInactive && uiState.prefs.autoShowKeyboard
@@ -517,11 +500,11 @@ internal class DisplayController(
         override fun onHideKeyboard() = setSoftKeyboardOpen(false)
 
         override fun onToggleOneShotRightClick() {
-            activityBridge.setOneShotRightClick(!uiState.oneShotRightClick)
+            inputClient.setOneShotRightClick(!uiState.oneShotRightClick)
         }
 
         override fun onCancelOneShotRightClick() {
-            activityBridge.setOneShotRightClick(false)
+            inputClient.setOneShotRightClick(false)
         }
 
         override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.prefs.showVirtualMouse)
@@ -534,20 +517,20 @@ internal class DisplayController(
             prefs.setOrientation(mode)
 
         override fun onToggleQuickZoom() = if (zoomState.floatValue > 1.02f) {
-            activityBridge.resetViewport()
+            inputClient.resetViewport()
         } else {
-            activityBridge.setViewportZoom(QUICK_ZOOM_LEVEL)
+            inputClient.setViewportZoom(QUICK_ZOOM_LEVEL)
         }
 
-        override fun onSetZoom(zoom: Float) = activityBridge.setViewportZoom(zoom)
+        override fun onSetZoom(zoom: Float) = inputClient.setViewportZoom(zoom)
 
-        override fun onResetZoom() = activityBridge.resetViewport()
+        override fun onResetZoom() = inputClient.resetViewport()
 
         override fun onToggleDragLock() {
-            activityBridge.toggleDragLock()
+            inputClient.toggleDragLock()
         }
 
-        override fun onReleaseDragLock() = activityBridge.setDragLock(false)
+        override fun onReleaseDragLock() = inputClient.setDragLock(false)
 
         override fun onPasteClipboard() {
             scope.launch {
@@ -568,7 +551,7 @@ internal class DisplayController(
                     DisplayClipboardSync.SyncResult.UNCHANGED,
                     -> {
                         delay(CLIPBOARD_PASTE_SETTLE_MS)
-                        activityBridge.sendKeyCombo(
+                        inputClient.sendKeyCombo(
                             listOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
                         )
                         showToast(activity.getString(R.string.display_clipboard_pasted))
@@ -597,18 +580,18 @@ internal class DisplayController(
             prefs.setBackKeyAction(action)
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
-            activityBridge.setVirtualMouseButton(evdevButton, pressed)
+            inputClient.setVirtualMouseButton(evdevButton, pressed)
 
-        override fun onVirtualScroll(deltaVHiRes: Int) = activityBridge.sendScroll(deltaVHiRes, 0)
+        override fun onVirtualScroll(deltaVHiRes: Int) = inputClient.sendScroll(deltaVHiRes, 0)
 
-        override fun onSendKeyTap(evdevCode: Int) = activityBridge.sendKeyTap(evdevCode)
+        override fun onSendKeyTap(evdevCode: Int) = inputClient.sendKeyTap(evdevCode)
 
         override fun onToggleStickyModifier(evdevCode: Int) {
-            activityBridge.toggleStickyModifier(evdevCode)
+            inputClient.toggleStickyModifier(evdevCode)
         }
 
         override fun onSendCombo(vararg evdevCodes: Int) =
-            activityBridge.sendKeyCombo(evdevCodes.toList())
+            inputClient.sendKeyCombo(evdevCodes.toList())
 
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) =
             prefs.setOrbPosition(onRight, yFraction)
@@ -619,6 +602,32 @@ internal class DisplayController(
         override fun onRetryConnect() = sessionClient.retry()
 
         override fun onExit() = requestExit()
+    }
+
+    private fun bossConnector(bossClient: BossClient) = DisplaySessionClient.BossConnector {
+        val lease = bossClient.acquire(startForeground = false)
+        object : DisplaySessionClient.BossLease {
+            override val state = lease.state.map { state ->
+                when (state) {
+                    BossClient.State.Disconnected -> DisplaySessionClient.BossState.Disconnected
+
+                    BossClient.State.Connecting -> DisplaySessionClient.BossState.Connecting
+
+                    BossClient.State.Reconnecting -> DisplaySessionClient.BossState.Reconnecting
+
+                    is BossClient.State.Connected ->
+                        DisplaySessionClient.BossState.Connected(state.boss)
+
+                    is BossClient.State.Failed -> DisplaySessionClient.BossState.Failed(
+                        bindingDied = state.failure == BossClient.Failure.BINDING_DIED,
+                    )
+                }
+            }
+
+            override fun retry() = lease.retry()
+
+            override fun close() = lease.close()
+        }
     }
 
     private companion object {

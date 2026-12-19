@@ -64,7 +64,7 @@ import com.github.asl.rosetta.display.controls.DisplayVirtualMousePod
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
-import com.github.asl.sys.display.activity.SafeInsets
+import com.github.asl.sys.display.client.SafeInsets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
