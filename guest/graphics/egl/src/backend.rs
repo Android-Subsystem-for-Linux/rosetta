@@ -49,9 +49,9 @@ fn library_dir() -> Result<&'static Path, String> {
     DIRECTORY
         .get_or_init(|| {
             let mut info = std::mem::MaybeUninit::uninit();
-            // SAFETY: this function belongs to libasl-egl.so and dladdr fills one Dl_info.
+            // SAFETY: this function belongs to libasl.graphics.egl.so and dladdr fills one Dl_info.
             if unsafe { libc::dladdr(library_dir as *const () as _, info.as_mut_ptr()) } == 0 {
-                return Err("dladdr could not locate libasl-egl.so".into());
+                return Err("dladdr could not locate libasl.graphics.egl.so".into());
             }
             // SAFETY: the loader owns the NUL-terminated pathname.
             let path = unsafe { CStr::from_ptr(info.assume_init().dli_fname) };
@@ -60,7 +60,7 @@ fn library_dir() -> Result<&'static Path, String> {
                 .map_err(|e| e.to_string())?;
             path.parent()
                 .map(Path::to_owned)
-                .ok_or_else(|| "libasl-egl.so has no library directory".into())
+                .ok_or_else(|| "libasl.graphics.egl.so has no library directory".into())
         })
         .as_deref()
         .map_err(Clone::clone)

@@ -70,7 +70,7 @@ flowchart TB
 | `opt/init/` | `//guest/init:payload` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
 | `opt/glibc/` | `//guest/glibc:payload` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
 | `opt/xta64/` | `//guest/xta64:payload` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
-| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl-{egl,gbm,vulkan}.so`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 ARM64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 ARM64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
 | `opt/audio/` | `//runtime/audio/native:guest_payload`（随 `//app:mnt_erofs` 引入） | ALSA 与 PipeWire 客户端只读配置模板 |
 | `run/{display,pulse,xdg}/` | `erofs_image.empty_dirs` | 原生 `0555` 只读纯空挂载点目录 |
 

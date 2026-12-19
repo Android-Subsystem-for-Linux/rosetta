@@ -1,5 +1,5 @@
-"""Stages the guest graphics runtime bundle (`libasl-egl.so`, gfxstream guest libs,
-`libmobileglues.so`, `libasl-vulkan.so`, runtime config & licenses), emits a manifest JSON
+"""Stages the guest graphics runtime bundle (`libasl.graphics.{egl,gbm,vulkan}.so`,
+gfxstream guest libs, `libmobileglues.so`, runtime config & licenses), emits a manifest JSON
 for EROFS execute bits and symlinks, runs ELF audits, writes SHA256SUMS, and merges static
 graphics assets into the layer root."""
 
@@ -43,17 +43,18 @@ def verify_elf_common(
     readelf_bin: str,
     elf_path: str,
     expected_rpath_pattern: str,
+    expected_soname: str = "",
 ) -> str:
-    return elf_audit.audit_guest_elf(
-        readelf_bin,
-        {
-            "elf": elf_path,
-            "expected_rpath_pattern": expected_rpath_pattern,
-            "forbid_runpath": True,
-            "forbid_static_tls": True,
-            "max_glibc_minor": 38,
-        },
-    )
+    spec: dict[str, Any] = {
+        "elf": elf_path,
+        "expected_rpath_pattern": expected_rpath_pattern,
+        "forbid_runpath": True,
+        "forbid_static_tls": True,
+        "max_glibc_minor": 38,
+    }
+    if expected_soname:
+        spec["expected_soname"] = expected_soname
+    return elf_audit.audit_guest_elf(readelf_bin, spec)
 
 
 def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, private_dir: str) -> None:
@@ -77,21 +78,23 @@ def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, privat
             raise RuntimeError(f"libmobileglues.so missing required {req} symbol")
 
     egl_syms = elf_audit.read_exported_symbols(
-        readelf_bin, os.path.join(private_dir, "libasl-egl.so")
+        readelf_bin, os.path.join(private_dir, "libasl.graphics.egl.so")
     )
     leaked_gl = sorted(s for s in egl_syms if s.startswith("gl"))
     if leaked_gl:
-        raise RuntimeError(f"libasl-egl.so must not export public GL symbols: {leaked_gl[:10]}")
+        raise RuntimeError(
+            f"libasl.graphics.egl.so must not export public GL symbols: {leaked_gl[:10]}"
+        )
     for req in ("eglCreateImageKHR", "eglQueryDmaBufFormatsEXT", "eglQueryDevicesEXT"):
         if req not in egl_syms:
-            raise RuntimeError(f"libasl-egl.so missing required symbol {req}")
+            raise RuntimeError(f"libasl.graphics.egl.so missing required symbol {req}")
 
     gbm_syms = elf_audit.read_exported_symbols(
-        readelf_bin, os.path.join(private_dir, "libasl-gbm.so")
+        readelf_bin, os.path.join(private_dir, "libasl.graphics.gbm.so")
     )
     for req in ("gbm_create_device", "gbm_bo_create_with_modifiers", "gbm_bo_get_fd"):
         if req not in gbm_syms:
-            raise RuntimeError(f"libasl-gbm.so missing required symbol {req}")
+            raise RuntimeError(f"libasl.graphics.gbm.so missing required symbol {req}")
 
     gles_syms = elf_audit.read_exported_symbols(
         readelf_bin, os.path.join(private_dir, "libGLESv2_emulation.so")
@@ -132,7 +135,7 @@ def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, privat
             raise RuntimeError(f"libGLESv2_emulation.so missing required symbol {req}")
 
     vk_syms = elf_audit.read_exported_symbols(
-        readelf_bin, os.path.join(private_dir, "libasl-vulkan.so")
+        readelf_bin, os.path.join(private_dir, "libasl.graphics.vulkan.so")
     )
     for req in (
         "vk_icdGetInstanceProcAddr",
@@ -140,14 +143,16 @@ def verify_symbol_isolation(elf_audit: _ElfAuditModule, readelf_bin: str, privat
         "vk_icdNegotiateLoaderICDInterfaceVersion",
     ):
         if req not in vk_syms:
-            raise RuntimeError(f"libasl-vulkan.so missing required ICD symbol {req}")
+            raise RuntimeError(f"libasl.graphics.vulkan.so missing required ICD symbol {req}")
     unexpected_vk = sorted(
         s
         for s in vk_syms
         if not s.startswith("vk_icd") and s not in ("_edata", "__bss_start", "_end")
     )
     if unexpected_vk:
-        raise RuntimeError(f"libasl-vulkan.so leaked non-ICD public symbols: {unexpected_vk[:10]}")
+        raise RuntimeError(
+            f"libasl.graphics.vulkan.so leaked non-ICD public symbols: {unexpected_vk[:10]}"
+        )
 
 
 def sha256_file(path: str) -> str:
@@ -297,12 +302,18 @@ def main() -> None:
         verify_elf_common(elf_audit, readelf_bin, os.path.join(private_dir, rt), "")
     for soname in xta64_sysroot_rts:
         verify_elf_common(elf_audit, readelf_bin, os.path.join(xta64_dir, soname), "")
+    expected_private_sonames = {
+        "libasl.graphics.egl.so": "libasl.graphics.egl.so",
+        "libasl.graphics.gbm.so": "libgbm.so.1",
+        "libasl.graphics.vulkan.so": "libasl.graphics.vulkan.so",
+    }
     for name in sorted(private_libs):
         verify_elf_common(
             elf_audit,
             readelf_bin,
             os.path.join(private_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+            expected_soname=expected_private_sonames.get(name, ""),
         )
     for name in sorted(zink_libs):
         verify_elf_common(
@@ -317,6 +328,7 @@ def main() -> None:
             readelf_bin,
             os.path.join(dri_dir, name),
             r".*\$ORIGIN:\$ORIGIN/private:\$ORIGIN/\.\..*",
+            expected_soname=name,
         )
     for name in sorted(bin_exes):
         verify_elf_common(
@@ -376,7 +388,7 @@ def main() -> None:
     icd_manifest = {
         "file_format_version": "1.0.0",
         "ICD": {
-            "library_path": "/mnt/asl/opt/graphics/lib/private/libasl-vulkan.so",
+            "library_path": "/mnt/asl/opt/graphics/lib/private/libasl.graphics.vulkan.so",
             "api_version": "1.4.0",
         },
     }
@@ -421,8 +433,8 @@ def main() -> None:
         + [f"bin/{name}" for name in ["asl-desktop-session"] + sorted(bin_exes.keys())]
     )
     symlinks = {
-        "lib/libEGL.so": "private/libasl-egl.so",
-        "lib/libEGL.so.1": "private/libasl-egl.so",
+        "lib/libEGL.so": "private/libasl.graphics.egl.so",
+        "lib/libEGL.so.1": "private/libasl.graphics.egl.so",
         "lib/libGL.so": "private/libmobileglues.so",
         "lib/libGL.so.1": "private/libmobileglues.so",
         "lib/libGLX.so": "private/libmobileglues.so",
@@ -433,11 +445,11 @@ def main() -> None:
         "lib/libGLESv2.so.2": "private/libGLESv2_emulation.so",
         "lib/libOpenGL.so": "private/libmobileglues.so",
         "lib/libOpenGL.so.0": "private/libmobileglues.so",
-        "lib/libgbm.so": "private/libasl-gbm.so",
-        "lib/libgbm.so.1": "private/libasl-gbm.so",
-        "lib/private/libEGL.so": "libasl-egl.so",
-        "lib/private/libEGL.so.1": "libasl-egl.so",
-        "lib/private/libEGL.so.19": "libasl-egl.so",
+        "lib/libgbm.so": "private/libasl.graphics.gbm.so",
+        "lib/libgbm.so.1": "private/libasl.graphics.gbm.so",
+        "lib/private/libEGL.so": "libasl.graphics.egl.so",
+        "lib/private/libEGL.so.1": "libasl.graphics.egl.so",
+        "lib/private/libEGL.so.19": "libasl.graphics.egl.so",
         "lib/private/libGLESv3_CM.so": "libGLESv2_emulation.so",
         "lib/zink/libEGL.so": "private/libEGL_zink.so",
         "lib/zink/libEGL.so.1": "private/libEGL_zink.so",

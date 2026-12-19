@@ -124,7 +124,7 @@ flowchart TB
         Proto --> Shim
     end
     subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
-        GuestPkg["guest/{graphics,xta64,glibc,init}<br/>libasl-* · Zink · MobileGlues<br/>VA-API · boot · tini"]
+        GuestPkg["guest/{graphics,xta64,glibc,init}<br/>libasl.graphics.* · Zink · MobileGlues<br/>VA-API · boot · tini"]
         ExtraPkg["guest/arcane（ui-image.tar）<br/>devtools/cli（Cosmo Python Fat APE）"]
         Abi --> GuestPkg
         Proto --> ExtraPkg
@@ -147,7 +147,7 @@ flowchart TB
 | 通用框架 | `framework/{adrenotools,binder,compat,foundation,game-activity,libyuv,mimalloc,oboe,process,pulseaudio,startup,zstd}/` | 通用 Android 系统底座（`foundation` 与 `libasl.foundation.so`，含 `ApkServiceLoader`/`ComponentService`/`QueuedWork`/`Utils`、共享内存 NIO 通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket）、协程 Binder RPC 框架、共享 Android API 29+ 兼容与绑定层（`compat/ndk` Rust NDK/EGL/ASurfaceControl 绑定与运行期 `dlsym` + `compat/jna` Kotlin `LibAndroid`/`LibBinderNdk` JNA 互操作 + `compat/webview` 降级构建规则）、独立 16 KB 对齐第三方原生库封装（`mimalloc`、`zstd`、`oboe`、`pulseaudio`、`libyuv`、`adrenotools`、`game-activity`）、并发启动 DAG 框架与 KSP 生成器、通用多进程框架及 512 槽位 KSP 处理器 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层 |
 | 宿主音频与显示 | `runtime/audio/{native,android}/`、`runtime/display/{native,activity-native,android}/` | 组合 `framework/{pulseaudio,oboe}` 产出 `libasl.audio.so`，以及组合 `framework/{adrenotools,libyuv,game-activity,compat/ndk}` 承载宿主虚拟 DRM/KMS / `evdev` 输入集线器 / `AgentBridge` / 多线程 Kumquat / `VideoServer` 硬解 / `ASurfaceControl` VSYNC 呈现（`libasl.display.so`、`libgfxstream_backend.so`、`libasl.display.activity.so`），及对应可选工种 Kotlin 适配层 |
-| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl-{egl,gbm,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 ARM64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
+| 客体载荷与 UI 镜像 | `guest/{graphics,xta64,glibc,init,arcane}/` | Linux ARM64 图形、会话代理与视频硬解栈（`libasl.graphics.{egl,gbm,vulkan}.so`、无 LLVM Mesa Zink、`libmobileglues.so`、`asl_drv_video.so`、`asl-guest-agent`、`asl-desktop-session` 与 Box64 ARM64 图形闭包）、`xta64` `boot`、私有 ARM64 glibc 闭包、`tini` 与 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{common,cli,android}/` | 宿主共享传输底座（`devtools/common`）、跨平台双架构（`x86_64` + `aarch64`）Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接（`tools/{bridge-common,ksp2-bridge,hilt-bridge,lint-bridge,apk-packer,gradle-bridge}`）、资产打包与代码生成/检查驱动（`abi-codegen`、`erofs-packer`、`gobind-bazel`、`goexport`、`golangci-driver`、`hosted-abi`、`shim-cache-dict`、`stateify`、`uniffi-bindgen`、`xta64-bindings`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
 

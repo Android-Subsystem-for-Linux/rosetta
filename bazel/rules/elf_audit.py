@@ -157,6 +157,11 @@ def audit_guest_elf(readelf_bin: str, spec: Mapping[str, Any]) -> str:
             )
 
     dynamic = run_tool([readelf_bin, "-d", elf])
+    expected_soname = spec.get("expected_soname", "")
+    if expected_soname:
+        sonames = re.findall(r"\(SONAME\)[^\n]*\[([^\]]+)\]", dynamic)
+        if sonames != [expected_soname]:
+            raise RuntimeError(f"{elf} DT_SONAME is {sonames!r}, expected [{expected_soname!r}]")
     if spec.get("forbid_runpath", True) and "(RUNPATH)" in dynamic:
         raise RuntimeError(f"{elf} unexpectedly uses DT_RUNPATH instead of DT_RPATH:\n{dynamic}")
     if spec.get("forbid_static_tls", False) and re.search(r"\(FLAGS\)\s+.*\bSTATIC_TLS\b", dynamic):

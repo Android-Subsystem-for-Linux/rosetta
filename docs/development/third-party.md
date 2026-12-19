@@ -84,7 +84,7 @@ Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Ob
 | `arcane` | getarcaneapp/arcane | fork | App 内置的容器管理界面（原生 Bzlmod 构建） | [arcane 补丁](forks.md#3rdpartyarcane) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/media/rendering.md) |
 | `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/media/rendering.md) |
-| `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl-vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
+| `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl.graphics.vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
 
 MobileGlues 的 `rosetta` 分支经 `MODULE.bazel` 原生 Bzlmod 模块 `@mobileglues` 接入，自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块（版本由上游固定，同时提供主机端 `@mobileglues//:glslangValidator` 与无 GPU 宿主单测）。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

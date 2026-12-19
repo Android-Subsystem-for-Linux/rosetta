@@ -1,4 +1,4 @@
-//! `EGL_PLATFORM_GBM_KHR` window surface backed by `libasl-gbm.so` `gbm_surface` ring slots.
+//! `EGL_PLATFORM_GBM_KHR` window surface backed by `libasl.graphics.gbm.so` `gbm_surface` ring slots.
 
 use crate::{bridge::sys, native};
 use libloading::{Library, os::unix::Library as UnixLibrary};
@@ -40,7 +40,7 @@ impl GbmBridge {
     }
 
     fn load() -> std::result::Result<Self, String> {
-        // Prefer the already-loaded `libgbm.so.1` / `libasl-gbm.so` in the caller's process
+        // Prefer the already-loaded `libgbm.so.1` / `libasl.graphics.gbm.so` in the caller's process
         // so `gbm_surface*` pointers share the exact same allocator and mutex state.
         let this = UnixLibrary::this();
         // SAFETY: Symbol signatures match `guest/graphics/gbm/src/surface.rs` exports.
@@ -69,10 +69,10 @@ impl GbmBridge {
         if let Some(bridge) = loaded_in_process {
             return Ok(bridge);
         }
-        // SAFETY: `libasl-egl.so` RPATH includes `$ORIGIN` where `libasl-gbm.so` resides.
-        let lib = unsafe { Library::new("libasl-gbm.so") }
+        // SAFETY: `libasl.graphics.egl.so` RPATH includes `$ORIGIN` where `libasl.graphics.gbm.so` resides.
+        let lib = unsafe { Library::new("libasl.graphics.gbm.so") }
             .or_else(|_| unsafe { Library::new("libgbm.so.1") })
-            .map_err(|e| format!("failed to load libasl-gbm.so: {e}"))?;
+            .map_err(|e| format!("failed to load libasl.graphics.gbm.so: {e}"))?;
         // SAFETY: Symbol signatures match `guest/graphics/gbm/src/surface.rs` exports.
         let (get_info, acquire_back_fd, present_slot, cancel_slot) = unsafe {
             (

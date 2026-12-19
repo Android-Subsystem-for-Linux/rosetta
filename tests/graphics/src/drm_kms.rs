@@ -34,7 +34,7 @@ pub mod gbm {
 
 pub fn load_gbm() -> Result<gbm::GbmLib, String> {
     let mut last_err = String::new();
-    for name in ["libgbm.so.1", "libasl-gbm.so", "libgbm.so"] {
+    for name in ["libgbm.so.1", "libasl.graphics.gbm.so", "libgbm.so"] {
         // SAFETY: loads the guest GBM library by standard SONAME via bindgen/libloading.
         match unsafe { gbm::GbmLib::new(name) } {
             Ok(lib) => return Ok(lib),

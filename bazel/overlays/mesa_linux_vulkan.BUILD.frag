@@ -4,6 +4,7 @@ exports_files(
     [
         "docs/license.rst",
         "meson.build",
+        "src/vulkan/vulkan.sym",
     ],
     visibility = ["//visibility:public"],
 )
@@ -369,6 +370,7 @@ cc_library(
         "src/gfxstream/guest/vulkan_enc",
     ],
     linkstatic = True,
+    visibility = ["//visibility:public"],
     deps = [
         ":mesa_gfxstream_connection_manager",
         ":mesa_gfxstream_guest_aemu",
@@ -377,32 +379,5 @@ cc_library(
         ":vulkan_lite_runtime",
         ":vulkan_util",
         ":vulkan_wsi_wayland",
-    ],
-)
-
-cc_shared_library(
-    name = "mesa_gfxstream_guest_vulkan_linux",
-    additional_linker_inputs = ["src/vulkan/vulkan.sym"],
-    shared_lib_name = "libvulkan_gfxstream.so",
-    user_link_flags = [
-        "-Wl,--version-script=$(execpath src/vulkan/vulkan.sym)",
-        "-Wl,-soname,libvulkan_gfxstream.so",
-        "-Wl,-Bsymbolic",
-        "-Wl,--gc-sections",
-        "-lwayland-client",
-        "-lxcb",
-        "-lxcb-dri3",
-        "-lxcb-present",
-        "-lxcb-sync",
-        "-lxcb-xfixes",
-        "-lxcb-randr",
-        "-lxcb-shm",
-        "-lxshmfence",
-        "-lX11-xcb",
-        "-lX11",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":mesa_gfxstream_guest_vulkan_linux_impl",
     ],
 )

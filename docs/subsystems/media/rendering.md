@@ -8,10 +8,10 @@
 flowchart LR
     subgraph Guest["容器客体渲染路径（/mnt/asl/opt/graphics/）"]
         X64["5. Box64 x86_64 应用<br/>lib/xta64/ 隔离桥接"] -.->|"ARM64 库 wrapping"| GLES & MG & ZINK & VK
-        GLES["1. GLES 应用（默认）<br/>libasl-{egl,gbm}.so · libGLESv2_emulation.so"]
+        GLES["1. GLES 应用（默认）<br/>libasl.graphics.{egl,gbm}.so · libGLESv2_emulation.so"]
         MG["2. 桌面 GL 应用（默认）<br/>MobileGlues GL 4.0"]
         ZINK["3. 桌面 GL / GLES（ASL_GL_BACKEND=zink）<br/>Mesa Zink GL 4.6"]
-        VK["4. Vulkan 1.1–1.4 应用<br/>libasl-vulkan.so（Mesa ICD）"]
+        VK["4. Vulkan 1.1–1.4 应用<br/>libasl.graphics.vulkan.so（Mesa ICD）"]
         MG -->|"GL→GLES"| GLES
         ZINK -->|"GL→VK"| VK
     end
@@ -30,11 +30,11 @@ flowchart LR
 
 | API | 标准 SONAME | 实际实现 | 核心能力与说明 |
 | --- | --- | --- | --- |
-| Vulkan 1.1–1.4 | `libasl-vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
+| Vulkan 1.1–1.4 | `libasl.graphics.vulkan.so`（ICD） | `@mesa` gfxstream Vulkan ICD + Wayland / X11 DRI3 WSI | 由 `asl_icd.aarch64.json` 声明 `api_version = "1.4.0"`，仅在宿主探测到真实硬件 Vulkan ≥ 1.1 时启用 |
 | 桌面 OpenGL（默认） | `libGL.so{,.1}` / `libOpenGL.so{,.0}` | `3rdparty/mobileglues`（`rosetta` fork，`libmobileglues.so`） | 提供 OpenGL 4.0（经 `mg_egl_dispatch()` 路由），GL 命令翻译为 GLES 3.2 后经 gfxstream 转发到宿主原厂 GLES 驱动；按后端能力自动启用 `GL_ARB_buffer_storage`（映射为 `GL_EXT_buffer_storage` 零拷贝持久缓冲）与 `EGL_KHR_create_context_no_error`，命中原生多绘制（`MultiBaseVertex` / `MultiIndirect`）并缓存着色器/程序/上限与 pack 状态以消除热路径冗余同步查询 |
 | 桌面 OpenGL（显式启用） | `libGL.so.1` / `libOpenGL.so.0` / `libGLX.so{,.0}` / `libEGL.so.1` / `libGLESv2.so.2` / `libGLESv1_CM.so{,.1}` / `libgbm.so.1` | 无 LLVM 编译的 Mesa 27.0-devel Zink（`lib/zink/private/` 实际二进制 + `lib/zink/` SONAME 软链） | 容器设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时启用，提供 OpenGL 4.6 Core/Compat、Wayland EGL 与 X11/XCB DRI3 GLX；同进程 GLES 也随 Mesa EGL 走 Zink |
-| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl-egl.so`） | `wayland`/`gbm`/`device`/`surfaceless` 平台、EGL 1.5 核心 Sync、惰性 6 槽 Wayland 交换链、`EGL_EXT_buffer_age`、DMA-BUF 导入、`EGL_ANDROID_native_fence_sync`、`EGL_KHR_create_context_no_error`（不支持时按规范返回 `EGL_BAD_ATTRIBUTE`）、`EGL_LOSE_CONTEXT_ON_RESET` 与 `ABGR8888`/`XBGR8888` GBM visual ID 协商 |
-| GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl-gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
+| EGL 1.5 | `libEGL.so{,.1}` | `guest/graphics/egl`（`libasl.graphics.egl.so`） | `wayland`/`gbm`/`device`/`surfaceless` 平台、EGL 1.5 核心 Sync、惰性 6 槽 Wayland 交换链、`EGL_EXT_buffer_age`、DMA-BUF 导入、`EGL_ANDROID_native_fence_sync`、`EGL_KHR_create_context_no_error`（不支持时按规范返回 `EGL_BAD_ATTRIBUTE`）、`EGL_LOSE_CONTEXT_ON_RESET` 与 `ABGR8888`/`XBGR8888` GBM visual ID 协商 |
+| GBM | `libgbm.so{,.1}` | `guest/graphics/gbm`（`libasl.graphics.gbm.so`） | 4-slot `gbm_surface`、9 种 AHB 探测格式、`EGL_PLATFORM_GBM_KHR` 零拷贝 DMA-BUF 导出 |
 | OpenGL ES 3.x / 2.0 / 1.1 | `libGLESv2.so{,.2}`、`libGLESv1_CM.so{,.1}` | `3rdparty/gfxstream` 客体库（`libGLESv2_emulation.so` 直接软链） | 端到端直通硬件 GLES 3.2（含全部 33 项 ES 3.2 核心入口）、按宿主能力透传原生扩展与硬件 ETC2/ASTC 压缩纹理、异步 `rcDestroySyncKHRAsync` 及按需零拷贝 AHB `GL_EXT_buffer_storage`（细目见下文） |
 
 ### GLES 3.2 扩展透传与零拷贝 `GL_EXT_buffer_storage`
@@ -53,13 +53,13 @@ flowchart LR
    - 经 `asl_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_SELECT_GPU` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 
-客体 `libasl-vulkan.so` 通过 `3rdparty/mesa`（`rosetta` fork，详见 [mesa 补丁](../../development/forks.md#3rdpartymesa)）落地五项关键契约：
+客体 `libasl.graphics.vulkan.so` 通过 `3rdparty/mesa`（`rosetta` fork，详见 [mesa 补丁](../../development/forks.md#3rdpartymesa)）落地五项关键契约：
 
 - **硬件能力硬校验**：强制核对 `CAPSET_GFXSTREAM_VULKAN`，无硬件 Vulkan 时直接返回不可用；
 - **全链路显式同步零拷贝 WSI**：Wayland WSI 启用 `WSI_WL_BUFFER_NATIVE`（`zwp_linux_dmabuf_v1`）与 `wp_linux_drm_syncobj_v1` + `vk_drm_syncobj`（无 `wait_before_present` CPU 停顿）；同时编译开启 X11/XCB DRI3 WSI（`VK_KHR_xcb_surface` / `VK_KHR_xlib_surface`），支持 `Xwayland` 下的 Vulkan 应用；
 - **非一致内存缓存一致性**：`vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges` 对导出 DMA-BUF FD 调用 `DMA_BUF_IOCTL_SYNC`，保证 `HOST_VISIBLE | HOST_CACHED` 读写一致；
 - **异步对象重置与外部围栏保序**：通过 `vulkanCapset::hasAsyncResets` 对普通 `vkReset{Fences,CommandPool,DescriptorPool,Event}` 启用无回包 `*AsyncGOOGLE` 编码与 `AddressSpaceStream` Type-1 及时冲刷，同时对外部 `SYNC_FD` 围栏保留同步重置，避免与跨通道 `GFXSTREAM_CREATE_EXPORT_SYNC_VK` 竞态；
-- **最小容器自足回退**：`libasl-vulkan.so` 与 Mesa Zink/gfxstream 客体库声明标准 `DT_NEEDED`（`libdrm.so.2`、`libz.so.1`、`libwayland-client.so.0` 与 `libxcb*.so`），并在 `lib/private/` 与 `lib/xta64/` 随包提供单份回退库——完整容器经 glibc SONAME 去重优先共享系统库，无系统库的最小容器自动回落到随包库。
+- **最小容器自足回退**：`libasl.graphics.vulkan.so` 与 Mesa Zink/gfxstream 客体库声明标准 `DT_NEEDED`（`libdrm.so.2`、`libz.so.1`、`libwayland-client.so.0` 与 `libxcb*.so`），并在 `lib/private/` 与 `lib/xta64/` 随包提供单份回退库——完整容器经 glibc SONAME 去重优先共享系统库，无系统库的最小容器自动回落到随包库。
 
 宿主端通过 `3rdparty/gfxstream`（`rosetta` fork，逐提交清单见 [gfxstream 补丁](../../development/forks.md#3rdpartygfxstream)）承接四类关键能力：
 
@@ -77,12 +77,12 @@ flowchart LR
 | 客体路径 | 选择方式 | 链路 |
 | --- | --- | --- |
 | **GLES 直通**（GLES 程序，默认） | 不设置 `ASL_GL_BACKEND` | GLES → gfxstream GLES 编码（`virtio-gpu-asg`）→ 宿主 GLES 转译器 → 原厂 GLES |
-| **MobileGlues**（桌面 GL 程序，默认） | 不设置 `ASL_GL_BACKEND` | 桌面 GL 4.0 → MobileGlues 翻译为 GLES 3.2（`libasl-egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`）→ GLES 直通 |
+| **MobileGlues**（桌面 GL 程序，默认） | 不设置 `ASL_GL_BACKEND` | 桌面 GL 4.0 → MobileGlues 翻译为 GLES 3.2（`libasl.graphics.egl.so` `eglBindAPI(EGL_OPENGL_API)` 路由至 `mg_egl_dispatch()`）→ GLES 直通 |
 | **Zink**（桌面 GL 与 GLES） | `-e ASL_GL_BACKEND=zink` | GL 4.6 / GLES 3.1 → Mesa Zink → gfxstream Vulkan（ASG）→ 宿主 Vulkan 驱动 |
 
 `ASL_GL_BACKEND` 只接受 `zink`，其他值与宿主未置位 `HOST_CAP_ZINK` 时的 `zink` 都在容器启动或 `docker exec` 时报错。`HOST_CAP_ZINK` 由 `pixel::validate_zink_capable` 判定：Vulkan ≥ 1.1；`VK_EXT/KHR_robustness2(nullDescriptor)`；`VK_KHR_timeline_semaphore(timelineSemaphore)`（或 Vulkan ≥ 1.2）；`VK_EXT_scalar_block_layout(scalarBlockLayout)`（或 Vulkan ≥ 1.2）；`VK_KHR_create_renderpass2`（或 Vulkan ≥ 1.2）；`VK_EXT_transform_feedback`；`VkPhysicalDeviceFeatures.logicOp`。Adreno 619 原厂 Vulkan `1.1.128` 不满足；换装 Turnip（`dev.asl.display.vulkan-driver`）后满足。Zink 的 GL 调用要先展开为 Vulkan 再逐条编码转发，GLES 场景明显慢于 GLES 直通，因此只作为需要 GL 4.1+ 的程序的显式选项。
 
-`libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl-egl.so` 发生 `egl*` 符号冲突；只读 `config.json` 默认从 `/mnt/asl/opt/graphics/share/mobileglues` 发现，可写持久化 GLSL 着色器缓存（默认 32 MiB，可在 `config.json` 中显式设为 `0` 关闭，4 条/1 s 按进程 PID 原子 `.new.<pid>` 落盘）自动落盘到 `${XDG_CACHE_HOME:-$HOME/.cache}/mobileglues`（`asl-desktop-session` 同步创建并导出 `MG_DIR_PATH`）。在 `libasl-egl.so` 与 `libmobileglues.so` 两侧均按需惰性激活：仅当应用显式调用 `eglBindAPI(EGL_OPENGL_API)`、请求 `EGL_OPENGL_BIT` 配置或调用 `glXGetProcAddress` 时才初始化 MobileGlues，被动通过 `DT_NEEDED: libGL.so.1` 链接它的纯 GLES/Vulkan 程序（如经 GStreamer 间接链接 `libGL.so.1` 的 GTK4 应用）保持零 MobileGlues 开销并直走 GLES 通路。
+`libmobileglues.so` 以 `-DMG_NO_PUBLIC_EGL` 编译，避免与 `libasl.graphics.egl.so` 发生 `egl*` 符号冲突；只读 `config.json` 默认从 `/mnt/asl/opt/graphics/share/mobileglues` 发现，可写持久化 GLSL 着色器缓存（默认 32 MiB，可在 `config.json` 中显式设为 `0` 关闭，4 条/1 s 按进程 PID 原子 `.new.<pid>` 落盘）自动落盘到 `${XDG_CACHE_HOME:-$HOME/.cache}/mobileglues`（`asl-desktop-session` 同步创建并导出 `MG_DIR_PATH`）。在 `libasl.graphics.egl.so` 与 `libmobileglues.so` 两侧均按需惰性激活：仅当应用显式调用 `eglBindAPI(EGL_OPENGL_API)`、请求 `EGL_OPENGL_BIT` 配置或调用 `glXGetProcAddress` 时才初始化 MobileGlues，被动通过 `DT_NEEDED: libGL.so.1` 链接它的纯 GLES/Vulkan 程序（如经 GStreamer 间接链接 `libGL.so.1` 的 GTK4 应用）保持零 MobileGlues 开销并直走 GLES 通路。
 
 MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 会把 `_23`、`_m0` 这类它自己保留的名字改写为 `_RESERVED_IDENTIFIER_FIXUP_*`，而 Qt 6 `qsb` 生成的 GLSL 正是用这类名字声明 uniform 块实例并按名 `glGetUniformLocation("_23.opacity")` 查询；转换后把出现在原始源码里的此类名字还原（同名的 SPIRV-Cross 临时变量先改到不冲突的 `_mg_spv*`），否则 QtQuick 的不透明度与颜色 uniform 全部取不到、纹理与文字绘制结果为全透明。
 
@@ -96,9 +96,9 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ## EGL / GBM / GLES 关键设计
 
-- **惰性 6 槽 Wayland 交换链与 `EGL_EXT_buffer_age`**：`libasl-egl.so` 按需分配最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`；低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz 不限帧模式按需扩展至 6 槽覆盖 SurfaceFlinger ~2 个 VSYNC 异步 `OnComplete` 管线），配合 `wp_linux_drm_syncobj_v1` 硬件 release fence 与按帧序号维护的 `EGL_EXT_buffer_age`（`frame_seq - last_submitted + 1`），支撑 GTK4/KWin 增量重绘与精确 `damage_buffer` 裁剪；
-- **4 槽 GBM 交换链与 `ABGR8888` 协商**：`libasl-gbm.so`（`gbm_surface`）保持 4 槽并同样维护 `EGL_EXT_buffer_age`；GBM 8-bit 配置默认返回 `ABGR8888`/`XBGR8888` `EGL_NATIVE_VISUAL_ID`，使 KWin 6 等现代合成器直接输出原生 NDK `R8G8B8A8_UNORM`/`R8G8B8X8_UNORM` AHB 直达 Tier 1 `AslLayer-0`；
-- **`$ORIGIN` 自发现与标准配置评分**：`libasl-egl.so` 通过 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 在筛选离屏/窗口配置时按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的原版 `glmark2` / `glmark2-es2-wayland` 零额外参数开箱运行；
+- **惰性 6 槽 Wayland 交换链与 `EGL_EXT_buffer_age`**：`libasl.graphics.egl.so` 按需分配最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`；低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz 不限帧模式按需扩展至 6 槽覆盖 SurfaceFlinger ~2 个 VSYNC 异步 `OnComplete` 管线），配合 `wp_linux_drm_syncobj_v1` 硬件 release fence 与按帧序号维护的 `EGL_EXT_buffer_age`（`frame_seq - last_submitted + 1`），支撑 GTK4/KWin 增量重绘与精确 `damage_buffer` 裁剪；
+- **4 槽 GBM 交换链与 `ABGR8888` 协商**：`libasl.graphics.gbm.so`（`gbm_surface`）保持 4 槽并同样维护 `EGL_EXT_buffer_age`；GBM 8-bit 配置默认返回 `ABGR8888`/`XBGR8888` `EGL_NATIVE_VISUAL_ID`，使 KWin 6 等现代合成器直接输出原生 NDK `R8G8B8A8_UNORM`/`R8G8B8X8_UNORM` AHB 直达 Tier 1 `AslLayer-0`；
+- **`$ORIGIN` 自发现与标准配置评分**：`libasl.graphics.egl.so` 通过 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 在筛选离屏/窗口配置时按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的原版 `glmark2` / `glmark2-es2-wayland` 零额外参数开箱运行；
 - **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` / `eglQueryDmaBufModifiersEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），供 `labwc`、`mpv` 与 `Xwayland` glamor 零拷贝导入 3D 与硬件视频解码纹理；3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU 硬件 UBWC 压缩（不强切 `DRM_FORMAT_MOD_LINEAR`）。
 
 ## Box64 x86_64 图形栈隔离
@@ -119,8 +119,8 @@ bazel test //guest/graphics/... //runtime/display/...                           
 ```
 
 - **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制校验四类不变量：
-  - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH`（禁用 `DT_RUNPATH`）；
-  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl-egl.so` 零 `gl*` 符号、`libasl-vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
+  - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH`（禁用 `DT_RUNPATH`），并强制校验 `DT_SONAME`（`libasl.graphics.egl.so`、`libasl.graphics.vulkan.so`、`asl_drv_video.so` 与文件名一致，`libasl.graphics.gbm.so` 保持 `libgbm.so.1`）；
+  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl.graphics.egl.so` 零 `gl*` 符号、`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
   - **Zink 专项**：零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`——Mesa 自带仿真与 glibc `<threads.h>` 返回码不同，`libgbm`/`libGL`/`dri_gbm` 按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 裁剪只导出公开 ABI），且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`（供着色器磁盘缓存作键）；
   - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
 - **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验显示域全部 8 个宿主库（`libgfxstream_backend.so`、`libyuv.so`、`libasl.display.so`、`libasl.display.activity.so`、`liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

@@ -1,5 +1,5 @@
 //! Linux DRM timeline syncobj helpers and per-slot `wp_linux_drm_syncobj_v1` state for
-//! `libasl-egl`'s Wayland presentation path.
+//! `libasl.graphics.egl.so`'s Wayland presentation path.
 use super::wayland_client::{WaylandClient, WlArgument};
 use std::{
     error::Error,

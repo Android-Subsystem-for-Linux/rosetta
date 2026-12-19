@@ -210,7 +210,7 @@ pub unsafe extern "C" fn gbm_surface_destroy(surface: *mut gbm_surface) {
 }
 
 // ---------------------------------------------------------------------------
-// Internal bridge consumed by `libasl-egl.so` for `EGL_PLATFORM_GBM_KHR`
+// Internal bridge consumed by `libasl.graphics.egl.so` for `EGL_PLATFORM_GBM_KHR`
 // ---------------------------------------------------------------------------
 
 #[unsafe(no_mangle)]
@@ -291,7 +291,7 @@ pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
         };
 
     let bo_ptr = inner.slots[idx].bo;
-    // SAFETY: exports a fresh caller-owned PRIME dma-buf FD for `libasl-egl`.
+    // SAFETY: exports a fresh caller-owned PRIME dma-buf FD for `libasl.graphics.egl.so`.
     let fd = unsafe { gbm_bo_get_fd(bo_ptr) };
     if fd < 0 {
         return -1;

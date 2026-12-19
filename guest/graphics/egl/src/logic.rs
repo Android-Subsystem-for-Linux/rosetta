@@ -1,4 +1,4 @@
-//! Pure-Rust EGL state and format helpers shared between `libasl-egl.so` and host unit tests.
+//! Pure-Rust EGL state and format helpers shared between `libasl.graphics.egl.so` and host unit tests.
 
 pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)

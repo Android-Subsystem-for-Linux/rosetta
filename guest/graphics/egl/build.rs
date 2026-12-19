@@ -283,7 +283,7 @@ fn main() -> io::Result<()> {
 
     println!("cargo:rustc-cdylib-link-arg=-Wl,--disable-new-dtags");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..");
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libasl-egl.so");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libasl.graphics.egl.so");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())

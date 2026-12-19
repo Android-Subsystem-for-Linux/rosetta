@@ -11,7 +11,7 @@ flowchart TB
     subgraph Guest["1. Linux 容器（/mnt/asl/）"]
         Comp["未修改原生桌面合成器<br/>Phosh（phoc）· Plasma Mobile（KWin 6）· GNOME Shell（Mutter）<br/>+ 原生 Xwayland"]
         Agent["asl-guest-agent（纯 Rust）<br/>login1 · IM v2/v1 · IBus · XIM · 剪贴板"]
-        GLVK["libasl-{egl,gbm}.so · libGLESv2_emulation.so<br/>libmobileglues.so / Zink · libasl-vulkan.so · asl_drv_video.so"]
+        GLVK["libasl.graphics.{egl,gbm}.so · libGLESv2_emulation.so<br/>libmobileglues.so / Zink · libasl.graphics.vulkan.so · asl_drv_video.so"]
         Comp --> GLVK
         Comp <-->|"Wayland / D-Bus / XIM"| Agent
     end
@@ -104,7 +104,7 @@ flowchart TB
 
 ### 为什么全屏 3D 不强行切换 `DRM_FORMAT_MOD_LINEAR` 走合成器 KMS Direct Scanout
 
-虚拟 KMS 平面按 Linux DRM 规范在 `IN_FORMATS` 中仅声明 `DRM_FORMAT_MOD_LINEAR`，而 `libasl-egl.so` 导出的 3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU（如 Adreno UBWC）硬件帧缓冲压缩。若通过 `zwp_linux_dmabuf_v4` scanout tranche 强迫全屏 3D 应用分配 `DRM_FORMAT_MOD_LINEAR`（`VIRGL_BIND_LINEAR`），会直接关闭 3D 渲染目标自身的硬件带宽压缩；因此保持 `MOD_INVALID` 经客体合成器零拷贝纹理采样输出至主平面，并由宿主 `SurfaceControlPresenter` 命中 Tier 1 HWC `DEVICE` 直扫。
+虚拟 KMS 平面按 Linux DRM 规范在 `IN_FORMATS` 中仅声明 `DRM_FORMAT_MOD_LINEAR`，而 `libasl.graphics.egl.so` 导出的 3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU（如 Adreno UBWC）硬件帧缓冲压缩。若通过 `zwp_linux_dmabuf_v4` scanout tranche 强迫全屏 3D 应用分配 `DRM_FORMAT_MOD_LINEAR`（`VIRGL_BIND_LINEAR`），会直接关闭 3D 渲染目标自身的硬件带宽压缩；因此保持 `MOD_INVALID` 经客体合成器零拷贝纹理采样输出至主平面，并由宿主 `SurfaceControlPresenter` 命中 Tier 1 HWC `DEVICE` 直扫。
 
 ## 容器接入与命名边界
 

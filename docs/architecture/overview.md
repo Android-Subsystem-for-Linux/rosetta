@@ -103,7 +103,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 |---|---|---|
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
 | 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation,core.shim,audio,display,display.activity}.so`（`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}` |
-| Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl-{egl,gbm,vulkan}.so`、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
+| Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl.graphics.{egl,gbm,vulkan}.so`（`asl_drv_video.so` 受 `libva` 约定约束保持原名）、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,vsync,kumquat,kq-*}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
 | 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标/Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 

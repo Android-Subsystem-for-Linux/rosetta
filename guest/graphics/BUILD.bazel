@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_shared_library")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
 
@@ -69,17 +70,17 @@ linux_guest_cxx_so(
     out = "libOpenglSystemCommon.so",
 )
 
-# 3. Linux ARM64 guest EGL & GBM winsys libraries (`libasl-egl.so`, `libasl-gbm.so`)
+# 3. Linux ARM64 guest EGL & GBM winsys libraries (`libasl.graphics.egl.so`, `libasl.graphics.gbm.so`)
 linux_guest_cxx_so(
     name = "asl_egl_so",
     src = "//guest/graphics/egl:asl-egl",
-    out = "libasl-egl.so",
+    out = "libasl.graphics.egl.so",
 )
 
 linux_guest_opt_artifact(
     name = "asl_gbm_so",
     src = "//guest/graphics/gbm:asl-gbm",
-    out = "libasl-gbm.so",
+    out = "libasl.graphics.gbm.so",
 )
 
 linux_guest_opt_artifact(
@@ -95,11 +96,38 @@ linux_guest_opt_artifact(
     out = "asl-guest-agent",
 )
 
-# 4. Linux ARM64 guest Vulkan ICD (`libasl-vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
+# 4. Linux ARM64 guest Vulkan ICD (`libasl.graphics.vulkan.so`, Mesa gfxstream + Wayland/X11 WSI)
+cc_shared_library(
+    name = "asl_vulkan_raw",
+    additional_linker_inputs = ["@mesa//:src/vulkan/vulkan.sym"],
+    shared_lib_name = "libasl.graphics.vulkan.so",
+    tags = ["manual"],
+    user_link_flags = [
+        "-Wl,--version-script=$(execpath @mesa//:src/vulkan/vulkan.sym)",
+        "-Wl,-soname,libasl.graphics.vulkan.so",
+        "-Wl,-Bsymbolic",
+        "-Wl,--gc-sections",
+        "-lwayland-client",
+        "-lxcb",
+        "-lxcb-dri3",
+        "-lxcb-present",
+        "-lxcb-sync",
+        "-lxcb-xfixes",
+        "-lxcb-randr",
+        "-lxcb-shm",
+        "-lxshmfence",
+        "-lX11-xcb",
+        "-lX11",
+    ],
+    deps = [
+        "@mesa//:mesa_gfxstream_guest_vulkan_linux_impl",
+    ],
+)
+
 linux_guest_cxx_so(
     name = "asl_vulkan_so",
-    src = "@mesa//:mesa_gfxstream_guest_vulkan_linux",
-    out = "libasl-vulkan.so",
+    src = ":asl_vulkan_raw",
+    out = "libasl.graphics.vulkan.so",
 )
 
 # 5. Linux ARM64 guest Mesa Zink over Vulkan desktop GL/EGL/GBM/GLES stack (zero LLVM)
@@ -181,9 +209,9 @@ graphics_assets_bundle(
     },
     mobileglues = ":mobileglues_so",
     private_libs = {
-        ":asl_egl_so": "libasl-egl.so",
-        ":asl_gbm_so": "libasl-gbm.so",
-        ":asl_vulkan_so": "libasl-vulkan.so",
+        ":asl_egl_so": "libasl.graphics.egl.so",
+        ":asl_gbm_so": "libasl.graphics.gbm.so",
+        ":asl_vulkan_so": "libasl.graphics.vulkan.so",
         ":drm_so": "libdrm.so.2",
         ":egl_emulation_so": "libEGL_emulation.so",
         ":glesv1_cm_emulation_so": "libGLESv1_CM_emulation.so",

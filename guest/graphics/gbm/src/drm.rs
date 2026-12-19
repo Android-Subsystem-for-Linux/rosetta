@@ -1,4 +1,4 @@
-//! Minimal Linux DRM + virtio-gpu UAPI bindings for `libasl-gbm.so`.
+//! Minimal Linux DRM + virtio-gpu UAPI bindings for `libasl.graphics.gbm.so`.
 
 use std::mem::size_of;
 
