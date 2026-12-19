@@ -1,4 +1,4 @@
-package com.github.asl.rosetta.dashboard
+package com.github.asl.process
 
 import android.content.ComponentName
 import android.content.Context
@@ -7,9 +7,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
-import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
-import com.github.asl.process.BossService
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -24,9 +21,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
 /**
- * Shared `:main` binding to [BossService] (`ArcaneBootstrap` + `DisplaySessionClient`).
- * Holds one `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` connection while any
- * [Lease] is active.
+ * Shared client binding to [BossService]. Holds one
+ * `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` connection while any [Lease] is
+ * active.
  */
 @Singleton
 class BossClient @Inject constructor(@ApplicationContext context: Context) {

@@ -11,13 +11,11 @@ import kotlinx.coroutines.launch
  * Bidirectional loop-free clipboard synchronizer between Android's [ClipboardManager] and a guest
  * Wayland display session.
  */
-class DisplayClipboardSync(
+internal class DisplayClipboardSync(
     private val context: Context,
     private val scope: CoroutineScope,
     private val pushToGuest: suspend (mimeType: String, data: ByteArray) -> Boolean,
 ) {
-    enum class SyncResult { SYNCED, UNCHANGED, EMPTY, TOO_LARGE, FAILED }
-
     private val manager: ClipboardManager? = context.getSystemService(ClipboardManager::class.java)
     private val lock = Any()
     private var lastSyncedText: String? = null
@@ -50,26 +48,31 @@ class DisplayClipboardSync(
         scope.launch { syncAndroidClipboardToGuest(force) }
     }
 
-    suspend fun syncAndroidClipboardToGuest(force: Boolean = false): SyncResult {
-        val cb = manager ?: return SyncResult.EMPTY
-        val clip = cb.primaryClip ?: return SyncResult.EMPTY
-        if (clip.itemCount <= 0) return SyncResult.EMPTY
-        val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return SyncResult.EMPTY
-        if (text.isEmpty()) return SyncResult.EMPTY
+    suspend fun syncAndroidClipboardToGuest(
+        force: Boolean = false,
+    ): DisplayClient.ClipboardSyncResult {
+        val cb = manager ?: return DisplayClient.ClipboardSyncResult.EMPTY
+        val clip = cb.primaryClip ?: return DisplayClient.ClipboardSyncResult.EMPTY
+        if (clip.itemCount <= 0) return DisplayClient.ClipboardSyncResult.EMPTY
+        val text = clip.getItemAt(0).coerceToText(context)?.toString()
+            ?: return DisplayClient.ClipboardSyncResult.EMPTY
+        if (text.isEmpty()) return DisplayClient.ClipboardSyncResult.EMPTY
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
         if (bytes.size > MAX_CLIPBOARD_BYTES) {
-            return SyncResult.TOO_LARGE
+            return DisplayClient.ClipboardSyncResult.TOO_LARGE
         }
         synchronized(lock) {
-            if (!force && text == lastSyncedText) return SyncResult.UNCHANGED
+            if (!force && text == lastSyncedText) {
+                return DisplayClient.ClipboardSyncResult.UNCHANGED
+            }
         }
         if (!pushToGuest(MIME_UTF8, bytes)) {
-            return SyncResult.FAILED
+            return DisplayClient.ClipboardSyncResult.FAILED
         }
         synchronized(lock) {
             lastSyncedText = text
         }
-        return SyncResult.SYNCED
+        return DisplayClient.ClipboardSyncResult.SYNCED
     }
 
     fun onGuestClipboardChanged(mimeType: String, data: ByteArray) {

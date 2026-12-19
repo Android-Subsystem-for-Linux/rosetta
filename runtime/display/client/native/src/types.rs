@@ -36,6 +36,22 @@ pub struct SafeInsets {
     pub right: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
+pub struct CursorSpan {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
+pub struct ImeViewport {
+    pub occluded_bottom_px: i32,
+    pub cutout_top_px: i32,
+    pub cursor: Option<CursorSpan>,
+    pub insets_reserved: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "android-client-runtime", derive(uniffi::Enum))]
 pub enum DisplayInputEvent {

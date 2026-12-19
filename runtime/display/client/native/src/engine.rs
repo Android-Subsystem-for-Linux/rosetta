@@ -17,10 +17,10 @@ use crate::multitouch::MultitouchEngine;
 use crate::pointer::PointerEngine;
 use crate::types::{
     BUTTON_BACK, BUTTON_FORWARD, BUTTON_PRIMARY, BUTTON_SECONDARY, BUTTON_TERTIARY,
-    DisplayInputEvent, GestureFeedback, MOTION_ACTION_BUTTON_PRESS, MOTION_ACTION_BUTTON_RELEASE,
-    MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_MOVE,
-    MOTION_ACTION_MOVE, MOTION_ACTION_SCROLL, MOTION_ACTION_UP, MotionSample, PacketSink,
-    PointerMotionEvent, TouchMode, UiEventSink,
+    DisplayInputEvent, GestureFeedback, ImeViewport, MOTION_ACTION_BUTTON_PRESS,
+    MOTION_ACTION_BUTTON_RELEASE, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN,
+    MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_MOVE, MOTION_ACTION_MOVE, MOTION_ACTION_SCROLL,
+    MOTION_ACTION_UP, MotionSample, PacketSink, PointerMotionEvent, TouchMode, UiEventSink,
 };
 
 const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
@@ -32,16 +32,6 @@ const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
 ];
 
 const FALLBACK_TOUCH_MAX_AGE: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug)]
-pub struct ImeViewportInput {
-    pub occluded_bottom_px: i32,
-    pub cutout_top_px: i32,
-    pub has_cursor_rect: bool,
-    pub cursor_top: f32,
-    pub cursor_bottom: f32,
-    pub insets_reserved: bool,
-}
 
 pub struct InputEngine {
     touch_mode: TouchMode,
@@ -59,7 +49,7 @@ pub struct InputEngine {
     wheel_rem_h: i32,
     pub(super) last_touch_anchor: Option<(f32, Instant)>,
     pub(super) ime_fallback_anchor_y: Option<f32>,
-    last_ime_input: Option<ImeViewportInput>,
+    last_ime_viewport: Option<ImeViewport>,
 }
 
 impl Default for InputEngine {
@@ -86,7 +76,7 @@ impl InputEngine {
             wheel_rem_h: 0,
             last_touch_anchor: None,
             ime_fallback_anchor_y: None,
-            last_ime_input: None,
+            last_ime_viewport: None,
         }
     }
 
@@ -160,7 +150,7 @@ impl InputEngine {
     pub fn reset_session_viewport(&mut self, ui: &mut dyn UiEventSink) {
         self.last_touch_anchor = None;
         self.ime_fallback_anchor_y = None;
-        self.last_ime_input = None;
+        self.last_ime_viewport = None;
         self.viewport.reset_all(None, ui);
     }
 
@@ -170,13 +160,13 @@ impl InputEngine {
         // Preserve live cursor IME lift across orientation/surface resets and zoom resets so a
         // rotation race between Compose insets and SurfaceView.surfaceChanged cannot drop the
         // lifted viewport back under the keyboard.
-        let preserve_ime = self.last_ime_input.and_then(|last| {
-            (last.occluded_bottom_px > 0 && last.has_cursor_rect && !last.insets_reserved)
-                .then_some((
-                    last.occluded_bottom_px,
-                    last.cutout_top_px,
-                    (last.cursor_top, last.cursor_bottom),
-                ))
+        let preserve_ime = self.last_ime_viewport.and_then(|last| {
+            let cursor = last.cursor?;
+            (last.occluded_bottom_px > 0 && !last.insets_reserved).then_some((
+                last.occluded_bottom_px,
+                last.cutout_top_px,
+                (cursor.top, cursor.bottom),
+            ))
         });
         self.viewport.reset_all(preserve_ime, ui);
     }
@@ -188,10 +178,10 @@ impl InputEngine {
     }
 
     /// Updates automatic vertical IME viewport panning using either the guest's live cursor
-    /// bounds (`[cursor_top, cursor_bottom]` in normalized display space) or, when unavailable and
-    /// the guest compositor has not reserved its own IME insets, the recent tapped position.
-    pub fn update_ime_viewport(&mut self, input: ImeViewportInput, ui: &mut dyn UiEventSink) {
-        self.last_ime_input = Some(input);
+    /// bounds (`cursor` in normalized display space) or, when unavailable and the guest compositor
+    /// has not reserved its own IME insets, the recent tapped position.
+    pub fn update_ime_viewport(&mut self, input: ImeViewport, ui: &mut dyn UiEventSink) {
+        self.last_ime_viewport = Some(input);
         if input.occluded_bottom_px <= 0 {
             self.ime_fallback_anchor_y = None;
             self.viewport
@@ -201,9 +191,9 @@ impl InputEngine {
         let cursor_range = if input.insets_reserved {
             self.ime_fallback_anchor_y = None;
             None
-        } else if input.has_cursor_rect {
+        } else if let Some(cursor) = input.cursor {
             self.ime_fallback_anchor_y = None;
-            Some((input.cursor_top, input.cursor_bottom))
+            Some((cursor.top, cursor.bottom))
         } else {
             if self.ime_fallback_anchor_y.is_none() {
                 self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
@@ -283,7 +273,7 @@ impl InputEngine {
                 );
                 if prev_zoom > crate::gesture::ZOOM_ACTIVE_EPS
                     && self.viewport.zoom <= crate::gesture::ZOOM_ACTIVE_EPS
-                    && let Some(last) = self.last_ime_input
+                    && let Some(last) = self.last_ime_viewport
                     && last.occluded_bottom_px > 0
                 {
                     self.update_ime_viewport(last, ui);

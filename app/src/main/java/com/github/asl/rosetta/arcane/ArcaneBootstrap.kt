@@ -8,8 +8,8 @@ import android.webkit.CookieManager
 import androidx.core.util.AtomicFile
 import com.github.asl.binder.BinderRpc
 import com.github.asl.process.Boss
+import com.github.asl.process.BossClient
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.core.EngineControlBinder
 import dagger.hilt.android.qualifiers.ApplicationContext

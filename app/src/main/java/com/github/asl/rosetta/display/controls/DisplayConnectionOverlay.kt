@@ -32,7 +32,7 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
-import com.github.asl.sys.display.client.DisplaySessionClient
+import com.github.asl.sys.display.client.DisplayClient
 
 /**
  * Connecting and session-unavailable overlay for `DisplayController`. Always renders as a dark glass
@@ -46,7 +46,7 @@ internal object DisplayConnectionOverlay {
     @Composable
     fun Content(
         containerName: String,
-        unavailableReason: DisplaySessionClient.UnavailableReason?,
+        unavailableReason: DisplayClient.UnavailableReason?,
         onRetry: () -> Unit,
         onExit: () -> Unit,
         modifier: Modifier = Modifier,
@@ -118,13 +118,13 @@ internal object DisplayConnectionOverlay {
                 }
                 Spacer(Modifier.height(6.dp))
                 val statusRes = when (unavailableReason) {
-                    DisplaySessionClient.UnavailableReason.BIND_FAILED ->
+                    DisplayClient.UnavailableReason.BIND_FAILED ->
                         R.string.display_unavailable_bind
 
-                    DisplaySessionClient.UnavailableReason.NOT_FOUND ->
+                    DisplayClient.UnavailableReason.NOT_FOUND ->
                         R.string.display_unavailable_not_found
 
-                    DisplaySessionClient.UnavailableReason.DISCONNECTED ->
+                    DisplayClient.UnavailableReason.DISCONNECTED ->
                         R.string.display_unavailable_disconnected
 
                     null -> R.string.display_connecting

@@ -8,32 +8,32 @@
 
 ## 界面结构与设计一致性
 
-`MainActivity` 继承自 Jetpack `GameActivity`（4.4.2），是唯一的应用 Activity，仅作为 65 行生命周期与 `SurfaceHolder` 壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`（同时在 `attach` 时向 `:boss` 注册 `DisplayExtension`，供宿主机 `devtools display open/close` 远程驱动显示页）。显示目标的容器 ID、名称和主题存进 `MainViewModel` 的 `SavedStateHandle`，重建界面时按目标重新连接；主进程内 `ArcaneBootstrap` 与 `DisplaySessionClient` 共用 `@Singleton BossClient` 的引用计数 `BIND_AUTO_CREATE | BIND_IMPORTANT` 租约连接 `:boss`（保证前台 `top-app` 调度组继承），`DisplaySessionClient` 通过 `DeathHandle`（`binder.linkDeathHandle`）感知 `display:<containerId>` 死亡并即时清理会话。`MainStage` 实现 `DefaultLifecycleObserver` 并管理常驻三层栈：
+`MainActivity` 继承自 `runtime/display/client/android` 的 `DisplayActivity`（内部收口底层原生 `SurfaceView`/`SurfaceHolder` 与 `RGBA_8888` 窗口配置），是唯一的应用 Activity，仅作为 37 行生命周期壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`（同时在 `attach` 时向 `:boss` 注册 `DisplayExtension`，供宿主机 `devtools display open/close` 远程驱动显示页）。显示目标的容器 ID、名称和主题存进 `MainViewModel` 的 `SavedStateHandle`，重建界面时按目标重新连接；主进程内 `ArcaneBootstrap` 与 `DisplayClient`（经 `framework/process/runtime` 的 `@Singleton BossClient`）共用引用计数 `BIND_AUTO_CREATE | BIND_IMPORTANT` 租约连接 `:boss`（保证前台 `top-app` 调度组继承），`DisplayClient` 内部通过 `DeathHandle`（`binder.linkDeathHandle`）感知 `display:<containerId>` 死亡并即时清理会话。`MainStage` 实现 `DefaultLifecycleObserver` 并管理常驻三层栈：
 
-1. **底层（`GameActivity.mSurfaceView`）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，仅在显示模式可见并接管未消费触控，经 `surfaceFlow` 驱动 `DisplayController` 并由 `libasl.display.client.so` 的 `ALooper` 线程直发输入；
+1. **底层（`DisplayActivity` 显示表面）**：承载零拷贝 `ASurfaceControl` 硬件显示表面，经 `DisplayActivity.isDisplaySurfaceActive` 与 `displaySurface: StateFlow<DisplaySurface?>` 驱动 `DisplayController`，并由 `libasl.display.client.so` 的 `ALooper` 线程直发输入；
 2. **中层（`dashboardContainer`）**：永久挂载进程级 `DashboardHost` WebView，切入显示页时仅置为 `View.INVISIBLE` 而不从视图树卸载，彻底避免切回仪表盘时重载页面或丢失滚动位置；
 3. **顶层（透明 `ComposeView`）**：托管 `DashboardScreen`（冷启动/恢复覆盖层）、`DisplayScreen`（悬浮快捷条与设置抽屉），以及由 `DisplayTransitionHost` 统一驱动的进出转场遮罩。
 
 ```mermaid
 flowchart LR
-    ACT["MainActivity<br/>65 行 GameActivity 壳"] --> STG["MainStage<br/>@ActivityScoped 三层栈 & 生命周期"]
+    ACT["MainActivity<br/>37 行 DisplayActivity 壳"] --> STG["MainStage<br/>@ActivityScoped 三层栈 & 生命周期"]
     STG --> BARS["WindowSystemBars<br/>@ActivityScoped 全面屏与系统栏"]
     STG --> TR["DisplayTransitionHost<br/>Idle / Entering / Exiting 状态机"]
     STG --> VM["MainViewModel<br/>显示目标"]
     VM -->|无目标| D["DashboardScreen<br/>@ActivityScoped · 常驻 WebView"]
-    VM -->|有目标| S["DisplayScreen<br/>GameActivity SurfaceView + Rust 输入"]
+    VM -->|有目标| S["DisplayScreen<br/>DisplayActivity 表面 + DisplayClient"]
     D --> H["DashboardHost<br/>进程级 WebView"]
-    S --> C["DisplayController<br/>会话、剪贴板、安全区与悬浮 HUD"]
-    S --> N["runtime/display/client<br/>DisplayInputClient · DisplaySessionClient · libasl.display.client.so"]
+    S --> C["DisplayController<br/>悬浮 HUD、偏好与转场"]
+    C --> N["runtime/display/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
 ```
 
 | Kotlin / Rust 模块 | 职责 |
 |---|---|
-| `app`、`app.di` | 进程与 `MainActivity : GameActivity()` 壳、`MainStage` 三层视图栈、`MainViewModel`、Hilt 模块（`ActivityModule` 等） |
+| `app`、`app.di` | 进程与 `MainActivity : DisplayActivity()` 壳、`MainStage` 三层视图栈、`MainViewModel`、Hilt 模块（`ActivityModule` 等） |
 | `app.arcane` | 容器引导、登录凭据和 Docker API 通信 |
 | `app.dashboard`、`app.dashboard.launch` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥与启动/恢复覆盖层 |
-| `app.display`、`app.display.controls` | `DisplayTransitionHost` 进出转场状态机、`DisplayController`、`DisplayTransitionOverlay`、悬浮快捷条与触控设置抽屉 |
-| `runtime/display/client/{android,native}` | `DisplayInputClient`、`DisplaySessionClient`、`DisplayClipboardSync` 与 `libasl.display.client.so`（原生 `ALooper` 触控/按键/手势/视口缩放、`GameTextInput` 中文输入法与 `SOCK_SEQPACKET` 直发） |
+| `app.display`、`app.display.controls` | `DisplayTransitionHost` 进出转场状态机、`DisplayController`（消费 `DisplayClient` 的 HUD/偏好/返回键控制器）、`DisplayTransitionOverlay`、悬浮快捷条与触控设置抽屉 |
+| `runtime/display/client/{android,native}` | 开箱即用的显示客户端 `DisplayActivity`、`DisplayClient`（内含 `DisplayConnection`/`DisplayClipboardSync`，直接暴露 UniFFI `DisplayInputClient`）与 `libasl.display.client.so`（原生 `ALooper` 触控/按键/手势/视口缩放、输入法与 `SOCK_SEQPACKET` 直发） |
 | `app.preferences`、`app.ui`、`app.ui.theme` | DataStore 偏好、`WindowSystemBars` 全面屏/沉浸式系统栏单一所有者与共享 Compose 主题 |
 
 显示进出转场由 `@ActivityScoped` 的 `DisplayTransitionHost` 以单一状态机（`Idle` / `Entering` / `Exiting`）集中管理：
@@ -44,7 +44,7 @@ flowchart LR
 
 - **原生与 WebUI 统一视觉、字体与全面屏**：`RosettaTheme`（Compose，`Shapes` 阶梯 `6/8/10/12/16/20/26 dp` + `pill`）与 `3rdparty/arcane` 前端（CSS `--radius` `6–32 px`）保持 1:1 对应的暖色 Light / Dark / OLED 表面色、统一字体（APK 打包 `HarmonyOS Sans SC` 6 字重经 `/__rosetta_fonts/` 与 Compose 共用，等宽用 `JetBrains Mono`）及底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。`WindowSystemBars` 配置透明边缘到边缘显示并在 Kotlin 与 `values{,-night}/themes.xml` 关闭系统强制导航栏对比度遮罩（`isNavigationBarContrastEnforced = false` / `android:enforceNavigationBarContrast`），使手势条与底色无缝融合。
 - **主界面（`DashboardScreen`）**：由进程级协调器 `DashboardHost` 持有并预热 `DashboardBrowser`（系统 WebView，永久附着于 `dashboardContainer`，锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`，通过 `DashboardViewport` 实时下发 `--rosetta-font-scale` 响应系统字号缩放；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建 WebView 刷新 Chromium DIP 缩放），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（包含 `getStatus`、`readConfig`/`updateConfig`（`daemon.json`）、`probeRegistry`、`openDisplay`/`getDisplayState`/`listDisplays` 与浮层返回拦截；容器显示/音频开关由 Arcane 前端直接写入 Docker `dev.asl.{display,audio}` 标签）。
-- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayTrade`，将 `GameActivity.mSurfaceView` 交给 `ASurfaceControl`（Tier 1）物理全屏直扫；经 `updateSafeInsets` 将 `WindowInsets.displayCutout` 物理挖孔安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，系统手势/导航栏安全区独立供原生 HUD 避让：
+- **全屏显示界面（`DisplayScreen`）**：通过 `DisplayControl` 绑定目标容器的 `DisplayTrade`，将 `DisplayActivity` 表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；经 `updateSafeInsets` 将 `WindowInsets.displayCutout` 物理挖孔安全区及宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，系统手势/导航栏安全区独立供原生 HUD 避让：
   - **视口、手势与软键盘自动抬升**：Rust 输入引擎（`libasl.display.client.so`，经 `DisplayInputClient` 封装）支持 `1.0×–4.0×` 视口缩放/双指平移与完整三指手势（轻点开关软键盘、上滑 `Super` 概览、下滑 `Super+V` 快捷设置、左右滑 `Alt+Tab`/`Alt+Shift+Tab` 切窗）。软键盘展开时，`DisplayScreen` 合并 `WindowInsets.ime` 与顶部辅助键栏高度为 `occludedBottomPx`：一方面经 `DisplayControl.setImeOcclusion` 通知支持独占区的客体合成器（如 Phosh），另一方面在客体未自留独占区时将 120 ms `Animatable` 平滑插值的光标矩形经 `DisplayInputClient.updateImeViewport` 交给 Rust 引擎，即使在 `1.0×` 缩放下也自动垂直抬升视口（无光标时回退最近 5 s 触控点，旋转/重置缩放时保持抬升，退出会话彻底复位）。
   - **输入与同步**：多点直触（默认，长按右键默认关闭，日常右键由快捷条触发）/ 触控板 / 触控指针模式切换、标准 Linux `evdev` 键鼠与 10 点触控零拷贝直发、`GameTextInput` 原生中文/Emoji 输入法、Android ↔ 客体双向剪贴板同步，以及防休眠抑制（`KEEP_SCREEN_ON`）。
   - **悬浮 HUD 分层**：包括可自由拖动、吸附贴边、无操作 2.5 s 自动半透明收折的悬浮球（`DisplayFloatingHandle`）；展开后的单行等宽悬浮快捷条（`DisplayQuickBar`：概览、Esc、键盘、单次右键、退出显示、更多）及底部控制面板（`DisplayControlHub` / `DisplayShortcutsSheet` / `DisplaySettingsSheet`）；软键盘上方的扩展按键条与粘滞修饰键（`DisplayExtraKeysBar`）；以及悬浮虚拟鼠标（`DisplayVirtualMousePod`）。

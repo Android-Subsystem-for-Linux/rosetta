@@ -1,4 +1,4 @@
-//! UniFFI control bridge (`NativeDisplayClient`) wrapped by `runtime/display/client/android`.
+//! UniFFI control handle (`DisplayInputClient`) exposed to `runtime/display/client/android`.
 
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
@@ -7,23 +7,22 @@ use std::sync::atomic::Ordering;
 use crate::android_runtime::{
     ActivityCmd, DISPLAY_ACTIVE, EventQueue, MutexUnpoisonExt, RuntimeState, monotonic_ms,
 };
-use crate::engine::ImeViewportInput;
-use crate::types::{DisplayInputEvent, SafeInsets, TouchMode};
+use crate::types::{DisplayInputEvent, ImeViewport, SafeInsets, TouchMode};
 
 /// Control handle for configuring `libasl.display.client.so` and collecting low-frequency UI events.
 #[derive(uniffi::Object)]
-pub struct NativeDisplayClient {
+pub struct DisplayInputClient {
     queue: Arc<EventQueue>,
 }
 
-impl Drop for NativeDisplayClient {
+impl Drop for DisplayInputClient {
     fn drop(&mut self) {
         self.queue.close();
     }
 }
 
 #[uniffi::export]
-impl NativeDisplayClient {
+impl DisplayInputClient {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         let queue = Arc::new(EventQueue::new());
@@ -52,7 +51,7 @@ impl NativeDisplayClient {
         }
     }
 
-    pub fn attach_input_channel(&self, raw_fd: i32) {
+    pub fn attach_input_channel_fd(&self, raw_fd: i32) {
         if raw_fd < 0 {
             return;
         }
@@ -104,32 +103,16 @@ impl NativeDisplayClient {
         RuntimeState::global().with_engine(|engine, _, ui| engine.reset_viewport(ui));
     }
 
-    pub fn update_ime_viewport(
-        &self,
-        occluded_bottom_px: i32,
-        cutout_top_px: i32,
-        has_cursor_rect: bool,
-        cursor_top: f32,
-        cursor_bottom: f32,
-        insets_reserved: bool,
-    ) {
-        let input = ImeViewportInput {
-            occluded_bottom_px,
-            cutout_top_px,
-            has_cursor_rect,
-            cursor_top,
-            cursor_bottom,
-            insets_reserved,
-        };
+    pub fn update_ime_viewport(&self, viewport: ImeViewport) {
         RuntimeState::global().with_engine(|engine, _, ui| {
-            engine.update_ime_viewport(input, ui);
+            engine.update_ime_viewport(viewport, ui);
         });
     }
 
-    pub fn send_scroll(&self, delta_v_hi_res: i32, delta_h_hi_res: i32) {
+    pub fn scroll(&self, vertical_hi_res: i32, horizontal_hi_res: i32) {
         let now = monotonic_ms();
         RuntimeState::global().with_engine(|engine, pkts, _| {
-            engine.send_scroll(delta_v_hi_res, delta_h_hi_res, now, pkts);
+            engine.send_scroll(vertical_hi_res, horizontal_hi_res, now, pkts);
         });
     }
 
@@ -155,7 +138,7 @@ impl NativeDisplayClient {
             .with_engine(|engine, pkts, ui| engine.toggle_drag_lock(now, pkts, ui))
     }
 
-    pub fn send_key_tap(&self, evdev_code: i32) {
+    pub fn tap_key(&self, evdev_code: i32) {
         if let Ok(code) = u16::try_from(evdev_code) {
             let now = monotonic_ms();
             RuntimeState::global().with_engine(|engine, pkts, ui| {
@@ -216,7 +199,7 @@ impl NativeDisplayClient {
         });
     }
 
-    pub fn current_safe_insets(&self) -> SafeInsets {
+    pub fn safe_insets(&self) -> SafeInsets {
         RuntimeState::global()
             .inner
             .lock_unpoison()
@@ -228,6 +211,12 @@ impl NativeDisplayClient {
     }
 
     pub fn close_event_stream(&self) {
+        self.queue.close();
+    }
+
+    pub fn shutdown(&self) {
+        self.set_display_active(false);
+        self.detach_input_channel();
         self.queue.close();
     }
 }

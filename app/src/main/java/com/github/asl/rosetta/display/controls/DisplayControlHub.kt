@@ -96,7 +96,7 @@ internal object DisplayControlHub {
                 modifier = Modifier
                     .size(9.dp)
                     .background(
-                        if (state.isConnectedAndReady) tokens.success else tokens.warning,
+                        if (state.client.isConnectedAndReady) tokens.success else tokens.warning,
                         CircleShape,
                     ),
             )
@@ -201,7 +201,7 @@ internal object DisplayControlHub {
                 ActionTile(
                     icon = DisplayIcons.Keyboard,
                     label = stringResource(R.string.display_action_keyboard),
-                    active = state.keyboardOpen,
+                    active = state.client.keyboardOpen,
                     onClick = {
                         actions.onOpenPanel(DisplayUiState.ActivePanel.NONE)
                         actions.onToggleKeyboard()
@@ -255,7 +255,7 @@ internal object DisplayControlHub {
                 ActionTile(
                     icon = DisplayIcons.DragLock,
                     label = stringResource(R.string.display_action_drag_lock),
-                    active = state.dragLocked,
+                    active = state.client.dragLocked,
                     onClick = {
                         actions.onToggleDragLock()
                         actions.onOpenPanel(DisplayUiState.ActivePanel.NONE)

@@ -21,7 +21,10 @@ kt_android_module(
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     exports = [
+        ":client_uniffi",
         "//contracts/parcel/display",
+        "//framework/process/runtime",
+        "@android_maven//:androidx_games_games_activity",
     ],
     deps = [
         ":client_uniffi",
@@ -30,6 +33,9 @@ kt_android_module(
         "//framework/process/runtime",
         "//runtime/display/android",
         "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:androidx_appcompat_appcompat",
+        "@android_maven//:androidx_games_games_activity",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
 )
@@ -40,22 +46,17 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     associates = [":client"],
     deps = [
-        ":client_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/display",
         "@android_maven//:junit_junit",
     ],
 )
 
-[
-    java_test(
-        name = test_name,
-        test_class = "com.github.asl.sys.display.client." + cls,
-        runtime_deps = [":unit_tests_lib"],
-    )
-    for test_name, cls in [
-        ("display_input_mapping_test", "DisplayInputMappingTest"),
-    ]
-]
+java_test(
+    name = "display_client_state_test",
+    test_class = "com.github.asl.sys.display.client.DisplayClientStateTest",
+    runtime_deps = [":unit_tests_lib"],
+)
 
 ktlint_test(
     name = "test_ktlint_test",

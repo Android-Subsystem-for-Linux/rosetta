@@ -95,7 +95,7 @@ internal object DisplayQuickBar {
                 QuickButton(
                     icon = DisplayIcons.Keyboard,
                     label = stringResource(R.string.display_action_keyboard),
-                    active = state.keyboardOpen,
+                    active = state.client.keyboardOpen,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         actions.onOpenPanel(DisplayUiState.ActivePanel.NONE)
@@ -106,7 +106,7 @@ internal object DisplayQuickBar {
                     icon = DisplayIcons.TouchPointer,
                     label = stringResource(R.string.display_quick_right),
                     contentDescription = stringResource(R.string.display_quick_right_click),
-                    active = state.oneShotRightClick,
+                    active = state.client.oneShotRightClick,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         actions.onToggleOneShotRightClick()

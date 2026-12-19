@@ -18,7 +18,7 @@ pub mod bridge;
 pub use android_runtime::android_main;
 
 #[cfg(feature = "android-client-runtime")]
-pub use bridge::NativeDisplayClient;
+pub use bridge::DisplayInputClient;
 
 #[cfg(feature = "android-client-runtime")]
 uniffi::setup_scaffolding!();

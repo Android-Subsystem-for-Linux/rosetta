@@ -1,7 +1,8 @@
 use super::Harness;
-use crate::engine::ImeViewportInput;
 use crate::evdev::{ABS_MAX, ABS_Y, DEV_TOUCH};
-use crate::types::{DisplayInputEvent, MOTION_ACTION_DOWN, MOTION_ACTION_UP, TouchMode};
+use crate::types::{
+    CursorSpan, DisplayInputEvent, ImeViewport, MOTION_ACTION_DOWN, MOTION_ACTION_UP, TouchMode,
+};
 
 fn ime_input(
     occluded_bottom_px: i32,
@@ -9,13 +10,14 @@ fn ime_input(
     cursor_top: f32,
     cursor_bottom: f32,
     insets_reserved: bool,
-) -> ImeViewportInput {
-    ImeViewportInput {
+) -> ImeViewport {
+    ImeViewport {
         occluded_bottom_px,
         cutout_top_px: 0,
-        has_cursor_rect,
-        cursor_top,
-        cursor_bottom,
+        cursor: has_cursor_rect.then_some(CursorSpan {
+            top: cursor_top,
+            bottom: cursor_bottom,
+        }),
         insets_reserved,
     }
 }

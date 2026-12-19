@@ -349,7 +349,7 @@ internal object DisplaySettingsSheet {
     @Composable
     private fun SessionSection(state: DisplayUiState) {
         val tokens = RosettaTheme.tokens
-        val ds = state.displayState
+        val ds = state.client.display
         val renderer = ds.gpuRenderer.ifBlank { "GPU" }
         val hudText = stringResource(R.string.display_hud_format, renderer)
         SectionCard(title = stringResource(R.string.display_section_session)) {

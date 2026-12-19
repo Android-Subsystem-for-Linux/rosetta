@@ -1,6 +1,5 @@
 package com.github.asl.rosetta.display
 
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -51,7 +50,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.display.controls.DisplayConnectionOverlay
 import com.github.asl.rosetta.display.controls.DisplayControlHub
 import com.github.asl.rosetta.display.controls.DisplayExtraKeysBar
@@ -64,21 +62,22 @@ import com.github.asl.rosetta.display.controls.DisplayVirtualMousePod
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
+import com.github.asl.sys.display.client.CursorSpan
+import com.github.asl.sys.display.client.DisplayActivity
+import com.github.asl.sys.display.client.ImeViewport
 import com.github.asl.sys.display.client.SafeInsets
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Transparent Compose remote-control HUD layered directly above Jetpack `GameActivity`'s
- * `mSurfaceView`. Unconsumed touches pass straight through to `mSurfaceView` -> Rust `InputEngine`.
+ * Transparent Compose remote-control HUD layered directly above [DisplayActivity]'s hardware
+ * display surface. Unconsumed touches pass straight through to the native display input engine.
  */
 internal object DisplayScreen {
     @Composable
     fun Route(
-        activity: ComponentActivity,
+        activity: DisplayActivity,
         bars: WindowSystemBars,
-        surfaceFlow: StateFlow<DisplayController.SurfaceSlot?>,
         target: MainViewModel.DisplayTarget,
         model: MainViewModel,
         suppressHud: Boolean,
@@ -91,8 +90,6 @@ internal object DisplayScreen {
             DisplayController(
                 activity = activity,
                 bars = bars,
-                bossClient = BossClient.from(activity),
-                surfaceFlow = surfaceFlow,
                 prefs = model.displayPreferences,
                 target = target,
                 onReadyToReveal = onReadyToReveal,
@@ -121,13 +118,7 @@ internal object DisplayScreen {
         suppressHud: Boolean,
         transitionCovering: Boolean,
         onCutoutInsetsChanged: (SafeInsets) -> Unit,
-        onImeViewportChanged: (
-            occludedBottomPx: Int,
-            cutoutTopPx: Int,
-            hasCursorRect: Boolean,
-            cursorTopNorm: Float,
-            cursorBottomNorm: Float,
-        ) -> Unit,
+        onImeViewportChanged: (ImeViewport) -> Unit,
         onImeOcclusionChanged: (Float) -> Unit,
         actions: DisplayUiState.Actions,
     ) {
@@ -185,12 +176,14 @@ internal object DisplayScreen {
             var rootWidth by remember { mutableIntStateOf(0) }
             var rootHeight by remember { mutableIntStateOf(0) }
             var extraKeysHeightPx by remember { mutableIntStateOf(0) }
-            val extraKeysVisible = state.isConnectedAndReady && state.keyboardOpen
+            val cs = state.client
+            val ds = cs.display
+            val extraKeysVisible = cs.isConnectedAndReady && cs.keyboardOpen
             val effectiveExtraKeysHeightPx = if (extraKeysVisible) extraKeysHeightPx else 0
             val occludedBottomPx = imeBottomPx + effectiveExtraKeysHeightPx
-            val hasCursorRect = state.displayState.imeHasCursorRect
-            val rawCursorTop = state.displayState.imeCursorY
-            val rawCursorBottom = state.displayState.imeCursorY + state.displayState.imeCursorHeight
+            val hasCursorRect = ds.imeHasCursorRect
+            val rawCursorTop = ds.imeCursorY
+            val rawCursorBottom = ds.imeCursorY + ds.imeCursorHeight
             val cursorTopAnim = remember { Animatable(0f) }
             val cursorBottomAnim = remember { Animatable(0f) }
             var hadCursorRect by remember { mutableStateOf(false) }
@@ -230,16 +223,21 @@ internal object DisplayScreen {
                 occludedBottomPx,
                 cutoutInsets.top,
                 hasCursorRect,
-                state.displayState.imeInsetsReserved,
+                ds.imeInsetsReserved,
                 cursorTopAnim.value,
                 cursorBottomAnim.value,
             ) {
                 onImeViewportChanged(
-                    occludedBottomPx,
-                    cutoutInsets.top,
-                    hasCursorRect,
-                    cursorTopAnim.value,
-                    cursorBottomAnim.value,
+                    ImeViewport(
+                        occludedBottomPx = occludedBottomPx,
+                        cutoutTopPx = cutoutInsets.top,
+                        cursor = if (hasCursorRect) {
+                            CursorSpan(top = cursorTopAnim.value, bottom = cursorBottomAnim.value)
+                        } else {
+                            null
+                        },
+                        insetsReserved = ds.imeInsetsReserved,
+                    ),
                 )
             }
             val handleSafeInsets = Insets.of(
@@ -257,7 +255,7 @@ internal object DisplayScreen {
                         rootHeight = it.height
                     },
             ) {
-                if (state.isConnectedAndReady && !state.displayState.kmsActive) {
+                if (cs.isConnectedAndReady && !ds.kmsActive) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -283,8 +281,8 @@ internal object DisplayScreen {
 
                 DisplayGestureFeedbackLayer.Content(
                     activePanel = state.activePanel,
-                    dragLocked = state.dragLocked,
-                    oneShotRightClick = state.oneShotRightClick,
+                    dragLocked = cs.dragLocked,
+                    oneShotRightClick = cs.oneShotRightClick,
                     toast = state.toast,
                     cutoutInsets = cutoutInsets,
                     safeInsets = handleSafeInsets,
@@ -295,15 +293,15 @@ internal object DisplayScreen {
                     onCancelOneShotRightClick = actions::onCancelOneShotRightClick,
                 )
 
-                val imeActive = state.keyboardOpen || imeBottomPx > 0
-                if (state.isConnectedAndReady && state.prefs.showVirtualMouse && !imeActive) {
+                val imeActive = cs.keyboardOpen || imeBottomPx > 0
+                if (cs.isConnectedAndReady && state.prefs.showVirtualMouse && !imeActive) {
                     DisplayVirtualMousePod.Content(
                         parentWidthPx = rootWidth,
                         parentHeightPx = rootHeight,
                         safeInsets = hudSafeInsets,
                         xFraction = state.prefs.mousePodXFraction,
                         yFraction = state.prefs.mousePodYFraction,
-                        dragLocked = state.dragLocked,
+                        dragLocked = cs.dragLocked,
                         naturalScroll = state.prefs.naturalScroll,
                         onMouseButton = actions::onMouseButton,
                         onToggleDragLock = actions::onToggleDragLock,
@@ -312,7 +310,7 @@ internal object DisplayScreen {
                     )
                 }
 
-                if (state.isConnectedAndReady &&
+                if (cs.isConnectedAndReady &&
                     state.activePanel == DisplayUiState.ActivePanel.NONE
                 ) {
                     DisplayFloatingHandle.Content(
@@ -322,9 +320,9 @@ internal object DisplayScreen {
                         dockedRight = state.prefs.orbOnRight,
                         yFraction = state.prefs.orbYFraction,
                         edgePeekEnabled = state.prefs.edgePeekHandle,
-                        hasActiveIndicator = state.dragLocked ||
-                            state.oneShotRightClick ||
-                            state.stickyModifiers.isNotEmpty(),
+                        hasActiveIndicator = cs.dragLocked ||
+                            cs.oneShotRightClick ||
+                            cs.stickyModifiers.isNotEmpty(),
                         onTap = { actions.onOpenPanel(DisplayUiState.ActivePanel.QUICK_BAR) },
                         onPositionSettled = actions::onOrbPositionChanged,
                     )
@@ -332,7 +330,7 @@ internal object DisplayScreen {
 
                 if (extraKeysVisible) {
                     DisplayExtraKeysBar.Content(
-                        stickyModifiers = state.stickyModifiers,
+                        stickyModifiers = cs.stickyModifiers,
                         cutoutInsets = hudSafeInsets,
                         imeBottomPx = imeBottomPx,
                         onSendKeyTap = actions::onSendKeyTap,
@@ -352,14 +350,14 @@ internal object DisplayScreen {
                 )
 
                 AnimatedVisibility(
-                    visible = !state.isConnectedAndReady &&
-                        (!transitionCovering || state.unavailable),
+                    visible = !cs.isConnectedAndReady &&
+                        (!transitionCovering || cs.unavailable),
                     enter = fadeIn(tween(150)),
                     exit = fadeOut(tween(180)),
                 ) {
                     DisplayConnectionOverlay.Content(
                         containerName = state.containerName,
-                        unavailableReason = state.unavailableReason,
+                        unavailableReason = cs.unavailableReason,
                         onRetry = actions::onRetryConnect,
                         onExit = actions::onExit,
                     )

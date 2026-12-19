@@ -1,13 +1,6 @@
 package com.github.asl.rosetta.display
 
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
-import android.os.Build
-import android.os.ParcelFileDescriptor
-import android.view.HapticFeedbackConstants
-import android.view.Surface
-import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,51 +9,39 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.parcel.display.DisplayState
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.dashboard.BossClient
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
-import com.github.asl.sys.display.DisplayMetrics
-import com.github.asl.sys.display.client.DisplayClipboardSync
-import com.github.asl.sys.display.client.DisplayInputClient
-import com.github.asl.sys.display.client.DisplayInputEvent
-import com.github.asl.sys.display.client.DisplaySessionClient
-import com.github.asl.sys.display.client.GestureFeedback
-import com.github.asl.sys.display.client.SafeInsets
+import com.github.asl.sys.display.client.DisplayActivity
+import com.github.asl.sys.display.client.DisplayClient
+import com.github.asl.sys.display.client.DisplayClient.Companion.scroll
+import com.github.asl.sys.display.client.DisplayClient.Companion.sendKeyCombo
 import com.github.asl.sys.display.client.TouchMode
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
- * Full-screen hardware KMS display controller backed by Jetpack `GameActivity`'s persistent
- * `mSurfaceView` and `runtime/display/client` ([DisplayInputClient] + [DisplaySessionClient]).
+ * Rosetta HUD, preferences, transition reveal, and back-navigation controller backed by
+ * [DisplayClient].
  */
 internal class DisplayController(
-    private val activity: ComponentActivity,
+    private val activity: DisplayActivity,
     private val bars: WindowSystemBars,
-    bossClient: BossClient,
-    private val surfaceFlow: StateFlow<SurfaceSlot?>,
     private val prefs: DisplayPreferences,
     private val target: MainViewModel.DisplayTarget,
     private val onReadyToReveal: () -> Unit,
     private val onRequestExit: () -> Unit,
 ) : DefaultLifecycleObserver {
-    data class SurfaceSlot(val surface: Surface, val width: Int, val height: Int)
-
     private val scope = activity.lifecycleScope.coroutineContext.let {
         CoroutineScope(it + SupervisorJob(it.job))
     }
-    private val inputClient = DisplayInputClient()
     private var uiState by mutableStateOf(
         DisplayUiState(
             containerName = target.name,
@@ -68,22 +49,16 @@ internal class DisplayController(
             displayDensity = activity.resources.displayMetrics.density,
         ),
     )
-    private val sessionClient = DisplaySessionClient(
-        context = activity,
-        bossConnector = bossConnector(bossClient),
-        scope = scope,
-        cleanupScope = activity.lifecycleScope,
+    private val client = DisplayClient(
+        activity = activity,
         containerId = target.containerId,
-        refreshMhzProvider = ::displayRefreshMhz,
-        callbacks = createSessionCallbacks(),
+        initialScale = uiState.resolvedScale,
     )
-    private val clipboardSync = DisplayClipboardSync(activity, scope) { mime, bytes ->
-        sessionClient.setClipboard(mime, bytes)
-    }
     private val actions = createActions()
     private val zoomState = mutableFloatStateOf(1.0f)
     private val touchVisualState = mutableStateOf<DisplayUiState.TouchVisualEvent?>(null)
 
+    private var focusHandle: AutoCloseable? = null
     private var appliedPrefs: DisplayPreferences.Snapshot? = null
     private var toastJob: Job? = null
     private var idleRevealJob: Job? = null
@@ -93,14 +68,14 @@ internal class DisplayController(
 
     fun start() {
         activity.lifecycle.addObserver(this)
-        inputClient.setDisplayActive(true)
-        startInputEventLoop()
-        startSurfaceObserver()
+        focusHandle = activity.addOnWindowFocusChangedListener { hasFocus ->
+            if (hasFocus && revealed) bars.enterImmersive()
+        }
+        observeClient()
         scope.launch {
             val loaded = prefs.snapshot.value ?: prefs.load()
             applyPreferences(loaded)
-            sessionClient.updateSafeInsets(inputClient.currentSafeInsets())
-            sessionClient.start(uiState.resolvedScale)
+            client.start()
             prefs.snapshot.filterNotNull().collect(::applyPreferences)
         }
     }
@@ -115,48 +90,27 @@ internal class DisplayController(
             touchVisualState = touchVisualState,
             suppressHud = suppressHud,
             transitionCovering = transitionCovering,
-            onCutoutInsetsChanged = ::forwardCutoutInsets,
-            onImeViewportChanged = ::forwardImeViewport,
-            onImeOcclusionChanged = ::forwardImeOcclusion,
+            onCutoutInsetsChanged = client::updateSafeInsets,
+            onImeViewportChanged = client.input::updateImeViewport,
+            onImeOcclusionChanged = client::setImeOcclusion,
             actions = actions,
         )
     }
 
     override fun onResume(owner: LifecycleOwner) {
         if (revealed) bars.enterImmersive()
-        clipboardSync.start()
-        sessionClient.reattachIfNeeded()
-    }
-
-    override fun onPause(owner: LifecycleOwner) = pauseInput()
-
-    fun onSurfaceDestroyed() {
-        sessionClient.detachSurfaceBlocking()
-    }
-
-    fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (hasFocus) {
-            if (revealed) bars.enterImmersive()
-        } else {
-            inputClient.releaseAll()
-        }
     }
 
     fun applyImmersiveBars() = bars.enterImmersive()
 
-    fun prepareExit() {
-        sessionClient.setImeOcclusion(0f)
-        inputClient.setDisplayActive(false)
-        inputClient.hideSoftKeyboard()
-    }
+    fun prepareExit() = client.prepareExit()
 
     fun close() {
         activity.lifecycle.removeObserver(this)
-        pauseInput()
-        inputClient.close()
-        sessionClient.close()
+        focusHandle?.close()
+        focusHandle = null
+        client.close()
         scope.coroutineContext.job.cancel()
-        applyKeepScreenOn(false)
         applyOrientation(DisplayPreferences.OrientationMode.AUTO)
     }
 
@@ -165,27 +119,28 @@ internal class DisplayController(
             uiState = uiState.copy(activePanel = DisplayUiState.ActivePanel.NONE)
             return
         }
-        if (uiState.keyboardOpen || uiState.imeVisible) {
-            setSoftKeyboardOpen(false)
+        val cs = uiState.client
+        if (cs.keyboardOpen || cs.imeVisible) {
+            client.setSoftKeyboardOpen(false)
             return
         }
-        if (!revealed || !uiState.isConnectedAndReady || !uiState.displayState.kmsActive) {
+        if (!revealed || !cs.isConnectedAndReady || !cs.display.kmsActive) {
             requestExit()
             return
         }
         val keyLabelRes = when (uiState.prefs.backKeyAction) {
             DisplayPreferences.BackKeyAction.ESC -> {
-                inputClient.sendKeyTap(EvdevKeys.KEY_ESC)
+                client.input.tapKey(EvdevKeys.KEY_ESC)
                 R.string.display_back_action_esc
             }
 
             DisplayPreferences.BackKeyAction.ALT_LEFT -> {
-                inputClient.sendKeyCombo(listOf(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_LEFT))
+                client.input.sendKeyCombo(EvdevKeys.KEY_LEFTALT, EvdevKeys.KEY_LEFT)
                 R.string.display_back_action_alt_left
             }
 
             DisplayPreferences.BackKeyAction.SUPER -> {
-                inputClient.sendKeyTap(EvdevKeys.KEY_LEFTMETA)
+                client.input.tapKey(EvdevKeys.KEY_LEFTMETA)
                 R.string.display_shortcut_overview
             }
         }
@@ -196,126 +151,45 @@ internal class DisplayController(
         }
     }
 
-    private fun startSurfaceObserver() {
+    private fun observeClient() {
         scope.launch {
-            surfaceFlow.collect { slot ->
-                if (slot == null) {
-                    sessionClient.onSurfaceDestroyed()
-                } else {
-                    val density = activity.resources.displayMetrics.density
-                    inputClient.setViewMetrics(slot.width, slot.height, density)
-                    if (sessionClient.onSurfaceAvailable(slot.surface, slot.width, slot.height)) {
-                        inputClient.resetViewport()
-                        zoomState.floatValue = 1.0f
-                    }
-                }
+            client.state.collect { next ->
+                uiState = uiState.copy(client = next)
+                updateRevealProgress(next)
             }
         }
-    }
-
-    private fun startInputEventLoop() {
         scope.launch {
-            inputClient.events().collect(::handleInputEvent)
+            client.zoom.collect { zoomState.floatValue = it }
         }
-    }
-
-    private fun handleInputEvent(event: DisplayInputEvent) {
-        when (event) {
-            is DisplayInputEvent.ViewportChanged -> {
-                sessionClient.setViewport(event.zoom, event.panX, event.panY)
-                zoomState.floatValue = event.zoom
-            }
-
-            DisplayInputEvent.ThreeFingerTap -> {
-                activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                setSoftKeyboardOpen(!uiState.keyboardOpen)
-            }
-
-            is DisplayInputEvent.Gesture -> {
-                val constant = when (event.feedback) {
-                    GestureFeedback.RIGHT_CLICK -> HapticFeedbackConstants.LONG_PRESS
-
-                    GestureFeedback.DRAG_LOCK_ON,
-                    GestureFeedback.DRAG_LOCK_OFF,
-                    GestureFeedback.THREE_FINGER_ACTION,
-                    -> HapticFeedbackConstants.VIRTUAL_KEY
-                }
-                activity.window.decorView.performHapticFeedback(constant)
-            }
-
-            is DisplayInputEvent.Visual -> {
+        scope.launch {
+            client.touchVisuals.collect { event ->
                 val id = visualSeq.incrementAndGet()
                 touchVisualState.value =
                     DisplayUiState.TouchVisualEvent(id, event.kind, event.x, event.y)
             }
-
-            is DisplayInputEvent.DragLockChanged -> {
-                uiState = uiState.copy(dragLocked = event.locked)
-            }
-
-            is DisplayInputEvent.StickyModifiersChanged -> {
-                uiState = uiState.copy(stickyModifiers = event.codes)
-            }
-
-            is DisplayInputEvent.OneShotRightClickChanged -> {
-                uiState = uiState.copy(oneShotRightClick = event.armed)
-            }
-
-            is DisplayInputEvent.SafeInsetsChanged -> {
-                sessionClient.updateSafeInsets(event.insets)
-            }
-
-            is DisplayInputEvent.SoftKeyboardVisibilityChanged -> {
-                val visible = event.visible
-                val nextKeyboard = when {
-                    uiState.imeVisible && !visible && uiState.keyboardOpen -> false
-                    visible && !uiState.keyboardOpen -> true
-                    else -> uiState.keyboardOpen
-                }
-                if (uiState.imeVisible != visible || uiState.keyboardOpen != nextKeyboard) {
-                    uiState = uiState.copy(imeVisible = visible, keyboardOpen = nextKeyboard)
-                }
-            }
         }
     }
 
-    private fun forwardCutoutInsets(insets: SafeInsets) {
-        sessionClient.updateSafeInsets(insets)
-    }
-
-    private fun forwardImeViewport(
-        occludedBottomPx: Int,
-        cutoutTopPx: Int,
-        hasCursorRect: Boolean,
-        cursorTopNorm: Float,
-        cursorBottomNorm: Float,
-    ) {
-        inputClient.updateImeViewport(
-            occludedBottomPx,
-            cutoutTopPx,
-            hasCursorRect,
-            cursorTopNorm,
-            cursorBottomNorm,
-            uiState.displayState.imeInsetsReserved,
-        )
-    }
-
-    private fun forwardImeOcclusion(bottomFraction: Float) {
-        sessionClient.setImeOcclusion(bottomFraction)
-    }
-
-    private fun setSoftKeyboardOpen(open: Boolean) {
-        uiState = uiState.copy(keyboardOpen = open)
-        if (open) {
-            inputClient.showSoftKeyboard()
-        } else {
-            inputClient.hideSoftKeyboard()
+    private fun updateRevealProgress(next: DisplayClient.State) {
+        if (revealed) return
+        val ds = next.display
+        if (next.unavailable || ds.firstFramePresented) {
+            triggerRevealOnce()
+        } else if (ds.ready && ds.surfaceAttached) {
+            if (!ds.kmsActive) {
+                if (idleRevealJob == null) {
+                    idleRevealJob = scope.launch {
+                        delay(IDLE_REVEAL_GRACE_MS)
+                        triggerRevealOnce()
+                    }
+                }
+            } else if (firstFrameTimeoutJob == null) {
+                firstFrameTimeoutJob = scope.launch {
+                    delay(FIRST_FRAME_REVEAL_TIMEOUT_MS)
+                    triggerRevealOnce()
+                }
+            }
         }
-    }
-
-    private fun pauseInput() {
-        clipboardSync.stop()
-        inputClient.releaseAll()
     }
 
     private fun applyPreferences(next: DisplayPreferences.Snapshot) {
@@ -327,19 +201,22 @@ internal class DisplayController(
             applyOrientation(next.orientation)
         }
         if (prev == null || prev.touchMode != next.touchMode) {
-            inputClient.setTouchMode(next.touchMode)
+            client.input.setTouchMode(next.touchMode)
         }
         if (prev == null || prev.sensitivity != next.sensitivity) {
-            inputClient.setSensitivity(next.sensitivity)
+            client.input.setSensitivity(next.sensitivity)
         }
         if (prev == null || prev.naturalScroll != next.naturalScroll) {
-            inputClient.setNaturalScroll(next.naturalScroll)
+            client.input.setNaturalScroll(next.naturalScroll)
         }
         if (prev == null || prev.multitouchLongPress != next.multitouchLongPress) {
-            inputClient.setMultitouchLongPress(next.multitouchLongPress)
+            client.input.setMultitouchLongPress(next.multitouchLongPress)
         }
-        if (prev != null && prev.scaleChoice != next.scaleChoice) {
-            sessionClient.updateScale(uiState.resolvedScale)
+        if (prev == null || prev.autoShowKeyboard != next.autoShowKeyboard) {
+            client.autoShowKeyboard = next.autoShowKeyboard
+        }
+        if (prev == null || prev.scaleChoice != next.scaleChoice) {
+            client.updateScale(uiState.resolvedScale)
         }
     }
 
@@ -358,17 +235,6 @@ internal class DisplayController(
         onReadyToReveal()
     }
 
-    private fun displayRefreshMhz(): Int {
-        val hz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity.display?.mode?.refreshRate ?: 60f
-        } else {
-            @Suppress("DEPRECATION") // Activity.display requires API 30.
-            val d = activity.windowManager.defaultDisplay
-            d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
-        }
-        return DisplayMetrics.refreshRateMilliHz(hz)
-    }
-
     private fun applyOrientation(mode: DisplayPreferences.OrientationMode) {
         activity.requestedOrientation = when (mode) {
             DisplayPreferences.OrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -381,11 +247,6 @@ internal class DisplayController(
         }
     }
 
-    private fun hasHardwareKeyboard(): Boolean =
-        activity.resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
-            activity.resources.configuration.hardKeyboardHidden ==
-            Configuration.HARDKEYBOARDHIDDEN_NO
-
     private fun showToast(text: String) {
         val id = toastSeq.incrementAndGet()
         uiState = uiState.copy(toast = DisplayUiState.ToastMessage(id, text))
@@ -393,78 +254,6 @@ internal class DisplayController(
         toastJob = scope.launch {
             delay(TOAST_DURATION_MS)
             if (uiState.toast?.id == id) uiState = uiState.copy(toast = null)
-        }
-    }
-
-    private fun createSessionCallbacks(): DisplaySessionClient.Callbacks =
-        object : DisplaySessionClient.Callbacks {
-            override fun onEndpointConnected(inputChannel: ParcelFileDescriptor?) {
-                if (inputChannel != null) {
-                    inputClient.attachInputChannel(inputChannel)
-                }
-                clipboardSync.pushAndroidClipboardToGuest(force = true)
-            }
-
-            override fun onEndpointDisconnected() {
-                inputClient.detachInputChannel()
-            }
-
-            override fun onStateChanged(state: DisplayState) {
-                val becameImeActive = state.imeActive && !uiState.displayState.imeActive
-                val becameImeInactive = !state.imeActive && uiState.displayState.imeActive
-                inputClient.setGuestImeState(state.imeActive, state.imeContentPurpose)
-                val autoShow =
-                    becameImeActive && uiState.prefs.autoShowKeyboard && !hasHardwareKeyboard()
-                val autoHide = becameImeInactive && uiState.prefs.autoShowKeyboard
-                if (autoShow) {
-                    setSoftKeyboardOpen(true)
-                } else if (autoHide) {
-                    setSoftKeyboardOpen(false)
-                }
-                applyKeepScreenOn(state.idleInhibited)
-                uiState = uiState.copy(
-                    displayState = state,
-                    hasAttachedOnce = uiState.hasAttachedOnce ||
-                        (state.ready && state.surfaceAttached),
-                )
-                if (state.firstFramePresented) {
-                    triggerRevealOnce()
-                } else if (state.ready && state.surfaceAttached && !revealed) {
-                    if (!state.kmsActive) {
-                        if (idleRevealJob == null) {
-                            idleRevealJob = scope.launch {
-                                delay(IDLE_REVEAL_GRACE_MS)
-                                triggerRevealOnce()
-                            }
-                        }
-                    } else if (firstFrameTimeoutJob == null) {
-                        firstFrameTimeoutJob = scope.launch {
-                            delay(FIRST_FRAME_REVEAL_TIMEOUT_MS)
-                            triggerRevealOnce()
-                        }
-                    }
-                }
-            }
-
-            override fun onUnavailable(reason: DisplaySessionClient.UnavailableReason?) {
-                uiState = uiState.copy(unavailableReason = reason)
-                if (reason != null) triggerRevealOnce()
-            }
-
-            override fun onClipboardChanged(mimeType: String, data: ByteArray) {
-                clipboardSync.onGuestClipboardChanged(mimeType, data)
-            }
-
-            override fun onManualImeToggle(show: Boolean) {
-                setSoftKeyboardOpen(show)
-            }
-        }
-
-    private fun applyKeepScreenOn(keepOn: Boolean) {
-        if (keepOn) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -495,17 +284,15 @@ internal class DisplayController(
             )
         }
 
-        override fun onToggleKeyboard() = setSoftKeyboardOpen(!uiState.keyboardOpen)
+        override fun onToggleKeyboard() = client.setSoftKeyboardOpen(!uiState.client.keyboardOpen)
 
-        override fun onHideKeyboard() = setSoftKeyboardOpen(false)
+        override fun onHideKeyboard() = client.setSoftKeyboardOpen(false)
 
         override fun onToggleOneShotRightClick() {
-            inputClient.setOneShotRightClick(!uiState.oneShotRightClick)
+            client.input.setOneShotRightClick(!uiState.client.oneShotRightClick)
         }
 
-        override fun onCancelOneShotRightClick() {
-            inputClient.setOneShotRightClick(false)
-        }
+        override fun onCancelOneShotRightClick() = client.input.setOneShotRightClick(false)
 
         override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.prefs.showVirtualMouse)
 
@@ -516,44 +303,42 @@ internal class DisplayController(
         override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) =
             prefs.setOrientation(mode)
 
-        override fun onToggleQuickZoom() = if (zoomState.floatValue > 1.02f) {
-            inputClient.resetViewport()
+        override fun onToggleQuickZoom() = if (client.zoom.value > 1.02f) {
+            client.input.resetViewport()
         } else {
-            inputClient.setViewportZoom(QUICK_ZOOM_LEVEL)
+            client.input.setViewportZoom(QUICK_ZOOM_LEVEL)
         }
 
-        override fun onSetZoom(zoom: Float) = inputClient.setViewportZoom(zoom)
+        override fun onSetZoom(zoom: Float) = client.input.setViewportZoom(zoom)
 
-        override fun onResetZoom() = inputClient.resetViewport()
+        override fun onResetZoom() = client.input.resetViewport()
 
         override fun onToggleDragLock() {
-            inputClient.toggleDragLock()
+            client.input.toggleDragLock()
         }
 
-        override fun onReleaseDragLock() = inputClient.setDragLock(false)
+        override fun onReleaseDragLock() = client.input.setDragLock(false)
 
         override fun onPasteClipboard() {
             scope.launch {
-                when (clipboardSync.syncAndroidClipboardToGuest(force = true)) {
-                    DisplayClipboardSync.SyncResult.EMPTY -> {
+                when (client.syncClipboardToGuest(force = true)) {
+                    DisplayClient.ClipboardSyncResult.EMPTY -> {
                         showToast(activity.getString(R.string.display_clipboard_empty))
                     }
 
-                    DisplayClipboardSync.SyncResult.TOO_LARGE -> {
+                    DisplayClient.ClipboardSyncResult.TOO_LARGE -> {
                         showToast(activity.getString(R.string.display_clipboard_too_large))
                     }
 
-                    DisplayClipboardSync.SyncResult.FAILED -> {
+                    DisplayClient.ClipboardSyncResult.FAILED -> {
                         showToast(activity.getString(R.string.display_clipboard_failed))
                     }
 
-                    DisplayClipboardSync.SyncResult.SYNCED,
-                    DisplayClipboardSync.SyncResult.UNCHANGED,
+                    DisplayClient.ClipboardSyncResult.SYNCED,
+                    DisplayClient.ClipboardSyncResult.UNCHANGED,
                     -> {
                         delay(CLIPBOARD_PASTE_SETTLE_MS)
-                        inputClient.sendKeyCombo(
-                            listOf(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V),
-                        )
+                        client.input.sendKeyCombo(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V)
                         showToast(activity.getString(R.string.display_clipboard_pasted))
                     }
                 }
@@ -580,18 +365,17 @@ internal class DisplayController(
             prefs.setBackKeyAction(action)
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
-            inputClient.setVirtualMouseButton(evdevButton, pressed)
+            client.input.setVirtualMouseButton(evdevButton, pressed)
 
-        override fun onVirtualScroll(deltaVHiRes: Int) = inputClient.sendScroll(deltaVHiRes, 0)
+        override fun onVirtualScroll(deltaVHiRes: Int) = client.input.scroll(deltaVHiRes)
 
-        override fun onSendKeyTap(evdevCode: Int) = inputClient.sendKeyTap(evdevCode)
+        override fun onSendKeyTap(evdevCode: Int) = client.input.tapKey(evdevCode)
 
         override fun onToggleStickyModifier(evdevCode: Int) {
-            inputClient.toggleStickyModifier(evdevCode)
+            client.input.toggleStickyModifier(evdevCode)
         }
 
-        override fun onSendCombo(vararg evdevCodes: Int) =
-            inputClient.sendKeyCombo(evdevCodes.toList())
+        override fun onSendCombo(vararg evdevCodes: Int) = client.input.sendKeyCombo(*evdevCodes)
 
         override fun onOrbPositionChanged(onRight: Boolean, yFraction: Float) =
             prefs.setOrbPosition(onRight, yFraction)
@@ -599,35 +383,9 @@ internal class DisplayController(
         override fun onMousePodPositionChanged(xFraction: Float, yFraction: Float) =
             prefs.setMousePodPosition(xFraction, yFraction)
 
-        override fun onRetryConnect() = sessionClient.retry()
+        override fun onRetryConnect() = client.retry()
 
         override fun onExit() = requestExit()
-    }
-
-    private fun bossConnector(bossClient: BossClient) = DisplaySessionClient.BossConnector {
-        val lease = bossClient.acquire(startForeground = false)
-        object : DisplaySessionClient.BossLease {
-            override val state = lease.state.map { state ->
-                when (state) {
-                    BossClient.State.Disconnected -> DisplaySessionClient.BossState.Disconnected
-
-                    BossClient.State.Connecting -> DisplaySessionClient.BossState.Connecting
-
-                    BossClient.State.Reconnecting -> DisplaySessionClient.BossState.Reconnecting
-
-                    is BossClient.State.Connected ->
-                        DisplaySessionClient.BossState.Connected(state.boss)
-
-                    is BossClient.State.Failed -> DisplaySessionClient.BossState.Failed(
-                        bindingDied = state.failure == BossClient.Failure.BINDING_DIED,
-                    )
-                }
-            }
-
-            override fun retry() = lease.retry()
-
-            override fun close() = lease.close()
-        }
     }
 
     private companion object {

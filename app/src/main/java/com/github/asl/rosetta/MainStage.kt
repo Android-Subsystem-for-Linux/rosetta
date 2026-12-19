@@ -1,11 +1,9 @@
 package com.github.asl.rosetta
 
 import android.content.res.Configuration
-import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -29,47 +27,45 @@ import com.github.asl.rosetta.display.DisplayScreen
 import com.github.asl.rosetta.display.DisplayTransitionHost
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import com.github.asl.sys.display.client.DisplayActivity
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
-import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
- * Activity-scoped root coordinator owning the three-layer `GameActivity` view hierarchy
- * (`mSurfaceView` → persistent WebView `FrameLayout` → transparent Compose overlay), lifecycle
- * cleanup, and routing between Dashboard and full-screen KMS Display.
+ * Activity-scoped root coordinator owning the three-layer [DisplayActivity] view hierarchy
+ * (native display surface → persistent WebView `FrameLayout` → transparent Compose overlay),
+ * lifecycle cleanup, and routing between Dashboard and full-screen KMS Display.
  */
 @ActivityScoped
 class MainStage @Inject constructor(
-    private val activity: ComponentActivity,
+    private val activity: DisplayActivity,
     private val host: DashboardHost,
     private val dashboard: DashboardScreen,
     private val snapshot: DashboardSnapshot,
     private val bars: WindowSystemBars,
     private val transitions: DisplayTransitionHost,
 ) : DefaultLifecycleObserver {
-    private val surfaceFlow = MutableStateFlow<DisplayController.SurfaceSlot?>(null)
     private var model: MainViewModel? = null
-    private var gameSurface: View? = null
     private var dashboardContainer: FrameLayout? = null
     private var activeDisplay: DisplayController? = null
     private var devToolsRegistration: AutoCloseable? = null
 
     val isDashboardReady: Boolean get() = host.isReady
 
-    fun attach(root: FrameLayout, gameSurface: View?, model: MainViewModel, splash: SplashScreen) {
+    fun attach(model: MainViewModel, splash: SplashScreen) {
         this.model = model
-        this.gameSurface = gameSurface
         bars.enableTransparentEdgeToEdge()
         dashboard.start(model = model, splash = splash, onRequestOpenDisplay = ::openDisplay)
         activity.lifecycle.addObserver(this)
 
+        val root = activity.displayRoot
         val fill = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        // Layer 1 (above GameActivity's mSurfaceView): permanently mounted WebView host so Display
+        // Layer 1 (above DisplayActivity's surface): permanently mounted WebView host so Display
         // enter/exit never detaches or reloads Dashboard, and View.INVISIBLE lets unconsumed
-        // ComposeView touches fall straight through to mSurfaceView -> Rust InputEngine.
+        // ComposeView touches fall straight through to the native display input engine.
         val webContainer = FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(fill)
         }
@@ -83,7 +79,7 @@ class MainStage @Inject constructor(
             setContent { Content(model, webContainer) }
         }
         root.addView(compose)
-        setSurfaceActive(model.display.value != null)
+        activity.isDisplaySurfaceActive = model.display.value != null
         devToolsRegistration?.close()
         devToolsRegistration = DevToolsExtensions.register(
             context = activity,
@@ -100,7 +96,6 @@ class MainStage @Inject constructor(
         host.setPaused(false)
         dashboardContainer?.let(host::detachContainer)
         dashboardContainer = null
-        gameSurface = null
         activeDisplay = null
     }
 
@@ -111,7 +106,7 @@ class MainStage @Inject constructor(
             val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
             val surface = host.surfaceState.value
             transitions.dispose()
-            setSurfaceActive(true)
+            activity.isDisplaySurfaceActive = true
             vm.openDisplay(id, containerName.trim(), surface.dark, surface.oled)
         }
 
@@ -121,7 +116,7 @@ class MainStage @Inject constructor(
             if (vm.display.value != null) {
                 activeDisplay?.prepareExit()
                 vm.closeDisplay()
-                setSurfaceActive(false)
+                activity.isDisplaySurfaceActive = false
                 bars.applyDashboardBars(host.surfaceState.value.dark)
             }
         }
@@ -139,21 +134,9 @@ class MainStage @Inject constructor(
     }
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
-        activeDisplay?.onWindowFocusChanged(hasFocus)
         if (hasFocus && model?.display?.value == null && !transitions.isBusy) {
             dashboard.syncSystemBars()
         }
-    }
-
-    fun onSurfaceAvailable(surface: Surface, width: Int, height: Int) {
-        if (width > 0 && height > 0) {
-            surfaceFlow.value = DisplayController.SurfaceSlot(surface, width, height)
-        }
-    }
-
-    fun onSurfaceDestroyed() {
-        activeDisplay?.onSurfaceDestroyed()
-        surfaceFlow.value = null
     }
 
     @Composable
@@ -182,7 +165,6 @@ class MainStage @Inject constructor(
                     DisplayScreen.Route(
                         activity = activity,
                         bars = bars,
-                        surfaceFlow = surfaceFlow,
                         target = target,
                         model = model,
                         suppressHud = transitions.isExiting,
@@ -206,7 +188,7 @@ class MainStage @Inject constructor(
         val vm = model ?: return
         if (vm.display.value != null) return
         transitions.enter(dark = dark, oled = oled) {
-            setSurfaceActive(true)
+            activity.isDisplaySurfaceActive = true
             vm.openDisplay(containerId, containerName, dark, oled)
         }
     }
@@ -226,20 +208,8 @@ class MainStage @Inject constructor(
             },
             onCommitClose = {
                 vm.closeDisplay()
-                setSurfaceActive(false)
+                activity.isDisplaySurfaceActive = false
             },
         )
-    }
-
-    private fun setSurfaceActive(active: Boolean) {
-        val surface = gameSurface ?: return
-        surface.visibility = if (active) View.VISIBLE else View.INVISIBLE
-        surface.isFocusable = active
-        surface.isFocusableInTouchMode = active
-        if (active) {
-            surface.requestFocus()
-        } else {
-            surface.clearFocus()
-        }
     }
 }

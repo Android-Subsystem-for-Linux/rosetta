@@ -2,34 +2,22 @@ package com.github.asl.rosetta
 
 import android.content.res.Configuration
 import android.os.Bundle
-import android.view.SurfaceHolder
 import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import com.google.androidgamesdk.GameActivity
+import com.github.asl.sys.display.client.DisplayActivity
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class MainActivity : GameActivity() {
+class MainActivity : DisplayActivity() {
     @Inject lateinit var stage: MainStage
 
     private val model by viewModels<MainViewModel>()
 
-    override fun onSetUpWindow() {
-        // Omit GameActivity's default window.setFormat(PixelFormat.RGB_565) so Dashboard WebView
-        // and Compose gradients retain full 32-bit RGBA_8888 fidelity (soft input mode is already
-        // declared in AndroidManifest.xml).
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        stage.attach(
-            root = findViewById(contentViewId),
-            gameSurface = mSurfaceView,
-            model = model,
-            splash = splash,
-        )
+        stage.attach(model = model, splash = splash)
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
@@ -45,21 +33,5 @@ class MainActivity : GameActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         stage.onWindowFocusChanged(hasFocus)
-    }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        super.surfaceCreated(holder)
-        val frame = holder.surfaceFrame
-        stage.onSurfaceAvailable(holder.surface, frame.width(), frame.height())
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        super.surfaceChanged(holder, format, width, height)
-        stage.onSurfaceAvailable(holder.surface, width, height)
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        stage.onSurfaceDestroyed()
-        super.surfaceDestroyed(holder)
     }
 }

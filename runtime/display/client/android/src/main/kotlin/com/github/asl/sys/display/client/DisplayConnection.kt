@@ -1,7 +1,7 @@
 package com.github.asl.sys.display.client
 
-import android.content.Context
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -10,11 +10,13 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import androidx.lifecycle.lifecycleScope
 import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
+import com.github.asl.process.BossClient
 import com.github.asl.sys.display.DisplayControl
 import com.github.asl.sys.display.DisplayControlBinder
 import com.github.asl.sys.display.DisplayMetrics
@@ -26,71 +28,23 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Manages the `Boss` lease, `display:<containerId>` endpoint discovery, generation-guarded surface
- * attach/detach, `SOCK_SEQPACKET` input channel opening, and [DisplayControl] IPC for a display
- * client session.
+ * Manages the shared [BossClient] lease, `display:<containerId>` endpoint discovery,
+ * generation-guarded surface attach/detach, `SOCK_SEQPACKET` input channel opening, and
+ * [DisplayControl] IPC for [DisplayClient].
  */
-class DisplaySessionClient(
-    private val context: Context,
-    private val bossConnector: BossConnector,
+internal class DisplayConnection(
+    private val activity: DisplayActivity,
+    private val bossClient: BossClient,
     private val scope: CoroutineScope,
-    private val cleanupScope: CoroutineScope,
     private val containerId: String,
-    private val refreshMhzProvider: () -> Int,
-    private val callbacks: Callbacks,
+    initialScale: Float,
+    private val client: DisplayClient,
 ) : AutoCloseable {
-    fun interface BossConnector {
-        fun acquire(): BossLease
-    }
-
-    interface BossLease : AutoCloseable {
-        val state: Flow<BossState>
-
-        fun retry()
-    }
-
-    sealed interface BossState {
-        data object Disconnected : BossState
-
-        data object Connecting : BossState
-
-        data object Reconnecting : BossState
-
-        data class Connected(val boss: Boss) : BossState
-
-        data class Failed(val bindingDied: Boolean) : BossState
-    }
-
-    enum class UnavailableReason {
-        BIND_FAILED,
-        NOT_FOUND,
-        DISCONNECTED,
-    }
-
-    interface Callbacks {
-        /**
-         * Invoked once connected to the display employee. If [inputChannel] is non-null, ownership
-         * transfers to the callee (which must attach or close it).
-         */
-        fun onEndpointConnected(inputChannel: ParcelFileDescriptor?)
-
-        fun onEndpointDisconnected()
-
-        fun onStateChanged(state: DisplayState)
-
-        fun onUnavailable(reason: UnavailableReason?)
-
-        fun onClipboardChanged(mimeType: String, data: ByteArray)
-
-        fun onManualImeToggle(show: Boolean)
-    }
-
     private sealed interface ConnectionPhase {
         data object Disconnected : ConnectionPhase
 
@@ -113,7 +67,7 @@ class DisplaySessionClient(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private val displayManager = activity.getSystemService(DisplayManager::class.java)
     private var displayListenerRegistered = false
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -124,7 +78,7 @@ class DisplaySessionClient(
             if (displayId != Display.DEFAULT_DISPLAY) return
             val current = surfaceAttachment ?: return
             if (current.width <= 0 || current.height <= 0) return
-            val refreshMhz = refreshMhzProvider()
+            val refreshMhz = displayRefreshMhz()
             val (physW, physH) = physicalSizeMm(current.width, current.height)
             send { it.updateDisplayMetrics(refreshMhz, physW, physH) }
         }
@@ -133,12 +87,12 @@ class DisplaySessionClient(
     @Volatile
     private var connectionPhase: ConnectionPhase = ConnectionPhase.Disconnected
 
-    private var bossLease: BossLease? = null
+    private var bossLease: BossClient.Lease? = null
     private var bossObserveJob: Job? = null
     private var connectJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
-    private var currentScale = 2.0f
-    private var lastSafeInsets = SafeInsets()
+    private var currentScale = initialScale
+    private var lastSafeInsets = SafeInsets(0, 0, 0, 0)
 
     private val endpoint: DisplayControl?
         get() = (connectionPhase as? ConnectionPhase.Connected)?.endpoint
@@ -146,21 +100,20 @@ class DisplaySessionClient(
     private val listener = DisplaySessionListenerBinder.bind(
         object : DisplaySessionListener {
             override fun onStateChanged(state: DisplayState) {
-                scope.launch { callbacks.onStateChanged(state) }
+                scope.launch { client.onDisplayStateChanged(state) }
             }
 
             override fun onClipboardChanged(mimeType: String, data: ByteArray) {
-                scope.launch { callbacks.onClipboardChanged(mimeType, data) }
+                scope.launch { client.onGuestClipboardChanged(mimeType, data) }
             }
 
             override fun onManualImeToggle(show: Boolean) {
-                scope.launch { callbacks.onManualImeToggle(show) }
+                scope.launch { client.onManualImeToggle(show) }
             }
         },
     )
 
-    fun start(initialScale: Float) {
-        currentScale = initialScale
+    fun start() {
         if (!displayListenerRegistered && displayManager != null) {
             displayManager.registerDisplayListener(displayListener, mainHandler)
             displayListenerRegistered = true
@@ -250,13 +203,10 @@ class DisplaySessionClient(
         send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
-    fun setViewport(zoom: Float, panX: Float, panY: Float) {
+    fun setViewport(zoom: Float, panX: Float, panY: Float) =
         send { it.setViewport(zoom, panX, panY) }
-    }
 
-    fun setImeOcclusion(bottomFraction: Float) {
-        send { it.setImeOcclusion(bottomFraction) }
-    }
+    fun setImeOcclusion(bottomFraction: Float) = send { it.setImeOcclusion(bottomFraction) }
 
     suspend fun setClipboard(mimeType: String, data: ByteArray): Boolean {
         val target = endpoint ?: return false
@@ -293,7 +243,7 @@ class DisplaySessionClient(
 
     private fun bindBoss() {
         if (bossLease != null) return
-        val lease = bossConnector.acquire()
+        val lease = bossClient.acquire(startForeground = false)
         bossLease = lease
         connectionPhase = ConnectionPhase.Binding
         bossObserveJob = scope.launch {
@@ -301,34 +251,34 @@ class DisplaySessionClient(
         }
     }
 
-    private fun handleBossState(state: BossState) {
+    private fun handleBossState(state: BossClient.State) {
         when (state) {
-            BossState.Connecting -> if (connectionPhase is ConnectionPhase.Disconnected) {
+            BossClient.State.Connecting -> if (connectionPhase is ConnectionPhase.Disconnected) {
                 connectionPhase = ConnectionPhase.Binding
             }
 
-            is BossState.Connected -> {
+            is BossClient.State.Connected -> {
                 detachEndpoint(nextPhase = ConnectionPhase.Bound(state.boss))
                 discover(state.boss)
             }
 
-            BossState.Disconnected -> resetBoss(ConnectionPhase.Disconnected, null)
+            BossClient.State.Disconnected -> resetBoss(ConnectionPhase.Disconnected, null)
 
-            BossState.Reconnecting ->
-                resetBoss(ConnectionPhase.Binding, UnavailableReason.DISCONNECTED)
+            BossClient.State.Reconnecting ->
+                resetBoss(ConnectionPhase.Binding, DisplayClient.UnavailableReason.DISCONNECTED)
 
-            is BossState.Failed -> resetBoss(
+            is BossClient.State.Failed -> resetBoss(
                 ConnectionPhase.Disconnected,
-                if (state.bindingDied) {
-                    UnavailableReason.DISCONNECTED
+                if (state.failure == BossClient.Failure.BINDING_DIED) {
+                    DisplayClient.UnavailableReason.DISCONNECTED
                 } else {
-                    UnavailableReason.BIND_FAILED
+                    DisplayClient.UnavailableReason.BIND_FAILED
                 },
             )
         }
     }
 
-    private fun resetBoss(nextPhase: ConnectionPhase, reason: UnavailableReason?) {
+    private fun resetBoss(nextPhase: ConnectionPhase, reason: DisplayClient.UnavailableReason?) {
         connectJob?.cancel()
         connectJob = null
         detachEndpoint(nextPhase = nextPhase, notifyUnavailable = reason)
@@ -336,12 +286,12 @@ class DisplaySessionClient(
 
     private fun discover(boss: Boss) {
         connectJob?.cancel()
-        callbacks.onUnavailable(null)
+        client.onUnavailableChanged(null)
         connectJob = scope.launch {
             val found = findDisplayWithRetry(boss)
             if (found == null) {
                 if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
-                    callbacks.onUnavailable(UnavailableReason.NOT_FOUND)
+                    client.onUnavailableChanged(DisplayClient.UnavailableReason.NOT_FOUND)
                 }
                 return@launch
             }
@@ -362,7 +312,7 @@ class DisplaySessionClient(
                         Log.w(TAG, "Display endpoint process died for container=$containerId")
                         detachEndpoint(
                             nextPhase = ConnectionPhase.Bound(active.boss),
-                            notifyUnavailable = UnavailableReason.DISCONNECTED,
+                            notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
                         )
                     }
                 }
@@ -390,18 +340,18 @@ class DisplaySessionClient(
             if ((connectionPhase as? ConnectionPhase.Connected)?.endpoint !== found) {
                 return
             }
-            callbacks.onStateChanged(initialState)
+            client.onDisplayStateChanged(initialState)
             val channel = pfd
             pfd = null
             handedOff = true
-            callbacks.onEndpointConnected(channel)
-            callbacks.onUnavailable(null)
+            client.onConnectionAttached(channel)
+            client.onUnavailableChanged(null)
             attachCurrentSurface()
         } catch (error: RemoteException) {
             Log.w(TAG, "Display endpoint disconnected during attach", error)
             detachEndpoint(
                 nextPhase = ConnectionPhase.Bound(boss),
-                notifyUnavailable = UnavailableReason.DISCONNECTED,
+                notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
             )
         } finally {
             if (!handedOff) {
@@ -432,25 +382,25 @@ class DisplaySessionClient(
 
     private fun detachEndpoint(
         nextPhase: ConnectionPhase,
-        notifyUnavailable: UnavailableReason? = null,
+        notifyUnavailable: DisplayClient.UnavailableReason? = null,
     ) {
         val previous = connectionPhase
         connectionPhase = nextPhase
         val connected = previous as? ConnectionPhase.Connected
         if (connected != null) {
             connected.deathHandle.close()
-            callbacks.onEndpointDisconnected()
+            client.onConnectionDetached()
             runCatching { connected.endpoint.unregisterListener(listener) }.onFailure {}
             val currentSurface = surfaceAttachment
             if (currentSurface != null && currentSurface.generation != NO_GENERATION) {
                 surfaceAttachment = currentSurface.copy(generation = NO_GENERATION)
-                cleanupScope.launch {
+                activity.lifecycleScope.launch {
                     detachRemoteSurface(connected.endpoint, currentSurface.generation)
                 }
             }
         }
         if (notifyUnavailable != null) {
-            callbacks.onUnavailable(notifyUnavailable)
+            client.onUnavailableChanged(notifyUnavailable)
         }
     }
 
@@ -470,7 +420,7 @@ class DisplaySessionClient(
         if (!current.surface.isValid || current.width <= 0 || current.height <= 0) return
         val gen = surfaceGeneration.incrementAndGet()
         surfaceAttachment = current.copy(generation = gen)
-        val refreshMhz = refreshMhzProvider()
+        val refreshMhz = displayRefreshMhz()
         val scale = currentScale
         val (physW, physH) = physicalSizeMm(current.width, current.height)
         scope.launch {
@@ -491,11 +441,22 @@ class DisplaySessionClient(
         }
     }
 
+    private fun displayRefreshMhz(): Int {
+        val hz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display?.mode?.refreshRate ?: 60f
+        } else {
+            @Suppress("DEPRECATION") // Activity.display requires API 30.
+            val d = activity.windowManager.defaultDisplay
+            d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
+        }
+        return DisplayMetrics.refreshRateMilliHz(hz)
+    }
+
     private fun physicalSizeMm(widthPx: Int, heightPx: Int): Pair<Int, Int> =
-        DisplayMetrics.physicalSizeMm(widthPx, heightPx, context.resources.displayMetrics)
+        DisplayMetrics.physicalSizeMm(widthPx, heightPx, activity.resources.displayMetrics)
 
     private companion object {
-        const val TAG = "DisplaySessionClient"
+        const val TAG = "DisplayConnection"
         const val NO_GENERATION = -1L
         const val DISCOVERY_ATTEMPTS = 80
         val DISCOVERY_POLL = 100.milliseconds

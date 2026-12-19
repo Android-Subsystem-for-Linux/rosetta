@@ -115,7 +115,7 @@ internal object DisplayShortcutsSheet {
             ) {
                 when (selectedTab) {
                     0 -> CombosGrid(actions)
-                    1 -> NavPad(state.stickyModifiers, actions)
+                    1 -> NavPad(state.client.stickyModifiers, actions)
                     else -> FunctionGrid(actions)
                 }
             }
