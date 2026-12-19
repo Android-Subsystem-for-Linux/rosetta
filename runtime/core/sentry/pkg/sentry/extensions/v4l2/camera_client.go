@@ -3,12 +3,27 @@
 package v4l2
 
 import (
-	"bytes"
 	stdcontext "context"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/godbus/dbus/v5"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+)
+
+const (
+	cameraObjectPath = dbus.ObjectPath("/dev/asl/Camera")
+
+	camFacingBack         uint32 = 0
+	camFacingFront        uint32 = 1
+	camFacingExternal     uint32 = 2
+	camPixfmtNV12         uint32 = 1
+	camPixfmtYU12         uint32 = 2
+	camPixfmtYUYV         uint32 = 3
+	camStreamModeCPUMemfd uint32 = 0
+	camStreamModeHWAhb    uint32 = 1
+	camCapFlagHWZeroCopy  uint32 = 1 << 0
 )
 
 // CameraSize describes one discrete camera capture resolution and its max FPS.
@@ -18,7 +33,7 @@ type CameraSize struct {
 	MaxFPS uint32
 }
 
-// CameraInfo caches static metadata returned by CameraTrade's CAM_CMD_LIST_CAMERAS
+// CameraInfo caches static metadata returned by CameraTrade's ListCameras
 // so open/QUERYCAP/ENUM_FMT/S_FMT require zero host camera open.
 type CameraInfo struct {
 	CameraIndex        uint32
@@ -63,8 +78,10 @@ type cameraEventSink interface {
 }
 
 type cameraClient struct {
-	conn *hostdev.SeqpacketClient
-	sink cameraEventSink
+	conn    *dbus.Conn
+	proxy   *Camera1
+	sink    cameraEventSink
+	closing atomic.Bool
 }
 
 func dialCameraClient(
@@ -74,25 +91,33 @@ func dialCameraClient(
 	broker *hostdev.AhbBroker,
 	sink cameraEventSink,
 ) (*cameraClient, error) {
-	c := &cameraClient{sink: sink}
-	var onHealed func()
-	if broker != nil {
-		onHealed = func() { broker.InvalidateKey(cameraProducerKey(socketPath)) }
-	}
-	conn, err := dialWithSelfHeal(ctx, socketPath, ensureHost, onHealed, hostdev.SeqpacketConfig{
-		MaxRecvSize: 8192,
-		MaxRecvFDs:  4,
-		OnMessage:   c.onMessage,
-		OnDisconnect: func(unexpected bool) {
-			if unexpected && c.sink != nil {
-				c.sink.onCameraError(linuxerr.EPIPE)
+	var heal hostdev.EnsureHostFunc
+	if ensureHost != nil {
+		heal = func(hctx stdcontext.Context) error {
+			if err := ensureHost(hctx); err != nil {
+				return err
 			}
-		},
-	})
-	if err != nil {
-		return nil, err
+			if broker != nil {
+				broker.InvalidateKey(cameraProducerKey(socketPath))
+			}
+			return nil
+		}
 	}
-	c.conn = conn
+	conn, err := hostdev.DialP2pDbus(stdcontext.Background(), socketPath, heal)
+	if err != nil {
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	_ = ctx
+	c := &cameraClient{
+		conn:  conn,
+		proxy: NewCamera1(conn.Object(InterfaceCamera1, cameraObjectPath)),
+		sink:  sink,
+	}
+	if sink != nil {
+		sigCh := make(chan *dbus.Signal, 32)
+		conn.Signal(sigCh)
+		go c.signalLoop(sigCh)
+	}
 	return c, nil
 }
 
@@ -106,116 +131,78 @@ func ProbeCameras(ctx stdcontext.Context, socketPath string, ensureHost EnsureHo
 	return client.listCameras()
 }
 
-func (c *cameraClient) close() { c.conn.Close() }
-
-func (c *cameraClient) call(payload []byte, fds ...int) (hostdev.SeqpacketReply, error) {
-	return c.conn.Call(payload, camOffSeq, fds...)
+func (c *cameraClient) close() {
+	c.closing.Store(true)
+	_ = c.conn.Close()
 }
 
-func (c *cameraClient) onMessage(sc *hostdev.SeqpacketClient, msg []byte, fds []int) {
-	if len(msg) < camMsgHdrSize {
-		hostdev.CloseFDs(fds)
-		return
-	}
-	opcode := u32At(msg, camOffOpcode)
-	switch opcode {
-	case camRespOK, camRespCameras, camRespPeerID, camRespLease:
-		sc.DeliverReply(u32At(msg, camOffSeq), msg, fds, nil)
-	case camEvtFrameReady:
-		c.dispatchFrameReady(msg, fds)
-	case camEvtError:
-		hostdev.CloseFDs(fds)
-		if c.sink != nil && len(msg) >= camEvtErrorSize {
-			err := errnoToError(int32(u32At(msg, camEvtErrOffErrno)))
-			if err == nil {
-				err = linuxerr.EIO
+func (c *cameraClient) signalLoop(sigCh <-chan *dbus.Signal) {
+	for sig := range sigCh {
+		parsed, err := LookupSignal(sig)
+		if err != nil {
+			continue
+		}
+		switch ev := parsed.(type) {
+		case *Camera1FrameReadySignal:
+			fenceFD, ferr := hostdev.TakeOptUnixFD(ev.Body.Fence)
+			if ferr != nil {
+				continue
 			}
+			c.sink.onFrameReady(camFrameReadyEvent{
+				slotIndex:   ev.Body.SlotIndex,
+				bytesUsed:   ev.Body.BytesUsed,
+				width:       ev.Body.Width,
+				height:      ev.Body.Height,
+				strideY:     ev.Body.StrideY,
+				strideUV:    ev.Body.StrideUv,
+				uvOffset:    ev.Body.UvOffset,
+				sequence:    ev.Body.Sequence,
+				timestampNs: ev.Body.TimestampNs,
+				poolID:      ev.Body.PoolId,
+				bufID:       ev.Body.BufId,
+				generation:  ev.Body.Generation,
+				fenceFD:     fenceFD,
+			})
+		case *Camera1StreamErrorSignal:
+			err := hostdev.DbusErrToLinux(dbus.Error{Name: ev.Body.ErrorName}, linuxerr.EIO)
 			c.sink.onCameraError(err)
 		}
-	default:
-		hostdev.CloseFDs(fds)
 	}
-}
-
-func (c *cameraClient) dispatchFrameReady(msg []byte, fds []int) {
-	if c.sink == nil || len(msg) < camEvtFrameReadySize {
-		hostdev.CloseFDs(fds)
-		return
+	if !c.closing.Load() && c.sink != nil {
+		c.sink.onCameraError(linuxerr.EPIPE)
 	}
-	fenceFD := -1
-	if u32At(msg, camEvtFrameOffHasFence) != 0 && len(fds) >= 1 {
-		fenceFD = fds[0]
-		hostdev.CloseFDs(fds[1:])
-	} else {
-		hostdev.CloseFDs(fds)
-	}
-	c.sink.onFrameReady(camFrameReadyEvent{
-		slotIndex:   u32At(msg, camEvtFrameOffSlotIndex),
-		bytesUsed:   u32At(msg, camEvtFrameOffBytesUsed),
-		width:       u32At(msg, camEvtFrameOffWidth),
-		height:      u32At(msg, camEvtFrameOffHeight),
-		strideY:     u32At(msg, camEvtFrameOffStrideY),
-		strideUV:    u32At(msg, camEvtFrameOffStrideUV),
-		uvOffset:    u32At(msg, camEvtFrameOffUVOffset),
-		sequence:    u32At(msg, camEvtFrameOffSequence),
-		timestampNs: i64At(msg, camEvtFrameOffTimestampNs),
-		poolID:      u64At(msg, camEvtFrameOffPoolID),
-		bufID:       u64At(msg, camEvtFrameOffBufID),
-		generation:  u64At(msg, camEvtFrameOffGeneration),
-		fenceFD:     fenceFD,
-	})
 }
 
 func (c *cameraClient) listCameras() ([]CameraInfo, error) {
-	var req [camMsgHdrSize]byte
-	put32(req[:], camOffOpcode, camCmdListCameras)
-	rep, err := c.call(req[:])
+	raw, err := c.proxy.ListCameras(stdcontext.Background())
 	if err != nil {
-		return nil, err
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < camRespListHdrSize || u32At(rep.Data, camOffOpcode) != camRespCameras {
-		return nil, linuxerr.EIO
-	}
-	count := int(u32At(rep.Data, camRespListOffCount))
-	if len(rep.Data) < camRespListHdrSize+count*camDeviceInfoSize {
-		return nil, linuxerr.EIO
-	}
-	out := make([]CameraInfo, 0, count)
-	for i := range count {
-		off := camRespListHdrSize + i*camDeviceInfoSize
-		rawName := rep.Data[off+camDevOffName : off+camDevOffName+camNameLen]
-		if nul := bytes.IndexByte(rawName, 0); nul >= 0 {
-			rawName = rawName[:nul]
-		}
-		name := string(rawName)
-		camIdx := u32At(rep.Data, off+camDevOffCameraIndex)
+	out := make([]CameraInfo, 0, len(raw))
+	for _, dev := range raw {
+		name := dev.V8
 		if name == "" {
-			name = fmt.Sprintf("ASL Camera %d", camIdx)
+			name = fmt.Sprintf("ASL Camera %d", dev.V0)
 		}
-		numSizes := min(int(u32At(rep.Data, off+camDevOffNumSizes)), camMaxSizes)
-		sizes := make([]CameraSize, 0, numSizes)
-		for j := range numSizes {
-			soff := off + camDevOffSizes + j*camSizeWireSize
-			w := u32At(rep.Data, soff+camSizeOffWidth)
-			h := u32At(rep.Data, soff+camSizeOffHeight)
-			fps := u32At(rep.Data, soff+camSizeOffMaxFPS)
-			if w > 0 && h > 0 {
+		sizes := make([]CameraSize, 0, len(dev.V9))
+		for _, sz := range dev.V9 {
+			if sz.V0 > 0 && sz.V1 > 0 {
+				fps := sz.V2
 				if fps == 0 {
 					fps = 30
 				}
-				sizes = append(sizes, CameraSize{Width: w, Height: h, MaxFPS: fps})
+				sizes = append(sizes, CameraSize{Width: sz.V0, Height: sz.V1, MaxFPS: fps})
 			}
 		}
 		out = append(out, CameraInfo{
-			CameraIndex:        camIdx,
-			Facing:             u32At(rep.Data, off+camDevOffFacing),
-			SensorOrientation:  u32At(rep.Data, off+camDevOffOrientation),
-			MaxWidth:           u32At(rep.Data, off+camDevOffMaxWidth),
-			MaxHeight:          u32At(rep.Data, off+camDevOffMaxHeight),
-			MinWidth:           u32At(rep.Data, off+camDevOffMinWidth),
-			MinHeight:          u32At(rep.Data, off+camDevOffMinHeight),
-			SupportsHWZeroCopy: u32At(rep.Data, off+camDevOffFlags)&camCapFlagHWZeroCopy != 0,
+			CameraIndex:        dev.V0,
+			Facing:             dev.V1,
+			SensorOrientation:  dev.V2,
+			MaxWidth:           dev.V3,
+			MaxHeight:          dev.V4,
+			MinWidth:           dev.V5,
+			MinHeight:          dev.V6,
+			SupportsHWZeroCopy: dev.V7&camCapFlagHWZeroCopy != 0,
 			Name:               name,
 			Sizes:              sizes,
 		})
@@ -234,89 +221,72 @@ type camStartParams struct {
 }
 
 func (c *cameraClient) startStream(p camStartParams) error {
-	var req [camStartStreamReqSize]byte
-	put32(req[:], camOffOpcode, camCmdStartStream)
-	put32(req[:], camStartOffCameraIndex, p.cameraIndex)
-	put32(req[:], camStartOffMode, p.mode)
-	put32(req[:], camStartOffPixfmt, p.pixfmt)
-	put32(req[:], camStartOffWidth, p.width)
-	put32(req[:], camStartOffHeight, p.height)
-	put32(req[:], camStartOffFPS, p.fps)
-	put32(req[:], camStartOffNumSlots, p.numSlots)
-	return c.callOK(req[:])
+	err := c.proxy.StartStream(
+		stdcontext.Background(),
+		p.cameraIndex,
+		p.mode,
+		p.pixfmt,
+		p.width,
+		p.height,
+		p.fps,
+		p.numSlots,
+	)
+	if err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *cameraClient) registerSlot(slotIndex, size uint32, memfd int) error {
-	var req [camRegisterSlotReqSize]byte
-	put32(req[:], camOffOpcode, camCmdRegisterSlot)
-	put32(req[:], camRegSlotOffIndex, slotIndex)
-	put32(req[:], camRegSlotOffSize, size)
-	return c.callOK(req[:], memfd)
+	err := c.proxy.RegisterSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd))
+	if err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *cameraClient) queueSlot(slotIndex uint32) error {
-	var req [camSlotReqSize]byte
-	put32(req[:], camOffOpcode, camCmdQueueSlot)
-	put32(req[:], camSlotOffIndex, slotIndex)
-	return c.conn.Send(req[:])
+	err := c.proxy.QueueSlot(stdcontext.Background(), slotIndex)
+	if err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
 }
 
 func (c *cameraClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
-	var req [camMsgHdrSize]byte
-	put32(req[:], camOffOpcode, camCmdAttachAhbConsumer)
-	rep, err := c.call(req[:], ctrlFD, sideFD)
+	peerID, err := c.proxy.AttachAhbConsumer(
+		stdcontext.Background(),
+		dbus.UnixFD(ctrlFD),
+		dbus.UnixFD(sideFD),
+	)
 	if err != nil {
-		return 0, err
+		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < camRespPeerIDSize || u32At(rep.Data, camOffOpcode) != camRespPeerID {
-		return 0, linuxerr.EIO
-	}
-	if err := errnoToError(int32(u32At(rep.Data, camRespPeerIDOffStatus))); err != nil {
-		return 0, err
-	}
-	return u64At(rep.Data, camRespPeerIDOffPeerID), nil
+	return peerID, nil
 }
 
 func (c *cameraClient) leaseSlot(slotIndex uint32, peerID uint64) (camLeaseResp, error) {
-	var req [camLeaseSlotReqSize]byte
-	put32(req[:], camOffOpcode, camCmdLeaseSlot)
-	put32(req[:], camLeaseOffSlotIndex, slotIndex)
-	put64(req[:], camLeaseOffPeerID, peerID)
-	rep, err := c.call(req[:])
+	poolID, bufID, generation, width, height, err := c.proxy.LeaseSlot(
+		stdcontext.Background(),
+		slotIndex,
+		peerID,
+	)
 	if err != nil {
-		return camLeaseResp{}, err
-	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < camRespLeaseSize || u32At(rep.Data, camOffOpcode) != camRespLease {
-		return camLeaseResp{}, linuxerr.EIO
-	}
-	if err := errnoToError(int32(u32At(rep.Data, camRespLeaseOffStatus))); err != nil {
-		return camLeaseResp{}, err
+		return camLeaseResp{}, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
 	return camLeaseResp{
-		poolID:     u64At(rep.Data, camRespLeaseOffPoolID),
-		bufID:      u64At(rep.Data, camRespLeaseOffBufID),
-		generation: u64At(rep.Data, camRespLeaseOffGeneration),
-		width:      u32At(rep.Data, camRespLeaseOffWidth),
-		height:     u32At(rep.Data, camRespLeaseOffHeight),
+		poolID:     poolID,
+		bufID:      bufID,
+		generation: generation,
+		width:      width,
+		height:     height,
 	}, nil
 }
 
 func (c *cameraClient) stopStream() error {
-	var req [camMsgHdrSize]byte
-	put32(req[:], camOffOpcode, camCmdStopStream)
-	return c.callOK(req[:])
-}
-
-func (c *cameraClient) callOK(req []byte, fds ...int) error {
-	rep, err := c.call(req, fds...)
+	err := c.proxy.StopStream(stdcontext.Background())
 	if err != nil {
-		return err
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	hostdev.CloseFDs(rep.FDs)
-	if len(rep.Data) < camRespOKOffStatus+4 || u32At(rep.Data, camOffOpcode) != camRespOK {
-		return linuxerr.EIO
-	}
-	return errnoToError(int32(u32At(rep.Data, camRespOKOffStatus)))
+	return nil
 }

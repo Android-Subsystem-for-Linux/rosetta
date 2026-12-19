@@ -3,14 +3,21 @@
 package v4l2
 
 import (
+	"bufio"
 	stdcontext "context"
-	"errors"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -20,126 +27,131 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
+type mockCameraDeviceWire struct {
+	CameraIndex       uint32
+	Facing            uint32
+	SensorOrientation uint32
+	MaxWidth          uint32
+	MaxHeight         uint32
+	MinWidth          uint32
+	MinHeight         uint32
+	Flags             uint32
+	Name              string
+	Sizes             []struct {
+		Width  uint32
+		Height uint32
+		MaxFPS uint32
+	}
+}
+
 type mockCameraServer struct {
 	mu            sync.Mutex
 	conns         atomic.Int32
+	seenConns     map[*dbusmock.Conn]struct{}
 	startMode     uint32
 	startPixfmt   uint32
 	registeredCnt int
 	stopped       atomic.Int32
-	startErr      int32
-	sendAsyncErr  int32
+	startErr      unix.Errno
+	sendAsyncErr  unix.Errno
 }
 
 func startMockCameraServer(t *testing.T, sockPath string) *mockCameraServer {
 	t.Helper()
-	s := &mockCameraServer{}
-	startTestSeqpacketServer(t, sockPath, s.serveConn)
+	s := &mockCameraServer{seenConns: make(map[*dbusmock.Conn]struct{})}
+	dbusmock.Start(t, sockPath, s.handleDbus)
 	return s
 }
 
-func (s *mockCameraServer) serveConn(fd int) {
-	s.conns.Add(1)
-	buf := make([]byte, 8192)
-	for {
-		n, fds, err := recvTestSeqpacket(fd, buf)
-		hostdev.CloseFDs(fds)
-		if err != nil || n < camMsgHdrSize {
-			return
-		}
-		op := u32At(buf, camOffOpcode)
-		seq := u32At(buf, camOffSeq)
-		switch op {
-		case camCmdListCameras:
-			replyMockCameraList(fd, seq)
-		case camCmdStartStream:
-			s.mu.Lock()
-			s.startMode = u32At(buf, camStartOffMode)
-			s.startPixfmt = u32At(buf, camStartOffPixfmt)
-			status := s.startErr
-			asyncErr := s.sendAsyncErr
-			s.mu.Unlock()
-			sendCamOK(fd, seq, status)
-			if status == 0 && asyncErr != 0 {
-				var ev [camEvtErrorSize]byte
-				put32(ev[:], camOffOpcode, camEvtError)
-				put32(ev[:], camEvtErrOffErrno, uint32(asyncErr))
-				_ = unix.Sendmsg(fd, ev[:], nil, nil, 0)
-			}
-		case camCmdRegisterSlot:
-			s.mu.Lock()
-			s.registeredCnt++
-			s.mu.Unlock()
-			sendCamOK(fd, seq, 0)
-		case camCmdQueueSlot:
-			slotIdx := u32At(buf, camSlotOffIndex)
-			var ev [camEvtFrameReadySize]byte
-			put32(ev[:], camOffOpcode, camEvtFrameReady)
-			put32(ev[:], camEvtFrameOffSlotIndex, slotIdx)
-			put32(ev[:], camEvtFrameOffBytesUsed, 1280*720*3/2)
-			put32(ev[:], camEvtFrameOffWidth, 1280)
-			put32(ev[:], camEvtFrameOffHeight, 720)
-			put32(ev[:], camEvtFrameOffSequence, 7)
-			putI64(ev[:], camEvtFrameOffTimestampNs, 1_500_000_000)
-			put64(ev[:], camEvtFrameOffPoolID, 41)
-			put64(ev[:], camEvtFrameOffBufID, 42)
-			put64(ev[:], camEvtFrameOffGeneration, 43)
-			_ = unix.Sendmsg(fd, ev[:], nil, nil, 0)
-		case camCmdAttachAhbConsumer:
-			var resp [camRespPeerIDSize]byte
-			put32(resp[:], camOffOpcode, camRespPeerID)
-			put32(resp[:], camOffSeq, seq)
-			put64(resp[:], camRespPeerIDOffPeerID, 88)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case camCmdLeaseSlot:
-			var resp [camRespLeaseSize]byte
-			put32(resp[:], camOffOpcode, camRespLease)
-			put32(resp[:], camOffSeq, seq)
-			put64(resp[:], camRespLeaseOffPoolID, 41)
-			put64(resp[:], camRespLeaseOffBufID, 42)
-			put64(resp[:], camRespLeaseOffGeneration, 43)
-			put32(resp[:], camRespLeaseOffWidth, 1280)
-			put32(resp[:], camRespLeaseOffHeight, 720)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case camCmdStopStream:
-			s.stopped.Add(1)
-			sendCamOK(fd, seq, 0)
-		}
+func (s *mockCameraServer) handleDbus(conn *dbusmock.Conn, _, member string, body []any) ([]any, *dbus.Error) {
+	s.mu.Lock()
+	if _, ok := s.seenConns[conn]; !ok {
+		s.seenConns[conn] = struct{}{}
+		s.conns.Add(1)
 	}
-}
+	s.mu.Unlock()
 
-func replyMockCameraList(fd int, seq uint32) {
-	var resp [camRespListHdrSize + camDeviceInfoSize]byte
-	put32(resp[:], camOffOpcode, camRespCameras)
-	put32(resp[:], camOffSeq, seq)
-	put32(resp[:], camRespListOffCount, 1)
-	off := camRespListHdrSize
-	put32(resp[:], off+camDevOffCameraIndex, 0)
-	put32(resp[:], off+camDevOffFacing, camFacingBack)
-	put32(resp[:], off+camDevOffMinWidth, 640)
-	put32(resp[:], off+camDevOffMinHeight, 480)
-	put32(resp[:], off+camDevOffMaxWidth, 1920)
-	put32(resp[:], off+camDevOffMaxHeight, 1080)
-	put32(resp[:], off+camDevOffNumSizes, 2)
-	put32(resp[:], off+camDevOffFlags, camCapFlagHWZeroCopy)
-	copy(resp[off+camDevOffName:off+camDevOffName+camNameLen], "ASL Back Camera")
-	s0 := off + camDevOffSizes
-	put32(resp[:], s0+camSizeOffWidth, 1280)
-	put32(resp[:], s0+camSizeOffHeight, 720)
-	put32(resp[:], s0+camSizeOffMaxFPS, 60)
-	s1 := s0 + camSizeWireSize
-	put32(resp[:], s1+camSizeOffWidth, 640)
-	put32(resp[:], s1+camSizeOffHeight, 480)
-	put32(resp[:], s1+camSizeOffMaxFPS, 30)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-}
-
-func sendCamOK(fd int, seq uint32, status int32) {
-	var resp [camRespOKSize]byte
-	put32(resp[:], camOffOpcode, camRespOK)
-	put32(resp[:], camOffSeq, seq)
-	put32(resp[:], camRespOKOffStatus, uint32(status))
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+	switch member {
+	case "ListCameras":
+		devs := []mockCameraDeviceWire{{
+			CameraIndex: 0,
+			Facing:      camFacingBack,
+			MinWidth:    640,
+			MinHeight:   480,
+			MaxWidth:    1920,
+			MaxHeight:   1080,
+			Flags:       camCapFlagHWZeroCopy,
+			Name:        "ASL Back Camera",
+			Sizes: []struct {
+				Width  uint32
+				Height uint32
+				MaxFPS uint32
+			}{
+				{Width: 1280, Height: 720, MaxFPS: 60},
+				{Width: 640, Height: 480, MaxFPS: 30},
+			},
+		}}
+		return []any{devs}, nil
+	case "StartStream":
+		s.mu.Lock()
+		s.startMode, _ = body[1].(uint32)
+		s.startPixfmt, _ = body[2].(uint32)
+		startErr := s.startErr
+		asyncErr := s.sendAsyncErr
+		s.mu.Unlock()
+		if startErr != 0 {
+			return nil, dbusmock.ErrnoError(startErr, "mock start error")
+		}
+		if asyncErr != 0 {
+			go func() {
+				time.Sleep(5 * time.Millisecond)
+				_ = conn.Emit(
+					cameraObjectPath,
+					InterfaceCamera1,
+					"StreamError",
+					hostdev.DbusErrorPrefix+unix.ErrnoName(asyncErr),
+				)
+			}()
+		}
+		return nil, nil
+	case "RegisterSlot":
+		s.mu.Lock()
+		s.registeredCnt++
+		s.mu.Unlock()
+		return nil, nil
+	case "QueueSlot":
+		slotIdx, _ := body[0].(uint32)
+		go func() {
+			_ = conn.Emit(
+				cameraObjectPath,
+				InterfaceCamera1,
+				"FrameReady",
+				slotIdx,
+				uint32(1280*720*3/2),
+				uint32(1280),
+				uint32(720),
+				uint32(1280),
+				uint32(1280),
+				uint32(1280*720),
+				uint32(7),
+				int64(1_500_000_000),
+				uint64(41),
+				uint64(42),
+				uint64(43),
+				[]dbus.UnixFD{},
+			)
+		}()
+		return nil, nil
+	case "AttachAhbConsumer":
+		return []any{uint64(88)}, nil
+	case "LeaseSlot":
+		return []any{uint64(41), uint64(42), uint64(43), uint32(1280), uint32(720)}, nil
+	case "StopStream":
+		s.stopped.Add(1)
+		return nil, nil
+	default:
+		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
+	}
 }
 
 func newTestCameraFD(dev *CameraDevice) *cameraFD {
@@ -213,7 +225,7 @@ func TestCameraLazyMetadataAndDeterministicRouting(t *testing.T) {
 		t.Fatalf("camera opened host early before STREAMON: conns=%d want %d", srv.conns.Load(), connsAfterProbe)
 	}
 
-	// Pre-STREAMON EXPBUF sets hasExportedBuf + mutable slot reference without CPU mmap -> STREAMON picks HW_AHB!
+	// Pre-STREAMON EXPBUF sets hasExportedBuf + mutable slot reference without CPU mmap -> STREAMON picks HW_AHB.
 	verifyCameraRoutingModes(t, ctx, srv, c, mem, argOff)
 }
 
@@ -242,7 +254,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 		t.Fatalf("ConfigureMMap in HW_AHB err=%v, want EINVAL", err)
 	}
 
-	// Lease on pre-STREAMON exported cameraDmaBufFD works through AhbBroker!
+	// Lease on pre-STREAMON exported cameraDmaBufFD works through AhbBroker.
 	lease, err := camBuf.EnsureLeasedToPeer("codec:/run/video", func(int, int) (uint64, error) { return 301, nil })
 	if err != nil {
 		t.Fatalf("EnsureLeasedToPeer: %v", err)
@@ -251,7 +263,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 		t.Fatalf("unexpected camera lease: %+v", lease)
 	}
 
-	// STREAMOFF immediately sends CAM_CMD_STOP_STREAM (0 ms stop).
+	// STREAMOFF immediately sends StopStream (0 ms stop).
 	put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOff(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMOFF: %v", err)
@@ -280,7 +292,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "camera-eacces")
 	srv := startMockCameraServer(t, sock)
-	srv.startErr = -int32(unix.EACCES)
+	srv.startErr = unix.EACCES
 
 	info := CameraInfo{
 		CameraIndex:        0,
@@ -305,17 +317,17 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 		t.Fatalf("REQBUFS: %v", err)
 	}
 	put32(buf, argOff, v4l2BufTypeVideoCapture)
-	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); !errors.Is(err, unix.EACCES) {
+	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.EACCES, err) {
 		t.Fatalf("STREAMON denied err=%v, want EACCES", err)
 	}
 	if c.Readiness(waiter.EventErr)&waiter.EventErr == 0 {
 		t.Fatalf("expected POLLERR readiness after EACCES")
 	}
 
-	// Async CAM_EVT_ERROR(-EACCES) after stream start must also wake EventErr.
+	// Async StreamError(dev.asl.Error.EACCES) after stream start must also wake EventErr.
 	srv.mu.Lock()
 	srv.startErr = 0
-	srv.sendAsyncErr = -int32(unix.EACCES)
+	srv.sendAsyncErr = unix.EACCES
 	srv.mu.Unlock()
 	put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
@@ -325,7 +337,128 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	c.EventRegister(&w)
 	<-ch
 	c.EventUnregister(&w)
-	if !errors.Is(c.fatalErr, unix.EACCES) {
+	if !linuxerr.Equals(linuxerr.EACCES, c.fatalErr) {
 		t.Fatalf("async fatalErr=%v, want EACCES", c.fatalErr)
+	}
+}
+
+func findCameraInteropServerBinary() string {
+	const rel = "_main/runtime/camera/native/camera_interop_server"
+	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
+		if base := os.Getenv(env); base != "" {
+			cand := filepath.Join(base, rel)
+			if _, err := os.Stat(cand); err == nil {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func TestRustCameraInteropEndToEnd(t *testing.T) {
+	bin := findCameraInteropServerBinary()
+	if bin == "" {
+		t.Skip("camera_interop_server runfile not available on this target")
+	}
+	sock := filepath.Join(t.TempDir(), "rust-cam.sock")
+	cmd := exec.Command(bin, sock)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start camera_interop_server: %v", err)
+	}
+	ready := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			ready <- sc.Text()
+		}
+		close(ready)
+	}()
+	t.Cleanup(func() {
+		_, _ = io.WriteString(stdin, "QUIT\n")
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	})
+	select {
+	case line, ok := <-ready:
+		if !ok || strings.TrimSpace(line) != "READY" {
+			t.Fatalf("unexpected banner: %q (ok=%v)", line, ok)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for camera_interop_server READY")
+	}
+
+	infos, err := ProbeCameras(stdcontext.Background(), sock, nil)
+	if err != nil || len(infos) != 1 || infos[0].Name != "Interop Back Camera" || len(infos[0].Sizes) != 2 {
+		t.Fatalf("Rust ProbeCameras = (%+v, %v)", infos, err)
+	}
+
+	dev := NewCameraDevice(sock, 0, infos[0], nil, nil)
+	c := newTestCameraFD(dev)
+	defer c.Release(context.Background())
+	// Match interop server's 640x480 pushed frame.
+	c.width, c.height = 640, 480
+	c.bpl = defaultBytesPerLine(pixFmtNV12, 640)
+	c.sizeImage = calcFrameSize(pixFmtNV12, 640, 480)
+
+	mem := &usermem.BytesIO{Bytes: make([]byte, 4096)}
+	buf := mem.Bytes
+	ctx := context.Background()
+	const argOff = 64
+
+	clear(buf[argOff : argOff+sizeRequestBuffers])
+	put32(buf, argOff, 1)
+	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	put32(buf, argOff+8, v4l2MemoryMmap)
+	if err := c.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("REQBUFS: %v", err)
+	}
+	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("STREAMON: %v", err)
+	}
+	clear(buf[argOff : argOff+sizeBuffer])
+	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	put32(buf, argOff+offBufMemory, v4l2MemoryMmap)
+	if err := c.ioctlQBuf(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("QBUF: %v", err)
+	}
+
+	w, ch := waiter.NewChannelEntry(waiter.ReadableEvents)
+	c.EventRegister(&w)
+	_, _ = io.WriteString(stdin, "PUSH_CPU_FRAME\n")
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Rust FrameReady signal")
+	}
+	c.EventUnregister(&w)
+
+	c.mu.Lock()
+	gotDone := len(c.doneSlots) == 1 && c.slots[0].bytesUsed == 640*480*3/2 && c.slots[0].timestampNs == 987_654_321
+	c.mu.Unlock()
+	if !gotDone {
+		t.Fatalf("unexpected Rust CPU frame metadata: done=%v slot=%+v", c.doneSlots, c.slots[0])
+	}
+
+	ew, ech := waiter.NewChannelEntry(waiter.EventErr)
+	c.EventRegister(&ew)
+	_, _ = io.WriteString(stdin, "PUSH_EACCES\n")
+	select {
+	case <-ech:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Rust StreamError signal")
+	}
+	c.EventUnregister(&ew)
+	if !linuxerr.Equals(linuxerr.EACCES, c.fatalErr) {
+		t.Fatalf("Rust async fatalErr = %v, want EACCES", c.fatalErr)
 	}
 }

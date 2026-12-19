@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/godbus/dbus/v5"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -32,95 +34,89 @@ type mockCameraServer struct {
 func startMockCameraServer(t *testing.T, sockPath string) *mockCameraServer {
 	t.Helper()
 	s := &mockCameraServer{sockPath: sockPath}
-	startSeqpacketMockServer(t, sockPath, s.serveConn)
+	dbusmock.Start(t, sockPath, s.handleDbus)
 	return s
 }
 
-func (s *mockCameraServer) serveConn(fd int) {
-	buf := make([]byte, 4096)
-	oob := make([]byte, unix.CmsgSpace(4*4))
-	for {
-		n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
-		for _, rfd := range rfds {
-			_ = unix.Close(rfd)
-		}
-		if err != nil || n < 8 {
-			return
-		}
-		op := binary.LittleEndian.Uint32(buf[0:4])
-		seq := binary.LittleEndian.Uint32(buf[4:8])
-		switch op {
-		case 0x0601: // CAM_CMD_LIST_CAMERAS
-			var resp [232]byte
-			binary.LittleEndian.PutUint32(resp[0:4], 0x3601)
-			binary.LittleEndian.PutUint32(resp[4:8], seq)
-			binary.LittleEndian.PutUint32(resp[8:12], 1)
-			entry := resp[16:]
-			binary.LittleEndian.PutUint32(entry[8:12], 90)
-			binary.LittleEndian.PutUint32(entry[12:16], 1920)
-			binary.LittleEndian.PutUint32(entry[16:20], 1080)
-			binary.LittleEndian.PutUint32(entry[20:24], 320)
-			binary.LittleEndian.PutUint32(entry[24:28], 240)
-			binary.LittleEndian.PutUint32(entry[28:32], 1)
-			binary.LittleEndian.PutUint32(entry[32:36], 1) // HW_ZERO_COPY
-			copy(entry[40:72], "ASL Rear Camera")
-			binary.LittleEndian.PutUint32(entry[72:76], 640)
-			binary.LittleEndian.PutUint32(entry[76:80], 480)
-			binary.LittleEndian.PutUint32(entry[80:84], 30)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case 0x0602: // CAM_CMD_ATTACH_AHB_CONSUMER
-			var resp [24]byte
-			binary.LittleEndian.PutUint32(resp[0:4], 0x3602)
-			binary.LittleEndian.PutUint32(resp[4:8], seq)
-			binary.LittleEndian.PutUint64(resp[16:24], 55)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
-		case 0x0603: // CAM_CMD_START_STREAM
-			if n >= 16 {
+func (s *mockCameraServer) handleDbus(conn *dbusmock.Conn, _, member string, body []any) ([]any, *dbus.Error) {
+	switch member {
+	case "ListCameras":
+		devs := []struct {
+			CameraIndex       uint32
+			Facing            uint32
+			SensorOrientation uint32
+			MaxWidth          uint32
+			MaxHeight         uint32
+			MinWidth          uint32
+			MinHeight         uint32
+			Flags             uint32
+			Name              string
+			Sizes             []struct {
+				Width  uint32
+				Height uint32
+				MaxFPS uint32
+			}
+		}{{
+			CameraIndex:       0,
+			Facing:            0,
+			SensorOrientation: 90,
+			MaxWidth:          1920,
+			MaxHeight:         1080,
+			MinWidth:          320,
+			MinHeight:         240,
+			Flags:             1, // HW_ZERO_COPY
+			Name:              "ASL Rear Camera",
+			Sizes: []struct {
+				Width  uint32
+				Height uint32
+				MaxFPS uint32
+			}{{Width: 640, Height: 480, MaxFPS: 30}},
+		}}
+		return []any{devs}, nil
+	case "AttachAhbConsumer":
+		return []any{uint64(55)}, nil
+	case "StartStream":
+		if len(body) >= 2 {
+			if mode, ok := body[1].(uint32); ok {
 				s.mu.Lock()
-				s.lastStartMode = binary.LittleEndian.Uint32(buf[12:16])
+				s.lastStartMode = mode
 				s.mu.Unlock()
 			}
-			sendMockCamOK(fd, seq)
-		case 0x0604, 0x0607: // REGISTER_SLOT, STOP_STREAM
-			sendMockCamOK(fd, seq)
-		case 0x0605: // CAM_CMD_QUEUE_SLOT
-			var ev [80]byte
-			binary.LittleEndian.PutUint32(ev[0:4], 0x4601)
-			binary.LittleEndian.PutUint32(ev[8:12], binary.LittleEndian.Uint32(buf[8:12]))
-			binary.LittleEndian.PutUint32(ev[12:16], 640*480*3/2)
-			binary.LittleEndian.PutUint32(ev[16:20], 640)
-			binary.LittleEndian.PutUint32(ev[20:24], 480)
-			binary.LittleEndian.PutUint32(ev[24:28], 640)
-			binary.LittleEndian.PutUint32(ev[28:32], 640)
-			binary.LittleEndian.PutUint32(ev[32:36], 640*480)
-			binary.LittleEndian.PutUint32(ev[36:40], 1)
-			binary.LittleEndian.PutUint64(ev[40:48], 1_000_000_000)
-			binary.LittleEndian.PutUint64(ev[48:56], 100)
-			binary.LittleEndian.PutUint64(ev[56:64], 200)
-			binary.LittleEndian.PutUint64(ev[64:72], 1)
-			_ = unix.Sendmsg(fd, ev[:], nil, nil, 0)
-		case 0x0606: // CAM_CMD_LEASE_SLOT
-			s.mu.Lock()
-			s.leases++
-			s.mu.Unlock()
-			var resp [48]byte
-			binary.LittleEndian.PutUint32(resp[0:4], 0x3606)
-			binary.LittleEndian.PutUint32(resp[4:8], seq)
-			binary.LittleEndian.PutUint64(resp[16:24], 100)
-			binary.LittleEndian.PutUint64(resp[24:32], 200)
-			binary.LittleEndian.PutUint64(resp[32:40], 1)
-			binary.LittleEndian.PutUint32(resp[40:44], 640)
-			binary.LittleEndian.PutUint32(resp[44:48], 480)
-			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 		}
+		return nil, nil
+	case "RegisterSlot", "StopStream":
+		return nil, nil
+	case "QueueSlot":
+		slotIdx, _ := body[0].(uint32)
+		go func() {
+			_ = conn.Emit(
+				dbus.ObjectPath("/dev/asl/Camera"),
+				"dev.asl.Camera1",
+				"FrameReady",
+				slotIdx,
+				uint32(640*480*3/2),
+				uint32(640),
+				uint32(480),
+				uint32(640),
+				uint32(640),
+				uint32(640*480),
+				uint32(1),
+				int64(1_000_000_000),
+				uint64(100),
+				uint64(200),
+				uint64(1),
+				[]dbus.UnixFD{},
+			)
+		}()
+		return nil, nil
+	case "LeaseSlot":
+		s.mu.Lock()
+		s.leases++
+		s.mu.Unlock()
+		return []any{uint64(100), uint64(200), uint64(1), uint32(640), uint32(480)}, nil
+	default:
+		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
 	}
-}
-
-func sendMockCamOK(fd int, seq uint32) {
-	var resp [16]byte
-	binary.LittleEndian.PutUint32(resp[0:4], 0x3600)
-	binary.LittleEndian.PutUint32(resp[4:8], seq)
-	_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 }
 
 func TestV4L2HeadlessCodecAndCameraNodes(t *testing.T) {

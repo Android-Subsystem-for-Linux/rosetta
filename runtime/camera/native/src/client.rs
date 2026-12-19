@@ -5,7 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Mutex;
 
-use asl_abi_camera::CAM_STREAM_MODE_CPU_MEMFD;
+use asl_dbus::{Errno, errno_to_dbus, io_err_to_dbus};
+use asl_dbus_contracts::camera::CAM_STREAM_MODE_CPU_MEMFD;
 use asl_libyuv::{
     CameraConvertConfig, CameraConvertScratch, OutputPixelFormat, RotationMode, ScaleFilter,
     YuvPlane, convert_android_yuv420_to_output,
@@ -17,12 +18,29 @@ use log::warn;
 use rustix::mm::ProtFlags;
 use tokio::sync::mpsc;
 
-use crate::conn::OutboundPacket;
 use crate::hw_pool::HwFrameRef;
-use crate::protocol::{
-    FrameReadyParams, LINUX_EINVAL, NativeCpuFrameMeta, StreamKey, encode_evt_error,
-    encode_evt_frame_ready, io_error_to_neg_errno,
-};
+use crate::protocol::{NativeCpuFrameMeta, StreamKey};
+
+pub(crate) enum CameraSignal {
+    FrameReady {
+        slot_index: u32,
+        bytes_used: u32,
+        width: u32,
+        height: u32,
+        stride_y: u32,
+        stride_uv: u32,
+        uv_offset: u32,
+        sequence: u32,
+        timestamp_ns: i64,
+        pool_id: u64,
+        buf_id: u64,
+        generation: u64,
+        fence: Option<OwnedFd>,
+    },
+    Error {
+        error_name: String,
+    },
+}
 
 pub(crate) struct ClientStreamInner<T: AhbTransport> {
     pub(crate) cpu_slots: HashMap<u32, RawMmap>,
@@ -40,37 +58,40 @@ pub(crate) struct ClientStream<T: AhbTransport> {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) max_slots: u32,
-    pub(crate) out_tx: mpsc::UnboundedSender<OutboundPacket>,
+    pub(crate) signal_tx: mpsc::UnboundedSender<CameraSignal>,
     pub(crate) inner: Mutex<ClientStreamInner<T>>,
 }
 
 impl<T: AhbTransport> ClientStream<T> {
-    pub(crate) fn register_cpu_slot(&self, slot_index: u32, size: u32, fd: &OwnedFd) -> i32 {
-        if self.key.1 != CAM_STREAM_MODE_CPU_MEMFD {
-            return -LINUX_EINVAL;
-        }
-        if slot_index >= self.max_slots || (size as usize) < self.expected_bytes {
-            return -LINUX_EINVAL;
+    pub(crate) fn register_cpu_slot(
+        &self,
+        slot_index: u32,
+        size: u32,
+        fd: &OwnedFd,
+    ) -> asl_dbus::Result<()> {
+        if self.key.1 != CAM_STREAM_MODE_CPU_MEMFD
+            || slot_index >= self.max_slots
+            || (size as usize) < self.expected_bytes
+        {
+            return Err(errno_to_dbus(Errno::EINVAL));
         }
         // SAFETY: `RawMmap::map_sealed_memfd` verifies `F_SEAL_SHRINK | F_SEAL_GROW` and size;
         // V4L2 slot ownership serializes host writes while a slot is queued to `CameraTrade`.
-        let mapping = match unsafe {
+        let mapping = unsafe {
             RawMmap::map_sealed_memfd(
                 fd.as_fd(),
                 size as usize,
                 ProtFlags::READ | ProtFlags::WRITE,
             )
-        } {
-            Ok(m) => m,
-            Err(err) => {
-                warn!("camera slot {slot_index} map_sealed_memfd failed: {err}");
-                return io_error_to_neg_errno(&err);
-            }
-        };
+        }
+        .map_err(|err| {
+            warn!("camera slot {slot_index} map_sealed_memfd failed: {err}");
+            io_err_to_dbus(&err)
+        })?;
         lock_unpoison(&self.inner)
             .cpu_slots
             .insert(slot_index, mapping);
-        0
+        Ok(())
     }
 
     pub(crate) fn queue_slot(&self, slot_index: u32) {
@@ -99,11 +120,8 @@ impl<T: AhbTransport> ClientStream<T> {
         inner.cpu_slots.clear();
     }
 
-    pub(crate) fn send_error(&self, neg_errno: i32) {
-        let _ = self.out_tx.send(OutboundPacket {
-            payload: encode_evt_error(neg_errno),
-            fds: Vec::new(),
-        });
+    pub(crate) fn send_error(&self, error_name: String) {
+        let _ = self.signal_tx.send(CameraSignal::Error { error_name });
     }
 
     pub(crate) fn deliver_cpu_frame(
@@ -154,7 +172,7 @@ impl<T: AhbTransport> ClientStream<T> {
         match res {
             Ok(layout) => {
                 *sequence = sequence.wrapping_add(1);
-                let payload = encode_evt_frame_ready(FrameReadyParams {
+                let _ = self.signal_tx.send(CameraSignal::FrameReady {
                     slot_index,
                     bytes_used: layout.bytes_written as u32,
                     width: self.width,
@@ -167,11 +185,7 @@ impl<T: AhbTransport> ClientStream<T> {
                     pool_id: 0,
                     buf_id: 0,
                     generation: 0,
-                    has_fence: false,
-                });
-                let _ = self.out_tx.send(OutboundPacket {
-                    payload,
-                    fds: Vec::new(),
+                    fence: None,
                 });
             }
             Err(err) => {
@@ -194,8 +208,7 @@ impl<T: AhbTransport> ClientStream<T> {
         let seq = inner.sequence;
         drop(inner);
 
-        let fence = frame.dup_acquire_fence();
-        let payload = encode_evt_frame_ready(FrameReadyParams {
+        let _ = self.signal_tx.send(CameraSignal::FrameReady {
             slot_index,
             bytes_used: 0,
             width: frame.width,
@@ -208,11 +221,7 @@ impl<T: AhbTransport> ClientStream<T> {
             pool_id: frame.pool_id,
             buf_id: frame.buf_id,
             generation: frame.frame_gen,
-            has_fence: fence.is_some(),
-        });
-        let _ = self.out_tx.send(OutboundPacket {
-            payload,
-            fds: fence.into_iter().collect(),
+            fence: frame.dup_acquire_fence(),
         });
     }
 }

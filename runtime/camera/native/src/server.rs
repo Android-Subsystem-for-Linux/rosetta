@@ -1,41 +1,44 @@
-//! Multi-client fanout host camera server (`<dataDir>/run/camera/camera`, `SOCK_SEQPACKET`).
+//! Multi-client fanout host camera P2P D-Bus server (`dev.asl.Camera1` at
+//! `<dataDir>/run/camera/camera`).
 //!
-//! Serves `CAM_CMD_LIST_CAMERAS` purely from cached startup metadata without opening Android
-//! camera hardware, fans out active `(camera_index, mode)` streams across concurrent clients,
+//! Serves `ListCameras` purely from cached startup metadata without opening Android camera
+//! hardware, fans out active `(camera_index, mode)` streams across concurrent clients,
 //! drives zero-allocation `libyuv` CPU conversions directly into pre-mapped sealed `memfd` slots,
 //! and manages cross-process AHB leases via [`asl_media::ahb_pool::AhbPoolSender`].
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asl_abi_camera::{
+use asl_dbus::{
+    AuthMode, ClientHandler, Errno, P2pDbusServer, errno_to_dbus, errno_with_msg, io_err_to_dbus,
+    opt_fd_to_vec,
+};
+use asl_dbus_contracts::camera::{
     CAM_FACING_FRONT, CAM_PIXFMT_NV12, CAM_STREAM_MODE_CPU_MEMFD, CAM_STREAM_MODE_HW_AHB,
+    CAMERA_OBJECT_PATH, CameraDeviceWire, CameraInterface, CameraLeaseWire, CameraService,
 };
 use asl_libyuv::{CameraConvertScratch, RotationMode, YuvPlane};
 use asl_media::ahb_pool::{AhbPoolSender, AhbTransport};
-use asl_media::async_seqpacket::bind_async_listener;
 use asl_media::sync::lock_unpoison;
 use log::{info, warn};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
+use zbus::{Connection, OwnedFd as ZbusOwnedFd, object_server::SignalEmitter};
 
-use crate::bridge::{CameraCommandBridge, NativeCameraCommand};
-use crate::client::{ClientStream, ClientStreamInner};
-use crate::conn::{OutboundPacket, accept_loop};
+use crate::client::{CameraSignal, ClientStream, ClientStreamInner};
 use crate::hw_pool::{HwFrameRef, HwLeaseTracker, LeasedFrameInfo};
 use crate::protocol::{
-    LINUX_EBUSY, LINUX_EINVAL, LINUX_ENODEV, LINUX_ENOENT, LINUX_EOPNOTSUPP, MAX_CLIENT_SLOTS,
-    NativeCameraDeviceInfo, NativeCpuFrameMeta, StreamKey, expected_frame_bytes,
-    io_error_to_neg_errno, pixfmt_to_libyuv,
+    CameraError, CameraHost, MAX_CLIENT_SLOTS, NativeCameraDeviceInfo, NativeCpuFrameMeta,
+    StreamKey, devices_to_wire, expected_frame_bytes, pixfmt_to_libyuv,
 };
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Callback invoked whenever total active camera streams transition (`0 <-> >0`).
-pub type ActiveStreamsCallback = Arc<dyn Fn(u32) + Send + Sync>;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Callback receiving a published HW frame from an [`HwStreamHandle`].
 pub type HwFrameSink<T> = Arc<dyn Fn(HwFrameRef<T>, i64) + Send + Sync>;
@@ -66,7 +69,7 @@ pub trait HwStreamFactory<T: AhbTransport>: Send + Sync + 'static {
     ) -> Result<Box<dyn HwStreamHandle>, String>;
 }
 
-/// Parameters parsed from `CAM_CMD_START_STREAM` for registering a client subscriber.
+/// Parameters parsed from `StartStream` for registering a client subscriber.
 #[derive(Clone, Copy, Debug)]
 pub struct ClientStartParams {
     pub camera_index: u32,
@@ -83,13 +86,12 @@ struct ActiveStreamEntry<T: AhbTransport> {
     subscribers: HashMap<u64, Arc<ClientStream<T>>>,
 }
 
-pub(crate) struct ServerShared<T: AhbTransport> {
-    pub(crate) devices: Vec<NativeCameraDeviceInfo>,
-    pub(crate) bridge: Arc<CameraCommandBridge>,
-    pub(crate) ahb_sender: Arc<AhbPoolSender<T>>,
-    pub(crate) lease_tracker: Arc<HwLeaseTracker<T>>,
+struct ServerShared<T: AhbTransport> {
+    devices: Vec<NativeCameraDeviceInfo>,
+    host: Arc<dyn CameraHost>,
+    ahb_sender: Arc<AhbPoolSender<T>>,
+    lease_tracker: Arc<HwLeaseTracker<T>>,
     hw_factory: Arc<dyn HwStreamFactory<T>>,
-    on_active_changed: ActiveStreamsCallback,
     next_client_id: AtomicU64,
     active_streams: AtomicU32,
     lifecycle_lock: AsyncMutex<()>,
@@ -97,41 +99,38 @@ pub(crate) struct ServerShared<T: AhbTransport> {
 }
 
 impl<T: AhbTransport> ServerShared<T> {
-    pub(crate) fn alloc_client_id(&self) -> u64 {
+    fn alloc_client_id(&self) -> u64 {
         self.next_client_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn attach_ahb_consumer(
-        &self,
-        ctrl_fd: OwnedFd,
-        side_fd: OwnedFd,
-    ) -> Result<u64, i32> {
+    fn attach_ahb_consumer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> asl_dbus::Result<u64> {
         self.ahb_sender
             .add_peer(ctrl_fd, side_fd)
-            .map_err(|e| io_error_to_neg_errno(&e))
+            .map_err(|e| io_err_to_dbus(&e))
     }
 
-    pub(crate) fn lease_client_slot(
+    fn lease_client_slot(
         &self,
         client: &ClientStream<T>,
         slot_index: u32,
         peer_id: u64,
-    ) -> Result<LeasedFrameInfo, i32> {
+    ) -> asl_dbus::Result<LeasedFrameInfo> {
         let Some(frame) = client.held_hw_frame(slot_index) else {
-            return Err(-LINUX_ENOENT);
+            return Err(errno_to_dbus(Errno::ENOENT));
         };
         self.lease_tracker
             .lease_frame(&self.ahb_sender, peer_id, &frame)
     }
 
-    pub(crate) async fn start_client_stream(
+    async fn start_client_stream(
         self: &Arc<Self>,
         client_id: u64,
         params: ClientStartParams,
-        out_tx: mpsc::UnboundedSender<OutboundPacket>,
-    ) -> Result<Arc<ClientStream<T>>, i32> {
+        signal_tx: mpsc::UnboundedSender<CameraSignal>,
+    ) -> asl_dbus::Result<Arc<ClientStream<T>>> {
         let device = self.validate_start_params(params)?;
-        let output_format = pixfmt_to_libyuv(params.pixfmt).ok_or(-LINUX_EINVAL)?;
+        let output_format =
+            pixfmt_to_libyuv(params.pixfmt).ok_or_else(|| errno_to_dbus(Errno::EINVAL))?;
         let expected_bytes = expected_frame_bytes(params.pixfmt, params.width, params.height)?;
         let max_slots = params.num_slots.clamp(1, MAX_CLIENT_SLOTS);
         let key: StreamKey = (params.camera_index, params.mode);
@@ -144,7 +143,7 @@ impl<T: AhbTransport> ServerShared<T> {
             width: params.width,
             height: params.height,
             max_slots,
-            out_tx,
+            signal_tx,
             inner: Mutex::new(ClientStreamInner {
                 cpu_slots: HashMap::new(),
                 scratch: CameraConvertScratch::new(),
@@ -165,21 +164,20 @@ impl<T: AhbTransport> ServerShared<T> {
 
         let hw_handle = self.prepare_hw_handle(params, &device)?;
         let surface_window = hw_handle.as_ref().map_or(0, |h| h.window_ptr());
-        let status = self
-            .bridge
-            .request(|request_id| NativeCameraCommand::StartStream {
-                request_id,
-                camera_index: params.camera_index,
-                mode: params.mode,
-                width: params.width,
-                height: params.height,
-                fps: params.fps.max(1),
+        if let Err(err) = self
+            .host
+            .start_stream(
+                params.camera_index,
+                params.mode,
+                params.width,
+                params.height,
+                params.fps.max(1),
                 surface_window,
-            })
-            .await;
-        if status != 0 {
+            )
+            .await
+        {
             drop(hw_handle);
-            return Err(status);
+            return Err(err.into_dbus_error());
         }
 
         let new_count = {
@@ -199,7 +197,7 @@ impl<T: AhbTransport> ServerShared<T> {
         Ok(client)
     }
 
-    pub(crate) async fn stop_client_stream(&self, client: &ClientStream<T>) {
+    async fn stop_client_stream(&self, client: &ClientStream<T>) {
         client.clear_state();
         let _guard = self.lifecycle_lock.lock().await;
         let removed_entry = {
@@ -216,27 +214,14 @@ impl<T: AhbTransport> ServerShared<T> {
         };
         if let Some(entry) = removed_entry {
             // Stop CameraX first so its Surface stops producing before `MediaImageReader` drops.
-            let _ = self
-                .bridge
-                .request(|request_id| NativeCameraCommand::StopStream {
-                    request_id,
-                    camera_index: client.key.0,
-                    mode: client.key.1,
-                })
-                .await;
+            self.host.stop_stream(client.key.0, client.key.1).await;
             drop(entry);
             let remaining = lock_unpoison(&self.streams).len() as u32;
             self.update_active_count(remaining);
         }
     }
 
-    pub(crate) fn dispatch_cpu_frame(
-        &self,
-        meta: NativeCpuFrameMeta,
-        y: &[u8],
-        u: &[u8],
-        v: &[u8],
-    ) {
+    fn dispatch_cpu_frame(&self, meta: NativeCpuFrameMeta, y: &[u8], u: &[u8], v: &[u8]) {
         let subscribers = self.snapshot_subscribers((meta.camera_index, CAM_STREAM_MODE_CPU_MEMFD));
         if subscribers.is_empty() {
             return;
@@ -267,19 +252,14 @@ impl<T: AhbTransport> ServerShared<T> {
         }
     }
 
-    pub(crate) fn dispatch_hw_frame(
-        &self,
-        camera_index: u32,
-        frame: &HwFrameRef<T>,
-        timestamp_ns: i64,
-    ) {
+    fn dispatch_hw_frame(&self, camera_index: u32, frame: &HwFrameRef<T>, timestamp_ns: i64) {
         let subscribers = self.snapshot_subscribers((camera_index, CAM_STREAM_MODE_HW_AHB));
         for sub in subscribers {
             sub.deliver_hw_frame(frame, timestamp_ns);
         }
     }
 
-    pub(crate) fn update_hw_transform(&self, camera_index: u32, rotation_deg: u32, mirror_h: bool) {
+    fn update_hw_transform(&self, camera_index: u32, rotation_deg: u32, mirror_h: bool) {
         if let Some(entry) =
             lock_unpoison(&self.streams).get(&(camera_index, CAM_STREAM_MODE_HW_AHB))
             && let Some(ref handle) = entry.hw_handle
@@ -288,7 +268,8 @@ impl<T: AhbTransport> ServerShared<T> {
         }
     }
 
-    pub(crate) fn report_stream_error(&self, camera_index: u32, mode: u32, neg_errno: i32) {
+    fn report_stream_error(&self, camera_index: u32, mode: u32, error: CameraError) {
+        let error_name = error.into_dbus_error().error_name().to_owned();
         let targets: Vec<Arc<ClientStream<T>>> = {
             let streams = lock_unpoison(&self.streams);
             if camera_index == u32::MAX {
@@ -303,37 +284,37 @@ impl<T: AhbTransport> ServerShared<T> {
             }
         };
         for sub in targets {
-            sub.send_error(neg_errno);
+            sub.send_error(error_name.clone());
         }
     }
 
     fn validate_start_params(
         &self,
         params: ClientStartParams,
-    ) -> Result<NativeCameraDeviceInfo, i32> {
+    ) -> asl_dbus::Result<NativeCameraDeviceInfo> {
         let Some(dev) = self
             .devices
             .iter()
             .find(|d| d.camera_index == params.camera_index)
             .cloned()
         else {
-            return Err(-LINUX_ENODEV);
+            return Err(errno_to_dbus(Errno::ENODEV));
         };
         if params.width == 0 || params.height == 0 {
-            return Err(-LINUX_EINVAL);
+            return Err(errno_to_dbus(Errno::EINVAL));
         }
         match params.mode {
             CAM_STREAM_MODE_CPU_MEMFD => Ok(dev),
             CAM_STREAM_MODE_HW_AHB => {
                 if !dev.supports_hw_zero_copy {
-                    return Err(-LINUX_EOPNOTSUPP);
+                    return Err(errno_to_dbus(Errno::EOPNOTSUPP));
                 }
                 if params.pixfmt != CAM_PIXFMT_NV12 {
-                    return Err(-LINUX_EINVAL);
+                    return Err(errno_to_dbus(Errno::EINVAL));
                 }
                 Ok(dev)
             }
-            _ => Err(-LINUX_EINVAL),
+            _ => Err(errno_to_dbus(Errno::EINVAL)),
         }
     }
 
@@ -341,7 +322,7 @@ impl<T: AhbTransport> ServerShared<T> {
         self: &Arc<Self>,
         params: ClientStartParams,
         device: &NativeCameraDeviceInfo,
-    ) -> Result<Option<Box<dyn HwStreamHandle>>, i32> {
+    ) -> asl_dbus::Result<Option<Box<dyn HwStreamHandle>>> {
         if params.mode != CAM_STREAM_MODE_HW_AHB {
             return Ok(None);
         }
@@ -362,7 +343,7 @@ impl<T: AhbTransport> ServerShared<T> {
             .map(Some)
             .map_err(|err| {
                 warn!("camera {cam_idx} HW stream init failed: {err}");
-                -LINUX_EBUSY
+                errno_with_msg(Errno::EBUSY, err)
             })
     }
 
@@ -375,30 +356,246 @@ impl<T: AhbTransport> ServerShared<T> {
     fn update_active_count(&self, new_count: u32) {
         let prev = self.active_streams.swap(new_count, Ordering::AcqRel);
         if (prev == 0) != (new_count == 0) {
-            (self.on_active_changed)(new_count);
+            self.host.on_active_streams_changed(new_count);
         }
     }
 }
 
-/// Running host camera IPC server.
+struct CameraClientService<T: AhbTransport> {
+    shared: Arc<ServerShared<T>>,
+    client_id: u64,
+    active_stream: Arc<AsyncMutex<Option<Arc<ClientStream<T>>>>>,
+    signal_tx: mpsc::UnboundedSender<CameraSignal>,
+}
+
+#[async_trait::async_trait]
+impl<T: AhbTransport> CameraService for CameraClientService<T> {
+    async fn list_cameras(&self) -> asl_dbus::Result<Vec<CameraDeviceWire>> {
+        Ok(devices_to_wire(&self.shared.devices))
+    }
+
+    async fn attach_ahb_consumer(
+        &self,
+        ctrl_fd: ZbusOwnedFd,
+        side_fd: ZbusOwnedFd,
+    ) -> asl_dbus::Result<u64> {
+        self.shared
+            .attach_ahb_consumer(OwnedFd::from(ctrl_fd), OwnedFd::from(side_fd))
+    }
+
+    async fn start_stream(
+        &self,
+        camera_index: u32,
+        mode: u32,
+        pixfmt: u32,
+        width: u32,
+        height: u32,
+        fps: u32,
+        num_slots: u32,
+    ) -> asl_dbus::Result<()> {
+        let mut active = self.active_stream.lock().await;
+        if active.is_some() {
+            return Err(errno_to_dbus(Errno::EBUSY));
+        }
+        let params = ClientStartParams {
+            camera_index,
+            mode,
+            pixfmt,
+            width,
+            height,
+            fps,
+            num_slots,
+        };
+        let stream = self
+            .shared
+            .start_client_stream(self.client_id, params, self.signal_tx.clone())
+            .await?;
+        *active = Some(stream);
+        Ok(())
+    }
+
+    async fn register_slot(
+        &self,
+        slot_index: u32,
+        size: u32,
+        memfd: ZbusOwnedFd,
+    ) -> asl_dbus::Result<()> {
+        let stream = self.active_stream.lock().await.clone();
+        let Some(stream) = stream else {
+            return Err(errno_to_dbus(Errno::EINVAL));
+        };
+        let owned = OwnedFd::from(memfd);
+        stream.register_cpu_slot(slot_index, size, &owned)
+    }
+
+    async fn queue_slot(&self, slot_index: u32) -> asl_dbus::Result<()> {
+        let stream = self.active_stream.lock().await.clone();
+        if let Some(stream) = stream {
+            stream.queue_slot(slot_index);
+        }
+        Ok(())
+    }
+
+    async fn lease_slot(&self, slot_index: u32, peer_id: u64) -> asl_dbus::Result<CameraLeaseWire> {
+        let stream = self.active_stream.lock().await.clone();
+        let Some(stream) = stream else {
+            return Err(errno_to_dbus(Errno::ENOENT));
+        };
+        let info = self
+            .shared
+            .lease_client_slot(&stream, slot_index, peer_id)?;
+        Ok((
+            info.pool_id,
+            info.buf_id,
+            info.generation,
+            info.width,
+            info.height,
+        ))
+    }
+
+    async fn stop_stream(&self) -> asl_dbus::Result<()> {
+        let stream = self.active_stream.lock().await.take();
+        if let Some(stream) = stream {
+            self.shared.stop_client_stream(&stream).await;
+        }
+        Ok(())
+    }
+}
+
+struct CameraClientGuard<T: AhbTransport> {
+    active_stream: Arc<AsyncMutex<Option<Arc<ClientStream<T>>>>>,
+    signal_rx: Option<mpsc::UnboundedReceiver<CameraSignal>>,
+    stop_rx: watch::Receiver<bool>,
+    pump_task: Option<JoinHandle<()>>,
+}
+
+struct CameraClientHandler<T: AhbTransport> {
+    shared: Arc<ServerShared<T>>,
+}
+
+impl<T: AhbTransport> ClientHandler for CameraClientHandler<T> {
+    type Iface = CameraInterface;
+    type Guard = CameraClientGuard<T>;
+
+    fn on_accept(&self, stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
+        let (signal_tx, signal_rx) = mpsc::unbounded_channel();
+        let active_stream = Arc::new(AsyncMutex::new(None));
+        let svc = Arc::new(CameraClientService {
+            shared: Arc::clone(&self.shared),
+            client_id: self.shared.alloc_client_id(),
+            active_stream: Arc::clone(&active_stream),
+            signal_tx,
+        });
+        let guard = CameraClientGuard {
+            active_stream,
+            signal_rx: Some(signal_rx),
+            stop_rx,
+            pump_task: None,
+        };
+        (CameraInterface::new(svc), guard)
+    }
+
+    fn on_connected(&self, guard: &mut Self::Guard, conn: Connection) {
+        let Some(signal_rx) = guard.signal_rx.take() else {
+            return;
+        };
+        let stop_rx = guard.stop_rx.clone();
+        guard.pump_task = Some(tokio::spawn(run_signal_pump(conn, signal_rx, stop_rx)));
+    }
+
+    fn on_disconnected_async(
+        &self,
+        mut guard: Self::Guard,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(pump) = guard.pump_task.take() {
+                pump.abort();
+                let _ = pump.await;
+            }
+            let stream = guard.active_stream.lock().await.take();
+            if let Some(stream) = stream {
+                self.shared.stop_client_stream(&stream).await;
+            }
+        })
+    }
+}
+
+async fn run_signal_pump(
+    conn: Connection,
+    mut rx: mpsc::UnboundedReceiver<CameraSignal>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
+    let Ok(emitter) = SignalEmitter::new(&conn, CAMERA_OBJECT_PATH) else {
+        return;
+    };
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = stop_rx.changed() => break,
+            () = conn.closed() => break,
+            next = rx.recv() => next,
+        };
+        let Some(sig) = next else { break };
+        let res = match sig {
+            CameraSignal::FrameReady {
+                slot_index,
+                bytes_used,
+                width,
+                height,
+                stride_y,
+                stride_uv,
+                uv_offset,
+                sequence,
+                timestamp_ns,
+                pool_id,
+                buf_id,
+                generation,
+                fence,
+            } => {
+                CameraInterface::frame_ready(
+                    &emitter,
+                    slot_index,
+                    bytes_used,
+                    width,
+                    height,
+                    stride_y,
+                    stride_uv,
+                    uv_offset,
+                    sequence,
+                    timestamp_ns,
+                    pool_id,
+                    buf_id,
+                    generation,
+                    opt_fd_to_vec(fence),
+                )
+                .await
+            }
+            CameraSignal::Error { error_name } => {
+                CameraInterface::stream_error(&emitter, error_name).await
+            }
+        };
+        if let Err(err) = res {
+            warn!("camera signal emit failed: {err}");
+            break;
+        }
+    }
+}
+
+/// Running host camera P2P D-Bus server.
 pub struct CameraServer<T: AhbTransport> {
-    socket_path: PathBuf,
-    stop_tx: watch::Sender<bool>,
-    accept_task: AsyncMutex<Option<JoinHandle<()>>>,
+    dbus_server: P2pDbusServer,
     shared: Arc<ServerShared<T>>,
 }
 
 impl<T: AhbTransport> CameraServer<T> {
-    /// Starts the async `SOCK_SEQPACKET` camera server on the active Tokio runtime.
+    /// Starts the async P2P D-Bus camera server on the active Tokio runtime.
     pub fn start(
         socket_path: PathBuf,
         devices: Vec<NativeCameraDeviceInfo>,
-        bridge: Arc<CameraCommandBridge>,
+        host: Arc<dyn CameraHost>,
         transport: Arc<T>,
         hw_factory: Arc<dyn HwStreamFactory<T>>,
-        on_active_changed: ActiveStreamsCallback,
     ) -> Result<Self, String> {
-        let listener = bind_async_listener(&socket_path)?;
         let lease_tracker = Arc::new(HwLeaseTracker::new());
         let tracker_cb = Arc::clone(&lease_tracker);
         let ahb_sender = Arc::new(AhbPoolSender::new(
@@ -409,23 +606,30 @@ impl<T: AhbTransport> CameraServer<T> {
         ));
         let shared = Arc::new(ServerShared {
             devices,
-            bridge,
+            host,
             ahb_sender,
             lease_tracker,
             hw_factory,
-            on_active_changed,
             next_client_id: AtomicU64::new(1),
             active_streams: AtomicU32::new(0),
             lifecycle_lock: AsyncMutex::new(()),
             streams: Mutex::new(HashMap::new()),
         });
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let accept_task = tokio::spawn(accept_loop(listener, stop_rx, Arc::clone(&shared)));
-        info!("CameraServer listening on {}", socket_path.display());
-        Ok(Self {
+        let display_path = socket_path.display().to_string();
+        let handler = Arc::new(CameraClientHandler {
+            shared: Arc::clone(&shared),
+        });
+        let dbus_server = P2pDbusServer::start(
             socket_path,
-            stop_tx,
-            accept_task: AsyncMutex::new(Some(accept_task)),
+            AuthMode::External,
+            CAMERA_OBJECT_PATH,
+            &tokio::runtime::Handle::current(),
+            handler,
+        )
+        .map_err(|e| format!("start CameraServer P2P D-Bus {display_path}: {e}"))?;
+        info!("CameraServer P2P D-Bus listening on {display_path}");
+        Ok(Self {
+            dbus_server,
             shared,
         })
     }
@@ -439,9 +643,8 @@ impl<T: AhbTransport> CameraServer<T> {
             .update_hw_transform(camera_index, rotation_deg, mirror_h);
     }
 
-    pub fn report_stream_error(&self, camera_index: u32, mode: u32, neg_errno: i32) {
-        self.shared
-            .report_stream_error(camera_index, mode, neg_errno);
+    pub fn report_stream_error(&self, camera_index: u32, mode: u32, error: CameraError) {
+        self.shared.report_stream_error(camera_index, mode, error);
     }
 
     pub fn active_stream_count(&self) -> u32 {
@@ -449,15 +652,11 @@ impl<T: AhbTransport> CameraServer<T> {
     }
 
     pub async fn shutdown(&self) {
-        let _ = self.stop_tx.send(true);
-        if let Some(mut handle) = self.accept_task.lock().await.take()
-            && tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut handle)
-                .await
-                .is_err()
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.dbus_server.shutdown())
+            .await
+            .is_err()
         {
-            warn!("CameraServer accept loop shutdown timed out; aborting");
-            handle.abort();
-            let _ = handle.await;
+            warn!("CameraServer P2P D-Bus shutdown timed out");
         }
         let leftover: Vec<ActiveStreamEntry<T>> = lock_unpoison(&self.shared.streams)
             .drain()
@@ -465,7 +664,5 @@ impl<T: AhbTransport> CameraServer<T> {
             .collect();
         drop(leftover);
         self.shared.update_active_count(0);
-        self.shared.bridge.close();
-        let _ = std::fs::remove_file(&self.socket_path);
     }
 }

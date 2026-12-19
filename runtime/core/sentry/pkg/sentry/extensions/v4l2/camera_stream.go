@@ -257,7 +257,7 @@ func (c *cameraFD) prepareStreamOnLocked() (camStartParams, []*cameraSlot, bool,
 	if c.streaming {
 		return camStartParams{}, nil, true, nil
 	}
-	mode := uint32(camStreamModeCPUMemfd)
+	mode := camStreamModeCPUMemfd
 	if c.hasExportedBuf && !c.hasCPUMmap && c.fourcc == pixFmtNV12 && c.dev.info.SupportsHWZeroCopy {
 		mode = camStreamModeHWAhb
 	}

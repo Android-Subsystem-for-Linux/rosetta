@@ -1,5 +1,6 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 abi_go_bindings(
@@ -9,15 +10,16 @@ abi_go_bindings(
     generator = "//tools/abi-codegen",
 )
 
-abi_go_bindings(
-    name = "camera_abi_generated",
-    out = "camera_abi_generated.go",
-    args = ["camera-go"],
-    generator = "//tools/abi-codegen",
+dbus_go_bindings(
+    name = "camera_dbus_generated",
+    out = "camera_dbus_generated.go",
+    interfaces = ["camera"],
+    introspector = "//contracts/dbus:dbus_introspect",
+    pkg = "v4l2",
+    strip_prefix = "dev.asl.",
 )
 
 _V4L2_SRCS = [
-    ":camera_abi_generated",
     ":video_abi_generated",
     "camera.go",
     "camera_client.go",
@@ -50,6 +52,7 @@ go_stateify(
 go_library(
     name = "v4l2",
     srcs = _V4L2_SRCS + [
+        ":camera_dbus_generated",
         ":v4l2_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/v4l2",
@@ -61,6 +64,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
@@ -85,6 +89,10 @@ go_test(
         "device_test.go",
         "encoder_test.go",
     ],
+    data = select({
+        "@platforms//os:linux": ["//runtime/camera/native:camera_interop_server"],
+        "//conditions:default": [],
+    }),
     embed = [":v4l2"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
@@ -93,6 +101,8 @@ go_test(
     }),
     deps = [
         "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
+        "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
+        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/hostarch",

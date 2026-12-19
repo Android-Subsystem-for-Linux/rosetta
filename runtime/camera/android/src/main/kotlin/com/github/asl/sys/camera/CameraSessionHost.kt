@@ -29,8 +29,8 @@ import com.github.asl.compat.jna.LibAndroid
 import com.github.asl.foundation.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
-import com.github.asl.sys.camera.bindings.CameraCallbacks
-import com.github.asl.sys.camera.bindings.NativeCameraCommand
+import com.github.asl.sys.camera.bindings.CameraException
+import com.github.asl.sys.camera.bindings.CameraHost
 import com.github.asl.sys.camera.bindings.NativeCameraSession
 import com.github.asl.sys.camera.bindings.NativeCpuFrameMeta
 import java.io.File
@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,25 +48,25 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
  * Coordinates one native [NativeCameraSession] with lazy CameraX binding, live runtime `CAMERA`
  * permission checks, on-demand `FOREGROUND_SERVICE_TYPE_CAMERA` leasing, and streaming-only
- * [OrientationEventListener] tracking inside a single serialized actor coroutine.
+ * [OrientationEventListener] tracking via UniFFI 0.33 async [CameraHost] callbacks.
  */
 internal class CameraSessionHost private constructor(
     private val appContext: Context,
     private val environment: EmployeeEnvironment,
-    private val session: NativeCameraSession,
     private val camerasByIndex: Map<UInt, CameraDeviceDiscovery.DiscoveredCamera>,
     private val idleFlag: AtomicBoolean,
-) {
+) : CameraHost {
     private data class BindingKey(val cameraIndex: UInt, val mode: UInt)
 
     private class ActiveBinding(
@@ -77,16 +78,11 @@ internal class CameraSessionHost private constructor(
 
     private class ActiveFgsLease(val token: Any, val lease: ForegroundLease)
 
-    private sealed interface HostEvent {
-        data class Command(val command: NativeCameraCommand) : HostEvent
-
-        data class FgsRevoked(val token: Any) : HostEvent
-    }
-
     private val scope = CoroutineScope(
         environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
     )
-    private val events = Channel<HostEvent>(Channel.UNLIMITED)
+    private val lifecycleMutex = Mutex()
+    private val sessionRef = AtomicReference<NativeCameraSession?>(null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val analyzerExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
@@ -101,102 +97,99 @@ internal class CameraSessionHost private constructor(
     val isIdle: Boolean
         get() = idleFlag.get()
 
-    init {
-        scope.launch { readCommandsLoop() }
-        scope.launch { runActorLoop() }
+    private fun attachSession(session: NativeCameraSession) {
+        sessionRef.set(session)
     }
 
-    private suspend fun readCommandsLoop() {
-        try {
-            while (true) {
-                val cmd = session.nextCommand() ?: break
-                events.send(HostEvent.Command(cmd))
-            }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            Log.w(CameraTrade.TAG, "Camera command reader failed", error)
-        } finally {
-            session.hostClosed()
-            events.close()
+    override fun onActiveStreamsChanged(activeCount: UInt) {
+        idleFlag.set(activeCount == 0u)
+        environment.notifyIdleStateChanged()
+    }
+
+    override suspend fun startStream(
+        cameraIndex: UInt,
+        mode: UInt,
+        width: UInt,
+        height: UInt,
+        fps: UInt,
+        surfaceWindow: ULong,
+    ) {
+        lifecycleMutex.withLock {
+            handleStartStreamLocked(cameraIndex, mode, width, height, surfaceWindow)
         }
     }
 
-    private suspend fun runActorLoop() {
-        try {
-            for (event in events) {
-                when (event) {
-                    is HostEvent.Command -> handleCommand(event.command)
-                    is HostEvent.FgsRevoked -> handleFgsRevoked(event.token)
-                }
-            }
-        } finally {
-            withContext(NonCancellable) { teardownAllBindings() }
+    override suspend fun stopStream(cameraIndex: UInt, mode: UInt) {
+        lifecycleMutex.withLock {
+            handleStopStreamLocked(cameraIndex, mode)
         }
     }
 
-    private suspend fun handleCommand(cmd: NativeCameraCommand) {
-        when (cmd) {
-            is NativeCameraCommand.StartStream -> {
-                val status = handleStartStream(cmd)
-                session.completeCommand(cmd.requestId, status)
-            }
-
-            is NativeCameraCommand.StopStream -> {
-                handleStopStream(cmd.cameraIndex, cmd.mode)
-                session.completeCommand(cmd.requestId, 0)
-            }
-        }
-    }
-
-    private suspend fun handleStartStream(cmd: NativeCameraCommand.StartStream): Int {
-        val camera = camerasByIndex[cmd.cameraIndex] ?: return -ERRNO_ENODEV
+    private suspend fun handleStartStreamLocked(
+        cameraIndex: UInt,
+        mode: UInt,
+        width: UInt,
+        height: UInt,
+        surfaceWindow: ULong,
+    ) {
+        val camera = camerasByIndex[cameraIndex]
+            ?: throw CameraException.NoDevice("unknown camera $cameraIndex")
         if (!hasCameraPermission()) {
-            Log.w(CameraTrade.TAG, "Camera permission denied for camera ${cmd.cameraIndex}")
-            return -ERRNO_EACCES
+            Log.w(CameraTrade.TAG, "Camera permission denied for camera $cameraIndex")
+            throw CameraException.PermissionDenied("CAMERA permission denied")
         }
         if (!ensureCameraFgsLease()) {
             Log.w(CameraTrade.TAG, "Camera foreground service lease denied")
-            return -ERRNO_EACCES
+            throw CameraException.PermissionDenied("camera foreground service lease denied")
         }
 
-        val key = BindingKey(cmd.cameraIndex, cmd.mode)
+        val key = BindingKey(cameraIndex, mode)
         if (activeBindings.containsKey(key)) {
-            return 0
+            return
         }
 
-        return try {
-            val useCase = bindCameraUseCase(camera, cmd)
+        try {
+            val useCase = bindCameraUseCase(camera, mode, width, height, surfaceWindow)
             activeBindings[key] = useCase
             if (activeBindings.size == 1) {
                 withContext(Dispatchers.Main.immediate) { startOrientationTracking() }
             }
-            0
         } catch (cancel: CancellationException) {
             rollbackIfIdle()
             throw cancel
         } catch (error: SecurityException) {
-            Log.w(CameraTrade.TAG, "CameraX security failure on camera ${cmd.cameraIndex}", error)
+            Log.w(CameraTrade.TAG, "CameraX security failure on camera $cameraIndex", error)
             rollbackIfIdle()
-            -ERRNO_EACCES
+            throw CameraException.PermissionDenied(error.message ?: "security exception").apply {
+                initCause(error)
+            }
         } catch (error: CameraUnavailableException) {
-            Log.w(CameraTrade.TAG, "Camera ${cmd.cameraIndex} unavailable", error)
+            Log.w(CameraTrade.TAG, "Camera $cameraIndex unavailable", error)
             rollbackIfIdle()
-            -ERRNO_EBUSY
+            throw CameraException.Busy(error.message ?: "camera unavailable").apply {
+                initCause(error)
+            }
         } catch (error: IllegalArgumentException) {
-            Log.w(CameraTrade.TAG, "Camera ${cmd.cameraIndex} bind rejected", error)
+            Log.w(CameraTrade.TAG, "Camera $cameraIndex bind rejected", error)
             rollbackIfIdle()
-            -ERRNO_EBUSY
+            throw CameraException.Busy(error.message ?: "camera bind rejected").apply {
+                initCause(error)
+            }
         } catch (error: Exception) {
-            Log.w(CameraTrade.TAG, "Camera ${cmd.cameraIndex} start failed", error)
+            Log.w(CameraTrade.TAG, "Camera $cameraIndex start failed", error)
             rollbackIfIdle()
-            -ERRNO_EIO
+            throw CameraException.Io(error.message ?: "camera start failed").apply {
+                initCause(error)
+            }
         }
     }
 
     private suspend fun bindCameraUseCase(
         camera: CameraDeviceDiscovery.DiscoveredCamera,
-        cmd: NativeCameraCommand.StartStream,
+        mode: UInt,
+        width: UInt,
+        height: UInt,
+        surfaceWindow: ULong,
     ): ActiveBinding {
         val surfaceRot = queryDisplaySurfaceRotation()
         currentSurfaceRotation.set(surfaceRot)
@@ -206,8 +199,8 @@ internal class CameraSessionHost private constructor(
             val provider = getOrInitProvider()
             val selector = Camera2Interop.getCameraSelectorFromCameraId(camera.cameraId)
             val activeFlag = AtomicBoolean(true)
-            val useCase = when (cmd.mode) {
-                MODE_CPU_MEMFD -> buildImageAnalysis(camera, cmd.width.toInt(), cmd.height.toInt())
+            val useCase = when (mode) {
+                MODE_CPU_MEMFD -> buildImageAnalysis(camera, width.toInt(), height.toInt())
 
                 MODE_HW_AHB -> {
                     val rotDeg = CameraRotation.computeFrameRotationDegrees(
@@ -215,25 +208,25 @@ internal class CameraSessionHost private constructor(
                         facing = camera.info.facing,
                         surfaceRotationDegrees = surfaceRot,
                     )
-                    session.updateStreamTransform(
-                        cmd.cameraIndex,
+                    sessionRef.get()?.updateStreamTransform(
+                        camera.info.cameraIndex,
                         rotDeg,
                         CameraRotation.shouldMirrorHorizontal(camera.info.facing),
                     )
                     buildPreview(
-                        width = cmd.width.toInt(),
-                        height = cmd.height.toInt(),
-                        surfaceWindow = cmd.surfaceWindow,
+                        width = width.toInt(),
+                        height = height.toInt(),
+                        surfaceWindow = surfaceWindow,
                         activeFlag = activeFlag,
                     )
                 }
 
-                else -> throw IllegalArgumentException("Unsupported stream mode ${cmd.mode}")
+                else -> throw IllegalArgumentException("Unsupported stream mode $mode")
             }
             provider.bindToLifecycle(environment.lifecycleOwner, selector, useCase)
             ActiveBinding(
                 camera = camera,
-                mode = cmd.mode,
+                mode = mode,
                 useCase = useCase,
                 active = activeFlag,
             )
@@ -270,6 +263,7 @@ internal class CameraSessionHost private constructor(
         imageProxy: ImageProxy,
     ) {
         try {
+            val session = sessionRef.get() ?: return
             val planes = imageProxy.planes
             if (planes.size < 3) return
             val yBuf = planes[0].buffer
@@ -340,7 +334,7 @@ internal class CameraSessionHost private constructor(
         return preview
     }
 
-    private suspend fun handleStopStream(cameraIndex: UInt, mode: UInt) {
+    private suspend fun handleStopStreamLocked(cameraIndex: UInt, mode: UInt) {
         val removed = activeBindings.remove(BindingKey(cameraIndex, mode)) ?: return
         removed.active.set(false)
         withContext(Dispatchers.Main.immediate) {
@@ -357,13 +351,15 @@ internal class CameraSessionHost private constructor(
     }
 
     private suspend fun handleFgsRevoked(token: Any) {
-        if (fgsLease?.token !== token) return
-        fgsLease = null
-        teardownAllBindings()
-        environment.notifyIdleStateChanged()
+        lifecycleMutex.withLock {
+            if (fgsLease?.token !== token) return
+            fgsLease = null
+            teardownAllBindingsLocked()
+            environment.notifyIdleStateChanged()
+        }
     }
 
-    private suspend fun teardownAllBindings() {
+    private suspend fun teardownAllBindingsLocked() {
         for (binding in activeBindings.values) {
             binding.active.set(false)
         }
@@ -397,8 +393,12 @@ internal class CameraSessionHost private constructor(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
             onRevoked = {
                 revoked.set(true)
-                session.reportStreamError(UInt.MAX_VALUE, 0u, -ERRNO_EACCES)
-                events.trySend(HostEvent.FgsRevoked(token))
+                sessionRef.get()?.reportStreamError(
+                    UInt.MAX_VALUE,
+                    0u,
+                    CameraException.PermissionDenied("camera foreground service lease revoked"),
+                )
+                scope.launch { handleFgsRevoked(token) }
             },
         ) ?: return false
         if (revoked.get()) {
@@ -441,6 +441,7 @@ internal class CameraSessionHost private constructor(
     }
 
     private fun propagateHwTransforms(surfaceRotationDegrees: Int) {
+        val session = sessionRef.get() ?: return
         for (binding in activeBindings.values) {
             if (binding.mode != MODE_HW_AHB) continue
             val rotDeg = CameraRotation.computeFrameRotationDegrees(
@@ -485,21 +486,17 @@ internal class CameraSessionHost private constructor(
     }
 
     suspend fun close() = withContext(NonCancellable) {
-        session.shutdown()
-        events.close()
+        val session = sessionRef.getAndSet(null)
+        session?.shutdown()
         scope.coroutineContext.job.cancelAndJoin()
-        session.hostClosed()
-        session.close()
+        lifecycleMutex.withLock { teardownAllBindingsLocked() }
+        session?.close()
     }
 
     companion object {
         private val CAMERA_EXECUTOR: Executor = Dispatchers.IO.asExecutor()
         private const val MODE_CPU_MEMFD: UInt = 0u
         private const val MODE_HW_AHB: UInt = 1u
-        private const val ERRNO_EIO: Int = 5
-        private const val ERRNO_EACCES: Int = 13
-        private const val ERRNO_EBUSY: Int = 16
-        private const val ERRNO_ENODEV: Int = 19
 
         private val cameraXConfigured = AtomicBoolean(false)
 
@@ -508,28 +505,21 @@ internal class CameraSessionHost private constructor(
             cameras: List<CameraDeviceDiscovery.DiscoveredCamera>,
             environment: EmployeeEnvironment,
         ): CameraSessionHost {
-            val appContext = environment.context.applicationContext
-            val idleFlag = AtomicBoolean(true)
-            val callbacks = object : CameraCallbacks {
-                override fun onActiveStreamsChanged(activeCount: UInt) {
-                    idleFlag.set(activeCount == 0u)
-                    environment.notifyIdleStateChanged()
-                }
-            }
+            val host = CameraSessionHost(
+                appContext = environment.context.applicationContext,
+                environment = environment,
+                camerasByIndex = cameras.associateBy { it.info.cameraIndex },
+                idleFlag = AtomicBoolean(true),
+            )
             val session = NativeCameraSession.open(
                 socketPath = socketFile.absolutePath,
                 devices = cameras.map { it.info },
-                callbacks = callbacks,
+                host = host,
             )
             return try {
                 currentCoroutineContext().ensureActive()
-                CameraSessionHost(
-                    appContext = appContext,
-                    environment = environment,
-                    session = session,
-                    camerasByIndex = cameras.associateBy { it.info.cameraIndex },
-                    idleFlag = idleFlag,
-                )
+                host.attachSession(session)
+                host
             } catch (error: Throwable) {
                 withContext(NonCancellable) {
                     session.shutdown()

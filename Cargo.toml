@@ -8,7 +8,6 @@ members = [
     "runtime/display/native",
     "runtime/core/shim",
     "runtime/tpm/native",
-    "contracts/abi/camera",
     "contracts/abi/input",
     "contracts/abi/kms",
     "contracts/abi/shim",

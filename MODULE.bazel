@@ -942,7 +942,6 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
-        "//contracts/abi/camera:Cargo.toml",
         "//contracts/abi/input:Cargo.toml",
         "//contracts/abi/kms:Cargo.toml",
         "//contracts/abi/shim:Cargo.toml",

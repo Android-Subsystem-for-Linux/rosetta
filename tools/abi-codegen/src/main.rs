@@ -1,7 +1,6 @@
-//! 从 `contracts/abi/{shim,kms,video,camera,input}` 的单源 Rust 定义生成 Go 协议常量与布局偏移，
+//! 从 `contracts/abi/{shim,kms,video,input}` 的单源 Rust 定义生成 Go 协议常量与布局偏移，
 //! 供 `runtime/core/sentry` 的设备驱动在编译期直接消费，消除跨语言手写重复与偏移漂移。
 
-mod camera;
 mod kms;
 mod video;
 
@@ -14,7 +13,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const USAGE: &str = "usage: abi-codegen shim-go|kms-go|video-go|camera-go|input-go OUTPUT.go";
+const USAGE: &str = "usage: abi-codegen shim-go|kms-go|video-go|input-go OUTPUT.go";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -27,7 +26,6 @@ fn main() -> Result<()> {
         ["shim-go", out] => emit_shim_go(Path::new(out)),
         ["kms-go", out] => kms::emit_kms_go(Path::new(out)),
         ["video-go", out] => video::emit_video_go(Path::new(out)),
-        ["camera-go", out] => camera::emit_camera_go(Path::new(out)),
         ["input-go", out] => emit_input_go(Path::new(out)),
         _ => bail!(USAGE),
     }

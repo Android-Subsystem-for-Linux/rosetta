@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
 
@@ -20,7 +20,8 @@ _ANDROID_ARM64 = [
 ]
 
 _COMMON_DEPS = [
-    "//contracts/abi/camera:asl_abi_camera",
+    "//contracts/dbus:asl_dbus_contracts",
+    "//framework/dbus:asl_dbus",
     "//framework/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:libc",
@@ -28,17 +29,25 @@ _COMMON_DEPS = [
     "@crates//:rustix",
     "@crates//:thiserror",
     "@crates//:tokio",
-    "@crates//:zerocopy",
+    "@crates//:zbus",
 ]
 
-_SRCS = glob(["src/**/*.rs"])
+_COMMON_PROC_MACRO_DEPS = [
+    "@crates//:async-trait",
+]
+
+_LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/bin/**"],
+)
 
 rust_shared_library(
     name = "asl_camera",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS,
     compile_data = ["Cargo.toml"],
     crate_name = "asl_camera",
     edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     rustc_flags = [
         "-Clink-arg=-Wl,-soname,libasl.camera.so",
         "-Clink-arg=-Wl,-z,defs",
@@ -73,16 +82,36 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_camera_host",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS,
     crate_name = "asl_camera",
     edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     deps = _COMMON_DEPS,
 )
 
 rust_test(
     name = "camera_host_test",
     crate = ":asl_camera_host",
-    deps = _COMMON_DEPS,
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    deps = _COMMON_DEPS + [
+        "@crates//:futures-core",
+    ],
+)
+
+rust_binary(
+    name = "camera_interop_server",
+    testonly = True,
+    srcs = ["src/bin/camera_interop_server.rs"],
+    edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":asl_camera_host",
+        "//contracts/dbus:asl_dbus_contracts",
+        "//framework/media:asl_media",
+        "@crates//:libc",
+        "@crates//:tokio",
+    ],
 )
 
 rust_clippy_test(
@@ -90,6 +119,7 @@ rust_clippy_test(
     targets = [
         ":asl_camera_host",
         ":camera_host_test",
+        ":camera_interop_server",
     ],
 )
 

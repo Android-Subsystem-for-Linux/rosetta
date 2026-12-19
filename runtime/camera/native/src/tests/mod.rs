@@ -1,37 +1,36 @@
-//! Host unit tests verifying `CameraServer` wire codecs, cached device enumeration, `-EACCES`
-//! permission error propagation, multi-client CPU fanout with zero-alloc `libyuv` conversion,
-//! and async `CAM_EVT_ERROR` delivery.
+//! Host unit tests verifying `CameraServer` P2P D-Bus contracts, cached device enumeration,
+//! `-EACCES` permission error propagation, multi-client CPU fanout with zero-alloc `libyuv`
+//! conversion, and async `StreamError` delivery.
 
 mod hw_tests;
 
+use std::future::poll_fn;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::PathBuf;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asl_abi_camera::{
-    CAM_CAP_FLAG_HW_ZERO_COPY, CAM_CMD_LIST_CAMERAS, CAM_CMD_QUEUE_SLOT, CAM_CMD_REGISTER_SLOT,
-    CAM_CMD_START_STREAM, CAM_CMD_STOP_STREAM, CAM_EVT_ERROR, CAM_EVT_FRAME_READY, CAM_FACING_BACK,
-    CAM_FACING_FRONT, CAM_PIXFMT_NV12, CAM_PIXFMT_YU12, CAM_PIXFMT_YUYV, CAM_RESP_CAMERAS,
-    CAM_STREAM_MODE_CPU_MEMFD, CamDeviceInfoWire, CamEvtError, CamEvtFrameReady, CamMsgHeader,
-    CamRegisterSlotReq, CamRespListHeader, CamRespOk, CamSlotReq, CamStartStreamReq,
+use asl_dbus::Errno;
+use asl_dbus_contracts::camera::{
+    CAM_CAP_FLAG_HW_ZERO_COPY, CAM_FACING_BACK, CAM_FACING_FRONT, CAM_PIXFMT_NV12, CAM_PIXFMT_YU12,
+    CAM_PIXFMT_YUYV, CAM_STREAM_MODE_CPU_MEMFD, CameraProxy,
 };
 use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolSender, AhbTransport, alloc_pool_id};
 use asl_media::mmap::RawMmap;
-use asl_media::seqpacket::{connect_seqpacket, recv_seqpacket_timeout, send_seqpacket_with_fds};
 use asl_media::sync::lock_unpoison;
+use futures_core::Stream;
 use rustix::mm::ProtFlags;
-use zerocopy::{FromBytes, IntoBytes};
+use zbus::OwnedFd as ZbusOwnedFd;
 
-use crate::bridge::{CameraCommandBridge, NativeCameraCommand};
 use crate::hw_pool::{HW_POOL_SLOTS, UprightPool};
-use crate::protocol::{LINUX_EACCES, NativeCameraDeviceInfo, NativeCameraSize, NativeCpuFrameMeta};
-use crate::server::{
-    ActiveStreamsCallback, CameraServer, HwFrameSink, HwStartParams, HwStreamFactory,
-    HwStreamHandle,
+use crate::protocol::{
+    CameraError, CameraHost, NativeCameraDeviceInfo, NativeCameraSize, NativeCpuFrameMeta,
 };
+use crate::server::{CameraServer, HwFrameSink, HwStartParams, HwStreamFactory, HwStreamHandle};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MockAhbHandle {
@@ -169,6 +168,77 @@ impl HwStreamFactory<MockTransport> for MockHwFactory {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RecordedHostCall {
+    Start {
+        camera_index: u32,
+        mode: u32,
+        surface_window: u64,
+    },
+    Stop {
+        camera_index: u32,
+        mode: u32,
+    },
+}
+
+pub(super) struct MockCameraHost {
+    pub(super) transitions: Mutex<Vec<u32>>,
+    pub(super) calls: Mutex<Vec<RecordedHostCall>>,
+    pub(super) start_result: Mutex<Result<(), CameraError>>,
+    pub(super) expected_window: Option<u64>,
+}
+
+impl MockCameraHost {
+    pub(super) fn ok(expected_window: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            transitions: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            start_result: Mutex::new(Ok(())),
+            expected_window,
+        })
+    }
+
+    pub(super) fn failing(err: CameraError) -> Arc<Self> {
+        Arc::new(Self {
+            transitions: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            start_result: Mutex::new(Err(err)),
+            expected_window: None,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl CameraHost for MockCameraHost {
+    fn on_active_streams_changed(&self, active_count: u32) {
+        lock_unpoison(&self.transitions).push(active_count);
+    }
+
+    async fn start_stream(
+        &self,
+        camera_index: u32,
+        mode: u32,
+        _width: u32,
+        _height: u32,
+        _fps: u32,
+        surface_window: u64,
+    ) -> Result<(), CameraError> {
+        if let Some(exp) = self.expected_window {
+            assert_eq!(surface_window, exp);
+        }
+        lock_unpoison(&self.calls).push(RecordedHostCall::Start {
+            camera_index,
+            mode,
+            surface_window,
+        });
+        lock_unpoison(&self.start_result).clone()
+    }
+
+    async fn stop_stream(&self, camera_index: u32, mode: u32) {
+        lock_unpoison(&self.calls).push(RecordedHostCall::Stop { camera_index, mode });
+    }
+}
+
 pub(super) fn temp_socket_path(label: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -222,6 +292,26 @@ pub(super) fn sample_devices() -> Vec<NativeCameraDeviceInfo> {
     ]
 }
 
+pub(super) async fn connect_camera_proxy(path: &Path) -> (zbus::Connection, CameraProxy<'static>) {
+    let stream = UnixStream::connect(path).expect("connect unix");
+    let conn = zbus::connection::Builder::unix_stream(stream)
+        .p2p()
+        .build()
+        .await
+        .expect("p2p dbus handshake");
+    let proxy = CameraProxy::new(&conn).await.expect("camera proxy");
+    (conn, proxy)
+}
+
+pub(super) async fn next_item<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)),
+    )
+    .await
+    .expect("timed out waiting for D-Bus signal")
+}
+
 fn make_sealed_slot_fd(size: u64) -> OwnedFd {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -253,268 +343,106 @@ fn make_sealed_slot_fd(size: u64) -> OwnedFd {
     }
 }
 
-pub(super) async fn rpc_call(
-    sock: BorrowedFd<'_>,
-    payload: &[u8],
-    fds: &[BorrowedFd<'_>],
-) -> (Vec<u8>, Vec<OwnedFd>) {
-    let sock = sock.try_clone_to_owned().expect("dup sock");
-    let payload = payload.to_vec();
-    let owned_fds: Vec<OwnedFd> = fds
-        .iter()
-        .map(|f| f.try_clone_to_owned().expect("dup fd"))
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        let borrowed: Vec<BorrowedFd<'_>> = owned_fds.iter().map(OwnedFd::as_fd).collect();
-        send_seqpacket_with_fds(sock.as_fd(), &payload, &borrowed).expect("send rpc");
-        let mut buf = vec![0u8; 8192];
-        let (n, rx_fds) = recv_seqpacket_timeout(sock.as_fd(), &mut buf, 4, Duration::from_secs(2))
-            .expect("recv rpc");
-        buf.truncate(n);
-        (buf, rx_fds)
-    })
-    .await
-    .expect("rpc task")
-}
-
-pub(super) async fn recv_event(sock: BorrowedFd<'_>) -> (Vec<u8>, Vec<OwnedFd>) {
-    let sock = sock.try_clone_to_owned().expect("dup sock");
-    tokio::task::spawn_blocking(move || {
-        let mut buf = vec![0u8; 4096];
-        let (n, rx_fds) = recv_seqpacket_timeout(sock.as_fd(), &mut buf, 4, Duration::from_secs(2))
-            .expect("recv evt");
-        buf.truncate(n);
-        (buf, rx_fds)
-    })
-    .await
-    .expect("evt task")
-}
-
-pub(super) async fn start_stream_rpc(
-    sock: BorrowedFd<'_>,
-    seq: u32,
-    mode: u32,
-    pixfmt: u32,
-    width: u32,
-    height: u32,
-) -> i32 {
-    let req = CamStartStreamReq {
-        opcode: CAM_CMD_START_STREAM,
-        seq,
-        camera_index: 0,
-        mode,
-        pixfmt,
-        width,
-        height,
-        fps: 30,
-        num_slots: 2,
-        reserved: 0,
-    };
-    let (resp, _) = rpc_call(sock, req.as_bytes(), &[]).await;
-    CamRespOk::read_from_prefix(&resp)
-        .expect("resp ok")
-        .0
-        .status
-}
-
-pub(super) fn queue_slot_cmd(sock: BorrowedFd<'_>, slot_index: u32) {
-    let req = CamSlotReq {
-        opcode: CAM_CMD_QUEUE_SLOT,
-        seq: 0,
-        slot_index,
-    };
-    send_seqpacket_with_fds(sock, req.as_bytes(), &[]).expect("queue slot");
-}
-
-async fn register_and_queue_cpu_slot(sock: BorrowedFd<'_>, slot_index: u32) -> (OwnedFd, RawMmap) {
+async fn register_and_queue_cpu_slot(
+    proxy: &CameraProxy<'_>,
+    slot_index: u32,
+) -> (OwnedFd, RawMmap) {
     let fd = make_sealed_slot_fd(4096);
-    // SAFETY: Test exclusively reads this mapping after receiving `CAM_EVT_FRAME_READY`.
+    // SAFETY: Test exclusively reads this mapping after receiving `FrameReady`.
     let map = unsafe { RawMmap::map_sealed_memfd(fd.as_fd(), 4096, ProtFlags::READ) }.expect("map");
-    let reg = CamRegisterSlotReq {
-        opcode: CAM_CMD_REGISTER_SLOT,
-        seq: 2,
-        slot_index,
-        size: 4096,
-    };
-    let (resp, _) = rpc_call(sock, reg.as_bytes(), &[fd.as_fd()]).await;
-    assert_eq!(CamRespOk::read_from_prefix(&resp).unwrap().0.status, 0);
-    queue_slot_cmd(sock, slot_index);
+    let dup = fd.try_clone().expect("dup slot fd");
+    proxy
+        .register_slot(slot_index, 4096, ZbusOwnedFd::from(dup))
+        .await
+        .expect("register_slot");
+    proxy.queue_slot(slot_index).await.expect("queue_slot");
     (fd, map)
-}
-
-pub(super) fn spawn_auto_ok_host(
-    bridge: Arc<CameraCommandBridge>,
-    expected_window: Option<u64>,
-) -> (
-    Arc<Mutex<Vec<NativeCameraCommand>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let seen_bg = Arc::clone(&seen);
-    let handle = tokio::spawn(async move {
-        while let Some(cmd) = bridge.next().await {
-            let req_id = match &cmd {
-                NativeCameraCommand::StartStream {
-                    request_id,
-                    surface_window,
-                    ..
-                } => {
-                    if let Some(exp) = expected_window {
-                        assert_eq!(*surface_window, exp);
-                    }
-                    *request_id
-                }
-                NativeCameraCommand::StopStream { request_id, .. } => *request_id,
-            };
-            lock_unpoison(&seen_bg).push(cmd);
-            bridge.complete(req_id, 0);
-        }
-    });
-    (seen, handle)
 }
 
 #[tokio::test]
 async fn list_cameras_and_permission_denied_never_leak_active_streams() {
     let sock_path = temp_socket_path("list-eacces");
-    let bridge = Arc::new(CameraCommandBridge::new());
-    let idle_events = Arc::new(Mutex::new(Vec::<u32>::new()));
-    let idle_cb_log = Arc::clone(&idle_events);
-    let on_active: ActiveStreamsCallback =
-        Arc::new(move |count| lock_unpoison(&idle_cb_log).push(count));
+    let host = MockCameraHost::failing(CameraError::PermissionDenied {
+        reason: "denied".to_owned(),
+    });
     let server = CameraServer::start(
         sock_path.clone(),
         sample_devices(),
-        Arc::clone(&bridge),
+        Arc::clone(&host) as Arc<dyn CameraHost>,
         Arc::new(MockTransport),
         Arc::new(MockHwFactory::default()),
-        on_active,
     )
     .expect("start server");
 
-    // 1. CAM_CMD_LIST_CAMERAS replies from cached metadata without touching Kotlin.
-    let client = connect_seqpacket(&sock_path).expect("connect");
-    let list_req = CamMsgHeader {
-        opcode: CAM_CMD_LIST_CAMERAS,
-        seq: 1,
-    };
-    let (resp, fds) = rpc_call(client.as_fd(), list_req.as_bytes(), &[]).await;
-    assert!(fds.is_empty());
-    let (hdr, rest) = CamRespListHeader::read_from_prefix(&resp).expect("list header");
-    assert_eq!((hdr.opcode, hdr.seq, hdr.count), (CAM_RESP_CAMERAS, 1, 2));
-    let (dev0, rest) = CamDeviceInfoWire::read_from_prefix(rest).expect("dev0");
-    let (dev1, _) = CamDeviceInfoWire::read_from_prefix(rest).expect("dev1");
+    // 1. ListCameras replies from cached metadata without touching Kotlin.
+    let (_conn, proxy) = connect_camera_proxy(&sock_path).await;
+    let devices = proxy.list_cameras().await.expect("list_cameras");
+    assert_eq!(devices.len(), 2);
     assert_eq!(
-        (dev0.camera_index, dev0.facing, dev0.num_sizes),
+        (devices[0].0, devices[0].1, devices[0].9.len()),
         (0, CAM_FACING_BACK, 2)
     );
     assert_eq!(
-        dev0.flags & CAM_CAP_FLAG_HW_ZERO_COPY,
+        devices[0].7 & CAM_CAP_FLAG_HW_ZERO_COPY,
         CAM_CAP_FLAG_HW_ZERO_COPY
     );
-    assert_eq!((dev1.camera_index, dev1.facing), (1, CAM_FACING_FRONT));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), bridge.next())
-            .await
-            .is_err()
-    );
+    assert_eq!((devices[1].0, devices[1].1), (1, CAM_FACING_FRONT));
+    assert!(lock_unpoison(&host.calls).is_empty());
 
-    // 2. Permission denied (-EACCES) from Kotlin rolls back cleanly and keeps stream count at 0.
-    let bridge_host = Arc::clone(&bridge);
-    let host_task = tokio::spawn(async move {
-        let NativeCameraCommand::StartStream {
-            request_id,
-            surface_window,
-            ..
-        } = bridge_host.next().await.expect("StartStream")
-        else {
-            panic!("expected StartStream");
-        };
-        assert_eq!(surface_window, 0);
-        bridge_host.complete(request_id, -LINUX_EACCES);
-    });
-    let status = start_stream_rpc(
-        client.as_fd(),
-        2,
-        CAM_STREAM_MODE_CPU_MEMFD,
-        CAM_PIXFMT_NV12,
-        16,
-        16,
-    )
-    .await;
-    assert_eq!(status, -LINUX_EACCES);
-    host_task.await.expect("host task");
+    // 2. Permission denied (EACCES) rolls back cleanly and keeps stream count at 0.
+    let err = proxy
+        .start_stream(0, CAM_STREAM_MODE_CPU_MEMFD, CAM_PIXFMT_NV12, 16, 16, 30, 2)
+        .await
+        .expect_err("expected permission denied");
+    assert_eq!(err.errno(), Errno::EACCES);
     assert_eq!(server.active_stream_count(), 0);
-    assert!(lock_unpoison(&idle_events).is_empty());
+    assert!(lock_unpoison(&host.transitions).is_empty());
 
-    drop(client);
+    drop(proxy);
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn multi_client_cpu_fanout_libyuv_conversion_and_async_error() {
     let sock_path = temp_socket_path("cpu-fanout");
-    let bridge = Arc::new(CameraCommandBridge::new());
-    let transitions = Arc::new(Mutex::new(Vec::<u32>::new()));
-    let trans_cb = Arc::clone(&transitions);
+    let host = MockCameraHost::ok(Some(0));
     let server = Arc::new(
         CameraServer::start(
             sock_path.clone(),
             sample_devices(),
-            Arc::clone(&bridge),
+            Arc::clone(&host) as Arc<dyn CameraHost>,
             Arc::new(MockTransport),
             Arc::new(MockHwFactory::default()),
-            Arc::new(move |n| lock_unpoison(&trans_cb).push(n)),
         )
         .expect("start server"),
     );
-    let (commands_seen, host_task) = spawn_auto_ok_host(Arc::clone(&bridge), Some(0));
 
-    let c1 = connect_seqpacket(&sock_path).expect("c1");
-    let c2 = connect_seqpacket(&sock_path).expect("c2");
-    let c3 = connect_seqpacket(&sock_path).expect("c3");
-    assert_eq!(
-        start_stream_rpc(
-            c1.as_fd(),
-            1,
-            CAM_STREAM_MODE_CPU_MEMFD,
-            CAM_PIXFMT_NV12,
-            8,
-            8
-        )
-        .await,
-        0
-    );
-    assert_eq!(
-        start_stream_rpc(
-            c2.as_fd(),
-            1,
-            CAM_STREAM_MODE_CPU_MEMFD,
-            CAM_PIXFMT_YUYV,
-            8,
-            8
-        )
-        .await,
-        0
-    );
-    assert_eq!(
-        start_stream_rpc(
-            c3.as_fd(),
-            1,
-            CAM_STREAM_MODE_CPU_MEMFD,
-            CAM_PIXFMT_YU12,
-            8,
-            8
-        )
-        .await,
-        0
-    );
-    assert_eq!(lock_unpoison(&commands_seen).len(), 1);
-    assert_eq!(*lock_unpoison(&transitions), vec![1]);
+    let (conn1, p1) = connect_camera_proxy(&sock_path).await;
+    let (conn2, p2) = connect_camera_proxy(&sock_path).await;
+    let (conn3, p3) = connect_camera_proxy(&sock_path).await;
 
-    let (_fd1, map1) = register_and_queue_cpu_slot(c1.as_fd(), 0).await;
-    let (_fd2, map2) = register_and_queue_cpu_slot(c2.as_fd(), 0).await;
-    let (_fd3, map3) = register_and_queue_cpu_slot(c3.as_fd(), 0).await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut fr1 = p1.receive_frame_ready().await.expect("fr1");
+    let mut fr2 = p2.receive_frame_ready().await.expect("fr2");
+    let mut fr3 = p3.receive_frame_ready().await.expect("fr3");
+    let mut er1 = p1.receive_stream_error().await.expect("er1");
+    let mut er2 = p2.receive_stream_error().await.expect("er2");
+    let mut er3 = p3.receive_stream_error().await.expect("er3");
+
+    p1.start_stream(0, CAM_STREAM_MODE_CPU_MEMFD, CAM_PIXFMT_NV12, 8, 8, 30, 2)
+        .await
+        .expect("p1 start");
+    p2.start_stream(0, CAM_STREAM_MODE_CPU_MEMFD, CAM_PIXFMT_YUYV, 8, 8, 30, 2)
+        .await
+        .expect("p2 start");
+    p3.start_stream(0, CAM_STREAM_MODE_CPU_MEMFD, CAM_PIXFMT_YU12, 8, 8, 30, 2)
+        .await
+        .expect("p3 start");
+    assert_eq!(lock_unpoison(&host.calls).len(), 1);
+    assert_eq!(*lock_unpoison(&host.transitions), vec![1]);
+
+    let (_fd1, map1) = register_and_queue_cpu_slot(&p1, 0).await;
+    let (_fd2, map2) = register_and_queue_cpu_slot(&p2, 0).await;
+    let (_fd3, map3) = register_and_queue_cpu_slot(&p3, 0).await;
 
     let y_buf = vec![0x60u8; 64];
     let u_buf = vec![0x80u8; 16];
@@ -533,85 +461,55 @@ async fn multi_client_cpu_fanout_libyuv_conversion_and_async_error() {
     };
     server.on_cpu_frame(meta, &y_buf, &u_buf, &v_buf);
 
-    verify_cpu_outputs(&c1, &c2, &c3, &map1, &map2, &map3, &server).await;
-    verify_cpu_fanout_teardown(c1, c2, c3, &server, &commands_seen, &transitions).await;
-
-    server.shutdown().await;
-    host_task.await.expect("host task");
-}
-
-async fn verify_cpu_outputs(
-    c1: &OwnedFd,
-    c2: &OwnedFd,
-    c3: &OwnedFd,
-    map1: &RawMmap,
-    map2: &RawMmap,
-    map3: &RawMmap,
-    server: &CameraServer<MockTransport>,
-) {
-    let (ev1, _) =
-        CamEvtFrameReady::read_from_prefix(&recv_event(c1.as_fd()).await.0).expect("ev1");
-    assert_eq!(
-        (ev1.opcode, ev1.bytes_used, ev1.stride_y, ev1.uv_offset),
-        (CAM_EVT_FRAME_READY, 96, 8, 64)
-    );
+    let s1 = next_item(&mut fr1).await.unwrap();
+    let ev1 = s1.args().unwrap();
+    assert_eq!((ev1.bytes_used, ev1.stride_y, ev1.uv_offset), (96, 8, 64));
     assert!(map1.as_slice()[..64].iter().all(|&b| b == 0x60));
     assert_eq!(&map1.as_slice()[64..66], &[0x80, 0x90]);
 
-    let (ev2, _) =
-        CamEvtFrameReady::read_from_prefix(&recv_event(c2.as_fd()).await.0).expect("ev2");
+    let s2 = next_item(&mut fr2).await.unwrap();
+    let ev2 = s2.args().unwrap();
     assert_eq!((ev2.bytes_used, ev2.stride_y), (128, 16));
     assert_eq!(&map2.as_slice()[0..4], &[0x60, 0x80, 0x60, 0x90]);
 
-    let (ev3, _) =
-        CamEvtFrameReady::read_from_prefix(&recv_event(c3.as_fd()).await.0).expect("ev3");
+    let s3 = next_item(&mut fr3).await.unwrap();
+    let ev3 = s3.args().unwrap();
     assert_eq!((ev3.bytes_used, ev3.stride_uv), (96, 4));
     assert!(map3.as_slice()[64..80].iter().all(|&b| b == 0x80));
     assert!(map3.as_slice()[80..96].iter().all(|&b| b == 0x90));
 
-    server.report_stream_error(u32::MAX, 0, -LINUX_EACCES);
-    for conn in [c1, c2, c3] {
-        let (err_evt, _) =
-            CamEvtError::read_from_prefix(&recv_event(conn.as_fd()).await.0).expect("err");
-        assert_eq!(
-            (err_evt.opcode, err_evt.errno),
-            (CAM_EVT_ERROR, -LINUX_EACCES)
-        );
+    server.report_stream_error(
+        u32::MAX,
+        0,
+        CameraError::PermissionDenied {
+            reason: "revoked".to_owned(),
+        },
+    );
+    for stream in [&mut er1, &mut er2, &mut er3] {
+        let sig = next_item(stream).await.unwrap();
+        let ev = sig.args().unwrap();
+        assert_eq!(ev.error_name, "dev.asl.Error.EACCES");
     }
-}
 
-async fn verify_cpu_fanout_teardown(
-    c1: OwnedFd,
-    c2: OwnedFd,
-    c3: OwnedFd,
-    server: &CameraServer<MockTransport>,
-    commands_seen: &Mutex<Vec<NativeCameraCommand>>,
-    transitions: &Mutex<Vec<u32>>,
-) {
-    let stop_req = CamMsgHeader {
-        opcode: CAM_CMD_STOP_STREAM,
-        seq: 3,
-    };
-    let (s1, _) = rpc_call(c1.as_fd(), stop_req.as_bytes(), &[]).await;
-    assert_eq!(CamRespOk::read_from_prefix(&s1).unwrap().0.status, 0);
-    assert_eq!(lock_unpoison(commands_seen).len(), 1);
+    p1.stop_stream().await.expect("p1 stop");
+    assert_eq!(lock_unpoison(&host.calls).len(), 1);
 
-    drop(c2);
-    drop(c3);
+    drop((fr2, er2, p2, conn2));
+    drop((fr3, er3, p3, conn3));
     for _ in 0..50 {
         if server.active_stream_count() == 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(*lock_unpoison(transitions), vec![1, 0]);
-    assert!(matches!(
-        lock_unpoison(commands_seen).last(),
-        Some(NativeCameraCommand::StopStream {
+    assert_eq!(*lock_unpoison(&host.transitions), vec![1, 0]);
+    assert_eq!(
+        lock_unpoison(&host.calls).last(),
+        Some(&RecordedHostCall::Stop {
             camera_index: 0,
             mode: CAM_STREAM_MODE_CPU_MEMFD,
-            ..
         })
-    ));
-    drop(c1);
+    );
+    drop((fr1, er1, p1, conn1));
+    server.shutdown().await;
 }

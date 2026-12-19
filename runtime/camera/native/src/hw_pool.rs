@@ -9,12 +9,11 @@ use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use asl_dbus::{Errno, errno_to_dbus, io_err_to_dbus};
 use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, AhbTransport};
 use asl_media::sync::lock_unpoison;
 use asl_media::sync_fence::merge_fences_or_wait;
 use rustix::io::fcntl_dupfd_cloexec;
-
-use crate::protocol::{LINUX_ENOENT, io_error_to_neg_errno};
 
 /// Number of upright target AHB slots allocated per active `HW_AHB` camera stream.
 pub const HW_POOL_SLOTS: usize = 4;
@@ -420,12 +419,12 @@ impl<T: AhbTransport> HwLeaseTracker<T> {
         sender: &AhbPoolSender<T>,
         peer_id: u64,
         frame: &HwFrameRef<T>,
-    ) -> Result<LeasedFrameInfo, i32> {
+    ) -> asl_dbus::Result<LeasedFrameInfo> {
         let lease_gen = self.next_lease_gen.fetch_add(1, Ordering::Relaxed);
         let (handle, acquire_fence, target) = match &frame.backing {
             HwFrameBacking::PoolSlot { pool, slot_idx } => {
                 let Some((handle, fence)) = pool.pin_for_lease(*slot_idx, frame.frame_gen) else {
-                    return Err(-LINUX_ENOENT);
+                    return Err(errno_to_dbus(Errno::ENOENT));
                 };
                 (
                     handle,
@@ -463,7 +462,7 @@ impl<T: AhbTransport> HwLeaseTracker<T> {
             {
                 pool.release_lease(slot_idx, None);
             }
-            return Err(io_error_to_neg_errno(&err));
+            return Err(io_err_to_dbus(&err));
         }
         Ok(LeasedFrameInfo {
             pool_id: frame.pool_id,

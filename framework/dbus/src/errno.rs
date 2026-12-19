@@ -56,6 +56,10 @@ impl ErrnoError {
     pub fn raw_errno(&self) -> i32 {
         self.errno.into_raw()
     }
+
+    pub fn error_name(&self) -> &str {
+        self.name.as_str()
+    }
 }
 
 impl fmt::Display for ErrnoError {
@@ -104,6 +108,24 @@ pub fn errno_to_dbus(errno: Errno) -> ErrnoError {
 /// Converts a Linux [`Errno`] with diagnostic context into `dev.asl.Error.<ERRNO_NAME>`.
 pub fn errno_with_msg(errno: Errno, msg: impl Into<String>) -> ErrnoError {
     ErrnoError::new(errno, msg)
+}
+
+/// Converts a [`std::io::Error`] into a portable Linux `dev.asl.Error.<ERRNO_NAME>`.
+pub fn io_err_to_dbus(err: &std::io::Error) -> ErrnoError {
+    use std::io::ErrorKind;
+    let errno = match err.kind() {
+        ErrorKind::NotConnected | ErrorKind::NotFound => Errno::ENOENT,
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => Errno::EPIPE,
+        ErrorKind::PermissionDenied => Errno::EACCES,
+        ErrorKind::InvalidInput | ErrorKind::InvalidData => Errno::EINVAL,
+        ErrorKind::OutOfMemory => Errno::ENOMEM,
+        ErrorKind::AlreadyExists => Errno::EBUSY,
+        ErrorKind::WouldBlock => Errno::EAGAIN,
+        ErrorKind::TimedOut => Errno::ETIMEDOUT,
+        ErrorKind::Unsupported => Errno::EOPNOTSUPP,
+        _ => Errno::EIO,
+    };
+    ErrnoError::new(errno, err.to_string())
 }
 
 /// Parses a `dev.asl.Error.<ERRNO_NAME>` reply from `zbus::Error` back to a Linux [`Errno`].

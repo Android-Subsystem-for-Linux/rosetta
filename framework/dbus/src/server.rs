@@ -57,6 +57,16 @@ pub trait ClientHandler: Send + Sync + 'static {
 
     /// Invoked after the connection closes (or server stops) and `conn` has been dropped.
     fn on_disconnected(&self, _guard: Self::Guard) {}
+
+    /// Async disconnect hook invoked after `conn` is dropped; defaults to calling
+    /// [`Self::on_disconnected`]. Override when teardown must await async host calls.
+    fn on_disconnected_async(
+        &self,
+        guard: Self::Guard,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        self.on_disconnected(guard);
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// Manages a listening AF_UNIX P2P D-Bus socket and all active client connections.
@@ -203,5 +213,5 @@ async fn serve_client<H: ClientHandler>(
         () = conn.closed() => {}
     }
     drop(conn);
-    handler.on_disconnected(guard);
+    handler.on_disconnected_async(guard).await;
 }

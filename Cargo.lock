@@ -7,7 +7,6 @@ name = "abi-codegen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "asl-abi-camera",
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-shim",
@@ -130,13 +129,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-abi-camera"
-version = "0.1.0"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
 name = "asl-abi-input"
 version = "0.1.0"
 dependencies = [
@@ -224,10 +216,13 @@ name = "asl-camera"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "asl-abi-camera",
+ "asl-dbus",
+ "asl-dbus-contracts",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
+ "async-trait",
+ "futures-core",
  "libc",
  "log",
  "ndk-sys",
@@ -235,7 +230,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
- "zerocopy",
+ "zbus",
 ]
 
 [[package]]
