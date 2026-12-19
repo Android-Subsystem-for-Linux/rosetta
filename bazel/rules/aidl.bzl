@@ -2,6 +2,7 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 AidlInfo = provider(
     doc = "Transitive AIDL import roots and source files.",
@@ -25,7 +26,7 @@ def _collect_aidl_inputs(ctx):
 
 def _aidl_srcjar_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     out_srcjar = ctx.actions.declare_file(ctx.attr.name + ".srcjar")
     roots, all_aidl_files = _collect_aidl_inputs(ctx)
 
@@ -42,13 +43,13 @@ def _aidl_srcjar_impl(ctx):
     ctx.actions.run(
         mnemonic = "AidlSrcjar",
         progress_message = "Compiling AIDL interfaces to srcjar for %{label}",
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             [ctx.file._script, ctx.file._pack_zip, android_sdk.framework_aidl],
             transitive = [all_aidl_files],
         ),
-        tools = [android_sdk.aidl],
+        tools = [android_sdk.aidl, py3.files],
         outputs = [out_srcjar],
         env = {"PYTHONPATH": "."},
     )
@@ -60,24 +61,24 @@ def _aidl_srcjar_impl(ctx):
 
 aidl_srcjar = rule(
     implementation = _aidl_srcjar_impl,
-    attrs = {
-        "srcs": attr.label_list(allow_files = [".aidl"], mandatory = True),
-        "parcelables": attr.label_list(allow_files = [".aidl"]),
-        "import_root": attr.string(default = "src/main/aidl"),
-        "deps": attr.label_list(providers = [AidlInfo]),
-        "_script": attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
-        "_pack_zip": attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
-    },
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        srcs = attr.label_list(allow_files = [".aidl"], mandatory = True),
+        parcelables = attr.label_list(allow_files = [".aidl"]),
+        import_root = attr.string(default = "src/main/aidl"),
+        deps = attr.label_list(providers = [AidlInfo]),
+        _script = attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
+        _pack_zip = attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
+    ),
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",
-        "@rules_python//python:toolchain_type",
     ],
 )
 
 def _aidl_ndk_codegen_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     sdk_extras = ctx.toolchains["//bazel/toolchains/android_sdk:extras_toolchain_type"].extras
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
 
     out_inc = ctx.actions.declare_directory(ctx.attr.name + "_include")
     out_cc = ctx.actions.declare_file(ctx.attr.name + ".cc")
@@ -98,13 +99,13 @@ def _aidl_ndk_codegen_impl(ctx):
     ctx.actions.run(
         mnemonic = "AidlNdkCodegen",
         progress_message = "Generating NDK Binder C++ bindings from AIDL for %{label}",
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             [ctx.file._script, ctx.file._pack_zip],
             transitive = [all_aidl_files, sdk_extras.libbinder_ndk_cpp_hdrs],
         ),
-        tools = [android_sdk.aidl],
+        tools = [android_sdk.aidl, py3.files],
         outputs = [out_inc, out_cc],
         env = {"PYTHONPATH": "."},
     )
@@ -120,19 +121,19 @@ def _aidl_ndk_codegen_impl(ctx):
 
 _aidl_ndk_codegen = rule(
     implementation = _aidl_ndk_codegen_impl,
-    attrs = {
-        "srcs": attr.label_list(allow_files = [".aidl"], mandatory = True),
-        "parcelables": attr.label_list(allow_files = [".aidl"]),
-        "import_root": attr.string(default = "src/main/aidl"),
-        "min_sdk_version": attr.int(default = ANDROID_MIN_SDK),
-        "deps": attr.label_list(providers = [AidlInfo]),
-        "_script": attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
-        "_pack_zip": attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
-    },
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        srcs = attr.label_list(allow_files = [".aidl"], mandatory = True),
+        parcelables = attr.label_list(allow_files = [".aidl"]),
+        import_root = attr.string(default = "src/main/aidl"),
+        min_sdk_version = attr.int(default = ANDROID_MIN_SDK),
+        deps = attr.label_list(providers = [AidlInfo]),
+        _script = attr.label(default = Label("//bazel/rules:aidl_codegen.py"), allow_single_file = True),
+        _pack_zip = attr.label(default = Label("//bazel/rules:pack_zip.py"), allow_single_file = True),
+    ),
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",
         "//bazel/toolchains/android_sdk:extras_toolchain_type",
-        "@rules_python//python:toolchain_type",
     ],
 )
 

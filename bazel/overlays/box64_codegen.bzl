@@ -2,9 +2,10 @@
 
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 def _box64_codegen_impl(ctx):
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
 
     out_wrapper_c = ctx.actions.declare_file("gen/wrapper.c")
     out_dynacache_h = ctx.actions.declare_file("gen/src/dynacache_hashes.h")
@@ -14,7 +15,7 @@ def _box64_codegen_impl(ctx):
 
     args = ctx.actions.args()
     args.add(ctx.file._runner)
-    args.add(py_exe)
+    args.add(py3.executable)
     args.add(ctx.file.rebuild_script)
     args.add(ctx.file.dynacache_script)
     args.add(ctx.file.root_marker)
@@ -26,7 +27,7 @@ def _box64_codegen_impl(ctx):
     args.add_all(ctx.files.wrapper_headers)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             direct = [
@@ -36,6 +37,7 @@ def _box64_codegen_impl(ctx):
                 ctx.file.root_marker,
             ] + ctx.files.wrapper_headers + ctx.files.dynarec_srcs,
         ),
+        tools = [py3.files],
         outputs = [
             out_wrapper_c,
             out_dynacache_h,
@@ -73,19 +75,19 @@ def _box64_codegen_impl(ctx):
 
 box64_codegen = rule(
     implementation = _box64_codegen_impl,
-    attrs = {
-        "rebuild_script": attr.label(mandatory = True, allow_single_file = True),
-        "dynacache_script": attr.label(mandatory = True, allow_single_file = True),
-        "root_marker": attr.label(mandatory = True, allow_single_file = True),
-        "wrapper_headers": attr.label_list(mandatory = True, allow_files = True),
-        "dynarec_srcs": attr.label_list(mandatory = True, allow_files = True),
-        "_runner": attr.label(default = Label("//bazel/overlays:box64_codegen.py"), allow_single_file = True),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        rebuild_script = attr.label(mandatory = True, allow_single_file = True),
+        dynacache_script = attr.label(mandatory = True, allow_single_file = True),
+        root_marker = attr.label(mandatory = True, allow_single_file = True),
+        wrapper_headers = attr.label_list(mandatory = True, allow_files = True),
+        dynarec_srcs = attr.label_list(mandatory = True, allow_files = True),
+        _runner = attr.label(default = Label("//bazel/overlays:box64_codegen.py"), allow_single_file = True),
+    ),
 )
 
 def _box64_tests_manifest_impl(ctx):
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     out = ctx.actions.declare_file("official_tests_manifest.json")
 
     args = ctx.actions.args()
@@ -95,9 +97,10 @@ def _box64_tests_manifest_impl(ctx):
     args.add_all(ctx.files.data)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(direct = [ctx.file._script, ctx.file.cmake_lists] + ctx.files.data),
+        tools = [py3.files],
         outputs = [out],
         mnemonic = "Box64TestsManifest",
         progress_message = "Generating Box64 official tests manifest",
@@ -106,10 +109,10 @@ def _box64_tests_manifest_impl(ctx):
 
 box64_tests_manifest = rule(
     implementation = _box64_tests_manifest_impl,
-    attrs = {
-        "cmake_lists": attr.label(mandatory = True, allow_single_file = True),
-        "data": attr.label_list(allow_files = True),
-        "_script": attr.label(default = Label("//bazel/overlays:box64_tests_manifest.py"), allow_single_file = True),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        cmake_lists = attr.label(mandatory = True, allow_single_file = True),
+        data = attr.label_list(allow_files = True),
+        _script = attr.label(default = Label("//bazel/overlays:box64_tests_manifest.py"), allow_single_file = True),
+    ),
 )

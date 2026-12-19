@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs mypy --strict inside the hermetic cosmo-python runtime from a Bazel config JSON."""
+"""Runs mypy --strict inside the hermetic host CPython runtime from a Bazel config JSON."""
 
 from __future__ import annotations
 
@@ -25,7 +25,16 @@ def _dedupe(items: list[str]) -> list[str]:
     return out
 
 
-_MYPY_OWN_PKGS = frozenset({"mypy", "mypy_extensions", "pathspec", "typing_extensions"})
+_MYPY_OWN_PKGS = frozenset(
+    {
+        "ast_serialize",
+        "librt",
+        "mypy",
+        "mypy_extensions",
+        "pathspec",
+        "typing_extensions",
+    }
+)
 
 
 def _dir_pkg_name(path: str) -> str:
@@ -45,8 +54,8 @@ def main() -> int:
     with open(sys.argv[1], encoding="utf-8") as fh:
         spec: dict[str, Any] = json.load(fh)
 
-    cosmo = _resolve_rf(str(spec["cosmo_python"]), runfiles_dir)
     config = _resolve_rf(str(spec["config"]), runfiles_dir)
+    python_version = str(spec.get("python_version", ""))
     import_roots = _dedupe(
         [_resolve_rf(str(p), runfiles_dir) for p in spec.get("import_roots", [])]
     )
@@ -128,9 +137,11 @@ def main() -> int:
             "--strict",
             "--explicit-package-bases",
             "--namespace-packages",
-            *targets,
         ]
-        cmd = [cosmo, *mypy_args] if os.name == "nt" else ["/bin/sh", cosmo, *mypy_args]
+        if python_version:
+            mypy_args.extend(["--python-version", python_version])
+        mypy_args.extend(targets)
+        cmd = [os.path.abspath(sys.executable), *mypy_args]
         env = dict(os.environ)
         env["TMPDIR"] = tmp_home
         env["TEMP"] = tmp_home

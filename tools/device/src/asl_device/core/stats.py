@@ -16,8 +16,6 @@ from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from tabulate import tabulate
 
-_I = TypeVar("_I")
-_T = TypeVar("_T")
 _M = TypeVar("_M", bound="JsonModel")
 
 OMIT_NONE: dict[str, Any] = {"omit_none": True}
@@ -89,7 +87,7 @@ def dataclass_to_json(obj: Any) -> dict[str, Any]:
     return out
 
 
-def from_json_data(cls: type[_T], data: Mapping[str, Any]) -> _T:
+def from_json_data[T](cls: type[T], data: Mapping[str, Any]) -> T:
     """Decode a JSON mapping into dataclass `cls`, honoring json_name metadata and defaults."""
     hints = get_type_hints(cls)
     kwargs: dict[str, Any] = {}
@@ -163,7 +161,7 @@ def calc_median(values: Sequence[float]) -> float:
     return float(statistics.median(values)) if values else 0.0
 
 
-def parallel_map(items: Sequence[_I], jobs: int, work: Callable[[_I], _T]) -> list[_T]:
+def parallel_map[I, T](items: Sequence[I], jobs: int, work: Callable[[I], T]) -> list[T]:
     """Execute work(item) across up to `jobs` threads, preserving input order and None values."""
     if not items:
         return []

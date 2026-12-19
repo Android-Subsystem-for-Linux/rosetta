@@ -1,5 +1,7 @@
 """Deterministic single-layer OCI image tar + metadata JSON builder (zero crane/regctl)."""
 
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
+
 def _oci_image_impl(ctx):
     out_tar = ctx.actions.declare_file(ctx.attr.tar_out)
     out_json = ctx.actions.declare_file(ctx.attr.json_out)
@@ -23,7 +25,7 @@ def _oci_image_impl(ctx):
         }),
     )
 
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     args = ctx.actions.args()
     args.add(ctx.file._script)
     args.add(spec_file)
@@ -35,7 +37,7 @@ def _oci_image_impl(ctx):
     args.add(out_json)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(direct = [
             ctx.file._script,
@@ -44,7 +46,7 @@ def _oci_image_impl(ctx):
             ctx.file.ca_certs,
             ctx.info_file,
         ]),
-        tools = [ctx.executable._zstd],
+        tools = [ctx.executable._zstd, py3.files],
         outputs = [out_tar, out_json],
         mnemonic = "OciImage",
         progress_message = "Packaging deterministic OCI image %s" % ctx.label,
@@ -59,29 +61,29 @@ def _oci_image_impl(ctx):
 
 oci_image = rule(
     implementation = _oci_image_impl,
-    attrs = {
-        "image_name": attr.string(mandatory = True),
-        "program": attr.label(mandatory = True, allow_single_file = True),
-        "program_path": attr.string(mandatory = True),
-        "ca_certs": attr.label(mandatory = True, allow_single_file = True),
-        "created_status_key": attr.string(default = ""),
-        "directories": attr.string_dict(mandatory = True),
-        "files": attr.string_dict(),
-        "environment": attr.string_list(),
-        "exposed_ports": attr.string_list(),
-        "volumes": attr.string_list(),
-        "working_directory": attr.string(default = "/"),
-        "tar_out": attr.string(mandatory = True),
-        "json_out": attr.string(mandatory = True),
-        "_script": attr.label(
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        image_name = attr.string(mandatory = True),
+        program = attr.label(mandatory = True, allow_single_file = True),
+        program_path = attr.string(mandatory = True),
+        ca_certs = attr.label(mandatory = True, allow_single_file = True),
+        created_status_key = attr.string(default = ""),
+        directories = attr.string_dict(mandatory = True),
+        files = attr.string_dict(),
+        environment = attr.string_list(),
+        exposed_ports = attr.string_list(),
+        volumes = attr.string_list(),
+        working_directory = attr.string(default = "/"),
+        tar_out = attr.string(mandatory = True),
+        json_out = attr.string(mandatory = True),
+        _script = attr.label(
             default = Label("//bazel/rules:oci_image.py"),
             allow_single_file = True,
         ),
-        "_zstd": attr.label(
+        _zstd = attr.label(
             default = Label("@zstd//:zstd_cli"),
             executable = True,
             cfg = "exec",
         ),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    ),
 )

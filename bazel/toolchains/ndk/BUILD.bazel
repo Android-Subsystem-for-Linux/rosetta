@@ -140,17 +140,3 @@ _CC_TOOLCHAIN_TARGETS = (
     )
     for mode, target_compat in _CC_TOOLCHAIN_TARGETS
 ]
-
-toolchain(
-    name = "toolchain_local_python",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    toolchain = "@ndk_tools//:ndk_python_runtimes",
-    toolchain_type = "@rules_python//python:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_local_python_builtin",
-    exec_compatible_with = _LOCAL_EXEC_COMPAT,
-    toolchain = "@ndk_tools//:ndk_python_runtimes",
-    toolchain_type = "@bazel_tools//tools/python:toolchain_type",
-)

@@ -88,5 +88,6 @@ mypy_test(
     size = "small",
     srcs = _TEST_SRCS,
     check_deps = [":devtools_cli_lib"],
+    python_version = "3.12",
     src_strip_prefix = "tests",
 )

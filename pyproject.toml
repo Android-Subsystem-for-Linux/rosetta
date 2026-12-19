@@ -1,13 +1,15 @@
 [project]
 name = "asl-workspace"
 version = "0.1.0"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.15"
 
 [dependency-groups]
+test = [
+    "pytest>=9.0,<10",
+]
 dev = [
-    # cosmo-python 仅可装载纯 Python py3-none-any wheel；mypy >= 1.19 引入原生 C 扩展 librt/ast-serialize。
-    "mypy>=1.18.2,<1.19",
-    "pytest>=8.3,<10",
+    "mypy>=2.5.0,<3",
+    "pytest>=9.0,<10",
     "types-protobuf>=7.35,<8",
     "types-tabulate>=0.9,<1",
 ]
@@ -26,7 +28,7 @@ members = [
 asl-devtools-common = { workspace = true }
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 strict = true
 # Root config is shared across workspace members and standalone scripts; per-package overrides may be unused in other checks.
 warn_unused_configs = false
@@ -54,8 +56,8 @@ module = ["asl.*"]
 ignore_errors = false
 
 [tool.ruff]
-# Match NDK host Python 3.11.4 so standalone build scripts stay runnable locally alongside cosmo-python 3.12.
-target-version = "py311"
+# Keep syntax compatible with cosmo-python 3.12 across shared/devtools code while host scripts run on hermetic CPython 3.14.
+target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]

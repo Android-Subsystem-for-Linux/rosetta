@@ -1,5 +1,7 @@
 """Bazel rule applying Chromium 74+ WebView compatibility lowering to a static SvelteKit dist."""
 
+load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
+
 _PNPM = Label(":pnpm_toolchain_type")
 _PKG_PREFIX = "framework/compat/webview/"
 
@@ -17,7 +19,7 @@ def _webview_compat_dist_impl(ctx):
     lines = ["{}\t{}".format(f.path, _rel_path(f)) for f in tool_srcs]
     ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
 
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo
     pnpm = ctx.toolchains[_PNPM]
 
@@ -32,7 +34,7 @@ def _webview_compat_dist_impl(ctx):
     args.add(ctx.attr.theme_style_id)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             direct = tool_srcs + [
@@ -43,6 +45,7 @@ def _webview_compat_dist_impl(ctx):
                 manifest,
             ] + list(node_info.tool_files),
         ),
+        tools = [py3.files],
         outputs = [out_dir],
         mnemonic = "WebViewCompatDist",
         progress_message = "Applying legacy WebView compatibility to %{label}",
@@ -51,25 +54,25 @@ def _webview_compat_dist_impl(ctx):
 
 webview_compat_dist = rule(
     implementation = _webview_compat_dist_impl,
-    attrs = {
-        "src": attr.label(
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        src = attr.label(
             mandatory = True,
             allow_single_file = True,
         ),
-        "theme_style_id": attr.string(
+        theme_style_id = attr.string(
             default = "",
             doc = "Optional runtime <style id=...> element tracked for CSS variable color-mix companions.",
         ),
-        "_script": attr.label(
+        _script = attr.label(
             default = Label(":postprocess.py"),
             allow_single_file = True,
         ),
-        "_tool_srcs": attr.label(
+        _tool_srcs = attr.label(
             default = Label(":srcs"),
         ),
-    },
+    ),
     toolchains = [
-        "@rules_python//python:toolchain_type",
         "@rules_nodejs//nodejs:toolchain_type",
         _PNPM,
     ],

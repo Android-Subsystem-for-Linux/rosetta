@@ -1,6 +1,4 @@
 load("@rules_cc//cc:defs.bzl", "cc_toolchain")
-load("@rules_python//python:py_runtime.bzl", "py_runtime")
-load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
 load(":gcc_cc_toolchain_config.bzl", "rbe_gcc_cc_toolchain_config")
 
 package(default_visibility = ["//visibility:public"])
@@ -8,48 +6,6 @@ package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "empty",
     srcs = [],
-)
-
-# Python 3.12 runtime inside gcr.io/flame-public/rbe-ubuntu24-04:latest
-py_runtime(
-    name = "rbe_py3_runtime",
-    implementation_name = "cpython",
-    interpreter_path = "/usr/bin/python3",
-    interpreter_version_info = {
-        "major": "3",
-        "minor": "12",
-        "micro": "3",
-    },
-    pyc_tag = "cpython-312",
-    python_version = "PY3",
-)
-
-py_runtime_pair(
-    name = "rbe_python_runtimes",
-    py2_runtime = None,
-    py3_runtime = ":rbe_py3_runtime",
-)
-
-toolchain(
-    name = "toolchain_python",
-    exec_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        "//bazel/platforms:rbe",
-    ],
-    toolchain = ":rbe_python_runtimes",
-    toolchain_type = "@rules_python//python:toolchain_type",
-)
-
-toolchain(
-    name = "toolchain_python_builtin",
-    exec_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:x86_64",
-        "//bazel/platforms:rbe",
-    ],
-    toolchain = ":rbe_python_runtimes",
-    toolchain_type = "@bazel_tools//tools/python:toolchain_type",
 )
 
 # GCC 13 host/exec C/C++ toolchain inside gcr.io/flame-public/rbe-ubuntu24-04:latest

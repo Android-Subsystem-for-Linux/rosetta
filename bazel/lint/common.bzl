@@ -16,11 +16,15 @@ def dedupe(items):
             out.append(item)
     return out
 
-def write_runfiles_python_wrapper(ctx, py_exe, script, arg_lines, pass_through = False):
+def write_runfiles_python_wrapper(ctx, py3, script, arg_lines, pass_through = False):
     """Declares and writes a bash wrapper that resolves `RUNFILES_DIR` and execs a Python script."""
     wrapper = ctx.actions.declare_file(ctx.label.name + ".sh")
-    cmd_lines = ['exec "{py_exe}" "$RUNFILES_DIR/{script}"'.format(
-        py_exe = py_exe,
+    if py3.is_hermetic:
+        py_expr = '"$RUNFILES_DIR/{}"'.format(to_runfiles_path(py3.interpreter.short_path))
+    else:
+        py_expr = '"{}"'.format(py3.executable)
+    cmd_lines = ['exec {py_expr} "$RUNFILES_DIR/{script}"'.format(
+        py_expr = py_expr,
         script = to_runfiles_path(script.short_path),
     )]
     cmd_lines.extend(arg_lines)

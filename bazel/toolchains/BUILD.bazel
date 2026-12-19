@@ -52,10 +52,5 @@ filegroup(
         "@linux_arm64_musl_sysroot//:sysroot",
         "@linux_x86_64_gnu_sysroot//:cxx_runtime_libs",
         "@linux_x86_64_gnu_sysroot//:sysroot",
-    ] + select({
-        "//bazel/platforms:is_rbe": [],
-        "//conditions:default": [
-            "@ndk_tools//:python3",
-        ],
-    }),
+    ],
 )

@@ -3,7 +3,7 @@
 Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) pinned in
 `bazel/toolchains/android_versions.bzl`:
 - `@ndk_tools` (`local = True`): local host NDK for default `:local` builds on macOS, Linux,
-  and Windows (zero extra download, zero standalone LLVM/Python download).
+  and Windows (zero extra download, zero standalone LLVM download).
 - `@ndk_tools_linux_x86_64` (lazy): Linux x86_64 NDK LLVM/sysroot used strictly when `:rbe`
   execution is selected (`--config=rbe`). On Linux x86_64 hosts with matching local NDK it symlinks
   locally with zero download; on macOS/Windows/Linux-arm64 hosts it downloads the official archive
@@ -299,20 +299,6 @@ def _ndk_tools_repo_impl(rctx):
     else:
         libclang_rel = _find_linux_libclang(prebuilt)
 
-    py_rel = "prebuilt/python3/python.exe" if is_windows else "prebuilt/python3/bin/python3"
-    py_abs = prebuilt.get_child("python3/python.exe" if is_windows else "python3/bin/python3")
-    if not py_abs.exists:
-        fail("Android NDK missing bundled Python interpreter: {}".format(py_abs))
-    py_probe = rctx.execute([
-        str(py_abs),
-        "-c",
-        "import sys; print(sys.version_info.major, sys.version_info.minor, sys.version_info.micro)",
-    ])
-    if py_probe.return_code != 0:
-        fail("Failed probing NDK Python {}: {}".format(py_abs, py_probe.stderr))
-    py_parts = py_probe.stdout.strip().split(" ")
-    py_major, py_minor, py_micro = py_parts[0], py_parts[1], py_parts[2]
-
     slim_excludes = json.decode(rctx.read(rctx.attr._slim_excludes))
     common_body = _render_common_ndk_build(
         exe = exe,
@@ -328,45 +314,9 @@ def _ndk_tools_repo_impl(rctx):
         linux_x86_64_gnu_sysroot = str(rctx.attr._linux_x86_64_gnu_sysroot),
     )
 
-    local_extra = """load("@rules_python//python:py_runtime.bzl", "py_runtime")
-load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
-
-filegroup(name = "python3", srcs = ["{py_rel}"])
-
-py_runtime(
-    name = "ndk_py3_runtime",
-    implementation_name = "cpython",
-    interpreter_path = "{py_abs}",
-    interpreter_version_info = {{
-        "major": "{py_major}",
-        "minor": "{py_minor}",
-        "micro": "{py_micro}",
-    }},
-    pyc_tag = "cpython-{py_major}{py_minor}",
-    python_version = "PY3",
-)
-
-py_runtime_pair(
-    name = "ndk_python_runtimes",
-    py2_runtime = None,
-    py3_runtime = ":ndk_py3_runtime",
-)
-""".format(
-        exe = exe,
-        py_rel = py_rel,
-        py_abs = str(py_abs).replace("\\", "/"),
-        py_major = py_major,
-        py_minor = py_minor,
-        py_micro = py_micro,
-    )
-
-    # Place load() statements at top of BUILD.bazel (Starlark requires loads first).
-    extra_lines = local_extra.splitlines()
-    extra_loads = [line for line in extra_lines if line.startswith("load(")]
-    extra_rest = [line for line in extra_lines if not line.startswith("load(")]
     rctx.file(
         "BUILD.bazel",
-        content = "\n".join(extra_loads) + "\n" + common_body + "\n" + "\n".join(extra_rest) + "\n",
+        content = common_body,
         executable = False,
     )
 

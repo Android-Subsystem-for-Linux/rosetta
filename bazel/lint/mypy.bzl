@@ -1,10 +1,11 @@
-"""Generic Bazel test rule running mypy --strict inside Cosmopolitan Python."""
+"""Generic Bazel test rule running mypy --strict inside the hermetic host CPython runtime."""
 
 load("//bazel/rules:cosmo_python.bzl", "PyCosmoInfo")
+load("//bazel/rules:py_toolchain.bzl", "resolve_py3")
 load(":common.bzl", "dedupe", "to_runfiles_path", "write_runfiles_python_wrapper")
 
 def _mypy_test_impl(ctx):
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_py3(ctx)
 
     check_dep_infos = [d[PyCosmoInfo] for d in ctx.attr.check_deps]
     dep_infos = [d[PyCosmoInfo] for d in ctx.attr.deps]
@@ -40,8 +41,8 @@ def _mypy_test_impl(ctx):
     targets = dedupe([to_runfiles_path(f.short_path) for f in target_files if f.extension == "py"])
 
     spec = {
-        "cosmo_python": to_runfiles_path(ctx.file.cosmo_python.short_path),
         "config": to_runfiles_path(ctx.file.config.short_path),
+        "python_version": ctx.attr.python_version,
         "import_roots": import_roots,
         "generated_dirs": generated_dirs,
         "runtime_root_markers": runtime_root_markers,
@@ -53,7 +54,7 @@ def _mypy_test_impl(ctx):
 
     wrapper = write_runfiles_python_wrapper(
         ctx,
-        py_exe,
+        py3,
         ctx.file._script,
         ['"$RUNFILES_DIR/{}"'.format(to_runfiles_path(config_json.short_path))],
     )
@@ -61,12 +62,12 @@ def _mypy_test_impl(ctx):
     runfiles = ctx.runfiles(
         files = [
             ctx.file._script,
-            ctx.file.cosmo_python,
             ctx.file.config,
             config_json,
         ] + ctx.files.srcs + ctx.files.generated_dirs + ctx.files.runtime_packages + ctx.files.runtime_roots + ctx.files.dev_packages + ctx.files.dev_roots,
         transitive_files = depset(
             transitive = (
+                [py3.files] +
                 [info.srcs for info in all_infos] +
                 [info.site_packages for info in all_infos] +
                 [info.site_package_roots for info in all_infos] +
@@ -93,7 +94,7 @@ mypy_test = rule(
         "dev_packages": attr.label_list(default = [Label("@py_deps//:dev")], allow_files = True),
         "dev_roots": attr.label_list(default = [Label("@py_deps//:dev_roots")], allow_files = True),
         "config": attr.label(default = Label("//:pyproject.toml"), allow_single_file = True),
-        "cosmo_python": attr.label(default = Label("@cosmo_python//file"), allow_single_file = True),
+        "python_version": attr.string(default = ""),
         "_script": attr.label(default = Label("//bazel/lint:run_mypy.py"), allow_single_file = True),
     },
     toolchains = ["@rules_python//python:toolchain_type"],

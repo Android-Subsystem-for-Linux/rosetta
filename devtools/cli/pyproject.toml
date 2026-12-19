@@ -1,7 +1,7 @@
 [project]
 name = "devtools-cli"
 version = "0.1.0"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.15"
 dependencies = [
     "asl-devtools-common",
     "protobuf>=7.37.1,<8",

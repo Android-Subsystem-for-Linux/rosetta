@@ -1,9 +1,9 @@
 load("//bazel/lint:mypy.bzl", "mypy_test")
 load(
     "//bazel/rules:cosmo_python.bzl",
-    "cosmo_python_launcher",
-    "cosmo_python_test",
     "py_cosmo_library",
+    "py_host_launcher",
+    "py_host_test",
 )
 
 package(default_visibility = ["//visibility:public"])
@@ -88,7 +88,7 @@ py_cosmo_library(
     ],
 )
 
-cosmo_python_launcher(
+py_host_launcher(
     name = "device",
     data = [
         "@guest_glibc//:files",
@@ -110,12 +110,12 @@ cosmo_python_launcher(
     deps = [":device_lib"],
 )
 
-cosmo_python_test(
+py_host_test(
     name = "device_test",
     size = "small",
     srcs = glob(["tests/asl_device_tests/*.py"]),
-    site_package_roots = ["@py_deps//:dev_roots"],
-    site_packages = ["@py_deps//:dev"],
+    site_package_roots = ["@py_deps//:dev_test_roots"],
+    site_packages = ["@py_deps//:dev_test"],
     src_strip_prefix = "tests",
     deps = [":device_lib"],
 )

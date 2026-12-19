@@ -1,7 +1,12 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
 load(":protoc.bzl", "resolved_protoc")
+load(":py_toolchain.bzl", "exec_python_runtime")
 
 package(default_visibility = ["//visibility:public"])
+
+exec_python_runtime(
+    name = "exec_python",
+)
 
 resolved_protoc(
     name = "protoc",
@@ -74,6 +79,7 @@ exports_files([
     "pnpm.bzl",
     "protoc.bzl",
     "py_proto_codegen.py",
+    "py_toolchain.bzl",
     "remote_deps.bzl",
     "repo_facts.bzl",
     "splash_portraits.bzl",

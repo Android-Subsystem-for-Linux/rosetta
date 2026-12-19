@@ -6,11 +6,9 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any
 
 from ..core.stats import OMIT_NONE, JsonModel, calc_median, render_markdown_table
-
-_T = TypeVar("_T")
 
 NETBENCH_ALL_PATHS: tuple[str, ...] = (
     "native_lo",
@@ -258,12 +256,12 @@ def diff_proc_cpu(
     return rows
 
 
-def _median_model(
+def _median_model[T](
     rounds: Sequence[NetBenchPathResult],
     attr: str,
-    cls: type[_T],
+    cls: type[T],
     precisions: Mapping[str, int],
-) -> _T | None:
+) -> T | None:
     vals = [v for r in rounds if (v := getattr(r, attr)) is not None]
     if not vals:
         return None

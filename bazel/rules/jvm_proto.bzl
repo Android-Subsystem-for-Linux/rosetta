@@ -3,6 +3,7 @@
 load("@rules_java//java:defs.bzl", "java_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load(":protoc.bzl", "PROTOC_COMMON_ATTRS", "collect_wkt_proto_roots")
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 def _jvm_proto_codegen_impl(ctx):
     with_grpc = ctx.attr.grpc
@@ -13,8 +14,8 @@ def _jvm_proto_codegen_impl(ctx):
     proto_import_root = ctx.attr.import_root or ctx.label.package
     wkt_roots = collect_wkt_proto_roots(ctx.files._wkt_protos)
 
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
-    tools = [ctx.attr._protoc[DefaultInfo].files_to_run]
+    py3 = resolve_exec_py3(ctx)
+    tools = [ctx.attr._protoc[DefaultInfo].files_to_run, py3.files]
     outputs = [java_srcjar]
     if with_grpc:
         tools.extend([
@@ -39,7 +40,7 @@ def _jvm_proto_codegen_impl(ctx):
     ctx.actions.run(
         mnemonic = "JvmGrpcKotlinProto" if with_grpc else "JvmJavaProto",
         progress_message = ("Generating Java + gRPC Kotlin protos for %{label}" if with_grpc else "Generating Java protos for %{label}"),
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset([ctx.file._script, ctx.file._pack_zip] + proto_files + ctx.files._wkt_protos),
         tools = tools,
@@ -59,23 +60,21 @@ def _jvm_proto_codegen_impl(ctx):
 
 _jvm_proto_codegen = rule(
     implementation = _jvm_proto_codegen_impl,
-    attrs = dict(
-        PROTOC_COMMON_ATTRS,
-        srcs = attr.label_list(allow_files = [".proto"], mandatory = True),
-        import_root = attr.string(default = ""),
-        grpc = attr.bool(default = False),
-        grpc_java = attr.label(executable = True, cfg = "exec"),
-        grpc_kt = attr.label(executable = True, cfg = "exec"),
-        _script = attr.label(
+    attrs = EXEC_PYTHON_ATTR | PROTOC_COMMON_ATTRS | {
+        "srcs": attr.label_list(allow_files = [".proto"], mandatory = True),
+        "import_root": attr.string(default = ""),
+        "grpc": attr.bool(default = False),
+        "grpc_java": attr.label(executable = True, cfg = "exec"),
+        "grpc_kt": attr.label(executable = True, cfg = "exec"),
+        "_script": attr.label(
             default = Label("//bazel/rules:jvm_proto_codegen.py"),
             allow_single_file = True,
         ),
-        _pack_zip = attr.label(
+        "_pack_zip": attr.label(
             default = Label("//bazel/rules:pack_zip.py"),
             allow_single_file = True,
         ),
-    ),
-    toolchains = ["@rules_python//python:toolchain_type"],
+    },
 )
 
 def jvm_proto_library(name, srcs, import_root = "", visibility = None):

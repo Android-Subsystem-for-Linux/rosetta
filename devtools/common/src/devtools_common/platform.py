@@ -7,9 +7,7 @@ import os
 import selectors
 import signal
 from collections.abc import Callable, Coroutine
-from typing import Any, TypeVar
-
-_T = TypeVar("_T")
+from typing import Any
 
 
 class CancelError(Exception):
@@ -37,7 +35,7 @@ def new_poll_event_loop() -> asyncio.SelectorEventLoop:
     return asyncio.SelectorEventLoop(selectors.PollSelector())
 
 
-def run_poll(coro: Coroutine[Any, Any, _T]) -> _T:
+def run_poll[T](coro: Coroutine[Any, Any, T]) -> T:
     """Run a coroutine on a fresh PollSelector event loop, cancelling lingering tasks on exit."""
     return asyncio.run(coro, loop_factory=new_poll_event_loop)
 
@@ -124,12 +122,12 @@ class CancelToken:
         return child, unreg
 
     @staticmethod
-    async def race(
-        target: asyncio.Future[_T] | Coroutine[Any, Any, _T],
+    async def race[T](
+        target: asyncio.Future[T] | Coroutine[Any, Any, T],
         cancel: CancelToken | None,
         *,
         timeout: float | None = None,
-    ) -> _T:
+    ) -> T:
         """Await `target` racing against optional `cancel` and `timeout`.
 
         Borrowed Future/Task targets are left untouched on cancellation or timeout so callers
@@ -143,7 +141,7 @@ class CancelToken:
             return await target
         if isinstance(target, asyncio.Future):
             owned = False
-            fut: asyncio.Future[_T] = target
+            fut: asyncio.Future[T] = target
         else:
             owned = True
             fut = asyncio.create_task(target)

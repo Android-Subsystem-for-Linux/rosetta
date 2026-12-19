@@ -21,7 +21,12 @@ BANNED_MODULES = (
     "pkgconf",
 )
 
-BANNED_PYTHON_EXTENSION = "@rules_python//python/extensions:python.bzl"
+PYTHON_EXTENSION = "@rules_python//python/extensions:python.bzl"
+
+# Only cosmo-python distribution closures (devtools Fat APE + pure-Python pytest group) require
+# py3-none-any wheels; host CPython dev/build tools such as mypy may use native platform wheels.
+COSMO_PURE_PYTHON_MEMBERS = frozenset({"asl-devtools-common", "devtools-cli"})
+COSMO_PURE_PYTHON_DEV_GROUPS = frozenset({"test"})
 
 BANNED_PYTHON_PACKAGES = frozenset(
     {
@@ -81,15 +86,19 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         errors.append(f"{lock_path}: missing virtual/editable workspace packages")
         return
 
-    # Walk every workspace member runtime closure and root dev-dependency closure,
-    # forbidding any external package without a pure-Python wheel (all run inside cosmo-python).
+    # Walk cosmo-python runtime closures and pure-Python dev test groups, forbidding any
+    # external package without a pure-Python wheel (host CPython tools such as mypy may use
+    # platform wheels).
     queue: list[str] = []
     for local_pkg in local_pkgs:
-        queue.extend(_extract_dep_names(local_pkg.get("dependencies")))
+        local_name = _norm_py_name(str(local_pkg.get("name", "")))
+        if local_name in COSMO_PURE_PYTHON_MEMBERS:
+            queue.extend(_extract_dep_names(local_pkg.get("dependencies")))
         dev_deps = local_pkg.get("dev-dependencies")
         if isinstance(dev_deps, dict):
-            for group_entries in dev_deps.values():
-                queue.extend(_extract_dep_names(group_entries))
+            for group_name, group_entries in dev_deps.items():
+                if _norm_py_name(str(group_name)) in COSMO_PURE_PYTHON_DEV_GROUPS:
+                    queue.extend(_extract_dep_names(group_entries))
 
     seen: set[str] = set()
     while queue:
@@ -112,7 +121,9 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
                 u.endswith("-py3-none-any.whl") or u.endswith("-py2.py3-none-any.whl")
                 for u in wheel_urls
             ):
-                errors.append(f"{lock_path}: package '{cur}' has no pure-Python py3-none-any.whl")
+                errors.append(
+                    f"{lock_path}: cosmo-python closure package '{cur}' has no pure-Python py3-none-any.whl"
+                )
         for nxt in _extract_dep_names(pkg.get("dependencies")):
             if nxt not in seen:
                 queue.append(nxt)
@@ -144,6 +155,7 @@ def _check_module_file(
     path: pathlib.Path,
     root_dir: pathlib.Path,
     visited: set[pathlib.Path],
+    python_versions: set[str],
     errors: list[str],
 ) -> None:
     key = path.resolve()
@@ -153,18 +165,18 @@ def _check_module_file(
 
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
-    banned_py_ext_vars: set[str] = {"python"}
+    py_ext_vars: set[str] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             if (
                 isinstance(node.value.func, ast.Name)
                 and node.value.func.id == "use_extension"
-                and _str_arg(node.value, 0, "extension_bzl_file") == BANNED_PYTHON_EXTENSION
+                and _str_arg(node.value, 0, "extension_bzl_file") == PYTHON_EXTENSION
             ):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        banned_py_ext_vars.add(target.id)
+                        py_ext_vars.add(target.id)
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -182,7 +194,7 @@ def _check_module_file(
                         f"{path}:{node.lineno}: cannot read included module file '{label}'"
                     )
                     continue
-                _check_module_file(inc_path, root_dir, visited, errors)
+                _check_module_file(inc_path, root_dir, visited, python_versions, errors)
             elif fname == "bazel_dep":
                 mod = _str_arg(node, 0, "name")
                 if mod in BANNED_MODULES:
@@ -196,23 +208,15 @@ def _check_module_file(
                 mod = _str_arg(node, 0, "module_name")
                 if mod in BANNED_MODULES:
                     errors.append(f"{path}:{node.lineno}: overrides banned duplicate module: {mod}")
-            elif fname == "use_extension":
-                bzl = _str_arg(node, 0, "extension_bzl_file")
-                if bzl == BANNED_PYTHON_EXTENSION:
-                    errors.append(
-                        f"{path}:{node.lineno}: uses banned rules_python python.bzl extension "
-                        "(reuse NDK Python instead)"
-                    )
         elif (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "toolchain"
             and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in banned_py_ext_vars
+            and node.func.value.id in py_ext_vars
         ):
-            errors.append(
-                f"{path}:{node.lineno}: invokes banned {node.func.value.id}.toolchain(...) "
-                "(reuse NDK Python instead)"
-            )
+            ver = _str_arg(node, 0, "python_version")
+            if ver:
+                python_versions.add(ver)
 
 
 def _parse_bzl_string_constants(path: pathlib.Path) -> dict[str, str]:
@@ -332,7 +336,12 @@ def main() -> None:
     module_path = pathlib.Path(sys.argv[1])
     errors: list[str] = []
 
-    _check_module_file(module_path, module_path.parent, set(), errors)
+    python_versions: set[str] = set()
+    _check_module_file(module_path, module_path.parent, set(), python_versions, errors)
+    if len(python_versions) > 1:
+        errors.append(
+            f"{module_path}: multiple host CPython toolchain versions declared: {sorted(python_versions)}"
+        )
 
     if len(sys.argv) > 2:
         lock_path = pathlib.Path(sys.argv[2])

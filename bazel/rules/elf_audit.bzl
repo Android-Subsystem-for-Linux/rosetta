@@ -1,11 +1,12 @@
 """ELF dynamic import/export/ABI audit gates using NDK llvm-readelf and llvm-nm."""
 
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 def _android_elf_audit_impl(ctx):
     stamp = ctx.actions.declare_file(ctx.label.name + ".ok")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
 
     out_elf = ctx.file.elf
@@ -40,7 +41,7 @@ def _android_elf_audit_impl(ctx):
     args.add(stamp)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             direct = [
@@ -56,6 +57,7 @@ def _android_elf_audit_impl(ctx):
                 ndk.llvm_runtime_libs,
             ],
         ),
+        tools = [py3.files],
         outputs = [stamp],
         mnemonic = "ElfAudit",
         progress_message = "Auditing Android API %d ELF symbols for %s" % (ANDROID_MIN_SDK, out_elf.basename),
@@ -67,16 +69,16 @@ def _android_elf_audit_impl(ctx):
 
 android_elf_audit = rule(
     implementation = _android_elf_audit_impl,
-    attrs = {
-        "elf": attr.label(mandatory = True, allow_single_file = True),
-        "out": attr.string(default = ""),
-        "extra_providers": attr.label_list(allow_files = True),
-        "required_exports": attr.string_list(),
-        "allow_weak_undefined": attr.bool(default = True),
-        "_script": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
-    },
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        elf = attr.label(mandatory = True, allow_single_file = True),
+        out = attr.string(default = ""),
+        extra_providers = attr.label_list(allow_files = True),
+        required_exports = attr.string_list(),
+        allow_weak_undefined = attr.bool(default = True),
+        _script = attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
+    ),
     toolchains = [
-        "@rules_python//python:toolchain_type",
         "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
 )
@@ -84,7 +86,7 @@ android_elf_audit = rule(
 def _guest_elf_audit_impl(ctx):
     stamp = ctx.actions.declare_file(ctx.label.name + ".ok")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
 
     ctx.actions.write(
@@ -110,7 +112,7 @@ def _guest_elf_audit_impl(ctx):
     args.add(stamp)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(
             direct = [
@@ -123,6 +125,7 @@ def _guest_elf_audit_impl(ctx):
                 ndk.llvm_runtime_libs,
             ],
         ),
+        tools = [py3.files],
         outputs = [stamp],
         mnemonic = "GuestElfAudit",
         progress_message = "Auditing guest ELF %s" % ctx.file.elf.basename,
@@ -134,20 +137,20 @@ def _guest_elf_audit_impl(ctx):
 
 guest_elf_audit = rule(
     implementation = _guest_elf_audit_impl,
-    attrs = {
-        "elf": attr.label(mandatory = True, allow_single_file = True),
-        "expected_machine": attr.string(default = "AArch64"),
-        "expected_interp": attr.string(default = ""),
-        "expected_rpath": attr.string(default = ""),
-        "expected_rpath_pattern": attr.string(default = ""),
-        "forbid_runpath": attr.bool(default = True),
-        "forbid_static_tls": attr.bool(default = False),
-        "forbidden_needed_prefixes": attr.string_list(),
-        "max_glibc_minor": attr.int(default = 0),
-        "_script": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
-    },
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        elf = attr.label(mandatory = True, allow_single_file = True),
+        expected_machine = attr.string(default = "AArch64"),
+        expected_interp = attr.string(default = ""),
+        expected_rpath = attr.string(default = ""),
+        expected_rpath_pattern = attr.string(default = ""),
+        forbid_runpath = attr.bool(default = True),
+        forbid_static_tls = attr.bool(default = False),
+        forbidden_needed_prefixes = attr.string_list(),
+        max_glibc_minor = attr.int(default = 0),
+        _script = attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
+    ),
     toolchains = [
-        "@rules_python//python:toolchain_type",
         "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
 )

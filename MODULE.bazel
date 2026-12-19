@@ -734,17 +734,18 @@ gvisor_upstream.tests(
 use_repo(gvisor_upstream, "gvisor_upstream_tests")
 
 # ---------------------------------------------------------------------------
-# 2. Unified Android NDK + SDK repo (reuses NDK LLVM 21 + libclang + Python 3.11.4;
-#    zero standalone LLVM/Python download). Host C/C++ uses Bazel's built-in rules_cc detection.
+# 2. Unified Android NDK (LLVM 21 + libclang + sysroots) & Hermetic Host CPython 3.14
 # ---------------------------------------------------------------------------
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.defaults(python_version = "3.14")
+python.toolchain(python_version = "3.14")
+
 ndk_tools = use_extension("//bazel/toolchains/ndk:extensions.bzl", "ndk_tools")
 use_repo(ndk_tools, "ndk_tools", "ndk_tools_linux_x86_64")
 
 register_toolchains(
     "//bazel/toolchains:toolchain_python_exec_tools",
     "//bazel/toolchains/rbe:toolchain_cc_linux_x86_64",
-    "//bazel/toolchains/rbe:toolchain_python",
-    "//bazel/toolchains/rbe:toolchain_python_builtin",
     "//bazel/toolchains/ndk:toolchain_rbe_ndk_tools",
     "//bazel/toolchains/ndk:toolchain_rbe_android_arm64_api29",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_gnu",
@@ -755,8 +756,6 @@ register_toolchains(
     "//bazel/toolchains/ndk:toolchain_local_linux_arm64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_linux_arm64_musl",
     "//bazel/toolchains/ndk:toolchain_local_linux_x86_64_gnu",
-    "//bazel/toolchains/ndk:toolchain_local_python",
-    "//bazel/toolchains/ndk:toolchain_local_python_builtin",
 )
 
 # ---------------------------------------------------------------------------
@@ -1058,8 +1057,25 @@ uv_lock.from_file(
         "devtools-cli",
         "asl-device",
     ],
+    pure_python_dev_groups = [
+        "test",
+    ],
+    pure_python_members = [
+        "asl-devtools-common",
+        "devtools-cli",
+    ],
+    python_abi = "cp314",
 )
-use_repo(uv_lock, "py_deps")
+use_repo(
+    uv_lock,
+    "py_deps",
+    "py_deps_darwin_arm64",
+    "py_deps_darwin_x86_64",
+    "py_deps_linux_aarch64",
+    "py_deps_linux_x86_64",
+    "py_deps_windows_arm64",
+    "py_deps_windows_x86_64",
+)
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 submodules.mesa(

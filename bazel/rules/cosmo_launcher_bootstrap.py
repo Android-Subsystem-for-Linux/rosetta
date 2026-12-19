@@ -95,7 +95,7 @@ def main() -> int:
         "data_paths": resolved_data,
         "runfiles_dir": runfiles_dir,
     }
-    os.environ["COSMO_LAUNCHER_CONTEXT"] = json.dumps(runtime_env_payload)
+    os.environ["PY_LAUNCHER_CONTEXT"] = json.dumps(runtime_env_payload)
 
     mode = str(spec.get("mode", "module"))
     if mode == "pytest":

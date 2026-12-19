@@ -1,5 +1,6 @@
-"""Cosmopolitan Python (cosmo-python) library, Fat APE, launcher, and pytest rules."""
+"""Cosmopolitan Python (cosmo-python) Fat APE rules and host CPython launcher/pytest rules."""
 
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3", "resolve_py3")
 load(":staging.bzl", "expect_single_file")
 
 PyCosmoInfo = provider(
@@ -133,7 +134,7 @@ def _dedupe_strs(items):
 def _cosmo_python_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.attr.name + ".pack_manifest.json")
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
 
     src_prefix = _pkg_import_prefix(ctx.label, ctx.attr.src_strip_prefix)
     extra_prefix = _pkg_import_prefix(ctx.label, ctx.attr.extra_src_strip_prefix)
@@ -180,9 +181,10 @@ def _cosmo_python_binary_impl(ctx):
     )
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [ctx.file._script.path, manifest.path],
         inputs = inputs,
+        tools = [py3.files],
         outputs = [out],
         mnemonic = "CosmoPythonPack",
         progress_message = "Packing Cosmopolitan Python Fat APE %s" % ctx.label,
@@ -194,21 +196,22 @@ def _cosmo_python_binary_impl(ctx):
 
 cosmo_python_binary = rule(
     implementation = _cosmo_python_binary_impl,
-    attrs = {
-        "base": attr.label(mandatory = True, allow_single_file = True),
-        "entry_module": attr.string(mandatory = True),
-        "srcs": attr.label_list(default = [], allow_files = True),
-        "src_strip_prefix": attr.string(default = ""),
-        "extra_srcs": attr.label_list(default = [], allow_files = True),
-        "extra_src_strip_prefix": attr.string(default = ""),
-        "deps": attr.label_list(default = [], providers = [PyCosmoInfo]),
-        "site_packages": attr.label_list(default = [], allow_files = True),
-        "site_package_roots": attr.label_list(default = [], allow_files = True),
-        "generated_dirs": attr.label_list(default = [], allow_files = True),
-        "revision_file": attr.label(allow_single_file = True),
-        "revision_module": attr.string(default = ""),
-        "out": attr.string(default = ""),
-        "strip_stdlib_prefixes": attr.string_list(default = [
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        base = attr.label(mandatory = True, allow_single_file = True),
+        entry_module = attr.string(mandatory = True),
+        srcs = attr.label_list(default = [], allow_files = True),
+        src_strip_prefix = attr.string(default = ""),
+        extra_srcs = attr.label_list(default = [], allow_files = True),
+        extra_src_strip_prefix = attr.string(default = ""),
+        deps = attr.label_list(default = [], providers = [PyCosmoInfo]),
+        site_packages = attr.label_list(default = [], allow_files = True),
+        site_package_roots = attr.label_list(default = [], allow_files = True),
+        generated_dirs = attr.label_list(default = [], allow_files = True),
+        revision_file = attr.label(allow_single_file = True),
+        revision_module = attr.string(default = ""),
+        out = attr.string(default = ""),
+        strip_stdlib_prefixes = attr.string_list(default = [
             "config-3.",
             "ensurepip/",
             "idlelib/",
@@ -221,22 +224,26 @@ cosmo_python_binary = rule(
             "turtle.py",
             "turtle.pyc",
         ]),
-        "_script": attr.label(
+        _script = attr.label(
             default = Label("//bazel/rules:pack_cosmo_ape.py"),
             allow_single_file = True,
         ),
-    },
+    ),
     executable = True,
-    toolchains = ["@rules_python//python:toolchain_type"],
 )
 
-def _write_launcher_wrapper(ctx, config_file, is_test):
+def _write_launcher_wrapper(ctx, config_file, is_test, use_host_py, py3):
     is_windows = ctx.target_platform_has_constraint(
         ctx.attr._windows_constraint[platform_common.ConstraintValueInfo],
     )
-    cosmo_rf = _to_rf(ctx.file.base.short_path)
     bootstrap_rf = _to_rf(ctx.file._bootstrap.short_path)
     config_rf = _to_rf(config_file.short_path)
+    if use_host_py:
+        interp_rf = _to_rf(py3.interpreter.short_path) if py3.is_hermetic else ""
+        interp_abs = "" if py3.is_hermetic else py3.executable
+    else:
+        interp_rf = _to_rf(ctx.file.base.short_path)
+        interp_abs = ""
 
     if is_windows:
         wrapper = ctx.actions.declare_file(ctx.label.name + ".cmd")
@@ -248,6 +255,13 @@ def _write_launcher_wrapper(ctx, config_file, is_test):
                 'if defined TEST_TMPDIR set "TMP=%TEST_TMPDIR%"\r\n' +
                 'if defined TEST_TMPDIR set "HOME=%TEST_TMPDIR%"\r\n'
             )
+        resolve_interp = (
+            'set "PY_INTERP={interp_abs}"\r\n'.format(interp_abs = interp_abs) if interp_abs else 'set "PY_INTERP="\r\n' +
+                                                                                                  'if defined RUNFILES_DIR if exist "%RUNFILES_DIR%/{interp_rf}" set "PY_INTERP=%RUNFILES_DIR%/{interp_rf}"\r\n'.format(interp_rf = interp_rf) +
+                                                                                                  "if not defined PY_INTERP if defined RUNFILES_MANIFEST_FILE (\r\n" +
+                                                                                                  '  for /f "tokens=1,* delims= " %%a in (\'findstr /b /c:"{interp_rf} " "%RUNFILES_MANIFEST_FILE%"\') do set "PY_INTERP=%%b"\r\n'.format(interp_rf = interp_rf) +
+                                                                                                  ")\r\n"
+        )
         ctx.actions.write(
             output = wrapper,
             is_executable = True,
@@ -258,22 +272,19 @@ def _write_launcher_wrapper(ctx, config_file, is_test):
                 'if not defined RUNFILES_DIR if defined TEST_SRCDIR if exist "%TEST_SRCDIR%" set "RUNFILES_DIR=%TEST_SRCDIR%"\r\n' +
                 'if not defined RUNFILES_DIR if exist "%~f0.runfiles" set "RUNFILES_DIR=%~f0.runfiles"\r\n' +
                 'if not defined RUNFILES_MANIFEST_FILE if exist "%~f0.runfiles_manifest" set "RUNFILES_MANIFEST_FILE=%~f0.runfiles_manifest"\r\n' +
-                'set "COSMO="\r\n' +
+                resolve_interp +
                 'set "BOOT="\r\n' +
                 'set "CFG="\r\n' +
                 "if defined RUNFILES_DIR (\r\n" +
-                '  if exist "%RUNFILES_DIR%/{cosmo_rf}" set "COSMO=%RUNFILES_DIR%/{cosmo_rf}"\r\n' +
                 '  if exist "%RUNFILES_DIR%/{bootstrap_rf}" set "BOOT=%RUNFILES_DIR%/{bootstrap_rf}"\r\n' +
                 '  if exist "%RUNFILES_DIR%/{config_rf}" set "CFG=%RUNFILES_DIR%/{config_rf}"\r\n' +
                 ")\r\n" +
-                "if not defined COSMO if defined RUNFILES_MANIFEST_FILE (\r\n" +
-                '  for /f "tokens=1,* delims= " %%a in (\'findstr /b /c:"{cosmo_rf} " "%RUNFILES_MANIFEST_FILE%"\') do set "COSMO=%%b"\r\n' +
+                "if not defined BOOT if defined RUNFILES_MANIFEST_FILE (\r\n" +
                 '  for /f "tokens=1,* delims= " %%a in (\'findstr /b /c:"{bootstrap_rf} " "%RUNFILES_MANIFEST_FILE%"\') do set "BOOT=%%b"\r\n' +
                 '  for /f "tokens=1,* delims= " %%a in (\'findstr /b /c:"{config_rf} " "%RUNFILES_MANIFEST_FILE%"\') do set "CFG=%%b"\r\n' +
                 ")\r\n" +
-                '"%COSMO%" -I "%BOOT%" "%CFG%" %*\r\n'
+                '"%PY_INTERP%" -I "%BOOT%" "%CFG%" %*\r\n'
             ).format(
-                cosmo_rf = cosmo_rf,
                 bootstrap_rf = bootstrap_rf,
                 config_rf = config_rf,
             ),
@@ -288,6 +299,12 @@ def _write_launcher_wrapper(ctx, config_file, is_test):
             'HOME="${TEST_TMPDIR:-${HOME:-/tmp}}"\n' +
             "export TMPDIR HOME\n"
         )
+    if use_host_py:
+        exec_prefix = (
+            'exec "${RUNFILES_DIR}/' + interp_rf + '"' if interp_rf else 'exec "' + interp_abs + '"'
+        )
+    else:
+        exec_prefix = 'exec /bin/sh "${RUNFILES_DIR}/' + interp_rf + '"'
     ctx.actions.write(
         output = wrapper,
         is_executable = True,
@@ -305,12 +322,13 @@ def _write_launcher_wrapper(ctx, config_file, is_test):
             "fi\n" +
             "export RUNFILES_DIR\n" +
             test_env +
-            'exec /bin/sh "${RUNFILES_DIR}/' + cosmo_rf + '" -I "${RUNFILES_DIR}/' + bootstrap_rf + '" "${RUNFILES_DIR}/' + config_rf + '" "$@"\n'
+            exec_prefix + ' -I "${RUNFILES_DIR}/' + bootstrap_rf + '" "${RUNFILES_DIR}/' + config_rf + '" "$@"\n'
         ),
     )
     return wrapper
 
-def _build_cosmo_launcher(ctx, *, is_test, mode):
+def _build_launcher(ctx, *, is_test, mode, use_host_py):
+    py3 = resolve_py3(ctx) if use_host_py else None
     src_prefix = _pkg_import_prefix(ctx.label, ctx.attr.src_strip_prefix)
     closure = _collect_py_cosmo_closure(
         ctx.attr.deps,
@@ -350,22 +368,26 @@ def _build_cosmo_launcher(ctx, *, is_test, mode):
     config_file = ctx.actions.declare_file(ctx.label.name + ".launcher_config.json")
     ctx.actions.write(output = config_file, content = json.encode(spec))
 
-    wrapper = _write_launcher_wrapper(ctx, config_file, is_test)
+    wrapper = _write_launcher_wrapper(ctx, config_file, is_test, use_host_py, py3)
+
+    direct_files = [
+        ctx.file._bootstrap,
+        config_file,
+    ] + data_files
+    transitive_list = [
+        closure.srcs,
+        closure.site_packages,
+        closure.site_package_roots,
+        closure.generated_dirs,
+    ]
+    if use_host_py:
+        transitive_list.append(py3.files)
+    else:
+        direct_files.append(ctx.file.base)
 
     runfiles = ctx.runfiles(
-        files = [
-            ctx.file.base,
-            ctx.file._bootstrap,
-            config_file,
-        ] + data_files,
-        transitive_files = depset(
-            transitive = [
-                closure.srcs,
-                closure.site_packages,
-                closure.site_package_roots,
-                closure.generated_dirs,
-            ],
-        ),
+        files = direct_files,
+        transitive_files = depset(transitive = transitive_list),
     )
     for rf in data_runfiles:
         runfiles = runfiles.merge(rf)
@@ -377,16 +399,24 @@ def _build_cosmo_launcher(ctx, *, is_test, mode):
     )]
 
 def _cosmo_python_launcher_impl(ctx):
-    return _build_cosmo_launcher(ctx, is_test = False, mode = "module")
+    return _build_launcher(ctx, is_test = False, mode = "module", use_host_py = False)
 
 def _cosmo_python_test_impl(ctx):
     mode = ctx.attr.runner
     if mode == "module" and not ctx.attr.entry_module:
         fail("cosmo_python_test with runner='module' requires entry_module")
-    return _build_cosmo_launcher(ctx, is_test = True, mode = mode)
+    return _build_launcher(ctx, is_test = True, mode = mode, use_host_py = False)
 
-_COMMON_LAUNCHER_ATTRS = {
-    "base": attr.label(default = Label("@cosmo_python//file"), allow_single_file = True),
+def _py_host_launcher_impl(ctx):
+    return _build_launcher(ctx, is_test = False, mode = "module", use_host_py = True)
+
+def _py_host_test_impl(ctx):
+    mode = ctx.attr.runner
+    if mode == "module" and not ctx.attr.entry_module:
+        fail("py_host_test with runner='module' requires entry_module")
+    return _build_launcher(ctx, is_test = True, mode = mode, use_host_py = True)
+
+_COMMON_HOST_LAUNCHER_ATTRS = {
     "srcs": attr.label_list(default = [], allow_files = True),
     "src_strip_prefix": attr.string(default = ""),
     "deps": attr.label_list(default = [], providers = [PyCosmoInfo]),
@@ -402,6 +432,11 @@ _COMMON_LAUNCHER_ATTRS = {
     ),
     "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
 }
+
+_COMMON_LAUNCHER_ATTRS = dict(
+    _COMMON_HOST_LAUNCHER_ATTRS,
+    base = attr.label(default = Label("@cosmo_python//file"), allow_single_file = True),
+)
 
 cosmo_python_launcher = rule(
     implementation = _cosmo_python_launcher_impl,
@@ -421,4 +456,26 @@ cosmo_python_test = rule(
         pytest_args = attr.string_list(default = []),
     ),
     test = True,
+)
+
+py_host_launcher = rule(
+    implementation = _py_host_launcher_impl,
+    attrs = dict(
+        _COMMON_HOST_LAUNCHER_ATTRS,
+        entry_module = attr.string(mandatory = True),
+    ),
+    executable = True,
+    toolchains = ["@rules_python//python:toolchain_type"],
+)
+
+py_host_test = rule(
+    implementation = _py_host_test_impl,
+    attrs = dict(
+        _COMMON_HOST_LAUNCHER_ATTRS,
+        entry_module = attr.string(default = ""),
+        runner = attr.string(default = "pytest", values = ["pytest", "module"]),
+        pytest_args = attr.string_list(default = []),
+    ),
+    test = True,
+    toolchains = ["@rules_python//python:toolchain_type"],
 )

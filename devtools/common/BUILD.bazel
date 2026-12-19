@@ -28,8 +28,8 @@ cosmo_python_test(
     name = "common_test",
     size = "small",
     srcs = _TEST_SRCS,
-    site_package_roots = ["@py_deps//:dev_roots"],
-    site_packages = ["@py_deps//:dev"],
+    site_package_roots = ["@py_deps//:dev_test_roots"],
+    site_packages = ["@py_deps//:dev_test"],
     src_strip_prefix = "tests",
     deps = [":common"],
 )
@@ -39,5 +39,6 @@ mypy_test(
     size = "small",
     srcs = _TEST_SRCS,
     check_deps = [":common"],
+    python_version = "3.12",
     src_strip_prefix = "tests",
 )

@@ -41,7 +41,7 @@ class LauncherContext:
 
     @classmethod
     def from_env(cls) -> LauncherContext:
-        raw = os.environ.get("COSMO_LAUNCHER_CONTEXT", "")
+        raw = os.environ.get("PY_LAUNCHER_CONTEXT", "")
         if not raw:
             return cls(config={}, data_paths={}, runfiles_dir=os.environ.get("RUNFILES_DIR", ""))
         payload = json.loads(raw)

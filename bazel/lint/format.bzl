@@ -1,10 +1,11 @@
 """Workspace-wide formatter runnable (`bazel run //bazel/lint:format`) and format/lint test rules."""
 
+load("//bazel/rules:py_toolchain.bzl", "resolve_py3")
 load(":common.bzl", "to_runfiles_path", "write_runfiles_python_wrapper")
 
 def _workspace_formatter_impl(ctx):
     go_sdk = ctx.toolchains["@io_bazel_rules_go//go:toolchain"].sdk
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_py3(ctx)
     buildifier_bin = ctx.toolchains["//bazel/toolchains/buildifier:toolchain_type"].binary
     ruff_bin = ctx.toolchains["//bazel/toolchains/ruff:toolchain_type"].binary
 
@@ -13,7 +14,7 @@ def _workspace_formatter_impl(ctx):
 
     wrapper = write_runfiles_python_wrapper(
         ctx,
-        py_exe,
+        py3,
         ctx.file._script,
         [
             '--rustfmt "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ctx.executable._rustfmt.short_path)),
@@ -35,6 +36,7 @@ def _workspace_formatter_impl(ctx):
             ruff_bin,
             go_sdk.go,
         ] + go_sdk.tools.to_list() + ctx.files._llvm_runtime_libs,
+        transitive_files = py3.files,
     ).merge(ctx.attr._rustfmt[DefaultInfo].default_runfiles).merge(
         ctx.attr._ktlint[DefaultInfo].default_runfiles,
     )
@@ -78,7 +80,7 @@ workspace_formatter = rule(
 
 def _clang_format_test_impl(ctx):
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_py3(ctx)
 
     src_files = ctx.files.srcs
     arg_lines = [
@@ -86,7 +88,7 @@ def _clang_format_test_impl(ctx):
         '--clang-format "$RUNFILES_DIR/{}"'.format(to_runfiles_path(ndk.clang_format.short_path)),
         "--",
     ] + ['"$RUNFILES_DIR/{}"'.format(to_runfiles_path(f.short_path)) for f in src_files]
-    wrapper = write_runfiles_python_wrapper(ctx, py_exe, ctx.file._script, arg_lines)
+    wrapper = write_runfiles_python_wrapper(ctx, py3, ctx.file._script, arg_lines)
 
     runfiles = ctx.runfiles(
         files = [
@@ -94,7 +96,7 @@ def _clang_format_test_impl(ctx):
             ctx.file._style,
             ndk.clang_format,
         ] + src_files,
-        transitive_files = ndk.llvm_runtime_libs,
+        transitive_files = depset(transitive = [ndk.llvm_runtime_libs, py3.files]),
     )
     return [DefaultInfo(
         executable = wrapper,
@@ -126,7 +128,7 @@ clang_format_test = rule(
 
 def _buildifier_test_impl(ctx):
     buildifier_bin = ctx.toolchains["//bazel/toolchains/buildifier:toolchain_type"].binary
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_py3(ctx)
     manifest = ctx.file.manifest
     manifest_rf = to_runfiles_path(manifest.short_path)
 
@@ -139,7 +141,7 @@ def _buildifier_test_impl(ctx):
         arg_lines.append('--buildifier-warnings="{}"'.format(ctx.attr.warnings))
     arg_lines.append('--repo-dir "$(dirname "$RUNFILES_DIR/{}")"'.format(manifest_rf))
 
-    wrapper = write_runfiles_python_wrapper(ctx, py_exe, ctx.file._script, arg_lines)
+    wrapper = write_runfiles_python_wrapper(ctx, py3, ctx.file._script, arg_lines)
 
     runfiles = ctx.runfiles(
         files = [
@@ -147,6 +149,7 @@ def _buildifier_test_impl(ctx):
             buildifier_bin,
             manifest,
         ] + ctx.files.srcs,
+        transitive_files = py3.files,
     )
     return [DefaultInfo(
         executable = wrapper,
@@ -179,7 +182,7 @@ buildifier_test = rule(
 
 def _ruff_test_impl(ctx, *, check_flag):
     ruff_bin = ctx.toolchains["//bazel/toolchains/ruff:toolchain_type"].binary
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_py3(ctx)
     src_files = [f for f in ctx.files.srcs if f.extension == "py"]
     files_manifest = ctx.actions.declare_file(ctx.label.name + ".files.txt")
     ctx.actions.write(
@@ -189,7 +192,7 @@ def _ruff_test_impl(ctx, *, check_flag):
 
     wrapper = write_runfiles_python_wrapper(
         ctx,
-        py_exe,
+        py3,
         ctx.file._script,
         [
             check_flag,
@@ -206,6 +209,7 @@ def _ruff_test_impl(ctx, *, check_flag):
             ruff_bin,
             files_manifest,
         ] + src_files,
+        transitive_files = py3.files,
     )
     return [DefaultInfo(
         executable = wrapper,

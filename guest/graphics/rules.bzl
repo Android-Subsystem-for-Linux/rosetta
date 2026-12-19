@@ -1,6 +1,7 @@
 """Starlark rule packing the guest graphics runtime bundle as an EROFS layer."""
 
 load("//bazel/rules:erofs_image.bzl", "ErofsLayerInfo")
+load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 load("//bazel/rules:staging.bzl", "expect_single_file")
 
 def _collect_single_files(attr_dict, inputs):
@@ -12,7 +13,7 @@ def _collect_single_files(attr_dict, inputs):
     return mapping
 
 def _graphics_assets_bundle_impl(ctx):
-    py_exe = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
     out_dir = ctx.actions.declare_directory(ctx.label.name)
     manifest_file = ctx.actions.declare_file(ctx.label.name + ".manifest.json")
@@ -70,9 +71,10 @@ def _graphics_assets_bundle_impl(ctx):
     args.add(manifest_file)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [args],
         inputs = depset(direct = inputs, transitive = [ndk.llvm_tool_files]),
+        tools = [py3.files],
         outputs = [out_dir, manifest_file],
         env = {"PYTHONPATH": "."},
         mnemonic = "PackGraphicsAssets",
@@ -95,23 +97,23 @@ def _graphics_assets_bundle_impl(ctx):
 
 graphics_assets_bundle = rule(
     implementation = _graphics_assets_bundle_impl,
-    attrs = {
-        "mobileglues": attr.label(mandatory = True, allow_single_file = True),
-        "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        "zink_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        "dri_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        "bin_exes": attr.label_keyed_string_dict(default = {}, allow_files = True),
-        "config_json": attr.label(mandatory = True, allow_single_file = True),
-        "license_files": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        "static_assets": attr.label_list(mandatory = True, allow_files = True),
-        "_packer": attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
-        "_elf_audit": attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
-        "_stage_bundle": attr.label(default = Label("//bazel/rules:stage_bundle.py"), allow_single_file = True),
-        "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
-        "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
-    },
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        mobileglues = attr.label(mandatory = True, allow_single_file = True),
+        private_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        zink_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        dri_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        bin_exes = attr.label_keyed_string_dict(default = {}, allow_files = True),
+        config_json = attr.label(mandatory = True, allow_single_file = True),
+        license_files = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        static_assets = attr.label_list(mandatory = True, allow_files = True),
+        _packer = attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
+        _elf_audit = attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
+        _stage_bundle = attr.label(default = Label("//bazel/rules:stage_bundle.py"), allow_single_file = True),
+        _sysroot = attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
+        _sysroot_marker = attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
+    ),
     toolchains = [
-        "@rules_python//python:toolchain_type",
         "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
 )

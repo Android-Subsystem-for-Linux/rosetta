@@ -1,5 +1,6 @@
 """Rule that assembles mapped files and directories into one Bazel TreeArtifact."""
 
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 load(":staging.bzl", "collect_staged_entries")
 
 def _bundle_tree_impl(ctx):
@@ -16,13 +17,13 @@ def _bundle_tree_impl(ctx):
         }),
     )
 
-    py_toolchain = ctx.toolchains["@rules_python//python:toolchain_type"]
-    py_exe = py_toolchain.py3_runtime.interpreter_path
+    py3 = resolve_exec_py3(ctx)
 
     ctx.actions.run(
-        executable = py_exe,
+        executable = py3.executable,
         arguments = [ctx.file._script.path, spec_file.path, out_dir.path],
         inputs = depset(direct = staged.inputs + [spec_file, ctx.file._script]),
+        tools = [py3.files],
         outputs = [out_dir],
         mnemonic = "BundleTree",
         progress_message = "Staging Bazel bundle %s" % ctx.label,
@@ -34,14 +35,14 @@ def _bundle_tree_impl(ctx):
 
 bundle_tree = rule(
     implementation = _bundle_tree_impl,
-    attrs = {
-        "files": attr.label_keyed_string_dict(allow_files = True),
-        "trees": attr.label_keyed_string_dict(allow_files = True),
-        "sha256sums": attr.bool(default = False),
-        "_script": attr.label(
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        files = attr.label_keyed_string_dict(allow_files = True),
+        trees = attr.label_keyed_string_dict(allow_files = True),
+        sha256sums = attr.bool(default = False),
+        _script = attr.label(
             default = Label("//bazel/rules:stage_bundle.py"),
             allow_single_file = True,
         ),
-    },
-    toolchains = ["@rules_python//python:toolchain_type"],
+    ),
 )
