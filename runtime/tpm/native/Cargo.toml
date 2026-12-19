@@ -10,14 +10,18 @@ name = "asl_tpm"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-asl-abi-tpm = { path = "../../../contracts/abi/tpm" }
+asl-dbus = { path = "../../../framework/dbus" }
+asl-dbus-contracts = { path = "../../../contracts/dbus" }
 asl-libtpms = { path = "../../../framework/libtpms" }
+async-trait = "0.1"
 log = "0.4"
-rustix = { version = "1", features = ["event", "fs", "net"] }
 thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync"] }
 tpm2-protocol = "1.7"
-zerocopy = { version = "0.8", features = ["derive"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
+
+[dev-dependencies]
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p"] }

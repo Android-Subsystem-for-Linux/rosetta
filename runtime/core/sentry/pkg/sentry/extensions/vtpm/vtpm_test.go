@@ -3,14 +3,21 @@
 package vtpm
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
@@ -21,158 +28,60 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-type fakeTpmServer struct {
+type mockTpmServer struct {
 	sockPath string
-	listenFD int
 
 	mu            sync.Mutex
-	closed        bool
 	flushed       []uint32
 	snapshotBlob  []byte
 	restoredBlobs [][]byte
 	transmitCount int
 	rejectRestore bool
 	nextTransient uint32
-	done          chan struct{}
 }
 
-func startFakeTpmServer(t *testing.T, name string, snapBlob []byte) *fakeTpmServer {
+func startMockTpmServer(t *testing.T, name string, snapBlob []byte) *mockTpmServer {
 	t.Helper()
 	sockPath := filepath.Join(t.TempDir(), name+".sock")
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("socket: %v", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("bind: %v", err)
-	}
-	if err := unix.Listen(fd, 4); err != nil {
-		_ = unix.Close(fd)
-		t.Fatalf("listen: %v", err)
-	}
-	s := &fakeTpmServer{
+	s := &mockTpmServer{
 		sockPath:      sockPath,
-		listenFD:      fd,
 		snapshotBlob:  snapBlob,
 		nextTransient: 0x80000000,
-		done:          make(chan struct{}),
 	}
-	go s.acceptLoop()
-	t.Cleanup(s.close)
+	dbusmock.Start(t, sockPath, s.handleDbus)
 	return s
 }
 
-func (s *fakeTpmServer) close() {
-	s.mu.Lock()
-	if s.closed {
+func (s *mockTpmServer) handleDbus(_ *dbusmock.Conn, _, member string, body []any) ([]any, *dbus.Error) {
+	switch member {
+	case "Transmit":
+		cmd, _ := body[0].([]byte)
+		return []any{s.handleCommand(cmd)}, nil
+	case "Cancel":
+		return nil, nil
+	case "Snapshot":
+		s.mu.Lock()
+		blob := append([]byte(nil), s.snapshotBlob...)
 		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	_ = unix.Shutdown(s.listenFD, unix.SHUT_RDWR)
-	_ = unix.Close(s.listenFD)
-	s.mu.Unlock()
-	<-s.done
-}
-
-func (s *fakeTpmServer) acceptLoop() {
-	defer close(s.done)
-	for {
-		cfd, _, err := unix.Accept4(s.listenFD, unix.SOCK_CLOEXEC)
-		if err != nil {
-			return
+		return []any{blob}, nil
+	case "Restore":
+		blob, _ := body[0].([]byte)
+		s.mu.Lock()
+		reject := s.rejectRestore
+		if !reject {
+			s.restoredBlobs = append(s.restoredBlobs, append([]byte(nil), blob...))
 		}
-		go s.serveClient(cfd)
+		s.mu.Unlock()
+		if reject {
+			return nil, dbusmock.ErrnoError(unix.EACCES, "rejected restore")
+		}
+		return nil, nil
+	default:
+		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown method "+member)
 	}
 }
 
-func (s *fakeTpmServer) serveClient(fd int) {
-	defer func() { _ = unix.Close(fd) }()
-	buf := make([]byte, tpmMaxWireSize)
-	oob := make([]byte, unix.CmsgSpace(4*4))
-	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if err != nil || n == 0 {
-			return
-		}
-		fds, _ := hostdev.ParseUnixRights(oob[:oobn], nil)
-		if n < tpmReqHdrSize {
-			hostdev.CloseFDs(fds)
-			return
-		}
-		opcode := binary.LittleEndian.Uint32(buf[tpmReqOffOpcode:])
-		seq := binary.LittleEndian.Uint32(buf[tpmReqOffSeq:])
-		plen := binary.LittleEndian.Uint32(buf[tpmReqOffPayloadLen:])
-		payload := buf[tpmReqHdrSize:n]
-
-		switch opcode {
-		case tpmCmdTransmit:
-			hostdev.CloseFDs(fds)
-			respBody := s.handleCommand(payload)
-			reply := make([]byte, tpmRespHdrSize+len(respBody))
-			binary.LittleEndian.PutUint32(reply[tpmRespOffOpcode:], tpmRespOK)
-			binary.LittleEndian.PutUint32(reply[tpmRespOffSeq:], seq)
-			binary.LittleEndian.PutUint32(reply[tpmRespOffPayloadLen:], uint32(len(respBody)))
-			copy(reply[tpmRespHdrSize:], respBody)
-			if err := hostdev.SendMsgRights(fd, reply, unix.MSG_NOSIGNAL); err != nil {
-				return
-			}
-		case tpmCmdSnapshot:
-			hostdev.CloseFDs(fds)
-			s.mu.Lock()
-			blob := append([]byte(nil), s.snapshotBlob...)
-			s.mu.Unlock()
-			mfd, err := writeMemfd(blob)
-			if err != nil {
-				return
-			}
-			var reply [tpmRespHdrSize]byte
-			binary.LittleEndian.PutUint32(reply[tpmRespOffOpcode:], tpmRespOK)
-			binary.LittleEndian.PutUint32(reply[tpmRespOffSeq:], seq)
-			binary.LittleEndian.PutUint32(reply[tpmRespOffPayloadLen:], uint32(len(blob)))
-			err = hostdev.SendMsgRights(fd, reply[:], unix.MSG_NOSIGNAL, mfd)
-			_ = unix.Close(mfd)
-			if err != nil {
-				return
-			}
-		case tpmCmdRestore:
-			var reply [tpmRespHdrSize]byte
-			binary.LittleEndian.PutUint32(reply[tpmRespOffSeq:], seq)
-			s.mu.Lock()
-			reject := s.rejectRestore
-			s.mu.Unlock()
-			if reject || len(fds) != 1 {
-				hostdev.CloseFDs(fds)
-				binary.LittleEndian.PutUint32(reply[tpmRespOffOpcode:], tpmRespErr)
-				st := -int32(unix.EACCES)
-				binary.LittleEndian.PutUint32(reply[tpmRespOffStatus:], uint32(st))
-				_ = hostdev.SendMsgRights(fd, reply[:], unix.MSG_NOSIGNAL)
-				continue
-			}
-			blob, rerr := readExactFD(fds[0], int(plen))
-			hostdev.CloseFDs(fds)
-			if rerr != nil {
-				binary.LittleEndian.PutUint32(reply[tpmRespOffOpcode:], tpmRespErr)
-				st := -int32(unix.EIO)
-				binary.LittleEndian.PutUint32(reply[tpmRespOffStatus:], uint32(st))
-			} else {
-				s.mu.Lock()
-				s.restoredBlobs = append(s.restoredBlobs, blob)
-				s.mu.Unlock()
-				binary.LittleEndian.PutUint32(reply[tpmRespOffOpcode:], tpmRespOK)
-			}
-			if err := hostdev.SendMsgRights(fd, reply[:], unix.MSG_NOSIGNAL); err != nil {
-				return
-			}
-		default:
-			hostdev.CloseFDs(fds)
-			return
-		}
-	}
-}
-
-func (s *fakeTpmServer) handleCommand(cmd []byte) []byte {
+func (s *mockTpmServer) handleCommand(cmd []byte) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.transmitCount++
@@ -214,6 +123,83 @@ func buildDummyCmd(cc tpm2.TPMCC) []byte {
 	return buf[:]
 }
 
+func buildGetRandomCmd(n uint16) []byte {
+	var buf [12]byte
+	binary.BigEndian.PutUint16(buf[0:2], uint16(tpm2.TPMSTNoSessions))
+	binary.BigEndian.PutUint32(buf[2:6], uint32(len(buf)))
+	binary.BigEndian.PutUint32(buf[6:10], uint32(tpm2.TPMCCGetRandom))
+	binary.BigEndian.PutUint16(buf[10:12], n)
+	return buf[:]
+}
+
+func buildHashSequenceStartCmd() []byte {
+	// TPM2_HashSequenceStart(auth="", hashAlg=TPM_ALG_SHA256)
+	var buf [14]byte
+	binary.BigEndian.PutUint16(buf[0:2], uint16(tpm2.TPMSTNoSessions))
+	binary.BigEndian.PutUint32(buf[2:6], uint32(len(buf)))
+	binary.BigEndian.PutUint32(buf[6:10], uint32(tpm2.TPMCCHashSequenceStart))
+	binary.BigEndian.PutUint16(buf[10:12], 0) // empty auth
+	binary.BigEndian.PutUint16(buf[12:14], uint16(tpm2.TPMAlgSHA256))
+	return buf[:]
+}
+
+func findInteropServerBinary() string {
+	const rel = "_main/runtime/tpm/native/tpm_interop_server"
+	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
+		if base := os.Getenv(env); base != "" {
+			cand := filepath.Join(base, rel)
+			if _, err := os.Stat(cand); err == nil {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func startRustTpmInteropServer(t *testing.T, name string) string {
+	t.Helper()
+	bin := findInteropServerBinary()
+	if bin == "" {
+		t.Skip("tpm_interop_server runfile not available on this target")
+	}
+	sockPath := filepath.Join(t.TempDir(), name+".sock")
+	cmd := exec.Command(bin, sockPath)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start tpm_interop_server: %v", err)
+	}
+	ready := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			ready <- sc.Text()
+		}
+		close(ready)
+	}()
+	t.Cleanup(func() {
+		_, _ = io.WriteString(stdin, "QUIT\n")
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	})
+	select {
+	case line, ok := <-ready:
+		if !ok || strings.TrimSpace(line) != "READY" {
+			t.Fatalf("unexpected tpm_interop_server banner: %q (ok=%v)", line, ok)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for tpm_interop_server READY")
+	}
+	return sockPath
+}
+
 func TestSysfsLayout(t *testing.T) {
 	dev := NewDevice("/tmp/unused.sock")
 	dev.rmMajor = 253
@@ -234,8 +220,8 @@ func TestSysfsLayout(t *testing.T) {
 
 func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 	sealedSnap := []byte("ASLK-sealed-tpm-checkpoint-blob-0123456789")
-	srvA := startFakeTpmServer(t, "tpm-a", sealedSnap)
-	srvB := startFakeTpmServer(t, "tpm-b", nil)
+	srvA := startMockTpmServer(t, "tpm-a", sealedSnap)
+	srvB := startMockTpmServer(t, "tpm-b", nil)
 
 	devA := NewDevice(srvA.sockPath)
 	devA.rmMajor = 253
@@ -282,7 +268,7 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 		t.Fatalf("unexpected handle in tailA: %x", tailA[:4])
 	}
 
-	// Restore into srvB: afterLoad must reconnect, push sealedSnap via memfd, and preserve fd state.
+	// Restore into srvB: afterLoad must reconnect, push sealedSnap over D-Bus, and preserve fd state.
 	var restoredDev *Device
 	restoreCtx := WithRestore(ctx, srvB.sockPath, &restoredDev)
 	var restoredFD deviceFD
@@ -301,7 +287,7 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 	}
 	srvB.mu.Unlock()
 
-	// Restored FD must yield the exact remaining 8 bytes of the pre-checkpoint response!
+	// Restored FD must yield the exact remaining 8 bytes of the pre-checkpoint response.
 	tailB := make([]byte, 16)
 	if n, err := restoredFD.Read(ctx, usermem.BytesIOSequence(tailB), vfs.ReadOptions{}); err != nil || n != 8 {
 		t.Fatalf("restored tail Read: n=%d err=%v", n, err)
@@ -332,7 +318,7 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 
 	// Restoring the exact same checkpoint bytes a second time into a third server
 	// must also succeed (multi-restore).
-	srvC := startFakeTpmServer(t, "tpm-c", nil)
+	srvC := startMockTpmServer(t, "tpm-c", nil)
 	var restoredDevC *Device
 	var restoredFDC deviceFD
 	if _, err := state.Load(WithRestore(ctx, srvC.sockPath, &restoredDevC), bytes.NewReader(saved.Bytes()), &restoredFDC); err != nil {
@@ -351,4 +337,77 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 	if _, err := state.Load(ctx, bytes.NewReader(saved.Bytes()), &missingFD); err == nil {
 		t.Fatal("expected state.Load without restore socket to fail")
 	}
+}
+
+func TestRustTpmInteropCheckpointRestore(t *testing.T) {
+	sockA := startRustTpmInteropServer(t, "rust-tpm-a")
+	sockB := startRustTpmInteropServer(t, "rust-tpm-b")
+
+	devA := NewDevice(sockA)
+	devA.rmMajor = 253
+	defer devA.Close()
+
+	fdA := &deviceFD{
+		dev:     devA,
+		isRM:    true,
+		handles: make(map[uint32]struct{}),
+	}
+	ctx := context.Background()
+
+	// Start a real SHA-256 hash sequence on libtpms -> yields a transient handle (0x80xxxxxx).
+	seqCmd := buildHashSequenceStartCmd()
+	if _, err := fdA.Write(ctx, usermem.BytesIOSequence(seqCmd), vfs.WriteOptions{}); err != nil {
+		t.Fatalf("HashSequenceStart Write: %v", err)
+	}
+	hdr := make([]byte, 10)
+	if n, err := fdA.Read(ctx, usermem.BytesIOSequence(hdr), vfs.ReadOptions{}); err != nil || n != 10 {
+		t.Fatalf("partial Read(10): n=%d err=%v", n, err)
+	}
+	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(hdr[6:10])); rc != tpm2.TPMRCSuccess {
+		t.Fatalf("HashSequenceStart TPM_RC = %#x, want 0", rc)
+	}
+
+	if err := devA.PrepareCheckpoint(); err != nil {
+		t.Fatalf("PrepareCheckpoint on real libtpms: %v", err)
+	}
+	var saved bytes.Buffer
+	if _, err := state.Save(ctx, &saved, fdA); err != nil {
+		t.Fatalf("state.Save: %v", err)
+	}
+	devA.ClearCheckpointSnapshot()
+
+	// Leave-running continues serving on Rust server A.
+	tailA := make([]byte, 8)
+	if n, err := fdA.Read(ctx, usermem.BytesIOSequence(tailA), vfs.ReadOptions{}); err != nil || n != 4 {
+		t.Fatalf("leave-running tail Read: n=%d err=%v", n, err)
+	}
+
+	// Restore into Rust server B and execute real TPM2_GetRandom(8).
+	var restoredDev *Device
+	var restoredFD deviceFD
+	if _, err := state.Load(WithRestore(ctx, sockB, &restoredDev), bytes.NewReader(saved.Bytes()), &restoredFD); err != nil {
+		t.Fatalf("state.Load into Rust server B: %v", err)
+	}
+	defer restoredDev.Close()
+
+	tailB := make([]byte, 8)
+	if n, err := restoredFD.Read(ctx, usermem.BytesIOSequence(tailB), vfs.ReadOptions{}); err != nil || n != 4 {
+		t.Fatalf("restored tail Read: n=%d err=%v", n, err)
+	}
+	if !bytes.Equal(tailB[:4], tailA[:4]) {
+		t.Fatalf("restored handle tail mismatch: got %x want %x", tailB[:4], tailA[:4])
+	}
+
+	if _, err := restoredFD.Write(ctx, usermem.BytesIOSequence(buildGetRandomCmd(8)), vfs.WriteOptions{}); err != nil {
+		t.Fatalf("restored GetRandom Write: %v", err)
+	}
+	rndResp := make([]byte, 64)
+	n, err := restoredFD.Read(ctx, usermem.BytesIOSequence(rndResp), vfs.ReadOptions{})
+	if err != nil || n != 10+2+8 {
+		t.Fatalf("restored GetRandom Read: n=%d err=%v", n, err)
+	}
+	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(rndResp[6:10])); rc != tpm2.TPMRCSuccess {
+		t.Fatalf("restored GetRandom TPM_RC = %#x, want 0", rc)
+	}
+	restoredFD.Release(ctx)
 }

@@ -12,7 +12,6 @@ members = [
     "contracts/abi/input",
     "contracts/abi/kms",
     "contracts/abi/shim",
-    "contracts/abi/tpm",
     "contracts/abi/video",
     "contracts/dbus",
     "framework/adrenotools",

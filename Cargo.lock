@@ -11,7 +11,6 @@ dependencies = [
  "asl-abi-input",
  "asl-abi-kms",
  "asl-abi-shim",
- "asl-abi-tpm",
  "asl-abi-video",
 ]
 
@@ -153,13 +152,6 @@ dependencies = [
 
 [[package]]
 name = "asl-abi-shim"
-version = "0.1.0"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
-name = "asl-abi-tpm"
 version = "0.1.0"
 dependencies = [
  "zerocopy",
@@ -473,14 +465,16 @@ name = "asl-tpm"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "asl-abi-tpm",
+ "asl-dbus",
+ "asl-dbus-contracts",
  "asl-libtpms",
+ "async-trait",
  "log",
- "rustix",
  "thiserror 2.0.21",
+ "tokio",
  "tpm2-protocol",
  "uniffi",
- "zerocopy",
+ "zbus",
 ]
 
 [[package]]

@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/vtpm"
+	"github.com/godbus/dbus/v5"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -19,29 +21,16 @@ import (
 
 func TestVTPMDevicesSysfsUdevAndTransmit(t *testing.T) {
 	sockPath := filepath.Join(t.TempDir(), "tpm")
-	startSeqpacketMockServer(t, sockPath, func(fd int) {
-		buf := make([]byte, 4096)
-		oob := make([]byte, unix.CmsgSpace(4*4))
-		for {
-			n, rfds, err := recvSeqpacketMsg(fd, buf, oob)
-			for _, rfd := range rfds {
-				_ = unix.Close(rfd)
-			}
-			if err != nil || n < 16 {
-				return
-			}
-			seq := binary.LittleEndian.Uint32(buf[4:8])
-			// Reply with a minimal 14-byte TPM 2.0 response frame.
-			var reply [16 + 14]byte
-			binary.LittleEndian.PutUint32(reply[0:4], 0x3600) // TPM_RESP_OK
-			binary.LittleEndian.PutUint32(reply[4:8], seq)
-			binary.LittleEndian.PutUint32(reply[12:16], 14)
-			binary.BigEndian.PutUint16(reply[16:18], 0x8001) // TPM_ST_NO_SESSIONS
-			binary.BigEndian.PutUint32(reply[18:22], 14)
-			binary.BigEndian.PutUint32(reply[22:26], 0) // TPM_RC_SUCCESS
-			binary.BigEndian.PutUint32(reply[26:30], 0xDEADBEEF)
-			_ = unix.Sendmsg(fd, reply[:], nil, nil, 0)
+	dbusmock.Start(t, sockPath, func(_ *dbusmock.Conn, _, member string, _ []any) ([]any, *dbus.Error) {
+		if member != "Transmit" {
+			return nil, dbusmock.ErrnoError(unix.ENOSYS, "unexpected "+member)
 		}
+		var reply [14]byte
+		binary.BigEndian.PutUint16(reply[0:2], 0x8001) // TPM_ST_NO_SESSIONS
+		binary.BigEndian.PutUint32(reply[2:6], 14)
+		binary.BigEndian.PutUint32(reply[6:10], 0) // TPM_RC_SUCCESS
+		binary.BigEndian.PutUint32(reply[10:14], 0xDEADBEEF)
+		return []any{reply[:]}, nil
 	})
 
 	r, ctx, root, _ := stageTestRuntime(

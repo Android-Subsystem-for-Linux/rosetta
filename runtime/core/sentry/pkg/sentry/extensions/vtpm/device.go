@@ -1,18 +1,18 @@
 //go:build linux || android
 
 // Package vtpm implements virtual Linux TPM 2.0 character devices (/dev/tpm0
-// and /dev/tpmrm0) bridging guest TPM 2.0 command frames over AF_UNIX
-// SOCK_SEQPACKET to the host TpmTrade Employee (libtpms + AndroidKeyStore).
+// and /dev/tpmrm0) bridging guest TPM 2.0 command frames over P2P D-Bus
+// (dev.asl.Tpm1) to the host TpmTrade Employee (libtpms + AndroidKeyStore).
 package vtpm
 
 import (
+	stdctx "context"
 	"encoding/binary"
-	"fmt"
 	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -29,11 +29,14 @@ const (
 	// RMMinor identifies /dev/tpmrm0 per Linux drivers/char/tpm/tpm-chip.c.
 	RMMinor = 65536
 
-	tpmHandleSize = 4
+	tpmObjectPath      = dbus.ObjectPath("/dev/asl/Tpm")
+	tpmFrameHeaderSize = 10
+	tpmMaxPayloadSize  = 4096
+	tpmHandleSize      = 4
 )
 
 // Device coordinates guest access to /dev/tpm0 and /dev/tpmrm0 backed by one
-// persistent SOCK_SEQPACKET connection to the container's host TpmTrade.
+// persistent P2P D-Bus connection to the container's host TpmTrade.
 //
 // +stateify savable
 type Device struct {
@@ -43,10 +46,11 @@ type Device struct {
 	// Kernel.SaveTo / Kernel.LoadFrom; it is always nil during normal execution.
 	savedSnapshot []byte
 
-	mu         sync.Mutex               `state:"nosave"`
-	socketPath string                   `state:"nosave"`
-	client     *hostdev.SeqpacketClient `state:"nosave"`
-	closed     bool                     `state:"nosave"`
+	mu         sync.Mutex `state:"nosave"`
+	socketPath string     `state:"nosave"`
+	conn       *dbus.Conn `state:"nosave"`
+	client     *Tpm1      `state:"nosave"`
+	closed     bool       `state:"nosave"`
 }
 
 // NewDevice creates a virtual TPM 2.0 device bridging socketPath.
@@ -80,51 +84,45 @@ func (d *Device) Register(vfsObj *vfs.VirtualFilesystem) error {
 	})
 }
 
-// Close disconnects the host TpmTrade socket.
+// Close disconnects the host TpmTrade P2P D-Bus socket.
 func (d *Device) Close() {
 	d.mu.Lock()
 	d.closed = true
-	c := d.client
+	conn := d.conn
+	d.conn = nil
 	d.client = nil
 	d.mu.Unlock()
-	if c != nil {
-		c.Close()
+	if conn != nil {
+		_ = conn.Close()
 	}
 }
 
-func (d *Device) ensureClientLocked() (*hostdev.SeqpacketClient, error) {
+func (d *Device) ensureClientLocked() (*Tpm1, error) {
 	if d.closed {
 		return nil, linuxerr.ENODEV
 	}
-	if d.client != nil && !d.client.Closed() {
+	if d.conn != nil && d.conn.Context().Err() == nil && d.client != nil {
 		return d.client, nil
 	}
-	if d.client != nil {
-		d.client.Close()
-		d.client = nil
-	}
+	d.resetConnLocked()
 	if d.socketPath == "" {
 		return nil, linuxerr.ENODEV
 	}
-	c, err := hostdev.DialSeqpacketClient(d.socketPath, hostdev.SeqpacketConfig{
-		MaxRecvSize: tpmMaxWireSize,
-		MaxRecvFDs:  4,
-		OnMessage:   onReplyMessage,
-	})
+	conn, err := hostdev.DialP2pDbus(stdctx.Background(), d.socketPath, nil)
 	if err != nil {
 		return nil, err
 	}
-	d.client = c
-	return c, nil
+	d.conn = conn
+	d.client = NewTpm1(conn.Object(InterfaceTpm1, tpmObjectPath))
+	return d.client, nil
 }
 
-func onReplyMessage(sc *hostdev.SeqpacketClient, msg []byte, fds []int) {
-	if len(msg) < tpmRespHdrSize {
-		hostdev.CloseFDs(fds)
-		return
+func (d *Device) resetConnLocked() {
+	if d.conn != nil {
+		_ = d.conn.Close()
+		d.conn = nil
 	}
-	seq := binary.LittleEndian.Uint32(msg[tpmRespOffSeq:])
-	sc.DeliverReply(seq, msg, fds, nil)
+	d.client = nil
 }
 
 func (d *Device) transmit(cmd []byte) ([]byte, error) {
@@ -141,34 +139,17 @@ func (d *Device) transmitLocked(cmd []byte) ([]byte, error) {
 	if err != nil {
 		return nil, linuxerr.EIO
 	}
-	pkt := make([]byte, tpmReqHdrSize+len(cmd))
-	binary.LittleEndian.PutUint32(pkt[tpmReqOffOpcode:], tpmCmdTransmit)
-	binary.LittleEndian.PutUint32(pkt[tpmReqOffPayloadLen:], uint32(len(cmd)))
-	copy(pkt[tpmReqHdrSize:], cmd)
-
-	reply, err := c.Call(pkt, tpmReqOffSeq)
-	hostdev.CloseFDs(reply.FDs)
+	resp, err := c.Transmit(stdctx.Background(), cmd)
 	if err != nil {
-		return nil, linuxerr.EIO
-	}
-	if len(reply.Data) < tpmRespHdrSize {
-		return nil, linuxerr.EIO
-	}
-	opcode := binary.LittleEndian.Uint32(reply.Data[tpmRespOffOpcode:])
-	status := int32(binary.LittleEndian.Uint32(reply.Data[tpmRespOffStatus:]))
-	payloadLen := binary.LittleEndian.Uint32(reply.Data[tpmRespOffPayloadLen:])
-	if opcode != tpmRespOK {
-		if status < 0 {
-			return nil, linuxerr.ErrorFromUnix(unix.Errno(-status))
+		if _, isDbusErrno := hostdev.DbusErrToErrno(err); !isDbusErrno {
+			d.resetConnLocked()
 		}
-		return nil, linuxerr.EIO
+		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
 	}
-	if int(payloadLen) != len(reply.Data)-tpmRespHdrSize {
-		return nil, linuxerr.EIO
+	if len(resp) > tpmMaxPayloadSize {
+		return nil, linuxerr.EMSGSIZE
 	}
-	out := make([]byte, payloadLen)
-	copy(out, reply.Data[tpmRespHdrSize:])
-	return out, nil
+	return resp, nil
 }
 
 // +stateify savable
@@ -363,11 +344,4 @@ func buildFlushContextCmd(handle uint32) []byte {
 	binary.BigEndian.PutUint32(buf[6:10], uint32(tpm2.TPMCCFlushContext))
 	binary.BigEndian.PutUint32(buf[10:14], handle)
 	return buf[:]
-}
-
-func formatDeviceError(op string, status int32) error {
-	if status < 0 {
-		return fmt.Errorf("vtpm: %s failed: %w", op, unix.Errno(-status))
-	}
-	return fmt.Errorf("vtpm: %s failed (status=%d)", op, status)
 }

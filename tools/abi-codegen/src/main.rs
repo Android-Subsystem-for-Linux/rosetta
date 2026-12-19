@@ -1,4 +1,4 @@
-//! 从 `contracts/abi/{shim,kms,video,camera,input,tpm}` 的单源 Rust 定义生成 Go 协议常量与布局偏移，
+//! 从 `contracts/abi/{shim,kms,video,camera,input}` 的单源 Rust 定义生成 Go 协议常量与布局偏移，
 //! 供 `runtime/core/sentry` 的设备驱动在编译期直接消费，消除跨语言手写重复与偏移漂移。
 
 mod camera;
@@ -14,8 +14,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const USAGE: &str =
-    "usage: abi-codegen shim-go|kms-go|video-go|camera-go|input-go|tpm-go OUTPUT.go";
+const USAGE: &str = "usage: abi-codegen shim-go|kms-go|video-go|camera-go|input-go OUTPUT.go";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -30,7 +29,6 @@ fn main() -> Result<()> {
         ["video-go", out] => video::emit_video_go(Path::new(out)),
         ["camera-go", out] => camera::emit_camera_go(Path::new(out)),
         ["input-go", out] => emit_input_go(Path::new(out)),
-        ["tpm-go", out] => emit_tpm_go(Path::new(out)),
         _ => bail!(USAGE),
     }
 }
@@ -107,38 +105,6 @@ fn emit_input_go(output: &Path) -> Result<()> {
         &constants,
         output,
     )
-}
-
-fn emit_tpm_go(output: &Path) -> Result<()> {
-    use asl_abi_tpm::*;
-    let constants = [
-        ("tpmCmdTransmit", TPM_CMD_TRANSMIT as u64),
-        ("tpmCmdCancel", TPM_CMD_CANCEL as u64),
-        ("tpmCmdSnapshot", TPM_CMD_SNAPSHOT as u64),
-        ("tpmCmdRestore", TPM_CMD_RESTORE as u64),
-        ("tpmRespOK", TPM_RESP_OK as u64),
-        ("tpmRespErr", TPM_RESP_ERR as u64),
-        ("tpmFrameHeaderSize", TPM_FRAME_HEADER_SIZE as u64),
-        ("tpmMaxPayloadSize", TPM_MAX_PAYLOAD_SIZE as u64),
-        ("tpmMaxWireSize", TPM_MAX_WIRE_SIZE as u64),
-        ("tpmReqHdrSize", size_of::<TpmReqHeader>() as u64),
-        ("tpmRespHdrSize", size_of::<TpmRespHeader>() as u64),
-        ("tpmReqOffOpcode", offset_of!(TpmReqHeader, opcode) as u64),
-        ("tpmReqOffSeq", offset_of!(TpmReqHeader, seq) as u64),
-        (
-            "tpmReqOffPayloadLen",
-            offset_of!(TpmReqHeader, payload_len) as u64,
-        ),
-        ("tpmReqOffFlags", offset_of!(TpmReqHeader, flags) as u64),
-        ("tpmRespOffOpcode", offset_of!(TpmRespHeader, opcode) as u64),
-        ("tpmRespOffSeq", offset_of!(TpmRespHeader, seq) as u64),
-        ("tpmRespOffStatus", offset_of!(TpmRespHeader, status) as u64),
-        (
-            "tpmRespOffPayloadLen",
-            offset_of!(TpmRespHeader, payload_len) as u64,
-        ),
-    ];
-    emit_go_constants("contracts/abi/tpm/src/lib.rs", "vtpm", &constants, output)
 }
 
 pub(crate) fn emit_go_constants(

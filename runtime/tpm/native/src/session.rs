@@ -1,42 +1,30 @@
-//! Single-threaded `AF_UNIX` `SOCK_SEQPACKET` server driving `libtpms` for one container.
+//! Single-threaded P2P D-Bus server (`dev.asl.Tpm1`) driving `libtpms` for one container.
 //!
-//! Ordinary TPM 2.0 commands fit inside a single 4 KiB seqpacket frame; hot checkpoint snapshots
-//! and restores pass sealed blobs via `memfd` (`SCM_RIGHTS`) so arbitrary NVRAM/session sizes
-//! never hit socket buffer limits.
+//! `libtpms` owns process-global non-reentrant state, so the server runs a dedicated
+//! `current_thread` Tokio runtime on one OS thread (`asl-tpm`). All TPM commands and
+//! checkpoint snapshot/restore payloads travel directly as D-Bus byte arrays (`ay`).
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+};
+
+use asl_dbus::{AuthMode, ClientHandler, Errno, P2pDbusServer, errno_with_msg};
+use asl_dbus_contracts::tpm::{
+    TPM_FRAME_HEADER_SIZE, TPM_MAX_PAYLOAD_SIZE, TPM_OBJECT_PATH, TpmInterface, TpmService,
+};
+use asl_libtpms::{NvramStore, TpmInstance};
+use tokio::sync::watch;
 
 use crate::snapshot::{
     MAX_SNAPSHOT_BYTES, build_shutdown_clear_command, build_startup_clear_command, decode_snapshot,
     encode_snapshot, response_code,
 };
-use asl_abi_tpm::{
-    TPM_CMD_CANCEL, TPM_CMD_RESTORE, TPM_CMD_SNAPSHOT, TPM_CMD_TRANSMIT, TPM_FRAME_HEADER_SIZE,
-    TPM_MAX_PAYLOAD_SIZE, TPM_MAX_WIRE_SIZE, TPM_RESP_ERR, TPM_RESP_OK, TpmReqHeader,
-    TpmRespHeader,
-};
-use asl_libtpms::{NvramStore, TpmInstance};
-use rustix::{
-    event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
-    fd::{AsFd, BorrowedFd, OwnedFd},
-    fs::{MemfdFlags, Mode, SeekFrom, chmod, memfd_create, seek},
-    io::{Errno, read, write},
-    net::{
-        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-        SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType, accept_with,
-        bind, listen, recvmsg, sendmsg, socket_with,
-    },
-};
-use std::{
-    fs,
-    io::{IoSlice, IoSliceMut},
-    mem::MaybeUninit,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::{self, JoinHandle},
-};
-use zerocopy::{FromBytes, IntoBytes};
 
 /// Host persistence and checkpoint sealing callbacks implemented by Kotlin (`AndroidKeyStore`)
 /// on Android and by an in-memory/file backend in host unit tests.
@@ -66,96 +54,61 @@ impl NvramStore for BackendNvramAdapter {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    #[error("{op} failed for {path}: {source}")]
+    #[error("failed to bind P2P D-Bus socket {path}: {source}")]
     SocketIo {
-        op: &'static str,
         path: String,
         #[source]
-        source: Errno,
+        source: std::io::Error,
     },
-    #[error("invalid Unix socket path {path}: {source}")]
-    InvalidAddress {
-        path: String,
-        #[source]
-        source: Errno,
-    },
-    #[error("failed to create wakeup eventfd: {0}")]
-    Eventfd(#[source] Errno),
+    #[error("failed to build asl-tpm Tokio runtime: {0}")]
+    Runtime(#[source] std::io::Error),
     #[error("failed to spawn asl-tpm worker thread: {0}")]
     Spawn(#[source] std::io::Error),
 }
 
-/// Running host TPM 2.0 session listening on `<dataDir>/run/tpm/<hex16>/tpm`.
+/// Running host TPM 2.0 P2P D-Bus session listening on `<dataDir>/run/tpm/<hex16>/tpm`.
 pub struct TpmServer {
-    socket_path: PathBuf,
-    wake_fd: OwnedFd,
+    stop_tx: watch::Sender<bool>,
     closed: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl TpmServer {
-    /// Binds the `SOCK_SEQPACKET` listener and starts the dedicated `asl-tpm` worker thread.
-    /// `libtpms` is initialized lazily on the first `TPM_CMD_TRANSMIT`/`TPM_CMD_SNAPSHOT`
-    /// or directly from snapshot state on `TPM_CMD_RESTORE`.
+    /// Binds the P2P D-Bus listener and starts the dedicated single-threaded `asl-tpm` worker.
+    /// `libtpms` is initialized lazily on the first `Transmit`/`Snapshot` or directly from
+    /// snapshot state on `Restore`.
     pub fn open(
         socket_path: impl Into<PathBuf>,
         backend: Arc<dyn StateBackend>,
     ) -> Result<Self, SessionError> {
         let socket_path = socket_path.into();
-        let path_str = socket_path.display().to_string();
-        if let Some(parent) = socket_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::remove_file(&socket_path);
-
-        let listener = socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            None,
-        )
-        .map_err(|source| SessionError::SocketIo {
-            op: "socket(AF_UNIX, SOCK_SEQPACKET)",
-            path: path_str.clone(),
-            source,
-        })?;
-        let addr =
-            SocketAddrUnix::new(&socket_path).map_err(|source| SessionError::InvalidAddress {
-                path: path_str.clone(),
-                source,
-            })?;
-        bind(&listener, &addr).map_err(|source| SessionError::SocketIo {
-            op: "bind",
-            path: path_str.clone(),
-            source,
-        })?;
-        let _ = chmod(&socket_path, Mode::RUSR | Mode::WUSR);
-        listen(&listener, 4).map_err(|source| SessionError::SocketIo {
-            op: "listen",
-            path: path_str,
-            source,
-        })?;
-
-        let wake_fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
-            .map_err(SessionError::Eventfd)?;
-        let worker_wake = wake_fd
-            .try_clone()
-            .map_err(|err| SessionError::Spawn(std::io::Error::other(err)))?;
-        let worker_path = socket_path.clone();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), SessionError>>(1);
 
         let handle = thread::Builder::new()
             .name("asl-tpm".into())
             .spawn(move || {
-                run_worker(&listener, &worker_wake, backend, &worker_path);
+                run_worker(socket_path, backend, stop_rx, ready_tx);
             })
             .map_err(SessionError::Spawn)?;
 
-        Ok(Self {
-            socket_path,
-            wake_fd,
-            closed: AtomicBool::new(false),
-            worker: Mutex::new(Some(handle)),
-        })
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                stop_tx,
+                closed: AtomicBool::new(false),
+                worker: Mutex::new(Some(handle)),
+            }),
+            Ok(Err(err)) => {
+                let _ = handle.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = handle.join();
+                Err(SessionError::Spawn(std::io::Error::other(
+                    "asl-tpm worker exited before signalling readiness",
+                )))
+            }
+        }
     }
 
     /// Signals the worker thread to flush TPM state (`TPM2_Shutdown(CLEAR)`) and terminate.
@@ -164,7 +117,7 @@ impl TpmServer {
             return;
         }
         TpmInstance::cancel_current_command();
-        let _ = write(&self.wake_fd, &1u64.to_ne_bytes());
+        let _ = self.stop_tx.send(true);
         let handle = self
             .worker
             .lock()
@@ -173,7 +126,6 @@ impl TpmServer {
         if let Some(join) = handle {
             let _ = join.join();
         }
-        let _ = fs::remove_file(&self.socket_path);
     }
 }
 
@@ -208,7 +160,7 @@ impl WorkerState {
         Ok(self.tpm.as_mut().expect("tpm initialized above"))
     }
 
-    fn shutdown(mut self) {
+    fn shutdown_tpm(&mut self) {
         if let Some(mut instance) = self.tpm.take() {
             let cmd = build_shutdown_clear_command();
             if let Err(err) = instance.execute(&cmd) {
@@ -218,375 +170,211 @@ impl WorkerState {
         }
     }
 
-    fn handle_transmit(&mut self, seq: u32, payload: &[u8]) -> (TpmRespHeader, Vec<u8>) {
+    fn transmit(&mut self, payload: &[u8]) -> asl_dbus::Result<Vec<u8>> {
         if payload.len() < TPM_FRAME_HEADER_SIZE || payload.len() > TPM_MAX_PAYLOAD_SIZE {
-            return err_reply(seq, -Errno::INVAL.raw_os_error());
+            return Err(errno_with_msg(
+                Errno::EINVAL,
+                format!("invalid TPM frame length {}", payload.len()),
+            ));
         }
-        let tpm = match self.ensure_started() {
-            Ok(instance) => instance,
-            Err(err) => {
-                log::error!("vtpm start error: {err}");
-                return err_reply(seq, -Errno::IO.raw_os_error());
-            }
-        };
+        let tpm = self.ensure_started().map_err(|err| {
+            log::error!("vtpm start error: {err}");
+            errno_with_msg(Errno::EIO, err)
+        })?;
         match tpm.execute(payload) {
-            Ok(resp) if resp.len() <= TPM_MAX_PAYLOAD_SIZE => (
-                TpmRespHeader {
-                    opcode: TPM_RESP_OK,
-                    seq,
-                    status: 0,
-                    payload_len: resp.len() as u32,
-                },
-                resp,
-            ),
+            Ok(resp) if resp.len() <= TPM_MAX_PAYLOAD_SIZE => Ok(resp),
             Ok(resp) => {
-                log::error!(
+                let msg = format!(
                     "TPM response exceeded max buffer ({} > {TPM_MAX_PAYLOAD_SIZE})",
                     resp.len()
                 );
-                err_reply(seq, -Errno::MSGSIZE.raw_os_error())
+                log::error!("{msg}");
+                Err(errno_with_msg(Errno::EMSGSIZE, msg))
             }
             Err(err) => {
-                log::error!("libtpms execute error: {err}");
-                err_reply(seq, -Errno::IO.raw_os_error())
+                let msg = format!("libtpms execute error: {err}");
+                log::error!("{msg}");
+                Err(errno_with_msg(Errno::EIO, msg))
             }
         }
     }
 
-    fn handle_snapshot(&mut self, seq: u32) -> (TpmRespHeader, Option<OwnedFd>) {
-        let tpm = match self.ensure_started() {
-            Ok(instance) => instance,
-            Err(err) => {
-                log::error!("vtpm snapshot start error: {err}");
-                return (err_header(seq, -Errno::IO.raw_os_error()), None);
-            }
-        };
-        let snapshot = match tpm.snapshot_state() {
-            Ok(snap) => snap,
-            Err(err) => {
-                log::error!("libtpms snapshot_state error: {err}");
-                return (err_header(seq, -Errno::IO.raw_os_error()), None);
-            }
-        };
-        let encoded = match encode_snapshot(&snapshot) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                log::error!("snapshot encode error: {err}");
-                return (err_header(seq, -Errno::IO.raw_os_error()), None);
-            }
-        };
-        let sealed = match self.backend.seal_checkpoint(&encoded) {
-            Ok(bytes) if bytes.len() <= MAX_SNAPSHOT_BYTES => bytes,
+    fn snapshot(&mut self) -> asl_dbus::Result<Vec<u8>> {
+        let tpm = self.ensure_started().map_err(|err| {
+            log::error!("vtpm snapshot start error: {err}");
+            errno_with_msg(Errno::EIO, err)
+        })?;
+        let snapshot = tpm.snapshot_state().map_err(|err| {
+            let msg = format!("libtpms snapshot_state error: {err}");
+            log::error!("{msg}");
+            errno_with_msg(Errno::EIO, msg)
+        })?;
+        let encoded = encode_snapshot(&snapshot).map_err(|err| {
+            let msg = format!("snapshot encode error: {err}");
+            log::error!("{msg}");
+            errno_with_msg(Errno::EIO, msg)
+        })?;
+        match self.backend.seal_checkpoint(&encoded) {
+            Ok(bytes) if bytes.len() <= MAX_SNAPSHOT_BYTES => Ok(bytes),
             Ok(bytes) => {
-                log::error!("sealed snapshot too large ({} bytes)", bytes.len());
-                return (err_header(seq, -Errno::FBIG.raw_os_error()), None);
+                let msg = format!("sealed snapshot too large ({} bytes)", bytes.len());
+                log::error!("{msg}");
+                Err(errno_with_msg(Errno::EFBIG, msg))
             }
             Err(err) => {
-                log::error!("seal_checkpoint error: {err}");
-                return (err_header(seq, -Errno::IO.raw_os_error()), None);
-            }
-        };
-        match write_memfd(&sealed) {
-            Ok(fd) => (
-                TpmRespHeader {
-                    opcode: TPM_RESP_OK,
-                    seq,
-                    status: 0,
-                    payload_len: sealed.len() as u32,
-                },
-                Some(fd),
-            ),
-            Err(err) => {
-                log::error!("creating snapshot memfd failed: {err}");
-                (err_header(seq, -Errno::IO.raw_os_error()), None)
+                let msg = format!("seal_checkpoint error: {err}");
+                log::error!("{msg}");
+                Err(errno_with_msg(Errno::EIO, msg))
             }
         }
     }
 
-    fn handle_restore(&mut self, seq: u32, payload_len: u32, fd: Option<OwnedFd>) -> TpmRespHeader {
-        let Some(memfd) = fd else {
-            log::error!("TPM_CMD_RESTORE missing snapshot memfd");
-            return err_header(seq, -Errno::INVAL.raw_os_error());
-        };
-        let expected_len = payload_len as usize;
-        if expected_len == 0 || expected_len > MAX_SNAPSHOT_BYTES {
-            log::error!("TPM_CMD_RESTORE invalid snapshot size {expected_len}");
-            return err_header(seq, -Errno::INVAL.raw_os_error());
+    fn restore(&mut self, sealed: &[u8]) -> asl_dbus::Result<()> {
+        if sealed.is_empty() || sealed.len() > MAX_SNAPSHOT_BYTES {
+            let msg = format!("invalid TPM snapshot size {}", sealed.len());
+            log::error!("TPM restore: {msg}");
+            return Err(errno_with_msg(Errno::EINVAL, msg));
         }
-        let sealed = match read_exact_fd(memfd.as_fd(), expected_len) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                log::error!("TPM_CMD_RESTORE read memfd failed: {err}");
-                return err_header(seq, -Errno::IO.raw_os_error());
-            }
-        };
         // Verify and decrypt BEFORE touching active libtpms state or target NVRAM files.
-        let plaintext = match self.backend.unseal_checkpoint(&sealed) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                log::error!("TPM_CMD_RESTORE unseal_checkpoint failed: {err}");
-                return err_header(seq, -Errno::ACCESS.raw_os_error());
-            }
-        };
-        let snapshot = match decode_snapshot(&plaintext) {
-            Ok(snap) => snap,
-            Err(err) => {
-                log::error!("TPM_CMD_RESTORE decode_snapshot failed: {err}");
-                return err_header(seq, -Errno::INVAL.raw_os_error());
-            }
-        };
+        let plaintext = self.backend.unseal_checkpoint(sealed).map_err(|err| {
+            let msg = format!("unseal_checkpoint failed: {err}");
+            log::error!("TPM restore: {msg}");
+            errno_with_msg(Errno::EACCES, msg)
+        })?;
+        let snapshot = decode_snapshot(&plaintext).map_err(|err| {
+            let msg = format!("decode_snapshot failed: {err}");
+            log::error!("TPM restore: {msg}");
+            errno_with_msg(Errno::EINVAL, msg)
+        })?;
 
         // Drop any currently active instance before loading restored state into libtpms globals.
         self.tpm = None;
         let adapter: Arc<dyn NvramStore> = Arc::new(BackendNvramAdapter(self.backend.clone()));
-        let restored = match TpmInstance::start_from_snapshot(adapter, &snapshot) {
-            Ok(instance) => instance,
-            Err(err) => {
-                log::error!("TPM_CMD_RESTORE start_from_snapshot failed: {err}");
-                return err_header(seq, -Errno::IO.raw_os_error());
-            }
-        };
+        let restored = TpmInstance::start_from_snapshot(adapter, &snapshot).map_err(|err| {
+            let msg = format!("start_from_snapshot failed: {err}");
+            log::error!("TPM restore: {msg}");
+            errno_with_msg(Errno::EIO, msg)
+        })?;
         if let Err(err) = self.backend.store("permall", &snapshot.permanent) {
-            log::error!("TPM_CMD_RESTORE persisting target permall failed: {err}");
             drop(restored);
-            return err_header(seq, -Errno::IO.raw_os_error());
+            let msg = format!("persisting target permall failed: {err}");
+            log::error!("TPM restore: {msg}");
+            return Err(errno_with_msg(Errno::EIO, msg));
         }
         self.tpm = Some(restored);
-        TpmRespHeader {
-            opcode: TPM_RESP_OK,
-            seq,
-            status: 0,
-            payload_len: 0,
-        }
+        Ok(())
     }
 }
 
-fn err_header(seq: u32, status: i32) -> TpmRespHeader {
-    TpmRespHeader {
-        opcode: TPM_RESP_ERR,
-        seq,
-        status,
-        payload_len: 0,
+struct TpmDbusService {
+    state: Arc<Mutex<WorkerState>>,
+}
+
+#[async_trait::async_trait]
+impl TpmService for TpmDbusService {
+    async fn transmit(&self, cmd: Vec<u8>) -> asl_dbus::Result<Vec<u8>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .transmit(&cmd)
+    }
+
+    async fn cancel(&self) -> asl_dbus::Result<()> {
+        TpmInstance::cancel_current_command();
+        Ok(())
+    }
+
+    async fn snapshot(&self) -> asl_dbus::Result<Vec<u8>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
+    }
+
+    async fn restore(&self, blob: Vec<u8>) -> asl_dbus::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restore(&blob)
     }
 }
 
-fn err_reply(seq: u32, status: i32) -> (TpmRespHeader, Vec<u8>) {
-    (err_header(seq, status), Vec::new())
+struct TpmClientHandler {
+    service: Arc<TpmDbusService>,
+}
+
+impl ClientHandler for TpmClientHandler {
+    type Iface = TpmInterface;
+    type Guard = ();
+
+    fn on_accept(&self, _stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
+        (
+            TpmInterface::new(Arc::clone(&self.service) as Arc<dyn TpmService>),
+            (),
+        )
+    }
 }
 
 fn run_worker(
-    listener: &OwnedFd,
-    wake_fd: &OwnedFd,
+    socket_path: PathBuf,
     backend: Arc<dyn StateBackend>,
-    socket_path: &Path,
+    mut stop_rx: watch::Receiver<bool>,
+    ready_tx: mpsc::SyncSender<Result<(), SessionError>>,
 ) {
-    let mut state = WorkerState { backend, tpm: None };
-    let mut clients: Vec<OwnedFd> = Vec::new();
-    let mut recv_buf = vec![0u8; TPM_MAX_WIRE_SIZE];
-
-    loop {
-        let mut pfds = Vec::with_capacity(2 + clients.len());
-        pfds.push(PollFd::new(wake_fd, PollFlags::IN));
-        pfds.push(PollFd::new(listener, PollFlags::IN));
-        for client in &clients {
-            pfds.push(PollFd::new(client, PollFlags::IN));
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            let _ = ready_tx.send(Err(SessionError::Runtime(err)));
+            return;
         }
-
-        match poll(&mut pfds, None) {
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(err) => {
-                log::error!("asl-tpm poll failed for {}: {err}", socket_path.display());
-                break;
-            }
-        }
-
-        let wake_ready = pfds[0].revents().contains(PollFlags::IN);
-        let listener_ready = pfds[1].revents().contains(PollFlags::IN);
-        let client_revents: Vec<PollFlags> = pfds[2..].iter().map(PollFd::revents).collect();
-        drop(pfds);
-
-        if wake_ready {
-            break;
-        }
-
-        if listener_ready {
-            accept_clients(listener, &mut clients);
-        }
-
-        let mut remove_indices = Vec::new();
-        for (idx, revents) in client_revents.into_iter().enumerate() {
-            if revents.is_empty() {
-                continue;
-            }
-            if revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-                && !serve_client(clients[idx].as_fd(), &mut state, &mut recv_buf)
-            {
-                remove_indices.push(idx);
-            }
-        }
-        for idx in remove_indices.into_iter().rev() {
-            clients.swap_remove(idx);
-        }
-    }
-
-    drop(clients);
-    state.shutdown();
-}
-
-fn accept_clients(listener: &OwnedFd, clients: &mut Vec<OwnedFd>) {
-    loop {
-        match accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK) {
-            Ok(client) => clients.push(client),
-            Err(Errno::AGAIN | Errno::INTR) => break,
-            Err(err) => {
-                log::warn!("asl-tpm accept failed: {err}");
-                break;
-            }
-        }
-    }
-}
-
-/// Processes one `SOCK_SEQPACKET` request; returns `false` when the client disconnected.
-fn serve_client(fd: BorrowedFd<'_>, state: &mut WorkerState, recv_buf: &mut [u8]) -> bool {
-    let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-    let mut iov = [IoSliceMut::new(recv_buf)];
-    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
-    let msg = match recvmsg(
-        fd,
-        &mut iov,
-        &mut anc,
-        RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC,
-    ) {
-        Ok(msg) => msg,
-        Err(Errno::AGAIN | Errno::INTR) => return true,
-        Err(_) => return false,
     };
-    if msg.bytes == 0 {
-        return false;
-    }
 
-    let mut fds: Vec<OwnedFd> = anc
-        .drain()
-        .filter_map(|cmsg| match cmsg {
-            RecvAncillaryMessage::ScmRights(iter) => Some(iter),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let state = Arc::new(Mutex::new(WorkerState { backend, tpm: None }));
+    let handler = Arc::new(TpmClientHandler {
+        service: Arc::new(TpmDbusService {
+            state: Arc::clone(&state),
+        }),
+    });
 
-    let packet = &recv_buf[..msg.bytes];
-    let hdr_size = size_of::<TpmReqHeader>();
-    let Ok(req) = TpmReqHeader::read_from_prefix(packet).map(|(h, _)| h) else {
-        let _ = send_reply(fd, &err_header(0, -Errno::INVAL.raw_os_error()), &[], None);
-        return true;
-    };
-    let payload = &packet[hdr_size..];
-
-    match req.opcode {
-        TPM_CMD_TRANSMIT => {
-            if payload.len() != req.payload_len as usize {
-                send_reply(
-                    fd,
-                    &err_header(req.seq, -Errno::INVAL.raw_os_error()),
-                    &[],
-                    None,
-                )
-            } else {
-                let (resp_hdr, resp_body) = state.handle_transmit(req.seq, payload);
-                send_reply(fd, &resp_hdr, &resp_body, None)
+    rt.block_on(async move {
+        let path_str = socket_path.display().to_string();
+        let server = match P2pDbusServer::start(
+            socket_path,
+            AuthMode::External,
+            TPM_OBJECT_PATH,
+            &tokio::runtime::Handle::current(),
+            handler,
+        ) {
+            Ok(server) => server,
+            Err(source) => {
+                let _ = ready_tx.send(Err(SessionError::SocketIo {
+                    path: path_str,
+                    source,
+                }));
+                return;
             }
+        };
+        let _ = ready_tx.send(Ok(()));
+        if !*stop_rx.borrow() {
+            let _ = stop_rx.changed().await;
         }
-        TPM_CMD_CANCEL => {
-            TpmInstance::cancel_current_command();
-            let hdr = TpmRespHeader {
-                opcode: TPM_RESP_OK,
-                seq: req.seq,
-                status: 0,
-                payload_len: 0,
-            };
-            send_reply(fd, &hdr, &[], None)
-        }
-        TPM_CMD_SNAPSHOT => {
-            let (resp_hdr, memfd) = state.handle_snapshot(req.seq);
-            send_reply(fd, &resp_hdr, &[], memfd.as_ref().map(AsFd::as_fd))
-        }
-        TPM_CMD_RESTORE => {
-            let memfd = if fds.is_empty() {
-                None
-            } else {
-                Some(fds.remove(0))
-            };
-            let resp_hdr = state.handle_restore(req.seq, req.payload_len, memfd);
-            send_reply(fd, &resp_hdr, &[], None)
-        }
-        _ => send_reply(
-            fd,
-            &err_header(req.seq, -Errno::NOSYS.raw_os_error()),
-            &[],
-            None,
-        ),
-    }
-}
+        server.shutdown().await;
+    });
 
-fn send_reply(
-    fd: BorrowedFd<'_>,
-    header: &TpmRespHeader,
-    payload: &[u8],
-    attach_fd: Option<BorrowedFd<'_>>,
-) -> bool {
-    let iov = [IoSlice::new(header.as_bytes()), IoSlice::new(payload)];
-    let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut anc = SendAncillaryBuffer::new(&mut cmsg_space);
-    let fds_arr;
-    if let Some(attached) = attach_fd {
-        fds_arr = [attached];
-        let _ = anc.push(SendAncillaryMessage::ScmRights(&fds_arr));
-    }
-    loop {
-        match sendmsg(fd, &iov, &mut anc, SendFlags::NOSIGNAL) {
-            Ok(_) => return true,
-            Err(Errno::INTR) => {}
-            Err(_) => return false,
-        }
-    }
-}
-
-fn write_memfd(bytes: &[u8]) -> Result<OwnedFd, Errno> {
-    let fd = memfd_create("asl-tpm-snapshot", MemfdFlags::CLOEXEC)?;
-    let mut offset = 0;
-    while offset < bytes.len() {
-        match write(&fd, &bytes[offset..]) {
-            Ok(0) => return Err(Errno::IO),
-            Ok(n) => offset += n,
-            Err(Errno::INTR) => {}
-            Err(err) => return Err(err),
-        }
-    }
-    seek(&fd, SeekFrom::Start(0))?;
-    Ok(fd)
-}
-
-fn read_exact_fd(fd: BorrowedFd<'_>, len: usize) -> Result<Vec<u8>, Errno> {
-    seek(fd, SeekFrom::Start(0))?;
-    let mut out = vec![0u8; len];
-    let mut offset = 0;
-    while offset < len {
-        match read(fd, &mut out[offset..]) {
-            Ok(0) => return Err(Errno::INVAL),
-            Ok(n) => offset += n,
-            Err(Errno::INTR) => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(out)
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .shutdown_tpm();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::net::connect;
-    use std::collections::HashMap;
+    use asl_dbus_contracts::tpm::TpmProxy;
+    use std::{collections::HashMap, fs, os::unix::net::UnixStream, path::Path};
     use tpm2_protocol::{
         TpmWriter,
         basic::TpmUint16,
@@ -630,88 +418,35 @@ mod tests {
         }
     }
 
-    fn connect_client(path: &Path) -> OwnedFd {
-        let fd = socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
+    async fn connect_proxy(path: &Path) -> TpmProxy<'static> {
+        let stream = UnixStream::connect(path).expect("connect unix");
+        let conn = zbus::connection::Builder::unix_stream(stream)
+            .p2p()
+            .build()
+            .await
+            .expect("p2p dbus handshake");
+        TpmProxy::new(&conn).await.expect("tpm proxy")
+    }
+
+    fn build_get_random(bytes: u16) -> Vec<u8> {
+        let mut cmd_buf = [0u8; 32];
+        let mut writer = TpmWriter::new(&mut cmd_buf);
+        tpm_marshal_command(
+            &TpmGetRandomCommand {
+                handles: [],
+                bytes_requested: TpmUint16::from(bytes),
+            },
+            TpmSt::NoSessions,
+            &[],
+            &mut writer,
         )
-        .expect("client socket");
-        let addr = SocketAddrUnix::new(path).expect("unix addr");
-        connect(&fd, &addr).expect("connect");
-        fd
+        .unwrap();
+        let len = writer.len();
+        cmd_buf[..len].to_vec()
     }
 
-    fn rpc(
-        fd: BorrowedFd<'_>,
-        opcode: u32,
-        seq: u32,
-        payload: &[u8],
-        send_fd: Option<BorrowedFd<'_>>,
-    ) -> (TpmRespHeader, Vec<u8>, Vec<OwnedFd>) {
-        let req = TpmReqHeader {
-            opcode,
-            seq,
-            payload_len: payload.len() as u32,
-            flags: 0,
-        };
-        let iov = [IoSlice::new(req.as_bytes()), IoSlice::new(payload)];
-        let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut anc = SendAncillaryBuffer::new(&mut cmsg_space);
-        let fds_arr;
-        if let Some(attached) = send_fd {
-            fds_arr = [attached];
-            let _ = anc.push(SendAncillaryMessage::ScmRights(&fds_arr));
-        }
-        sendmsg(fd, &iov, &mut anc, SendFlags::NOSIGNAL).expect("sendmsg");
-
-        let mut buf = vec![0u8; TPM_MAX_WIRE_SIZE];
-        let mut r_cmsg = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-        let mut riov = [IoSliceMut::new(&mut buf)];
-        let mut ranc = RecvAncillaryBuffer::new(&mut r_cmsg);
-        let rmsg = recvmsg(fd, &mut riov, &mut ranc, RecvFlags::CMSG_CLOEXEC).expect("recvmsg");
-        let rfds: Vec<OwnedFd> = ranc
-            .drain()
-            .filter_map(|cmsg| match cmsg {
-                RecvAncillaryMessage::ScmRights(iter) => Some(iter),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let (hdr, rest) = TpmRespHeader::read_from_prefix(&buf[..rmsg.bytes]).expect("resp hdr");
-        (hdr, rest.to_vec(), rfds)
-    }
-
-    fn rpc_restore(
-        fd: BorrowedFd<'_>,
-        seq: u32,
-        sealed_len: u32,
-        memfd: BorrowedFd<'_>,
-    ) -> TpmRespHeader {
-        let req = TpmReqHeader {
-            opcode: TPM_CMD_RESTORE,
-            seq,
-            payload_len: sealed_len,
-            flags: 0,
-        };
-        let iov = [IoSlice::new(req.as_bytes())];
-        let mut cmsg_space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut anc = SendAncillaryBuffer::new(&mut cmsg_space);
-        let fds_arr = [memfd];
-        let _ = anc.push(SendAncillaryMessage::ScmRights(&fds_arr));
-        sendmsg(fd, &iov, &mut anc, SendFlags::NOSIGNAL).expect("sendmsg restore");
-
-        let mut buf = vec![0u8; size_of::<TpmRespHeader>()];
-        let mut r_cmsg = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut riov = [IoSliceMut::new(&mut buf)];
-        let mut ranc = RecvAncillaryBuffer::new(&mut r_cmsg);
-        let rmsg = recvmsg(fd, &mut riov, &mut ranc, RecvFlags::CMSG_CLOEXEC).expect("recvmsg");
-        TpmRespHeader::read_from_bytes(&buf[..rmsg.bytes]).expect("restore resp")
-    }
-
-    #[test]
-    fn transmit_snapshot_leave_running_and_restore_over_seqpacket() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn transmit_snapshot_leave_running_and_restore_over_p2p_dbus() {
         let dir = std::env::temp_dir().join(format!("asl-tpm-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -723,43 +458,31 @@ mod tests {
             seal_key: 0x5A,
         });
         let server_a = TpmServer::open(&sock_a, backend_a).expect("open A");
-        let client_a = connect_client(&sock_a);
+        let proxy_a = connect_proxy(&sock_a).await;
 
-        // Send TPM2_GetRandom(16) without explicit startup (auto-started by worker).
-        let mut cmd_buf = [0u8; 32];
-        let mut writer = TpmWriter::new(&mut cmd_buf);
-        tpm_marshal_command(
-            &TpmGetRandomCommand {
-                handles: [],
-                bytes_requested: TpmUint16::from(16u16),
-            },
-            TpmSt::NoSessions,
-            &[],
-            &mut writer,
-        )
-        .unwrap();
-        let cmd_len = writer.len();
-        let get_random = &cmd_buf[..cmd_len];
-
-        let (hdr, body, _) = rpc(client_a.as_fd(), TPM_CMD_TRANSMIT, 1, get_random, None);
-        assert_eq!(hdr.opcode, TPM_RESP_OK);
-        assert_eq!(hdr.seq, 1);
+        let get_random = build_get_random(16);
+        let body = proxy_a
+            .transmit(get_random.clone())
+            .await
+            .expect("transmit A");
         assert_eq!(response_code(&body), Some(0));
         assert_eq!(body.len(), 10 + 2 + 16);
 
-        // Capture encrypted snapshot via memfd (non-destructive).
-        let (snap_hdr, _, snap_fds) = rpc(client_a.as_fd(), TPM_CMD_SNAPSHOT, 2, &[], None);
-        assert_eq!(snap_hdr.opcode, TPM_RESP_OK);
-        assert_eq!(snap_fds.len(), 1);
-        let sealed_bytes =
-            read_exact_fd(snap_fds[0].as_fd(), snap_hdr.payload_len as usize).expect("read memfd");
+        // Capture encrypted snapshot directly over D-Bus (non-destructive).
+        let sealed_bytes = proxy_a.snapshot().await.expect("snapshot A");
+        assert!(!sealed_bytes.is_empty());
 
         // Original server keeps serving (--leave-running).
-        let (hdr2, body2, _) = rpc(client_a.as_fd(), TPM_CMD_TRANSMIT, 3, get_random, None);
-        assert_eq!(hdr2.opcode, TPM_RESP_OK);
+        let body2 = proxy_a
+            .transmit(get_random.clone())
+            .await
+            .expect("leave-running transmit");
         assert_eq!(response_code(&body2), Some(0));
 
-        drop(client_a);
+        // Cancel succeeds without disrupting the server.
+        proxy_a.cancel().await.expect("cancel A");
+
+        drop(proxy_a);
         server_a.close();
 
         // Restore into server B with an empty backing store.
@@ -768,26 +491,18 @@ mod tests {
             seal_key: 0x5A,
         });
         let server_b = TpmServer::open(&sock_b, backend_b.clone()).expect("open B");
-        let client_b = connect_client(&sock_b);
+        let proxy_b = connect_proxy(&sock_b).await;
 
-        let restore_fd = write_memfd(&sealed_bytes).expect("write restore memfd");
-        let rest_hdr = rpc_restore(
-            client_b.as_fd(),
-            10,
-            sealed_bytes.len() as u32,
-            restore_fd.as_fd(),
-        );
-        assert_eq!(rest_hdr.opcode, TPM_RESP_OK);
+        proxy_b.restore(sealed_bytes).await.expect("restore into B");
         assert!(
             backend_b.blobs.lock().unwrap().contains_key("permall"),
             "restore must persist permanent state to target backend"
         );
 
-        let (hdr3, body3, _) = rpc(client_b.as_fd(), TPM_CMD_TRANSMIT, 11, get_random, None);
-        assert_eq!(hdr3.opcode, TPM_RESP_OK);
+        let body3 = proxy_b.transmit(get_random).await.expect("transmit B");
         assert_eq!(response_code(&body3), Some(0));
 
-        drop(client_b);
+        drop(proxy_b);
         server_b.close();
         let _ = fs::remove_dir_all(&dir);
     }

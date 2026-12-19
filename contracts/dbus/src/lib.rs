@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod bluetooth;
+pub mod tpm;
 
 use zbus::object_server::Interface;
 
@@ -24,11 +25,13 @@ pub fn render_introspection_node(interfaces: &[&dyn Interface]) -> String {
 pub fn introspect_by_names(names: &[String]) -> Result<String, String> {
     let ag = agent::DisplayAgentInterface::introspect_stub();
     let bt = bluetooth::BluetoothInterface::introspect_stub();
+    let tpm = tpm::TpmInterface::introspect_stub();
     let mut selected: Vec<&dyn Interface> = Vec::with_capacity(names.len());
     for name in names {
         match name.as_str() {
             "agent" => selected.push(&ag),
             "bluetooth" => selected.push(&bt),
+            "tpm" => selected.push(&tpm),
             other => return Err(format!("unknown D-Bus contract interface: {other}")),
         }
     }
