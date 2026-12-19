@@ -32,7 +32,7 @@ type SpawnedExecutor interface {
 type ProcessHost interface {
 	// SpawnExecutorAsync 请求 Boss 拉起 executor 并建立重要绑定。
 	SpawnExecutorAsync(nativeThreads int64, cb SpawnedExecutorCompletion) goasync.CancelHandle
-	// EnsureSingletonAsync 请求 Boss 按需唤醒或自愈共享单例工种（如 codec、camera）。
+	// EnsureSingletonAsync 请求 Boss 按需唤醒或自愈共享单例工种（如 codec、camera、bluetooth）。
 	EnsureSingletonAsync(tradeKey string, cb goasync.VoidCompletion) goasync.CancelHandle
 	// ContainerExited 上报 guest init 的退出码,由 Kotlin 交给监听者与 Boss 的记录。
 	ContainerExited(code int64)

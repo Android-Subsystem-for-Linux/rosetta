@@ -211,7 +211,7 @@ func TestBDAddrAndUUIDWireEncoding(t *testing.T) {
 func TestMGMTCommandsAndSysfs(t *testing.T) {
 	host := newMockBluetoothHost()
 	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath)
+	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}
@@ -293,7 +293,7 @@ func TestMGMTCommandsAndSysfs(t *testing.T) {
 func TestATTServerFullLifecycle(t *testing.T) {
 	host := newMockBluetoothHost()
 	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath)
+	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}
@@ -450,7 +450,7 @@ func TestATTServerFullLifecycle(t *testing.T) {
 func TestSDPResponderAndRFCOMMChannelLookup(t *testing.T) {
 	host := newMockBluetoothHost()
 	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath)
+	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}
@@ -514,7 +514,7 @@ func TestSDPResponderAndRFCOMMChannelLookup(t *testing.T) {
 func TestATTClientIntrospection(t *testing.T) {
 	host := newMockBluetoothHost()
 	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath)
+	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}

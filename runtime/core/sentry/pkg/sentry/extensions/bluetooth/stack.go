@@ -6,6 +6,7 @@ import (
 	stdctx "context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -14,12 +15,18 @@ import (
 	"time"
 
 	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	grpcbackoff "google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 )
+
+// EnsureHostFunc wakes or restarts the on-demand host BluetoothTrade singleton
+// when dialing its Unix socket fails with ENOENT or ECONNREFUSED.
+type EnsureHostFunc func(ctx stdctx.Context) error
 
 const (
 	defaultControllerAddr = "02:41:53:4C:00:01"
@@ -74,7 +81,8 @@ type Stack struct {
 }
 
 // NewStack constructs a Bluetooth stack connected to socketPath (host BluetoothTrade).
-func NewStack(k *kernel.Kernel, socketPath string) (*Stack, error) {
+// ensureHost, when non-nil, wakes or restarts BluetoothTrade on ENOENT/ECONNREFUSED.
+func NewStack(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) (*Stack, error) {
 	if socketPath == "" {
 		return nil, fmt.Errorf("bluetooth: host socket path is required")
 	}
@@ -85,9 +93,17 @@ func NewStack(k *kernel.Kernel, socketPath string) (*Stack, error) {
 	conn, err := grpc.NewClient(
 		"passthrough:///unix://"+socketPath,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: grpcbackoff.Config{
+				BaseDelay:  100 * time.Millisecond,
+				Multiplier: 1.6,
+				Jitter:     0.2,
+				MaxDelay:   2 * time.Second,
+			},
+			MinConnectTimeout: 5 * time.Second,
+		}),
 		grpc.WithContextDialer(func(ctx stdctx.Context, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
+			return dialWithSelfHeal(ctx, socketPath, ensureHost)
 		}),
 	)
 	if err != nil {
@@ -167,6 +183,21 @@ func (s *Stack) refreshAdapter() *bluetoothpb.AdapterInfo {
 	return s.adapter
 }
 
+func dialWithSelfHeal(ctx stdctx.Context, socketPath string, ensureHost EnsureHostFunc) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err == nil {
+		return conn, nil
+	}
+	if ensureHost == nil || (!errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ECONNREFUSED)) {
+		return nil, err
+	}
+	if healErr := ensureHost(ctx); healErr != nil {
+		return nil, healErr
+	}
+	return d.DialContext(ctx, "unix", socketPath)
+}
+
 func (s *Stack) runEventLoop() {
 	defer s.wg.Done()
 	backoff := 100 * time.Millisecond
@@ -174,9 +205,12 @@ func (s *Stack) runEventLoop() {
 		if s.ctx.Err() != nil {
 			return
 		}
-		err := s.runSingleSession()
+		connected, err := s.runSingleSession()
 		if s.ctx.Err() != nil {
 			return
+		}
+		if connected {
+			backoff = 100 * time.Millisecond
 		}
 		log.Debugf("bluetooth: host session ended (%v); retrying in %v", err, backoff)
 		select {
@@ -190,23 +224,25 @@ func (s *Stack) runEventLoop() {
 	}
 }
 
-func (s *Stack) runSingleSession() error {
+func (s *Stack) runSingleSession() (bool, error) {
 	stream, err := s.client.Session(s.ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := stream.Send(&bluetoothpb.ClientSignal{
 		Kind: &bluetoothpb.ClientSignal_Hello{
 			Hello: &bluetoothpb.SessionHello{SessionId: s.sessionID},
 		},
 	}); err != nil {
-		return err
+		return false, err
 	}
+	connected := false
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
-			return err
+			return connected, err
 		}
+		connected = true
 		s.handleHostEvent(ev)
 	}
 }

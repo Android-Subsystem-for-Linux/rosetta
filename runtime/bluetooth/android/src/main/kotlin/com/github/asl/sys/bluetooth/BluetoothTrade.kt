@@ -17,10 +17,12 @@ import io.grpc.Server
 import io.grpc.okhttp.OkHttpServerBuilder
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
@@ -28,6 +30,8 @@ import kotlinx.coroutines.withContext
  * On-demand shared top-level Bluetooth bridge for containers declaring `dev.asl.bluetooth=true`.
  * Exposes a single gRPC-over-UDS endpoint at `<dataDir>/run/bluetooth/bt.sock` backed exclusively
  * by public Android Bluetooth SDK APIs so Sentry processes never touch Android Bluetooth binders.
+ * Automatically reclaimed after 60s idle via [TradeLaunchPolicy.SharedSingleton] once all active
+ * container sessions close.
  */
 class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     Trade<EmptyArgument, BluetoothControl>(arguments, environment) {
@@ -37,7 +41,8 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         override val key = KEY
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val launchPolicy = TradeLaunchPolicy.SharedSingleton(EmptyArgument)
+        override val launchPolicy =
+            TradeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = IDLE_TIMEOUT)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             BluetoothTrade(arguments, environment)
@@ -50,6 +55,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
     }
 
     private class RunningServer(
+        val sockFile: File,
         val server: Server,
         val service: BluetoothGrpcService,
         val monitor: AdapterMonitor,
@@ -62,6 +68,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         fun close() {
             runCatching { server.shutdownNow() }.onFailure {}
             runCatching { server.awaitTermination(2, TimeUnit.SECONDS) }.onFailure {}
+            runCatching { sockFile.delete() }.onFailure {}
             runCatching { streamBridge.close() }.onFailure {}
             runCatching { gattPeripheral.close() }.onFailure {}
             runCatching { bleAdvertising.close() }.onFailure {}
@@ -95,20 +102,23 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             ready.completeExceptionally(error)
             throw error
         }
-        if (!ready.complete(started)) {
-            started.close()
+        if (ready.complete(started)) {
+            environment.notifyIdleStateChanged()
+        } else {
+            withContext(NonCancellable + Dispatchers.IO) { started.close() }
         }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override val isIdle: Boolean
-        get() = ready.isCompleted && !ready.isCancelled &&
+        get() = ready.isCompleted &&
+            ready.getCompletionExceptionOrNull() == null &&
             ready.getCompleted().service.activeSessionCount() == 0
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    override suspend fun close() {
+    override suspend fun close() = withContext(NonCancellable) {
         ready.cancel()
-        if (ready.isCompleted && !ready.isCancelled) {
+        if (ready.isCompleted && ready.getCompletionExceptionOrNull() == null) {
             withContext(Dispatchers.IO) { ready.getCompleted().close() }
         }
     }
@@ -152,6 +162,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             bleAdvertising = bleAdvertising,
             gattPeripheral = gattPeripheral,
             streamBridge = streamBridge,
+            onIdleStateChanged = environment::notifyIdleStateChanged,
         )
         service = grpcService
         monitor.start()
@@ -166,6 +177,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             .build()
             .start()
         return RunningServer(
+            sock,
             server,
             grpcService,
             monitor,
@@ -180,6 +192,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
     companion object {
         internal const val TAG = "AslBluetooth"
         val KEY = TradeKey("bluetooth")
+        private val IDLE_TIMEOUT = 60.seconds
 
         @JvmStatic
         fun socketDirectory(context: Context): File = File(context.dataDir, "run/bluetooth")

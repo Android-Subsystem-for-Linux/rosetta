@@ -1,30 +1,22 @@
 package com.github.asl.sys.bluetooth
 
-import android.annotation.SuppressLint
-import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothGattServer
-import android.bluetooth.BluetoothGattServerCallback
-import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
 import android.content.Context
-import android.os.Build
+import com.github.asl.proto.bluetooth.AddressType
 import com.github.asl.proto.bluetooth.GattDatabase
 import com.github.asl.proto.bluetooth.GattServerNotify
 import com.github.asl.proto.bluetooth.GattServerReply
 import com.github.asl.proto.bluetooth.GattServerRequest
 import com.github.asl.proto.bluetooth.GattServerResponse
 import com.github.asl.proto.bluetooth.GattServerWrite
-import com.github.asl.proto.bluetooth.GattServiceInfo
 import com.github.asl.proto.bluetooth.HostEvent
 import com.github.asl.proto.bluetooth.PeripheralConnected
 import com.github.asl.proto.bluetooth.PeripheralDisconnected
 import com.google.protobuf.ByteString
+import io.grpc.Status
+import io.grpc.StatusException
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -33,74 +25,173 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 
 /**
- * Hosts the local BLE GATT Server via Android's public [BluetoothGattServer] API, synchronizing
- * guest-defined services and bridging central read/write/notify callbacks onto a gRPC stream.
+ * Coordinates the single local BLE GATT Server exposed per Android app UID, binding ownership
+ * exclusively to one container session at a time until that session releases or disconnects.
  */
 internal class GattPeripheralManager(
-    private val context: Context,
-    private val managerProvider: () -> BluetoothManager?,
+    private val backend: Backend,
     onSessionEvent: (sessionId: String, event: HostEvent) -> Unit,
 ) {
-    private data class PendingReply(
-        val device: BluetoothDevice,
+    constructor(
+        context: Context,
+        managerProvider: () -> BluetoothManager?,
+        onSessionEvent: (sessionId: String, event: HostEvent) -> Unit,
+    ) : this(AndroidGattServerBackend(context, managerProvider), onSessionEvent)
+
+    interface Backend {
+        fun openServer(callbacks: ServerCallbacks): ServerHandle?
+    }
+
+    interface ServerHandle {
+        fun syncServices(database: GattDatabase): Boolean
+
+        fun sendResponse(
+            remoteAddress: String,
+            requestId: Int,
+            status: Int,
+            offset: Int,
+            value: ByteArray?,
+        )
+
+        fun notifyCharacteristic(
+            remoteAddress: String?,
+            valueHandle: Int,
+            indication: Boolean,
+            value: ByteArray,
+        )
+
+        fun close()
+    }
+
+    data class WriteRequest(
+        val address: String,
+        val addressType: AddressType,
         val requestId: Int,
+        val handle: Int?,
         val offset: Int,
-    )
+        val value: ByteArray,
+        val preparedWrite: Boolean,
+        val responseNeeded: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is WriteRequest) return false
+            return address == other.address &&
+                addressType == other.addressType &&
+                requestId == other.requestId &&
+                handle == other.handle &&
+                offset == other.offset &&
+                value.contentEquals(other.value) &&
+                preparedWrite == other.preparedWrite &&
+                responseNeeded == other.responseNeeded
+        }
+
+        override fun hashCode(): Int {
+            var result = address.hashCode()
+            result = 31 * result + addressType.hashCode()
+            result = 31 * result + requestId
+            result = 31 * result + (handle ?: 0)
+            result = 31 * result + offset
+            result = 31 * result + value.contentHashCode()
+            result = 31 * result + preparedWrite.hashCode()
+            result = 31 * result + responseNeeded.hashCode()
+            return result
+        }
+    }
+
+    interface ServerCallbacks {
+        fun onCentralConnectionChanged(
+            address: String,
+            addressType: AddressType,
+            connected: Boolean,
+        )
+
+        fun onReadRequest(
+            address: String,
+            addressType: AddressType,
+            requestId: Int,
+            offset: Int,
+            handle: Int?,
+        )
+
+        fun onWriteRequest(request: WriteRequest)
+
+        fun onExecuteWrite(
+            address: String,
+            addressType: AddressType,
+            requestId: Int,
+            execute: Boolean,
+        )
+    }
+
+    private data class PendingReply(val remoteAddress: String, val requestId: Int, val offset: Int)
 
     private val serverLock = Any()
-    private var gattServer: BluetoothGattServer? = null
+    private var activeServer: ServerHandle? = null
     private var serverOwnerSession: String? = null
-    private val charToHandle = ConcurrentHashMap<BluetoothGattCharacteristic, Int>()
-    private val handleToChar = ConcurrentHashMap<Int, BluetoothGattCharacteristic>()
-    private val descToHandle = ConcurrentHashMap<BluetoothGattDescriptor, Int>()
-    private val connectedCentrals = ConcurrentHashMap<String, BluetoothDevice>()
+    private var serverEventChannel: Channel<GattServerRequest>? = null
     private val pendingReplies = ConcurrentHashMap<Int, PendingReply>()
 
-    @Volatile
-    private var serverEventChannel: Channel<GattServerRequest>? = null
-
-    @SuppressLint("MissingPermission") // Guarded via BluetoothPermissions.hasConnectPermission.
-    fun syncGattServer(sessionId: String, database: GattDatabase): Boolean {
-        if (!BluetoothPermissions.hasConnectPermission(context)) return false
-        val manager = managerProvider() ?: return false
+    fun syncGattServer(sessionId: String, database: GattDatabase) {
+        if (sessionId.isBlank()) {
+            throw statusError(Status.INVALID_ARGUMENT, "Empty session_id in SyncGattServer")
+        }
         synchronized(serverLock) {
-            val server = gattServer ?: manager.openGattServer(context, serverCallback).also {
-                gattServer = it
-            } ?: return false
-            serverOwnerSession = sessionId
-            server.clearServices()
-            charToHandle.clear()
-            handleToChar.clear()
-            descToHandle.clear()
-            for (svcProto in database.servicesList) {
-                val service = buildService(svcProto) ?: continue
-                server.addService(service)
+            val currentOwner = serverOwnerSession
+            if (currentOwner != null && currentOwner != sessionId) {
+                throw statusError(
+                    Status.FAILED_PRECONDITION,
+                    "GATT server is owned by session $currentOwner; " +
+                        "rejecting sync from session $sessionId",
+                )
             }
-            return true
+            val openedFresh = activeServer == null
+            val server = activeServer ?: backend.openServer(serverCallbacks)?.also {
+                activeServer = it
+            } ?: throw statusError(
+                Status.FAILED_PRECONDITION,
+                "GATT server unavailable for session $sessionId",
+            )
+            serverOwnerSession = sessionId
+            if (!server.syncServices(database)) {
+                if (openedFresh) closeGattServerLocked()
+                throw statusError(
+                    Status.FAILED_PRECONDITION,
+                    "GATT server sync failed for session $sessionId",
+                )
+            }
         }
     }
 
     fun serverEvents(responses: Flow<GattServerResponse>): Flow<GattServerRequest> = channelFlow {
         val outgoing = Channel<GattServerRequest>(Channel.BUFFERED)
-        serverEventChannel = outgoing
         try {
             coroutineScope {
-                val sender = launch { for (req in outgoing) send(req) }
-                try {
-                    responses.collect { resp ->
-                        when (resp.kindCase) {
-                            GattServerResponse.KindCase.REPLY -> handleReply(resp.reply)
-                            GattServerResponse.KindCase.NOTIFY -> handleNotify(resp.notify)
-                            else -> Unit
+                val collector = launch {
+                    var registeredSession: String? = null
+                    try {
+                        responses.collect { resp ->
+                            if (registeredSession == null) {
+                                registeredSession = registerEventStream(resp, outgoing)
+                                return@collect
+                            }
+                            dispatchClientResponse(registeredSession, resp)
                         }
+                    } finally {
+                        outgoing.close()
                     }
-                } finally {
-                    outgoing.close()
                 }
-                sender.join()
+                for (req in outgoing) {
+                    send(req)
+                }
+                collector.cancel()
             }
         } finally {
-            if (serverEventChannel === outgoing) serverEventChannel = null
+            synchronized(serverLock) {
+                if (serverEventChannel === outgoing) {
+                    serverEventChannel = null
+                }
+            }
             outgoing.close()
         }
     }
@@ -111,54 +202,76 @@ internal class GattPeripheralManager(
 
     fun close() = synchronized(serverLock) { closeGattServerLocked() }
 
-    private fun buildService(svcProto: GattServiceInfo): BluetoothGattService? {
-        val svcUuid = parseUuid(svcProto.uuid) ?: return null
-        if (svcUuid == GAP_UUID || svcUuid == GATT_UUID) return null
-        val svcType = if (svcProto.primary) {
-            BluetoothGattService.SERVICE_TYPE_PRIMARY
-        } else {
-            BluetoothGattService.SERVICE_TYPE_SECONDARY
+    private fun registerEventStream(
+        firstMessage: GattServerResponse,
+        outgoing: Channel<GattServerRequest>,
+    ): String {
+        if (firstMessage.kindCase != GattServerResponse.KindCase.REGISTER) {
+            throw statusError(
+                Status.FAILED_PRECONDITION,
+                "First GattServerEvents message must be REGISTER, got ${firstMessage.kindCase}",
+            )
         }
-        val service = BluetoothGattService(svcUuid, svcType)
-        for (chProto in svcProto.characteristicsList) {
-            val chUuid = parseUuid(chProto.uuid) ?: continue
-            val perms = deriveCharPermissions(chProto.properties, chProto.permissions)
-            val ch = BluetoothGattCharacteristic(chUuid, chProto.properties, perms)
-            for (descProto in chProto.descriptorsList) {
-                val dUuid = parseUuid(descProto.uuid) ?: continue
-                val dPerms = descProto.permissions.takeIf { it != 0 } ?: DEFAULT_DESC_PERMS
-                val desc = BluetoothGattDescriptor(dUuid, dPerms)
-                ch.addDescriptor(desc)
-                descToHandle[desc] = descProto.handle
+        val sessionId = firstMessage.register.sessionId
+        if (sessionId.isBlank()) {
+            throw statusError(Status.INVALID_ARGUMENT, "Empty session_id in REGISTER")
+        }
+        synchronized(serverLock) {
+            val owner = serverOwnerSession
+            if (owner == null || owner != sessionId) {
+                throw statusError(
+                    Status.PERMISSION_DENIED,
+                    "GATT server is owned by session ${owner ?: "<none>"}; " +
+                        "rejecting event stream from session $sessionId",
+                )
             }
-            service.addCharacteristic(ch)
-            charToHandle[ch] = chProto.valueHandle
-            handleToChar[chProto.valueHandle] = ch
+            serverEventChannel?.close()
+            serverEventChannel = outgoing
         }
-        return service
+        return sessionId
     }
 
-    @SuppressLint("MissingPermission") // Guarded via BluetoothPermissions.hasConnectPermission.
+    private fun dispatchClientResponse(sessionId: String, resp: GattServerResponse) {
+        when (resp.kindCase) {
+            GattServerResponse.KindCase.REPLY -> handleReply(sessionId, resp.reply)
+
+            GattServerResponse.KindCase.NOTIFY -> handleNotify(sessionId, resp.notify)
+
+            GattServerResponse.KindCase.REGISTER -> {
+                val requested = resp.register.sessionId
+                if (requested != sessionId) {
+                    throw statusError(
+                        Status.PERMISSION_DENIED,
+                        "GattServerEvents stream belongs to session $sessionId; " +
+                            "rejecting re-register for $requested",
+                    )
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
     private fun closeGattServerLocked() {
         serverOwnerSession = null
-        charToHandle.clear()
-        handleToChar.clear()
-        descToHandle.clear()
-        connectedCentrals.clear()
+        serverEventChannel?.close()
+        serverEventChannel = null
         pendingReplies.clear()
-        if (BluetoothPermissions.hasConnectPermission(context)) {
-            runCatching { gattServer?.close() }.onFailure {}
-        }
-        gattServer = null
+        val server = activeServer
+        activeServer = null
+        runCatching { server?.close() }.onFailure {}
     }
 
-    @SuppressLint("MissingPermission") // Guarded via permittedServer().
-    private fun handleReply(reply: GattServerReply) {
+    private fun ownedServer(sessionId: String): ServerHandle? = synchronized(serverLock) {
+        if (serverOwnerSession == sessionId) activeServer else null
+    }
+
+    private fun handleReply(sessionId: String, reply: GattServerReply) {
+        val server = ownedServer(sessionId) ?: return
         val pending = pendingReplies.remove(reply.requestId) ?: return
-        val server = permittedServer() ?: return
         runCatching {
             server.sendResponse(
-                pending.device,
+                pending.remoteAddress,
                 pending.requestId,
                 reply.attStatus,
                 pending.offset,
@@ -167,189 +280,132 @@ internal class GattPeripheralManager(
         }.onFailure {}
     }
 
-    @Suppress("DEPRECATION") // Legacy setValue + notifyCharacteristicChanged needed on API 29–32.
-    @SuppressLint("MissingPermission") // Guarded via permittedServer().
-    private fun handleNotify(notify: GattServerNotify) {
-        val server = permittedServer() ?: return
-        val ch = handleToChar[notify.valueHandle] ?: return
-        val targets = if (notify.remoteAddress.isNotEmpty()) {
-            listOfNotNull(connectedCentrals[notify.remoteAddress.uppercase(Locale.US)])
-        } else {
-            connectedCentrals.values.toList()
-        }
-        val payload = notify.value.toByteArray()
-        for (device in targets) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    server.notifyCharacteristicChanged(device, ch, notify.indication, payload)
-                } else {
-                    ch.value = payload
-                    server.notifyCharacteristicChanged(device, ch, notify.indication)
-                }
-            }.onFailure {}
-        }
+    private fun handleNotify(sessionId: String, notify: GattServerNotify) {
+        val server = ownedServer(sessionId) ?: return
+        val target = notify.remoteAddress.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
+        runCatching {
+            server.notifyCharacteristic(
+                remoteAddress = target,
+                valueHandle = notify.valueHandle,
+                indication = notify.indication,
+                value = notify.value.toByteArray(),
+            )
+        }.onFailure {}
     }
 
-    private val serverCallback = object : BluetoothGattServerCallback() {
-        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            val addr = device.address.uppercase(Locale.US)
+    private val serverCallbacks = object : ServerCallbacks {
+        override fun onCentralConnectionChanged(
+            address: String,
+            addressType: AddressType,
+            connected: Boolean,
+        ) {
             val owner = synchronized(serverLock) { serverOwnerSession } ?: return
-            val addrType = AdapterMonitor.resolveAddressType(device)
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                connectedCentrals[addr] = device
+            val event = if (connected) {
                 val ev = PeripheralConnected.newBuilder()
-                    .setAddress(addr).setAddressType(addrType).setMtu(DEFAULT_MTU)
-                onSessionEvent(owner, HostEvent.newBuilder().setPeripheralConnected(ev).build())
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                connectedCentrals.remove(addr)
+                    .setAddress(address)
+                    .setAddressType(addressType)
+                    .setMtu(DEFAULT_MTU)
+                HostEvent.newBuilder().setPeripheralConnected(ev).build()
+            } else {
                 val ev = PeripheralDisconnected.newBuilder()
-                    .setAddress(addr).setAddressType(addrType)
-                onSessionEvent(owner, HostEvent.newBuilder().setPeripheralDisconnected(ev).build())
+                    .setAddress(address)
+                    .setAddressType(addressType)
+                HostEvent.newBuilder().setPeripheralDisconnected(ev).build()
+            }
+            onSessionEvent(owner, event)
+        }
+
+        override fun onReadRequest(
+            address: String,
+            addressType: AddressType,
+            requestId: Int,
+            offset: Int,
+            handle: Int?,
+        ) {
+            if (handle == null) {
+                sendImmediateError(address, requestId, GATT_READ_NOT_PERMITTED)
+                return
+            }
+            enqueueRequest(address, addressType, requestId, offset, true, GATT_READ_NOT_PERMITTED) {
+                setHandle(handle).setOffset(offset).setIsRead(true)
             }
         }
 
-        override fun onCharacteristicReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            characteristic: BluetoothGattCharacteristic,
-        ) = dispatchRead(device, requestId, offset, charToHandle[characteristic])
-
-        override fun onDescriptorReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            descriptor: BluetoothGattDescriptor,
-        ) = dispatchRead(device, requestId, offset, descToHandle[descriptor])
-
-        override fun onCharacteristicWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            characteristic: BluetoothGattCharacteristic,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray?,
-        ) {
-            val handle = charToHandle[characteristic]
-            dispatchWrite(device, requestId, handle, offset, value, preparedWrite, responseNeeded)
-        }
-
-        override fun onDescriptorWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            descriptor: BluetoothGattDescriptor,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray?,
-        ) {
-            val handle = descToHandle[descriptor]
-            dispatchWrite(device, requestId, handle, offset, value, preparedWrite, responseNeeded)
-        }
-
-        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) =
-            enqueueRequest(device, requestId, 0, true, BluetoothGatt.GATT_FAILURE) {
-                setExecuteWrite(execute)
+        override fun onWriteRequest(request: WriteRequest) {
+            val handle = request.handle
+            if (handle == null) {
+                if (request.responseNeeded) {
+                    sendImmediateError(request.address, request.requestId, GATT_WRITE_NOT_PERMITTED)
+                }
+                return
             }
-    }
+            val write = GattServerWrite.newBuilder()
+                .setValue(ByteString.copyFrom(request.value))
+                .setResponseNeeded(request.responseNeeded)
+                .setPreparedWrite(request.preparedWrite)
+            enqueueRequest(
+                request.address,
+                request.addressType,
+                request.requestId,
+                request.offset,
+                request.responseNeeded,
+                GATT_WRITE_NOT_PERMITTED,
+            ) {
+                setHandle(handle).setOffset(request.offset).setWrite(write)
+            }
+        }
 
-    private fun dispatchRead(device: BluetoothDevice, requestId: Int, offset: Int, handle: Int?) {
-        if (handle == null) {
-            sendImmediateError(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED)
-            return
-        }
-        enqueueRequest(device, requestId, offset, true, BluetoothGatt.GATT_READ_NOT_PERMITTED) {
-            setHandle(handle).setOffset(offset).setIsRead(true)
-        }
-    }
-
-    private fun dispatchWrite(
-        device: BluetoothDevice,
-        requestId: Int,
-        handle: Int?,
-        offset: Int,
-        value: ByteArray?,
-        preparedWrite: Boolean,
-        responseNeeded: Boolean,
-    ) {
-        val status = BluetoothGatt.GATT_WRITE_NOT_PERMITTED
-        if (handle == null) {
-            if (responseNeeded) sendImmediateError(device, requestId, status)
-            return
-        }
-        val write = GattServerWrite.newBuilder()
-            .setValue(ByteString.copyFrom(value ?: ByteArray(0)))
-            .setResponseNeeded(responseNeeded)
-            .setPreparedWrite(preparedWrite)
-        enqueueRequest(device, requestId, offset, responseNeeded, status) {
-            setHandle(handle).setOffset(offset).setWrite(write)
+        override fun onExecuteWrite(
+            address: String,
+            addressType: AddressType,
+            requestId: Int,
+            execute: Boolean,
+        ) = enqueueRequest(address, addressType, requestId, 0, true, GATT_FAILURE) {
+            setExecuteWrite(execute)
         }
     }
 
     private fun enqueueRequest(
-        device: BluetoothDevice,
+        address: String,
+        addressType: AddressType,
         requestId: Int,
         offset: Int,
         responseNeeded: Boolean,
         unavailableStatus: Int,
         populate: GattServerRequest.Builder.() -> GattServerRequest.Builder,
     ) {
-        val ch = serverEventChannel
+        val ch = synchronized(serverLock) { serverEventChannel }
         if (ch == null) {
-            if (responseNeeded) sendImmediateError(device, requestId, unavailableStatus)
+            if (responseNeeded) sendImmediateError(address, requestId, unavailableStatus)
             return
         }
         if (responseNeeded) {
-            pendingReplies[requestId] = PendingReply(device, requestId, offset)
+            pendingReplies[requestId] = PendingReply(address, requestId, offset)
         }
         val req = GattServerRequest.newBuilder()
             .setRequestId(requestId)
-            .setRemoteAddress(device.address.uppercase(Locale.US))
-            .setRemoteAddressType(AdapterMonitor.resolveAddressType(device))
+            .setRemoteAddress(address)
+            .setRemoteAddressType(addressType)
             .populate()
             .build()
         if (ch.trySend(req).isFailure && responseNeeded) {
             pendingReplies.remove(requestId)
-            sendImmediateError(device, requestId, BluetoothGatt.GATT_FAILURE)
+            sendImmediateError(address, requestId, GATT_FAILURE)
         }
     }
 
-    private fun permittedServer(): BluetoothGattServer? =
-        if (BluetoothPermissions.hasConnectPermission(context)) {
-            synchronized(serverLock) { gattServer }
-        } else {
-            null
-        }
-
-    @SuppressLint("MissingPermission") // Guarded via permittedServer().
-    private fun sendImmediateError(device: BluetoothDevice, requestId: Int, status: Int) {
-        val server = permittedServer() ?: return
-        runCatching { server.sendResponse(device, requestId, status, 0, null) }.onFailure {}
+    private fun sendImmediateError(address: String, requestId: Int, status: Int) {
+        val server = synchronized(serverLock) { activeServer } ?: return
+        runCatching { server.sendResponse(address, requestId, status, 0, null) }.onFailure {}
     }
 
-    companion object {
-        private const val DEFAULT_MTU = 23
-        private const val DEFAULT_DESC_PERMS =
-            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
-        private const val WRITE_PROPS =
-            BluetoothGattCharacteristic.PROPERTY_WRITE or
-                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
-        private val GAP_UUID = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
-        private val GATT_UUID = UUID.fromString("00001801-0000-1000-8000-00805f9b34fb")
+    private companion object {
+        const val DEFAULT_MTU = 23
+        const val GATT_READ_NOT_PERMITTED = BluetoothGatt.GATT_READ_NOT_PERMITTED
+        const val GATT_WRITE_NOT_PERMITTED = BluetoothGatt.GATT_WRITE_NOT_PERMITTED
+        const val GATT_FAILURE = BluetoothGatt.GATT_FAILURE
 
-        private fun parseUuid(raw: String): UUID? = runCatching { UUID.fromString(raw) }.getOrNull()
-
-        private fun deriveCharPermissions(properties: Int, explicit: Int): Int {
-            if (explicit != 0) return explicit
-            var perms = 0
-            if (properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
-                perms = perms or BluetoothGattCharacteristic.PERMISSION_READ
-            }
-            if (properties and WRITE_PROPS != 0) {
-                perms = perms or BluetoothGattCharacteristic.PERMISSION_WRITE
-            }
-            return perms
-        }
+        fun statusError(status: Status, description: String): StatusException =
+            StatusException(status.withDescription(description))
     }
 }
