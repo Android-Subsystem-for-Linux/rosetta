@@ -1,34 +1,28 @@
-//! Host bridge to guest `asl-guest-agent` processes over `<socketDir>/s/agent` (`AF_UNIX` +
-//! `SOCK_STREAM`), exchanging 4-byte little-endian length-prefixed `asl.display` protobuf
-//! frames for native Android IME, bidirectional clipboard, idle-inhibit wakelock, and manual OSK
-//! toggle. Supports multiple concurrent guest connections (e.g. primary clipboard/XIM agent alongside
-//! KWin's `--kwin-im` or IBus's `--ibus` subprocess).
+//! Host P2P D-Bus bridge (`dev.asl.DisplayAgent1` at `/dev/asl/DisplayAgent`,
+//! `AuthMode::Anonymous` over `<socketDir>/s/agent`) connecting guest `asl-guest-agent`
+//! processes for native Android IME, bidirectional clipboard, idle-inhibit wakelock,
+//! output management, and manual OSK toggle.
 
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use log::{info, warn};
-use prost::Message;
-use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use asl_dbus::{AuthMode, ClientHandler, P2pDbusServer};
+use asl_dbus_contracts::agent::{
+    DISPLAY_AGENT_OBJECT_PATH, DisplayAgentInterface, DisplayAgentService, DisplayConfig,
+};
+use log::info;
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+use zbus::{Connection, object_server::SignalEmitter};
 
 use crate::util::MutexUnpoisonExt;
-pub use asl_abi_agent::{FrameReader, FrameWriter, WriteStep, encode_frame, pb};
-use asl_media::async_seqpacket::SocketTask;
 
 use super::KmsEvents;
 
 const CLIPBOARD_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
-
-struct OutboundFrame {
-    bytes: Vec<u8>,
-    flushed: Option<oneshot::Sender<()>>,
-}
 
 /// Tracks which connected agent clients currently hold a boolean state and reports empty/non-empty
 /// edge transitions.
@@ -56,32 +50,209 @@ impl PresenceSet {
 
 #[derive(Default)]
 struct AgentState {
-    clients: HashMap<u64, mpsc::UnboundedSender<OutboundFrame>>,
+    clients: HashMap<u64, Connection>,
     ime_owner: Option<u64>,
     inhibit_clients: PresenceSet,
     output_mgr_clients: PresenceSet,
     ime_insets_clients: PresenceSet,
-    last_display_config: Option<pb::DisplayConfig>,
+    last_display_config: Option<DisplayConfig>,
     last_ime_occlusion: f32,
 }
 
 impl AgentState {
-    fn broadcast_frame(&mut self, frame: &[u8]) {
-        self.clients.retain(|_, tx| {
-            tx.send(OutboundFrame {
-                bytes: frame.to_vec(),
-                flushed: None,
-            })
-            .is_ok()
-        });
+    fn snapshot_conns(&self) -> Vec<Connection> {
+        self.clients.values().cloned().collect()
     }
 }
 
 pub type OutputManagerCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
+struct AgentHandler {
+    next_id: AtomicU64,
+    state: Arc<Mutex<AgentState>>,
+    events: Arc<dyn KmsEvents>,
+    on_output_manager: OutputManagerCallback,
+}
+
+struct AgentClient {
+    client_id: u64,
+    state: Arc<Mutex<AgentState>>,
+    events: Arc<dyn KmsEvents>,
+    on_output_manager: OutputManagerCallback,
+}
+
+#[async_trait::async_trait]
+impl DisplayAgentService for AgentClient {
+    async fn get_initial_state(&self) -> (bool, u32, u32, u32, f64, f64) {
+        let guard = self.state.lock_unpoison();
+        let occ = f64::from(guard.last_ime_occlusion);
+        match guard.last_display_config {
+            Some(cfg) => (
+                true,
+                cfg.width,
+                cfg.height,
+                cfg.refresh_mhz,
+                f64::from(cfg.scale),
+                occ,
+            ),
+            None => (false, 0, 0, 0, 1.0, occ),
+        }
+    }
+
+    async fn report_ime_state(
+        &self,
+        active: bool,
+        cursor_x: f64,
+        cursor_y: f64,
+        cursor_w: f64,
+        cursor_h: f64,
+        content_purpose: u32,
+        content_hint: u32,
+        has_cursor_rect: bool,
+    ) {
+        let forward = {
+            let mut guard = self.state.lock_unpoison();
+            if active {
+                guard.ime_owner = Some(self.client_id);
+                true
+            } else if guard.ime_owner == Some(self.client_id) || guard.ime_owner.is_none() {
+                guard.ime_owner = None;
+                true
+            } else {
+                false
+            }
+        };
+        if forward {
+            let (cx, cy, cw, ch) = (
+                cursor_x as f32,
+                cursor_y as f32,
+                cursor_w as f32,
+                cursor_h as f32,
+            );
+            let (has_rect, nx, ny, nw, nh) = if active
+                && has_cursor_rect
+                && cx.is_finite()
+                && cy.is_finite()
+                && cw.is_finite()
+                && ch.is_finite()
+            {
+                let nx = cx.clamp(0.0, 1.0);
+                let ny = cy.clamp(0.0, 1.0);
+                let nw = cw.clamp(0.0, 1.0 - nx);
+                let nh = ch.clamp(0.0, 1.0 - ny);
+                (true, nx, ny, nw, nh)
+            } else {
+                (false, 0.0, 0.0, 0.0, 0.0)
+            };
+            self.events.on_ime_state(
+                active,
+                has_rect,
+                nx,
+                ny,
+                nw,
+                nh,
+                content_purpose as i32,
+                content_hint as i32,
+            );
+        }
+    }
+
+    async fn report_clipboard(&self, mime_type: String, data: Vec<u8>) {
+        self.events.on_clipboard(mime_type, data);
+    }
+
+    async fn set_idle_inhibit(&self, inhibited: bool) {
+        if let Some(next) = self
+            .state
+            .lock_unpoison()
+            .inhibit_clients
+            .set(self.client_id, inhibited)
+        {
+            self.events.on_idle_inhibit(next);
+        }
+    }
+
+    async fn toggle_manual_ime(&self, show: bool) {
+        self.events.on_manual_ime_toggle(show);
+    }
+
+    async fn report_output_manager(&self, active: bool) {
+        if let Some(next) = self
+            .state
+            .lock_unpoison()
+            .output_mgr_clients
+            .set(self.client_id, active)
+        {
+            (self.on_output_manager)(next);
+        }
+    }
+
+    async fn report_ime_insets(&self, reserved: bool) {
+        if let Some(next) = self
+            .state
+            .lock_unpoison()
+            .ime_insets_clients
+            .set(self.client_id, reserved)
+        {
+            self.events.on_ime_insets_reserved(next);
+        }
+    }
+}
+
+impl ClientHandler for AgentHandler {
+    type Iface = DisplayAgentInterface;
+    type Guard = u64;
+
+    fn on_accept(&self, _stop_rx: watch::Receiver<bool>) -> (Self::Iface, Self::Guard) {
+        let client_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let svc = Arc::new(AgentClient {
+            client_id,
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+            on_output_manager: Arc::clone(&self.on_output_manager),
+        });
+        (DisplayAgentInterface::new(svc), client_id)
+    }
+
+    fn on_connected(&self, client_id: &mut Self::Guard, conn: Connection) {
+        self.state.lock_unpoison().clients.insert(*client_id, conn);
+    }
+
+    fn on_disconnected(&self, client_id: Self::Guard) {
+        let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets) = {
+            let mut guard = self.state.lock_unpoison();
+            guard.clients.remove(&client_id);
+            let clear_ime = if guard.ime_owner == Some(client_id) {
+                guard.ime_owner = None;
+                true
+            } else {
+                false
+            };
+            let clear_inhibit = guard.inhibit_clients.remove_cleared(client_id);
+            let clear_output_mgr = guard.output_mgr_clients.remove_cleared(client_id);
+            let clear_ime_insets = guard.ime_insets_clients.remove_cleared(client_id);
+            (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets)
+        };
+        if clear_ime {
+            self.events
+                .on_ime_state(false, false, 0.0, 0.0, 0.0, 0.0, 0, 0);
+        }
+        if clear_inhibit {
+            self.events.on_idle_inhibit(false);
+        }
+        if clear_output_mgr {
+            (self.on_output_manager)(false);
+        }
+        if clear_ime_insets {
+            self.events.on_ime_insets_reserved(false);
+        }
+    }
+}
+
 pub struct AgentBridge {
     state: Arc<Mutex<AgentState>>,
-    task: SocketTask,
+    rt: Handle,
+    server: Mutex<Option<P2pDbusServer>>,
 }
 
 impl AgentBridge {
@@ -89,57 +260,44 @@ impl AgentBridge {
         socket_path: PathBuf,
         events: Arc<dyn KmsEvents>,
         on_output_manager: OutputManagerCallback,
-        handle: &tokio::runtime::Handle,
+        handle: &Handle,
     ) -> Result<Self, String> {
-        if let Some(parent) = socket_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create agent socket dir {}: {e}", parent.display()))?;
-        }
-        let _ = std::fs::remove_file(&socket_path);
-        let listener = {
-            let _guard = handle.enter();
-            UnixListener::bind(&socket_path)
-                .map_err(|e| format!("bind agent socket {}: {e}", socket_path.display()))?
-        };
-        // Allow non-root guest desktop users inside the container to connect via bind-mounted `/mnt/asl/run/display/agent`.
-        let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o666));
-
         let state = Arc::new(Mutex::new(AgentState::default()));
-        let state_task = Arc::clone(&state);
-        info!("AgentBridge listening on {}", socket_path.display());
-        let task = SocketTask::spawn("AgentBridge", socket_path, handle, |stop_rx| {
-            run_agent_listener(listener, state_task, events, on_output_manager, stop_rx)
+        let handler = Arc::new(AgentHandler {
+            next_id: AtomicU64::new(1),
+            state: Arc::clone(&state),
+            events,
+            on_output_manager,
         });
-
-        Ok(Self { state, task })
+        let display_path = socket_path.display().to_string();
+        let server = P2pDbusServer::start(
+            socket_path,
+            AuthMode::Anonymous,
+            DISPLAY_AGENT_OBJECT_PATH,
+            handle,
+            handler,
+        )
+        .map_err(|e| format!("start AgentBridge P2P D-Bus {display_path}: {e}"))?;
+        info!("AgentBridge P2P D-Bus listening on {display_path}");
+        Ok(Self {
+            state,
+            rt: handle.clone(),
+            server: Mutex::new(Some(server)),
+        })
     }
 
     pub async fn set_clipboard(&self, mime_type: String, data: Vec<u8>) {
-        let frame = encode_frame(&pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::ClipboardSet(
-                pb::ClipboardPayload { mime_type, data },
-            )),
-        });
-        let mut waiters = Vec::new();
-        {
-            let mut guard = self.state.lock_unpoison();
-            guard.clients.retain(|_, tx| {
-                let (done_tx, done_rx) = oneshot::channel();
-                let ok = tx
-                    .send(OutboundFrame {
-                        bytes: frame.clone(),
-                        flushed: Some(done_tx),
-                    })
-                    .is_ok();
-                if ok {
-                    waiters.push(done_rx);
-                }
-                ok
-            });
-        }
+        let conns = self.state.lock_unpoison().snapshot_conns();
         let _ = tokio::time::timeout(CLIPBOARD_FLUSH_TIMEOUT, async move {
-            for rx in waiters {
-                let _ = rx.await;
+            for conn in conns {
+                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
+                    let _ = DisplayAgentInterface::clipboard_set(
+                        &emitter,
+                        mime_type.clone(),
+                        data.clone(),
+                    )
+                    .await;
+                }
             }
         })
         .await;
@@ -153,31 +311,52 @@ impl AgentBridge {
         delete_before: i32,
         delete_after: i32,
     ) {
-        let frame = encode_frame(&pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::ImeUpdate(pb::ImeUpdate {
-                preedit_text,
-                commit_text,
-                clear_preedit,
-                delete_before_utf16: delete_before.max(0) as u32,
-                delete_after_utf16: delete_after.max(0) as u32,
-            })),
+        let conns = self.state.lock_unpoison().snapshot_conns();
+        let del_before = delete_before.max(0) as u32;
+        let del_after = delete_after.max(0) as u32;
+        self.rt.spawn(async move {
+            for conn in conns {
+                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
+                    let _ = DisplayAgentInterface::ime_update(
+                        &emitter,
+                        preedit_text.clone(),
+                        commit_text.clone(),
+                        clear_preedit,
+                        del_before,
+                        del_after,
+                    )
+                    .await;
+                }
+            }
         });
-        self.state.lock_unpoison().broadcast_frame(&frame);
     }
 
     pub fn set_display_config(&self, width: u32, height: u32, refresh_mhz: u32, scale: f32) {
-        let cfg = pb::DisplayConfig {
+        let cfg = DisplayConfig {
             width: width.max(1),
             height: height.max(1),
             refresh_mhz: refresh_mhz.max(1_000),
             scale: if scale > 0.0 { scale } else { 1.0 },
         };
-        let frame = encode_frame(&pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
+        let conns = {
+            let mut guard = self.state.lock_unpoison();
+            guard.last_display_config = Some(cfg);
+            guard.snapshot_conns()
+        };
+        self.rt.spawn(async move {
+            for conn in conns {
+                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
+                    let _ = DisplayAgentInterface::display_config(
+                        &emitter,
+                        cfg.width,
+                        cfg.height,
+                        cfg.refresh_mhz,
+                        f64::from(cfg.scale),
+                    )
+                    .await;
+                }
+            }
         });
-        let mut guard = self.state.lock_unpoison();
-        guard.last_display_config = Some(cfg);
-        guard.broadcast_frame(&frame);
     }
 
     pub fn set_ime_occlusion(&self, bottom_fraction: f32) {
@@ -186,26 +365,34 @@ impl AgentBridge {
         } else {
             0.0
         };
-        let frame = encode_frame(&pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::ImeOcclusion(pb::ImeOcclusion {
-                bottom_fraction: clamped,
-            })),
+        let conns = {
+            let mut guard = self.state.lock_unpoison();
+            if (guard.last_ime_occlusion - clamped).abs() < 1e-4 {
+                return;
+            }
+            guard.last_ime_occlusion = clamped;
+            guard.snapshot_conns()
+        };
+        self.rt.spawn(async move {
+            for conn in conns {
+                if let Ok(emitter) = SignalEmitter::new(&conn, DISPLAY_AGENT_OBJECT_PATH) {
+                    let _ =
+                        DisplayAgentInterface::ime_occlusion(&emitter, f64::from(clamped)).await;
+                }
+            }
         });
-        let mut guard = self.state.lock_unpoison();
-        if (guard.last_ime_occlusion - clamped).abs() < 1e-4 {
-            return;
-        }
-        guard.last_ime_occlusion = clamped;
-        guard.broadcast_frame(&frame);
     }
 
     pub async fn shutdown(&self) {
-        self.task.shutdown().await;
+        let srv = self.server.lock_unpoison().take();
+        if let Some(s) = srv {
+            s.shutdown().await;
+        }
         self.state.lock_unpoison().clients.clear();
     }
 
     pub fn stop(&self) {
-        self.task.stop();
+        let _ = self.server.lock_unpoison().take();
         self.state.lock_unpoison().clients.clear();
     }
 }
@@ -213,245 +400,5 @@ impl AgentBridge {
 impl Drop for AgentBridge {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-async fn run_agent_listener(
-    listener: UnixListener,
-    state: Arc<Mutex<AgentState>>,
-    events: Arc<dyn KmsEvents>,
-    on_output_manager: OutputManagerCallback,
-    mut stop_rx: watch::Receiver<bool>,
-) {
-    let next_id = AtomicU64::new(1);
-    let mut client_tasks: Vec<JoinHandle<()>> = Vec::new();
-    while !*stop_rx.borrow() {
-        tokio::select! {
-            biased;
-            _ = stop_rx.changed() => break,
-            res = listener.accept() => {
-                match res {
-                    Ok((stream, _)) => {
-                        client_tasks.retain(|h| !h.is_finished());
-                        let client_id = next_id.fetch_add(1, Ordering::Relaxed);
-                        let state_c = Arc::clone(&state);
-                        let ev_c = Arc::clone(&events);
-                        let om_c = Arc::clone(&on_output_manager);
-                        let stop_c = stop_rx.clone();
-                        client_tasks.push(tokio::spawn(serve_agent(
-                            client_id, stream, state_c, ev_c, om_c, stop_c,
-                        )));
-                    }
-                    Err(err) => {
-                        warn!("AgentBridge accept failed: {err}");
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-    for mut task in client_tasks {
-        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-async fn serve_agent(
-    client_id: u64,
-    stream: UnixStream,
-    state: Arc<Mutex<AgentState>>,
-    events: Arc<dyn KmsEvents>,
-    on_output_manager: OutputManagerCallback,
-    mut stop_rx: watch::Receiver<bool>,
-) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<OutboundFrame>();
-    {
-        let mut guard = state.lock_unpoison();
-        if let Some(cfg) = guard.last_display_config {
-            let _ = tx.send(OutboundFrame {
-                bytes: encode_frame(&pb::HostToGuest {
-                    payload: Some(pb::host_to_guest::Payload::DisplayConfig(cfg)),
-                }),
-                flushed: None,
-            });
-        }
-        if guard.last_ime_occlusion > 1e-4 {
-            let _ = tx.send(OutboundFrame {
-                bytes: encode_frame(&pb::HostToGuest {
-                    payload: Some(pb::host_to_guest::Payload::ImeOcclusion(pb::ImeOcclusion {
-                        bottom_fraction: guard.last_ime_occlusion,
-                    })),
-                }),
-                flushed: None,
-            });
-        }
-        guard.clients.insert(client_id, tx);
-    }
-
-    let mut writer: FrameWriter<Option<oneshot::Sender<()>>> = FrameWriter::new();
-    let mut reader = FrameReader::new();
-
-    while !*stop_rx.borrow() {
-        let want_write = writer.is_busy();
-        tokio::select! {
-            biased;
-            _ = stop_rx.changed() => break,
-            next = rx.recv(), if !want_write => {
-                match next {
-                    Some(frame) => writer.enqueue(frame.bytes, frame.flushed),
-                    None => break,
-                }
-            }
-            w = stream.writable(), if want_write => {
-                if w.is_err() {
-                    break;
-                }
-                match writer.try_write(&stream) {
-                    WriteStep::Pending => {}
-                    WriteStep::Finished(flushed) => {
-                        if let Some(done) = flushed {
-                            let _ = done.send(());
-                        }
-                    }
-                    WriteStep::Closed => break,
-                }
-            }
-            r = stream.readable() => {
-                if r.is_err() {
-                    break;
-                }
-                let ok = reader.pump_reads(&stream, "AgentBridge", |frame| {
-                    dispatch_guest_frame(client_id, frame, &state, &events, &on_output_manager);
-                });
-                if !ok {
-                    break;
-                }
-            }
-        }
-    }
-
-    let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets) = {
-        let mut guard = state.lock_unpoison();
-        guard.clients.remove(&client_id);
-        let clear_ime = if guard.ime_owner == Some(client_id) {
-            guard.ime_owner = None;
-            true
-        } else {
-            false
-        };
-        let clear_inhibit = guard.inhibit_clients.remove_cleared(client_id);
-        let clear_output_mgr = guard.output_mgr_clients.remove_cleared(client_id);
-        let clear_ime_insets = guard.ime_insets_clients.remove_cleared(client_id);
-        (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets)
-    };
-    if clear_ime {
-        events.on_ime_state(false, false, 0.0, 0.0, 0.0, 0.0, 0, 0);
-    }
-    if clear_inhibit {
-        events.on_idle_inhibit(false);
-    }
-    if clear_output_mgr {
-        on_output_manager(false);
-    }
-    if clear_ime_insets {
-        events.on_ime_insets_reserved(false);
-    }
-}
-
-fn dispatch_guest_frame(
-    client_id: u64,
-    bytes: &[u8],
-    state: &Arc<Mutex<AgentState>>,
-    events: &Arc<dyn KmsEvents>,
-    on_output_manager: &OutputManagerCallback,
-) {
-    let Ok(msg) = pb::GuestToHost::decode(bytes) else {
-        warn!(
-            "AgentBridge received malformed protobuf frame ({} bytes)",
-            bytes.len()
-        );
-        return;
-    };
-    let Some(payload) = msg.payload else {
-        return;
-    };
-    match payload {
-        pb::guest_to_host::Payload::ImeState(st) => {
-            let forward = {
-                let mut guard = state.lock_unpoison();
-                if st.active {
-                    guard.ime_owner = Some(client_id);
-                    true
-                } else if guard.ime_owner == Some(client_id) || guard.ime_owner.is_none() {
-                    guard.ime_owner = None;
-                    true
-                } else {
-                    false
-                }
-            };
-            if forward {
-                let (has_rect, cx, cy, cw, ch) = if st.active
-                    && st.has_cursor_rect
-                    && st.cursor_x.is_finite()
-                    && st.cursor_y.is_finite()
-                    && st.cursor_w.is_finite()
-                    && st.cursor_h.is_finite()
-                {
-                    let nx = st.cursor_x.clamp(0.0, 1.0);
-                    let ny = st.cursor_y.clamp(0.0, 1.0);
-                    let nw = st.cursor_w.clamp(0.0, 1.0 - nx);
-                    let nh = st.cursor_h.clamp(0.0, 1.0 - ny);
-                    (true, nx, ny, nw, nh)
-                } else {
-                    (false, 0.0, 0.0, 0.0, 0.0)
-                };
-                events.on_ime_state(
-                    st.active,
-                    has_rect,
-                    cx,
-                    cy,
-                    cw,
-                    ch,
-                    st.content_purpose as i32,
-                    st.content_hint as i32,
-                );
-            }
-        }
-        pb::guest_to_host::Payload::ClipboardChanged(cb) => {
-            events.on_clipboard(cb.mime_type, cb.data);
-        }
-        pb::guest_to_host::Payload::IdleInhibit(idle) => {
-            if let Some(inhibited) = state
-                .lock_unpoison()
-                .inhibit_clients
-                .set(client_id, idle.inhibited)
-            {
-                events.on_idle_inhibit(inhibited);
-            }
-        }
-        pb::guest_to_host::Payload::ManualImeToggle(toggle) => {
-            events.on_manual_ime_toggle(toggle.show);
-        }
-        pb::guest_to_host::Payload::OutputManagerState(st) => {
-            if let Some(active) = state
-                .lock_unpoison()
-                .output_mgr_clients
-                .set(client_id, st.active)
-            {
-                on_output_manager(active);
-            }
-        }
-        pb::guest_to_host::Payload::ImeInsetsState(st) => {
-            if let Some(reserved) = state
-                .lock_unpoison()
-                .ime_insets_clients
-                .set(client_id, st.reserved)
-            {
-                events.on_ime_insets_reserved(reserved);
-            }
-        }
     }
 }

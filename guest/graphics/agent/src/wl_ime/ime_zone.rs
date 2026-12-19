@@ -23,7 +23,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use super::WlState;
 use super::cursor_probe::CursorProbe;
-use crate::proto::{make_manual_ime_toggle, pb};
+use crate::proto::{GuestMessage, make_manual_ime_toggle};
 use crate::wl_shm_buf::set_empty_input_region;
 
 const MIN_USABLE_LOGICAL_H: i32 = 260;
@@ -258,9 +258,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WlState {
     }
 }
 
-pub async fn run_phosh_osk0_dbus(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Result<()> {
+pub async fn run_phosh_osk0_dbus(host_tx: mpsc::UnboundedSender<GuestMessage>) -> Result<()> {
     struct PhoshOsk {
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: mpsc::UnboundedSender<GuestMessage>,
         visible: Arc<AtomicBool>,
     }
 

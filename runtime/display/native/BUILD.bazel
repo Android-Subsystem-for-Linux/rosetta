@@ -33,18 +33,23 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
-    "//contracts/abi/agent:asl_abi_agent",
     "//contracts/abi/input:asl_abi_input",
     "//contracts/abi/kms:asl_abi_kms",
+    "//contracts/dbus:asl_dbus_contracts",
+    "//framework/dbus:asl_dbus",
     "//framework/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:libc",
     "@crates//:log",
-    "@crates//:prost",
     "@crates//:rustix",
     "@crates//:thiserror",
     "@crates//:tokio",
+    "@crates//:zbus",
     "@crates//:zerocopy",
+]
+
+_KMS_PROC_MACRO_DEPS = [
+    "@crates//:async-trait",
 ]
 
 # ---------------------------------------------------------------------------
@@ -167,6 +172,7 @@ rust_shared_library(
     link_deps = [
         ":gfxstream_backend_import",
     ],
+    proc_macro_deps = _KMS_PROC_MACRO_DEPS,
     rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.display.so"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
@@ -206,12 +212,14 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_display",
     edition = "2024",
+    proc_macro_deps = _KMS_PROC_MACRO_DEPS,
     deps = _KMS_DEPS,
 )
 
 rust_test(
     name = "host_test",
     crate = ":asl_display_host",
+    deps = ["@crates//:futures-core"],
 )
 
 rust_clippy_test(

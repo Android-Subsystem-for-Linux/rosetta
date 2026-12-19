@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
 use super::{MAX_COALESCED_COMMIT_BYTES, coalesce_pure_commits};
-use crate::proto::pb;
+use crate::proto::ImeUpdate;
 
-fn commit_upd(text: &str, clear_preedit: bool) -> pb::ImeUpdate {
-    pb::ImeUpdate {
+fn commit_upd(text: &str, clear_preedit: bool) -> ImeUpdate {
+    ImeUpdate {
         preedit_text: String::new(),
         commit_text: text.to_owned(),
         clear_preedit,
@@ -18,7 +18,7 @@ fn coalesce_merges_consecutive_pure_commits_and_stops_at_delete_or_preedit() {
     let mut q = VecDeque::from([
         commit_upd("e", true),
         commit_upd("llo", false),
-        pb::ImeUpdate {
+        ImeUpdate {
             preedit_text: "ni".into(),
             commit_text: String::new(),
             clear_preedit: false,
@@ -40,7 +40,7 @@ fn coalesce_merges_consecutive_pure_commits_and_stops_at_delete_or_preedit() {
     assert_eq!(q.len(), 1);
 
     // Subsequent deletes stay separate from preceding pure commits.
-    let mut q_del = VecDeque::from([pb::ImeUpdate {
+    let mut q_del = VecDeque::from([ImeUpdate {
         preedit_text: String::new(),
         commit_text: "x".into(),
         clear_preedit: true,

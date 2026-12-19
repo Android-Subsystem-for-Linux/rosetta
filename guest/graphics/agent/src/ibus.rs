@@ -17,8 +17,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};
 
 use crate::proto::{
-    CursorRect, ReportedImeKey, make_clipboard_changed, make_ime_state, make_manual_ime_toggle, pb,
-    spawn_host_client, utf16_delete_to_chars,
+    CursorRect, GuestMessage, HostEvent, ReportedImeKey, make_clipboard_changed, make_ime_state,
+    make_manual_ime_toggle, spawn_host_client, utf16_delete_to_chars,
 };
 
 fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -26,11 +26,11 @@ fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub async fn run_gnome_display_bridge(
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
-    mut host_rx: mpsc::UnboundedReceiver<pb::host_to_guest::Payload>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
+    mut host_rx: mpsc::UnboundedReceiver<HostEvent>,
 ) -> Result<()> {
     struct DisplayBridgeIface {
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: mpsc::UnboundedSender<GuestMessage>,
         stage_size: Arc<Mutex<(i32, i32)>>,
     }
 
@@ -107,7 +107,7 @@ pub async fn run_gnome_display_bridge(
         .context("lookup org.asl.DisplayBridge iface")?;
 
     while let Some(msg) = host_rx.recv().await {
-        if let pb::host_to_guest::Payload::ClipboardSet(cb) = msg {
+        if let HostEvent::ClipboardSet(cb) = msg {
             let mime = if cb.mime_type.is_empty() {
                 "text/plain;charset=utf-8"
             } else {
@@ -220,7 +220,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
     }
 
     struct IbusEngine {
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: mpsc::UnboundedSender<GuestMessage>,
         state: Arc<Mutex<IbusEngineState>>,
         debug: bool,
     }
@@ -375,7 +375,7 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
 
     while let Some(msg) = host.rx.recv().await {
         match msg {
-            pb::host_to_guest::Payload::DisplayConfig(cfg) => {
+            HostEvent::DisplayConfig(cfg) => {
                 if cfg.width > 0 && cfg.height > 0 {
                     let scale = if cfg.scale.is_finite() && cfg.scale > 0.0 {
                         cfg.scale
@@ -389,9 +389,8 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
                     }
                 }
             }
-            pb::host_to_guest::Payload::ClipboardSet(_)
-            | pb::host_to_guest::Payload::ImeOcclusion(_) => {}
-            pb::host_to_guest::Payload::ImeUpdate(upd) => {
+            HostEvent::ClipboardSet(_) | HostEvent::ImeOcclusion(_) => {}
+            HostEvent::ImeUpdate(upd) => {
                 let (focused, surrounding, cursor_byte) = {
                     let st = lock_unpoison(&state);
                     (st.focused, st.surrounding.clone(), st.cursor_byte)
@@ -437,11 +436,11 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
 
 async fn watch_gnome_stage_size(
     state: Arc<Mutex<IbusEngineState>>,
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
 ) {
     fn apply_stage_size(
         state: &Arc<Mutex<IbusEngineState>>,
-        host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: &mpsc::UnboundedSender<GuestMessage>,
         w: i32,
         h: i32,
     ) {
@@ -462,7 +461,7 @@ async fn watch_gnome_stage_size(
 
     struct StageTarget {
         state: Arc<Mutex<IbusEngineState>>,
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: mpsc::UnboundedSender<GuestMessage>,
     }
 
     #[zbus::interface(name = "org.asl.IbusStageTarget")]

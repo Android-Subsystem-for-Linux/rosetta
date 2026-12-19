@@ -41,16 +41,16 @@ use self::cursor_probe::CursorProbe;
 use self::ime_zone::ImeZone;
 pub use self::ime_zone::run_phosh_osk0_dbus;
 use crate::proto::{
-    ReportedImeKey, WakeReceiver, make_ime_insets_state, make_ime_state, pb,
-    utf16_delete_to_utf8_bytes,
+    GuestMessage, HostEvent, ImeUpdate, ReportedImeKey, WakeReceiver, make_ime_insets_state,
+    make_ime_state, utf16_delete_to_utf8_bytes,
 };
 use crate::vkb::VirtualKeyboard;
 use crate::wl_output::OutputManager;
 use crate::wl_shm_buf::pump_wayland_queue;
 
 pub fn run_wayland_bridge(
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
-    mut host_rx: WakeReceiver<pb::host_to_guest::Payload>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
+    mut host_rx: WakeReceiver<HostEvent>,
     xim_focused: Arc<AtomicBool>,
 ) -> Result<()> {
     let conn = connect_wayland_with_retry()?;
@@ -114,16 +114,13 @@ const MAX_COALESCED_COMMIT_BYTES: usize = 1024;
 struct ImeSyncTag;
 
 struct InflightImeCommit {
-    update: pb::ImeUpdate,
+    update: ImeUpdate,
     sent_serial: u32,
     activation_epoch: u64,
     retries: u8,
 }
 
-fn coalesce_pure_commits(
-    mut first: pb::ImeUpdate,
-    queue: &mut VecDeque<pb::ImeUpdate>,
-) -> pb::ImeUpdate {
+fn coalesce_pure_commits(mut first: ImeUpdate, queue: &mut VecDeque<ImeUpdate>) -> ImeUpdate {
     if !first.preedit_text.is_empty() {
         return first;
     }
@@ -145,7 +142,7 @@ fn coalesce_pure_commits(
 }
 
 pub(crate) struct WlState {
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
     xim_focused: Arc<AtomicBool>,
     pub(crate) output: OutputManager,
     clipboard: ClipboardState,
@@ -168,12 +165,12 @@ pub(crate) struct WlState {
     surrounding: String,
     cursor_byte: usize,
     done_serial: u32,
-    pending_ime: VecDeque<pb::ImeUpdate>,
+    pending_ime: VecDeque<ImeUpdate>,
     inflight_ime: Option<InflightImeCommit>,
 }
 
 impl WlState {
-    fn new(host_tx: mpsc::UnboundedSender<pb::GuestToHost>, xim_focused: Arc<AtomicBool>) -> Self {
+    fn new(host_tx: mpsc::UnboundedSender<GuestMessage>, xim_focused: Arc<AtomicBool>) -> Self {
         let output = OutputManager::new(host_tx.clone());
         Self {
             host_tx,
@@ -247,26 +244,26 @@ impl WlState {
         }
     }
 
-    fn handle_host_msg(&mut self, msg: pb::host_to_guest::Payload, qh: &QueueHandle<Self>) {
+    fn handle_host_msg(&mut self, msg: HostEvent, qh: &QueueHandle<Self>) {
         match msg {
-            pb::host_to_guest::Payload::ImeUpdate(upd) => self.enqueue_ime_update(upd),
-            pb::host_to_guest::Payload::ClipboardSet(cb) => {
+            HostEvent::ImeUpdate(upd) => self.enqueue_ime_update(upd),
+            HostEvent::ClipboardSet(cb) => {
                 self.clipboard.apply_host_clipboard(cb, qh);
             }
-            pb::host_to_guest::Payload::DisplayConfig(cfg) => {
+            HostEvent::DisplayConfig(cfg) => {
                 self.cursor_probe
                     .set_fallback_display_config(cfg.width, cfg.height, cfg.scale);
                 self.output.set_desired(&cfg, qh);
                 self.sync_cursor_probe(qh);
             }
-            pb::host_to_guest::Payload::ImeOcclusion(occ) => {
+            HostEvent::ImeOcclusion(occ) => {
                 self.ime_zone.set_occluded_fraction(occ.bottom_fraction);
                 self.sync_ime_zone(qh);
             }
         }
     }
 
-    fn enqueue_ime_update(&mut self, upd: pb::ImeUpdate) {
+    fn enqueue_ime_update(&mut self, upd: ImeUpdate) {
         if self.active && self.im.is_some() {
             self.pending_ime.push_back(upd);
         } else if !self.xim_focused.load(Ordering::Acquire)
@@ -295,7 +292,7 @@ impl WlState {
 
     fn send_im_commit(
         &mut self,
-        upd: pb::ImeUpdate,
+        upd: ImeUpdate,
         display: &wayland_client::protocol::wl_display::WlDisplay,
         qh: &QueueHandle<Self>,
         retries: u8,

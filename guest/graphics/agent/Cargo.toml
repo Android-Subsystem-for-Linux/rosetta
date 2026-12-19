@@ -11,11 +11,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-asl-abi-agent = { path = "../../../contracts/abi/agent" }
+asl-dbus-contracts = { path = "../../../contracts/dbus" }
+futures-core = "0.3"
 libc = "0.2"
-prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "thread"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"
@@ -24,4 +25,3 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", default-features = false }
 xim = { version = "0.6", default-features = false, features = ["x11rb-server"] }
-zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "service"] }

@@ -26,7 +26,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 use super::WlState;
-use crate::proto::{WakeReceiver, make_clipboard_changed, pb, poll_fd_with_wake};
+use crate::proto::{
+    ClipboardPayload, GuestMessage, HostEvent, WakeReceiver, make_clipboard_changed,
+    poll_fd_with_wake,
+};
 
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
@@ -124,7 +127,7 @@ impl ClipboardState {
         }
     }
 
-    pub fn apply_host_clipboard(&mut self, cb: pb::ClipboardPayload, qh: &QueueHandle<WlState>) {
+    pub fn apply_host_clipboard(&mut self, cb: ClipboardPayload, qh: &QueueHandle<WlState>) {
         if cb.data == self.last_host_clip && self.our_clipboard.is_some() {
             return;
         }
@@ -241,8 +244,8 @@ impl ClipboardState {
     pub fn poll_with_clipboard(
         &mut self,
         wl_fd: BorrowedFd<'_>,
-        host_rx: &WakeReceiver<pb::host_to_guest::Payload>,
-        host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
+        host_rx: &WakeReceiver<HostEvent>,
+        host_tx: &mpsc::UnboundedSender<GuestMessage>,
     ) -> Result<bool, Errno> {
         let now = Instant::now();
         self.expire_stale(now);
@@ -306,7 +309,7 @@ impl ClipboardState {
     fn drive_reads(
         &mut self,
         ready_reads: &[usize],
-        host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: &mpsc::UnboundedSender<GuestMessage>,
     ) {
         let mut done = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -365,7 +368,7 @@ impl ClipboardState {
     }
 }
 
-fn finish_read(r: &mut PendingRead, host_tx: &mpsc::UnboundedSender<pb::GuestToHost>) {
+fn finish_read(r: &mut PendingRead, host_tx: &mpsc::UnboundedSender<GuestMessage>) {
     if !r.buf.is_empty() && r.buf != r.last_host {
         let mime = std::mem::take(&mut r.mime);
         let data = std::mem::take(&mut r.buf);

@@ -1,22 +1,22 @@
-//! Protobuf transport to host `AgentBridge` (`/mnt/asl/run/display/agent`) and UTF-16 ↔ UTF-8/UTF-32
+//! P2P D-Bus transport (`dev.asl.DisplayAgent1` via auto-generated [`DisplayAgentProxy`])
+//! to host `AgentBridge` (`/mnt/asl/run/display/agent`) and UTF-16 <-> UTF-8/UTF-32
 //! surrounding-text deletion converters shared by Wayland, KWin, IBus, and XIM bridges.
 
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use anyhow::{Context, Result};
-use prost::Message;
+pub use asl_dbus_contracts::agent::{
+    ClipboardPayload, DEFAULT_AGENT_SOCKET, DisplayAgentProxy, DisplayConfig, GuestMessage,
+    HostEvent, ImeOcclusion, ImeState, ImeUpdate,
+};
+use futures_core::Stream;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
-
-pub use asl_abi_agent::{
-    DEFAULT_AGENT_SOCKET, FrameReader, FrameWriter, WriteStep, encode_frame, pb,
-};
-
-pub fn decode_host_frame(bytes: &[u8]) -> Option<pb::host_to_guest::Payload> {
-    pb::HostToGuest::decode(bytes).ok()?.payload
-}
+use zbus::connection::AuthMechanism;
 
 /// Normalized text-input cursor bounding box in display space (`[0.0, 1.0]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,55 +97,37 @@ pub fn make_ime_state(
     cursor: Option<CursorRect>,
     content_purpose: u32,
     content_hint: u32,
-) -> pb::GuestToHost {
+) -> GuestMessage {
     let (has_cursor_rect, cursor_x, cursor_y, cursor_w, cursor_h) = match cursor {
         Some(c) if active => (true, c.x, c.y, c.w, c.h),
         _ => (false, 0.0, 0.0, 0.0, 0.0),
     };
-    pb::GuestToHost {
-        payload: Some(pb::guest_to_host::Payload::ImeState(pb::ImeState {
-            active,
-            cursor_x,
-            cursor_y,
-            cursor_w,
-            cursor_h,
-            content_purpose,
-            content_hint,
-            has_cursor_rect,
-        })),
-    }
+    GuestMessage::ImeState(ImeState {
+        active,
+        cursor_x,
+        cursor_y,
+        cursor_w,
+        cursor_h,
+        content_purpose,
+        content_hint,
+        has_cursor_rect,
+    })
 }
 
-pub fn make_clipboard_changed(mime_type: String, data: Vec<u8>) -> pb::GuestToHost {
-    pb::GuestToHost {
-        payload: Some(pb::guest_to_host::Payload::ClipboardChanged(
-            pb::ClipboardPayload { mime_type, data },
-        )),
-    }
+pub fn make_clipboard_changed(mime_type: String, data: Vec<u8>) -> GuestMessage {
+    GuestMessage::ClipboardChanged(ClipboardPayload { mime_type, data })
 }
 
-pub fn make_manual_ime_toggle(show: bool) -> pb::GuestToHost {
-    pb::GuestToHost {
-        payload: Some(pb::guest_to_host::Payload::ManualImeToggle(
-            pb::ManualImeToggle { show },
-        )),
-    }
+pub fn make_manual_ime_toggle(show: bool) -> GuestMessage {
+    GuestMessage::ManualImeToggle(show)
 }
 
-pub fn make_ime_insets_state(reserved: bool) -> pb::GuestToHost {
-    pb::GuestToHost {
-        payload: Some(pb::guest_to_host::Payload::ImeInsetsState(
-            pb::ImeInsetsState { reserved },
-        )),
-    }
+pub fn make_ime_insets_state(reserved: bool) -> GuestMessage {
+    GuestMessage::ImeInsetsState(reserved)
 }
 
-pub fn make_output_manager_state(active: bool) -> pb::GuestToHost {
-    pb::GuestToHost {
-        payload: Some(pb::guest_to_host::Payload::OutputManagerState(
-            pb::OutputManagerState { active },
-        )),
-    }
+pub fn make_output_manager_state(active: bool) -> GuestMessage {
+    GuestMessage::OutputManagerState(active)
 }
 
 /// Converts Android `InputConnection.deleteSurroundingText(before_utf16, after_utf16)` lengths
@@ -164,7 +146,6 @@ pub fn utf16_delete_to_utf8_bytes(
     let before_bytes = if del_before_u16 == 0 {
         0
     } else if before_str.is_empty() {
-        // Compositor has not delivered surrounding text yet; best-effort ASCII/BMP byte count.
         del_before_u16
     } else {
         let mut rem = del_before_u16 as usize;
@@ -262,10 +243,10 @@ fn clamp_char_boundary(s: &str, mut byte_idx: usize) -> usize {
     byte_idx
 }
 
-/// Persistent auto-reconnecting Unix stream link to host `AgentBridge`.
+/// Persistent auto-reconnecting P2P D-Bus link to host `AgentBridge`.
 pub struct HostClient {
-    pub tx: mpsc::UnboundedSender<pb::GuestToHost>,
-    pub rx: mpsc::UnboundedReceiver<pb::host_to_guest::Payload>,
+    pub tx: mpsc::UnboundedSender<GuestMessage>,
+    pub rx: mpsc::UnboundedReceiver<HostEvent>,
 }
 
 pub fn spawn_host_client(socket_path: impl AsRef<Path>) -> HostClient {
@@ -377,13 +358,13 @@ pub fn poll_fd_with_wake<T>(
 
 pub(crate) async fn run_host_client_loop(
     path: PathBuf,
-    mut out_rx: mpsc::UnboundedReceiver<pb::GuestToHost>,
-    in_tx: mpsc::UnboundedSender<pb::host_to_guest::Payload>,
+    mut out_rx: mpsc::UnboundedReceiver<GuestMessage>,
+    in_tx: mpsc::UnboundedSender<HostEvent>,
 ) {
     loop {
-        match UnixStream::connect(&path).await {
-            Ok(stream) => {
-                if !pump_connection(stream, &mut out_rx, &in_tx).await {
+        match connect_p2p(&path).await {
+            Ok(conn) => {
+                if !pump_connection(conn, &mut out_rx, &in_tx).await {
                     return;
                 }
             }
@@ -394,43 +375,133 @@ pub(crate) async fn run_host_client_loop(
     }
 }
 
+async fn connect_p2p(path: &Path) -> zbus::Result<zbus::Connection> {
+    let stream = UnixStream::connect(path).await?;
+    let std_stream = stream.into_std()?;
+    zbus::connection::Builder::unix_stream(std_stream)
+        .p2p()
+        .auth_mechanism(AuthMechanism::Anonymous)
+        .build()
+        .await
+}
+
+async fn next_stream_item<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+}
+
 async fn pump_connection(
-    stream: UnixStream,
-    out_rx: &mut mpsc::UnboundedReceiver<pb::GuestToHost>,
-    in_tx: &mpsc::UnboundedSender<pb::host_to_guest::Payload>,
+    conn: zbus::Connection,
+    out_rx: &mut mpsc::UnboundedReceiver<GuestMessage>,
+    in_tx: &mpsc::UnboundedSender<HostEvent>,
 ) -> bool {
-    let mut writer: FrameWriter<()> = FrameWriter::new();
-    let mut reader = FrameReader::new();
+    let Ok(proxy) = DisplayAgentProxy::new(&conn).await else {
+        return true;
+    };
+    let (Ok(mut ime_s), Ok(mut clip_s), Ok(mut cfg_s), Ok(mut occ_s)) = (
+        proxy.receive_ime_update().await,
+        proxy.receive_clipboard_set().await,
+        proxy.receive_display_config().await,
+        proxy.receive_ime_occlusion().await,
+    ) else {
+        return true;
+    };
+
+    if let Ok((has_cfg, width, height, refresh_mhz, scale, ime_occ)) =
+        proxy.get_initial_state().await
+    {
+        if has_cfg {
+            let _ = in_tx.send(HostEvent::DisplayConfig(DisplayConfig {
+                width,
+                height,
+                refresh_mhz,
+                scale: scale as f32,
+            }));
+        }
+        if ime_occ > 1e-4 {
+            let _ = in_tx.send(HostEvent::ImeOcclusion(ImeOcclusion {
+                bottom_fraction: ime_occ as f32,
+            }));
+        }
+    } else {
+        return true;
+    }
 
     loop {
-        let want_write = writer.is_busy();
         tokio::select! {
             biased;
-            next = out_rx.recv(), if !want_write => {
-                match next {
-                    Some(msg) => writer.enqueue(encode_frame(&msg), ()),
-                    None => return false,
-                }
-            }
-            w = stream.writable(), if want_write => {
-                if w.is_err() || matches!(writer.try_write(&stream), WriteStep::Closed) {
-                    return true;
-                }
-            }
-            r = stream.readable() => {
-                if r.is_err() {
-                    return true;
-                }
-                let ok = reader.pump_reads(&stream, "agent host link", |frame| {
-                    if let Some(payload) = decode_host_frame(frame) {
-                        let _ = in_tx.send(payload);
+            next = out_rx.recv() => match next {
+                Some(msg) => {
+                    if dispatch_guest_msg(&proxy, msg).await.is_err() {
+                        return true;
                     }
-                });
-                if !ok {
-                    return true;
                 }
-            }
+                None => return false,
+            },
+            sig = next_stream_item(&mut ime_s) => {
+                let Some(sig) = sig else { return true };
+                if let Ok(a) = sig.args() {
+                    let _ = in_tx.send(HostEvent::ImeUpdate(ImeUpdate {
+                        preedit_text: a.preedit_text,
+                        commit_text: a.commit_text,
+                        clear_preedit: a.clear_preedit,
+                        delete_before_utf16: a.delete_before_utf16,
+                        delete_after_utf16: a.delete_after_utf16,
+                    }));
+                }
+            },
+            sig = next_stream_item(&mut clip_s) => {
+                let Some(sig) = sig else { return true };
+                if let Ok(a) = sig.args() {
+                    let _ = in_tx.send(HostEvent::ClipboardSet(ClipboardPayload {
+                        mime_type: a.mime_type,
+                        data: a.data,
+                    }));
+                }
+            },
+            sig = next_stream_item(&mut cfg_s) => {
+                let Some(sig) = sig else { return true };
+                if let Ok(a) = sig.args() {
+                    let _ = in_tx.send(HostEvent::DisplayConfig(DisplayConfig {
+                        width: a.width,
+                        height: a.height,
+                        refresh_mhz: a.refresh_mhz,
+                        scale: a.scale as f32,
+                    }));
+                }
+            },
+            sig = next_stream_item(&mut occ_s) => {
+                let Some(sig) = sig else { return true };
+                if let Ok(a) = sig.args() {
+                    let _ = in_tx.send(HostEvent::ImeOcclusion(ImeOcclusion {
+                        bottom_fraction: a.bottom_fraction as f32,
+                    }));
+                }
+            },
         }
+    }
+}
+
+async fn dispatch_guest_msg(proxy: &DisplayAgentProxy<'_>, msg: GuestMessage) -> zbus::Result<()> {
+    match msg {
+        GuestMessage::ImeState(st) => {
+            proxy
+                .report_ime_state(
+                    st.active,
+                    f64::from(st.cursor_x),
+                    f64::from(st.cursor_y),
+                    f64::from(st.cursor_w),
+                    f64::from(st.cursor_h),
+                    st.content_purpose,
+                    st.content_hint,
+                    st.has_cursor_rect,
+                )
+                .await
+        }
+        GuestMessage::ClipboardChanged(cb) => proxy.report_clipboard(cb.mime_type, cb.data).await,
+        GuestMessage::IdleInhibit(v) => proxy.set_idle_inhibit(v).await,
+        GuestMessage::ManualImeToggle(v) => proxy.toggle_manual_ime(v).await,
+        GuestMessage::OutputManagerState(v) => proxy.report_output_manager(v).await,
+        GuestMessage::ImeInsetsState(v) => proxy.report_ime_insets(v).await,
     }
 }
 
@@ -440,37 +511,11 @@ mod tests {
 
     #[test]
     fn utf16_delete_converts_cjk_and_surrogate_emoji_to_utf8_bytes() {
-        // "你" (3B UTF-8, 1 UTF-16), "🚀" (4B UTF-8, 2 UTF-16), "a" (1B, 1 UTF-16)
         let s = "你🚀a好";
-        // Cursor right after "你🚀" (byte 7): delete 2 UTF-16 units before ("🚀" = 4B) and 1 after ("a" = 1B).
         assert_eq!(utf16_delete_to_utf8_bytes(s, 7, 2, 1), (4, 1));
-        // Delete 3 UTF-16 units before ("你🚀" = 7B) and 2 after ("a好" = 4B).
         assert_eq!(utf16_delete_to_utf8_bytes(s, 7, 3, 2), (7, 4));
-        // IBus scalar char counts: "🚀" is 1 char, "你🚀" is 2 chars, "a好" is 2 chars.
         assert_eq!(utf16_delete_to_chars(s, 7, 2, 1), (-1, 2));
         assert_eq!(utf16_delete_to_chars(s, 7, 3, 2), (-2, 4));
-    }
-
-    #[test]
-    fn frame_roundtrip_encodes_length_prefix_and_payload() {
-        let msg = pb::HostToGuest {
-            payload: Some(pb::host_to_guest::Payload::ImeUpdate(pb::ImeUpdate {
-                preedit_text: "nihao".into(),
-                commit_text: "你好".into(),
-                clear_preedit: true,
-                delete_before_utf16: 2,
-                delete_after_utf16: 0,
-            })),
-        };
-        let frame = encode_frame(&msg);
-        let len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-        assert_eq!(len, frame.len() - 4);
-        let Some(pb::host_to_guest::Payload::ImeUpdate(decoded)) = decode_host_frame(&frame[4..])
-        else {
-            panic!("expected ImeUpdate");
-        };
-        assert_eq!(decoded.commit_text, "你好");
-        assert_eq!(decoded.delete_before_utf16, 2);
     }
 
     #[test]

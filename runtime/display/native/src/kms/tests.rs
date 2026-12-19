@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use prost::Message;
-use tokio::net::UnixStream;
+use asl_dbus_contracts::agent::DisplayAgentProxy;
+use futures_core::Stream;
+use std::future::poll_fn;
+use std::pin::Pin;
+use zbus::connection::AuthMechanism;
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::bridge::{AslComposeLayer, DisplayBackend, FrameResult, ShmFdSource, ShmUploadError};
@@ -38,7 +41,7 @@ fn recv_packet_blocking(
     recv_seqpacket_with_fds(sock, buf, 8).map_err(|e| e.to_string())
 }
 
-use super::agent::{AgentBridge, encode_frame, pb};
+use super::agent::AgentBridge;
 use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
 use super::protocol::*;
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
@@ -703,7 +706,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
     hub.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     let dir = TestDir::new("agent");
     let sock_path = dir.0.join("s").join("agent");
@@ -719,84 +722,49 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     .expect("start AgentBridge");
     bridge.set_display_config(1080, 2400, 120_000, 2.0);
 
-    let stream = UnixStream::connect(&sock_path)
+    let std_stream = std::os::unix::net::UnixStream::connect(&sock_path).expect("connect agent");
+    let conn = zbus::connection::Builder::unix_stream(std_stream)
+        .p2p()
+        .auth_mechanism(AuthMechanism::Anonymous)
+        .build()
         .await
-        .expect("connect agent");
-    // Newly connected client receives the cached DisplayConfig immediately.
-    let mut cfg_len_buf = [0u8; 4];
-    let mut cfg_off = 0;
-    while cfg_off < 4 {
-        stream.readable().await.unwrap();
-        if let Ok(n) = stream.try_read(&mut cfg_len_buf[cfg_off..]) {
-            cfg_off += n;
-        }
-    }
-    let cfg_body_len = u32::from_le_bytes(cfg_len_buf) as usize;
-    let mut cfg_body = vec![0u8; cfg_body_len];
-    let mut cfg_boff = 0;
-    while cfg_boff < cfg_body_len {
-        stream.readable().await.unwrap();
-        if let Ok(n) = stream.try_read(&mut cfg_body[cfg_boff..]) {
-            cfg_boff += n;
-        }
-    }
-    let cfg_decoded = pb::HostToGuest::decode(&cfg_body[..]).expect("decode initial DisplayConfig");
-    match cfg_decoded.payload {
-        Some(pb::host_to_guest::Payload::DisplayConfig(c)) => {
-            assert_eq!((c.width, c.height, c.refresh_mhz), (1080, 2400, 120_000));
-        }
-        other => panic!("expected DisplayConfig, got {other:?}"),
-    }
+        .expect("p2p anonymous handshake");
+    let proxy = DisplayAgentProxy::new(&conn)
+        .await
+        .expect("DisplayAgentProxy");
+    let mut ime_stream = proxy
+        .receive_ime_update()
+        .await
+        .expect("receive_ime_update");
 
-    let guest_msgs = [
-        pb::GuestToHost {
-            payload: Some(pb::guest_to_host::Payload::ImeState(pb::ImeState {
-                active: true,
-                cursor_x: 0.2,
-                cursor_y: 0.85,
-                cursor_w: 0.01,
-                cursor_h: 0.03,
-                content_purpose: 7,
-                content_hint: 0,
-                has_cursor_rect: true,
-            })),
-        },
-        pb::GuestToHost {
-            payload: Some(pb::guest_to_host::Payload::ClipboardChanged(
-                pb::ClipboardPayload {
-                    mime_type: "text/plain;charset=utf-8".into(),
-                    data: b"hello".to_vec(),
-                },
-            )),
-        },
-        pb::GuestToHost {
-            payload: Some(pb::guest_to_host::Payload::IdleInhibit(pb::IdleInhibit {
-                inhibited: true,
-            })),
-        },
-        pb::GuestToHost {
-            payload: Some(pb::guest_to_host::Payload::ManualImeToggle(
-                pb::ManualImeToggle { show: true },
-            )),
-        },
-        pb::GuestToHost {
-            payload: Some(pb::guest_to_host::Payload::OutputManagerState(
-                pb::OutputManagerState { active: true },
-            )),
-        },
-    ];
-    for msg in &guest_msgs {
-        let frame = encode_frame(msg);
-        let mut off = 0;
-        while off < frame.len() {
-            stream.writable().await.unwrap();
-            if let Ok(n) = stream.try_write(&frame[off..]) {
-                off += n;
-            }
-        }
-    }
+    // Newly connected client queries cached DisplayConfig deterministically.
+    let (has_cfg, w, h, refresh_mhz, scale, _occ) =
+        proxy.get_initial_state().await.expect("get_initial_state");
+    assert!(has_cfg);
+    assert_eq!((w, h, refresh_mhz), (1080, 2400, 120_000));
+    assert!((scale - 2.0).abs() < 1e-5);
 
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    proxy
+        .report_ime_state(true, 0.2, 0.85, 0.01, 0.03, 7, 0, true)
+        .await
+        .expect("report_ime_state");
+    proxy
+        .report_clipboard("text/plain;charset=utf-8".into(), b"hello".to_vec())
+        .await
+        .expect("report_clipboard");
+    proxy
+        .set_idle_inhibit(true)
+        .await
+        .expect("set_idle_inhibit");
+    proxy
+        .toggle_manual_ime(true)
+        .await
+        .expect("toggle_manual_ime");
+    proxy
+        .report_output_manager(true)
+        .await
+        .expect("report_output_manager");
+
     assert!(events.ime_active.load(Ordering::Acquire));
     assert!(events.ime_has_cursor.load(Ordering::Acquire));
     let (cx, cy, cw, ch) = events.ime_cursor_rect.lock().unwrap().expect("cursor rect");
@@ -814,38 +782,30 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     );
 
     bridge.send_ime_commit(String::new(), "你好".into(), true, 1, 0);
-    let mut len_buf = [0u8; 4];
-    let mut off = 0;
-    while off < 4 {
-        stream.readable().await.unwrap();
-        if let Ok(n) = stream.try_read(&mut len_buf[off..]) {
-            off += n;
-        }
-    }
-    let body_len = u32::from_le_bytes(len_buf) as usize;
-    let mut body = vec![0u8; body_len];
-    let mut boff = 0;
-    while boff < body_len {
-        stream.readable().await.unwrap();
-        if let Ok(n) = stream.try_read(&mut body[boff..]) {
-            boff += n;
-        }
-    }
-    let decoded = pb::HostToGuest::decode(&body[..]).expect("decode HostToGuest");
-    match decoded.payload {
-        Some(pb::host_to_guest::Payload::ImeUpdate(u)) => {
-            assert_eq!(u.commit_text, "你好");
-            assert!(u.clear_preedit);
-            assert_eq!(u.delete_before_utf16, 1);
-        }
-        other => panic!("unexpected payload: {other:?}"),
-    }
+    let sig = tokio::time::timeout(
+        Duration::from_secs(3),
+        poll_fn(|cx| Pin::new(&mut ime_stream).poll_next(cx)),
+    )
+    .await
+    .expect("ImeUpdate signal timeout")
+    .expect("ImeUpdate stream ended");
+    let args = sig.args().expect("ImeUpdate args");
+    assert_eq!(args.commit_text, "你好");
+    assert!(args.clear_preedit);
+    assert_eq!(args.delete_before_utf16, 1);
 
-    drop(stream);
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    assert!(!events.ime_active.load(Ordering::Acquire));
-    assert!(!events.idle_inhibited.load(Ordering::Acquire));
-    assert!(!output_mgr_active.load(Ordering::Acquire));
+    drop((ime_stream, proxy, conn));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while events.ime_active.load(Ordering::Acquire)
+        || events.idle_inhibited.load(Ordering::Acquire)
+        || output_mgr_active.load(Ordering::Acquire)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "disconnect cleanup timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     bridge.shutdown().await;
 }
 

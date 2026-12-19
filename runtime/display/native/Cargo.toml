@@ -25,14 +25,16 @@ android-display = [
 ]
 
 [dependencies]
-asl-abi-agent = { path = "../../../contracts/abi/agent" }
 asl-abi-input = { path = "../../../contracts/abi/input" }
 asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-dbus = { path = "../../../framework/dbus" }
+asl-dbus-contracts = { path = "../../../contracts/dbus" }
 asl-libyuv = { path = "../../../framework/libyuv" }
 asl-media = { path = "../../../framework/media" }
+async-trait = "0.1"
 log = "0.4"
-prost = "=0.14.6"
 thiserror = "2"
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
 zerocopy = "0.8"
 
 [target.'cfg(unix)'.dependencies]
@@ -49,6 +51,9 @@ magma-gpu = { version = "=0.1.91", optional = true }
 ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
+
+[dev-dependencies]
+futures-core = "0.3"
 
 [build-dependencies]
 bindgen = { version = "0.73", optional = true }

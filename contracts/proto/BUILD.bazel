@@ -5,7 +5,6 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "asl/devtools/edge.proto",
-    "asl/display/agent.proto",
     "asl/hosted/bindings.proto",
     "asl/hosted/executor.proto",
     "asl/hosted/stream.proto",
@@ -15,12 +14,6 @@ exports_files([
 filegroup(
     name = "all_protos",
     srcs = glob(["asl/**/*.proto"]),
-)
-
-proto_library(
-    name = "display_agent_proto",
-    srcs = ["asl/display/agent.proto"],
-    strip_import_prefix = "",
 )
 
 proto_library(

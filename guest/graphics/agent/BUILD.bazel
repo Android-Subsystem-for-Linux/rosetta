@@ -17,12 +17,13 @@ _LINUX_ARM64 = [
 ]
 
 _COMMON_DEPS = [
-    "//contracts/abi/agent:asl_abi_agent",
+    "//contracts/dbus:asl_dbus_contracts",
     "@crates//:anyhow",
+    "@crates//:futures-core",
     "@crates//:libc",
-    "@crates//:prost",
     "@crates//:rustix",
     "@crates//:tokio",
+    "@crates//:zbus",
 ]
 
 _LINUX_DEPS = [
@@ -32,7 +33,6 @@ _LINUX_DEPS = [
     "@crates//:wayland-protocols-wlr",
     "@crates//:x11rb",
     "@crates//:xim",
-    "@crates//:zbus",
 ]
 
 rust_binary(

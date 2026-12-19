@@ -20,24 +20,21 @@ use wayland_protocols::wp::input_method::zv1::client::{
 
 use crate::kwin_cursor::run_kwin_cursor_tracker;
 use crate::proto::{
-    CursorRect, ReportedImeKey, WakeReceiver, make_ime_state, pb, poll_fd_with_wake,
-    run_host_client_loop, utf16_delete_to_utf8_bytes, wake_channel,
+    CursorRect, GuestMessage, HostEvent, ImeUpdate, ReportedImeKey, WakeReceiver, make_ime_state,
+    poll_fd_with_wake, run_host_client_loop, utf16_delete_to_utf8_bytes, wake_channel,
 };
 use crate::wl_shm_buf::{
     create_transparent_1x1_buffer, pump_wayland_queue, set_empty_input_region,
 };
 
 enum KwinEvent {
-    Host(pb::host_to_guest::Payload),
+    Host(HostEvent),
     Cursor(CursorRect),
 }
 
 fn spawn_kwin_bridge_thread(
     socket_path: &str,
-) -> Result<(
-    mpsc::UnboundedSender<pb::GuestToHost>,
-    WakeReceiver<KwinEvent>,
-)> {
+) -> Result<(mpsc::UnboundedSender<GuestMessage>, WakeReceiver<KwinEvent>)> {
     let path = PathBuf::from(socket_path);
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (wake_tx, wake_rx) = wake_channel()?;
@@ -92,13 +89,13 @@ pub fn run_kwin_im(socket_path: &str) -> Result<()> {
     loop {
         loop {
             match events_rx.try_recv() {
-                Ok(KwinEvent::Host(pb::host_to_guest::Payload::ImeUpdate(upd))) => {
+                Ok(KwinEvent::Host(HostEvent::ImeUpdate(upd))) => {
                     state.apply_ime_update(&upd);
                 }
                 Ok(KwinEvent::Host(
-                    pb::host_to_guest::Payload::ClipboardSet(_)
-                    | pb::host_to_guest::Payload::DisplayConfig(_)
-                    | pb::host_to_guest::Payload::ImeOcclusion(_),
+                    HostEvent::ClipboardSet(_)
+                    | HostEvent::DisplayConfig(_)
+                    | HostEvent::ImeOcclusion(_),
                 )) => {}
                 Ok(KwinEvent::Cursor(rect)) => state.update_cursor(rect),
                 Err(mpsc::error::TryRecvError::Empty) => break,
@@ -122,7 +119,7 @@ struct OverlayProbe {
 }
 
 struct KwinState {
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     im: Option<ZwpInputMethodV1>,
@@ -140,7 +137,7 @@ struct KwinState {
 }
 
 impl KwinState {
-    fn new(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Self {
+    fn new(host_tx: mpsc::UnboundedSender<GuestMessage>) -> Self {
         Self {
             host_tx,
             compositor: None,
@@ -225,7 +222,7 @@ impl KwinState {
         ));
     }
 
-    fn apply_ime_update(&mut self, upd: &pb::ImeUpdate) {
+    fn apply_ime_update(&mut self, upd: &ImeUpdate) {
         let Some(ctx) = self.ctx.as_ref() else {
             return;
         };

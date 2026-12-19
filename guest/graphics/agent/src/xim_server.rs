@@ -33,7 +33,9 @@ use xim::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::proto::{CursorRect, WakeReceiver, make_ime_state, pb, poll_fd_with_wake};
+use crate::proto::{
+    CursorRect, GuestMessage, HostEvent, ImeUpdate, WakeReceiver, make_ime_state, poll_fd_with_wake,
+};
 
 const FAMILY_LOCAL: u16 = 256;
 const FAMILY_LOCAL_HOST: u16 = 252;
@@ -179,8 +181,8 @@ pub(crate) fn find_xauth_cookies_for_display(
 
 #[cfg(target_os = "linux")]
 pub fn run_xim_loop(
-    host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
-    mut host_rx: WakeReceiver<pb::host_to_guest::Payload>,
+    host_tx: &mpsc::UnboundedSender<GuestMessage>,
+    mut host_rx: WakeReceiver<HostEvent>,
     xim_focused: &AtomicBool,
 ) {
     loop {
@@ -235,7 +237,7 @@ const XIM_BASELINE_DESCENT_PX: i32 = 8;
 struct XimHandler<'a> {
     conn: &'a RustConnection,
     root_win: Window,
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
     xim_focused: &'a AtomicBool,
     focused_ic: Option<InputContext>,
     reported_cursor: Option<Option<(u16, u16, u16, u16)>>,
@@ -247,7 +249,7 @@ impl<'a> XimHandler<'a> {
     fn new(
         conn: &'a RustConnection,
         root_win: Window,
-        host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+        host_tx: mpsc::UnboundedSender<GuestMessage>,
         xim_focused: &'a AtomicBool,
     ) -> Self {
         Self {
@@ -309,7 +311,7 @@ impl<'a> XimHandler<'a> {
         let _ = self.host_tx.send(make_ime_state(false, None, 0, 0));
     }
 
-    fn apply_ime_update<S: Server>(&mut self, server: &mut S, upd: &pb::ImeUpdate) {
+    fn apply_ime_update<S: Server>(&mut self, server: &mut S, upd: &ImeUpdate) {
         let Some(ic) = self.focused_ic.as_mut() else {
             return;
         };
@@ -468,8 +470,8 @@ fn connect_x11(display: &str) -> Result<(RustConnection, usize)> {
 #[cfg(target_os = "linux")]
 fn serve_x11_display(
     display: &str,
-    host_tx: &mpsc::UnboundedSender<pb::GuestToHost>,
-    host_rx: &mut WakeReceiver<pb::host_to_guest::Payload>,
+    host_tx: &mpsc::UnboundedSender<GuestMessage>,
+    host_rx: &mut WakeReceiver<HostEvent>,
     xim_focused: &AtomicBool,
 ) -> Result<()> {
     let (conn, screen_num) = connect_x11(display)?;
@@ -482,14 +484,14 @@ fn serve_x11_display(
     loop {
         loop {
             match host_rx.try_recv() {
-                Ok(pb::host_to_guest::Payload::ImeUpdate(upd)) => {
+                Ok(HostEvent::ImeUpdate(upd)) => {
                     handler.apply_ime_update(&mut server, &upd);
                     let _ = conn.flush();
                 }
                 Ok(
-                    pb::host_to_guest::Payload::ClipboardSet(_)
-                    | pb::host_to_guest::Payload::DisplayConfig(_)
-                    | pb::host_to_guest::Payload::ImeOcclusion(_),
+                    HostEvent::ClipboardSet(_)
+                    | HostEvent::DisplayConfig(_)
+                    | HostEvent::ImeOcclusion(_),
                 ) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),

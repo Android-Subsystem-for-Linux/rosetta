@@ -92,7 +92,7 @@ impl VirtualKeyboard {
         }
     }
 
-    pub fn send_ime_update(&mut self, upd: &crate::proto::pb::ImeUpdate) {
+    pub fn send_ime_update(&mut self, upd: &crate::proto::ImeUpdate) {
         if upd.delete_before_utf16 == 0 && upd.commit_text.is_empty() {
             return;
         }

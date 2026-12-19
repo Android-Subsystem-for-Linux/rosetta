@@ -131,16 +131,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-abi-agent"
-version = "0.1.0"
-dependencies = [
- "log",
- "prost",
- "rust-build-support",
- "tokio",
-]
-
-[[package]]
 name = "asl-abi-camera"
 version = "0.1.0"
 dependencies = [
@@ -301,25 +291,28 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "ash",
- "asl-abi-agent",
  "asl-abi-input",
  "asl-abi-kms",
  "asl-adrenotools",
+ "asl-dbus",
+ "asl-dbus-contracts",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
+ "async-trait",
  "bindgen",
+ "futures-core",
  "libc",
  "log",
  "magma-gpu",
  "ndk",
  "ndk-sys",
- "prost",
  "rust-build-support",
  "rustix",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
+ "zbus",
  "zerocopy",
 ]
 
@@ -398,9 +391,9 @@ name = "asl-guest-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "asl-abi-agent",
+ "asl-dbus-contracts",
+ "futures-core",
  "libc",
- "prost",
  "rustix",
  "tokio",
  "wayland-client",

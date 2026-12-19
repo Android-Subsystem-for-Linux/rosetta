@@ -16,7 +16,7 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 
-use crate::proto::{make_output_manager_state, pb};
+use crate::proto::{DisplayConfig, GuestMessage, make_output_manager_state};
 use crate::wl_ime::WlState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +30,7 @@ struct DesiredConfig {
 }
 
 impl DesiredConfig {
-    fn from_proto(cfg: &pb::DisplayConfig) -> Self {
+    fn from_proto(cfg: &DisplayConfig) -> Self {
         let scale = if cfg.scale.is_finite() && cfg.scale > 0.0 {
             f64::from(cfg.scale.clamp(0.5, 8.0))
         } else {
@@ -69,7 +69,7 @@ struct ModeInfo {
 }
 
 pub(crate) struct OutputManager {
-    host_tx: mpsc::UnboundedSender<pb::GuestToHost>,
+    host_tx: mpsc::UnboundedSender<GuestMessage>,
     manager: Option<ZwlrOutputManagerV1>,
     heads: HashMap<u32, HeadInfo>,
     modes: HashMap<u32, ModeInfo>,
@@ -80,7 +80,7 @@ pub(crate) struct OutputManager {
 }
 
 impl OutputManager {
-    pub(crate) fn new(host_tx: mpsc::UnboundedSender<pb::GuestToHost>) -> Self {
+    pub(crate) fn new(host_tx: mpsc::UnboundedSender<GuestMessage>) -> Self {
         Self {
             host_tx,
             manager: None,
@@ -125,7 +125,7 @@ impl OutputManager {
         let _ = self.host_tx.send(make_output_manager_state(true));
     }
 
-    pub(crate) fn set_desired(&mut self, cfg: &pb::DisplayConfig, qh: &QueueHandle<WlState>) {
+    pub(crate) fn set_desired(&mut self, cfg: &DisplayConfig, qh: &QueueHandle<WlState>) {
         let next = DesiredConfig::from_proto(cfg);
         if self.desired != Some(next) {
             self.desired = Some(next);

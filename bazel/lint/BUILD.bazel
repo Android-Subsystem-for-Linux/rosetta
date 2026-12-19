@@ -36,7 +36,6 @@ py_test(
 
 _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
-    "//contracts/abi/agent:sources",
     "//contracts/abi/camera:sources",
     "//contracts/abi/input:sources",
     "//contracts/abi/kms:sources",
