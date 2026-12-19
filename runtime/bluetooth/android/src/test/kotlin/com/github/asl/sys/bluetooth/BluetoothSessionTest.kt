@@ -4,9 +4,11 @@ import com.github.asl.proto.bluetooth.AdapterInfo
 import com.github.asl.proto.bluetooth.ClientSignal
 import com.github.asl.proto.bluetooth.DeviceFound
 import com.github.asl.proto.bluetooth.DiscoveryRequest
+import com.github.asl.proto.bluetooth.GattNotification
 import com.github.asl.proto.bluetooth.HostEvent
 import com.github.asl.proto.bluetooth.SessionHello
 import com.github.asl.proto.bluetooth.UuidList
+import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -105,5 +107,77 @@ class BluetoothSessionTest {
         assertEquals(0, arbiter.activeLeaseCount())
         assertEquals(0, service.activeSessionCount())
         assertTrue(closedSessions.contains("container-1"))
+    }
+
+    @Test
+    fun scanStormDoesNotDropCriticalGattNotifications() = runTest {
+        val driver = CountingDriver()
+        val arbiter = ScanArbiter(
+            driver = driver,
+            onBroadcastEvent = {},
+            onSessionEvent = { _, _ -> },
+        )
+        val service = BluetoothGrpcService(
+            adapterSnapshot = { AdapterInfo.getDefaultInstance() },
+            createBondFn = { true },
+            fetchUuidsFn = { UuidList.getDefaultInstance() },
+            scanArbiter = arbiter,
+            gattClient = null,
+            bleAdvertising = null,
+            gattPeripheral = null,
+            streamBridge = null,
+        )
+
+        val input = Channel<ClientSignal>(Channel.UNLIMITED)
+        val firstReceived = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val notifications = mutableListOf<Int>()
+        val collector = launch {
+            service.session(input.consumeAsFlow()).collect { ev ->
+                if (!firstReceived.isCompleted) {
+                    assertTrue(firstReceived.complete(Unit))
+                    gate.await()
+                }
+                if (ev.hasGattNotification()) {
+                    notifications.add(ev.gattNotification.valueHandle)
+                }
+            }
+        }
+
+        input.send(
+            ClientSignal.newBuilder()
+                .setHello(SessionHello.newBuilder().setSessionId("c1").build())
+                .build(),
+        )
+        firstReceived.await()
+
+        repeat(300) { idx ->
+            val addr = "AA:BB:CC:DD:00:%02X".format(idx % 256)
+            service.broadcastEvent(
+                HostEvent.newBuilder()
+                    .setDeviceFound(DeviceFound.newBuilder().setAddress(addr))
+                    .build(),
+            )
+        }
+        for (handle in listOf(0x0010, 0x0011, 0x0012)) {
+            service.sendToSession(
+                "c1",
+                HostEvent.newBuilder()
+                    .setGattNotification(
+                        GattNotification.newBuilder()
+                            .setConnId("conn-1")
+                            .setValueHandle(handle)
+                            .setData(ByteString.copyFromUtf8("ok"))
+                            .build(),
+                    )
+                    .build(),
+            )
+        }
+
+        assertTrue(gate.complete(Unit))
+        assertTrue(input.close())
+        collector.join()
+
+        assertEquals(listOf(0x0010, 0x0011, 0x0012), notifications)
     }
 }

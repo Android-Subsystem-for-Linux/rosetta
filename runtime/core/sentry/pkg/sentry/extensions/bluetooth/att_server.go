@@ -120,6 +120,14 @@ func (c *pduConn) SetTxMTU(mtu int) {
 	c.mu.Unlock()
 }
 
+const writeCmdQueueDepth = 16
+
+type writeCmdOp struct {
+	handle uint16
+	value  []byte
+	done   chan struct{}
+}
+
 // attServerBridge adapts github.com/go-ble/ble/linux/att.Server to translate
 // guest BlueZ ATT PDUs over L2CAP CID 4 into host Android GATT client RPCs.
 type attServerBridge struct {
@@ -130,8 +138,9 @@ type attServerBridge struct {
 	peerType uint8
 	closeFn  func()
 
-	conn *pduConn
-	srv  *att.Server
+	conn       *pduConn
+	srv        *att.Server
+	writeCmdCh chan writeCmdOp
 
 	mu           sync.Mutex
 	closed       bool
@@ -155,20 +164,22 @@ func newATTServerBridge(
 		mtu = ble.DefaultMTU
 	}
 	b := &attServerBridge{
-		stack:     stack,
-		connID:    connID,
-		peerAddr:  formatBDAddr(peerBD),
-		peerBD:    peerBD,
-		peerType:  peerType,
-		closeFn:   closeFn,
-		mtu:       mtu,
-		cccdState: make(map[uint16]uint16),
+		stack:      stack,
+		connID:     connID,
+		peerAddr:   formatBDAddr(peerBD),
+		peerBD:     peerBD,
+		peerType:   peerType,
+		closeFn:    closeFn,
+		writeCmdCh: make(chan writeCmdOp, writeCmdQueueDepth),
+		mtu:        mtu,
+		cccdState:  make(map[uint16]uint16),
 	}
 	b.conn = newPDUConn(ble.MaxMTU, ble.DefaultMTU, formatBDAddr(stack.controllerBDAddr()), b.peerAddr, sendFn)
 	attDB := att.NewHandleDB(b.buildATTSpecs(db))
 	srv, _ := att.NewServer(attDB, b.conn)
 	srv.SetExchangeMTUHandler(b.handleExchangeMTU)
 	b.srv = srv
+	go b.runWriteCmdWorker()
 	go srv.Loop()
 	return b
 }
@@ -340,7 +351,44 @@ func (b *attServerBridge) makeReadHandler(handle uint16, isCCCD bool) ble.ReadHa
 	})
 }
 
+func (b *attServerBridge) runWriteCmdWorker() {
+	for {
+		select {
+		case <-b.conn.Disconnected():
+			return
+		case op := <-b.writeCmdCh:
+			if op.done != nil {
+				close(op.done)
+				continue
+			}
+			ctx, cancel := b.stack.rpcContext()
+			_, _ = b.stack.client.GattWrite(ctx, &bluetoothpb.GattWriteRequest{
+				SessionId:       b.stack.sessionID,
+				ConnId:          b.connID,
+				Handle:          uint32(op.handle),
+				Value:           op.value,
+				WithoutResponse: true,
+			})
+			cancel()
+		}
+	}
+}
+
+func (b *attServerBridge) flushWriteCmds() {
+	done := make(chan struct{})
+	select {
+	case b.writeCmdCh <- writeCmdOp{done: done}:
+	case <-b.conn.Disconnected():
+		return
+	}
+	select {
+	case <-done:
+	case <-b.conn.Disconnected():
+	}
+}
+
 func (b *attServerBridge) readAttribute(handle uint16, isCCCD, forceFetch bool) ([]byte, ble.ATTError) {
+	b.flushWriteCmds()
 	if !forceFetch {
 		b.mu.Lock()
 		if b.readCacheHdl == handle && b.readCacheVal != nil {
@@ -391,6 +439,22 @@ func (b *attServerBridge) makeWriteHandler(handle, charValHdl uint16, isCCCD boo
 }
 
 func (b *attServerBridge) writeAttribute(handle, charValHdl uint16, isCCCD bool, value []byte, withoutResponse bool) ble.ATTError {
+	b.mu.Lock()
+	if b.readCacheHdl == handle {
+		b.readCacheHdl = 0
+		b.readCacheVal = nil
+	}
+	b.mu.Unlock()
+
+	if withoutResponse && !isCCCD {
+		select {
+		case b.writeCmdCh <- writeCmdOp{handle: handle, value: append([]byte(nil), value...)}:
+		case <-b.conn.Disconnected():
+		}
+		return ble.ErrSuccess
+	}
+	b.flushWriteCmds()
+
 	ctx, cancel := b.stack.rpcContext()
 	defer cancel()
 

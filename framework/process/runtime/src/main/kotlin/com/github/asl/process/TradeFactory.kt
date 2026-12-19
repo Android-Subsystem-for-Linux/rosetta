@@ -18,6 +18,13 @@ interface TradeFactory<Arguments : Parcelable, Endpoint : Any> {
      */
     val persistentArguments: Arguments? get() = null
 
+    /**
+     * Non-null for an on-demand shared top-level trade: Boss does not start it at boot, and
+     * instead spawns a single top-level Employee named after [key] when an Employee requests it
+     * via [EmployeeHost.ensureSingleton].
+     */
+    val singletonArguments: Arguments? get() = null
+
     fun create(arguments: Arguments, environment: EmployeeEnvironment): Trade<Arguments, Endpoint>
 
     fun asClient(binder: IBinder): Endpoint

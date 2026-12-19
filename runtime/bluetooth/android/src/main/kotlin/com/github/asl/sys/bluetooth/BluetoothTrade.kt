@@ -23,9 +23,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
 /**
- * Persistent top-level Bluetooth bridge shared across containers. Exposes a single gRPC-over-UDS
- * endpoint at `<dataDir>/run/bluetooth/bt.sock` backed exclusively by public Android Bluetooth SDK
- * APIs so Sentry processes never touch Android Bluetooth binders directly.
+ * On-demand shared top-level Bluetooth bridge for containers declaring `dev.asl.bluetooth=true`.
+ * Exposes a single gRPC-over-UDS endpoint at `<dataDir>/run/bluetooth/bt.sock` backed exclusively
+ * by public Android Bluetooth SDK APIs so Sentry processes never touch Android Bluetooth binders.
  */
 class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     Trade<EmptyArgument, BluetoothControl>(arguments, environment) {
@@ -35,7 +35,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         override val key = KEY
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val persistentArguments = EmptyArgument
+        override val singletonArguments = EmptyArgument
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             BluetoothTrade(arguments, environment)
@@ -49,6 +49,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
 
     private class RunningServer(
         val server: Server,
+        val service: BluetoothGrpcService,
         val monitor: AdapterMonitor,
         val scanArbiter: ScanArbiter,
         val gattClient: GattClientManager,
@@ -94,6 +95,15 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         }
         if (!ready.complete(started)) {
             started.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override suspend fun trim() {
+        if (ready.isCompleted && !ready.isCancelled &&
+            ready.getCompleted().service.activeSessionCount() == 0
+        ) {
+            environment.terminate()
         }
     }
 
@@ -156,6 +166,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             .start()
         return RunningServer(
             server,
+            grpcService,
             monitor,
             scanArbiter,
             gattClient,

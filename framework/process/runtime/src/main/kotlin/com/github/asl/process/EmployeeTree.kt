@@ -58,6 +58,7 @@ class EmployeeTree(
     // Employees being stopped on request; their death removes the record instead of leaving one.
     private val reaping = mutableSetOf<EmployeeId>()
     private val keeping = mutableSetOf<TradeKey>()
+    private val singletonLocks = mutableMapOf<TradeKey, Mutex>()
     private val restarts = mutableMapOf<TradeKey, Duration>()
     private val started = mutableMapOf<TradeKey, TimeSource.Monotonic.ValueTimeMark>()
 
@@ -192,6 +193,33 @@ class EmployeeTree(
         }
     }
 
+    suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee {
+        val arguments = checkNotNull(factories.get(trade).singletonArguments) {
+            "Trade ${trade.value} does not declare singletonArguments"
+        }
+        val lock = mutex.withLock { singletonLocks.getOrPut(trade) { Mutex() } }
+        return lock.withLock {
+            val existing = store.named(trade.value)
+            if (existing != null) {
+                if (existing.state == ProcessState.READY) {
+                    val endpoint = employees.tradeEndpoint(existing.id)
+                    if (endpoint != null) {
+                        return@withLock SpawnedEmployee(
+                            employees.reference(existing.id),
+                            endpoint,
+                        )
+                    }
+                }
+                if (existing.state == ProcessState.DEAD) {
+                    store.retire(existing.id)
+                } else {
+                    stop(existing.id)
+                }
+            }
+            spawn(EmployeeRequest(trade, arguments, trade.value), null)
+        }
+    }
+
     suspend fun find(name: String): NamedEmployee? {
         val record = store.named(name) ?: return null
         return NamedEmployee(info(record), record.launch, employees.tradeEndpoint(record.id))
@@ -298,6 +326,9 @@ class EmployeeTree(
     inner class Host(private val owner: EmployeeId) : EmployeeHost {
         override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
             this@EmployeeTree.spawn(request, owner)
+
+        override suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee =
+            this@EmployeeTree.ensureSingleton(trade)
 
         override suspend fun stop(child: EmployeeId) {
             val record = store.get(child) ?: return

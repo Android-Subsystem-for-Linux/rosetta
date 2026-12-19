@@ -32,6 +32,7 @@ type mockBluetoothHost struct {
 	advData       []byte
 	syncedDB      *bluetoothpb.GattDatabase
 	gattValues    map[uint16][]byte
+	writeLog      []string
 	notifyState   map[uint16]uint16
 	readErrCode   map[uint16]uint32
 	uuidsByPeer   map[string][]string
@@ -113,6 +114,9 @@ func (m *mockBluetoothHost) GattRead(_ stdctx.Context, req *bluetoothpb.GattRead
 func (m *mockBluetoothHost) GattWrite(_ stdctx.Context, req *bluetoothpb.GattWriteRequest) (*bluetoothpb.GattStatusResponse, error) {
 	m.mu.Lock()
 	m.gattValues[uint16(req.GetHandle())] = append([]byte(nil), req.GetValue()...)
+	if req.GetWithoutResponse() {
+		m.writeLog = append(m.writeLog, string(req.GetValue()))
+	}
 	m.mu.Unlock()
 	return &bluetoothpb.GattStatusResponse{AttStatus: uint32(ble.ErrSuccess)}, nil
 }
@@ -419,6 +423,27 @@ func TestATTServerFullLifecycle(t *testing.T) {
 	if len(notif) != 4 || notif[0] != att.HandleValueNotificationCode ||
 		binary.LittleEndian.Uint16(notif[1:3]) != 0x0003 || notif[3] != 0x64 {
 		t.Fatalf("notification PDU = %x", notif)
+	}
+
+	// 7. Pipelined WriteCommands preserve strict FIFO order and flush before ReadRequest.
+	wantSeq := []string{"p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"}
+	for _, pkt := range wantSeq {
+		bridge.handlePDU(append([]byte{att.WriteCommandCode, 0x03, 0x00}, pkt...))
+	}
+	readAfter := send([]byte{att.ReadRequestCode, 0x03, 0x00})
+	if len(readAfter) != 3 || readAfter[0] != att.ReadResponseCode || string(readAfter[1:]) != "p7" {
+		t.Fatalf("Read after pipelined WriteCommands = %x (%q), want p7", readAfter, string(readAfter[1:]))
+	}
+	host.mu.Lock()
+	gotLog := append([]string(nil), host.writeLog...)
+	host.mu.Unlock()
+	if len(gotLog) != len(wantSeq) {
+		t.Fatalf("WriteCommand log = %v, want %v", gotLog, wantSeq)
+	}
+	for i := range wantSeq {
+		if gotLog[i] != wantSeq[i] {
+			t.Fatalf("WriteCommand[%d] = %q, want %q (all=%v)", i, gotLog[i], wantSeq[i], gotLog)
+		}
 	}
 }
 

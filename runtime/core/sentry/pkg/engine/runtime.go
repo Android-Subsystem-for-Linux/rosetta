@@ -180,7 +180,7 @@ const (
 //   - dev.asl.tpm=true: prepares the per-container TpmTrade socket directory
 //     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
 //     dev.asl.tpm.name selects a named persistent TPM state);
-//   - dev.asl.bluetooth=true: ensures the persistent BluetoothTrade socket
+//   - dev.asl.bluetooth=true: ensures the shared BluetoothTrade socket
 //     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
 //     /sys/class/bluetooth/hci0 controller.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {

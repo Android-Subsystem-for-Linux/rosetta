@@ -29,11 +29,13 @@ import io.grpc.Status
 import io.grpc.StatusException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 
 /**
  * gRPC service implementing `asl.bluetooth.BluetoothHost`. Binds every container's resource
@@ -51,22 +53,40 @@ internal class BluetoothGrpcService(
     private val streamBridge: SocketStreamBridge?,
     private val onSessionClosed: (String) -> Unit = {},
 ) : BluetoothHostGrpcKt.BluetoothHostCoroutineImplBase() {
-    private val activeSessions = ConcurrentHashMap<String, Channel<HostEvent>>()
+    private class SessionChannels {
+        val critical = Channel<HostEvent>(CRITICAL_BUFFER_CAPACITY)
+        val scans = Channel<HostEvent>(
+            capacity = SCAN_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
 
-    fun broadcastEvent(event: HostEvent) = activeSessions.values.forEach { it.trySend(event) }
+        fun offer(event: HostEvent) {
+            val target = if (event.kindCase == HostEvent.KindCase.DEVICE_FOUND) scans else critical
+            target.trySend(event)
+        }
+
+        fun close() {
+            critical.close()
+            scans.close()
+        }
+    }
+
+    private val activeSessions = ConcurrentHashMap<String, SessionChannels>()
+
+    fun broadcastEvent(event: HostEvent) = activeSessions.values.forEach { it.offer(event) }
 
     fun sendToSession(sessionId: String, event: HostEvent) {
-        activeSessions[sessionId]?.trySend(event)
+        activeSessions[sessionId]?.offer(event)
     }
 
     fun activeSessionCount(): Int = activeSessions.size
 
     override fun session(requests: Flow<ClientSignal>): Flow<HostEvent> = channelFlow {
         var sessionId: String? = null
-        val events = Channel<HostEvent>(EVENT_BUFFER_CAPACITY)
+        val events = SessionChannels()
         try {
             coroutineScope {
-                val sender = launch { for (ev in events) send(ev) }
+                val sender = launch { drainEvents(events, ::send) }
                 try {
                     requests.collect { signal ->
                         if (signal.kindCase == ClientSignal.KindCase.HELLO && sessionId == null) {
@@ -76,7 +96,7 @@ internal class BluetoothGrpcService(
                             }
                             sessionId = id
                             activeSessions[id] = events
-                            events.trySend(
+                            events.offer(
                                 HostEvent.newBuilder().setAdapterChanged(adapterSnapshot()).build(),
                             )
                         }
@@ -92,6 +112,37 @@ internal class BluetoothGrpcService(
                 cleanupSession(closedId)
             }
             events.close()
+        }
+    }
+
+    private suspend fun drainEvents(channels: SessionChannels, emit: suspend (HostEvent) -> Unit) {
+        var criticalOpen = true
+        var scansOpen = true
+        while (criticalOpen || scansOpen) {
+            if (criticalOpen) {
+                val immediate = channels.critical.tryReceive()
+                if (immediate.isSuccess) {
+                    emit(immediate.getOrThrow())
+                    continue
+                }
+                if (immediate.isClosed) criticalOpen = false
+            }
+            if (!criticalOpen && !scansOpen) break
+            val next = select<HostEvent?> {
+                if (criticalOpen) {
+                    channels.critical.onReceiveCatching { result ->
+                        if (result.isClosed) criticalOpen = false
+                        result.getOrNull()
+                    }
+                }
+                if (scansOpen) {
+                    channels.scans.onReceiveCatching { result ->
+                        if (result.isClosed) scansOpen = false
+                        result.getOrNull()
+                    }
+                }
+            }
+            if (next != null) emit(next)
         }
     }
 
@@ -201,6 +252,7 @@ internal class BluetoothGrpcService(
     }
 
     companion object {
-        private const val EVENT_BUFFER_CAPACITY = 64
+        private const val CRITICAL_BUFFER_CAPACITY = 512
+        private const val SCAN_BUFFER_CAPACITY = 128
     }
 }

@@ -137,7 +137,7 @@ internal class SocketStreamBridge(
         var opened: OpenedStream? = null
         try {
             coroutineScope {
-                launch {
+                launch(Dispatchers.IO) {
                     val readerJob = coroutineContext.job
                     try {
                         requests.collect { chunk ->
@@ -171,12 +171,8 @@ internal class SocketStreamBridge(
                                         Status.FAILED_PRECONDITION,
                                         "Missing $headerName header",
                                     )
-                                    val bytes = chunk.data.toByteArray()
-                                    if (bytes.isNotEmpty()) {
-                                        withContext(Dispatchers.IO) {
-                                            active.outputStream.write(bytes)
-                                            active.outputStream.flush()
-                                        }
+                                    if (!chunk.data.isEmpty) {
+                                        chunk.data.writeTo(active.outputStream)
                                     }
                                 }
 

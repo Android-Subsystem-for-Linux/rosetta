@@ -185,6 +185,12 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 tpmEmployeeId = spawned.id
                 children.retainAuxiliary(spawned.employee)
             }
+            if (resolveBluetoothEnabled(arguments.specJson)) {
+                val bluetoothFactory = checkNotNull(
+                    environment.trades.find(BLUETOOTH_TRADE),
+                ) { "Bluetooth trade unavailable for dev.asl.bluetooth=true" }
+                bossHost.ensureSingleton(bluetoothFactory.key)
+            }
             Seq.setContext(applicationContext)
             val runtime = sentryBoot(
                 arguments.containerId,
@@ -276,8 +282,10 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.asl.display.vulkan-driver"
         internal const val TPM_ANNOTATION = "dev.asl.tpm"
         internal const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
+        internal const val BLUETOOTH_ANNOTATION = "dev.asl.bluetooth"
         private val DISPLAY_TRADE = TradeKey("display")
         private val TPM_TRADE = TradeKey("tpm")
+        private val BLUETOOTH_TRADE = TradeKey("bluetooth")
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         internal fun resolveDisplayArgument(
@@ -309,6 +317,11 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 return null
             }
             return TpmArguments(containerId, stateName)
+        }
+
+        internal fun resolveBluetoothEnabled(specJson: String): Boolean {
+            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
+            return spec.annotations?.get(BLUETOOTH_ANNOTATION) == "true"
         }
     }
 }

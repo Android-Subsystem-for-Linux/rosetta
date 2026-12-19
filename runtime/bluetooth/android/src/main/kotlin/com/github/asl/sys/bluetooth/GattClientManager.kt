@@ -23,6 +23,9 @@ import com.google.protobuf.ByteString
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
 import no.nordicsemi.android.ble.BleManager
 import no.nordicsemi.android.ble.exception.BluetoothDisabledException
 import no.nordicsemi.android.ble.exception.DeviceDisconnectedException
@@ -122,6 +125,7 @@ internal class GattClientManager(
     ) : BleManager(context) {
         private val characteristicsByHandle = ConcurrentHashMap<Int, BluetoothGattCharacteristic>()
         private val descriptorsByHandle = ConcurrentHashMap<Int, BluetoothGattDescriptor>()
+        private val writeCmdPermits = Semaphore(WRITE_CMD_WINDOW)
 
         @Volatile
         private var discoveredDb: GattDatabase = GattDatabase.getDefaultInstance()
@@ -230,19 +234,52 @@ internal class GattClientManager(
             val ch = characteristicsByHandle[handle]
             val desc = descriptorsByHandle[handle]
             if (ch == null && desc == null) return ATT_ERR_INVALID_HANDLE
+            if (ch != null && withoutResponse) {
+                return enqueueWriteCommand(ch, value)
+            }
             return try {
                 if (ch != null) {
-                    val writeType = if (withoutResponse) {
-                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    } else {
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    }
-                    writeCharacteristic(ch, value, writeType).suspend()
+                    writeCharacteristic(
+                        ch,
+                        value,
+                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                    ).suspend()
                 } else {
                     writeDescriptor(desc, value).suspend()
                 }
                 ATT_SUCCESS
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Throwable) {
+                mapExceptionToAttStatus(error)
+            }
+        }
+
+        private suspend fun enqueueWriteCommand(
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ): Int {
+            writeCmdPermits.acquire()
+            val released = AtomicBoolean(false)
+            val release = { if (released.compareAndSet(false, true)) writeCmdPermits.release() }
+            return try {
+                writeCharacteristic(
+                    characteristic,
+                    value,
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                )
+                    .fail { _, status ->
+                        Log.w(BluetoothTrade.TAG, "BLE WriteCommand failed status=$status")
+                    }
+                    .invalid { release() }
+                    .then { _ -> release() }
+                    .enqueue()
+                ATT_SUCCESS
+            } catch (cancel: CancellationException) {
+                release()
+                throw cancel
+            } catch (error: Throwable) {
+                release()
                 mapExceptionToAttStatus(error)
             }
         }
@@ -341,6 +378,7 @@ internal class GattClientManager(
         private const val DEFAULT_MTU = 23
         private const val MAX_MTU = 517
         private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val WRITE_CMD_WINDOW = 16
 
         internal fun mapExceptionToAttStatus(error: Throwable): Int = when (error) {
             is SecurityException -> {
