@@ -1,0 +1,94 @@
+LIBBLUEZ_SHARED_1.0 {
+global:
+    bluez_reactor_init;
+    bluez_reactor_run;
+    bluez_reactor_stop;
+    bluez_reactor_post;
+
+    bt_uuid16_create;
+    bt_uuid32_create;
+    bt_uuid128_create;
+    bt_uuid_cmp;
+    bt_uuid_len;
+    bt_uuid_to_uuid128;
+    bt_uuid_to_le;
+    bt_uuid_to_string;
+
+    bt_att_new;
+    bt_att_ref;
+    bt_att_unref;
+    bt_att_set_close_on_unref;
+    bt_att_get_fd;
+    bt_att_get_mtu;
+    bt_att_set_mtu;
+    bt_att_send;
+    bt_att_chan_send;
+    bt_att_chan_send_error_rsp;
+    bt_att_register;
+    bt_att_unregister;
+    bt_att_register_disconnect;
+    bt_att_unregister_disconnect;
+    bt_att_register_exchange;
+    bt_att_unregister_exchange;
+    bt_att_unregister_all;
+    bt_att_cancel_all;
+    bt_att_ecode2str;
+
+    gatt_db_new;
+    gatt_db_ref;
+    gatt_db_unref;
+    gatt_db_clear;
+    gatt_db_isempty;
+    gatt_db_insert_service;
+    gatt_db_add_service;
+    gatt_db_remove_service;
+    gatt_db_service_insert_characteristic;
+    gatt_db_service_add_characteristic;
+    gatt_db_service_insert_descriptor;
+    gatt_db_service_add_descriptor;
+    gatt_db_service_set_active;
+    gatt_db_foreach_service;
+    gatt_db_service_foreach_char;
+    gatt_db_service_foreach_desc;
+    gatt_db_get_attribute;
+    gatt_db_attribute_get_type;
+    gatt_db_attribute_get_handle;
+    gatt_db_attribute_get_service_data;
+    gatt_db_attribute_get_char_data;
+    gatt_db_attribute_get_permissions;
+    gatt_db_attribute_read_result;
+    gatt_db_attribute_write_result;
+
+    bt_gatt_server_new;
+    bt_gatt_server_ref;
+    bt_gatt_server_unref;
+    bt_gatt_server_get_mtu;
+    bt_gatt_server_get_att;
+    bt_gatt_server_set_permissions;
+    bt_gatt_server_send_notification;
+    bt_gatt_server_send_indication;
+
+    bt_gatt_client_new;
+    bt_gatt_client_ref;
+    bt_gatt_client_unref;
+    bt_gatt_client_is_ready;
+    bt_gatt_client_ready_register;
+    bt_gatt_client_ready_unregister;
+    bt_gatt_client_set_service_changed;
+    bt_gatt_client_get_mtu;
+    bt_gatt_client_get_att;
+    bt_gatt_client_get_db;
+    bt_gatt_client_cancel;
+    bt_gatt_client_cancel_all;
+    bt_gatt_client_read_value;
+    bt_gatt_client_read_long_value;
+    bt_gatt_client_write_without_response;
+    bt_gatt_client_write_value;
+    bt_gatt_client_write_long_value;
+    bt_gatt_client_prepare_write;
+    bt_gatt_client_write_execute;
+    bt_gatt_client_register_notify;
+    bt_gatt_client_unregister_notify;
+local:
+    *;
+};

@@ -301,6 +301,7 @@ _NATIVE_LIBS = {
     "//framework/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
     "//framework/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//framework/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+    "//framework/bluez:libbluez_shared_so": "arm64-v8a/libbluez_shared.so",
     "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl.foundation.so",
     "//framework/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
     "//framework/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
@@ -315,6 +316,7 @@ _NATIVE_LIBS = {
     "//framework/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
     "//framework/zstd:libzstd_so": "arm64-v8a/libzstd.so",
     "//runtime/audio/native:libasl_audio_so": "arm64-v8a/libasl.audio.so",
+    "//runtime/bluetooth/native:libasl_bluetooth_so": "arm64-v8a/libasl.bluetooth.so",
     "//runtime/camera/native:libasl_camera_so": "arm64-v8a/libasl.camera.so",
     "//runtime/codec/native:libasl_codec_so": "arm64-v8a/libasl.codec.so",
     "//runtime/display/client/native:libasl_display_client_so": "arm64-v8a/libasl.display.client.so",
@@ -353,6 +355,7 @@ _STORED_ASSET_FILES = {
 
 _COMPRESSED_ASSET_FILES = {
     "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
+    "@bluez//:COPYING.LIB": "licenses/bluetooth/BlueZ-LGPL-2.1.txt",
     "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",

@@ -2,18 +2,13 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 _BLUETOOTH_SRCS = [
     "address.go",
-    "att_client.go",
-    "att_server.go",
+    "bt_listen.go",
+    "bt_socket.go",
+    "bt_sockopt.go",
     "hci_socket.go",
-    "l2cap.go",
-    "mgmt.go",
-    "mgmt_wire.go",
     "provider.go",
-    "rfcomm.go",
-    "sdp.go",
     "socket_base.go",
     "stack.go",
-    "stream_socket.go",
     "sysfs.go",
 ]
 
@@ -28,11 +23,8 @@ go_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
-        "//runtime/core/sentry/api:bluetooth",
         "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
-        "@com_github_go_ble_ble//:ble",
-        "@com_github_go_ble_ble//linux/att",
-        "@com_github_go_ble_ble//linux/gatt",
+        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
@@ -53,9 +45,6 @@ go_library(
         "@dev_gvisor_gvisor//pkg/syserr",
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_grpc//backoff",
-        "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -66,6 +55,10 @@ go_test(
         "bluetooth_test.go",
         "self_heal_test.go",
     ],
+    data = select({
+        "@platforms//os:linux": ["//runtime/bluetooth/native:bt_interop_server"],
+        "//conditions:default": [],
+    }),
     embed = [":bluetooth"],
     target_compatible_with = select({
         "@platforms//os:linux": [],
@@ -73,13 +66,10 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
-        "//runtime/core/sentry/api:bluetooth",
-        "@com_github_go_ble_ble//:ble",
-        "@com_github_go_ble_ble//linux/att",
         "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_protobuf//types/known/emptypb",
+        "@dev_gvisor_gvisor//pkg/syserr",
         "@org_golang_x_sys//unix",
     ],
 )

@@ -7,8 +7,6 @@ package(default_visibility = ["//visibility:public"])
 go_proto_gen(
     name = "generated_protos",
     outs = [
-        "asl/bluetooth/bluetooth.pb.go",
-        "asl/bluetooth/bluetooth_grpc.pb.go",
         "asl/devtools/edge.pb.go",
         "asl/devtools/edge_grpc.pb.go",
         "asl/hosted/bindings.pb.go",
@@ -18,29 +16,11 @@ go_proto_gen(
     ],
     import_root = "contracts/proto",
     protos = [
-        "//contracts/proto:asl/bluetooth/bluetooth.proto",
         "//contracts/proto:asl/devtools/edge.proto",
         "//contracts/proto:asl/hosted/bindings.proto",
         "//contracts/proto:asl/hosted/executor.proto",
         "//contracts/proto:asl/hosted/stream.proto",
         "//contracts/proto:asl/hosted/trace.proto",
-    ],
-)
-
-go_library(
-    name = "bluetooth",
-    srcs = [
-        "asl/bluetooth/bluetooth.pb.go",
-        "asl/bluetooth/bluetooth_grpc.pb.go",
-    ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth",
-    deps = [
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//status",
-        "@org_golang_google_protobuf//reflect/protoreflect",
-        "@org_golang_google_protobuf//runtime/protoimpl",
-        "@org_golang_google_protobuf//types/known/emptypb",
     ],
 )
 

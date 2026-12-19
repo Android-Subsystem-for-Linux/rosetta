@@ -24,7 +24,6 @@ flowchart TB
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 | `$ORIGIN` 配置与 32 MiB 可写 GLSL 缓存分离、隐藏 EGL + GLX 1.0–1.4 桩、GLSL/SPIRV-Cross 兼容与 `GL_EXT_framebuffer_object`、热路径冗余同步查询消除、`GL_KHR_no_error` 与 `GL_ARB_buffer_storage` 门控、原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 21 | Android Vulkan 1.1/驱动注入/AHB 共享、隔离原生 EGL 共享组、Mesa `glcpp` 与 Adreno 降级、`virtio-gpu-asg` 2 MiB 合批与对称 `eventfd` 唤醒、真 `sync_file` Out-Fence、压缩纹理直通、RGBA8 AHB 池与异步外部 YUV 围栏、端到端 GLES 3.2 与 `GL_EXT_buffer_storage`/`GL_KHR_no_error` 及客体本地符号绑定 |
 | `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 7 | Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj、ASG ARM64 `yield`/500 µs 纯用户态自旋/写合批与持久 `eventfd` 唤醒、外部围栏同步重置门控与真 `sync_file` Out-Fence |
-| `3rdparty/ble` | `go-ble/ble`（`8c5522f`） | 3 | 核心 `ble`/`linux/att`/`linux/gatt` 零外部依赖剥离、ATT 服务端/客户端协议缺陷修复与保留显式句柄表 `NewHandleDB`、单元测试覆盖 |
 
 ---
 
@@ -94,7 +93,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 ---
 
-## 图形栈与蓝牙子模块补丁
+## 图形栈子模块补丁
 
 ### `3rdparty/mobileglues`
 
@@ -124,14 +123,6 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 | `gfxstream/guest: replace ASG sched_yield backoff with bounded userspace spin` | 500 µs 纯用户态自旋 + 指数退避，消除 gVisor `sched_yield` 风暴 |
 | `gfxstream/vulkan: export real host sync_file FDs via GFXSTREAM_ACQUIRE_SYNC` | 经宿主 `vkGetFenceFdKHR` + `GFXSTREAM_ACQUIRE_SYNC(kShareableOut)` 导出真内核 `sync_file` |
 | `gfxstream/asg: batch Type-1 writes, deduplicate host pings, and wait on host-to-guest eventfd` | 小包写合批、1 MiB 大包分块、`SEQ_CST` CAS 去重 ping 及 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 阻塞等待 |
-
-### `3rdparty/ble`
-
-| 提交 | 内容与原因（共 3 项） |
-|---|---|
-| `ble,linux/att: drop logxi and pkg/errors from core ble and att packages` | 移除 `ble`/`linux/att`/`linux/gatt` 中未维护日志与错误依赖，实现零第三方 Go 依赖 |
-| `linux/att,linux/gatt: fix ATT protocol bugs and add handle-preserving DB` | `MaxMTU = 517`、0 字节 `WriteCommand` 与 `WithoutResponse()`、`att.NewHandleDB` 显式稀疏句柄表与 CCCD 处理器；修复 `ReadByGroup`/`ReadBlob`/`FindByTypeValue`/Prepared Write 越界与并发加锁、`att.Client` MTU/退出唤醒及 `gatt.Client` uint16 回绕 |
-| `linux/att: add unit tests for server, handle DB, and client fixes` | 补齐 `-race` 单元测试覆盖上述修复 |
 
 ### Arcane 构建
 

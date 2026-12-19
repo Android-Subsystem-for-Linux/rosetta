@@ -10,16 +10,13 @@ import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.ParcelUuid
 import android.util.Log
-import com.github.asl.proto.bluetooth.AdvertisingRequest
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.Locale
-import java.util.UUID
+import com.github.asl.sys.bluetooth.bindings.NativeAdvertiseData
+import com.github.asl.sys.bluetooth.bindings.NativeAdvertisingParams
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages BLE peripheral advertising sets via Android's public [BluetoothLeAdvertiser] API,
- * tracking ownership per container session and parsing standard BLE AD TLV payloads.
+ * consuming pre-parsed [NativeAdvertiseData] produced by `libasl.bluetooth.so`.
  */
 internal class BleAdvertisingManager(
     private val context: Context,
@@ -30,13 +27,14 @@ internal class BleAdvertisingManager(
     private val advCallbacks = ConcurrentHashMap<AdvKey, AdvertisingSetCallback>()
 
     @SuppressLint("MissingPermission") // Guarded via permittedAdvertiser().
-    fun setAdvertising(request: AdvertisingRequest): Boolean {
+    fun setAdvertising(sessionId: String, params: NativeAdvertisingParams): Boolean {
         val advertiser = permittedAdvertiser() ?: return false
-        val key = AdvKey(request.sessionId, request.instance)
+        val instance = params.instance.toInt()
+        val key = AdvKey(sessionId, instance)
 
-        if (!request.enabled) {
-            if (request.instance == 0) {
-                releaseSession(request.sessionId)
+        if (!params.enabled) {
+            if (instance == 0) {
+                releaseSession(sessionId)
             } else {
                 advCallbacks.remove(key)?.let { stopSet(advertiser, it) }
             }
@@ -44,15 +42,13 @@ internal class BleAdvertisingManager(
         }
 
         advCallbacks.remove(key)?.let { stopSet(advertiser, it) }
-        val params = AdvertisingSetParameters.Builder()
+        val advParams = AdvertisingSetParameters.Builder()
             .setLegacyMode(true)
-            .setConnectable(request.connectable)
-            .setScannable(request.scannable || request.connectable)
+            .setConnectable(params.connectable)
+            .setScannable(params.scannable || params.connectable)
             .setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM)
             .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
             .build()
-        val advData = parseAdvertiseData(request.advData.toByteArray())
-        val scanRsp = parseAdvertiseData(request.scanRspData.toByteArray())
         val callback = object : AdvertisingSetCallback() {
             override fun onAdvertisingSetStarted(
                 advertisingSet: AdvertisingSet?,
@@ -65,11 +61,12 @@ internal class BleAdvertisingManager(
             }
         }
         return try {
-            val durationTicks = (request.timeoutSeconds * 100).coerceIn(0, MAX_DURATION_TICKS)
+            val durationTicks =
+                (params.timeoutSeconds.toInt() * 100).coerceIn(0, MAX_DURATION_TICKS)
             advertiser.startAdvertisingSet(
-                params,
-                advData,
-                scanRsp,
+                advParams,
+                toAdvertiseData(params.advData),
+                toAdvertiseData(params.scanRspData),
                 null,
                 null,
                 durationTicks,
@@ -113,82 +110,27 @@ internal class BleAdvertisingManager(
         runCatching { advertiser.stopAdvertisingSet(callback) }.onFailure {}
     }
 
-    companion object {
-        private const val BT_BASE_SUFFIX = "-0000-1000-8000-00805f9b34fb"
-        private const val MAX_DURATION_TICKS = 65_535
+    private companion object {
+        const val MAX_DURATION_TICKS = 65_535
 
-        /** Parses standard BLE AD structures into an Android [AdvertiseData] payload. */
-        fun parseAdvertiseData(raw: ByteArray): AdvertiseData {
+        fun toAdvertiseData(src: NativeAdvertiseData): AdvertiseData {
             val builder = AdvertiseData.Builder()
-            var offset = 0
-            while (offset < raw.size) {
-                val len = raw[offset].toInt() and 0xFF
-                if (len == 0 || offset + 1 + len > raw.size) break
-                val type = raw[offset + 1].toInt() and 0xFF
-                val dataStart = offset + 2
-                val dataLen = len - 1
-                when (type) {
-                    0x02, 0x03 -> addUuid16s(builder, raw, dataStart, dataLen)
-
-                    0x06, 0x07 -> addUuid128s(builder, raw, dataStart, dataLen)
-
-                    0x08, 0x09 -> builder.setIncludeDeviceName(true)
-
-                    0x0A -> builder.setIncludeTxPowerLevel(true)
-
-                    0x16 -> if (dataLen >= 2) {
-                        val uuid = uuid16(readLeU16(raw, dataStart))
-                        builder.addServiceData(
-                            uuid,
-                            raw.copyOfRange(dataStart + 2, dataStart + dataLen),
-                        )
-                    }
-
-                    0xFF -> if (dataLen >= 2) {
-                        val mfgId = readLeU16(raw, dataStart)
-                        builder.addManufacturerData(
-                            mfgId,
-                            raw.copyOfRange(dataStart + 2, dataStart + dataLen),
-                        )
-                    }
+                .setIncludeDeviceName(src.includeDeviceName)
+                .setIncludeTxPowerLevel(src.includeTxPower)
+            for (uuid in src.serviceUuids) {
+                runCatching { ParcelUuid.fromString(uuid) }.getOrNull()?.let {
+                    builder.addServiceUuid(it)
                 }
-                offset += 1 + len
+            }
+            for (entry in src.serviceData) {
+                runCatching { ParcelUuid.fromString(entry.uuid) }.getOrNull()?.let {
+                    builder.addServiceData(it, entry.data)
+                }
+            }
+            for (entry in src.manufacturerData) {
+                builder.addManufacturerData(entry.manufacturerId.toInt(), entry.data)
             }
             return builder.build()
         }
-
-        private fun addUuid16s(
-            builder: AdvertiseData.Builder,
-            raw: ByteArray,
-            start: Int,
-            len: Int,
-        ) {
-            var pos = 0
-            while (pos + 2 <= len) {
-                builder.addServiceUuid(uuid16(readLeU16(raw, start + pos)))
-                pos += 2
-            }
-        }
-
-        private fun addUuid128s(
-            builder: AdvertiseData.Builder,
-            raw: ByteArray,
-            start: Int,
-            len: Int,
-        ) {
-            var pos = 0
-            while (pos + 16 <= len) {
-                val be = ByteArray(16) { idx -> raw[start + pos + 15 - idx] }
-                val bb = ByteBuffer.wrap(be).order(ByteOrder.BIG_ENDIAN)
-                builder.addServiceUuid(ParcelUuid(UUID(bb.long, bb.long)))
-                pos += 16
-            }
-        }
-
-        private fun readLeU16(raw: ByteArray, offset: Int): Int =
-            ((raw[offset + 1].toInt() and 0xFF) shl 8) or (raw[offset].toInt() and 0xFF)
-
-        private fun uuid16(value: Int): ParcelUuid =
-            ParcelUuid.fromString("0000%04x$BT_BASE_SUFFIX".format(Locale.US, value))
     }
 }

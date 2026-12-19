@@ -3,9 +3,12 @@
 package bluetooth
 
 import (
+	"bytes"
+	stdctx "context"
 	"encoding/binary"
 	"sync"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -33,12 +36,13 @@ const (
 	hciOptFilter    = 2
 	hciOptTimeStamp = 3
 
-	hciFlagUp      = 1 << 0
-	hciFlagRunning = 1 << 2
-	hciBusVirtual  = 5
-
-	hciDevInfoSize = 92
-	maxMGMTFrame   = 64 << 10
+	hciFlagUp       = 1 << 0
+	hciFlagRunning  = 1 << 2
+	hciBusVirtual   = 5
+	hciDevInfoSize  = 92
+	hciConnInfoSize = 16
+	hciLinkACL      = 0x01
+	hciLinkLE       = 0x80
 )
 
 type hciSocket struct {
@@ -46,11 +50,13 @@ type hciSocket struct {
 
 	mu      sync.Mutex
 	bound   bool
+	closed  bool
 	devID   uint16
 	channel uint16
 	filter  []byte
 	dataDir int32
 	ts      int32
+	host    *hostdev.SeqpacketClient
 }
 
 var _ socket.Socket = (*hciSocket)(nil)
@@ -69,7 +75,15 @@ func newHCISocket(t *kernel.Task, stack *Stack, stype linux.SockType) (*vfs.File
 }
 
 func (s *hciSocket) Release(ctx context.Context) {
-	s.stack.unregisterMGMT(s)
+	s.mu.Lock()
+	s.closed = true
+	host := s.host
+	s.host = nil
+	s.mu.Unlock()
+
+	if host != nil {
+		host.Close()
+	}
 	if t := kernel.TaskFromContext(ctx); t != nil {
 		t.Kernel().DeleteSocket(&s.vfsfd)
 	}
@@ -105,9 +119,62 @@ func (s *hciSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
 	s.mu.Unlock()
 
 	if sa.Channel == linux.HCI_CHANNEL_CONTROL {
-		s.stack.registerMGMT(s)
+		if _, err := s.ensureHostMgmt(); err != nil {
+			s.mu.Lock()
+			s.bound = false
+			s.mu.Unlock()
+			return err
+		}
 	}
 	return nil
+}
+
+func (s *hciSocket) ensureHostMgmt() (*hostdev.SeqpacketClient, *syserr.Error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, syserr.ErrBadFD
+	}
+	if s.host != nil && !s.host.Closed() {
+		h := s.host
+		s.mu.Unlock()
+		return h, nil
+	}
+	stale := s.host
+	s.host = nil
+	s.mu.Unlock()
+	if stale != nil {
+		stale.Close()
+	}
+
+	ctx, cancel := stdctx.WithTimeout(s.stack.ctx, defaultRPCBudget)
+	defer cancel()
+	fd, serr := s.stack.openMgmt(ctx)
+	if serr != nil {
+		return nil, serr
+	}
+
+	kctx := s.stack.supervisorCtx()
+	client := hostdev.NewSeqpacketClient(fd, hostdev.SeqpacketConfig{
+		MaxRecvSize: btMaxPacketSize,
+		MaxRecvFDs:  1,
+		OnMessage: func(_ *hostdev.SeqpacketClient, pkt []byte, fds []int) {
+			hostdev.CloseFDs(fds)
+			if len(pkt) > 0 {
+				s.enqueuePacket(kctx, bytes.Clone(pkt))
+			}
+		},
+	})
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		client.Close()
+		return nil, syserr.ErrBadFD
+	}
+	s.host = client
+	s.mu.Unlock()
+	return client, nil
 }
 
 func (*hciSocket) Connect(*kernel.Task, []byte, bool) *syserr.Error {
@@ -215,13 +282,23 @@ func (s *hciSocket) sendPayload(ctx context.Context, src usermem.IOSequence) (in
 	}
 	switch channel {
 	case linux.HCI_CHANNEL_CONTROL:
-		payload, err := copyInPayload(ctx, src, maxMGMTFrame)
+		payload, err := copyInPayload(ctx, src, btMaxPacketSize)
 		if err != nil {
 			return 0, err
 		}
-		reply := s.stack.handleMGMTCommand(payload)
-		if len(reply) > 0 {
-			s.enqueuePacket(ctx, reply)
+		host, err := s.ensureHostMgmt()
+		if err != nil {
+			return 0, err
+		}
+		if sendErr := host.Send(payload); sendErr != nil {
+			host.Close()
+			host, err = s.ensureHostMgmt()
+			if err != nil {
+				return 0, err
+			}
+			if sendErr = host.Send(payload); sendErr != nil {
+				return 0, syserr.ErrBrokenPipe
+			}
 		}
 		return len(payload), nil
 	case linux.HCI_CHANNEL_RAW, linux.HCI_CHANNEL_USER:
@@ -253,12 +330,12 @@ func (s *hciSocket) Ioctl(ctx context.Context, uio usermem.IO, _ uintptr, args a
 		return 0, s.ioctlGetDevInfo(ctx, uio, arg)
 	case hciIoctlGetConnList:
 		return 0, s.ioctlGetConnList(ctx, uio, arg)
-	case hciIoctlDevUp, hciIoctlDevDown, hciIoctlDevReset:
-		info := s.stack.refreshAdapter()
-		if cmd == hciIoctlDevUp && info != nil && info.GetPowered() && info.GetPermissionGranted() {
-			return 0, nil
-		}
-		return 0, linuxerr.ERFKILL
+	case hciIoctlDevUp:
+		return 0, s.stack.hciDevCtl(btHciCtlUp)
+	case hciIoctlDevDown:
+		return 0, s.stack.hciDevCtl(btHciCtlDown)
+	case hciIoctlDevReset:
+		return 0, s.stack.hciDevCtl(btHciCtlReset)
 	default:
 		return 0, linuxerr.ENOTTY
 	}
@@ -269,18 +346,17 @@ func (s *hciSocket) ioctlGetDevList(ctx context.Context, uio usermem.IO, ptr hos
 	if _, err := uio.CopyIn(ctx, ptr, hdr[:], usermem.IOOpts{}); err != nil {
 		return err
 	}
-	reqNum := binary.LittleEndian.Uint16(hdr[0:2])
-	if reqNum == 0 {
+	if binary.LittleEndian.Uint16(hdr[0:2]) == 0 {
 		return linuxerr.EINVAL
 	}
-	info := s.stack.refreshAdapter()
+	snap := s.stack.refreshAdapter()
 	var opt uint32
-	if info != nil && info.GetPowered() && info.GetPermissionGranted() {
+	if snap.poweredAndPermitted() {
 		opt = hciFlagUp | hciFlagRunning
 	}
 	var resp [12]byte
 	binary.LittleEndian.PutUint16(resp[0:2], 1)
-	binary.LittleEndian.PutUint16(resp[4:6], 0) // dev_id = hci0
+	binary.LittleEndian.PutUint16(resp[4:6], 0)
 	binary.LittleEndian.PutUint32(resp[8:12], opt)
 	_, err := uio.CopyOut(ctx, ptr, resp[:], usermem.IOOpts{})
 	return err
@@ -294,19 +370,19 @@ func (s *hciSocket) ioctlGetDevInfo(ctx context.Context, uio usermem.IO, ptr hos
 	if binary.LittleEndian.Uint16(idBuf[:]) != 0 {
 		return linuxerr.ENODEV
 	}
-	info := s.stack.refreshAdapter()
+	snap := s.stack.refreshAdapter()
 	addr := s.stack.controllerBDAddr()
 
 	var di [hciDevInfoSize]byte
 	binary.LittleEndian.PutUint16(di[0:2], 0)
 	copy(di[2:10], "hci0")
 	copy(di[10:16], addr[:])
-	if info != nil && info.GetPowered() && info.GetPermissionGranted() {
+	if snap.poweredAndPermitted() {
 		binary.LittleEndian.PutUint32(di[16:20], hciFlagUp|hciFlagRunning)
 	}
 	di[20] = hciBusVirtual
 	// Report LE Supported + BR/EDR Supported feature bits so hciconfig displays dual-mode.
-	di[21+4] = 0x60 // LE Supported (Host) | Simultaneous LE + BR/EDR
+	di[21+4] = 0x60
 	binary.LittleEndian.PutUint16(di[44:46], 1021)
 	binary.LittleEndian.PutUint16(di[46:48], 8)
 	binary.LittleEndian.PutUint16(di[48:50], 64)
@@ -315,7 +391,7 @@ func (s *hciSocket) ioctlGetDevInfo(ctx context.Context, uio usermem.IO, ptr hos
 	return err
 }
 
-func (*hciSocket) ioctlGetConnList(ctx context.Context, uio usermem.IO, ptr hostarch.Addr) error {
+func (s *hciSocket) ioctlGetConnList(ctx context.Context, uio usermem.IO, ptr hostarch.Addr) error {
 	var hdr [4]byte
 	if _, err := uio.CopyIn(ctx, ptr, hdr[:], usermem.IOOpts{}); err != nil {
 		return err
@@ -323,7 +399,26 @@ func (*hciSocket) ioctlGetConnList(ctx context.Context, uio usermem.IO, ptr host
 	if binary.LittleEndian.Uint16(hdr[0:2]) != 0 {
 		return linuxerr.ENODEV
 	}
-	binary.LittleEndian.PutUint16(hdr[2:4], 0)
-	_, err := uio.CopyOut(ctx, ptr, hdr[:], usermem.IOOpts{})
+	maxNum := int(binary.LittleEndian.Uint16(hdr[2:4]))
+	conns := s.stack.getConnList()
+	if len(conns) > maxNum {
+		conns = conns[:maxNum]
+	}
+	out := make([]byte, 4+len(conns)*hciConnInfoSize)
+	binary.LittleEndian.PutUint16(out[0:2], 0)
+	binary.LittleEndian.PutUint16(out[2:4], uint16(len(conns)))
+	for i, c := range conns {
+		off := 4 + i*hciConnInfoSize
+		binary.LittleEndian.PutUint16(out[off:off+2], uint16(i+1))
+		copy(out[off+2:off+8], c.bdaddr[:])
+		if c.linkType != 0 {
+			out[off+8] = hciLinkLE
+		} else {
+			out[off+8] = hciLinkACL
+		}
+		out[off+9] = 1
+		binary.LittleEndian.PutUint16(out[off+10:off+12], 1)
+	}
+	_, err := uio.CopyOut(ctx, ptr, out, usermem.IOOpts{})
 	return err
 }

@@ -1,9 +1,6 @@
 package com.github.asl.sys.bluetooth
 
-import com.github.asl.proto.bluetooth.AddressType
-import com.github.asl.proto.bluetooth.DeviceFound
-import com.github.asl.proto.bluetooth.HostEvent
-import com.google.protobuf.ByteString
+import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,9 +12,9 @@ class ScanArbiterTest {
         var leStops = 0
         var classicStarts = 0
         var classicStops = 0
-        var leCallback: ((DeviceFound) -> Unit)? = null
+        var leCallback: ((NativeDeviceFound) -> Unit)? = null
 
-        override fun startLeScan(onResult: (DeviceFound) -> Unit): Boolean {
+        override fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean {
             leStarts++
             leCallback = onResult
             return true
@@ -42,13 +39,12 @@ class ScanArbiterTest {
     fun coalescesMultipleContainersIntoSingleHardwareScanAndReplaysCache() {
         var now = 1_000L
         val driver = FakeDriver()
-        val broadcasts = mutableListOf<HostEvent>()
-        val perSession = mutableListOf<Pair<String, HostEvent>>()
+        val found = mutableListOf<Pair<String, NativeDeviceFound>>()
         val arbiter = ScanArbiter(
             driver = driver,
             clockMs = { now },
-            onBroadcastEvent = { broadcasts.add(it) },
-            onSessionEvent = { sid, ev -> perSession.add(sid to ev) },
+            onDeviceFound = { sid, dev -> found.add(sid to dev) },
+            onDiscoveryChanged = { _, _ -> },
         )
 
         assertTrue(
@@ -57,18 +53,17 @@ class ScanArbiterTest {
         assertEquals(1, driver.leStarts)
         assertEquals(0, driver.leStops)
 
-        val peer = DeviceFound.newBuilder()
-            .setAddress("AA:BB:CC:DD:EE:01")
-            .setAddressType(AddressType.ADDRESS_TYPE_LE_PUBLIC)
-            .setRssi(-55)
-            .setConnectable(true)
-            .setEirData(ByteString.copyFrom(byteArrayOf(2, 1, 6)))
-            .build()
+        val peer = NativeDeviceFound(
+            address = "AA:BB:CC:DD:EE:01",
+            addressType = AdapterMonitor.ADDR_TYPE_LE_PUBLIC,
+            rssi = -55,
+            flags = 0u,
+            eirData = byteArrayOf(2, 1, 6),
+            connectable = true,
+        )
         now += 500L
         driver.leCallback?.invoke(peer)
-        assertTrue(
-            broadcasts.any { it.hasDeviceFound() && it.deviceFound.address == "AA:BB:CC:DD:EE:01" },
-        )
+        assertTrue(found.any { it.first.isEmpty() && it.second.address == "AA:BB:CC:DD:EE:01" })
 
         // Second container joins while first is active: hardware scanner must not restart,
         // and cached device must be replayed immediately to c2.
@@ -77,7 +72,10 @@ class ScanArbiterTest {
             arbiter.setDiscovery("c2", enabled = true, transportMask = ScanArbiter.MASK_LE_ALL),
         )
         assertEquals(1, driver.leStarts)
-        assertEquals(1, perSession.count { it.first == "c2" && it.second.hasDeviceFound() })
+        assertEquals(
+            1,
+            found.count { it.first == "c2" && it.second.address == "AA:BB:CC:DD:EE:01" },
+        )
 
         // Releasing c1 keeps hardware scanner running because c2 still holds a lease.
         arbiter.releaseSession("c1")
@@ -99,8 +97,8 @@ class ScanArbiterTest {
         val arbiter = ScanArbiter(
             driver = driver,
             clockMs = { now },
-            onBroadcastEvent = {},
-            onSessionEvent = { _, _ -> },
+            onDeviceFound = { _, _ -> },
+            onDiscoveryChanged = { _, _ -> },
         )
 
         repeat(ScanArbiter.MAX_STARTS_PER_WINDOW) { idx ->

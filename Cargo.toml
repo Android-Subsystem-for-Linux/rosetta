@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "runtime/audio/native",
+    "runtime/bluetooth/native",
     "runtime/camera/native",
     "runtime/codec/native",
     "runtime/display/client/native",
@@ -15,6 +16,7 @@ members = [
     "contracts/abi/tpm",
     "contracts/abi/video",
     "framework/adrenotools",
+    "framework/bluez",
     "framework/compat/ndk",
     "framework/foundation/native",
     "framework/game-activity",

@@ -13,14 +13,9 @@ import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.github.asl.proto.bluetooth.AdapterInfo
-import com.github.asl.proto.bluetooth.AddressType
-import com.github.asl.proto.bluetooth.BondStateChanged
-import com.github.asl.proto.bluetooth.BondedDevice
-import com.github.asl.proto.bluetooth.DeviceFound
-import com.github.asl.proto.bluetooth.HostEvent
-import com.github.asl.proto.bluetooth.UuidList
-import com.google.protobuf.ByteString
+import com.github.asl.sys.bluetooth.bindings.NativeAdapterInfo
+import com.github.asl.sys.bluetooth.bindings.NativeBondedDevice
+import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -29,11 +24,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Observes Android's public [BluetoothAdapter] broadcasts (power state, scan mode, Classic
- * discovery, bonding, and SDP UUIDs) and produces normalized snapshots for virtual controllers.
+ * discovery, bonding, and SDP UUIDs) and produces normalized snapshots for `libasl.bluetooth.so`.
  */
 internal class AdapterMonitor(
     private val context: Context,
-    private val onEvent: (HostEvent) -> Unit,
+    private val onAdapterChanged: (NativeAdapterInfo) -> Unit,
+    private val onDeviceFound: (NativeDeviceFound) -> Unit,
+    private val onBondChanged: (address: String, addressType: UByte, bonded: Boolean) -> Unit,
 ) {
     private val bluetoothManager: BluetoothManager? =
         context.getSystemService(BluetoothManager::class.java)
@@ -95,51 +92,74 @@ internal class AdapterMonitor(
     }
 
     fun emitAdapterSnapshot() {
-        onEvent(HostEvent.newBuilder().setAdapterChanged(snapshot()).build())
+        onAdapterChanged(snapshot())
     }
 
     @SuppressLint("MissingPermission") // Guarded explicitly via BluetoothPermissions checks below.
-    fun snapshot(): AdapterInfo {
+    fun snapshot(): NativeAdapterInfo {
         val bt = adapter
         val hasConnect = BluetoothPermissions.hasConnectPermission(context)
         val hasScan = BluetoothPermissions.hasScanPermission(context)
         val leSupported =
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
-
-        val builder = AdapterInfo.newBuilder()
-            .setAddress(resolveLocalAddress(bt, hasConnect))
-            .setAvailable(bt != null)
-            .setPermissionGranted(hasConnect && hasScan)
-            .setLeSupported(leSupported)
+        val address = resolveLocalAddress(bt, hasConnect)
 
         if (bt == null) {
-            return builder.setName(DEFAULT_ADAPTER_NAME).build()
+            return NativeAdapterInfo(
+                address = address,
+                name = DEFAULT_ADAPTER_NAME,
+                available = false,
+                powered = false,
+                permissionGranted = hasConnect && hasScan,
+                leSupported = leSupported,
+                lePeripheralSupported = false,
+                discovering = false,
+                discoverable = false,
+                classOfDevice = 0u,
+                bondedDevices = emptyList(),
+            )
         }
 
         val powered = runCatching { bt.isEnabled }.getOrDefault(false)
-        builder.setPowered(powered)
-        builder.setLePeripheralSupported(
-            powered && runCatching { bt.isMultipleAdvertisementSupported }.getOrDefault(false),
-        )
-
+        val peripheralSupported =
+            powered && runCatching { bt.isMultipleAdvertisementSupported }.getOrDefault(false)
         if (!hasConnect) {
-            return builder.setName(DEFAULT_ADAPTER_NAME).build()
+            return NativeAdapterInfo(
+                address = address,
+                name = DEFAULT_ADAPTER_NAME,
+                available = true,
+                powered = powered,
+                permissionGranted = false,
+                leSupported = leSupported,
+                lePeripheralSupported = peripheralSupported,
+                discovering = false,
+                discoverable = false,
+                classOfDevice = 0u,
+                bondedDevices = emptyList(),
+            )
         }
 
         val adapterName =
             runCatching { bt.name }.getOrNull().orEmpty().ifBlank { DEFAULT_ADAPTER_NAME }
-        builder.setName(adapterName)
-        if (hasScan) {
-            builder.setDiscovering(runCatching { bt.isDiscovering }.getOrDefault(false))
-        }
+        val discovering = hasScan && runCatching { bt.isDiscovering }.getOrDefault(false)
         val scanMode = runCatching { bt.scanMode }.getOrDefault(BluetoothAdapter.SCAN_MODE_NONE)
-        builder.setDiscoverable(scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE)
+        val bonded = runCatching { bt.bondedDevices.orEmpty() }
+            .getOrDefault(emptySet())
+            .map(::buildBondedDevice)
 
-        val bonded = runCatching { bt.bondedDevices.orEmpty() }.getOrDefault(emptySet())
-        for (device in bonded) {
-            builder.addBondedDevices(buildBondedDevice(device))
-        }
-        return builder.build()
+        return NativeAdapterInfo(
+            address = address,
+            name = adapterName,
+            available = true,
+            powered = powered,
+            permissionGranted = hasScan,
+            leSupported = leSupported,
+            lePeripheralSupported = peripheralSupported,
+            discovering = discovering,
+            discoverable = scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE,
+            classOfDevice = 0u,
+            bondedDevices = bonded,
+        )
     }
 
     @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
@@ -152,37 +172,27 @@ internal class AdapterMonitor(
     }
 
     @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
-    suspend fun fetchUuids(address: String): UuidList {
-        val builder = UuidList.newBuilder()
-        if (!BluetoothPermissions.hasConnectPermission(context)) return builder.build()
-        val bt = adapter ?: return builder.build()
+    suspend fun fetchUuids(address: String): List<String> {
+        if (!BluetoothPermissions.hasConnectPermission(context)) return emptyList()
+        val bt = adapter ?: return emptyList()
         val norm = address.uppercase(Locale.US)
-        val device = runCatching { bt.getRemoteDevice(norm) }.getOrNull() ?: return builder.build()
-
-        runCatching { device.name }.getOrNull()?.let { builder.setName(it) }
-        runCatching { device.bluetoothClass?.deviceClass }.getOrNull()?.let {
-            builder.setClassOfDevice(it)
-        }
+        val device = runCatching { bt.getRemoteDevice(norm) }.getOrNull() ?: return emptyList()
 
         val cached = runCatching { device.uuids?.map { it.uuid.toString() }.orEmpty() }
             .getOrDefault(emptyList())
-        if (cached.isNotEmpty()) {
-            return builder.addAllUuids(cached).build()
-        }
+        if (cached.isNotEmpty()) return cached
 
         val waiter = CompletableDeferred<List<String>>()
         pendingUuids[norm] = waiter
-        try {
+        return try {
             if (runCatching { device.fetchUuidsWithSdp() }.getOrDefault(false)) {
-                val resolved = withTimeoutOrNull(SDP_FETCH_TIMEOUT_MS) { waiter.await() }
-                if (!resolved.isNullOrEmpty()) {
-                    builder.addAllUuids(resolved)
-                }
+                withTimeoutOrNull(SDP_FETCH_TIMEOUT_MS) { waiter.await() }.orEmpty()
+            } else {
+                emptyList()
             }
         } finally {
             pendingUuids.remove(norm, waiter)
         }
-        return builder.build()
     }
 
     @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
@@ -194,59 +204,50 @@ internal class AdapterMonitor(
         } else {
             ""
         }
-        val found = DeviceFound.newBuilder()
-            .setAddress(device.address.uppercase(Locale.US))
-            .setAddressType(AddressType.ADDRESS_TYPE_BREDR)
-            .setRssi(rssi)
-            .setConnectable(true)
-            .setEirData(ByteString.copyFrom(encodeNameEir(name)))
-            .build()
-        onEvent(HostEvent.newBuilder().setDeviceFound(found).build())
+        onDeviceFound(
+            NativeDeviceFound(
+                address = device.address.uppercase(Locale.US),
+                addressType = ADDR_TYPE_BREDR,
+                rssi = rssi,
+                flags = 0u,
+                eirData = encodeNameEir(name),
+                connectable = true,
+            ),
+        )
     }
 
-    @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
     private fun handleBondChanged(intent: Intent) {
         val device = extraDevice(intent) ?: return
         val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
         if (state != BluetoothDevice.BOND_BONDED && state != BluetoothDevice.BOND_NONE) return
-        val bondedDevice = if (BluetoothPermissions.hasConnectPermission(context)) {
-            buildBondedDevice(device)
-        } else {
-            BondedDevice.newBuilder()
-                .setAddress(device.address.uppercase(Locale.US))
-                .setAddressType(resolveAddressType(device))
-                .build()
-        }
-        val ev = BondStateChanged.newBuilder()
-            .setDevice(bondedDevice)
-            .setBonded(state == BluetoothDevice.BOND_BONDED)
-            .build()
-        onEvent(HostEvent.newBuilder().setBondChanged(ev).build())
+        onBondChanged(
+            device.address.uppercase(Locale.US),
+            resolveAddressType(device),
+            state == BluetoothDevice.BOND_BONDED,
+        )
     }
 
     private fun handleUuidBroadcast(intent: Intent) {
         val device = extraDevice(intent) ?: return
         val parcelables =
             parcelableArrayExtra(intent, BluetoothDevice.EXTRA_UUID, ParcelUuid::class.java)
-        val uuids = parcelables.map { it.uuid.toString() }
-        pendingUuids[device.address.uppercase(Locale.US)]?.complete(uuids)
+        pendingUuids[device.address.uppercase(Locale.US)]
+            ?.complete(parcelables.map { it.uuid.toString() })
     }
 
     private fun extraDevice(intent: Intent): BluetoothDevice? =
         parcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
 
     @SuppressLint("MissingPermission") // Caller verified BLUETOOTH_CONNECT.
-    private fun buildBondedDevice(device: BluetoothDevice): BondedDevice {
-        val b = BondedDevice.newBuilder()
-            .setAddress(device.address.uppercase(Locale.US))
-            .setAddressType(resolveAddressType(device))
-        runCatching { device.name }.getOrNull()?.let { b.setName(it) }
-        runCatching { device.bluetoothClass?.deviceClass }.getOrNull()?.let {
-            b.setClassOfDevice(it)
-        }
-        runCatching { device.uuids?.forEach { b.addUuids(it.uuid.toString()) } }.onFailure {}
-        return b.build()
-    }
+    private fun buildBondedDevice(device: BluetoothDevice): NativeBondedDevice = NativeBondedDevice(
+        address = device.address.uppercase(Locale.US),
+        addressType = resolveAddressType(device),
+        name = runCatching { device.name }.getOrNull().orEmpty(),
+        classOfDevice = (runCatching { device.bluetoothClass?.deviceClass }.getOrNull() ?: 0)
+            .toUInt(),
+        uuids = runCatching { device.uuids?.map { it.uuid.toString() }.orEmpty() }
+            .getOrDefault(emptyList()),
+    )
 
     @SuppressLint("MissingPermission", "HardwareIds") // Fallback synthesizes valid local MAC.
     private fun resolveLocalAddress(bt: BluetoothAdapter?, hasConnect: Boolean): String {
@@ -260,6 +261,10 @@ internal class AdapterMonitor(
     }
 
     companion object {
+        const val ADDR_TYPE_BREDR: UByte = 0u
+        const val ADDR_TYPE_LE_PUBLIC: UByte = 1u
+        const val ADDR_TYPE_LE_RANDOM: UByte = 2u
+
         private const val DEFAULT_ADAPTER_NAME = "ASL Virtual Bluetooth"
         private const val ANDROID_PLACEHOLDER_ADDR = "02:00:00:00:00:00"
         private const val ZERO_ADDR = "00:00:00:00:00:00"
@@ -268,17 +273,17 @@ internal class AdapterMonitor(
         private const val SDP_FETCH_TIMEOUT_MS = 10_000L
 
         @SuppressLint("MissingPermission") // Only inspects non-privileged type metadata.
-        fun resolveAddressType(device: BluetoothDevice): AddressType {
+        fun resolveAddressType(device: BluetoothDevice): UByte {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 return when (device.addressType) {
-                    BluetoothDevice.ADDRESS_TYPE_PUBLIC -> AddressType.ADDRESS_TYPE_LE_PUBLIC
-                    BluetoothDevice.ADDRESS_TYPE_RANDOM -> AddressType.ADDRESS_TYPE_LE_RANDOM
-                    else -> AddressType.ADDRESS_TYPE_LE_PUBLIC
+                    BluetoothDevice.ADDRESS_TYPE_PUBLIC -> ADDR_TYPE_LE_PUBLIC
+                    BluetoothDevice.ADDRESS_TYPE_RANDOM -> ADDR_TYPE_LE_RANDOM
+                    else -> ADDR_TYPE_LE_PUBLIC
                 }
             }
             return when (runCatching { device.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_LE)) {
-                BluetoothDevice.DEVICE_TYPE_CLASSIC -> AddressType.ADDRESS_TYPE_BREDR
-                else -> AddressType.ADDRESS_TYPE_LE_PUBLIC
+                BluetoothDevice.DEVICE_TYPE_CLASSIC -> ADDR_TYPE_BREDR
+                else -> ADDR_TYPE_LE_PUBLIC
             }
         }
 
@@ -288,12 +293,12 @@ internal class AdapterMonitor(
             val len = minOf(bytes.size, 240)
             val out = ByteArrayOutputStream(len + 2)
             out.write(len + 1)
-            out.write(0x09) // Complete Local Name AD type
+            out.write(0x09)
             out.write(bytes, 0, len)
             return out.toByteArray()
         }
 
-        // Fallback required for API 29–32 before getParcelableExtra(Class).
+        // Fallback required for API 29-32 before getParcelableExtra(Class).
         @Suppress("DEPRECATION")
         private fun <T> parcelableExtra(intent: Intent, key: String, clazz: Class<T>): T? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -302,7 +307,7 @@ internal class AdapterMonitor(
                 clazz.cast(intent.getParcelableExtra(key))
             }
 
-        // Fallback required for API 29–32 before getParcelableArrayExtra(Class).
+        // Fallback required for API 29-32 before getParcelableArrayExtra(Class).
         @Suppress("DEPRECATION")
         private fun <T> parcelableArrayExtra(
             intent: Intent,

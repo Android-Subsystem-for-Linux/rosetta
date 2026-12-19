@@ -1,0 +1,68 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "COPYING.LIB",
+])
+
+_SHARED_HDRS = [
+    "src/shared/att-types.h",
+    "src/shared/att.h",
+    "src/shared/crypto.h",
+    "src/shared/gatt-client.h",
+    "src/shared/gatt-db.h",
+    "src/shared/gatt-helpers.h",
+    "src/shared/gatt-server.h",
+    "src/shared/io.h",
+    "src/shared/queue.h",
+    "src/shared/timeout.h",
+    "src/shared/util.h",
+]
+
+_SHARED_SRCS = [
+    "src/shared/att.c",
+    "src/shared/gatt-client.c",
+    "src/shared/gatt-db.c",
+    "src/shared/gatt-helpers.c",
+    "src/shared/gatt-server.c",
+    "src/shared/queue.c",
+    "src/shared/util.c",
+]
+
+filegroup(
+    name = "shared_lgpl_files",
+    srcs = _SHARED_HDRS + _SHARED_SRCS,
+)
+
+genrule(
+    name = "config_h",
+    outs = ["config.h"],
+    cmd = """cat > $@ <<'EOF'
+#pragma once
+#define HAVE_GETRANDOM 1
+#define HAVE_SYS_RANDOM_H 1
+EOF""",
+)
+
+cc_library(
+    name = "bluez_shared_headers",
+    hdrs = _SHARED_HDRS,
+    includes = ["."],
+    deps = ["@@BLUEZ_SHIM_DEP@@"],
+)
+
+cc_library(
+    name = "bluez_shared",
+    srcs = _SHARED_SRCS + [":config_h"],
+    hdrs = _SHARED_HDRS,
+    copts = [
+        "-std=gnu11",
+        "-O2",
+        "-DHAVE_CONFIG_H",
+        "-D_GNU_SOURCE",
+        "-w",
+    ],
+    includes = ["."],
+    deps = ["@@BLUEZ_SHIM_DEP@@"],
+)

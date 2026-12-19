@@ -118,7 +118,7 @@ flowchart TB
     subgraph CoreNative["2. 核心内核、DBT 与扩展原生层"]
         Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind-bazel<br/>libgojni.so"]
         Shim["runtime/core/shim<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.core.shim.so"]
-        ExtNative["runtime/{audio,camera,codec,display,tpm}/native<br/>PulseAudio · Oboe · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
+        ExtNative["runtime/{audio,bluetooth,camera,codec,display,tpm}/native<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
         Proto & Abi --> Sentry
         Sentry -->|"GoArchive .x"| Shim
         Proto --> Shim
@@ -145,9 +145,9 @@ flowchart TB
 |---|---|---|
 | 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/abi/` | 跨语言 Protobuf（Go / JVM / Python / Rust 同源生成）、4 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`/`tpm`）与全仓 10 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`netring`/`executor`/`kms`/`video`/`camera`/`input`/`agent`/`tpm`） |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、插件化 FGS 清单聚合（`merged_fgs_manifest`）、Baseline/Startup Profile、Debug/Release APK 与 AAB 打包及产物审计门禁 |
-| 通用框架 | `framework/{adrenotools,binder,compat,foundation,game-activity,libtpms,libyuv,media,mimalloc,oboe,process,pulseaudio,startup,zstd}/` | 通用系统底座（`foundation` + `libasl.foundation.so`）、协程 Binder RPC、NDK/JNA/WebView 兼容层、跨进程媒体原语（`framework/media`）、独立 16 KB 对齐第三方原生库封装（含 `libtpms`/`libcrypto`）、并发启动 DAG 与 512 槽多进程框架 |
+| 通用框架 | `framework/{adrenotools,binder,bluez,compat,foundation,game-activity,libtpms,libyuv,media,mimalloc,oboe,process,pulseaudio,startup,zstd}/` | 通用系统底座（`foundation` + `libasl.foundation.so`）、协程 Binder RPC、NDK/JNA/WebView 兼容层、跨进程媒体原语（`framework/media`）、独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`）、并发启动 DAG 与 512 槽多进程框架 |
 | 核心内核与执行端 | `runtime/core/{sentry,shim,android}/` | Go Sentry/Docker/decorfs（`libgojni.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层 |
-| 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/client/{android,native}`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（纯 SDK 零 `.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
+| 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/client/{android,native}`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
 | 客体载荷与 UI 镜像 | `guest/{graphics,codec,xta64,glibc,init,arcane}/` | 6 层 16 KiB `mnt.erofs` 客体载荷（图形栈、独立 `guest/codec/vaapi`、`xta64` `boot`、私有 glibc、`tini` 与音频配置）及 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{common,cli,android}/` | 宿主共享传输底座（`devtools/common`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接、资产打包与代码生成驱动（含 `rust-build-support`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
@@ -158,11 +158,11 @@ flowchart TB
 |---|---|---|
 | DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}` |
 | `libgojni.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
-| 8 个自研宿主 Rust `.so`（`libasl.{foundation,core.shim,audio,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
+| 9 个自研宿主 Rust `.so`（`libasl.{foundation,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
-| 其余第三方 C/C++ `.so`（PulseAudio / Oboe / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
+| 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK `lib/arm64-v8a/` 原生库清单（27 个仓库构建 + 2 个 CameraX AAR = 29 个）
+### APK `lib/arm64-v8a/` 原生库清单（29 个仓库构建 + 2 个 CameraX AAR = 31 个）
 
 全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 APK/AAB 16 KB `zipalign`、v3 签名、6 层 `mnt.erofs`、512 `:employee`、`TradeFactory`/`RuntimePermissionRequest`/`TpmContainerCleaner` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
 
@@ -170,6 +170,7 @@ flowchart TB
 |---|---:|---|
 | 核心与基础运行时 | 6 | `libgojni.so`、`libasl.core.shim.so`、`libasl.foundation.so`、`libmimalloc.so`、`libzstd.so`、`libc++_shared.so` |
 | 音频（`AudioTrade`） | 8 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so` |
+| 蓝牙（`BluetoothTrade`） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | 显示与图形（`DisplayTrade` + Client） | 8 | `libasl.display.so`、`libasl.display.client.so`、`libgfxstream_backend.so`、`libyuv.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so` |
 | 编解码与摄像头（`CodecTrade` / `CameraTrade`） | 2 + 2 | 仓库构建：`libasl.codec.so`、`libasl.camera.so`；CameraX 1.7.0 AAR 保留：`libimage_processing_util_jni.so`、`libsurface_util_jni.so` |
 | 虚拟 TPM 2.0（`TpmTrade`） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |

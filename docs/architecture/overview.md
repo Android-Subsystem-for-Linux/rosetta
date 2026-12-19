@@ -41,7 +41,7 @@ flowchart TB
 | **显示与媒体** | `audio` | `SharedSingleton`（零活跃可回收，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
 | **显示与媒体** | `codec` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 独立硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）+ Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件视频编解码](../subsystems/media/video.md) |
 | **显示与媒体** | `camera` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`（CPU `memfd` + 硬件 AHB 零拷贝与多路扇出），见[摄像头子系统](../subsystems/media/camera.md) |
-| **硬件外设** | `bluetooth` | `SharedSingleton`（零会话可回收，`retainSelf=true`） | 基于公开 Android SDK 的多容器蓝牙桥接（gRPC over UDS），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| **硬件外设** | `bluetooth` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 基于公开 Android SDK + BlueZ 5.88 LGPL 与 `libasl.bluetooth.so` 的多容器蓝牙桥接（P2P D-Bus + `SCM_RIGHTS` `SOCK_SEQPACKET` + UniFFI `BluetoothHost`），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | **硬件外设** | `tpm` | `OnDemand`（`sentry` 具名子进程 `tpm:<id>`，`retainSelf=true`） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 
 其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），其余外挂工种保持原 AMS 组件名；所有工种的 AMS 组件名与 Boss 身份保持不变，见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 与标注 `@AutoService(TradeFactory::class)` 的 Factory 即可自动发现接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
@@ -90,7 +90,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | `gomobile` + `goasync` 双向协程化；集合类与跨语言结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogomobile--goasync) |
-| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **8 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation`、`shim`、`display/client`、`tpm`）与 4 个 Tokio 异步导出（`audio`、`camera`、`codec`、`display`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **9 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation`、`shim`、`display/client`、`tpm`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/abi/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 契约与多语言生成](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成)。
@@ -115,9 +115,9 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次，Go、JVM、Python
 | 维度 | 内部统一 `asl` / `ASL` | 对外旗舰 App 保留 `Rosetta` / `rosetta` |
 |---|---|---|
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
-| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation,core.shim,audio,camera,codec,display,display.client,tpm}.so`（`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}` |
-| Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl.graphics.{egl,gbm,vulkan}.so`（`asl_drv_video.so` 受 `libva` 约定约束保持原名）、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_input`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,source,vsync,kumquat,kq-*,ahb-*,cam-gl-*,enc-gl-*}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
-| 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools,bluetooth}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
+| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`（`libgojni.so` 受 `x/mobile` `Seq.java` 约束保持原名）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}` |
+| Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl.graphics.{egl,gbm,vulkan}.so`（`asl_drv_video.so` 受 `libva` 约定约束保持原名）、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_input`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,source,vsync,kumquat,kq-*,ahb-*,cam-gl-*,enc-gl-*,bt-reactor}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
+| 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,display,devtools}`）、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`window.rosettaBridge`、`--rosetta-*` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标/Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 
 ---

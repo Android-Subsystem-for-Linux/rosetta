@@ -3,8 +3,15 @@ load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 
 package(default_visibility = ["//visibility:public"])
+
+uniffi_android_library(
+    name = "bluetooth_uniffi",
+    custom_package = "com.github.asl.sys.bluetooth.bindings",
+    src_dir = "//runtime/bluetooth/native:uniffi_kotlin",
+)
 
 kt_android_module(
     name = "bluetooth",
@@ -16,20 +23,16 @@ kt_android_module(
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
     deps = [
+        ":bluetooth_uniffi",
         "//contracts/parcel/process",
-        "//contracts/proto:bluetooth_proto_jvm",
         "//framework/binder/runtime",
         "//framework/foundation",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
-        "@android_maven//:io_grpc_grpc_api",
-        "@android_maven//:io_grpc_grpc_kotlin_stub",
-        "@android_maven//:io_grpc_grpc_okhttp",
-        "@android_maven//:io_grpc_grpc_protobuf",
-        "@android_maven//:io_grpc_grpc_stub",
         "@android_maven//:no_nordicsemi_android_ble",
         "@android_maven//:no_nordicsemi_android_ble_ktx",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
@@ -44,9 +47,8 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     associates = [":bluetooth"],
     deps = [
+        ":bluetooth_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/proto:bluetooth_proto_jvm",
-        "@android_maven//:io_grpc_grpc_api",
         "@android_maven//:junit_junit",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",

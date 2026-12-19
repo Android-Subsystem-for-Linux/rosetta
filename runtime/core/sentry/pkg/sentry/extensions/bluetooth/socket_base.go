@@ -128,7 +128,7 @@ func (b *baseSocket) closeTransport(ctx context.Context) {
 }
 
 // enqueuePacket delivers a single frame to the guest receive queue.
-func (b *baseSocket) enqueuePacket(ctx context.Context, data []byte) bool {
+func (b *baseSocket) enqueuePacket(ctx context.Context, data []byte) {
 	b.epMu.Lock()
 	sender := b.dgramSender
 	peer := b.kernelPeer
@@ -137,24 +137,22 @@ func (b *baseSocket) enqueuePacket(ctx context.Context, data []byte) bool {
 	if sender != nil {
 		_, notify, err := sender.Send(ctx, [][]byte{data}, transport.ControlMessages{}, transport.Address{})
 		if err != nil {
-			return false
+			return
 		}
 		if notify {
 			sender.NotifyDataReady()
 		}
-		return true
+		return
 	}
 	if peer != nil {
 		_, notify, err := peer.SendMsg(ctx, [][]byte{data}, transport.ControlMessages{}, nil)
 		if err != nil {
-			return false
+			return
 		}
 		if notify != nil {
 			notify()
 		}
-		return true
 	}
-	return false
 }
 
 // closeKernelWrite signals EOF / hangup to the guest reader.

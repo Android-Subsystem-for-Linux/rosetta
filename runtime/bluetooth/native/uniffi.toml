@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.bluetooth.bindings"
+cdylib_name = "asl.bluetooth"
+android = true
+android_cleaner = true

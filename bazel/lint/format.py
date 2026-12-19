@@ -253,6 +253,7 @@ def main() -> int:
         ws,
         [
             "bazel/toolchains/smoke",
+            "framework/bluez",
             "framework/oboe",
             "framework/pulseaudio",
             "guest/graphics",

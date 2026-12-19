@@ -9,17 +9,11 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattService
 import android.content.Context
 import android.util.Log
-import com.github.asl.proto.bluetooth.GattCharacteristicInfo
-import com.github.asl.proto.bluetooth.GattDatabase
-import com.github.asl.proto.bluetooth.GattDescriptorInfo
-import com.github.asl.proto.bluetooth.GattDisconnected
-import com.github.asl.proto.bluetooth.GattMtuResponse
-import com.github.asl.proto.bluetooth.GattNotification
-import com.github.asl.proto.bluetooth.GattReadResponse
-import com.github.asl.proto.bluetooth.GattServiceInfo
-import com.github.asl.proto.bluetooth.GattSessionInfo
-import com.github.asl.proto.bluetooth.HostEvent
-import com.google.protobuf.ByteString
+import com.github.asl.sys.bluetooth.bindings.NativeGattCharacteristic
+import com.github.asl.sys.bluetooth.bindings.NativeGattDatabase
+import com.github.asl.sys.bluetooth.bindings.NativeGattDescriptor
+import com.github.asl.sys.bluetooth.bindings.NativeGattService
+import com.github.asl.sys.bluetooth.bindings.NativeGattSessionInfo
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -36,17 +30,31 @@ import no.nordicsemi.android.ble.observer.ConnectionObserver
 
 /**
  * Bridges guest BLE GATT client sessions to Android [BluetoothGatt] via Nordic's [BleManager]
- * serial request queue and API 29–37 compatibility layer.
+ * serial request queue and API 29-37 compatibility layer.
  */
 internal class GattClientManager(
     private val context: Context,
     private val adapterProvider: () -> BluetoothAdapter?,
-    private val onSessionEvent: (sessionId: String, event: HostEvent) -> Unit,
+    private val onNotification: (
+        sessionId: String,
+        connId: String,
+        valueHandle: Int,
+        data: ByteArray,
+        indication: Boolean,
+    ) -> Unit,
+    private val onDisconnected: (sessionId: String, connId: String, reason: Int) -> Unit,
 ) {
+    data class ReadResult(val attStatus: Int, val value: ByteArray) {
+        override fun equals(other: Any?): Boolean =
+            other is ReadResult && attStatus == other.attStatus && value.contentEquals(other.value)
+
+        override fun hashCode(): Int = 31 * attStatus + value.contentHashCode()
+    }
+
     private val sessions = ConcurrentHashMap<String, ClientConnection>()
 
     @SuppressLint("MissingPermission") // Checked via BluetoothPermissions.hasConnectPermission.
-    suspend fun connect(sessionId: String, address: String): GattSessionInfo {
+    suspend fun connect(sessionId: String, address: String): NativeGattSessionInfo {
         check(BluetoothPermissions.hasConnectPermission(context)) {
             "BLUETOOTH_CONNECT permission is required for GATT connections"
         }
@@ -70,16 +78,9 @@ internal class GattClientManager(
         conn.disconnectAndClose()
     }
 
-    suspend fun requestMtu(sessionId: String, connId: String, mtu: Int): GattMtuResponse =
-        requireConnection(sessionId, connId)?.exchangeMtu(mtu)
-            ?: GattMtuResponse.newBuilder()
-                .setMtu(DEFAULT_MTU)
-                .setAttStatus(ATT_ERR_UNLIKELY)
-                .build()
-
-    suspend fun read(sessionId: String, connId: String, handle: Int): GattReadResponse =
+    suspend fun read(sessionId: String, connId: String, handle: Int): ReadResult =
         requireConnection(sessionId, connId)?.readHandle(handle)
-            ?: GattReadResponse.newBuilder().setAttStatus(ATT_ERR_INVALID_HANDLE).build()
+            ?: ReadResult(ATT_ERR_INVALID_HANDLE, ByteArray(0))
 
     suspend fun write(
         sessionId: String,
@@ -128,7 +129,7 @@ internal class GattClientManager(
         private val writeCmdPermits = Semaphore(WRITE_CMD_WINDOW)
 
         @Volatile
-        private var discoveredDb: GattDatabase = GattDatabase.getDefaultInstance()
+        private var discoveredDb: NativeGattDatabase = NativeGattDatabase(emptyList())
 
         @Volatile
         private var currentMtu: Int = DEFAULT_MTU
@@ -147,14 +148,7 @@ internal class GattClientManager(
 
                 override fun onDeviceDisconnected(device: BluetoothDevice, reason: Int) {
                     if (sessions.remove(connId, this@ClientConnection)) {
-                        val ev = GattDisconnected.newBuilder()
-                            .setConnId(connId)
-                            .setReason(reason)
-                            .build()
-                        onSessionEvent(
-                            sessionId,
-                            HostEvent.newBuilder().setGattDisconnected(ev).build(),
-                        )
+                        onDisconnected(sessionId, connId, reason)
                     }
                 }
             }
@@ -172,16 +166,23 @@ internal class GattClientManager(
             descriptorsByHandle.clear()
         }
 
-        suspend fun connectAndDiscover(device: BluetoothDevice): GattSessionInfo {
+        suspend fun connectAndDiscover(device: BluetoothDevice): NativeGattSessionInfo {
             connect(device)
                 .useAutoConnect(false)
                 .timeout(CONNECT_TIMEOUT_MS)
                 .suspend()
-            return GattSessionInfo.newBuilder()
-                .setConnId(connId)
-                .setMtu(currentMtu)
-                .setDatabase(discoveredDb)
-                .build()
+            currentMtu = try {
+                requestMtu(MAX_MTU).suspend().coerceIn(DEFAULT_MTU, MAX_MTU)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                DEFAULT_MTU
+            }
+            return NativeGattSessionInfo(
+                connId = connId,
+                mtu = currentMtu.toUInt(),
+                database = discoveredDb,
+            )
         }
 
         suspend fun disconnectAndClose() {
@@ -201,27 +202,11 @@ internal class GattClientManager(
             runCatching { close() }.onFailure {}
         }
 
-        suspend fun exchangeMtu(requested: Int): GattMtuResponse {
-            val clamped = requested.coerceIn(DEFAULT_MTU, MAX_MTU)
-            return try {
-                val negotiated = requestMtu(clamped).suspend()
-                currentMtu = negotiated
-                GattMtuResponse.newBuilder().setMtu(negotiated).setAttStatus(ATT_SUCCESS).build()
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Throwable) {
-                GattMtuResponse.newBuilder()
-                    .setMtu(currentMtu)
-                    .setAttStatus(mapExceptionToAttStatus(error))
-                    .build()
-            }
-        }
-
-        suspend fun readHandle(handle: Int): GattReadResponse {
+        suspend fun readHandle(handle: Int): ReadResult {
             val ch = characteristicsByHandle[handle]
             val desc = descriptorsByHandle[handle]
             if (ch == null && desc == null) {
-                return GattReadResponse.newBuilder().setAttStatus(ATT_ERR_INVALID_HANDLE).build()
+                return ReadResult(ATT_ERR_INVALID_HANDLE, ByteArray(0))
             }
             return try {
                 val data = if (ch != null) {
@@ -229,15 +214,11 @@ internal class GattClientManager(
                 } else {
                     readDescriptor(desc).suspend()
                 }
-                val bytes = data.value ?: ByteArray(0)
-                GattReadResponse.newBuilder()
-                    .setValue(ByteString.copyFrom(bytes))
-                    .setAttStatus(ATT_SUCCESS)
-                    .build()
+                ReadResult(ATT_SUCCESS, data.value ?: ByteArray(0))
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Throwable) {
-                GattReadResponse.newBuilder().setAttStatus(mapExceptionToAttStatus(error)).build()
+                ReadResult(mapExceptionToAttStatus(error), ByteArray(0))
             }
         }
 
@@ -300,31 +281,28 @@ internal class GattClientManager(
             return try {
                 if (notify) {
                     setNotificationCallback(ch).with { _, data ->
-                        emitNotification(
+                        onNotification(
+                            sessionId,
+                            connId,
                             valueHandle,
                             data.value ?: ByteArray(0),
-                            indication = false,
+                            false,
                         )
                     }
                     enableNotifications(ch).suspend()
                 } else if (indicate) {
                     setIndicationCallback(ch).with { _, data ->
-                        emitNotification(valueHandle, data.value ?: ByteArray(0), indication = true)
+                        onNotification(
+                            sessionId,
+                            connId,
+                            valueHandle,
+                            data.value ?: ByteArray(0),
+                            true,
+                        )
                     }
                     enableIndications(ch).suspend()
                 } else {
-                    if (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
-                        try {
-                            disableIndications(ch).suspend()
-                        } catch (cancel: CancellationException) {
-                            throw cancel
-                        } catch (_: Throwable) {
-                            // Continue disabling notifications even if indications were inactive.
-                        }
-                    }
-                    if (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
-                        disableNotifications(ch).suspend()
-                    }
+                    disableAll(ch)
                 }
                 ATT_SUCCESS
             } catch (cancel: CancellationException) {
@@ -334,57 +312,67 @@ internal class GattClientManager(
             }
         }
 
-        private fun emitNotification(valueHandle: Int, data: ByteArray, indication: Boolean) {
-            val ev = GattNotification.newBuilder()
-                .setConnId(connId)
-                .setValueHandle(valueHandle)
-                .setData(ByteString.copyFrom(data))
-                .setIndication(indication)
-                .build()
-            onSessionEvent(sessionId, HostEvent.newBuilder().setGattNotification(ev).build())
+        private suspend fun disableAll(ch: BluetoothGattCharacteristic) {
+            if (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
+                try {
+                    disableIndications(ch).suspend()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    // Continue disabling notifications even if indications were inactive.
+                }
+            }
+            if (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
+                disableNotifications(ch).suspend()
+            }
         }
 
-        private fun indexServices(services: List<BluetoothGattService>): GattDatabase {
-            val db = GattDatabase.newBuilder()
+        private fun indexServices(services: List<BluetoothGattService>): NativeGattDatabase {
+            val outServices = ArrayList<NativeGattService>(services.size)
             var nextHandle = 1
             for (svc in services) {
                 val startHandle = nextHandle++
-                val svcBuilder = GattServiceInfo.newBuilder()
-                    .setStartHandle(startHandle)
-                    .setUuid(svc.uuid.toString().lowercase(Locale.US))
-                    .setPrimary(svc.type == BluetoothGattService.SERVICE_TYPE_PRIMARY)
-                    .setInstanceId(svc.instanceId)
-
+                val outChars = ArrayList<NativeGattCharacteristic>()
                 for (ch in svc.characteristics.orEmpty()) {
                     val declHandle = nextHandle++
                     val valHandle = nextHandle++
                     characteristicsByHandle[valHandle] = ch
-
-                    val chBuilder = GattCharacteristicInfo.newBuilder()
-                        .setDeclarationHandle(declHandle)
-                        .setValueHandle(valHandle)
-                        .setUuid(ch.uuid.toString().lowercase(Locale.US))
-                        .setProperties(ch.properties)
-                        .setPermissions(ch.permissions)
-                        .setInstanceId(ch.instanceId)
-
+                    val outDescs = ArrayList<NativeGattDescriptor>()
                     for (desc in ch.descriptors.orEmpty()) {
                         val descHandle = nextHandle++
                         descriptorsByHandle[descHandle] = desc
-                        chBuilder.addDescriptors(
-                            GattDescriptorInfo.newBuilder()
-                                .setHandle(descHandle)
-                                .setUuid(desc.uuid.toString().lowercase(Locale.US))
-                                .setPermissions(desc.permissions)
-                                .build(),
+                        outDescs.add(
+                            NativeGattDescriptor(
+                                handle = descHandle.toUInt(),
+                                uuid = desc.uuid.toString().lowercase(Locale.US),
+                                permissions = desc.permissions.toUInt(),
+                            ),
                         )
                     }
-                    svcBuilder.addCharacteristics(chBuilder.build())
+                    outChars.add(
+                        NativeGattCharacteristic(
+                            declarationHandle = declHandle.toUInt(),
+                            valueHandle = valHandle.toUInt(),
+                            uuid = ch.uuid.toString().lowercase(Locale.US),
+                            properties = ch.properties.toUInt(),
+                            permissions = ch.permissions.toUInt(),
+                            instanceId = ch.instanceId.toUInt(),
+                            descriptors = outDescs,
+                        ),
+                    )
                 }
-                svcBuilder.setEndHandle(nextHandle - 1)
-                db.addServices(svcBuilder.build())
+                outServices.add(
+                    NativeGattService(
+                        startHandle = startHandle.toUInt(),
+                        endHandle = (nextHandle - 1).toUInt(),
+                        uuid = svc.uuid.toString().lowercase(Locale.US),
+                        primary = svc.type == BluetoothGattService.SERVICE_TYPE_PRIMARY,
+                        instanceId = svc.instanceId.toUInt(),
+                        characteristics = outChars,
+                    ),
+                )
             }
-            return db.build()
+            return NativeGattDatabase(outServices)
         }
     }
 

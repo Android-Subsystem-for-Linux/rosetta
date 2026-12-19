@@ -4,594 +4,555 @@ package bluetooth
 
 import (
 	stdctx "context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
-	"google.golang.org/grpc"
-	grpcbackoff "google.golang.org/grpc/backoff"
-	"google.golang.org/grpc/credentials/insecure"
-	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/syserr"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
-
-// EnsureHostFunc wakes or restarts the on-demand host BluetoothTrade singleton
-// when dialing its Unix socket fails with ENOENT or ECONNREFUSED.
-type EnsureHostFunc func(ctx stdctx.Context) error
 
 const (
-	defaultControllerAddr = "02:41:53:4C:00:01"
-	defaultControllerName = "ASL Virtual Bluetooth"
-	defaultShortName      = "ASL-BT"
-	defaultRPCBudget      = 25 * time.Second
+	dbusObjectPath = dbus.ObjectPath("/dev/asl/Bluetooth")
+	dbusInterface  = "dev.asl.Bluetooth1"
+
+	btAdapterAvailable         uint16 = 1 << 0
+	btAdapterPowered           uint16 = 1 << 1
+	btAdapterPermissionGranted uint16 = 1 << 2
+	btAdapterLeSupported       uint16 = 1 << 3
+
+	btHciCtlUp    uint8 = 1
+	btHciCtlDown  uint8 = 2
+	btHciCtlReset uint8 = 3
+
+	btMaxPacketSize = 64 << 10
+
+	defaultRPCBudget = 25 * time.Second
+	closeRPCBudget   = 2 * time.Second
+	connWaitBudget   = 3 * time.Second
+	minBackoff       = 100 * time.Millisecond
+	maxBackoff       = 2 * time.Second
 )
 
-type sdpChannelKey struct {
-	addr    string
-	channel uint8
+// defaultControllerBDAddr is "02:41:53:4C:00:01" in Linux kernel LE wire order.
+var defaultControllerBDAddr = [6]byte{0x01, 0x00, 0x4C, 0x53, 0x41, 0x02}
+
+type adapterSnapshot struct {
+	bdaddr    [6]byte
+	flags     uint16
+	connCount uint16
 }
 
-type l2capListenKey struct {
+func (a adapterSnapshot) poweredAndPermitted() bool {
+	const mask = btAdapterPowered | btAdapterPermissionGranted
+	return a.flags&mask == mask
+}
+
+type connEntry struct {
+	bdaddr   [6]byte
+	addrType uint8
+	linkType uint8
+}
+
+type dbusConnEntry struct {
+	BDAddr   []byte
+	AddrType uint8
+	LinkType uint8
+}
+
+type connectParams struct {
+	proto      uint16
+	bdaddr     [6]byte
+	bdaddrType uint8
 	psm        uint16
 	cid        uint16
-	bdaddrType uint8
+	channel    uint8
+	secLevel   uint8
 }
 
-// Stack holds the per-kernel Bluetooth virtualization state and host gRPC client.
+type listenParams struct {
+	proto    uint16
+	psm      uint16
+	cid      uint16
+	channel  uint8
+	secLevel uint8
+}
+
+type openRespData struct {
+	mtu          uint16
+	peerBDAddr   [6]byte
+	peerAddrType uint8
+}
+
+// Stack maintains one P2P D-Bus connection (dev.asl.Bluetooth1) per container
+// kernel against host BluetoothTrade and receives data-plane SOCK_SEQPACKET FDs
+// via SCM_RIGHTS.
 type Stack struct {
 	kernel     *kernel.Kernel
 	socketPath string
-	sessionID  string
+	ensureHost EnsureHostFunc
 
 	ctx    stdctx.Context
 	cancel stdctx.CancelFunc
-	conn   *grpc.ClientConn
-	client bluetoothpb.BluetoothHostClient
 	wg     sync.WaitGroup
 
 	ueventSeq atomic.Uint64
 
-	mu             sync.Mutex
-	adapter        *bluetoothpb.AdapterInfo
-	localName      string
-	localShortName string
-	appearance     uint16
-	devClass       [3]byte
-	uuids          map[[16]byte]uint8
-	advInstances   map[uint8]*bluetoothpb.AdvertisingRequest
-	discovering    bool
-	discoveryMask  uint32
-
-	mgmtSockets    map[*hciSocket]struct{}
-	gattSessions   map[string]*attServerBridge
-	activeConns    map[string]linux.SockAddrL2
-	l2capListeners map[l2capListenKey]*l2capSocket
-	sdpChannels    map[sdpChannelKey]string
-	sdpPeerUUIDs   map[string][]string
-	gattServer     *attClientBridge
+	mu            sync.Mutex
+	adapter       adapterSnapshot
+	conn          *dbus.Conn
+	connUp        chan struct{}
+	listeners     map[uint64]*btSocket
+	earlyIncoming map[uint64][]pendingBTConn
 }
 
 // NewStack constructs a Bluetooth stack connected to socketPath (host BluetoothTrade).
-// ensureHost, when non-nil, wakes or restarts BluetoothTrade on ENOENT/ECONNREFUSED.
 func NewStack(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) (*Stack, error) {
 	if socketPath == "" {
 		return nil, fmt.Errorf("bluetooth: host socket path is required")
 	}
-	var rawID [16]byte
-	if _, err := rand.Read(rawID[:]); err != nil {
-		return nil, fmt.Errorf("bluetooth: generate session ID: %w", err)
-	}
-	conn, err := grpc.NewClient(
-		"passthrough:///unix://"+socketPath,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithConnectParams(grpc.ConnectParams{
-			Backoff: grpcbackoff.Config{
-				BaseDelay:  100 * time.Millisecond,
-				Multiplier: 1.6,
-				Jitter:     0.2,
-				MaxDelay:   2 * time.Second,
-			},
-			MinConnectTimeout: 5 * time.Second,
-		}),
-		grpc.WithContextDialer(func(ctx stdctx.Context, _ string) (net.Conn, error) {
-			return dialWithSelfHeal(ctx, socketPath, ensureHost)
-		}),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("bluetooth: dial %s: %w", socketPath, err)
-	}
-
 	ctx, cancel := stdctx.WithCancel(stdctx.Background())
 	s := &Stack{
 		kernel:     k,
 		socketPath: socketPath,
-		sessionID:  hex.EncodeToString(rawID[:]),
+		ensureHost: ensureHost,
 		ctx:        ctx,
 		cancel:     cancel,
-		conn:       conn,
-		client:     bluetoothpb.NewBluetoothHostClient(conn),
-		adapter: &bluetoothpb.AdapterInfo{
-			Address:               defaultControllerAddr,
-			Name:                  defaultControllerName,
-			Available:             true,
-			LeSupported:           true,
-			LePeripheralSupported: true,
+		adapter: adapterSnapshot{
+			bdaddr: defaultControllerBDAddr,
+			flags:  btAdapterAvailable | btAdapterLeSupported,
 		},
-		localName:      defaultControllerName,
-		localShortName: defaultShortName,
-		uuids:          make(map[[16]byte]uint8),
-		advInstances:   make(map[uint8]*bluetoothpb.AdvertisingRequest),
-		mgmtSockets:    make(map[*hciSocket]struct{}),
-		gattSessions:   make(map[string]*attServerBridge),
-		activeConns:    make(map[string]linux.SockAddrL2),
-		l2capListeners: make(map[l2capListenKey]*l2capSocket),
-		sdpChannels:    make(map[sdpChannelKey]string),
-		sdpPeerUUIDs:   make(map[string][]string),
+		connUp:        make(chan struct{}),
+		listeners:     make(map[uint64]*btSocket),
+		earlyIncoming: make(map[uint64][]pendingBTConn),
 	}
-
 	s.wg.Add(1)
-	go s.runEventLoop()
+	go s.runSessionLoop()
 	return s, nil
 }
 
-// Close tears down the gRPC session and all active bridges.
+// Close terminates the P2P D-Bus session and waits for background goroutines to exit.
 func (s *Stack) Close() {
 	s.cancel()
-
 	s.mu.Lock()
-	srv := s.gattServer
-	s.gattServer = nil
-	gatts := make([]*attServerBridge, 0, len(s.gattSessions))
-	for _, g := range s.gattSessions {
-		gatts = append(gatts, g)
-	}
-	clear(s.gattSessions)
+	conn := s.conn
 	s.mu.Unlock()
-
-	if srv != nil {
-		srv.close()
+	if conn != nil {
+		_ = conn.Close()
 	}
-	for _, g := range gatts {
-		g.close()
-	}
-	_ = s.conn.Close()
 	s.wg.Wait()
 }
 
-func (s *Stack) rpcContext() (stdctx.Context, stdctx.CancelFunc) {
-	return stdctx.WithTimeout(s.ctx, defaultRPCBudget)
+func (s *Stack) supervisorCtx() context.Context {
+	if s.kernel != nil {
+		return s.kernel.SupervisorContext()
+	}
+	return context.Background()
 }
 
-func (s *Stack) refreshAdapter() *bluetoothpb.AdapterInfo {
-	ctx, cancel := s.rpcContext()
+func (s *Stack) controllerBDAddr() [6]byte {
+	s.mu.Lock()
+	addr := s.adapter.bdaddr
+	s.mu.Unlock()
+	if !isZeroBDAddr(addr) {
+		return addr
+	}
+	return defaultControllerBDAddr
+}
+
+func (s *Stack) registerListener(id uint64, sock *btSocket) {
+	s.mu.Lock()
+	s.listeners[id] = sock
+	buffered := s.earlyIncoming[id]
+	delete(s.earlyIncoming, id)
+	s.mu.Unlock()
+	for _, item := range buffered {
+		sock.enqueueIncoming(item.bdaddr, item.addrType, item.mtu, item.token)
+	}
+}
+
+func (s *Stack) unregisterListener(id uint64) {
+	s.mu.Lock()
+	delete(s.listeners, id)
+	delete(s.earlyIncoming, id)
+	s.mu.Unlock()
+}
+
+func (s *Stack) dialDBus(ctx stdctx.Context) (*dbus.Conn, error) {
+	addr := "unix:path=" + s.socketPath
+	conn, err := dbus.Dial(addr, dbus.WithContext(s.ctx))
+	if err != nil {
+		if s.ensureHost == nil || !isHostGoneErr(err) {
+			return nil, err
+		}
+		if healErr := s.ensureHost(ctx); healErr != nil {
+			return nil, healErr
+		}
+		conn, err = dbus.Dial(addr, dbus.WithContext(s.ctx))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("dbus auth: %w", err)
+	}
+	if !conn.SupportsUnixFDs() {
+		_ = conn.Close()
+		return nil, errors.New("dbus peer does not support Unix FD passing")
+	}
+	return conn, nil
+}
+
+func isHostGoneErr(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
+}
+
+func (s *Stack) runSessionLoop() {
+	defer s.wg.Done()
+	backoff := minBackoff
+	for {
+		if s.ctx.Err() != nil {
+			return
+		}
+		healthy, err := s.runSingleSession()
+		if s.ctx.Err() != nil {
+			return
+		}
+		if healthy {
+			backoff = minBackoff
+		}
+		log.Debugf("bluetooth: host P2P D-Bus session ended (%v); retrying in %v", err, backoff)
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < maxBackoff {
+			backoff = min(backoff*2, maxBackoff)
+		}
+	}
+}
+
+func (s *Stack) runSingleSession() (bool, error) {
+	conn, err := s.dialDBus(s.ctx)
+	if err != nil {
+		return false, err
+	}
+	sigCh := make(chan *dbus.Signal, 32)
+	conn.Signal(sigCh)
+	defer func() {
+		conn.RemoveSignal(sigCh)
+		_ = conn.Close()
+	}()
+
+	initCtx, initCancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
+	call := conn.Object(dbusInterface, dbusObjectPath).CallWithContext(
+		initCtx, dbusInterface+".GetAdapterInfo", 0,
+	)
+	initCancel()
+	if call.Err != nil {
+		return false, call.Err
+	}
+	var bdaddr []byte
+	var flags, connCount uint16
+	if err := call.Store(&bdaddr, &flags, &connCount); err != nil {
+		return false, err
+	}
+	s.applySnapshot(bdaddr, flags, connCount)
+
+	s.mu.Lock()
+	s.conn = conn
+	close(s.connUp)
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if s.conn == conn {
+			s.conn = nil
+			s.connUp = make(chan struct{})
+			clear(s.earlyIncoming)
+		}
+		listeners := make([]*btSocket, 0, len(s.listeners))
+		for _, sock := range s.listeners {
+			listeners = append(listeners, sock)
+		}
+		s.mu.Unlock()
+		for _, sock := range listeners {
+			sock.stateWaiters.Notify(waiter.EventHUp | waiter.ReadableEvents)
+		}
+	}()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return true, s.ctx.Err()
+		case <-conn.Context().Done():
+			return true, errors.New("p2p dbus connection closed")
+		case sig, ok := <-sigCh:
+			if !ok {
+				return true, errors.New("dbus signal channel closed")
+			}
+			s.handleSignal(sig)
+		}
+	}
+}
+
+func (s *Stack) handleSignal(sig *dbus.Signal) {
+	switch sig.Name {
+	case dbusInterface + ".AdapterChanged":
+		if len(sig.Body) < 3 {
+			return
+		}
+		bdaddr, ok1 := sig.Body[0].([]byte)
+		flags, ok2 := sig.Body[1].(uint16)
+		connCount, ok3 := sig.Body[2].(uint16)
+		if ok1 && ok2 && ok3 {
+			s.applySnapshot(bdaddr, flags, connCount)
+		}
+	case dbusInterface + ".Incoming":
+		if len(sig.Body) < 5 {
+			return
+		}
+		listenerID, ok1 := sig.Body[0].(uint64)
+		token, ok2 := sig.Body[1].(uint64)
+		peerBytes, ok3 := sig.Body[2].([]byte)
+		peerType, ok4 := sig.Body[3].(uint8)
+		mtu, ok5 := sig.Body[4].(uint16)
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+			return
+		}
+		peer := bytesToBDAddr(peerBytes)
+		s.mu.Lock()
+		sock := s.listeners[listenerID]
+		if sock == nil {
+			s.earlyIncoming[listenerID] = append(s.earlyIncoming[listenerID], pendingBTConn{
+				bdaddr:   peer,
+				addrType: peerType,
+				mtu:      mtu,
+				token:    token,
+			})
+		}
+		s.mu.Unlock()
+		if sock != nil {
+			sock.enqueueIncoming(peer, peerType, mtu, token)
+		}
+	}
+}
+
+func (s *Stack) applySnapshot(bdaddr []byte, flags, connCount uint16) {
+	snap := adapterSnapshot{
+		bdaddr:    bytesToBDAddr(bdaddr),
+		flags:     flags,
+		connCount: connCount,
+	}
+	s.mu.Lock()
+	if isZeroBDAddr(snap.bdaddr) {
+		snap.bdaddr = s.adapter.bdaddr
+	}
+	s.adapter = snap
+	s.mu.Unlock()
+}
+
+func (s *Stack) waitConn(ctx stdctx.Context) *dbus.Conn {
+	s.mu.Lock()
+	if s.conn != nil {
+		c := s.conn
+		s.mu.Unlock()
+		return c
+	}
+	readyCh := s.connUp
+	s.mu.Unlock()
+
+	waitCtx, cancel := stdctx.WithTimeout(ctx, connWaitBudget)
 	defer cancel()
-	info, err := s.client.GetAdapterInfo(ctx, &bluetoothpb.SessionRef{SessionId: s.sessionID})
-	if err == nil && info != nil {
-		s.applyAdapterSnapshot(info, false)
+	select {
+	case <-readyCh:
+	case <-waitCtx.Done():
+		return nil
+	case <-s.ctx.Done():
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
+
+func (s *Stack) callMethod(ctx stdctx.Context, method string, args ...any) (*dbus.Call, error) {
+	conn := s.waitConn(ctx)
+	if conn == nil {
+		return nil, unix.ECONNREFUSED
+	}
+	call := conn.Object(dbusInterface, dbusObjectPath).CallWithContext(
+		ctx, dbusInterface+"."+method, 0, args...,
+	)
+	if call.Err != nil {
+		return nil, call.Err
+	}
+	return call, nil
+}
+
+func (s *Stack) refreshAdapter() adapterSnapshot {
+	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
+	defer cancel()
+	if call, err := s.callMethod(ctx, "GetAdapterInfo"); err == nil {
+		var bdaddr []byte
+		var flags, connCount uint16
+		if call.Store(&bdaddr, &flags, &connCount) == nil {
+			s.applySnapshot(bdaddr, flags, connCount)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.adapter
 }
 
-func dialWithSelfHeal(ctx stdctx.Context, socketPath string, ensureHost EnsureHostFunc) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", socketPath)
-	if err == nil {
-		return conn, nil
-	}
-	if ensureHost == nil || (!errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ECONNREFUSED)) {
-		return nil, err
-	}
-	if healErr := ensureHost(ctx); healErr != nil {
-		return nil, healErr
-	}
-	return d.DialContext(ctx, "unix", socketPath)
-}
-
-func (s *Stack) runEventLoop() {
-	defer s.wg.Done()
-	backoff := 100 * time.Millisecond
-	for {
-		if s.ctx.Err() != nil {
-			return
-		}
-		connected, err := s.runSingleSession()
-		if s.ctx.Err() != nil {
-			return
-		}
-		if connected {
-			backoff = 100 * time.Millisecond
-		}
-		log.Debugf("bluetooth: host session ended (%v); retrying in %v", err, backoff)
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		if backoff < 2*time.Second {
-			backoff *= 2
-		}
-	}
-}
-
-func (s *Stack) runSingleSession() (bool, error) {
-	stream, err := s.client.Session(s.ctx)
-	if err != nil {
-		return false, err
-	}
-	if err := stream.Send(&bluetoothpb.ClientSignal{
-		Kind: &bluetoothpb.ClientSignal_Hello{
-			Hello: &bluetoothpb.SessionHello{SessionId: s.sessionID},
-		},
-	}); err != nil {
-		return false, err
-	}
-	connected := false
-	for {
-		ev, err := stream.Recv()
-		if err != nil {
-			return connected, err
-		}
-		connected = true
-		s.handleHostEvent(ev)
-	}
-}
-
-func (s *Stack) handleHostEvent(ev *bluetoothpb.HostEvent) {
-	if ev == nil {
-		return
-	}
-	switch kind := ev.Kind.(type) {
-	case *bluetoothpb.HostEvent_AdapterChanged:
-		s.applyAdapterSnapshot(kind.AdapterChanged, true)
-	case *bluetoothpb.HostEvent_DeviceFound:
-		s.broadcastDeviceFound(kind.DeviceFound)
-	case *bluetoothpb.HostEvent_DiscoveryChanged:
-		s.mu.Lock()
-		s.discovering = kind.DiscoveryChanged.GetDiscovering()
-		s.discoveryMask = kind.DiscoveryChanged.GetTransportMask()
-		s.mu.Unlock()
-		s.broadcastMGMTEvent(mgmtEvDiscovering, encodeDiscoveringEvent(
-			uint8(kind.DiscoveryChanged.GetTransportMask()),
-			kind.DiscoveryChanged.GetDiscovering(),
-		))
-	case *bluetoothpb.HostEvent_BondChanged:
-		s.handleBondChanged(kind.BondChanged)
-	case *bluetoothpb.HostEvent_GattNotification:
-		s.deliverGattNotification(kind.GattNotification)
-	case *bluetoothpb.HostEvent_GattDisconnected:
-		s.deliverGattDisconnect(kind.GattDisconnected)
-	case *bluetoothpb.HostEvent_PeripheralConnected:
-		s.handlePeripheralConnected(kind.PeripheralConnected)
-	case *bluetoothpb.HostEvent_PeripheralDisconnected:
-		s.handlePeripheralDisconnected(kind.PeripheralDisconnected)
-	}
-}
-
-func (s *Stack) applyAdapterSnapshot(info *bluetoothpb.AdapterInfo, broadcast bool) {
-	if info == nil {
-		return
-	}
-	s.mu.Lock()
-	oldSettings := s.currentSettingsLocked()
-	s.adapter = info
-	if info.GetName() != "" && s.localName == defaultControllerName {
-		s.localName = info.GetName()
-	}
-	if cod := info.GetClassOfDevice(); cod != 0 && s.devClass == [3]byte{} {
-		s.devClass = [3]byte{byte(cod), byte(cod >> 8), byte(cod >> 16)}
-	}
-	newSettings := s.currentSettingsLocked()
-	s.mu.Unlock()
-
-	if broadcast && newSettings != oldSettings {
-		s.broadcastMGMTEvent(mgmtEvNewSettings, encodeUint32LE(newSettings))
-	}
-}
-
-func (s *Stack) handleBondChanged(ev *bluetoothpb.BondStateChanged) {
-	if ev == nil || ev.Device == nil {
-		return
-	}
-	bdaddr, ok := parseBDAddr(ev.Device.GetAddress())
-	if !ok {
-		return
-	}
-	addrType := addrTypeFromProto(ev.Device.GetAddressType())
-	if !ev.GetBonded() {
-		s.broadcastMGMTEvent(mgmtEvDeviceUnpaired, encodeMGMTAddr(bdaddr, addrType))
-	}
-}
-
-func (s *Stack) deliverGattNotification(ev *bluetoothpb.GattNotification) {
-	if ev == nil {
-		return
-	}
-	s.mu.Lock()
-	bridge := s.gattSessions[ev.GetConnId()]
-	s.mu.Unlock()
-	if bridge != nil {
-		bridge.pushNotification(uint16(ev.GetValueHandle()), ev.GetData(), ev.GetIndication())
-	}
-}
-
-func (s *Stack) deliverGattDisconnect(ev *bluetoothpb.GattDisconnected) {
-	if ev == nil {
-		return
-	}
-	s.mu.Lock()
-	bridge := s.gattSessions[ev.GetConnId()]
-	delete(s.gattSessions, ev.GetConnId())
-	s.mu.Unlock()
-	if bridge != nil {
-		bridge.onHostDisconnect(uint8(ev.GetReason()))
-	}
-}
-
-func (s *Stack) handlePeripheralConnected(ev *bluetoothpb.PeripheralConnected) {
-	if ev == nil {
-		return
-	}
-	bdaddr, ok := parseBDAddr(ev.GetAddress())
-	if !ok {
-		return
-	}
-	addrType := addrTypeFromProto(ev.GetAddressType())
-	s.recordConnection(bdaddr, addrType, true)
-}
-
-func (s *Stack) handlePeripheralDisconnected(ev *bluetoothpb.PeripheralDisconnected) {
-	if ev == nil {
-		return
-	}
-	bdaddr, ok := parseBDAddr(ev.GetAddress())
-	if !ok {
-		return
-	}
-	addrType := addrTypeFromProto(ev.GetAddressType())
-	s.recordConnection(bdaddr, addrType, false)
-}
-
-func (s *Stack) registerMGMT(sock *hciSocket) {
-	s.mu.Lock()
-	s.mgmtSockets[sock] = struct{}{}
-	s.mu.Unlock()
-}
-
-func (s *Stack) unregisterMGMT(sock *hciSocket) {
-	s.mu.Lock()
-	delete(s.mgmtSockets, sock)
-	s.mu.Unlock()
-}
-
-func (s *Stack) broadcastMGMTEvent(eventCode uint16, payload []byte) {
-	frame := encodeMGMTEvent(eventCode, 0, payload)
-	s.mu.Lock()
-	targets := make([]*hciSocket, 0, len(s.mgmtSockets))
-	for sock := range s.mgmtSockets {
-		targets = append(targets, sock)
-	}
-	s.mu.Unlock()
-
-	ctx := s.kernel.SupervisorContext()
-	for _, sock := range targets {
-		sock.enqueuePacket(ctx, frame)
-	}
-}
-
-func (s *Stack) broadcastDeviceFound(ev *bluetoothpb.DeviceFound) {
-	if ev == nil {
-		return
-	}
-	bdaddr, ok := parseBDAddr(ev.GetAddress())
-	if !ok {
-		return
-	}
-	addrType := addrTypeFromProto(ev.GetAddressType())
-	flags := ev.GetFlags()
-	if !ev.GetConnectable() {
-		flags |= mgmtDevFoundNotConnectable
-	}
-	s.broadcastMGMTEvent(mgmtEvDeviceFound, encodeDeviceFoundEvent(
-		bdaddr, addrType, int8(ev.GetRssi()), flags, ev.GetEirData(),
-	))
-}
-
-func (s *Stack) recordConnection(bdaddr [6]byte, addrType uint8, connected bool) {
-	key := strings.ToUpper(formatBDAddr(bdaddr))
-	s.mu.Lock()
-	if connected {
-		s.activeConns[key] = linux.SockAddrL2{
-			Family:     linux.AF_BLUETOOTH,
-			BDAddr:     bdaddr,
-			BDAddrType: addrType,
-		}
-	} else {
-		delete(s.activeConns, key)
-	}
-	s.mu.Unlock()
-
-	if connected {
-		s.broadcastMGMTEvent(mgmtEvDeviceConnected, encodeDeviceConnectedEvent(bdaddr, addrType))
-	} else {
-		s.broadcastMGMTEvent(mgmtEvDeviceDisconnected, encodeDeviceDisconnectedEvent(bdaddr, addrType))
-	}
-}
-
-func (s *Stack) registerGattSession(connID string, bridge *attServerBridge) {
-	s.mu.Lock()
-	s.gattSessions[connID] = bridge
-	s.mu.Unlock()
-}
-
-func (s *Stack) unregisterGattSession(connID string) {
-	s.mu.Lock()
-	delete(s.gattSessions, connID)
-	s.mu.Unlock()
-}
-
-func (s *Stack) registerL2CAPListener(key l2capListenKey, sock *l2capSocket) {
-	s.mu.Lock()
-	s.l2capListeners[key] = sock
-	s.mu.Unlock()
-}
-
-func (s *Stack) unregisterL2CAPListener(key l2capListenKey, sock *l2capSocket) {
-	s.mu.Lock()
-	if s.l2capListeners[key] == sock {
-		delete(s.l2capListeners, key)
-	}
-	s.mu.Unlock()
-}
-
-func (s *Stack) findLocalATTListener() *l2capSocket {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k, sock := range s.l2capListeners {
-		if k.cid == l2capCIDATT {
-			return sock
-		}
-	}
-	return nil
-}
-
-// ensureGattServerBridge introspects the guest bluetoothd's local GATT server
-// (bound on L2CAP CID 4) and synchronizes its attribute database to Android.
-func (s *Stack) ensureGattServerBridge() {
-	listener := s.findLocalATTListener()
-	if listener == nil {
-		return
-	}
-	s.mu.Lock()
-	if s.gattServer != nil {
-		s.mu.Unlock()
-		return
-	}
-	bridge := newATTClientBridge(s)
-	s.gattServer = bridge
-	s.mu.Unlock()
-
-	if err := bridge.start(listener); err != nil {
-		log.Warningf("bluetooth: start local GATT server introspection failed: %v", err)
-		s.mu.Lock()
-		if s.gattServer == bridge {
-			s.gattServer = nil
-		}
-		s.mu.Unlock()
-		bridge.close()
-	}
-}
-
-func (s *Stack) registerSDPChannels(addr string, uuids []string) []sdpChannelBinding {
-	normAddr := strings.ToUpper(addr)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.sdpPeerUUIDs[normAddr] = append([]string(nil), uuids...)
-	bindings := make([]sdpChannelBinding, 0, len(uuids))
-	ch := uint8(1)
-	for _, raw := range uuids {
-		u := normalizeUUID(raw)
-		if u == "" || ch > 30 {
-			continue
-		}
-		s.sdpChannels[sdpChannelKey{addr: normAddr, channel: ch}] = u
-		bindings = append(bindings, sdpChannelBinding{uuid: u, channel: ch})
-		ch++
-	}
-	return bindings
-}
-
-func (s *Stack) lookupRFCOMMUUID(addr string, channel uint8) string {
-	normAddr := strings.ToUpper(addr)
-	s.mu.Lock()
-	u, ok := s.sdpChannels[sdpChannelKey{addr: normAddr, channel: channel}]
-	s.mu.Unlock()
-	if ok && u != "" {
-		return u
-	}
-
-	// Lazily query host SDP UUIDs if guest connected directly without an explicit
-	// SDP query first.
-	ctx, cancel := s.rpcContext()
+func (s *Stack) getConnList() []connEntry {
+	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
 	defer cancel()
-	resp, err := s.client.FetchUuids(ctx, &bluetoothpb.PeerRequest{
-		SessionId: s.sessionID,
-		Peer: &bluetoothpb.PeerAddress{
-			Address:     normAddr,
-			AddressType: bluetoothpb.AddressType_ADDRESS_TYPE_BREDR,
-		},
-	})
-	if err == nil && resp != nil && len(resp.GetUuids()) > 0 {
-		s.registerSDPChannels(normAddr, resp.GetUuids())
-		s.mu.Lock()
-		u = s.sdpChannels[sdpChannelKey{addr: normAddr, channel: channel}]
-		s.mu.Unlock()
-		if u != "" {
-			return u
-		}
+	call, err := s.callMethod(ctx, "GetConnList")
+	if err != nil {
+		return nil
 	}
-	if channel == 1 {
-		return sppUUID
+	var raw []dbusConnEntry
+	if err := call.Store(&raw); err != nil {
+		return nil
 	}
-	return ""
+	out := make([]connEntry, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, connEntry{
+			bdaddr:   bytesToBDAddr(r.BDAddr),
+			addrType: r.AddrType,
+			linkType: r.LinkType,
+		})
+	}
+	return out
 }
 
-func (s *Stack) controllerBDAddr() [6]byte {
-	s.mu.Lock()
-	raw := ""
-	if s.adapter != nil {
-		raw = s.adapter.GetAddress()
+func (s *Stack) hciDevCtl(ctl uint8) error {
+	ctx, cancel := stdctx.WithTimeout(s.ctx, defaultRPCBudget)
+	defer cancel()
+	_, err := s.callMethod(ctx, "HciDevCtl", ctl)
+	if err == nil {
+		return nil
 	}
-	s.mu.Unlock()
-	if addr, ok := parseBDAddr(raw); ok && !isZeroBDAddr(addr) {
-		return addr
+	if errno, ok := parseDBusErrno(err); ok {
+		return linuxerr.ErrorFromUnix(errno)
 	}
-	addr, _ := parseBDAddr(defaultControllerAddr)
-	return addr
+	return linuxerr.ERFKILL
 }
 
-func (s *Stack) supportedSettingsLocked() uint32 {
-	settings := mgmtSettingPowered |
-		mgmtSettingConnectable |
-		mgmtSettingBondable |
-		mgmtSettingSSP |
-		mgmtSettingBREDR |
-		mgmtSettingLE |
-		mgmtSettingSecureConn
-	if s.adapter == nil || s.adapter.GetLePeripheralSupported() {
-		settings |= mgmtSettingAdvertising
+func (s *Stack) openMgmt(ctx stdctx.Context) (int, *syserr.Error) {
+	call, err := s.callMethod(ctx, "OpenMgmt")
+	if err != nil {
+		return -1, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
 	}
-	return settings
+	var fd dbus.UnixFD
+	if err := call.Store(&fd); err != nil {
+		return -1, syserr.ErrIO
+	}
+	unix.CloseOnExec(int(fd))
+	return int(fd), nil
 }
 
-func (s *Stack) currentSettingsLocked() uint32 {
-	var settings uint32
-	if s.adapter != nil && s.adapter.GetPowered() && s.adapter.GetPermissionGranted() {
-		settings |= mgmtSettingPowered |
-			mgmtSettingConnectable |
-			mgmtSettingBondable |
-			mgmtSettingSSP |
-			mgmtSettingBREDR
-		if s.adapter.GetLeSupported() {
-			settings |= mgmtSettingLE | mgmtSettingSecureConn
-		}
-		if s.adapter.GetDiscoverable() {
-			settings |= mgmtSettingDiscoverable
-		}
-		if len(s.advInstances) > 0 {
-			settings |= mgmtSettingAdvertising
+func (s *Stack) connect(ctx stdctx.Context, p connectParams) (int, openRespData, *syserr.Error) {
+	call, err := s.callMethod(
+		ctx, "Connect",
+		p.proto, p.bdaddr[:], p.bdaddrType, p.psm, p.cid, p.channel, p.secLevel,
+	)
+	if err != nil {
+		return -1, openRespData{}, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
+	}
+	return unpackFDResp(call)
+}
+
+func (s *Stack) listen(ctx stdctx.Context, p listenParams) (uint64, uint16, *syserr.Error) {
+	call, err := s.callMethod(ctx, "Listen", p.proto, p.psm, p.cid, p.channel, p.secLevel)
+	if err != nil {
+		return 0, 0, dbusErrToSyserr(err, syserr.ErrConnectionRefused)
+	}
+	var listenerID uint64
+	var assignedPSM uint16
+	if err := call.Store(&listenerID, &assignedPSM); err != nil {
+		return 0, 0, syserr.ErrIO
+	}
+	return listenerID, assignedPSM, nil
+}
+
+func (s *Stack) closeListener(listenerID uint64) {
+	ctx, cancel := stdctx.WithTimeout(s.ctx, closeRPCBudget)
+	defer cancel()
+	_, _ = s.callMethod(ctx, "CloseListener", listenerID)
+}
+
+func (s *Stack) accept(ctx stdctx.Context, token uint64) (int, openRespData, *syserr.Error) {
+	call, err := s.callMethod(ctx, "Accept", token)
+	if err != nil {
+		return -1, openRespData{}, dbusErrToSyserr(err, syserr.ErrConnectionAborted)
+	}
+	return unpackFDResp(call)
+}
+
+func unpackFDResp(call *dbus.Call) (int, openRespData, *syserr.Error) {
+	var fd dbus.UnixFD
+	var mtu uint16
+	var peer []byte
+	var peerType uint8
+	if err := call.Store(&fd, &mtu, &peer, &peerType); err != nil {
+		return -1, openRespData{}, syserr.ErrIO
+	}
+	unix.CloseOnExec(int(fd))
+	return int(fd), openRespData{
+		mtu:          mtu,
+		peerBDAddr:   bytesToBDAddr(peer),
+		peerAddrType: peerType,
+	}, nil
+}
+
+func bytesToBDAddr(b []byte) [6]byte {
+	var out [6]byte
+	if len(b) >= 6 {
+		copy(out[:], b[:6])
+	}
+	return out
+}
+
+func parseDBusErrno(err error) (unix.Errno, bool) {
+	var derr dbus.Error
+	if errors.As(err, &derr) && len(derr.Body) > 0 {
+		if msg, ok := derr.Body[0].(string); ok && strings.HasPrefix(msg, "errno:") {
+			if n, convErr := strconv.Atoi(strings.TrimPrefix(msg, "errno:")); convErr == nil && n > 0 {
+				return unix.Errno(n), true
+			}
 		}
 	}
-	return settings
+	var errno unix.Errno
+	if errors.As(err, &errno) {
+		return errno, true
+	}
+	return 0, false
+}
+
+func dbusErrToSyserr(err error, fallback *syserr.Error) *syserr.Error {
+	if errno, ok := parseDBusErrno(err); ok {
+		return syserr.FromError(linuxerr.ErrorFromUnix(errno))
+	}
+	if errors.Is(err, stdctx.DeadlineExceeded) {
+		return syserr.ErrTimedOut
+	}
+	if errors.Is(err, stdctx.Canceled) {
+		return syserr.ErrInterrupted
+	}
+	return fallback
 }

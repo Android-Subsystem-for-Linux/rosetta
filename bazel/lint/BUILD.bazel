@@ -44,6 +44,7 @@ _RUST_2024_TARGETS = [
     "//contracts/abi/tpm:sources",
     "//contracts/abi/video:sources",
     "//framework/adrenotools:rust_srcs",
+    "//framework/bluez:rust_srcs",
     "//framework/compat/ndk:rust_srcs",
     "//framework/foundation/native:rust_srcs",
     "//framework/game-activity:rust_srcs",
@@ -61,6 +62,7 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/gbm:rust_srcs",
     "//guest/xta64:rust_srcs",
     "//runtime/audio/native:rust_srcs",
+    "//runtime/bluetooth/native:rust_srcs",
     "//runtime/camera/native:rust_srcs",
     "//runtime/codec/native:rust_srcs",
     "//runtime/display/client/native:rust_srcs",
@@ -116,6 +118,7 @@ workspace_formatter(
 
 _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
+    "//framework/bluez:cpp_srcs",
     "//framework/oboe:cpp_srcs",
     "//framework/pulseaudio:cpp_srcs",
     "//guest/codec/vaapi:cpp_srcs",
@@ -170,6 +173,7 @@ _PY_SCRIPT_TARGETS = [
     "//bazel/toolchains/android_sdk:py_srcs",
     "//bazel/toolchains/ndk:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",
+    "//framework/bluez:py_srcs",
     "//framework/compat/webview:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",

@@ -1,0 +1,219 @@
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library", "cc_shared_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "libbluez_shared.syms",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["bluez_license_audit.py"],
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "bindings.h",
+        "shim/crypto_stub.c",
+        "shim/include/bluetooth/bluetooth.h",
+        "shim/include/bluetooth/l2cap.h",
+        "shim/include/bluetooth/uuid.h",
+        "shim/reactor_io.cc",
+        "shim/reactor_io.h",
+        "shim/uuid_shim.c",
+    ],
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_SHIM_HDRS = [
+    "shim/include/bluetooth/bluetooth.h",
+    "shim/include/bluetooth/l2cap.h",
+    "shim/include/bluetooth/uuid.h",
+    "shim/reactor_io.h",
+]
+
+cc_library(
+    name = "bluez_shim_c",
+    srcs = [
+        "shim/crypto_stub.c",
+        "shim/uuid_shim.c",
+    ],
+    hdrs = _SHIM_HDRS,
+    copts = [
+        "-std=gnu11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+    ],
+    includes = [
+        "shim",
+        "shim/include",
+    ],
+    target_compatible_with = _LINUX_OR_ANDROID,
+)
+
+# Epoll/timerfd reactor using shared libc++ containers (eliminates stock mainloop.c's 128-FD cap).
+cc_library(
+    name = "bluez_shim",
+    srcs = ["shim/reactor_io.cc"],
+    hdrs = _SHIM_HDRS,
+    copts = [
+        "-std=c++20",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+    ],
+    includes = [
+        "shim",
+        "shim/include",
+    ],
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [":bluez_shim_c"],
+)
+
+cc_shared_library(
+    name = "libbluez_shared_shared",
+    additional_linker_inputs = [":libbluez_shared.syms"],
+    shared_lib_name = "libbluez_shared.so",
+    target_compatible_with = _ANDROID_ARM64,
+    user_link_flags = [
+        "-Wl,-soname,libbluez_shared.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--version-script=$(execpath :libbluez_shared.syms)",
+        "-Wl,--no-undefined",
+    ],
+    deps = ["@bluez//:bluez_shared"],
+)
+
+android_elf_audit(
+    name = "libbluez_shared_so",
+    elf = ":libbluez_shared_shared",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    required_exports = [
+        "bluez_reactor_init",
+        "bluez_reactor_post",
+        "bluez_reactor_run",
+        "bluez_reactor_stop",
+        "bt_att_new",
+        "bt_gatt_client_new",
+        "bt_gatt_server_new",
+        "gatt_db_insert_service",
+        "gatt_db_new",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "libbluez_shared_android_import",
+    shared_library = ":libbluez_shared_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_header_files(
+    name = "bluez_header_files",
+    deps = ["@bluez//:bluez_shared_headers"],
+)
+
+cargo_build_script(
+    name = "bluez_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "BLUEZ_ANDROID_API": str(ANDROID_MIN_SDK),
+        "BLUEZ_BINDINGS_HEADER": "$(execpath bindings.h)",
+        "BLUEZ_MARKER": "$(execpath @bluez//:COPYING.LIB)",
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "bindings.h",
+        ":bluez_header_files",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "@bluez//:COPYING.LIB",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_library(
+    name = "asl_bluez",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_bluez",
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:android": [":libbluez_shared_android_import"],
+        "//conditions:default": ["@bluez//:bluez_shared"],
+    }),
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        ":bluez_build_script",
+        "@crates//:thiserror",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "asl_bluez_test",
+    crate = ":asl_bluez",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        "@crates//:libc",
+    ],
+)
+
+rust_clippy_test(
+    name = "bluez_clippy_host_test",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    targets = [
+        ":asl_bluez",
+        ":asl_bluez_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "bluez_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_bluez"],
+)
+
+py_test(
+    name = "bluez_license_audit_test",
+    size = "small",
+    srcs = ["bluez_license_audit.py"],
+    args = ["$(rootpaths @bluez//:shared_lgpl_files)"],
+    data = ["@bluez//:shared_lgpl_files"],
+    main = "bluez_license_audit.py",
+)

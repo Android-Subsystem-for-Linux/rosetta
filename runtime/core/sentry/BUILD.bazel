@@ -9,7 +9,6 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta/core
 # gazelle:build_file_name BUILD.bazel
 # gazelle:proto disable_global
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth //runtime/core/sentry/api:bluetooth
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted //runtime/core/sentry/api:hosted
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools //runtime/core/sentry/api:devtools
 

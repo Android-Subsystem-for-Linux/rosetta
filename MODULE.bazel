@@ -145,6 +145,15 @@ remote_deps.archive(
     url = "https://github.com/google/oboe/archive/refs/tags/1.11.2.tar.gz",
 )
 remote_deps.archive(
+    name = "bluez",
+    build_file = "//bazel/overlays:bluez.BUILD.bazel",
+    build_file_substitutions = {
+        "@@BLUEZ_SHIM_DEP@@": "@@//framework/bluez:bluez_shim",
+    },
+    strip_prefix = "bluez-5.88",
+    url = "https://www.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz",
+)
+remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
     build_file_substitutions = {
@@ -330,6 +339,7 @@ use_repo(
     "bench_scimark2",
     "bench_sqlite",
     "bench_sqlite_speedtest1",
+    "bluez",
     "box64_src",
     "cosmo_python",
     "detekt_cli_all",
@@ -793,18 +803,6 @@ go_deps.gazelle_default_attributes(
 go_deps.gazelle_override(
     directives = [
         "gazelle:proto disable_global",
-        "gazelle:exclude darwin",
-        "gazelle:exclude examples",
-        "gazelle:exclude linux/device.go",
-        "gazelle:exclude linux/hci/*.go",
-        "gazelle:exclude linux/hci/socket",
-        "gazelle:exclude linux/tools",
-    ],
-    path = "github.com/go-ble/ble",
-)
-go_deps.gazelle_override(
-    directives = [
-        "gazelle:proto disable_global",
         "gazelle:exclude vendor",
     ],
     path = "github.com/moby/moby/v2",
@@ -837,7 +835,7 @@ use_repo(
     "com_github_containerd_typeurl_v2",
     "com_github_creack_pty",
     "com_github_erofs_go_erofs",
-    "com_github_go_ble_ble",
+    "com_github_godbus_dbus_v5",
     "com_github_google_btree",
     "com_github_google_go_tpm",
     "com_github_google_subcommands",
@@ -946,6 +944,7 @@ crate.from_cargo(
         "//contracts/abi/tpm:Cargo.toml",
         "//contracts/abi/video:Cargo.toml",
         "//framework/adrenotools:Cargo.toml",
+        "//framework/bluez:Cargo.toml",
         "//framework/compat/ndk:Cargo.toml",
         "//framework/foundation/native:Cargo.toml",
         "//framework/game-activity:Cargo.toml",
@@ -963,6 +962,7 @@ crate.from_cargo(
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/xta64:Cargo.toml",
         "//runtime/audio/native:Cargo.toml",
+        "//runtime/bluetooth/native:Cargo.toml",
         "//runtime/camera/native:Cargo.toml",
         "//runtime/codec/native:Cargo.toml",
         "//runtime/core/shim:Cargo.toml",

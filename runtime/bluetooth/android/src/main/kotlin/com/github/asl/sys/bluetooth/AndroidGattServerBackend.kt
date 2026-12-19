@@ -11,15 +11,15 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Build
-import com.github.asl.proto.bluetooth.GattDatabase
-import com.github.asl.proto.bluetooth.GattServiceInfo
+import com.github.asl.sys.bluetooth.bindings.NativeGattDatabase
+import com.github.asl.sys.bluetooth.bindings.NativeGattService
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Android public-SDK [GattPeripheralManager.Backend] wrapping [BluetoothGattServer] and translating
- * guest [GattDatabase] definitions and central callbacks to and from [GattPeripheralManager].
+ * guest [NativeGattDatabase] definitions and central callbacks to and from [GattPeripheralManager].
  */
 internal class AndroidGattServerBackend(
     private val context: Context,
@@ -163,14 +163,14 @@ internal class AndroidGattServerBackend(
         }
 
         @SuppressLint("MissingPermission") // Guarded via permittedServer().
-        override fun syncServices(database: GattDatabase): Boolean {
+        override fun syncServices(database: NativeGattDatabase): Boolean {
             val server = permittedServer() ?: return false
             server.clearServices()
             charToHandle.clear()
             handleToChar.clear()
             descToHandle.clear()
-            for (svcProto in database.servicesList) {
-                val service = buildService(svcProto) ?: continue
+            for (svcInfo in database.services) {
+                val service = buildService(svcInfo) ?: continue
                 server.addService(service)
             }
             return true
@@ -237,29 +237,32 @@ internal class AndroidGattServerBackend(
         private fun permittedServer(): BluetoothGattServer? =
             if (BluetoothPermissions.hasConnectPermission(context)) gattServer else null
 
-        private fun buildService(svcProto: GattServiceInfo): BluetoothGattService? {
-            val svcUuid = parseUuid(svcProto.uuid) ?: return null
+        private fun buildService(svcInfo: NativeGattService): BluetoothGattService? {
+            val svcUuid = parseUuid(svcInfo.uuid) ?: return null
             if (svcUuid == GAP_UUID || svcUuid == GATT_UUID) return null
-            val svcType = if (svcProto.primary) {
+            val svcType = if (svcInfo.primary) {
                 BluetoothGattService.SERVICE_TYPE_PRIMARY
             } else {
                 BluetoothGattService.SERVICE_TYPE_SECONDARY
             }
             val service = BluetoothGattService(svcUuid, svcType)
-            for (chProto in svcProto.characteristicsList) {
-                val chUuid = parseUuid(chProto.uuid) ?: continue
-                val perms = deriveCharPermissions(chProto.properties, chProto.permissions)
-                val ch = BluetoothGattCharacteristic(chUuid, chProto.properties, perms)
-                for (descProto in chProto.descriptorsList) {
-                    val dUuid = parseUuid(descProto.uuid) ?: continue
-                    val dPerms = descProto.permissions.takeIf { it != 0 } ?: DEFAULT_DESC_PERMS
+            for (chInfo in svcInfo.characteristics) {
+                val chUuid = parseUuid(chInfo.uuid) ?: continue
+                val props = chInfo.properties.toInt()
+                val perms = deriveCharPermissions(props, chInfo.permissions.toInt())
+                val ch = BluetoothGattCharacteristic(chUuid, props, perms)
+                for (descInfo in chInfo.descriptors) {
+                    val dUuid = parseUuid(descInfo.uuid) ?: continue
+                    val dPerms = descInfo.permissions.toInt().takeIf { it != 0 }
+                        ?: DEFAULT_DESC_PERMS
                     val desc = BluetoothGattDescriptor(dUuid, dPerms)
                     ch.addDescriptor(desc)
-                    descToHandle[desc] = descProto.handle
+                    descToHandle[desc] = descInfo.handle.toInt()
                 }
                 service.addCharacteristic(ch)
-                charToHandle[ch] = chProto.valueHandle
-                handleToChar[chProto.valueHandle] = ch
+                val valHandle = chInfo.valueHandle.toInt()
+                charToHandle[ch] = valHandle
+                handleToChar[valHandle] = ch
             }
             return service
         }

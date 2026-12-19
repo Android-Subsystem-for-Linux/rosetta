@@ -23,8 +23,7 @@
 - Android 专属代码只进 `_android.go` 文件或 `android` 构建标签；被替换的 Linux 实现加 `!android`，调用点不感知平台。
 - 补丁系列与升级步骤见 [docs/development/forks.md](../docs/development/forks.md#docker-engine-系列与-arcane-补丁)。
 
-## 图形栈与蓝牙协议栈（`mobileglues`、`gfxstream`、`mesa`、`ble`）
+## 图形栈（`mobileglues`、`gfxstream`、`mesa`）
 
 - `mobileglues`、`gfxstream` 与 `mesa` 的补丁只保留 Android NDK 交叉编译、客体/宿主 virtio-gpu-asg 渲染通道、硬件压缩纹理直通与桌面合成器必需的最小改动，不在 fork 内混入 App 业务逻辑。
-- `ble`（`go-ble/ble` `rosetta` 分支）仅保留零外部依赖的核心 `ble`/`linux/att`/`linux/gatt` 协议栈修复与显式句柄表，供 Sentry 虚拟蓝牙复用。
-- 各子模块基线、补丁清单与上游同步规则见 [docs/development/forks.md](../docs/development/forks.md)、[runtime/display/AGENTS.md](../runtime/display/AGENTS.md) 与 [runtime/bluetooth/AGENTS.md](../runtime/bluetooth/AGENTS.md)。
+- 各子模块基线、补丁清单与上游同步规则见 [docs/development/forks.md](../docs/development/forks.md) 与 [runtime/display/AGENTS.md](../runtime/display/AGENTS.md)。

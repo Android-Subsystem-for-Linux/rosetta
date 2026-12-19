@@ -3,575 +3,380 @@
 package bluetooth
 
 import (
+	"bufio"
 	"bytes"
 	stdctx "context"
 	"encoding/binary"
-	"net"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	bluetoothpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/bluetooth"
-	"github.com/go-ble/ble"
-	"github.com/go-ble/ble/linux/att"
-	"google.golang.org/grpc"
-	"google.golang.org/protobuf/types/known/emptypb"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
+	"gvisor.dev/gvisor/pkg/syserr"
 )
 
-type mockBluetoothHost struct {
-	bluetoothpb.UnimplementedBluetoothHostServer
-
-	mu            sync.Mutex
-	adapter       *bluetoothpb.AdapterInfo
-	discoveryOn   bool
-	discoveryMask uint32
-	advEnabled    bool
-	advData       []byte
-	syncedDB      *bluetoothpb.GattDatabase
-	gattValues    map[uint16][]byte
-	writeLog      []string
-	notifyState   map[uint16]uint16
-	readErrCode   map[uint16]uint32
-	uuidsByPeer   map[string][]string
-	negotiatedMTU uint32
+type rustInteropServer struct {
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+	lines <-chan string
+	mu    sync.Mutex
+	done  bool
 }
 
-func newMockBluetoothHost() *mockBluetoothHost {
-	return &mockBluetoothHost{
-		adapter: &bluetoothpb.AdapterInfo{
-			Address:               "11:22:33:44:55:66",
-			Name:                  "Pixel Test BT",
-			Available:             true,
-			Powered:               true,
-			PermissionGranted:     true,
-			LeSupported:           true,
-			LePeripheralSupported: true,
-		},
-		gattValues: map[uint16][]byte{
-			0x0003: []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"),
-		},
-		notifyState:   make(map[uint16]uint16),
-		readErrCode:   map[uint16]uint32{0x0006: uint32(ble.ErrAuthorization)},
-		uuidsByPeer:   map[string][]string{"AA:BB:CC:DD:EE:FF": {sppUUID}},
-		negotiatedMTU: 247,
+func findInteropServerBinary() string {
+	const rel = "_main/runtime/bluetooth/native/bt_interop_server"
+	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
+		if base := os.Getenv(env); base != "" {
+			cand := filepath.Join(base, rel)
+			if _, err := os.Stat(cand); err == nil {
+				return cand
+			}
+		}
 	}
+	return ""
 }
 
-func (m *mockBluetoothHost) Session(stream bluetoothpb.BluetoothHost_SessionServer) error {
-	if _, err := stream.Recv(); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	info := m.adapter
-	m.mu.Unlock()
-	_ = stream.Send(&bluetoothpb.HostEvent{
-		Kind: &bluetoothpb.HostEvent_AdapterChanged{AdapterChanged: info},
-	})
-	<-stream.Context().Done()
-	return stream.Context().Err()
-}
-
-func (m *mockBluetoothHost) GetAdapterInfo(stdctx.Context, *bluetoothpb.SessionRef) (*bluetoothpb.AdapterInfo, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.adapter, nil
-}
-
-func (m *mockBluetoothHost) SetDiscovery(_ stdctx.Context, req *bluetoothpb.DiscoveryRequest) (*emptypb.Empty, error) {
-	m.mu.Lock()
-	m.discoveryOn = req.GetEnabled()
-	m.discoveryMask = req.GetTransportMask()
-	m.mu.Unlock()
-	return &emptypb.Empty{}, nil
-}
-
-func (m *mockBluetoothHost) FetchUuids(_ stdctx.Context, req *bluetoothpb.PeerRequest) (*bluetoothpb.UuidList, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return &bluetoothpb.UuidList{Uuids: m.uuidsByPeer[req.GetPeer().GetAddress()]}, nil
-}
-
-func (m *mockBluetoothHost) GattRequestMtu(_ stdctx.Context, req *bluetoothpb.GattMtuRequest) (*bluetoothpb.GattMtuResponse, error) {
-	m.mu.Lock()
-	mtu := min(req.GetMtu(), m.negotiatedMTU)
-	m.mu.Unlock()
-	return &bluetoothpb.GattMtuResponse{Mtu: mtu, AttStatus: uint32(ble.ErrSuccess)}, nil
-}
-
-func (m *mockBluetoothHost) GattRead(_ stdctx.Context, req *bluetoothpb.GattReadRequest) (*bluetoothpb.GattReadResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := uint16(req.GetHandle())
-	if code, blocked := m.readErrCode[h]; blocked {
-		return &bluetoothpb.GattReadResponse{AttStatus: code}, nil
-	}
-	return &bluetoothpb.GattReadResponse{Value: m.gattValues[h], AttStatus: uint32(ble.ErrSuccess)}, nil
-}
-
-func (m *mockBluetoothHost) GattWrite(_ stdctx.Context, req *bluetoothpb.GattWriteRequest) (*bluetoothpb.GattStatusResponse, error) {
-	m.mu.Lock()
-	m.gattValues[uint16(req.GetHandle())] = append([]byte(nil), req.GetValue()...)
-	if req.GetWithoutResponse() {
-		m.writeLog = append(m.writeLog, string(req.GetValue()))
-	}
-	m.mu.Unlock()
-	return &bluetoothpb.GattStatusResponse{AttStatus: uint32(ble.ErrSuccess)}, nil
-}
-
-func (m *mockBluetoothHost) GattSetNotify(_ stdctx.Context, req *bluetoothpb.GattNotifyRequest) (*bluetoothpb.GattStatusResponse, error) {
-	var bits uint16
-	if req.GetNotify() {
-		bits |= 0x0001
-	}
-	if req.GetIndicate() {
-		bits |= 0x0002
-	}
-	m.mu.Lock()
-	m.notifyState[uint16(req.GetValueHandle())] = bits
-	m.mu.Unlock()
-	return &bluetoothpb.GattStatusResponse{AttStatus: uint32(ble.ErrSuccess)}, nil
-}
-
-func (m *mockBluetoothHost) SetAdvertising(_ stdctx.Context, req *bluetoothpb.AdvertisingRequest) (*emptypb.Empty, error) {
-	m.mu.Lock()
-	m.advEnabled = req.GetEnabled()
-	m.advData = append([]byte(nil), req.GetAdvData()...)
-	m.mu.Unlock()
-	return &emptypb.Empty{}, nil
-}
-
-func (m *mockBluetoothHost) SyncGattServer(_ stdctx.Context, req *bluetoothpb.SyncGattServerRequest) (*emptypb.Empty, error) {
-	m.mu.Lock()
-	m.syncedDB = req.GetDatabase()
-	m.mu.Unlock()
-	return &emptypb.Empty{}, nil
-}
-
-func startMockHost(t *testing.T, host *mockBluetoothHost) string {
+func startRustInteropServer(t *testing.T, sockPath string) *rustInteropServer {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "bt.sock")
-	lis, err := net.Listen("unix", sockPath)
+	bin := findInteropServerBinary()
+	if bin == "" {
+		t.Skip("bt_interop_server runfile not available on this target")
+	}
+	cmd := exec.Command(bin, sockPath)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		t.Fatalf("listen unix %s: %v", sockPath, err)
+		t.Fatalf("stdin pipe: %v", err)
 	}
-	srv := grpc.NewServer()
-	bluetoothpb.RegisterBluetoothHostServer(srv, host)
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(func() {
-		srv.Stop()
-		_ = lis.Close()
-	})
-	return sockPath
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start bt_interop_server: %v", err)
+	}
+
+	lines := make(chan string, 16)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+
+	srv := &rustInteropServer{cmd: cmd, stdin: stdin, lines: lines}
+	t.Cleanup(srv.Close)
+
+	select {
+	case line, ok := <-lines:
+		if !ok || strings.TrimSpace(line) != "READY" {
+			t.Fatalf("unexpected bt_interop_server banner: %q (ok=%v)", line, ok)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for bt_interop_server READY")
+	}
+	return srv
 }
 
-func buildMGMTReq(opcode, index uint16, params []byte) []byte {
-	out := make([]byte, mgmtHeaderSize+len(params))
-	binary.LittleEndian.PutUint16(out[0:2], opcode)
-	binary.LittleEndian.PutUint16(out[2:4], index)
-	binary.LittleEndian.PutUint16(out[4:6], uint16(len(params)))
-	copy(out[mgmtHeaderSize:], params)
-	return out
+func (s *rustInteropServer) Close() {
+	s.mu.Lock()
+	if s.done {
+		s.mu.Unlock()
+		return
+	}
+	s.done = true
+	s.mu.Unlock()
+	_ = s.stdin.Close()
+	_ = s.cmd.Wait()
 }
 
-func TestBDAddrAndUUIDWireEncoding(t *testing.T) {
-	bd, ok := parseBDAddr("AA:BB:CC:DD:EE:FF")
-	if !ok {
-		t.Fatal("parseBDAddr failed")
-	}
-	want := [6]byte{0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA}
-	if bd != want {
-		t.Fatalf("bdaddr wire bytes = %x, want %x", bd, want)
-	}
-	if got := formatBDAddr(bd); got != "AA:BB:CC:DD:EE:FF" {
-		t.Fatalf("formatBDAddr = %q, want AA:BB:CC:DD:EE:FF", got)
-	}
-
-	att16, ok := uuidToATTBytes("0000180f-0000-1000-8000-00805f9b34fb")
-	if !ok || len(att16) != 2 || binary.LittleEndian.Uint16(att16) != 0x180F {
-		t.Fatalf("uuidToATTBytes(180F) = %x (ok=%v)", att16, ok)
-	}
-	roundTrip, ok := uuidFromATTBytes(att16)
-	if !ok || roundTrip != "0000180f-0000-1000-8000-00805f9b34fb" {
-		t.Fatalf("uuidFromATTBytes = %q (ok=%v)", roundTrip, ok)
-	}
-
-	custom := "12345678-9abc-def0-1234-56789abcdef0"
-	att128, ok := uuidToATTBytes(custom)
-	if !ok || len(att128) != 16 {
-		t.Fatalf("uuidToATTBytes(custom) = %x (ok=%v)", att128, ok)
-	}
-	if got, ok := uuidFromATTBytes(att128); !ok || got != custom {
-		t.Fatalf("uuidFromATTBytes(128) = %q, want %q", got, custom)
+func (s *rustInteropServer) pushOff(t *testing.T) {
+	t.Helper()
+	if _, err := io.WriteString(s.stdin, "PUSH_OFF\n"); err != nil {
+		t.Fatalf("send PUSH_OFF: %v", err)
 	}
 }
 
-func TestMGMTCommandsAndSysfs(t *testing.T) {
-	host := newMockBluetoothHost()
-	sockPath := startMockHost(t, host)
+func (s *rustInteropServer) sessionCount(t *testing.T) int {
+	t.Helper()
+	if _, err := io.WriteString(s.stdin, "SESSIONS\n"); err != nil {
+		t.Fatalf("send SESSIONS: %v", err)
+	}
+	select {
+	case line, ok := <-s.lines:
+		if !ok || !strings.HasPrefix(line, "SESSIONS ") {
+			t.Fatalf("unexpected SESSIONS reply: %q (ok=%v)", line, ok)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "SESSIONS ")))
+		if err != nil {
+			t.Fatalf("parse SESSIONS reply %q: %v", line, err)
+		}
+		return n
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SESSIONS reply")
+		return -1
+	}
+}
+
+func sendSeqFrame(fd int, pkt []byte) error {
+	return unix.Sendmsg(fd, pkt, nil, nil, unix.MSG_NOSIGNAL)
+}
+
+func recvSeqFrame(fd int, buf []byte) (int, error) {
+	for {
+		n, _, _, _, err := unix.Recvmsg(fd, buf, nil, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			return 0, unix.ECONNRESET
+		}
+		return n, nil
+	}
+}
+
+func TestSockAddrParsing(t *testing.T) {
+	hciBytes := make([]byte, linux.SockAddrHCISize)
+	binary.LittleEndian.PutUint16(hciBytes[0:2], linux.AF_BLUETOOTH)
+	binary.LittleEndian.PutUint16(hciBytes[2:4], linux.HCI_DEV_NONE)
+	binary.LittleEndian.PutUint16(hciBytes[4:6], linux.HCI_CHANNEL_CONTROL)
+	hci, serr := parseSockAddrHCI(hciBytes)
+	if serr != nil || hci.Dev != linux.HCI_DEV_NONE || hci.Channel != linux.HCI_CHANNEL_CONTROL {
+		t.Fatalf("parseSockAddrHCI = (%+v, %v)", hci, serr)
+	}
+	if _, serr := parseSockAddrHCI([]byte{0, 0}); serr != syserr.ErrInvalidArgument {
+		t.Fatalf("short HCI sockaddr = %v, want EINVAL", serr)
+	}
+
+	l2Bytes := make([]byte, 14)
+	binary.LittleEndian.PutUint16(l2Bytes[0:2], linux.AF_BLUETOOTH)
+	binary.LittleEndian.PutUint16(l2Bytes[2:4], 0x0081)
+	copy(l2Bytes[4:10], []byte{1, 2, 3, 4, 5, 6})
+	binary.LittleEndian.PutUint16(l2Bytes[10:12], 4)
+	l2Bytes[12] = linux.BDADDR_LE_PUBLIC
+	l2, serr := parseSockAddrL2(l2Bytes)
+	if serr != nil || l2.PSM != 0x0081 || l2.CID != 4 || l2.BDAddrType != linux.BDADDR_LE_PUBLIC {
+		t.Fatalf("parseSockAddrL2 = (%+v, %v)", l2, serr)
+	}
+
+	rcBytes := make([]byte, 10)
+	binary.LittleEndian.PutUint16(rcBytes[0:2], linux.AF_BLUETOOTH)
+	copy(rcBytes[2:8], []byte{6, 5, 4, 3, 2, 1})
+	rcBytes[8] = 3
+	rc, serr := parseSockAddrRC(rcBytes)
+	if serr != nil || rc.Channel != 3 || rc.BDAddr != [6]byte{6, 5, 4, 3, 2, 1} {
+		t.Fatalf("parseSockAddrRC = (%+v, %v)", rc, serr)
+	}
+}
+
+func TestP2PDBusAdapterSignalDevCtlAndSysfs(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "bt.sock")
+	srv := startRustInteropServer(t, sockPath)
+
 	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}
 	defer stack.Close()
 
-	// Verify Read Version -> 1.19.
-	rsp := stack.handleMGMTCommand(buildMGMTReq(mgmtOpReadVersion, linux.HCI_DEV_NONE, nil))
-	if len(rsp) != mgmtHeaderSize+6 || rsp[mgmtHeaderSize+2] != mgmtStatusSuccess {
-		t.Fatalf("ReadVersion failed: %x", rsp)
+	snap := stack.refreshAdapter()
+	if !snap.poweredAndPermitted() || formatBDAddrLower(snap.bdaddr) != "11:22:33:44:55:66" {
+		t.Fatalf("refreshAdapter = %+v (addr=%s)", snap, formatBDAddrLower(snap.bdaddr))
 	}
-	if rsp[mgmtHeaderSize+3] != mgmtVersion || binary.LittleEndian.Uint16(rsp[mgmtHeaderSize+4:mgmtHeaderSize+6]) != mgmtRevision {
-		t.Fatalf("unexpected version/revision: %x", rsp[mgmtHeaderSize+3:])
-	}
-
-	// Verify Read Index List -> [0].
-	rsp = stack.handleMGMTCommand(buildMGMTReq(mgmtOpReadIndexList, linux.HCI_DEV_NONE, nil))
-	if binary.LittleEndian.Uint16(rsp[mgmtHeaderSize+3:mgmtHeaderSize+5]) != 1 ||
-		binary.LittleEndian.Uint16(rsp[mgmtHeaderSize+5:mgmtHeaderSize+7]) != 0 {
-		t.Fatalf("unexpected index list: %x", rsp)
+	if cnt := srv.sessionCount(t); cnt != 1 {
+		t.Fatalf("active sessions on Rust host = %d, want 1", cnt)
 	}
 
-	// Verify Read Info reflects mock host adapter address and powered state.
-	rsp = stack.handleMGMTCommand(buildMGMTReq(mgmtOpReadInfo, 0, nil))
-	if rsp[mgmtHeaderSize+2] != mgmtStatusSuccess {
-		t.Fatalf("ReadInfo status = %d", rsp[mgmtHeaderSize+2])
+	if err := stack.hciDevCtl(btHciCtlUp); err != nil {
+		t.Fatalf("hciDevCtl(UP) while powered = %v", err)
 	}
-	var gotBD [6]byte
-	copy(gotBD[:], rsp[mgmtHeaderSize+3:mgmtHeaderSize+9])
-	if formatBDAddr(gotBD) != "11:22:33:44:55:66" {
-		t.Fatalf("ReadInfo bdaddr = %s, want 11:22:33:44:55:66", formatBDAddr(gotBD))
-	}
-	curSettings := binary.LittleEndian.Uint32(rsp[mgmtHeaderSize+16 : mgmtHeaderSize+20])
-	if curSettings&(mgmtSettingPowered|mgmtSettingLE) != (mgmtSettingPowered | mgmtSettingLE) {
-		t.Fatalf("ReadInfo current_settings = %#x, want powered+LE", curSettings)
+	if err := stack.hciDevCtl(btHciCtlDown); !errors.Is(err, linuxerr.ERFKILL) {
+		t.Fatalf("hciDevCtl(DOWN) = %v, want ERFKILL", err)
 	}
 
-	// Verify Start/Stop Discovery updates host.
-	rsp = stack.handleMGMTCommand(buildMGMTReq(mgmtOpStartDiscovery, 0, []byte{0x06}))
-	if rsp[mgmtHeaderSize+2] != mgmtStatusSuccess {
-		t.Fatalf("StartDiscovery status = %d", rsp[mgmtHeaderSize+2])
+	// Verify unsolicited dev.asl.Bluetooth1.AdapterChanged signal updates cached state.
+	srv.pushOff(t)
+	deadline := time.Now().Add(3 * time.Second)
+	for formatBDAddrLower(stack.controllerBDAddr()) != "01:02:03:04:05:06" {
+		if time.Now().After(deadline) {
+			t.Fatalf("cached bdaddr did not update: %s", formatBDAddrLower(stack.controllerBDAddr()))
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	host.mu.Lock()
-	discOn, discMask := host.discoveryOn, host.discoveryMask
-	host.mu.Unlock()
-	if !discOn || discMask != 0x06 {
-		t.Fatalf("host discovery = (%v, %#x), want (true, 0x06)", discOn, discMask)
-	}
-
-	// Verify SetPowered returns RFKILLED when host BT is powered off.
-	host.mu.Lock()
-	host.adapter = &bluetoothpb.AdapterInfo{
-		Address:           "11:22:33:44:55:66",
-		Available:         true,
-		Powered:           false,
-		PermissionGranted: true,
-	}
-	host.mu.Unlock()
-	rsp = stack.handleMGMTCommand(buildMGMTReq(mgmtOpSetPowered, 0, []byte{1}))
-	if rsp[mgmtHeaderSize+2] != mgmtStatusRFKilled {
-		t.Fatalf("SetPowered while host off status = %#x, want RFKILLED (%#x)", rsp[mgmtHeaderSize+2], mgmtStatusRFKilled)
+	if err := stack.hciDevCtl(btHciCtlUp); !errors.Is(err, linuxerr.ERFKILL) {
+		t.Fatalf("hciDevCtl(UP) while unpowered = %v, want ERFKILL", err)
 	}
 
-	// Verify sysfs tree exposes /sys/class/bluetooth/hci0 and dynamic address.
+	// Verify sysfs exposes /sys/class/bluetooth/hci0 and dynamic address.
 	custom := &sys.CustomSysfs{}
 	stack.PopulateSysfs(custom)
 	hciDir := custom.Devices["virtual"].Dirs["bluetooth"].Dirs["hci0"]
 	var addrBuf bytes.Buffer
 	if err := hciDir.Dynamic["address"](nil, &addrBuf); err != nil {
-		t.Fatalf("sysfs address generate: %v", err)
+		t.Fatalf("sysfs address: %v", err)
 	}
-	if got := addrBuf.String(); got != "11:22:33:44:55:66\n" {
-		t.Fatalf("sysfs address = %q, want 11:22:33:44:55:66\\n", got)
+	if got := addrBuf.String(); got != "01:02:03:04:05:06\n" {
+		t.Fatalf("sysfs address = %q, want 01:02:03:04:05:06\\n", got)
 	}
 	if target := custom.Class["bluetooth"].Symlinks["hci0"]; target != "../../devices/virtual/bluetooth/hci0" {
 		t.Fatalf("sysfs class symlink = %q", target)
 	}
 }
 
-func TestATTServerFullLifecycle(t *testing.T) {
-	host := newMockBluetoothHost()
-	sockPath := startMockHost(t, host)
+func TestP2PDBusInteropMgmtGattStreamAndListen(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "bt.sock")
+	srv := startRustInteropServer(t, sockPath)
+
 	stack, err := NewStack(nil, sockPath, nil)
 	if err != nil {
 		t.Fatalf("NewStack: %v", err)
 	}
-	defer stack.Close()
 
-	db := &bluetoothpb.GattDatabase{
-		Services: []*bluetoothpb.GattServiceInfo{
-			{
-				StartHandle: 0x0001,
-				EndHandle:   0x0006,
-				Uuid:        "0000180f-0000-1000-8000-00805f9b34fb",
-				Primary:     true,
-				Characteristics: []*bluetoothpb.GattCharacteristicInfo{
-					{
-						DeclarationHandle: 0x0002,
-						ValueHandle:       0x0003,
-						Uuid:              "00002a19-0000-1000-8000-00805f9b34fb",
-						Properties:        0x1A, // Read | Write | Notify
-						Descriptors: []*bluetoothpb.GattDescriptorInfo{
-							{Handle: 0x0004, Uuid: "00002902-0000-1000-8000-00805f9b34fb"},
-						},
-					},
-					{
-						DeclarationHandle: 0x0005,
-						ValueHandle:       0x0006,
-						Uuid:              "00002a4d-0000-1000-8000-00805f9b34fb", // Protected HID report
-						Properties:        0x02,
-					},
-				},
-			},
-		},
+	ctx, cancel := stdctx.WithTimeout(stdctx.Background(), 5*time.Second)
+	defer cancel()
+	buf := make([]byte, 512)
+
+	// 1. OpenMgmt via SCM_RIGHTS + real Rust MGMT READ_VERSION command.
+	mgmtFD, serr := stack.openMgmt(ctx)
+	if serr != nil {
+		t.Fatalf("openMgmt: %v", serr)
+	}
+	defer func() { _ = unix.Close(mgmtFD) }()
+	if err := sendSeqFrame(mgmtFD, []byte{0x01, 0x00, 0xFF, 0xFF, 0x00, 0x00}); err != nil {
+		t.Fatalf("send MGMT READ_VERSION: %v", err)
+	}
+	n, err := recvSeqFrame(mgmtFD, buf)
+	if err != nil || n < 12 || binary.LittleEndian.Uint16(buf[0:2]) != 0x0001 || buf[8] != 0x00 || buf[9] != 1 {
+		t.Fatalf("MGMT READ_VERSION reply = (%x, %v)", buf[:n], err)
 	}
 
-	replyCh := make(chan []byte, 8)
-	peerBD, _ := parseBDAddr("AA:BB:CC:DD:EE:FF")
-	bridge := newATTServerBridge(stack, "conn-1", peerBD, linux.BDADDR_LE_PUBLIC, 23, db, func(p []byte) {
-		replyCh <- append([]byte(nil), p...)
-	}, nil)
-	defer bridge.close()
-
-	awaitReply := func() []byte {
-		t.Helper()
-		select {
-		case rsp := <-replyCh:
-			return rsp
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for ATT reply")
-			return nil
-		}
-	}
-	send := func(req []byte) []byte {
-		t.Helper()
-		bridge.handlePDU(req)
-		return awaitReply()
+	// 2. Connect error mapping (L2CAP psm=0, cid=0 -> EOPNOTSUPP via errno:<N>).
+	if _, _, serr := stack.connect(ctx, connectParams{proto: uint16(linux.BTPROTO_L2CAP)}); serr == nil || serr.ToLinux() != linuxerr.EOPNOTSUPP.Errno() {
+		t.Fatalf("bad L2CAP connect = %v, want EOPNOTSUPP", serr)
 	}
 
-	// 1. ReadByGroupType(PrimaryService) returns only service 0x0001..0x0006 (not characteristics!).
-	rsp := send([]byte{att.ReadByGroupTypeRequestCode, 0x01, 0x00, 0xFF, 0xFF, 0x00, 0x28})
-	if len(rsp) != 8 || rsp[0] != att.ReadByGroupTypeResponseCode || rsp[1] != 6 ||
-		binary.LittleEndian.Uint16(rsp[2:4]) != 0x0001 ||
-		binary.LittleEndian.Uint16(rsp[4:6]) != 0x0006 ||
-		binary.LittleEndian.Uint16(rsp[6:8]) != 0x180F {
-		t.Fatalf("ReadByGroupType(Primary) = %x", rsp)
+	// 3. Connect GATT (CID=4) backed by real LGPL libbluez_shared.so bt_att + gatt_db.
+	peer := [6]byte{0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA}
+	gattFD, gattResp, serr := stack.connect(ctx, connectParams{
+		proto:      uint16(linux.BTPROTO_L2CAP),
+		cid:        4,
+		bdaddrType: linux.BDADDR_LE_PUBLIC,
+		bdaddr:     peer,
+	})
+	if serr != nil || gattResp.mtu != 247 {
+		t.Fatalf("GATT connect = (%+v, %v)", gattResp, serr)
 	}
-	// SecondaryService must return AttrNotFound (not primary services!).
-	rsp = send([]byte{att.ReadByGroupTypeRequestCode, 0x01, 0x00, 0xFF, 0xFF, 0x01, 0x28})
-	if len(rsp) != 5 || rsp[0] != att.ErrorResponseCode || rsp[4] != byte(ble.ErrAttrNotFound) {
-		t.Fatalf("ReadByGroupType(Secondary) = %x, want AttrNotFound", rsp)
+	defer func() { _ = unix.Close(gattFD) }()
+
+	conns := stack.getConnList()
+	if len(conns) != 1 || conns[0].bdaddr != peer || conns[0].linkType != 1 {
+		t.Fatalf("getConnList after GATT connect = %+v", conns)
 	}
 
-	// 2. Read + ReadBlob long value across default 23-byte MTU.
-	r1 := send([]byte{att.ReadRequestCode, 0x03, 0x00})
-	if len(r1) != 23 || r1[0] != att.ReadResponseCode {
-		t.Fatalf("Read(0x0003) len=%d op=%#x", len(r1), r1[0])
+	// ExchangeMTURequest(0x02, 247) -> ExchangeMTUResponse(0x03, 247).
+	if err := sendSeqFrame(gattFD, []byte{0x02, 0xF7, 0x00}); err != nil {
+		t.Fatalf("send ATT ExchangeMTU: %v", err)
 	}
-	r2 := send([]byte{att.ReadBlobRequestCode, 0x03, 0x00, 22, 0x00})
-	if r2[0] != att.ReadBlobResponseCode || string(r1[1:])+string(r2[1:]) != "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH" {
-		t.Fatalf("ReadBlob combined = %q", string(r1[1:])+string(r2[1:]))
-	}
-
-	// 3. ExchangeMTU forwards to host and updates server MTU.
-	rsp = send([]byte{att.ExchangeMTURequestCode, 0x00, 0x02}) // 512
-	if len(rsp) != 3 || rsp[0] != att.ExchangeMTUResponseCode || binary.LittleEndian.Uint16(rsp[1:3]) != 247 {
-		t.Fatalf("ExchangeMTU = %x, want 247", rsp)
+	n, err = recvSeqFrame(gattFD, buf)
+	if err != nil || !bytes.Equal(buf[:n], []byte{0x03, 0xF7, 0x00}) {
+		t.Fatalf("ATT ExchangeMTU resp = (%x, %v)", buf[:n], err)
 	}
 
-	// 4. Protected HID characteristic propagates ATT_ECODE_AUTHORIZATION.
-	rsp = send([]byte{att.ReadRequestCode, 0x06, 0x00})
-	if len(rsp) != 5 || rsp[0] != att.ErrorResponseCode || rsp[4] != byte(ble.ErrAuthorization) {
-		t.Fatalf("protected read = %x, want Authorization error", rsp)
+	// ReadRequest(0x0A, handle 0x0012) -> ReadResponse(0x0B, 0x64).
+	if err := sendSeqFrame(gattFD, []byte{0x0A, 0x12, 0x00}); err != nil {
+		t.Fatalf("send ATT ReadReq: %v", err)
+	}
+	n, err = recvSeqFrame(gattFD, buf)
+	if err != nil || !bytes.Equal(buf[:n], []byte{0x0B, 0x64}) {
+		t.Fatalf("ATT ReadResp = (%x, %v)", buf[:n], err)
 	}
 
-	// 5. PrepareWrite + ExecuteWrite reassembles long write.
-	rsp = send([]byte{att.PrepareWriteRequestCode, 0x03, 0x00, 0x00, 0x00, 'h', 'e', 'l'})
-	if rsp[0] != att.PrepareWriteResponseCode {
-		t.Fatalf("PrepareWrite 1 = %x", rsp)
+	// 4. Connect RFCOMM stream backed by NativeStreamHandle relay.
+	rcFD, rcResp, serr := stack.connect(ctx, connectParams{
+		proto:   uint16(linux.BTPROTO_RFCOMM),
+		bdaddr:  peer,
+		channel: 1,
+	})
+	if serr != nil || rcResp.mtu != 512 {
+		t.Fatalf("RFCOMM connect = (%+v, %v)", rcResp, serr)
 	}
-	rsp = send([]byte{att.PrepareWriteRequestCode, 0x03, 0x00, 0x03, 0x00, 'l', 'o'})
-	if rsp[0] != att.PrepareWriteResponseCode {
-		t.Fatalf("PrepareWrite 2 = %x", rsp)
+	defer func() { _ = unix.Close(rcFD) }()
+	if err := sendSeqFrame(rcFD, []byte("hello")); err != nil {
+		t.Fatalf("send RFCOMM payload: %v", err)
 	}
-	rsp = send([]byte{att.ExecuteWriteRequestCode, 0x01})
-	if len(rsp) != 1 || rsp[0] != att.ExecuteWriteResponseCode {
-		t.Fatalf("ExecuteWrite = %x", rsp)
-	}
-	host.mu.Lock()
-	written := string(host.gattValues[0x0003])
-	host.mu.Unlock()
-	if written != "hello" {
-		t.Fatalf("ExecuteWrite stored %q, want hello", written)
+	n, err = recvSeqFrame(rcFD, buf)
+	if err != nil || string(buf[:n]) != "rust:hello" {
+		t.Fatalf("RFCOMM echo = (%q, %v)", buf[:n], err)
 	}
 
-	// 6. CCCD write invokes GattSetNotify and Notification pushes 0x1B PDU.
-	rsp = send([]byte{att.WriteRequestCode, 0x04, 0x00, 0x01, 0x00})
-	if len(rsp) != 1 || rsp[0] != att.WriteResponseCode {
-		t.Fatalf("CCCD write = %x", rsp)
+	// 5. Listen -> Incoming D-Bus signal -> Accept -> SCM_RIGHTS echo.
+	listenerSock := &btSocket{}
+	listenerID, assignedPSM, serr := stack.listen(ctx, listenParams{
+		proto: uint16(linux.BTPROTO_L2CAP),
+	})
+	if serr != nil || assignedPSM != 0x0081 {
+		t.Fatalf("listen = (id=%d, psm=0x%x, err=%v)", listenerID, assignedPSM, serr)
 	}
-	host.mu.Lock()
-	cccd := host.notifyState[0x0003]
-	host.mu.Unlock()
-	if cccd != 0x0001 {
-		t.Fatalf("host notify state = %#x, want 0x0001", cccd)
-	}
-
-	bridge.pushNotification(0x0003, []byte{0x64}, false)
-	notif := awaitReply()
-	if len(notif) != 4 || notif[0] != att.HandleValueNotificationCode ||
-		binary.LittleEndian.Uint16(notif[1:3]) != 0x0003 || notif[3] != 0x64 {
-		t.Fatalf("notification PDU = %x", notif)
-	}
-
-	// 7. Pipelined WriteCommands preserve strict FIFO order and flush before ReadRequest.
-	wantSeq := []string{"p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"}
-	for _, pkt := range wantSeq {
-		bridge.handlePDU(append([]byte{att.WriteCommandCode, 0x03, 0x00}, pkt...))
-	}
-	readAfter := send([]byte{att.ReadRequestCode, 0x03, 0x00})
-	if len(readAfter) != 3 || readAfter[0] != att.ReadResponseCode || string(readAfter[1:]) != "p7" {
-		t.Fatalf("Read after pipelined WriteCommands = %x (%q), want p7", readAfter, string(readAfter[1:]))
-	}
-	host.mu.Lock()
-	gotLog := append([]string(nil), host.writeLog...)
-	host.mu.Unlock()
-	if len(gotLog) != len(wantSeq) {
-		t.Fatalf("WriteCommand log = %v, want %v", gotLog, wantSeq)
-	}
-	for i := range wantSeq {
-		if gotLog[i] != wantSeq[i] {
-			t.Fatalf("WriteCommand[%d] = %q, want %q (all=%v)", i, gotLog[i], wantSeq[i], gotLog)
-		}
-	}
-}
-
-func TestSDPResponderAndRFCOMMChannelLookup(t *testing.T) {
-	host := newMockBluetoothHost()
-	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath, nil)
-	if err != nil {
-		t.Fatalf("NewStack: %v", err)
-	}
-	defer stack.Close()
-
-	bindings := stack.registerSDPChannels("AA:BB:CC:DD:EE:FF", []string{sppUUID})
-	if len(bindings) != 1 || bindings[0].channel != 1 {
-		t.Fatalf("bindings = %+v", bindings)
-	}
-	if got := stack.lookupRFCOMMUUID("aa:bb:cc:dd:ee:ff", 1); got != sppUUID {
-		t.Fatalf("lookupRFCOMMUUID = %q, want %q", got, sppUUID)
-	}
-
-	sdp := newSDPResponder(bindings)
-	// Query SDP_SVC_SEARCH_ATTR_REQ for PublicBrowseRoot (0x1002).
-	pattern := encodeSDPSeq(encodeSDPUUID16(sdpUUIDPublicGroup))
-	attrList := encodeSDPSeq([]byte{0x0A, 0x00, 0x00, 0xFF, 0xFF})
-	var params []byte
-	params = append(params, pattern...)
-	params = binary.BigEndian.AppendUint16(params, 512)
-	params = append(params, attrList...)
-	params = append(params, 0) // empty continuation state
-	rsp := sdp.handlePDU(encodeSDPPDU(sdpSvcSearchAttrReq, 0x0042, params))
-	if len(rsp) < 8 || rsp[0] != sdpSvcSearchAttrRsp || binary.BigEndian.Uint16(rsp[1:3]) != 0x0042 {
-		t.Fatalf("SDP SearchAttr response = %x", rsp)
-	}
-
-	// Verify pagination with tiny maxAttrByteCount reassembles full attribute list.
-	var smallParams []byte
-	smallParams = append(smallParams, pattern...)
-	smallParams = binary.BigEndian.AppendUint16(smallParams, 10)
-	smallParams = append(smallParams, attrList...)
-	smallParams = append(smallParams, 0)
-	var assembled []byte
-	cont := []byte{}
-	for step := range 32 {
-		var p []byte
-		p = append(p, pattern...)
-		p = binary.BigEndian.AppendUint16(p, 10)
-		p = append(p, attrList...)
-		p = append(p, byte(len(cont)))
-		p = append(p, cont...)
-		chunkRsp := sdp.handlePDU(encodeSDPPDU(sdpSvcSearchAttrReq, uint16(step+1), p))
-		if chunkRsp[0] != sdpSvcSearchAttrRsp {
-			t.Fatalf("step %d unexpected PDU %#x", step, chunkRsp[0])
-		}
-		cnt := int(binary.BigEndian.Uint16(chunkRsp[5:7]))
-		assembled = append(assembled, chunkRsp[7:7+cnt]...)
-		cLen := int(chunkRsp[7+cnt])
-		cont = chunkRsp[8+cnt : 8+cnt+cLen]
-		if cLen == 0 {
-			break
-		}
-	}
-	fullCount := int(binary.BigEndian.Uint16(rsp[5:7]))
-	if !bytes.Equal(assembled, rsp[7:7+fullCount]) {
-		t.Fatalf("paginated SDP mismatch: got %d bytes, want %d bytes", len(assembled), fullCount)
-	}
-}
-
-func TestATTClientIntrospection(t *testing.T) {
-	host := newMockBluetoothHost()
-	sockPath := startMockHost(t, host)
-	stack, err := NewStack(nil, sockPath, nil)
-	if err != nil {
-		t.Fatalf("NewStack: %v", err)
-	}
-	defer stack.Close()
-
-	// Wire attClientBridge directly to an in-memory attServerBridge to verify
-	// full GATT DB introspection end-to-end.
-	srcDB := &bluetoothpb.GattDatabase{
-		Services: []*bluetoothpb.GattServiceInfo{
-			{
-				StartHandle: 0x0001,
-				EndHandle:   0x0004,
-				Uuid:        "0000180d-0000-1000-8000-00805f9b34fb",
-				Primary:     true,
-				Characteristics: []*bluetoothpb.GattCharacteristicInfo{
-					{
-						DeclarationHandle: 0x0002,
-						ValueHandle:       0x0003,
-						Uuid:              "00002a37-0000-1000-8000-00805f9b34fb",
-						Properties:        0x12,
-						Descriptors: []*bluetoothpb.GattDescriptorInfo{
-							{Handle: 0x0004, Uuid: "00002902-0000-1000-8000-00805f9b34fb"},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	client := newATTClientBridge(stack)
-	defer client.close()
-
-	peerBD, _ := parseBDAddr("11:22:33:44:55:66")
-	localSrv := newATTServerBridge(stack, "local", peerBD, linux.BDADDR_LE_PUBLIC, 23, srcDB, client.onLocalPDU, nil)
-	defer localSrv.close()
-	if err := client.attachConn(localSrv.handlePDU); err != nil {
-		t.Fatalf("attachConn: %v", err)
-	}
-
-	done := make(chan *bluetoothpb.GattDatabase, 1)
-	go func() {
-		db, err := client.discoverDatabase()
-		if err == nil {
-			done <- db
-		}
+	stack.registerListener(listenerID, listenerSock)
+	defer func() {
+		stack.unregisterListener(listenerID)
+		stack.closeListener(listenerID)
 	}()
 
-	select {
-	case got := <-done:
-		if len(got.GetServices()) != 1 || got.Services[0].GetUuid() != "0000180d-0000-1000-8000-00805f9b34fb" {
-			t.Fatalf("discovered services = %+v", got.GetServices())
+	var inc pendingBTConn
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		listenerSock.mu.Lock()
+		if len(listenerSock.acceptQueue) > 0 {
+			inc = listenerSock.acceptQueue[0]
+			listenerSock.mu.Unlock()
+			break
 		}
-		chars := got.Services[0].GetCharacteristics()
-		if len(chars) != 1 || chars[0].GetValueHandle() != 0x0003 || len(chars[0].GetDescriptors()) != 1 {
-			t.Fatalf("discovered characteristics = %+v", chars)
+		listenerSock.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for Incoming D-Bus signal")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("ATT client introspection timed out")
+		time.Sleep(10 * time.Millisecond)
+	}
+	if inc.mtu != 517 || formatBDAddrLower(inc.bdaddr) != "aa:bb:cc:dd:ee:ff" {
+		t.Fatalf("incoming = %+v", inc)
+	}
+
+	accFD, accResp, serr := stack.accept(ctx, inc.token)
+	if serr != nil || accResp.mtu != 517 {
+		t.Fatalf("accept = (%+v, %v)", accResp, serr)
+	}
+	defer func() { _ = unix.Close(accFD) }()
+	if err := sendSeqFrame(accFD, []byte("ping")); err != nil {
+		t.Fatalf("send accepted payload: %v", err)
+	}
+	n, err = recvSeqFrame(accFD, buf)
+	if err != nil || string(buf[:n]) != "acc:ping" {
+		t.Fatalf("accepted echo = (%q, %v)", buf[:n], err)
+	}
+
+	// 6. Closing the Go Stack terminates the P2P D-Bus session cleanly on Rust host.
+	stack.Close()
+	deadline = time.Now().Add(3 * time.Second)
+	for srv.sessionCount(t) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Rust session count did not drop to 0: %s", fmt.Sprintf("%d", srv.sessionCount(t)))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

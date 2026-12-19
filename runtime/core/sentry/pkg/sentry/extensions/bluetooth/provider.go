@@ -1,12 +1,13 @@
 //go:build linux || android
 
-// Package bluetooth provides a virtual AF_BLUETOOTH socket family and
-// /sys/class/bluetooth/hci0 sysfs controller inside gVisor Sentry, bridging
-// guest BlueZ and Bluetooth applications over gRPC-over-AF_UNIX to the host
-// Android BluetoothTrade.
+// Package bluetooth exposes a thin AF_BLUETOOTH socket family and
+// /sys/class/bluetooth/hci0 sysfs controller inside gVisor Sentry, forwarding
+// HCI MGMT, L2CAP, and RFCOMM sockets over AF_UNIX SOCK_SEQPACKET to the host
+// BluetoothTrade native daemon.
 package bluetooth
 
 import (
+	stdctx "context"
 	"sync"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -15,6 +16,10 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/syserr"
 )
+
+// EnsureHostFunc wakes or restarts the on-demand host BluetoothTrade singleton
+// when the host UNIX socket is missing (ENOENT) or stale (ECONNREFUSED).
+type EnsureHostFunc func(stdctx.Context) error
 
 var (
 	stacksMu sync.RWMutex
@@ -26,8 +31,6 @@ func init() {
 }
 
 // Install attaches a new Bluetooth stack backed by socketPath to kernel k.
-// ensureHost, when non-nil, wakes or restarts the host BluetoothTrade singleton
-// when dialing socketPath fails with ENOENT or ECONNREFUSED.
 func Install(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) (*Stack, error) {
 	s, err := NewStack(k, socketPath, ensureHost)
 	if err != nil {
@@ -79,12 +82,12 @@ func (*provider) Socket(t *kernel.Task, stype linux.SockType, protocol int) (*vf
 		if stype != linux.SOCK_SEQPACKET && stype != linux.SOCK_STREAM && stype != linux.SOCK_DGRAM {
 			return nil, syserr.ErrSocketNotSupported
 		}
-		return newL2CAPSocket(t, s, stype)
+		return newBTSocket(t, s, stype, linux.BTPROTO_L2CAP)
 	case linux.BTPROTO_RFCOMM:
 		if stype != linux.SOCK_STREAM {
 			return nil, syserr.ErrSocketNotSupported
 		}
-		return newRFCOMMSocket(t, s, stype)
+		return newBTSocket(t, s, stype, linux.BTPROTO_RFCOMM)
 	default:
 		return nil, syserr.ErrProtocolNotSupported
 	}

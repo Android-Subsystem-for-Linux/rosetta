@@ -7,10 +7,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.util.Log
-import com.github.asl.proto.bluetooth.DeviceFound
-import com.github.asl.proto.bluetooth.DiscoveryStateChanged
-import com.github.asl.proto.bluetooth.HostEvent
-import com.google.protobuf.ByteString
+import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import java.util.Locale
 
 /**
@@ -21,11 +18,11 @@ import java.util.Locale
 internal class ScanArbiter(
     private val driver: Driver,
     private val clockMs: () -> Long = System::currentTimeMillis,
-    private val onBroadcastEvent: (HostEvent) -> Unit,
-    private val onSessionEvent: (sessionId: String, event: HostEvent) -> Unit,
+    private val onDeviceFound: (sessionId: String, device: NativeDeviceFound) -> Unit,
+    private val onDiscoveryChanged: (discovering: Boolean, transportMask: Int) -> Unit,
 ) {
     interface Driver {
-        fun startLeScan(onResult: (DeviceFound) -> Unit): Boolean
+        fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean
 
         fun stopLeScan()
 
@@ -34,7 +31,7 @@ internal class ScanArbiter(
         fun cancelClassicDiscovery()
     }
 
-    private data class CachedDevice(val event: DeviceFound, val seenAtMs: Long)
+    private data class CachedDevice(val event: NativeDeviceFound, val seenAtMs: Long)
 
     private val lock = Any()
     private val leases = LinkedHashMap<String, Int>()
@@ -44,7 +41,7 @@ internal class ScanArbiter(
     private var classicActive = false
 
     fun setDiscovery(sessionId: String, enabled: Boolean, transportMask: Int): Boolean {
-        val replay: List<DeviceFound>
+        val replay: List<NativeDeviceFound>
         val maskChange: Pair<Boolean, Int>
         synchronized(lock) {
             val effectiveMask = if (transportMask == 0) MASK_LE_ALL else transportMask
@@ -65,11 +62,9 @@ internal class ScanArbiter(
                 maskChange = (leases.isNotEmpty()) to combinedMaskLocked()
             }
         }
-        replay.forEach { dev ->
-            onSessionEvent(sessionId, HostEvent.newBuilder().setDeviceFound(dev).build())
-        }
+        replay.forEach { dev -> onDeviceFound(sessionId, dev) }
         val (active, mask) = maskChange
-        emitDiscoveryChanged(active, mask)
+        onDiscoveryChanged(active, mask)
         return true
     }
 
@@ -81,20 +76,7 @@ internal class ScanArbiter(
             stateAfter = (leases.isNotEmpty()) to combinedMaskLocked()
         }
         val (active, mask) = stateAfter
-        emitDiscoveryChanged(active, mask)
-    }
-
-    private fun emitDiscoveryChanged(discovering: Boolean, transportMask: Int) {
-        onBroadcastEvent(
-            HostEvent.newBuilder()
-                .setDiscoveryChanged(
-                    DiscoveryStateChanged.newBuilder()
-                        .setDiscovering(discovering)
-                        .setTransportMask(transportMask)
-                        .build(),
-                )
-                .build(),
-        )
+        onDiscoveryChanged(active, mask)
     }
 
     fun activeLeaseCount(): Int = synchronized(lock) { leases.size }
@@ -123,7 +105,6 @@ internal class ScanArbiter(
             val now = clockMs()
             pruneWindowLocked(now)
             if (startTimestamps.size >= MAX_STARTS_PER_WINDOW) {
-                // Keep scanning coalesced without triggering Android's silent scanner throttle.
                 return false
             }
             if (!driver.startLeScan(::handleScannedDevice)) {
@@ -145,7 +126,7 @@ internal class ScanArbiter(
         return true
     }
 
-    private fun handleScannedDevice(device: DeviceFound) {
+    private fun handleScannedDevice(device: NativeDeviceFound) {
         val shouldBroadcast: Boolean
         synchronized(lock) {
             val now = clockMs()
@@ -158,7 +139,7 @@ internal class ScanArbiter(
             shouldBroadcast = leases.isNotEmpty()
         }
         if (shouldBroadcast) {
-            onBroadcastEvent(HostEvent.newBuilder().setDeviceFound(device).build())
+            onDeviceFound("", device)
         }
     }
 
@@ -195,7 +176,7 @@ internal class ScanArbiter(
         private var callback: ScanCallback? = null
 
         @SuppressLint("MissingPermission") // Guarded via BluetoothPermissions.hasScanPermission.
-        override fun startLeScan(onResult: (DeviceFound) -> Unit): Boolean {
+        override fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean {
             if (!BluetoothPermissions.hasScanPermission(context)) return false
             val adapter = adapterProvider() ?: return false
             if (!runCatching { adapter.isEnabled }.getOrDefault(false)) return false
@@ -250,16 +231,14 @@ internal class ScanArbiter(
             runCatching { adapter.cancelDiscovery() }.onFailure {}
         }
 
-        private fun toDeviceFound(result: ScanResult): DeviceFound {
-            val rawBytes = result.scanRecord?.bytes ?: ByteArray(0)
-            return DeviceFound.newBuilder()
-                .setAddress(result.device.address.uppercase(Locale.US))
-                .setAddressType(AdapterMonitor.resolveAddressType(result.device))
-                .setRssi(result.rssi)
-                .setConnectable(result.isConnectable)
-                .setEirData(ByteString.copyFrom(rawBytes))
-                .build()
-        }
+        private fun toDeviceFound(result: ScanResult): NativeDeviceFound = NativeDeviceFound(
+            address = result.device.address.uppercase(Locale.US),
+            addressType = AdapterMonitor.resolveAddressType(result.device),
+            rssi = result.rssi,
+            flags = 0u,
+            eirData = result.scanRecord?.bytes ?: ByteArray(0),
+            connectable = result.isConnectable,
+        )
     }
 
     companion object {
