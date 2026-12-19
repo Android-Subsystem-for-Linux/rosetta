@@ -73,7 +73,7 @@ class DevToolsBindingTest {
                 conn.close()
                 scope.cancel()
             }
-            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+            withContext(NonCancellable) { shutdown(provider) }
         }
     }
 
@@ -103,7 +103,7 @@ class DevToolsBindingTest {
                 )
             }
         } finally {
-            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+            withContext(NonCancellable) { shutdown(provider) }
         }
     }
 
@@ -234,7 +234,7 @@ class DevToolsBindingTest {
             )
         } finally {
             scope.cancel()
-            withContext(NonCancellable + Dispatchers.Main) { provider.shutdown() }
+            withContext(NonCancellable) { shutdown(provider) }
         }
     }
 
@@ -278,6 +278,9 @@ class DevToolsBindingTest {
             scope.cancel()
         }
     }
+
+    private suspend fun shutdown(provider: DevToolsProvider) =
+        withContext(Dispatchers.Main) { provider.shutdown() }
 
     private fun verifyAttachInputs(provider: DevToolsProvider, authority: String) {
         for (path in listOf(

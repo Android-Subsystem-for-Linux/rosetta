@@ -20,7 +20,9 @@ import java.util.concurrent.Executor
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,7 +94,7 @@ class TradeFactoryTest {
             // EmployeeManager records the death; retiring the record is EmployeeTree's decision.
             assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
-            manager.close()
+            withContext(NonCancellable) { manager.close() }
             database.close()
             directory.deleteRecursively()
         }
@@ -128,8 +130,10 @@ class TradeFactoryTest {
             // EmployeeManager records the death; retiring the record is EmployeeTree's decision.
             assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
-            original.close()
-            replacement.close()
+            withContext(NonCancellable) {
+                original.close()
+                replacement.close()
+            }
             database.close()
             directory.deleteRecursively()
         }
@@ -160,7 +164,7 @@ class TradeFactoryTest {
             // EmployeeManager records the death; retiring the record is EmployeeTree's decision.
             assertEquals(ProcessState.DEAD, store.get(launch.id)?.state)
         } finally {
-            manager.close()
+            withContext(NonCancellable) { manager.close() }
             database.close()
             directory.deleteRecursively()
         }

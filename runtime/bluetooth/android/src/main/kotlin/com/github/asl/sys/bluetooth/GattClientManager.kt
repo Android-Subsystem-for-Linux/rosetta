@@ -185,7 +185,14 @@ internal class GattClientManager(
         }
 
         suspend fun disconnectAndClose() {
-            runCatching { disconnect().suspend() }.onFailure {}
+            try {
+                disconnect().suspend()
+            } catch (cancel: CancellationException) {
+                closeQuietly()
+                throw cancel
+            } catch (_: Throwable) {
+                // Best-effort graceful disconnect before local GATT close.
+            }
             closeQuietly()
         }
 
@@ -200,6 +207,8 @@ internal class GattClientManager(
                 val negotiated = requestMtu(clamped).suspend()
                 currentMtu = negotiated
                 GattMtuResponse.newBuilder().setMtu(negotiated).setAttStatus(ATT_SUCCESS).build()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Throwable) {
                 GattMtuResponse.newBuilder()
                     .setMtu(currentMtu)
@@ -225,6 +234,8 @@ internal class GattClientManager(
                     .setValue(ByteString.copyFrom(bytes))
                     .setAttStatus(ATT_SUCCESS)
                     .build()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Throwable) {
                 GattReadResponse.newBuilder().setAttStatus(mapExceptionToAttStatus(error)).build()
             }
@@ -303,13 +314,21 @@ internal class GattClientManager(
                     enableIndications(ch).suspend()
                 } else {
                     if (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) {
-                        runCatching { disableIndications(ch).suspend() }.onFailure {}
+                        try {
+                            disableIndications(ch).suspend()
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Throwable) {
+                            // Continue disabling notifications even if indications were inactive.
+                        }
                     }
                     if (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
                         disableNotifications(ch).suspend()
                     }
                 }
                 ATT_SUCCESS
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Throwable) {
                 mapExceptionToAttStatus(error)
             }

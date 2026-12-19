@@ -37,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.channels.Channel
@@ -50,6 +51,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
@@ -183,7 +185,9 @@ internal class DevToolsSession(
                 else -> error("runsc 启动结果缺少状态")
             }
         } finally {
-            controlMutex.withLock { if (pendingStart === result) pendingStart = null }
+            withContext(NonCancellable) {
+                controlMutex.withLock { if (pendingStart === result) pendingStart = null }
+            }
             result.cancel()
         }
     }

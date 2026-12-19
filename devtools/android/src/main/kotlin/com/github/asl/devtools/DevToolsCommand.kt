@@ -301,7 +301,7 @@ internal class DevToolsCommand(
             initialized = true
             return Created(spawned.id, sentry)
         } finally {
-            if (!initialized) stopBestEffort(spawned.id)
+            if (!initialized) withContext(NonCancellable) { stopBestEffort(spawned.id) }
         }
     }
 
@@ -317,7 +317,7 @@ internal class DevToolsCommand(
             started = true
             return 0
         } finally {
-            if (!started) stopBestEffort(created.employee)
+            if (!started) withContext(NonCancellable) { stopBestEffort(created.employee) }
         }
     }
 
@@ -547,6 +547,8 @@ internal class DevToolsCommand(
         return 0
     }
 
+    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
+    @Suppress("SuspendFunInFinallySection")
     private suspend fun waitForContainer(id: String): Int {
         session.stopInput()
         val employee = named(id)
@@ -566,6 +568,8 @@ internal class DevToolsCommand(
     }
 
     /** Owns a new container until foreground completion or successful detached launch. */
+    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
+    @Suppress("SuspendFunInFinallySection")
     private suspend fun run(
         config: ContainerConfig,
         detach: Boolean,
@@ -589,6 +593,8 @@ internal class DevToolsCommand(
         }
     }
 
+    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
+    @Suppress("SuspendFunInFinallySection")
     private suspend fun exec(request: Exec): Int = coroutineScope {
         val target = container(request.containerId)
         val stdio = RunscStdio(session, this)

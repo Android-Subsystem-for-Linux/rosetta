@@ -8,7 +8,9 @@ import java.io.RandomAccessFile
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,7 +147,7 @@ class CheckpointRestoreTest {
                             guest.boss.listEmployees().isEmpty()
                     }
                 } finally {
-                    container.delete()
+                    withContext(NonCancellable) { container.delete() }
                 }
                 val result = guest.run(spec, restored, deadline(), launch = restoreFrom(image))
                 assertEquals(0, result.rc)

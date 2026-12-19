@@ -17,7 +17,9 @@ import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -137,7 +139,7 @@ class ProcessDatabaseTest {
                 assertNoGoRuntime(Process.myPid())
                 assertNoGoRuntime(bossPid)
             } finally {
-                container.delete()
+                withContext(NonCancellable) { container.delete() }
             }
         }
         val state = File(app.dataDir, "decorfs/state")

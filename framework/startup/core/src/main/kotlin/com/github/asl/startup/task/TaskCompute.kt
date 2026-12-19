@@ -84,7 +84,7 @@ class TaskCompute<T>(
                 is State.Running -> {
                     try {
                         return current.deferred.await()
-                    } catch (ce: CancellationException) {
+                    } catch (_: CancellationException) {
                         // Propagate our own cancellation; if the original runner was cancelled
                         // externally, loop so an active waiter takes over execution.
                         currentCoroutineContext().ensureActive()

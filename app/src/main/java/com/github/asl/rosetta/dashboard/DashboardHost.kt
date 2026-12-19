@@ -18,6 +18,7 @@ import com.github.asl.startup.StartupEngine
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -301,9 +302,13 @@ class DashboardHost @Inject constructor(
             }
         }
         processScope.launch {
-            runCatching {
+            try {
                 startupEngine.awaitTask<Unit>(DashboardStartupTasks.TASK_LOOPBACK_DEFAULT_IP)
-            }.onFailure { error -> Log.w(TAG, "Unable to set default daemon ip", error) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                Log.w(TAG, "Unable to set default daemon ip", error)
+            }
         }
         val activeBridge = startupEngine.awaitTask<DashboardBridge>(
             DashboardStartupTasks.TASK_DASHBOARD_LOAD,

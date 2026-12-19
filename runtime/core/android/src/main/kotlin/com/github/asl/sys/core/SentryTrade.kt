@@ -102,9 +102,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     override suspend fun attachHost(host: EmployeeHost) {
         this.host = host
-        if (native != null) {
-            native?.swapHost(installAdapter(host).toGobind(scope))
-        }
+        native?.swapHost(installAdapter(host).toGobind(scope))
     }
 
     override suspend fun children(): List<EmployeeRef> {
@@ -286,8 +284,13 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         exitReportJob = scope.launch {
             // Boss keeps the code for runsc state after this process dies.
             if (currentHost != null) {
-                runCatching { currentHost.exited(code) }
-                    .onFailure { error -> Log.w(TAG, "Reporting exit code $code failed", error) }
+                try {
+                    currentHost.exited(code)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Reporting exit code $code failed", error)
+                }
             }
             listeners.broadcast { it.onExit(code) }
             listeners.clear()

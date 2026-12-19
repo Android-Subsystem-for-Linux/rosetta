@@ -60,7 +60,7 @@ object Ksp2BridgeMain {
             try {
                 runOnce(BridgeSupport.expandArgs(reqArgs))
             } catch (t: Throwable) {
-                t.printStackTrace(captureStream)
+                captureStream.print(t.stackTraceToString())
                 exitCode = 1
             } finally {
                 captureStream.flush()

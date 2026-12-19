@@ -166,6 +166,7 @@ class DevToolsProvider : ContentProvider() {
             application.assets.open(path)
         } catch (error: FileNotFoundException) {
             throw FileNotFoundException("APK 缺少 $path: ${error.message}")
+                .apply { initCause(error) }
         }
         return openPipe(scope, asset)
     }
@@ -197,6 +198,7 @@ class DevToolsProvider : ContentProvider() {
     @Suppress("TooGenericExceptionCaught")
     private suspend fun serve(port: Int, token: String) {
         val started = TimeSource.Monotonic.markNow()
+        val task = currentCoroutineContext().job
         try {
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
@@ -217,7 +219,6 @@ class DevToolsProvider : ContentProvider() {
         } catch (error: Exception) {
             Log.w(TAG, "CLI 接入终止", error)
         } finally {
-            val task = currentCoroutineContext().job
             synchronized(sessions) { sessions.remove(port to token, task) }
         }
     }

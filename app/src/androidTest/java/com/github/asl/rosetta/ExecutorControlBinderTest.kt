@@ -12,7 +12,9 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -115,7 +117,9 @@ class ExecutorControlBinderTest {
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 block(guest.boss, container, root)
             } finally {
-                runCatching { container.delete() }.onFailure {}
+                withContext(NonCancellable) {
+                    runCatching { container.delete() }.onFailure {}
+                }
             }
         }
     }

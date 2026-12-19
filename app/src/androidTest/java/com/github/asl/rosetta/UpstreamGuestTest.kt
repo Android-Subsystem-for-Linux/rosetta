@@ -4,9 +4,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -60,22 +63,26 @@ class UpstreamGuestTest {
         try {
             UpstreamGuest.withBoss(context) { guest ->
                 val before = GuestContainer.names(guest.boss).toSet()
-                val execution = async {
-                    guest.run(
-                        spec("printf 'entered'; /bin/busybox sleep 30"),
-                        directory,
-                        System.nanoTime() + 60.seconds.inWholeNanoseconds,
-                    )
-                }
-                try {
-                    val output = File(directory, "stdout.log")
-                    TestFixtures.awaitCondition(timeout = 15.seconds) {
-                        output.exists() && output.readText() == "entered"
+                coroutineScope {
+                    val execution = async {
+                        guest.run(
+                            spec("printf 'entered'; /bin/busybox sleep 30"),
+                            directory,
+                            System.nanoTime() + 60.seconds.inWholeNanoseconds,
+                        )
                     }
-                } finally {
-                    withTimeout(10.seconds) { execution.cancelAndJoin() }
+                    try {
+                        val output = File(directory, "stdout.log")
+                        TestFixtures.awaitCondition(timeout = 15.seconds) {
+                            output.exists() && output.readText() == "entered"
+                        }
+                    } finally {
+                        withContext(NonCancellable) {
+                            withTimeout(10.seconds) { execution.cancelAndJoin() }
+                        }
+                    }
+                    assertTrue(execution.isCancelled)
                 }
-                assertTrue(execution.isCancelled)
                 assertEquals(before, GuestContainer.names(guest.boss).toSet())
             }
         } finally {

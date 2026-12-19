@@ -353,31 +353,36 @@ class DashboardBridge(
 
     private suspend fun queryDisplayState(containerId: String): JsonObject? {
         for (name in DisplaySockets.employeeNameCandidates(containerId)) {
-            val endpoint = runCatching {
-                boss.find(name)?.endpoint
-            }.getOrNull() ?: continue
-            val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
-                ?: continue
+            val state = queryDisplayByEmployeeName(name) ?: continue
             return displayStateJson(containerId, state)
         }
         return null
     }
 
     private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
-        val employees = runCatching {
+        val employees = try {
             boss.listEmployees()
-        }.getOrDefault(emptyList())
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            emptyList()
+        }
         for (info in employees) {
             if (info.trade != DisplayTrade.KEY) continue
             val name = info.name ?: continue
-            val endpoint = runCatching {
-                boss.find(name)?.endpoint
-            }.getOrNull() ?: continue
-            val state = runCatching { DisplayControlBinder.asClient(endpoint).state() }.getOrNull()
-                ?: continue
+            val state = queryDisplayByEmployeeName(name) ?: continue
             val containerId = DisplaySockets.containerIdFromEmployeeName(name)
             add(displayStateJson(containerId, state))
         }
+    }
+
+    private suspend fun queryDisplayByEmployeeName(name: String): DisplayState? = try {
+        val endpoint = boss.find(name)?.endpoint ?: return null
+        DisplayControlBinder.asClient(endpoint).state()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Throwable) {
+        null
     }
 
     @Serializable

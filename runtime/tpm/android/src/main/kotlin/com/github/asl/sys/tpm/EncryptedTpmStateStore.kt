@@ -68,6 +68,7 @@ internal class EncryptedTpmStateStore(
         throw error
     } catch (error: Throwable) {
         throw TpmException.Message("$op failed: ${error.message ?: error.javaClass.simpleName}")
+            .apply { initCause(error) }
     }
 
     companion object {

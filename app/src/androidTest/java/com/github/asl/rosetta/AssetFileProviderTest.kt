@@ -113,6 +113,8 @@ class AssetFileProviderTest {
         }
     }
 
+    // Detekt's SuspendFunInFinallySection only recognizes bare NonCancellable, not NonCancellable + Dispatcher.
+    @Suppress("SuspendFunInFinallySection")
     private suspend fun <T> withProvider(
         context: Context,
         block: suspend (AssetFileProvider) -> T,

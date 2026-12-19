@@ -13,6 +13,7 @@ import java.nio.ByteOrder
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -139,9 +140,11 @@ class DisplayHostSmokeTest {
 
             assertEquals(3, withTimeout(5.seconds) { imeActive.await() })
         } finally {
-            session.detachWindow()
-            session.shutdown()
-            eventJob.cancelAndJoin()
+            withContext(NonCancellable) {
+                session.detachWindow()
+                session.shutdown()
+                eventJob.cancelAndJoin()
+            }
             session.close()
             texture.release()
             sockDir.deleteRecursively()

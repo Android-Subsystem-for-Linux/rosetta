@@ -49,7 +49,8 @@ class AntiDeadlockCoroutineTest {
         val mainThread = Thread.currentThread()
 
         val result = runBlocking(RootContext("boot", 1L)) {
-            val eventLoop = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+            val eventLoop =
+                requireNotNull(coroutineContext[ContinuationInterceptor]) as CoroutineDispatcher
             val interceptor = MainDispatcherInterceptor(
                 mainEventLoopDispatcher = eventLoop,
                 isMainThread = { Thread.currentThread() === mainThread },

@@ -25,6 +25,7 @@ import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.display.DisplaySockets
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -370,7 +371,13 @@ internal class DisplayConnection(
         val candidates = DisplaySockets.employeeNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
-                val foundBinder = runCatching { boss.find(name) }.getOrNull()?.endpoint
+                val foundBinder = try {
+                    boss.find(name)?.endpoint
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    null
+                }
                 if (foundBinder != null) {
                     return DisplayControlBinder.asClient(foundBinder)
                 }

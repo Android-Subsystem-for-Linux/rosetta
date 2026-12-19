@@ -155,10 +155,10 @@ class EmployeeTree(
                     retry = true
                 }
         } finally {
-            mutex.withLock { keeping.remove(trade) }
-            if (retry && !closed) {
-                scope.launch { keep(trade, arguments) }
-            }
+            withContext(NonCancellable) { mutex.withLock { keeping.remove(trade) } }
+        }
+        if (retry && !closed) {
+            scope.launch { keep(trade, arguments) }
         }
     }
 

@@ -157,7 +157,7 @@ internal class SocketStreamBridge(
                                         }
                                         .add(stream.socket)
                                     send(buildReadyChunk(stream.socket, stream.psm))
-                                    launch(Dispatchers.IO) {
+                                    this@coroutineScope.launch(Dispatchers.IO) {
                                         try {
                                             pumpIncoming(stream.socket, this@channelFlow)
                                         } finally {

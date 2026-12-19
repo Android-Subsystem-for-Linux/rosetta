@@ -48,7 +48,10 @@ kt_jvm_library(
 java_binary(
     name = "detekt_cli",
     main_class = "dev.detekt.cli.Main",
-    runtime_deps = [":detekt_analysis"],
+    runtime_deps = [
+        ":detekt_analysis",
+        "//tools/lint-bridge/rules:coroutine_ide_rules",
+    ],
 )
 
 java_import(

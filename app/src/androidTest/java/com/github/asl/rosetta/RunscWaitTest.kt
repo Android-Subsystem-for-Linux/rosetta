@@ -8,7 +8,9 @@ import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -63,7 +65,9 @@ class RunscWaitTest {
                 assertEquals(null, dead.endpoint)
                 assertEquals(137, dead.info.exitCode)
             } finally {
-                containers.asReversed().forEach { it.delete() }
+                withContext(NonCancellable) {
+                    containers.asReversed().forEach { it.delete() }
+                }
                 directory.deleteRecursively()
             }
         }
@@ -83,7 +87,7 @@ class RunscWaitTest {
             started = true
             return container
         } finally {
-            if (!started) container.delete()
+            if (!started) withContext(NonCancellable) { container.delete() }
         }
     }
 

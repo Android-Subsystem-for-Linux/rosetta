@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -46,11 +47,14 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
         require(typeMask != 0) { "Foreground service typeMask must be non-zero" }
         val host = currentHost ?: hostReady.await()
         val token = tokenFactory()
-        val granted = runCatching { host.acquireForegroundService(token, typeMask) }
-            .onFailure { error ->
-                Log.w(TAG, "acquireForegroundService(0x${typeMask.toString(16)}) failed", error)
-            }
-            .getOrDefault(false)
+        val granted = try {
+            host.acquireForegroundService(token, typeMask)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Throwable) {
+            Log.w(TAG, "acquireForegroundService(0x${typeMask.toString(16)}) failed", error)
+            false
+        }
         if (!granted) return null
 
         val lease = ManagedLease(token, typeMask, onRevoked, ::releaseLease)
@@ -64,8 +68,13 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
         }
         val switched = replayHost
         if (switched != null) {
-            val replayed = runCatching { switched.acquireForegroundService(token, typeMask) }
-                .getOrDefault(false)
+            val replayed = try {
+                switched.acquireForegroundService(token, typeMask)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                false
+            }
             if (!replayed) {
                 leaseMutex.withLock { activeLeases.remove(lease) }
                 lease.markRevoked()
@@ -82,15 +91,18 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
             activeLeases.toList()
         }
         for (lease in toReplay) {
-            val replayed = runCatching {
+            val replayed = try {
                 newHost.acquireForegroundService(lease.token, lease.typeMask)
-            }.onFailure { error ->
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
                 Log.w(
                     TAG,
                     "Replaying FGS lease 0x${lease.typeMask.toString(16)} after Boss restart failed",
                     error,
                 )
-            }.getOrDefault(false)
+                false
+            }
             if (!replayed) {
                 leaseMutex.withLock { activeLeases.remove(lease) }
                 if (lease.markRevoked()) {

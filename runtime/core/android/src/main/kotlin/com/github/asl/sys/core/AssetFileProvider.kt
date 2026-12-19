@@ -133,6 +133,8 @@ class AssetFileProvider : ContentProvider() {
         }
     }
 
+    // Unwraps CompletableFuture's ExecutionException directly to its original cause.
+    @Suppress("SwallowedException")
     private fun awaitEntry(
         name: String,
         future: CompletableFuture<ParcelFileDescriptor>,

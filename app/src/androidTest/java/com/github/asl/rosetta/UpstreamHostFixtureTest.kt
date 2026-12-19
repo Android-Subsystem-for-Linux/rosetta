@@ -25,8 +25,10 @@ import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,7 +79,7 @@ class UpstreamHostFixtureTest {
             try {
                 rejectStdio(container)
             } finally {
-                container.delete()
+                withContext(NonCancellable) { container.delete() }
             }
         }
     }
@@ -111,7 +113,9 @@ class UpstreamHostFixtureTest {
                         )
                     }
                 } finally {
-                    output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)
+                    withContext(NonCancellable) {
+                        output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)
+                    }
                 }
             }
         }

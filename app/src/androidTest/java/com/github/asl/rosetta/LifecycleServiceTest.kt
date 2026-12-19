@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -72,15 +73,19 @@ class LifecycleServiceTest {
             children.awaitExecutorDeath(reference)
             assertTrue(children.adoptable(emptySet()).isEmpty())
         } finally {
-            manager.stop(launch.id)
-            manager.awaitDeath(launch.id)
-            children.close()
-            manager.close()
+            withContext(NonCancellable) {
+                manager.stop(launch.id)
+                manager.awaitDeath(launch.id)
+                children.close()
+                manager.close()
+            }
             database.close()
             directory.deleteRecursively()
         }
     }
 
+    // Detekt's SuspendFunInFinallySection only recognizes bare NonCancellable, not NonCancellable + Dispatcher.
+    @Suppress("SuspendFunInFinallySection")
     @Test
     fun destructionCancelsAnUnfinishedEmployeeConnection() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -113,9 +118,11 @@ class LifecycleServiceTest {
             assertTrue(context.unbound)
             assertTrue(coroutineContext.job.isActive)
         } finally {
-            withContext(Dispatchers.Main) { service.onDestroy() }
-            pending.cancelAndJoin()
-            manager.close()
+            withContext(NonCancellable + Dispatchers.Main) { service.onDestroy() }
+            withContext(NonCancellable) {
+                pending.cancelAndJoin()
+                manager.close()
+            }
             database.close()
             directory.deleteRecursively()
         }
@@ -176,13 +183,15 @@ class LifecycleServiceTest {
                 reused,
             )
         } finally {
-            active?.let { id ->
-                runCatching {
-                    manager.stop(id)
-                    manager.awaitDeath(id)
-                }.onFailure {}
+            withContext(NonCancellable) {
+                active?.let { id ->
+                    runCatching {
+                        manager.stop(id)
+                        manager.awaitDeath(id)
+                    }.onFailure {}
+                }
+                manager.close()
             }
-            manager.close()
             database.close()
             directory.deleteRecursively()
         }

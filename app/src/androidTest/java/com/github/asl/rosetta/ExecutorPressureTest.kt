@@ -21,7 +21,9 @@ import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,7 +81,7 @@ class ExecutorPressureTest {
             assertTrue(retained.values.none { it.isBinderAlive })
         } finally {
             sessions.forEach { runCatching { it.second.close() }.onFailure {} }
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -92,7 +94,7 @@ class ExecutorPressureTest {
             fixture.awaitIdle(container)
             assertEquals(SentryState.STATE_RUNNING, fixture.call { container.state().state })
         } finally {
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -113,7 +115,7 @@ class ExecutorPressureTest {
             assertEquals(SentryState.STATE_RUNNING, fixture.call { container.state().state })
             assertTrue(fixture.tree.list().none { it.id == idle.id })
         } finally {
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -128,7 +130,7 @@ class ExecutorPressureTest {
             val replacement = fixture.start()
             fixture.exec(replacement)
         } finally {
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -174,7 +176,7 @@ class ExecutorPressureTest {
             )
         } finally {
             sessions.forEach { runCatching { it.second.close() }.onFailure {} }
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -197,7 +199,7 @@ class ExecutorPressureTest {
             awaitPublishedCache(fixture.platformCache)
             fixture.exec(replacement)
         } finally {
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
         }
     }
 
@@ -245,7 +247,7 @@ class ExecutorPressureTest {
             assertEquals(original.st_uid, current.st_uid)
             assertEquals(original.st_gid, current.st_gid)
         } finally {
-            fixture.close()
+            withContext(NonCancellable) { fixture.close() }
             ready.delete()
             file.delete()
         }
@@ -394,7 +396,7 @@ class ExecutorPressureTest {
                 containers.toList().asReversed().forEach { delete(it) }
                 assertTrue(database.employees().all().isEmpty())
             } finally {
-                employees.close()
+                withContext(NonCancellable) { employees.close() }
                 tree.close()
                 directory.deleteRecursively()
             }

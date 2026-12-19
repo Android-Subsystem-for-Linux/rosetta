@@ -13,6 +13,7 @@ import com.github.asl.parcel.process.ProcessState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Common lifecycle only. Trade business and database details stay outside this class. */
 class EmployeeManager(
@@ -101,7 +103,7 @@ class EmployeeManager(
                 connections.getOrPut(launch.id) { candidate }
             }.also { retained = it === candidate }
         } finally {
-            if (!retained) candidate.close()
+            if (!retained) withContext(NonCancellable) { candidate.close() }
         }
         if (retained) selected.ready.start()
         return selected.ready.await()
@@ -205,7 +207,7 @@ class EmployeeManager(
         try {
             onDeath(id)
         } finally {
-            mutex.withLock { connections.remove(id) }
+            withContext(NonCancellable) { mutex.withLock { connections.remove(id) } }
         }
     }
 

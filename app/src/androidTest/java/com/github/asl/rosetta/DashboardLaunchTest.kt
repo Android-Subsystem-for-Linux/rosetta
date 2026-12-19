@@ -18,6 +18,7 @@ import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -57,7 +58,7 @@ class DashboardLaunchTest {
                     }
             }
         } finally {
-            withContext(Dispatchers.Main) { activity.finish() }
+            withContext(NonCancellable) { finish(activity) }
         }
     }
 
@@ -78,7 +79,7 @@ class DashboardLaunchTest {
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
             check(findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null)
         } finally {
-            withContext(Dispatchers.Main) { activity.finish() }
+            withContext(NonCancellable) { finish(activity) }
         }
     }
 
@@ -117,9 +118,12 @@ class DashboardLaunchTest {
             // The container page is a history entry above the list, so back now stays in the page.
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
         } finally {
-            withContext(Dispatchers.Main) { activity.finish() }
+            withContext(NonCancellable) { finish(activity) }
         }
     }
+
+    private suspend fun finish(activity: MainActivity) =
+        withContext(Dispatchers.Main) { activity.finish() }
 
     private fun start(instrumentation: Instrumentation): MainActivity =
         instrumentation.startActivitySync(

@@ -232,7 +232,7 @@ open class EmployeeService : LifecycleService() {
                     try {
                         trade?.close()
                     } finally {
-                        hostBridge.releaseAll()
+                        withContext(NonCancellable) { hostBridge.releaseAll() }
                         selfHold?.close()
                         selfHold = null
                     }

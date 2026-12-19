@@ -29,6 +29,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.selects.select
@@ -134,7 +135,7 @@ internal class UpstreamGuest(val boss: Boss) {
             } catch (error: Exception) {
                 failure = error.stackTraceToString()
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) { release() }
+                withContext(NonCancellable) { release() }
             }
             if (System.nanoTime() >= deadline) {
                 rc = 124
@@ -162,7 +163,7 @@ internal class UpstreamGuest(val boss: Boss) {
         }
 
         @Suppress("TooGenericExceptionCaught") // Output failures are part of this guest result.
-        private suspend fun release() {
+        private suspend fun release() = withContext(Dispatchers.IO) {
             val cleanup = System.nanoTime()
             container?.let { target ->
                 if (rc == 124 || failure != null ||
@@ -240,12 +241,12 @@ internal class UpstreamGuest(val boss: Boss) {
             try {
                 closeWriters()
                 withTimeout(minOf(remaining(deadline), DRAIN_TIMEOUT)) {
-                    readers.forEach { it.join() }
+                    readers.joinAll()
                 }
                 if (failure.isCompleted && !failure.isCancelled) throw failure.await()
             } finally {
                 close()
-                readers.forEach { it.join() }
+                withContext(NonCancellable) { readers.joinAll() }
             }
         }
 
@@ -302,6 +303,8 @@ internal class UpstreamGuest(val boss: Boss) {
 
         private fun secondsSince(start: Long) = (System.nanoTime() - start) / 1e9
 
+        // Detekt's SuspendFunInFinallySection only recognizes bare NonCancellable, not NonCancellable + Dispatcher.
+        @Suppress("SuspendFunInFinallySection")
         suspend fun <T> withBoss(context: Context, action: suspend (UpstreamGuest) -> T): T =
             coroutineScope {
                 val ready = CompletableDeferred<Boss>(coroutineContext.job)
