@@ -25,7 +25,7 @@ import (
 )
 
 func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
-	_, _, _, task, sock, hostConnFD := connectHostStreamUDS(t, "scm-peer-test", "s", "/host/sock", nil, nil)
+	r, _, _, task, sock, hostConnFD := connectHostStreamUDS(t, "scm-peer-test", "s", "/host/sock", nil, nil)
 	sock.Endpoint().SocketOptions().SetPassCred(true)
 
 	// Host creates a writable memfd and a blocking eventfd (no EFD_NONBLOCK)

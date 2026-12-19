@@ -100,7 +100,7 @@ func pollFDReadable(fd int, timeoutMs int) bool {
 
 func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 	srv := startMockKumquatServer(t)
-	r, _, root, task, sock, hostConnFD := connectHostStreamUDS(
+	r, ctx, root, task, sock, hostConnFD := connectHostStreamUDS(
 		t,
 		"scm-rights-test",
 		"wayland-0",
