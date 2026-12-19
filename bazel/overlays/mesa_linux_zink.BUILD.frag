@@ -99,7 +99,7 @@ _ZINK_DEFINES = [
     "MESA_DEBUG=0",
     "MESA_SYSTEM_HAS_KMS_DRM=1",
     "PACKAGE_BUGREPORT=\\\"https://gitlab.freedesktop.org/mesa/mesa/-/issues\\\"",
-    "PACKAGE_VERSION=\\\"26.3.0-devel\\\"",
+    "PACKAGE_VERSION=\\\"27.0.0-devel\\\"",
     "THREAD_SANITIZER=0",
     "USE_DRICONF=1",
     "USE_ELF_TLS=1",
@@ -212,6 +212,30 @@ genrule(
         ("astc_glsl.h", "astc_decoder.glsl", "astc_source"),
     ]
 ]
+
+bison(
+    name = "src/compiler/spirv/vtn_asm_y",
+    src = "src/compiler/spirv/vtn_asm.y",
+    bison_options = [
+        "-p",
+        "vtn_asm_yy",
+        "-Wno-deprecated",
+    ],
+    language = "c",
+)
+
+genrule(
+    name = "gen_vtn_asm_y_h",
+    srcs = [":src/compiler/spirv/vtn_asm_y"],
+    outs = ["src/compiler/spirv/vtn_asm.y.h"],
+    cmd = "for f in $(locations :src/compiler/spirv/vtn_asm_y); do case \"$$f\" in *.h) cp \"$$f\" $@ ;; esac; done",
+)
+
+flex(
+    name = "src/compiler/spirv/vtn_asm_l",
+    src = "src/compiler/spirv/vtn_asm.l",
+    language = "c",
+)
 
 bison(
     name = "src/mesa/program/program_parse.tab",
@@ -490,7 +514,7 @@ genrule(
 # visibility; without a version script the emulated C11 mtx_*/cnd_* leak out,
 # sibling libraries link against them as unversioned imports, and at runtime
 # glibc's same-named <threads.h> functions (different thrd_* values) win.
-_ZINK_VERSION_SCRIPT_AWK = "awk 'BEGIN { print \"{\\n\\tglobal:\" } NF && $$1 !~ /^#/ { print \"\\t\\t\" $$1 \";\" } END { print \"\\tlocal:\\n\\t\\t*;\\n};\" }'"
+_ZINK_VERSION_SCRIPT_AWK = "awk 'BEGIN { print \"{\\n\\tglobal:\" } NF && $$1 !~ /^#/ && $$1 != \"(optional)\" { print \"\\t\\t\" $$1 \";\" } END { print \"\\tlocal:\\n\\t\\t*;\\n};\" }'"
 
 genrule(
     name = "gen_zink_gbm_sym",
@@ -1202,6 +1226,7 @@ cc_library(
         "src/gallium/auxiliary/hud/hud_nic.c",
         "src/gallium/auxiliary/hud/hud_sensors_temp.c",
         "src/gallium/auxiliary/indices/u_primconvert.c",
+        "src/gallium/auxiliary/nir/nir_blit_helpers.c",
         "src/gallium/auxiliary/nir/nir_draw_helpers.c",
         "src/gallium/auxiliary/nir/nir_to_tgsi.c",
         "src/gallium/auxiliary/nir/tgsi_to_nir.c",
@@ -1386,6 +1411,7 @@ cc_library(
         "src/gallium/drivers/zink/zink_fence.c",
         "src/gallium/drivers/zink/zink_format.c",
         "src/gallium/drivers/zink/zink_kopper.c",
+        "src/gallium/drivers/zink/zink_list_restart.c",
         "src/gallium/drivers/zink/zink_lower_cubemap_to_array.c",
         "src/gallium/drivers/zink/zink_pipeline.c",
         "src/gallium/drivers/zink/zink_program.c",

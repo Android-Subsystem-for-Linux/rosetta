@@ -59,6 +59,87 @@ _MESA_BUILD_REPLACES = (
         '"@zlib",',
         '"@@//bazel/overlays:guest_zlib",',
     ),
+    (
+        '          "--prefix gfxstream_vk " +\n          "--beta false",\n',
+        '          "--prefix gfxstream_vk",\n',
+    ),
+    (
+        ' --beta false"',
+        '"',
+    ),
+    (
+        """rust_library(
+    name = "magma_gpu_rs",
+    srcs = glob(["src/virtio/magma-gpu-rs/lib/**/*.rs"]),
+    crate_name = "magma_gpu",
+    edition = "2021",
+    proc_macro_deps = [
+        "@mesa_crate_deps//:remain",
+    ],
+    deps = [
+        "@mesa_crate_deps//:cfg-if",
+        "@mesa_crate_deps//:libc",
+        "@mesa_crate_deps//:log",
+        "@mesa_crate_deps//:rustix",
+        "@mesa_crate_deps//:thiserror",
+        "@mesa_crate_deps//:zerocopy",
+    ] + select({
+        # The Darwin backend is Mach IPC, and mach2 only builds on Apple.
+        "@platforms//os:macos": [
+            "@mesa_crate_deps//:mach2",
+        ],
+        "//conditions:default": [],
+    }),
+)""",
+        """alias(
+    name = "magma_gpu_rs",
+    actual = "@mesa_crate_deps//:magma-gpu",
+)""",
+    ),
+    (
+        '        "src/gfxstream/guest/vulkan_enc/Resources.cpp",\n        "src/gfxstream/guest/vulkan_enc/Resources.h",\n',
+        "",
+    ),
+    (
+        '        "src/compiler/nir/nir_downgrade_pls_vars.c",\n',
+        "",
+    ),
+    (
+        '        "src/compiler/nir/nir_opt_generate_bfi.c",\n',
+        "",
+    ),
+    (
+        '        "src/compiler/nir/nir_split_var_copies.c",\n',
+        "",
+    ),
+    (
+        '        "src/compiler/nir/nir_sweep.c",\n',
+        '        "src/compiler/nir/nir_sweep.c",\n        "src/compiler/nir/nir_tex.c",\n',
+    ),
+    (
+        '        "src/compiler/spirv/vtn_amd.c",\n',
+        '        "src/compiler/spirv/vtn_amd.c",\n        "src/compiler/spirv/vtn_asm.c",\n',
+    ),
+    (
+        '        "src/compiler/spirv/vtn_cmat.c",\n',
+        '        "src/compiler/spirv/vtn_cmat.c",\n        "src/compiler/spirv/vtn_constants.c",\n',
+    ),
+    (
+        '        ":gen_vtn_generator_ids_h",\n',
+        '        ":gen_vtn_asm_y_h",\n        ":gen_vtn_generator_ids_h",\n        ":src/compiler/spirv/vtn_asm_l",\n        ":src/compiler/spirv/vtn_asm_y",\n',
+    ),
+    (
+        '        "src/compiler/spirv/vtn_private.h",\n',
+        '        "src/compiler/spirv/vtn_asm_support.h",\n        "src/compiler/spirv/vtn_private.h",\n',
+    ),
+    (
+        '        "src/util/texcompress_astc_luts_wrap.cpp",\n',
+        '        "src/util/texcompress_astc_luts_wrap.cpp",\n        "src/util/texcompress_etc.c",\n',
+    ),
+    (
+        '        "src/util/texcompress_astc_luts_wrap.h",\n',
+        '        "src/util/texcompress_astc_luts_wrap.h",\n        "src/util/texcompress_etc.h",\n',
+    ),
 )
 
 def _gfxstream_impl(rctx):

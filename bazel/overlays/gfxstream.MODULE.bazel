@@ -41,14 +41,6 @@ mesa_crate_deps = use_extension(
     isolate = True,
 )
 mesa_crate_deps.spec(
-    package = "cfg-if",
-    version = "1.0.5",
-)
-mesa_crate_deps.spec(
-    package = "thiserror",
-    version = "2.0.21",
-)
-mesa_crate_deps.spec(
     package = "libc",
     version = "0.2.191",
 )
@@ -57,38 +49,8 @@ mesa_crate_deps.spec(
     version = "0.4",
 )
 mesa_crate_deps.spec(
-    package = "remain",
-    version = "0.2",
-)
-mesa_crate_deps.spec(
-    package = "thiserror",
-    version = "1.0.69",
-)
-mesa_crate_deps.spec(
-    features = ["derive"],
-    package = "zerocopy",
-    version = "0.8.66",
-)
-mesa_crate_deps.spec(
-    features = [
-        "event",
-        "fs",
-        "mm",
-        "net",
-        "param",
-        "pipe",
-        "thread",
-        "use-libc",
-        "use-libc-auxv",
-        "libc_errno",
-        "shm",
-    ],
-    package = "rustix",
-    version = "1.1.6",
-)
-mesa_crate_deps.spec(
-    package = "mach2",
-    version = "0.7.0",
+    package = "magma-gpu",
+    version = "0.1.91",
 )
 mesa_crate_deps.from_specs(
     name = "mesa_crate_deps",
