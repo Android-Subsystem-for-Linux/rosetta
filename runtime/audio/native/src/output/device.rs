@@ -7,7 +7,7 @@ use asl_oboe::{self as oboe, CallbackHandler, HardwareFormat, SampleFormat, Stre
 use std::{
     cell::UnsafeCell,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -221,10 +221,6 @@ impl Device {
             underruns: AtomicU64::new(0),
             error: AtomicI32::new(0),
         });
-        // Oboe initializes AAudioLoader and AAudioExtensions process-wide function pointers during
-        // open, and temporarily changes process-wide MMAP policy for device quirks.
-        static OPEN: Mutex<()> = Mutex::new(());
-        let opening = OPEN.lock().map_err(|_| "Oboe device-open mutex poisoned")?;
         let mut stream = Stream::open::<T>(
             rate as i32,
             prefer_exclusive,
@@ -233,7 +229,6 @@ impl Device {
             },
         )?;
         let mmap = stream.is_mmap_used();
-        drop(opening);
 
         let exclusive = stream.is_exclusive();
         let device_id = stream.get_device_id();

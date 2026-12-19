@@ -53,6 +53,42 @@ class CallbackAdapter final : public ::oboe::AudioStreamDataCallback,
   ::rust::Box<OutputCallback> callback_;
 };
 
+class InputCallbackAdapter final : public ::oboe::AudioStreamDataCallback,
+                                   public ::oboe::AudioStreamErrorCallback {
+ public:
+  InputCallbackAdapter(SampleFormat format, ::rust::Box<InputCallback> callback) noexcept
+      : format_(format), callback_(std::move(callback)) {}
+
+  ::oboe::DataCallbackResult onAudioReady(::oboe::AudioStream* stream, void* audio_data,
+                                          int32_t num_frames) override {
+    const int32_t channels = stream != nullptr ? stream->getChannelCount() : 1;
+    const size_t sample_count =
+        num_frames > 0 && channels > 0 && audio_data != nullptr
+            ? static_cast<size_t>(num_frames) * static_cast<size_t>(channels)
+            : 0;
+    bool cont = false;
+    if (format_ == SampleFormat::Float) {
+      const float empty = 0.0f;
+      const auto* ptr = sample_count > 0 ? static_cast<const float*>(audio_data) : &empty;
+      cont = callback_->on_audio_ready_f32(::rust::Slice<const float>(ptr, sample_count), channels);
+    } else {
+      const int16_t empty = 0;
+      const auto* ptr = sample_count > 0 ? static_cast<const int16_t*>(audio_data) : &empty;
+      cont =
+          callback_->on_audio_ready_i16(::rust::Slice<const int16_t>(ptr, sample_count), channels);
+    }
+    return cont ? ::oboe::DataCallbackResult::Continue : ::oboe::DataCallbackResult::Stop;
+  }
+
+  void onErrorAfterClose(::oboe::AudioStream* /*stream*/, ::oboe::Result error) override {
+    callback_->on_error_after_close(static_cast<int32_t>(error));
+  }
+
+ private:
+  SampleFormat format_;
+  ::rust::Box<InputCallback> callback_;
+};
+
 }  // namespace
 
 OboeStream::OboeStream(std::shared_ptr<::oboe::AudioStream> inner) noexcept
@@ -103,6 +139,10 @@ HardwareFormat OboeStream::get_hardware_format() const noexcept {
     default:
       return HardwareFormat::Other;
   }
+}
+
+int32_t OboeStream::get_channel_count() const noexcept {
+  return inner_->getChannelCount();
 }
 
 int32_t OboeStream::get_sample_rate() const noexcept {
@@ -173,6 +213,32 @@ OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format, bool pr
                                         : ::oboe::SharingMode::Shared)
       ->setPerformanceMode(::oboe::PerformanceMode::LowLatency)
       ->setSampleRateConversionQuality(::oboe::SampleRateConversionQuality::Medium)
+      ->setDataCallback(adapter)
+      ->setErrorCallback(adapter);
+
+  std::shared_ptr<::oboe::AudioStream> stream;
+  const ::oboe::Result result = builder.openStream(stream);
+  if (result != ::oboe::Result::OK || stream == nullptr) {
+    return OpenOutcome{false, format_result(result), nullptr};
+  }
+  return OpenOutcome{true, ::rust::String(), std::make_unique<OboeStream>(std::move(stream))};
+}
+
+OpenOutcome open_input_stream(int32_t sample_rate, SampleFormat format,
+                              ::rust::Box<InputCallback> callback) noexcept {
+  auto adapter = std::make_shared<InputCallbackAdapter>(format, std::move(callback));
+
+  ::oboe::AudioStreamBuilder builder;
+  builder.setDirection(::oboe::Direction::Input)
+      ->setSharingMode(::oboe::SharingMode::Shared)
+      ->setInputPreset(::oboe::InputPreset::VoiceRecognition)
+      ->setPerformanceMode(::oboe::PerformanceMode::LowLatency)
+      ->setChannelCount(::oboe::ChannelCount::Mono)
+      ->setChannelConversionAllowed(true)
+      ->setSampleRateConversionQuality(::oboe::SampleRateConversionQuality::Medium)
+      ->setSampleRate(sample_rate)
+      ->setFormat(format == SampleFormat::Float ? ::oboe::AudioFormat::Float
+                                                : ::oboe::AudioFormat::I16)
       ->setDataCallback(adapter)
       ->setErrorCallback(adapter);
 

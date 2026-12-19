@@ -3,9 +3,10 @@
 #[cfg(target_os = "android")]
 mod android {
     use cxx::UniquePtr;
+    use std::sync::Mutex;
 
     mod bridge {
-        use super::OutputCallback;
+        use super::{InputCallback, OutputCallback};
 
         #[cxx::bridge(namespace = "asl::oboe")]
         pub(super) mod ffi {
@@ -46,10 +47,15 @@ mod android {
 
             extern "Rust" {
                 type OutputCallback;
+                type InputCallback;
 
-                fn on_audio_ready_f32(&self, output: &mut [f32]) -> bool;
-                fn on_audio_ready_i16(&self, output: &mut [i16]) -> bool;
-                fn on_error_after_close(&self, error_code: i32);
+                fn on_audio_ready_f32(self: &OutputCallback, output: &mut [f32]) -> bool;
+                fn on_audio_ready_i16(self: &OutputCallback, output: &mut [i16]) -> bool;
+                fn on_error_after_close(self: &OutputCallback, error_code: i32);
+
+                fn on_audio_ready_f32(self: &InputCallback, input: &[f32], channels: i32) -> bool;
+                fn on_audio_ready_i16(self: &InputCallback, input: &[i16], channels: i32) -> bool;
+                fn on_error_after_close(self: &InputCallback, error_code: i32);
             }
 
             unsafe extern "C++" {
@@ -64,6 +70,11 @@ mod android {
                     prefer_exclusive: bool,
                     callback: Box<OutputCallback>,
                 ) -> OpenOutcome;
+                fn open_input_stream(
+                    sample_rate: i32,
+                    format: SampleFormat,
+                    callback: Box<InputCallback>,
+                ) -> OpenOutcome;
 
                 fn start(self: Pin<&mut OboeStream>) -> StatusOutcome;
                 fn set_performance_hint_enabled(self: Pin<&mut OboeStream>, enabled: bool);
@@ -72,6 +83,7 @@ mod android {
                 fn is_mmap_used(self: Pin<&mut OboeStream>) -> bool;
                 fn get_device_id(self: &OboeStream) -> i32;
                 fn get_hardware_format(self: &OboeStream) -> HardwareFormat;
+                fn get_channel_count(self: &OboeStream) -> i32;
                 fn get_sample_rate(self: &OboeStream) -> i32;
                 fn get_device_sample_rate(self: &OboeStream) -> i32;
                 fn get_frames_per_burst(self: Pin<&mut OboeStream>) -> i32;
@@ -122,6 +134,38 @@ mod android {
         }
     }
 
+    pub trait InputCallbackHandler: Send + Sync + 'static {
+        fn on_audio_ready_f32(&self, _input: &[f32], _channels: usize) -> bool {
+            false
+        }
+
+        fn on_audio_ready_i16(&self, _input: &[i16], _channels: usize) -> bool {
+            false
+        }
+
+        fn on_error_after_close(&self, error_code: i32);
+    }
+
+    struct InputCallback {
+        handler: Box<dyn InputCallbackHandler>,
+    }
+
+    impl InputCallback {
+        fn on_audio_ready_f32(&self, input: &[f32], channels: i32) -> bool {
+            self.handler
+                .on_audio_ready_f32(input, usize::try_from(channels).unwrap_or(0))
+        }
+
+        fn on_audio_ready_i16(&self, input: &[i16], channels: i32) -> bool {
+            self.handler
+                .on_audio_ready_i16(input, usize::try_from(channels).unwrap_or(0))
+        }
+
+        fn on_error_after_close(&self, error_code: i32) {
+            self.handler.on_error_after_close(error_code);
+        }
+    }
+
     pub trait SampleFormat: Copy + Default + Send + Sync + 'static {
         const IS_FLOAT: bool;
     }
@@ -146,7 +190,12 @@ mod android {
         ffi::error_disconnected_code()
     }
 
-    /// Owned Android Oboe stereo output stream.
+    // Oboe initializes process-wide AAudioLoader/AAudioExtensions function pointers during open
+    // and temporarily toggles process-wide MMAP policy for device quirks. Serialize all opens
+    // across playback and capture so full-duplex opens never race.
+    static OPEN_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Owned Android Oboe audio stream.
     pub struct Stream {
         inner: UniquePtr<ffi::OboeStream>,
     }
@@ -169,7 +218,34 @@ mod android {
             } else {
                 ffi::SampleFormat::I16
             };
+            let _opening = OPEN_LOCK
+                .lock()
+                .map_err(|_| "Oboe stream-open mutex poisoned".to_owned())?;
             let outcome = ffi::open_output_stream(sample_rate, format, prefer_exclusive, callback);
+            if !outcome.ok || outcome.stream.is_null() {
+                return Err(outcome.error);
+            }
+            Ok(Self {
+                inner: outcome.stream,
+            })
+        }
+
+        pub fn open_input<T: SampleFormat>(
+            sample_rate: i32,
+            handler: impl InputCallbackHandler,
+        ) -> Result<Self, String> {
+            let callback = Box::new(InputCallback {
+                handler: Box::new(handler),
+            });
+            let format = if T::IS_FLOAT {
+                ffi::SampleFormat::Float
+            } else {
+                ffi::SampleFormat::I16
+            };
+            let _opening = OPEN_LOCK
+                .lock()
+                .map_err(|_| "Oboe stream-open mutex poisoned".to_owned())?;
+            let outcome = ffi::open_input_stream(sample_rate, format, callback);
             if !outcome.ok || outcome.stream.is_null() {
                 return Err(outcome.error);
             }
@@ -214,6 +290,10 @@ mod android {
                 ffi::HardwareFormat::Other => HardwareFormat::Other,
                 _ => HardwareFormat::Unspecified,
             }
+        }
+
+        pub fn get_channel_count(&self) -> i32 {
+            self.inner.get_channel_count()
         }
 
         pub fn get_sample_rate(&self) -> i32 {
@@ -261,4 +341,7 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{CallbackHandler, HardwareFormat, SampleFormat, Stream, error_disconnected_code};
+pub use android::{
+    CallbackHandler, HardwareFormat, InputCallbackHandler, SampleFormat, Stream,
+    error_disconnected_code,
+};

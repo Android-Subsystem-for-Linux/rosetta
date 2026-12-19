@@ -58,6 +58,38 @@ pub(crate) fn target_high_water(
     target.max(water_floor).min(max_water)
 }
 
+/// Computes the capture wakeup watermark (in mono frames) from PulseAudio's requested source
+/// latency, coalescing bursts for relaxed clients while staying responsive for low-latency ones.
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) fn capture_wake_frames(requested_usec: u64, geometry: BurstGeometry) -> usize {
+    let min_wake = geometry.effective_burst.max(1);
+    let max_wake = geometry.max_water.max(min_wake);
+    if requested_usec == u64::MAX {
+        (max_wake / 2).max(min_wake)
+    } else {
+        (usec_to_frames(requested_usec, geometry.rate) / 2).clamp(min_wake, max_wake)
+    }
+}
+
+/// Computes the maximum buffered capture frames retained before dropping stale oldest audio.
+#[cfg(any(test, feature = "pulse-server"))]
+pub(crate) fn capture_max_buffered_frames(
+    requested_usec: u64,
+    wake_frames: usize,
+    geometry: BurstGeometry,
+) -> usize {
+    let floor = wake_frames
+        .saturating_mul(2)
+        .saturating_add(geometry.effective_burst)
+        .max(geometry.min_water);
+    let target = if requested_usec == u64::MAX {
+        geometry.max_water
+    } else {
+        usec_to_frames(requested_usec, geometry.rate).saturating_add(geometry.effective_burst)
+    };
+    target.max(floor).min(geometry.capacity)
+}
+
 /// Unified ring capacity and watermark bounds derived from the logical rate, device child rate,
 /// and hardware burst size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,5 +469,27 @@ mod tests {
         ramp.apply(&mut up);
         assert!((up[0] - 1.0).abs() < 1e-6);
         assert!((up[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn capture_watermarks_scale_with_requested_latency_and_cap_drift() {
+        let geom = BurstGeometry::new(48_000, 48_000, 192).unwrap();
+
+        // Low-latency 8 ms request wakes every burst (4 ms) and bounds drift at 12 ms.
+        let low_wake = capture_wake_frames(8_000, geom);
+        assert_eq!(low_wake, 192);
+        assert_eq!(capture_max_buffered_frames(8_000, low_wake, geom), 576);
+
+        // PipeWire 30 ms request coalesces ~15 ms bursts.
+        let pw_wake = capture_wake_frames(30_000, geom);
+        assert_eq!(pw_wake, 720);
+        assert_eq!(capture_max_buffered_frames(30_000, pw_wake, geom), 1632);
+
+        // Unconstrained client wakes at half of max_water (32 ms) and stays within ring capacity.
+        let relaxed_wake = capture_wake_frames(u64::MAX, geom);
+        assert_eq!(relaxed_wake, 1536);
+        let relaxed_max = capture_max_buffered_frames(u64::MAX, relaxed_wake, geom);
+        assert_eq!(relaxed_max, 3264);
+        assert!(relaxed_max <= geom.capacity);
     }
 }

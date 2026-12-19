@@ -190,7 +190,7 @@ impl Drop for Sink {
     }
 }
 
-fn raise_audio_priority() {
+pub(super) fn raise_audio_priority() {
     // SAFETY: `setpriority(PRIO_PROCESS, 0, nice)` adjusts only the calling Linux thread's nice
     // value (`THREAD_PRIORITY_AUDIO` = -16); failures are tolerated.
     unsafe {

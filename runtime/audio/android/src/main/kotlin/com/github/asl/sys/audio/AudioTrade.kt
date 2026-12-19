@@ -9,6 +9,7 @@ import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
+import com.github.asl.process.TradeLaunchPolicy
 import com.google.auto.service.AutoService
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -28,7 +29,7 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override val key = KEY
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val persistentArguments = EmptyArgument
+        override val launchPolicy = TradeLaunchPolicy.Persistent(EmptyArgument)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             AudioTrade(arguments, environment)
@@ -59,7 +60,7 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
             return
         }
         val opened = try {
-            AudioSession.open(manager, socketFile(applicationContext), scope)
+            AudioSession.open(manager, socketFile(applicationContext), environment)
         } catch (error: Throwable) {
             sessionReady.completeExceptionally(error)
             throw error

@@ -18,6 +18,7 @@ struct ValueI32Outcome;
 struct ValueF64Outcome;
 struct StatusOutcome;
 struct OutputCallback;
+struct InputCallback;
 
 class OboeStream final {
  public:
@@ -34,6 +35,7 @@ class OboeStream final {
   bool is_mmap_used() noexcept;
   int32_t get_device_id() const noexcept;
   HardwareFormat get_hardware_format() const noexcept;
+  int32_t get_channel_count() const noexcept;
   int32_t get_sample_rate() const noexcept;
   int32_t get_device_sample_rate() const noexcept;
   int32_t get_frames_per_burst() noexcept;
@@ -51,5 +53,7 @@ class OboeStream final {
 int32_t error_disconnected_code() noexcept;
 OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format, bool prefer_exclusive,
                                ::rust::Box<OutputCallback> callback) noexcept;
+OpenOutcome open_input_stream(int32_t sample_rate, SampleFormat format,
+                              ::rust::Box<InputCallback> callback) noexcept;
 
 }  // namespace asl::oboe

@@ -1,14 +1,18 @@
 mod limits;
 mod sink;
 mod sink_handles;
+mod source;
+mod source_handles;
 
 use crate::{
-    activity::{ActivitySender, FocusState},
+    AudioCallbacks,
+    activity::{ActivitySender, CaptureAuth, FocusState},
     wake::WakeEvent,
 };
 use asl_pulseaudio::sys as ffi;
 use ffi::*;
 use sink::Sink;
+use source::Source;
 use std::{
     ffi::{CStr, c_void},
     io,
@@ -240,9 +244,10 @@ unsafe extern "C" fn accept(
 
 pub(crate) struct Server {
     // Field drop order after `Server::drop` joins the PA mainloop thread:
-    // listener -> protocol -> sink -> core -> mainloop.
+    // listener -> protocol -> source -> sink -> core -> mainloop.
     _listener: SocketServer,
     _protocol: PinnedProtocol,
+    _source: Source,
     _sink: Sink,
     _core: Core,
     mainloop: Mainloop,
@@ -253,7 +258,10 @@ impl Server {
         path: &CStr,
         activity: ActivitySender,
         focus: Arc<FocusState>,
-        wake: Arc<WakeEvent>,
+        playback_wake: Arc<WakeEvent>,
+        capture_auth: Arc<CaptureAuth>,
+        capture_wake: Arc<WakeEvent>,
+        callbacks: Arc<dyn AudioCallbacks>,
     ) -> Result<Self, i32> {
         let mainloop = Mainloop::new()?;
         let api = mainloop.api()?;
@@ -262,7 +270,11 @@ impl Server {
         let core = unsafe { Core::new(api)? };
         // SAFETY: Startup holds exclusive access to `core` before the mainloop starts, and `core`
         // outlives `sink`.
-        let sink = unsafe { Sink::new(core.ptr(), activity, focus, wake)? };
+        let sink = unsafe { Sink::new(core.ptr(), activity, focus, playback_wake)? };
+        // SAFETY: Startup holds exclusive access to `core` before the mainloop starts; `source` is
+        // created after `sink` (so `core->default_sample_spec` stays stereo and `asl_input` wins
+        // as configured default source) and drops before `sink` and `core`.
+        let source = unsafe { Source::new(core.ptr(), capture_auth, capture_wake, callbacks)? };
         let protocol = PinnedProtocol::new(&core)?;
         // SAFETY: `api` and `protocol` outlive `listener`.
         let listener = unsafe { SocketServer::new_unix(api, path, &protocol)? };
@@ -276,6 +288,7 @@ impl Server {
         Ok(Self {
             _listener: listener,
             _protocol: protocol,
+            _source: source,
             _sink: sink,
             _core: core,
             mainloop,

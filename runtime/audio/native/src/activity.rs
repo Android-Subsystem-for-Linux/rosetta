@@ -15,6 +15,87 @@ pub enum FocusMode {
 const FOCUS_MODE_MASK: u8 = 0b0011;
 const FOCUS_CLOSED_BIT: u8 = 0b0100;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureAuthMode {
+    Unauthorized,
+    Authorized,
+    Denied,
+}
+
+const CAPTURE_AUTH_MASK: u8 = 0b0011;
+const CAPTURE_CLOSED_BIT: u8 = 0b0100;
+
+/// Lock-free, shutdown-safe capture authorization state shared between `AudioServer`,
+/// `SourceOutputHooks`, and `asl-source`.
+///
+/// Tracks `Unauthorized`, `Authorized`, and `Denied` independently of the terminal `CLOSED` bit so
+/// `close()` blocks late authorization calls while allowing clean teardown.
+pub(crate) struct CaptureAuth {
+    raw: AtomicU8,
+}
+
+impl CaptureAuth {
+    pub(crate) const fn new() -> Self {
+        Self {
+            raw: AtomicU8::new(Self::encode(CaptureAuthMode::Unauthorized)),
+        }
+    }
+
+    pub(crate) fn mode(&self) -> CaptureAuthMode {
+        Self::decode(self.raw.load(Ordering::Acquire) & CAPTURE_AUTH_MASK)
+    }
+
+    /// Applies Kotlin's authorization decision (`true` -> `Authorized`, `false` -> `Denied`)
+    /// unless closed. Returns `true` when the mode actually changed.
+    pub(crate) fn set_authorized(&self, authorized: bool) -> bool {
+        let mode = if authorized {
+            CaptureAuthMode::Authorized
+        } else {
+            CaptureAuthMode::Denied
+        };
+        self.transition(mode)
+    }
+
+    /// Resets `Authorized` or `Denied` back to `Unauthorized` once `asl_input` returns to idle,
+    /// preserving the terminal closed bit.
+    pub(crate) fn reset_for_idle(&self) {
+        let _ = self.transition(CaptureAuthMode::Unauthorized);
+    }
+
+    /// Latches the terminal closed state and revokes authorization immediately.
+    pub(crate) fn close(&self) {
+        self.raw.store(
+            CAPTURE_CLOSED_BIT | Self::encode(CaptureAuthMode::Unauthorized),
+            Ordering::Release,
+        );
+    }
+
+    fn transition(&self, next: CaptureAuthMode) -> bool {
+        let encoded = Self::encode(next);
+        self.raw
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                ((cur & CAPTURE_CLOSED_BIT) == 0).then_some(encoded)
+            })
+            .is_ok_and(|prev| prev != encoded)
+    }
+
+    const fn encode(mode: CaptureAuthMode) -> u8 {
+        match mode {
+            CaptureAuthMode::Unauthorized => 0,
+            CaptureAuthMode::Authorized => 1,
+            CaptureAuthMode::Denied => 2,
+        }
+    }
+
+    const fn decode(raw: u8) -> CaptureAuthMode {
+        match raw {
+            1 => CaptureAuthMode::Authorized,
+            2 => CaptureAuthMode::Denied,
+            _ => CaptureAuthMode::Unauthorized,
+        }
+    }
+}
+
 /// Lock-free, shutdown-safe Android audio focus state shared between `AudioServer` and `asl-sink`.
 ///
 /// The closed bit is tracked independently from the mode bits so `close()` blocks concurrent
@@ -220,5 +301,30 @@ mod tests {
         assert!(!focus.set(FocusMode::Suspend));
         assert!(!focus.set(FocusMode::Play));
         assert_eq!(focus.mode(), FocusMode::Duck);
+    }
+
+    #[test]
+    fn capture_auth_transitions_reset_for_idle_and_latches_close() {
+        let auth = CaptureAuth::new();
+        assert_eq!(auth.mode(), CaptureAuthMode::Unauthorized);
+
+        assert!(auth.set_authorized(true));
+        assert_eq!(auth.mode(), CaptureAuthMode::Authorized);
+        assert!(!auth.set_authorized(true));
+
+        assert!(auth.set_authorized(false));
+        assert_eq!(auth.mode(), CaptureAuthMode::Denied);
+        assert!(!auth.set_authorized(false));
+
+        auth.reset_for_idle();
+        assert_eq!(auth.mode(), CaptureAuthMode::Unauthorized);
+
+        assert!(auth.set_authorized(true));
+        auth.close();
+        assert_eq!(auth.mode(), CaptureAuthMode::Unauthorized);
+        assert!(!auth.set_authorized(false));
+        assert!(!auth.set_authorized(true));
+        auth.reset_for_idle();
+        assert_eq!(auth.mode(), CaptureAuthMode::Unauthorized);
     }
 }

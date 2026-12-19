@@ -175,7 +175,7 @@ struct HookContext {
     wake: Arc<WakeEvent>,
 }
 
-struct HookSlot(NonNull<pa_hook_slot>);
+pub(super) struct HookSlot(pub(super) NonNull<pa_hook_slot>);
 
 impl Drop for HookSlot {
     fn drop(&mut self) {

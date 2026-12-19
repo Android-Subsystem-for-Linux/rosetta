@@ -1,11 +1,18 @@
 package com.github.asl.sys.audio
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import com.github.asl.foundation.QueuedWork
+import com.github.asl.process.EmployeeEnvironment
+import com.github.asl.process.ForegroundLease
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -19,15 +26,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Coordinates one embedded PulseAudio [AudioServer] with Android audio focus via structured
- * coroutines. All native lifecycle and focus propagation calls are UniFFI `suspend fun`s backed by
- * Tokio; focus state lives exclusively inside a single actor coroutine consuming both
- * [AudioServer.nextActivity] and [AudioManager] focus callbacks.
+ * Coordinates one embedded PulseAudio [AudioServer] with Android audio focus (playback) and
+ * microphone foreground-service leasing (capture) via two independent actor coroutines. Playback
+ * focus lives strictly inside [runFocusActor] + [FocusStateMachine], while capture authorization
+ * and [ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE] leasing live inside [runCaptureActor] so
+ * recording never requests `USAGE_MEDIA` focus and never pauses on playback focus loss.
  */
 internal class AudioSession private constructor(
     private val manager: AudioManager,
     private val server: AudioServer,
-    parentScope: CoroutineScope,
+    private val environment: EmployeeEnvironment,
+    private val hasRecordPermission: () -> Boolean,
+    private val captureDemandActive: AtomicBoolean,
+    private val captureEvents: Channel<CaptureEvent>,
 ) {
     private sealed interface Event {
         data class Demand(val activity: PlaybackActivity) : Event
@@ -35,8 +46,16 @@ internal class AudioSession private constructor(
         data class FocusChange(val owner: AudioFocusRequest, val change: Int) : Event
     }
 
+    private sealed interface CaptureEvent {
+        data class Demand(val active: Boolean) : CaptureEvent
+
+        data class Revoked(val token: Any) : CaptureEvent
+    }
+
+    private class ActiveCaptureLease(val token: Any, val lease: ForegroundLease)
+
     private val scope = CoroutineScope(
-        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
+        environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
     )
     private val events = Channel<Event>(Channel.UNLIMITED)
 
@@ -56,6 +75,7 @@ internal class AudioSession private constructor(
             }
         }
         scope.launch { runFocusActor() }
+        scope.launch { runCaptureActor() }
     }
 
     private suspend fun runFocusActor() {
@@ -101,6 +121,97 @@ internal class AudioSession private constructor(
                 request?.let { manager.abandonAudioFocusRequest(it) }
             }
         }
+    }
+
+    private suspend fun runCaptureActor() {
+        var activeLease: ActiveCaptureLease? = null
+
+        fun applyAuthorized(authorized: Boolean) {
+            try {
+                server.setCaptureAuthorized(authorized)
+            } catch (error: Exception) {
+                Log.w(AudioTrade.TAG, "Applying capture authorization=$authorized failed", error)
+            }
+        }
+
+        try {
+            for (event in captureEvents) {
+                when (event) {
+                    is CaptureEvent.Revoked -> {
+                        if (activeLease?.token === event.token) {
+                            activeLease = null
+                        }
+                    }
+
+                    is CaptureEvent.Demand -> handleCaptureDemand(
+                        active = event.active,
+                        currentLease = activeLease,
+                        setLease = { activeLease = it },
+                        applyAuthorized = ::applyAuthorized,
+                    )
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                activeLease?.lease?.release()
+            }
+        }
+    }
+
+    private suspend fun handleCaptureDemand(
+        active: Boolean,
+        currentLease: ActiveCaptureLease?,
+        setLease: (ActiveCaptureLease?) -> Unit,
+        applyAuthorized: (Boolean) -> Unit,
+    ) {
+        if (!active) {
+            if (!captureDemandActive.get() && currentLease != null) {
+                setLease(null)
+                currentLease.lease.release()
+            }
+            return
+        }
+        if (!captureDemandActive.get()) return
+        if (!hasRecordPermission()) {
+            if (currentLease != null) {
+                setLease(null)
+                currentLease.lease.release()
+            }
+            applyAuthorized(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            applyAuthorized(true)
+            return
+        }
+        if (currentLease != null) {
+            applyAuthorized(true)
+            return
+        }
+        val token = Any()
+        val revoked = AtomicBoolean(false)
+        val lease = environment.acquireForegroundService(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            onRevoked = {
+                revoked.set(true)
+                applyAuthorized(false)
+                captureEvents.trySend(CaptureEvent.Revoked(token))
+            },
+        )
+        if (lease == null) {
+            Log.w(AudioTrade.TAG, "Microphone foreground service lease denied")
+            applyAuthorized(false)
+            return
+        }
+        if (revoked.get() || !captureDemandActive.get()) {
+            lease.release()
+            if (revoked.get()) {
+                applyAuthorized(false)
+            }
+            return
+        }
+        setLease(ActiveCaptureLease(token, lease))
+        applyAuthorized(true)
     }
 
     private suspend fun handleDemand(
@@ -194,6 +305,7 @@ internal class AudioSession private constructor(
 
     suspend fun close() = withContext(NonCancellable) {
         server.shutdown()
+        captureEvents.close()
         scope.coroutineContext.job.cancelAndJoin()
         server.close()
     }
@@ -202,13 +314,36 @@ internal class AudioSession private constructor(
         suspend fun open(
             manager: AudioManager,
             path: File,
-            parentScope: CoroutineScope,
+            environment: EmployeeEnvironment,
         ): AudioSession {
-            val server = AudioServer.open(path.absolutePath)
+            val appContext = environment.context.applicationContext
+            val captureDemandActive = AtomicBoolean(false)
+            val captureEvents = Channel<CaptureEvent>(Channel.UNLIMITED)
+            val hasRecordPermission = {
+                appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            val callbacks = object : AudioCallbacks {
+                override fun hasRecordAudioPermission(): Boolean = hasRecordPermission()
+
+                override fun onCaptureDemand(active: Boolean) {
+                    captureDemandActive.set(active)
+                    captureEvents.trySend(CaptureEvent.Demand(active))
+                }
+            }
+            val server = AudioServer.open(path.absolutePath, callbacks)
             return try {
                 currentCoroutineContext().ensureActive()
-                AudioSession(manager, server, parentScope)
+                AudioSession(
+                    manager = manager,
+                    server = server,
+                    environment = environment,
+                    hasRecordPermission = hasRecordPermission,
+                    captureDemandActive = captureDemandActive,
+                    captureEvents = captureEvents,
+                )
             } catch (error: Throwable) {
+                captureEvents.close()
                 withContext(NonCancellable) {
                     server.shutdown()
                     server.close()
