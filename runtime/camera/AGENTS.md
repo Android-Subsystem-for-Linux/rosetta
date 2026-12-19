@@ -1,6 +1,6 @@
 # runtime/camera 模块约定
 
-本文件覆盖宿主相机扩展（`runtime/camera/native/`、`runtime/camera/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
+本文件覆盖宿主相机扩展（`runtime/camera/native/`、`runtime/camera/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/media/camera.md](../../docs/subsystems/media/camera.md)。
 
 ## 模块边界
 

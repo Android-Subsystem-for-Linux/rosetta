@@ -46,7 +46,7 @@ flowchart TB
 
 ## `devtools docker`
 
-`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`；本机无 `docker` CLI 且未显式指定 `--context` 时打印 `export DOCKER_HOST=...`），经 `adb forward` 直连设备端 `EngineTrade` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC：启动时直接触发 `am start-foreground-service` 拉起 FGS 并立即建立 `adb forward` 监听，每条客户端连接按需打开 HTTP/2 `CONNECT` 流并在错误时自动重建，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli含显示与音频)。
+`devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建或更新指向它的 docker context（默认 `asl`；本机无 `docker` CLI 且未显式指定 `--context` 时打印 `export DOCKER_HOST=...`），经 `adb forward` 直连设备端 `EngineTrade` 抽象 Unix socket。该链路不经过 `DevToolsProvider` 或 gRPC：启动时直接触发 `am start-foreground-service` 拉起 FGS 并立即建立 `adb forward` 监听，每条客户端连接按需打开 HTTP/2 `CONNECT` 流并在错误时自动重建，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli)。
 
 ---
 

@@ -80,5 +80,5 @@
 | 未覆盖项 | 当前边界 |
 | --- | --- |
 | Release APK 逐线程 CPU% 与同机 Shared/Exclusive 延迟 A/B | `YAL-AL10` Release APK 已完成 MMAP Exclusive 延迟、Rewind 与空闲 PSS 实测；同机 Shared vs Exclusive 延迟与 `AudioTrade`/`Sentry`/`audioserver` 逐线程 CPU% 对比尚未补采 |
-| 蓝牙 / USB DAC 与声学端到端延迟 | 实测仅覆盖本机扬声器通路与软件/AudioFlinger 报告延迟；蓝牙 A2DP/LE Audio 抖动、仅支持 `I16` MMAP 硬件探测分支与麦克风闭环声学延迟未测 |
+| 蓝牙 / USB DAC、声学延迟与麦克风采集（`asl_input`） | 实测仅覆盖本机扬声器输出通路与软件/AudioFlinger 报告延迟；蓝牙 A2DP/LE Audio 抖动、仅支持 `I16` MMAP 硬件探测分支以及 `asl_input` 麦克风采集端到端延迟与录音 FGS 租约闭环尚未真机补采 |
 | Guest PipeWire / ALSA 插件路径 | 实测使用原生 `libpulse`（`pacat`）；经 Guest PipeWire `pulse-tunnel` 或 ALSA `libasound2-plugins` 额外增加的一跳客体开销未单独量化 |

@@ -12,7 +12,7 @@ flowchart TB
     Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
     Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
     Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
-    Boot --> Dev["内核扩展字符设备<br/>/dev/shim · /dev/ntsync · /dev/dri/* · /dev/input/event0..3 · /dev/video0 · /dev/tpm*"]
+    Boot --> Dev["内核扩展虚拟设备与协议<br/>/dev/shim · /dev/ntsync · /dev/dri/* · /dev/input/event0..3<br/>/dev/video0..N · /dev/video32..33 · /dev/tpm* · AF_BLUETOOTH"]
 ```
 
 ## 根挂载
@@ -99,17 +99,20 @@ OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多
 
 ## 虚拟设备节点
 
-Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备（位于 `runtime/core/sentry/pkg/sentry/extensions/`；`virtgpu`、`vinput`、`v4l2` 复用公共层 `extensions/internal/hostdev/` 承载 `SeqpacketClient`、sysfs 目录构造器与 `sync_file`/FD 导出）：
+Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/core/sentry/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 `SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
 
-| 节点 | 用途与开启条件 | 详细文档 |
+| 节点 / 接口 | 用途与开启条件 | 详细文档 |
 |---|---|---|
 | `/dev/shim` | A64 → x64 执行映像设备（始终注册） | [`/dev/shim` 执行接口](../execution/x64-compat.md#devshim-执行接口) |
 | `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
-| `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（字符设备 `226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 `NETLINK_KOBJECT_UEVENT` 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示与图形架构](../media/architecture.md) |
-| `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（字符设备 `13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接派生 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../media/wayland.md) |
-| `/dev/video0` | V4L2 M2M 硬件视频解码设备（字符设备 `81:0`、`/sys/dev/char/81:0` 及 `/sys/class/video4linux/video0`；当 `dev.asl.virtgpu.socket` 非空且 `virtgpu.QueryHostCaps` 探测到宿主具备 `HasVideoDecode` 能力时，自动派生同目录 `video` socket 路径启用） | [硬件视频解码](../media/video.md) |
+| `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 uevent 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示架构](../display/architecture.md) |
+| `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../display/desktop.md) |
+| `/dev/video0..N` | V4L2 Capture 虚拟摄像头设备（`81:0..N`，后摄 `video0`、前摄 `video1`、外接递增，暴露 `/sys/class/video4linux/video*`；按 `dev.asl.camera.socket` 启用，连接 `CameraTrade`） | [摄像头子系统](../media/camera.md) |
+| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecTrade`） | [硬件视频编解码](../media/video.md) |
+| `/dev/tpm0` 与 `/dev/tpmrm0` | 虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`）设备（暴露 `/sys/class/{tpm,tpmrm}/*`；按 `dev.asl.tpm.socket` 启用，连接 `TpmTrade`） | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 虚拟蓝牙控制器与 `BTPROTO_{HCI,L2CAP,RFCOMM}` 协议族（按 `dev.asl.bluetooth.socket` 启用，经 gRPC-over-UDS 连接 `BluetoothTrade`；未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT`） | [虚拟蓝牙](../devices/bluetooth.md) |
 
-启用图形显示时，`boot/mounts.go` 还在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput` 自动枚举 DRM 与 `evdev` 节点。
+启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码或 `vtpm`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput`/`tpm2-tss` 自动枚举设备节点。
 
 ## NT 同步设备
 

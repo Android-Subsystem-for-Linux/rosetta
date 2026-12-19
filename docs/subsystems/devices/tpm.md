@@ -1,6 +1,6 @@
 # 虚拟 TPM 2.0（vTPM）
 
-[文档目录](../../README.md) · [内核能力](capabilities.md) · [Checkpoint 与 Restore](checkpoint.md) · [应用数据目录](../../architecture/storage-layout.md) · [安全模型](../../architecture/security.md)
+[文档目录](../../README.md) · [内核能力](../kernel/capabilities.md) · [Checkpoint 与 Restore](../kernel/checkpoint.md) · [应用数据目录](../../architecture/storage-layout.md) · [安全模型](../../architecture/security.md)
 
 **ASL 为开启 `dev.asl.tpm=true` 的容器提供独立软件 TPM 2.0 设备（`/dev/tpm0` 与 `/dev/tpmrm0`），其永久状态（NVRAM / EK / SRK / 持久密钥）按 AndroidKeyStore 硬件 TEE 包装密钥以 AES-256-GCM 静态加密落盘，不向 guest 暴露密钥材料，也不弹出任何生物识别或锁屏交互，并支持包含 `--leave-running` 与多次恢复在内的热 checkpoint / restore。**
 

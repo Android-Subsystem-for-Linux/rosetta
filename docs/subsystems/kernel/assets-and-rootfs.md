@@ -51,7 +51,7 @@ flowchart TB
 flowchart TB
     Core["guest/{glibc,xta64,init}<br/>erofs_layer + 空 run/*"] --> EmbedPack["//runtime/core/sentry/assets:mnt_erofs<br/>（go-erofs · 16 KiB 块 · 无压缩）"]
     Core --> AppPack["//app:mnt_erofs<br/>（含图形与音频扩展层）"]
-    Media["guest/graphics + runtime/audio<br/>erofs_layer"] --> AppPack
+    Media["guest/{graphics,codec} + runtime/audio<br/>erofs_layer"] --> AppPack
     AppPack --> APK["APK assets/mnt.erofs<br/>（ZIP STORED）"]
     EmbedPack --> Embed["standalone<br/>同源 go:embed"]
     APK & Embed --> R["Resources.OpenImageFD()<br/>偏移 0 单一 FD"]
@@ -63,14 +63,15 @@ flowchart TB
 
 ### 客体载荷清单
 
-全部客体载荷统一由 Bazel 经 `erofs_layer` / `erofs_image` 汇入 `mnt.erofs`：standalone 镜像 `//runtime/core/sentry/assets:mnt_erofs` 只含核心三层与空 `run/` 目录，APK 镜像 `//app:mnt_erofs` 额外纳入图形与音频层：
+全部客体载荷统一由 Bazel 经 `erofs_layer` / `erofs_image` 汇入 `mnt.erofs`：standalone 镜像 `//runtime/core/sentry/assets:mnt_erofs` 只含核心三层与空 `run/` 目录，APK 镜像 `//app:mnt_erofs` 共包含 **6 层**（额外纳入图形、编解码与音频层）：
 
 | 镜像内路径 | 来源模块 | 内容与职责 |
 |---|---|---|
 | `opt/init/` | `//guest/init:payload` | 经 SHA-256 校验的静态 ARM64 `krallin/tini` 与许可证（`--init` 只读 bind 到 `/sbin/docker-init`） |
 | `opt/glibc/` | `//guest/glibc:payload` | 供 `xta64` 使用的私有 AArch64 glibc、`ld-linux-aarch64.so.1`、`libgcc_s.so.1`、许可证与 `SHA256SUMS` |
 | `opt/xta64/` | `//guest/xta64:payload` | `boot`、Box64 配置、许可证与 `SHA256SUMS` |
-| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/dri/`（`asl_drv_video.so`）、`lib/xta64/`（Box64 ARM64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../media/rendering.md) |
+| `opt/graphics/` | `//guest/graphics:payload`（随 `//app:mnt_erofs` 引入） | Linux ARM64 图形与桌面闭包：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`（标准 SONAME 原生符号链接）、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues/基础依赖）、`lib/zink/`（Mesa Zink）、`lib/xta64/`（Box64 ARM64 图形闭包）、`share/`（KWin/IBus/GNOME Shell 桥接资产）、Vulkan ICD JSON 与 `SHA256SUMS`；完整库清单见[客体渲染栈](../display/rendering.md) |
+| `opt/codec/` | `//guest/codec:payload`（随 `//app:mnt_erofs` 引入） | 独立客体 VA-API 硬件编解码驱动 `lib/dri/asl_drv_video.so`（同时支持 `/dev/video32` 硬解与 `/dev/video33` 硬编）、许可证与 `SHA256SUMS`，见[硬件视频编解码](../media/video.md) |
 | `opt/audio/` | `//runtime/audio/native:guest_payload`（随 `//app:mnt_erofs` 引入） | ALSA 与 PipeWire 客户端只读配置模板 |
 | `run/{display,pulse,xdg}/` | `erofs_image.empty_dirs` | 原生 `0555` 只读纯空挂载点目录 |
 
@@ -105,7 +106,7 @@ sequenceDiagram
 - **AppFuse 优先与单次判定**：`AssetFileProvider`（归属 `runtime/core/android`，声明 `android:process=":boss"` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环，与 `framework/process` 完全解耦）首次打开 `mnt.erofs` 时注册 AppFuse 只读代理并试映射一页确认可用（可用时顺手回收 `<cacheDir>/asset-fd/`）；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则按安装 APK（含 split APK）的 `stat` 元数据指纹与资产长度校验 `<cacheDir>/asset-fd/<apkTag>/` 下的持久化缓存，命中直接只读复用，不一致或缺失时经 `androidx.core.util.AtomicFile` 原子写入并清理旧版本目录。成功打开的原件 FD 缓存至 `:boss` 进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存，整个进程生命周期仅消耗一个跨进程 FD。
 - **零补丁上游 EROFS 挂载**：`boot.New` 以 `ifd=<fd>` 与固定 `checkpoint.ResourceID` 创建只读断开挂载 `r.resourceMount`；容器构建挂载命名空间时将其只读挂入 `/mnt/asl`，并在 OCI `bind` 源落在 `<dataDir>/assets/...` 且声明 `ro` 时（例如 `--init` 绑定 `opt/init/tini` 到 `/sbin/docker-init`）直接从 `r.resourceMount` 派生只读子挂载。当镜像 FD 位于 AppFuse（`FUSE_SUPER_MAGIC`）时，上游 `fsimpl/erofs` 自动对 `read()` 走 `pread`、对 ELF/SO 装载走 `mmap`。
 - **standalone 模式**：从同源 `go:embed mnt.erofs` 写入匿名 memfd。
-- **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,display,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示与图形架构](../media/architecture.md)。
+- **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在预创建的 `/mnt/asl/run/{pulse,display,xdg}` 上覆盖挂载宿主 socket 与可写 `tmpfs`。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示架构](../display/architecture.md)。
 - **checkpoint 兼容**：上游 `fsimpl/erofs` 通过 `InternalFilesystemOptions.UniqueID` 参与状态保存；`boot.Restore` 重新调用 `resources.OpenImageFD()` 经 `vfs.CtxRestoreFilesystemFDMap` 交回新 FD（gVisor 校验 SuperBlock 一致），并在加载完成后从 `/mnt/asl` 恢复 `r.resourceMount`。
 
 ---

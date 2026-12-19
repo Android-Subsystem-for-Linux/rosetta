@@ -26,12 +26,19 @@ flowchart TB
 | 持久缓存 | 以普通应用 UID 读写；源码与编译条件只用于正确性匹配，不是容器之间的安全凭证 |
 | guest 访存 | 不做逐访存指针校验，也不增加代理线程、内核通知或新的 syscall 虚拟化协议 |
 
-## 网络与宿主机接入
+---
 
-- **容器出网与端口发布**：guest 的外网流量由 Sentry 以 App UID 的普通 socket 发出，Android 对本 App 的联网权限、按应用防火墙、VPN 与流量节省规则同样作用于容器。网关不转发到 `127/8` 与 `::1`，guest 无法访问仅监听 Android 回环的服务，但能访问设备局域网地址上的服务。`runsc`/网关发布端口缺省监听 `127.0.0.1`（设备上的任意 App 可连入）；Docker Engine 自身缺省监听 `0.0.0.0`（及 `[::]`），仅在 Rosetta App 启动后由 `DashboardStartupTasks` 自动向 `daemon.json` 写入 `"ip": "127.0.0.1"` 收敛至回环（未打开 App 直接用 `devtools docker` 或手动移除该字段时，未指定宿主 IP 的 `-p` 会暴露到局域网）。机制见[容器网络](../subsystems/kernel/network.md)。
-- **内置 Arcane WebUI（`127.0.0.1:3552`）**：仅监听本机回环地址，本机其他 App 虽可发起 TCP 连接，但需要管理员凭据认证，且 `window.rosettaBridge` 仅对内置 WebView 内的本机同源开放。本地随机管理员密码与加密密钥由 AndroidKeyStore 硬件 TEE 密钥（`asl.rosetta.arcane.secrets.v1`）通过 `KeyStoreEnvelope` AES-256-GCM 静态加密保存在 `files/arcane-secrets.enc`（不入自动备份与设备迁移）；启动 `rosetta-ui` 时改为经临时只读绑定目录 `<dataDir>/run/arcane-secrets/ -> /run/secrets:ro` 配合 `ARCANE_*_FILE` 注入，避免明文落入 Docker 容器配置与 `docker inspect` 环境变量，并在 `/api/health` 就绪（或异常退出）后立即清除临时文件。
-- **容器虚拟 TPM 2.0（`dev.asl.tpm=true`）**：各容器的软件 TPM 2.0 持久状态（`tpm/{c,n}/<hex32>/`）与内嵌在 `checkpoint.img` 中的热快照状态均由 AndroidKeyStore 硬件 TEE 包装密钥以 AES-256-GCM 静态加密保护，且不随 Android 备份导出；但由于所有 Employee 共用同一普通应用 UID，若恶意负载突破 DBT 或宿主原生代码取得同 UID 执行权，仍可直接访问同一应用的 AndroidKeyStore 别名，因此该机制定位为静态密钥保护与标准 TPM 2.0 接口，而非同 UID 提权隔离边界。详见[虚拟 TPM 2.0](../subsystems/kernel/tpm.md)。
-- **宿主机工具与 Docker API**：Docker API [隧道](../subsystems/engine/overview.md#docker-api)按 `SO_PEERCRED`、`:boss` 的导出 `DevToolsProvider` 按 `Binder.getCallingUid()` 均仅放行 App UID、root（0）与 shell UID（2000），且每条 `adb reverse` h2c gRPC 流要求一次性随机令牌 `x-asl-token` 鉴权。能用 adb 连接设备的人即可完全控制 dockerd 与所有容器，信任边界等同本机 Docker 的 `docker` 组。
+## 网络、静态密钥与硬件隐私边界
+
+| 边界面 | 机制与暴露范围 |
+|---|---|
+| **容器出网与端口发布** | guest 外网流量由 Sentry 以 App UID 普通 socket 发出，受 Android 联网权限、防火墙、VPN 与流量节省规则约束。`sandbox`/`bridge` 网关不转发 `127/8` 与 `::1`（可访问设备局域网）；`runsc` 发布端口默认监听 `127.0.0.1`；Docker Engine 默认监听 `0.0.0.0`/`[::]`，Rosetta App 启动后由 `DashboardStartupTasks` 自动向 `daemon.json` 写入 `"ip": "127.0.0.1"` 收敛至回环。详见[容器网络](../subsystems/kernel/network.md) |
+| **内置 Arcane WebUI** | 仅监听 `127.0.0.1:3552`，需要管理员凭据认证，`window.rosettaBridge` 仅对内置 WebView 本机同源开放。管理员密码与加密密钥由 AndroidKeyStore 硬件 TEE 密钥（`asl.rosetta.arcane.secrets.v1`）经 `KeyStoreEnvelope` AES-256-GCM 静态加密存于 `files/arcane-secrets.enc`（不入备份）；启动 `rosetta-ui` 时经临时只读目录 `<dataDir>/run/arcane-secrets/` 配合 `ARCANE_*_FILE` 注入，`/api/health` 就绪后立即清除，避免明文落入 `docker inspect` |
+| **容器虚拟 TPM 2.0** | 容器软件 TPM 持久状态（`tpm/{c,n}/<hex32>/`）与 `checkpoint.img` 热快照均由 AndroidKeyStore 硬件 TEE 密钥 AES-256-GCM 静态加密且不随备份导出；但因同应用 UID 进程均可访问同一应用的 KeyStore 别名，定位为静态密钥保护与标准 TPM 2.0 接口，而非同 UID 提权隔离边界，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| **摄像头、麦克风与蓝牙隐私** | 三类硬件能力均需容器显式声明对应 `dev.asl.*` 标签并遵守 Android 运行期权限门禁：摄像头静态列举零开镜，仅 `STREAMON` 时实时校验 `CAMERA` 并租借 `camera` FGS，末路停流立即 `unbindAll()`（0 ms 熄灭绿点）；麦克风 `asl_input` 实时校验 `RECORD_AUDIO` 并租借 `microphone` FGS，停录 0 ms 关闭硬件流（不干涉 `asl_output.monitor`）；蓝牙在 Android 12+ 使用 `BLUETOOTH_SCAN` `neverForLocation` 不索取定位权限，未授权时降级返回受限态 |
+| **宿主机工具与 Docker API** | Docker API [隧道](../subsystems/engine/overview.md#docker-api)按 `SO_PEERCRED`、`:boss` 的 `DevToolsProvider` 按 `Binder.getCallingUid()` 均仅放行 App UID、root（0）与 shell UID（2000），每条 `adb reverse` h2c gRPC 流要求一次性随机令牌 `x-asl-token` 鉴权。能用 adb 连接设备的人即可完全控制 dockerd 与所有容器，信任边界等同本机 Docker 的 `docker` 组 |
+
+---
 
 ## 拒绝表
 
@@ -45,13 +52,15 @@ flowchart TB
 
 | 拒绝调用 | 理由 |
 |---|---|
-| execve / execveat | executor 不执行宿主程序；guest exec 由 Sentry 实现 |
-| clone / clone3（AArch64 上 fork/vfork 均经由 clone） | 执行线程不创建宿主进程或线程；线程由未加新过滤的管理线程创建 |
-| ptrace / process_vm_writev | DBT 不需要这些宿主操控能力 |
-| process_vm_readv 的其他目标 PID | 只允许同 PID 的冷取码；读取失败或短读交给取指故障处理 |
-| kill / tkill；tgkill 的其他目标进程 | 保留本进程线程间的 tgkill 中断，不控制其他宿主进程 |
+| `execve` / `execveat` | executor 不执行宿主程序；guest exec 由 Sentry 实现 |
+| `clone` / `clone3`（AArch64 上 fork/vfork 均经由 clone） | 执行线程不创建宿主进程或线程；线程由未加新过滤的管理线程创建 |
+| `ptrace` / `process_vm_writev` | DBT 不需要这些宿主操控能力 |
+| `process_vm_readv` 的其他目标 PID | 只允许同 PID 的冷取码；读取失败或短读交给取指故障处理 |
+| `kill` / `tkill`；`tgkill` 的其他目标进程 | 保留本进程线程间的 `tgkill` 中断，不控制其他宿主进程 |
 
-架构不匹配的调用被拒绝，拒绝动作是 EPERM，不用 USER_NOTIF、TRACE、LOG 或 SIGSYS；guest syscall 的结果不受影响。open、ioctl、socket、mount 等调用不在表中，仍只受 Android 原有策略约束，所以这不是完整的宿主沙箱。内存与 W^X、memfd 与已交付 FD、信号、futex、时钟、随机数和原生日志按原路径工作，不按地址、FD 或路径细分。同 PID 的 process_vm_readv 也能读到 ART 内存，不构成 guest 地址范围隔离。
+架构不匹配的调用被拒绝，拒绝动作是 `EPERM`，不用 `USER_NOTIF`、`TRACE`、`LOG` 或 `SIGSYS`；guest syscall 的结果不受影响。`open`、`ioctl`、`socket`、`mount` 等调用不在表中，仍只受 Android 原有策略约束，所以这不是完整的宿主沙箱。内存与 W^X、memfd 与已交付 FD、信号、futex、时钟、随机数和原生日志按原路径工作，不按地址、FD 或路径细分。同 PID 的 `process_vm_readv` 也能读到 ART 内存，不构成 guest 地址范围隔离。
+
+---
 
 ## 安装
 
@@ -67,9 +76,9 @@ sequenceDiagram
     M-->>S: createThread 返回 TID，执行线程进入调度循环
 ```
 
-- 每个执行线程自己安装，不用 TSYNC 扩散到 ART；线程复用时不叠加过滤。
+- 每个执行线程自己安装，不用 `TSYNC` 扩散到 ART；线程复用时不叠加过滤。
 - 安装失败返回真实错误并回收未就绪的实例，不当作性能降级静默继续。已安装的过滤不可撤销，策略调整只作用于新建的 Employee 或线程，语义见 [seccomp(2)](https://man7.org/linux/man-pages/man2/seccomp.2.html)。
-- 安装使用 `SECCOMP_FILTER_FLAG_SPEC_ALLOW`，避免额外触发推测存储绕过缓解及其性能成本，不改变系统已有缓解。旧内核返回 EINVAL/ENOSYS 时用 prctl 安装同一份 BPF，这条路径没有 SPEC_ALLOW。
+- 安装使用 `SECCOMP_FILTER_FLAG_SPEC_ALLOW`，避免额外触发推测存储绕过缓解及其性能成本，不改变系统已有缓解。旧内核返回 `EINVAL`/`ENOSYS` 时用 `prctl` 安装同一份 BPF，这条路径没有 `SPEC_ALLOW`。
 - 过滤器与 BPF 构造只在 shim 的 `runtime::filter`，结构与常量来自 `linux_raw_sys::ptrace` 与 `libc`（`prctl`、`sock_filter`、`sock_fprog`、`seccomp_data`）。
 
 ## 性能取舍

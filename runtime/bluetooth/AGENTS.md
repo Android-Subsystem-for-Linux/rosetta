@@ -1,11 +1,11 @@
 # runtime/bluetooth 模块约定
 
-本文件覆盖宿主虚拟蓝牙服务（`runtime/bluetooth/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/kernel/bluetooth.md](../../docs/subsystems/kernel/bluetooth.md)。
+本文件覆盖宿主虚拟蓝牙服务（`runtime/bluetooth/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/devices/bluetooth.md](../../docs/subsystems/devices/bluetooth.md)。
 
 ## 模块边界
 
 - `runtime/bluetooth/android`（包 `com.github.asl.sys.bluetooth`）只依赖 `//framework/{foundation,binder/runtime,process/runtime}`、`//contracts/parcel/process`、`//contracts/proto:bluetooth_proto_jvm`、现有 `io.grpc:grpc-okhttp` 与 Nordic BLE 库（`no.nordicsemi.android:ble:2.11.0`、`ble-ktx:2.11.0`），零新增原生 `.so`，**不依赖** `//runtime/core/android` 或 `//app`。
-- 以 `@AutoService(TradeFactory::class)` 注册按需共享顶层单例工种 `TradeKey("bluetooth")`（`BluetoothTrade`，`singletonArguments = EmptyArgument`，`retainSelf = true`），仅在容器声明 `dev.asl.bluetooth=true` 时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起，监听 `<dataDir>/run/bluetooth/bt.sock`（复用 `libasl.foundation.so` 的 `UnixServerSocketFactory` + `grpc-okhttp` `OkHttpServerBuilder`），零活跃会话时响应 `trim()` 自动退出。移除 `//runtime/bluetooth/android` 后，未声明 `dev.asl.bluetooth=true` 的容器与 Boss 保持原行为。
+- 以 `@AutoService(TradeFactory::class)` 注册按需共享顶层单例工种 `TradeKey("bluetooth")`（`BluetoothTrade`、`TradeLaunchPolicy.SharedSingleton(EmptyArgument)`、`retainSelf = true`），仅在容器声明 `dev.asl.bluetooth=true` 时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起，监听 `<dataDir>/run/bluetooth/bt.sock`（复用 `libasl.foundation.so` 的 `UnixServerSocketFactory` + `grpc-okhttp` `OkHttpServerBuilder`），零活跃会话时响应 `trim()` 自动退出。移除 `//runtime/bluetooth/android` 后，未声明 `dev.asl.bluetooth=true` 的容器与 Boss 保持原行为。
 
 ## 关键不变量
 

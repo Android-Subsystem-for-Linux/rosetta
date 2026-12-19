@@ -1,12 +1,12 @@
 # 虚拟蓝牙（Bluetooth）
 
-[文档目录](../../README.md) · [内核能力](capabilities.md) · [总体架构](../../architecture/overview.md) · [模块职责](../../architecture/modules.md) · [运行指南](../../guide/running.md)
+[文档目录](../../README.md) · [内核能力](../kernel/capabilities.md) · [总体架构](../../architecture/overview.md) · [模块职责](../../architecture/modules.md) · [运行指南](../../guide/running.md)
 
 **ASL 为声明 `dev.asl.bluetooth=true` 的容器提供基于公开 Android SDK API 的蓝牙虚拟化（零 root、零 Shizuku、零 `@hide` 反射、零新增原生 `.so`）：在容器内暴露 `/sys/class/bluetooth/hci0` 与标准 Linux `AF_BLUETOOTH`（`BTPROTO_HCI` MGMT 1.19、`BTPROTO_L2CAP` 与 `BTPROTO_RFCOMM`），支持未修改的 BlueZ `bluetoothd`、`bluetoothctl`、Bleak / SimpleBLE / btleplug 与 Python `socket(AF_BLUETOOTH)` 直接扫描、连接 BLE GATT 外设、收发 RFCOMM 串口与 L2CAP CoC 数据流，以及 BLE Peripheral 广播与本地 GATT Server。** 未声明该注解的容器不加载虚拟控制器，`socket(AF_BLUETOOTH, ...)` 按原样返回 `EAFNOSUPPORT`。
 
 ## 整体架构
 
-Android 的蓝牙硬件与系统状态归宿主机统一仲裁，因此采用**按需拉起的共享顶层单例工种**模型：独立进程 `BluetoothTrade`（`TradeKey("bluetooth")`，`singletonArguments = EmptyArgument`，`retainSelf = true`）承载全部 Android Bluetooth SDK 交互，仅在首个声明 `dev.asl.bluetooth=true` 的容器启动时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起（空载零常驻进程；槽位紧张且零活跃会话时经 `trim()` 自动退出），通过 `<dataDir>/run/bluetooth/bt.sock` 上的 gRPC-over-AF_UNIX 服务所有启用蓝牙的 Sentry 容器。
+Android 的蓝牙硬件与系统状态归宿主机统一仲裁，因此采用**按需拉起的共享顶层单例工种**模型：独立进程 `BluetoothTrade`（`TradeKey("bluetooth")`、`TradeLaunchPolicy.SharedSingleton(EmptyArgument)`、`retainSelf = true`）承载全部 Android Bluetooth SDK 交互，仅在首个声明 `dev.asl.bluetooth=true` 的容器启动时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起（空载零常驻进程；槽位紧张且零活跃会话时经 `trim()` 自动退出），通过 `<dataDir>/run/bluetooth/bt.sock` 上的 gRPC-over-AF_UNIX 服务所有启用蓝牙的 Sentry 容器。
 
 ```mermaid
 flowchart LR
@@ -76,4 +76,4 @@ docker --context asl run -it --rm \
 | `contracts/proto/asl/bluetooth/bluetooth.proto` | 跨 Go/Kotlin 单一 gRPC 契约（`asl.bluetooth.BluetoothHost`） |
 | `runtime/core/sentry/pkg/sentry/extensions/bluetooth/` | Sentry 树外 `AF_BLUETOOTH` 协议族、MGMT 1.19、基于 `3rdparty/ble` 的 ATT Server/Client 桥接、只读 SDP、共享 `streamSocket`（L2CAP/RFCOMM）与 sysfs/uevent |
 | `runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/uevent.go` | `virtgpu`、`vinput` 与 `bluetooth` 共享的 `NETLINK_KOBJECT_UEVENT` 组播广播器 |
-| `runtime/bluetooth/android/` | 独立常驻工种 `BluetoothTrade`、`BluetoothControl`、`AdapterMonitor`、`ScanArbiter`、`GattClientManager`、`BleAdvertisingManager`、`GattPeripheralManager`、`SocketStreamBridge` 与 `BluetoothGrpcService` |
+| `runtime/bluetooth/android/` | 按需共享单例工种 `BluetoothTrade`、`BluetoothControl`、`AdapterMonitor`、`ScanArbiter`、`GattClientManager`、`BleAdvertisingManager`、`GattPeripheralManager`、`SocketStreamBridge` 与 `BluetoothGrpcService` |

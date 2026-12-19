@@ -10,9 +10,10 @@ flowchart TD
     Connect -->|否| Device["检查序列号、USB 调试与授权"]
     Connect -->|是| Service{"Boss / Engine 已就绪？"}
     Service -->|否| UI["打开已安装 App，查看启动错误卡或 logcat"]
-    Service -->|是| Domain{"问题在容器运行、图形还是音频？"}
-    Domain -->|"运行/文件"| Input["检查 rootfs、权限、依赖库与兼容范围"]
-    Domain -->|"图形/音频"| Media["核对 dev.asl.* 标签、驱动探测与焦点状态"]
+    Service -->|是| Domain{"问题属于哪一域？"}
+    Domain -->|"运行/文件/网络"| Input["检查 rootfs、权限、网络模式与兼容范围"]
+    Domain -->|"显示/媒体"| Media["核对 dev.asl.* 标签、权限/FGS 租约与驱动探测"]
+    Domain -->|"蓝牙/vTPM"| Dev["核对系统权限、设备硬件开关与快照限制"]
 ```
 
 ## 连接与启动
@@ -40,15 +41,30 @@ flowchart TD
 |---|---|
 | 容器列表没有「打开显示器」入口 | 创建容器时须带有 `--label dev.asl.display=true`；未带该标签的容器不会派生 `display:<containerId>` Employee，也不会暴露 `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3` 及挂载 `/mnt/asl/run/{display,xdg}` |
 | 进入显示页黑屏或窗口未出现 | 宿主不提供 Wayland 合成器、也不注入 `WAYLAND_DISPLAY`；先确认容器内已启动 DRM/KMS 合成器/桌面会话（如 `asl-desktop-session` + `phoc`/`kwin_wayland`/`gnome-shell`）或直连 `/dev/dri/card0` 的 KMS 程序。若怀疑特定设备 HWC Overlay 异常，可设置 `adb shell setprop debug.asl.presenter egl` 强制回落 Tier 2 单 Pass GLES 合成对照（恢复默认用空值清空） |
-| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | 默认走 MobileGlues（GL 4.0 over GLES 3.2）+ GLES 3.2 直通。在容器内设置 `ASL_GL_BACKEND=zink` 时要求宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时**直接报错拒绝启动**（不会静默回落）。使用 `dev.asl.display.vulkan-driver` 指定自定义驱动时，路径无效或未被实际加载同样报错拒绝静默回退，见[客体渲染栈](../subsystems/media/rendering.md) |
-| 硬件视频解码回落软解 | 宿主启动探测拒绝软件 `MediaCodec`（`c2.android.*` / `OMX.google.*`），仅硬件解码器可用时开启 `/dev/video0` 与 VA-API 硬解，见[硬件视频解码](../subsystems/media/video.md) |
+| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | 默认走 MobileGlues（GL 4.0 over GLES 3.2）+ GLES 3.2 直通。在容器内设置 `ASL_GL_BACKEND=zink` 时要求宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时**直接报错拒绝启动**（不会静默回落）。使用 `dev.asl.display.vulkan-driver` 指定自定义驱动时，路径无效或未被实际加载同样报错拒绝静默回退，见[客体渲染栈](../subsystems/display/rendering.md) |
 
-## 音频与焦点
+## 硬件视频编解码与摄像头
+
+| 现象 | 检查与处理 |
+|---|---|
+| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecTrade` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/video.md) |
+| 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带有 `--label dev.asl.camera=true`。列举设备（`v4l2-ctl --list-devices`）零开镜不需要权限；但实际 `STREAMON` 需要已授予 Android `CAMERA` 权限，且在 Android 11+ 后台启动 `camera` FGS 受系统限制时也会返回 `-EACCES`，请先打开 App 主界面或授予相机权限，见[摄像头子系统](../subsystems/media/camera.md) |
+| `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 的队列走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需要 CPU 读像素请走 `MMAP` 或非 `NV12` 格式 |
+
+## 音频与麦克风
 
 | 现象 | 检查与处理 |
 |---|---|
 | 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioTrade` 启动错误 |
 | 播放被系统静音或切后台后中断 | `AudioTrade` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
+| 录音（`parec`/`arecord`）立刻返回 `Access denied` 或流被断开 | 确认已授予 App `RECORD_AUDIO` 权限（`asl_input` 实时检查权限，不缓存旧态；`asl_output.monitor` 环回不受影响）。在 Android 11+ 冷后台尝试启动录音若被系统拒绝 `microphone` FGS 租约，也会立即断开客体采集流，需先让 App 进入前台 |
+
+## 蓝牙与虚拟 TPM
+
+| 现象 | 检查与处理 |
+|---|---|
+| `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` 或 `SetPowered` 报 `RFKILLED` / `PERMISSION_DENIED` | 确认容器带有 `--label dev.asl.bluetooth=true`（子容器不支持）；确认 Android 系统蓝牙已打开并已授予本 App 蓝牙权限（应用层无法静默开启系统蓝牙）。原始 HCI（`HCI_CHANNEL_RAW`/`USER`）与音频 Profile（A2DP/HFP）返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| 开启硬件扩展或 `host` 网络的容器无法 `checkpoint` | `dev.asl.display`、`dev.asl.codec`、`dev.asl.camera`、`dev.asl.bluetooth` 以及 `--network host` 模式均显式拒绝 checkpoint/restore；仅 `dev.asl.tpm=true` 支持热 checkpoint/restore（且快照密文绑定当前设备 AndroidKeyStore 密钥，不可跨设备恢复），见 [Checkpoint 与 Restore](../subsystems/kernel/checkpoint.md#契约与限制) |
 
 ## 文件和程序
 

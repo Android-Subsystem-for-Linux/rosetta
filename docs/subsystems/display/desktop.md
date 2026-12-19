@@ -1,8 +1,8 @@
 # 原生桌面、输入法与剪贴板接入
 
-[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayTrade` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见 [图形与媒体架构](architecture.md)。
+**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayTrade` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见[显示与图形架构](architecture.md)。
 
 ```mermaid
 flowchart TB
@@ -37,7 +37,7 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 | **初始模式** | `DisplayTrade` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
 | **动态旋转（wlroots 原地切换）** | 屏幕尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE`）与 `AgentBridge` `DisplayConfig` 通知客体：绑定 `zwlr_output_manager_v1` 的合成器（Phosh/`phoc`、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 上原地切换横竖屏模式与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 避免拆毁活跃输出 |
 | **动态旋转（KWin / Mutter 热插拔）** | 未启用 `zwlr_output_manager_v1` 的合成器由 Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 置位标准 DRM `link-status = Bad (1)`（下次 `ALLOW_MODESET` 提交清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 B 二进制头 + `0xfeedcafe` + MurmurHash2 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
-| **缓冲零拷贝与 2D Dumb** | 3D/视频 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `VideoFrameStore` 零拷贝直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
+| **缓冲零拷贝与 2D Dumb** | 3D 与外部视频/摄像头 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `ImportedAhbStore` 零拷贝直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
 
@@ -50,7 +50,7 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧基于 Jetpack `GameActivity` 4.4.2 与 `runtime/display/client/{android,native}`（`DisplayInputClient` / `libasl.display.client.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
+Android 侧基于 `runtime/display/client/{android,native}`（`DisplayActivity` 内部封装 Jetpack `GameActivity` 4.4.2，`DisplayClient` 与直出 UniFFI `DisplayInputClient` 驱动 `libasl.display.client.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
 
 ## 软键盘输入框避让（自动抬升与原生安全区）
 

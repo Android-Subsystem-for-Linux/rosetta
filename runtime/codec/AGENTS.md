@@ -1,6 +1,6 @@
 # runtime/codec 模块约定
 
-本文件覆盖独立宿主硬件视频编解码服务 `CodecTrade`（Rust `runtime/codec/native/` -> `libasl.codec.so` 与 Kotlin `runtime/codec/android/` -> `com.github.asl.sys.codec`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
+本文件覆盖独立宿主硬件视频编解码服务 `CodecTrade`（Rust `runtime/codec/native/` -> `libasl.codec.so` 与 Kotlin `runtime/codec/android/` -> `com.github.asl.sys.codec`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/media/video.md](../../docs/subsystems/media/video.md)。
 
 ## 模块边界
 

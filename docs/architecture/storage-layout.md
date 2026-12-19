@@ -8,19 +8,22 @@
 <dataDir>/
 ├── databases/boss.db                # Boss（Kotlin / Room）：Employee 进程树与启动快照
 ├── code_cache/shim/<group>/         # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与两代追加 Zstd 翻译缓存
-├── cache/asset-fd/                  # AssetFileProvider（:boss）：AppFuse 不可用时的 APK 指纹持久化资产缓存（版本变化时原子替换并清旧）
-├── decorfs/                         # Sentry / Engine（Go decorfs）：state 页与 buckets/000..255/ 桶属性表及 l2s 承载对象
-├── engine/                          # EngineTrade（Go dockerd）：daemon.json、containerd.d/、docker/（data-root）与 run/（exec-root / docker.sock）
+├── cache/asset-fd/                  # AssetFileProvider（:boss）：AppFuse 不可用时的 APK 指纹持久化资产缓存
+├── decorfs/                         # Sentry / Engine（Go decorfs）：state 页与 buckets/000..255/ 属性表及 l2s 对象
+├── engine/                          # EngineTrade（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
 ├── run/                             # ASL 跨工种运行时 IPC 与临时只读注入端点（不入备份）
 │   ├── arcane-secrets/              # App 启动期临时只读目录（0700），健康检查就绪后立即清除
 │   ├── audio/pulse/native           # AudioTrade：常驻全局 PulseAudio Unix socket（保留父目录同 inode）
-│   ├── display/<hex16>/             # DisplayTrade：按容器派生的 gpu / kms / input / video 与 s/{agent,safe-insets.env}
+│   ├── bluetooth/bt.sock            # BluetoothTrade：按需共享单例 gRPC-over-AF_UNIX 端点
+│   ├── codec/video                  # CodecTrade：按需共享单例 V4L2 M2M 解/编码 SOCK_SEQPACKET 端点
+│   ├── camera/camera                # CameraTrade：按需共享单例 V4L2 Capture SOCK_SEQPACKET 端点
+│   ├── display/<hex16>/             # DisplayTrade：按容器派生的 gpu / kms / input 与 s/{agent,safe-insets.env}
 │   └── tpm/<hex16>/tpm              # TpmTrade：按容器派生的 AF_UNIX SOCK_SEQPACKET 端点
 ├── tpm/                             # TpmTrade（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
 │   ├── c/<hex32>/                   # 匿名按容器绑定的 vTPM 状态（docker rm 时随 KeyStore 别名销毁）
 │   └── n/<hex32>/                   # 具名持久化 vTPM 状态（dev.asl.tpm.name，跨 docker rm 保留）
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
-    ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文，保存 rosetta-ui 管理员凭据与加密密钥
+    ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
     ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录
     ├── datastore/                   # App（Jetpack DataStore）：rosetta_prefs.preferences_pb
     └── <调用方 rootfs / checkpoints>  # 测试夹具或 runsc 用户提供的外部目录
@@ -30,13 +33,17 @@
 |---|---|---|---|
 | `databases/boss.db` | `employees`、`boss_state` | `:boss`（Kotlin / Room） | `AndroidSQLiteDriver`（系统 SQLite）、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust shim） | `SHC3` 跨进程无锁只读 `MAP_SHARED` 哈希表 + 写者目录 `flock` 追加 Zstd 压缩数据，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
-| `decorfs/` | `state` 页与 `buckets/000..255/` 下的 guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见[decorfs 内部实现](../subsystems/storage/internals.md) |
+| `cache/asset-fd/` | `<apkTag>/mnt.erofs` 降级副本 | `AssetFileProvider`（`:boss`） | 仅在 AppFuse 不可用时按安装 APK 指纹原子写入复用并清旧；AppFuse 可用时自动回收 |
+| `decorfs/` | `state` 页与 `buckets/000..255/` 下的 guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | Go decorfs（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见 [decorfs 内部实现](../subsystems/storage/internals.md) |
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/`（containerd content/snapshot）、`run/`（`docker.sock`、`docker.pid`、`resolv.conf`、`tmp/`） | `EngineTrade`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioTrade` | 永久保留目录 inode，重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
-| `run/display/<hex16>/` | 单容器 `gpu`、`kms`、`input`、`video` 套接字及 `s/{agent,safe-insets.env}`（`s/` 只读 bind 至 `/mnt/asl/run/display`） | `EngineTrade` 创建目录、`DisplayTrade` 监听与写安全区 | `SHA-256(containerId)` 前 16 位避免 108 B `sun_path` 溢出，容器任务结束时移除 |
+| `run/bluetooth/` | 全局蓝牙 gRPC 端点 `bt.sock` | `BluetoothTrade` | 按需共享单例监听，多容器复用同一 UDS，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `run/codec/` | 全局视频编解码端点 `video` | `CodecTrade` | 按需 60 s 空闲退出单例，`/dev/video32`（硬解）与 `/dev/video33`（硬编）共用，见[硬件视频编解码](../subsystems/media/video.md) |
+| `run/camera/` | 全局摄像头采集端点 `camera` | `CameraTrade` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头子系统](../subsystems/media/camera.md) |
+| `run/display/<hex16>/` | 单容器 `gpu`、`kms`、`input` 套接字及 `s/{agent,safe-insets.env}`（`s/` 只读 bind 至 `/mnt/asl/run/display`） | `EngineTrade` 创建目录、`DisplayTrade` 监听与写安全区 | `SHA-256(containerId)` 前 16 位避免 108 B `sun_path` 溢出，容器任务结束时移除 |
 | `run/tpm/<hex16>/` | 单容器 `tpm` `SOCK_SEQPACKET` 套接字 | `EngineTrade` 创建目录、`TpmTrade` 监听 | `SHA-256(containerId)` 前 16 位，任务删除时移除（不触碰持久状态） |
-| `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` `permall` / `volatilestate` / `savestate` 密文 | `TpmTrade`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名容器槽（`c/`）随 `docker rm` 删除，具名槽（`n/`）持久保留，见[虚拟 TPM 2.0](../subsystems/kernel/tpm.md) |
-| `files/arcane-secrets.enc` & `run/arcane-secrets/` & `files/projects/` | AndroidKeyStore 加密的 `rosetta-ui` 凭据（`0600`）、启动期临时 `_FILE` 只读注入目录（就绪后立即清除）与 Compose 项目文件 | App 主进程（`ArcaneCredentials` / `ArcaneBootstrap`） | 凭据经 `KeyStoreEnvelope` 静态加密；启动 `rosetta-ui` 时短时挂载至 `/run/secrets:ro`，`/api/health` 通过后立即销毁临时文件 |
+| `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` `permall` / `volatilestate` / `savestate` 密文 | `TpmTrade`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名容器槽（`c/`）随 `docker rm` 删除，具名槽（`n/`）持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `files/arcane-secrets.enc` & `run/arcane-secrets/` & `files/projects/` | AndroidKeyStore 加密的 `rosetta-ui` 凭据（`0600`）、启动期临时 `_FILE` 只读注入目录与 Compose 项目文件 | App 主进程（`ArcaneCredentials` / `ArcaneBootstrap`） | 凭据经 `KeyStoreEnvelope` 静态加密；启动 `rosetta-ui` 时短时挂载至 `/run/secrets:ro`，`/api/health` 通过后立即销毁临时文件 |
 | `files/datastore/` | `rosetta_prefs.preferences_pb`（`AppPreferences` 与 `DisplayPreferences`） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 
 ---

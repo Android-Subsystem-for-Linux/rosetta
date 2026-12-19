@@ -1,6 +1,6 @@
-# 图形与媒体架构
+# 显示与图形总体架构
 
-[文档目录](../../README.md) · [原生桌面与输入法接入](wayland.md) · [渲染栈](rendering.md) · [硬件视频编解码](video.md) · [摄像头子系统](camera.md) · [音频子系统](audio.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [原生桌面与输入法接入](desktop.md) · [渲染栈](rendering.md) · [硬件视频编解码](../media/video.md) · [摄像头](../media/camera.md) · [音频](../media/audio.md) · [真机性能](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
 **宿主 `DisplayTrade` 在按容器派生的独立 Android Employee 进程内，专注提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 导入/导出（`ImportedAhbStore`）和原生分层呈现管线；硬件视频编解码与摄像头采集分别解耦至独立按需单例 `CodecTrade` 与 `CameraTrade`，通过持久池化 `AHardwareBuffer` 跨进程零拷贝互通。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
 
@@ -43,14 +43,12 @@ flowchart TB
     PRES --> Surface["DisplayScreen / SurfaceFlinger HWC"]
 ```
 
-图形、显示与媒体专题按职责分为六篇：
+显示、图形与关联媒体专题按职责分布在 `display/` 与 `media/` 两个子域：
 
-- 本文：**端到端独占虚拟 KMS 架构、分层呈现、显式同步、传输与版本边界、容器接入**
-- [原生桌面、输入法与剪贴板接入](wayland.md)：虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent` 与三大原生桌面（Phosh、Plasma Mobile、GNOME Shell）及 Xwayland 接入
+- 本文（`display/`）：**独占虚拟 DRM/KMS 架构、分层呈现、显式同步、前台显示客户端层与跨进程 AHB 互通**
+- [原生桌面、输入法与剪贴板接入](desktop.md)：虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent` 与三大原生桌面（Phosh、Plasma Mobile、GNOME Shell）及 Xwayland 接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
-- [硬件视频编解码（V4L2 M2M / VA-API）](video.md)：独立 `CodecTrade`、Java `MediaCodec` 解码（`/dev/video32`）、Rust NDK `AMediaCodec` 编码（`/dev/video33`）与 `guest/codec/vaapi`
-- [摄像头子系统（CameraX / V4L2 Capture）](camera.md)：独立 `CameraTrade`、`/dev/video0..N`、确定性 CPU/HW 选路与多路扇出
-- [音频子系统（PulseAudio + Oboe）](audio.md)：全局常驻 `AudioTrade`、嵌入式 PulseAudio 17.0、AAudio Fast Track 回放（`asl_output`）与麦克风采集（`asl_input`）
+- 独立媒体工种（`media/`）：[硬件视频编解码](../media/video.md)（`CodecTrade`）、[摄像头子系统](../media/camera.md)（`CameraTrade`）与[音频子系统](../media/audio.md)（`AudioTrade`）
 - 真机测量结果见[图形与桌面渲染实测](../../results/graphics-and-desktop.md)与[音频实测](../../results/audio.md)。
 
 ## 宿主无头渲染与按 API 分层呈现
@@ -93,7 +91,7 @@ flowchart TB
 
 移动端与桌面场景绝大多数时间都是全屏使用单一 Linux 桌面环境。把 Wayland 合成器放在 Android 宿主侧需要长期维护数十项 Wayland 协议、浮动/平铺窗口管理器与标题栏，却仍无法直接运行 Phosh、Plasma Mobile 或 GNOME Shell 这类完整原生桌面（嵌套运行反而引入双层合成与双倍 IPC）。切换到独占虚拟 DRM/KMS 后：
 
-1. 宿主彻底删去 Smithay、libxkbcommon、SSD 标题栏与 `xwayland-satellite`，聚焦于极简稳定的虚拟硬件边界（`KmsServer`、`InputHub`、`AgentBridge`、`KumquatServer`、`VideoServer`）；
+1. 宿主彻底删去 Smithay、libxkbcommon、SSD 标题栏与 `xwayland-satellite`，聚焦于极简稳定的虚拟硬件边界（`KmsServer`、`InputHub`、`AgentBridge`、`KumquatServer`、`ImportedAhbStore`）；硬件视频编解码与摄像头采集各自独立为按需单例工种；
 2. 未修改的原生 Linux 桌面合成器直接以 DRM Master 身份驱动 4 平面硬件 Overlay（`ASurfaceControl` Tier 1 零拷贝 HWC `DEVICE` 直出），并自动获得其完整的移动触控手势、通知栏、应用启动器、窗口管理与原生 Xwayland 能力；
 3. 宿主 Android 原生能力（中文/Emoji 输入法、软键盘光标追踪与遮挡同步、双向剪贴板、输出管理与软键盘开关）统一通过标准客体侧协议（`zwp_input_method_v2`/`v1`、`IBus`、`XIM`、`ext_data_control_v1`/`zwlr_data_control_v1`、`zwlr_output_manager_v1`、`sm.puri.OSK0`）由单一 `asl-guest-agent` 接入，无需任何桌面源码补丁（`AgentBridge` 协议侧亦预留 `IdleInhibit` → `KEEP_SCREEN_ON` 链路，当前 `asl-guest-agent` 暂未主动上报）。
 
@@ -130,9 +128,13 @@ flowchart TB
 - **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；当且仅当 `virtgpu` 与 `CodecTrade` 均就绪时注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/codec/lib/dri`。
 - **隔离保证**：未声明对应 `dev.asl.{display,codec,camera}` 标签的容器不暴露相应设备节点或环境变量。
 
-Android 宿主与界面分层：
+## 前台显示客户端层与服务端分工
 
-- **`runtime/display/android`**：服务端注册 `DisplayTrade`（`DisplayControl.openInputChannel()`、`updateSafeInsets()`、`setImeOcclusion()`）。
-- **`runtime/codec/android` & `runtime/camera/android`**：分别注册按需空闲退出单例 `CodecTrade` 与 `CameraTrade`（见[硬件视频编解码](video.md)与[摄像头子系统](camera.md)）。
-- **`runtime/display/client/{android,native}`（`libasl.display.client.so`）**：开箱即用的前台显示客户端层，对外暴露 `DisplayActivity`（隐藏底层 `GameActivity`/`SurfaceHolder` 接缝）与 `DisplayClient`（编排内部 `DisplayConnection`、`DisplayClipboardSync` 与 UniFFI 直出 `DisplayInputClient`，自动闭环 `BossClient` 发现、Surface 代次附着、输入通道、视口/安全区/IME 联动、震动与屏幕常亮）；底层纯 Rust `ALooper` 引擎承担 1.0×–4.0× 视口缩放平移、1.0× 软键盘光标自动抬升（见[软键盘输入框避让](wayland.md#软键盘输入框避让自动抬升与原生安全区)）与零拷贝 `SOCK_SEQPACKET` 输入直发。
-- **`app/` 与 `3rdparty/arcane`**：[DisplayScreen](../../../app/src/main/java/com/github/asl/rosetta/display/DisplayScreen.kt) 承载全屏显示与悬浮 HUD（切入后暂停隐藏 Dashboard `WebView` 并在退出前恢复，见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频/编解码/摄像头开关与实时 `kmsActive` 状态。
+显示域在 Android 侧按「服务端 Employee · 开箱即用的前台客户端库 · 旗舰 App 界面」三层解耦，`uniffi_android_library` 目标保持 `//visibility:private` 仅由同域模块封装或转出：
+
+| 层次与模块 | 运行进程 | 职责与公开契约 |
+|---|---|---|
+| **服务端**（`runtime/display/{android,native}`） | `display:<containerId>` Employee | 注册具名子工种 `DisplayTrade` 与 `DisplayControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.display.so`、`libgfxstream_backend.so`） |
+| **前台客户端层**（`runtime/display/client/{android,native}`） | 调用方前台进程（`:main`） | 消费 `libasl.display.client.so`（Jetpack `GameActivity` 4.4.2 + 纯 Rust `ALooper` 引擎），对外仅暴露两个开箱即用的公开类：`DisplayActivity`（隐藏 `GameActivity`/`mSurfaceView`/`SurfaceHolder`/`RGBA_8888` 接缝）与 `DisplayClient`（编排内部 `DisplayConnection`、`DisplayClipboardSync` 与直接转出的 UniFFI `DisplayInputClient`，一站式闭环 `BossClient` 发现、Surface 代次附着、输入通道移交、视口缩放、1.0× 软键盘光标抬升 [见软键盘输入框避让](desktop.md#软键盘输入框避让自动抬升与原生安全区)、震动与屏幕常亮） |
+| **关联媒体单例**（`runtime/{codec,camera}/`） | 独立 `codec` / `camera` Employee | 按需 60 s 空闲退出单例，经 `framework/media` `AhbPoolSender`/`AhbPoolReceiver` 与 `DisplayTrade` 零拷贝交换 AHB，见[硬件视频编解码](../media/video.md)与[摄像头子系统](../media/camera.md) |
+| **旗舰 App 界面**（`app/display` 与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | [DisplayScreen](../../../app/src/main/java/com/github/asl/rosetta/display/DisplayScreen.kt) 与精简后的 `DisplayController` 承载全屏显示、转场遮罩与悬浮 HUD（见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频/编解码/摄像头开关与实时 `kmsActive` 状态 |

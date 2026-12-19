@@ -106,12 +106,12 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 |---|---|---|---|---|
 | `engine` | `Persistent`（无父进程，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
 | `audio`（可选） | `Persistent`（无父进程，名 `audio`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | `bound` 启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（`asl_output`）与按需采集（`asl_input`，租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
-| `bluetooth`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（gRPC-over-UDS `<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../kernel/bluetooth.md) |
+| `bluetooth`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（gRPC-over-UDS `<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../devices/bluetooth.md) |
 | `codec`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 独立硬件视频编解码服务（`<dataDir>/run/codec/video`，Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + 持久 AHB 池），见[视频编解码](../media/video.md) |
 | `camera`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | CameraX 1.7.0 摄像头采集服务（`<dataDir>/run/camera/camera`，CPU `memfd` + 硬件 AHB 零拷贝，租借 `camera` FGS），见[摄像头子系统](../media/camera.md) |
 | `sentry` | `OnDemand`（`engine` 或无） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` / `ensureSingleton` 管理 `executor`、`display`、`tpm` 与共享单例 |
-| `display`（可选） | `OnDemand`（`sentry` 子进程 `display:<containerId>`） | `retainSelf=true` | `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`ImportedAhbStore`、`evdev` 输入集线器、`AgentBridge` 与 `AChoreographer` VSYNC 呈现，见[显示与图形架构](../media/architecture.md) |
-| `tpm`（可选） | `OnDemand`（`sentry` 子进程 `tpm:<containerId>`） | `retainSelf=true` | `TpmArguments`（`contracts/parcel/tpm`） | 每容器虚拟 TPM 2.0 服务（`libtpms`），见[虚拟 TPM](../kernel/tpm.md) |
+| `display`（可选） | `OnDemand`（`sentry` 子进程 `display:<containerId>`） | `retainSelf=true` | `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`ImportedAhbStore`、`evdev` 输入集线器、`AgentBridge` 与 `AChoreographer` VSYNC 呈现，见[显示架构](../display/architecture.md) |
+| `tpm`（可选） | `OnDemand`（`sentry` 子进程 `tpm:<containerId>`） | `retainSelf=true` | `TpmArguments`（`contracts/parcel/tpm`） | 每容器虚拟 TPM 2.0 服务（`libtpms`），见[虚拟 TPM](../devices/tpm.md) |
 | `executor` | `OnDemand`（`sentry` 子进程） | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付 `ExecutorBootstrap` 与共享/控制/信号 FD，不调用 `EmployeeHost` |
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `TradeFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
@@ -136,7 +136,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 | 接口 | 调用方 → 接收方 | 核心方法（详见 [Binder 协议](../ipc/binder.md)） |
 |---|---|---|
-| `Boss` | App / DevToolsProvider / 测试 → Boss | `spawn`、`ensureSingleton`、`find`、`listEmployees`、`stopEmployee` |
+| `Boss` | App / DevToolsProvider / 测试 → Boss | `spawn`、`find`、`listEmployees`、`stopEmployee` |
 | `EmployeeHost` | Employee → Boss（每 Employee 独立对象） | `spawn`、`ensureSingleton`、`stop`、`exited`、`acquireForegroundService`、`releaseForegroundService` |
 | `EmployeeControl` | Boss → `EmployeeService` | `connect`、`attachHost`、`children`、`trim`、`@Oneway stop(expectedId)` |
 

@@ -1,6 +1,6 @@
 # 图形、桌面渲染与硬件视频解码实测
 
-[文档目录](../README.md) · [图形与媒体架构](../subsystems/media/architecture.md) · [桌面会话与输入桥接](../subsystems/media/wayland.md) · [渲染栈](../subsystems/media/rendering.md) · [硬件视频解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [显示与图形架构](../subsystems/display/architecture.md) · [原生桌面与输入法接入](../subsystems/display/desktop.md) · [渲染栈](../subsystems/display/rendering.md) · [硬件视频编解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
 **本页汇总现行独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
 
@@ -18,11 +18,11 @@
 
 条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta-release.apk`（ARM64 8 核，全量 `opt` + R8），容器基于未修改 Debian Trixie ARM64（Phosh 参考镜像见 [`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)），经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
 
-| 桌面环境与组件 | 渲染与显示栈 | 实机验收项目与结果 |
+| 桌面环境与组件 | 渲染与显示栈 | 实机验收结果 |
 | --- | --- | --- |
-| **Phosh**（`phoc` 0.46 + `wlroots` 0.18.2 + `Xwayland` + `/usr/libexec/phosh --unlocked`） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2；`wlroots` 主平面 `XRGB8888` 经标准 NDK `R8G8B8A8_UNORM` AHB 直接命中 Tier 1 HWC `DEVICE` 零拷贝直扫（`AslLayer-0` `1080×2400` + 硬件光标 `AslLayer-3` `64×64`，零 `AslFallback`） | **PASS**：1080×2400 @ 120 Hz 首帧直出、120 Hz 拖拽 Phosh 桌面 **106.2 FPS**（p50 8.35 ms）、Nautilus `/usr` GLES **82.9 FPS** / GTK4 Vulkan **97.3 FPS**、全面屏挖孔安全区与透明折叠底栏适配、5× 显示页进出转场无闪烁零崩溃、竖屏↔横屏热插拔（~220 ms，`ROT_90` `2400×1080`）、`GameActivity` 原生多点直触/触控板/指针与返回手势拦截、`GameTextInput` 中文提交/退格/回车（GTK4 与 `kgx` 终端均生效）、Guest↔Host 剪贴板即时同步、断连重连保活、`Xwayland` + 纯 Rust XIM（`xterm`）、`asl-guest-agent` 空闲 **0.00% CPU** |
-| **Plasma Mobile / KWin 6**（`startplasma-wayland --xwayland` + `kwin_wayland` 6.3.6 + `dolphin` + `Xwayland :0`，参考镜像 [`tests/desktop/plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` 硬件 EGL/GLES2 + `ABGR8888`/`XBGR8888` 协商 + 按客体共享组隔离宿主原生共享组 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + 硬件光标 `AslLayer-3`，零 `AslFallback`） | **PASS**：非 root（UID 1000）+ 免密 `sudo` 正常启动且跳过首启向导、`kwin_wayland` + `plasmashell` + `dolphin` + `kalk` + `qmlkonsole` + `kwrite` 同时存活且全部硬件渲染（QtQuick 经 MobileGlues 桌面 GL 4.0，零 `EGL_BAD_ALLOC`、零 `OffscreenQuickView has no fbo!`、零软件回退）、KWin 自动拉起 `asl-guest-agent --kwin-im`，搜狗输入法中文提交到 `kwrite`、Guest↔Host 双向剪贴板（含中文）、Xwayland 应用（`ksmserver` 等）经 `xcb_egl` 启动、Dolphin `/usr` Breeze 图标完整渲染与拖拽、竖屏↔横屏 DRM 热插拔（`1080×2400` ↔ `2400×1080`）零回退 |
-| **GNOME Shell 48.7 / Mutter 16**（`gnome-shell --wayland --display-server` + `Xwayland` + `ibus` + `kgx`） | Atomic KMS（`/run/udev/tags/seat` 发现主内置面板）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 GNOME Console（`kgx`）、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 引擎自动装载 |
+| **Phosh**<br/>`phoc` 0.46 · `wlroots` 0.18.2 · `Xwayland` · `/usr/libexec/phosh --unlocked`（[`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2；主平面 `XRGB8888` 走标准 NDK `R8G8B8A8_UNORM` AHB 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + 硬件光标 `AslLayer-3`，零 `AslFallback`） | **PASS**：1080×2400 @ 120 Hz 首帧直出；桌面拖拽 **106.2 FPS**（p50 8.35 ms）、Nautilus GLES **82.9 FPS** / Vulkan **97.3 FPS**；全面屏挖孔安全区、5× 显示页进出零闪烁、横竖屏热插拔 ~220 ms；`GameActivity` 多点触控/手势/中文输入法、双向剪贴板、Xwayland XIM 与 `asl-guest-agent` **0.00%** 空闲 CPU 全部通过 |
+| **Plasma Mobile / KWin 6**<br/>`startplasma-wayland --xwayland` · `kwin_wayland` 6.3.6 · `dolphin`（[`tests/desktop/plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + `ABGR8888`/`XBGR8888` 协商 + 宿主原生 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo` 正常启动；`kwin_wayland`/`plasmashell`/`dolphin`/`kalk`/`qmlkonsole`/`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0，零 `EGL_BAD_ALLOC`/零软回退）；`--kwin-im` 中文输入、双向剪贴板、Xwayland 与横竖屏热插拔全部通过 |
+| **GNOME Shell 48.7 / Mutter 16**<br/>`gnome-shell --wayland --display-server` · `Xwayland` · `ibus` · `kgx` | Atomic KMS（`/run/udev/tags/seat` 发现主面板）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 `kgx`、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 自动装载 |
 
 ---
 
@@ -204,3 +204,4 @@
 | 多硬件 Overlay 平面（视频叠加）实屏矩阵 | 已验证主平面 `AslLayer-0` 全屏直扫与 2D/3D/Vulkan 吞吐；并发多平面硬件视频叠加（`plane[1..2]`）在独占 KMS 下的端到端帧率与功耗矩阵尚未补齐 |
 | GNOME Shell 48 横屏热插拔与 IBus 端到端汉字提交 | GNOME Shell 48 竖屏主路径、触控应用网格与 GTK4 Console 已实机验证；横屏热插拔重探行为及 IBus `asl-ime` 汉字提交尚未完成实机收口 |
 | Mesa Zink 与 Box64 x64 3D 基线 | 22101317C（Adreno 619）原厂 Vulkan 1.1.128 不满足 Zink（`zink_capable=false`）；换装 Turnip 后的 GL 4.6 对照及 Box64 x64 图形应用端到端帧率尚未建立独立基线 |
+| 独立 `CodecTrade` 硬编（`/dev/video33`）与 `CameraTrade`（`/dev/video0..N`） | 上表硬件解码基线采自 `867d03a8`；独立 `CodecTrade` 的 Rust NDK `AMediaCodec` 硬编/VA-API 录屏及 `CameraTrade` CPU/HW 零拷贝采集的真机吞吐与 PSNR 实测尚未补采 |

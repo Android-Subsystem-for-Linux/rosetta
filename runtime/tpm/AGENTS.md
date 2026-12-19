@@ -1,6 +1,6 @@
 # runtime/tpm 模块约定
 
-本文件覆盖宿主软件 TPM 2.0 扩展（`runtime/tpm/native/`、`runtime/tpm/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/kernel/tpm.md](../../docs/subsystems/kernel/tpm.md)。
+本文件覆盖宿主软件 TPM 2.0 扩展（`runtime/tpm/native/`、`runtime/tpm/android/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。架构设计见 [docs/subsystems/devices/tpm.md](../../docs/subsystems/devices/tpm.md)。
 
 ## 模块边界
 

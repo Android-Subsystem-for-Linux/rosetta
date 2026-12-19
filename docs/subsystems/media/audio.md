@@ -1,8 +1,8 @@
 # 音频子系统（PulseAudio + Oboe）
 
-[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
 
-**全局只运行一个常驻独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`persistentArguments = EmptyArgument`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe 全双工输出（`asl_output`，优先 AAudio MMAP Exclusive / Fast Track）与麦克风采集（`asl_input`，低延迟 `VoiceRecognition`），固定监听 `<dataDir>/run/audio/pulse/native`。** 容器声明 `--label dev.asl.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放与录音由单一 PulseAudio 原生混音/分发；空闲时彻底关闭 Oboe 硬件流、放弃播放焦点并释放麦克风前台服务租约，保持零 CPU 唤醒与无系统麦克风隐私指示灯残留。
+**全局只运行一个常驻独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`TradeLaunchPolicy.Persistent(EmptyArgument)`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe 全双工输出（`asl_output`，优先 AAudio MMAP Exclusive / Fast Track）与麦克风采集（`asl_input`，低延迟 `VoiceRecognition`），固定监听 `<dataDir>/run/audio/pulse/native`。** 容器声明 `--label dev.asl.audio=true` 后自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放与录音由单一 PulseAudio 原生混音/分发；空闲时彻底关闭 Oboe 硬件流、放弃播放焦点并释放麦克风前台服务租约，保持零 CPU 唤醒与无系统麦克风隐私指示灯残留。
 
 ```mermaid
 flowchart TB

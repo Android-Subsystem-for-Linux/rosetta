@@ -66,7 +66,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前 `r.kernelIO.stop()` 会结束由 `Connect` 建立的[宿主 TCP 转发](../devtools/overview.md#port-forward)并回收对应外部端点（`Redirect` 端点随内核关闭回收）。恢复后可以重新建立转发连接 |
 | [NAT 网关](network.md#资源与生命周期) | 不保存；经 eth0 的 TCP 连接在恢复时终止，网关与发布端口按 restore bundle 重建，UDP 映射从空表开始 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
-| [虚拟 TPM 2.0](tpm.md)（`/dev/tpm0`、`/dev/tpmrm0`） | 暂停窗口内经 `TpmTrade` 无损捕获运行期 `PERMANENT + VOLATILE + SAVE_STATE`，以设备级 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密并经 `memfd` 内嵌至 `checkpoint.img`（连同已打开 FD 的未读响应尾与 RM 句柄表），不中断原 TPM（支持 `--leave-running` 与同一镜像多次恢复）；恢复时重连目标 `TpmTrade`，先验签解密再热装回 `libtpms` 并立即按目标容器密钥落盘 `permall` |
+| [虚拟 TPM 2.0](../devices/tpm.md)（`/dev/tpm0`、`/dev/tpmrm0`） | 暂停窗口内经 `TpmTrade` 无损捕获运行期 `PERMANENT + VOLATILE + SAVE_STATE`，以设备级 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密并经 `memfd` 内嵌至 `checkpoint.img`（连同已打开 FD 的未读响应尾与 RM 句柄表），不中断原 TPM（支持 `--leave-running` 与同一镜像多次恢复）；恢复时重连目标 `TpmTrade`，先验签解密再热装回 `libtpms` 并立即按目标容器密钥落盘 `permall` |
 | `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
 | executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，[持久翻译缓存](../execution/cache-and-coherence.md#持久缓存的文件)照常复用。x64 的 A64 库调用按 [bridge 返回契约](../execution/x64-compat.md#bridge-直接调用)重建公开状态页的映射 |
 
@@ -79,7 +79,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 地址容量 | 恢复前承诺镜像记录的逻辑地址上限；新 executor 的容量不足时 restore 失败 |
 | 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 decorfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
 | 多容器沙箱 | 沙箱内存在子容器（`len(r.subs) > 0`）时不支持 checkpoint，直接报错返回 |
-| 显示与 virtgpu | 开启 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 的容器不支持 checkpoint，直接报错返回 |
+| 硬件扩展与 `host` 网络 | 开启 `dev.asl.display`（或 `virtgpu.socket`）、`dev.asl.codec`、`dev.asl.camera`、`dev.asl.bluetooth` 以及 `--network host`（`hostinet` 宿主内核 socket 不可序列化）的容器不支持 checkpoint/restore，直接报错返回 |
 | 虚拟 TPM 2.0 | 含 TPM 设备的镜像恢复时目标容器必须启用 `dev.asl.tpm=true`（允许匿名或具名目标槽位）；不含 TPM 设备的镜像不能在启用 `dev.asl.tpm=true` 的容器上恢复。快照密文绑定当前设备的 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1`，跨设备恢复会验签失败 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |

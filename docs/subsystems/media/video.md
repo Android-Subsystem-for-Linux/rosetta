@@ -1,6 +1,6 @@
 # 硬件视频编解码（V4L2 M2M / VA-API）
 
-[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [摄像头子系统](camera.md) · [Wayland 与桌面](wayland.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [摄像头子系统](camera.md) · [原生桌面与输入法接入](../display/desktop.md) · [术语表](../../guide/glossary.md)
 
 **硬件视频解码与编码独立运行在按需空闲退出单例 `CodecTrade`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`）中，与 `DisplayTrade` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（`guest/codec/vaapi/`）。**
 

@@ -2,14 +2,16 @@
 
 [文档目录](../../README.md) · [进程树与工种架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
-**Boss 以 `BIND_IMPORTANT` 绑定每个 Employee 并持有其出生记录；`engine`、`audio`、`sentry` 与 `display` 声明 `retainSelf = true` 自行保活以跨越 Boss 重启；Sentry 另持有 `executor`（及可选 `display`）的重要绑定用于共享页回收前的死亡确认。任何 Employee 都只在原 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活原实例，不创建替代进程。**
+**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee 并持有其出生记录；除 `executor` 外，其余 8 类工种（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm`）均声明 `retainSelf = true` 自行保活以跨越 Boss 重启；Sentry 另持有 `executor` 及可选 `display`/`tpm` 子进程的重要绑定用于共享资源回收前的死亡确认。任何 Employee 都只在原 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活原实例并自动重放活跃 FGS 租约，不创建替代进程。**
 
 ```mermaid
 flowchart TB
-    Boss["Boss：EmployeeTree"] --> Eng["engine（常驻）"]
+    Boss["Boss：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine · audio"]
+    Boss -->|"SharedSingleton 按需单例"| Single["bluetooth · codec · camera"]
     Boss --> RS["sentry（runsc 容器，命名）"]
-    Eng --> S["sentry（docker 容器）"]
+    Perm --> S["sentry（docker 容器）"]
     S --> Pool["stub available 列表 / 空闲复用"]
+    S -.-> Sub["可选具名子进程：display · tpm"]
     Pool --> E["executor"]
     RS --> E2["executor"]
     E --> Stop["关闭工种 / 原实例自终止"]

@@ -2,12 +2,12 @@
 
 [文档目录](../README.md) · [术语](glossary.md) · [排查问题](troubleshooting.md)
 
-本页带你从源码构建调试 APK，通过手机 App、主机 Docker CLI 或底层 `devtools runsc` 在 Android 上运行 Linux 容器（含图形桌面与音频）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
+本页带你从源码构建调试 APK，通过手机 App、主机 Docker CLI 或底层 `devtools runsc` 在 Android 上运行 Linux 容器（含桌面图形、音频、硬编解码、摄像头、蓝牙与虚拟 TPM 2.0）。除 `adb shell` 后的设备命令外，示例均在**宿主机（macOS / Linux / Windows）仓库根目录**执行。
 
 ```mermaid
 flowchart TB
     Build["1. 环境与安装<br/>检查设备 · 安装 Rosetta APK"] --> Choice{"2. 选择运行方式"}
-    Choice -->|"推荐"| Docker["手机 App 或主机 devtools docker<br/>拉取镜像 · 启用显示与音频"]
+    Choice -->|"推荐"| Docker["手机 App 或主机 devtools docker<br/>拉取镜像 · 按需启用 dev.asl.* 能力"]
     Choice -->|"进阶 OCI"| Runsc["3. 直接使用 devtools runsc<br/>准备 rootfs + config.json"]
 ```
 
@@ -49,11 +49,9 @@ devtools=bazel-bin/devtools/cli/devtools
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
 
-App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的运行支持。点击通知返回已有管理页面；界面已销毁时重新打开。通知默认静音、不振动、不显示桌面角标，展开可查看用途说明。后台服务存在不代表某个容器已经启动成功。
-
-管理界面首次打开并在前台稳定停留 3 秒后，会通过统一权限弹窗汇总介绍当前设备适用且尚未授予的运行期权限（如 Android 13+ 运行状态通知与蓝牙权限，支持按需勾选）。点击「允许」拉起系统授权框；「暂时不用」或关闭说明后不再重复主动提示（后续新增扩展权限仅增量提示新项）。拒绝通知或蓝牙权限不阻止前台服务与普通容器运行，之后可随时从系统的应用权限设置开启。
-
-`devtools` 是 **宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，`devtools runsc` 操作设备上的底层 OCI 容器。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
+- **后台运行通知**：App 的「后台运行」通知说明 Linux 容器与内置管理界面所需的运行支持。点击通知返回已有管理页面；界面已销毁时重新打开。通知默认静音、不振动、不显示桌面角标；后台服务存在不代表某个容器已经启动成功。
+- **统一运行期权限弹窗**：管理界面首次打开并在前台稳定停留 3 秒后，会汇总介绍当前设备适用且尚未授予的运行期权限（通知、蓝牙默认勾选，麦克风与摄像头默认不勾选，可按需开启）。点击「允许」拉起系统授权框；「暂时不用」或关闭说明后不再重复主动提示（后续新增扩展权限仅增量提示新项）。拒绝任一权限均不阻止普通容器运行，之后可随时从系统的应用权限设置开启。
+- **关于 `devtools` 与升级**：`devtools` 是**宿主程序**，通过 adb 连接设备，不需要推送到 Android：`devtools docker` 让本机的 `docker` CLI 使用设备的 Docker Engine，`devtools runsc` 操作设备上的底层 OCI 容器，`devtools display` 远程控制手机全屏显示页。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建与-16-kb-对齐)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../testing/overview.md#设备规则)操作。
 
 ### 直接下载宿主 CLI
 
@@ -81,12 +79,28 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 打开 Rosetta 后，App 自动连接内置 `engine` Employee，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
 
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器（查看状态、日志与交互终端）；
-- 给容器启用 `dev.asl.display=true` 后，可在容器列表中点击「打开显示器」进入全屏虚拟显示页，退出后返回同一仪表盘；
-- 给容器启用 `dev.asl.audio=true` 后，容器内 `PULSE_SERVER` 自动就绪，播放音频直通宿主 Oboe 混音输出；
-- 给容器启用 `dev.asl.bluetooth=true` 并授予蓝牙权限后，容器内暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（支持 BLE 扫描/GATT、RFCOMM 与 L2CAP CoC），见[虚拟蓝牙](../subsystems/kernel/bluetooth.md)；
+- 本地容器创建/详情面板可直接切换显示、音频、硬件编解码与摄像头开关（底层写入对应的 `dev.asl.*` 标签）；启用显示后点击「打开显示器」进入全屏虚拟显示页，退出后返回同一仪表盘；
 - 点击底部引擎状态栏的「Rosetta」可查看本机引擎信息、配置 `daemon.json` 镜像源并诊断连通性。
 
-### 使用 Docker CLI（含显示与音频）
+### 容器能力开关（`dev.asl.*` 标签）
+
+通过 `docker run --label <键>=<值>`（或在 Compose `labels:` 中声明）可按需为独立容器启用各项宿主虚拟化能力；未声明时默认关闭且不暴露对应设备节点或权限：
+
+| 标签 | 允许值 | 容器内暴露能力与前置条件 | 专题文档 |
+|---|---|---|---|
+| `dev.asl.display` | `true` / `false` | `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3`、`/mnt/asl/run/{display,xdg}` 与全屏显示入口；未显式禁用 `dev.asl.codec=false` 时自动联动硬件编解码 | [显示架构](../subsystems/display/architecture.md) · [原生桌面](../subsystems/display/desktop.md) |
+| `dev.asl.display.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.display=true` 为该容器注入自定义宿主 Vulkan 驱动（如 Turnip），无效时拒绝静默回落 | [渲染栈](../subsystems/display/rendering.md#硬件-vulkan-与-wsi) |
+| `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风采集 `asl_input` 需授予 `RECORD_AUDIO` | [音频子系统](../subsystems/media/audio.md) |
+| `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32`（硬解）与 `/dev/video33`（硬编）；可单独无头启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/video.md) |
+| `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture 虚拟摄像头（零开镜列举，`STREAMON` 时检查 `CAMERA` 权限并点亮系统绿点） | [摄像头子系统](../subsystems/media/camera.md) |
+| `dev.asl.bluetooth` | `true` / `false` | 暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（BLE 扫描/GATT、RFCOMM、L2CAP CoC 与 BLE 外设），需授予蓝牙权限 | [虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `dev.asl.tpm` | `true` / `false` | 暴露 `/dev/tpm0` 与 `/dev/tpmrm0` 软件 TPM 2.0（AndroidKeyStore 硬件 TEE 静态加密，支持热 checkpoint/restore） | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `dev.asl.tpm.name` | `1–64` 字符名 | 配合 `dev.asl.tpm=true` 绑定具名持久化 vTPM 槽位，跨 `docker rm` 保留身份 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md#oci-注解与开关) |
+| `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/display/desktop.md#桌面启动脚本) |
+
+> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth` 或 `tpm`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
+
+### 使用 Docker CLI
 
 大多数场景可在宿主机上直接通过标准 Docker CLI 与 Compose 操作手机上的引擎：
 
@@ -97,18 +111,19 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 # 2. 运行标准 Linux 容器（支持 linux/arm64 与 linux/amd64）
 docker --context asl run --rm alpine uname -m
 
-# 3. 启用图形显示（DRM/KMS / GPU / 硬解视频）与音频（PulseAudio / Oboe）
+# 3. 按需组合显示、音频、摄像头、蓝牙或虚拟 TPM
 docker --context asl run -d --name desktop \
   --label dev.asl.display=true \
   --label dev.asl.audio=true \
+  --label dev.asl.camera=true \
   ubuntu:24.04 sleep infinity
 
-# 4. 使用仓库内置 Phosh 移动桌面 Dockerfile 直接构建并运行开箱即用的图形桌面
+# 4. 使用仓库内置 Phosh 移动桌面 Dockerfile 构建并运行开箱即用的图形桌面
 docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ```
 
-`tests/desktop/phosh/Dockerfile` 已内置 `dev.asl.display=true` / `dev.asl.audio=true` 标签与默认启动脚本，启动后在手机 App 容器列表点击「打开显示器」即可进入全屏 Phosh 桌面；也可以在宿主机通过 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `display close` 远程拉起或关闭 App 的全屏显示页。更多桌面环境（Plasma Mobile / KWin 6、GNOME Shell）与底层机制见[原生桌面与输入法接入](../subsystems/media/wayland.md)、[容器引擎](../subsystems/engine/overview.md#docker-api)、[图形与媒体架构](../subsystems/media/architecture.md)与[音频子系统](../subsystems/media/audio.md)。
+`tests/desktop/phosh/Dockerfile`（以及 `tests/desktop/plasma-mobile/Dockerfile`）已内置 `dev.asl.display=true`、`dev.asl.audio=true` 与 `dev.asl.allow-suid=true` 标签和默认启动脚本，启动后在手机 App 容器列表点击「打开显示器」即可进入全屏桌面；也可以在宿主机通过 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `display close` 远程拉起或关闭 App 的全屏显示页。更多细节见[原生桌面与输入法接入](../subsystems/display/desktop.md)与[容器引擎](../subsystems/engine/overview.md#docker-api)。
 
 ## 3. 进阶：直接使用 `devtools runsc`
 
@@ -126,7 +141,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 `run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
 
-框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期)。
+框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期)。
 
 ### 写 OCI bundle
 

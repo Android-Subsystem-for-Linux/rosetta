@@ -20,15 +20,15 @@
 
 | 层次 | 模块与包 | 核心职责与类型 |
 |---|---|---|
-| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermissionRequest`/`RuntimePermissionRegistry`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
-| 跨进程契约 | `contracts/parcel/{process,hosted,display}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState` |
+| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermissionRequest`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
+| 跨进程契约 | `contracts/parcel/{process,hosted,display,tpm}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState`、`TpmArguments`/`TpmContainerCleaner` |
 | 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
-| 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
-| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,display}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
+| 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`TradeLaunchPolicy`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
+| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,bluetooth,camera,codec,display,tpm}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
 
   - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。
   - **命名与状态**：子 Employee 可携带全局唯一 `name` 供 `Boss.find` 查找，死亡时直接退役（仅顶层非持久化命名 Employee 保留 `DEAD` 退出码记录）；Trade 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
-- Employee 使用普通应用 UID，每个活进程只装一个固定工种（核心有 `engine`、`sentry`、`executor`，外挂可选工种有 `audio`、`display`），工种不混载、不互换。新工种实现 Trade 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央工种枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
+- Employee 使用普通应用 UID，每个活进程只装一个固定工种（核心有 `engine`、`sentry`、`executor`，外挂可选工种有 `audio`、`bluetooth`、`camera`、`codec`、`display`、`tpm`），工种不混载、不互换。新工种实现 Trade 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央工种枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 EmployeeService 组件池上限 512。
 - 允许 Employee 进程的预创建、预热与复用池，用于降低 fork 等热路径上的进程出生等待。进程池与补位策略归框架的进程管理，Android 生命周期、AMS 绑定与 Service 细节隔离在读端适配层，业务 Trade 不感知池的存在；池的深度、淘汰与上限须有依据并可在压力下回收。
 - 空闲 stub 属于原 sentry，仍占 Employee 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
@@ -38,7 +38,7 @@
 
 - assets 资源统一由 `runtime/core/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
 - Go mobile 产品的 APK 资产读取与挂载：
-  - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
+  - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,codec,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
   - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
   - **单 FD 交付与回退**：`mnt.erofs` 由 `runtime/core/android` 驻留 `:boss` 进程的 `AssetFileProvider`（非导出 `ContentProvider.openFile`）缓存唯一原件 FD 至进程退出并对外交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD（并回收 `<cacheDir>/asset-fd/`），否则按安装 APK 元数据指纹经 `AtomicFile` 原子落盘至 `<cacheDir>/asset-fd/<apkTag>/` 持久化复用并清理旧版本目录；映射能力在 `AssetFileProvider` 判定，Go 侧不探测。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。

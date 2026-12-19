@@ -5,7 +5,7 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、Ruff、`cosmo-python`、根 `uv.lock` 纯 Python wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang`、`clang-format` 与 Python 3 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM/Python 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js（`guest/arcane`）、golangci-lint、Ruff、唯一宿主 CPython 3.14（`rules_python`）、`cosmo-python`（专供 `devtools` Fat APE 分发底座）、根 `uv.lock` wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`uv.lock`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang` 与 `clang-format` 统一复用已安装的单一 Android NDK。
 3. **组织 fork**：留在 `3rdparty/` 子模块中（工作分支统一为 `rosetta`），构建期只读、绝不向子模块写入任何文件。
 
 Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（`go.work`、`contracts/abi/hosted/go.mod`、`runtime/core/sentry/go.mod`、`tests/devtools/go.mod` 与 `tools/*/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（根 `uv.lock`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
@@ -14,9 +14,9 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 
 1. **脚本强制门禁（`bazel test //bazel/lint:no_duplicate_deps`）**：静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.lock` 与根 `uv.lock`（实现见 [no_duplicate_deps.py](../../bazel/lint/no_duplicate_deps.py)）：
    - 禁止 Bzlmod 模块：`toolchains_llvm`、`llvm-project`、`rules_foreign_cc`、`rules_android_ndk`、`rules_rust_bindgen`、`vulkan_headers`、`aspect_rules_js`、`aspect_rules_esbuild`、`aspect_rules_ts`、`rules_oci`、`meson`、`pkgconf`；
-   - 禁止 `rules_python` 独立下载解释器（`python.toolchain(`），宿主构建 Python 统一复用 NDK / RBE 单一解释器；
+   - 限制 `rules_python` `python.toolchain(...)` 全仓只允许声明**唯一一个**宿主 CPython 版本（当前 `3.14.10`），禁止多版本并存；
    - 禁止 `Cargo.lock` 引入 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一 `@protobuf//:protoc`）；
-   - 审计根 `uv.lock`：工作区成员及其传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`，且禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`。
+   - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tools/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`。
 2. **仓库架构约定**（依赖评审把关，不重复引入外包构建层）：
    - 不引入 `rules_pkg`、`vcpkg`、`corrosion` 与 Zig；
    - 跨仓库复用唯一 `@crates//:bindgen`（由 `rules_rust` 与 NDK `libclang` 提供），不引入重复版本的 `bindgen`。
@@ -89,10 +89,10 @@ Android 音频输出直接消费 `MODULE.bazel` 固定版本的官方 [Google Ob
 | `platforms` | containerd/platforms | fork | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `sys` | moby/sys | fork | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `arcane` | getarcaneapp/arcane | fork | App 内置的容器管理界面（原生 Bzlmod 构建） | [arcane 补丁](forks.md#3rdpartyarcane) |
-| `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/media/rendering.md) |
-| `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/media/rendering.md) |
-| `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl.graphics.vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/media/rendering.md) |
-| `ble` | go-ble/ble | fork | Sentry 虚拟蓝牙复用的纯 Go ATT Server / GATT Client 协议栈（零外部依赖） | [ble 补丁](forks.md#3rdpartyble) · [虚拟蓝牙](../subsystems/kernel/bluetooth.md) |
+| `mobileglues` | MobileGL-Dev/MobileGlues | fork | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/display/rendering.md) |
+| `gfxstream` | google/gfxstream | fork | 客体 GLES 客户端与 Android 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/display/rendering.md) |
+| `mesa` | mesa/mesa | fork | Linux ARM64 客体硬件 Vulkan ICD（`libasl.graphics.vulkan.so`）、无 LLVM Mesa Zink 桌面 GL 4.6 后端与独立 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/display/rendering.md) |
+| `ble` | go-ble/ble | fork | Sentry 虚拟蓝牙复用的纯 Go ATT Server / GATT Client 协议栈（零外部依赖） | [ble 补丁](forks.md#3rdpartyble) · [虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 
 MobileGlues 的 `rosetta` 分支经 `MODULE.bazel` 原生 Bzlmod 模块 `@mobileglues` 接入，自带 glslang、SPIRV-Cross、xxhash 与 flat_hash_map 子模块（版本由上游固定，同时提供主机端 `@mobileglues//:glslangValidator` 与无 GPU 宿主单测）。上游还有一个只在 `-DPROFILING=ON` 时编译的 perfetto 子模块，分支里已删除：`update = none` 挡不住 `submodule.recurse` 下的 `git pull`/`git checkout`，它们仍会去 android.googlesource.com 克隆整个 perfetto。
 

@@ -1,8 +1,8 @@
 # 渲染栈（Vulkan / 桌面 OpenGL / EGL / GBM / Box64）
 
-[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [Wayland 与桌面](wayland.md) · [硬件视频解码](video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [硬件视频编解码](../media/video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 提供完整的硬件加速渲染栈，包括硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 与按需启用的 Mesa 27.0-devel Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM。** 同时为 Box64 x86_64 客体提供独立的符号与库路径隔离；宿主分层呈现与同步契约见 [图形与媒体架构](architecture.md)。
+**客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 提供完整的硬件加速渲染栈，包括硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 与按需启用的 Mesa 27.0-devel Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM。** 同时为 Box64 x86_64 客体提供独立的符号与库路径隔离；宿主分层呈现与同步契约见[显示与图形架构](architecture.md)。
 
 ```mermaid
 flowchart LR
@@ -110,17 +110,17 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ## 构建与产物审计
 
-全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`、`asl_drv_video.so`）与宿主显示库（`runtime/display/native`）由仓库根单一 Bazel 构建统一产出并受门禁审计：
+全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`）与宿主显示库（`runtime/display/{native,client/native}`）由仓库根单一 Bazel 构建统一产出并受门禁审计（客体 VA-API 驱动 `asl_drv_video.so` 独立归属 `guest/codec/` 并在 `//guest/codec:asl_vaapi_so_audited` 单独审计）：
 
 ```sh
-bazel build //guest/graphics:payload                                                 # 客体图形与视频驱动包
+bazel build //guest/graphics:payload //guest/codec:payload                            # 客体图形与独立 VA-API 编解码包
 bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:asl_display_so
-bazel test //guest/graphics/... //runtime/display/...                                # 单测、Clippy、符号与 16 KB 对齐审计
+bazel test //guest/graphics/... //guest/codec/... //runtime/display/...              # 单测、Clippy、符号与 16 KB 对齐审计
 ```
 
-- **客体包校核（`guest/graphics/pack_bundle.py`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制校验四类不变量：
+- **客体包校核（`guest/graphics/pack_bundle.py` 与 `//guest/codec:asl_vaapi_so_audited`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制校验四类不变量：
   - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH`（禁用 `DT_RUNPATH`），并强制校验 `DT_SONAME`（`libasl.graphics.egl.so`、`libasl.graphics.vulkan.so`、`asl_drv_video.so` 与文件名一致，`libasl.graphics.gbm.so` 保持 `libgbm.so.1`）；
-  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl.graphics.egl.so` 零 `gl*` 符号、`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`、`asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
+  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号、`libasl.graphics.egl.so` 零 `gl*` 符号、`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`、`guest/codec` 的 `asl_drv_video.so` 导出 `__vaDriverInit_1_*`；
   - **Zink 专项**：零动态 C11 线程符号（`mtx_*`/`cnd_*`/`thrd_*`/`tss_*`——Mesa 自带仿真与 glibc `<threads.h>` 返回码不同，`libgbm`/`libGL`/`dri_gbm` 按上游 `gbm-symbols.txt`/`libgl-symbols.txt` 裁剪只导出公开 ABI），且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`（供着色器磁盘缓存作键）；
   - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
 - **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：强制校验显示域全部 8 个宿主库（`libgfxstream_backend.so`、`libyuv.so`、`libasl.display.so`、`libasl.display.client.so`、`liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`）全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）、动态导入符号全部落在 Android API 29 stub 或同包声明库内，且共享库符号在整包 APK 中无重复定义。

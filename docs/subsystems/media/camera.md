@@ -1,6 +1,6 @@
 # 摄像头子系统（CameraX / V4L2 Capture）
 
-[文档目录](../../README.md) · [图形与媒体架构](architecture.md) · [硬件视频编解码](video.md) · [进程树与动态 FGS](../process/architecture.md#前台服务通知与插件化动态-fgs-租约) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [硬件视频编解码](video.md) · [进程树与动态 FGS](../process/architecture.md#前台服务通知与插件化动态-fgs-租约) · [术语表](../../guide/glossary.md)
 
 **容器开启 `--label dev.asl.camera=true` 后，ASL 通过独立按需空闲退出单例 `CameraTrade`（`runtime/camera/`，`SharedSingleton(idleTimeout = 60s)`，基于 CameraX 1.7.0 + `libasl.camera.so`）向客体暴露标准 Linux V4L2 Capture 设备 `/dev/video0..N`（后摄固定 `video0`、前摄 `video1`、外接摄像头依次递增），同时支持 CPU `MMAP` 与硬件 `AHardwareBuffer` 跨进程零拷贝。**
 
@@ -23,7 +23,7 @@ flowchart TB
         CX --> CPU & HW --> Srv
     end
     CamDev <--> Srv
-    CamDev -.->|"ForegroundLease (CAMERA)"| Boss["BossService (:boss)"]
+    CX -.->|"ForegroundLease (CAMERA)"| Boss["BossService (:boss)"]
     HW -.->|"持久 AHB 池"| Consumers["DisplayTrade / CodecTrade"]
 ```
 
