@@ -26,9 +26,9 @@ go_library(
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
-            "//framework/logcat",
+            "//framework/foundation/go/logcat",
+            "//framework/foundation/go/proctitle",
             "//framework/netstack/netring",
-            "//framework/proctitle",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/hosted/bytestream",
             "//runtime/core/sentry/pkg/hosted/host",

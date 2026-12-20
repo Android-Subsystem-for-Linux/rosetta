@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::seqpacket::{recv_seqpacket_with_fds, send_seqpacket_timeout};
-use crate::sync::{CondvarUnpoisonExt, lock_unpoison};
+use asl_foundation::sync::{CondvarUnpoisonExt, lock_unpoison};
 
 use super::wire::{
     AHB_SIDE_MAGIC, AhbCtrlMsg, AhbReplyMsg, AhbSideHeader, MAX_CTRL_MSG_LEN, make_wakeup_pipe,

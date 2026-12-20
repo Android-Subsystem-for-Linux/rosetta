@@ -1,0 +1,36 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+rust_library(
+    name = "asl_foundation",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_foundation",
+    edition = "2024",
+)
+
+rust_test(
+    name = "foundation_unit_test",
+    crate = ":asl_foundation",
+)
+
+rust_clippy_test(
+    name = "foundation_clippy_host_test",
+    targets = [
+        ":asl_foundation",
+        ":foundation_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "foundation_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_foundation"],
+)

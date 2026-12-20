@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/logcat"
 	"gvisor.dev/gvisor/pkg/log"
 )
 

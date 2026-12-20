@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use asl_foundation::sync::lock_unpoison;
 use tokio::sync::mpsc;
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
@@ -20,10 +21,6 @@ use crate::proto::{
     CursorRect, GuestMessage, HostEvent, ReportedImeKey, make_clipboard_changed, make_ime_state,
     make_manual_ime_toggle, spawn_host_client, utf16_delete_to_chars,
 };
-
-fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 pub async fn run_gnome_display_bridge(
     host_tx: mpsc::UnboundedSender<GuestMessage>,

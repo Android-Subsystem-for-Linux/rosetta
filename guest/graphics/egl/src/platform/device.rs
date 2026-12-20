@@ -45,7 +45,7 @@ pub(crate) fn augmented_display_extensions(dpy: EGLDisplay, raw: *const c_char) 
     }
     // SAFETY: `raw` is a NUL-terminated EGL extension string from the native backend.
     let base = unsafe { CStr::from_ptr(raw) }.to_string_lossy();
-    let mut cache = backend::lock_unpoisoned(&DISPLAY_EXT_CACHE);
+    let mut cache = asl_foundation::sync::lock_unpoison(&DISPLAY_EXT_CACHE);
     if let Some(entry) = cache.get(&(dpy as usize)) {
         return entry.as_ptr();
     }

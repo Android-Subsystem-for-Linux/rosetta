@@ -18,9 +18,9 @@ use asl_dbus_contracts::camera::{
     CAM_FACING_FRONT, CAM_PIXFMT_NV12, CAM_STREAM_MODE_CPU_MEMFD, CAM_STREAM_MODE_HW_AHB,
     CAMERA_OBJECT_PATH,
 };
+use asl_foundation::sync::lock_unpoison;
 use asl_libyuv::{CameraConvertScratch, RotationMode, YuvPlane};
 use asl_media::ahb_pool::{AhbPoolSender, AhbTransport};
-use asl_media::sync::lock_unpoison;
 use log::{info, warn};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 

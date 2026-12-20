@@ -243,7 +243,7 @@ fn import_dmabuf_image(d: EGLDisplay, raw: EGLDisplay, pairs: &[(u32, i64)]) -> 
         return ptr::null();
     };
     let resource = {
-        let mut guard = backend::lock_unpoisoned(&IMPORT_DEVICE);
+        let mut guard = asl_foundation::sync::lock_unpoison(&IMPORT_DEVICE);
         let dev = if let Some(d) = guard.as_mut() {
             d
         } else {

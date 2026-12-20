@@ -228,7 +228,9 @@ fn swap_buffers_resolved(
         return e::FALSE;
     };
     // SAFETY: the locked window retains its native buffers through the swap on this display.
-    match backend::lock_unpoisoned(&window).swap(damage, || unsafe { f(raw, s) } != e::FALSE) {
+    match asl_foundation::sync::lock_unpoison(&window)
+        .swap(damage, || unsafe { f(raw, s) } != e::FALSE)
+    {
         Ok(()) => e::TRUE,
         Err(err) => {
             eprintln!("asl-egl: presenting EGL surface {s:p}: {err}");
@@ -298,7 +300,7 @@ pub unsafe fn SwapInterval(d: EGLDisplay, n: i32) -> EGLBoolean {
         return e::FALSE;
     }
     if let Some(w) = window {
-        backend::lock_unpoisoned(&w).interval(n);
+        asl_foundation::sync::lock_unpoison(&w).interval(n);
         backend::success();
         return e::TRUE;
     }
@@ -361,7 +363,7 @@ pub unsafe fn QuerySurface(
             backend::error(e::BAD_SURFACE);
             return e::FALSE;
         }
-        let age = window.map_or(0, |w| backend::lock_unpoisoned(&w).buffer_age());
+        let age = window.map_or(0, |w| asl_foundation::sync::lock_unpoison(&w).buffer_age());
         // SAFETY: `value` is verified non-null above.
         unsafe { *value = age };
         backend::success();

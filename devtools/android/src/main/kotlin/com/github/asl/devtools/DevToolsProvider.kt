@@ -12,7 +12,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.asl.android.openPipe
+import com.github.asl.foundation.io.openPipe
 import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream

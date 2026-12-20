@@ -150,7 +150,7 @@ Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服
 
 各工种在独立进程内按需写入 `/proc/self/task/<pid>/comm` 与原 `argv` 字节区（由 `/proc/self/stat` 的 `arg_start`/`arg_end` 定位，保留非 UTF-8 字节，无需 root）：
 
-- `engine` 在 `Start` 中、`sentry` 在 `Boot` 中分别经 `framework/proctitle` 设为 `dockerd` 与 `runsc-sandbox`（均在 Go 入口直接设置，不经 Kotlin）。
+- `engine` 在 `Start` 中、`sentry` 在 `Boot` 中分别经 `framework/foundation/go/proctitle` 设为 `dockerd` 与 `runsc-sandbox`（均在 Go 入口直接设置，不经 Kotlin）。
 - `executor` 空闲时由所属 Sentry 发布 `swapper`，承载 guest 后经 NDK Binder [`IExecutor.setProcessName`](../ipc/executor-channel.md#setprocessname) 同步代表 ThreadGroup 的 `comm`。
 - 改名失败只记日志；显示名不是进程身份，Manifest `employeeN`、AMS `processName`、`EmployeeId`、`TradeKey`、DB `name`、原 Binder 与死亡确认均不受影响。App 与 Boss 名称不变。
 

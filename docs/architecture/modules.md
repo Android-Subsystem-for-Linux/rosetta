@@ -23,15 +23,17 @@ flowchart TB
         G -->|"IExecutor NDK Binder"| S
         K -->|"UniFFI + JNA 构造 NDK Binder"| S
     end
-    E & G --> FwGo["framework/{decorfs,logcat,proctitle,netstack}<br/>宿主存储 · logcat/stdio · 虚拟网络"]
+    E & G --> FwGo["framework/{decorfs,netstack} · framework/foundation/go<br/>宿主存储 · 虚拟网络 · logcat/stdio · proctitle"]
     K --> FwGobind["framework/gobind<br/>纯 Kotlin JNA 运行时"]
     K & MediaExt & DevExt & Display --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Trade SPI · 动态 FGS"]
+    Proc & FwGobind --> FwJvm["framework/foundation/jvm<br/>Android 基础底座 · JNA NDK · libasl.foundation.jvm.so"]
     Proc --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
     Proc --> Startup
     MediaExt & Display --> FwMedia["framework/{media,libyuv,compat/ndk}<br/>AhbPool · MediaImageReader · EglBlitter"]
     DevExt --> FwDev["framework/{bluez,libtpms}<br/>libbluez_shared.so · libtpms.so · libcrypto.so"]
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
     MediaExt --- GCodec["guest/codec/vaapi<br/>asl_drv_video.so"]
+    FwMedia & FwDev & Display & GCodec --> FwRs["framework/foundation/rs<br/>asl_foundation（纯 std 零依赖 sync 底座）"]
     Contracts["contracts/{proto,parcel,dbus,abi}<br/>全仓单一契约源"] --> Core & FwGo & MediaExt & DevExt & Display & DevTools & HostCLI["devtools/cli<br/>Cosmo Python Fat APE"]
     KSP["framework/process/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Proc
 ```
@@ -48,14 +50,14 @@ flowchart TB
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 框架（`annotations` / `ksp` / `runtime`）：纯 Kotlin `@BinderService` / `@Oneway` 接口声明，KSP2 生成强类型 `Proxy`/`Stub`；进程级单例 `BinderReplyRouter` 多路复用在途 `suspend` 回包（O(1) `BinderProxy`）、FIFO `TX_CANCEL` 双向取消与 `BinderCallbackRegistry` |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由（主进程与 `:boss` 各自触发，`:employee*` 零任务）、单飞缓存与传递失效 |
-| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖、零硬件权限硬编码）基于 `LifecycleService`、`framework/{android,binder}` 与 `contracts/parcel/process` 提供 `BossService`、`BossClient`（客户端引用计数租约）、`BossFgsController`（运行期自省 Manifest 掩码 + 5 s 降级宽限）、`EmployeeService`、`EmployeeHostBridge`（托管 `ForegroundLease` 与重启重放）、`TradeLaunchPolicy`（`OnDemand`/`Persistent`/`SharedSingleton`）、进程树、Room 存储与 SPI 注册表 |
-| `framework/android/` | Kotlin + Rust | 通用 Android 系统底座（`com.github.asl.android`）与轻量零 Tokio 原生底座 `libasl.android.so`（UniFFI 0.33）：`ApkServiceLoader`、`RuntimePermission`/`RuntimePermissionRegistry` 统一权限 SPI、`KeyStoreEnvelope`（AndroidKeyStore AES-256-GCM 共享信封）、`QueuedWork`、`SystemCleaner`（API 33+ 委托系统 `SystemCleaner`，API 29–32 零独占线程协程回收）、`Utils`、`SharedReadableChannel`/`SharedWritableChannel` 以及 Rust 驱动的 AF_UNIX `UnixSocket`/`UnixServerSocket` |
+| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖、零硬件权限硬编码）基于 `LifecycleService`、`framework/{foundation/jvm,binder}` 与 `contracts/parcel/process` 提供 `BossService`、`BossClient`（客户端引用计数租约）、`BossFgsController`（运行期自省 Manifest 掩码 + 5 s 降级宽限）、`EmployeeService`、`EmployeeHostBridge`（托管 `ForegroundLease` 与重启重放）、`TradeLaunchPolicy`（`OnDemand`/`Persistent`/`SharedSingleton`）、进程树、Room 存储与 SPI 注册表 |
+| `framework/foundation/jvm/` | Kotlin + Rust | 通用 Android / JVM 基础底座（`com.github.asl.foundation`）与轻量零 Tokio 原生底座 `libasl.foundation.jvm.so`（Cargo `asl-foundation-jvm` / crate `asl_foundation_jvm`，UniFFI 0.33 绑定 `com.github.asl.foundation.bindings`）：根包提供 `ApkServiceLoader`、`RuntimePermission`/`RuntimePermissionRegistry` 统一权限 SPI、`KeyStoreEnvelope`（AndroidKeyStore AES-256-GCM 共享信封）、`QueuedWork` 与 `SystemCleaner`（API 33+ 委托系统 `SystemCleaner`，API 29–32 零独占线程协程回收）；`.sys` 封装 JNA NDK 互操作（`LibAndroid` 的 `ANativeWindow_*` 与 `LibBinderNdk` 的 `AIBinder_*`）；`.io` 提供 `IoUtils`（`openProxyFd`/`openPipe`/`openNonAsset`）与共享内存通道 `SharedReadableChannel`/`SharedWritableChannel`；`.uds` 提供 Rust 驱动的 AF_UNIX `UnixSocket`/`UnixServerSocket` |
+| `framework/foundation/go/` | Go | 中立 Android/Linux 系统 Go 基础底座（保留独立子包）：`logcat` 封装 Android `liblog` 日志写入（Sentry 与 dockerd 共用）并提供可选 `logcat/stdioinit`（经 `init_deps` 注入业务 `c-shared` 库，通过 `unix.Pipe2(O_CLOEXEC)` + `unix.Dup3` 重定向 stdout/stderr 与标准 `log` 至 `GoLog`）；`proctitle` 写入 `/proc/self/task/<pid>/comm` 与栈上 `argv` 区设置宿主进程显示名 |
+| `framework/foundation/rs/` | Rust | `asl-foundation` / `asl_foundation`：纯 `std` 零外部依赖（`#![forbid(unsafe_code)]`）的宿客共享 Rust 基础底座，提供 `sync` 不中毒锁原语与扩展 trait（`lock_unpoison`/`read_unpoison`/`write_unpoison`、`MutexUnpoisonExt`/`RwLockUnpoisonExt`/`CondvarUnpoisonExt`），供宿主框架/工种与客体图形/编解码 crate 共用 |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主文件系统存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx` API 29 回退），仅依赖 Go 标准库与 `golang.org/x/sys/unix`，供 `runtime/core/engine` 与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` 共用 |
-| `framework/gobind/` | Kotlin | 跨语言 Go ↔ Kotlin 纯 Kotlin JNA 运行时（手写 `kt_android_module`）：全 APK 唯一的 `GoRuntime`（JNA 5-callback、`HandleMap`、单进程单 Go 库加载守卫）、`GoBufferWriter`/`GoBufferReader`（大端线性线协议）与 `GoException`，委托 `//framework/android` `SystemCleaner` 回收原生句柄，配合 `tools/gobind/{extract,codegen}` 与 `//bazel/rules:gobind.bzl` 支撑多 Go 工种按纯 C ABI 编译独立 `.so` |
-| `framework/logcat/`、`framework/proctitle/` | Go | 中立 Android/Linux 系统 Go 底座：`logcat` 封装 Android `liblog` 日志写入（Sentry 与 dockerd 共用）并提供可选 `stdioinit`（经 `init_deps` 注入业务 `c-shared` 库，通过 `unix.Pipe2(O_CLOEXEC)` + `unix.Dup3` 重定向 stdout/stderr 与标准 `log` 至 `GoLog`）；`proctitle` 写入 `/proc/self/task/<pid>/comm` 与栈上 `argv` 区设置宿主进程显示名 |
+| `framework/gobind/` | Kotlin | 跨语言 Go ↔ Kotlin 纯 Kotlin JNA 运行时（手写 `kt_android_module`）：全 APK 唯一的 `GoRuntime`（JNA 5-callback、`HandleMap`、单进程单 Go 库加载守卫）、`GoBufferWriter`/`GoBufferReader`（大端线性线协议）与 `GoException`，委托 `//framework/foundation/jvm` `SystemCleaner` 回收原生句柄，配合 `tools/gobind/{extract,codegen}` 与 `//bazel/rules:gobind.bzl` 支撑多 Go 工种按纯 C ABI 编译独立 `.so` |
 | `framework/netstack/` | Go | 中立用户态虚拟网络库（零 gVisor 内核依赖）：`netring` 实现基于 `memfd` + `eventfd` 的共享内存虚拟网卡环；`gateway` 基于 `gvisor/pkg/tcpip` 提供多网桥共享与沙箱 NAT 网关、DNS 与端口发布转发 |
 | `framework/compat/ndk/` | Rust | `asl_ndk_compat`：收口 NDK API 29 `ASurfaceControl`/`EGL`/`GLES3`/`AHardwareBuffer` `bindgen` 绑定（含 `EglApi`、`EglRecordableContext`、`OwnedAhb` 与 Unix socket 传递）及运行期 `dlsym` 封装的超 API 29 与私有 NDK 符号（系统属性、API 31+ `AHardwareBuffer_getId`、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle`、API 30/31 `ASurfaceTransaction`） |
-| `framework/compat/jna/` | Kotlin | `com.github.asl.compat.jna`：按系统库名封装 JNA NDK 互操作（`LibAndroid` 的 `ANativeWindow_*` 与 `LibBinderNdk` 的 `AIBinder_*`），供 `runtime/{core,codec,camera,display}/android` 使用 |
 | `framework/compat/webview/` | JS / Starlark | 面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具（归属根 `pnpm workspace` 并消费通用 `//bazel/toolchains/pnpm` 工具链）与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |
 | `framework/media/` | Rust | `asl_media`：跨进程媒体原语共享库（`runtime/{codec,camera,display}/native` 共用），提供 `MediaImageReader`/`OwnedAImage`、持久池化跨进程 `AhbPoolSender`/`AhbPoolReceiver`、GLES3 `EglBlitter`、`RawMmap` + 密封 `memfd` 校验、`SYNC_IOC_MERGE` 围栏合并与 `SOCK_SEQPACKET` 辅助 |
 | `framework/dbus/` | Rust | `asl_dbus`：点对点 D-Bus（`zbus 6.7.0`，无 `dbus-daemon`，支持 `AuthMode::External` 同 UID 校验与 `AuthMode::Anonymous`、原生 `SCM_RIGHTS` FD 传递）通用服务端底座（`P2pDbusServer`）与 `syscalls::Errno` ↔ `dev.asl.Error.<NAME>` 双向映射 |
@@ -92,7 +94,7 @@ flowchart TB
 
 | 层 | 内容 |
 |---|---|
-| 通用框架与契约层（`framework/{android,binder,process,startup}`、`contracts/parcel/*`） | 承载通用 Android 系统底座（`ApkServiceLoader`/`KeyStoreEnvelope`/`RuntimePermissionRegistry`/`QueuedWork`/`SystemCleaner`/`Utils`、共享内存 NIO 通道与 Rust AF_UNIX Socket）、4 套中立 Parcel 启动参数契约、`@BinderService` 协程 Binder RPC 框架、基于 `LifecycleService` 的 `BossService`/`EmployeeService`、`BossFgsController`、进程树、Room 存储、SPI 注册表与 `StartupEngine` |
+| 通用框架与契约层（`framework/{foundation/jvm,binder,process,startup}`、`contracts/parcel/*`） | 承载通用 Android / JVM 基础底座（`com.github.asl.foundation` 的 `ApkServiceLoader`/`KeyStoreEnvelope`/`RuntimePermissionRegistry`/`QueuedWork`/`SystemCleaner`、`.sys` JNA NDK 互操作、`.io` `IoUtils` 与共享内存 NIO 通道及 `.uds` Rust AF_UNIX Socket）、4 套中立 Parcel 启动参数契约、`@BinderService` 协程 Binder RPC 框架、基于 `LifecycleService` 的 `BossService`/`EmployeeService`、`BossFgsController`、进程树、Room 存储、SPI 注册表与 `StartupEngine` |
 | 扩展点 | `Trade`/`TradeFactory`（经密封 `TradeLaunchPolicy` 支持 `OnDemand`/`Persistent`/`SharedSingleton`），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton TradeFactoryRegistry` |
 | 子系统工种层（`runtime/{core,audio,bluetooth,camera,codec,display,tpm}/android`） | 9 类工种（`EngineTrade`、`SentryTrade`、`ExecutorTrade`、`AudioTrade`、`BluetoothTrade`、`CameraTrade`、`CodecTrade`、`DisplayTrade`、`TpmTrade`）及各自 `@BinderService` 接口；外挂可选工种与 `runtime/core/android` 互不依赖；前台客户端 `runtime/display/client/android` 独立于服务端模块 |
 | 记录层（`framework/process/runtime`） | Boss 的 `EmployeeStore`/`EmployeeDao` 保存公共出生快照与 Employee 父子关系；框架不强制 Trade 依赖 `BossDatabase` |
@@ -109,8 +111,8 @@ flowchart TB
 |---|---|
 | `contracts/proto`（`:hosted_go`、`:gobind_ir_go`） | 跨语言 Go Protobuf 生成包（`contracts/proto/asl/hosted` 与 `contracts/proto/gobind`），见[原生绑定边界](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约) |
 | `framework/decorfs` | 零 gVisor 依赖的中立宿主存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx`），见 [decorfs](../subsystems/storage/overview.md) |
-| `framework/logcat`（含 `stdioinit`） | Go 侧写 Android `liblog` 日志缓冲的唯一包装（Sentry 的 gVisor 日志与 engine 的 dockerd 日志）；`stdioinit` 经 `init_deps` 仅注入 Android 业务 `c-shared` 库，将 stdout/stderr 与标准 `log` 重定向至 `GoLog` |
-| `framework/proctitle` | 修改宿主 Linux 进程显示名（写 `/proc/self/task/<pid>/comm` 与栈上 `argv` 区），见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名) |
+| `framework/foundation/go/logcat`（含 `stdioinit`） | Go 侧写 Android `liblog` 日志缓冲的唯一包装（Sentry 的 gVisor 日志与 engine 的 dockerd 日志）；`stdioinit` 经 `init_deps` 仅注入 Android 业务 `c-shared` 库，将 stdout/stderr 与标准 `log` 重定向至 `GoLog` |
+| `framework/foundation/go/proctitle` | 修改宿主 Linux 进程显示名（写 `/proc/self/task/<pid>/comm` 与栈上 `argv` 区），见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名) |
 | `framework/netstack/{netring,gateway}` | `netring` 跨进程共享内存虚拟网卡环与 `gateway` 容器 NAT 网关、UDP 批处理、DNS 与发布端口，见[容器网络](../subsystems/kernel/network.md) |
 | `runtime/core/assets` | 容器 `/mnt/asl` 挂载路径纯常量与 `SourcePath`（零依赖、零 `embedsrcs`），供 `engine` 与 `sentry` 共用 |
 | `runtime/core/engine` | 容器引擎工种（`libasl.core.engine.so`）：进程内 dockerd、snapshotter、differ、task 运行时、`Start`、`dev.asl.*` 能力装配、`internal/layer` 解层与 `internal/network` 扁平网桥，见[容器引擎](../subsystems/engine/overview.md) |

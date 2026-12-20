@@ -7,13 +7,13 @@ use std::sync::Mutex;
 
 use asl_dbus::{Errno, errno_to_dbus, io_err_to_dbus};
 use asl_dbus_contracts::camera::CAM_STREAM_MODE_CPU_MEMFD;
+use asl_foundation::sync::lock_unpoison;
 use asl_libyuv::{
     CameraConvertConfig, CameraConvertScratch, OutputPixelFormat, RotationMode, ScaleFilter,
     YuvPlane, convert_android_yuv420_to_output,
 };
 use asl_media::ahb_pool::AhbTransport;
 use asl_media::mmap::RawMmap;
-use asl_media::sync::lock_unpoison;
 use log::warn;
 use rustix::mm::ProtFlags;
 use tokio::sync::mpsc;

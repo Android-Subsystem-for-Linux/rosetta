@@ -27,8 +27,8 @@ kt_android_module(
     deps = [
         ":bluetooth_uniffi",
         "//contracts/parcel/process",
-        "//framework/android",
         "//framework/binder/runtime",
+        "//framework/foundation/jvm",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",

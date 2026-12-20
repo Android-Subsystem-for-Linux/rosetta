@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 asl-bluez = { path = "../../../framework/bluez" }
 asl-dbus = { path = "../../../framework/dbus" }
 asl-dbus-contracts = { path = "../../../contracts/dbus" }
+asl-foundation = { path = "../../../framework/foundation/rs" }
 async-trait = "0.1"
 bytes = "1"
 libc = "0.2"

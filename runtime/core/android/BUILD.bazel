@@ -37,8 +37,8 @@ kt_android_module(
     exports = [
         "//contracts/parcel/hosted",
         "//contracts/proto:proto_jvm",
-        "//framework/android",
         "//framework/binder/runtime",
+        "//framework/foundation/jvm",
         "//framework/process/runtime",
     ],
     deps = [
@@ -50,9 +50,8 @@ kt_android_module(
         "//contracts/parcel/process",
         "//contracts/parcel/tpm",
         "//contracts/proto:proto_jvm",
-        "//framework/android",
         "//framework/binder/runtime",
-        "//framework/compat/jna",
+        "//framework/foundation/jvm",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",

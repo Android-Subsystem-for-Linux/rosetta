@@ -43,10 +43,10 @@ go_library(
     deps = [
         "//contracts/proto:hosted_go",
         "//framework/decorfs",
-        "//framework/logcat",
+        "//framework/foundation/go/logcat",
+        "//framework/foundation/go/proctitle",
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
-        "//framework/proctitle",
         "//runtime/core/assets",
         "//runtime/core/engine/internal/layer",
         "//runtime/core/engine/internal/network",
@@ -165,7 +165,7 @@ go_test(
 gobind_native_library(
     name = "libasl_core_engine",
     gotags = _ENGINE_TAGS,
-    init_deps = ["//framework/logcat/stdioinit"],
+    init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.sys.core.engine.gobind",
     lib_name = "asl.core.engine",
     runtime_package = "com.github.asl.gobind",

@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use asl_foundation::sync::MutexUnpoisonExt;
 use tokio::{
     net::{UnixListener, UnixStream},
     runtime::Handle,
@@ -135,11 +136,7 @@ impl P2pDbusServer {
     /// Signals all connections to stop, awaits their disconnect handlers, and unlinks the socket.
     pub async fn shutdown(&self) {
         let _ = self.stop_tx.send(true);
-        let task = self
-            .accept_task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.accept_task.lock_unpoison().take();
         if let Some(handle) = task {
             // Abort the accept loop if the caller cancels `shutdown()` (e.g. via timeout)
             // so `accept_loop` cannot remain detached holding `Arc<H>`.
@@ -170,12 +167,7 @@ impl P2pDbusServer {
 impl Drop for P2pDbusServer {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(true);
-        if let Some(handle) = self
-            .accept_task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(handle) = self.accept_task.lock_unpoison().take() {
             handle.abort();
         }
         self.remove_socket_once();

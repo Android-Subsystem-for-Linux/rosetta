@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/network"
 	"github.com/containerd/log"

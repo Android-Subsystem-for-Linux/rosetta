@@ -33,9 +33,8 @@ kt_android_module(
     deps = [
         ":camera_uniffi",
         "//contracts/parcel/process",
-        "//framework/android",
         "//framework/binder/runtime",
-        "//framework/compat/jna",
+        "//framework/foundation/jvm",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_annotation_annotation_experimental",

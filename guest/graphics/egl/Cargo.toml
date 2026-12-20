@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-foundation = { path = "../../../framework/foundation/rs" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 asl-drm-uapi = { path = "../drm-uapi", features = ["linux-uapi"] }

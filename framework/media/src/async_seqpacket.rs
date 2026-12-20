@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use crate::seqpacket::{
     MAX_SCM_RIGHTS_FDS, bind_seqpacket_listener, create_seqpacket_pair, sendmsg_eintr,
 };
-use crate::sync::MutexUnpoisonExt;
+use asl_foundation::sync::MutexUnpoisonExt;
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);

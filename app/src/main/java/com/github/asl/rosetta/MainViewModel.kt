@@ -6,8 +6,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withResumed
-import com.github.asl.android.RuntimePermission
-import com.github.asl.android.RuntimePermissionRegistry
+import com.github.asl.foundation.RuntimePermission
+import com.github.asl.foundation.RuntimePermissionRegistry
 import com.github.asl.rosetta.dashboard.PermissionStateTracker
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchState
 import com.github.asl.rosetta.preferences.AppPreferences

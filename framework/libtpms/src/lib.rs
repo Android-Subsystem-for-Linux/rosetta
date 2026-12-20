@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, RwLock},
 };
 
+use asl_foundation::sync::{MutexUnpoisonExt, RwLockUnpoisonExt};
+
 #[allow(
     dead_code,
     non_camel_case_types,
@@ -85,13 +87,9 @@ impl TpmInstance {
         store: Arc<dyn NvramStore>,
         snapshot: Option<&TpmSnapshot>,
     ) -> Result<Self, LibtpmsError> {
-        let guard = INSTANCE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = INSTANCE_LOCK.lock_unpoison();
         {
-            let mut slot = ACTIVE_STORE
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut slot = ACTIVE_STORE.write_unpoison();
             *slot = Some(store);
         }
 
@@ -319,17 +317,12 @@ fn clear_cached_states() {
 }
 
 fn clear_active_store() {
-    let mut slot = ACTIVE_STORE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = ACTIVE_STORE.write_unpoison();
     *slot = None;
 }
 
 fn current_store() -> Option<Arc<dyn NvramStore>> {
-    ACTIVE_STORE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    ACTIVE_STORE.read_unpoison().clone()
 }
 
 unsafe extern "C" fn cb_nvram_init() -> sys::TPM_RESULT {

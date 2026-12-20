@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use asl_foundation::sync::{CondvarUnpoisonExt, lock_unpoison};
 use asl_media::ahb_pool::{AhbPoolSender, AndroidAhbTransport, alloc_pool_id};
 use asl_media::egl_blitter::{BlitRotation, BlitTransform, EglBlitter};
 use asl_media::image_reader::{MediaImageReader, MediaImageReaderConfig, OwnedAImage};
-use asl_media::sync::{CondvarUnpoisonExt, lock_unpoison};
 use asl_ndk_compat::ahb::OwnedAhb;
 use log::warn;
 use ndk_sys::{AHardwareBuffer_Format, AHardwareBuffer_UsageFlags, AIMAGE_FORMATS};

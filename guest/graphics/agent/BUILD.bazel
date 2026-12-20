@@ -18,6 +18,7 @@ _LINUX_ARM64 = [
 
 _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
+    "//framework/foundation/rs:asl_foundation",
     "@crates//:anyhow",
     "@crates//:futures-core",
     "@crates//:libc",

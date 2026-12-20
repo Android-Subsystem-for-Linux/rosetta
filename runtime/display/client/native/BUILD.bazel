@@ -39,6 +39,7 @@ rust_shared_library(
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         "//contracts/abi/input:asl_abi_input",
+        "//framework/foundation/rs:asl_foundation",
         "//framework/game-activity:asl_game_activity",
         "@crates//:android_logger",
         "@crates//:libc",

@@ -29,6 +29,7 @@ _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/bluez:asl_bluez",
     "//framework/dbus:asl_dbus",
+    "//framework/foundation/rs:asl_foundation",
     "@crates//:bytes",
     "@crates//:libc",
     "@crates//:log",

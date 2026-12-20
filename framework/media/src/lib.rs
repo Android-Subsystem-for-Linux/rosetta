@@ -15,5 +15,4 @@ pub mod egl_blitter;
 pub mod image_reader;
 pub mod mmap;
 pub mod seqpacket;
-pub mod sync;
 pub mod sync_fence;

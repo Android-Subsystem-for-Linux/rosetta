@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+pub(crate) use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
 use log::{debug, warn};
 use rustix::net::{SendFlags, send};
 
@@ -17,26 +18,6 @@ use crate::ime::{ImeEditorConfig, TextInputSnapshot};
 use crate::types::{DisplayInputEvent, PacketSink, SafeInsets, UiEventSink};
 
 const MAX_UI_QUEUE: usize = 256;
-
-pub(crate) trait MutexUnpoisonExt<T> {
-    fn lock_unpoison(&self) -> MutexGuard<'_, T>;
-}
-
-impl<T> MutexUnpoisonExt<T> for Mutex<T> {
-    fn lock_unpoison(&self) -> MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-trait CondvarUnpoisonExt {
-    fn wait_unpoison<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T>;
-}
-
-impl CondvarUnpoisonExt for Condvar {
-    fn wait_unpoison<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
-        self.wait(guard).unwrap_or_else(PoisonError::into_inner)
-    }
-}
 
 pub(crate) static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 

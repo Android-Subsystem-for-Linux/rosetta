@@ -7,7 +7,7 @@ use std::os::fd::BorrowedFd;
 use rustix::io::{Errno, pread};
 
 #[allow(unused_imports, reason = "re-exported for display submodules")]
-pub(crate) use asl_media::sync::{CondvarUnpoisonExt, MutexUnpoisonExt, RwLockUnpoisonExt};
+pub(crate) use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt, RwLockUnpoisonExt};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PreadError {

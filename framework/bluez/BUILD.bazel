@@ -180,6 +180,7 @@ rust_library(
     target_compatible_with = _LINUX_OR_ANDROID,
     deps = [
         ":bluez_build_script",
+        "//framework/foundation/rs:asl_foundation",
         "@crates//:thiserror",
         "@crates//:uuid",
     ],

@@ -127,6 +127,7 @@ rust_library(
     }),
     deps = [
         ":libtpms_build_script",
+        "//framework/foundation/rs:asl_foundation",
         "@crates//:thiserror",
     ],
 )

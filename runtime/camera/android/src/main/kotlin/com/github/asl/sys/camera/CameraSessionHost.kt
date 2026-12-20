@@ -25,8 +25,8 @@ import androidx.camera.lifecycle.ExperimentalCameraProviderConfiguration
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.core.content.ContextCompat
-import com.github.asl.android.QueuedWork
-import com.github.asl.compat.jna.LibAndroid
+import com.github.asl.foundation.QueuedWork
+import com.github.asl.foundation.sys.LibAndroid
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
 import com.github.asl.sys.camera.bindings.CameraException

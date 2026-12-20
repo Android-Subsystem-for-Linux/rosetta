@@ -31,9 +31,9 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | Go 模块 `runtime/core/engine` 独立绑定为 `libasl.core.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,logcat,proctitle,netstack}`（经 `init_deps` 注入 `//framework/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `EngineTrade` 声明 `TradeLaunchPolicy.Persistent(EmptyArgument)`（key 为 `engine`），消费 `:engine_gobind` 与 `//framework/gobind`，`:boss` 不加载 Go |
+| 模块位置 | Go 模块 `runtime/core/engine` 独立绑定为 `libasl.core.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}` 与 `framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `EngineTrade` 声明 `TradeLaunchPolicy.Persistent(EmptyArgument)`（key 为 `engine`），消费 `:engine_gobind` 与 `//framework/gobind`，`:boss` 不加载 Go |
 | 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.core.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
-| 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/proctitle` 设为 `dockerd` |
+| 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/foundation/go/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/foundation/go/proctitle` 设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 
 `engine` 的状态在 `<dataDir>/engine/`（与容器看到的宿主目录 `files/` 同级）。启动 `dockerd` 前会经 `decorfs.OpenHost(dataDir)` 检查 `NeedsScrub(24h)`，若为真则执行全量 [`Host.Scrub`](../storage/internals.md#最终一致性与-scrub-修复)。dockerd 接收解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接），避免全新安装时与 local 卷驱动的路径比较不一致导致 `docker volume rm` 失败；删除 local 卷目录也经 `local.SetRemoveAll` 交由 `decorfs.Host.RemoveAll`，防止只读目录触发 `permission denied` 或残留 l2s 对象。

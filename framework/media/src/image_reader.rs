@@ -20,8 +20,8 @@ use ndk_sys::{
 };
 use rustix::io::fcntl_dupfd_cloexec;
 
-use crate::sync::lock_unpoison;
 use crate::sync_fence::merge_fences_or_wait;
+use asl_foundation::sync::lock_unpoison;
 
 const FENCE_FALLBACK_TIMEOUT_MS: i32 = 2_000;
 

@@ -2,9 +2,11 @@
 
 use std::{
     ffi::c_void,
-    sync::{Condvar, Mutex, PoisonError, mpsc},
+    sync::{Condvar, Mutex, mpsc},
     thread::{self, JoinHandle},
 };
+
+use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
 
 use crate::{BluezError, sys};
 
@@ -24,10 +26,10 @@ pub struct ReactorPoster {
 
 fn set_reactor_active(want: bool) {
     let (lock, cvar) = &REACTOR_STATE;
-    let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut active = lock.lock_unpoison();
     if want {
         while *active {
-            active = cvar.wait(active).unwrap_or_else(PoisonError::into_inner);
+            active = cvar.wait_unpoison(active);
         }
         *active = true;
     } else {

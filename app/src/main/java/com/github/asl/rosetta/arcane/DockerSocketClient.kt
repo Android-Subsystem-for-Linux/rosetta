@@ -1,7 +1,7 @@
 package com.github.asl.rosetta.arcane
 
-import com.github.asl.android.UnixAddress
-import com.github.asl.android.UnixSocketFactory
+import com.github.asl.foundation.uds.UnixAddress
+import com.github.asl.foundation.uds.UnixSocketFactory
 import java.io.InputStream
 import java.net.Proxy
 import kotlin.time.Duration.Companion.seconds

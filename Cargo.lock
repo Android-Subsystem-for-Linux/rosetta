@@ -159,18 +159,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-android"
-version = "0.1.0"
-dependencies = [
- "libc",
- "prost",
- "rust-build-support",
- "rustix",
- "thiserror 2.0.21",
- "uniffi",
-]
-
-[[package]]
 name = "asl-audio"
 version = "0.1.0"
 dependencies = [
@@ -191,6 +179,7 @@ dependencies = [
  "asl-bluez",
  "asl-dbus",
  "asl-dbus-contracts",
+ "asl-foundation",
  "async-trait",
  "bytes",
  "futures-core",
@@ -208,6 +197,7 @@ dependencies = [
 name = "asl-bluez"
 version = "0.1.0"
 dependencies = [
+ "asl-foundation",
  "bindgen",
  "libc",
  "rust-build-support",
@@ -222,6 +212,7 @@ dependencies = [
  "android_logger",
  "asl-dbus",
  "asl-dbus-contracts",
+ "asl-foundation",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
@@ -244,6 +235,7 @@ dependencies = [
  "android_logger",
  "asl-dbus",
  "asl-dbus-contracts",
+ "asl-foundation",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
@@ -263,6 +255,7 @@ dependencies = [
 name = "asl-dbus"
 version = "0.1.0"
 dependencies = [
+ "asl-foundation",
  "log",
  "syscalls",
  "tokio",
@@ -289,6 +282,7 @@ dependencies = [
  "asl-adrenotools",
  "asl-dbus",
  "asl-dbus-contracts",
+ "asl-foundation",
  "asl-libyuv",
  "asl-media",
  "asl-ndk-compat",
@@ -315,6 +309,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "asl-abi-input",
+ "asl-foundation",
  "asl-game-activity",
  "libc",
  "log",
@@ -340,6 +335,7 @@ version = "0.1.0"
 dependencies = [
  "asl-abi-kms",
  "asl-drm-uapi",
+ "asl-foundation",
  "bindgen",
  "cxx",
  "cxx-build",
@@ -348,6 +344,23 @@ dependencies = [
  "libloading 0.9.1",
  "rust-build-support",
  "rustix",
+]
+
+[[package]]
+name = "asl-foundation"
+version = "0.1.0"
+
+[[package]]
+name = "asl-foundation-jvm"
+version = "0.1.0"
+dependencies = [
+ "asl-foundation",
+ "libc",
+ "prost",
+ "rust-build-support",
+ "rustix",
+ "thiserror 2.0.21",
+ "uniffi",
 ]
 
 [[package]]
@@ -373,6 +386,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "asl-dbus-contracts",
+ "asl-foundation",
  "futures-core",
  "libc",
  "rustix",
@@ -390,6 +404,7 @@ dependencies = [
 name = "asl-libtpms"
 version = "0.1.0"
 dependencies = [
+ "asl-foundation",
  "bindgen",
  "rust-build-support",
  "thiserror 2.0.21",
@@ -407,6 +422,7 @@ dependencies = [
 name = "asl-media"
 version = "0.1.0"
 dependencies = [
+ "asl-foundation",
  "asl-libyuv",
  "asl-ndk-compat",
  "libc",
@@ -471,6 +487,7 @@ name = "asl-vaapi"
 version = "0.1.0"
 dependencies = [
  "asl-drm-uapi",
+ "asl-foundation",
  "bindgen",
  "libc",
  "rust-build-support",

@@ -70,7 +70,7 @@ static REG: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::de
 static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_reg() -> MutexGuard<'static, Registry> {
-    backend::lock_unpoisoned(&REG)
+    asl_foundation::sync::lock_unpoison(&REG)
 }
 
 #[derive(Default)]
@@ -315,7 +315,7 @@ pub fn initialize(dpy: EGLDisplay, major: *mut i32, minor: *mut i32) -> EGLBoole
     let Some(f) = backend::get().and_then(|b| b.f.Initialize) else {
         return e::FALSE;
     };
-    let _lifecycle = backend::lock_unpoisoned(&LIFECYCLE_LOCK);
+    let _lifecycle = asl_foundation::sync::lock_unpoison(&LIFECYCLE_LOCK);
     let native = {
         let r = lock_reg();
         r.by_handle
@@ -348,7 +348,7 @@ pub fn terminate(dpy: EGLDisplay) -> EGLBoolean {
     let Some(term) = b.f.Terminate else {
         return e::FALSE;
     };
-    let _lifecycle = backend::lock_unpoisoned(&LIFECYCLE_LOCK);
+    let _lifecycle = asl_foundation::sync::lock_unpoison(&LIFECYCLE_LOCK);
     let taken = {
         let mut r = lock_reg();
         let Some(d) = r.by_handle.get_mut(&(dpy as usize)) else {

@@ -1,8 +1,8 @@
 package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
-import com.github.asl.android.SharedReadableChannel
 import com.github.asl.binder.annotations.BinderService
+import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
 
 /**

@@ -12,7 +12,7 @@
   - `DevToolsSession` / `DevToolsCommand`：认证 `DevToolsEdge` gRPC 流与公开 Binder RPC / 扩展点分派；
   - `DevToolsExtensionPoint` / `DevToolsExtensionRegistry` / `DevToolsExtensions` / `DisplayExtension`：同 UID 跨进程 `@BinderService` 扩展点机制（详见 `docs/subsystems/devtools/protocol.md#跨进程扩展点devtoolsextensionregistry`）；
   - `RunscFormatter` / `RunscStdio`：输出格式化与命令 stdio 管道。
-- `//devtools/android` 只依赖 `//framework/{android,binder/runtime,process/runtime}`（KSP 插件 `//framework/binder/ksp`）、`//contracts/parcel/{hosted,process}`、`//runtime/core/android` 公开契约、`//contracts/proto:proto_jvm`（向消费方导出）与 `@android_maven//:io_grpc_grpc_okhttp`，不引用 App、Go 绑定或 Boss 内部对象。Provider 清单由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
+- `//devtools/android` 只依赖 `//framework/{foundation/jvm,binder/runtime,process/runtime}`（KSP 插件 `//framework/binder/ksp`）、`//contracts/parcel/{hosted,process}`、`//runtime/core/android` 公开契约、`//contracts/proto:proto_jvm`（向消费方导出）与 `@android_maven//:io_grpc_grpc_okhttp`，不引用 App、Go 绑定或 Boss 内部对象。Provider 清单由本模块 `src/main/AndroidManifest.xml` 合并，`/help` 文本在 `src/main/res/values*/strings.xml`。
 
 ## 运行时结构
 

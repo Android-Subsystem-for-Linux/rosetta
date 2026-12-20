@@ -2,7 +2,7 @@ package com.github.asl.sys.tpm
 
 import android.content.Context
 import android.util.Log
-import com.github.asl.android.KeyStoreEnvelope
+import com.github.asl.foundation.KeyStoreEnvelope
 import com.github.asl.parcel.tpm.TpmContainerCleaner
 import com.google.auto.service.AutoService
 

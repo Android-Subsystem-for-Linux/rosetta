@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/logcat"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/proctitle"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/logcat"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"

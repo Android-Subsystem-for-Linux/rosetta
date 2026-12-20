@@ -4,10 +4,10 @@ import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.asl.android.SharedReadableChannel
 import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId

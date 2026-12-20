@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import com.github.asl.android.QueuedWork
+import com.github.asl.foundation.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject

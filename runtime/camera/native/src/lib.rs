@@ -25,8 +25,9 @@ pub use protocol::{
 #[cfg(target_os = "android")]
 mod android_api {
     use std::path::PathBuf;
-    use std::sync::{Arc, Once, PoisonError, RwLock};
+    use std::sync::{Arc, Once, RwLock};
 
+    use asl_foundation::sync::RwLockUnpoisonExt;
     use asl_media::ahb_pool::{AhbPoolSender, AndroidAhbTransport};
 
     use crate::hw_worker::{AndroidHwStream, HwStreamConfig};
@@ -75,10 +76,7 @@ mod android_api {
 
     impl NativeCameraSession {
         fn current_server(&self) -> Option<Arc<CameraServer<AndroidAhbTransport>>> {
-            self.server
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            self.server.read_unpoison().clone()
         }
     }
 
@@ -146,11 +144,7 @@ mod android_api {
 
         /// Stops all clients, releases HW workers, drops `Arc<dyn CameraHost>`, and unlinks the socket.
         pub async fn shutdown(&self) {
-            let server = self
-                .server
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let server = self.server.write_unpoison().take();
             if let Some(srv) = server {
                 srv.shutdown().await;
             }

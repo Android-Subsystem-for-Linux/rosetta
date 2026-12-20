@@ -22,6 +22,7 @@ _ANDROID_ARM64 = [
 _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
+    "//framework/foundation/rs:asl_foundation",
     "//framework/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:log",

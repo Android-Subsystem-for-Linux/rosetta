@@ -1,20 +1,10 @@
 //! Shared domain types, `NativeStreamHandle` UniFFI object, and `BluetoothHost` async callback trait.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::Arc;
+
+pub(crate) use asl_foundation::sync::{lock_unpoison, read_unpoison, write_unpoison};
 
 use crate::session::StreamRelay;
-
-pub fn lock_unpoison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub fn read_unpoison<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
-    l.read().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub fn write_unpoison<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
-    l.write().unwrap_or_else(PoisonError::into_inner)
-}
 
 pub const DEFAULT_CONTROLLER_ADDR: [u8; 6] = [0x01, 0x00, 0x4C, 0x53, 0x41, 0x02];
 pub const DEFAULT_CONTROLLER_NAME: &str = "ASL Virtual Bluetooth";

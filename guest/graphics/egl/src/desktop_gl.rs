@@ -140,7 +140,7 @@ pub(crate) fn ensure() -> Option<&'static MgEglDispatch> {
     if let Some(d) = active() {
         return Some(d);
     }
-    let _lock = backend::lock_unpoisoned(&LOAD_LOCK);
+    let _lock = asl_foundation::sync::lock_unpoison(&LOAD_LOCK);
     if let Some(d) = active() {
         return Some(d);
     }

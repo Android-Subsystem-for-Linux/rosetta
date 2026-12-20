@@ -19,9 +19,9 @@ use asl_dbus_contracts::camera::{
     CAM_CAP_FLAG_HW_ZERO_COPY, CAM_FACING_BACK, CAM_FACING_FRONT, CAM_PIXFMT_NV12, CAM_PIXFMT_YU12,
     CAM_PIXFMT_YUYV, CAM_STREAM_MODE_CPU_MEMFD, CameraProxy,
 };
+use asl_foundation::sync::lock_unpoison;
 use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolSender, AhbTransport, alloc_pool_id};
 use asl_media::mmap::RawMmap;
-use asl_media::sync::lock_unpoison;
 use futures_core::Stream;
 use rustix::mm::ProtFlags;
 use zbus::OwnedFd as ZbusOwnedFd;

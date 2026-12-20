@@ -8,8 +8,8 @@ use std::os::fd::BorrowedFd;
 use rustix::io::{Errno, pread};
 
 #[cfg(target_os = "android")]
-pub(crate) use asl_media::sync::RwLockUnpoisonExt;
-pub(crate) use asl_media::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
+pub(crate) use asl_foundation::sync::RwLockUnpoisonExt;
+pub(crate) use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
 
 /// Reads up to `dst.len()` bytes from `fd` starting at `offset`, retrying on `EINTR` and stopping
 /// cleanly on short EOF.

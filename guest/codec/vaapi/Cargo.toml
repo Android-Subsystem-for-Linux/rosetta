@@ -9,6 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+asl-foundation = { path = "../../../framework/foundation/rs" }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

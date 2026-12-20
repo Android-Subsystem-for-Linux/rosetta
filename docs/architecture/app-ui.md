@@ -72,7 +72,7 @@ flowchart LR
 
 ### 统一运行期权限与配置持久化
 
-运行期权限统一经 `framework/android` 的 `RuntimePermission` SPI（`@AutoService` + `RuntimePermissionRegistry.inspect(context)`）按 `(order, id)` 排序收集并实时查询 Android 授权状态：
+运行期权限统一经 `framework/foundation/jvm` 的 `RuntimePermission` SPI（`@AutoService` + `RuntimePermissionRegistry.inspect(context)`）按 `(order, id)` 排序收集并实时查询 Android 授权状态：
 
 | 顺序 | 权限 ID | 声明模块 | 用途 |
 |---:|---|---|---|

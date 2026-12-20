@@ -5,6 +5,7 @@ use crate::{
     sys,
 };
 use asl_drm_uapi::{RawMmap, ioctl_retry};
+use asl_foundation::sync::MutexUnpoisonExt;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::{AsFd, FromRawFd, OwnedFd},
@@ -88,9 +89,7 @@ impl V4l2DecoderHandle {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, V4l2Decoder> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner.lock_unpoison()
     }
 
     pub(crate) fn requeue_capture(&self, cap_index: u32) -> Result<(), Errno> {

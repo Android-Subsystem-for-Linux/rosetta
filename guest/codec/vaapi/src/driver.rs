@@ -9,6 +9,7 @@ use crate::{
     v4l2::{self, V4l2DecoderHandle, V4l2Frame, zeroed},
     v4l2_enc::V4l2EncoderHandle,
 };
+use asl_foundation::sync::MutexUnpoisonExt;
 use rustix::fd::OwnedFd;
 use std::{
     collections::HashMap,
@@ -264,9 +265,7 @@ pub(crate) struct Driver {
 
 impl Driver {
     pub(crate) fn lock_state(&self) -> MutexGuard<'_, DriverState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock_unpoison()
     }
 }
 

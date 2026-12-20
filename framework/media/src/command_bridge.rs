@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
-use crate::sync::MutexUnpoisonExt;
+use asl_foundation::sync::MutexUnpoisonExt;
 
 type PendingMap<Reply> = HashMap<u64, oneshot::Sender<Reply>>;
 

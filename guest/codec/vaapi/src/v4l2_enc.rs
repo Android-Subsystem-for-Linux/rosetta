@@ -10,6 +10,7 @@ use crate::{
     v4l2::{ENCODER_DEV, io_err_to_errno, requeue_capture_fd, xioctl, zeroed},
 };
 use asl_drm_uapi::RawMmap;
+use asl_foundation::sync::MutexUnpoisonExt;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
@@ -95,9 +96,7 @@ impl V4l2EncoderHandle {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, V4l2Encoder> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner.lock_unpoison()
     }
 }
 

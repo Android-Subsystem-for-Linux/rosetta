@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.foundation.bindings"
+cdylib_name = "asl.foundation.jvm"
+android = true
+android_cleaner = true

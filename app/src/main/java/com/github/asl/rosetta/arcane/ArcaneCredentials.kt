@@ -1,7 +1,7 @@
 package com.github.asl.rosetta.arcane
 
 import android.content.Context
-import com.github.asl.android.KeyStoreEnvelope
+import com.github.asl.foundation.KeyStoreEnvelope
 import java.io.File
 import java.security.SecureRandom
 import kotlinx.serialization.Serializable

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use asl_dbus::Errno;
 use asl_dbus_contracts::camera::{CAM_PIXFMT_NV12, CAM_STREAM_MODE_HW_AHB};
+use asl_foundation::sync::lock_unpoison;
 use asl_media::ahb_pool::{AhbPoolReceiver, AhbPoolSender, ReceivedAhbFrame};
 use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
-use asl_media::sync::lock_unpoison;
 use rustix::pipe::pipe;
 use zbus::OwnedFd as ZbusOwnedFd;
 

@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use asl_dbus::{Errno, errno_to_dbus, io_err_to_dbus};
+use asl_foundation::sync::lock_unpoison;
 use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, AhbTransport};
-use asl_media::sync::lock_unpoison;
 use asl_media::sync_fence::merge_fences_or_wait;
 use rustix::io::fcntl_dupfd_cloexec;
 

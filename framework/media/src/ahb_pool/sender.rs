@@ -13,8 +13,8 @@ use std::time::Duration;
 use rustix::io::fcntl_dupfd_cloexec;
 
 use crate::seqpacket::{recv_seqpacket_with_fds, send_seqpacket_timeout};
-use crate::sync::lock_unpoison;
 use crate::sync_fence::merge_fences_or_wait;
+use asl_foundation::sync::lock_unpoison;
 
 use super::wire::{
     AHB_SIDE_MAGIC, AhbCtrlMsg, AhbReplyMsg, AhbSideHeader, MAX_CTRL_MSG_LEN, make_wakeup_pipe,

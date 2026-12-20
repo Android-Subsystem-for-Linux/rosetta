@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 default = ["android-client-runtime"]
 android-client-runtime = [
     "dep:android_logger",
+    "dep:asl-foundation",
     "dep:asl-game-activity",
     "dep:uniffi",
 ]
@@ -28,5 +29,6 @@ rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false, optional = true }
+asl-foundation = { path = "../../../../framework/foundation/rs", optional = true }
 asl-game-activity = { path = "../../../../framework/game-activity", optional = true }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"], optional = true }

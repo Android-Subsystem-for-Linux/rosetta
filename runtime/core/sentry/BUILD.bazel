@@ -10,7 +10,7 @@ gobind_native_library(
         "//bazel/toolchains/ndk:libc++_shared_so",
     ],
     gotags = ["asl_mobile_assets"],
-    init_deps = ["//framework/logcat/stdioinit"],
+    init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.sys.core.sentry.gobind",
     lib_name = "asl.core.sentry",
     runtime_package = "com.github.asl.gobind",

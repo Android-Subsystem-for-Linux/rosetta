@@ -9,6 +9,7 @@ publish = false
 name = "asl_dbus"
 
 [dependencies]
+asl-foundation = { path = "../foundation/rs" }
 log = "0.4"
 syscalls = { version = "0.8.1", default-features = false }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
